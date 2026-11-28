@@ -139,6 +139,7 @@ vi.mock('../sync/sync', () => ({
 }));
 
 import Library from './Library.svelte';
+import { setLocalePreference } from '../i18n/index.svelte';
 
 const server: ServerConfig = {
   id: 'server-1',
@@ -287,6 +288,7 @@ afterEach(() => {
   stage?.remove();
   stage = null;
   document.body.innerHTML = '';
+  setLocalePreference('system');
 });
 
 describe('Library card snippets', () => {
@@ -683,6 +685,79 @@ describe('Library card snippets', () => {
     });
 
     finishDownload?.({ relativePath: 'books/book-5.epub', size: 1024 });
+    await tick();
+  });
+
+  it('reactively localizes shared card and status snippets when switching to zh-Hans', async () => {
+    mocks.books = [
+      makeBook({
+        id: 'book-1',
+        title: 'Downloaded Book',
+        pages: 200,
+        pagesRead: 70,
+        downloadPath: 'books/book-1.epub',
+        downloadStatus: 'available',
+        remoteAvailable: false,
+      }),
+      makeBook({
+        id: 'book-2',
+        title: 'Pending Download',
+        downloadPath: null,
+      }),
+    ];
+
+    let finishDownload: ((value: { relativePath: string; size: number }) => void) | undefined;
+    mocks.downloadEpub.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishDownload = resolve;
+        }),
+    );
+
+    mocks.connected = true;
+    const root = await mountLibrary();
+    switchView(root, 'List');
+
+    // Start download on book-2 so banner and list downloadProgressBar snippets are rendered
+    flushSync(() => {
+      getCard(root, 'book-2').querySelector<HTMLButtonElement>('[data-book-actions]')?.click();
+    });
+    const downloadAction = Array.from(document.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('Download for offline'),
+    );
+    flushSync(() => {
+      downloadAction?.click();
+    });
+    await tick();
+
+    flushSync(() => {
+      setLocalePreference('zh-Hans');
+    });
+
+    const listOrphaned = getCard(root, 'book-1');
+    expect(
+      listOrphaned.querySelector('.badge-icon.preset-filled-warning-500 .sr-only')?.textContent,
+    ).toBe('已从服务器移除');
+    const listReadingBar = listOrphaned.querySelector<HTMLElement>(
+      '[role="progressbar"][aria-label="《Downloaded Book》的阅读进度"]',
+    );
+    expect(listReadingBar?.getAttribute('aria-valuetext')).toBe('已完成 35%');
+    expect(
+      listOrphaned.querySelector<HTMLButtonElement>('[data-book-actions]')?.getAttribute('title'),
+    ).toBe('更多操作');
+    expect(
+      listOrphaned.querySelector<HTMLButtonElement>('[data-book-open]')?.getAttribute('aria-label'),
+    ).toBe('打开《Downloaded Book》, 作者 Ursula K. Le Guin, 已下载供离线阅读, 已从服务器移除');
+
+    const zhDownloadBars = root.querySelectorAll<HTMLElement>(
+      '[role="progressbar"][aria-label="《Pending Download》的下载进度, 作者 Ursula K. Le Guin"]',
+    );
+    expect(zhDownloadBars).toHaveLength(2);
+    for (const bar of zhDownloadBars) {
+      expect(bar.getAttribute('aria-valuetext')).toBe('正在下载');
+    }
+
+    finishDownload?.({ relativePath: 'books/book-2.epub', size: 1024 });
     await tick();
   });
 });
