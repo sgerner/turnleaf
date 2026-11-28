@@ -1,0 +1,510 @@
+export const en = {
+  // Common actions
+  'common.cancel': 'Cancel',
+  'common.close': 'Close',
+  'common.save': 'Save',
+  'common.delete': 'Delete',
+  'common.dismiss': 'Dismiss',
+  'common.retry': 'Retry',
+  'common.back': 'Back',
+  'common.light': 'Light',
+  'common.dark': 'Dark',
+  'common.opensInNewTab': '(opens in a new tab)',
+
+  // App shell, startup & release banner
+  'app.openingAriaLabel': 'Opening Turnleaf',
+  'app.openingLibrary': 'Opening your library...',
+  'app.updateAvailable': 'Update available',
+  'app.updateFoundAtStartup': 'A newer GitHub release was found at startup.',
+  'app.downloadApk': 'Download APK',
+  'app.releaseNotes': 'Release notes',
+  'app.enterAuthKey': 'Enter auth key',
+  'app.resetLocalData': 'Reset local data',
+  'app.resetting': 'Resetting...',
+  'app.resetLocalDataConfirm':
+    'Reset local data? This clears saved reading progress, settings, and server configuration. Downloaded EPUB files stay on this device but may need to be downloaded again.',
+  'app.error.credentialReadFailed':
+    'Turnleaf could not read the saved Kavita key. Retry or enter the key again.',
+  'app.error.databaseOpenFailed':
+    'Turnleaf could not open its local data. Retry first; resetting is a last resort and clears saved reading progress and settings.',
+  'app.error.databaseResetFailed':
+    'Local data could not be reset. Your downloaded EPUB files were left in place; try again or reinstall the app.',
+
+  // Onboarding & reconnect
+  'onboarding.defaultLibraryName': 'Books',
+  'onboarding.titleReconnect': 'Reconnect to Kavita',
+  'onboarding.titleWelcomeLine1': 'Your books,',
+  'onboarding.titleWelcomeLine2': 'quietly at hand.',
+  'onboarding.subtitleReconnectNewAddress':
+    'Enter a new auth key for the server address below to reopen your saved library.',
+  'onboarding.subtitleReconnectSaved':
+    'Enter a new auth key for {baseUrl} to reopen your saved library.',
+  'onboarding.subtitleWelcome':
+    'Connect directly to Kavita. Download EPUB books and keep your place across devices.',
+  'onboarding.serverAddressLabel': 'Kavita server address',
+  'onboarding.newServerAddressLabel': 'New Kavita server address',
+  'onboarding.allowHttp':
+    'Allow plain HTTP. Anyone on this network may be able to observe your reading traffic and auth key.',
+  'onboarding.useSavedAddress': 'Use saved address',
+  'onboarding.changeServerAddress': 'Change server address',
+  'onboarding.changeAddressNote':
+    'Use this only when the new address reaches the same Kavita server and libraries.',
+  'onboarding.authKeyLabel': 'Auth key',
+  'onboarding.showKey': 'Show key',
+  'onboarding.hideKey': 'Hide key',
+  'onboarding.authKeyHelp':
+    'Create this in Kavita for a dedicated non-administrator account with access only to the book or light novel libraries you want on this device.',
+  'onboarding.libraryNameLabel': 'Library name',
+  'onboarding.optional': 'Optional',
+  'onboarding.testingConnection': 'Testing connection…',
+  'onboarding.connectButton': 'Connect to Kavita',
+  'onboarding.reconnectButton': 'Reconnect to Kavita',
+  'onboarding.gettingStartedTitle': 'Getting started',
+  'onboarding.step1Lead': '1. Connect.',
+  'onboarding.step1Body': 'Turnleaf checks the address and key before saving them.',
+  'onboarding.step2Lead': '2. Download.',
+  'onboarding.step2Body': "Use a book's download action to keep an EPUB available offline.",
+  'onboarding.step3Lead': '3. Resume.',
+  'onboarding.step3Body':
+    'Your reading position is saved locally and can sync when Kavita is reachable.',
+  'onboarding.error.acceptHttp': 'Confirm that you accept an unencrypted HTTP connection.',
+  'onboarding.error.missingAuthKey': 'Enter a Kavita auth key.',
+  'onboarding.error.noBookLibraries':
+    'This account has no book or light novel libraries. Other media types are not supported.',
+  'onboarding.error.reconnectSaveFailed':
+    'The new address tested successfully, but local setup could not be saved. The saved connection and auth key were left in place; retry reconnect.',
+  'onboarding.error.reconnectCleanupFailed':
+    'The new address tested successfully, but local setup could not be saved and the new auth key could not be cleaned up. The saved connection was left in place; retry reconnect.',
+  'onboarding.error.setupSaveFailed':
+    'The connection worked, but local setup could not be saved. No auth key was retained; try again.',
+  'onboarding.error.setupCleanupFailed':
+    'The connection worked, but local setup could not be saved and the auth key could not be cleaned up. Retry setup or remove the server from settings.',
+  'onboarding.error.setupFailed': 'Turnleaf could not complete setup.',
+
+  // Diagnostics panel
+  'diagnostics.title': 'Diagnostics',
+  'diagnostics.compactTitle': 'Diagnostics ({count})',
+  'diagnostics.compactNote': 'Excludes server address, auth key, and book titles.',
+  'diagnostics.description':
+    'Copy or download recent startup, connection, and book download details. The log includes API routes, HTTP statuses, and failure categories, and stays in app-private storage until you clear it. Review it before sharing.',
+  'diagnostics.copy': 'Copy diagnostics',
+  'diagnostics.download': 'Download log',
+  'diagnostics.view': 'View diagnostics',
+  'diagnostics.hide': 'Hide diagnostics',
+  'diagnostics.clear': 'Clear diagnostics',
+  'diagnostics.manualCopyHint':
+    'If copy or download is unavailable, select all text below, then copy it manually.',
+  'diagnostics.logAriaLabel': 'Turnleaf diagnostics log',
+  'diagnostics.selectAll': 'Select all text',
+  'diagnostics.copied': 'Diagnostics copied. Review them before sharing.',
+  'diagnostics.copyUnavailable':
+    'Copy is unavailable here. Open the log below to select and copy it, or download it.',
+  'diagnostics.savedToDocuments': 'Saved to Documents as {filename}. Review it before sharing.',
+  'diagnostics.downloadReviewHint':
+    'Review the log before sharing. If the file did not download, select and copy it below.',
+  'diagnostics.downloadUnavailable':
+    'Download is unavailable here. Select all text below to copy the log manually.',
+  'diagnostics.cleared': 'Diagnostics cleared.',
+
+  // Library header, search, filters & views
+  'library.skipToBooks': 'Skip to library books',
+  'library.openingReader': 'Opening reader…',
+  'library.readerLoadError': 'Turnleaf could not load the reader. Reload the app to try again.',
+  'library.backToLibrary': 'Back to library',
+  'library.refreshing': 'Refreshing library',
+  'library.booksCount': '{visible} of {total} books',
+  'library.booksCountSentence': '{visible} of {total} books.',
+  'library.openSettingsAriaLabel': 'Open settings',
+  'library.settingsTitle': 'Settings',
+  'library.refreshLibraryAriaLabel': 'Refresh library',
+  'library.refreshTitle': 'Refresh',
+  'library.continueReading': 'Continue reading',
+  'library.unknownAuthor': 'Unknown author',
+  'library.complete': 'complete',
+  'library.completeRemovedFromServer': 'complete, removed from server',
+  'library.searchLabel': 'Search your library',
+  'library.searchPlaceholder': 'Search books or authors',
+  'library.clearSearch': 'Clear search',
+  'library.filtersAriaLabel': 'Library filters',
+  'library.downloadedShort': 'Downloaded',
+  'library.downloadedOnly': 'Downloaded Only',
+  'library.hideDoneShort': 'Hide done',
+  'library.hideCompleted': 'Hide completed',
+  'library.showFilters': 'Show library filters',
+  'library.hideFilters': 'Hide library filters',
+  'library.moreFiltersTooltip': 'More filters and sorting',
+  'library.clearFiltersAriaLabel': 'Clear library filters',
+  'library.clearFiltersTooltip': 'Clear filters',
+  'library.moreFiltersTitle': 'More filters',
+  'library.filtersActive': 'Filters active',
+  'library.sortOrder': 'Sort order',
+  'library.sortTitle': 'Title',
+  'library.sortAuthor': 'Author',
+  'library.sortRecent': 'Recently read',
+  'library.author': 'Author',
+  'library.allAuthors': 'All authors',
+  'library.series': 'Series',
+  'library.allSeries': 'All series',
+  'library.viewAriaLabel': 'Library view',
+  'library.viewGrid': 'Grid',
+  'library.viewList': 'List',
+  'library.booksSectionAriaLabel': 'Books',
+  'library.removedFromServer': 'Removed from server',
+  'library.readingProgressFor': 'Reading progress for {title}',
+  'library.percentComplete': '{percent}% complete',
+  'library.moreActions': 'More actions',
+
+  // Library states & banners
+  'library.openingSavedLibrary': 'Opening your saved library...',
+  'library.noEpubBooks': 'No EPUB books found.',
+  'library.refreshingButton': 'Refreshing…',
+  'library.refreshLibraryButton': 'Refresh library',
+  'library.noBooksMatch': 'No books match your search.',
+  'library.clearSearchAndFilters': 'Clear search and filters',
+  'library.openingDownloadedBook': 'Opening downloaded book…',
+  'library.openOffline': 'Open offline',
+  'library.downloadProgressFallback': 'Download progress for book',
+  'library.cleaningUp': 'Cleaning up…',
+  'library.retryCleanup': 'Retry cleanup',
+  'library.retryDownload': 'Retry download',
+  'library.syncFailedOne': '{count} reading progress update failed and remain queued.',
+  'library.syncFailedOther': '{count} reading progress updates failed and remain queued.',
+  'library.syncPendingOne': '{count} reading progress update waiting to sync.',
+  'library.syncPendingOther': '{count} reading progress updates waiting to sync.',
+  'library.lastError': 'Last error: {error}',
+  'library.retrying': 'Retrying...',
+  'library.retrySync': 'Retry sync',
+
+  // Library status & error messages
+  'library.msg.offlineShowingSaved': 'No network connection. Showing your saved library.',
+  'library.msg.offlineConnectToLoad':
+    'No network connection. Connect to Kavita to load your library.',
+  'library.msg.showingSaved': 'Showing your saved library.',
+  'library.msg.noSavedBooksYet': 'No saved books are available yet.',
+  'library.msg.syncOffline': 'Offline. Reading progress will retry when Kavita is available.',
+  'library.msg.progressSynced': 'Reading progress synced.',
+  'library.msg.syncAuthRejected':
+    'Kavita rejected the saved auth key. Update it in Settings to sync reading progress.',
+  'library.msg.syncWaiting':
+    'Some reading progress is waiting to sync. Retry when Kavita is available.',
+  'library.msg.bookReadyOffline': '{title} is ready offline.',
+  'library.msg.refreshedCanRetry': 'Library state refreshed. You can retry the download.',
+  'library.msg.incompleteDetails':
+    'Kavita returned some incomplete details. Available books were updated and previously saved entries were kept. Open Settings to copy diagnostics if books are missing.',
+  'library.msg.refreshAuthRejected':
+    'Kavita rejected the saved auth key. Update it in Settings. {savedBooks}',
+  'library.msg.refreshInvalidResponse': '{message} Open Settings to copy diagnostics. {savedBooks}',
+  'library.msg.refreshFailed': 'The Kavita library could not be refreshed. {savedBooks}',
+  'library.msg.downloadBusy':
+    'A book is already downloading or being cleaned up. Try again when it finishes.',
+  'library.msg.downloadingBook': 'Downloading {title}...',
+  'library.msg.downloadAuthRejected':
+    'Kavita rejected authentication for this download. Check your API key.',
+  'library.msg.downloadDenied':
+    'Kavita denied the download. Check your account’s download permissions.',
+  'library.msg.downloadHttpStatus': 'Kavita returned HTTP {status} during the download.',
+  'library.msg.downloadConnectionFailed':
+    'Turnleaf could not connect to Kavita to download this book.',
+  'library.msg.downloadTransferFailed': 'The file transfer failed.',
+  'library.msg.downloadSaveFailed': 'Turnleaf could not save the book on this device.',
+  'library.msg.downloadCleanupFailed':
+    'Turnleaf could not save the book or remove its local file. Retry cleanup.',
+  'library.msg.downloadStatusUnconfirmed':
+    'The download finished, but its saved status could not be checked. Refresh before retrying.',
+  'library.msg.openSettingsForDiagnostics': 'Open Settings to copy diagnostics.',
+  'library.msg.removingLeftover': 'Removing the leftover local file…',
+  'library.msg.leftoverRemoved': 'The leftover local file was removed. You can retry the download.',
+  'library.msg.leftoverRemoveFailed':
+    'Turnleaf still could not remove the local file. Try cleanup again later.',
+  'library.msg.removeBusy':
+    'Wait for the current download or cleanup to finish before removing a book.',
+  'library.msg.storageError': 'storage error',
+  'library.msg.removeStatusFailed':
+    "{title}'s file was removed, but Turnleaf could not update its saved status. Try removing it again.",
+  'library.msg.removeFailed': 'Could not remove {title}: {detail}',
+  'library.msg.openBusy': 'Wait for the current cleanup to finish before opening a book.',
+  'library.msg.openReadFailed':
+    'Turnleaf could not read the downloaded book. The file was kept. Try opening it again.',
+  'library.msg.openProgressFailed':
+    'Turnleaf could not load the saved reading position. Try opening the book again.',
+  'library.msg.downloadedFileMissing': 'The downloaded file is missing. Download it again.',
+  'library.msg.savedPositionChangedReopen':
+    'The saved reading position changed. Open the book again.',
+  'library.msg.saveRemotePositionFailed':
+    'Turnleaf could not save the Kavita reading position. Open the book again.',
+  'library.msg.bookUnavailableFromKavita': 'This book is not available from Kavita right now.',
+  'library.msg.couldNotDownloadBook': 'Turnleaf could not download this book.',
+  'library.msg.kavitaUnavailableSavedHere':
+    'Kavita is unavailable. Your reading position is saved here.',
+  'library.msg.progressWaitingToUpload':
+    'Reading progress is saved here and still waiting to upload.',
+  'library.msg.newerPositionSavedHere': 'A newer position is saved here. Sync again to upload it.',
+  'library.msg.savedPositionChangedResync':
+    'The saved reading position changed. Sync again to retry.',
+  'library.msg.markedAsRead': '{title} marked as read.',
+  'library.msg.removeAllConfirmOne': 'Remove {count} downloaded book from this device?',
+  'library.msg.removeAllConfirmOther': 'Remove {count} downloaded books from this device?',
+  'library.msg.removedAllOne': 'Removed {count} downloaded book. Kavita was not changed.',
+  'library.msg.removedAllOther': 'Removed {count} downloaded books. Kavita was not changed.',
+  'library.msg.noDownloadsToRemove': 'No downloaded books to remove.',
+  'library.msg.removedPartialOne':
+    '{succeeded} download removed; {failed} could not be removed ({names}). Try again.',
+  'library.msg.removedPartialOther':
+    '{succeeded} downloads removed; {failed} could not be removed ({names}). Try again.',
+  'library.msg.removeAllStatusFailed':
+    'Downloaded files were removed, but Turnleaf could not update saved download status. Try removing downloads again.',
+  'library.msg.coverCacheCleared': 'Cover cache cleared.',
+  'library.msg.apiKeyUpdated': 'API key updated.',
+  'library.msg.serverRemoved': 'Server removed. Add it again to browse the library.',
+
+  // Book actions modal
+  'bookActions.eyebrow': 'Book actions',
+  'bookActions.closeAriaLabel': 'Close book actions',
+  'bookActions.removedWarning':
+    'Removed from server. Removing this download deletes your saved copy, and it cannot be downloaded again from Kavita.',
+  'bookActions.openBook': 'Open book',
+  'bookActions.downloadAndOpen': 'Download and open',
+  'bookActions.downloadForOffline': 'Download for offline',
+  'bookActions.syncFurthestRead': 'Sync furthest read',
+  'bookActions.markAsRead': 'Mark as read',
+  'bookActions.removeDownload': 'Remove download',
+
+  // Sync conflict modal
+  'conflict.title': 'Choose where to continue',
+  'conflict.descriptionPrefix': 'This device and Kavita have different reading positions for ',
+  'conflict.descriptionSuffix': '.',
+  'conflict.thisDevice': 'This device',
+  'conflict.kavita': 'Kavita',
+  'conflict.pageOf': 'Page {page} of {total}',
+  'conflict.page': 'Page {page}',
+  'conflict.continueLocal': 'Continue from this device',
+  'conflict.continueKavita': 'Continue from Kavita',
+  'conflict.savingChoice': 'Saving choice…',
+  'conflict.localChanged':
+    'The local reading position changed. Close and reopen this book to choose again.',
+  'conflict.confirmFailed':
+    'Turnleaf could not confirm that choice. Reopen the book to check its saved position.',
+
+  // Settings modal
+  'settings.title': 'Settings',
+  'settings.closeAriaLabel': 'Close settings',
+  'settings.appearanceTitle': 'Application appearance',
+  'settings.appearanceDescription':
+    'Choose the colors and theme that make reading comfortable. Changes apply immediately.',
+  'settings.themePalette': 'Theme palette',
+  'settings.useThemeAriaLabel': 'Use {theme} theme',
+  'settings.themeLoadError': 'The theme could not load. Try again.',
+  'settings.languageTitle': 'Language',
+  'settings.languageDescription':
+    'Choose the interface language. Missing translations fall back to English.',
+  'settings.languageSystemDefault': 'System default',
+  'settings.syncSectionTitle': 'Sync',
+  'settings.syncDescription':
+    'Turnleaf always saves your latest position on this device. Auto-sync furthest read also lets a newer local position replace an older Kavita position when progress is uploaded.',
+  'settings.autoSyncFurthest': 'Auto-sync furthest read',
+  'settings.connectionTitle': 'Connection',
+  'settings.connectionDescription':
+    'Update the server address or replace the key used to access this library.',
+  'settings.serverLabel': 'Server',
+  'settings.addressLabel': 'Address',
+  'settings.changeServerAddress': 'Change server address',
+  'settings.plainHttpWarning':
+    'Plain HTTP is enabled. Anyone on this network may be able to observe your reading traffic and Kavita auth key. HTTPS is strongly recommended.',
+  'settings.replaceApiKey': 'Replace API key',
+  'settings.replaceApiKeyPlaceholder': 'Enter a new Kavita key',
+  'settings.testing': 'Testing...',
+  'settings.newKeyHelp': 'The new key is tested before it is saved.',
+  'settings.error.enterNewKey': 'Enter a new Kavita auth key.',
+  'settings.error.noBookLibraries':
+    'This account has no book or light novel libraries. Only EPUB books are supported.',
+  'settings.error.updateApiKeyFailed': 'Turnleaf could not update the API key.',
+  'settings.deleteServer': 'Delete server',
+  'settings.storageTitle': 'Storage and maintenance',
+  'settings.storageDescription':
+    'Downloads and reading progress stay on this device. Clearing covers is safe; removing downloads deletes local EPUB files but does not change Kavita.',
+  'settings.clearCoverCache': 'Clear cover cache',
+  'settings.removeAllDownloads': 'Remove all downloaded books',
+  'settings.downloadedStorage': 'Downloaded storage',
+  'settings.deleteServerConfirmTitle': 'Delete this server?',
+  'settings.deleteServerConfirmBody':
+    'This removes the server connection, downloaded books, cached covers, and local progress from this device.',
+  'settings.deleting': 'Deleting...',
+  'settings.deleteNow': 'Delete now',
+  'settings.error.deleteServerBusy':
+    'Wait for the current download or cleanup to finish before deleting the server.',
+  'settings.error.deleteServerCleanupFailedOne':
+    'Could not remove {count} local download. Retry cleanup before deleting this server.',
+  'settings.error.deleteServerCleanupFailedOther':
+    'Could not remove {count} local downloads. Retry cleanup before deleting this server.',
+  'settings.error.deleteServerPartial':
+    'The auth key was removed, but the local server configuration could not be cleared. Retry Delete server to finish cleanup.',
+  'settings.error.deleteServerDetail':
+    'Could not remove the server safely: {detail} The connection was left in place; retry Delete server.',
+  'settings.error.deleteServerGeneric':
+    'Could not remove the server safely. The connection was left in place; retry Delete server.',
+
+  // Reader shell, toolbar & navigation
+  'reader.openingBook': 'Opening book...',
+  'reader.documentTitlePage': 'page {page}',
+  'reader.selectedTextAriaLabel': 'Selected text',
+  'reader.highlight': 'Highlight',
+  'reader.addNote': 'Add note',
+  'reader.copyText': 'Copy text',
+  'reader.liveLocation': '{section}, page {page} of {total}, {progress} complete.',
+  'reader.keyboardHelp':
+    'Use Left or Page Up for the previous page. Use Right, Page Down, or Space for the next page. Press Escape to close an open reader panel or clear selected text.',
+  'reader.pageNavigationAriaLabel': 'Page navigation',
+  'reader.previousPage': 'Previous page',
+  'reader.nextPage': 'Next page',
+  'reader.showControls': 'Show reading controls',
+  'reader.hideControls': 'Hide reading controls',
+  'reader.returnToLinkAriaLabel': 'Return to the location before this link',
+  'reader.returnToLink': 'Return to link',
+  'reader.bookProgressAriaLabel': 'Book reading progress',
+  'reader.toolbar.backAriaLabel': 'Back to library',
+  'reader.toolbar.contents': 'Contents',
+  'reader.toolbar.textAriaLabel': 'Text, reading appearance',
+  'reader.toolbar.textTitle': 'Reading appearance',
+  'reader.toolbar.text': 'Text',
+  'reader.toolbar.marksAriaLabel': 'Marks, bookmarks and history',
+  'reader.toolbar.marksTitle': 'Open bookmarks and history',
+  'reader.toolbar.marks': 'Marks',
+  'reader.toolbar.notesAriaLabel': 'Notes: highlights and annotations',
+  'reader.toolbar.notesTitle': 'Open highlights and notes',
+  'reader.toolbar.notes': 'Notes',
+  'reader.toolbar.searchTitle': 'Search this book',
+  'reader.toolbar.search': 'Search',
+  'reader.toolbar.syncTitle': 'Sync latest reading position',
+  'reader.toolbar.sync': 'Sync',
+  'reader.closePanelAriaLabel': 'Close reader panel',
+  'reader.showReadingDetails': 'Show reading details',
+  'reader.hideReadingDetails': 'Hide reading details',
+  'reader.showReadingDetailsAriaLabel': 'Show reading details, {progress} complete',
+  'reader.hideReadingDetailsAriaLabel': 'Hide reading details, {progress} complete',
+
+  // Reader appearance panel
+  'reader.appearance.title': 'Reading appearance',
+  'reader.appearance.closeAriaLabel': 'Close reading appearance',
+  'reader.appearance.colorModeAriaLabel': 'Reading color mode',
+  'reader.appearance.font': 'Font',
+  'reader.appearance.fontBook': 'Book serif',
+  'reader.appearance.fontSans': 'Modern sans',
+  'reader.appearance.fontAccessible': 'Accessible',
+  'reader.appearance.textSize': 'Text size',
+  'reader.appearance.pixels': '{value} pixels',
+  'reader.appearance.lineHeight': 'Line height',
+  'reader.appearance.pageMargins': 'Page margins',
+  'reader.appearance.bottomMargin': 'Bottom margin',
+  'reader.appearance.paragraphSpacing': 'Paragraph spacing',
+  'reader.appearance.em': '{value} em',
+  'reader.appearance.alignment': 'Alignment',
+  'reader.appearance.alignmentNatural': 'Natural',
+  'reader.appearance.alignmentJustified': 'Justified',
+  'reader.appearance.publisherStyles': 'Respect publisher formatting',
+  'reader.appearance.hyphenation': 'Hyphenation',
+  'reader.appearance.progressBar': 'Progress bar',
+  'reader.appearance.keepAwake': 'Keep screen on while reading',
+  'reader.appearance.volumeButtons': 'Turn pages with volume buttons',
+
+  // Reader contents (TOC) panel
+  'reader.toc.title': 'Contents',
+  'reader.toc.closeAriaLabel': 'Close table of contents',
+  'reader.toc.empty': 'This EPUB does not include a table of contents.',
+
+  // Reader search panel
+  'reader.search.title': 'Search this book',
+  'reader.search.closeAriaLabel': 'Close book search',
+  'reader.search.placeholder': 'Find a word or phrase',
+  'reader.search.searching': 'Searching…',
+  'reader.search.submit': 'Search',
+  'reader.search.noMatches': 'No matches found.',
+  'reader.search.matchesOne': '{count} match shown.',
+  'reader.search.matchesOther': '{count} matches shown.',
+  'reader.search.resultsAriaLabel': 'Search results',
+  'reader.search.stillOpening': 'The reader is still opening.',
+  'reader.search.failed': 'Search could not be completed.',
+  'reader.search.resultUnavailable':
+    'This search result is no longer available in the current EPUB.',
+
+  // Reader bookmarks & history panel
+  'reader.bookmarks.title': 'Bookmarks and history',
+  'reader.bookmarks.closeAriaLabel': 'Close bookmarks and history',
+  'reader.bookmarks.description':
+    'Saved on this device with EPUB locations. They are not sent to Kavita.',
+  'reader.bookmarks.addCurrent': 'Bookmark this page',
+  'reader.bookmarks.removeCurrent': 'Remove bookmark at this page',
+  'reader.bookmarks.listTitle': 'Bookmarks',
+  'reader.bookmarks.empty': 'No bookmarks yet.',
+  'reader.bookmarks.nameAriaLabel': 'Bookmark name',
+  'reader.bookmarks.renameAriaLabel': 'Rename {label}',
+  'reader.bookmarks.deleteAriaLabel': 'Delete {label}',
+  'reader.bookmarks.limitReached':
+    'You can save up to {max} bookmarks per book. Delete a bookmark to add another.',
+  'reader.bookmarks.recentTitle': 'Recent locations',
+  'reader.bookmarks.recentEmpty': 'Recent page turns will appear here.',
+
+  // Reader highlights & notes panel
+  'reader.annotations.title': 'Highlights and notes',
+  'reader.annotations.closeAriaLabel': 'Close highlights and notes',
+  'reader.annotations.description':
+    'Saved on this device. Choose a passage on this page or select text in the book to add a highlight and an optional note.',
+  'reader.annotations.noteOptional': 'Note (optional)',
+  'reader.annotations.note': 'Note',
+  'reader.annotations.saveHighlight': 'Save highlight',
+  'reader.annotations.passageOnPage': 'Passage on this page',
+  'reader.annotations.passageOption': 'Passage {index}: {preview}',
+  'reader.annotations.savedTitle': 'Saved highlights',
+  'reader.annotations.exportMarkdown': 'Export Markdown',
+  'reader.annotations.copyMarkdown': 'Copy Markdown',
+  'reader.annotations.exportedMarkdown': 'Exported Markdown',
+  'reader.annotations.empty': 'No highlights yet.',
+  'reader.annotations.editNote': 'Edit note',
+  'reader.annotations.editNoteAriaLabel': 'Edit note for {excerpt}',
+  'reader.annotations.deleteHighlightAriaLabel': 'Delete highlight {excerpt}',
+  'reader.annotations.highlightSaved': 'Highlight saved.',
+  'reader.annotations.highlightAndNoteSaved': 'Highlight and note saved.',
+  'reader.annotations.limitReached':
+    'You can save up to {max} highlights per book. Delete a highlight to add another.',
+  'reader.annotations.selectionCopied': 'Selected text copied.',
+  'reader.annotations.selectionCopyFailed': 'Turnleaf could not copy the selection.',
+  'reader.annotations.markdownCopied': 'Markdown copied.',
+  'reader.annotations.savedToDocuments': 'Saved to Documents as {filename}.',
+  'reader.annotations.copyFallback': 'Copy the Markdown from the field below.',
+
+  // Reader sync & errors
+  'reader.sync.confirmTitle': 'Move to Kavita’s latest position?',
+  'reader.sync.confirmDescription':
+    'Kavita has a different reading position saved. Move this reader there?',
+  'reader.sync.stayHere': 'Stay here',
+  'reader.sync.goToLatest': 'Go to latest position',
+  'reader.sync.synced': 'Reading progress synced.',
+  'reader.sync.failed': 'Reading progress could not sync.',
+  'reader.sync.latestOpenFailed': 'Kavita’s latest reading position could not be opened.',
+  'reader.error.unableToOpen': 'Unable to open book',
+  'reader.error.readerProblem': 'Reader problem',
+  'reader.error.epubOpenFailed':
+    'This EPUB could not be opened. The download may be incomplete or corrupted.',
+  'reader.error.epubRetryFailed': 'The EPUB could not be opened after retrying the download.',
+  'reader.error.retryingDownload': 'Retrying download…',
+  'reader.error.retryDownload': 'Retry download',
+  'reader.error.savedLocationUnavailable':
+    'This saved location is no longer available in the current EPUB.',
+  'reader.error.linkLocationUnavailable':
+    'The location before this link is no longer available in the current EPUB.',
+  'reader.error.pageDisplayFailed': 'This page could not be displayed. Try reopening the book.',
+
+  // Book accessibility labels
+  'bookLabels.byAuthor': 'by {author}',
+  'bookLabels.removedFromServer': 'removed from server',
+  'bookLabels.downloadProgressFor': 'Download progress for {title}',
+  'bookLabels.downloadInProgress': 'Download in progress',
+  'bookLabels.percentDownloaded': '{percent}% downloaded',
+  'bookLabels.openBook': 'Open {title}',
+  'bookLabels.downloadedForOffline': 'downloaded for offline reading',
+  'bookLabels.percentComplete': '{percent}% complete',
+  'bookLabels.bookActionsFor': 'Book actions for {title}',
+} as const satisfies Record<string, string>;
+
+export type MessageKey = keyof typeof en;
+export type Messages = Record<MessageKey, string>;
+export type PartialMessages = Partial<Messages>;
