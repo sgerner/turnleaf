@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setLocalePreference } from '../i18n/index.svelte';
 
 const runtime = vi.hoisted(() => ({
   native: true,
@@ -99,6 +100,10 @@ describe('native and web annotation Markdown export', () => {
     expect(navigator.clipboard.writeText).toHaveBeenCalledExactlyOnceWith(sampleMarkdown);
   });
 
+  afterEach(() => {
+    setLocalePreference('system');
+  });
+
   it('triggers a Blob download when running in a browser', async () => {
     runtime.native = false;
     const createObjectURL = vi.fn(() => 'blob:notes');
@@ -115,5 +120,25 @@ describe('native and web annotation Markdown export', () => {
     expect(createObjectURL).toHaveBeenCalledOnce();
     expect(clickSpy).toHaveBeenCalledOnce();
     clickSpy.mockRestore();
+  });
+
+  it('localizes native export titles and status messages for zh-Hans', async () => {
+    setLocalePreference('zh-Hans');
+    vi.mocked(NoteExport.exportMarkdown).mockResolvedValueOnce({
+      status: 'saved',
+      filename: 'Sample-Book-notes-1000.md',
+    });
+
+    await expect(
+      exportAnnotationsMarkdown('Sample Book', sampleMarkdown, 'save', 1000),
+    ).resolves.toEqual({
+      message: '已将笔记保存为 Sample-Book-notes-1000.md。',
+      fallback: '',
+    });
+    expect(NoteExport.exportMarkdown).toHaveBeenCalledExactlyOnceWith({
+      filename: 'Sample-Book-notes-1000.md',
+      title: '《Sample Book》的笔记',
+      markdown: sampleMarkdown,
+    });
   });
 });

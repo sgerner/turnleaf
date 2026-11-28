@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import { t } from '../i18n/index.svelte';
 
 export interface NoteExportOptions {
   filename: string;
@@ -70,40 +71,44 @@ export async function exportAnnotationsMarkdown(
   try {
     if (mode === 'copy') {
       await navigator.clipboard.writeText(markdown);
-      return { message: 'Markdown copied.', fallback: '' };
+      return { message: t('reader.annotations.markdownCopied'), fallback: '' };
     }
     if (Capacitor.isNativePlatform()) {
       const filename = `${name}-notes-${now}.md`;
+      const shareTitle = t('reader.annotations.notesForTitle', { title });
       const result =
         mode === 'share'
-          ? await NoteExport.shareMarkdown({ filename, title: `Notes for ${title}`, markdown })
-          : await NoteExport.exportMarkdown({ filename, title: `Notes for ${title}`, markdown });
+          ? await NoteExport.shareMarkdown({ filename, title: shareTitle, markdown })
+          : await NoteExport.exportMarkdown({ filename, title: shareTitle, markdown });
       if (result.status === 'canceled') {
         return {
-          message: 'Export canceled. Copy the Markdown from the field below.',
+          message: t('reader.annotations.exportCanceled'),
           fallback: markdown,
         };
       }
       const savedName = result.filename || filename;
       return {
         message:
-          result.status === 'shared' ? `Shared ${savedName}.` : `Saved notes as ${savedName}.`,
+          result.status === 'shared'
+            ? t('reader.annotations.sharedAs', { filename: savedName })
+            : t('reader.annotations.savedNotesAs', { filename: savedName }),
         fallback: '',
       };
     }
+    const filename = `${name}-notes.md`;
     const blob = new Blob([markdown], { type: 'text/markdown' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `${name}-notes.md`;
+    link.download = filename;
     document.body.append(link);
     link.click();
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
-    return { message: `Exported ${name}-notes.md.`, fallback: '' };
+    return { message: t('reader.annotations.exportedAs', { filename }), fallback: '' };
   } catch {
     return {
-      message: 'Copy the Markdown from the field below.',
+      message: t('reader.annotations.copyFallback'),
       fallback: markdown,
     };
   }
