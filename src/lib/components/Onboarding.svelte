@@ -6,6 +6,7 @@
   import { normalizeServerUrl, ServerUrlError } from '../kavita/url';
   import { removeApiKey, saveApiKey, syncLoadedCredential } from '../native/credentials';
   import { getDiagnosticCount, recordDiagnostic, subscribeDiagnostics } from '../diagnostics/log';
+  import { t } from '../i18n/index.svelte';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
   import TurnleafLogo from './TurnleafLogo.svelte';
 
@@ -27,7 +28,7 @@
 
   let serverUrl = $state(untrack(() => (editAddress ? (savedServer?.baseUrl ?? '') : '')));
   let changeServerAddress = $state(untrack(() => editAddress));
-  let displayName = $state('Books');
+  let displayName = $state(t('onboarding.defaultLibraryName'));
   let apiKey = $state('');
   let allowHttp = $state(false);
   let busy = $state(false);
@@ -102,7 +103,7 @@
           endpoint: 'local/setup',
           detail: 'insecure-http-blocked',
         });
-        throw new Error('Confirm that you accept an unencrypted HTTP connection.');
+        throw new Error(t('onboarding.error.acceptHttp'));
       }
       const key = apiKey.trim();
       if (!key) {
@@ -112,7 +113,7 @@
           endpoint: 'local/setup',
           detail: 'missing-auth-key',
         });
-        throw new Error('Enter a Kavita auth key.');
+        throw new Error(t('onboarding.error.missingAuthKey'));
       }
 
       const result = await new KavitaClient(normalized.baseUrl, key).testConnection();
@@ -122,9 +123,7 @@
           endpoint: '/api/Library/libraries',
           detail: 'no-book-libraries',
         });
-        throw new Error(
-          'This account has no book or light novel libraries. Other media types are not supported.',
-        );
+        throw new Error(t('onboarding.error.noBookLibraries'));
       }
 
       if (savedServer) {
@@ -139,10 +138,8 @@
             lastConnectedAt: new Date().toISOString(),
           };
           await saveConnection(connectedServer, key, {
-            saveFailed:
-              'The new address tested successfully, but local setup could not be saved. The saved connection and auth key were left in place; retry reconnect.',
-            cleanupFailed:
-              'The new address tested successfully, but local setup could not be saved and the new auth key could not be cleaned up. The saved connection was left in place; retry reconnect.',
+            saveFailed: t('onboarding.error.reconnectSaveFailed'),
+            cleanupFailed: t('onboarding.error.reconnectCleanupFailed'),
           });
           await removeApiKey(savedServer.credentialRef).catch(() => {});
         } else {
@@ -171,10 +168,9 @@
               endpoint: 'local/database',
               detail: 'server-save-failed',
             });
-            throw new Error(
-              'The auth key worked, but local server details could not be updated. Retry reconnect.',
-              { cause: storageError },
-            );
+            throw new Error(t('onboarding.error.reconnectMetadataSaveFailed'), {
+              cause: storageError,
+            });
           }
         }
         apiKey = '';
@@ -187,7 +183,7 @@
       const credentialRef = `server_${id}_api_key`;
       const server: ServerConfig = {
         id,
-        displayName: displayName.trim() || 'Books',
+        displayName: displayName.trim() || t('onboarding.defaultLibraryName'),
         baseUrl: normalized.baseUrl,
         credentialRef,
         kavitaVersion: result.version,
@@ -195,10 +191,8 @@
       };
 
       await saveConnection(server, key, {
-        saveFailed:
-          'The connection worked, but local setup could not be saved. No auth key was retained; try again.',
-        cleanupFailed:
-          'The connection worked, but local setup could not be saved and the auth key could not be cleaned up. Retry setup or remove the server from settings.',
+        saveFailed: t('onboarding.error.setupSaveFailed'),
+        cleanupFailed: t('onboarding.error.setupCleanupFailed'),
       });
       apiKey = '';
       syncLoadedCredential(key, server.credentialRef);
@@ -235,7 +229,7 @@
       ) {
         error = cause.message;
       } else {
-        error = 'Turnleaf could not complete setup.';
+        error = t('onboarding.error.setupFailed');
       }
     } finally {
       unsubscribe();
@@ -253,20 +247,20 @@
       class="mt-6 font-serif text-4xl leading-[1.05] tracking-tight text-surface-950-50 sm:text-5xl lg:mt-10 lg:text-6xl"
     >
       {#if savedServer}
-        Reconnect to Kavita
+        {t('onboarding.titleReconnect')}
       {:else}
-        Your books,<br />quietly at hand.
+        {t('onboarding.titleWelcomeLine1')}<br />{t('onboarding.titleWelcomeLine2')}
       {/if}
     </h1>
     <p class="mt-5 max-w-md text-base leading-relaxed text-surface-900-100 sm:text-lg">
       {#if savedServer}
         {#if changeServerAddress}
-          Enter a new auth key for the server address below to reopen your saved library.
+          {t('onboarding.subtitleReconnectNewAddress')}
         {:else}
-          Enter a new auth key for {savedServer.baseUrl} to reopen your saved library.
+          {t('onboarding.subtitleReconnectSaved', { baseUrl: savedServer.baseUrl })}
         {/if}
       {:else}
-        Connect directly to Kavita. Download EPUB books and keep your place across devices.
+        {t('onboarding.subtitleWelcome')}
       {/if}
     </p>
   </header>
@@ -279,7 +273,9 @@
       {#if !savedServer || changeServerAddress}
         <label class="label">
           <span class="label-text">
-            {savedServer ? 'New Kavita server address' : 'Kavita server address'}
+            {savedServer
+              ? t('onboarding.newServerAddressLabel')
+              : t('onboarding.serverAddressLabel')}
           </span>
           <input
             class="input"
@@ -300,15 +296,12 @@
             transition:fade
           >
             <input class="checkbox mt-0.5" type="checkbox" bind:checked={allowHttp} />
-            <span>
-              Allow plain HTTP. Anyone on this network may be able to observe your reading traffic
-              and auth key.
-            </span>
+            <span>{t('onboarding.allowHttp')}</span>
           </label>
         {/if}
       {:else}
         <div class="label">
-          <span class="label-text">Kavita server address</span>
+          <span class="label-text">{t('onboarding.serverAddressLabel')}</span>
           <span class="text-sm text-surface-700-300">{savedServer.baseUrl}</span>
         </div>
       {/if}
@@ -325,18 +318,20 @@
             invalidField = null;
           }}
         >
-          {changeServerAddress ? 'Use saved address' : 'Change server address'}
+          {changeServerAddress
+            ? t('onboarding.useSavedAddress')
+            : t('onboarding.changeServerAddress')}
         </button>
       {/if}
 
       {#if savedServer && changeServerAddress}
         <p class="text-sm text-surface-700-300">
-          Use this only when the new address reaches the same Kavita server and libraries.
+          {t('onboarding.changeAddressNote')}
         </p>
       {/if}
 
       <div class="label">
-        <label class="label-text" for="kavita-auth-key">Auth key</label>
+        <label class="label-text" for="kavita-auth-key">{t('onboarding.authKeyLabel')}</label>
         <div class="flex gap-2">
           <input
             id="kavita-auth-key"
@@ -354,19 +349,19 @@
             type="button"
             onclick={() => (showKey = !showKey)}
           >
-            {showKey ? 'Hide key' : 'Show key'}
+            {showKey ? t('onboarding.hideKey') : t('onboarding.showKey')}
           </button>
         </div>
         <span class="label-text text-xs text-surface-800-200">
-          Create this in Kavita for a dedicated non-administrator account with access only to the
-          book or light novel libraries you want on this device.
+          {t('onboarding.authKeyHelp')}
         </span>
       </div>
 
       {#if !savedServer}
         <label class="label">
           <span class="label-text">
-            Library name <span class="text-surface-600-400">Optional</span>
+            {t('onboarding.libraryNameLabel')}
+            <span class="text-surface-600-400">{t('onboarding.optional')}</span>
           </span>
           <input class="input" autocomplete="off" bind:value={displayName} />
         </label>
@@ -394,9 +389,11 @@
               d="M12 4V2a10 10 0 0 0-7.07 17.07l1.42-1.42A8 8 0 1 1 12 4Z"
             />
           </svg>
-          <span>Testing connection…</span>
+          <span>{t('onboarding.testingConnection')}</span>
         {:else}
-          <span>{savedServer ? 'Reconnect to Kavita' : 'Connect to Kavita'}</span>
+          <span>
+            {savedServer ? t('onboarding.reconnectButton') : t('onboarding.connectButton')}
+          </span>
           <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
             <path fill="currentColor" d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z" />
           </svg>
@@ -409,23 +406,27 @@
           onclick={onCancel}
           disabled={busy}
         >
-          Cancel
+          {t('common.cancel')}
         </button>
       {/if}
     </form>
 
     <aside class="card preset-tonal-surface p-5" aria-labelledby="getting-started-title">
-      <h2 id="getting-started-title" class="font-serif text-xl">Getting started</h2>
+      <h2 id="getting-started-title" class="font-serif text-xl">
+        {t('onboarding.gettingStartedTitle')}
+      </h2>
       <ol class="mt-3 grid gap-3 text-sm text-surface-800-200">
         <li>
-          <strong>1. Connect.</strong> Turnleaf checks the address and key before saving them.
+          <strong>{t('onboarding.step1Lead')}</strong>
+          {t('onboarding.step1Body')}
         </li>
         <li>
-          <strong>2. Download.</strong> Use a book's download action to keep an EPUB available offline.
+          <strong>{t('onboarding.step2Lead')}</strong>
+          {t('onboarding.step2Body')}
         </li>
         <li>
-          <strong>3. Resume.</strong> Your reading position is saved locally and can sync when Kavita
-          is reachable.
+          <strong>{t('onboarding.step3Lead')}</strong>
+          {t('onboarding.step3Body')}
         </li>
       </ol>
     </aside>
