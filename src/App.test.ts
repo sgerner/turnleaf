@@ -665,6 +665,7 @@ describe('App cold-launch parallel hydration', () => {
     expect(getPreferencesMock).toHaveBeenCalledExactlyOnceWith([
       'uiTheme',
       'uiMode',
+      'uiLocale',
       'syncFurthest',
       'librarySort',
       'libraryAuthor',
