@@ -12,6 +12,14 @@
     type ServerConfig,
   } from '../database/database';
   import { clearDiagnostics } from '../diagnostics/log';
+  import {
+    getLocalePreference,
+    LOCALE_PREFERENCE_KEY,
+    normalizeLocalePreference,
+    setLocalePreference,
+    SUPPORTED_LOCALES,
+    t,
+  } from '../i18n/index.svelte';
   import { KavitaClient } from '../kavita/client';
   import { removeApiKey, saveApiKey } from '../native/credentials';
   import { loadTheme, skeletonThemes, themeSwatches, type SkeletonTheme } from '../themes/themes';
@@ -88,7 +96,7 @@
       if (!loaded) throw new Error('Theme unavailable');
     } catch {
       if (requestId === themeSwitchSequence && !destroyed) {
-        appearanceError = 'The theme could not load. Try again.';
+        appearanceError = t('settings.themeLoadError');
       }
       return;
     }
@@ -103,6 +111,13 @@
     await setPreference('uiMode', next);
   }
 
+  async function updateLocale(event: Event): Promise<void> {
+    const value = (event.currentTarget as HTMLSelectElement).value;
+    const next = normalizeLocalePreference(value);
+    setLocalePreference(next);
+    await setPreference(LOCALE_PREFERENCE_KEY, next);
+  }
+
   async function updateAutoSync(next: boolean): Promise<void> {
     onAutoSyncSelected(next);
     await setPreference('syncFurthest', String(next));
@@ -114,13 +129,11 @@
     replacingApiKey = true;
     try {
       const nextKey = replacementApiKey.trim();
-      if (!nextKey) throw new Error('Enter a new Kavita auth key.');
+      if (!nextKey) throw new Error(t('settings.error.enterNewKey'));
 
       const result = await new KavitaClient(server.baseUrl, nextKey).testConnection();
       if (result.bookLibraries.length === 0) {
-        throw new Error(
-          'This account has no book or light novel libraries. Only EPUB books are supported.',
-        );
+        throw new Error(t('settings.error.noBookLibraries'));
       }
 
       const updatedServer: ServerConfig = {
@@ -134,7 +147,7 @@
       await onApiKeySaved(nextKey);
     } catch (cause) {
       settingsError =
-        cause instanceof Error ? cause.message : 'Turnleaf could not update the API key.';
+        cause instanceof Error ? cause.message : t('settings.error.updateApiKeyFailed');
     } finally {
       replacingApiKey = false;
     }
@@ -156,10 +169,10 @@
       onServerRemoved();
     } catch (cause) {
       settingsError = credentialsRemoved
-        ? 'The auth key was removed, but the local server configuration could not be cleared. Retry Delete server to finish cleanup.'
+        ? t('settings.error.deleteServerPartial')
         : cause instanceof Error
-          ? `Could not remove the server safely: ${cause.message} The connection was left in place; retry Delete server.`
-          : 'Could not remove the server safely. The connection was left in place; retry Delete server.';
+          ? t('settings.error.deleteServerDetail', { detail: cause.message })
+          : t('settings.error.deleteServerGeneric');
     } finally {
       deletingServer = false;
       confirmDeleteServer = false;
@@ -170,12 +183,12 @@
 <DialogShell bind:dialogElement={settingsDialog} labelledBy="library-settings-title" {onClose}>
   {#snippet header()}
     <div class="flex items-center justify-between gap-3">
-      <h2 id="library-settings-title" class="font-serif text-3xl">Settings</h2>
+      <h2 id="library-settings-title" class="font-serif text-3xl">{t('settings.title')}</h2>
       <button
         class="btn btn-sm preset-tonal-surface h-11 w-11 shrink-0 p-0"
         type="button"
         onclick={onClose}
-        aria-label="Close settings"
+        aria-label={t('settings.closeAriaLabel')}
       >
         <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
           <path
@@ -189,10 +202,10 @@
 
   <section class="mt-3" aria-labelledby="library-settings-appearance-title">
     <h3 id="library-settings-appearance-title" class="text-lg font-medium">
-      Application appearance
+      {t('settings.appearanceTitle')}
     </h3>
     <p class="mt-1 text-sm text-surface-700-300">
-      Choose the colors and theme that make reading comfortable. Changes apply immediately.
+      {t('settings.appearanceDescription')}
     </p>
     <div class="mt-3 grid grid-cols-2 gap-2">
       <button
@@ -209,7 +222,7 @@
             d="M6.76 4.84l-1.8-1.79-1.41 1.41 1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91l-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zm-3.21 13.7l1.79 1.8 1.41-1.41-1.8-1.79-1.4 1.4zM20 10.5v2h3v-2h-3zm-8-5c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm-1 16.95h2V19.5h-2v2.95zm-7.45-3.91l1.41 1.41 1.79-1.8-1.41-1.41-1.79 1.8z"
           />
         </svg>
-        Light
+        {t('common.light')}
       </button>
       <button
         class="btn {pendingMode === 'dark'
@@ -225,12 +238,14 @@
             d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.39 5.39 0 0 1-4.4 2.26 5.4 5.4 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z"
           />
         </svg>
-        Dark
+        {t('common.dark')}
       </button>
     </div>
 
-    <p class="mt-6 text-xs uppercase tracking-wider text-surface-700-300">Theme palette</p>
-    <div class="mt-3 flex flex-wrap gap-2" role="group" aria-label="Theme palette">
+    <p class="mt-6 text-xs uppercase tracking-wider text-surface-700-300">
+      {t('settings.themePalette')}
+    </p>
+    <div class="mt-3 flex flex-wrap gap-2" role="group" aria-label={t('settings.themePalette')}>
       {#each skeletonThemes as option (option)}
         {@const swatch = themeSwatches[option]}
         <button
@@ -240,7 +255,7 @@
             : 'preset-tonal-surface'}"
           type="button"
           aria-pressed={pendingTheme === option}
-          aria-label={`Use ${option} theme`}
+          aria-label={t('settings.useThemeAriaLabel', { theme: option })}
           title={option}
           onclick={() => void updateTheme(option)}
         >
@@ -265,21 +280,46 @@
       </div>
     {/if}
 
-    <p class="mt-6 text-xs uppercase tracking-wider text-surface-700-300">Sync</p>
+    <div class="mt-6">
+      <label class="label" for="library-settings-language">
+        <span class="text-xs uppercase tracking-wider text-surface-700-300">
+          {t('settings.languageTitle')}
+        </span>
+        <p class="mt-1 text-sm text-surface-700-300">
+          {t('settings.languageDescription')}
+        </p>
+        <select
+          id="library-settings-language"
+          class="select preset-tonal-surface mt-2"
+          value={getLocalePreference()}
+          onchange={(event) => void updateLocale(event)}
+        >
+          <option value="system">{t('settings.languageSystemDefault')}</option>
+          {#each SUPPORTED_LOCALES as option (option.code)}
+            <option value={option.code}>{option.nativeName}</option>
+          {/each}
+        </select>
+      </label>
+    </div>
+
+    <p class="mt-6 text-xs uppercase tracking-wider text-surface-700-300">
+      {t('settings.syncSectionTitle')}
+    </p>
     <p class="mt-1 text-sm text-surface-700-300">
-      Turnleaf always saves your latest position on this device. Auto-sync furthest read also lets a
-      newer local position replace an older Kavita position when progress is uploaded.
+      {t('settings.syncDescription')}
     </p>
     <div
       class="mt-2 flex min-h-12 items-center justify-between gap-4 rounded-xl preset-tonal-surface px-3 py-3"
     >
-      <span class="min-w-0 flex-1 font-medium text-surface-950-50">Auto-sync furthest read</span>
+      <span class="min-w-0 flex-1 font-medium text-surface-950-50">
+        {t('settings.autoSyncFurthest')}
+      </span>
       <button
         class="switch-button"
         type="button"
         role="switch"
         aria-checked={pendingAutoSync}
-        aria-label="Auto-sync furthest read"
+        aria-label={t('settings.autoSyncFurthest')}
         onclick={() => void updateAutoSync(!pendingAutoSync)}
       >
         <span
@@ -295,17 +335,19 @@
   </section>
 
   <section class="mt-7" aria-labelledby="library-settings-connection-title">
-    <h3 id="library-settings-connection-title" class="text-lg font-medium">Connection</h3>
+    <h3 id="library-settings-connection-title" class="text-lg font-medium">
+      {t('settings.connectionTitle')}
+    </h3>
     <p class="mt-1 text-sm text-surface-700-300">
-      Update the server address or replace the key used to access this library.
+      {t('settings.connectionDescription')}
     </p>
     <dl class="mt-3 space-y-2 text-sm">
       <div class="flex items-center justify-between gap-3">
-        <dt class="text-surface-700-300">Server</dt>
+        <dt class="text-surface-700-300">{t('settings.serverLabel')}</dt>
         <dd class="truncate text-right">{server.displayName}</dd>
       </div>
       <div class="flex items-center justify-between gap-3">
-        <dt class="text-surface-700-300">Address</dt>
+        <dt class="text-surface-700-300">{t('settings.addressLabel')}</dt>
         <dd class="truncate text-right">{server.baseUrl}</dd>
       </div>
     </dl>
@@ -318,18 +360,17 @@
         deletingServer}
       onclick={onChangeServerAddress}
     >
-      Change server address
+      {t('settings.changeServerAddress')}
     </button>
     {#if insecureServer()}
       <div class="alert preset-tonal-warning mt-4" role="alert">
-        Plain HTTP is enabled. Anyone on this network may be able to observe your reading traffic
-        and Kavita auth key. HTTPS is strongly recommended.
+        {t('settings.plainHttpWarning')}
       </div>
     {/if}
 
     <form class="mt-4 grid gap-3" onsubmit={updateApiKey}>
       <div class="label">
-        <label for="replacement-api-key" class="label-text">Replace API key</label>
+        <label for="replacement-api-key" class="label-text">{t('settings.replaceApiKey')}</label>
         <div class="flex flex-wrap gap-2">
           <input
             id="replacement-api-key"
@@ -338,7 +379,7 @@
             spellcheck="false"
             autocomplete="off"
             bind:value={replacementApiKey}
-            placeholder="Enter a new Kavita key"
+            placeholder={t('settings.replaceApiKeyPlaceholder')}
             aria-invalid={settingsError ? true : undefined}
             aria-describedby={settingsError ? 'settings-key-error' : undefined}
             required
@@ -348,18 +389,18 @@
             type="button"
             onclick={() => (showReplacementKey = !showReplacementKey)}
           >
-            {showReplacementKey ? 'Hide key' : 'Show key'}
+            {showReplacementKey ? t('onboarding.hideKey') : t('onboarding.showKey')}
           </button>
           <button
             class="btn preset-filled-primary-700-300 shrink-0"
             type="submit"
             disabled={replacingApiKey}
           >
-            {replacingApiKey ? 'Testing...' : 'Save'}
+            {replacingApiKey ? t('settings.testing') : t('common.save')}
           </button>
         </div>
         <span class="label-text text-xs text-surface-700-300">
-          The new key is tested before it is saved.
+          {t('settings.newKeyHelp')}
         </span>
       </div>
       <div
@@ -376,16 +417,17 @@
         onclick={() => (confirmDeleteServer = true)}
         disabled={deletingServer}
       >
-        Delete server
+        {t('settings.deleteServer')}
       </button>
     </form>
   </section>
 
   <section class="mt-7" aria-labelledby="library-settings-storage-title">
-    <h3 id="library-settings-storage-title" class="text-lg font-medium">Storage and maintenance</h3>
+    <h3 id="library-settings-storage-title" class="text-lg font-medium">
+      {t('settings.storageTitle')}
+    </h3>
     <p class="mt-1 text-sm text-surface-700-300">
-      Downloads and reading progress stay on this device. Clearing covers is safe; removing
-      downloads deletes local EPUB files but does not change Kavita.
+      {t('settings.storageDescription')}
     </p>
     <div class="mt-3 grid gap-2">
       <button
@@ -393,7 +435,7 @@
         type="button"
         onclick={() => void onClearCache()}
       >
-        Clear cover cache
+        {t('settings.clearCoverCache')}
       </button>
       <button
         class="btn preset-tonal-error"
@@ -401,12 +443,12 @@
         disabled={Boolean(downloadingBookId) || !books.some((book) => book.downloadPath)}
         onclick={() => void onRemoveAllDownloads()}
       >
-        Remove all downloaded books
+        {t('settings.removeAllDownloads')}
       </button>
     </div>
     <dl class="mt-4 text-sm">
       <div class="flex items-center justify-between gap-3">
-        <dt class="text-surface-700-300">Downloaded storage</dt>
+        <dt class="text-surface-700-300">{t('settings.downloadedStorage')}</dt>
         <dd class="tabular-nums">
           {(
             books.reduce((sum, book) => sum + (book.downloadPath ? (book.fileSize ?? 0) : 0), 0) /
@@ -419,10 +461,11 @@
   <DiagnosticsPanel kavitaVersion={server.kavitaVersion} />
   {#if confirmDeleteServer}
     <div class="mt-7 rounded-xl border border-error-500/35 p-4" transition:fade>
-      <p class="text-sm font-medium text-error-700-300">Delete this server?</p>
+      <p class="text-sm font-medium text-error-700-300">
+        {t('settings.deleteServerConfirmTitle')}
+      </p>
       <p class="mt-2 text-sm text-surface-700-300">
-        This removes the server connection, downloaded books, cached covers, and local progress from
-        this device.
+        {t('settings.deleteServerConfirmBody')}
       </p>
       <div class="mt-4 flex gap-2">
         <button
@@ -431,7 +474,7 @@
           onclick={() => void deleteServer()}
           disabled={deletingServer}
         >
-          {deletingServer ? 'Deleting...' : 'Delete now'}
+          {deletingServer ? t('settings.deleting') : t('settings.deleteNow')}
         </button>
         <button
           class="btn preset-tonal-surface"
@@ -439,7 +482,7 @@
           onclick={() => (confirmDeleteServer = false)}
           disabled={deletingServer}
         >
-          Cancel
+          {t('common.cancel')}
         </button>
       </div>
     </div>
