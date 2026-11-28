@@ -1,5 +1,7 @@
 import { saveServer, setPreference, type ServerConfig } from '../database/database';
 import { recordDiagnostic } from '../diagnostics/log';
+import { en } from '../i18n/en';
+import { t } from '../i18n/index.svelte';
 import { removeApiKey, saveApiKey } from '../native/credentials';
 import { KavitaClient, KavitaError } from './client';
 import type { ConnectedServer } from './types';
@@ -13,35 +15,30 @@ export interface SaveConnectionMessages {
 }
 
 export const ADDRESS_ROTATION_MESSAGES: SaveConnectionMessages = {
-  saveFailed:
-    'The new address tested successfully, but local setup could not be saved. The saved connection and auth key were left in place; retry reconnect.',
-  cleanupFailed:
-    'The new address tested successfully, but local setup could not be saved and the new auth key could not be cleaned up. The saved connection was left in place; retry reconnect.',
+  saveFailed: en['onboarding.error.reconnectSaveFailed'],
+  cleanupFailed: en['onboarding.error.reconnectCleanupFailed'],
 };
 
 export const INITIAL_SETUP_MESSAGES: SaveConnectionMessages = {
-  saveFailed:
-    'The connection worked, but local setup could not be saved. No auth key was retained; try again.',
-  cleanupFailed:
-    'The connection worked, but local setup could not be saved and the auth key could not be cleaned up. Retry setup or remove the server from settings.',
+  saveFailed: en['onboarding.error.setupSaveFailed'],
+  cleanupFailed: en['onboarding.error.setupCleanupFailed'],
 };
 
 export const STALE_CREDENTIAL_REFS_PREFERENCE_KEY = 'staleCredentialRefs';
 
-export const STALE_CREDENTIAL_CLEANUP_WARNING =
-  'Server address updated, but the previous auth key could not be removed from this device. Retry cleanup to remove it.';
+export const STALE_CREDENTIAL_CLEANUP_WARNING = en['settings.warning.staleCredentialCleanup'];
 
 export const STALE_CREDENTIAL_PERSIST_FAILED_WARNING =
-  'Server address updated, but the previous auth key could not be removed or recorded for later cleanup. Retry cleanup before closing Turnleaf.';
+  en['settings.warning.staleCredentialPersistFailed'];
 
 export const STALE_CREDENTIAL_RETRY_FAILED_WARNING =
-  'Turnleaf still could not remove the previous auth key from this device. Retry cleanup again later.';
+  en['settings.warning.staleCredentialRetryFailed'];
 
 export const STALE_CREDENTIAL_RETRY_PERSIST_FAILED_WARNING =
-  'Turnleaf still could not remove the previous auth key or save local cleanup status. Retry cleanup before closing Turnleaf.';
+  en['settings.warning.staleCredentialRetryPersistFailed'];
 
 export const STALE_CREDENTIAL_STATUS_PERSIST_FAILED_WARNING =
-  'Previous auth key was removed, but local cleanup status could not be saved. Retry cleanup to clear this warning.';
+  en['settings.warning.staleCredentialStatusPersistFailed'];
 
 export interface RotateServerConnectionResult {
   server: ServerConfig;
@@ -91,17 +88,14 @@ export async function verifyKavitaConnection(
   baseUrl: string,
   key: string,
   signal?: AbortSignal,
+  noBookLibrariesMessage = t('onboarding.error.noBookLibraries'),
 ): Promise<ConnectedServer> {
   let result: ConnectedServer;
   try {
     result = await new KavitaClient(baseUrl, key).testConnection(signal);
   } catch (cause) {
     if (cause instanceof KavitaError && cause.status === 404) {
-      throw new KavitaError(
-        'Kavita API was not found at this address (404). Check the server address or reverse-proxy subpath, or paste your Kavita OPDS URL.',
-        'server',
-        404,
-      );
+      throw new KavitaError(t('onboarding.error.apiNotFound404'), 'server', 404);
     }
     throw cause;
   }
@@ -112,9 +106,7 @@ export async function verifyKavitaConnection(
       endpoint: '/api/Library/libraries',
       detail: 'no-book-libraries',
     });
-    throw new Error(
-      'This account has no book or light novel libraries. Other media types are not supported.',
-    );
+    throw new Error(noBookLibrariesMessage);
   }
   return result;
 }
@@ -202,7 +194,10 @@ export async function rotateServerConnection(
   baseUrl: string,
   key: string,
   version: string | null,
-  messages: SaveConnectionMessages = ADDRESS_ROTATION_MESSAGES,
+  messages: SaveConnectionMessages = {
+    saveFailed: t('onboarding.error.reconnectSaveFailed'),
+    cleanupFailed: t('onboarding.error.reconnectCleanupFailed'),
+  },
   previousStaleCredentialRefs: readonly string[] = [],
 ): Promise<RotateServerConnectionResult> {
   let credentialRef = `server_${savedServer.id}_api_key_${Date.now().toString(36)}`;
@@ -232,10 +227,10 @@ export async function rotateServerConnection(
   let cleanupWarning: string | null = null;
   if (remaining.length > 0) {
     cleanupWarning = persistedState.persisted
-      ? STALE_CREDENTIAL_CLEANUP_WARNING
-      : STALE_CREDENTIAL_PERSIST_FAILED_WARNING;
+      ? t('settings.warning.staleCredentialCleanup')
+      : t('settings.warning.staleCredentialPersistFailed');
   } else if (!persistedState.persisted) {
-    cleanupWarning = STALE_CREDENTIAL_STATUS_PERSIST_FAILED_WARNING;
+    cleanupWarning = t('settings.warning.staleCredentialStatusPersistFailed');
   }
   return {
     server: connectedServer,

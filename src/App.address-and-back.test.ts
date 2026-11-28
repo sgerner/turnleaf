@@ -136,6 +136,7 @@ vi.mock('./lib/downloads/native-download', () => ({
 
 import App from './App.svelte';
 import { clearDiagnostics, exportDiagnostics } from './lib/diagnostics/log';
+import { LOCALE_PREFERENCE_KEY, setLocalePreference } from './lib/i18n/index.svelte';
 
 let target: HTMLDivElement;
 let instance: Record<string, unknown> | null = null;
@@ -268,6 +269,7 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
       instance = null;
     }
     target.remove();
+    setLocalePreference('system');
   });
 
   it('disables native validation and mobile text corrections, parses OPDS pastes, and accepts bare hosts in Onboarding', async () => {
@@ -963,5 +965,59 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
 
     expect(mocks.setPreference).toHaveBeenCalledWith('staleCredentialRefs', '[]');
     expect(mocks.removeServer).toHaveBeenCalledWith('primary');
+  });
+
+  it('localizes inline Settings address editing and 404 route guidance in Simplified Chinese (zh-Hans)', async () => {
+    mocks.getServer.mockResolvedValue({
+      id: 'primary',
+      displayName: 'Books',
+      baseUrl: 'https://old.example.com',
+      credentialRef: 'server_primary_api_key',
+      kavitaVersion: '0.8.4',
+      lastConnectedAt: '2026-01-01T00:00:00.000Z',
+    });
+    mocks.getApiKey.mockResolvedValue('saved-active-key');
+    mocks.getPreferences.mockResolvedValue(new Map([[LOCALE_PREFERENCE_KEY, 'zh-Hans']]));
+
+    instance = mount(App, { target });
+    await settle();
+
+    target.querySelector<HTMLButtonElement>('[aria-label="打开设置"]')!.click();
+    await settle();
+
+    const changeBtn = Array.from(target.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.trim() === '更改服务器地址',
+    )!;
+    expect(changeBtn).toBeTruthy();
+    changeBtn.click();
+    await settle();
+
+    expect(target.textContent).toContain('新的 Kavita 服务器地址');
+    expect(target.textContent).toContain('保存地址');
+
+    setInputValue(
+      target.querySelector<HTMLInputElement>('#settings-server-url')!,
+      'https://missing-route.example.com',
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: false,
+        status: 404,
+        headers: { get: () => null },
+        json: async () => ({}),
+      })) as unknown as typeof fetch,
+    );
+
+    target
+      .querySelector<HTMLInputElement>('#settings-server-url')!
+      .closest('form')!
+      .querySelector<HTMLButtonElement>('button[type="submit"]')!
+      .click();
+    await settle();
+
+    expect(target.querySelector('#settings-address-error')?.textContent).toContain(
+      '在此地址未找到 Kavita API (404)',
+    );
   });
 });
