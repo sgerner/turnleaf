@@ -17,36 +17,36 @@ const EXPECTED_PANELS: readonly ExpectedPanelSpec[] = [
   {
     panelId: 'reader-appearance',
     titleId: 'reader-appearance-title',
-    heading: 'Reading appearance',
-    closeLabel: 'Close reading appearance',
+    heading: "t('reader.appearance.title')",
+    closeLabel: "t('reader.appearance.closeAriaLabel')",
     closeHandler: 'closeSettings',
   },
   {
     panelId: 'reader-contents',
     titleId: 'reader-contents-title',
-    heading: 'Contents',
-    closeLabel: 'Close table of contents',
+    heading: "t('reader.toc.title')",
+    closeLabel: "t('reader.toc.closeAriaLabel')",
     closeHandler: 'closeToc',
   },
   {
     panelId: 'reader-search',
     titleId: 'reader-search-title',
-    heading: 'Search this book',
-    closeLabel: 'Close book search',
+    heading: "t('reader.search.title')",
+    closeLabel: "t('reader.search.closeAriaLabel')",
     closeHandler: 'closeSearch',
   },
   {
     panelId: 'reader-bookmarks',
     titleId: 'reader-bookmarks-title',
-    heading: 'Bookmarks and history',
-    closeLabel: 'Close bookmarks and history',
+    heading: "t('reader.bookmarks.title')",
+    closeLabel: "t('reader.bookmarks.closeAriaLabel')",
     closeHandler: 'closeBookmarks',
   },
   {
     panelId: 'reader-annotations',
     titleId: 'reader-annotations-title',
-    heading: 'Highlights and notes',
-    closeLabel: 'Close highlights and notes',
+    heading: "t('reader.annotations.title')",
+    closeLabel: "t('reader.annotations.closeAriaLabel')",
     closeHandler: 'closeAnnotations',
   },
 ];
@@ -135,7 +135,7 @@ it('compiles Reader.svelte with one shared readerPanelHeader snippet and leaves 
   ).toEqual(['button', 'h2']);
   expect(snippetSource).toContain('onclick={onClose}');
   expect(snippetSource).toContain('aria-label={closeLabel}');
-  expect(snippetSource).toContain('title="Close"');
+  expect(snippetSource).toContain("title={t('common.close')}");
   expect(snippetSource).toContain('h-11 w-11');
   expect(snippetSource).toContain('id={titleId}');
   expect(snippetSource).toContain('{heading}');
@@ -158,8 +158,8 @@ it('compiles Reader.svelte with one shared readerPanelHeader snippet and leaves 
     const dialogSource = readerSource.slice(dialog.start, dialog.end);
     expect(renderSource).toContain('readerPanelHeader');
     expect(renderSource).toContain(`'${spec.titleId}'`);
-    expect(renderSource).toContain(`'${spec.heading}'`);
-    expect(renderSource).toContain(`'${spec.closeLabel}'`);
+    expect(renderSource).toContain(spec.heading);
+    expect(renderSource).toContain(spec.closeLabel);
     expect(renderSource).toContain(spec.closeHandler);
     expect(dialogSource).toContain('trapModalKeydown');
     expect(dialogSource).toContain(spec.closeHandler);

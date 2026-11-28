@@ -65,6 +65,7 @@
     sectionLabelForHref,
   } from '../reader/toc';
   import { calculateVirtualWindow, type VirtualWindow } from './library-virtualization';
+  import { t } from '../i18n/index.svelte';
 
   type SyncedLocation = {
     xpath: string | null;
@@ -159,8 +160,8 @@
   let annotationLimitMessage = $state('');
   const annotationDrafts = new SvelteMap<string, string>();
 
-  const BOOKMARK_LIMIT_MESSAGE = `You can save up to ${MAX_BOOKMARKS} bookmarks per book. Delete a bookmark to add another.`;
-  const ANNOTATION_LIMIT_MESSAGE = `You can save up to ${MAX_ANNOTATIONS} highlights per book. Delete a highlight to add another.`;
+  const bookmarkLimitText = () => t('reader.bookmarks.limitReached', { max: MAX_BOOKMARKS });
+  const annotationLimitText = () => t('reader.annotations.limitReached', { max: MAX_ANNOTATIONS });
 
   function hasSelectionDraft(): boolean {
     return Boolean(selectedText && annotationDraft.trim());
@@ -227,9 +228,7 @@
       session?.destroy();
       session = null;
       sessionReady = false;
-      openReaderError(
-        'This EPUB could not be opened. The download may be incomplete or corrupted.',
-      );
+      openReaderError(t('reader.error.epubOpenFailed'));
       await restoreNativeReaderChrome();
       return;
     }
@@ -367,10 +366,7 @@
       sessionReady = false;
       await restoreNativeReaderChrome();
       startupOpenFailed = true;
-      error =
-        cause instanceof Error
-          ? cause.message
-          : 'The EPUB could not be opened after retrying the download.';
+      error = cause instanceof Error ? cause.message : t('reader.error.epubRetryFailed');
     } finally {
       retryingReader = false;
       if (!destroyed && error) {
@@ -576,7 +572,7 @@
 
   function clipPassageOptionLabel(text: string, index: number): string {
     const preview = text.length > 88 ? `${text.slice(0, 87).trimEnd()}…` : text;
-    return `Passage ${index + 1}: ${preview}`;
+    return t('reader.annotations.passageOption', { index: index + 1, preview });
   }
 
   function restoreViewportFrameFocus(): void {
@@ -731,7 +727,7 @@
   const activeSectionLabel = $derived(
     location
       ? sectionLabelForHref(tocIndex.labels, location.href, location.spineIndex)
-      : 'Opening book...',
+      : t('reader.openingBook'),
   );
 
   function tocViewportHeight(container: HTMLElement): number {
@@ -853,7 +849,9 @@
   }
 
   function updateDocumentTitle(): void {
-    const section = location ? ` · ${activeSectionLabel} · page ${location.pageIndex + 1}` : '';
+    const section = location
+      ? ` · ${activeSectionLabel} · ${t('reader.documentTitlePage', { page: location.pageIndex + 1 })}`
+      : '';
     document.title = `${title}${section} · Turnleaf`;
   }
 
@@ -939,7 +937,7 @@
     const wasBookmarked = bookmarks.some((bookmark) => bookmark.id === id);
     const next = toggleBookmark(bookmarks, readerLocation(location));
     if (!wasBookmarked && !next.some((bookmark) => bookmark.id === id)) {
-      bookmarkLimitMessage = BOOKMARK_LIMIT_MESSAGE;
+      bookmarkLimitMessage = bookmarkLimitText();
       showControls();
       return;
     }
@@ -984,7 +982,7 @@
     const next = addAnnotation(annotations, target.cfi, target.text, annotationDraft);
     const saved = next.find((annotation) => annotation.cfi === trimmedCfi) ?? null;
     if (!saved) {
-      annotationLimitMessage = ANNOTATION_LIMIT_MESSAGE;
+      annotationLimitMessage = annotationLimitText();
       annotationMessage = '';
       if (openOnLimit && !annotationsVisible) openAnnotations();
       return null;
@@ -997,7 +995,9 @@
     session?.updateHighlights(annotations);
     annotationDraft = '';
     selectedText = null;
-    annotationMessage = hadNote ? 'Highlight and note saved.' : 'Highlight saved.';
+    annotationMessage = hadNote
+      ? t('reader.annotations.highlightAndNoteSaved')
+      : t('reader.annotations.highlightSaved');
     queuePreference(`readerAnnotations:${bookId}`, JSON.stringify(annotations));
     return saved;
   }
@@ -1009,7 +1009,7 @@
       selectedTextGroup.contains(document.activeElement),
     );
     if (saveAnnotation(selectedText, true)) {
-      selectionMessage = 'Highlight saved.';
+      selectionMessage = t('reader.annotations.highlightSaved');
       if (restoreFrameFocus) restoreViewportFrameFocus();
     }
   }
@@ -1017,7 +1017,7 @@
   function startSelectionNote(): void {
     const saved = saveAnnotation(selectedText, true);
     if (!saved) return;
-    selectionMessage = 'Highlight saved.';
+    selectionMessage = t('reader.annotations.highlightSaved');
     editingAnnotationId = saved.id;
     if (!annotationDrafts.has(saved.id)) {
       annotationDrafts.set(saved.id, saved.note);
@@ -1072,10 +1072,10 @@
     try {
       await navigator.clipboard.writeText(selection.text);
       if (!hasSelectionDraft()) selectedText = null;
-      selectionMessage = 'Selected text copied.';
+      selectionMessage = t('reader.annotations.selectionCopied');
       if (restoreFrameFocus) restoreViewportFrameFocus();
     } catch {
-      selectionMessage = 'Turnleaf could not copy the selection.';
+      selectionMessage = t('reader.annotations.selectionCopyFailed');
     }
   }
 
@@ -1089,7 +1089,7 @@
     try {
       if (copy) {
         await navigator.clipboard.writeText(markdown);
-        exportMessage = 'Markdown copied.';
+        exportMessage = t('reader.annotations.markdownCopied');
       } else if (Capacitor.isNativePlatform()) {
         const filename = `${name}-notes-${Date.now()}.md`;
         await Filesystem.writeFile({
@@ -1098,7 +1098,7 @@
           directory: Directory.Documents,
           encoding: Encoding.UTF8,
         });
-        exportMessage = `Saved to Documents as ${filename}.`;
+        exportMessage = t('reader.annotations.savedToDocuments', { filename });
       } else {
         const blob = new Blob([markdown], { type: 'text/markdown' });
         const url = URL.createObjectURL(blob);
@@ -1112,7 +1112,7 @@
       }
     } catch {
       exportFallback = markdown;
-      exportMessage = 'Copy the Markdown from the field below.';
+      exportMessage = t('reader.annotations.copyFallback');
     } finally {
       exporting = false;
     }
@@ -1122,7 +1122,7 @@
     if (!session || !searchQuery.trim()) {
       searched = false;
       searchResults = [];
-      searchError = searchQuery.trim() ? 'The reader is still opening.' : '';
+      searchError = searchQuery.trim() ? t('reader.search.stillOpening') : '';
       return;
     }
     searchController?.abort();
@@ -1139,7 +1139,7 @@
     } catch (cause) {
       if (!controller.signal.aborted) {
         searchResults = [];
-        searchError = cause instanceof Error ? cause.message : 'Search could not be completed.';
+        searchError = cause instanceof Error ? cause.message : t('reader.search.failed');
       }
     } finally {
       if (searchController === controller) {
@@ -1156,7 +1156,7 @@
       closeSearch();
       showControls();
     } catch {
-      searchError = 'This search result is no longer available in the current EPUB.';
+      searchError = t('reader.search.resultUnavailable');
     }
   }
 
@@ -1169,7 +1169,7 @@
       closeBookmarks();
       showControls();
     } catch {
-      openReaderError('This saved location is no longer available in the current EPUB.', opener);
+      openReaderError(t('reader.error.savedLocationUnavailable'), opener);
     }
   }
 
@@ -1184,11 +1184,7 @@
       linkReturnTarget = null;
       showControls();
     } catch {
-      openReaderError(
-        'The location before this link is no longer available in the current EPUB.',
-        opener,
-        restoreLink,
-      );
+      openReaderError(t('reader.error.linkLocationUnavailable'), opener, restoreLink);
     }
   }
 
@@ -1200,9 +1196,7 @@
       else await session.previous();
     } catch (cause) {
       openReaderError(
-        cause instanceof Error
-          ? cause.message
-          : 'This page could not be displayed. Try reopening the book.',
+        cause instanceof Error ? cause.message : t('reader.error.pageDisplayFailed'),
         opener,
       );
     }
@@ -1280,9 +1274,7 @@
     } catch (cause) {
       if (destroyed || session !== reader) return;
       openReaderError(
-        cause instanceof Error
-          ? cause.message
-          : 'Kavita’s latest reading position could not be opened.',
+        cause instanceof Error ? cause.message : t('reader.sync.latestOpenFailed'),
         opener,
       );
     }
@@ -1310,13 +1302,12 @@
         await displaySyncedLocation(reader, progress);
       }
       if (showFeedback) {
-        readerSyncMessage = 'Reading progress synced.';
+        readerSyncMessage = t('reader.sync.synced');
         showControls();
       }
     } catch (cause) {
       if (showFeedback && !destroyed && session === reader) {
-        readerSyncMessage =
-          cause instanceof Error ? cause.message : 'Reading progress could not sync.';
+        readerSyncMessage = cause instanceof Error ? cause.message : t('reader.sync.failed');
         showControls();
       }
     } finally {
@@ -1466,7 +1457,7 @@
       bind:this={selectedTextGroup}
       class="absolute inset-x-0 bottom-[max(2rem,env(safe-area-inset-bottom))] z-30 mx-auto flex w-fit max-w-full flex-wrap justify-center gap-1 preset-filled-surface-50-950 p-2 shadow-lg"
       role="group"
-      aria-label="Selected text"
+      aria-label={t('reader.selectedTextAriaLabel')}
     >
       <button
         class="btn btn-sm preset-filled-primary-700-300 min-h-11"
@@ -1474,7 +1465,7 @@
         onpointerdown={(event) => event.preventDefault()}
         onclick={highlightSelection}
       >
-        Highlight
+        {t('reader.highlight')}
       </button>
       <button
         class="btn btn-sm preset-tonal-surface min-h-11"
@@ -1482,7 +1473,7 @@
         onpointerdown={(event) => event.preventDefault()}
         onclick={startSelectionNote}
       >
-        Add note
+        {t('reader.addNote')}
       </button>
       <button
         class="btn btn-sm preset-tonal-surface min-h-11"
@@ -1490,39 +1481,46 @@
         onpointerdown={(event) => event.preventDefault()}
         onclick={() => void copySelection()}
       >
-        Copy text
+        {t('reader.copyText')}
       </button>
     </div>
   {/if}
 
   <p class="sr-only" aria-live="polite" aria-atomic="true">
     {#if location}
-      {activeSectionLabel}, page {location.pageIndex + 1} of {location.pageCount},
-      {currentProgressLabel()} complete.
+      {t('reader.liveLocation', {
+        section: activeSectionLabel,
+        page: location.pageIndex + 1,
+        total: location.pageCount,
+        progress: currentProgressLabel(),
+      })}
     {/if}
   </p>
 
   <p id="reader-keyboard-help" class="sr-only">
-    Use Left, Up, Page Up, or Shift+Space for the previous page. Use Right, Down, Page Down, or
-    Space for the next page. Press Escape to close an open reader panel or clear selected text.
+    {t('reader.keyboardHelp')}
   </p>
 
-  <nav class="tap-zones" aria-label="Page navigation" inert={hasOpenReaderPanel()}>
+  <nav
+    class="tap-zones"
+    aria-label={t('reader.pageNavigationAriaLabel')}
+    inert={hasOpenReaderPanel()}
+  >
     <button
       type="button"
-      aria-label="Previous page"
+      aria-label={t('reader.previousPage')}
       aria-keyshortcuts="ArrowLeft ArrowUp PageUp Shift+Space"
       onclick={() => turn('previous')}
     ></button>
     <button
       type="button"
-      aria-label={controlsVisible ? 'Hide reading controls' : 'Show reading controls'}
+      aria-label={controlsVisible ? t('reader.hideControls') : t('reader.showControls')}
       aria-keyshortcuts="Escape"
       onclick={() => (controlsVisible ? (controlsVisible = false) : showControls())}
     ></button>
     <button
       type="button"
-      aria-label="Next page"
+      aria-label={t('reader.nextPage')}
       aria-keyshortcuts="ArrowRight ArrowDown PageDown Space"
       onclick={() => turn('next')}
     ></button>
@@ -1533,10 +1531,10 @@
       bind:this={returnToLinkButton}
       class="absolute right-[max(1rem,env(safe-area-inset-right))] bottom-[calc(var(--reader-safe-bottom)+0.75rem)] z-30 btn min-h-11 preset-filled-primary-700-300 shadow"
       type="button"
-      aria-label="Return to the location before this link"
+      aria-label={t('reader.returnToLinkAriaLabel')}
       onclick={() => void returnToLink()}
     >
-      Return to link
+      {t('reader.returnToLink')}
     </button>
   {/if}
 
@@ -1553,11 +1551,13 @@
     <div
       class="reader-progress"
       role="progressbar"
-      aria-label="Book reading progress"
+      aria-label={t('reader.bookProgressAriaLabel')}
       aria-valuemin="0"
       aria-valuemax="100"
       aria-valuenow={Math.round((location?.percentage ?? 0) * 100)}
-      aria-valuetext={`${Math.round((location?.percentage ?? 0) * 100)}% complete`}
+      aria-valuetext={t('library.percentComplete', {
+        percent: Math.round((location?.percentage ?? 0) * 100),
+      })}
     >
       <div class="reader-progress-track">
         <div
@@ -1574,7 +1574,7 @@
       class="reader-top-reveal"
       bind:this={topRevealButton}
       inert={hasOpenReaderPanel()}
-      aria-label="Show reading controls"
+      aria-label={t('reader.showControls')}
       onclick={showControls}
     ></button>
   {/if}
@@ -1598,8 +1598,8 @@
               class="btn min-w-[2.75rem] preset-tonal-surface min-h-12"
               type="button"
               onclick={onBack}
-              aria-label="Back to library"
-              title="Back to library"
+              aria-label={t('reader.toolbar.backAriaLabel')}
+              title={t('reader.toolbar.backAriaLabel')}
             >
               <svg class="reader-toolbar-icon" aria-hidden="true" viewBox="0 0 24 24">
                 <path
@@ -1607,44 +1607,44 @@
                   d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2Z"
                 />
               </svg>
-              <span class="reader-toolbar-label">Back</span>
+              <span class="reader-toolbar-label">{t('common.back')}</span>
             </button>
             <button
               class="btn min-w-[2.75rem] preset-tonal-surface min-h-12"
               type="button"
               onclick={() => (tocVisible ? closeToc() : openToc())}
-              aria-label="Contents"
+              aria-label={t('reader.toolbar.contents')}
               aria-expanded={tocVisible}
               aria-controls="reader-contents"
-              title="Contents"
+              title={t('reader.toolbar.contents')}
             >
               <svg class="reader-toolbar-icon" aria-hidden="true" viewBox="0 0 24 24">
                 <path fill="currentColor" d="M4 6h16v2H4V6Zm0 5h16v2H4v-2Zm0 5h16v2H4v-2Z" />
               </svg>
-              <span class="reader-toolbar-label">Contents</span>
+              <span class="reader-toolbar-label">{t('reader.toolbar.contents')}</span>
             </button>
             <button
               class="btn min-w-[2.75rem] preset-tonal-surface min-h-12"
               type="button"
               onclick={() => (settingsVisible ? closeSettings() : openSettings())}
-              aria-label="Text, reading appearance"
+              aria-label={t('reader.toolbar.textAriaLabel')}
               aria-expanded={settingsVisible}
               aria-controls="reader-appearance"
-              title="Reading appearance"
+              title={t('reader.toolbar.textTitle')}
             >
               <svg class="reader-toolbar-icon" aria-hidden="true" viewBox="0 0 24 24">
                 <path fill="currentColor" d="M5 4h14v2h-6v14h-2V6H5V4Z" />
               </svg>
-              <span class="reader-toolbar-label">Text</span>
+              <span class="reader-toolbar-label">{t('reader.toolbar.text')}</span>
             </button>
             <button
               class="btn min-w-[2.75rem] preset-tonal-surface min-h-12"
               type="button"
               onclick={() => (bookmarksVisible ? closeBookmarks() : openBookmarks())}
-              aria-label="Marks, bookmarks and history"
+              aria-label={t('reader.toolbar.marksAriaLabel')}
               aria-expanded={bookmarksVisible}
               aria-controls="reader-bookmarks"
-              title="Open bookmarks and history"
+              title={t('reader.toolbar.marksTitle')}
             >
               <svg class="reader-toolbar-icon" aria-hidden="true" viewBox="0 0 24 24">
                 <path
@@ -1652,16 +1652,16 @@
                   d="m12 3 2.78 5.63 6.22.9-4.5 4.38 1.06 6.2L12 17.18l-5.56 2.93 1.06-6.2L3 9.53l6.22-.9L12 3Z"
                 />
               </svg>
-              <span class="reader-toolbar-label">Marks</span>
+              <span class="reader-toolbar-label">{t('reader.toolbar.marks')}</span>
             </button>
             <button
               class="btn min-w-[2.75rem] preset-tonal-surface min-h-12"
               type="button"
               onclick={() => (annotationsVisible ? closeAnnotations() : openAnnotations())}
-              aria-label="Notes: highlights and annotations"
+              aria-label={t('reader.toolbar.notesAriaLabel')}
               aria-expanded={annotationsVisible}
               aria-controls="reader-annotations"
-              title="Open highlights and notes"
+              title={t('reader.toolbar.notesTitle')}
             >
               <svg class="reader-toolbar-icon" aria-hidden="true" viewBox="0 0 24 24">
                 <path
@@ -1669,16 +1669,16 @@
                   d="m4 17.25 9.67-9.67 2.75 2.75L6.75 20H4v-2.75ZM17.12 6.13l.75-.75a1.5 1.5 0 0 1 2.12 0l.63.63a1.5 1.5 0 0 1 0 2.12l-.75.75-2.75-2.75Z"
                 />
               </svg>
-              <span class="reader-toolbar-label">Notes</span>
+              <span class="reader-toolbar-label">{t('reader.toolbar.notes')}</span>
             </button>
             <button
               class="btn min-w-[2.75rem] preset-tonal-surface min-h-12"
               type="button"
               onclick={() => (searchVisible ? closeSearch() : openSearch())}
-              aria-label="Search this book"
+              aria-label={t('reader.toolbar.searchTitle')}
               aria-expanded={searchVisible}
               aria-controls="reader-search"
-              title="Search this book"
+              title={t('reader.toolbar.searchTitle')}
             >
               <svg class="reader-toolbar-icon" aria-hidden="true" viewBox="0 0 24 24">
                 <path
@@ -1686,14 +1686,14 @@
                   d="m15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5ZM9.5 14A4.5 4.5 0 1 1 9.5 5a4.5 4.5 0 0 1 0 9Z"
                 />
               </svg>
-              <span class="reader-toolbar-label">Search</span>
+              <span class="reader-toolbar-label">{t('reader.toolbar.search')}</span>
             </button>
             <button
               class="btn min-w-[2.75rem] preset-tonal-surface min-h-12"
               type="button"
               onclick={() => syncLatestLocation()}
-              aria-label="Sync latest reading position"
-              title="Sync latest reading position"
+              aria-label={t('reader.toolbar.syncTitle')}
+              title={t('reader.toolbar.syncTitle')}
               disabled={syncingLatest}
             >
               <svg
@@ -1707,7 +1707,7 @@
                   d="M17.7 6.3A8 8 0 0 0 4.3 10H2l3.5 3.5L9 10H6.4a5.8 5.8 0 0 1 9.8-2.2l1.5-1.5ZM18.5 10.5 15 14h2.6a5.8 5.8 0 0 1-9.8 2.2l-1.5 1.5A8 8 0 0 0 19.7 14H22l-3.5-3.5Z"
                 />
               </svg>
-              <span class="reader-toolbar-label">Sync</span>
+              <span class="reader-toolbar-label">{t('reader.toolbar.sync')}</span>
             </button>
           </div>
           <p class="reader-toolbar-title">
@@ -1721,7 +1721,7 @@
           class="reader-panel-backdrop"
           type="button"
           tabindex="-1"
-          aria-label="Close reader panel"
+          aria-label={t('reader.closePanelAriaLabel')}
           onclick={() =>
             settingsVisible
               ? closeSettings()
@@ -1746,7 +1746,7 @@
           type="button"
           onclick={onClose}
           aria-label={closeLabel}
-          title="Close"
+          title={t('common.close')}
         >
           <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
             <path
@@ -1772,11 +1772,15 @@
         >
           {@render readerPanelHeader(
             'reader-appearance-title',
-            'Reading appearance',
-            'Close reading appearance',
+            t('reader.appearance.title'),
+            t('reader.appearance.closeAriaLabel'),
             closeSettings,
           )}
-          <div class="mt-4 grid grid-cols-2 gap-2" role="group" aria-label="Reading color mode">
+          <div
+            class="mt-4 grid grid-cols-2 gap-2"
+            role="group"
+            aria-label={t('reader.appearance.colorModeAriaLabel')}
+          >
             {#each ['light', 'dark'] as mode (mode)}
               <button
                 class:active-mode={appearance.mode === mode}
@@ -1785,12 +1789,12 @@
                 aria-pressed={appearance.mode === mode}
                 onclick={() => updateAppearance({ mode: mode as ReadingMode })}
               >
-                {mode}
+                {mode === 'light' ? t('common.light') : t('common.dark')}
               </button>
             {/each}
           </div>
           <label class="label mt-5">
-            <span class="label-text">Font</span>
+            <span class="label-text">{t('reader.appearance.font')}</span>
             <select
               class="select"
               value={appearance.fontFamily}
@@ -1799,20 +1803,23 @@
                   fontFamily: event.currentTarget.value as Appearance['fontFamily'],
                 })}
             >
-              <option value="book">Book serif</option>
-              <option value="sans">Modern sans</option>
-              <option value="accessible">Accessible</option>
+              <option value="book">{t('reader.appearance.fontBook')}</option>
+              <option value="sans">{t('reader.appearance.fontSans')}</option>
+              <option value="accessible">{t('reader.appearance.fontAccessible')}</option>
             </select>
           </label>
           <label class="label mt-5">
             <span class="label-text">
-              Text size: <span aria-hidden="true">{appearance.fontSize} pixels</span>
+              {t('reader.appearance.textSize')}:
+              <span aria-hidden="true">
+                {t('reader.appearance.pixels', { value: appearance.fontSize })}
+              </span>
             </span>
             <input
               class="range"
               type="range"
-              aria-label="Text size"
-              aria-valuetext={`${appearance.fontSize} pixels`}
+              aria-label={t('reader.appearance.textSize')}
+              aria-valuetext={t('reader.appearance.pixels', { value: appearance.fontSize })}
               min="14"
               max="34"
               value={appearance.fontSize}
@@ -1821,12 +1828,13 @@
           </label>
           <label class="label mt-4">
             <span class="label-text">
-              Line height: <span aria-hidden="true">{appearance.lineHeight.toFixed(1)}</span>
+              {t('reader.appearance.lineHeight')}:
+              <span aria-hidden="true">{appearance.lineHeight.toFixed(1)}</span>
             </span>
             <input
               class="range"
               type="range"
-              aria-label="Line height"
+              aria-label={t('reader.appearance.lineHeight')}
               aria-valuetext={appearance.lineHeight.toFixed(1)}
               min="1.2"
               max="2"
@@ -1838,13 +1846,16 @@
           </label>
           <label class="label mt-4">
             <span class="label-text">
-              Page margins: <span aria-hidden="true">{appearance.margin} pixels</span>
+              {t('reader.appearance.pageMargins')}:
+              <span aria-hidden="true">
+                {t('reader.appearance.pixels', { value: appearance.margin })}
+              </span>
             </span>
             <input
               class="range"
               type="range"
-              aria-label="Page margins"
-              aria-valuetext={`${appearance.margin} pixels`}
+              aria-label={t('reader.appearance.pageMargins')}
+              aria-valuetext={t('reader.appearance.pixels', { value: appearance.margin })}
               min="8"
               max="56"
               value={appearance.margin}
@@ -1853,13 +1864,16 @@
           </label>
           <label class="label mt-4">
             <span class="label-text">
-              Bottom margin: <span aria-hidden="true">{appearance.bottomMargin} pixels</span>
+              {t('reader.appearance.bottomMargin')}:
+              <span aria-hidden="true">
+                {t('reader.appearance.pixels', { value: appearance.bottomMargin })}
+              </span>
             </span>
             <input
               class="range"
               type="range"
-              aria-label="Bottom margin"
-              aria-valuetext={`${appearance.bottomMargin} pixels`}
+              aria-label={t('reader.appearance.bottomMargin')}
+              aria-valuetext={t('reader.appearance.pixels', { value: appearance.bottomMargin })}
               min="0"
               max="64"
               step="2"
@@ -1870,14 +1884,16 @@
           </label>
           <label class="label mt-4">
             <span class="label-text">
-              Paragraph spacing:
+              {t('reader.appearance.paragraphSpacing')}:
               <span aria-hidden="true">{appearance.paragraphSpacing.toFixed(1)}</span>
             </span>
             <input
               class="range"
               type="range"
-              aria-label="Paragraph spacing"
-              aria-valuetext={`${appearance.paragraphSpacing.toFixed(1)} em`}
+              aria-label={t('reader.appearance.paragraphSpacing')}
+              aria-valuetext={t('reader.appearance.em', {
+                value: appearance.paragraphSpacing.toFixed(1),
+              })}
               min="0"
               max="1.5"
               step="0.1"
@@ -1887,7 +1903,7 @@
             />
           </label>
           <label class="label mt-4">
-            <span class="label-text">Alignment</span>
+            <span class="label-text">{t('reader.appearance.alignment')}</span>
             <select
               class="select"
               value={appearance.alignment}
@@ -1896,8 +1912,8 @@
                   alignment: event.currentTarget.value as Appearance['alignment'],
                 })}
             >
-              <option value="start">Natural</option>
-              <option value="justify">Justified</option>
+              <option value="start">{t('reader.appearance.alignmentNatural')}</option>
+              <option value="justify">{t('reader.appearance.alignmentJustified')}</option>
             </select>
           </label>
           <label class="mt-4 flex min-h-12 items-center gap-3">
@@ -1908,7 +1924,7 @@
               onchange={(event) =>
                 updateAppearance({ publisherStyles: event.currentTarget.checked })}
             />
-            Respect publisher formatting
+            {t('reader.appearance.publisherStyles')}
           </label>
           <label class="mt-4 flex min-h-12 items-center gap-3">
             <input
@@ -1917,7 +1933,7 @@
               checked={appearance.hyphenation}
               onchange={(event) => updateAppearance({ hyphenation: event.currentTarget.checked })}
             />
-            Hyphenation
+            {t('reader.appearance.hyphenation')}
           </label>
           <label class="mt-4 flex min-h-12 items-center gap-3">
             <input
@@ -1926,7 +1942,7 @@
               checked={appearance.progressBar}
               onchange={(event) => updateAppearance({ progressBar: event.currentTarget.checked })}
             />
-            Progress bar
+            {t('reader.appearance.progressBar')}
           </label>
           <label class="mt-4 flex min-h-12 items-center gap-3">
             <input
@@ -1935,7 +1951,7 @@
               checked={appearance.keepAwake}
               onchange={(event) => updateAppearance({ keepAwake: event.currentTarget.checked })}
             />
-            Keep screen on while reading
+            {t('reader.appearance.keepAwake')}
           </label>
           {#if nativeReader}
             <label class="mt-4 flex min-h-12 items-center gap-3">
@@ -1946,7 +1962,7 @@
                 onchange={(event) =>
                   updateAppearance({ volumeButtons: event.currentTarget.checked })}
               />
-              Turn pages with volume buttons
+              {t('reader.appearance.volumeButtons')}
             </label>
           {/if}
         </div>
@@ -1966,8 +1982,8 @@
         >
           {@render readerPanelHeader(
             'reader-contents-title',
-            'Contents',
-            'Close table of contents',
+            t('reader.toc.title'),
+            t('reader.toc.closeAriaLabel'),
             closeToc,
           )}
           {#snippet contentsList(items: TocItem[])}
@@ -2053,7 +2069,7 @@
               {/if}
             {:else}
               <p class="py-3 text-sm text-surface-700-300">
-                This EPUB does not include a table of contents.
+                {t('reader.toc.empty')}
               </p>
             {/if}
           </div>
@@ -2074,8 +2090,8 @@
         >
           {@render readerPanelHeader(
             'reader-search-title',
-            'Search this book',
-            'Close book search',
+            t('reader.search.title'),
+            t('reader.search.closeAriaLabel'),
             closeSearch,
           )}
           <form
@@ -2085,17 +2101,17 @@
               void runSearch();
             }}
           >
-            <label class="sr-only" for="reader-search-query">Search this book</label>
+            <label class="sr-only" for="reader-search-query">{t('reader.search.title')}</label>
             <input
               id="reader-search-query"
               class="input min-w-0 flex-1"
               type="search"
               bind:value={searchQuery}
-              placeholder="Find a word or phrase"
+              placeholder={t('reader.search.placeholder')}
               autocomplete="off"
             />
             <button class="btn preset-filled-primary-700-300" type="submit" disabled={searching}>
-              {searching ? 'Searching…' : 'Search'}
+              {searching ? t('reader.search.searching') : t('reader.search.submit')}
             </button>
           </form>
           {#if searchError}
@@ -2104,12 +2120,17 @@
           <p class="mt-3 text-sm text-surface-700-300" role="status">
             {#if searched && !searching && !searchError}
               {searchResults.length === 0
-                ? 'No matches found.'
-                : `${searchResults.length} ${searchResults.length === 1 ? 'match' : 'matches'} shown.`}
+                ? t('reader.search.noMatches')
+                : t(
+                    searchResults.length === 1
+                      ? 'reader.search.matchesOne'
+                      : 'reader.search.matchesOther',
+                    { count: searchResults.length },
+                  )}
             {/if}
           </p>
           {#if searchResults.length > 0}
-            <ol class="mt-4 grid gap-2" aria-label="Search results">
+            <ol class="mt-4 grid gap-2" aria-label={t('reader.search.resultsAriaLabel')}>
               {#each searchResults as result, index (result.cfi)}
                 <li>
                   <button
@@ -2146,12 +2167,12 @@
         >
           {@render readerPanelHeader(
             'reader-bookmarks-title',
-            'Bookmarks and history',
-            'Close bookmarks and history',
+            t('reader.bookmarks.title'),
+            t('reader.bookmarks.closeAriaLabel'),
             closeBookmarks,
           )}
           <p class="mt-2 text-sm text-surface-700-300">
-            Saved on this device with EPUB locations. They are not sent to Kavita.
+            {t('reader.bookmarks.description')}
           </p>
           {#if location}
             <button
@@ -2160,7 +2181,9 @@
               data-reader-focus="bookmark-current"
               onclick={toggleCurrentBookmark}
             >
-              {currentBookmark() ? 'Remove bookmark at this page' : 'Bookmark this page'}
+              {currentBookmark()
+                ? t('reader.bookmarks.removeCurrent')
+                : t('reader.bookmarks.addCurrent')}
             </button>
           {/if}
           {#if bookmarkLimitMessage}
@@ -2172,10 +2195,10 @@
               id="reader-bookmark-list-title"
               class="text-sm font-semibold uppercase tracking-wide"
             >
-              Bookmarks
+              {t('reader.bookmarks.listTitle')}
             </h3>
             {#if bookmarks.length === 0}
-              <p class="mt-2 text-sm text-surface-700-300">No bookmarks yet.</p>
+              <p class="mt-2 text-sm text-surface-700-300">{t('reader.bookmarks.empty')}</p>
             {:else}
               <ul class="mt-2 grid list-none gap-2 p-0">
                 {#each bookmarks as bookmark (bookmark.id)}
@@ -2190,13 +2213,13 @@
                       >
                         <input
                           class="input min-w-0 flex-1"
-                          aria-label="Bookmark name"
+                          aria-label={t('reader.bookmarks.nameAriaLabel')}
                           data-reader-focus="bookmark-editor"
                           data-reader-focus-id={bookmark.id}
                           bind:value={bookmarkDraft}
                         />
                         <button class="btn btn-sm preset-filled-primary-700-300" type="submit">
-                          Save
+                          {t('common.save')}
                         </button>
                       </form>
                     {:else}
@@ -2213,7 +2236,9 @@
                         <button
                           class="btn btn-sm preset-tonal-surface h-11 w-11 p-0"
                           type="button"
-                          aria-label={`Rename ${bookmark.label}`}
+                          aria-label={t('reader.bookmarks.renameAriaLabel', {
+                            label: bookmark.label,
+                          })}
                           data-reader-focus="bookmark-rename"
                           data-reader-focus-id={bookmark.id}
                           onclick={() => startBookmarkEdit(bookmark)}
@@ -2223,7 +2248,9 @@
                         <button
                           class="btn btn-sm preset-tonal-error h-11 w-11 p-0"
                           type="button"
-                          aria-label={`Delete ${bookmark.label}`}
+                          aria-label={t('reader.bookmarks.deleteAriaLabel', {
+                            label: bookmark.label,
+                          })}
                           data-reader-focus="bookmark-delete"
                           data-reader-focus-id={bookmark.id}
                           onclick={() => deleteBookmark(bookmark)}
@@ -2243,10 +2270,10 @@
               id="reader-history-list-title"
               class="text-sm font-semibold uppercase tracking-wide"
             >
-              Recent locations
+              {t('reader.bookmarks.recentTitle')}
             </h3>
             {#if locationHistory.length === 0}
-              <p class="mt-2 text-sm text-surface-700-300">Recent page turns will appear here.</p>
+              <p class="mt-2 text-sm text-surface-700-300">{t('reader.bookmarks.recentEmpty')}</p>
             {:else}
               <ul class="mt-2 grid list-none gap-1 p-0">
                 {#each locationHistory as entry (entry.id + entry.savedAt)}
@@ -2280,13 +2307,12 @@
         >
           {@render readerPanelHeader(
             'reader-annotations-title',
-            'Highlights and notes',
-            'Close highlights and notes',
+            t('reader.annotations.title'),
+            t('reader.annotations.closeAriaLabel'),
             closeAnnotations,
           )}
           <p class="mt-2 text-sm text-surface-700-300">
-            Saved on this device. Choose a passage on this page or select text in the book to add a
-            highlight and an optional note.
+            {t('reader.annotations.description')}
           </p>
           {#if annotationLimitMessage}
             <p class="mt-3 text-sm text-error-700-300" role="alert">{annotationLimitMessage}</p>
@@ -2298,18 +2324,18 @@
               onsubmit={(event) => {
                 event.preventDefault();
                 if (saveAnnotation()) {
-                  selectionMessage = 'Highlight saved.';
+                  selectionMessage = t('reader.annotations.highlightSaved');
                 }
               }}
             >
               <p class="text-sm italic">“{selectedText.text}”</p>
               <label class="label mt-3">
-                <span class="label-text">Note (optional)</span>
+                <span class="label-text">{t('reader.annotations.noteOptional')}</span>
                 <textarea class="textarea min-h-20" bind:value={annotationDraft}></textarea>
               </label>
               <div class="mt-3 flex gap-2">
                 <button class="btn preset-filled-primary-700-300 flex-1" type="submit">
-                  Save highlight
+                  {t('reader.annotations.saveHighlight')}
                 </button>
                 <button
                   class="btn preset-tonal-surface"
@@ -2320,7 +2346,7 @@
                     annotationLimitMessage = '';
                   }}
                 >
-                  Cancel
+                  {t('common.cancel')}
                 </button>
               </div>
             </form>
@@ -2335,10 +2361,10 @@
               }}
             >
               <label class="label">
-                <span class="label-text">Passage on this page</span>
+                <span class="label-text">{t('reader.annotations.passageOnPage')}</span>
                 <select
                   class="select"
-                  aria-label="Passage on this page"
+                  aria-label={t('reader.annotations.passageOnPage')}
                   value={String(selectedPassageIndex)}
                   onchange={(event) => {
                     selectedPassageIndex = Number(event.currentTarget.value);
@@ -2357,12 +2383,12 @@
                 <p class="mt-2 line-clamp-4 text-sm italic">“{activePassage.text}”</p>
               {/if}
               <label class="label mt-3">
-                <span class="label-text">Note (optional)</span>
+                <span class="label-text">{t('reader.annotations.noteOptional')}</span>
                 <textarea class="textarea min-h-20" bind:value={annotationDraft}></textarea>
               </label>
               <div class="mt-3 flex gap-2">
                 <button class="btn preset-filled-primary-700-300 flex-1" type="submit">
-                  Save highlight
+                  {t('reader.annotations.saveHighlight')}
                 </button>
               </div>
             </form>
@@ -2375,7 +2401,7 @@
               tabindex="-1"
               data-reader-focus="annotations-heading"
             >
-              Saved highlights
+              {t('reader.annotations.savedTitle')}
             </h3>
             <button
               class="btn btn-sm preset-tonal-surface"
@@ -2383,7 +2409,7 @@
               onclick={() => void exportAnnotations()}
               disabled={annotations.length === 0 || exporting}
             >
-              Export Markdown
+              {t('reader.annotations.exportMarkdown')}
             </button>
             <button
               class="btn btn-sm preset-tonal-surface"
@@ -2391,18 +2417,18 @@
               onclick={() => void exportAnnotations(true)}
               disabled={annotations.length === 0 || exporting}
             >
-              Copy Markdown
+              {t('reader.annotations.copyMarkdown')}
             </button>
           </div>
           <p class="text-sm" role="status">{exportMessage}</p>
           {#if exportFallback}
             <label class="label mt-2">
-              <span class="label-text">Exported Markdown</span>
+              <span class="label-text">{t('reader.annotations.exportedMarkdown')}</span>
               <textarea class="textarea min-h-24" readonly value={exportFallback}></textarea>
             </label>
           {/if}
           {#if annotations.length === 0}
-            <p class="mt-2 text-sm text-surface-700-300">No highlights yet.</p>
+            <p class="mt-2 text-sm text-surface-700-300">{t('reader.annotations.empty')}</p>
           {:else}
             <div class="mt-2 grid gap-2">
               {#each annotations as annotation (annotation.id)}
@@ -2426,7 +2452,7 @@
                       }}
                     >
                       <label class="label">
-                        <span class="label-text">Note</span>
+                        <span class="label-text">{t('reader.annotations.note')}</span>
                         <textarea
                           class="textarea min-h-20"
                           data-reader-focus="annotation-editor"
@@ -2438,14 +2464,14 @@
                       </label>
                       <div class="flex gap-2">
                         <button class="btn btn-sm preset-filled-primary-700-300" type="submit">
-                          Save
+                          {t('common.save')}
                         </button>
                         <button
                           class="btn btn-sm preset-tonal-surface"
                           type="button"
                           onclick={() => cancelAnnotationEdit(annotation)}
                         >
-                          Cancel
+                          {t('common.cancel')}
                         </button>
                       </div>
                     </form>
@@ -2457,20 +2483,24 @@
                       <button
                         class="btn btn-sm preset-tonal-surface"
                         type="button"
-                        aria-label={`Edit note for ${annotation.excerpt}`}
+                        aria-label={t('reader.annotations.editNoteAriaLabel', {
+                          excerpt: annotation.excerpt,
+                        })}
                         data-reader-focus="annotation-edit"
                         data-reader-focus-id={annotation.id}
                         onclick={() => startAnnotationEdit(annotation)}
                       >
-                        Edit note
+                        {t('reader.annotations.editNote')}
                       </button>
                       <button
                         class="btn btn-sm preset-tonal-error"
                         type="button"
-                        aria-label={`Delete highlight ${annotation.excerpt}`}
+                        aria-label={t('reader.annotations.deleteHighlightAriaLabel', {
+                          excerpt: annotation.excerpt,
+                        })}
                         onclick={() => deleteAnnotation(annotation)}
                       >
-                        Delete
+                        {t('common.delete')}
                       </button>
                     </div>
                   {/if}
@@ -2498,9 +2528,11 @@
     class="reader-progress-reveal btn btn-sm preset-tonal-surface"
     type="button"
     inert={hasOpenReaderPanel()}
-    aria-label={`${footerVisible ? 'Hide' : 'Show'} reading details, ${currentProgressLabel()} complete`}
+    aria-label={footerVisible
+      ? t('reader.hideReadingDetailsAriaLabel', { progress: currentProgressLabel() })
+      : t('reader.showReadingDetailsAriaLabel', { progress: currentProgressLabel() })}
     aria-pressed={footerVisible}
-    title={footerVisible ? 'Hide reading details' : 'Show reading details'}
+    title={footerVisible ? t('reader.hideReadingDetails') : t('reader.showReadingDetails')}
     onclick={toggleFooter}
   >
     {currentProgressLabel()}
@@ -2536,10 +2568,10 @@
         transition:fly={{ y: 12, duration: 150 }}
       >
         <h2 id="reader-sync-confirm-title" class="font-serif text-xl">
-          Move to Kavita’s latest position?
+          {t('reader.sync.confirmTitle')}
         </h2>
         <p id="reader-sync-confirm-description" class="mt-3 text-sm text-surface-700-300">
-          Kavita has a different reading position saved. Move this reader there?
+          {t('reader.sync.confirmDescription')}
         </p>
         <div class="mt-5 flex flex-wrap justify-end gap-2">
           <button
@@ -2547,14 +2579,14 @@
             type="button"
             onclick={() => closeSyncConfirmation()}
           >
-            Stay here
+            {t('reader.sync.stayHere')}
           </button>
           <button
             class="btn min-h-11 preset-filled-primary-700-300"
             type="button"
             onclick={() => void confirmSyncLocation()}
           >
-            Go to latest position
+            {t('reader.sync.goToLatest')}
           </button>
         </div>
       </div>
@@ -2582,7 +2614,7 @@
         transition:fly={{ y: 12, duration: 150 }}
       >
         <h2 id="reader-error-title" class="font-serif text-xl">
-          {startupOpenFailed ? 'Unable to open book' : 'Reader problem'}
+          {startupOpenFailed ? t('reader.error.unableToOpen') : t('reader.error.readerProblem')}
         </h2>
         <p id="reader-error-description" class="mt-3 text-sm" aria-live="polite" aria-atomic="true">
           {error}
@@ -2594,7 +2626,7 @@
               type="button"
               onclick={dismissError}
             >
-              Dismiss
+              {t('common.dismiss')}
             </button>
           {/if}
           {#if startupOpenFailed && onRetryDownload}
@@ -2604,11 +2636,13 @@
               disabled={retryingReader}
               onclick={() => void retryReaderOpen()}
             >
-              {retryingReader ? 'Retrying download…' : 'Retry download'}
+              {retryingReader
+                ? t('reader.error.retryingDownload')
+                : t('reader.error.retryDownload')}
             </button>
           {/if}
           <button class="btn min-h-11 preset-filled-error-500" type="button" onclick={onBack}>
-            Back
+            {t('common.back')}
           </button>
         </div>
       </div>
