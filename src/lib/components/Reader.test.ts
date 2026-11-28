@@ -71,6 +71,7 @@ vi.mock('../reader/session', async (importOriginal) => {
   };
 });
 
+import { setLocalePreference } from '../i18n/index.svelte';
 import Reader from './Reader.svelte';
 
 describe('Reader mount lifecycle', () => {
@@ -79,6 +80,7 @@ describe('Reader mount lifecycle', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    setLocalePreference('system');
     constructedBookUrls.length = 0;
     isNativePlatformMock.mockReturnValue(false);
     nativeEnableMock.mockResolvedValue(undefined);
@@ -115,6 +117,7 @@ describe('Reader mount lifecycle', () => {
   });
 
   afterEach(async () => {
+    setLocalePreference('system');
     if (mounted) {
       await unmount(mounted);
       mounted = null;
@@ -274,5 +277,59 @@ describe('Reader mount lifecycle', () => {
       'https://localhost/_capacitor_file_/books/42.epub',
       'https://localhost/_capacitor_file_/books/42.epub?retry=1',
     ]);
+  });
+
+  it('renders localized offline and Kavita-unavailable guidance when startup fails without retry', async () => {
+    openSessionMock.mockRejectedValue(new Error('corrupt epub'));
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:offline-book',
+        bookId: 'book-offline',
+        title: 'Offline Book',
+        offline: true,
+        remoteAvailable: true,
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(target.querySelector('#reader-error-description')?.textContent).toContain(
+        'No network connection. Reconnect to Kavita to download a fresh copy of this book.',
+      );
+    });
+
+    setLocalePreference('zh-Hans');
+    flushSync();
+    expect(target.querySelector('#reader-error-description')?.textContent).toContain(
+      '无网络连接。请重新连接到 Kavita 以重新下载此书的新副本。',
+    );
+
+    await unmount(mounted);
+    mounted = null;
+
+    setLocalePreference('en');
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:removed-book',
+        bookId: 'book-removed',
+        title: 'Removed Book',
+        offline: false,
+        remoteAvailable: false,
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(target.querySelector('#reader-error-description')?.textContent).toContain(
+        'This book is no longer available on Kavita, so a fresh copy cannot be downloaded.',
+      );
+    });
   });
 });
