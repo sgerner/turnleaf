@@ -1,4 +1,5 @@
 import type { BookRecord } from '../database/database';
+import { t } from '../i18n/index.svelte';
 
 export type BookLabelTarget = Pick<
   BookRecord,
@@ -31,7 +32,7 @@ function progressPercent(book: Pick<BookRecord, 'pages' | 'pagesRead'>): number 
 function metadataParts(book: BookMetadataTarget): string[] {
   const parts: string[] = [];
   const author = book.author?.trim();
-  if (author) parts.push(`by ${author}`);
+  if (author) parts.push(t('bookLabels.byAuthor', { author }));
 
   const series = book.series?.trim();
   const title = book.title.trim();
@@ -44,9 +45,9 @@ function metadataParts(book: BookMetadataTarget): string[] {
 function statusParts(book: BookLabelTarget, options: BookStatusOptions): string[] {
   const parts: string[] = [];
   if (book.remoteAvailable === false) {
-    parts.push('removed from server');
+    parts.push(t('bookLabels.removedFromServer'));
   } else if (book.downloadPath && book.downloadOutdated) {
-    parts.push('update available');
+    parts.push(t('bookLabels.updateAvailable'));
   }
   if (options.downloadingBookId === book.id) {
     parts.push(downloadProgressValueText(options.downloadPercent).toLowerCase());
@@ -55,13 +56,15 @@ function statusParts(book: BookLabelTarget, options: BookStatusOptions): string[
 }
 
 export function downloadProgressLabel(book: BookMetadataTarget): string {
-  return [`Download progress for ${book.title}`, ...metadataParts(book)].join(', ');
+  return [t('bookLabels.downloadProgressFor', { title: book.title }), ...metadataParts(book)].join(
+    ', ',
+  );
 }
 
 export function downloadProgressValueText(downloadPercent: number | null | undefined): string {
-  if (downloadPercent == null) return 'Download in progress';
+  if (downloadPercent == null) return t('bookLabels.downloadInProgress');
   const clamped = Math.max(0, Math.min(100, Math.round(downloadPercent)));
-  return `${clamped}% downloaded`;
+  return t('bookLabels.percentDownloaded', { percent: clamped });
 }
 
 export function openBookLabel(
@@ -71,16 +74,16 @@ export function openBookLabel(
   const resolved: OpenBookLabelOptions =
     typeof options === 'boolean' ? { includeProgress: options } : options;
   const includeProgress = resolved.includeProgress ?? true;
-  const parts = [`Open ${book.title}`, ...metadataParts(book)];
+  const parts = [t('bookLabels.openBook', { title: book.title }), ...metadataParts(book)];
 
   if (book.downloadPath) {
-    parts.push('downloaded for offline reading');
+    parts.push(t('bookLabels.downloadedForOffline'));
   }
   parts.push(...statusParts(book, resolved));
 
   const progress = progressPercent(book);
   if (includeProgress && progress > 0) {
-    parts.push(`${Math.round(progress)}% complete`);
+    parts.push(t('bookLabels.percentComplete', { percent: Math.round(progress) }));
   }
 
   return parts.join(', ');
@@ -88,7 +91,7 @@ export function openBookLabel(
 
 export function bookActionsLabel(book: BookLabelTarget, options: BookStatusOptions = {}): string {
   return [
-    `Book actions for ${book.title}`,
+    t('bookLabels.bookActionsFor', { title: book.title }),
     ...metadataParts(book),
     ...statusParts(book, options),
   ].join(', ');
