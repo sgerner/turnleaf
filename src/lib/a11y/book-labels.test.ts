@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { setLocalePreference } from '../i18n/index.svelte';
 import {
   bookActionsLabel,
   downloadProgressLabel,
@@ -6,6 +7,10 @@ import {
   openBookLabel,
   type BookLabelTarget,
 } from './book-labels';
+
+afterEach(() => {
+  setLocalePreference('system');
+});
 
 function makeBook(overrides: Partial<BookLabelTarget> = {}): BookLabelTarget {
   return {
@@ -151,6 +156,14 @@ describe('book accessibility labels', () => {
     );
     expect(openBookLabel(retainedUndownloaded, { annotationCount: 1 })).toBe(
       'View 1 saved highlight for Seascraper, by Benjamin Wood, removed from server',
+    );
+
+    setLocalePreference('zh-Hans');
+    expect(openBookLabel(activeBook, { annotationCount: 2 })).toBe(
+      '打开《Seascraper》, 作者 Benjamin Wood, 2 条已保存高亮',
+    );
+    expect(openBookLabel(retainedUndownloaded, { annotationCount: 1 })).toBe(
+      '查看《Seascraper》的 1 条已保存高亮, 作者 Benjamin Wood, 已从服务器移除',
     );
   });
 });
