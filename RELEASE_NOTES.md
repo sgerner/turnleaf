@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat: add i18n support and Simplified Chinese (zh-Hans) localization
 - fix: serialize download ownership, handover probes, and offline sync retries
 - fix: ignore superseded offline probe results in networkAvailable
 - fix: refresh only after reconnecting from offline
