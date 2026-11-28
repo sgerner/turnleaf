@@ -8,12 +8,13 @@
     restoreModalFocus,
     trapModalKeydown,
   } from '../a11y/modal-focus';
+  import { t } from '../i18n/index.svelte';
 
   let {
     title,
     description,
     confirmLabel,
-    cancelLabel = 'Cancel',
+    cancelLabel,
     tone = 'danger',
     busy = false,
     busyLabel,
@@ -27,7 +28,7 @@
     title: string;
     description: string;
     confirmLabel: string;
-    cancelLabel?: string;
+    cancelLabel?: string | undefined;
     tone?: 'danger' | 'primary';
     busy?: boolean;
     busyLabel?: string | undefined;
@@ -50,6 +51,7 @@
   const capturedOpener = untrack(() => (opener !== undefined ? opener : activeElement()));
 
   const isBusy = $derived(busy || submitting);
+  const resolvedCancelLabel = $derived(cancelLabel ?? t('common.cancel'));
 
   onMount(() => {
     if (dialogElement) focusFirstElement(dialogElement);
@@ -110,7 +112,7 @@
     <div id={descriptionId} class="mt-3 grid gap-2 text-sm text-surface-700-300">
       <p>{description}</p>
       {#if confirmationFailed}
-        <p class="text-error-700-300" role="alert">The action could not be completed. Try again.</p>
+        <p class="text-error-700-300" role="alert">{t('confirm.errorFailed')}</p>
       {/if}
       {#if children}
         {@render children()}
@@ -123,7 +125,7 @@
         disabled={isBusy}
         onclick={handleCancel}
       >
-        {cancelLabel}
+        {resolvedCancelLabel}
       </button>
       <button
         class="btn min-h-11 min-w-11 max-w-full text-center whitespace-normal {tone === 'primary'

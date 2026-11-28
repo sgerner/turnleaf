@@ -2,6 +2,7 @@
 
 import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setLocalePreference } from '../i18n/index.svelte';
 import ConfirmDialog from './ConfirmDialog.svelte';
 
 describe('ConfirmDialog', () => {
@@ -33,6 +34,7 @@ describe('ConfirmDialog', () => {
       await unmount(mounted);
       mounted = null;
     }
+    setLocalePreference('system');
     document.body.innerHTML = '';
   });
 
@@ -233,5 +235,33 @@ describe('ConfirmDialog', () => {
     mounted = null;
     await tick();
     expect(document.activeElement).toBe(fallback);
+  });
+
+  it('localizes default Cancel button and retry error message in zh-Hans', async () => {
+    setLocalePreference('zh-Hans');
+    const onConfirm = vi.fn(async () => {
+      throw new Error('failed');
+    });
+    mounted = mount(ConfirmDialog, {
+      target: host,
+      props: {
+        title: '删除书签？',
+        description: '此操作无法撤销。',
+        confirmLabel: '删除书签',
+        onConfirm,
+        onCancel: vi.fn(),
+      },
+    });
+    await tick();
+
+    const dialog = host.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    const [cancelButton, confirmButton] = Array.from(dialog.querySelectorAll('button'));
+    expect(cancelButton?.textContent?.trim()).toBe('取消');
+
+    confirmButton!.click();
+    await vi.waitFor(() => expect(dialog.querySelector('[role="alert"]')).not.toBeNull());
+    expect(dialog.querySelector('[role="alert"]')?.textContent?.trim()).toBe(
+      '无法完成该操作，请重试。',
+    );
   });
 });
