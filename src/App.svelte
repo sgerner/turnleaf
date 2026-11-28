@@ -10,6 +10,13 @@
   import { fetchLatestGithubRelease, type ReleaseBanner } from './lib/github/releases';
   import * as database from './lib/database/database';
   import type { ServerConfig } from './lib/database/database';
+  import {
+    getResolvedLocale,
+    initLocale,
+    LOCALE_PREFERENCE_KEY,
+    syncDocumentLang,
+    t,
+  } from './lib/i18n/index.svelte';
   import { getApiKey } from './lib/native/credentials';
   import {
     collectLibraryReadingNotes,
@@ -104,8 +111,9 @@
     try {
       const [saved, preferences] = await Promise.all([
         database.getServer(),
-        database.getPreferences([themePreferenceKey, modePreferenceKey]),
+        database.getPreferences([themePreferenceKey, modePreferenceKey, LOCALE_PREFERENCE_KEY]),
       ]);
+      initLocale(preferences.get(LOCALE_PREFERENCE_KEY));
       const savedTheme = preferences.get(themePreferenceKey);
       const savedMode = preferences.get(modePreferenceKey);
       const requestedTheme = savedTheme && isSkeletonTheme(savedTheme) ? savedTheme : DEFAULT_THEME;
@@ -128,8 +136,7 @@
             endpoint: 'local/credentials',
             detail: 'credential-read-failed',
           });
-          startupError =
-            'Turnleaf could not read the saved Kavita key. Retry or enter the key again.';
+          startupError = t('app.error.credentialReadFailed');
         }
       }
     } catch {
@@ -143,8 +150,7 @@
         salvagedPreferences = salvaged.preferences;
         salvagedNotes = collectLibraryReadingNotes(salvaged.preferences, salvaged.books);
       }
-      startupError =
-        'Turnleaf could not open its local data. Retry first; resetting is a last resort and clears saved reading progress and settings.';
+      startupError = t('app.error.databaseOpenFailed');
     } finally {
       booting = false;
     }
@@ -178,7 +184,7 @@
         content,
         mimeType,
         copy,
-        copiedLabel: 'Reading notes backup copied to clipboard.',
+        copiedLabel: t('notesBackup.copiedBackup'),
       });
       startupExportMessage = result.message;
       startupExportFallback = result.fallbackText;
@@ -220,8 +226,7 @@
           }
           server = null;
           apiKey = null;
-          startupError =
-            'Local data was reset, but Turnleaf could not restore your saved bookmarks and notes. Export or copy a backup below, or retry restoring them.';
+          startupError = t('app.error.notesRestoreFailed');
           return;
         }
       }
@@ -239,8 +244,7 @@
         endpoint: 'local/database',
         detail: 'database-reset-failed',
       });
-      startupError =
-        'Local data could not be reset. Your downloaded EPUB files were left in place; try again or reinstall the app.';
+      startupError = t('app.error.databaseResetFailed');
       return;
     } finally {
       repairing = false;
@@ -267,6 +271,7 @@
   $effect(() => {
     document.documentElement.dataset.theme = uiTheme;
     document.documentElement.dataset.mode = uiMode;
+    syncDocumentLang(getResolvedLocale());
     syncShellAppearanceChrome(uiTheme, uiMode, { readerActive: readerOpen });
   });
 </script>
@@ -288,13 +293,15 @@
           class="flex flex-col gap-3 rounded-2xl preset-filled-surface-50-950 px-4 py-3 shadow-2xl sm:flex-row sm:items-center sm:justify-between"
         >
           <div class="min-w-0">
-            <p class="text-xs uppercase tracking-[0.3em] text-surface-700-300">Update available</p>
+            <p class="text-xs uppercase tracking-[0.3em] text-surface-700-300">
+              {t('app.updateAvailable')}
+            </p>
             <p class="mt-1 font-medium text-surface-950-50">
               Turnleaf {displayVersion(releaseBanner.version)}{releaseBanner.title
                 ? ` · ${releaseBanner.title}`
                 : ''}
             </p>
-            <p class="text-sm text-surface-700-300">A newer GitHub release was found at startup.</p>
+            <p class="text-sm text-surface-700-300">{t('app.updateFoundAtStartup')}</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             {#if releaseBanner.downloadUrl}
@@ -304,7 +311,7 @@
                 target="_blank"
                 rel="noreferrer"
               >
-                Download APK <span class="sr-only">(opens in a new tab)</span>
+                {t('app.downloadApk')} <span class="sr-only">{t('common.opensInNewTab')}</span>
               </a>
             {/if}
             <a
@@ -313,14 +320,14 @@
               target="_blank"
               rel="noreferrer"
             >
-              Release notes <span class="sr-only">(opens in a new tab)</span>
+              {t('app.releaseNotes')} <span class="sr-only">{t('common.opensInNewTab')}</span>
             </a>
             <button
               class="btn btn-sm preset-tonal-error !text-sm"
               type="button"
               onclick={() => (releaseBanner = null)}
             >
-              Dismiss
+              {t('common.dismiss')}
             </button>
           </div>
         </div>
@@ -330,10 +337,10 @@
 
   <div class="app-stage">
     {#if booting}
-      <main class="grid min-h-full place-items-center" aria-label="Opening Turnleaf">
+      <main class="grid min-h-full place-items-center" aria-label={t('app.openingAriaLabel')}>
         <div class="grid justify-items-center gap-4">
           <TurnleafLogo size={104} />
-          <p class="text-sm tracking-wide text-surface-700-300">Opening your library...</p>
+          <p class="text-sm tracking-wide text-surface-700-300">{t('app.openingLibrary')}</p>
         </div>
       </main>
     {:else if server && apiKey && !changingServerAddress}
@@ -364,8 +371,8 @@
           <div class="rounded-lg preset-tonal-surface p-3">
             <p class="text-sm text-surface-950-50">
               {salvagedRestorePending
-                ? 'Your salvaged bookmarks and notes are still held in memory. Export or copy a backup before closing Turnleaf, or retry saving them.'
-                : 'Readable bookmarks or notes were found and will be kept if possible. Export a backup before resetting local data.'}
+                ? t('app.salvagedHeldInMemory')
+                : t('app.salvagedFoundBeforeReset')}
             </p>
             <div class="mt-2 flex flex-wrap gap-2">
               <button
@@ -374,7 +381,7 @@
                 disabled={repairing || exportingStartupNotes}
                 onclick={() => void exportSalvagedStartupNotes('json')}
               >
-                Export JSON backup
+                {t('notesBackup.exportJsonBackup')}
               </button>
               <button
                 class="btn btn-sm preset-tonal-surface !text-sm"
@@ -382,7 +389,7 @@
                 disabled={repairing || exportingStartupNotes}
                 onclick={() => void exportSalvagedStartupNotes('markdown')}
               >
-                Export Markdown
+                {t('reader.annotations.exportMarkdown')}
               </button>
               <button
                 class="btn btn-sm preset-tonal-surface !text-sm"
@@ -390,7 +397,7 @@
                 disabled={repairing || exportingStartupNotes}
                 onclick={() => void exportSalvagedStartupNotes('json', true)}
               >
-                Copy JSON
+                {t('notesBackup.copyJson')}
               </button>
             </div>
             {#if startupExportMessage}
@@ -398,7 +405,7 @@
             {/if}
             {#if startupExportFallback}
               <label class="label mt-2">
-                <span class="label-text text-xs">Exported reading notes</span>
+                <span class="label-text text-xs">{t('notesBackup.exportedReadingNotes')}</span>
                 <textarea class="textarea min-h-24 text-xs" readonly value={startupExportFallback}
                 ></textarea>
               </label>
@@ -412,7 +419,7 @@
             onclick={retryStartupAction}
             disabled={repairing}
           >
-            Retry
+            {t('common.retry')}
           </button>
           {#if server}
             <button
@@ -420,7 +427,7 @@
               type="button"
               onclick={() => (startupError = '')}
             >
-              Enter auth key
+              {t('app.enterAuthKey')}
             </button>
           {:else if !salvagedRestorePending}
             <button
@@ -428,16 +435,12 @@
               type="button"
               disabled={repairing}
               onclick={() => {
-                if (
-                  window.confirm(
-                    'Reset local data? This clears saved reading progress, settings, and server configuration. Downloaded EPUB files stay on this device but may need to be downloaded again.',
-                  )
-                ) {
+                if (window.confirm(t('app.resetLocalDataConfirm'))) {
                   void repairLocalData();
                 }
               }}
             >
-              {repairing ? 'Resetting...' : 'Reset local data'}
+              {repairing ? t('app.resetting') : t('app.resetLocalData')}
             </button>
           {/if}
         </div>

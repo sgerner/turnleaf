@@ -1,5 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
+import { t } from '../i18n/index.svelte';
 import { parseAnnotations, type StoredAnnotation } from './annotations';
 import { parseBookmarks, type StoredReaderLocation } from './bookmarks';
 
@@ -274,36 +275,36 @@ export function parseReadingNotesBackup(raw: string): ReadingNotesBackup {
   try {
     parsed = JSON.parse(raw);
   } catch {
-    throw new Error('The backup file is not valid JSON.');
+    throw new Error(t('notesBackup.error.invalidJson'));
   }
 
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('The backup file does not contain a Turnleaf notes backup object.');
+    throw new Error(t('notesBackup.error.notObject'));
   }
 
   const root = parsed as Record<string, unknown>;
   if (root.format !== 'turnleaf-reading-notes' || root.version !== 1) {
-    throw new Error('Unsupported backup format. Select a Turnleaf reading notes JSON backup.');
+    throw new Error(t('notesBackup.error.unsupportedFormat'));
   }
   if (!Array.isArray(root.books)) {
-    throw new Error('The backup file is missing its books list.');
+    throw new Error(t('notesBackup.error.missingBooks'));
   }
 
   const byId = new Map<string, ReadingNotesBookBackup>();
   for (const item of root.books) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) {
-      throw new Error('The backup file contains an invalid book entry.');
+      throw new Error(t('notesBackup.error.invalidBookEntry'));
     }
     const entry = item as Record<string, unknown>;
     if (!isValidBookId(entry.bookId)) {
-      throw new Error('The backup file contains an invalid book identifier.');
+      throw new Error(t('notesBackup.error.invalidBookId'));
     }
     const bookId = entry.bookId.trim();
     if (entry.bookmarks !== undefined && !Array.isArray(entry.bookmarks)) {
-      throw new Error(`Bookmarks for "${bookId}" must be a JSON array.`);
+      throw new Error(t('notesBackup.error.bookmarksNotArray', { bookId }));
     }
     if (entry.annotations !== undefined && !Array.isArray(entry.annotations)) {
-      throw new Error(`Annotations for "${bookId}" must be a JSON array.`);
+      throw new Error(t('notesBackup.error.annotationsNotArray', { bookId }));
     }
 
     const bookmarks = parseBookmarks(JSON.stringify(entry.bookmarks ?? []));
@@ -458,7 +459,7 @@ export async function exportTextDocument(options: {
     content,
     mimeType,
     copy = false,
-    copiedLabel = 'Copied to clipboard.',
+    copiedLabel = t('notesBackup.copiedToClipboard'),
   } = options;
 
   if (copy) {
@@ -468,7 +469,7 @@ export async function exportTextDocument(options: {
     }
     return {
       ok: false,
-      message: 'Clipboard is unavailable. Select and copy the text from the field below.',
+      message: t('notesBackup.clipboardUnavailable'),
       fallbackText: content,
     };
   }
@@ -483,7 +484,7 @@ export async function exportTextDocument(options: {
       });
       return {
         ok: true,
-        message: `Saved to Documents as ${filename}.`,
+        message: t('reader.annotations.savedToDocuments', { filename }),
         fallbackText: '',
       };
     }
@@ -499,7 +500,7 @@ export async function exportTextDocument(options: {
     window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
     return {
       ok: true,
-      message: `Downloaded ${filename}.`,
+      message: t('notesBackup.downloadedFile', { filename }),
       fallbackText: '',
     };
   } catch {
@@ -507,8 +508,8 @@ export async function exportTextDocument(options: {
     return {
       ok: false,
       message: copied
-        ? 'Could not write to Documents; copied to clipboard instead. You can also copy from the field below.'
-        : 'Could not write to Documents. Copy the exported text from the field below.',
+        ? t('notesBackup.documentsFailedCopied')
+        : t('notesBackup.documentsFailedFallback'),
       fallbackText: content,
     };
   }
