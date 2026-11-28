@@ -59,6 +59,7 @@ vi.mock('../database/database', async (importOriginal) => {
 });
 
 import Library from './Library.svelte';
+import { LOCALE_PREFERENCE_KEY, setLocalePreference } from '../i18n/index.svelte';
 import { skeletonThemes } from '../themes/themes';
 
 const server = {
@@ -100,6 +101,7 @@ afterEach(() => {
     unmount(instance);
     instance = null;
   }
+  setLocalePreference('system');
 });
 
 describe('Library Settings appearance and palette switching', () => {
@@ -330,5 +332,38 @@ describe('Library Settings appearance and palette switching', () => {
 
     expect(appearanceSection.querySelector('[role="alert"]')).toBeNull();
     expect(einkBtn.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('switches UI language to zh-Hans from Settings and persists uiLocale', async () => {
+    instance = mount(Library, {
+      target,
+      props: {
+        server,
+        apiKey: 'test-key',
+        theme: 'fennec',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onChangeServerAddress: vi.fn(),
+      },
+    });
+    flushSync();
+
+    target.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')!.click();
+    flushSync();
+
+    const languageSelect = target.querySelector<HTMLSelectElement>('#library-settings-language')!;
+    expect(languageSelect).not.toBeNull();
+    expect(target.querySelector('#library-settings-title')?.textContent).toBe('Settings');
+
+    languageSelect.value = 'zh-Hans';
+    languageSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+
+    expect(target.querySelector('#library-settings-title')?.textContent).toBe('设置');
+    expect(document.documentElement.lang).toBe('zh-Hans');
+    expect(mocks.setPreference).toHaveBeenCalledWith(LOCALE_PREFERENCE_KEY, 'zh-Hans');
   });
 });

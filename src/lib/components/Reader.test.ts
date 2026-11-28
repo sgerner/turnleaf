@@ -40,6 +40,7 @@ vi.mock('../reader/session', async (importOriginal) => {
 });
 
 import Reader from './Reader.svelte';
+import { setLocalePreference } from '../i18n/index.svelte';
 
 describe('Reader mount lifecycle', () => {
   let target: HTMLDivElement;
@@ -84,6 +85,7 @@ describe('Reader mount lifecycle', () => {
       mounted = null;
     }
     target.remove();
+    setLocalePreference('system');
   });
 
   it('reports true on mount and false on destroy through onMountChange', async () => {
@@ -215,6 +217,13 @@ describe('Reader mount lifecycle', () => {
     await vi.waitFor(() => {
       expect(dialog?.contains(document.activeElement)).toBe(true);
     });
+    expect(dialog?.textContent).toContain('Finished Leviathan Wakes');
+    expect(dialog?.textContent).toContain("Continue to Caliban's War");
+
+    setLocalePreference('zh-Hans');
+    flushSync();
+    expect(dialog?.textContent).toContain('已读完《Leviathan Wakes》');
+    expect(dialog?.textContent).toContain("继续阅读《Caliban's War》");
 
     dialog?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     flushSync();

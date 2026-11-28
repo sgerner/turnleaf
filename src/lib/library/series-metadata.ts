@@ -1,4 +1,5 @@
 import type { BookRecord } from '../database/database';
+import { t } from '../i18n/index.svelte';
 
 /**
  * Kavita uses -100000 for loose-leaf/default entries and 100000 for specials.
@@ -204,7 +205,9 @@ export function formatSeriesLabel(
   const series = book.series?.trim();
   if (!series) return null;
   const number = bookSequenceNumber(book);
-  return number !== null ? `${series} · Vol. ${formatSequenceDisplay(number)}` : series;
+  return number !== null
+    ? t('library.seriesVolume', { series, volume: formatSequenceDisplay(number) })
+    : series;
 }
 
 export function formatFileSize(bytes: number | null | undefined): string | null {

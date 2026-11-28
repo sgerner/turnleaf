@@ -2,6 +2,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import type { BookRecord } from '../database/database';
+import { setLocalePreference } from '../i18n/index.svelte';
 import { issue51VolumeDetail } from '../kavita/fixtures/issue-51-volume-detail';
 import { mapSeriesToBooks } from '../kavita/mapper';
 import type { KavitaSeries } from '../kavita/types';
@@ -206,6 +207,17 @@ describe('formatSeriesLabel and formatFileSize', () => {
     expect(
       formatSeriesLabel(makeBook({ id: '4', title: 'Standalone', series: null, volumeNumber: 1 })),
     ).toBeNull();
+
+    setLocalePreference('zh-Hans');
+    try {
+      expect(
+        formatSeriesLabel(
+          makeBook({ id: '5', title: 'Dune Messiah', series: 'Dune', volumeNumber: 2 }),
+        ),
+      ).toBe('Dune · 第 2 卷');
+    } finally {
+      setLocalePreference('system');
+    }
   });
 
   it('formats human-readable byte sizes and returns null when unknown', () => {
