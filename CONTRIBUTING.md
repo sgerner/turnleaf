@@ -78,6 +78,14 @@ To open Android Studio or Xcode, use `npm run android:open` or `npm run ios:open
 
 GitHub Actions runs the web quality gates, iOS Capacitor sync and manifest checks on Linux, Android debug build, Android lint, Android emulator reading journey, and an unsigned iPhone Simulator build on `macos-latest`. The release workflow waits for the successful same-revision CI run, checks that master has not moved, and smoke-tests the signed APK before publishing. Manual releases run the debug APK, Android lint, and reading journey first. Dependency review and CodeQL (JavaScript/TypeScript, Java/Kotlin, and Swift) run separately.
 
+## Translations
+
+User-visible UI strings live in `src/lib/i18n/en.ts`, which is the single source of truth. Community translations are welcome as small, focused pull requests:
+
+1. Add a new locale file in `src/lib/i18n/<bcp47>.ts` typed as `PartialMessages` (see `src/lib/i18n/zh-Hans.ts` as a reference). Missing keys automatically fall back to English, so partial translations can land incrementally.
+2. Register the locale in `src/lib/i18n/index.svelte.ts` (`LocaleCode`, `SUPPORTED_LOCALES`, `LOCALE_MESSAGES`, `isLocaleCode`, and `resolveSystemLocale`).
+3. Keep `{placeholder}` tokens identical to `src/lib/i18n/en.ts`, then run `npm run verify`.
+
 ## Release notes and versions
 
 Keep `## Unreleased` in [RELEASE_NOTES.md](RELEASE_NOTES.md) current. The post-commit hook adds a concise entry from each commit subject when hooks are installed. Normal feature PRs should not bump the app version or finalize release notes; release preparation does that in a separate change.
