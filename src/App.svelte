@@ -14,6 +14,13 @@
     resetLocalDatabase,
     type ServerConfig,
   } from './lib/database/database';
+  import {
+    getResolvedLocale,
+    initLocale,
+    LOCALE_PREFERENCE_KEY,
+    syncDocumentLang,
+    t,
+  } from './lib/i18n/index.svelte';
   import { getApiKey } from './lib/native/credentials';
   import { focusAfterUnmount, focusViewEntry } from './lib/a11y/modal-focus';
   import {
@@ -78,8 +85,9 @@
     try {
       const [saved, preferences] = await Promise.all([
         getServer(),
-        getPreferences([themePreferenceKey, modePreferenceKey]),
+        getPreferences([themePreferenceKey, modePreferenceKey, LOCALE_PREFERENCE_KEY]),
       ]);
+      initLocale(preferences.get(LOCALE_PREFERENCE_KEY));
       const savedTheme = preferences.get(themePreferenceKey);
       const savedMode = preferences.get(modePreferenceKey);
       const requestedTheme = savedTheme && isSkeletonTheme(savedTheme) ? savedTheme : DEFAULT_THEME;
@@ -102,8 +110,7 @@
             endpoint: 'local/credentials',
             detail: 'credential-read-failed',
           });
-          startupError =
-            'Turnleaf could not read the saved Kavita key. Retry or enter the key again.';
+          startupError = t('app.error.credentialReadFailed');
         }
       }
     } catch {
@@ -112,8 +119,7 @@
         endpoint: 'local/database',
         detail: 'database-open-failed',
       });
-      startupError =
-        'Turnleaf could not open its local data. Retry first; resetting is a last resort and clears saved reading progress and settings.';
+      startupError = t('app.error.databaseOpenFailed');
     } finally {
       booting = false;
     }
@@ -136,8 +142,7 @@
         endpoint: 'local/database',
         detail: 'database-reset-failed',
       });
-      startupError =
-        'Local data could not be reset. Your downloaded EPUB files were left in place; try again or reinstall the app.';
+      startupError = t('app.error.databaseResetFailed');
       return;
     } finally {
       repairing = false;
@@ -156,6 +161,7 @@
   $effect(() => {
     document.documentElement.dataset.theme = uiTheme;
     document.documentElement.dataset.mode = uiMode;
+    syncDocumentLang(getResolvedLocale());
     syncShellAppearanceChrome(uiTheme, uiMode, { readerActive: readerOpen });
   });
 </script>
@@ -177,13 +183,15 @@
           class="flex flex-col gap-3 rounded-2xl preset-filled-surface-50-950 px-4 py-3 shadow-2xl sm:flex-row sm:items-center sm:justify-between"
         >
           <div class="min-w-0">
-            <p class="text-xs uppercase tracking-[0.3em] text-surface-700-300">Update available</p>
+            <p class="text-xs uppercase tracking-[0.3em] text-surface-700-300">
+              {t('app.updateAvailable')}
+            </p>
             <p class="mt-1 font-medium text-surface-950-50">
               Turnleaf {displayVersion(releaseBanner.version)}{releaseBanner.title
                 ? ` · ${releaseBanner.title}`
                 : ''}
             </p>
-            <p class="text-sm text-surface-700-300">A newer GitHub release was found at startup.</p>
+            <p class="text-sm text-surface-700-300">{t('app.updateFoundAtStartup')}</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             {#if releaseBanner.downloadUrl}
@@ -193,7 +201,7 @@
                 target="_blank"
                 rel="noreferrer"
               >
-                Download APK <span class="sr-only">(opens in a new tab)</span>
+                {t('app.downloadApk')} <span class="sr-only">{t('common.opensInNewTab')}</span>
               </a>
             {/if}
             <a
@@ -202,7 +210,7 @@
               target="_blank"
               rel="noreferrer"
             >
-              Release notes <span class="sr-only">(opens in a new tab)</span>
+              {t('app.releaseNotes')} <span class="sr-only">{t('common.opensInNewTab')}</span>
             </a>
             <button
               class="btn btn-sm preset-tonal-error !text-sm"
@@ -210,7 +218,7 @@
               use:focusAfterUnmount={['.reader-shell', 'h1', '[role="alert"]', 'main']}
               onclick={() => (releaseBanner = null)}
             >
-              Dismiss
+              {t('common.dismiss')}
             </button>
           </div>
         </div>
@@ -222,13 +230,13 @@
     {#if booting}
       <main
         class="grid min-h-full place-items-center"
-        aria-label="Opening Turnleaf"
+        aria-label={t('app.openingAriaLabel')}
         tabindex="-1"
         use:focusViewEntry
       >
         <div class="grid justify-items-center gap-4">
           <TurnleafLogo size={104} />
-          <p class="text-sm tracking-wide text-surface-700-300">Opening your library...</p>
+          <p class="text-sm tracking-wide text-surface-700-300">{t('app.openingLibrary')}</p>
         </div>
       </main>
     {:else if server && apiKey && !changingServerAddress}
@@ -267,7 +275,7 @@
             onclick={() => void loadLocalData()}
             disabled={repairing}
           >
-            Retry
+            {t('common.retry')}
           </button>
           {#if server}
             <button
@@ -275,7 +283,7 @@
               type="button"
               onclick={() => (startupError = '')}
             >
-              Enter auth key
+              {t('app.enterAuthKey')}
             </button>
           {:else}
             <button
@@ -283,16 +291,12 @@
               type="button"
               disabled={repairing}
               onclick={() => {
-                if (
-                  window.confirm(
-                    'Reset local data? This clears saved reading progress, settings, and server configuration. Downloaded EPUB files stay on this device but may need to be downloaded again.',
-                  )
-                ) {
+                if (window.confirm(t('app.resetLocalDataConfirm'))) {
                   void repairLocalData();
                 }
               }}
             >
-              {repairing ? 'Resetting...' : 'Reset local data'}
+              {repairing ? t('app.resetting') : t('app.resetLocalData')}
             </button>
           {/if}
         </div>
