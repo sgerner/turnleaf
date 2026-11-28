@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: guard local progress writes across database reset
+- feat: add i18n support and Simplified Chinese (zh-Hans) localization
 - fix: refresh only after reconnecting from offline
 - fix: gate native requests on WebView connectivity
 - fix: block native Kavita requests while offline

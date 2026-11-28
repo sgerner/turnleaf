@@ -233,6 +233,7 @@ import {
   setPreference,
 } from '../database/database';
 import Library from './Library.svelte';
+import './Reader.svelte';
 
 class MemoryStorage implements Storage {
   private readonly values = new Map<string, string>();
