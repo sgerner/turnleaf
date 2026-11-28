@@ -1,0 +1,657 @@
+package app.turnleaf.reader;
+
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+
+import android.app.Activity;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import javax.xml.XMLConstants;
+import javax.xml.parsers.DocumentBuilderFactory;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
+
+public class AppPrivateTransferPluginTest {
+    @Rule
+    public final TemporaryFolder temporaryFolder = new TemporaryFolder();
+
+    private File filesDir;
+    private LocalHttpServer primaryServer;
+    private LocalHttpServer foreignServer;
+
+    private interface RouteHandler {
+        HttpReply handle(String pathAndQuery, Map<String, String> requestHeaders);
+    }
+
+    private static final class HttpReply {
+        final int status;
+        final Map<String, String> headers;
+        final byte[] body;
+        final boolean omitContentLength;
+
+        HttpReply(
+            int status,
+            Map<String, String> headers,
+            byte[] body,
+            boolean omitContentLength
+        ) {
+            this.status = status;
+            this.headers = headers;
+            this.body = body;
+            this.omitContentLength = omitContentLength;
+        }
+    }
+
+    private static final class LocalHttpServer implements Closeable {
+        private final ServerSocket serverSocket;
+        private final ExecutorService executor = Executors.newCachedThreadPool();
+        private final Map<String, RouteHandler> routes = new ConcurrentHashMap<>();
+
+        LocalHttpServer() throws IOException {
+            serverSocket = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"));
+            executor.execute(this::acceptLoop);
+        }
+
+        void on(String path, RouteHandler handler) {
+            routes.put(path, handler);
+        }
+
+        int port() {
+            return serverSocket.getLocalPort();
+        }
+
+        String origin() {
+            return "http://127.0.0.1:" + port();
+        }
+
+        private void acceptLoop() {
+            while (!serverSocket.isClosed()) {
+                try {
+                    Socket socket = serverSocket.accept();
+                    executor.execute(() -> handleSocket(socket));
+                } catch (IOException ignored) {
+                    return;
+                }
+            }
+        }
+
+        private void handleSocket(Socket socket) {
+            try (
+                Socket client = socket;
+                BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(client.getInputStream(), StandardCharsets.US_ASCII)
+                );
+                OutputStream out = client.getOutputStream()
+            ) {
+                String requestLine = reader.readLine();
+                if (requestLine == null || requestLine.isEmpty()) {
+                    return;
+                }
+                String[] parts = requestLine.split(" ");
+                String target = parts.length > 1 ? parts[1] : "/";
+                int queryIdx = target.indexOf('?');
+                String pathOnly = queryIdx >= 0 ? target.substring(0, queryIdx) : target;
+
+                Map<String, String> headers = new LinkedHashMap<>();
+                String line;
+                while ((line = reader.readLine()) != null && !line.isEmpty()) {
+                    int colon = line.indexOf(':');
+                    if (colon > 0) {
+                        headers.put(
+                            line.substring(0, colon).trim().toLowerCase(Locale.ROOT),
+                            line.substring(colon + 1).trim()
+                        );
+                    }
+                }
+
+                RouteHandler handler = routes.get(pathOnly);
+                HttpReply reply = handler != null
+                    ? handler.handle(target, headers)
+                    : new HttpReply(404, Collections.emptyMap(), new byte[0], false);
+
+                StringBuilder head = new StringBuilder();
+                head.append("HTTP/1.1 ").append(reply.status).append(" Test\r\n");
+                head.append("Connection: close\r\n");
+                if (!reply.omitContentLength) {
+                    head.append("Content-Length: ").append(reply.body.length).append("\r\n");
+                }
+                for (Map.Entry<String, String> entry : reply.headers.entrySet()) {
+                    head
+                        .append(entry.getKey())
+                        .append(": ")
+                        .append(entry.getValue())
+                        .append("\r\n");
+                }
+                head.append("\r\n");
+                out.write(head.toString().getBytes(StandardCharsets.US_ASCII));
+                if (reply.body.length > 0) {
+                    out.write(reply.body);
+                }
+                out.flush();
+            } catch (IOException ignored) {
+                // Client disconnected during error test.
+            }
+        }
+
+        @Override
+        public void close() {
+            try {
+                serverSocket.close();
+            } catch (IOException ignored) {
+                // Ignore close failure.
+            }
+            executor.shutdownNow();
+        }
+    }
+
+    @Before
+    public void setUp() throws IOException {
+        filesDir = temporaryFolder.newFolder("files");
+    }
+
+    @After
+    public void tearDown() {
+        if (primaryServer != null) {
+            primaryServer.close();
+            primaryServer = null;
+        }
+        if (foreignServer != null) {
+            foreignServer.close();
+            foreignServer = null;
+        }
+    }
+
+    private static String readUtf8(File file) throws IOException {
+        return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+    }
+
+    private static void writeUtf8(File file, String content) throws IOException {
+        Files.write(file.toPath(), content.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    public void pluginAnnotationOmitsPermissionsAndManifestDeclaresOnlyInternet() throws Exception {
+        CapacitorPlugin pluginAnnotation = AppPrivateTransferPlugin.class.getAnnotation(
+            CapacitorPlugin.class
+        );
+        assertNotNull("Expected @CapacitorPlugin annotation", pluginAnnotation);
+        assertEquals("AppPrivateTransfer", pluginAnnotation.name());
+        assertEquals(
+            "AppPrivateTransferPlugin must not declare runtime storage permissions",
+            0,
+            pluginAnnotation.permissions().length
+        );
+
+        File manifestFile = locateAndroidManifest();
+        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+        Document document = factory.newDocumentBuilder().parse(manifestFile);
+
+        List<String> permissions = new ArrayList<>();
+        String[] tags = new String[] { "uses-permission", "uses-permission-sdk-23" };
+        for (String tag : tags) {
+            NodeList nodes = document.getElementsByTagName(tag);
+            for (int index = 0; index < nodes.getLength(); index += 1) {
+                Element element = (Element) nodes.item(index);
+                permissions.add(element.getAttribute("android:name"));
+            }
+        }
+        assertEquals(
+            Collections.singletonList("android.permission.INTERNET"),
+            permissions
+        );
+
+        File mainActivityFile = new File(
+            manifestFile.getParentFile(),
+            "java/app/turnleaf/reader/MainActivity.java"
+        );
+        String mainActivitySource = readUtf8(mainActivityFile);
+        assertTrue(
+            "MainActivity must register AppPrivateTransferPlugin",
+            mainActivitySource.contains("registerPlugin(AppPrivateTransferPlugin.class);")
+        );
+    }
+
+    @Test
+    public void streamsDownloadIntoPrivateStorageAndEmitsCompletionProgress() throws Exception {
+        StringBuilder repeated = new StringBuilder();
+        for (int index = 0; index < 2048; index += 1) {
+            repeated.append("turnleaf-private-epub-payload");
+        }
+        byte[] payload = repeated.toString().getBytes(StandardCharsets.UTF_8);
+        AtomicReference<String> receivedApiKey = new AtomicReference<>();
+
+        primaryServer = new LocalHttpServer();
+        primaryServer.on(
+            "/api/Download/chapter",
+            (target, headers) -> {
+                receivedApiKey.set(headers.get("x-api-key"));
+                return new HttpReply(
+                    200,
+                    Collections.singletonMap("Content-Type", "application/epub+zip"),
+                    payload,
+                    false
+                );
+            }
+        );
+
+        String origin = primaryServer.origin();
+        String url = origin + "/api/Download/chapter?chapterId=42";
+        File target = new File(filesDir, "books/chapter-42.epub.partial");
+        List<Long> reportedBytes = new ArrayList<>();
+        List<Boolean> computableFlags = new ArrayList<>();
+
+        File saved = AppPrivateTransferPlugin.downloadToPrivateFile(
+            filesDir,
+            url,
+            target.toURI().toString(),
+            origin,
+            Collections.singletonMap("x-api-key", "secret-token"),
+            5_000,
+            5_000,
+            true,
+            AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+            (activeUrl, bytes, contentLength, lengthComputable) -> {
+                assertEquals(url, activeUrl);
+                assertEquals(payload.length, contentLength);
+                reportedBytes.add(bytes);
+                computableFlags.add(lengthComputable);
+            }
+        );
+
+        assertEquals("secret-token", receivedApiKey.get());
+        assertTrue(saved.isFile());
+        assertArrayEquals(payload, Files.readAllBytes(saved.toPath()));
+        assertFalse(reportedBytes.isEmpty());
+        assertEquals(Long.valueOf(payload.length), reportedBytes.get(reportedBytes.size() - 1));
+        assertTrue(computableFlags.get(computableFlags.size() - 1));
+    }
+
+    @Test
+    public void returnsHttpAndConnectionTransferErrorCodesWithoutLeavingPartialFiles()
+        throws Exception {
+        primaryServer = new LocalHttpServer();
+        primaryServer.on(
+            "/error",
+            (target, headers) -> new HttpReply(
+                503,
+                Collections.singletonMap("Retry-After", "2"),
+                new byte[0],
+                false
+            )
+        );
+
+        String origin = primaryServer.origin();
+        File partial = new File(filesDir, "books/retry.epub.partial");
+
+        try {
+            AppPrivateTransferPlugin.downloadToPrivateFile(
+                filesDir,
+                origin + "/error",
+                partial.toURI().toString(),
+                origin,
+                Collections.singletonMap("x-api-key", "secret"),
+                5_000,
+                5_000,
+                true,
+                AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+                null
+            );
+            fail("Expected HTTP 503 TransferException");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertEquals(AppPrivateTransferPlugin.CODE_HTTP_ERROR, error.code);
+            assertEquals(Integer.valueOf(503), error.httpStatus);
+            assertNotNull(error.headers);
+            assertFalse(partial.exists());
+        }
+
+        primaryServer.close();
+        primaryServer = null;
+
+        try {
+            AppPrivateTransferPlugin.downloadToPrivateFile(
+                filesDir,
+                origin + "/error",
+                partial.toURI().toString(),
+                origin,
+                Collections.singletonMap("x-api-key", "secret"),
+                1_000,
+                1_000,
+                true,
+                AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+                null
+            );
+            fail("Expected connection error when server is closed");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertEquals(AppPrivateTransferPlugin.CODE_CONNECTION_ERROR, error.code);
+            assertNull(error.httpStatus);
+            assertFalse(partial.exists());
+        }
+    }
+
+    @Test
+    public void enforcesSameOriginRedirectsAndBlocksCrossOriginLeakageOfApiKey() throws Exception {
+        AtomicInteger foreignHits = new AtomicInteger(0);
+        AtomicInteger foreignAuthHeaders = new AtomicInteger(0);
+        foreignServer = new LocalHttpServer();
+        foreignServer.on(
+            "/steal",
+            (target, headers) -> {
+                foreignHits.incrementAndGet();
+                if (headers.get("x-api-key") != null) {
+                    foreignAuthHeaders.incrementAndGet();
+                }
+                return new HttpReply(200, Collections.emptyMap(), new byte[] { 1, 2 }, false);
+            }
+        );
+        String foreignOrigin = foreignServer.origin();
+
+        primaryServer = new LocalHttpServer();
+        primaryServer.on(
+            "/same-origin-start",
+            (target, headers) -> new HttpReply(
+                302,
+                Collections.singletonMap("Location", "/same-origin-final"),
+                new byte[0],
+                false
+            )
+        );
+        primaryServer.on(
+            "/same-origin-final",
+            (target, headers) -> {
+                assertEquals("secret-key", headers.get("x-api-key"));
+                return new HttpReply(
+                    200,
+                    Collections.emptyMap(),
+                    "ok-cover".getBytes(StandardCharsets.UTF_8),
+                    false
+                );
+            }
+        );
+        primaryServer.on(
+            "/cross-origin-redirect",
+            (target, headers) -> new HttpReply(
+                302,
+                Collections.singletonMap("Location", foreignOrigin + "/steal"),
+                new byte[0],
+                false
+            )
+        );
+        String origin = primaryServer.origin();
+
+        // With disableRedirects=true, returns OS-PLUG-FLTR-0010 + Location for JS hop validation.
+        try {
+            AppPrivateTransferPlugin.downloadToPrivateFile(
+                filesDir,
+                origin + "/same-origin-start",
+                "covers/default/1.img.partial",
+                origin,
+                Collections.singletonMap("x-api-key", "secret-key"),
+                5_000,
+                5_000,
+                true,
+                AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+                null
+            );
+            fail("Expected 302 HTTP error when disableRedirects is true");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertEquals(AppPrivateTransferPlugin.CODE_HTTP_ERROR, error.code);
+            assertEquals(Integer.valueOf(302), error.httpStatus);
+        }
+
+        // With disableRedirects=false, follows validated same-origin redirect.
+        File followed = AppPrivateTransferPlugin.downloadToPrivateFile(
+            filesDir,
+            origin + "/same-origin-start",
+            "covers/default/1.img.partial",
+            origin,
+            Collections.singletonMap("x-api-key", "secret-key"),
+            5_000,
+            5_000,
+            false,
+            AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+            null
+        );
+        assertEquals("ok-cover", readUtf8(followed));
+
+        // Cross-origin redirect is blocked before sending any request or x-api-key to foreign host.
+        try {
+            AppPrivateTransferPlugin.downloadToPrivateFile(
+                filesDir,
+                origin + "/cross-origin-redirect",
+                "covers/default/2.img.partial",
+                origin,
+                Collections.singletonMap("x-api-key", "secret-key"),
+                5_000,
+                5_000,
+                false,
+                AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+                null
+            );
+            fail("Expected cross-origin redirect to be rejected");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertTrue(error.getMessage().contains("redirected to a different server"));
+        }
+
+        assertEquals(0, foreignHits.get());
+        assertEquals(0, foreignAuthHeaders.get());
+
+        // HTTPS-to-HTTP downgrade, credentials, and sensitive query parameters are rejected.
+        try {
+            AppPrivateTransferPlugin.resolveRedirectUri(
+                java.net.URI.create("https://books.example.com/download"),
+                "https://books.example.com:443",
+                302,
+                "http://books.example.com/download"
+            );
+            fail("Expected HTTPS downgrade rejection");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertTrue(error.getMessage().contains("HTTPS to insecure HTTP"));
+        }
+
+        try {
+            AppPrivateTransferPlugin.resolveRedirectUri(
+                java.net.URI.create("https://books.example.com/download"),
+                "https://books.example.com:443",
+                302,
+                "/download?api_key=leaked"
+            );
+            fail("Expected sensitive query parameter rejection");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertTrue(error.getMessage().contains("different server"));
+        }
+    }
+
+    @Test
+    public void rejectsPathsOutsidePrivateStorageAndSymlinks() throws Exception {
+        File cacheDir = temporaryFolder.newFolder("cache");
+        File outsideFile = new File(cacheDir, "outside.epub");
+        writeUtf8(outsideFile, "outside");
+
+        File insideResolved = AppPrivateTransferPlugin.resolvePrivateTargetFile(
+            filesDir,
+            new File(filesDir, "books/valid.epub.partial").toURI().toString()
+        );
+        assertTrue(
+            insideResolved.getCanonicalPath().startsWith(filesDir.getCanonicalPath() + File.separator)
+        );
+
+        String[] invalidPaths = new String[] {
+            "../cache/outside.epub",
+            "books/../../cache/outside.epub",
+            filesDir.getAbsolutePath(),
+            filesDir.toURI().toString(),
+            outsideFile.getAbsolutePath(),
+            outsideFile.toURI().toString(),
+            "content://com.android.externalstorage.documents/document/primary%3ADownload%2Fbook.epub",
+            "books\\windows.epub",
+        };
+        for (String invalidPath : invalidPaths) {
+            try {
+                AppPrivateTransferPlugin.resolvePrivateTargetFile(filesDir, invalidPath);
+                fail("Expected path confinement rejection for: " + invalidPath);
+            } catch (AppPrivateTransferPlugin.TransferException expected) {
+                // Expected rejection.
+            }
+        }
+
+        File booksDir = new File(filesDir, "books");
+        assertTrue(booksDir.mkdirs());
+        File symlinkPath = new File(booksDir, "symlink.epub.partial");
+        Files.createSymbolicLink(symlinkPath.toPath(), outsideFile.toPath());
+
+        try {
+            AppPrivateTransferPlugin.resolvePrivateTargetFile(
+                filesDir,
+                symlinkPath.toURI().toString()
+            );
+            fail("Expected symbolic link inside filesDir to be rejected");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertEquals(AppPrivateTransferPlugin.CODE_PERMISSION_DENIED, error.code);
+        }
+    }
+
+    @Test
+    public void enforcesHeaderAllowlistAndDownloadCeiling() throws Exception {
+        Map<String, String> badHeader = new LinkedHashMap<>();
+        badHeader.put("Cookie", "session=bad");
+        try {
+            AppPrivateTransferPlugin.validateHeaders(badHeader);
+            fail("Expected disallowed header rejection");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertEquals(AppPrivateTransferPlugin.CODE_INVALID_PARAMETERS, error.code);
+        }
+
+        Map<String, String> crlfHeader = new LinkedHashMap<>();
+        crlfHeader.put("x-api-key", "secret\r\nX-Injected: 1");
+        try {
+            AppPrivateTransferPlugin.validateHeaders(crlfHeader);
+            fail("Expected CRLF header rejection");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertEquals(AppPrivateTransferPlugin.CODE_INVALID_PARAMETERS, error.code);
+        }
+
+        primaryServer = new LocalHttpServer();
+        primaryServer.on(
+            "/oversized",
+            (target, headers) -> new HttpReply(200, Collections.emptyMap(), new byte[2048], true)
+        );
+        String origin = primaryServer.origin();
+        File partial = new File(filesDir, "books/oversized.epub.partial");
+
+        try {
+            AppPrivateTransferPlugin.downloadToPrivateFile(
+                filesDir,
+                origin + "/oversized",
+                partial.toURI().toString(),
+                origin,
+                Collections.emptyMap(),
+                5_000,
+                5_000,
+                true,
+                512L,
+                null
+            );
+            fail("Expected download ceiling enforcement");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertEquals(AppPrivateTransferPlugin.CODE_GENERIC_ERROR, error.code);
+            assertFalse(partial.exists());
+        }
+    }
+
+    @Test
+    public void handlesSafMarkdownExportAndIgnoresPickerCancellation() throws Exception {
+        AtomicInteger streamOpens = new AtomicInteger(0);
+        AppPrivateTransferPlugin.ExportOutcome canceled =
+            AppPrivateTransferPlugin.completeMarkdownExport(
+                Activity.RESULT_CANCELED,
+                null,
+                "book-notes.md",
+                "# Notes",
+                () -> {
+                    streamOpens.incrementAndGet();
+                    return new ByteArrayOutputStream();
+                }
+            );
+        assertFalse(canceled.exported);
+        assertNull(canceled.fileName);
+        assertEquals(0, streamOpens.get());
+
+        String markdown = "# Notes for Turnleaf\n\n> “A UTF-8 passage — chapter 1”\n";
+        ByteArrayOutputStream written = new ByteArrayOutputStream();
+        AppPrivateTransferPlugin.ExportOutcome exported =
+            AppPrivateTransferPlugin.completeMarkdownExport(
+                Activity.RESULT_OK,
+                "content",
+                "../turnleaf-notes",
+                markdown,
+                () -> written
+            );
+        assertTrue(exported.exported);
+        assertEquals("-turnleaf-notes.md", exported.fileName);
+        assertEquals(markdown, new String(written.toByteArray(), StandardCharsets.UTF_8));
+
+        try {
+            AppPrivateTransferPlugin.completeMarkdownExport(
+                Activity.RESULT_OK,
+                "file",
+                "notes.md",
+                markdown,
+                () -> new ByteArrayOutputStream()
+            );
+            fail("Expected file:// URI scheme to be rejected for SAF export");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertEquals(AppPrivateTransferPlugin.CODE_INVALID_PARAMETERS, error.code);
+        }
+    }
+
+    private static File locateAndroidManifest() {
+        File[] candidates = new File[] {
+            new File("src/main/AndroidManifest.xml"),
+            new File("app/src/main/AndroidManifest.xml"),
+            new File("android/app/src/main/AndroidManifest.xml"),
+        };
+        for (File candidate : candidates) {
+            if (candidate.isFile()) {
+                return candidate;
+            }
+        }
+        throw new IllegalStateException(
+            "Could not locate AndroidManifest.xml from " + new File(".").getAbsolutePath()
+        );
+    }
+}

@@ -9,7 +9,12 @@ import {
   KavitaError,
   nativeHeader,
 } from '../kavita/redirects';
+import { AppPrivateTransfer } from '../native/private-transfer';
 import { EpubValidationError, validateEpubArchive } from './epub-validation';
+
+function isAndroidNative(): boolean {
+  return Capacitor.getPlatform?.() === 'android';
+}
 
 const BOOK_DIRECTORY = 'books';
 const PARTIAL_SUFFIX = '.partial';
@@ -167,7 +172,7 @@ async function downloadFileWithRedirects(options: {
     if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     options.onHop?.(redirects.currentUrl);
     try {
-      await FileTransfer.downloadFile({
+      const transferRequest = {
         url: redirects.currentUrl,
         path: options.path,
         headers: { 'x-api-key': options.apiKey },
@@ -175,7 +180,15 @@ async function downloadFileWithRedirects(options: {
         ...(options.progress ? { progress: true } : {}),
         ...(options.connectTimeout !== undefined ? { connectTimeout: options.connectTimeout } : {}),
         ...(options.readTimeout !== undefined ? { readTimeout: options.readTimeout } : {}),
-      });
+      };
+      if (isAndroidNative()) {
+        await AppPrivateTransfer.downloadFile({
+          ...transferRequest,
+          serverOrigin: options.serverOrigin,
+        });
+      } else {
+        await FileTransfer.downloadFile(transferRequest);
+      }
       if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       return;
     } catch (error) {
@@ -211,20 +224,23 @@ export async function downloadEpub(
   const temporaryPath = `${finalPath}${PARTIAL_SUFFIX}`;
   const destination = await Filesystem.getUri({ path: temporaryPath, directory: Directory.Data });
   let activeHopUrl = target.url;
+  const progressSource = isAndroidNative() ? AppPrivateTransfer : FileTransfer;
   const listener = onProgress
-    ? await FileTransfer.addListener('progress', (event) => {
-        if (
-          event.type === 'download' &&
-          event.url === activeHopUrl &&
-          event.lengthComputable &&
-          event.contentLength > 0 &&
-          Number.isFinite(event.bytes)
-        ) {
-          onProgress(
-            Math.max(0, Math.min(100, Math.floor((event.bytes / event.contentLength) * 100))),
-          );
-        }
-      }).catch(() => null)
+    ? await progressSource
+        .addListener('progress', (event) => {
+          if (
+            event.type === 'download' &&
+            event.url === activeHopUrl &&
+            event.lengthComputable &&
+            event.contentLength > 0 &&
+            Number.isFinite(event.bytes)
+          ) {
+            onProgress(
+              Math.max(0, Math.min(100, Math.floor((event.bytes / event.contentLength) * 100))),
+            );
+          }
+        })
+        .catch(() => null)
     : null;
 
   try {

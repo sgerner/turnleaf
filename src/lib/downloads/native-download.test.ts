@@ -7,12 +7,24 @@ const native = vi.hoisted(() => ({
   body: new Uint8Array(),
   deleted: [] as string[],
   renamed: false,
+  platform: 'ios' as 'ios' | 'android',
+  privateDownloadFile: vi.fn(),
+  privateAddListener: vi.fn(),
 }));
 
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
     isNativePlatform: () => true,
+    getPlatform: () => native.platform,
     convertFileSrc: (value: string) => `web://${value}`,
+  },
+}));
+
+vi.mock('../native/private-transfer', () => ({
+  AppPrivateTransfer: {
+    downloadFile: native.privateDownloadFile,
+    addListener: native.privateAddListener,
+    exportMarkdown: vi.fn(),
   },
 }));
 
@@ -49,6 +61,9 @@ beforeEach(() => {
   native.body = new TextEncoder().encode(`<html>${'server error '.repeat(20)}</html>`);
   native.deleted = [];
   native.renamed = false;
+  native.platform = 'ios';
+  native.privateDownloadFile.mockReset().mockResolvedValue({});
+  native.privateAddListener.mockReset().mockResolvedValue({ remove: vi.fn(async () => {}) });
   vi.mocked(FileTransfer.downloadFile)
     .mockReset()
     .mockResolvedValue({} as never);
@@ -489,4 +504,157 @@ describe('native cover cache', () => {
       expect(native.deleted).toContain('covers/server-1/7.img.partial');
     },
   );
+});
+
+describe('Android private transfer boundary and manifest permissions', () => {
+  beforeEach(() => {
+    native.platform = 'android';
+  });
+
+  it('routes Android EPUB downloads, retries, same-origin redirects, and progress through AppPrivateTransfer without FileTransfer', async () => {
+    vi.useFakeTimers();
+    let progressHandler:
+      | ((event: {
+          type: 'download' | 'upload';
+          url: string;
+          bytes: number;
+          contentLength: number;
+          lengthComputable: boolean;
+        }) => void)
+      | undefined;
+    const removeListener = vi.fn(async () => {});
+    native.privateAddListener.mockImplementationOnce(async (_event, callback) => {
+      progressHandler = callback;
+      return { remove: removeListener };
+    });
+
+    native.privateDownloadFile
+      .mockRejectedValueOnce({ code: 'OS-PLUG-FLTR-0008' })
+      .mockRejectedValueOnce({
+        code: 'OS-PLUG-FLTR-0010',
+        data: { httpStatus: 302, headers: { Location: '/kavita/download/final?chapterId=9' } },
+      })
+      .mockImplementationOnce(async ({ url }) => {
+        progressHandler?.({
+          type: 'download',
+          url,
+          bytes: 75,
+          contentLength: 100,
+          lengthComputable: true,
+        });
+        native.body = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
+        return { path: 'file://books/android-book.epub.partial' };
+      });
+
+    const progressUpdates: number[] = [];
+    const pending = expect(
+      downloadEpub(
+        'https://books.example.com/api/Download/chapter?chapterId=9',
+        'secret',
+        'android-book',
+        (percent) => progressUpdates.push(percent),
+        'https://books.example.com',
+      ),
+    ).resolves.toMatchObject({ relativePath: 'books/android-book.epub' });
+    await Promise.all([pending, vi.runAllTimersAsync()]);
+
+    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+    expect(FileTransfer.addListener).not.toHaveBeenCalled();
+    expect(native.privateDownloadFile).toHaveBeenCalledTimes(3);
+    expect(native.privateDownloadFile.mock.calls[2]?.[0]).toMatchObject({
+      url: 'https://books.example.com/kavita/download/final?chapterId=9',
+      path: 'file://books/android-book.epub.partial',
+      headers: { 'x-api-key': 'secret' },
+      disableRedirects: true,
+      progress: true,
+      serverOrigin: 'https://books.example.com',
+    });
+    expect(progressUpdates).toEqual([75]);
+    expect(removeListener).toHaveBeenCalledOnce();
+    expect(native.renamed).toBe(true);
+  });
+
+  it('rejects unsafe Android redirects before sending x-api-key and routes Android cover caching through AppPrivateTransfer', async () => {
+    native.privateDownloadFile.mockRejectedValueOnce({
+      code: 'OS-PLUG-FLTR-0010',
+      data: { httpStatus: 307, headers: { Location: 'http://books.example.com/download' } },
+    });
+
+    await expect(
+      downloadEpub(
+        'https://books.example.com/download',
+        'secret',
+        'android-book',
+        undefined,
+        'https://books.example.com',
+      ),
+    ).rejects.toThrow('redirected from HTTPS to insecure HTTP');
+    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+    expect(native.privateDownloadFile).toHaveBeenCalledOnce();
+    expect(native.deleted).toContain('books/android-book.epub.partial');
+
+    let coverSaved = false;
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === 'covers/server-android') throw new Error('missing dir');
+      if (path === 'covers/server-android/12.img' && !coverSaved) throw new Error('uncached');
+      return {
+        type: 'file',
+        size: 128,
+        name: path,
+        mtime: 0,
+        uri: `file://${path}`,
+      };
+    });
+    native.privateDownloadFile.mockImplementationOnce(async () => {
+      coverSaved = true;
+      return { path: 'file://covers/server-android/12.img.partial' };
+    });
+
+    await expect(
+      cacheCover(
+        'https://books.example.com/api/Image/series-cover?seriesId=12',
+        'secret',
+        12,
+        undefined,
+        'server-android',
+        true,
+        'https://books.example.com',
+      ),
+    ).resolves.toBe('web://file://covers/server-android/12.img');
+
+    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+    expect(native.privateDownloadFile).toHaveBeenLastCalledWith({
+      url: 'https://books.example.com/api/Image/series-cover?seriesId=12',
+      path: 'file://covers/server-android/12.img.partial',
+      headers: { 'x-api-key': 'secret' },
+      disableRedirects: true,
+      connectTimeout: 5_000,
+      readTimeout: 5_000,
+      serverOrigin: 'https://books.example.com',
+    });
+  });
+
+  it('keeps AndroidManifest.xml Internet-only and registers permissionless AppPrivateTransferPlugin', () => {
+    const manifest = readFileSync('android/app/src/main/AndroidManifest.xml', 'utf8');
+    const declaredPermissions = Array.from(
+      manifest.matchAll(/<uses-permission(?:-sdk-23)?\b[^>]*\bandroid:name="([^"]+)"/g),
+      (match) => match[1],
+    );
+    expect(declaredPermissions).toEqual(['android.permission.INTERNET']);
+    expect(manifest).not.toMatch(/EXTERNAL_STORAGE/);
+
+    const pluginSource = readFileSync(
+      'android/app/src/main/java/app/turnleaf/reader/AppPrivateTransferPlugin.java',
+      'utf8',
+    );
+    expect(pluginSource).toContain('@CapacitorPlugin(name = "AppPrivateTransfer")');
+    expect(pluginSource).not.toContain('@Permission');
+    expect(pluginSource).toContain('Intent.ACTION_CREATE_DOCUMENT');
+
+    const mainActivity = readFileSync(
+      'android/app/src/main/java/app/turnleaf/reader/MainActivity.java',
+      'utf8',
+    );
+    expect(mainActivity).toContain('registerPlugin(AppPrivateTransferPlugin.class);');
+  });
 });

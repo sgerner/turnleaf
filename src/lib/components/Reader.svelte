@@ -8,6 +8,7 @@
   import { Animation, StatusBar } from '@capacitor/status-bar';
   import { getPreferences, setPreferences } from '../database/database';
   import { KeepAwake } from '../native/keep-awake';
+  import { AppPrivateTransfer } from '../native/private-transfer';
   import { ReaderChrome } from '../native/reader-chrome';
   import { VolumeButtons } from '../native/volume-buttons';
   import { createReaderNativeFeatures } from '../native/reader-native-features';
@@ -143,7 +144,7 @@
   let bookmarkDraft = $state('');
   let bookmarkLimitMessage = $state('');
   let annotations = $state<StoredAnnotation[]>([]);
-  const androidReader = Capacitor.getPlatform() === 'android';
+  const androidReader = Capacitor.getPlatform?.() === 'android';
   let exportMessage = $state('');
   let exportFallback = $state('');
   let exporting = $state(false);
@@ -1082,6 +1083,15 @@
       if (copy) {
         await navigator.clipboard.writeText(markdown);
         exportMessage = 'Markdown copied.';
+      } else if (Capacitor.isNativePlatform() && androidReader) {
+        const filename = `${name}-notes-${Date.now()}.md`;
+        const result = await AppPrivateTransfer.exportMarkdown({
+          fileName: filename,
+          content: markdown,
+        });
+        if (result.exported) {
+          exportMessage = `Saved Markdown as ${result.fileName || filename}.`;
+        }
       } else if (Capacitor.isNativePlatform()) {
         const filename = `${name}-notes-${Date.now()}.md`;
         await Filesystem.writeFile({
