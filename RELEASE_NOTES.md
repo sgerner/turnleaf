@@ -3,6 +3,7 @@
 ## Unreleased
 
 - feat: add bounded search batches and floating match bar
+- feat: add i18n support and Simplified Chinese (zh-Hans) localization
 - fix: refresh only after reconnecting from offline
 - fix: gate native requests on WebView connectivity
 - fix: block native Kavita requests while offline

@@ -81,6 +81,7 @@ vi.mock('../reader/session', async (importOriginal) => {
 });
 
 import Reader from './Reader.svelte';
+import { setLocalePreference } from '../i18n/index.svelte';
 
 function makeResult(index: number, query = 'Harbor', sectionIndex = 0): ReaderSearchResult {
   const excerpt = `Excerpt ${index + 1} with ${query} beside <img src=x onerror=alert(1)>`;
@@ -165,6 +166,7 @@ describe('Reader search workflow and floating match bar', () => {
       component = null;
     }
     target.remove();
+    setLocalePreference('system');
   });
 
   async function openSearchPanel(): Promise<void> {
@@ -853,5 +855,57 @@ describe('Reader search workflow and floating match bar', () => {
       expect.stringContaining('epubcfi'),
     );
     expect(target.querySelector('[data-reader-search-bar]')).toBeNull();
+  });
+
+  it('renders bounded search status, continuation prompt, and floating match bar in zh-Hans', async () => {
+    setLocalePreference('zh-Hans');
+    sessionMock.search.mockResolvedValueOnce({
+      results: [makeResult(0, 'Harbor', 0), makeResult(1, 'Harbor', 0)],
+      scannedChapters: 1,
+      skippedChapters: 2,
+      totalChapters: 3,
+      nextCursor: { sectionIndex: 1, matchIndex: 0 },
+    } satisfies ReaderSearchBatch);
+
+    component = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'book.epub',
+        bookId: 'book-zh',
+        title: 'Test Book',
+        initialCfi: 'origin-cfi',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await flushAsync();
+
+    sessionMock.onLocation?.(makeLocation('origin-cfi', 'chapter-1.xhtml', 0), 'restore');
+    flushSync();
+
+    await openSearchPanel();
+    const input = target.querySelector<HTMLInputElement>('#reader-search-query')!;
+    const form = target.querySelector<HTMLFormElement>('#reader-search form')!;
+    input.value = 'Harbor';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flushAsync();
+
+    expect(target.querySelector('#reader-search [role="status"]')?.textContent).toContain(
+      '已在共 3 章中的 1 章内显示 2 个匹配项（已跳过 2 章）。',
+    );
+    expect(target.querySelector('[data-reader-focus="search-more"]')?.textContent?.trim()).toBe(
+      '搜索剩余章节',
+    );
+
+    target.querySelectorAll<HTMLButtonElement>('[data-reader-focus="search-result"]')[0]?.click();
+    await flushAsync();
+
+    const matchBar = target.querySelector<HTMLElement>('[data-reader-search-bar]');
+    expect(matchBar?.getAttribute('aria-label')).toBe('搜索匹配项导航');
+    expect(
+      matchBar?.querySelector<HTMLButtonElement>('button[aria-label="返回搜索前的阅读位置"]')
+        ?.textContent,
+    ).toContain('返回原处');
   });
 });
