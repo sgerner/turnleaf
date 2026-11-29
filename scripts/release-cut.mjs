@@ -8,7 +8,124 @@ const SEMVER_PATTERN = /^(\d+)\.(\d+)\.(\d+)$/;
 const FEAT_BULLET_PATTERN = /^-\s+feat(?:\([^)\r\n]+\))?!?\s*:/i;
 const FIX_BULLET_PATTERN = /^-\s+fix(?:\([^)\r\n]+\))?!?\s*:/i;
 const RELEASE_CHORE_BULLET_PATTERN = /^-\s+chore\(release\):/i;
+const RELEASE_MANAGED_PATHS = [
+  'package.json',
+  'RELEASE_NOTES.md',
+  'ios/App/App.xcodeproj/project.pbxproj',
+  'ios/App/CapApp-SPM/Package.swift',
+];
+const RELEASE_MANAGED_PATH_SET = new Set(RELEASE_MANAGED_PATHS);
 const defaultRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
+
+function readSymbolicHead(exec) {
+  try {
+    return exec('git', ['symbolic-ref', '--quiet', 'HEAD'], { capture: true }).trim();
+  } catch {
+    return null;
+  }
+}
+
+function formatBranchLabel(symbolicHead) {
+  return symbolicHead ? symbolicHead.replace(/^refs\/heads\//, '') : 'detached HEAD';
+}
+
+function assertPreflightMasterAndClean(exec) {
+  const symbolicHead = readSymbolicHead(exec);
+  if (symbolicHead !== 'refs/heads/master') {
+    throw new Error(
+      `Releases must be cut from master (current branch: ${formatBranchLabel(symbolicHead)}).`,
+    );
+  }
+
+  const rawPorcelainZ = exec('git', ['status', '--porcelain=v1', '-z'], { capture: true });
+  if (rawPorcelainZ.length > 0) {
+    throw new Error('Working tree is not clean. Commit or stash changes before cutting a release.');
+  }
+}
+
+function assertMasterHeadAt(exec, expectedSha, stageDescription) {
+  const symbolicHead = readSymbolicHead(exec);
+  if (symbolicHead !== 'refs/heads/master') {
+    throw new Error(
+      `Branch changed ${stageDescription} (current branch: ${formatBranchLabel(symbolicHead)}). Aborting release without publishing.`,
+    );
+  }
+
+  const currentHeadSha = exec('git', ['rev-parse', '--verify', 'HEAD'], { capture: true }).trim();
+  const currentMasterSha = exec('git', ['rev-parse', '--verify', 'refs/heads/master'], {
+    capture: true,
+  }).trim();
+  if (currentHeadSha !== expectedSha || currentMasterSha !== expectedSha) {
+    throw new Error(
+      `Local master moved ${stageDescription} (expected ${expectedSha.slice(0, 7)}, found HEAD=${currentHeadSha.slice(0, 7)}, master=${currentMasterSha.slice(0, 7)}). Aborting release without publishing.`,
+    );
+  }
+}
+
+function assertCleanWorkingTree(exec, errorMessage) {
+  const rawPorcelainZ = exec('git', ['status', '--porcelain=v1', '-z'], { capture: true });
+  if (rawPorcelainZ.length > 0) {
+    throw new Error(errorMessage);
+  }
+}
+
+export function hasOnlyExpectedPreCommitChanges(rawPorcelainZ) {
+  if (!rawPorcelainZ) return true;
+  const tokens = rawPorcelainZ.split('\0');
+  if (tokens[tokens.length - 1] === '') {
+    tokens.pop();
+  }
+
+  for (const entry of tokens) {
+    if (entry.length < 4 || entry[2] !== ' ') {
+      return false;
+    }
+    const indexStatus = entry[0];
+    const worktreeStatus = entry[1];
+    const filePath = entry.slice(3);
+    if (indexStatus === 'R' || indexStatus === 'C') {
+      return false;
+    }
+    const expectedModification =
+      (indexStatus === ' ' && worktreeStatus === 'M') ||
+      (indexStatus === 'M' && (worktreeStatus === ' ' || worktreeStatus === 'M'));
+    if (!expectedModification || !RELEASE_MANAGED_PATH_SET.has(filePath)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function canSafelyRollbackToBase({ exec, baseHeadSha, releaseCommitSha }) {
+  try {
+    if (readSymbolicHead(exec) !== 'refs/heads/master') {
+      return false;
+    }
+    const currentHeadSha = exec('git', ['rev-parse', '--verify', 'HEAD'], {
+      capture: true,
+    }).trim();
+    const currentMasterSha = exec('git', ['rev-parse', '--verify', 'refs/heads/master'], {
+      capture: true,
+    }).trim();
+    const rawPorcelainZ = exec('git', ['status', '--porcelain=v1', '-z'], { capture: true });
+
+    if (releaseCommitSha !== null) {
+      return (
+        currentHeadSha === releaseCommitSha &&
+        currentMasterSha === releaseCommitSha &&
+        rawPorcelainZ.length === 0
+      );
+    }
+
+    return (
+      currentHeadSha === baseHeadSha &&
+      currentMasterSha === baseHeadSha &&
+      hasOnlyExpectedPreCommitChanges(rawPorcelainZ)
+    );
+  } catch {
+    return false;
+  }
+}
 
 function parseSemverTuple(version, errorMessage) {
   const match = SEMVER_PATTERN.exec(String(version ?? '').trim());
@@ -155,25 +272,26 @@ export function main(
   const nextVersion = bumpSemver(currentVersion, bump);
   const tag = `v${nextVersion}`;
 
-  const branch = exec('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { capture: true }).trim();
-  if (branch !== 'master') {
-    throw new Error(`Releases must be cut from master (current branch: ${branch}).`);
-  }
+  assertPreflightMasterAndClean(exec);
 
-  const dirty = exec('git', ['status', '--porcelain'], { capture: true }).trim();
-  if (dirty) {
-    throw new Error('Working tree is not clean. Commit or stash changes before cutting a release.');
+  const initialHeadSha = exec('git', ['rev-parse', '--verify', 'HEAD'], { capture: true }).trim();
+  const initialMasterSha = exec('git', ['rev-parse', '--verify', 'refs/heads/master'], {
+    capture: true,
+  }).trim();
+  if (initialHeadSha !== initialMasterSha) {
+    throw new Error(
+      `Local HEAD (${initialHeadSha.slice(0, 7)}) does not match refs/heads/master (${initialMasterSha.slice(0, 7)}).`,
+    );
   }
 
   exec('git', ['fetch', '--no-tags', 'origin'], { capture: true });
 
-  const headSha = exec('git', ['rev-parse', 'HEAD'], { capture: true }).trim();
-  const originMasterSha = exec('git', ['rev-parse', 'refs/remotes/origin/master'], {
+  const originMasterSha = exec('git', ['rev-parse', '--verify', 'refs/remotes/origin/master'], {
     capture: true,
   }).trim();
-  if (headSha !== originMasterSha) {
+  if (initialHeadSha !== originMasterSha) {
     throw new Error(
-      `Local master (${headSha.slice(0, 7)}) is out of sync with origin/master (${originMasterSha.slice(0, 7)}). Pull or reconcile before cutting a release.`,
+      `Local master (${initialHeadSha.slice(0, 7)}) is out of sync with origin/master (${originMasterSha.slice(0, 7)}). Pull or reconcile before cutting a release.`,
     );
   }
 
@@ -197,11 +315,23 @@ export function main(
 
   validateUnreleasedNotes({ rootDir: root, currentVersion, nextVersion, bump });
 
+  assertPreflightMasterAndClean(exec);
+  const headSha = exec('git', ['rev-parse', '--verify', 'HEAD'], { capture: true }).trim();
+  const masterSha = exec('git', ['rev-parse', '--verify', 'refs/heads/master'], {
+    capture: true,
+  }).trim();
+  if (headSha !== initialHeadSha || masterSha !== initialHeadSha) {
+    throw new Error(
+      `Local master moved during preflight (${initialHeadSha.slice(0, 7)} -> ${masterSha.slice(0, 7)}). Re-run from a stable worktree.`,
+    );
+  }
+
   if (dryRun) {
     log(`[dry-run] Would bump ${currentVersion} -> ${nextVersion} and tag ${tag}`);
     return { dryRun: true, previousVersion: currentVersion, nextVersion, tag };
   }
 
+  let releaseCommitSha = null;
   let tagCreated = false;
   try {
     pkg.version = nextVersion;
@@ -211,13 +341,15 @@ export function main(
     exec('npm', ['run', 'ios:sync']);
     exec('npx', ['prettier', '--write', 'package.json', 'RELEASE_NOTES.md']);
 
-    exec('git', [
-      'add',
-      'package.json',
-      'RELEASE_NOTES.md',
-      'ios/App/App.xcodeproj/project.pbxproj',
-      'ios/App/CapApp-SPM/Package.swift',
-    ]);
+    assertMasterHeadAt(exec, headSha, 'during release preparation');
+    const preCommitPorcelainZ = exec('git', ['status', '--porcelain=v1', '-z'], { capture: true });
+    if (!hasOnlyExpectedPreCommitChanges(preCommitPorcelainZ)) {
+      throw new Error(
+        'Unexpected working tree or index changes detected during release preparation. Aborting release without publishing.',
+      );
+    }
+
+    exec('git', ['add', '--', ...RELEASE_MANAGED_PATHS]);
     exec('git', [
       '-c',
       'core.hooksPath=/dev/null',
@@ -226,27 +358,95 @@ export function main(
       '-m',
       `chore(release): ${tag}`,
     ]);
+    releaseCommitSha = exec('git', ['rev-parse', '--verify', 'HEAD'], { capture: true }).trim();
+
+    assertMasterHeadAt(exec, releaseCommitSha, 'immediately after release commit');
+    const releaseParentSha = exec('git', ['rev-parse', '--verify', `${releaseCommitSha}^`], {
+      capture: true,
+    }).trim();
+    if (releaseParentSha !== headSha) {
+      throw new Error(
+        `Release commit parent (${releaseParentSha.slice(0, 7)}) does not match preflight master (${headSha.slice(0, 7)}). Aborting release without publishing.`,
+      );
+    }
+    assertCleanWorkingTree(
+      exec,
+      'Working tree is not clean after creating release commit. Aborting release without publishing.',
+    );
 
     exec('npm', ['run', 'verify']);
     exec('npm', ['run', 'ios:check'], {
       env: { ...env, TURNLEAF_REUSE_WEB_BUILD: 'true' },
     });
 
-    exec('git', ['tag', '-a', tag, '-m', `Release ${tag}`]);
+    assertMasterHeadAt(exec, releaseCommitSha, 'during release verification');
+    assertCleanWorkingTree(
+      exec,
+      'Working tree changed during release verification. Aborting release without publishing.',
+    );
+
+    exec('git', ['tag', '-a', tag, releaseCommitSha, '-m', `Release ${tag}`]);
     tagCreated = true;
-    exec('git', ['push', '--atomic', 'origin', 'master', `refs/tags/${tag}`]);
+
+    const publishCommitSha = releaseCommitSha;
+    assertMasterHeadAt(exec, publishCommitSha, 'before release push');
+    assertCleanWorkingTree(
+      exec,
+      'Working tree changed before release push. Aborting release without publishing.',
+    );
+
+    const tagObjectSha = exec('git', ['rev-parse', '--verify', `refs/tags/${tag}`], {
+      capture: true,
+    }).trim();
+    const taggedCommitSha = exec('git', ['rev-parse', '--verify', `${tagObjectSha}^{commit}`], {
+      capture: true,
+    }).trim();
+    if (taggedCommitSha !== publishCommitSha) {
+      throw new Error(
+        `Tag ${tag} resolves to ${taggedCommitSha.slice(0, 7)} instead of verified release commit ${publishCommitSha.slice(0, 7)}. Aborting release without publishing.`,
+      );
+    }
+
+    exec('git', [
+      'push',
+      '--atomic',
+      'origin',
+      `${publishCommitSha}:refs/heads/master`,
+      `${tagObjectSha}:refs/tags/${tag}`,
+    ]);
   } catch (error) {
-    if (tagCreated) {
+    if (tagCreated && releaseCommitSha) {
       try {
-        exec('git', ['tag', '-d', tag], { capture: true });
+        const currentTaggedCommitSha = exec(
+          'git',
+          ['rev-parse', '--verify', `refs/tags/${tag}^{commit}`],
+          { capture: true },
+        ).trim();
+        if (currentTaggedCommitSha === releaseCommitSha) {
+          exec('git', ['tag', '-d', tag], { capture: true });
+        }
       } catch {
         // Preserve original release failure if tag cleanup fails.
       }
     }
-    try {
-      exec('git', ['reset', '--hard', headSha], { capture: true });
-    } catch {
-      // Preserve original release failure if reset fails.
+
+    let rolledBack = false;
+    if (canSafelyRollbackToBase({ exec, baseHeadSha: headSha, releaseCommitSha })) {
+      try {
+        exec('git', ['reset', '--hard', headSha], { capture: true });
+        rolledBack = true;
+      } catch {
+        // Preserve original release failure if reset fails.
+      }
+    }
+
+    if (!rolledBack) {
+      const baseMessage = error instanceof Error ? error.message : String(error);
+      if (!baseMessage.includes('Rollback skipped')) {
+        throw new Error(`${baseMessage} Rollback skipped to preserve concurrent local changes.`, {
+          cause: error,
+        });
+      }
     }
     throw error;
   }

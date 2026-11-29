@@ -13,7 +13,13 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { bumpSemver, compareSemver, main, validateUnreleasedNotes } from './release-cut.mjs';
+import {
+  bumpSemver,
+  compareSemver,
+  hasOnlyExpectedPreCommitChanges,
+  main,
+  validateUnreleasedNotes,
+} from './release-cut.mjs';
 import { extractReleaseNotes } from './release-notes.mjs';
 import {
   shouldSkipReleaseNoteSubject,
@@ -103,6 +109,13 @@ function setupReleaseRepoFixture({
       "const pbxPath = 'ios/App/App.xcodeproj/project.pbxproj';",
       "const pbx = readFileSync(pbxPath, 'utf8').replace(/MARKETING_VERSION = [^;]+;/g, `MARKETING_VERSION = ${pkg.version};`);",
       'writeFileSync(pbxPath, pbx);',
+      "if (process.env.TEST_MUTATE_WORKTREE_DURING_IOS_SYNC === '1') {",
+      "  writeFileSync('src/nested/placeholder.txt', 'concurrent-during-ios-sync\\n');",
+      '}',
+      "if (process.env.TEST_FAIL_IOS_SYNC === '1') {",
+      "  console.error('Simulated ios:sync failure');",
+      '  process.exit(1);',
+      '}',
     ].join('\n'),
   );
 
@@ -110,7 +123,30 @@ function setupReleaseRepoFixture({
     join(seedDir, 'scripts', 'test-verify.mjs'),
     [
       "import { execFileSync } from 'node:child_process';",
-      "import { readFileSync } from 'node:fs';",
+      "import { readFileSync, writeFileSync } from 'node:fs';",
+      "if (process.env.TEST_MUTATE_TRACKED_DURING_VERIFY === '1') {",
+      "  writeFileSync('src/nested/placeholder.txt', 'concurrent-tracked-edit\\n');",
+      '}',
+      "if (process.env.TEST_MUTATE_STAGED_DURING_VERIFY === '1') {",
+      "  writeFileSync('src/nested/placeholder.txt', 'concurrent-staged-edit\\n');",
+      "  execFileSync('git', ['add', 'src/nested/placeholder.txt']);",
+      '}',
+      "if (process.env.TEST_CREATE_UNTRACKED_DURING_VERIFY === '1') {",
+      "  writeFileSync('src/nested/concurrent-untracked.txt', 'concurrent-untracked\\n');",
+      '}',
+      "if (process.env.TEST_ADVANCE_MASTER_DURING_VERIFY === '1') {",
+      "  writeFileSync('src/nested/placeholder.txt', 'concurrent-master-commit\\n');",
+      "  execFileSync('git', ['add', 'src/nested/placeholder.txt']);",
+      "  execFileSync('git', ['-c', 'core.hooksPath=/dev/null', 'commit', '--no-verify', '-m', 'fix: concurrent local master commit']);",
+      '}',
+      "if (process.env.TEST_MOVE_MASTER_REF_ONLY_DURING_VERIFY === '1') {",
+      "  const parentSha = execFileSync('git', ['rev-parse', 'HEAD^'], { encoding: 'utf8' }).trim();",
+      "  execFileSync('git', ['checkout', '--detach', 'HEAD'], { stdio: 'ignore' });",
+      "  execFileSync('git', ['update-ref', 'refs/heads/master', parentSha]);",
+      '}',
+      "if (process.env.TEST_SWITCH_BRANCH_DURING_VERIFY === '1') {",
+      "  execFileSync('git', ['checkout', '-b', 'feature/concurrent-during-verify'], { stdio: 'ignore' });",
+      '}',
       "if (process.env.TEST_FAIL_VERIFY === '1') {",
       "  console.error('Simulated verify failure');",
       '  process.exit(1);',
@@ -234,6 +270,19 @@ describe('bumpSemver and compareSemver', () => {
     expect(() => bumpSemver('1.0.0', '0.9.9')).toThrow(/must be greater than current version/);
     expect(() => bumpSemver('0.4.2', '0.4.1')).toThrow(/must be greater than current version/);
   });
+
+  it('recognizes only expected release-managed file modifications before commit', () => {
+    expect(hasOnlyExpectedPreCommitChanges('')).toBe(true);
+    expect(
+      hasOnlyExpectedPreCommitChanges(
+        ' M package.json\0 M RELEASE_NOTES.md\0M  ios/App/App.xcodeproj/project.pbxproj\0',
+      ),
+    ).toBe(true);
+    expect(hasOnlyExpectedPreCommitChanges(' M src/App.svelte\0')).toBe(false);
+    expect(hasOnlyExpectedPreCommitChanges('?? notes.txt\0')).toBe(false);
+    expect(hasOnlyExpectedPreCommitChanges(' D package.json\0')).toBe(false);
+    expect(hasOnlyExpectedPreCommitChanges('R  package.json\0pkg.json\0')).toBe(false);
+  });
 });
 
 describe('release notes hooks, extraction, and workflow guards', () => {
@@ -318,7 +367,7 @@ describe('release notes hooks, extraction, and workflow guards', () => {
   });
 });
 
-describe('release-cut main() integration with bare remote', { timeout: 20_000 }, () => {
+describe('release-cut main() integration with bare remote', { timeout: 45_000 }, () => {
   it('cuts a clean minor release from a subdirectory, leaves Unreleased empty, and pushes master + tag atomically', () => {
     const { worktree, remoteDir } = setupReleaseRepoFixture();
     const logs = [];
@@ -618,5 +667,337 @@ describe('release-cut main() integration with bare remote', { timeout: 20_000 },
     expect(git(remoteDir, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
     expect(readFileSync(join(worktree, 'package.json'), 'utf8')).toBe(initialPkg);
     expect(readFileSync(join(worktree, 'RELEASE_NOTES.md'), 'utf8')).toBe(initialNotes);
+  });
+
+  it('captures release commit SHA immediately, verifies tag and publish SHA match, and pushes explicit object SHAs instead of local master ref', () => {
+    const { worktree, remoteDir } = setupReleaseRepoFixture();
+    const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
+    const recordedGitCalls = [];
+
+    main(['minor'], {
+      root: worktree,
+      stdio: 'pipe',
+      execFileSyncImpl: (command, args, options) => {
+        if (command === 'git') {
+          recordedGitCalls.push(args);
+        }
+        return execFileSync(command, args, options);
+      },
+      log: () => {},
+    });
+
+    const releaseCommitSha = git(worktree, ['rev-parse', 'HEAD']).trim();
+    const tagObjectSha = git(worktree, ['rev-parse', '--verify', 'refs/tags/v0.5.0']).trim();
+
+    const tagCall = recordedGitCalls.find((args) => args[0] === 'tag' && args[1] === '-a');
+    expect(tagCall).toEqual(['tag', '-a', 'v0.5.0', releaseCommitSha, '-m', 'Release v0.5.0']);
+
+    const pushCall = recordedGitCalls.find((args) => args[0] === 'push');
+    expect(pushCall).toEqual([
+      'push',
+      '--atomic',
+      'origin',
+      `${releaseCommitSha}:refs/heads/master`,
+      `${tagObjectSha}:refs/tags/v0.5.0`,
+    ]);
+    expect(git(remoteDir, ['rev-parse', 'refs/heads/master']).trim()).toBe(releaseCommitSha);
+    expect(git(remoteDir, ['rev-parse', 'refs/tags/v0.5.0']).trim()).toBe(tagObjectSha);
+    expect(git(remoteDir, ['rev-parse', 'refs/tags/v0.5.0^{commit}']).trim()).toBe(
+      releaseCommitSha,
+    );
+
+    // If refs/tags/v0.6.0 is concurrently repointed to a different commit before push, release-cut aborts without pushing or deleting the external tag
+    writeFileSync(join(worktree, 'src', 'nested', 'placeholder.txt'), 'next feature\n');
+    git(worktree, ['add', 'src/nested/placeholder.txt']);
+    git(worktree, ['commit', '-m', 'feat: add reading statistics']);
+    git(worktree, ['push', 'origin', 'master']);
+    const preSecondCutHead = git(worktree, ['rev-parse', 'HEAD']).trim();
+
+    let pushAttemptedOnMismatch = false;
+    expect(() =>
+      main(['minor'], {
+        root: worktree,
+        stdio: 'pipe',
+        execFileSyncImpl: (command, args, options) => {
+          if (command === 'git' && args[0] === 'push') {
+            pushAttemptedOnMismatch = true;
+          }
+          const output = execFileSync(command, args, options);
+          if (command === 'git' && args[0] === 'tag' && args[1] === '-a' && args[2] === 'v0.6.0') {
+            git(worktree, ['tag', '-f', 'v0.6.0', initialHead]);
+          }
+          return output;
+        },
+        log: () => {},
+      }),
+    ).toThrow(/Tag v0\.6\.0 resolves to .* instead of verified release commit/);
+
+    expect(pushAttemptedOnMismatch).toBe(false);
+    expect(git(remoteDir, ['rev-parse', 'refs/heads/master']).trim()).toBe(preSecondCutHead);
+    expect(git(remoteDir, ['tag', '-l', 'v0.6.0']).trim()).toBe('');
+    expect(git(worktree, ['rev-parse', 'HEAD']).trim()).toBe(preSecondCutHead);
+    expect(git(worktree, ['rev-parse', 'refs/tags/v0.6.0^{commit}']).trim()).toBe(initialHead);
+    git(worktree, ['tag', '-d', 'v0.6.0']);
+  });
+
+  it('re-checks branch, cleanliness, and master SHA after git fetch before dry-run or file mutations', () => {
+    const { worktree } = setupReleaseRepoFixture();
+    const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
+    const initialPkg = readFileSync(join(worktree, 'package.json'), 'utf8');
+
+    // 1. Worktree dirtied concurrently during git fetch
+    expect(() =>
+      main(['minor'], {
+        root: worktree,
+        stdio: 'pipe',
+        execFileSyncImpl: (command, args, options) => {
+          const output = execFileSync(command, args, options);
+          if (command === 'git' && args[0] === 'fetch') {
+            writeFileSync(join(worktree, 'src', 'nested', 'placeholder.txt'), 'dirty-in-fetch\n');
+          }
+          return output;
+        },
+        log: () => {},
+      }),
+    ).toThrow(/Working tree is not clean/);
+
+    expect(readFileSync(join(worktree, 'src', 'nested', 'placeholder.txt'), 'utf8')).toBe(
+      'dirty-in-fetch\n',
+    );
+    expect(readFileSync(join(worktree, 'package.json'), 'utf8')).toBe(initialPkg);
+    git(worktree, ['checkout', '--', 'src/nested/placeholder.txt']);
+
+    // 2. Branch switched concurrently during git fetch (including --dry-run)
+    expect(() =>
+      main(['minor', '--dry-run'], {
+        root: worktree,
+        stdio: 'pipe',
+        execFileSyncImpl: (command, args, options) => {
+          const output = execFileSync(command, args, options);
+          if (command === 'git' && args[0] === 'fetch') {
+            git(worktree, ['checkout', '-b', 'feature/switched-during-fetch']);
+          }
+          return output;
+        },
+        log: () => {},
+      }),
+    ).toThrow(
+      /Releases must be cut from master \(current branch: feature\/switched-during-fetch\)/,
+    );
+
+    expect(git(worktree, ['rev-parse', '--abbrev-ref', 'HEAD']).trim()).toBe(
+      'feature/switched-during-fetch',
+    );
+    git(worktree, ['checkout', 'master']);
+    git(worktree, ['branch', '-D', 'feature/switched-during-fetch']);
+    expect(git(worktree, ['rev-parse', 'HEAD']).trim()).toBe(initialHead);
+
+    // 3. Local master commit added concurrently during git fetch
+    expect(() =>
+      main(['minor', '--dry-run'], {
+        root: worktree,
+        stdio: 'pipe',
+        execFileSyncImpl: (command, args, options) => {
+          const output = execFileSync(command, args, options);
+          if (command === 'git' && args[0] === 'fetch') {
+            writeFileSync(join(worktree, 'src', 'nested', 'placeholder.txt'), 'moved-in-fetch\n');
+            git(worktree, ['add', 'src/nested/placeholder.txt']);
+            git(worktree, [
+              '-c',
+              'core.hooksPath=/dev/null',
+              'commit',
+              '--no-verify',
+              '-m',
+              'fix: concurrent commit during fetch',
+            ]);
+          }
+          return output;
+        },
+        log: () => {},
+      }),
+    ).toThrow(/Local master moved during preflight/);
+
+    expect(git(worktree, ['log', '-1', '--format=%s', 'HEAD']).trim()).toBe(
+      'fix: concurrent commit during fetch',
+    );
+    git(worktree, ['reset', '--hard', initialHead]);
+  });
+
+  it('guards pre-commit rollback during release preparation (clean reset vs concurrent worktree edit)', () => {
+    const { worktree, remoteDir } = setupReleaseRepoFixture();
+    const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
+
+    // 1. Clean pre-commit failure (ios:sync fails with no concurrent edits) rolls back release-managed files cleanly
+    expect(() =>
+      main(['minor'], {
+        root: worktree,
+        stdio: 'pipe',
+        env: { ...process.env, TEST_FAIL_IOS_SYNC: '1' },
+        log: () => {},
+      }),
+    ).toThrow();
+    expect(git(worktree, ['rev-parse', 'HEAD']).trim()).toBe(initialHead);
+    expect(git(worktree, ['status', '--porcelain']).trim()).toBe('');
+
+    // 2. Pre-commit concurrent edit during ios:sync aborts before commit and preserves the concurrent edit
+    expect(() =>
+      main(['minor'], {
+        root: worktree,
+        stdio: 'pipe',
+        env: { ...process.env, TEST_MUTATE_WORKTREE_DURING_IOS_SYNC: '1' },
+        log: () => {},
+      }),
+    ).toThrow(
+      /Unexpected working tree or index changes detected during release preparation.*Rollback skipped/,
+    );
+    expect(git(worktree, ['rev-parse', 'HEAD']).trim()).toBe(initialHead);
+    expect(readFileSync(join(worktree, 'src', 'nested', 'placeholder.txt'), 'utf8')).toBe(
+      'concurrent-during-ios-sync\n',
+    );
+    expect(git(remoteDir, ['rev-parse', 'refs/heads/master']).trim()).toBe(initialHead);
+    expect(git(remoteDir, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
+  });
+
+  it('aborts without publishing and guards rollback when worktree or index changes occur during verification', () => {
+    const { worktree, remoteDir } = setupReleaseRepoFixture();
+    const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
+
+    // 1. Unstaged tracked edit during passing verify -> aborts before tag/push and preserves the edit
+    expect(() =>
+      main(['minor'], {
+        root: worktree,
+        stdio: 'pipe',
+        env: { ...process.env, TEST_MUTATE_TRACKED_DURING_VERIFY: '1' },
+        log: () => {},
+      }),
+    ).toThrow(/Working tree changed during release verification.*Rollback skipped/);
+    expect(readFileSync(join(worktree, 'src', 'nested', 'placeholder.txt'), 'utf8')).toBe(
+      'concurrent-tracked-edit\n',
+    );
+    expect(git(worktree, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
+    expect(git(remoteDir, ['rev-parse', 'refs/heads/master']).trim()).toBe(initialHead);
+    expect(git(remoteDir, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
+    git(worktree, ['reset', '--hard', initialHead]);
+
+    // 2. Staged edit + failing verify -> skips git reset --hard and preserves the staged edit
+    expect(() =>
+      main(['minor'], {
+        root: worktree,
+        stdio: 'pipe',
+        env: {
+          ...process.env,
+          TEST_MUTATE_STAGED_DURING_VERIFY: '1',
+          TEST_FAIL_VERIFY: '1',
+        },
+        log: () => {},
+      }),
+    ).toThrow(/Rollback skipped to preserve concurrent local changes/);
+    expect(readFileSync(join(worktree, 'src', 'nested', 'placeholder.txt'), 'utf8')).toBe(
+      'concurrent-staged-edit\n',
+    );
+    expect(git(worktree, ['status', '--porcelain'])).toContain('M  src/nested/placeholder.txt');
+    expect(git(remoteDir, ['rev-parse', 'refs/heads/master']).trim()).toBe(initialHead);
+    expect(git(remoteDir, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
+    git(worktree, ['reset', '--hard', initialHead]);
+
+    // 3. Untracked file created during verify -> aborts before tag/push and preserves untracked file
+    const untrackedPath = join(worktree, 'src', 'nested', 'concurrent-untracked.txt');
+    expect(() =>
+      main(['minor'], {
+        root: worktree,
+        stdio: 'pipe',
+        env: { ...process.env, TEST_CREATE_UNTRACKED_DURING_VERIFY: '1' },
+        log: () => {},
+      }),
+    ).toThrow(/Working tree changed during release verification.*Rollback skipped/);
+    expect(readFileSync(untrackedPath, 'utf8')).toBe('concurrent-untracked\n');
+    expect(git(worktree, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
+    expect(git(remoteDir, ['rev-parse', 'refs/heads/master']).trim()).toBe(initialHead);
+  });
+
+  it('aborts without publishing and preserves local commits when local master advances during verification', () => {
+    const { worktree, remoteDir } = setupReleaseRepoFixture();
+    const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
+
+    // 1. Concurrent commit added to local master while verify passes -> neither pushed nor reset away
+    expect(() =>
+      main(['minor'], {
+        root: worktree,
+        stdio: 'pipe',
+        env: { ...process.env, TEST_ADVANCE_MASTER_DURING_VERIFY: '1' },
+        log: () => {},
+      }),
+    ).toThrow(/Local master moved during release verification.*Rollback skipped/);
+
+    expect(git(worktree, ['log', '-1', '--format=%s', 'HEAD']).trim()).toBe(
+      'fix: concurrent local master commit',
+    );
+    expect(readFileSync(join(worktree, 'src', 'nested', 'placeholder.txt'), 'utf8')).toBe(
+      'concurrent-master-commit\n',
+    );
+    expect(git(worktree, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
+    expect(git(remoteDir, ['rev-parse', 'refs/heads/master']).trim()).toBe(initialHead);
+    expect(git(remoteDir, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
+    git(worktree, ['reset', '--hard', initialHead]);
+
+    // 2. Concurrent commit added to local master AND ios:check subsequently fails -> concurrent commit still preserved
+    expect(() =>
+      main(['minor'], {
+        root: worktree,
+        stdio: 'pipe',
+        env: {
+          ...process.env,
+          TEST_ADVANCE_MASTER_DURING_VERIFY: '1',
+          TEST_FAIL_IOS_CHECK: '1',
+        },
+        log: () => {},
+      }),
+    ).toThrow(/Rollback skipped to preserve concurrent local changes/);
+
+    expect(git(worktree, ['log', '-1', '--format=%s', 'HEAD']).trim()).toBe(
+      'fix: concurrent local master commit',
+    );
+    expect(git(remoteDir, ['rev-parse', 'refs/heads/master']).trim()).toBe(initialHead);
+    expect(git(remoteDir, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
+  });
+
+  it('aborts without publishing and preserves branches when HEAD switches or detaches during verification', () => {
+    const { worktree, remoteDir } = setupReleaseRepoFixture();
+    const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
+
+    // 1. Branch switched during verification -> aborts and preserves branch
+    expect(() =>
+      main(['minor'], {
+        root: worktree,
+        stdio: 'pipe',
+        env: { ...process.env, TEST_SWITCH_BRANCH_DURING_VERIFY: '1' },
+        log: () => {},
+      }),
+    ).toThrow(
+      /Branch changed during release verification \(current branch: feature\/concurrent-during-verify\).*Rollback skipped/,
+    );
+    expect(git(worktree, ['rev-parse', '--abbrev-ref', 'HEAD']).trim()).toBe(
+      'feature/concurrent-during-verify',
+    );
+    expect(git(remoteDir, ['rev-parse', 'refs/heads/master']).trim()).toBe(initialHead);
+    expect(git(remoteDir, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
+    git(worktree, ['checkout', 'master']);
+    git(worktree, ['branch', '-D', 'feature/concurrent-during-verify']);
+    git(worktree, ['reset', '--hard', initialHead]);
+
+    // 2. HEAD detached while refs/heads/master moved during verification -> aborts and skips reset
+    expect(() =>
+      main(['minor'], {
+        root: worktree,
+        stdio: 'pipe',
+        env: { ...process.env, TEST_MOVE_MASTER_REF_ONLY_DURING_VERIFY: '1' },
+        log: () => {},
+      }),
+    ).toThrow(
+      /Branch changed during release verification \(current branch: detached HEAD\).*Rollback skipped/,
+    );
+    expect(git(worktree, ['rev-parse', 'refs/heads/master']).trim()).toBe(initialHead);
+    expect(git(remoteDir, ['rev-parse', 'refs/heads/master']).trim()).toBe(initialHead);
+    expect(git(remoteDir, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
   });
 });
