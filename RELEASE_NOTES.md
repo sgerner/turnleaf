@@ -3,6 +3,7 @@
 ## Unreleased
 
 - feat: add bounded search batches and floating match bar
+- refactor: consolidate reader preference and bookmark helpers
 - chore(release): v0.4.0
 
 ## 0.4.0
