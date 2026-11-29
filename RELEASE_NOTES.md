@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: normalize Kavita UTC timestamps and filter sentinel dates
 - chore(release): v0.4.0
 
 ## 0.4.0

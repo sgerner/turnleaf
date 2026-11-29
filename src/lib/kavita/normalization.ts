@@ -108,8 +108,32 @@ function text(
   return '';
 }
 
+export function normalizeKavitaUtcTimestamp(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.startsWith('0001-01-01')) return null;
+  let candidate = trimmed
+    .replace(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/i, '$1T$2')
+    .replace(/(T\d{2}:\d{2}:\d{2}\.\d{3})\d+/, '$1');
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?$/.test(candidate)) {
+    candidate = `${candidate}Z`;
+  }
+  const ms = Date.parse(candidate);
+  if (!Number.isFinite(ms)) return null;
+  const iso = new Date(ms).toISOString();
+  return iso.startsWith('0001-01-01') ? null : iso;
+}
+
+function isSentinelDateString(value: string): boolean {
+  return (
+    value === EMPTY_DATE ||
+    value === EMPTY_DATE_UTC ||
+    /^0001-01-01(?:[T ]00:00:00(?:\.0+)?(?:Z|[+-]00:?00)?)?$/i.test(value)
+  );
+}
+
 function isValidDateString(value: string): boolean {
-  return value === EMPTY_DATE || value === EMPTY_DATE_UTC || Number.isFinite(Date.parse(value));
+  return isSentinelDateString(value) || normalizeKavitaUtcTimestamp(value) !== null;
 }
 
 function date(

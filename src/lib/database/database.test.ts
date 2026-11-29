@@ -1212,3 +1212,158 @@ it('saves normalized browser remote progress and guards against concurrent local
   await expect(saveRemoteProgress(existingBook, clampedRemote, saved)).resolves.toBe(false);
   expect(setItemSpy).not.toHaveBeenCalled();
 });
+
+it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+  'reconciles browser snapshots and remote progress without timezone skew in %s',
+  async (timeZone) => {
+    const previousTz = process.env.TZ;
+    process.env.TZ = timeZone;
+    try {
+      const storage = new MemoryStorage();
+      Object.defineProperty(window, 'localStorage', {
+        configurable: true,
+        value: storage,
+      });
+
+      const legacyUnread: BookRecord = {
+        ...existingBook,
+        id: 'server:1:11',
+        chapterId: 11,
+        pagesRead: 0,
+        lastReadAt: '0001-01-01T00:00:00',
+      };
+      storage.setItem(
+        BROWSER_STORAGE_KEY,
+        JSON.stringify({
+          serverConfig: { id: 'server' },
+          books: [
+            { ...existingBook, pagesRead: 25, lastReadAt: '2026-09-07T10:00:00.1234567' },
+            legacyUnread,
+          ],
+          readingState: {
+            [existingBook.id]: {
+              cfi: '',
+              xpath: '/old',
+              percentage: 0.25,
+              localUpdatedAt: '2026-09-07T09:59:00.000Z',
+              syncedLocalUpdatedAt: '2026-09-07T09:59:00.000Z',
+              serverUpdatedAt: '2026-09-07T10:00:00',
+              pendingSync: false,
+              syncRevision: 1,
+            },
+            [legacyUnread.id]: {
+              cfi: '',
+              xpath: null,
+              percentage: 0,
+              localUpdatedAt: '2026-09-07T09:00:00.000Z',
+              syncedLocalUpdatedAt: '2026-09-07T09:00:00.000Z',
+              serverUpdatedAt: '0001-01-01T00:00:00',
+              pendingSync: false,
+              syncRevision: 1,
+            },
+          },
+          syncQueue: {},
+          preferences: {},
+        }),
+      );
+
+      await expect(getBooks('server')).resolves.toMatchObject([
+        { id: existingBook.id, lastReadAt: '2026-09-07T10:00:00.123Z' },
+        { id: legacyUnread.id, lastReadAt: null },
+      ]);
+      await expect(getReadingState(existingBook.id)).resolves.toMatchObject({
+        serverUpdatedAt: '2026-09-07T10:00:00.000Z',
+      });
+      await expect(getReadingState(legacyUnread.id)).resolves.toMatchObject({
+        serverUpdatedAt: null,
+      });
+
+      // Snapshot started BEFORE serverUpdatedAt (10:00:00Z): in-flight progress must be preserved even in UTC+9.
+      await reconcileBooks(
+        'server',
+        [
+          {
+            ...existingBook,
+            pagesRead: 5,
+            lastReadAt: '2026-09-07T08:00:00',
+          },
+        ],
+        { preserveMissing: true, snapshotStartedAt: '2026-09-07T09:59:30.000Z' },
+      );
+      expect((await getBooks('server')).find((b) => b.id === existingBook.id)).toMatchObject({
+        pagesRead: 25,
+        lastReadAt: '2026-09-07T10:00:00.123Z',
+      });
+
+      // Snapshot started AFTER serverUpdatedAt (10:00:00Z): newer catalog progress must apply even in UTC-8.
+      await reconcileBooks(
+        'server',
+        [
+          {
+            ...existingBook,
+            pagesRead: 60,
+            lastReadAt: '2026-09-07T11:30:00.7654321',
+          },
+        ],
+        { preserveMissing: true, snapshotStartedAt: '2026-09-07T10:05:00.000Z' },
+      );
+      expect((await getBooks('server')).find((b) => b.id === existingBook.id)).toMatchObject({
+        pagesRead: 60,
+        lastReadAt: '2026-09-07T11:30:00.765Z',
+      });
+
+      const currentState = await getReadingState(existingBook.id);
+      await expect(
+        saveRemoteProgress(
+          existingBook,
+          {
+            libraryId: 1,
+            seriesId: 1,
+            volumeId: 10,
+            chapterId: 10,
+            pageNum: 72,
+            bookScrollId: '/remote/72',
+            lastModifiedUtc: '2026-09-07T12:15:00.6543210',
+          },
+          currentState,
+        ),
+      ).resolves.toBe(true);
+      await expect(getReadingState(existingBook.id)).resolves.toMatchObject({
+        serverUpdatedAt: '2026-09-07T12:15:00.654Z',
+      });
+      expect((await getBooks('server')).find((b) => b.id === existingBook.id)).toMatchObject({
+        pagesRead: 72,
+        lastReadAt: '2026-09-07T12:15:00.654Z',
+      });
+
+      // Unread remote progress with sentinel timestamp clears lastReadAt to null while setting serverUpdatedAt to now.
+      await saveLocalProgress(legacyUnread, 'local-cfi', '/local/10', 0.1);
+      const pendingState = await getReadingState(legacyUnread.id);
+      await expect(
+        acceptRemoteProgress(
+          legacyUnread,
+          {
+            libraryId: 1,
+            seriesId: 1,
+            volumeId: 10,
+            chapterId: 11,
+            pageNum: 0,
+            bookScrollId: null,
+            lastModifiedUtc: '0001-01-01T00:00:00',
+          },
+          pendingState!.syncRevision!,
+          pendingState!.localUpdatedAt,
+        ),
+      ).resolves.toBe(true);
+      const resetState = await getReadingState(legacyUnread.id);
+      expect(resetState?.serverUpdatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+      expect((await getBooks('server')).find((b) => b.id === legacyUnread.id)).toMatchObject({
+        pagesRead: 0,
+        lastReadAt: null,
+      });
+    } finally {
+      if (previousTz === undefined) delete process.env.TZ;
+      else process.env.TZ = previousTz;
+    }
+  },
+);

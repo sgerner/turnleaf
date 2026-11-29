@@ -1,7 +1,7 @@
 import { Capacitor, CapacitorHttp, type HttpOptions, type HttpResponse } from '@capacitor/core';
 import { Network } from '@capacitor/network';
 import type { ConnectedServer, KavitaProgress, KavitaSeries, KavitaSeriesDetail } from './types';
-import { isKavitaProgress, readHealthVersion } from './validation';
+import { normalizeKavitaProgress, readHealthVersion } from './validation';
 import {
   KavitaPayloadError,
   normalizeLibraries,
@@ -141,15 +141,18 @@ export class KavitaClient {
   async getProgress(chapterId: number, signal?: AbortSignal): Promise<KavitaProgress> {
     const path = `/api/Reader/get-progress?chapterId=${chapterId}`;
     const options = signal ? { signal } : {};
-    try {
-      const progress = await this.request<unknown>(path, options);
-      if (!isKavitaProgress(progress)) {
+    const readProgress = async (): Promise<KavitaProgress> => {
+      const progress = normalizeKavitaProgress(await this.request<unknown>(path, options));
+      if (!progress) {
         throw new KavitaError(
           'Kavita returned an invalid reading progress response.',
           'invalid-response',
         );
       }
       return progress;
+    };
+    try {
+      return await readProgress();
     } catch (error) {
       const retryable =
         error instanceof KavitaError &&
@@ -159,14 +162,7 @@ export class KavitaClient {
             error.status >= 500 &&
             error.status < 600));
       if (signal?.aborted || !retryable) throw error;
-      const progress = await this.request<unknown>(path, options);
-      if (!isKavitaProgress(progress)) {
-        throw new KavitaError(
-          'Kavita returned an invalid reading progress response.',
-          'invalid-response',
-        );
-      }
-      return progress;
+      return await readProgress();
     }
   }
 

@@ -278,7 +278,7 @@ it('keeps chapter progress and dates separate from series aggregates', () => {
   } satisfies KavitaSeriesDetail;
 
   expect(mapSeriesToBooks('primary', series, detail)).toMatchObject([
-    { chapterId: 120, pagesRead: 12, lastReadAt: '2026-09-04T10:00:00' },
+    { chapterId: 120, pagesRead: 12, lastReadAt: '2026-09-04T10:00:00.000Z' },
     { chapterId: 121, pagesRead: 0, lastReadAt: null },
   ]);
 });
@@ -360,4 +360,44 @@ it('maps EPUBs when Kavita omits optional names, covers, or file extensions', ()
       fileSize: 1000,
     },
   ]);
+});
+
+it('normalizes 7-tick zoneless chapter dates to canonical UTC while preserving unread sentinel markers', () => {
+  const series = normalizeSeriesPage([{ id: 15, libraryId: 1, format: 3, pages: 40 }])[0]!;
+  const detail = normalizeSeriesDetail({
+    chapters: [
+      {
+        id: 150,
+        volumeId: 15,
+        pages: 40,
+        pagesRead: 10,
+        lastReadingProgressUtc: '2026-09-04T10:00:00.9876543',
+        files: [{ id: 150, format: 3, bytes: 1000 }],
+      },
+      {
+        id: 151,
+        volumeId: 15,
+        pages: 40,
+        pagesRead: 0,
+        lastReadingProgressUtc: '0001-01-01T00:00:00.0000000',
+        files: [{ id: 151, format: 3, bytes: 1000 }],
+      },
+    ],
+  });
+
+  const books = mapSeriesToBooks('primary', series, detail);
+  expect(books).toMatchObject([
+    {
+      chapterId: 150,
+      pagesRead: 10,
+      lastReadAt: '2026-09-04T10:00:00.987Z',
+    },
+    {
+      chapterId: 151,
+      pagesRead: 0,
+      lastReadAt: null,
+    },
+  ]);
+  expect(books[0]?.remoteReadDateKnown).toBeUndefined();
+  expect(books[1]?.remoteReadDateKnown).toBeUndefined();
 });

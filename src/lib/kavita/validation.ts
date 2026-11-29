@@ -1,3 +1,4 @@
+import { normalizeKavitaUtcTimestamp } from './normalization';
 import type { KavitaProgress } from './types';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -25,6 +26,37 @@ export function isKavitaProgress(value: unknown): value is KavitaProgress {
       isString(value.bookScrollId)) &&
     (value.lastModifiedUtc === undefined || isString(value.lastModifiedUtc))
   );
+}
+
+export function normalizeKavitaProgress(value: unknown): KavitaProgress | null {
+  if (
+    !isRecord(value) ||
+    !isInteger(value.libraryId) ||
+    !isInteger(value.seriesId) ||
+    !isInteger(value.volumeId) ||
+    !isInteger(value.chapterId) ||
+    !isInteger(value.pageNum) ||
+    (value.bookScrollId !== undefined &&
+      value.bookScrollId !== null &&
+      !isString(value.bookScrollId)) ||
+    (value.lastModifiedUtc !== undefined &&
+      value.lastModifiedUtc !== null &&
+      !isString(value.lastModifiedUtc))
+  ) {
+    return null;
+  }
+  const lastModifiedUtc = isString(value.lastModifiedUtc)
+    ? normalizeKavitaUtcTimestamp(value.lastModifiedUtc)
+    : null;
+  return {
+    libraryId: value.libraryId,
+    seriesId: value.seriesId,
+    volumeId: value.volumeId,
+    chapterId: value.chapterId,
+    pageNum: value.pageNum,
+    ...(value.bookScrollId !== undefined ? { bookScrollId: value.bookScrollId } : {}),
+    ...(lastModifiedUtc !== null ? { lastModifiedUtc } : {}),
+  };
 }
 
 export function readHealthVersion(value: unknown): string | null {

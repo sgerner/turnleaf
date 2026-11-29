@@ -1,7 +1,6 @@
 import type { BookRecord } from '../database/database';
+import { normalizeKavitaUtcTimestamp } from './normalization';
 import type { KavitaChapter, KavitaFile, KavitaSeries, KavitaSeriesDetail } from './types';
-
-const EMPTY_DATE = '0001-01-01T00:00:00';
 
 export function mapSeriesToBooks(
   serverId: string,
@@ -107,8 +106,7 @@ function mapChapterToBook(
 }
 
 function lastReadAt(chapter: KavitaChapter): string | null {
-  const value = chapter.lastReadingProgressUtc;
-  return !value || value.startsWith(EMPTY_DATE) ? null : value;
+  return normalizeKavitaUtcTimestamp(chapter.lastReadingProgressUtc);
 }
 
 function isEpubFile(file: KavitaFile): boolean {

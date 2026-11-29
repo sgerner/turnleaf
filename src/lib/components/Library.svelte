@@ -43,6 +43,7 @@
   } from '../downloads/cover-loader';
   import { KavitaClient, KavitaError } from '../kavita/client';
   import { mapSeriesToBooks } from '../kavita/mapper';
+  import { normalizeKavitaUtcTimestamp } from '../kavita/normalization';
   import type { KavitaProgress } from '../kavita/types';
   import type { ReaderLocation } from '../reader/session';
   import { removeApiKey, saveApiKey } from '../native/credentials';
@@ -235,6 +236,9 @@
     local: StoredReadingState;
     remote: KavitaProgress;
   } | null>(null);
+  let conflictRemoteUpdatedAt = $derived(
+    conflict ? normalizeKavitaUtcTimestamp(conflict.remote.lastModifiedUtc) : null,
+  );
   let conflictError = $state('');
   const covers = new SvelteMap<number, string>();
   let coverReloadRequest = $state(0);
@@ -1452,8 +1456,11 @@
   function updateRemoteBookProgress(book: BookRecord, remote: KavitaProgress): void {
     const savedBook = books.find((item) => item.id === book.id);
     if (savedBook) {
+      const hasRemoteProgress = remote.pageNum > 0 || Boolean(remote.bookScrollId);
       savedBook.pagesRead = Math.max(0, Math.min(book.pages, remote.pageNum));
-      savedBook.lastReadAt = remote.lastModifiedUtc ?? new Date().toISOString();
+      savedBook.lastReadAt =
+        normalizeKavitaUtcTimestamp(remote.lastModifiedUtc) ??
+        (hasRemoteProgress ? new Date().toISOString() : null);
     }
   }
 
@@ -1556,7 +1563,10 @@
         return;
       }
 
-      const lastReadAt = current.remote.lastModifiedUtc ?? new Date().toISOString();
+      const hasRemoteProgress = current.remote.pageNum > 0 || Boolean(current.remote.bookScrollId);
+      const lastReadAt =
+        normalizeKavitaUtcTimestamp(current.remote.lastModifiedUtc) ??
+        (hasRemoteProgress ? new Date().toISOString() : null);
       const pagesRead = Math.max(0, Math.min(current.book.pages, current.remote.pageNum));
       books = books.map((book) =>
         book.id === current.book.id ? { ...book, pagesRead, lastReadAt } : book,
@@ -2775,8 +2785,8 @@
             {:else}
               {t('conflict.page', { page: conflict.remote.pageNum })}
             {/if}
-            {#if conflict.remote.lastModifiedUtc}
-              · {new Date(conflict.remote.lastModifiedUtc).toLocaleString()}
+            {#if conflictRemoteUpdatedAt}
+              · {new Date(conflictRemoteUpdatedAt).toLocaleString()}
             {/if}
           </dd>
         </div>
