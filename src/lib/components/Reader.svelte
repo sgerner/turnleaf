@@ -407,19 +407,27 @@
       const target =
         opener?.isConnected && opener !== document.body && isFocusableElement(opener)
           ? opener
-          : (readerToolbar?.querySelector<HTMLElement>(fallbackSelector) ?? null);
-      if (target && isFocusableElement(target)) restoreFocus(target);
+          : (readerToolbar?.querySelector<HTMLElement>(fallbackSelector) ??
+            readerToolbar ??
+            topRevealButton);
+      restoreFocus(target);
     });
   }
-  function focusReaderTarget(panel: HTMLElement | null, target: string, id?: string): void {
-    void tick().then(() => {
-      const controls = panel?.querySelectorAll<HTMLElement>('[data-reader-focus]') ?? [];
-      const element = [...controls].find(
-        (control) =>
-          control.dataset.readerFocus === target &&
-          (id === undefined || control.dataset.readerFocusId === id),
+
+  function focusReaderTarget(
+    panel: HTMLElement | null | (() => HTMLElement | null),
+    target: string,
+    id?: string,
+  ): void {
+    focusModal(typeof panel === 'function' ? panel : () => panel, (container) => {
+      const controls = container.querySelectorAll<HTMLElement>('[data-reader-focus]');
+      return (
+        [...controls].find(
+          (control) =>
+            control.dataset.readerFocus === target &&
+            (id === undefined || control.dataset.readerFocusId === id),
+        ) ?? null
       );
-      (element ?? panel)?.focus();
     });
   }
 
@@ -616,7 +624,7 @@
     searchController = null;
     searching = false;
     if (focusAnnotationId) {
-      focusReaderTarget(annotationsPanel, 'annotation-editor', focusAnnotationId);
+      focusReaderTarget(() => annotationsPanel, 'annotation-editor', focusAnnotationId);
     } else {
       focusModal(() => annotationsPanel);
     }
@@ -972,14 +980,14 @@
   function startBookmarkEdit(bookmark: StoredReaderLocation): void {
     editingBookmarkId = bookmark.id;
     bookmarkDraft = bookmark.label;
-    focusReaderTarget(bookmarksPanel, 'bookmark-editor', bookmark.id);
+    focusReaderTarget(() => bookmarksPanel, 'bookmark-editor', bookmark.id);
   }
 
   function saveBookmarkName(bookmark: StoredReaderLocation): void {
     bookmarks = renameBookmark(bookmarks, bookmark.id, bookmarkDraft);
     editingBookmarkId = null;
     queuePreference(preferenceKeys.bookmarks, serializeLocations(bookmarks));
-    focusReaderTarget(bookmarksPanel, 'bookmark-rename', bookmark.id);
+    focusReaderTarget(() => bookmarksPanel, 'bookmark-rename', bookmark.id);
   }
 
   function deleteBookmark(bookmark: StoredReaderLocation): void {
@@ -989,7 +997,11 @@
     if (bookmarks.length < MAX_BOOKMARKS) bookmarkLimitMessage = '';
     queuePreference(preferenceKeys.bookmarks, serializeLocations(bookmarks));
     const next = bookmarks[Math.min(Math.max(index, 0), bookmarks.length - 1)];
-    focusReaderTarget(bookmarksPanel, next ? 'bookmark-location' : 'bookmark-current', next?.id);
+    focusReaderTarget(
+      () => bookmarksPanel,
+      next ? 'bookmark-location' : 'bookmark-current',
+      next?.id,
+    );
   }
 
   function saveAnnotation(
@@ -1015,12 +1027,20 @@
       annotationDrafts.set(saved.id, saved.note);
     }
     session?.updateHighlights(annotations);
+    const unmountedSelection = annotationsVisible && selectedText !== null;
     annotationDraft = '';
     selectedText = null;
     annotationMessage = hadNote
       ? t('reader.annotations.highlightAndNoteSaved')
       : t('reader.annotations.highlightSaved');
     queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
+    if (unmountedSelection) {
+      focusReaderTarget(
+        () => annotationsPanel,
+        editingAnnotationId === saved.id ? 'annotation-editor' : 'annotation-edit',
+        saved.id,
+      );
+    }
     return saved;
   }
 
@@ -1054,7 +1074,7 @@
     editingAnnotationId = null;
     annotationLimitMessage = '';
     queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
-    focusReaderTarget(annotationsPanel, 'annotation-edit', annotation.id);
+    focusReaderTarget(() => annotationsPanel, 'annotation-edit', annotation.id);
   }
 
   function startAnnotationEdit(annotation: StoredAnnotation): void {
@@ -1062,13 +1082,13 @@
     if (!annotationDrafts.has(annotation.id)) {
       annotationDrafts.set(annotation.id, annotation.note);
     }
-    focusReaderTarget(annotationsPanel, 'annotation-editor', annotation.id);
+    focusReaderTarget(() => annotationsPanel, 'annotation-editor', annotation.id);
   }
 
   function cancelAnnotationEdit(annotation: StoredAnnotation): void {
     annotationDrafts.delete(annotation.id);
     editingAnnotationId = null;
-    focusReaderTarget(annotationsPanel, 'annotation-edit', annotation.id);
+    focusReaderTarget(() => annotationsPanel, 'annotation-edit', annotation.id);
   }
 
   function deleteAnnotation(annotation: StoredAnnotation): void {
@@ -1080,7 +1100,11 @@
     session?.updateHighlights(annotations);
     queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
     const next = annotations[Math.min(Math.max(index, 0), annotations.length - 1)];
-    focusReaderTarget(annotationsPanel, next ? 'annotation-edit' : 'annotations-heading', next?.id);
+    focusReaderTarget(
+      () => annotationsPanel,
+      next ? 'annotation-edit' : 'annotations-heading',
+      next?.id,
+    );
   }
 
   async function copySelection(): Promise<void> {
@@ -1364,6 +1388,19 @@
     }
   }
 
+  function activeReaderModal(): { panel: HTMLElement | null; close: () => void } | null {
+    if (error) return { panel: errorPanel, close: handleErrorDialogClose };
+    if (pendingSyncLocation) {
+      return { panel: syncConfirmationPanel, close: () => closeSyncConfirmation() };
+    }
+    if (settingsVisible) return { panel: settingsPanel, close: closeSettings };
+    if (tocVisible) return { panel: tocPanel, close: closeToc };
+    if (bookmarksVisible) return { panel: bookmarksPanel, close: closeBookmarks };
+    if (annotationsVisible) return { panel: annotationsPanel, close: closeAnnotations };
+    if (searchVisible) return { panel: searchPanel, close: closeSearch };
+    return null;
+  }
+
   function handleKeyboardNavigation(event: KeyboardEvent): void {
     if (destroyed || event.defaultPrevented) return;
     if (
@@ -1389,6 +1426,19 @@
       else if (annotationsVisible) closeAnnotations();
       else if (searchVisible) closeSearch();
       showControls();
+      return;
+    }
+    if (
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      event.key === 'Tab' &&
+      hasOpenReaderPanel()
+    ) {
+      const modal = activeReaderModal();
+      if (modal?.panel && !modal.panel.contains(document.activeElement)) {
+        trapModalKeydown(event, modal.panel, modal.close);
+      }
       return;
     }
     const action = resolveReaderKeyboardAction(event, {
@@ -1750,10 +1800,9 @@
       </header>
 
       {#if settingsVisible || tocVisible || bookmarksVisible || annotationsVisible || searchVisible}
-        <button
+        <div
           class="reader-panel-backdrop"
-          type="button"
-          tabindex="-1"
+          role="presentation"
           aria-hidden="true"
           onclick={() =>
             settingsVisible
@@ -1765,7 +1814,7 @@
                   : annotationsVisible
                     ? closeAnnotations()
                     : closeSearch()}
-        ></button>
+        ></div>
       {/if}
 
       {#snippet readerPanelHeader(
@@ -2391,6 +2440,7 @@
                     selectedText = null;
                     annotationDraft = '';
                     annotationLimitMessage = '';
+                    focusReaderTarget(() => annotationsPanel, 'passage-select');
                   }}
                 >
                   {t('common.cancel')}
@@ -2412,6 +2462,7 @@
                 <select
                   class="select"
                   aria-label={t('reader.annotations.passageOnPage')}
+                  data-reader-focus="passage-select"
                   value={String(selectedPassageIndex)}
                   onchange={(event) => {
                     selectedPassageIndex = Number(event.currentTarget.value);

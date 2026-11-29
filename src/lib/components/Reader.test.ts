@@ -20,6 +20,7 @@ vi.mock('svelte/transition', () => ({
 }));
 
 const {
+  MockReaderSession,
   sessionInstances,
   preferencesStore,
   getPreferencesMock,
@@ -27,37 +28,105 @@ const {
   openSessionMock,
   destroySessionMock,
   updateHighlightsMock,
+  visiblePassagesMock,
+  getHandlers,
+  resetHandlers,
 } = vi.hoisted(() => {
-  type CapturedSession = {
-    bookUrl: string;
-    title?: string | undefined;
-    onLocation:
-      | ((
-          location: ReaderLocation,
-          origin: ReaderLocationOrigin,
-          returnTarget?: ReaderLinkReturnTarget,
-        ) => void)
-      | null;
-    onTap: ((zone: 'previous' | 'center' | 'next') => void) | null;
-    onSelection: ((selection: ReaderSelection | null) => void) | null;
-    onKeyboardNavigation: ((event: KeyboardEvent) => void) | null;
-    displayCfi: ReturnType<typeof vi.fn>;
-    display: ReturnType<typeof vi.fn>;
-    displayServerLocation: ReturnType<typeof vi.fn>;
-    displayServerPercentage: ReturnType<typeof vi.fn>;
-    applyAppearance: ReturnType<typeof vi.fn>;
-    updateHighlights: ReturnType<typeof vi.fn>;
-    destroy: ReturnType<typeof vi.fn>;
+  type OpenHandlers = {
+    onRelocated: (
+      location: ReaderLocation,
+      origin: ReaderLocationOrigin,
+      returnTarget?: ReaderLinkReturnTarget,
+    ) => void;
+    onZoneTap: (zone: 'previous' | 'center' | 'next') => void;
+    onSelection: (selection: ReaderSelection | null) => void;
+    onKeydown: (event: KeyboardEvent) => void;
   };
+  let latestHandlers: OpenHandlers | null = null;
+  const openSessionMock = vi.fn();
+  const visiblePassagesMock = vi.fn<() => ReaderSelection[]>(() => []);
+  const destroySessionMock = vi.fn();
+  const updateHighlightsMock = vi.fn();
+  const sessionInstances: InstanceType<typeof MockReaderSession>[] = [];
+
+  class MockReaderSession {
+    onLocation: OpenHandlers['onRelocated'] | null = null;
+    onTap: OpenHandlers['onZoneTap'] | null = null;
+    onSelection: OpenHandlers['onSelection'] | null = null;
+    onKeyboardNavigation: OpenHandlers['onKeydown'] | null = null;
+    next = vi.fn(async () => {});
+    previous = vi.fn(async () => {});
+    display = vi.fn(() => Promise.resolve());
+    displayCfi = vi.fn(() => Promise.resolve(true));
+    displayServerLocation = vi.fn(() => Promise.resolve(true));
+    displayServerPercentage = vi.fn(() => Promise.resolve(true));
+    applyAppearance = vi.fn();
+    updateHighlights = updateHighlightsMock;
+    getVisiblePassages = () => visiblePassagesMock();
+    clearTextSelection = vi.fn();
+    search = vi.fn(() => Promise.resolve([]));
+    destroy = destroySessionMock;
+
+    constructor(
+      public readonly bookUrl: string,
+      public readonly title?: string,
+    ) {
+      sessionInstances.push(this);
+    }
+
+    open = async (
+      container: HTMLElement,
+      initialCfi: string | null,
+      initialXPath: string | null,
+      initialPercentage: number | null,
+      appearance: unknown,
+      onRelocated: OpenHandlers['onRelocated'],
+      onZoneTap: OpenHandlers['onZoneTap'],
+      onSelection?: OpenHandlers['onSelection'],
+      onKeydown?: OpenHandlers['onKeydown'],
+    ) => {
+      const frame = document.createElement('iframe');
+      container.replaceChildren(frame);
+      this.onLocation = onRelocated;
+      this.onTap = onZoneTap;
+      this.onSelection = onSelection ?? null;
+      this.onKeyboardNavigation = onKeydown ?? null;
+      latestHandlers = {
+        onRelocated,
+        onZoneTap,
+        onSelection: onSelection ?? (() => {}),
+        onKeydown: onKeydown ?? (() => {}),
+      };
+      await openSessionMock(
+        container,
+        initialCfi,
+        initialXPath,
+        initialPercentage,
+        appearance,
+        onRelocated,
+        onZoneTap,
+        onSelection,
+        onKeydown,
+      );
+    };
+
+    tableOfContents = (): TocItem[] => [{ label: 'Chapter 1', href: 'ch1.xhtml', children: [] }];
+  }
 
   return {
-    sessionInstances: [] as CapturedSession[],
+    MockReaderSession,
+    sessionInstances,
     preferencesStore: new Map<string, string>(),
     getPreferencesMock: vi.fn(),
     setPreferencesMock: vi.fn(),
-    openSessionMock: vi.fn(),
-    destroySessionMock: vi.fn(),
-    updateHighlightsMock: vi.fn(),
+    openSessionMock,
+    destroySessionMock,
+    updateHighlightsMock,
+    visiblePassagesMock,
+    getHandlers: () => latestHandlers,
+    resetHandlers: () => {
+      latestHandlers = null;
+    },
   };
 });
 
@@ -68,83 +137,34 @@ vi.mock('../database/database', () => ({
 
 vi.mock('../reader/session', async (importOriginal) => {
   const actual = await importOriginal<typeof SessionModule>();
-  class MockReaderSession {
-    onLocation:
-      | ((
-          location: ReaderLocation,
-          origin: ReaderLocationOrigin,
-          returnTarget?: ReaderLinkReturnTarget,
-        ) => void)
-      | null = null;
-    onTap: ((zone: 'previous' | 'center' | 'next') => void) | null = null;
-    onSelection: ((selection: ReaderSelection | null) => void) | null = null;
-    onKeyboardNavigation: ((event: KeyboardEvent) => void) | null = null;
-    next = vi.fn(async () => {});
-    previous = vi.fn(async () => {});
-    displayCfi = vi.fn(async () => true);
-    display = vi.fn(async () => {});
-    displayServerLocation = vi.fn(async () => true);
-    displayServerPercentage = vi.fn(async () => true);
-    applyAppearance = vi.fn();
-    updateHighlights = updateHighlightsMock;
-    getVisiblePassages = vi.fn(() => []);
-    clearTextSelection = vi.fn();
-    destroy = destroySessionMock;
-
-    constructor(
-      public readonly bookUrl: string,
-      public readonly title?: string,
-    ) {
-      sessionInstances.push(this);
-    }
-
-    async open(
-      target: HTMLElement,
-      cfi: string | null,
-      serverXPath: string | null,
-      serverPercentage: number | null,
-      appearance: unknown,
-      onLocation: (
-        location: ReaderLocation,
-        origin: ReaderLocationOrigin,
-        returnTarget?: ReaderLinkReturnTarget,
-      ) => void,
-      onTap: (zone: 'previous' | 'center' | 'next') => void,
-      onSelection?: (selection: ReaderSelection | null) => void,
-      onKeyboardNavigation?: (event: KeyboardEvent) => void,
-    ): Promise<void> {
-      this.onLocation = onLocation;
-      this.onTap = onTap;
-      this.onSelection = onSelection ?? null;
-      this.onKeyboardNavigation = onKeyboardNavigation ?? null;
-      await openSessionMock(
-        target,
-        cfi,
-        serverXPath,
-        serverPercentage,
-        appearance,
-        onLocation,
-        onTap,
-        onSelection,
-        onKeyboardNavigation,
-      );
-    }
-
-    tableOfContents(): TocItem[] {
-      return [{ label: 'Chapter 1', href: 'chapter-1.xhtml', children: [] }];
-    }
-  }
-
-  return { ...actual, ReaderSession: MockReaderSession };
+  return {
+    ...actual,
+    ReaderSession: MockReaderSession,
+  };
 });
 
 import Reader from './Reader.svelte';
 import readerSource from './Reader.svelte?raw';
 
+function currentHandlers() {
+  return getHandlers();
+}
+
+function isInertOrInsideInert(element: Element | null): boolean {
+  for (let current: Element | null = element; current; current = current.parentElement) {
+    if (current.hasAttribute('inert') || Boolean((current as HTMLElement).inert)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function settle(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
+  for (let i = 0; i < 8; i += 1) {
+    await Promise.resolve();
+  }
   await tick();
+  flushSync();
 }
 
 describe('Reader mount lifecycle', () => {
@@ -154,6 +174,8 @@ describe('Reader mount lifecycle', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     sessionInstances.length = 0;
+    resetHandlers();
+    visiblePassagesMock.mockReturnValue([]);
     if (typeof Element.prototype.animate !== 'function') {
       Element.prototype.animate = (() => {
         const anim = {
@@ -417,6 +439,325 @@ describe('Reader mount lifecycle', () => {
       expect(persistedAnnotations).toHaveLength(2);
       expect(persistedAnnotations[1]?.excerpt).toBe('Freshly highlighted text');
     });
+  });
+
+  it('isolates background siblings and presentation backdrop across all reader modals', async () => {
+    let syncMode: 'synced' | 'conflict' = 'synced';
+    const onSyncLatest = vi.fn(() =>
+      syncMode === 'synced'
+        ? Promise.resolve(null)
+        : Promise.resolve({
+            xpath: '/body/DocFragment[2]/body/p[4]',
+            percentage: 0.7,
+            accept: () => Promise.reject(new Error('Sync jump failed')),
+          }),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-isolation',
+        title: 'Isolation Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+        onSyncLatest,
+      },
+    });
+    await settle();
+
+    currentHandlers()?.onRelocated(
+      {
+        cfi: 'epubcfi(/6/2!/4/2)',
+        xpath: '/body/DocFragment[1]/body/p[1]',
+        href: 'ch1.xhtml',
+        percentage: 0.25,
+        spineIndex: 0,
+        pageIndex: 0,
+        pageCount: 4,
+      },
+      'restore',
+    );
+    await settle();
+
+    const main = target.querySelector<HTMLElement>('main.reader-shell')!;
+    const srHeading = target.querySelector<HTMLElement>('h1.sr-only')!;
+    const selectionStatus = target.querySelector<HTMLElement>('p.sr-only[role="status"]')!;
+    const liveLocation = target.querySelector<HTMLElement>('p.sr-only[aria-live="polite"]')!;
+    const keyboardHelp = target.querySelector<HTMLElement>('#reader-keyboard-help')!;
+    const progressBar = target.querySelector<HTMLElement>('.reader-progress[role="progressbar"]')!;
+
+    const expectBackgroundInert = (expected: boolean) => {
+      expect(main.getAttribute('aria-describedby')).toBe(expected ? null : 'reader-keyboard-help');
+      expect(isInertOrInsideInert(srHeading)).toBe(expected);
+      expect(isInertOrInsideInert(selectionStatus)).toBe(expected);
+      expect(isInertOrInsideInert(liveLocation)).toBe(expected);
+      expect(isInertOrInsideInert(keyboardHelp)).toBe(expected);
+      expect(isInertOrInsideInert(progressBar)).toBe(expected);
+    };
+
+    expectBackgroundInert(false);
+
+    // Reveal controls and trigger a synced toast so readerSyncMessage is also rendered
+    target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!.click();
+    await settle();
+
+    const syncToast = Array.from(target.querySelectorAll<HTMLElement>('p[role="status"]')).find(
+      (node) => node.textContent?.includes('Reading progress synced.'),
+    );
+    expect(syncToast).toBeDefined();
+    expect(isInertOrInsideInert(syncToast!)).toBe(false);
+
+    const subpanels = [
+      { control: 'reader-appearance', panelId: '#reader-appearance' },
+      { control: 'reader-contents', panelId: '#reader-contents' },
+      { control: 'reader-bookmarks', panelId: '#reader-bookmarks' },
+      { control: 'reader-annotations', panelId: '#reader-annotations' },
+      { control: 'reader-search', panelId: '#reader-search' },
+    ] as const;
+
+    for (const { control, panelId } of subpanels) {
+      target.querySelector<HTMLButtonElement>(`[aria-controls="${control}"]`)!.click();
+      await settle();
+
+      const panel = target.querySelector<HTMLElement>(panelId);
+      expect(panel).not.toBeNull();
+      expect(isInertOrInsideInert(panel)).toBe(false);
+      expectBackgroundInert(true);
+      expect(isInertOrInsideInert(syncToast!)).toBe(true);
+
+      for (const dialogStatus of panel!.querySelectorAll<HTMLElement>('[role="status"]')) {
+        expect(isInertOrInsideInert(dialogStatus)).toBe(false);
+      }
+
+      const backdrop = target.querySelector<HTMLElement>('.reader-panel-backdrop');
+      expect(backdrop).not.toBeNull();
+      expect(backdrop!.tagName).toBe('DIV');
+      expect(backdrop!.getAttribute('role')).toBe('presentation');
+      expect(backdrop!.getAttribute('aria-hidden')).toBe('true');
+
+      // Clicking the presentation backdrop still closes the active panel
+      backdrop!.click();
+      await settle();
+      expect(target.querySelector(panelId)).toBeNull();
+      expectBackgroundInert(false);
+      expect(isInertOrInsideInert(syncToast!)).toBe(false);
+    }
+
+    // Trigger sync conflict alertdialog, then transition to error alertdialog
+    syncMode = 'conflict';
+    target.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!.click();
+    await settle();
+
+    const syncDialog = target.querySelector<HTMLElement>('[role="alertdialog"][aria-modal="true"]');
+    expect(syncDialog).not.toBeNull();
+    expectBackgroundInert(true);
+
+    const goToLatest = Array.from(syncDialog!.querySelectorAll<HTMLButtonElement>('button')).find(
+      (button) => button.textContent?.includes('Go to latest position'),
+    )!;
+    goToLatest.click();
+    await settle();
+
+    const errorDialog = Array.from(
+      target.querySelectorAll<HTMLElement>('[role="alertdialog"][aria-modal="true"]'),
+    ).find((dialog) => dialog.textContent?.includes('Sync jump failed'));
+    expect(errorDialog).toBeDefined();
+    expectBackgroundInert(true);
+    expect(isInertOrInsideInert(errorDialog!.querySelector('#reader-error-description'))).toBe(
+      false,
+    );
+
+    for (const wrapper of target.querySelectorAll<HTMLElement>('[role="presentation"].z-40')) {
+      if (!wrapper.contains(errorDialog!)) {
+        expect(isInertOrInsideInert(wrapper)).toBe(true);
+      }
+    }
+
+    const dismissButton = Array.from(
+      errorDialog!.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((button) => button.textContent?.trim() === 'Dismiss')!;
+    dismissButton.click();
+    await settle();
+    expectBackgroundInert(false);
+  });
+
+  it('retains focus across Add note, Save highlight, Cancel, closeAnnotations, and external Tab keys', async () => {
+    visiblePassagesMock.mockReturnValue([
+      { cfi: 'epubcfi(/6/2!/4/2)', text: 'First visible passage on page' },
+    ]);
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-annotations-focus',
+        title: 'Annotations Focus Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    // 1. Highlight while annotationsVisible is false preserves EPUB iframe focus
+    currentHandlers()?.onSelection({
+      cfi: 'epubcfi(/6/2!/4/4)',
+      text: 'Quick inline highlight',
+    });
+    await settle();
+
+    const highlightBtn = Array.from(target.querySelectorAll<HTMLButtonElement>('button')).find(
+      (btn) => btn.textContent?.trim() === 'Highlight',
+    )!;
+    highlightBtn.focus();
+    highlightBtn.click();
+    await settle();
+    expect(target.querySelector('#reader-annotations')).toBeNull();
+    expect(document.activeElement).toBe(target.querySelector('.reader-viewport iframe'));
+
+    // 2. Add note mounts #reader-annotations and focuses annotation-editor after tick
+    currentHandlers()?.onSelection({
+      cfi: 'epubcfi(/6/2!/4/6)',
+      text: 'Selected passage for note',
+    });
+    await settle();
+
+    const addNoteBtn = Array.from(target.querySelectorAll<HTMLButtonElement>('button')).find(
+      (btn) => btn.textContent?.trim() === 'Add note',
+    )!;
+    addNoteBtn.focus();
+    addNoteBtn.click();
+    await settle();
+
+    const annotationsDialog = target.querySelector<HTMLElement>('#reader-annotations');
+    expect(annotationsDialog).not.toBeNull();
+    const noteEditor = annotationsDialog!.querySelector<HTMLTextAreaElement>(
+      '[data-reader-focus="annotation-editor"]',
+    );
+    expect(noteEditor).not.toBeNull();
+    expect(document.activeElement).toBe(noteEditor);
+
+    // Save edited note -> focuses annotation-edit button for that specific note
+    noteEditor!.closest('form')!.requestSubmit();
+    await settle();
+    const editBtn = Array.from(
+      annotationsDialog!.querySelectorAll<HTMLButtonElement>(
+        '[data-reader-focus="annotation-edit"]',
+      ),
+    ).find((btn) => btn.getAttribute('aria-label')?.includes('Selected passage for note'));
+    expect(editBtn).toBeDefined();
+    expect(document.activeElement).toBe(editBtn);
+
+    // External Tab and Shift+Tab from document.body trap back into #reader-annotations
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(document.activeElement).toBe(document.body);
+
+    const forwardTab = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(forwardTab);
+    const closeNotesBtn = annotationsDialog!.querySelector<HTMLButtonElement>(
+      '[aria-label="Close highlights and notes"]',
+    )!;
+    expect(forwardTab.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(closeNotesBtn);
+
+    (document.activeElement as HTMLElement | null)?.blur();
+    const backwardTab = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(backwardTab);
+    const focusableInModal =
+      annotationsDialog!.querySelectorAll<HTMLButtonElement>('button:not([disabled])');
+    expect(backwardTab.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(focusableInModal[focusableInModal.length - 1]);
+
+    // Closing #reader-annotations after Add note unmounted opener restores focus to Notes toolbar button
+    closeNotesBtn.click();
+    await settle();
+    expect(target.querySelector('#reader-annotations')).toBeNull();
+    const notesToolbarBtn = target.querySelector<HTMLButtonElement>(
+      '[aria-controls="reader-annotations"]',
+    );
+    expect(document.activeElement).toBe(notesToolbarBtn);
+
+    // 3. Save highlight on selectedText form inside #reader-annotations moves focus to saved row control
+    currentHandlers()?.onSelection({
+      cfi: 'epubcfi(/6/2!/4/8)',
+      text: 'Modal saved highlight excerpt',
+    });
+    await settle();
+    notesToolbarBtn!.click();
+    await settle();
+
+    const reopenedDialog = target.querySelector<HTMLElement>('#reader-annotations')!;
+    const saveHighlightBtn = Array.from(
+      reopenedDialog.querySelectorAll<HTMLButtonElement>('form button[type="submit"]'),
+    ).find((btn) => btn.textContent?.trim() === 'Save highlight')!;
+    saveHighlightBtn.focus();
+    saveHighlightBtn.closest('form')!.requestSubmit();
+    await settle();
+
+    const savedEditBtn = Array.from(
+      reopenedDialog.querySelectorAll<HTMLButtonElement>('[data-reader-focus="annotation-edit"]'),
+    ).find((btn) => btn.getAttribute('aria-label')?.includes('Modal saved highlight excerpt'));
+    expect(savedEditBtn).toBeDefined();
+    expect(document.activeElement).toBe(savedEditBtn);
+
+    // 4. Cancel on selectedText form focuses passage-select when visiblePassages is non-empty
+    currentHandlers()?.onSelection({
+      cfi: 'epubcfi(/6/2!/4/10)',
+      text: 'Canceled selection with passages',
+    });
+    await settle();
+
+    const cancelWithPassagesBtn = Array.from(
+      reopenedDialog.querySelectorAll<HTMLButtonElement>('form button[type="button"]'),
+    ).find((btn) => btn.textContent?.trim() === 'Cancel')!;
+    cancelWithPassagesBtn.focus();
+    cancelWithPassagesBtn.click();
+    await settle();
+
+    const passageSelect = reopenedDialog.querySelector<HTMLSelectElement>(
+      '[data-reader-focus="passage-select"]',
+    );
+    expect(passageSelect).not.toBeNull();
+    expect(document.activeElement).toBe(passageSelect);
+
+    // 5. Cancel on selectedText form falls back to Close highlights and notes when visiblePassages is empty
+    reopenedDialog
+      .querySelector<HTMLButtonElement>('[aria-label="Close highlights and notes"]')!
+      .click();
+    await settle();
+    visiblePassagesMock.mockReturnValue([]);
+
+    currentHandlers()?.onSelection({
+      cfi: 'epubcfi(/6/2!/4/12)',
+      text: 'Canceled selection without passages',
+    });
+    await settle();
+    notesToolbarBtn!.click();
+    await settle();
+
+    const emptyPassagesDialog = target.querySelector<HTMLElement>('#reader-annotations')!;
+    const cancelWithoutPassagesBtn = Array.from(
+      emptyPassagesDialog.querySelectorAll<HTMLButtonElement>('form button[type="button"]'),
+    ).find((btn) => btn.textContent?.trim() === 'Cancel')!;
+    cancelWithoutPassagesBtn.focus();
+    cancelWithoutPassagesBtn.click();
+    await settle();
+
+    expect(emptyPassagesDialog.querySelector('[data-reader-focus="passage-select"]')).toBeNull();
+    expect(document.activeElement).toBe(
+      emptyPassagesDialog.querySelector('[aria-label="Close highlights and notes"]'),
+    );
   });
 });
 
