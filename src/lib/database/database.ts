@@ -8,6 +8,7 @@ import {
 } from '@capacitor-community/sqlite';
 import { toKavitaPageNumber } from '../sync/conflict';
 import type { KavitaProgress } from '../kavita/types';
+import { readerPreferenceKeys } from '../reader/preferences';
 import { clearBootThemeCache, mirrorBootThemePreferences } from '../themes/themes';
 import { migrations } from './schema';
 
@@ -80,16 +81,18 @@ interface BrowserSyncQueueRow {
 
 const BROWSER_STORAGE_KEY = 'turnleaf_browser_database_v1';
 
+const emptyReaderPreferenceKeys = readerPreferenceKeys('');
 const READER_BOOK_PREFERENCE_PREFIXES = [
-  'readerAnnotations:',
-  'readerBookmarks:',
-  'readerHistory:',
+  emptyReaderPreferenceKeys.annotations,
+  emptyReaderPreferenceKeys.bookmarks,
+  emptyReaderPreferenceKeys.history,
 ] as const;
 
 function deleteBrowserBookPreferences(preferences: Record<string, string>, bookId: string): void {
-  for (const prefix of READER_BOOK_PREFERENCE_PREFIXES) {
-    delete preferences[`${prefix}${bookId}`];
-  }
+  const keys = readerPreferenceKeys(bookId);
+  delete preferences[keys.annotations];
+  delete preferences[keys.bookmarks];
+  delete preferences[keys.history];
 }
 
 function enqueueNativeWrite<T>(operation: () => Promise<T>): Promise<T> {
@@ -312,9 +315,9 @@ export async function saveServer(config: ServerConfig): Promise<void> {
   );
 }
 
-const readerPreferencePrefixSelect = `SELECT 'readerAnnotations:' AS prefix
-  UNION ALL SELECT 'readerBookmarks:'
-  UNION ALL SELECT 'readerHistory:'`;
+const readerPreferencePrefixSelect = `SELECT ? AS prefix
+  UNION ALL SELECT ?
+  UNION ALL SELECT ?`;
 
 export async function removeServer(serverId: string): Promise<void> {
   if (!Capacitor.isNativePlatform()) {
@@ -339,7 +342,7 @@ export async function removeServer(serverId: string): Promise<void> {
         CROSS JOIN (${readerPreferencePrefixSelect})
         WHERE books.server_id=?
       )`,
-      values: [serverId],
+      values: [...READER_BOOK_PREFERENCE_PREFIXES, serverId],
     },
     { statement: 'DELETE FROM server_config WHERE id=?', values: [serverId] },
   ]);
@@ -570,7 +573,7 @@ export async function reconcileBooksInTransaction(
         WHERE books.server_id=? AND books.remote_available=0
           AND NOT ${retainedBookCondition}
       )`,
-      values: [serverId],
+      values: [...READER_BOOK_PREFERENCE_PREFIXES, serverId],
     });
     tasks.push({
       statement: `DELETE FROM books WHERE server_id=? AND remote_available=0
