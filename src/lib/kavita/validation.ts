@@ -1,10 +1,12 @@
 import type { KavitaProgress } from './types';
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export const EMPTY_DATE = '0001-01-01T00:00:00';
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isInteger(value: unknown, minimum = 0): value is number {
+export function isInteger(value: unknown, minimum = 0): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= minimum;
 }
 
