@@ -2,7 +2,7 @@ import { Capacitor } from '@capacitor/core';
 import {
   CapacitorSQLite,
   type CapacitorSQLitePlugin,
-  type capSQLiteChanges,
+  type capSQLiteSet,
   type capTask,
   type SQLiteDBConnection,
 } from '@capacitor-community/sqlite';
@@ -61,22 +61,20 @@ function withoutRemoteProgressMarkers(book: BookRecord): BookRecord {
 
 export type NativeSQLiteConnection = Pick<
   SQLiteDBConnection,
-  'close' | 'execute' | 'executeTransaction' | 'getVersion' | 'open' | 'query' | 'run'
+  'close' | 'execute' | 'executeSet' | 'getVersion' | 'open' | 'query' | 'run'
 >;
 
 type NativeSQLiteClient = Pick<
   CapacitorSQLitePlugin,
-  | 'beginTransaction'
   | 'checkConnectionsConsistency'
   | 'close'
-  | 'commitTransaction'
   | 'createConnection'
   | 'deleteDatabase'
   | 'execute'
+  | 'executeSet'
   | 'getVersion'
   | 'open'
   | 'query'
-  | 'rollbackTransaction'
   | 'run'
 > &
   Partial<Pick<CapacitorSQLitePlugin, 'closeConnection'>>;
@@ -119,11 +117,25 @@ function enqueueNativeWrite<T>(operation: () => Promise<T>): Promise<T> {
   return next;
 }
 
-async function executeNativeTransaction(
-  db: Pick<SQLiteDBConnection, 'executeTransaction'>,
-  tasks: capTask[],
+function toNativeStatementSet(tasks: readonly capTask[]): capSQLiteSet[] {
+  return tasks.map((task) => ({
+    statement: task.statement,
+    values: task.values ?? [],
+  }));
+}
+
+async function runNativeStatementSet(
+  db: Pick<SQLiteDBConnection, 'executeSet'>,
+  tasks: readonly capTask[],
 ): Promise<void> {
-  await enqueueNativeWrite(() => db.executeTransaction(tasks).then(() => undefined));
+  await db.executeSet(toNativeStatementSet(tasks));
+}
+
+async function executeNativeTransaction(
+  db: Pick<SQLiteDBConnection, 'executeSet'>,
+  tasks: readonly capTask[],
+): Promise<void> {
+  await enqueueNativeWrite(() => runNativeStatementSet(db, tasks));
 }
 
 function withNativeDatabase<T>(operation: (db: NativeSQLiteConnection) => Promise<T>): Promise<T> {
@@ -301,45 +313,23 @@ function createNativeConnection(database: string, generation: number): NativeSQL
         },
       };
     },
-    async executeTransaction(tasks, isSQL92 = true): Promise<capSQLiteChanges> {
+    async executeSet(set, transaction = true, returnMode = 'no', isSQL92 = true) {
       assertActive();
-      await sqlitePlugin.beginTransaction({ database });
-      let changes = 0;
-      try {
-        for (const task of tasks) {
-          assertActive();
-          if (task.values && task.values.length > 0) {
-            const returnMode = task.statement.toUpperCase().includes('RETURNING') ? 'all' : 'no';
-            const result = await sqlitePlugin.run({
-              ...dbRef,
-              statement: task.statement,
-              values: task.values,
-              transaction: false,
-              returnMode,
-              isSQL92,
-            });
-            const count = result.changes?.changes ?? 0;
-            if (count < 0) throw new Error('Error in transaction method run');
-            changes += count;
-          } else {
-            const result = await sqlitePlugin.execute({
-              ...dbRef,
-              statements: task.statement,
-              transaction: false,
-              isSQL92,
-            });
-            const count = result.changes?.changes ?? 0;
-            if (count < 0) throw new Error('Error in transaction method execute');
-            changes += count;
-          }
-        }
-        const committed = await sqlitePlugin.commitTransaction({ database });
-        changes += committed.changes?.changes ?? 0;
-        return { changes: { changes } };
-      } catch (error) {
-        await sqlitePlugin.rollbackTransaction({ database }).catch(() => {});
-        throw error;
-      }
+      const result = await sqlitePlugin.executeSet({
+        ...dbRef,
+        set,
+        transaction,
+        returnMode: returnMode as 'all' | 'one' | 'no',
+        isSQL92,
+      });
+      if (!result.changes?.values) return result;
+      return {
+        ...result,
+        changes: {
+          ...result.changes,
+          values: normalizeQueryRows(result.changes.values as Record<string, unknown>[]),
+        },
+      };
     },
   };
 }
@@ -358,7 +348,8 @@ async function ensureNativeDatabase(): Promise<NativeSQLiteConnection> {
   const db = createNativeConnection(NATIVE_DATABASE, generation);
   try {
     await db.open();
-    await db.execute('PRAGMA foreign_keys = ON;');
+    await db.query('PRAGMA journal_mode = WAL;');
+    await db.execute('PRAGMA synchronous = NORMAL;', false);
     await migrate(db);
     connection = db;
     return db;
@@ -429,10 +420,10 @@ async function migrate(db: NativeSQLiteConnection): Promise<void> {
   const { migrations } = await import('./schema');
   for (const migration of migrations) {
     if (migration.version <= (current.version ?? 0)) continue;
-    await db.executeTransaction([
-      { statement: migration.statements },
-      { statement: `PRAGMA user_version = ${migration.version};` },
-    ]);
+    await db.execute(
+      `${migration.statements.trim()}\nPRAGMA user_version = ${migration.version};`,
+      true,
+    );
   }
 }
 
@@ -570,7 +561,7 @@ export async function reconcileBooks(
     snapshotStartedAt,
   );
   if (!tasks.length) return;
-  await withNativeDatabase((db) => db.executeTransaction(tasks));
+  await withNativeDatabase((db) => runNativeStatementSet(db, tasks));
 }
 
 // An upload can finish while the catalog is in flight and clear pending_sync.
@@ -643,7 +634,7 @@ function replaceBookTask(
  * file columns and related reading/sync rows intact.
  */
 export async function replaceBooksInTransaction(
-  db: Pick<SQLiteDBConnection, 'executeTransaction'>,
+  db: Pick<SQLiteDBConnection, 'executeSet'>,
   serverId: string,
   books: BookRecord[],
   refreshedAt = new Date().toISOString(),
@@ -690,7 +681,7 @@ function buildReconcileBookTasks(
 
 /** Apply metadata and optional removal reconciliation atomically on native SQLite. */
 export async function reconcileBooksInTransaction(
-  db: Pick<SQLiteDBConnection, 'executeTransaction'>,
+  db: Pick<SQLiteDBConnection, 'executeSet'>,
   serverId: string,
   books: BookRecord[],
   refreshedAt = new Date().toISOString(),
@@ -708,6 +699,36 @@ export async function reconcileBooksInTransaction(
   await executeNativeTransaction(db, tasks);
 }
 
+function bookSelectColumns(includeDescription: boolean): string {
+  return `id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+      format, pages, pages_read, created_at, last_read_at, download_path, download_status,
+      file_size, remote_available${includeDescription ? ', description_html' : ''}`;
+}
+
+function parseBookRow(row: Record<string, unknown>): BookRecord {
+  return {
+    id: String(row.id),
+    serverId: String(row.server_id),
+    libraryId: Number(row.library_id),
+    seriesId: Number(row.series_id),
+    volumeId: Number(row.volume_id),
+    chapterId: Number(row.chapter_id),
+    title: String(row.title),
+    author: row.author ? String(row.author) : null,
+    series: row.series ? String(row.series) : null,
+    descriptionHtml: row.description_html ? String(row.description_html) : null,
+    format: String(row.format),
+    pages: Number(row.pages ?? 0),
+    pagesRead: Number(row.pages_read ?? 0),
+    createdAt: String(row.created_at ?? ''),
+    lastReadAt: row.last_read_at ? String(row.last_read_at) : null,
+    downloadPath: row.download_path ? String(row.download_path) : null,
+    downloadStatus: String(row.download_status),
+    fileSize: row.file_size == null ? null : Number(row.file_size),
+    remoteAvailable: Number(row.remote_available ?? 1) !== 0,
+  };
+}
+
 export async function getBooks(
   serverId: string,
   { includeDescription = true } = {},
@@ -718,30 +739,31 @@ export async function getBooks(
   }
   return withNativeDatabase(async (db) => {
     const result = await db.query(
-      `SELECT id,server_id,library_id,series_id,volume_id,chapter_id,title,author,series,format,pages,pages_read,created_at,last_read_at,download_path,download_status,file_size,remote_available${includeDescription ? ',description_html' : ''} FROM books WHERE server_id=? ORDER BY title`,
+      `SELECT ${bookSelectColumns(includeDescription)}
+      FROM books WHERE server_id = ?`,
       [serverId],
     );
-    return (result.values ?? []).map((row) => ({
-      id: String(row.id),
-      serverId: String(row.server_id),
-      libraryId: Number(row.library_id),
-      seriesId: Number(row.series_id),
-      volumeId: Number(row.volume_id),
-      chapterId: Number(row.chapter_id),
-      title: String(row.title),
-      author: row.author ? String(row.author) : null,
-      series: row.series ? String(row.series) : null,
-      descriptionHtml: row.description_html ? String(row.description_html) : null,
-      format: String(row.format),
-      pages: Number(row.pages ?? 0),
-      pagesRead: Number(row.pages_read ?? 0),
-      createdAt: String(row.created_at ?? ''),
-      lastReadAt: row.last_read_at ? String(row.last_read_at) : null,
-      downloadPath: row.download_path ? String(row.download_path) : null,
-      downloadStatus: String(row.download_status),
-      fileSize: row.file_size == null ? null : Number(row.file_size),
-      remoteAvailable: Number(row.remote_available ?? 1) !== 0,
-    }));
+    return (result.values ?? []).map((row) => parseBookRow(row as Record<string, unknown>));
+  });
+}
+
+export async function getBookById(
+  bookId: string,
+  { includeDescription = true } = {},
+): Promise<BookRecord | null> {
+  if (!Capacitor.isNativePlatform()) {
+    const book = readBrowserState().books.find((item) => item.id === bookId) ?? null;
+    if (!book) return null;
+    return includeDescription ? book : { ...book, descriptionHtml: null };
+  }
+  return withNativeDatabase(async (db) => {
+    const result = await db.query(
+      `SELECT ${bookSelectColumns(includeDescription)}
+      FROM books WHERE id = ? LIMIT 1`,
+      [bookId],
+    );
+    const row = result.values?.[0] as Record<string, unknown> | undefined;
+    return row ? parseBookRow(row) : null;
   });
 }
 
@@ -918,7 +940,7 @@ export async function saveLocalProgress(
     bookScrollId: xpath,
   };
   await withNativeDatabase((db) =>
-    db.executeTransaction([
+    runNativeStatementSet(db, [
       createReadingStateTask(book.id, cfi, xpath, percentage, now),
       createSyncQueueTask(book.id, payload, now),
       {
@@ -980,7 +1002,7 @@ export async function markBookCompleted(book: BookRecord): Promise<void> {
     createReadingStateTask(book.id, '', null, 1, now),
     createSyncQueueTask(book.id, payload, now),
   ];
-  await withNativeDatabase((db) => db.executeTransaction(tasks));
+  await withNativeDatabase((db) => runNativeStatementSet(db, tasks));
 }
 
 export interface PendingSyncItem {
@@ -1186,7 +1208,7 @@ export async function saveRemoteProgress(
     if (!matches(await queryNativeReadingState(db, book.id))) return false;
     const queue = await db.query('SELECT 1 FROM sync_queue WHERE book_id=?', [book.id]);
     if (queue.values?.length) return false;
-    await db.executeTransaction([
+    await runNativeStatementSet(db, [
       {
         statement: `INSERT INTO reading_state
           (book_id,cfi,kavita_xpath,percentage,local_updated_at,synced_local_updated_at,
@@ -1250,7 +1272,7 @@ export async function acceptRemoteProgress(
   }
 
   return withNativeDatabase(async (db) => {
-    await db.executeTransaction([
+    await runNativeStatementSet(db, [
       {
         statement: `UPDATE reading_state SET cfi='',kavita_xpath=?,percentage=?,local_updated_at=?,
           synced_local_updated_at=?,server_page_num=?,server_xpath=?,server_updated_at=?,pending_sync=0
@@ -1338,7 +1360,7 @@ export async function confirmSync(
     return;
   }
   await withNativeDatabase((db) =>
-    db.executeTransaction([
+    runNativeStatementSet(db, [
       {
         statement:
           'UPDATE reading_state SET pending_sync=0,synced_local_updated_at=?,server_updated_at=? WHERE book_id=? AND local_updated_at=? AND EXISTS (SELECT 1 FROM sync_queue WHERE book_id=? AND updated_at=? AND revision=?)',

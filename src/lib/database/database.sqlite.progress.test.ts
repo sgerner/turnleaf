@@ -4,18 +4,18 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { SQLInputValue } from 'node:sqlite';
+import type { capSQLiteSet } from '@capacitor-community/sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createSqliteTestAdapter } from './fixtures/sqlite-test-adapter';
 import { createTestBook, testServer } from './fixtures/test-records';
 
 const native = vi.hoisted(() => ({
   databasePath: '',
   database: null as DatabaseSync | null,
   isOpen: false,
-  inTransaction: false,
-  transactionTaskIndex: 0,
   failTransactionAt: null as number | null,
   onTransactionTask: null as ((index: number) => void | Promise<void>) | null,
+  adapter: null as ReturnType<typeof createSqliteTestAdapter> | null,
 }));
 
 vi.mock('@capacitor/core', () => ({
@@ -24,94 +24,32 @@ vi.mock('@capacitor/core', () => ({
   },
 }));
 
-vi.mock('@capacitor-community/sqlite', () => {
-  const closeDb = () => {
-    native.database?.close();
-    native.database = null;
-    native.isOpen = false;
-    native.inTransaction = false;
-  };
-  const stepTransaction = async <T>(exec: () => T): Promise<T> => {
-    const currentIndex = native.transactionTaskIndex;
-    native.transactionTaskIndex += 1;
-    if (currentIndex === native.failTransactionAt) {
-      native.failTransactionAt = null;
-      throw new Error(`injected transaction failure at ${currentIndex}`);
-    }
-    const out = exec();
-    await Promise.resolve();
-    await native.onTransactionTask?.(currentIndex);
-    return out;
-  };
-  return {
-    CapacitorSQLite: {
-      checkConnectionsConsistency: async () => ({ result: true }),
-      createConnection: async () => undefined,
-      closeConnection: async () => undefined,
-      open: async () => {
-        if (!native.database) native.database = new DatabaseSync(native.databasePath);
-        native.isOpen = true;
-      },
-      close: async () => closeDb(),
-      deleteDatabase: async () => {
-        closeDb();
-        rmSync(native.databasePath, { force: true });
-      },
-      getVersion: async () => {
-        const row = native.database?.prepare('PRAGMA user_version').get() as
-          { user_version?: number } | undefined;
-        return { version: Number(row?.user_version ?? 0) };
-      },
-      beginTransaction: async () => {
-        if (!native.database) throw new Error('database is not open');
-        native.database.exec('BEGIN');
-        native.inTransaction = true;
-        native.transactionTaskIndex = 0;
-        return { changes: { changes: 0 } };
-      },
-      commitTransaction: async () => {
-        if (!native.database) throw new Error('database is not open');
-        native.inTransaction = false;
-        native.failTransactionAt = null;
-        native.database.exec('COMMIT');
-        return { changes: { changes: 0 } };
-      },
-      rollbackTransaction: async () => {
-        native.inTransaction = false;
-        native.database?.exec('ROLLBACK');
-        return { changes: { changes: 0 } };
-      },
-      execute: async (options: { statements: string; transaction?: boolean }) => {
-        const db = native.database;
-        if (!db) throw new Error('database is not open');
-        if (native.inTransaction && options.transaction === false) {
-          await stepTransaction(() => db.exec(options.statements));
-        } else {
-          db.exec(options.statements);
-        }
-        return { changes: { changes: 0 } };
-      },
-      run: async (options: { statement: string; values?: unknown[]; transaction?: boolean }) => {
-        const db = native.database;
-        if (!db) throw new Error('database is not open');
-        const exec = () =>
-          db.prepare(options.statement).run(...((options.values ?? []) as SQLInputValue[]));
-        const result =
-          native.inTransaction && options.transaction === false
-            ? await stepTransaction(exec)
-            : exec();
-        return { changes: { changes: Number(result?.changes ?? 0) } };
-      },
-      query: async (options: { statement: string; values?: unknown[] }) => ({
-        values:
-          (native.database
-            ?.prepare(options.statement)
-            .all(...((options.values ?? []) as SQLInputValue[])) as
-            Record<string, unknown>[] | undefined) ?? [],
-      }),
+vi.mock('@capacitor-community/sqlite', () => ({
+  CapacitorSQLite: {
+    checkConnectionsConsistency: async () => ({ result: true }),
+    createConnection: async () => undefined,
+    closeConnection: async () => undefined,
+    open: () => native.adapter!.open(),
+    close: () => native.adapter!.close(),
+    deleteDatabase: async () => {
+      await native.adapter?.close();
+      rmSync(native.databasePath, { force: true });
+      rmSync(`${native.databasePath}-wal`, { force: true });
+      rmSync(`${native.databasePath}-shm`, { force: true });
     },
-  };
-});
+    getVersion: () => native.adapter!.getVersion(),
+    execute: (options: { statements: string; transaction?: boolean }) =>
+      native.adapter!.execute(options.statements, options.transaction),
+    run: (options: { statement: string; values?: unknown[] }) =>
+      native.adapter!.run(options.statement, options.values),
+    query: (options: { statement: string; values?: unknown[] }) =>
+      native.adapter!.query(options.statement, options.values),
+    executeSet: (options: { set: capSQLiteSet[]; transaction?: boolean }) =>
+      native.adapter!.executeSet(options.set, options.transaction),
+  },
+}));
+
+native.adapter = createSqliteTestAdapter(native);
 
 const server = testServer;
 const book = createTestBook();
@@ -152,6 +90,38 @@ describe('native progress transactions against SQLite', () => {
     native.failTransactionAt = null;
     native.onTransactionTask = null;
     rmSync(directory, { recursive: true, force: true });
+  });
+
+  it('enables WAL and NORMAL modes on SQLite open and reads single books via getBookById', async () => {
+    const database = await importDatabase();
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [
+      { ...book, descriptionHtml: '<p>Saved summary</p>' },
+      { ...book, id: 'server:1:11', chapterId: 11, title: 'Second Book' },
+    ]);
+
+    expect(native.database?.prepare('PRAGMA journal_mode').get()).toEqual({
+      journal_mode: 'wal',
+    });
+    expect(native.database?.prepare('PRAGMA synchronous').get()).toEqual({
+      synchronous: 1,
+    });
+    expect(native.database?.prepare('PRAGMA foreign_keys').get()).toEqual({
+      foreign_keys: 1,
+    });
+
+    await expect(
+      database.getBookById(book.id, { includeDescription: false }),
+    ).resolves.toMatchObject({
+      id: book.id,
+      title: book.title,
+      descriptionHtml: null,
+    });
+    await expect(database.getBookById(book.id)).resolves.toMatchObject({
+      id: book.id,
+      descriptionHtml: '<p>Saved summary</p>',
+    });
+    await expect(database.getBookById('server:missing')).resolves.toBeNull();
   });
 
   it('persists a remote-only position across reopen without scheduling an upload', async () => {
