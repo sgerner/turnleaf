@@ -3,10 +3,10 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import type { SQLInputValue } from 'node:sqlite';
-import type { capTask } from '@capacitor-community/sqlite';
+import type { DatabaseSync } from 'node:sqlite';
+import type { capSQLiteSet } from '@capacitor-community/sqlite';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { createSqliteTestAdapter } from '../database/fixtures/sqlite-test-adapter';
 
 const nativeEnv = vi.hoisted(() => ({
   rootDir: '',
@@ -80,6 +80,8 @@ vi.mock('@capacitor-community/sqlite', () => ({
       nativeEnv.database = null;
       nativeEnv.isOpen = false;
       rmSync(nativeEnv.databasePath, { force: true });
+      rmSync(`${nativeEnv.databasePath}-wal`, { force: true });
+      rmSync(`${nativeEnv.databasePath}-shm`, { force: true });
     },
   },
   SQLiteConnection: class {
@@ -102,66 +104,21 @@ vi.mock('@capacitor-community/sqlite', () => ({
 }));
 
 function createSqliteAdapter() {
+  const adapter = createSqliteTestAdapter(nativeEnv);
   return {
-    async open(): Promise<void> {
-      if (!nativeEnv.database) nativeEnv.database = new DatabaseSync(nativeEnv.databasePath);
-      nativeEnv.isOpen = true;
-    },
-    async close(): Promise<void> {
-      if (nativeEnv.database) nativeEnv.database.close();
-      nativeEnv.database = null;
-      nativeEnv.isOpen = false;
-    },
-    async getVersion(): Promise<{ version: number }> {
-      const row = nativeEnv.database?.prepare('PRAGMA user_version').get() as
-        { user_version?: number } | undefined;
-      return { version: Number(row?.user_version ?? 0) };
-    },
-    async execute(statement: string): Promise<{ changes: { changes: number } }> {
-      nativeEnv.database?.exec(statement);
-      return { changes: { changes: 0 } };
-    },
-    async run(
-      statement: string,
-      values: unknown[] = [],
+    ...adapter,
+    async executeSet(
+      tasks: capSQLiteSet[],
+      transaction = true,
     ): Promise<{ changes: { changes: number } }> {
-      const result = nativeEnv.database?.prepare(statement).run(...(values as SQLInputValue[]));
-      return { changes: { changes: Number(result?.changes ?? 0) } };
-    },
-    async query(
-      statement: string,
-      values: unknown[] = [],
-    ): Promise<{ values: Record<string, unknown>[] }> {
-      const rows = nativeEnv.database?.prepare(statement).all(...(values as SQLInputValue[])) as
-        Record<string, unknown>[] | undefined;
-      return { values: rows ?? [] };
-    },
-    async executeTransaction(tasks: capTask[]): Promise<{ changes: { changes: number } }> {
       if (
         nativeEnv.failConfirmSyncOnce &&
-        tasks.some((task) => task.statement.includes('DELETE FROM sync_queue'))
+        tasks.some((task) => task.statement?.includes('DELETE FROM sync_queue'))
       ) {
         nativeEnv.failConfirmSyncOnce = false;
         throw new Error('SQLITE_BUSY: database is locked');
       }
-      const db = nativeEnv.database!;
-      db.exec('BEGIN IMMEDIATE');
-      try {
-        let total = 0;
-        for (const task of tasks) {
-          if (task.values && task.values.length > 0) {
-            const res = db.prepare(task.statement).run(...(task.values as SQLInputValue[]));
-            total += Number(res.changes ?? 0);
-          } else {
-            db.exec(task.statement);
-          }
-        }
-        db.exec('COMMIT');
-        return { changes: { changes: total } };
-      } catch (error) {
-        db.exec('ROLLBACK');
-        throw error;
-      }
+      return adapter.executeSet(tasks, transaction);
     },
   };
 }

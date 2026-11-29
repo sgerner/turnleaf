@@ -420,7 +420,7 @@ export async function cacheCover(
   seriesId: number,
   signal?: AbortSignal,
   cacheNamespace = 'default',
-  allowDownload = true,
+  allowDownload: boolean | (() => boolean | Promise<boolean>) = true,
   serverOrigin?: string,
   beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
 ): Promise<string> {
@@ -436,7 +436,9 @@ export async function cacheCover(
   const valid = await statDataPath(path).catch(() => null);
   if (!valid || valid.type !== 'file' || valid.size === 0) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    if (!allowDownload) throw new Error('Offline');
+    const canDownload = typeof allowDownload === 'function' ? await allowDownload() : allowDownload;
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (!canDownload) throw new Error('Offline');
     await stagePartialFile({
       directory,
       finalPath: path,
