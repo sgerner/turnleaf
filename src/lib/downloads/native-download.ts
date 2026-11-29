@@ -490,7 +490,7 @@ export async function cacheCover(
   seriesId: number,
   signal?: AbortSignal,
   cacheNamespace = 'default',
-  allowDownload = true,
+  allowDownload: boolean | (() => boolean | Promise<boolean>) = true,
   serverOrigin?: string,
   beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
   credentialEpoch?: number,
@@ -508,8 +508,11 @@ export async function cacheCover(
   if (!valid || valid.type !== 'file' || valid.size === 0) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const epoch = resolveCredentialEpoch(apiKey, credentialEpoch);
+    if (!canSendCredential(apiKey, epoch)) throw new Error('Offline');
+    const canDownload = typeof allowDownload === 'function' ? await allowDownload() : allowDownload;
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const assertCredential = () => {
-      if (!allowDownload || !canSendCredential(apiKey, epoch)) {
+      if (!canDownload || !canSendCredential(apiKey, epoch)) {
         throw new Error('Offline');
       }
     };
