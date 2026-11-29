@@ -6,8 +6,8 @@ import type {
   KavitaSeriesDetail,
   KavitaVolume,
 } from './types';
+import { EMPTY_DATE } from './validation';
 
-const EMPTY_DATE = '0001-01-01T00:00:00';
 const LOOSE_LEAF_SENTINEL_PATTERN = /(?:^|[\s#])-100000(?=$|\s)/;
 const NUMERIC_VOLUME_PATTERN = /^\d+(?:\.\d+)?$/;
 
@@ -118,7 +118,6 @@ function mapChapterToBook(
       : writers.length === 1
         ? writers[0]!.name || null
         : writers.map((writer) => writer.name).join(', ') || null;
-  const id = `${serverId}:${series.id}:${chapter.id}`;
   const seriesName = series.name?.trim() ? series.name : null;
   const titleName = cleanTitleName(chapter.titleName);
   const distinctVolumeLabel = resolveVolumeLabel(chapter, volume, seriesName);
@@ -129,56 +128,29 @@ function mapChapterToBook(
     : distinctVolumeLabel || chapterTitle || anyVolumeLabel;
   const title = titleName || untitledFallback || seriesName || `Book ${chapter.id}`;
   const bookSeries = seriesName && !sameTitle(title, seriesName) ? seriesName : null;
-  const descriptionHtml = chapter.summary || null;
-  const pages = chapter.pages || series.pages;
-  const pagesRead = chapter.pagesRead ?? 0;
-  const readAt = lastReadAt(chapter);
-  const book: BookRecord =
-    chapter.pagesRead !== undefined && chapter.lastReadingProgressUtc
-      ? {
-          id,
-          serverId,
-          libraryId: series.libraryId,
-          seriesId: series.id,
-          volumeId: chapter.volumeId,
-          chapterId: chapter.id,
-          title,
-          author,
-          series: bookSeries,
-          descriptionHtml,
-          format: 'epub',
-          pages,
-          pagesRead,
-          createdAt: series.created,
-          lastReadAt: readAt,
-          downloadPath: null,
-          downloadStatus: 'none',
-          fileSize: file.bytes,
-          remoteAvailable: true,
-        }
-      : {
-          id,
-          serverId,
-          libraryId: series.libraryId,
-          seriesId: series.id,
-          volumeId: chapter.volumeId,
-          chapterId: chapter.id,
-          title,
-          author,
-          series: bookSeries,
-          descriptionHtml,
-          format: 'epub',
-          pages,
-          pagesRead,
-          ...(chapter.pagesRead === undefined ? { remoteProgressKnown: false } : {}),
-          ...(!chapter.lastReadingProgressUtc ? { remoteReadDateKnown: false } : {}),
-          createdAt: series.created,
-          lastReadAt: readAt,
-          downloadPath: null,
-          downloadStatus: 'none',
-          fileSize: file.bytes,
-          remoteAvailable: true,
-        };
+  const book: BookRecord = {
+    id: `${serverId}:${series.id}:${chapter.id}`,
+    serverId,
+    libraryId: series.libraryId,
+    seriesId: series.id,
+    volumeId: chapter.volumeId,
+    chapterId: chapter.id,
+    title,
+    author,
+    series: bookSeries,
+    descriptionHtml: chapter.summary || null,
+    format: 'epub',
+    pages: chapter.pages || series.pages,
+    pagesRead: chapter.pagesRead ?? 0,
+    createdAt: series.created,
+    lastReadAt: lastReadAt(chapter),
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: file.bytes,
+    remoteAvailable: true,
+  };
+  if (chapter.pagesRead === undefined) book.remoteProgressKnown = false;
+  if (!chapter.lastReadingProgressUtc) book.remoteReadDateKnown = false;
   return {
     book,
     titleName,
