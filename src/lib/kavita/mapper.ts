@@ -27,6 +27,7 @@ export function mapSeriesToBooks(
   // local records remain matched regardless of this ordering.
   const volumeById = new Map<number, KavitaVolume>();
   const epubChaptersPerVolume = new Map<number, number>();
+  const nestedVolumeTitleByChapterId = new Map<number, string>();
   if (detail.volumes) {
     for (const volume of detail.volumes) {
       volumeById.set(volume.id, volume);
@@ -35,7 +36,16 @@ export function mapSeriesToBooks(
         if (chapter.format !== undefined && chapter.format !== null && chapter.format !== 3) {
           continue;
         }
-        if (chapter.files.some(isEpubFile)) epubCount += 1;
+        if (!chapter.files.some(isEpubFile)) continue;
+        epubCount += 1;
+        const nestedTitle = chapter.volumeTitle;
+        if (
+          nestedTitle !== undefined &&
+          formatVolumeLabel(nestedTitle) !== undefined &&
+          !nestedVolumeTitleByChapterId.has(chapter.id)
+        ) {
+          nestedVolumeTitleByChapterId.set(chapter.id, nestedTitle);
+        }
       }
       epubChaptersPerVolume.set(volume.id, epubCount);
     }
@@ -54,11 +64,17 @@ export function mapSeriesToBooks(
       const file = chapter.files.find(isEpubFile);
       if (!file) continue;
       seen.add(chapter.id);
+      const nestedVolumeTitle =
+        formatVolumeLabel(chapter.volumeTitle) === undefined
+          ? nestedVolumeTitleByChapterId.get(chapter.id)
+          : undefined;
+      const effectiveChapter =
+        nestedVolumeTitle !== undefined ? { ...chapter, volumeTitle: nestedVolumeTitle } : chapter;
       const volume =
         parentVolume ?? (allowVolumeLookup ? volumeById.get(chapter.volumeId) : undefined);
       const multiChapterVolume = volume ? (epubChaptersPerVolume.get(volume.id) ?? 0) > 1 : false;
       candidates.push(
-        mapChapterToBook(serverId, series, chapter, file, volume, multiChapterVolume),
+        mapChapterToBook(serverId, series, effectiveChapter, file, volume, multiChapterVolume),
       );
     }
   };

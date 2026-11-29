@@ -221,6 +221,165 @@ it('prefers flat collections in order and keeps non-EPUB chapter IDs out of seen
   expect(books.every((book) => book.remoteReadDateKnown === undefined)).toBe(true);
 });
 
+it('retains nested chapter volumeTitle when a preferred flat row omits it while keeping flat field precedence', () => {
+  const series = {
+    id: 19,
+    name: 'Legend of the Galactic Heroes',
+    libraryId: 1,
+    format: 3,
+    pages: 600,
+    pagesRead: 0,
+    created: '2026-09-05',
+    latestReadDate: '0001-01-01T00:00:00',
+    coverImage: 'cover.png',
+  } satisfies KavitaSeries;
+
+  const duplicateRepresentationFixture = normalizeSeriesDetail({
+    chapters: [
+      {
+        id: 1901,
+        volumeId: 2901,
+        title: 'Book -100000',
+        titleName: '',
+        pages: 240,
+        pagesRead: 45,
+        summary: '<p>Flat summary wins</p>',
+        format: 3,
+        files: [{ id: 3901, bytes: 4096, extension: '.epub', format: 3 }],
+        writers: [{ name: 'Yoshiki Tanaka' }],
+        lastReadingProgressUtc: '2026-09-10T12:00:00Z',
+      },
+      {
+        id: 1902,
+        volumeId: 2902,
+        title: 'Book -100000',
+        titleName: '',
+        volumeTitle: 'Flat Explicit Volume II',
+        pages: 260,
+        pagesRead: 0,
+        summary: '<p>Second flat summary</p>',
+        format: 3,
+        files: [{ id: 3902, bytes: 8192, extension: '.epub', format: 3 }],
+        writers: [{ name: 'Yoshiki Tanaka' }],
+        lastReadingProgressUtc: '0001-01-01T00:00:00Z',
+      },
+    ],
+    storylineChapters: [
+      {
+        id: 1903,
+        volumeId: 2903,
+        title: 'Book Legend of the Galactic Heroes',
+        titleName: 'Legend of the Galactic Heroes',
+        pages: 280,
+        pagesRead: 10,
+        summary: '<p>Storyline flat summary</p>',
+        format: 3,
+        files: [{ id: 3903, bytes: 6144, extension: '.epub', format: 3 }],
+        writers: [{ name: 'Yoshiki Tanaka' }],
+        lastReadingProgressUtc: '2026-09-11T12:00:00Z',
+      },
+    ],
+    volumes: [
+      {
+        id: 2901,
+        name: '1',
+        minNumber: 1,
+        chapters: [
+          {
+            id: 1901,
+            volumeId: 9999,
+            title: 'Nested Title Ignored',
+            titleName: 'Nested TitleName Ignored',
+            volumeTitle: 'Dawn (Volume 1)',
+            pages: 999,
+            pagesRead: 0,
+            summary: '<p>Nested summary ignored</p>',
+            format: 3,
+            files: [{ id: 9901, bytes: 1024, extension: '.epub', format: 3 }],
+            writers: [{ name: 'Nested Writer Ignored' }],
+            lastReadingProgressUtc: '0001-01-01T00:00:00Z',
+          },
+        ],
+      },
+      {
+        id: 2902,
+        name: '2',
+        minNumber: 2,
+        chapters: [
+          {
+            id: 1902,
+            volumeId: 2902,
+            title: 'Book -100000',
+            titleName: '',
+            volumeTitle: 'Nested Volume II Ignored',
+            pages: 260,
+            pagesRead: 0,
+            summary: '',
+            format: 3,
+            files: [{ id: 3902, bytes: 8192, extension: '.epub', format: 3 }],
+            writers: [{ name: 'Yoshiki Tanaka' }],
+            lastReadingProgressUtc: '0001-01-01T00:00:00Z',
+          },
+        ],
+      },
+      {
+        id: 2903,
+        chapters: [
+          {
+            id: 1903,
+            volumeId: 2903,
+            title: 'Book Legend of the Galactic Heroes',
+            titleName: 'Legend of the Galactic Heroes',
+            volumeTitle: 'Endurance (Volume 3)',
+            pages: 280,
+            pagesRead: 10,
+            summary: '<p>Nested storyline summary</p>',
+            format: 3,
+            files: [{ id: 3903, bytes: 6144, extension: '.epub', format: 3 }],
+            writers: [{ name: 'Yoshiki Tanaka' }],
+            lastReadingProgressUtc: '2026-09-11T12:00:00Z',
+          },
+        ],
+      },
+    ],
+  });
+
+  const books = mapSeriesToBooks('primary', series, duplicateRepresentationFixture);
+  expect(books).toHaveLength(3);
+  expect(books[0]).toMatchObject({
+    id: 'primary:19:1901',
+    volumeId: 2901,
+    chapterId: 1901,
+    title: 'Dawn (Volume 1)',
+    author: 'Yoshiki Tanaka',
+    series: 'Legend of the Galactic Heroes',
+    descriptionHtml: '<p>Flat summary wins</p>',
+    pages: 240,
+    pagesRead: 45,
+    lastReadAt: '2026-09-10T12:00:00Z',
+    fileSize: 4096,
+  });
+  expect(books[1]).toMatchObject({
+    id: 'primary:19:1902',
+    volumeId: 2902,
+    chapterId: 1902,
+    title: 'Flat Explicit Volume II',
+    series: 'Legend of the Galactic Heroes',
+    fileSize: 8192,
+  });
+  expect(books[2]).toMatchObject({
+    id: 'primary:19:1903',
+    volumeId: 2903,
+    chapterId: 1903,
+    title: 'Endurance (Volume 3)',
+    series: 'Legend of the Galactic Heroes',
+    descriptionHtml: '<p>Storyline flat summary</p>',
+    pagesRead: 10,
+    lastReadAt: '2026-09-11T12:00:00Z',
+    fileSize: 6144,
+  });
+});
+
 it('maps the minimized volume-only payload reported in issue #51', () => {
   const series = {
     id: 82,
