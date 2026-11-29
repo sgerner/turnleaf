@@ -16,3 +16,13 @@
 - Android release signing prefers `TURNLEAF_STORE_FILE`, `TURNLEAF_STORE_PASSWORD`, `TURNLEAF_KEY_ALIAS`, and `TURNLEAF_KEY_PASSWORD` environment variables over UTF-8 `android/keystore.properties` (which follows Java `Properties` escaping such as `\\` and leading `\ `); use `npm run android:release -- --no-daemon` for single-use signed builds and never write signing secrets into workspace files in CI.
 - Run `npm run verify` for web quality gates, and run `npm run android:lint` (plus `npm run android:debug`) when touching Capacitor or Android files so local runs match CI.
 - Keep changes small and explicit; do not add abstractions unless they solve a real problem.
+
+## Release Policy (All Agents)
+
+- **Merges to `master` do not publish releases.** GitHub Actions builds and publishes an Android APK release only when a clean SemVer tag (`vX.Y.Z`) is pushed (or via manual `workflow_dispatch`).
+- **Normal PRs must never bump `package.json` version or finalize `RELEASE_NOTES.md`.** Keep changes under `## Unreleased` in `RELEASE_NOTES.md`.
+- **When to cut a release:** Only when `## Unreleased` contains user-facing `feat:` or `fix:` changes. Do **not** cut releases for Dependabot/dependency bumps, CI/workflow tweaks, refactors, or docs alone—they ride along in the next real release.
+- **How to cut a release (no human interaction required):** From a clean, up-to-date `master` branch, run:
+  - `npm run release:cut -- minor` when `## Unreleased` includes any user-facing `feat:` change
+  - `npm run release:cut -- patch` when `## Unreleased` includes only user-facing `fix:` changes
+    This bumps `package.json`, finalizes `RELEASE_NOTES.md`, runs `npm run ios:sync`, commits `chore(release): vX.Y.Z`, creates tag `vX.Y.Z`, and pushes `master` + tag to trigger the signed APK release.

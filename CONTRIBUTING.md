@@ -76,7 +76,15 @@ To open Android Studio or Xcode, use `npm run android:open` or `npm run ios:open
 6. For Android behavior, record the device/emulator, OS version, commit, and manual results using [DEVICE_VALIDATION.md](DEVICE_VALIDATION.md); for iOS device checks, use [IOS_BUILD.md](IOS_BUILD.md).
 7. Describe the user-visible behavior, test commands, and any platform limitation in the PR body. The pull-request template includes the expected checks.
 
-GitHub Actions runs the web quality gates, iOS Capacitor sync and manifest checks on Linux (`npm run ios:check`), Android debug build, Android lint, Android emulator reading journey, and an `ubuntu-latest` `ci-gate` check on every push and pull request, while gating the unsigned iPhone Simulator build (`ios-simulator-build`) and Swift CodeQL (`analyze (swift)`) on `macos-latest` to changes touching `ios/`, `capacitor.config.ts`, iOS scripts, workflows, or Capacitor versions (plus manual `workflow_dispatch` and weekly scheduled CodeQL runs). Closing or merging a pull request cancels queued CI and CodeQL runs for that PR without allocating runners. The release workflow waits for the successful same-revision CI run, checks that master has not moved, and smoke-tests the signed APK before publishing. Manual releases run the debug APK, Android lint, and reading journey first. Dependency review and Linux CodeQL (JavaScript/TypeScript and Java/Kotlin) run on every pull request.
+GitHub Actions runs the web quality gates, iOS Capacitor sync and manifest checks on Linux (`npm run ios:check`), Android debug build, Android lint, Android emulator reading journey, and an `ubuntu-latest` `ci-gate` check on every push and pull request, while gating the unsigned iPhone Simulator build (`ios-simulator-build`) and Swift CodeQL (`analyze (swift)`) on `macos-latest` to changes touching `ios/`, `capacitor.config.ts`, iOS scripts, workflows, or Capacitor versions (plus manual `workflow_dispatch` and weekly scheduled CodeQL runs). Closing or merging a pull request cancels queued CI and CodeQL runs for that PR without allocating runners. The release workflow triggers on SemVer tags (`vX.Y.Z`) or manual `workflow_dispatch`, verifies the tag matches `package.json`, and smoke-tests the signed APK before publishing. Dependency review and Linux CodeQL (JavaScript/TypeScript and Java/Kotlin) run on every pull request.
+
+## Translations
+
+User-visible UI strings live in `src/lib/i18n/en.ts`, which is the single source of truth. Community translations are welcome as small, focused pull requests:
+
+1. Add a new locale file in `src/lib/i18n/<bcp47>.ts` typed as `PartialMessages` (see `src/lib/i18n/zh-Hans.ts` as a reference). Missing keys automatically fall back to English, so partial translations can land incrementally.
+2. Register the locale in `src/lib/i18n/index.svelte.ts` (`LocaleCode`, `SUPPORTED_LOCALES`, `LOCALE_MESSAGES`, `isLocaleCode`, and `resolveSystemLocale`).
+3. Keep `{placeholder}` tokens identical to `src/lib/i18n/en.ts`, then run `npm run verify`.
 
 ## Release notes and versions
 
