@@ -6,8 +6,8 @@ import type {
   KavitaSeriesDetail,
   KavitaVolume,
 } from './types';
+import { EMPTY_DATE } from './validation';
 
-const EMPTY_DATE = '0001-01-01T00:00:00';
 const KAVITA_DEFAULT_NUMBER = -100000;
 const DEFAULT_PLACEHOLDER_PATTERN =
   /^(?:(?:book|vol(?:ume)?\.?|chapter|ch\.?)\s*)?-100000(?:\.0+)?$/i;
@@ -82,13 +82,16 @@ function mergeChapterMetadata(primary: KavitaChapter, secondary: KavitaChapter):
       : (secondary.sortOrder ?? primary.sortOrder);
   const titleName = cleanLabel(primary.titleName) ? primary.titleName : secondary.titleName;
   const title = cleanLabel(primary.title) ? primary.title : secondary.title;
-  return {
+  const merged: KavitaChapter = {
     ...primary,
     title,
     titleName,
-    ...(volumeTitle !== undefined ? { volumeTitle } : {}),
-    ...(sortOrder !== undefined ? { sortOrder } : {}),
   };
+  if (volumeTitle !== undefined) merged.volumeTitle = volumeTitle;
+  else delete merged.volumeTitle;
+  if (sortOrder !== undefined) merged.sortOrder = sortOrder;
+  else delete merged.sortOrder;
+  return merged;
 }
 
 export function mapSeriesToBooks(
@@ -165,7 +168,6 @@ function mapChapterToBook(
       : writers.length === 1
         ? writers[0]!.name || null
         : writers.map((writer) => writer.name).join(', ') || null;
-  const id = `${serverId}:${series.id}:${chapter.id}`;
   const seriesName = cleanLabel(series.name);
   const volumeNumber = validOrderNumber(volume?.minNumber) ?? parseNumericVolumeLabel(volume?.name);
   const chapterSortOrder = validOrderNumber(chapter.sortOrder);
@@ -180,37 +182,8 @@ function mapChapterToBook(
       cleanLabel(volume?.name) !== null)
       ? seriesName
       : null;
-  const descriptionHtml = chapter.summary || null;
-  const pages = chapter.pages || series.pages;
-  const pagesRead = chapter.pagesRead ?? 0;
-  const readAt = lastReadAt(chapter);
-  if (chapter.pagesRead !== undefined && chapter.lastReadingProgressUtc) {
-    return {
-      id,
-      serverId,
-      libraryId: series.libraryId,
-      seriesId: series.id,
-      volumeId: chapter.volumeId,
-      chapterId: chapter.id,
-      volumeNumber,
-      chapterSortOrder,
-      title,
-      author,
-      series: bookSeries,
-      descriptionHtml,
-      format: 'epub',
-      pages,
-      pagesRead,
-      createdAt: series.created,
-      lastReadAt: readAt,
-      downloadPath: null,
-      downloadStatus: 'none',
-      fileSize: file.bytes,
-      remoteAvailable: true,
-    };
-  }
-  return {
-    id,
+  const book: BookRecord = {
+    id: `${serverId}:${series.id}:${chapter.id}`,
     serverId,
     libraryId: series.libraryId,
     seriesId: series.id,
@@ -221,19 +194,20 @@ function mapChapterToBook(
     title,
     author,
     series: bookSeries,
-    descriptionHtml,
+    descriptionHtml: chapter.summary || null,
     format: 'epub',
-    pages,
-    pagesRead,
-    ...(chapter.pagesRead === undefined ? { remoteProgressKnown: false } : {}),
-    ...(!chapter.lastReadingProgressUtc ? { remoteReadDateKnown: false } : {}),
+    pages: chapter.pages || series.pages,
+    pagesRead: chapter.pagesRead ?? 0,
     createdAt: series.created,
-    lastReadAt: readAt,
+    lastReadAt: lastReadAt(chapter),
     downloadPath: null,
     downloadStatus: 'none',
     fileSize: file.bytes,
     remoteAvailable: true,
   };
+  if (chapter.pagesRead === undefined) book.remoteProgressKnown = false;
+  if (!chapter.lastReadingProgressUtc) book.remoteReadDateKnown = false;
+  return book;
 }
 
 function lastReadAt(chapter: KavitaChapter): string | null {
