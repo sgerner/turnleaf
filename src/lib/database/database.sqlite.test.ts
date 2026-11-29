@@ -75,12 +75,12 @@ describe('native metadata transactions against SQLite', () => {
     const db = new DatabaseSync(':memory:');
     activeDb = db;
     const adapter = createSqliteTestAdapter(db);
-    await adapter.execute('PRAGMA foreign_keys = ON;');
+    await adapter.execute('PRAGMA foreign_keys = ON;', false);
     for (const migration of migrations.slice(0, 7)) {
-      await adapter.executeTransaction([
-        { statement: migration.statements },
-        { statement: `PRAGMA user_version = ${migration.version};` },
-      ]);
+      await adapter.execute(
+        `${migration.statements.trim()}\nPRAGMA user_version = ${migration.version};`,
+        true,
+      );
     }
     await adapter.run(
       `INSERT INTO server_config
@@ -127,10 +127,10 @@ describe('native metadata transactions against SQLite', () => {
     expect((await adapter.getVersion()).version).toBe(7);
 
     const v8Migration = migrations[7]!;
-    await adapter.executeTransaction([
-      { statement: v8Migration.statements },
-      { statement: `PRAGMA user_version = ${v8Migration.version};` },
-    ]);
+    await adapter.execute(
+      `${v8Migration.statements.trim()}\nPRAGMA user_version = ${v8Migration.version};`,
+      true,
+    );
     expect((await adapter.getVersion()).version).toBe(8);
     expect(readBook(db, baseBook.id)).toMatchObject({
       author: 'Neil Gaiman, Terry Pratchett',
@@ -311,9 +311,9 @@ describe('native metadata transactions against SQLite', () => {
 
     await reconcileBooksInTransaction(
       {
-        executeTransaction(tasks) {
+        executeSet(tasks) {
           expect(Math.max(...tasks.map((task) => task.values?.length ?? 0))).toBeLessThan(999);
-          return adapter.executeTransaction(tasks);
+          return adapter.executeSet(tasks);
         },
       },
       'server',
