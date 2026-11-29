@@ -4,14 +4,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import type * as SessionModule from '../reader/session';
 
-const { getPreferencesMock, setPreferencesMock, openSessionMock, destroySessionMock } = vi.hoisted(
-  () => ({
-    getPreferencesMock: vi.fn(),
-    setPreferencesMock: vi.fn(),
-    openSessionMock: vi.fn(),
-    destroySessionMock: vi.fn(),
-  }),
-);
+const {
+  getPreferencesMock,
+  setPreferencesMock,
+  openSessionMock,
+  nextSessionMock,
+  previousSessionMock,
+  destroySessionMock,
+} = vi.hoisted(() => ({
+  getPreferencesMock: vi.fn(),
+  setPreferencesMock: vi.fn(),
+  openSessionMock: vi.fn(),
+  nextSessionMock: vi.fn(),
+  previousSessionMock: vi.fn(),
+  destroySessionMock: vi.fn(),
+}));
 
 vi.mock('../database/database', () => ({
   getPreferences: getPreferencesMock,
@@ -24,6 +31,8 @@ vi.mock('../reader/session', async (importOriginal) => {
     ...actual,
     ReaderSession: class MockReaderSession {
       open = openSessionMock;
+      next = nextSessionMock;
+      previous = previousSessionMock;
       tableOfContents = () => [];
       getVisiblePassages = () => [];
       clearTextSelection = vi.fn();
@@ -67,6 +76,8 @@ describe('Reader mount lifecycle', () => {
     getPreferencesMock.mockResolvedValue(new Map());
     setPreferencesMock.mockResolvedValue(undefined);
     openSessionMock.mockResolvedValue(undefined);
+    nextSessionMock.mockResolvedValue(undefined);
+    previousSessionMock.mockResolvedValue(undefined);
     target = document.createElement('div');
     document.body.append(target);
   });
@@ -163,5 +174,116 @@ describe('Reader mount lifecycle', () => {
     await unmount(mounted);
     mounted = null;
     expect(destroySessionMock).toHaveBeenCalledOnce();
+  });
+
+  it('swaps tap zones, updates keyboard help and shortcuts, maps RTL and vertical arrow keys, fills progress RTL, and adds no new appearance toggles', async () => {
+    type EmitLocation = (
+      location: SessionModule.ReaderLocation,
+      origin: SessionModule.ReaderLocationOrigin,
+    ) => void;
+    const listeners: { onLoc?: EmitLocation } = {};
+
+    openSessionMock.mockImplementationOnce(async (_viewport, _cfi, _xpath, _pct, _app, onLoc) => {
+      listeners.onLoc = onLoc as EmitLocation;
+      (onLoc as EmitLocation)(
+        {
+          cfi: 'epubcfi(/6/2!/4/2/1:0)',
+          xpath: '//body/DocFragment[1]/body/p[1]',
+          href: 'chapter-1.xhtml',
+          percentage: 0.4,
+          spineIndex: 0,
+          pageIndex: 1,
+          pageCount: 5,
+          direction: 'rtl',
+          axis: 'horizontal',
+        },
+        'restore',
+      );
+    });
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:rtl-book',
+        bookId: 'book-rtl',
+        title: 'Arabic Novel',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(openSessionMock).toHaveBeenCalledOnce();
+    });
+    flushSync();
+
+    const shell = target.querySelector<HTMLElement>('.reader-shell')!;
+    expect(shell.dataset.direction).toBe('rtl');
+    expect(shell.dataset.axis).toBe('horizontal');
+
+    const tapButtons = target.querySelectorAll<HTMLButtonElement>('.tap-zones button');
+    expect(tapButtons).toHaveLength(3);
+    expect(tapButtons[0]?.getAttribute('aria-label')).toBe('Next page');
+    expect(tapButtons[0]?.getAttribute('aria-keyshortcuts')).toBe('ArrowLeft PageDown Space');
+    expect(tapButtons[2]?.getAttribute('aria-label')).toBe('Previous page');
+    expect(tapButtons[2]?.getAttribute('aria-keyshortcuts')).toBe('ArrowRight PageUp');
+
+    const keyboardHelp = target.querySelector('#reader-keyboard-help');
+    expect(keyboardHelp?.textContent).toContain('Use Right or Page Up for the previous page.');
+    expect(keyboardHelp?.textContent).toContain('Use Left, Page Down, or Space for the next page.');
+
+    const progress = target.querySelector<HTMLElement>('.reader-progress');
+    expect(progress?.getAttribute('dir')).toBe('rtl');
+
+    tapButtons[0]?.click();
+    await vi.waitFor(() => expect(nextSessionMock).toHaveBeenCalledTimes(1));
+    tapButtons[2]?.click();
+    await vi.waitFor(() => expect(previousSessionMock).toHaveBeenCalledTimes(1));
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', cancelable: true }));
+    await vi.waitFor(() => expect(nextSessionMock).toHaveBeenCalledTimes(2));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', cancelable: true }));
+    await vi.waitFor(() => expect(previousSessionMock).toHaveBeenCalledTimes(2));
+
+    listeners.onLoc?.(
+      {
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        xpath: '//body/DocFragment[2]/body/p[1]',
+        href: 'chapter-2.xhtml',
+        percentage: 0.6,
+        spineIndex: 1,
+        pageIndex: 0,
+        pageCount: 8,
+        direction: 'rtl',
+        axis: 'vertical',
+      },
+      'navigation',
+    );
+    flushSync();
+
+    expect(shell.dataset.axis).toBe('vertical');
+    expect(tapButtons[0]?.getAttribute('aria-keyshortcuts')).toBe(
+      'ArrowLeft ArrowDown PageDown Space',
+    );
+    expect(tapButtons[2]?.getAttribute('aria-keyshortcuts')).toBe('ArrowRight ArrowUp PageUp');
+    expect(keyboardHelp?.textContent).toContain('Use Right, Up, or Page Up for the previous page.');
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', cancelable: true }));
+    await vi.waitFor(() => expect(nextSessionMock).toHaveBeenCalledTimes(3));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', cancelable: true }));
+    await vi.waitFor(() => expect(previousSessionMock).toHaveBeenCalledTimes(3));
+
+    tapButtons[1]?.click();
+    flushSync();
+    const appearanceButton = target.querySelector<HTMLButtonElement>(
+      'button[aria-controls="reader-appearance"]',
+    );
+    appearanceButton?.click();
+    flushSync();
+
+    const appearancePanel = target.querySelector<HTMLElement>('#reader-appearance')!;
+    expect(appearancePanel).not.toBeNull();
+    expect(appearancePanel.textContent).not.toMatch(/writing[- ]mode|right-to-left|\brtl\b/i);
   });
 });

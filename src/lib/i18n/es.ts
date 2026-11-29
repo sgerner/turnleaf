@@ -353,6 +353,12 @@ export const es: PartialMessages = {
   'reader.liveLocation': '{section}, página {page} de {total}, {progress} completado.',
   'reader.keyboardHelp':
     'Usa Izquierda o Re Pág para la página anterior. Usa Derecha, Av Pág o Espacio para la página siguiente. Pulsa Escape para cerrar un panel del lector o quitar la selección.',
+  'reader.keyboardHelpRtl':
+    'Usa Derecha o Re Pág para la página anterior. Usa Izquierda, Av Pág o Espacio para la página siguiente. Pulsa Escape para cerrar un panel del lector o quitar la selección.',
+  'reader.keyboardHelpVerticalLtr':
+    'Usa Izquierda, Arriba o Re Pág para la página anterior. Usa Derecha, Abajo, Av Pág o Espacio para la página siguiente. Pulsa Escape para cerrar un panel del lector o quitar la selección.',
+  'reader.keyboardHelpVerticalRtl':
+    'Usa Derecha, Arriba o Re Pág para la página anterior. Usa Izquierda, Abajo, Av Pág o Espacio para la página siguiente. Pulsa Escape para cerrar un panel del lector o quitar la selección.',
   'reader.pageNavigationAriaLabel': 'Navegación de páginas',
   'reader.previousPage': 'Página anterior',
   'reader.nextPage': 'Página siguiente',

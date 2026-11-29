@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat: adapt RTL controls and vertical EPUB layout automatically
 - chore(release): v0.4.0
 
 ## 0.4.0

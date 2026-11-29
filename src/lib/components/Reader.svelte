@@ -21,6 +21,8 @@
   import {
     ReaderSession,
     resolveReaderKeyboardAction,
+    type ReaderAxis,
+    type ReaderDirection,
     type ReaderLocation,
     type ReaderLinkReturnTarget,
     type ReaderSelection,
@@ -174,6 +176,8 @@
   let searchController: AbortController | null = null;
   let appearance = $state<Appearance>({ ...defaultAppearance });
   let location = $state<ReaderLocation | null>(null);
+  let sessionDirection = $state<ReaderDirection>('ltr');
+  let sessionAxis = $state<ReaderAxis>('horizontal');
   let linkReturnTarget = $state<ReaderLinkReturnTarget | null>(null);
   let pendingSyncLocation = $state<SyncedLocation | null>(null);
   let error = $state('');
@@ -234,6 +238,8 @@
   });
 
   async function openReaderSession(): Promise<void> {
+    sessionDirection = 'ltr';
+    sessionAxis = 'horizontal';
     const nextSession = new ReaderSession(bookUrl);
     session = nextSession;
     await nextSession.open(
@@ -245,6 +251,8 @@
       (next, origin, returnTarget) => {
         if (destroyed) return;
         if (location?.cfi !== next.cfi && !hasSelectionDraft()) selectedText = null;
+        if (next.direction) sessionDirection = next.direction;
+        if (next.axis) sessionAxis = next.axis;
         location = next;
         if (annotationsVisible) refreshVisiblePassages();
         updateDocumentTitle();
@@ -282,6 +290,12 @@
       handleKeyboardNavigation,
     );
     if (!destroyed) {
+      if (typeof nextSession.getDirection === 'function') {
+        sessionDirection = nextSession.getDirection();
+      }
+      if (typeof nextSession.getAxis === 'function') {
+        sessionAxis = nextSession.getAxis();
+      }
       sessionReady = true;
       toc = nextSession.tableOfContents();
       nextSession.updateHighlights(annotations);
@@ -716,6 +730,35 @@
     tocVirtualized ? getRenderedTocIndices(tocRows.length, tocVirtualWindow, focusedTocIndex) : [],
   );
   const activeSectionHref = $derived(location ? canonicalSectionHref(location.href) : '');
+  const activeDirection = $derived<ReaderDirection>(location?.direction ?? sessionDirection);
+  const activeAxis = $derived<ReaderAxis>(location?.axis ?? sessionAxis);
+  const previousPageShortcuts = $derived(
+    activeDirection === 'rtl'
+      ? activeAxis === 'vertical'
+        ? 'ArrowRight ArrowUp PageUp'
+        : 'ArrowRight PageUp'
+      : activeAxis === 'vertical'
+        ? 'ArrowLeft ArrowUp PageUp'
+        : 'ArrowLeft PageUp',
+  );
+  const nextPageShortcuts = $derived(
+    activeDirection === 'rtl'
+      ? activeAxis === 'vertical'
+        ? 'ArrowLeft ArrowDown PageDown Space'
+        : 'ArrowLeft PageDown Space'
+      : activeAxis === 'vertical'
+        ? 'ArrowRight ArrowDown PageDown Space'
+        : 'ArrowRight PageDown Space',
+  );
+  const keyboardHelpText = $derived(
+    activeDirection === 'rtl'
+      ? activeAxis === 'vertical'
+        ? t('reader.keyboardHelpVerticalRtl')
+        : t('reader.keyboardHelpRtl')
+      : activeAxis === 'vertical'
+        ? t('reader.keyboardHelpVerticalLtr')
+        : t('reader.keyboardHelp'),
+  );
   const activeSectionLabel = $derived(
     location
       ? sectionLabelForHref(tocIndex.labels, location.href, location.spineIndex)
@@ -1355,6 +1398,8 @@
     const action = resolveReaderKeyboardAction(event, {
       hasOpenPanel: hasOpenReaderPanel(),
       hasSelection: selectedText !== null,
+      direction: activeDirection,
+      axis: activeAxis,
     });
     if (!action) return;
     event.preventDefault();
@@ -1434,7 +1479,13 @@
   });
 </script>
 
-<main class="reader-shell" data-mode={appearance.mode} aria-describedby="reader-keyboard-help">
+<main
+  class="reader-shell"
+  data-mode={appearance.mode}
+  data-direction={activeDirection}
+  data-axis={activeAxis}
+  aria-describedby="reader-keyboard-help"
+>
   <h1 class="sr-only">{title}</h1>
   <div class="reader-viewport" bind:this={viewport} inert={hasOpenReaderPanel()}></div>
 
@@ -1485,7 +1536,7 @@
   </p>
 
   <p id="reader-keyboard-help" class="sr-only">
-    {t('reader.keyboardHelp')}
+    {keyboardHelpText}
   </p>
 
   <nav
@@ -1495,9 +1546,9 @@
   >
     <button
       type="button"
-      aria-label={t('reader.previousPage')}
-      aria-keyshortcuts="ArrowLeft PageUp"
-      onclick={() => turn('previous')}
+      aria-label={activeDirection === 'rtl' ? t('reader.nextPage') : t('reader.previousPage')}
+      aria-keyshortcuts={activeDirection === 'rtl' ? nextPageShortcuts : previousPageShortcuts}
+      onclick={() => turn(activeDirection === 'rtl' ? 'next' : 'previous')}
     ></button>
     <button
       type="button"
@@ -1507,9 +1558,9 @@
     ></button>
     <button
       type="button"
-      aria-label={t('reader.nextPage')}
-      aria-keyshortcuts="ArrowRight PageDown Space"
-      onclick={() => turn('next')}
+      aria-label={activeDirection === 'rtl' ? t('reader.previousPage') : t('reader.nextPage')}
+      aria-keyshortcuts={activeDirection === 'rtl' ? previousPageShortcuts : nextPageShortcuts}
+      onclick={() => turn(activeDirection === 'rtl' ? 'previous' : 'next')}
     ></button>
   </nav>
 
@@ -1537,6 +1588,7 @@
   {#if appearance.progressBar}
     <div
       class="reader-progress"
+      dir={activeDirection}
       role="progressbar"
       aria-label={t('reader.bookProgressAriaLabel')}
       aria-valuemin="0"
@@ -2893,6 +2945,10 @@
     transition: width 120ms linear;
   }
 
+  .reader-progress[dir='rtl'] .reader-progress-fill {
+    margin-left: auto;
+  }
+
   .reader-progress-reveal {
     position: absolute;
     right: max(1rem, env(safe-area-inset-right));
@@ -2901,6 +2957,11 @@
     min-width: 3rem;
     min-height: 2.75rem;
     color: var(--reader-bar-text);
+  }
+
+  .reader-shell[data-direction='rtl'] .reader-progress-reveal {
+    right: auto;
+    left: max(1rem, env(safe-area-inset-left));
   }
 
   .reader-settings {

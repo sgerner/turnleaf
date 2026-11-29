@@ -365,6 +365,12 @@ export const de: PartialMessages = {
   'reader.liveLocation': '{section}, Seite {page} von {total}, {progress} abgeschlossen.',
   'reader.keyboardHelp':
     'Links oder Bild auf für die vorherige Seite. Rechts, Bild ab oder Leertaste für die nächste Seite. Escape schließt ein offenes Panel oder hebt die Textauswahl auf.',
+  'reader.keyboardHelpRtl':
+    'Rechts oder Bild auf für die vorherige Seite. Links, Bild ab oder Leertaste für die nächste Seite. Escape schließt ein offenes Panel oder hebt die Textauswahl auf.',
+  'reader.keyboardHelpVerticalLtr':
+    'Links, Oben oder Bild auf für die vorherige Seite. Rechts, Unten, Bild ab oder Leertaste für die nächste Seite. Escape schließt ein offenes Panel oder hebt die Textauswahl auf.',
+  'reader.keyboardHelpVerticalRtl':
+    'Rechts, Oben oder Bild auf für die vorherige Seite. Links, Unten, Bild ab oder Leertaste für die nächste Seite. Escape schließt ein offenes Panel oder hebt die Textauswahl auf.',
   'reader.pageNavigationAriaLabel': 'Seitennavigation',
   'reader.previousPage': 'Vorherige Seite',
   'reader.nextPage': 'Nächste Seite',

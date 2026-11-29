@@ -308,6 +308,12 @@ export const zhHans: PartialMessages = {
   'reader.liveLocation': '{section}，第 {page} / {total} 页，已完成 {progress}。',
   'reader.keyboardHelp':
     '使用左方向键或 Page Up 翻到上一页，使用右方向键、Page Down 或空格键翻到下一页。按 Escape 关闭已打开的阅读器面板或清除选中文本。',
+  'reader.keyboardHelpRtl':
+    '使用右方向键或 Page Up 翻到上一页，使用左方向键、Page Down 或空格键翻到下一页。按 Escape 关闭已打开的阅读器面板或清除选中文本。',
+  'reader.keyboardHelpVerticalLtr':
+    '使用左方向键、上方向键或 Page Up 翻到上一页，使用右方向键、下方向键、Page Down 或空格键翻到下一页。按 Escape 关闭已打开的阅读器面板或清除选中文本。',
+  'reader.keyboardHelpVerticalRtl':
+    '使用右方向键、上方向键或 Page Up 翻到上一页，使用左方向键、下方向键、Page Down 或空格键翻到下一页。按 Escape 关闭已打开的阅读器面板或清除选中文本。',
   'reader.pageNavigationAriaLabel': '页面导航',
   'reader.previousPage': '上一页',
   'reader.nextPage': '下一页',

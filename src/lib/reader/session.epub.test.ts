@@ -44,7 +44,14 @@ const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
   const book = {
     renderTo: vi.fn(() => rendition),
     destroy: vi.fn(),
-    packaging: { navPath: '' as string | false, ncxPath: '' as string | false },
+    packaging: {
+      navPath: '' as string | false,
+      ncxPath: '' as string | false,
+    } as {
+      navPath: string | false;
+      ncxPath: string | false;
+      metadata?: { direction?: string | null };
+    },
     spine,
     navigation: { toc: [] as TestTocItem[] },
   };
@@ -53,7 +60,12 @@ const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
 
 vi.mock('epubjs', () => ({ default: vi.fn(() => mockBook) }));
 
-import { ReaderSession, resolveReaderKeyboardAction } from './session';
+import {
+  ReaderSession,
+  resolveReaderKeyboardAction,
+  sanitizeEpubDocument,
+  syncDocumentWritingMode,
+} from './session';
 
 function getRenditionListener(
   event: 'click' | 'keydown' | 'relocated',
@@ -1062,5 +1074,280 @@ describe('ReaderSession', () => {
     });
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/4!/4/2/1:0)');
     session.destroy();
+  });
+
+  it('maps keyboard navigation across RTL horizontal, LTR vertical, and RTL vertical modes', () => {
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'ArrowLeft' }), {
+        direction: 'rtl',
+        axis: 'horizontal',
+      }),
+    ).toBe('next');
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'ArrowRight' }), {
+        direction: 'rtl',
+        axis: 'horizontal',
+      }),
+    ).toBe('previous');
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'ArrowDown' }), {
+        direction: 'rtl',
+        axis: 'horizontal',
+      }),
+    ).toBeNull();
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'ArrowUp' }), {
+        direction: 'rtl',
+        axis: 'horizontal',
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'ArrowDown' }), {
+        direction: 'ltr',
+        axis: 'vertical',
+      }),
+    ).toBe('next');
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'ArrowUp' }), {
+        direction: 'ltr',
+        axis: 'vertical',
+      }),
+    ).toBe('previous');
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'ArrowLeft' }), {
+        direction: 'ltr',
+        axis: 'vertical',
+      }),
+    ).toBe('previous');
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'ArrowRight' }), {
+        direction: 'ltr',
+        axis: 'vertical',
+      }),
+    ).toBe('next');
+
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'ArrowLeft' }), {
+        direction: 'rtl',
+        axis: 'vertical',
+      }),
+    ).toBe('next');
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'ArrowRight' }), {
+        direction: 'rtl',
+        axis: 'vertical',
+      }),
+    ).toBe('previous');
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'ArrowDown' }), {
+        direction: 'rtl',
+        axis: 'vertical',
+      }),
+    ).toBe('next');
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'ArrowUp' }), {
+        direction: 'rtl',
+        axis: 'vertical',
+      }),
+    ).toBe('previous');
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'PageUp' }), {
+        direction: 'rtl',
+        axis: 'vertical',
+      }),
+    ).toBe('previous');
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'PageDown' }), {
+        direction: 'rtl',
+        axis: 'vertical',
+      }),
+    ).toBe('next');
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: ' ' }), {
+        direction: 'rtl',
+        axis: 'vertical',
+      }),
+    ).toBe('next');
+  });
+
+  it('inverts left and right tap zones for RTL books while preserving center controls', async () => {
+    mockBook.packaging = { navPath: '', ncxPath: '', metadata: { direction: 'rtl' } };
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 0, 300, 400));
+    const frame = document.createElement('iframe');
+    const frameRect = vi.spyOn(frame, 'getBoundingClientRect');
+    const contents = {
+      window: { frameElement: frame, innerWidth: 1200, getSelection: () => null },
+    } as unknown as Contents;
+    const onTap = vi.fn();
+    const session = new ReaderSession('rtl-book.epub');
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), onTap);
+    const click = getRenditionListener('click');
+
+    for (const offset of [0, 300, 600, 900]) {
+      frameRect.mockReturnValue(new DOMRect(20 - offset, 0, 1200, 400));
+      for (const x of [20, 150, 280]) {
+        click(new MouseEvent('click', { clientX: offset + x }), contents);
+      }
+    }
+
+    expect(onTap.mock.calls).toEqual(
+      Array.from({ length: 4 }, () => [['next'], ['center'], ['previous']]).flat(),
+    );
+    session.destroy();
+  });
+
+  it('reports spine direction and section writing-mode axis on each relocation', async () => {
+    mockBook.packaging = { navPath: '', ncxPath: '', metadata: { direction: 'rtl' } };
+    const verticalDoc = new DOMParser().parseFromString(
+      '<html xmlns="http://www.w3.org/1999/xhtml"><head><style>body { writing-mode: vertical-rl; }</style></head><body><p>縦書きの本文</p></body></html>',
+      'application/xhtml+xml',
+    );
+    const horizontalDoc = new DOMParser().parseFromString(
+      '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>あとがき</p></body></html>',
+      'application/xhtml+xml',
+    );
+    mockRendition.getContents.mockReturnValue([{ document: verticalDoc }]);
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('vertical-rtl.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+
+    const relocated = getRenditionListener('relocated');
+    relocated({
+      start: {
+        href: 'first.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        displayed: { page: 1, total: 5 },
+      },
+    });
+
+    expect(onLocation).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        direction: 'rtl',
+        axis: 'vertical',
+      }),
+      'restore',
+    );
+    expect(verticalDoc.documentElement.getAttribute('style')).toContain(
+      'writing-mode: vertical-rl',
+    );
+
+    mockRendition.getContents.mockReturnValue([{ document: horizontalDoc }]);
+    relocated({
+      start: {
+        href: 'second.xhtml',
+        index: 1,
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        displayed: { page: 1, total: 2 },
+      },
+    });
+
+    expect(onLocation).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        direction: 'rtl',
+        axis: 'horizontal',
+      }),
+      'restore',
+    );
+    session.destroy();
+  });
+
+  it('mirrors vertical body writing-mode onto html after stylesheet sanitization', async () => {
+    const cssDataUri =
+      'data:text/css,' +
+      encodeURIComponent(
+        'body { -epub-writing-mode: vertical-rl; font-family: "Hiragino Mincho ProN", serif; }',
+      );
+    const doc = new DOMParser().parseFromString(
+      `<html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="stylesheet" href="${cssDataUri}" /></head><body><p>第一章</p></body></html>`,
+      'application/xhtml+xml',
+    );
+
+    await sanitizeEpubDocument(doc);
+
+    expect(doc.querySelector('meta[http-equiv="Content-Security-Policy"]')).not.toBeNull();
+    expect(doc.documentElement.getAttribute('style')).toContain('writing-mode: vertical-rl');
+    expect(syncDocumentWritingMode(doc)).toBe('vertical-rl');
+
+    const horizontalDoc = new DOMParser().parseFromString(
+      '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Horizontal text</p></body></html>',
+      'application/xhtml+xml',
+    );
+    await sanitizeEpubDocument(horizontalDoc);
+    expect(horizontalDoc.documentElement.getAttribute('style')).toBeNull();
+  });
+
+  it('falls back to archived EPUB stylesheets when CSP blocks blob: stylesheet fetches', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('Refused to connect to blob: URL under CSP connect-src');
+      }),
+    );
+
+    const blobCssUrl = 'blob:http://localhost:5173/css-vertical-uuid';
+    const bookWithArchive = mockBook as typeof mockBook & {
+      archive?: { getText: (path: string) => Promise<string> };
+      resources?: {
+        urls: string[];
+        replacementUrls: string[];
+        substitute: (content: string) => string;
+      };
+      resolve?: (path: string) => string;
+    };
+    bookWithArchive.packaging = { navPath: '', ncxPath: '', metadata: { direction: 'rtl' } };
+    bookWithArchive.resources = {
+      urls: ['styles.css'],
+      replacementUrls: [blobCssUrl],
+      substitute: (content) => content,
+    };
+    bookWithArchive.resolve = (path) => `/OEBPS/${path}`;
+    bookWithArchive.archive = {
+      getText: vi.fn(
+        async () => 'body { writing-mode: vertical-rl; font-family: "Noto Serif CJK JP", serif; }',
+      ),
+    };
+
+    try {
+      const session = new ReaderSession('vertical.epub');
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+
+      const contentHook = mockRendition.hooks.content.register.mock.calls[0]?.[0] as (
+        contents: unknown,
+      ) => Promise<void>;
+      const doc = new DOMParser().parseFromString(
+        `<html xmlns="http://www.w3.org/1999/xhtml"><head><base href="http://localhost:5173/OEBPS/chapter-1.xhtml" /><link rel="stylesheet" href="${blobCssUrl}" /></head><body><p>縦書き</p></body></html>`,
+        'application/xhtml+xml',
+      );
+      await contentHook({ document: doc });
+
+      expect(bookWithArchive.archive.getText).toHaveBeenCalledWith('/OEBPS/styles.css');
+      expect(doc.querySelector('style')?.textContent).toContain('writing-mode: vertical-rl');
+      expect(doc.documentElement.getAttribute('style')).toContain('writing-mode: vertical-rl');
+      session.destroy();
+    } finally {
+      delete bookWithArchive.archive;
+      delete bookWithArchive.resources;
+      delete bookWithArchive.resolve;
+    }
   });
 });

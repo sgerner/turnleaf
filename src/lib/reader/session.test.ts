@@ -72,7 +72,7 @@ vi.mock('epubjs', async (importOriginal) => {
   };
 });
 
-import { Book, Contents, Rendition } from 'epubjs';
+import { Book, Contents, Layout, Rendition } from 'epubjs';
 import { ReaderSession } from './session';
 
 function createSectionContents(
@@ -522,6 +522,282 @@ describe('ReaderSession publisher formatting cascade', () => {
       mockRendition.location = undefined;
       testState.sections = [];
       frame.remove();
+    }
+  });
+
+  it('uses margin-block-end, bounds vertical media height, and preserves publisher CJK and Arabic fonts when publisherStyles is active', async () => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const originalThemes = mockRendition.themes;
+    try {
+      const chapterDoc = frame.contentDocument!;
+      chapterDoc.open();
+      chapterDoc.write(`<!doctype html><html><head><style>
+        body { font-family: 'Shippori Mincho', serif; }
+        .arabic-callout { font-family: 'Amiri', serif; }
+      </style></head><body>
+        <p id="jp-body">吾輩は猫である。</p>
+        <p id="ar-callout" class="arabic-callout">بسم الله الرحمن الرحيم</p>
+        <figure id="plate"><img id="plate-img" src="illustration.png" alt="Plate" /></figure>
+      </body></html>`);
+      chapterDoc.close();
+
+      const contents = Object.assign(Object.create(Contents.prototype) as Contents, {
+        document: chapterDoc,
+        content: chapterDoc.body,
+        locationOf: vi.fn(async () => ({ left: 0, top: 0 })),
+      });
+      testState.activeSectionIndex = 0;
+      testState.sections = [{ href: 'chapter-one.xhtml', index: 0, contents }];
+
+      const realThemes = new Rendition(new Book(), {})
+        .themes as unknown as typeof mockRendition.themes & {
+        rendition: unknown;
+      };
+      realThemes.rendition = mockRendition;
+      mockRendition.themes = realThemes;
+
+      const session = new ReaderSession('book.epub');
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+
+      const insertedStyleEl = chapterDoc.getElementById(
+        'epubjs-inserted-css-turnleaf',
+      ) as HTMLStyleElement | null;
+      const insertedCss = Array.from(insertedStyleEl?.sheet?.cssRules ?? [])
+        .map((rule) => rule.cssText)
+        .join('\n');
+      expect(insertedCss).toContain('margin-block-end');
+      expect(insertedCss).not.toContain('margin-bottom');
+      expect(insertedCss).toContain('max-height: 100% !important');
+      expect(insertedCss).toContain('Noto Serif CJK JP');
+      expect(insertedCss).toContain('Noto Naskh Arabic');
+
+      const styleOf = (id: string) =>
+        frame.contentWindow!.getComputedStyle(chapterDoc.getElementById(id)!);
+
+      expect(styleOf('jp-body').fontFamily).toContain('Shippori Mincho');
+      expect(styleOf('ar-callout').fontFamily).toContain('Amiri');
+      expect(styleOf('plate-img').maxHeight).toBe('100%');
+
+      session.applyAppearance({
+        ...defaultAppearance,
+        fontFamily: 'sans',
+        publisherStyles: false,
+      });
+
+      expect(styleOf('jp-body').fontFamily).toContain('Noto Sans CJK JP');
+      expect(styleOf('jp-body').fontFamily).toContain('Noto Sans Arabic');
+      expect(styleOf('ar-callout').fontFamily).toContain('Noto Sans Arabic');
+
+      session.destroy();
+    } finally {
+      mockRendition.themes = originalThemes;
+      testState.sections = [];
+      frame.remove();
+    }
+  });
+});
+
+describe('ReaderSession vertical layout and RTL vertical alignment', () => {
+  const originalRangeRect = Range.prototype.getBoundingClientRect;
+
+  afterEach(() => {
+    if (originalRangeRect) {
+      Range.prototype.getBoundingClientRect = originalRangeRect;
+    } else {
+      Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect');
+    }
+    testState.sections = [];
+  });
+
+  it('keeps layout.delta equal to viewport height, formats vertical columns with layout.height, and aligns CFI and Kavita XPath jumps to exact viewport-height multiples without RTL horizontal drift', async () => {
+    const VIEWPORT_WIDTH = 390;
+    const VIEWPORT_HEIGHT = 844;
+
+    Range.prototype.getBoundingClientRect = function (this: Range): DOMRect {
+      const container =
+        this.startContainer.nodeType === Node.ELEMENT_NODE
+          ? (this.startContainer as Element)
+          : this.startContainer.parentElement;
+      return container?.getBoundingClientRect() ?? new DOMRect(0, 0, 0, 0);
+    };
+
+    const doc = new DOMParser().parseFromString(
+      `<html xmlns="http://www.w3.org/1999/xhtml"><head><style>
+        body { writing-mode: vertical-rl; }
+      </style></head><body>
+        <section id="main">
+          <p id="p1">第一ページの段落</p>
+          <p id="p2">第二ページの段落</p>
+          <p id="p3">第三ページの段落</p>
+        </section>
+      </body></html>`,
+      'application/xhtml+xml',
+    );
+    Object.defineProperty(doc, 'defaultView', { value: window, configurable: true });
+    for (const [selector, pageIndex] of [
+      ['#p1', 0],
+      ['#p2', 1],
+      ['#p3', 2],
+    ] as const) {
+      const element = doc.querySelector(selector)!;
+      vi.spyOn(element, 'getBoundingClientRect').mockReturnValue(
+        new DOMRect(120, pageIndex * VIEWPORT_HEIGHT + 36, 40, 600),
+      );
+    }
+
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(0);
+    const contents = new Contents(doc, doc.body, '/6/2[chapter-1]', 0);
+    rafSpy.mockRestore();
+    const columnsSpy = vi.spyOn(contents, 'columns');
+
+    testState.activeSectionIndex = 0;
+    testState.sections = [{ href: 'chapter-one.xhtml', index: 0, contents }];
+
+    const layout = new Layout({
+      layout: 'reflowable',
+      spread: 'none',
+      minSpreadWidth: 800,
+      evenSpreads: false,
+    }) as unknown as Omit<Layout, 'format'> & {
+      delta: number;
+      width: number;
+      height: number;
+      divisor: number;
+      props: { delta?: number };
+      gap: number;
+      _flow?: string;
+      format: (contents: Contents, section?: unknown, axis?: string) => unknown;
+    };
+    layout.flow('paginated');
+
+    const container = document.createElement('div');
+    Object.defineProperty(container, 'scrollHeight', {
+      value: VIEWPORT_HEIGHT * 3,
+      configurable: true,
+    });
+    Object.defineProperty(container, 'scrollWidth', {
+      value: VIEWPORT_WIDTH,
+      configurable: true,
+    });
+
+    const scrollPositions: Array<{ x: number; y: number }> = [];
+    const manager = {
+      isPaginated: true,
+      writingMode: 'vertical-rl',
+      layout,
+      container,
+      settings: {
+        axis: 'vertical',
+        direction: 'rtl',
+        gap: 0,
+        offset: 0,
+      },
+      views: {
+        find: vi.fn(() => undefined),
+        forEach: vi.fn((cb: (view: unknown) => void) =>
+          cb({
+            contents,
+            displayed: true,
+            settings: { axis: 'vertical', flow: 'paginated' },
+            expand: vi.fn(),
+          }),
+        ),
+      },
+      updateLayout() {
+        layout.calculate(VIEWPORT_WIDTH, VIEWPORT_HEIGHT, 32);
+      },
+      scrollTo: vi.fn((x: number, y: number) => {
+        container.scrollLeft = x;
+        container.scrollTop = y;
+        scrollPositions.push({ x, y });
+      }),
+      moveTo(offset: { left: number; top: number }) {
+        // Replicates unpatched epubjs DefaultViewManager.prototype.moveTo bug:
+        const distX =
+          Math.floor(offset.left / layout.delta) * layout.delta + layout.delta - VIEWPORT_WIDTH;
+        const distY = Math.floor(offset.top / layout.delta) * layout.delta;
+        manager.scrollTo(distX, distY);
+      },
+    };
+
+    const originalMockDisplay = mockRendition.display.getMockImplementation();
+    const bookWithDirection = mockBook as typeof mockBook & {
+      packaging?: { metadata?: { direction?: string } };
+    };
+    bookWithDirection.packaging = { metadata: { direction: 'rtl' } };
+    (mockRendition as typeof mockRendition & { manager?: unknown }).manager = manager;
+
+    mockRendition.display.mockImplementation(async (target?: string) => {
+      if (!target || target === 'chapter-one.xhtml') {
+        manager.updateLayout();
+        layout.format(contents, undefined, 'vertical');
+        manager.scrollTo(0, 0);
+        return;
+      }
+      if (target.startsWith('epubcfi(')) {
+        manager.updateLayout();
+        const offset = await contents.locationOf(target);
+        manager.moveTo(offset);
+      }
+    });
+
+    try {
+      const session = new ReaderSession('vertical-rtl.epub');
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+
+      expect(doc.documentElement.getAttribute('style')).toContain('writing-mode: vertical-rl');
+      expect((contents as unknown as { writingMode: () => string }).writingMode()).toBe(
+        'vertical-rl',
+      );
+      expect(columnsSpy).toHaveBeenCalledWith(
+        VIEWPORT_WIDTH,
+        VIEWPORT_HEIGHT,
+        VIEWPORT_HEIGHT - layout.gap,
+        layout.gap,
+        'rtl',
+      );
+      expect(layout.delta).toBe(VIEWPORT_HEIGHT);
+
+      manager.updateLayout();
+      expect(layout.delta).toBe(VIEWPORT_HEIGHT);
+
+      scrollPositions.length = 0;
+      const p2Range = doc.createRange();
+      p2Range.selectNodeContents(doc.getElementById('p2')!);
+      const p2Cfi = contents.cfiFromRange(p2Range);
+      await expect(session.displayCfi(p2Cfi)).resolves.toBe(true);
+      expect(scrollPositions.at(-1)).toEqual({ x: 0, y: VIEWPORT_HEIGHT });
+
+      scrollPositions.length = 0;
+      await expect(
+        session.displayServerLocation('//body/DocFragment[1]/body/section[1]/p[3]'),
+      ).resolves.toBe(true);
+      expect(scrollPositions.at(-1)).toEqual({ x: 0, y: VIEWPORT_HEIGHT * 2 });
+      expect((scrollPositions.at(-1)?.y ?? 0) % VIEWPORT_HEIGHT).toBe(0);
+
+      session.destroy();
+    } finally {
+      contents.destroy();
+      delete bookWithDirection.packaging;
+      delete (mockRendition as typeof mockRendition & { manager?: unknown }).manager;
+      if (originalMockDisplay) mockRendition.display.mockImplementation(originalMockDisplay);
     }
   });
 });

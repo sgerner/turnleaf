@@ -16,6 +16,10 @@ import {
 
 export type { TocItem } from './toc';
 
+export type ReaderDirection = 'ltr' | 'rtl';
+
+export type ReaderAxis = 'horizontal' | 'vertical';
+
 export interface ReaderLocation {
   cfi: string;
   xpath: string | null;
@@ -24,6 +28,8 @@ export interface ReaderLocation {
   spineIndex: number;
   pageIndex: number;
   pageCount: number;
+  direction?: ReaderDirection;
+  axis?: ReaderAxis;
 }
 
 export type ReaderLinkReturnTarget = Pick<ReaderLocation, 'cfi' | 'href'>;
@@ -39,7 +45,12 @@ export type ReaderKeyboardAction = 'next' | 'previous' | 'clear-selection' | nul
 
 export function resolveReaderKeyboardAction(
   event: KeyboardEvent,
-  options: { hasOpenPanel?: boolean; hasSelection?: boolean } = {},
+  options: {
+    hasOpenPanel?: boolean;
+    hasSelection?: boolean;
+    direction?: ReaderDirection;
+    axis?: ReaderAxis;
+  } = {},
 ): ReaderKeyboardAction {
   if (event.defaultPrevented) return null;
   if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return null;
@@ -51,8 +62,15 @@ export function resolveReaderKeyboardAction(
   if (target?.closest?.('button, a, input, select, textarea, [contenteditable="true"]')) {
     return null;
   }
-  if (event.key === 'ArrowLeft' || event.key === 'PageUp') return 'previous';
-  if (event.key === 'ArrowRight' || event.key === 'PageDown' || event.key === ' ') return 'next';
+  if (event.key === 'PageUp') return 'previous';
+  if (event.key === 'PageDown' || event.key === ' ') return 'next';
+  const rtl = options.direction === 'rtl';
+  if (event.key === 'ArrowLeft') return rtl ? 'next' : 'previous';
+  if (event.key === 'ArrowRight') return rtl ? 'previous' : 'next';
+  if (options.axis === 'vertical') {
+    if (event.key === 'ArrowUp') return 'previous';
+    if (event.key === 'ArrowDown') return 'next';
+  }
   return null;
 }
 
@@ -83,6 +101,80 @@ const MODE_COLORS = {
     selection: '--color-primary-800',
   },
 } as const;
+
+const READER_FONT_STACKS: Record<Appearance['fontFamily'], string> = {
+  book: "'Iowan Old Style', Georgia, 'Hiragino Mincho ProN', 'Yu Mincho', 'Noto Serif CJK JP', 'Songti SC', 'Noto Serif CJK SC', 'Noto Naskh Arabic', 'Geeza Pro', serif",
+  sans: "'Avenir Next', 'Segoe UI', 'Hiragino Kaku Gothic ProN', 'Yu Gothic', 'Noto Sans CJK JP', 'PingFang SC', 'Noto Sans CJK SC', 'Noto Sans Arabic', Tahoma, sans-serif",
+  accessible:
+    "'Atkinson Hyperlegible', Verdana, 'BIZ UDPGothic', 'Hiragino Kaku Gothic ProN', 'Noto Sans CJK JP', 'PingFang SC', 'Noto Sans CJK SC', 'Noto Sans Arabic', Tahoma, sans-serif",
+};
+
+interface EpubLayoutInternal {
+  name?: string;
+  width: number;
+  height: number;
+  columnWidth: number;
+  gap: number;
+  divisor: number;
+  delta: number;
+  _flow?: string;
+  settings: {
+    direction?: string;
+    spread?: string;
+  };
+  props?: {
+    delta?: number;
+  };
+  calculate: (width: number, height: number, gap?: number) => void;
+  format: (contents: Contents, section?: unknown, axis?: string) => unknown;
+}
+
+type EpubContentsInternal = Omit<Contents, 'writingMode' | 'columns'> & {
+  writingMode?: (mode?: string) => string;
+  columns?: (width: number, height: number, columnWidth: number, gap: number, dir?: string) => void;
+};
+
+interface EpubViewInternal {
+  contents?: EpubContentsInternal;
+  displayed?: boolean;
+  writingMode?: string;
+  settings?: {
+    axis?: string;
+    flow?: string;
+  };
+  section?: { href?: string };
+  load?: (contents: string) => Promise<EpubContentsInternal>;
+  expand?: (force?: boolean) => void;
+  setAxis?: (axis: string) => void;
+  setWritingMode?: (mode: string) => void;
+  emit?: (event: string, value: unknown) => void;
+  offset?: () => { left: number; top: number };
+}
+
+interface EpubManagerInternal {
+  isPaginated?: boolean;
+  writingMode?: string;
+  layout?: EpubLayoutInternal;
+  container?: HTMLElement;
+  settings?: {
+    axis?: string;
+    direction?: string;
+    gap?: number;
+    offset?: number;
+  };
+  views?: {
+    find?: (section: unknown) => EpubViewInternal | undefined;
+    forEach?: (callback: (view: EpubViewInternal) => void) => void;
+  };
+  createView?: (section: unknown, forceRight?: boolean) => EpubViewInternal;
+  applyLayout?: (layout: EpubLayoutInternal) => void;
+  updateLayout?: () => void;
+  updateAxis?: (axis: string, forceUpdate?: boolean) => void;
+  moveTo?: (offset: { left: number; top: number }, width?: number) => void;
+  scrollTo?: (x: number, y: number, silent?: boolean) => void;
+  display?: (section: { href?: string }, target?: string | number) => Promise<unknown>;
+  prev?: () => Promise<unknown> | undefined;
+}
 
 type EpubReferenceKind = 'link' | 'resource' | 'stylesheet';
 
@@ -205,10 +297,112 @@ function sanitizeCss(value: string): string {
       return match?.[2] && isSafeEpubReference(match[2], 'resource') ? statement : '';
     },
   );
-  return withoutRemoteImports.replace(
+  const sanitizedUrls = withoutRemoteImports.replace(
     /url\(\s*(['"]?)(.*?)\1\s*\)/gi,
     (whole, _quote: string, url: string) => (isSafeEpubReference(url, 'resource') ? whole : 'none'),
   );
+  return sanitizedUrls.replace(
+    /-epub-writing-mode\s*:\s*(vertical-(?:rl|lr)|horizontal-tb)(\s*!important)?/gi,
+    (_whole, mode: string, important?: string) => {
+      const priority = important ? ' !important' : '';
+      return `writing-mode: ${mode}${priority}; -epub-writing-mode: ${mode}${priority}`;
+    },
+  );
+}
+
+const WRITING_MODE_DECLARATION =
+  /(?:^|;)\s*(?:-(?:webkit|epub)-)?writing-mode\s*:\s*([a-z-]+)\s*(?:!important)?\s*(?=;|$)/gi;
+
+function isVerticalWritingMode(value: string): boolean {
+  return value.trim().toLowerCase().startsWith('vertical');
+}
+
+function extractInlineWritingMode(styleText: string | null): string {
+  if (!styleText) return '';
+  let resolved = '';
+  for (const match of styleText.matchAll(WRITING_MODE_DECLARATION)) {
+    if (match[1]) resolved = match[1].trim().toLowerCase();
+  }
+  return resolved;
+}
+
+function extractStylesheetWritingMode(document: Document, element: Element): string {
+  let resolved = '';
+  for (const styleEl of document.querySelectorAll('style')) {
+    const cssText = styleEl.textContent ?? '';
+    for (const blockMatch of cssText.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      const rawSelector = blockMatch[1]?.trim();
+      const declarations = blockMatch[2] ?? '';
+      if (!rawSelector || !declarations.toLowerCase().includes('writing-mode')) continue;
+      const mode = extractInlineWritingMode(declarations);
+      if (!mode) continue;
+      for (const selectorPart of rawSelector.split(',')) {
+        const selector = selectorPart.trim();
+        if (!selector) continue;
+        try {
+          if (element.matches(selector)) resolved = mode;
+        } catch {
+          if (selector.toLowerCase() === element.localName?.toLowerCase()) {
+            resolved = mode;
+          }
+        }
+      }
+    }
+  }
+  return resolved;
+}
+
+function readElementWritingMode(element: Element | null | undefined): string {
+  if (!element) return '';
+  const view = element.ownerDocument?.defaultView;
+  if (view && typeof view.getComputedStyle === 'function') {
+    try {
+      const computed = view.getComputedStyle(element);
+      const computedMode = (
+        computed.getPropertyValue('writing-mode') ||
+        computed.getPropertyValue('-webkit-writing-mode') ||
+        (computed as CSSStyleDeclaration & { writingMode?: string }).writingMode ||
+        ''
+      )
+        .trim()
+        .toLowerCase();
+      if (computedMode) return computedMode;
+    } catch {
+      // Fall back to inline and stylesheet inspection when computed styles are unavailable.
+    }
+  }
+  const inlineStyle =
+    (element as HTMLElement).style?.getPropertyValue?.('writing-mode') ||
+    (element as HTMLElement).style?.getPropertyValue?.('-webkit-writing-mode') ||
+    (element as HTMLElement).style?.getPropertyValue?.('-epub-writing-mode') ||
+    extractInlineWritingMode(element.getAttribute('style'));
+  const normalizedInline = inlineStyle.trim().toLowerCase();
+  if (normalizedInline) return normalizedInline;
+  return element.ownerDocument ? extractStylesheetWritingMode(element.ownerDocument, element) : '';
+}
+
+function setElementWritingMode(element: Element, mode: string): void {
+  const htmlElement = element as HTMLElement;
+  if (htmlElement.style && typeof htmlElement.style.setProperty === 'function') {
+    htmlElement.style.setProperty('writing-mode', mode);
+    return;
+  }
+  const existing = element.getAttribute('style')?.trim() ?? '';
+  const prefix =
+    existing && !existing.endsWith(';') ? `${existing}; ` : existing ? `${existing} ` : '';
+  element.setAttribute('style', `${prefix}writing-mode: ${mode};`);
+}
+
+export function syncDocumentWritingMode(document: Document | null | undefined): string {
+  if (!document?.documentElement) return '';
+  const rootMode = readElementWritingMode(document.documentElement);
+  if (isVerticalWritingMode(rootMode)) return rootMode;
+  const bodyMode = readElementWritingMode(document.body);
+  if (isVerticalWritingMode(bodyMode)) {
+    setElementWritingMode(document.documentElement, bodyMode);
+    return bodyMode;
+  }
+  return rootMode || bodyMode;
 }
 
 function isLocalContentUrl(value: string, document: Document): boolean {
@@ -236,14 +430,23 @@ function decodeDataStylesheet(value: string): string | null {
 }
 
 type StylesheetCache = Map<string, Promise<string | null>>;
+type StylesheetFallbackLoader = (url: URL) => Promise<string | null>;
 
-async function loadLocalStylesheet(url: URL, cache: StylesheetCache): Promise<string | null> {
+async function loadLocalStylesheet(
+  url: URL,
+  cache: StylesheetCache,
+  fallbackLoader?: StylesheetFallbackLoader,
+): Promise<string | null> {
   const key = url.href;
   const existing = cache.get(key);
   if (existing) return existing;
   const request = fetch(url)
     .then(async (response) => (response.ok ? sanitizeCss(await response.text()) : null))
-    .catch(() => null);
+    .catch(() => null)
+    .then(async (fetched) => {
+      if (fetched !== null || !fallbackLoader) return fetched;
+      return fallbackLoader(url);
+    });
   if (cache.size >= 32) {
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) cache.delete(oldest);
@@ -254,7 +457,11 @@ async function loadLocalStylesheet(url: URL, cache: StylesheetCache): Promise<st
   return stylesheet;
 }
 
-async function sanitizeStylesheets(document: Document, cache: StylesheetCache): Promise<void> {
+async function sanitizeStylesheets(
+  document: Document,
+  cache: StylesheetCache,
+  fallbackLoader?: StylesheetFallbackLoader,
+): Promise<void> {
   const links = [...document.querySelectorAll<HTMLLinkElement>('link[href]')].filter((link) =>
     (link.getAttribute('rel') ?? '').toLowerCase().split(/\s+/).includes('stylesheet'),
   );
@@ -267,7 +474,7 @@ async function sanitizeStylesheets(document: Document, cache: StylesheetCache): 
       const stylesheet = embedded
         ? sanitizeCss(embedded)
         : isLocalContentUrl(href, document)
-          ? await loadLocalStylesheet(new URL(href, document.baseURI), cache)
+          ? await loadLocalStylesheet(new URL(href, document.baseURI), cache, fallbackLoader)
           : null;
       if (stylesheet) style.textContent = stylesheet;
       else style.remove();
@@ -316,6 +523,7 @@ function isSafeBaseReference(value: string, document: Document): boolean {
 export async function sanitizeEpubDocument(
   document: Document,
   stylesheetCache: StylesheetCache = new Map(),
+  fallbackStylesheetLoader?: StylesheetFallbackLoader,
 ): Promise<void> {
   document.querySelectorAll('base').forEach((base) => {
     const href = base.getAttribute('href') ?? '';
@@ -364,13 +572,19 @@ export async function sanitizeEpubDocument(
     const safeStyle = sanitizeCss(style.textContent ?? '');
     style.textContent = safeStyle;
   });
-  await sanitizeStylesheets(document, stylesheetCache);
+  await sanitizeStylesheets(document, stylesheetCache, fallbackStylesheetLoader);
+  syncDocumentWritingMode(document);
   installEpubContentPolicy(document);
 }
 
 export class ReaderSession {
   private readonly book;
   private readonly stylesheetCache: StylesheetCache = new Map();
+  private readonly sanitizedDocuments = new WeakSet<Document>();
+  private readonly instrumentedManagers = new WeakSet<object>();
+  private readonly instrumentedLayouts = new WeakSet<object>();
+  private readonly instrumentedViews = new WeakSet<object>();
+  private readonly instrumentedContents = new WeakSet<object>();
   private rendition: Rendition | null = null;
   private relocated: ((location: Location) => void) | null = null;
   private contentClick: ((event: MouseEvent, contents: Contents) => void) | null = null;
@@ -393,6 +607,7 @@ export class ReaderSession {
   private viewportTarget: HTMLElement | null = null;
   private epubContainer: HTMLElement | null = null;
   private lockedScrollLeft = 0;
+  private lockedScrollTop = 0;
   private displayOperationCount = 0;
   private aligningFocusTarget: Element | null = null;
   private renderedListener: (() => void) | null = null;
@@ -414,10 +629,14 @@ export class ReaderSession {
     if (!container) return;
     if (this.isProgrammaticScrollAllowed()) {
       this.lockedScrollLeft = container.scrollLeft;
+      this.lockedScrollTop = container.scrollTop;
       return;
     }
     if (container.scrollLeft !== this.lockedScrollLeft) {
       container.scrollLeft = this.lockedScrollLeft;
+    }
+    if (container.scrollTop !== this.lockedScrollTop) {
+      container.scrollTop = this.lockedScrollTop;
     }
   };
 
@@ -559,7 +778,10 @@ export class ReaderSession {
         this.pendingLinkReturnTarget = null;
       }
       const container = this.bindEpubContainer();
-      if (container) this.lockedScrollLeft = container.scrollLeft;
+      if (container) {
+        this.lockedScrollLeft = container.scrollLeft;
+        this.lockedScrollTop = container.scrollTop;
+      }
       this.syncVisibleColumnLinks();
       this.reportLocation(location, origin, returnTarget);
       if (this.reflowPending) {
@@ -570,12 +792,18 @@ export class ReaderSession {
     this.rendition.on('relocated', this.relocated);
     this.renderedListener = () => {
       const container = this.bindEpubContainer();
-      if (container) this.lockedScrollLeft = container.scrollLeft;
+      if (container) {
+        this.lockedScrollLeft = container.scrollLeft;
+        this.lockedScrollTop = container.scrollTop;
+      }
       this.syncVisibleColumnLinks();
     };
     this.resizedListener = () => {
       const container = this.bindEpubContainer();
-      if (container) this.lockedScrollLeft = container.scrollLeft;
+      if (container) {
+        this.lockedScrollLeft = container.scrollLeft;
+        this.lockedScrollTop = container.scrollTop;
+      }
       this.syncVisibleColumnLinks();
     };
     this.rendition.on('rendered', this.renderedListener);
@@ -602,7 +830,14 @@ export class ReaderSession {
       // EPUB.js lays out multiple pages in one iframe and scrolls it past the viewport.
       const position =
         (frame.getBoundingClientRect().left + event.clientX - viewport.left) / viewport.width;
-      onTap(position < 0.33 ? 'previous' : position > 0.67 ? 'next' : 'center');
+      const rtl = this.getDirection() === 'rtl';
+      if (position < 0.33) {
+        onTap(rtl ? 'next' : 'previous');
+      } else if (position > 0.67) {
+        onTap(rtl ? 'previous' : 'next');
+      } else {
+        onTap('center');
+      }
     };
     this.rendition.on('click', this.contentClick);
     if (onKeyboardNavigation) {
@@ -612,6 +847,7 @@ export class ReaderSession {
     this.applyAppearance(appearance);
     const restoreGeneration = this.beginLocationOperation(false);
     await this.rendition.started;
+    this.instrumentRenditionManager();
     this.bindEpubContainer();
     if (!this.isCurrentLocationOperation(restoreGeneration)) return;
     if (cfi) {
@@ -655,12 +891,55 @@ export class ReaderSession {
       pageIndex,
       pageCount: start.displayed.total,
       xpath: this.cfiToXPath(start.cfi, start.index),
+      direction: this.getDirection(),
+      axis: this.getAxis(),
     };
     if (returnTarget) {
       this.onLocation(reported, origin, returnTarget);
     } else {
       this.onLocation(reported, origin);
     }
+  }
+
+  getDirection(): ReaderDirection {
+    const bookWithMeta = this.book as typeof this.book & {
+      packaging?: { metadata?: { direction?: string | null } };
+      package?: { metadata?: { direction?: string | null } };
+    };
+    const renditionWithSettings = this.rendition as
+      | (Rendition & {
+          settings?: { direction?: string | null };
+          manager?: EpubManagerInternal;
+        })
+      | null;
+    const raw =
+      bookWithMeta.packaging?.metadata?.direction ??
+      bookWithMeta.package?.metadata?.direction ??
+      renditionWithSettings?.settings?.direction ??
+      renditionWithSettings?.manager?.settings?.direction ??
+      null;
+    return typeof raw === 'string' && raw.trim().toLowerCase() === 'rtl' ? 'rtl' : 'ltr';
+  }
+
+  getAxis(): ReaderAxis {
+    const activeContents = this.getActiveContents();
+    let inspectedDocument = false;
+    for (const contents of activeContents) {
+      if (!contents?.document) continue;
+      inspectedDocument = true;
+      const mode = syncDocumentWritingMode(contents.document);
+      if (isVerticalWritingMode(mode)) return 'vertical';
+    }
+    if (inspectedDocument) return 'horizontal';
+    const manager = (this.rendition as (Rendition & { manager?: EpubManagerInternal }) | null)
+      ?.manager;
+    if (manager?.writingMode && isVerticalWritingMode(manager.writingMode)) {
+      return 'vertical';
+    }
+    if (manager?.isPaginated && manager.settings?.axis === 'vertical') {
+      return 'vertical';
+    }
+    return 'horizontal';
   }
 
   async next(): Promise<void> {
@@ -875,49 +1154,62 @@ export class ReaderSession {
       content?.document?.getElementById('epubjs-inserted-css-turnleaf')?.remove();
     }
     const colors = MODE_COLORS[value.mode];
-    const family =
-      value.fontFamily === 'book'
-        ? 'Iowan Old Style, Georgia, serif'
-        : value.fontFamily === 'accessible'
-          ? 'Atkinson Hyperlegible, Verdana, sans-serif'
-          : 'Avenir Next, Segoe UI, sans-serif';
+    const family = READER_FONT_STACKS[value.fontFamily];
     const hyphens = value.hyphenation ? 'auto' : 'none';
-    rendition.themes.register('turnleaf', {
+    const bodyRules: Record<string, string> = {
+      color: `${this.resolveToken(colors.text)} !important`,
+      background: `${this.resolveToken(colors.background)} !important`,
+      'font-size': `${value.fontSize}px !important`,
+      'line-height': `${value.lineHeight} !important`,
+      'text-align': value.publisherStyles ? value.alignment : `${value.alignment} !important`,
+      padding: `0.5rem max(${value.margin}px, env(safe-area-inset-right)) max(${value.bottomMargin}px, env(safe-area-inset-bottom)) max(${value.margin}px, env(safe-area-inset-left)) !important`,
+      'box-sizing': 'border-box',
+    };
+    if (!value.publisherStyles) {
+      bodyRules['font-family'] = `${family} !important`;
+    }
+    const themeRules: Record<string, Record<string, string>> = {
       html: {
         background: `${this.resolveToken(colors.background)} !important`,
         'box-sizing': 'border-box',
       },
-      body: {
-        color: `${this.resolveToken(colors.text)} !important`,
-        background: `${this.resolveToken(colors.background)} !important`,
-        'font-family': `${family} !important`,
-        'font-size': `${value.fontSize}px !important`,
-        'line-height': `${value.lineHeight} !important`,
-        'text-align': value.publisherStyles ? value.alignment : `${value.alignment} !important`,
-        padding: `0.5rem max(${value.margin}px, env(safe-area-inset-right)) max(${value.bottomMargin}px, env(safe-area-inset-bottom)) max(${value.margin}px, env(safe-area-inset-left)) !important`,
-        'box-sizing': 'border-box',
-      },
+      body: bodyRules,
       p: value.publisherStyles
         ? {
-            'margin-bottom': `${value.paragraphSpacing}em`,
+            'margin-block-end': `${value.paragraphSpacing}em`,
             hyphens,
           }
         : {
-            'margin-bottom': `${value.paragraphSpacing}em !important`,
+            'font-family': 'inherit !important',
+            'margin-block-end': `${value.paragraphSpacing}em !important`,
             'text-align': `${value.alignment} !important`,
             hyphens: `${hyphens} !important`,
           },
-      'img, svg, video, canvas, table, pre, blockquote': {
+      'img, svg, video, canvas, figure, table, pre, blockquote': {
         'max-width': '100% !important',
       },
+      'img, svg, video, canvas, figure': {
+        'max-height': '100% !important',
+      },
+      'img, video, canvas': {
+        'object-fit': 'contain',
+      },
       img: {
+        width: 'auto',
         height: 'auto !important',
       },
       a: { color: `${this.resolveToken(colors.link)} !important` },
       '::selection': { background: `${this.resolveToken(colors.selection)} !important` },
-    });
+    };
+    if (value.publisherStyles) {
+      themeRules[':where(html)'] = {
+        'font-family': family,
+      };
+    }
+    rendition.themes.register('turnleaf', themeRules);
     rendition.themes.select('turnleaf');
     if (!layoutChanged) return;
+    this.expandActiveViews();
     this.syncVisibleColumnLinks();
     const cfi = this.current?.start.cfi ?? rendition.location?.start.cfi ?? null;
     if (!cfi) return;
@@ -952,6 +1244,7 @@ export class ReaderSession {
     this.viewportSize = null;
     this.viewportTarget = null;
     this.lockedScrollLeft = 0;
+    this.lockedScrollTop = 0;
     this.displayOperationCount = 0;
     this.aligningFocusTarget = null;
     this.unloadedHookRegistered = false;
@@ -985,13 +1278,305 @@ export class ReaderSession {
   }
 
   private async prepareContents(contents: Contents): Promise<void> {
+    this.instrumentContentsWritingMode(contents as EpubContentsInternal);
     await this.harden(contents);
+    this.syncRenderedViewWritingMode(contents);
     this.registerContentFocusAndLinks(contents);
     this.syncVisibleColumnLinks();
   }
 
-  private harden(contents: Contents): Promise<void> {
-    return sanitizeEpubDocument(contents.document, this.stylesheetCache);
+  private async harden(contents: Contents): Promise<void> {
+    const doc = contents.document;
+    if (!doc) return;
+    if (this.sanitizedDocuments.has(doc)) {
+      syncDocumentWritingMode(doc);
+      return;
+    }
+    this.sanitizedDocuments.add(doc);
+    await sanitizeEpubDocument(doc, this.stylesheetCache, (url) => this.loadArchiveStylesheet(url));
+  }
+
+  private async loadArchiveStylesheet(url: URL): Promise<string | null> {
+    if (url.protocol !== 'blob:') return null;
+    const book = this.book as typeof this.book & {
+      archive?: { getText?: (path: string) => Promise<string> | undefined };
+      resources?: {
+        urls?: string[];
+        replacementUrls?: string[];
+        substitute?: (content: string, path?: string) => string;
+      };
+      resolve?: (path: string, absolute?: boolean) => string;
+    };
+    const urls = book.resources?.urls;
+    const replacements = book.resources?.replacementUrls;
+    if (!urls || !replacements || typeof book.archive?.getText !== 'function') return null;
+    const index = replacements.indexOf(url.href);
+    const assetHref = index >= 0 ? urls[index] : undefined;
+    if (!assetHref) return null;
+    const archivePath =
+      typeof book.resolve === 'function' ? book.resolve(assetHref, false) : assetHref;
+    try {
+      const raw = await book.archive.getText(archivePath);
+      if (typeof raw !== 'string') return null;
+      const substituted =
+        typeof book.resources?.substitute === 'function'
+          ? book.resources.substitute(raw, archivePath)
+          : raw;
+      return sanitizeCss(substituted);
+    } catch {
+      return null;
+    }
+  }
+
+  private instrumentContentsWritingMode(contents: EpubContentsInternal): void {
+    if (!contents || typeof contents !== 'object' || this.instrumentedContents.has(contents)) {
+      return;
+    }
+    this.instrumentedContents.add(contents);
+    if (typeof contents.writingMode !== 'function') return;
+    const originalWritingMode = contents.writingMode.bind(contents);
+    contents.writingMode = (mode?: string) => {
+      if (!mode && contents.document) {
+        const synced = syncDocumentWritingMode(contents.document);
+        if (isVerticalWritingMode(synced)) return synced;
+      }
+      const computed = originalWritingMode(mode);
+      if (!mode && !isVerticalWritingMode(computed) && contents.document) {
+        const synced = syncDocumentWritingMode(contents.document);
+        if (isVerticalWritingMode(synced)) return synced;
+      }
+      return computed;
+    };
+  }
+
+  private syncVerticalLayoutMetrics(
+    layout: EpubLayoutInternal | undefined,
+    manager: EpubManagerInternal,
+  ): void {
+    if (!layout || !manager.isPaginated || layout.name === 'pre-paginated') return;
+    const targetDelta = manager.settings?.axis === 'vertical' ? layout.height : layout.width;
+    if (targetDelta > 0) {
+      layout.delta = targetDelta;
+      if (layout.props) layout.props.delta = targetDelta;
+      if (manager.settings && layout.divisor > 0) {
+        manager.settings.offset = targetDelta / layout.divisor;
+      }
+    }
+  }
+
+  private instrumentLayout(layout: EpubLayoutInternal, manager: EpubManagerInternal): void {
+    if (this.instrumentedLayouts.has(layout)) return;
+    this.instrumentedLayouts.add(layout);
+    const originalCalculate = layout.calculate.bind(layout);
+    layout.calculate = (width: number, height: number, gap?: number) => {
+      originalCalculate(width, height, gap);
+      this.syncVerticalLayoutMetrics(layout, manager);
+    };
+    const originalFormat = layout.format.bind(layout);
+    layout.format = (contents: Contents, section?: unknown, axis?: string) => {
+      const mode = syncDocumentWritingMode(contents?.document);
+      const isVertical =
+        isVerticalWritingMode(mode) || axis === 'vertical' || manager.settings?.axis === 'vertical';
+      const internalContents = contents as EpubContentsInternal;
+      if (
+        isVertical &&
+        layout.name !== 'pre-paginated' &&
+        layout._flow === 'paginated' &&
+        typeof internalContents?.columns === 'function'
+      ) {
+        layout.delta = layout.height;
+        if (layout.props) layout.props.delta = layout.height;
+        const verticalColumnSize = Math.max(1, layout.height - layout.gap);
+        return internalContents.columns(
+          layout.width,
+          layout.height,
+          verticalColumnSize,
+          layout.gap,
+          this.getDirection(),
+        );
+      }
+      return originalFormat(contents, section, axis);
+    };
+  }
+
+  private instrumentView(view: EpubViewInternal): EpubViewInternal {
+    if (!view || typeof view !== 'object' || this.instrumentedViews.has(view)) return view;
+    this.instrumentedViews.add(view);
+    if (typeof view.load === 'function') {
+      const originalLoad = view.load.bind(view);
+      view.load = async (rawContents: string) => {
+        const loadedContents = await originalLoad(rawContents);
+        const activeContents = view.contents ?? loadedContents;
+        if (activeContents) {
+          this.instrumentContentsWritingMode(activeContents);
+          await this.harden(activeContents as Contents);
+        }
+        return loadedContents;
+      };
+    }
+    return view;
+  }
+
+  private syncRenderedViewWritingMode(contents: Contents): void {
+    const manager = (this.rendition as (Rendition & { manager?: EpubManagerInternal }) | null)
+      ?.manager;
+    if (!manager?.views?.forEach) return;
+    const mode = syncDocumentWritingMode(contents.document);
+    manager.views.forEach((view) => {
+      if (view?.contents !== contents) return;
+      if (isVerticalWritingMode(mode) && view.settings?.axis !== 'vertical') {
+        view.setAxis?.('vertical');
+        manager.updateAxis?.('vertical');
+        view.setWritingMode?.(mode);
+        manager.writingMode = mode;
+        if (manager.layout) {
+          this.syncVerticalLayoutMetrics(manager.layout, manager);
+          manager.layout.format(contents, view.section, 'vertical');
+        }
+      }
+      if (view.displayed) {
+        view.expand?.();
+      }
+    });
+  }
+
+  private expandActiveViews(): void {
+    const manager = (this.rendition as (Rendition & { manager?: EpubManagerInternal }) | null)
+      ?.manager;
+    if (!manager?.views?.forEach) return;
+    manager.views.forEach((view) => {
+      if (!view?.contents) return;
+      syncDocumentWritingMode(view.contents.document);
+      if (manager.layout) {
+        this.syncVerticalLayoutMetrics(manager.layout, manager);
+      }
+      view.expand?.();
+    });
+  }
+
+  private instrumentRenditionManager(): void {
+    const rendition = this.rendition as
+      | (Rendition & {
+          settings?: { direction?: string };
+          direction?: (dir: string) => void;
+          manager?: EpubManagerInternal;
+        })
+      | null;
+    if (!rendition) return;
+    const normalizedDirection = this.getDirection();
+    if (
+      rendition.settings?.direction &&
+      rendition.settings.direction !== normalizedDirection &&
+      typeof rendition.direction === 'function'
+    ) {
+      rendition.direction(normalizedDirection);
+    }
+    const manager = rendition.manager;
+    if (!manager || typeof manager !== 'object' || this.instrumentedManagers.has(manager)) return;
+    this.instrumentedManagers.add(manager);
+    if (manager.layout) {
+      this.instrumentLayout(manager.layout, manager);
+      this.syncVerticalLayoutMetrics(manager.layout, manager);
+    }
+    manager.views?.forEach?.((view) => {
+      this.instrumentView(view);
+      if (view?.contents) {
+        this.instrumentContentsWritingMode(view.contents);
+      }
+    });
+    if (typeof manager.createView === 'function') {
+      const originalCreateView = manager.createView.bind(manager);
+      manager.createView = (section: unknown, forceRight?: boolean) =>
+        this.instrumentView(originalCreateView(section, forceRight));
+    }
+    if (typeof manager.applyLayout === 'function') {
+      const originalApplyLayout = manager.applyLayout.bind(manager);
+      manager.applyLayout = (nextLayout: EpubLayoutInternal) => {
+        this.instrumentLayout(nextLayout, manager);
+        originalApplyLayout(nextLayout);
+        this.syncVerticalLayoutMetrics(manager.layout, manager);
+      };
+    }
+    if (typeof manager.updateLayout === 'function') {
+      const originalUpdateLayout = manager.updateLayout.bind(manager);
+      manager.updateLayout = () => {
+        if (manager.layout) this.instrumentLayout(manager.layout, manager);
+        originalUpdateLayout();
+        this.syncVerticalLayoutMetrics(manager.layout, manager);
+      };
+    }
+    if (typeof manager.updateAxis === 'function') {
+      const originalUpdateAxis = manager.updateAxis.bind(manager);
+      manager.updateAxis = (axis: string, forceUpdate?: boolean) => {
+        originalUpdateAxis(axis, forceUpdate);
+        this.syncVerticalLayoutMetrics(manager.layout, manager);
+      };
+    }
+    if (typeof manager.moveTo === 'function') {
+      const originalMoveTo = manager.moveTo.bind(manager);
+      manager.moveTo = (offset: { left: number; top: number }, width?: number) => {
+        if (
+          manager.isPaginated &&
+          manager.settings?.axis === 'vertical' &&
+          manager.layout &&
+          manager.container &&
+          typeof manager.scrollTo === 'function'
+        ) {
+          this.syncVerticalLayoutMetrics(manager.layout, manager);
+          const stride = manager.layout.delta || manager.layout.height;
+          if (stride > 0) {
+            let distY = Math.floor(offset.top / stride) * stride;
+            if (distY + stride > manager.container.scrollHeight) {
+              distY = Math.max(0, manager.container.scrollHeight - stride);
+            }
+            manager.scrollTo(0, Math.max(0, distY), true);
+            return;
+          }
+        }
+        originalMoveTo(offset, width);
+      };
+    }
+    if (typeof manager.display === 'function') {
+      const originalDisplay = manager.display.bind(manager);
+      manager.display = async (section: { href?: string }, target?: string | number) => {
+        const isSectionStart =
+          target === undefined || target === section?.href || typeof target === 'number';
+        const existingView = manager.views?.find?.(section);
+        await originalDisplay(section, target);
+        if (
+          existingView &&
+          isSectionStart &&
+          manager.isPaginated &&
+          manager.settings?.axis === 'vertical' &&
+          typeof manager.scrollTo === 'function'
+        ) {
+          const offset = existingView.offset?.() ?? { left: 0, top: 0 };
+          manager.scrollTo(offset.left, offset.top, true);
+        }
+      };
+    }
+    if (typeof manager.prev === 'function') {
+      const originalPrev = manager.prev.bind(manager);
+      manager.prev = () => {
+        const result = originalPrev();
+        if (result && typeof result.then === 'function') {
+          return result.then((value) => {
+            if (
+              manager.isPaginated &&
+              manager.settings?.axis === 'vertical' &&
+              manager.container &&
+              manager.layout
+            ) {
+              this.syncVerticalLayoutMetrics(manager.layout, manager);
+              const stride = manager.layout.delta || manager.layout.height;
+              manager.scrollTo?.(0, Math.max(0, manager.container.scrollHeight - stride), true);
+            }
+            return value;
+          });
+        }
+        return result;
+      };
+    }
   }
 
   private addContentCleanup(contents: Contents, cleanup: () => void): void {
@@ -1013,12 +1598,13 @@ export class ReaderSession {
       if (rawTarget === doc.documentElement || rawTarget === doc.body) return;
 
       const container = this.bindEpubContainer(contents);
-      if (
-        container &&
-        !this.isProgrammaticScrollAllowed() &&
-        container.scrollLeft !== this.lockedScrollLeft
-      ) {
-        container.scrollLeft = this.lockedScrollLeft;
+      if (container && !this.isProgrammaticScrollAllowed()) {
+        if (container.scrollLeft !== this.lockedScrollLeft) {
+          container.scrollLeft = this.lockedScrollLeft;
+        }
+        if (container.scrollTop !== this.lockedScrollTop) {
+          container.scrollTop = this.lockedScrollTop;
+        }
       }
 
       const focusTarget =
@@ -1029,12 +1615,13 @@ export class ReaderSession {
 
       const metrics = this.getViewportMetrics(contents);
       if (!metrics || this.isElementVisibleInViewport(focusTarget, contents, metrics)) {
-        if (
-          container &&
-          !this.isProgrammaticScrollAllowed() &&
-          container.scrollLeft !== this.lockedScrollLeft
-        ) {
-          container.scrollLeft = this.lockedScrollLeft;
+        if (container && !this.isProgrammaticScrollAllowed()) {
+          if (container.scrollLeft !== this.lockedScrollLeft) {
+            container.scrollLeft = this.lockedScrollLeft;
+          }
+          if (container.scrollTop !== this.lockedScrollTop) {
+            container.scrollTop = this.lockedScrollTop;
+          }
         }
         return;
       }
@@ -1097,7 +1684,10 @@ export class ReaderSession {
     try {
       await this.navigate(() => this.rendition!.display(cfi));
       const container = this.bindEpubContainer(contents);
-      if (container) this.lockedScrollLeft = container.scrollLeft;
+      if (container) {
+        this.lockedScrollLeft = container.scrollLeft;
+        this.lockedScrollTop = container.scrollTop;
+      }
       this.syncVisibleColumnLinks();
       if (element.isConnected && contents.document?.activeElement !== element) {
         this.aligningFocusTarget = element;
@@ -1122,6 +1712,7 @@ export class ReaderSession {
       this.epubContainer?.removeEventListener('scroll', this.handleContainerScroll);
       this.epubContainer = queriedContainer;
       this.lockedScrollLeft = queriedContainer.scrollLeft;
+      this.lockedScrollTop = queriedContainer.scrollTop;
       queriedContainer.addEventListener('scroll', this.handleContainerScroll);
     }
     return this.epubContainer;
@@ -1137,7 +1728,10 @@ export class ReaderSession {
       return await operation();
     } finally {
       const container = this.bindEpubContainer();
-      if (container) this.lockedScrollLeft = container.scrollLeft;
+      if (container) {
+        this.lockedScrollLeft = container.scrollLeft;
+        this.lockedScrollTop = container.scrollTop;
+      }
       this.displayOperationCount = Math.max(0, this.displayOperationCount - 1);
       this.syncVisibleColumnLinks();
     }
@@ -1325,7 +1919,10 @@ export class ReaderSession {
         this.rendition.resize(width, height);
       } finally {
         const container = this.bindEpubContainer();
-        if (container) this.lockedScrollLeft = container.scrollLeft;
+        if (container) {
+          this.lockedScrollLeft = container.scrollLeft;
+          this.lockedScrollTop = container.scrollTop;
+        }
         this.displayOperationCount = Math.max(0, this.displayOperationCount - 1);
         this.syncVisibleColumnLinks();
       }
