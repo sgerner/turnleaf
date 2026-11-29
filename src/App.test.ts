@@ -89,11 +89,13 @@ vi.mock('./lib/database/database', () => ({
 vi.mock('./lib/downloads/native-download', () => ({
   cacheCover: vi.fn(),
   clearCoverCache: clearCoverCacheMock,
+  clearDownloadedBooks: vi.fn().mockResolvedValue(undefined),
   cleanupInterruptedEpubDownloads: cleanupInterruptedEpubDownloadsMock,
   deleteDownloadedEpub: vi.fn().mockResolvedValue(undefined),
   downloadEpub: vi.fn(),
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
   EpubTransferError: class EpubTransferError extends Error {},
+  listDownloadedEpubFiles: vi.fn().mockResolvedValue([]),
   verifyDownloadedEpub: verifyDownloadedEpubMock,
 }));
 

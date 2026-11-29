@@ -304,4 +304,62 @@ describe('native metadata transactions against SQLite', () => {
 
     expect([readBook(db, baseBook.id), readBook(db, unmatched.id)]).toEqual(before);
   });
+
+  it('executes server-scoped preference purge and cascade deletion cleanly in SQLite without wildcard collisions', async () => {
+    db = createDatabase();
+    const adapter = createAdapter(db);
+    await replaceBooksInTransaction(adapter, 'server', [baseBook], '2026-09-08T00:00:00.000Z');
+
+    const insertPref = db.prepare(
+      'INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)',
+    );
+    const now = '2026-09-10T00:00:00.000Z';
+    insertPref.run('libraryAuthor', 'Author', now);
+    insertPref.run('librarySeries', 'Series', now);
+    insertPref.run('readerBookmarks:server:1:10', '[{"cfi":"epubcfi(/6/2)"}]', now);
+    insertPref.run('readerAnnotations:server:1:10', '[{"id":"n1"}]', now);
+    insertPref.run('readerHistory:server:1:10', '[{"cfi":"epubcfi(/6/4)"}]', now);
+    insertPref.run('readerBookmarks:serverX:1:10', '[{"cfi":"epubcfi(/6/8)"}]', now);
+    insertPref.run('uiTheme', 'eink', now);
+    insertPref.run('appearance', '{"fontSize":110}', now);
+
+    await adapter.executeTransaction([
+      {
+        statement: `DELETE FROM preferences
+          WHERE (
+              key IN (?, ?)
+              AND (
+                EXISTS (SELECT 1 FROM server_config WHERE id = ?)
+                OR NOT EXISTS (SELECT 1 FROM server_config)
+              )
+            )
+            OR substr(key, 1, length(?)) = ?
+            OR substr(key, 1, length(?)) = ?
+            OR substr(key, 1, length(?)) = ?`,
+        values: [
+          'libraryAuthor',
+          'librarySeries',
+          'server',
+          'readerBookmarks:server:',
+          'readerBookmarks:server:',
+          'readerAnnotations:server:',
+          'readerAnnotations:server:',
+          'readerHistory:server:',
+          'readerHistory:server:',
+        ],
+      },
+      {
+        statement: 'DELETE FROM server_config WHERE id=?',
+        values: ['server'],
+      },
+    ]);
+
+    expect(db.prepare('SELECT COUNT(*) AS total FROM server_config').get()).toEqual({ total: 0 });
+    expect(db.prepare('SELECT COUNT(*) AS total FROM books').get()).toEqual({ total: 0 });
+    const remainingKeys = db
+      .prepare('SELECT key FROM preferences ORDER BY key ASC')
+      .all()
+      .map((row) => (row as { key: string }).key);
+    expect(remainingKeys).toEqual(['appearance', 'readerBookmarks:serverX:1:10', 'uiTheme']);
+  });
 });

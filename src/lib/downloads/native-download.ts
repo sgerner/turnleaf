@@ -333,6 +333,28 @@ export async function verifyDownloadedEpub(
   }
 }
 
+function isMissingFilesystemEntry(error: unknown): boolean {
+  if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return /does not exist|no such file/i.test(message);
+}
+
+export async function listDownloadedEpubFiles(): Promise<string[]> {
+  if (!Capacitor.isNativePlatform()) return [];
+  try {
+    const { files } = await Filesystem.readdir({
+      path: BOOK_DIRECTORY,
+      directory: Directory.Data,
+    });
+    return files
+      .filter((file) => file.type !== 'directory' && file.name.toLowerCase().endsWith('.epub'))
+      .map((file) => `${BOOK_DIRECTORY}/${file.name}`);
+  } catch (error) {
+    if (isMissingFilesystemEntry(error)) return [];
+    throw error;
+  }
+}
+
 export async function deleteDownloadedEpub(relativePath: string): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
   assertSafeBookPath(relativePath);
@@ -397,6 +419,16 @@ export async function cacheCover(
   }
   const existing = await Filesystem.getUri({ path, directory: Directory.Data });
   return Capacitor.convertFileSrc(existing.uri);
+}
+
+export async function clearDownloadedBooks(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await Filesystem.rmdir({ path: BOOK_DIRECTORY, directory: Directory.Data, recursive: true });
+  } catch (error) {
+    if (isMissingFilesystemEntry(error)) return;
+    throw error;
+  }
 }
 
 export async function clearCoverCache(): Promise<void> {

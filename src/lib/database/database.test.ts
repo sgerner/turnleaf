@@ -1148,6 +1148,76 @@ it('skips browser storage writes when removing an unmatched server or empty pref
   await expect(getPreferences(['uiTheme'])).resolves.toEqual(new Map([['uiTheme', 'eink']]));
 });
 
+it('purges server-scoped filter and reader preferences on removeServer while preserving global preferences', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+  await saveServer({
+    id: 'primary',
+    displayName: 'Primary Kavita',
+    baseUrl: 'https://books.example.com',
+    credentialRef: 'kavita-api-key',
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  });
+  await setPreferences(
+    new Map([
+      ['libraryAuthor', 'Ursula K. Le Guin'],
+      ['librarySeries', 'Earthsea'],
+      ['readerBookmarks:primary:1:10', '[{"cfi":"epubcfi(/6/2)"}]'],
+      ['readerAnnotations:primary:1:10', '[{"id":"a1"}]'],
+      ['readerHistory:primary:1:10', '[{"cfi":"epubcfi(/6/4)"}]'],
+      ['readerBookmarks:other:1:10', '[{"cfi":"epubcfi(/6/8)"}]'],
+      ['uiTheme', 'vintage'],
+      ['uiMode', 'dark'],
+      ['appearance', '{"fontSize":115}'],
+      ['syncFurthest', 'true'],
+      ['librarySort', 'title'],
+      ['libraryView', 'list'],
+      ['locale', 'fr'],
+      ['libraryDownloadedOnly', 'true'],
+      ['libraryHideCompleted', 'true'],
+    ]),
+  );
+
+  await removeServer('primary');
+
+  const remaining = await getPreferences([
+    'libraryAuthor',
+    'librarySeries',
+    'readerBookmarks:primary:1:10',
+    'readerAnnotations:primary:1:10',
+    'readerHistory:primary:1:10',
+    'readerBookmarks:other:1:10',
+    'uiTheme',
+    'uiMode',
+    'appearance',
+    'syncFurthest',
+    'librarySort',
+    'libraryView',
+    'locale',
+    'libraryDownloadedOnly',
+    'libraryHideCompleted',
+  ]);
+  expect(remaining.has('libraryAuthor')).toBe(false);
+  expect(remaining.has('librarySeries')).toBe(false);
+  expect(remaining.has('readerBookmarks:primary:1:10')).toBe(false);
+  expect(remaining.has('readerAnnotations:primary:1:10')).toBe(false);
+  expect(remaining.has('readerHistory:primary:1:10')).toBe(false);
+  expect(remaining.get('readerBookmarks:other:1:10')).toBe('[{"cfi":"epubcfi(/6/8)"}]');
+  expect(remaining.get('uiTheme')).toBe('vintage');
+  expect(remaining.get('uiMode')).toBe('dark');
+  expect(remaining.get('appearance')).toBe('{"fontSize":115}');
+  expect(remaining.get('syncFurthest')).toBe('true');
+  expect(remaining.get('librarySort')).toBe('title');
+  expect(remaining.get('libraryView')).toBe('list');
+  expect(remaining.get('locale')).toBe('fr');
+  expect(remaining.get('libraryDownloadedOnly')).toBe('true');
+  expect(remaining.get('libraryHideCompleted')).toBe('true');
+});
+
 it('saves normalized browser remote progress and guards against concurrent local edits', async () => {
   const storage = new MemoryStorage();
   Object.defineProperty(window, 'localStorage', {

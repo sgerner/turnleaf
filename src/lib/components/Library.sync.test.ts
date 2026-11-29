@@ -65,9 +65,11 @@ vi.mock('../downloads/native-download', () => ({
   EpubTransferError: class EpubTransferError extends Error {},
   cacheCover: vi.fn(async () => 'cover'),
   clearCoverCache: vi.fn(async () => {}),
+  clearDownloadedBooks: vi.fn(async () => {}),
   cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
   deleteDownloadedEpub: vi.fn(async () => {}),
   downloadEpub: vi.fn(async () => ({ relativePath: 'books/book-1.epub', size: 1024 })),
+  listDownloadedEpubFiles: vi.fn(async () => []),
   verifyDownloadedEpub: (path: string) => verifyDownloadedEpubMock(path),
 }));
 

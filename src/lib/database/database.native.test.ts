@@ -3,6 +3,16 @@ import type { capSQLiteChanges, capTask } from '@capacitor-community/sqlite';
 
 const mocks = vi.hoisted(() => {
   let databaseVersion = 7;
+  let platform = 'ios';
+  const deleteAndroidFiles = vi.fn<(options: { database: string }) => Promise<void>>(
+    async () => undefined,
+  );
+  const deleteFilesystemFile = vi.fn<
+    (options: { path: string; directory: string }) => Promise<void>
+  >(async () => undefined);
+  const closeConnection = vi.fn<
+    (options: { database: string; readonly: boolean }) => Promise<void>
+  >(async () => undefined);
   const executeTransaction = vi.fn<(tasks: capTask[]) => Promise<capSQLiteChanges>>(async () => ({
     changes: { changes: 0 },
   }));
@@ -25,14 +35,22 @@ const mocks = vi.hoisted(() => {
     isConnection: vi.fn(async () => ({ result: false })),
   };
   return {
+    closeConnection,
     db,
+    deleteAndroidFiles,
+    deleteFilesystemFile,
     executeTransaction,
+    getPlatform: () => platform,
     reset() {
       databaseVersion = 7;
+      platform = 'ios';
       vi.clearAllMocks();
     },
     setDatabaseVersion(version: number) {
       databaseVersion = version;
+    },
+    setPlatform(nextPlatform: 'ios' | 'android') {
+      platform = nextPlatform;
     },
     sqlite,
   };
@@ -41,11 +59,23 @@ const mocks = vi.hoisted(() => {
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
     isNativePlatform: () => true,
+    getPlatform: () => mocks.getPlatform(),
+  },
+  registerPlugin: vi.fn(() => ({
+    deleteDatabaseFiles: mocks.deleteAndroidFiles,
+  })),
+}));
+
+vi.mock('@capacitor/filesystem', () => ({
+  Directory: { Data: 'DATA' },
+  Filesystem: {
+    deleteFile: mocks.deleteFilesystemFile,
   },
 }));
 
 vi.mock('@capacitor-community/sqlite', () => ({
   CapacitorSQLite: {
+    closeConnection: mocks.closeConnection,
     deleteDatabase: vi.fn(async () => undefined),
   },
   SQLiteConnection: class {
@@ -436,4 +466,115 @@ it('mirrors native SQLite theme and mode preferences to browser localStorage and
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it('closes any active handle and clears cached connection state before plugin deletion', async () => {
+  const { CapacitorSQLite } = await import('@capacitor-community/sqlite');
+  const { openDatabase, resetLocalDatabase } = await import('./database');
+  await openDatabase();
+  const order: string[] = [];
+  mocks.db.close.mockImplementationOnce(async () => {
+    order.push('db.close');
+  });
+  vi.mocked(CapacitorSQLite.deleteDatabase).mockImplementationOnce(async () => {
+    order.push('plugin.deleteDatabase');
+  });
+  mocks.closeConnection.mockImplementationOnce(async () => {
+    order.push('plugin.closeConnection');
+  });
+
+  await resetLocalDatabase();
+  await openDatabase();
+
+  expect(order).toEqual(['db.close', 'plugin.deleteDatabase', 'plugin.closeConnection']);
+  expect(mocks.sqlite.createConnection).toHaveBeenCalledTimes(2);
+});
+
+it('unlinks turnleafSQLite.db and sidecars in Directory.Data on iOS when CapacitorSQLite.deleteDatabase throws No available connection', async () => {
+  const { CapacitorSQLite } = await import('@capacitor-community/sqlite');
+  const { resetLocalDatabase } = await import('./database');
+  mocks.setPlatform('ios');
+  vi.mocked(CapacitorSQLite.deleteDatabase).mockRejectedValueOnce(
+    new Error('No available connection for database turnleaf'),
+  );
+  mocks.deleteFilesystemFile.mockImplementation(async ({ path }) => {
+    if (path.endsWith('-shm') || path.endsWith('-journal')) {
+      throw { code: 'OS-PLUG-FILE-0008' };
+    }
+  });
+
+  await expect(resetLocalDatabase()).resolves.toBeUndefined();
+
+  expect(mocks.deleteFilesystemFile.mock.calls.map(([arg]) => arg)).toEqual([
+    { path: 'turnleafSQLite.db', directory: 'DATA' },
+    { path: 'turnleafSQLite.db-wal', directory: 'DATA' },
+    { path: 'turnleafSQLite.db-shm', directory: 'DATA' },
+    { path: 'turnleafSQLite.db-journal', directory: 'DATA' },
+  ]);
+  expect(mocks.deleteAndroidFiles).not.toHaveBeenCalled();
+  expect(mocks.closeConnection).toHaveBeenCalledWith({ database: 'turnleaf', readonly: false });
+});
+
+it('unlinks turnleafSQLite.db and sidecars via the Android bridge helper when CapacitorSQLite.deleteDatabase fails on a corrupted file', async () => {
+  const { CapacitorSQLite } = await import('@capacitor-community/sqlite');
+  const { openDatabase, resetLocalDatabase } = await import('./database');
+  mocks.setPlatform('android');
+  mocks.db.open.mockRejectedValueOnce(
+    new Error('SQLiteDatabaseCorruptException: file is not a database'),
+  );
+  await expect(openDatabase()).rejects.toThrow('file is not a database');
+
+  vi.mocked(CapacitorSQLite.deleteDatabase).mockRejectedValueOnce(
+    new Error('DeleteDB: SQLiteDatabaseCorruptException: file is not a database'),
+  );
+  mocks.closeConnection.mockRejectedValueOnce(new Error('No available connection'));
+
+  await expect(resetLocalDatabase()).resolves.toBeUndefined();
+
+  expect(mocks.deleteAndroidFiles).toHaveBeenCalledExactlyOnceWith({ database: 'turnleaf' });
+  expect(mocks.deleteFilesystemFile).not.toHaveBeenCalled();
+  expect(mocks.closeConnection).toHaveBeenCalledWith({ database: 'turnleaf', readonly: false });
+
+  await expect(openDatabase()).resolves.toBe(mocks.db);
+});
+
+it('surfaces an error when both CapacitorSQLite.deleteDatabase and fallback file unlinking fail', async () => {
+  const { CapacitorSQLite } = await import('@capacitor-community/sqlite');
+  const { resetLocalDatabase } = await import('./database');
+  mocks.setPlatform('android');
+  vi.mocked(CapacitorSQLite.deleteDatabase).mockRejectedValueOnce(
+    new Error('No available connection'),
+  );
+  mocks.deleteAndroidFiles.mockRejectedValueOnce(new Error('Could not unlink turnleafSQLite.db'));
+
+  await expect(resetLocalDatabase()).rejects.toThrow(
+    'Could not reset local storage: Error: Could not unlink turnleafSQLite.db',
+  );
+});
+
+it('purges server-scoped preferences and server_config atomically on native removeServer', async () => {
+  const { removeServer } = await import('./database');
+  await openAndClearMocks();
+
+  await removeServer('primary');
+
+  expect(mocks.executeTransaction).toHaveBeenCalledOnce();
+  const [tasks] = mocks.executeTransaction.mock.calls[0] ?? [];
+  expect(tasks).toHaveLength(2);
+  expect(tasks?.[0]?.statement).toContain('DELETE FROM preferences');
+  expect(tasks?.[0]?.values).toEqual([
+    'libraryAuthor',
+    'librarySeries',
+    'primary',
+    'readerBookmarks:primary:',
+    'readerBookmarks:primary:',
+    'readerAnnotations:primary:',
+    'readerAnnotations:primary:',
+    'readerHistory:primary:',
+    'readerHistory:primary:',
+  ]);
+  expect(tasks?.[1]).toEqual({
+    statement: 'DELETE FROM server_config WHERE id=?',
+    values: ['primary'],
+  });
 });

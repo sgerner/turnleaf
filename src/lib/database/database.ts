@@ -1,4 +1,5 @@
 import { Capacitor } from '@capacitor/core';
+import { Directory, Filesystem } from '@capacitor/filesystem';
 import {
   CapacitorSQLite,
   SQLiteConnection,
@@ -6,6 +7,7 @@ import {
   type DBSQLiteValues,
   type SQLiteDBConnection,
 } from '@capacitor-community/sqlite';
+import { deleteAndroidDatabaseFiles } from '../native/database-reset';
 import { toKavitaPageNumber } from '../sync/conflict';
 import type { KavitaProgress } from '../kavita/types';
 import { clearBootThemeCache, mirrorBootThemePreferences } from '../themes/themes';
@@ -235,6 +237,40 @@ async function openNativeDatabase(): Promise<SQLiteDBConnection> {
   return db;
 }
 
+const SQLITE_SIDECAR_SUFFIXES = ['', '-wal', '-shm', '-journal'] as const;
+const SERVER_SCOPED_PREFERENCE_KEYS = ['libraryAuthor', 'librarySeries'] as const;
+
+function isMissingDatabaseFileError(error: unknown): boolean {
+  if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return /does not exist|no such file/i.test(message);
+}
+
+async function unlinkNativeDatabaseFiles(database: string): Promise<void> {
+  if (Capacitor.getPlatform?.() === 'android') {
+    await deleteAndroidDatabaseFiles(database);
+    return;
+  }
+
+  const baseFileName = `${database}SQLite.db`;
+  for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
+    const path = `${baseFileName}${suffix}`;
+    try {
+      await Filesystem.deleteFile({ path, directory: Directory.Data });
+    } catch (error) {
+      if (!isMissingDatabaseFileError(error)) throw error;
+    }
+  }
+}
+
+function serverScopedPreferencePrefixes(serverId: string): [string, string, string] {
+  return [
+    `readerBookmarks:${serverId}:`,
+    `readerAnnotations:${serverId}:`,
+    `readerHistory:${serverId}:`,
+  ];
+}
+
 export async function resetLocalDatabase(): Promise<void> {
   if (!Capacitor.isNativePlatform()) {
     writeBrowserState(createBrowserState());
@@ -242,17 +278,29 @@ export async function resetLocalDatabase(): Promise<void> {
     return;
   }
 
+  const pendingOpen = opening;
+  const activeConnection = connection;
+  connection = null;
+  opening = null;
+
   try {
-    if (connection) {
+    const openedConnection = pendingOpen ? await pendingOpen.catch(() => null) : null;
+    const handleToClose = activeConnection ?? openedConnection;
+    if (handleToClose) {
       try {
-        await connection.close();
+        await handleToClose.close();
       } catch {
         // Best effort only; a broken connection can still be removed.
       }
     }
-    connection = null;
-    opening = null;
-    await CapacitorSQLite.deleteDatabase({ database: 'turnleaf', readonly: false });
+    try {
+      await CapacitorSQLite.deleteDatabase({ database: 'turnleaf', readonly: false });
+    } catch {
+      await unlinkNativeDatabaseFiles('turnleaf');
+    }
+    await CapacitorSQLite.closeConnection?.({ database: 'turnleaf', readonly: false }).catch(
+      () => {},
+    );
     clearBootThemeCache();
   } catch (error) {
     throw new Error(`Could not reset local storage: ${String(error)}`, { cause: error });
@@ -301,18 +349,67 @@ export async function saveServer(config: ServerConfig): Promise<void> {
 }
 
 export async function removeServer(serverId: string): Promise<void> {
+  const [bookmarksPrefix, annotationsPrefix, historyPrefix] =
+    serverScopedPreferencePrefixes(serverId);
   if (!Capacitor.isNativePlatform()) {
     updateBrowserState((state) => {
-      if (state.serverConfig?.id !== serverId) return false;
+      if (state.serverConfig && state.serverConfig.id !== serverId) return false;
+      let changed = state.serverConfig !== null;
       state.serverConfig = null;
       state.books = [];
       state.readingState = {};
       state.syncQueue = {};
+      for (const key of SERVER_SCOPED_PREFERENCE_KEYS) {
+        if (key in state.preferences) {
+          delete state.preferences[key];
+          changed = true;
+        }
+      }
+      for (const key of Object.keys(state.preferences)) {
+        if (
+          key.startsWith(bookmarksPrefix) ||
+          key.startsWith(annotationsPrefix) ||
+          key.startsWith(historyPrefix)
+        ) {
+          delete state.preferences[key];
+          changed = true;
+        }
+      }
+      return changed;
     });
     return;
   }
   const db = await openDatabase();
-  await executeNativeRun(db, 'DELETE FROM server_config WHERE id=?', [serverId]);
+  await executeNativeTransaction(db, [
+    {
+      statement: `DELETE FROM preferences
+        WHERE (
+            key IN (?, ?)
+            AND (
+              EXISTS (SELECT 1 FROM server_config WHERE id = ?)
+              OR NOT EXISTS (SELECT 1 FROM server_config)
+            )
+          )
+          OR substr(key, 1, length(?)) = ?
+          OR substr(key, 1, length(?)) = ?
+          OR substr(key, 1, length(?)) = ?`,
+      values: [
+        SERVER_SCOPED_PREFERENCE_KEYS[0],
+        SERVER_SCOPED_PREFERENCE_KEYS[1],
+        serverId,
+        bookmarksPrefix,
+        bookmarksPrefix,
+        annotationsPrefix,
+        annotationsPrefix,
+        historyPrefix,
+        historyPrefix,
+      ],
+    },
+    {
+      statement: 'DELETE FROM server_config WHERE id=?',
+      values: [serverId],
+    },
+  ]);
 }
 
 export async function getServer(): Promise<ServerConfig | null> {

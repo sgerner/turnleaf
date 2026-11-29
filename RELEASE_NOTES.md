@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: repair local SQLite reset and purge server-scoped state
 - chore(release): v0.4.0
 
 ## 0.4.0
