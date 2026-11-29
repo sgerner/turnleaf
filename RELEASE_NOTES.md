@@ -3,6 +3,7 @@
 ## Unreleased
 
 - perf(reader): index chapter links and sync visible columns incrementally
+- refactor: consolidate reader preference and bookmark helpers
 - chore(release): v0.4.0
 
 ## 0.4.0
