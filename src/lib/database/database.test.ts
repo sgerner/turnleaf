@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 
 import { expect, it, vi } from 'vitest';
-import type { capSQLiteChanges, capTask } from '@capacitor-community/sqlite';
+import type { capSQLiteChanges, capSQLiteSet } from '@capacitor-community/sqlite';
 import {
   acceptRemoteProgress,
   confirmSync,
+  getBookById,
   getBooks,
   getPendingSync,
   getPreferences,
@@ -94,10 +95,11 @@ const refreshedBook: BookRecord = {
 
 function createDatabase(initialRows: BookRecord[], failAt?: number) {
   let rows = structuredClone(initialRows);
-  const executeTransaction = vi.fn(async (tasks: capTask[]): Promise<capSQLiteChanges> => {
+  const executeSet = vi.fn(async (tasks: capSQLiteSet[]): Promise<capSQLiteChanges> => {
     const before = structuredClone(rows);
     try {
       tasks.forEach((task, index) => {
+        if (!Array.isArray(task.values)) throw new Error('missing values array');
         if (index === failAt) throw new Error('metadata write failed');
         const values = task.values as unknown[];
         const existing = rows.find((row) => row.id === values[0]);
@@ -142,8 +144,8 @@ function createDatabase(initialRows: BookRecord[], failAt?: number) {
   });
 
   return {
-    db: { executeTransaction },
-    executeTransaction,
+    db: { executeSet },
+    executeSet,
     rows: () => rows,
   };
 }
@@ -158,8 +160,8 @@ it('commits metadata while preserving downloaded file state on existing books', 
     '2026-09-07T00:00:00.000Z',
   );
 
-  expect(database.executeTransaction).toHaveBeenCalledOnce();
-  const tasks = database.executeTransaction.mock.calls[0]?.[0] ?? [];
+  expect(database.executeSet).toHaveBeenCalledOnce();
+  const tasks = database.executeSet.mock.calls[0]?.[0] ?? [];
   expect(tasks).toHaveLength(2);
   expect(tasks[0]?.statement).not.toContain('download_path=excluded');
   expect(tasks[0]?.statement).not.toContain('server_id=excluded');
@@ -196,8 +198,36 @@ it('skips the native transaction when there is no metadata to refresh', async ()
 
   await replaceBooksInTransaction(database.db, 'server', []);
 
-  expect(database.executeTransaction).not.toHaveBeenCalled();
+  expect(database.executeSet).not.toHaveBeenCalled();
   expect(database.rows()).toEqual([]);
+});
+
+it('looks up single books by id in browser storage with optional description omission', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+  storage.setItem(
+    BROWSER_STORAGE_KEY,
+    JSON.stringify({
+      serverConfig: null,
+      books: [existingBook],
+      readingState: {},
+      syncQueue: {},
+      preferences: {},
+    }),
+  );
+
+  await expect(getBookById(existingBook.id)).resolves.toMatchObject({
+    id: existingBook.id,
+    descriptionHtml: existingBook.descriptionHtml,
+  });
+  await expect(getBookById(existingBook.id, { includeDescription: false })).resolves.toMatchObject({
+    id: existingBook.id,
+    descriptionHtml: null,
+  });
+  await expect(getBookById('missing-book')).resolves.toBeNull();
 });
 
 it('preserves browser progress when a remote snapshot omits it and applies a known zero', async () => {
