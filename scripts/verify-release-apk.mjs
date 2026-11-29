@@ -33,7 +33,7 @@ export const EXPECTED_PACKAGE_NAME = 'app.turnleaf.reader';
 const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/i;
 const COLON_SHA256_PATTERN = /^[0-9a-f]{2}(?::[0-9a-f]{2}){31}$/i;
 const SIGNER_CERT_SHA256_LINE_PATTERN =
-  /^\s*Signer(?:\s+#\d+)?(?:\s+\([^)]*\))?\s+certificate\s+SHA-256\s+digest:\s*(\S+)\s*$/i;
+  /^\s*(?:V\d+(?:\.\d+)?(?:\s+Hybrid\s+[A-Za-z0-9_-]+)?\s+)?Signer(?:\s+#\d+)?:?(?:\s+\((?:[^()]|\([^()]*\))*\))?\s+certificate\s+SHA-256\s+digest:\s*(\S+)\s*$/i;
 const RELEASE_VERSION_NAME_PATTERN =
   /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 const LINUX_RUNNER_SDK_PATH = '/usr/local/lib/android/sdk';

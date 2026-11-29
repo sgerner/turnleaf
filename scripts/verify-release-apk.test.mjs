@@ -338,6 +338,25 @@ describe('Android release APK verification', () => {
     );
 
     expect(verifyApkCertificates(VALID_APKSIGNER_STDOUT)).toBe(EXPECTED_RELEASE_CERT_SHA256);
+    expect(
+      verifyApkCertificates(
+        [
+          'V2 Signer: certificate DN: CN=Turnleaf Release',
+          `V2 Signer: certificate SHA-256 digest: ${EXPECTED_RELEASE_CERT_SHA256}`,
+          'Source Stamp Signer: certificate SHA-256 digest: ' + 'b'.repeat(64),
+        ].join('\n'),
+      ),
+    ).toBe(EXPECTED_RELEASE_CERT_SHA256);
+    expect(
+      verifyApkCertificates(
+        `V3.0 Signer: certificate SHA-256 digest: ${EXPECTED_RELEASE_CERT_SHA256}`,
+      ),
+    ).toBe(EXPECTED_RELEASE_CERT_SHA256);
+    expect(
+      verifyApkCertificates(
+        `Signer (minSdkVersion=33 (dev release=true), maxSdkVersion=2147483647) certificate SHA-256 digest: ${EXPECTED_RELEASE_CERT_SHA256}`,
+      ),
+    ).toBe(EXPECTED_RELEASE_CERT_SHA256);
 
     const wrongCertDigest = 'a'.repeat(64);
     const wrongCertStdout = `Signer #1 certificate SHA-256 digest: ${wrongCertDigest}`;
@@ -373,6 +392,36 @@ describe('Android release APK verification', () => {
     expect(() => verifyApkCertificates(multiSignerStdout, { allowAnyCert: true })).toThrow(
       'reported 2 signers for APK; expected exactly one signer',
     );
+
+    const v37MultiSignerStdout = [
+      `V2 Signer #1: certificate SHA-256 digest: ${EXPECTED_RELEASE_CERT_SHA256}`,
+      `V2 Signer #2: certificate SHA-256 digest: ${wrongCertDigest}`,
+    ].join('\n');
+    expect(parseSignerCertDigests(v37MultiSignerStdout)).toEqual([
+      EXPECTED_RELEASE_CERT_SHA256,
+      wrongCertDigest,
+    ]);
+    expect(() => verifyApkCertificates(v37MultiSignerStdout)).toThrow(
+      'reported 2 signers for APK; expected exactly one signer',
+    );
+
+    const v31AndHybridStdout = [
+      `V3.1 Signer: (minSdkVersion=33 (dev release=true), maxSdkVersion=2147483647) certificate SHA-256 digest: ${EXPECTED_RELEASE_CERT_SHA256}`,
+      `V3.2 Hybrid PQC Signer: (minSdkVersion=37, maxSdkVersion=2147483647) certificate SHA-256 digest: ${wrongCertDigest}`,
+    ].join('\n');
+    expect(parseSignerCertDigests(v31AndHybridStdout)).toEqual([
+      EXPECTED_RELEASE_CERT_SHA256,
+      wrongCertDigest,
+    ]);
+
+    expect(() =>
+      verifyApkCertificates(
+        [
+          `Source Stamp Signer certificate SHA-256 digest: ${EXPECTED_RELEASE_CERT_SHA256}`,
+          `Source Stamp Signer: certificate SHA-256 digest: ${EXPECTED_RELEASE_CERT_SHA256}`,
+        ].join('\n'),
+      ),
+    ).toThrow('did not report a signer certificate SHA-256 digest');
     expect(() => verifyApkCertificates('Signer #1 certificate DN: CN=No Digest')).toThrow(
       'did not report a signer certificate SHA-256 digest',
     );
