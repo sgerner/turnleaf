@@ -6,6 +6,7 @@
   import { SvelteMap } from 'svelte/reactivity';
   import { fade, fly } from 'svelte/transition';
   import {
+    getBookById,
     getBooks,
     getReadingState,
     getPreferences,
@@ -129,7 +130,7 @@
         seriesId,
         signal,
         server.id,
-        await networkAvailable(),
+        networkAvailable,
         serverOrigin,
       );
     }
@@ -1489,14 +1490,16 @@
       let cleanupFailed = false;
       let failureText: string;
       if (downloadedPath) {
-        const savedBooks = await getBooks(server.id, { includeDescription: false }).catch(
-          () => null,
+        const lookup = await getBookById(book.id, { includeDescription: false }).then(
+          (savedBook) => ({ ok: true as const, savedBook }),
+          () => ({ ok: false as const, savedBook: null }),
         );
         const persistedBook =
-          savedBooks?.find((item) => item.id === book.id && item.downloadPath === downloadedPath) ??
-          null;
-        if (persistedBook && savedBooks) {
-          books = savedBooks;
+          lookup.ok && lookup.savedBook?.downloadPath === downloadedPath ? lookup.savedBook : null;
+        if (persistedBook) {
+          books = books.some((item) => item.id === persistedBook.id)
+            ? books.map((item) => (item.id === persistedBook.id ? persistedBook : item))
+            : [...books, persistedBook];
           const hadTrayFocus = Boolean(
             activeDownloadEntry === entry &&
             document.activeElement &&
@@ -1511,7 +1514,7 @@
           }
           return persistedBook;
         }
-        if (savedBooks) {
+        if (lookup.ok) {
           try {
             await deleteDownloadedEpub(downloadedPath);
             downloadedPath = null;
@@ -1735,7 +1738,12 @@
         document.activeElement.hasAttribute('data-continue-reading');
       await removeDownload(book.id);
       setMessage(t('library.msg.downloadedFileMissing'));
-      books = await getBooks(server.id, { includeDescription: false });
+      const refreshed = await getBookById(book.id, { includeDescription: false });
+      books = refreshed
+        ? books.some((item) => item.id === book.id)
+          ? books.map((item) => (item.id === book.id ? refreshed : item))
+          : [...books, refreshed]
+        : books.filter((item) => item.id !== book.id);
       if (hadContinueFocus) {
         focusCatalogTargetSynchronously(book.id);
         restoreCatalogFocusForBook(book.id);
@@ -1743,7 +1751,6 @@
       if (isCurrentlyOffline() || book.remoteAvailable === false || hasBlockingLibraryModal()) {
         return;
       }
-      const refreshed = books.find((item) => item.id === book.id) ?? null;
       if (refreshed) await open(refreshed, options);
       return;
     }
