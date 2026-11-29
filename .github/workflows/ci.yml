@@ -110,13 +110,26 @@ jobs:
           node-version: 22
           cache: npm
 
+      - name: Compute iOS Swift cache keys
+        id: ios-cache-keys
+        run: node scripts/ios-sync.mjs --cache-keys
+
       - name: Cache SwiftPM packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/turnleaf-spm
-          key: spm-${{ runner.os }}-${{ hashFiles('ios/App/CapApp-SPM/Package.swift', 'ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved', 'package-lock.json') }}
+          key: spm-${{ runner.os }}-${{ runner.arch }}-${{ steps.ios-cache-keys.outputs.spm_key }}
           restore-keys: |
-            spm-${{ runner.os }}-
+            spm-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Cache Xcode DerivedData intermediates
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ios/App/DerivedData/Build/Intermediates.noindex
+          key: ios-intermediates-${{ runner.os }}-${{ runner.arch }}-${{ steps.ios-cache-keys.outputs.xcode_key }}-${{ steps.ios-cache-keys.outputs.spm_key }}-${{ steps.ios-cache-keys.outputs.intermediates_key }}
+          restore-keys: |
+            ios-intermediates-${{ runner.os }}-${{ runner.arch }}-${{ steps.ios-cache-keys.outputs.xcode_key }}-${{ steps.ios-cache-keys.outputs.spm_key }}-
+            ios-intermediates-${{ runner.os }}-${{ runner.arch }}-${{ steps.ios-cache-keys.outputs.xcode_key }}-
 
       - name: Install dependencies
         run: npm ci
