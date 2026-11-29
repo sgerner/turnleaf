@@ -7,6 +7,7 @@ import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import type { capSQLiteChanges, capTask } from '@capacitor-community/sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import type * as DatabaseModule from '../database/database';
 import type * as ThemesModule from '../themes/themes';
 
 const validEpubBytes = new Uint8Array(readFileSync('dev/kavita/data/Books/lorem-ipsum.epub'));
@@ -26,6 +27,14 @@ const harness = vi.hoisted(() => {
   let deleteFileError: unknown = null;
   let statErrorForPath: string | null = null;
   let readFileErrorForPath: string | null = null;
+  let markDownloadedHook:
+    | ((
+        actual: (bookId: string, path: string, size: number) => Promise<void>,
+        bookId: string,
+        path: string,
+        size: number,
+      ) => Promise<void>)
+    | null = null;
   let httpHandler: (options: { url: string; method?: string }) => Promise<{
     status: number;
     headers: Record<string, string>;
@@ -162,6 +171,12 @@ const harness = vi.hoisted(() => {
     set readFileErrorForPath(value: string | null) {
       readFileErrorForPath = value;
     },
+    get markDownloadedHook() {
+      return markDownloadedHook;
+    },
+    set markDownloadedHook(value: typeof markDownloadedHook) {
+      markDownloadedHook = value;
+    },
     get httpHandler() {
       return httpHandler;
     },
@@ -178,6 +193,7 @@ const harness = vi.hoisted(() => {
       deleteFileError = null;
       statErrorForPath = null;
       readFileErrorForPath = null;
+      markDownloadedHook = null;
       vi.clearAllMocks();
     },
   };
@@ -349,6 +365,20 @@ vi.mock('../native/credentials', () => ({
   saveApiKey: harness.saveApiKeyMock,
   removeApiKey: harness.removeApiKeyMock,
 }));
+
+vi.mock('../database/database', async (importOriginal) => {
+  const actual = await importOriginal<typeof DatabaseModule>();
+  return {
+    ...actual,
+    markDownloaded: vi.fn(async (bookId: string, path: string, size: number) => {
+      if (harness.markDownloadedHook) {
+        await harness.markDownloadedHook(actual.markDownloaded, bookId, path, size);
+        return;
+      }
+      await actual.markDownloaded(bookId, path, size);
+    }),
+  };
+});
 
 vi.mock('../themes/themes', async (importOriginal) => {
   const actual = await importOriginal<typeof ThemesModule>();
@@ -571,6 +601,7 @@ function ensureElementAnimate(): void {
 beforeEach(async () => {
   await resetLocalDatabase().catch(() => {});
   harness.resetAll();
+  vi.mocked(FileTransfer.downloadFile).mockReset();
   ensureElementAnimate();
   vi.stubGlobal('Blob', NodeBlob);
   Object.defineProperty(window.navigator, 'onLine', {
@@ -826,6 +857,166 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       expect(target.textContent).toContain('0.0 MB');
       expect(harness.files.size).toBe(0);
       expect(findButton(target, 'Remove all downloaded books')?.disabled).toBe(true);
+    } finally {
+      confirmSpy.mockRestore();
+    }
+  });
+
+  it('clears newly adopted SQLite downloadPath rows when Remove all downloaded books races with a deferred markDownloaded()', async () => {
+    const existingBook = createCatalogBook(1, 'The Left Hand of Darkness');
+    const adoptedBook = createCatalogBook(2, 'The Lathe of Heaven');
+    const existingPath = `books/${existingBook.id.replaceAll(':', '-')}.epub`;
+    const adoptedPath = `books/${adoptedBook.id.replaceAll(':', '-')}.epub`;
+
+    harness.files.set(existingPath, validEpubBytes);
+    await saveServer(server);
+    await reconcileBooks(server.id, [existingBook, adoptedBook]);
+    await markDownloaded(existingBook.id, existingPath, validEpubBytes.byteLength);
+    installCatalogHttp([existingBook, adoptedBook]);
+
+    const { target } = await mountLibrary();
+    const refreshBtn = target.querySelector<HTMLButtonElement>(
+      'button[aria-label="Refresh library"]',
+    );
+    await vi.waitFor(() => {
+      expect(refreshBtn?.disabled).toBe(false);
+    });
+
+    const enteredMarkDownloaded = deferred<void>();
+    const releaseMarkDownloaded = deferred<void>();
+    harness.files.set(adoptedPath, validEpubBytes);
+    harness.markDownloadedHook = async (actual, bookId, path, size) => {
+      enteredMarkDownloaded.resolve();
+      await releaseMarkDownloaded.promise;
+      await actual(bookId, path, size);
+    };
+
+    refreshBtn?.click();
+    await enteredMarkDownloaded.promise;
+
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      openSettings(target);
+      const removeAllBtn = findButton(target, 'Remove all downloaded books');
+      expect(removeAllBtn?.disabled).toBe(false);
+
+      removeAllBtn?.click();
+      flushSync();
+      expect(confirmSpy).toHaveBeenCalledOnce();
+
+      // Cleanup must wait for the in-flight reconciliation + deferred markDownloaded() before clearing books/.
+      expect(Filesystem.rmdir).not.toHaveBeenCalled();
+
+      releaseMarkDownloaded.resolve();
+
+      await vi.waitFor(() => {
+        expect(Filesystem.rmdir).toHaveBeenCalledWith({
+          path: 'books',
+          directory: 'DATA',
+          recursive: true,
+        });
+        expect(target.querySelector('button[aria-label="Close settings"]')).toBeNull();
+      });
+
+      expect([...harness.files.keys()].filter((key) => key.startsWith('books/'))).toEqual([]);
+      const persistedRows = await getBooks(server.id);
+      expect(persistedRows).toHaveLength(2);
+      for (const row of persistedRows) {
+        expect(row).toMatchObject({
+          downloadPath: null,
+          downloadStatus: 'none',
+          fileSize: null,
+        });
+      }
+
+      await vi.waitFor(() => {
+        expect(refreshBtn?.disabled).toBe(false);
+      });
+      expect(
+        target.querySelector('button[aria-label*="downloaded for offline reading"]'),
+      ).toBeNull();
+
+      openSettings(target);
+      expect(target.textContent).toContain('0.0 MB');
+      expect(findButton(target, 'Remove all downloaded books')?.disabled).toBe(true);
+    } finally {
+      confirmSpy.mockRestore();
+    }
+  });
+
+  it('preserves a newly adopted file and SQLite row when deletion fails after deferred markDownloaded(), then cleans up on retry', async () => {
+    const adoptedBook = createCatalogBook(1, 'The Word for World Is Forest');
+    const adoptedPath = `books/${adoptedBook.id.replaceAll(':', '-')}.epub`;
+
+    await saveServer(server);
+    await reconcileBooks(server.id, [adoptedBook]);
+    installCatalogHttp([adoptedBook]);
+
+    const { target } = await mountLibrary();
+    const refreshBtn = target.querySelector<HTMLButtonElement>(
+      'button[aria-label="Refresh library"]',
+    );
+    await vi.waitFor(() => {
+      expect(refreshBtn?.disabled).toBe(false);
+    });
+
+    const enteredMarkDownloaded = deferred<void>();
+    const releaseMarkDownloaded = deferred<void>();
+    harness.files.set(adoptedPath, validEpubBytes);
+    harness.markDownloadedHook = async (actual, bookId, path, size) => {
+      enteredMarkDownloaded.resolve();
+      await releaseMarkDownloaded.promise;
+      await actual(bookId, path, size);
+    };
+
+    refreshBtn?.click();
+    await enteredMarkDownloaded.promise;
+
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      harness.deleteFileError = new Error('Storage locked');
+      openSettings(target);
+      findButton(target, 'Remove all downloaded books')?.click();
+      flushSync();
+
+      releaseMarkDownloaded.resolve();
+
+      await vi.waitFor(() => {
+        expect(target.querySelector('button[aria-label="Close settings"]')).toBeNull();
+      });
+
+      // Because per-file removal failed, clearDownloadedBooks() must not wipe books/, and both disk + SQLite stay intact.
+      expect(Filesystem.rmdir).not.toHaveBeenCalled();
+      expect(harness.files.has(adoptedPath)).toBe(true);
+      expect(await getBooks(server.id)).toEqual([
+        expect.objectContaining({
+          id: adoptedBook.id,
+          downloadPath: adoptedPath,
+          downloadStatus: 'available',
+          fileSize: validEpubBytes.byteLength,
+        }),
+      ]);
+
+      // Retry after storage lock clears: removes both the file and the SQLite downloadPath row.
+      harness.markDownloadedHook = null;
+      harness.deleteFileError = null;
+      openSettings(target);
+      findButton(target, 'Remove all downloaded books')?.click();
+      flushSync();
+
+      await vi.waitFor(() => {
+        expect(Filesystem.rmdir).toHaveBeenCalledOnce();
+        expect(target.querySelector('button[aria-label="Close settings"]')).toBeNull();
+      });
+      expect([...harness.files.keys()].filter((key) => key.startsWith('books/'))).toEqual([]);
+      expect(await getBooks(server.id)).toEqual([
+        expect.objectContaining({
+          id: adoptedBook.id,
+          downloadPath: null,
+          downloadStatus: 'none',
+          fileSize: null,
+        }),
+      ]);
     } finally {
       confirmSpy.mockRestore();
     }
