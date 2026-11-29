@@ -483,15 +483,20 @@
     if (restoreToolbarFocus) void tick().then(() => focusFirstElement(readerToolbar));
   }
 
-  function focusReaderTarget(panel: HTMLElement | null, target: string, id?: string): void {
-    void tick().then(() => {
-      const controls = panel?.querySelectorAll<HTMLElement>('[data-reader-focus]') ?? [];
-      const element = [...controls].find(
-        (control) =>
-          control.dataset.readerFocus === target &&
-          (id === undefined || control.dataset.readerFocusId === id),
+  function focusReaderTarget(
+    panel: HTMLElement | null | (() => HTMLElement | null),
+    target: string,
+    id?: string,
+  ): void {
+    focusModal(typeof panel === 'function' ? panel : () => panel, (container) => {
+      const controls = container.querySelectorAll<HTMLElement>('[data-reader-focus]');
+      return (
+        [...controls].find(
+          (control) =>
+            control.dataset.readerFocus === target &&
+            (id === undefined || control.dataset.readerFocusId === id),
+        ) ?? null
       );
-      (element ?? panel)?.focus();
     });
   }
 
@@ -679,7 +684,7 @@
     searchController = null;
     searching = false;
     if (focusAnnotationId) {
-      focusReaderTarget(annotationsPanel, 'annotation-editor', focusAnnotationId);
+      focusReaderTarget(() => annotationsPanel, 'annotation-editor', focusAnnotationId);
     } else {
       focusModal(() => annotationsPanel);
     }
@@ -699,11 +704,13 @@
     exportMessage = '';
     const opener = annotationsOpener;
     annotationsOpener = null;
-    void tick().then(() => {
-      if (opener?.isConnected && opener !== document.body) restoreFocus(opener);
-      else
-        readerToolbar?.querySelector<HTMLElement>('[aria-controls="reader-annotations"]')?.focus();
-    });
+    restoreModalFocus(
+      opener,
+      () =>
+        readerToolbar?.querySelector<HTMLElement>('[aria-controls="reader-annotations"]') ??
+        readerToolbar ??
+        topRevealButton,
+    );
     resumeChromeHide();
   }
 
@@ -1047,7 +1054,7 @@
   function startBookmarkEdit(bookmark: StoredReaderLocation): void {
     editingBookmarkId = bookmark.id;
     bookmarkDraft = bookmark.label;
-    focusReaderTarget(bookmarksPanel, 'bookmark-editor', bookmark.id);
+    focusReaderTarget(() => bookmarksPanel, 'bookmark-editor', bookmark.id);
   }
 
   async function saveBookmarkName(bookmark: StoredReaderLocation): Promise<void> {
@@ -1058,7 +1065,7 @@
       bookmarks = await getBookBookmarks(bookId);
       onStudyChanged?.();
     }
-    focusReaderTarget(bookmarksPanel, 'bookmark-rename', bookmark.id);
+    focusReaderTarget(() => bookmarksPanel, 'bookmark-rename', bookmark.id);
   }
 
   async function deleteBookmark(bookmark: StoredReaderLocation): Promise<void> {
@@ -1070,7 +1077,11 @@
     if (bookmarks.length < MAX_BOOKMARKS) bookmarkLimitMessage = '';
     onStudyChanged?.();
     const next = bookmarks[Math.min(Math.max(index, 0), bookmarks.length - 1)];
-    focusReaderTarget(bookmarksPanel, next ? 'bookmark-location' : 'bookmark-current', next?.id);
+    focusReaderTarget(
+      () => bookmarksPanel,
+      next ? 'bookmark-location' : 'bookmark-current',
+      next?.id,
+    );
   }
 
   async function saveAnnotation(
@@ -1119,6 +1130,7 @@
     if (hadNote && annotationDrafts.has(saved.id)) {
       annotationDrafts.set(saved.id, saved.note);
     }
+    const unmountedSelection = annotationsVisible && selectedText !== null;
     annotationDraft = '';
     selectedText = null;
     annotationMessage = hadNote
@@ -1128,6 +1140,13 @@
     if (destroyed) return null;
     session?.updateHighlights(annotations);
     onStudyChanged?.();
+    if (unmountedSelection) {
+      focusReaderTarget(
+        () => annotationsPanel,
+        editingAnnotationId === saved.id ? 'annotation-editor' : 'annotation-edit',
+        saved.id,
+      );
+    }
     return saved;
   }
 
@@ -1164,7 +1183,7 @@
       annotations = await getBookAnnotations(bookId);
       onStudyChanged?.();
     }
-    focusReaderTarget(annotationsPanel, 'annotation-edit', annotation.id);
+    focusReaderTarget(() => annotationsPanel, 'annotation-edit', annotation.id);
   }
 
   function startAnnotationEdit(annotation: StoredAnnotation): void {
@@ -1172,13 +1191,13 @@
     if (!annotationDrafts.has(annotation.id)) {
       annotationDrafts.set(annotation.id, annotation.note);
     }
-    focusReaderTarget(annotationsPanel, 'annotation-editor', annotation.id);
+    focusReaderTarget(() => annotationsPanel, 'annotation-editor', annotation.id);
   }
 
   function cancelAnnotationEdit(annotation: StoredAnnotation): void {
     annotationDrafts.delete(annotation.id);
     editingAnnotationId = null;
-    focusReaderTarget(annotationsPanel, 'annotation-edit', annotation.id);
+    focusReaderTarget(() => annotationsPanel, 'annotation-edit', annotation.id);
   }
 
   async function deleteAnnotation(annotation: StoredAnnotation): Promise<void> {
@@ -1192,7 +1211,11 @@
     session?.updateHighlights(annotations);
     onStudyChanged?.();
     const next = annotations[Math.min(Math.max(index, 0), annotations.length - 1)];
-    focusReaderTarget(annotationsPanel, next ? 'annotation-edit' : 'annotations-heading', next?.id);
+    focusReaderTarget(
+      () => annotationsPanel,
+      next ? 'annotation-edit' : 'annotations-heading',
+      next?.id,
+    );
   }
 
   async function copySelection(): Promise<void> {
@@ -1508,6 +1531,19 @@
     }
   }
 
+  function activeReaderModal(): { panel: HTMLElement | null; close: () => void } | null {
+    if (error) return { panel: errorPanel, close: handleErrorDialogClose };
+    if (pendingSyncLocation) {
+      return { panel: syncConfirmationPanel, close: () => closeSyncConfirmation() };
+    }
+    if (settingsVisible) return { panel: settingsPanel, close: closeSettings };
+    if (tocVisible) return { panel: tocPanel, close: closeToc };
+    if (bookmarksVisible) return { panel: bookmarksPanel, close: closeBookmarks };
+    if (annotationsVisible) return { panel: annotationsPanel, close: closeAnnotations };
+    if (searchVisible) return { panel: searchPanel, close: closeSearch };
+    return null;
+  }
+
   function handleKeyboardNavigation(event: KeyboardEvent): void {
     if (destroyed || event.defaultPrevented) return;
     if (
@@ -1533,6 +1569,19 @@
       else if (annotationsVisible) closeAnnotations();
       else if (searchVisible) closeSearch();
       showControls();
+      return;
+    }
+    if (
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      event.key === 'Tab' &&
+      hasOpenReaderPanel()
+    ) {
+      const modal = activeReaderModal();
+      if (modal?.panel && !modal.panel.contains(document.activeElement)) {
+        trapModalKeydown(event, modal.panel, modal.close);
+      }
       return;
     }
     const action = resolveReaderKeyboardAction(event, {
@@ -1617,11 +1666,15 @@
   });
 </script>
 
-<main class="reader-shell" data-mode={appearance.mode} aria-describedby="reader-keyboard-help">
-  <h1 class="sr-only">{title}</h1>
+<main
+  class="reader-shell"
+  data-mode={appearance.mode}
+  aria-describedby={hasOpenReaderPanel() ? undefined : 'reader-keyboard-help'}
+>
+  <h1 class="sr-only" inert={hasOpenReaderPanel()}>{title}</h1>
   <div class="reader-viewport" bind:this={viewport} inert={hasOpenReaderPanel()}></div>
 
-  <p class="sr-only" role="status">{selectionMessage}</p>
+  <p class="sr-only" role="status" inert={hasOpenReaderPanel()}>{selectionMessage}</p>
   {#if selectedText && !hasOpenReaderPanel()}
     <div
       bind:this={selectedTextGroup}
@@ -1656,7 +1709,7 @@
     </div>
   {/if}
 
-  <p class="sr-only" aria-live="polite" aria-atomic="true">
+  <p class="sr-only" aria-live="polite" aria-atomic="true" inert={hasOpenReaderPanel()}>
     {#if location}
       {t('reader.liveLocation', {
         section: activeSectionLabel,
@@ -1667,7 +1720,7 @@
     {/if}
   </p>
 
-  <p id="reader-keyboard-help" class="sr-only">
+  <p id="reader-keyboard-help" class="sr-only" inert={hasOpenReaderPanel()}>
     {t('reader.keyboardHelp')}
   </p>
 
@@ -1712,6 +1765,7 @@
     <p
       class="absolute inset-x-4 bottom-[max(3rem,env(safe-area-inset-bottom))] z-30 mx-auto w-fit rounded-md preset-filled-surface-50-950 px-3 py-2 text-sm shadow"
       role="status"
+      inert={hasOpenReaderPanel()}
     >
       {readerSyncMessage}
     </p>
@@ -1721,6 +1775,7 @@
     <div
       class="reader-progress"
       role="progressbar"
+      inert={hasOpenReaderPanel()}
       aria-label={t('reader.bookProgressAriaLabel')}
       aria-valuemin="0"
       aria-valuemax="100"
@@ -1887,11 +1942,10 @@
       </header>
 
       {#if settingsVisible || tocVisible || bookmarksVisible || annotationsVisible || searchVisible}
-        <button
+        <div
           class="reader-panel-backdrop"
-          type="button"
-          tabindex="-1"
-          aria-label={t('reader.closePanelAriaLabel')}
+          role="presentation"
+          aria-hidden="true"
           onclick={() =>
             settingsVisible
               ? closeSettings()
@@ -1902,7 +1956,7 @@
                   : annotationsVisible
                     ? closeAnnotations()
                     : closeSearch()}
-        ></button>
+        ></div>
       {/if}
 
       {#snippet readerPanelHeader(
@@ -2528,6 +2582,7 @@
                     selectedText = null;
                     annotationDraft = '';
                     annotationLimitMessage = '';
+                    focusReaderTarget(() => annotationsPanel, 'passage-select');
                   }}
                 >
                   {t('common.cancel')}
@@ -2549,6 +2604,7 @@
                 <select
                   class="select"
                   aria-label={t('reader.annotations.passageOnPage')}
+                  data-reader-focus="passage-select"
                   value={String(selectedPassageIndex)}
                   onchange={(event) => {
                     selectedPassageIndex = Number(event.currentTarget.value);
@@ -2739,6 +2795,7 @@
     <div
       class="fixed inset-0 z-40 grid place-items-center bg-black/55 p-4"
       role="presentation"
+      inert={Boolean(error)}
       transition:fade={{ duration: 120 }}
       onclick={(event) => event.target === event.currentTarget && closeSyncConfirmation()}
     >
