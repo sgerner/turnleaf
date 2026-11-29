@@ -106,6 +106,47 @@ const PASSAGE_BLOCK_SELECTOR = 'p, li, blockquote, pre, h1, h2, h3, h4, h5, h6, 
 const FOCUSABLE_LINK_SELECTOR = 'a[href], area[href]';
 const SAVED_TABINDEX_ATTR = 'data-turnleaf-tabindex';
 const VIEWPORT_RECT_EPSILON = 0.5;
+const MAX_LINK_BUCKET_SPAN = 256;
+
+interface ViewportMetrics {
+  viewportWidth: number;
+  viewportHeight: number;
+  frameWidth: number;
+  frameHeight: number;
+  frameOffsetLeft: number;
+  frameOffsetTop: number;
+  scrollLeft: number;
+  scrollTop: number;
+}
+
+interface IndexedLink {
+  link: HTMLElement;
+  rects: DOMRect[];
+}
+
+interface ContentLinkState {
+  links: HTMLElement[];
+  visibleLinks: Set<HTMLElement>;
+  buckets: Map<number, IndexedLink[]>;
+  wideLinks: IndexedLink[];
+  bucketWidth: number;
+  indexed: boolean;
+  indexedLayoutGeneration: number;
+  indexedFrameWidth: number;
+  indexedFrameHeight: number;
+  indexedViewportWidth: number;
+  indexedViewportHeight: number;
+  hasSynced: boolean;
+  syncedLayoutGeneration: number;
+  syncedFrameWidth: number;
+  syncedFrameHeight: number;
+  syncedViewportWidth: number;
+  syncedViewportHeight: number;
+  syncedFrameOffsetLeft: number;
+  syncedFrameOffsetTop: number;
+  syncedScrollLeft: number;
+  syncedScrollTop: number;
+}
 
 function normalizePassageText(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
@@ -398,8 +439,11 @@ export class ReaderSession {
   private renderedListener: (() => void) | null = null;
   private resizedListener: (() => void) | null = null;
   private unloadedHookRegistered = false;
+  private layoutGeneration = 0;
   private readonly trackedContents = new Set<Contents>();
+  private readonly hardeningContents = new Set<Contents>();
   private readonly contentCleanups = new Map<Contents, Array<() => void>>();
+  private readonly contentLinkStates = new Map<Contents, ContentLinkState>();
   private highlightCfis = new Set<string>();
   private onLocation:
     | ((
@@ -574,6 +618,7 @@ export class ReaderSession {
       this.syncVisibleColumnLinks();
     };
     this.resizedListener = () => {
+      this.layoutGeneration += 1;
       const container = this.bindEpubContainer();
       if (container) this.lockedScrollLeft = container.scrollLeft;
       this.syncVisibleColumnLinks();
@@ -772,21 +817,7 @@ export class ReaderSession {
   syncVisibleColumnLinks(): void {
     if (!this.rendition) return;
     for (const contents of this.getActiveContents()) {
-      const doc = contents.document;
-      if (!doc) continue;
-      const metrics = this.getViewportMetrics(contents);
-      if (!metrics) continue;
-      const links = doc.querySelectorAll<HTMLElement>(FOCUSABLE_LINK_SELECTOR);
-      for (const link of links) {
-        if (this.isElementVisibleInViewport(link, contents, metrics)) {
-          this.restoreSavedTabIndex(link);
-        } else {
-          if (!link.hasAttribute(SAVED_TABINDEX_ATTR)) {
-            link.setAttribute(SAVED_TABINDEX_ATTR, link.getAttribute('tabindex') ?? '');
-          }
-          link.setAttribute('tabindex', '-1');
-        }
-      }
+      this.syncContentsVisibleColumnLinks(contents);
     }
   }
 
@@ -918,6 +949,7 @@ export class ReaderSession {
     });
     rendition.themes.select('turnleaf');
     if (!layoutChanged) return;
+    this.layoutGeneration += 1;
     this.syncVisibleColumnLinks();
     const cfi = this.current?.start.cfi ?? rendition.location?.start.cfi ?? null;
     if (!cfi) return;
@@ -930,11 +962,16 @@ export class ReaderSession {
 
   destroy(): void {
     this.locationGeneration += 1;
-    for (const contents of [...this.trackedContents]) {
+    for (const contents of [
+      ...new Set([...this.trackedContents, ...this.contentLinkStates.keys()]),
+    ]) {
       this.cleanupContents(contents);
     }
     this.trackedContents.clear();
+    this.hardeningContents.clear();
     this.contentCleanups.clear();
+    this.contentLinkStates.clear();
+    this.layoutGeneration = 0;
     if (this.epubContainer) {
       this.epubContainer.removeEventListener('scroll', this.handleContainerScroll);
       this.epubContainer = null;
@@ -985,8 +1022,15 @@ export class ReaderSession {
   }
 
   private async prepareContents(contents: Contents): Promise<void> {
-    await this.harden(contents);
+    this.hardeningContents.add(contents);
+    try {
+      await this.harden(contents);
+    } finally {
+      this.hardeningContents.delete(contents);
+    }
+    if (!this.rendition) return;
     this.registerContentFocusAndLinks(contents);
+    this.syncContentsVisibleColumnLinks(contents);
     this.syncVisibleColumnLinks();
   }
 
@@ -1047,11 +1091,6 @@ export class ReaderSession {
     doc.addEventListener('focusin', handleFocusIn);
     this.addContentCleanup(contents, () => {
       doc.removeEventListener('focusin', handleFocusIn);
-      if (doc.querySelectorAll) {
-        for (const link of doc.querySelectorAll<HTMLElement>(`[${SAVED_TABINDEX_ATTR}]`)) {
-          this.restoreSavedTabIndex(link);
-        }
-      }
     });
   }
 
@@ -1061,7 +1100,24 @@ export class ReaderSession {
       for (const cleanup of cleanups) cleanup();
       this.contentCleanups.delete(contents);
     }
+    const linkState = this.contentLinkStates.get(contents);
+    if (linkState) {
+      for (const link of linkState.links) {
+        this.restoreSavedTabIndex(link);
+      }
+      this.contentLinkStates.delete(contents);
+    }
+    this.hardeningContents.delete(contents);
     this.trackedContents.delete(contents);
+  }
+
+  private disableOffscreenLink(element: HTMLElement): void {
+    if (!element.hasAttribute(SAVED_TABINDEX_ATTR)) {
+      element.setAttribute(SAVED_TABINDEX_ATTR, element.getAttribute('tabindex') ?? '');
+    }
+    if (element.getAttribute('tabindex') !== '-1') {
+      element.setAttribute('tabindex', '-1');
+    }
   }
 
   private restoreSavedTabIndex(element: HTMLElement): void {
@@ -1070,6 +1126,202 @@ export class ReaderSession {
     element.removeAttribute(SAVED_TABINDEX_ATTR);
     if (saved === '') element.removeAttribute('tabindex');
     else element.setAttribute('tabindex', saved);
+  }
+
+  private syncContentsVisibleColumnLinks(contents: Contents): void {
+    if (this.hardeningContents.has(contents)) return;
+    const doc = contents.document;
+    if (!doc || typeof doc.querySelectorAll !== 'function') return;
+    const metrics = this.getViewportMetrics(contents);
+    if (!metrics) return;
+
+    let state = this.contentLinkStates.get(contents);
+    if (
+      state?.hasSynced &&
+      state.syncedLayoutGeneration === this.layoutGeneration &&
+      state.syncedFrameWidth === metrics.frameWidth &&
+      state.syncedFrameHeight === metrics.frameHeight &&
+      state.syncedViewportWidth === metrics.viewportWidth &&
+      state.syncedViewportHeight === metrics.viewportHeight &&
+      state.syncedFrameOffsetLeft === metrics.frameOffsetLeft &&
+      state.syncedFrameOffsetTop === metrics.frameOffsetTop &&
+      state.syncedScrollLeft === metrics.scrollLeft &&
+      state.syncedScrollTop === metrics.scrollTop
+    ) {
+      return;
+    }
+
+    if (!state) {
+      const queried = doc.querySelectorAll<HTMLElement>(FOCUSABLE_LINK_SELECTOR);
+      const links: HTMLElement[] = [];
+      for (let i = 0; i < queried.length; i += 1) {
+        const link = queried[i];
+        if (link) links.push(link);
+      }
+      state = {
+        links,
+        visibleLinks: new Set(),
+        buckets: new Map(),
+        wideLinks: [],
+        bucketWidth: metrics.viewportWidth,
+        indexed: false,
+        indexedLayoutGeneration: -1,
+        indexedFrameWidth: -1,
+        indexedFrameHeight: -1,
+        indexedViewportWidth: -1,
+        indexedViewportHeight: -1,
+        hasSynced: false,
+        syncedLayoutGeneration: -1,
+        syncedFrameWidth: -1,
+        syncedFrameHeight: -1,
+        syncedViewportWidth: -1,
+        syncedViewportHeight: -1,
+        syncedFrameOffsetLeft: Number.NaN,
+        syncedFrameOffsetTop: Number.NaN,
+        syncedScrollLeft: Number.NaN,
+        syncedScrollTop: Number.NaN,
+      };
+      this.contentLinkStates.set(contents, state);
+    }
+
+    const needsReindex =
+      !state.indexed ||
+      state.indexedLayoutGeneration !== this.layoutGeneration ||
+      state.indexedFrameWidth !== metrics.frameWidth ||
+      state.indexedFrameHeight !== metrics.frameHeight ||
+      state.indexedViewportWidth !== metrics.viewportWidth ||
+      state.indexedViewportHeight !== metrics.viewportHeight;
+
+    if (needsReindex) {
+      const initialMeasurement = !state.indexed;
+      this.indexContentLinks(state, metrics, initialMeasurement);
+      if (initialMeasurement) {
+        this.recordSyncedLinkMetrics(state, metrics);
+        return;
+      }
+    }
+
+    const nextVisible = this.collectVisibleBucketLinks(state, metrics);
+    for (const link of state.visibleLinks) {
+      if (!nextVisible.has(link)) {
+        this.disableOffscreenLink(link);
+      }
+    }
+    for (const link of nextVisible) {
+      if (!state.visibleLinks.has(link)) {
+        this.restoreSavedTabIndex(link);
+      }
+    }
+    state.visibleLinks = nextVisible;
+    this.recordSyncedLinkMetrics(state, metrics);
+  }
+
+  private indexContentLinks(
+    state: ContentLinkState,
+    metrics: ViewportMetrics,
+    initialMeasurement: boolean,
+  ): void {
+    const bucketWidth = metrics.viewportWidth;
+    state.buckets.clear();
+    state.wideLinks.length = 0;
+    state.bucketWidth = bucketWidth;
+    if (initialMeasurement) state.visibleLinks.clear();
+
+    for (let i = 0; i < state.links.length; i += 1) {
+      const link = state.links[i]!;
+      const rects = this.getElementRects(link);
+      if (rects.length > 0) {
+        const entry: IndexedLink = { link, rects };
+        let placedWide = false;
+        for (let r = 0; r < rects.length; r += 1) {
+          const rect = rects[r]!;
+          if (!Number.isFinite(rect.left) || !Number.isFinite(rect.right)) continue;
+          const startBucket = Math.floor(rect.left / bucketWidth);
+          const endBucket =
+            rect.right > rect.left ? Math.ceil(rect.right / bucketWidth) - 1 : startBucket;
+          if (endBucket - startBucket > MAX_LINK_BUCKET_SPAN) {
+            if (!placedWide) {
+              state.wideLinks.push(entry);
+              placedWide = true;
+            }
+            continue;
+          }
+          for (let bucket = startBucket; bucket <= endBucket; bucket += 1) {
+            let bucketEntries = state.buckets.get(bucket);
+            if (!bucketEntries) {
+              bucketEntries = [entry];
+              state.buckets.set(bucket, bucketEntries);
+            } else if (bucketEntries[bucketEntries.length - 1] !== entry) {
+              bucketEntries.push(entry);
+            }
+          }
+        }
+      }
+
+      if (initialMeasurement) {
+        if (this.areRectsVisibleInViewport(rects, metrics)) {
+          state.visibleLinks.add(link);
+          this.restoreSavedTabIndex(link);
+        } else {
+          this.disableOffscreenLink(link);
+        }
+      }
+    }
+
+    state.indexed = true;
+    state.indexedLayoutGeneration = this.layoutGeneration;
+    state.indexedFrameWidth = metrics.frameWidth;
+    state.indexedFrameHeight = metrics.frameHeight;
+    state.indexedViewportWidth = metrics.viewportWidth;
+    state.indexedViewportHeight = metrics.viewportHeight;
+  }
+
+  private collectVisibleBucketLinks(
+    state: ContentLinkState,
+    metrics: ViewportMetrics,
+  ): Set<HTMLElement> {
+    const nextVisible = new Set<HTMLElement>();
+    const edgeA = -metrics.frameOffsetLeft + VIEWPORT_RECT_EPSILON;
+    const edgeB = -metrics.frameOffsetLeft + metrics.viewportWidth - VIEWPORT_RECT_EPSILON;
+    const minX = Math.min(edgeA, edgeB);
+    const maxX = Math.max(edgeA, edgeB);
+    const startBucket = Math.floor(minX / state.bucketWidth);
+    const endBucket = maxX > minX ? Math.ceil(maxX / state.bucketWidth) - 1 : startBucket;
+
+    for (let bucket = startBucket; bucket <= endBucket; bucket += 1) {
+      const entries = state.buckets.get(bucket);
+      if (!entries) continue;
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i]!;
+        if (nextVisible.has(entry.link)) continue;
+        if (this.areRectsVisibleInViewport(entry.rects, metrics)) {
+          nextVisible.add(entry.link);
+        }
+      }
+    }
+
+    for (let i = 0; i < state.wideLinks.length; i += 1) {
+      const entry = state.wideLinks[i]!;
+      if (nextVisible.has(entry.link)) continue;
+      if (this.areRectsVisibleInViewport(entry.rects, metrics)) {
+        nextVisible.add(entry.link);
+      }
+    }
+
+    return nextVisible;
+  }
+
+  private recordSyncedLinkMetrics(state: ContentLinkState, metrics: ViewportMetrics): void {
+    state.hasSynced = true;
+    state.syncedLayoutGeneration = this.layoutGeneration;
+    state.syncedFrameWidth = metrics.frameWidth;
+    state.syncedFrameHeight = metrics.frameHeight;
+    state.syncedViewportWidth = metrics.viewportWidth;
+    state.syncedViewportHeight = metrics.viewportHeight;
+    state.syncedFrameOffsetLeft = metrics.frameOffsetLeft;
+    state.syncedFrameOffsetTop = metrics.frameOffsetTop;
+    state.syncedScrollLeft = metrics.scrollLeft;
+    state.syncedScrollTop = metrics.scrollTop;
   }
 
   private cfiForElement(element: Element, contents: Contents): string | null {
@@ -1164,12 +1416,7 @@ export class ReaderSession {
     return combined;
   }
 
-  private getViewportMetrics(contents: Contents): {
-    viewportWidth: number;
-    viewportHeight: number;
-    frameOffsetLeft: number;
-    frameOffsetTop: number;
-  } | null {
+  private getViewportMetrics(contents: Contents): ViewportMetrics | null {
     const container = this.bindEpubContainer(contents) ?? this.viewportTarget;
     if (!container) return null;
     const viewportRect = container.getBoundingClientRect();
@@ -1179,17 +1426,37 @@ export class ReaderSession {
       viewportRect.height || container.clientHeight || this.viewportSize?.height || 0;
     if (viewportWidth <= 0) return null;
 
+    const scrollLeft =
+      (this.epubContainer ? this.epubContainer.scrollLeft : container.scrollLeft) || 0;
+    const scrollTop =
+      (this.epubContainer ? this.epubContainer.scrollTop : container.scrollTop) || 0;
     const frame = contents.window?.frameElement as HTMLElement | null | undefined;
     if (!frame || typeof frame.getBoundingClientRect !== 'function') {
       return {
         viewportWidth,
         viewportHeight,
-        frameOffsetLeft: this.epubContainer ? -this.epubContainer.scrollLeft : 0,
-        frameOffsetTop: this.epubContainer ? -this.epubContainer.scrollTop : 0,
+        frameWidth: contents.window?.innerWidth || 0,
+        frameHeight: contents.window?.innerHeight || 0,
+        frameOffsetLeft: this.epubContainer ? -this.epubContainer.scrollLeft || 0 : 0,
+        frameOffsetTop: this.epubContainer ? -this.epubContainer.scrollTop || 0 : 0,
+        scrollLeft,
+        scrollTop,
       };
     }
 
     const frameRect = frame.getBoundingClientRect();
+    const frameWidth =
+      frameRect.width ||
+      frame.clientWidth ||
+      frame.offsetWidth ||
+      Number.parseFloat(frame.style?.width ?? '') ||
+      0;
+    const frameHeight =
+      frameRect.height ||
+      frame.clientHeight ||
+      frame.offsetHeight ||
+      Number.parseFloat(frame.style?.height ?? '') ||
+      0;
     const rawLeft = frameRect.left - viewportRect.left;
     const rawTop = frameRect.top - viewportRect.top;
     const frameOffsetLeft =
@@ -1205,14 +1472,31 @@ export class ReaderSession {
         ? (frame.offsetTop || 0) - this.epubContainer.scrollTop
         : rawTop;
 
-    return { viewportWidth, viewportHeight, frameOffsetLeft, frameOffsetTop };
+    return {
+      viewportWidth,
+      viewportHeight,
+      frameWidth,
+      frameHeight,
+      frameOffsetLeft: frameOffsetLeft || 0,
+      frameOffsetTop: frameOffsetTop || 0,
+      scrollLeft,
+      scrollTop,
+    };
   }
 
   private getElementRects(element: Element): DOMRect[] {
-    const clientRects =
-      typeof element.getClientRects === 'function' ? Array.from(element.getClientRects()) : [];
-    const nonEmpty = clientRects.filter((rect) => rect.width > 0 || rect.height > 0);
-    if (nonEmpty.length > 0) return nonEmpty;
+    if (typeof element.getClientRects === 'function') {
+      const clientRects = element.getClientRects();
+      let nonEmpty: DOMRect[] | null = null;
+      for (let index = 0; index < clientRects.length; index += 1) {
+        const rect = clientRects[index];
+        if (rect && (rect.width > 0 || rect.height > 0)) {
+          if (nonEmpty === null) nonEmpty = [rect];
+          else nonEmpty.push(rect);
+        }
+      }
+      if (nonEmpty !== null) return nonEmpty;
+    }
     if (typeof element.getBoundingClientRect === 'function') {
       const bounding = element.getBoundingClientRect();
       if (bounding.width > 0 || bounding.height > 0) return [bounding];
@@ -1220,32 +1504,43 @@ export class ReaderSession {
     return [];
   }
 
-  private isElementVisibleInViewport(
-    element: Element,
-    contents: Contents,
-    precomputedMetrics?: {
-      viewportWidth: number;
-      viewportHeight: number;
-      frameOffsetLeft: number;
-      frameOffsetTop: number;
-    },
+  private areRectsVisibleInViewport(
+    rects: readonly DOMRect[],
+    metrics: Pick<
+      ViewportMetrics,
+      'viewportWidth' | 'viewportHeight' | 'frameOffsetLeft' | 'frameOffsetTop'
+    >,
   ): boolean {
-    const metrics = precomputedMetrics ?? this.getViewportMetrics(contents);
-    if (!metrics) return true;
-    const rects = this.getElementRects(element);
     if (rects.length === 0) return false;
     const { viewportWidth, viewportHeight, frameOffsetLeft, frameOffsetTop } = metrics;
-    return rects.some((rect) => {
+    for (let index = 0; index < rects.length; index += 1) {
+      const rect = rects[index]!;
       const left = frameOffsetLeft + rect.left;
       const right = frameOffsetLeft + rect.right;
       const horizontallyVisible =
         right > VIEWPORT_RECT_EPSILON && left < viewportWidth - VIEWPORT_RECT_EPSILON;
-      if (!horizontallyVisible) return false;
+      if (!horizontallyVisible) continue;
       if (viewportHeight <= 0) return true;
       const top = frameOffsetTop + rect.top;
       const bottom = frameOffsetTop + rect.bottom;
-      return bottom > VIEWPORT_RECT_EPSILON && top < viewportHeight - VIEWPORT_RECT_EPSILON;
-    });
+      if (bottom > VIEWPORT_RECT_EPSILON && top < viewportHeight - VIEWPORT_RECT_EPSILON) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private isElementVisibleInViewport(
+    element: Element,
+    contents: Contents,
+    precomputedMetrics?: Pick<
+      ViewportMetrics,
+      'viewportWidth' | 'viewportHeight' | 'frameOffsetLeft' | 'frameOffsetTop'
+    >,
+  ): boolean {
+    const metrics = precomputedMetrics ?? this.getViewportMetrics(contents);
+    if (!metrics) return true;
+    return this.areRectsVisibleInViewport(this.getElementRects(element), metrics);
   }
 
   private resolveSingleCfiRange(cfi: string, contents?: Contents): Range | null {
@@ -1320,6 +1615,7 @@ export class ReaderSession {
       if (!width || !height) return;
       if (this.viewportSize?.width === width && this.viewportSize.height === height) return;
       this.viewportSize = { width, height };
+      this.layoutGeneration += 1;
       this.displayOperationCount += 1;
       try {
         this.rendition.resize(width, height);

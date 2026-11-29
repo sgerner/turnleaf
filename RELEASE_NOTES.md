@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- perf(reader): index chapter links and sync visible columns incrementally
 - chore(release): v0.4.0
 
 ## 0.4.0
