@@ -6,6 +6,7 @@
   import { SvelteMap } from 'svelte/reactivity';
   import { fade, fly } from 'svelte/transition';
   import {
+    getBookById,
     getBooks,
     getReadingState,
     getPreferences,
@@ -155,7 +156,7 @@
         seriesId,
         signal,
         server.id,
-        await networkAvailable(),
+        networkAvailable,
         serverOrigin,
       );
     }
@@ -1288,21 +1289,23 @@
       let status: number | undefined;
       let cleanupFailed = false;
       if (downloadedPath) {
-        const savedBooks = await getBooks(server.id, { includeDescription: false }).catch(
-          () => null,
+        const lookup = await getBookById(book.id, { includeDescription: false }).then(
+          (savedBook) => ({ ok: true as const, savedBook }),
+          () => ({ ok: false as const, savedBook: null }),
         );
         const persistedBook =
-          savedBooks?.find((item) => item.id === book.id && item.downloadPath === downloadedPath) ??
-          null;
-        if (persistedBook && savedBooks) {
-          books = savedBooks;
+          lookup.ok && lookup.savedBook?.downloadPath === downloadedPath ? lookup.savedBook : null;
+        if (persistedBook) {
+          books = books.some((item) => item.id === persistedBook.id)
+            ? books.map((item) => (item.id === persistedBook.id ? persistedBook : item))
+            : [...books, persistedBook];
           message = {
             kind: 'descriptor',
             descriptor: { key: 'library.msg.bookReadyOffline', params: { title: book.title } },
           };
           return persistedBook;
         }
-        if (savedBooks) {
+        if (lookup.ok) {
           try {
             await deleteDownloadedEpub(downloadedPath);
             downloadedPath = null;
@@ -1495,8 +1498,12 @@
     if (!file) {
       await removeDownload(book.id);
       message = { kind: 'descriptor', descriptor: { key: 'library.msg.downloadedFileMissing' } };
-      books = await getBooks(server.id, { includeDescription: false });
-      const refreshed = books.find((item) => item.id === book.id) ?? null;
+      const refreshed = await getBookById(book.id, { includeDescription: false });
+      books = refreshed
+        ? books.some((item) => item.id === book.id)
+          ? books.map((item) => (item.id === book.id ? refreshed : item))
+          : [...books, refreshed]
+        : books.filter((item) => item.id !== book.id);
       if (refreshed) await open(refreshed, options);
       return;
     }
