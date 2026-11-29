@@ -76,7 +76,7 @@ To open Android Studio or Xcode, use `npm run android:open` or `npm run ios:open
 6. For Android behavior, record the device/emulator, OS version, commit, and manual results using [DEVICE_VALIDATION.md](DEVICE_VALIDATION.md); for iOS device checks, use [IOS_BUILD.md](IOS_BUILD.md).
 7. Describe the user-visible behavior, test commands, and any platform limitation in the PR body. The pull-request template includes the expected checks.
 
-GitHub Actions runs the web quality gates, iOS Capacitor sync and manifest checks on Linux, Android debug build, Android lint, Android emulator reading journey, and an unsigned iPhone Simulator build on `macos-latest`. The release workflow waits for the successful same-revision CI run, checks that master has not moved, and smoke-tests the signed APK before publishing. Manual releases run the debug APK, Android lint, and reading journey first. Dependency review and CodeQL (JavaScript/TypeScript, Java/Kotlin, and Swift) run separately.
+GitHub Actions runs the web quality gates, iOS Capacitor sync and manifest checks on Linux, Android debug build, Android lint, Android emulator reading journey, and an unsigned iPhone Simulator build on `macos-latest`. The release workflow triggers on SemVer tags (`vX.Y.Z`) or manual `workflow_dispatch`, verifies the tag matches `package.json`, and smoke-tests the signed APK before publishing. Dependency review and CodeQL (JavaScript/TypeScript, Java/Kotlin, and Swift) run separately.
 
 ## Translations
 
