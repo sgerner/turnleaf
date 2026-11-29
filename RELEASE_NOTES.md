@@ -4,6 +4,12 @@
 
 - Preload reader in parallel, trim bundles, and enable Android R8
 - fix: serialize native SQLite resets and guard clear/reset interleaving
+- chore(release): v0.4.0
+
+## 0.4.0
+
+- chore: switch Android releases to SemVer tags and add release:cut script
+- feat: add Spanish, French, Hindi, Portuguese, German, and Japanese locales
 - feat: add i18n support and Simplified Chinese (zh-Hans) localization
 - fix: refresh only after reconnecting from offline
 - fix: gate native requests on WebView connectivity
