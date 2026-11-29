@@ -1,7 +1,7 @@
 # Agent Notes
 
-- Run `npm run verify` locally before finishing changes so workflow SHA pin checks (`npm run workflow:check`), read-only static iOS/Android Capacitor manifest checks (`npm run cap:check`), the dependency audit, formatting check, zero-warning `npm run lint`, zero-warning `npm run check`, unit tests, and web build match `CONTRIBUTING.md` and CI.
-- Run `npm run lint` and `npm run check` locally when iterating on Svelte, TypeScript, or script changes; both fail on warnings.
+- Run `npm run verify` locally before committing so workflow SHA pin checks (`npm run workflow:check`), read-only static iOS/Android Capacitor manifest checks (`npm run cap:check`), the dependency audit, formatting check, zero-warning `npm run lint`, zero-warning `npm run check`, unit tests, and web build match `CONTRIBUTING.md`, `.github/workflows/ci.yml`, and `.github/workflows/android-release.yml`.
+- Run `npm run check` for type checks and `npm run lint` when iterating on Svelte, TypeScript, or script changes (both fail on warnings); import test helpers (`describe`, `it`, `expect`, `bench`, `vi`) explicitly from `vitest` because `tsconfig.app.json` sets `"types": []` and `test.globals` is disabled.
 - `RELEASE_NOTES.md` is the canonical release-notes source.
 - Keep the `## Unreleased` section current.
 - A local git hook amends each commit with a `RELEASE_NOTES.md` update from the commit subject when hooks are installed.
