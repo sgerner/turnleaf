@@ -87,6 +87,7 @@
     onRetryDownload,
     onMountChange,
     registerBackHandler,
+    registerFlushHandler,
   }: {
     bookUrl: string;
     bookId: string;
@@ -101,6 +102,7 @@
     onRetryDownload?: (() => Promise<void>) | undefined;
     onMountChange?: ((mounted: boolean) => void) | undefined;
     registerBackHandler?: (handler: () => boolean) => () => void;
+    registerFlushHandler?: (handler: () => void) => () => void;
   } = $props();
 
   let viewport: HTMLDivElement;
@@ -185,6 +187,7 @@
   let saveTimer: number | null = null;
   let resumeHandle: PluginListenerHandle | null = null;
   let removeBackHandler: (() => void) | null = null;
+  let removeFlushHandler: (() => void) | null = null;
   let syncingLatest = $state(false);
   let destroyed = false;
   let localNavigationDuringSession = false;
@@ -203,6 +206,7 @@
     previousDocumentTitle = document.title;
     document.title = `${title} · Turnleaf`;
     if (registerBackHandler) removeBackHandler = registerBackHandler(handleBackButton);
+    if (registerFlushHandler) removeFlushHandler = registerFlushHandler(flushPendingState);
     window.addEventListener('keydown', handleKeyboardNavigation);
     const preferences = await getPreferences([
       'appearance',
@@ -302,14 +306,23 @@
     await nativeFeatures?.restore();
   }
 
+  function flushPendingState(): void {
+    if (destroyed) return;
+    session?.flushPendingLocation?.();
+    flushPendingPreferences();
+  }
+
   async function listenForReaderResume(): Promise<void> {
-    if (!nativeFeatures || destroyed || resumeHandle) return;
+    if (destroyed || resumeHandle) return;
 
     try {
       const handle = await App.addListener('appStateChange', ({ isActive }) => {
         if (destroyed) return;
-        if (isActive) void syncLatestLocation(false);
-        else flushPendingPreferences();
+        if (isActive) {
+          if (nativeFeatures) void syncLatestLocation(false);
+        } else {
+          flushPendingState();
+        }
       });
       if (destroyed) {
         await handle.remove();
@@ -370,15 +383,18 @@
   }
 
   onDestroy(() => {
+    session?.flushPendingLocation?.();
+    flushPendingPreferences();
     destroyed = true;
     onMountChange?.(false);
     removeBackHandler?.();
     removeBackHandler = null;
+    removeFlushHandler?.();
+    removeFlushHandler = null;
     window.removeEventListener('keydown', handleKeyboardNavigation);
     document.title = previousDocumentTitle;
     if (hideTimer !== null) window.clearTimeout(hideTimer);
     if (tocVirtualizationFrame !== null) window.cancelAnimationFrame(tocVirtualizationFrame);
-    flushPendingPreferences();
     searchController?.abort();
     const handle = resumeHandle;
     resumeHandle = null;

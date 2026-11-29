@@ -29,6 +29,9 @@ const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
     themes: { register: vi.fn(), select: vi.fn() },
     annotations: { highlight: vi.fn(), remove: vi.fn() },
     display: vi.fn(async () => {}),
+    next: vi.fn(async () => {}),
+    prev: vi.fn(async () => {}),
+    currentLocation: vi.fn((): Location | undefined => undefined),
     getContents: vi.fn((): unknown[] => []),
     resize: vi.fn(),
     destroy: vi.fn(),
@@ -85,6 +88,7 @@ describe('ReaderSession', () => {
     mockBook.navigation.toc = [];
     mockBook.spine.sections = [...defaultSpineSections];
     mockRendition.location = undefined;
+    mockRendition.currentLocation.mockReturnValue(undefined);
   });
 
   afterEach(() => vi.unstubAllGlobals());
@@ -109,6 +113,138 @@ describe('ReaderSession', () => {
     session.destroy();
     expect(mockRendition.off).toHaveBeenCalledWith('keydown', onKeyboardNavigation);
     expect(mockBook.destroy).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    {
+      label: 'next',
+      targetCfi: 'epubcfi(/6/2!/4/4/1:0)',
+      act: (session: ReaderSession) => session.next(),
+      mockMethod: () => mockRendition.next,
+    },
+    {
+      label: 'previous',
+      targetCfi: 'epubcfi(/6/2!/4/2/1:0)',
+      act: (session: ReaderSession) => session.previous(),
+      mockMethod: () => mockRendition.prev,
+    },
+    {
+      label: 'display',
+      targetCfi: 'epubcfi(/6/4!/4/2/1:0)',
+      act: (session: ReaderSession) => session.display('second.xhtml'),
+      mockMethod: () => mockRendition.display,
+    },
+    {
+      label: 'displayCfi',
+      targetCfi: 'epubcfi(/6/4!/4/6/1:0)',
+      act: (session: ReaderSession) => session.displayCfi('epubcfi(/6/4!/4/6/1:0)'),
+      mockMethod: () => mockRendition.display,
+    },
+  ])(
+    'emits the target ReaderLocation synchronously during $label before destroy and suppresses duplicate frame events',
+    async ({ targetCfi, act, mockMethod }) => {
+      mockBook.spine.sections = [{ href: 'chapter.xhtml', index: 0 }];
+      const onLocation = vi.fn();
+      const session = new ReaderSession('book.epub');
+      const initial = location('epubcfi(/6/2!/4/1/1:0)');
+      const target = location(targetCfi);
+      let current = initial;
+      mockRendition.currentLocation.mockImplementation(() => current);
+
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        onLocation,
+        vi.fn(),
+      );
+      const relocated = getRenditionListener('relocated');
+      relocated(initial);
+      onLocation.mockClear();
+
+      mockMethod().mockImplementationOnce(async () => {
+        current = target;
+      });
+
+      await act(session);
+
+      expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          cfi: targetCfi,
+          href: 'chapter.xhtml',
+          spineIndex: 0,
+          pageIndex: 1,
+          pageCount: 10,
+        }),
+        'navigation',
+      );
+
+      // Deferred requestAnimationFrame firing for the settled location is suppressed
+      relocated(target);
+      expect(onLocation).toHaveBeenCalledOnce();
+
+      // Immediate teardown does not re-emit or lose the settled location
+      session.destroy();
+      expect(onLocation).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('harvests pending internal link jumps via flushPendingLocation and destroy when requestAnimationFrame has not fired', async () => {
+    mockBook.spine.sections = [{ href: 'chapter.xhtml', index: 0 }];
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    const source = location('epubcfi(/6/2!/4/2/1:0)');
+    const footnote = location('epubcfi(/6/2!/4/20/1:0)');
+    let current = source;
+    mockRendition.currentLocation.mockImplementation(() => current);
+
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+    const click = getRenditionListener('click');
+    const relocated = getRenditionListener('relocated');
+    const contents = {
+      window: { getSelection: () => ({ isCollapsed: true }) },
+    };
+
+    const footnoteLink = document.createElement('a');
+    footnoteLink.setAttribute('href', '#footnote-1');
+    click({ target: footnoteLink, clientX: 120 }, contents);
+    current = footnote;
+
+    session.flushPendingLocation();
+
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: 'epubcfi(/6/2!/4/20/1:0)' }),
+      'link',
+      { cfi: 'epubcfi(/6/2!/4/2/1:0)', href: 'chapter.xhtml' },
+    );
+
+    // Subsequent deferred frame event for the harvested link jump is suppressed
+    relocated(footnote);
+    expect(onLocation).toHaveBeenCalledOnce();
+
+    // A second link jump followed immediately by destroy() is also harvested once before teardown
+    onLocation.mockClear();
+    const secondFootnote = location('epubcfi(/6/2!/4/28/1:0)');
+    click({ target: footnoteLink, clientX: 120 }, contents);
+    current = secondFootnote;
+
+    session.destroy();
+
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: 'epubcfi(/6/2!/4/28/1:0)' }),
+      'link',
+      { cfi: 'epubcfi(/6/2!/4/20/1:0)', href: 'chapter.xhtml' },
+    );
   });
 
   it('ignores Shift+Arrow selection keys and open panels while clearing selection on Escape', () => {

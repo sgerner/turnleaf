@@ -111,6 +111,17 @@ function normalizePassageText(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
 }
 
+function isSameDisplayedLocation(a: Location | null, b: Location): boolean {
+  if (!a) return false;
+  return (
+    a.start.cfi === b.start.cfi &&
+    a.start.href === b.start.href &&
+    a.start.index === b.start.index &&
+    a.start.displayed?.page === b.start.displayed?.page &&
+    a.start.displayed?.total === b.start.displayed?.total
+  );
+}
+
 function mergeCfiRange(startCfi: string, endCfi?: string | null): string {
   if (!endCfi || startCfi === endCfi) return startCfi;
   if (
@@ -376,6 +387,7 @@ export class ReaderSession {
   private contentClick: ((event: MouseEvent, contents: Contents) => void) | null = null;
   private keyboardNavigation: ((event: KeyboardEvent) => void) | null = null;
   private current: Location | null = null;
+  private settledLocation: Location | null = null;
   private spine: {
     sections: SpineSection[];
     indexes: Map<string, number>;
@@ -401,6 +413,7 @@ export class ReaderSession {
   private readonly trackedContents = new Set<Contents>();
   private readonly contentCleanups = new Map<Contents, Array<() => void>>();
   private highlightCfis = new Set<string>();
+  private onSelection: ((selection: ReaderSelection | null) => void) | null = null;
   private onLocation:
     | ((
         location: ReaderLocation,
@@ -542,30 +555,20 @@ export class ReaderSession {
         });
       });
     }
+    this.onSelection = onSelection ?? null;
     this.onLocation = onLocation;
     this.relocated = (location) => {
-      const startCfi = this.userNavigationStartCfi ?? this.current?.start.cfi ?? null;
-      const isUserNavigation =
-        this.userNavigationPending &&
-        (startCfi ? startCfi !== location.start.cfi : !this.reflowPending);
-      const origin = isUserNavigation ? this.userNavigationOrigin : 'restore';
-      const returnTarget = origin === 'link' ? this.pendingLinkReturnTarget : null;
-      if (startCfi !== location.start.cfi) onSelection?.(null);
-      this.current = location;
-      if (isUserNavigation || this.userNavigationOrigin === 'link') {
-        this.userNavigationPending = false;
-        this.userNavigationStartCfi = null;
-        this.userNavigationOrigin = 'navigation';
-        this.pendingLinkReturnTarget = null;
+      if (
+        !this.userNavigationPending &&
+        !this.reflowPending &&
+        isSameDisplayedLocation(this.settledLocation, location)
+      ) {
+        const container = this.bindEpubContainer();
+        if (container) this.lockedScrollLeft = container.scrollLeft;
+        this.syncVisibleColumnLinks();
+        return;
       }
-      const container = this.bindEpubContainer();
-      if (container) this.lockedScrollLeft = container.scrollLeft;
-      this.syncVisibleColumnLinks();
-      this.reportLocation(location, origin, returnTarget);
-      if (this.reflowPending) {
-        this.reflowPending = false;
-        this.preserveCfi(location.start.cfi, this.locationGeneration);
-      }
+      this.applyLocation(location, false);
     };
     this.rendition.on('relocated', this.relocated);
     this.renderedListener = () => {
@@ -928,7 +931,18 @@ export class ReaderSession {
     this.preserveCfi(cfi, this.locationGeneration);
   }
 
+  flushPendingLocation(): void {
+    if (!this.rendition || !this.userNavigationPending) return;
+    const location = this.readCurrentLocation();
+    if (!location) return;
+    const startCfi = this.userNavigationStartCfi ?? this.current?.start.cfi ?? null;
+    const moved = startCfi ? startCfi !== location.start.cfi : !this.reflowPending;
+    if (!moved) return;
+    this.applyLocation(location, true);
+  }
+
   destroy(): void {
+    this.flushPendingLocation();
     this.locationGeneration += 1;
     for (const contents of [...this.trackedContents]) {
       this.cleanupContents(contents);
@@ -962,8 +976,13 @@ export class ReaderSession {
     this.contentClick = null;
     this.keyboardNavigation = null;
     this.onLocation = null;
+    this.onSelection = null;
     this.current = null;
+    this.settledLocation = null;
+    this.userNavigationPending = false;
     this.userNavigationStartCfi = null;
+    this.userNavigationOrigin = 'navigation';
+    this.pendingLinkReturnTarget = null;
     this.appearance = null;
     this.highlightCfis.clear();
     this.reflowPending = false;
@@ -1435,6 +1454,9 @@ export class ReaderSession {
     const generation = this.beginLocationOperation(true);
     try {
       await this.runDisplayOperation(display);
+      if (this.isCurrentLocationOperation(generation)) {
+        this.settleNavigationLocation();
+      }
     } catch (error) {
       if (this.isCurrentLocationOperation(generation)) {
         this.userNavigationPending = false;
@@ -1444,8 +1466,61 @@ export class ReaderSession {
     }
   }
 
+  private settleNavigationLocation(): void {
+    if (!this.userNavigationPending) return;
+    const location = this.readCurrentLocation();
+    if (!location) return;
+    const startCfi = this.userNavigationStartCfi ?? this.current?.start.cfi ?? null;
+    const moved = startCfi ? startCfi !== location.start.cfi : !this.reflowPending;
+    if (!moved) return;
+    this.applyLocation(location, true);
+  }
+
+  private readCurrentLocation(): Location | null {
+    const rendition = this.rendition as (Rendition & { currentLocation?: () => unknown }) | null;
+    if (typeof rendition?.currentLocation !== 'function') return null;
+    try {
+      const candidate = rendition.currentLocation();
+      if (!candidate || typeof candidate !== 'object' || 'then' in candidate) return null;
+      const location = candidate as Partial<Location>;
+      if (!location.start || typeof location.start.cfi !== 'string' || !location.start.displayed) {
+        return null;
+      }
+      return location as Location;
+    } catch {
+      return null;
+    }
+  }
+
+  private applyLocation(location: Location, eager: boolean): void {
+    const startCfi = this.userNavigationStartCfi ?? this.current?.start.cfi ?? null;
+    const isUserNavigation =
+      this.userNavigationPending &&
+      (startCfi ? startCfi !== location.start.cfi : !this.reflowPending);
+    const origin = isUserNavigation ? this.userNavigationOrigin : 'restore';
+    const returnTarget = origin === 'link' ? this.pendingLinkReturnTarget : null;
+    if (startCfi !== location.start.cfi) this.onSelection?.(null);
+    this.current = location;
+    this.settledLocation = eager ? location : null;
+    if (isUserNavigation || this.userNavigationOrigin === 'link') {
+      this.userNavigationPending = false;
+      this.userNavigationStartCfi = null;
+      this.userNavigationOrigin = 'navigation';
+      this.pendingLinkReturnTarget = null;
+    }
+    const container = this.bindEpubContainer();
+    if (container) this.lockedScrollLeft = container.scrollLeft;
+    this.syncVisibleColumnLinks();
+    this.reportLocation(location, origin, returnTarget);
+    if (this.reflowPending) {
+      this.reflowPending = false;
+      this.preserveCfi(location.start.cfi, this.locationGeneration);
+    }
+  }
+
   private beginLocationOperation(userNavigation: boolean): number {
     this.locationGeneration += 1;
+    this.settledLocation = null;
     this.userNavigationPending = userNavigation;
     this.userNavigationOrigin = userNavigation ? 'navigation' : 'restore';
     this.pendingLinkReturnTarget = null;
@@ -1456,9 +1531,11 @@ export class ReaderSession {
   }
 
   private beginLinkedNavigation(): void {
-    const start = this.current?.start ?? this.rendition?.location?.start;
+    const start =
+      this.current?.start ?? this.rendition?.location?.start ?? this.readCurrentLocation()?.start;
     if (!start) return;
     this.locationGeneration += 1;
+    this.settledLocation = null;
     this.userNavigationPending = true;
     this.userNavigationStartCfi = start.cfi;
     this.userNavigationOrigin = 'link';

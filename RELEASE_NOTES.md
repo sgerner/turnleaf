@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: settle reader locations eagerly with sync coordinator
 - chore(release): v0.4.0
 
 ## 0.4.0

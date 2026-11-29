@@ -48,6 +48,7 @@
   import { removeApiKey, saveApiKey } from '../native/credentials';
   import { clearDiagnostics, recordDiagnostic } from '../diagnostics/log';
   import { chooseOpenProgress, shouldPreferFurthest, toKavitaPageNumber } from '../sync/conflict';
+  import { ProgressSyncCoordinator } from '../sync/coordinator';
   import { flushProgress } from '../sync/sync';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
   import DialogShell from './DialogShell.svelte';
@@ -229,6 +230,7 @@
     percentage: number | null;
   } | null>(null);
   let readerBackHandler: (() => boolean) | null = null;
+  let readerFlushHandler: (() => void) | null = null;
   let conflict = $state<{
     book: BookRecord;
     url: string;
@@ -258,7 +260,6 @@
     lastUpdatedAt: null,
   });
   let syncing = $state(false);
-  let syncWork: Promise<void> | null = null;
   let activeSyncStartRevision: number | null = null;
   let resolvingOpenProgress = $state(false);
   let openProgressProbe = $state.raw<AbortController | null>(null);
@@ -320,7 +321,6 @@
   let layoutMetricsDirty = true;
   let observedTheme = untrack(() => theme);
   let virtualizationFrame: number | null = null;
-  let syncTimer: number | null = null;
   const cleanups: Array<() => Promise<void>> = [];
   const SERIES_DETAIL_BATCH_SIZE = 8;
   const VIRTUALIZATION_OVERSCAN_ROWS = 2;
@@ -329,6 +329,42 @@
   let destroyed = false;
   let coverLoadController: AbortController | null = null;
   let coverLoadGeneration = 0;
+
+  const coordinator = new ProgressSyncCoordinator<BookRecord>({
+    saveLocal: async (book, location) => {
+      await saveLocalProgress(
+        book,
+        location.cfi,
+        location.xpath,
+        location.percentage,
+        location.spineIndex,
+      );
+      const pagesRead = toKavitaPageNumber(location.percentage, book.pages, location.spineIndex);
+      const lastReadAt = new Date().toISOString();
+      const savedBook = books.find((item) => item.id === book.id);
+      if (savedBook) {
+        savedBook.pagesRead = pagesRead;
+        savedBook.lastReadAt = lastReadAt;
+      }
+    },
+    runSync: (showFeedback) => runProgressSync(showFeedback),
+    onStatusChanged: () => refreshSyncStatus(),
+  });
+
+  function setConflictState(next: typeof conflict): void {
+    conflict = next;
+    coordinator.setGuard('conflict', next !== null);
+  }
+
+  function setResolvingOpenProgress(active: boolean): void {
+    resolvingOpenProgress = active;
+    coordinator.setGuard('resolvingOpenProgress', active);
+  }
+
+  function setAcceptingRemoteProgress(active: boolean): void {
+    acceptingRemoteProgress = active;
+    coordinator.setGuard('acceptingRemoteProgress', active);
+  }
 
   function normalizeLibrarySearch(value: string): string {
     return value
@@ -766,7 +802,10 @@
     cleanups.push(
       await registerListener(
         await App.addListener('appStateChange', ({ isActive }) => {
-          if (!destroyed && !isActive) void syncProgress(false);
+          if (!destroyed && !isActive) {
+            readerFlushHandler?.();
+            void syncProgress(false);
+          }
         }),
       ),
     );
@@ -820,14 +859,8 @@
   }
 
   function syncProgress(showFeedback = true): Promise<void> {
-    if (syncWork) return syncWork;
-    if (destroyed || conflict || resolvingOpenProgress || acceptingRemoteProgress) {
-      return Promise.resolve();
-    }
-    syncWork = runProgressSync(showFeedback).finally(() => {
-      syncWork = null;
-    });
-    return syncWork;
+    if (destroyed) return Promise.resolve();
+    return coordinator.sync(showFeedback);
   }
 
   function setMessage(next: string): void {
@@ -868,8 +901,8 @@
 
   onDestroy(() => {
     destroyed = true;
+    coordinator.destroy();
     onReaderOpenChange?.(false);
-    if (syncTimer !== null) window.clearTimeout(syncTimer);
     if (virtualizationFrame !== null) window.cancelAnimationFrame(virtualizationFrame);
     scrollTarget?.removeEventListener('scroll', scheduleVirtualWindow);
     window.removeEventListener('resize', handleWindowResize);
@@ -953,6 +986,8 @@
       await reconcileBooks(server.id, mapped, { preserveMissing: incomplete, snapshotStartedAt });
       if (destroyed) return;
       books = await getBooks(server.id, { includeDescription: false });
+      await refreshSyncStatus();
+      if (destroyed) return;
       retainCoversFor(books);
       coverReloadRequest += 1;
       if (downloadNeedsRefresh && downloadFailureBook) {
@@ -1239,7 +1274,7 @@
           probe.signal.addEventListener('abort', () => resolve(null), { once: true });
         });
         const timer = window.setTimeout(() => probe.abort(), 1_500);
-        const upload = syncWork;
+        const upload = coordinator.activeSync;
         try {
           remote = await Promise.race([
             abort,
@@ -1269,10 +1304,11 @@
       return;
     }
     if (destroyed || reading || conflict || resolvingOpenProgress) return;
-    resolvingOpenProgress = true;
+    setResolvingOpenProgress(true);
     let file: Awaited<ReturnType<typeof verifyDownloadedEpub>>;
     let local: StoredReadingState | null = null;
     let remote: KavitaProgress | null = null;
+    let checkedOpenProgress = false;
     try {
       const fileCheck = verifyDownloadedEpub(book.downloadPath).then(
         (verified) => ({ ok: true as const, verified }),
@@ -1292,14 +1328,19 @@
         return;
       }
       if (file && progress.ok) [local, remote] = [progress.local, progress.remote];
+      checkedOpenProgress = true;
     } catch {
       message = t('library.msg.openProgressFailed');
       return;
     } finally {
-      resolvingOpenProgress = false;
+      if (!checkedOpenProgress) setResolvingOpenProgress(false);
     }
-    if (destroyed) return;
+    if (destroyed) {
+      setResolvingOpenProgress(false);
+      return;
+    }
     if (!file) {
+      setResolvingOpenProgress(false);
       await removeDownload(book.id);
       message = t('library.msg.downloadedFileMissing');
       books = await getBooks(server.id, { includeDescription: false });
@@ -1310,7 +1351,6 @@
     const preferFurthest = shouldPreferFurthest(pendingAutoSync, options.preferFurthest);
     const openProgress = chooseOpenProgress(local, remote, book.pages, preferFurthest);
     if (openProgress === 'remote' && remote) {
-      resolvingOpenProgress = true;
       try {
         if (!(await saveRemoteProgress(book, remote, local))) {
           message = t('library.msg.savedPositionChangedReopen');
@@ -1321,9 +1361,10 @@
         message = t('library.msg.saveRemotePositionFailed');
         return;
       } finally {
-        resolvingOpenProgress = false;
+        setResolvingOpenProgress(false);
       }
       if (destroyed) return;
+      coordinator.clearBookSpine(book.id);
       reading = {
         book,
         url: file.webViewUrl,
@@ -1333,6 +1374,13 @@
       };
       return;
     }
+    if (openProgress === 'conflict' && local && remote) {
+      openConflict({ book, url: file.webViewUrl, local, remote });
+      setResolvingOpenProgress(false);
+      return;
+    }
+    setResolvingOpenProgress(false);
+    coordinator.clearBookSpine(book.id);
     if (openProgress === 'local') {
       reading = {
         book,
@@ -1342,10 +1390,6 @@
         percentage: local?.percentage ?? null,
       };
       if (preferFurthest) void syncProgress(false);
-      return;
-    }
-    if (openProgress === 'conflict' && local && remote) {
-      openConflict({ book, url: file.webViewUrl, local, remote });
       return;
     }
     reading = {
@@ -1382,23 +1426,8 @@
     return Math.max(0, Math.min(0.999, book.pagesRead / book.pages));
   }
 
-  async function relocated(book: BookRecord, location: ReaderLocation): Promise<void> {
-    await saveLocalProgress(
-      book,
-      location.cfi,
-      location.xpath,
-      location.percentage,
-      location.spineIndex,
-    );
-    const pagesRead = toKavitaPageNumber(location.percentage, book.pages, location.spineIndex);
-    const lastReadAt = new Date().toISOString();
-    const savedBook = books.find((item) => item.id === book.id);
-    if (savedBook) {
-      savedBook.pagesRead = pagesRead;
-      savedBook.lastReadAt = lastReadAt;
-    }
-    if (syncTimer !== null) window.clearTimeout(syncTimer);
-    syncTimer = window.setTimeout(() => void syncProgress(false), 2_500);
+  function relocated(book: BookRecord, location: ReaderLocation): Promise<void> {
+    return coordinator.recordRelocation(book, location);
   }
 
   async function syncLatestForReader(
@@ -1416,6 +1445,7 @@
     }
     if (manual) {
       try {
+        await coordinator.drainWrites();
         await flushProgress(client, server.id);
       } catch {
         throw new Error(t('library.msg.progressWaitingToUpload'));
@@ -1434,16 +1464,16 @@
       xpath: remote.bookScrollId ?? null,
       percentage: remotePercentage(remote, book),
       accept: async () => {
-        acceptingRemoteProgress = true;
+        setAcceptingRemoteProgress(true);
         try {
           // An upload cannot race with deletion of the exact revision it is sending.
-          await syncWork;
+          await coordinator.activeSync;
           const accepted = await saveRemoteProgress(book, remote, local);
           if (!accepted) throw new Error(t('library.msg.savedPositionChangedResync'));
           updateRemoteBookProgress(book, remote);
-          void refreshSyncStatus();
+          await refreshSyncStatus();
         } finally {
-          acceptingRemoteProgress = false;
+          setAcceptingRemoteProgress(false);
         }
       },
     };
@@ -1458,12 +1488,13 @@
   }
 
   async function markDone(book: BookRecord): Promise<void> {
-    await markBookCompleted(book);
+    await coordinator.enqueueWrite(() => markBookCompleted(book));
     const savedBook = books.find((item) => item.id === book.id);
     if (savedBook) {
       savedBook.pagesRead = book.pages;
       savedBook.lastReadAt = new Date().toISOString();
     }
+    await refreshSyncStatus();
     void syncProgress(false);
     message = t('library.msg.markedAsRead', { title: book.title });
     closeMenu();
@@ -1476,8 +1507,10 @@
 
   async function closeReader(): Promise<void> {
     const bookId = reading?.book.id;
+    readerFlushHandler?.();
     reading = null;
     await tick();
+    await coordinator.flushOnExit(bookId);
     if (reading || !libraryMain) return;
 
     const index = visibleBooks.findIndex((book) => book.id === bookId);
@@ -1516,7 +1549,7 @@
   function openConflict(next: NonNullable<typeof conflict>): void {
     conflictOpener = activeElement();
     conflictError = '';
-    conflict = next;
+    setConflictState(next);
     focusModal(() => conflictDialog);
   }
 
@@ -1526,10 +1559,10 @@
   }
 
   function dismissConflict(): void {
-    conflict = null;
     conflictError = '';
     const opener = conflictOpener;
     conflictOpener = null;
+    setConflictState(null);
     restoreModalFocus(opener);
   }
 
@@ -1542,7 +1575,7 @@
       return;
     }
 
-    acceptingRemoteProgress = true;
+    setAcceptingRemoteProgress(true);
     try {
       const accepted = await acceptRemoteProgress(
         current.book,
@@ -1561,6 +1594,7 @@
       books = books.map((book) =>
         book.id === current.book.id ? { ...book, pagesRead, lastReadAt } : book,
       );
+      coordinator.clearBookSpine(current.book.id);
       reading = {
         book: current.book,
         url: current.url,
@@ -1569,11 +1603,11 @@
         percentage: remotePercentage(current.remote, current.book),
       };
       dismissConflict();
-      void refreshSyncStatus();
+      await refreshSyncStatus();
     } catch {
       conflictError = t('conflict.confirmFailed');
     } finally {
-      acceptingRemoteProgress = false;
+      setAcceptingRemoteProgress(false);
     }
   }
 
@@ -1676,15 +1710,17 @@
     await setPreference('syncFurthest', String(next));
   }
 
-  function handleRelocated(location: ReaderLocation): void {
-    if (!reading) return;
-    void relocated(reading.book, location);
-  }
-
   function registerReaderBackHandler(handler: () => boolean): () => void {
     readerBackHandler = handler;
     return () => {
       if (readerBackHandler === handler) readerBackHandler = null;
+    };
+  }
+
+  function registerReaderFlushHandler(handler: () => void): () => void {
+    readerFlushHandler = handler;
+    return () => {
+      if (readerFlushHandler === handler) readerFlushHandler = null;
     };
   }
 
@@ -1709,7 +1745,7 @@
       await saveApiKey(server.credentialRef, nextKey);
       await saveServer(updatedServer);
       // An upload started with the previous key may still be finishing.
-      while (syncWork) await syncWork;
+      while (coordinator.activeSync) await coordinator.activeSync;
       refreshController?.abort();
       activeApiKey = nextKey;
       onApiKeyChange(nextKey);
@@ -1756,25 +1792,27 @@
 </script>
 
 {#if reading}
+  {@const activeBook = reading.book}
   {#await import('./Reader.svelte')}
     <p class="m-8" role="status">{t('library.openingReader')}</p>
   {:then { default: Reader }}
     <Reader
       bookUrl={reading.url}
-      bookId={reading.book.id}
-      title={reading.book.title}
+      bookId={activeBook.id}
+      title={activeBook.title}
       defaultMode={mode}
       initialCfi={reading.cfi}
       initialXPath={reading.xpath}
       initialPercentage={reading.percentage}
       onBack={() => void closeReader()}
-      onRelocated={handleRelocated}
-      onSyncLatest={(manual) => syncLatestForReader(reading!.book, manual)}
-      onRetryDownload={offline || reading.book.remoteAvailable === false
+      onRelocated={(location) => void relocated(activeBook, location)}
+      onSyncLatest={(manual) => syncLatestForReader(activeBook, manual)}
+      onRetryDownload={offline || activeBook.remoteAvailable === false
         ? undefined
         : retryReaderDownload}
       onMountChange={onReaderOpenChange}
       registerBackHandler={registerReaderBackHandler}
+      registerFlushHandler={registerReaderFlushHandler}
     />
   {:catch}
     <div class="m-8 grid justify-items-start gap-3">
@@ -2790,6 +2828,7 @@
           type="button"
           disabled={acceptingRemoteProgress}
           onclick={() => {
+            coordinator.clearBookSpine(conflict!.book.id);
             reading = {
               book: conflict!.book,
               url: conflict!.url,

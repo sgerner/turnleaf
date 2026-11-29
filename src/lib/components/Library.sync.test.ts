@@ -2,7 +2,9 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import type * as SessionModule from '../reader/session';
 import type * as ThemesModule from '../themes/themes';
+import * as DatabaseModule from '../database/database';
 import {
   getBooks,
   getPendingSync,
@@ -12,6 +14,57 @@ import {
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
+
+const readerMocks = vi.hoisted(() => {
+  let onLocationHandler:
+    | ((
+        location: SessionModule.ReaderLocation,
+        origin: SessionModule.ReaderLocationOrigin,
+        returnTarget?: SessionModule.ReaderLinkReturnTarget,
+      ) => void)
+    | null = null;
+  const flushPendingLocation = vi.fn();
+
+  class MockReaderSession {
+    open = vi.fn(async (...args: unknown[]) => {
+      onLocationHandler = args[5] as typeof onLocationHandler;
+    });
+    tableOfContents = () => [];
+    getVisiblePassages = () => [];
+    clearTextSelection = vi.fn();
+    updateHighlights = vi.fn();
+    applyAppearance = vi.fn();
+    displayServerLocation = vi.fn(async () => true);
+    displayServerPercentage = vi.fn(async () => true);
+    flushPendingLocation = () => flushPendingLocation();
+    destroy = vi.fn(() => {
+      flushPendingLocation();
+    });
+  }
+
+  return {
+    MockReaderSession,
+    flushPendingLocation,
+    emitLocation: (
+      location: SessionModule.ReaderLocation,
+      origin: SessionModule.ReaderLocationOrigin = 'navigation',
+    ) => {
+      onLocationHandler?.(location, origin);
+    },
+    reset: () => {
+      onLocationHandler = null;
+      flushPendingLocation.mockReset();
+    },
+  };
+});
+
+vi.mock('../reader/session', async (importOriginal) => {
+  const actual = await importOriginal<typeof SessionModule>();
+  return {
+    ...actual,
+    ReaderSession: readerMocks.MockReaderSession,
+  };
+});
 
 const networkListeners = new Set<
   (status: { connected: boolean; connectionType: string }) => void
@@ -239,6 +292,7 @@ beforeEach(async () => {
   networkListeners.clear();
   appStateListeners.clear();
   verifyDownloadedEpubMock.mockClear();
+  readerMocks.reset();
   Object.defineProperty(window, 'localStorage', {
     configurable: true,
     value: new MemoryStorage(),
@@ -661,5 +715,425 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     for (const listener of networkListeners) listener({ connected: true, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(progressSaveCount).toBe(0);
+  });
+
+  it('replays deferred syncProgress when resolvingOpenProgress, conflict, and acceptingRemoteProgress guards clear', async () => {
+    const secondBook: BookRecord = {
+      ...seededBook,
+      id: 'server-1:1:11',
+      chapterId: 11,
+      title: 'The Dispossessed',
+    };
+    await reconcileBooks(server.id, [seededBook, secondBook]);
+
+    const uploadedChapters: number[] = [];
+    const verifyGate = deferred<{ relativePath: string; webViewUrl: string }>();
+    const acceptGate = deferred<boolean>();
+    const acceptSpy = vi.spyOn(DatabaseModule, 'acceptRemoteProgress');
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { chapterId?: number };
+        if (body.chapterId !== undefined) uploadedChapters.push(body.chapterId);
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse({
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: 10,
+          pageNum: 75,
+          bookScrollId: '//body/DocFragment[3]/body/p[75]',
+          lastModifiedUtc: '2026-09-08T00:00:00.000Z',
+        });
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(0)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse({
+          volumes: [
+            {
+              id: 1,
+              chapters: [
+                ...seriesDetailPayload(0).volumes[0]!.chapters,
+                {
+                  id: 11,
+                  volumeId: 1,
+                  title: secondBook.title,
+                  titleName: secondBook.title,
+                  pages: 100,
+                  pagesRead: 0,
+                  format: 3,
+                  files: [{ id: 2, format: 3, extension: '.epub', bytes: 2048 }],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() =>
+      Boolean(target.querySelector(`[data-book-id="${seededBook.id}"] [data-book-open]`)),
+    );
+    // Wait for initial mount refresh to settle before queueing offline-style local updates
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // Queue pending progress for both books right before opening seededBook
+    await saveLocalProgress(
+      seededBook,
+      'epubcfi(/6/4!/4/2)',
+      '//body/DocFragment[1]/body/p[2]',
+      0.25,
+      0,
+    );
+    await saveLocalProgress(
+      secondBook,
+      'epubcfi(/6/6!/4/4)',
+      '//body/DocFragment[2]/body/p[4]',
+      0.4,
+      1,
+    );
+    verifyDownloadedEpubMock.mockImplementationOnce(() => verifyGate.promise);
+
+    // 1. Guard: resolvingOpenProgress
+    target
+      .querySelector<HTMLButtonElement>(`[data-book-id="${seededBook.id}"] [data-book-open]`)!
+      .click();
+    flushSync();
+
+    // Backgrounding defers syncProgress while resolvingOpenProgress is active and refreshes pendingCount
+    for (const listener of appStateListeners) listener({ isActive: false });
+    await waitForCondition(() =>
+      Boolean(target.textContent?.includes('2 reading progress updates waiting to sync.')),
+    );
+    expect(uploadedChapters).toEqual([]);
+
+    // 2. Guard transitions seamlessly to conflict modal without premature upload
+    verifyGate.resolve({ relativePath: 'books/book-1.epub', webViewUrl: 'blob:book-1' });
+    await waitForCondition(() => Boolean(target.textContent?.includes('Continue from Kavita')));
+    expect(uploadedChapters).toEqual([]);
+
+    // 3. Guard transitions from conflict to acceptingRemoteProgress when choosing "Continue from Kavita"
+    const realAccept = DatabaseModule.acceptRemoteProgress;
+    acceptSpy.mockImplementationOnce(async (...args) => {
+      await acceptGate.promise;
+      return realAccept(...args);
+    });
+
+    const continueKavitaBtn = Array.from(target.querySelectorAll('button')).find((btn) =>
+      btn.textContent?.includes('Continue from Kavita'),
+    );
+    expect(continueKavitaBtn).not.toBeUndefined();
+    continueKavitaBtn!.click();
+    flushSync();
+
+    // Still guarded while acceptRemoteProgress is in flight
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(uploadedChapters).toEqual([]);
+
+    // Once acceptingRemoteProgress clears, the deferred upload replays for secondBook (chapter 11)
+    acceptGate.resolve(true);
+    await waitForCondition(() => uploadedChapters.includes(11));
+    expect(uploadedChapters).toEqual([11]);
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+  });
+
+  it('flushes immediately on spineIndex chapter change and drains local writes on closeReader without blocking focus on slow uploads', async () => {
+    const uploadedPages: number[] = [];
+    const exitUploadGate = deferred<void>();
+    let blockNextUpload = false;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { pageNum?: number };
+        if (body.pageNum !== undefined) uploadedPages.push(body.pageNum);
+        if (blockNextUpload) await exitUploadGate.promise;
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse({ pageNum: 0, bookScrollId: null });
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(0)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(0));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(() => Boolean(target.querySelector('.reader-shell')));
+
+    // First relocation in spineIndex 0 arms the 2,500 ms timer without uploading immediately
+    readerMocks.emitLocation({
+      cfi: 'epubcfi(/6/2!/4/2/1:0)',
+      xpath: '//body/DocFragment[1]/body/p[1]',
+      href: 'ch1.xhtml',
+      percentage: 0.1,
+      spineIndex: 0,
+      pageIndex: 0,
+      pageCount: 5,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(uploadedPages).toEqual([]);
+
+    // Changing spineIndex to 1 cancels the 2,500 ms timer and uploads immediately
+    readerMocks.emitLocation({
+      cfi: 'epubcfi(/6/4!/4/2/1:0)',
+      xpath: '//body/DocFragment[2]/body/p[1]',
+      href: 'ch2.xhtml',
+      percentage: 0.3,
+      spineIndex: 1,
+      pageIndex: 0,
+      pageCount: 5,
+    });
+    await waitForCondition(() => uploadedPages.length === 1);
+    expect(uploadedPages).toEqual([2]);
+
+    // Queue a final link jump harvested on exit while network upload is slow
+    blockNextUpload = true;
+    let pendingExitLocation: SessionModule.ReaderLocation | null = {
+      cfi: 'epubcfi(/6/6!/4/8/1:0)',
+      xpath: '//body/DocFragment[3]/body/p[4]',
+      href: 'ch3.xhtml',
+      percentage: 0.55,
+      spineIndex: 2,
+      pageIndex: 2,
+      pageCount: 6,
+    };
+    readerMocks.flushPendingLocation.mockImplementation(() => {
+      if (pendingExitLocation) {
+        const next = pendingExitLocation;
+        pendingExitLocation = null;
+        readerMocks.emitLocation(next, 'link');
+      }
+    });
+
+    // Reveal controls and click Back to trigger closeReader()
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    flushSync();
+    target.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
+
+    // Local SQLite/storage write finished and focus returned to library card while upload is still in flight
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    const savedBooks = await getBooks(server.id);
+    expect(savedBooks[0]?.pagesRead).toBe(3);
+    await waitForCondition(
+      () => document.activeElement === target.querySelector('[data-book-open]'),
+    );
+    expect(uploadedPages).toEqual([2, 3]);
+
+    exitUploadGate.resolve();
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+  });
+
+  it('captures pending reader locations via the flush hook before syncProgress runs on appStateChange', async () => {
+    const uploadedXPaths: Array<string | null> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { bookScrollId?: string | null };
+        uploadedXPaths.push(body.bookScrollId ?? null);
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse({ pageNum: 0, bookScrollId: null });
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(0)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(0));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(() => Boolean(target.querySelector('.reader-shell')));
+
+    let pendingPauseLocation: SessionModule.ReaderLocation | null = {
+      cfi: 'epubcfi(/6/4!/4/10/1:0)',
+      xpath: '//body/DocFragment[2]/body/p[5]',
+      href: 'ch2.xhtml',
+      percentage: 0.45,
+      spineIndex: 1,
+      pageIndex: 2,
+      pageCount: 5,
+    };
+    readerMocks.flushPendingLocation.mockImplementation(() => {
+      if (pendingPauseLocation) {
+        const next = pendingPauseLocation;
+        pendingPauseLocation = null;
+        readerMocks.emitLocation(next, 'link');
+      }
+    });
+
+    for (const listener of appStateListeners) listener({ isActive: false });
+
+    await waitForCondition(() => uploadedXPaths.length === 1);
+    expect(uploadedXPaths).toEqual(['//body/DocFragment[2]/body/p[5]']);
+  });
+
+  it('updates syncStatus.pendingCount and shows the warning banner after offline saves, markDone, and catalog refreshes', async () => {
+    const removedBook: BookRecord = {
+      ...seededBook,
+      id: 'server-1:1:12',
+      chapterId: 12,
+      title: 'The Tombs of Atuan',
+      downloadPath: null,
+      downloadStatus: 'none',
+      remoteAvailable: false,
+    };
+    const thirdBook: BookRecord = {
+      ...seededBook,
+      id: 'server-1:1:13',
+      chapterId: 13,
+      title: 'The Farthest Shore',
+    };
+    await reconcileBooks(server.id, [seededBook, thirdBook, removedBook]);
+    await saveLocalProgress(
+      removedBook,
+      'epubcfi(/6/2!/4/2)',
+      '//body/DocFragment[1]/body/p[1]',
+      0.2,
+      0,
+    );
+    // Reconcile without removedBook so removedBook becomes remoteAvailable=false while retaining pendingSync
+    await reconcileBooks(server.id, [seededBook, thirdBook]);
+
+    networkConnected = false;
+    const uploadGate = deferred<void>();
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        await uploadGate.promise;
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(0)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse({
+          volumes: [
+            {
+              id: 1,
+              chapters: [
+                ...seriesDetailPayload(0).volumes[0]!.chapters,
+                {
+                  id: 12,
+                  volumeId: 1,
+                  title: removedBook.title,
+                  titleName: removedBook.title,
+                  pages: 100,
+                  pagesRead: 0,
+                  format: 3,
+                  files: [{ id: 2, format: 3, extension: '.epub', bytes: 2048 }],
+                },
+                {
+                  id: 13,
+                  volumeId: 1,
+                  title: thirdBook.title,
+                  titleName: thirdBook.title,
+                  pages: 100,
+                  pagesRead: 0,
+                  format: 3,
+                  files: [{ id: 3, format: 3, extension: '.epub', bytes: 2048 }],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => target.querySelectorAll('[data-book-open]').length === 2);
+
+    // Initially pendingCount is 0 because removedBook has remoteAvailable=false
+    expect(target.textContent).not.toContain('waiting to sync.');
+
+    // 1. Offline reader save + exit updates syncStatus.pendingCount and displays the warning banner
+    target
+      .querySelector<HTMLButtonElement>(`[data-book-id="${seededBook.id}"] [data-book-open]`)!
+      .click();
+    await waitForCondition(() => Boolean(target.querySelector('.reader-shell')));
+
+    readerMocks.emitLocation({
+      cfi: 'epubcfi(/6/2!/4/6/1:0)',
+      xpath: '//body/DocFragment[1]/body/p[3]',
+      href: 'ch1.xhtml',
+      percentage: 0.2,
+      spineIndex: 0,
+      pageIndex: 1,
+      pageCount: 5,
+    });
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    flushSync();
+    target.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
+
+    await waitForCondition(() =>
+      Boolean(target.textContent?.includes('1 reading progress update waiting to sync.')),
+    );
+
+    // 2. Marking another downloaded book done while offline updates syncStatus.pendingCount immediately
+    target
+      .querySelector<HTMLButtonElement>(`[data-book-id="${thirdBook.id}"] [data-book-actions]`)!
+      .click();
+    flushSync();
+    const markReadButton = Array.from(target.querySelectorAll('button')).find((btn) =>
+      btn.textContent?.includes('Mark as read'),
+    );
+    expect(markReadButton).not.toBeUndefined();
+    markReadButton!.click();
+
+    await waitForCondition(() =>
+      Boolean(target.textContent?.includes('2 reading progress updates waiting to sync.')),
+    );
+
+    // 3. Reconnecting refreshes the catalog (restoring removedBook remoteAvailable=true) while uploadGate holds
+    // syncProgress in flight, updating syncStatus.pendingCount from 2 -> 3
+    networkConnected = true;
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+
+    await waitForCondition(() =>
+      Boolean(target.textContent?.includes('3 reading progress updates waiting to sync.')),
+    );
+
+    uploadGate.resolve();
   });
 });
