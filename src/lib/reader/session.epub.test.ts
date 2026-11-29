@@ -1310,4 +1310,170 @@ describe('ReaderSession', () => {
 
     session.destroy();
   });
+
+  it('defers viewport resizes during open() and re-displays restored passages if resize clears views before relocated', async () => {
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
+    let resolveStarted!: () => void;
+    let resolveInitialDisplay!: () => void;
+    const originalStarted = mockRendition.started;
+    mockRendition.started = new Promise<void>((resolve) => {
+      resolveStarted = resolve;
+    });
+
+    let stageRendered = false;
+    const views = { length: 0 };
+    const renditionExtras = mockRendition as typeof mockRendition & {
+      settings?: Record<string, unknown>;
+      manager?: {
+        settings: Record<string, unknown>;
+        stage?: object;
+        views: { length: number };
+        isRendered: () => boolean;
+      };
+    };
+    renditionExtras.settings = { width: 412, height: 867 };
+    renditionExtras.manager = {
+      settings: { width: 412, height: 867 },
+      views,
+      isRendered: () => stageRendered,
+    };
+
+    let firstCall = true;
+    mockRendition.display.mockImplementation(() => {
+      if (firstCall) {
+        firstCall = false;
+        return new Promise<void>((resolve) => {
+          resolveInitialDisplay = () => {
+            stageRendered = true;
+            renditionExtras.manager!.stage = {};
+            views.length = 1;
+            resolve();
+          };
+        });
+      }
+      views.length = 1;
+      return Promise.resolve();
+    });
+    mockRendition.resize.mockImplementation(() => {
+      views.length = 0;
+    });
+
+    try {
+      const viewport = document.createElement('div');
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 412, 867));
+
+      const session = new ReaderSession('book.epub');
+      const openPromise = session.open(
+        viewport,
+        'epubcfi(/6/4!/4/2/1:0)',
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+
+      // Resize before rendition.started resolves must not call rendition.resize yet.
+      resizeCallbacks[0]?.(
+        [{ contentRect: { width: 412, height: 891 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+      expect(mockRendition.resize).not.toHaveBeenCalled();
+
+      resolveStarted();
+      await vi.waitFor(() => {
+        expect(mockRendition.display).toHaveBeenCalledWith('epubcfi(/6/4!/4/2/1:0)');
+      });
+      expect(renditionExtras.settings.height).toBe(891);
+
+      // Resize while initial display is still loading iframe must not clear/deadlock mid-flight.
+      resizeCallbacks[0]?.(
+        [{ contentRect: { width: 412, height: 915 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+      expect(mockRendition.resize).not.toHaveBeenCalled();
+
+      // Completing initial display before relocated sets rendition.location flushes pending resize
+      // and re-displays the restored Chapter 2 CFI after manager.resize clears views.
+      resolveInitialDisplay();
+      await openPromise;
+      await vi.waitFor(() => {
+        expect(mockRendition.resize).toHaveBeenCalledWith(412, 915);
+        expect(mockRendition.display).toHaveBeenCalledTimes(2);
+      });
+      expect(mockRendition.display).toHaveBeenLastCalledWith('epubcfi(/6/4!/4/2/1:0)');
+      expect(views.length).toBe(1);
+
+      session.destroy();
+    } finally {
+      mockRendition.started = originalStarted;
+      mockRendition.display.mockImplementation(async () => {});
+      mockRendition.resize.mockImplementation(() => {});
+      delete renditionExtras.settings;
+      delete renditionExtras.manager;
+    }
+  });
+
+  it('waits for active EPUB.js queue operations before resizing and cancels pending timers on destroy', async () => {
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
+    let resolveQueue!: () => void;
+    const queuePromise = new Promise<void>((resolve) => {
+      resolveQueue = resolve;
+    });
+    const renditionExtras = mockRendition as typeof mockRendition & {
+      q?: { running?: boolean; defered?: { promise: Promise<void> } };
+    };
+
+    try {
+      const viewport = document.createElement('div');
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 412, 867));
+
+      const session = new ReaderSession('book.epub');
+      await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+
+      renditionExtras.q = { running: true, defered: { promise: queuePromise } };
+      resizeCallbacks[0]?.(
+        [{ contentRect: { width: 412, height: 915 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+      expect(mockRendition.resize).not.toHaveBeenCalled();
+
+      renditionExtras.q.running = false;
+      resolveQueue();
+      await vi.waitFor(() => {
+        expect(mockRendition.resize).toHaveBeenCalledWith(412, 915);
+      });
+
+      mockRendition.resize.mockClear();
+      renditionExtras.q = { running: true, defered: { promise: Promise.resolve() } };
+      resizeCallbacks[0]?.(
+        [{ contentRect: { width: 412, height: 900 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+      session.destroy();
+      renditionExtras.q.running = false;
+      await new Promise((resolve) => setTimeout(resolve, 35));
+      expect(mockRendition.resize).not.toHaveBeenCalled();
+    } finally {
+      delete renditionExtras.q;
+    }
+  });
 });

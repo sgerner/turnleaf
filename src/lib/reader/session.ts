@@ -118,6 +118,22 @@ export interface ReaderPaginationLayout {
   stageHeight: number;
 }
 
+type InternalRendition = Rendition & {
+  settings?: Record<string, unknown>;
+  displaying?: { promise?: Promise<unknown> };
+  q?: {
+    running?: unknown;
+    defered?: { promise?: Promise<unknown> };
+  };
+  manager?: {
+    settings?: Record<string, unknown>;
+    stage?: unknown;
+    views?: { length?: number };
+    isRendered?: () => boolean;
+  };
+  spread?: (spread: string, min?: number) => void;
+};
+
 export function resolveReaderPaginationLayout(
   viewportWidth: number,
   viewportHeight: number,
@@ -455,6 +471,13 @@ export class ReaderSession {
   private viewportSize: { width: number; height: number } | null = null;
   private appliedStageSize: { width: number; height: number } | null = null;
   private pendingResizeCfi: string | null = null;
+  private renditionStarted = false;
+  private sessionOpened = false;
+  private pendingLayoutSync = false;
+  private waitingForLayoutSyncBlockers = false;
+  private layoutSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  private hasDisplayedOnce = false;
+  private lastDisplayTarget: string | undefined = undefined;
   private viewportTarget: HTMLElement | null = null;
   private tapBoundsTarget: HTMLElement | null = null;
   private viewportClick: ((event: MouseEvent) => void) | null = null;
@@ -636,6 +659,8 @@ export class ReaderSession {
       const returnTarget = origin === 'link' ? this.pendingLinkReturnTarget : null;
       if (startCfi !== location.start.cfi) onSelection?.(null);
       this.current = location;
+      this.hasDisplayedOnce = true;
+      this.lastDisplayTarget = location.start.cfi;
       if (isUserNavigation || this.userNavigationOrigin === 'link') {
         this.userNavigationPending = false;
         this.userNavigationStartCfi = null;
@@ -724,24 +749,15 @@ export class ReaderSession {
     this.applyAppearance(appearance);
     const restoreGeneration = this.beginLocationOperation(false);
     await this.rendition.started;
+    this.renditionStarted = true;
     this.bindEpubContainer();
     if (!this.isCurrentLocationOperation(restoreGeneration)) return;
-    if (cfi) {
-      try {
-        if (await this.displayAtGeneration(cfi, restoreGeneration)) return;
-      } catch {
-        // A saved CFI can name a section removed in a newer copy of the EPUB.
-      }
+    this.applyPreDisplayStageSettings(this.appearance ?? appearance);
+    await this.restoreInitialLocation(cfi, serverXPath, serverPercentage, restoreGeneration);
+    if (this.rendition) {
+      this.sessionOpened = true;
+      this.flushPendingLayoutSync();
     }
-    if (serverXPath && (await this.displayXPath(serverXPath, restoreGeneration))) return;
-    if (
-      serverPercentage &&
-      serverPercentage > 0 &&
-      (await this.displayPercentage(serverPercentage, restoreGeneration))
-    ) {
-      return;
-    }
-    await this.displayAtGeneration(undefined, restoreGeneration);
   }
 
   private reportLocation(
@@ -945,13 +961,13 @@ export class ReaderSession {
   async display(href: string): Promise<void> {
     if (!this.rendition) throw new Error('Reader is not open.');
     const target = this.resolveDisplayTarget(href);
-    await this.navigate(() => this.rendition!.display(target));
+    await this.navigate(() => this.displayTarget(target));
   }
 
   async displayCfi(cfi: string): Promise<boolean> {
     if (!this.rendition) return false;
     try {
-      await this.navigate(() => this.rendition!.display(cfi));
+      await this.navigate(() => this.displayTarget(cfi));
       return true;
     } catch {
       return false;
@@ -1050,6 +1066,16 @@ export class ReaderSession {
   destroy(): void {
     this.locationGeneration += 1;
     this.pendingResizeCfi = null;
+    if (this.layoutSyncTimer !== null) {
+      clearTimeout(this.layoutSyncTimer);
+      this.layoutSyncTimer = null;
+    }
+    this.waitingForLayoutSyncBlockers = false;
+    this.renditionStarted = false;
+    this.sessionOpened = false;
+    this.pendingLayoutSync = false;
+    this.hasDisplayedOnce = false;
+    this.lastDisplayTarget = undefined;
     for (const contents of [...this.trackedContents]) {
       this.cleanupContents(contents);
     }
@@ -1221,7 +1247,7 @@ export class ReaderSession {
   ): Promise<void> {
     if (!this.rendition) return;
     try {
-      await this.navigate(() => this.rendition!.display(cfi));
+      await this.navigate(() => this.displayTarget(cfi));
       const container = this.bindEpubContainer(contents);
       if (container) this.lockedScrollLeft = container.scrollLeft;
       this.syncVisibleColumnLinks();
@@ -1266,6 +1292,9 @@ export class ReaderSession {
       if (container) this.lockedScrollLeft = container.scrollLeft;
       this.displayOperationCount = Math.max(0, this.displayOperationCount - 1);
       this.syncVisibleColumnLinks();
+      if (this.displayOperationCount === 0 && this.sessionOpened && this.pendingLayoutSync) {
+        this.flushPendingLayoutSync();
+      }
     }
   }
 
@@ -1460,24 +1489,111 @@ export class ReaderSession {
     this.resizeObserver.observe(target);
   }
 
-  private syncPaginationLayout(appearance: Appearance, preserveTargetCfi: string | null): void {
+  private isStageReady(): boolean {
+    const rendition = this.rendition as InternalRendition | null;
+    if (!rendition || !this.renditionStarted) return false;
+    if (typeof rendition.manager?.isRendered === 'function' && !rendition.manager.isRendered()) {
+      return false;
+    }
+    if (rendition.manager && 'stage' in rendition.manager && !rendition.manager.stage) {
+      return false;
+    }
+    return true;
+  }
+
+  private canResizeStageNow(): boolean {
+    if (!this.sessionOpened || !this.isStageReady() || this.displayOperationCount > 0) {
+      return false;
+    }
+    const rendition = this.rendition as InternalRendition | null;
+    if (!rendition) return false;
+    return !rendition.displaying && !rendition.q?.running;
+  }
+
+  private applyPreDisplayStageSettings(appearance: Appearance): void {
+    if (!this.pendingLayoutSync || !this.rendition) return;
     const viewportWidth = this.viewportSize?.width ?? 0;
     const viewportHeight = this.viewportSize?.height ?? 0;
     const nextLayout = resolveReaderPaginationLayout(viewportWidth, viewportHeight, appearance);
     this.applyRenditionGapAndSpread(nextLayout.gap, nextLayout.minSpreadWidth);
-    if (nextLayout.stageWidth > 0 && nextLayout.stageHeight > 0) {
-      this.resizeStage(nextLayout.stageWidth, nextLayout.stageHeight, preserveTargetCfi);
+    if (nextLayout.stageWidth <= 0 || nextLayout.stageHeight <= 0) return;
+    const rendition = this.rendition as InternalRendition;
+    if (!this.isStageReady()) {
+      if (rendition.settings) {
+        rendition.settings.width = nextLayout.stageWidth;
+        rendition.settings.height = nextLayout.stageHeight;
+      }
+      if (rendition.manager?.settings) {
+        rendition.manager.settings.width = nextLayout.stageWidth;
+        rendition.manager.settings.height = nextLayout.stageHeight;
+      }
     }
   }
 
+  private syncPaginationLayout(appearance: Appearance, preserveTargetCfi: string | null): void {
+    const viewportWidth = this.viewportSize?.width ?? 0;
+    const viewportHeight = this.viewportSize?.height ?? 0;
+    const nextLayout = resolveReaderPaginationLayout(viewportWidth, viewportHeight, appearance);
+    if (this.renditionStarted) {
+      this.applyRenditionGapAndSpread(nextLayout.gap, nextLayout.minSpreadWidth);
+    }
+    if (nextLayout.stageWidth <= 0 || nextLayout.stageHeight <= 0) return;
+    if (
+      this.appliedStageSize?.width === nextLayout.stageWidth &&
+      this.appliedStageSize.height === nextLayout.stageHeight
+    ) {
+      this.pendingLayoutSync = false;
+      return;
+    }
+    if (!this.canResizeStageNow()) {
+      this.pendingLayoutSync = true;
+      this.schedulePendingLayoutSync();
+      return;
+    }
+    this.pendingLayoutSync = false;
+    this.resizeStage(nextLayout.stageWidth, nextLayout.stageHeight, preserveTargetCfi);
+  }
+
+  private schedulePendingLayoutSync(): void {
+    if (
+      !this.sessionOpened ||
+      this.displayOperationCount > 0 ||
+      this.waitingForLayoutSyncBlockers ||
+      this.layoutSyncTimer !== null
+    ) {
+      return;
+    }
+    const rendition = this.rendition as InternalRendition | null;
+    if (!rendition) return;
+    const blockers = [rendition.displaying?.promise, rendition.q?.defered?.promise].filter(
+      (item): item is Promise<unknown> => Boolean(item),
+    );
+    const scheduleTimer = () => {
+      if (!this.rendition || !this.pendingLayoutSync || this.layoutSyncTimer !== null) return;
+      this.layoutSyncTimer = setTimeout(() => {
+        this.layoutSyncTimer = null;
+        this.flushPendingLayoutSync();
+      }, 16);
+    };
+    if (blockers.length > 0) {
+      this.waitingForLayoutSyncBlockers = true;
+      void Promise.allSettled(blockers).then(() => {
+        this.waitingForLayoutSyncBlockers = false;
+        scheduleTimer();
+      });
+    } else {
+      scheduleTimer();
+    }
+  }
+
+  private flushPendingLayoutSync(): void {
+    if (!this.pendingLayoutSync || !this.rendition) return;
+    const cfi = this.current?.start.cfi ?? this.rendition.location?.start.cfi ?? null;
+    this.syncPaginationLayout(this.appearance ?? defaultAppearance, cfi);
+  }
+
   private applyRenditionGapAndSpread(gap: number, minSpreadWidth: number): void {
-    const rendition = this.rendition as
-      | (Rendition & {
-          settings?: Record<string, unknown>;
-          manager?: { settings?: Record<string, unknown> };
-          spread?: (spread: string, min?: number) => void;
-        })
-      | null;
+    const rendition = this.rendition as InternalRendition | null;
     if (!rendition) return;
     if (rendition.settings) {
       rendition.settings.gap = gap;
@@ -1518,6 +1634,34 @@ export class ReaderSession {
       if (container) this.lockedScrollLeft = container.scrollLeft;
       this.displayOperationCount = Math.max(0, this.displayOperationCount - 1);
       this.syncVisibleColumnLinks();
+    }
+    const internalRendition = this.rendition as InternalRendition;
+    const viewsClearedWithoutLocation =
+      typeof internalRendition.manager?.isRendered === 'function' &&
+      internalRendition.manager.views?.length === 0 &&
+      !this.rendition.location?.start &&
+      this.hasDisplayedOnce;
+    if (viewsClearedWithoutLocation) {
+      this.pendingResizeCfi = null;
+      void this.displayAfterResize(cfi ?? this.lastDisplayTarget, this.locationGeneration);
+    }
+  }
+
+  private async displayAfterResize(target: string | undefined, generation: number): Promise<void> {
+    if (
+      !this.rendition ||
+      !this.isCurrentLocationOperation(generation) ||
+      this.userNavigationPending
+    ) {
+      return;
+    }
+    try {
+      await this.runDisplayOperation(async () => {
+        if (!this.rendition || !this.isCurrentLocationOperation(generation)) return;
+        await this.displayTarget(target);
+      });
+    } catch {
+      // Ignore stale or superseded post-resize display attempts.
     }
   }
 
@@ -1570,6 +1714,37 @@ export class ReaderSession {
     }
   }
 
+  private displayTarget(target?: string): Promise<unknown> {
+    if (!this.rendition) throw new Error('Reader is not open.');
+    this.hasDisplayedOnce = true;
+    this.lastDisplayTarget = target;
+    return target === undefined ? this.rendition.display() : this.rendition.display(target);
+  }
+
+  private async restoreInitialLocation(
+    cfi: string | null,
+    serverXPath: string | null,
+    serverPercentage: number | null,
+    restoreGeneration: number,
+  ): Promise<void> {
+    if (cfi) {
+      try {
+        if (await this.displayAtGeneration(cfi, restoreGeneration)) return;
+      } catch {
+        // A saved CFI can name a section removed in a newer copy of the EPUB.
+      }
+    }
+    if (serverXPath && (await this.displayXPath(serverXPath, restoreGeneration))) return;
+    if (
+      serverPercentage &&
+      serverPercentage > 0 &&
+      (await this.displayPercentage(serverPercentage, restoreGeneration))
+    ) {
+      return;
+    }
+    await this.displayAtGeneration(undefined, restoreGeneration);
+  }
+
   private async displayAtGeneration(
     target: string | undefined,
     generation: number,
@@ -1577,8 +1752,7 @@ export class ReaderSession {
     const rendition = this.rendition;
     if (!rendition || !this.isCurrentLocationOperation(generation)) return false;
     await this.runDisplayOperation(async () => {
-      if (target === undefined) await rendition.display();
-      else await rendition.display(target);
+      await this.displayTarget(target);
     });
     return this.isCurrentLocationOperation(generation);
   }
@@ -1591,7 +1765,7 @@ export class ReaderSession {
     const section = this.getSpine().sections[target.spineIndex];
     if (!section) return false;
     try {
-      await this.runDisplayOperation(() => rendition.display(section.href));
+      await this.runDisplayOperation(() => this.displayTarget(section.href));
       if (!this.isCurrentLocationOperation(generation)) return false;
       if (target.contentXPath === '/html/body') return true;
       const contents = (rendition.getContents() as unknown as Contents[]).find(
@@ -1602,7 +1776,7 @@ export class ReaderSession {
       if (!node) return false;
       const cfi = this.cfiFromXPathNode(contents, node);
       if (!(contents.range(cfi) as Range | null)) return false;
-      await this.runDisplayOperation(() => rendition.display(cfi));
+      await this.runDisplayOperation(() => this.displayTarget(cfi));
       return this.isCurrentLocationOperation(generation);
     } catch {
       // A server XPath from a changed EPUB is not safe to guess around.
@@ -1684,7 +1858,7 @@ export class ReaderSession {
     if (!rendition || !this.isCurrentLocationOperation(generation) || this.userNavigationPending) {
       return;
     }
-    void this.runDisplayOperation(() => rendition.display(cfi)).catch(() => {
+    void this.runDisplayOperation(() => this.displayTarget(cfi)).catch(() => {
       // The current passage may disappear while a reflow is being applied.
     });
   }

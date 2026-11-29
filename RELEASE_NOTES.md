@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: serialize reader stage resizes across initial open and EPUB queue
 - feat: enable automatic spreads, bounded measure, and live margins
 - refactor: consolidate reader preference and bookmark helpers
 - chore(release): v0.4.0
