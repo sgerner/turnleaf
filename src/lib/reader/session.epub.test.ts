@@ -1233,7 +1233,7 @@ describe('ReaderSession', () => {
     splitSession.destroy();
   });
 
-  it('queues viewport resizes while the rendition is starting or displaying and flushes them safely', async () => {
+  it('defers pre-start viewport resizes until started and retries initial display when resized mid-open', async () => {
     const resizeCallbacks: ResizeObserverCallback[] = [];
     class TestResizeObserver {
       constructor(callback: ResizeObserverCallback) {
@@ -1262,12 +1262,12 @@ describe('ReaderSession', () => {
     let displayCallCount = 0;
     mockRendition.display.mockImplementation(async () => {
       displayCallCount += 1;
+      simulatedViews.splice(0, simulatedViews.length, { id: `view-${displayCallCount}` });
       if (displayCallCount === 1) {
         await new Promise<void>((resolve) => {
           resolveInitialDisplay = resolve;
         });
       }
-      simulatedViews.splice(0, simulatedViews.length, { id: `view-${displayCallCount}` });
     });
     mockRendition.resize.mockImplementation(() => {
       if (!stageRendered) {
@@ -1304,17 +1304,18 @@ describe('ReaderSession', () => {
         expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/4!/4/2/1:0)');
       });
 
-      // Safe-area inset updates again while the initial chapter display is mid-flight.
+      // Safe-area inset updates again while the initial chapter display is mid-flight:
+      // resize runs immediately (clearing views), and displayAtGeneration retries the target CFI.
       resizeCallbacks.at(-1)?.(
         [{ contentRect: { width: 411, height: 866 } } as ResizeObserverEntry],
         {} as ResizeObserver,
       );
-      expect(mockRendition.resize).toHaveBeenCalledTimes(1);
+      expect(mockRendition.resize).toHaveBeenNthCalledWith(2, 411, 866);
+      expect(simulatedViews).toHaveLength(0);
 
       resolveInitialDisplay();
       await openPromise;
 
-      expect(mockRendition.resize).toHaveBeenNthCalledWith(2, 411, 866);
       expect(mockRendition.display).toHaveBeenNthCalledWith(2, 'epubcfi(/6/4!/4/2/1:0)');
       expect(simulatedViews).toHaveLength(1);
 
