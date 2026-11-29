@@ -4,8 +4,8 @@
 - Run `npm run check` for type checks and `npm run lint` when iterating on Svelte, TypeScript, or script changes (both fail on warnings); import test helpers (`describe`, `it`, `expect`, `bench`, `vi`) explicitly from `vitest` because `tsconfig.app.json` sets `"types": []` and `test.globals` is disabled.
 - `RELEASE_NOTES.md` is the canonical release-notes source.
 - Keep the `## Unreleased` section current.
-- A local git hook amends each commit with a `RELEASE_NOTES.md` update from the commit subject when hooks are installed.
-- Use `npm run release:notes` to extract the release body for GitHub releases.
+- A local git hook (`.githooks/post-commit` -> `scripts/update-release-notes.mjs`) amends each non-merge, non-`chore(release):` commit with a `RELEASE_NOTES.md` update from the commit subject when hooks are installed (`git commit --no-verify` still triggers `post-commit`; `scripts/release-cut.mjs` commits with `-c core.hooksPath=/dev/null` so release commits never amend `## Unreleased`).
+- Use `npm run release:notes` to validate and extract the `## X.Y.Z` release body for GitHub releases (rejecting missing sections or `chore(release):` entries; `android-release.yml` runs `npm run release:finalize` only on `workflow_dispatch` and validates tag notes with `npm run release:notes`).
 - For Android Java or CodeQL build changes, run `npm run build`, `npx cap sync android`, and `(cd android && ./gradlew :app:compileDebugJavaWithJavac --no-daemon)` locally.
 - Use `npm run android:verify-release` to verify a signed release APK's signature and SHA-256 digest locally.
 - Pin external GitHub Actions in `.github/workflows/` to full 40-character lowercase commit SHAs with `# vX.Y.Z` version comments; run `npm run workflow:check` (included in `npm run verify`) to verify workflow pins and quality gates locally.
@@ -22,7 +22,7 @@
 - **Merges to `master` do not publish releases.** GitHub Actions builds and publishes an Android APK release only when a clean SemVer tag (`vX.Y.Z`) is pushed (or via manual `workflow_dispatch`).
 - **Normal PRs must never bump `package.json` version or finalize `RELEASE_NOTES.md`.** Keep changes under `## Unreleased` in `RELEASE_NOTES.md`.
 - **When to cut a release:** Only when `## Unreleased` contains user-facing `feat:` or `fix:` changes. Do **not** cut releases for Dependabot/dependency bumps, CI/workflow tweaks, refactors, or docs alone—they ride along in the next real release.
-- **How to cut a release (no human interaction required):** From a clean, up-to-date `master` branch, run:
+- **How to cut a release (no human interaction required):** From a clean, up-to-date `master` branch (or preview first with `--dry-run`), run:
   - `npm run release:cut -- minor` when `## Unreleased` includes any user-facing `feat:` change
   - `npm run release:cut -- patch` when `## Unreleased` includes only user-facing `fix:` changes
-    This bumps `package.json`, finalizes `RELEASE_NOTES.md`, runs `npm run ios:sync`, commits `chore(release): vX.Y.Z`, creates tag `vX.Y.Z`, and pushes `master` + tag to trigger the signed APK release.
+    `release:cut` runs repo-root preflights before modifying files or exiting on `--dry-run`: it rejects SemVer downgrades or equal versions, requires a clean `master` worktree synced with `origin/master` after `git fetch`, verifies `vX.Y.Z` does not exist locally or on `origin`, and requires `feat:` or `fix:` entries under `## Unreleased` while blocking `patch` bumps when `feat:` is present. On real cuts, it bumps `package.json`, runs `npm run release:finalize` and `npm run ios:sync`, commits `chore(release): vX.Y.Z` with `-c core.hooksPath=/dev/null`, runs `npm run verify` and `TURNLEAF_REUSE_WEB_BUILD=true npm run ios:check` (resetting `HEAD` without tagging or pushing if either check fails), tags `vX.Y.Z`, and pushes `master` + `refs/tags/vX.Y.Z` together via `git push --atomic` to trigger the signed APK release.

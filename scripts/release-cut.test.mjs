@@ -1,16 +1,622 @@
-import { describe, expect, it } from 'vitest';
-import { bumpSemver } from './release-cut.mjs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import { bumpSemver, compareSemver, main, validateUnreleasedNotes } from './release-cut.mjs';
+import { extractReleaseNotes } from './release-notes.mjs';
+import {
+  shouldSkipReleaseNoteSubject,
+  updateReleaseNotesForSubject,
+} from './update-release-notes.mjs';
 
-describe('bumpSemver', () => {
-  it('increments patch, minor, and major versions cleanly', () => {
+const scriptDir = dirname(fileURLToPath(import.meta.url));
+const projectRoot = resolve(scriptDir, '..');
+const originalCwd = process.cwd();
+const tempDirs = [];
+
+function createTempDir(prefix = 'turnleaf-release-cut-') {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function git(cwd, args, extraEnv = {}) {
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Turnleaf Test',
+      GIT_AUTHOR_EMAIL: 'test@turnleaf.local',
+      GIT_COMMITTER_NAME: 'Turnleaf Test',
+      GIT_COMMITTER_EMAIL: 'test@turnleaf.local',
+      ...extraEnv,
+    },
+  });
+}
+
+function setupReleaseRepoFixture({
+  version = '0.4.0',
+  releaseNotes = [
+    '# Release Notes',
+    '',
+    '## Unreleased',
+    '',
+    '- feat: add offline chapter bookmarks',
+    '- chore: tidy CI cache keys',
+    '',
+    '## 0.4.0',
+    '',
+    '- feat: initial release notes entry',
+    '',
+  ].join('\n'),
+} = {}) {
+  const sandbox = createTempDir();
+  const remoteDir = join(sandbox, 'origin.git');
+  const seedDir = join(sandbox, 'seed');
+  const worktree = join(sandbox, 'worktree');
+
+  git(sandbox, ['init', '--bare', '--initial-branch=master', remoteDir]);
+  git(sandbox, ['init', '--initial-branch=master', seedDir]);
+  git(seedDir, ['config', 'user.name', 'Turnleaf Test']);
+  git(seedDir, ['config', 'user.email', 'test@turnleaf.local']);
+
+  mkdirSync(join(seedDir, '.githooks'), { recursive: true });
+  mkdirSync(join(seedDir, 'scripts'), { recursive: true });
+  mkdirSync(join(seedDir, 'ios', 'App', 'App.xcodeproj'), { recursive: true });
+  mkdirSync(join(seedDir, 'ios', 'App', 'CapApp-SPM'), { recursive: true });
+  mkdirSync(join(seedDir, 'src', 'nested'), { recursive: true });
+
+  copyFileSync(
+    join(projectRoot, '.githooks', 'post-commit'),
+    join(seedDir, '.githooks', 'post-commit'),
+  );
+  chmodSync(join(seedDir, '.githooks', 'post-commit'), 0o755);
+
+  for (const scriptName of [
+    'release-notes-source.mjs',
+    'finalize-release-notes.mjs',
+    'release-notes.mjs',
+    'update-release-notes.mjs',
+    'release-cut.mjs',
+  ]) {
+    copyFileSync(join(projectRoot, 'scripts', scriptName), join(seedDir, 'scripts', scriptName));
+  }
+
+  writeFileSync(
+    join(seedDir, 'scripts', 'test-ios-sync.mjs'),
+    [
+      "import { readFileSync, writeFileSync } from 'node:fs';",
+      "const pkg = JSON.parse(readFileSync('package.json', 'utf8'));",
+      "const pbxPath = 'ios/App/App.xcodeproj/project.pbxproj';",
+      "const pbx = readFileSync(pbxPath, 'utf8').replace(/MARKETING_VERSION = [^;]+;/g, `MARKETING_VERSION = ${pkg.version};`);",
+      'writeFileSync(pbxPath, pbx);',
+    ].join('\n'),
+  );
+
+  writeFileSync(
+    join(seedDir, 'scripts', 'test-verify.mjs'),
+    [
+      "import { execFileSync } from 'node:child_process';",
+      "import { readFileSync } from 'node:fs';",
+      "if (process.env.TEST_FAIL_VERIFY === '1') {",
+      "  console.error('Simulated verify failure');",
+      '  process.exit(1);',
+      '}',
+      'if (process.env.TEST_RACE_REMOTE_TAG) {',
+      "  const head = execFileSync('git', ['rev-parse', 'HEAD~1'], { encoding: 'utf8' }).trim();",
+      "  execFileSync('git', ['-C', process.env.TEST_REMOTE_DIR, 'update-ref', `refs/tags/${process.env.TEST_RACE_REMOTE_TAG}`, head]);",
+      '}',
+      "if (process.env.TEST_RACE_REMOTE_MASTER === '1') {",
+      "  execFileSync('git', ['push', process.env.TEST_REMOTE_DIR, 'HEAD:refs/heads/other'], { stdio: 'ignore' });",
+      '}',
+      "JSON.parse(readFileSync('package.json', 'utf8'));",
+    ].join('\n'),
+  );
+
+  writeFileSync(
+    join(seedDir, 'scripts', 'test-ios-check.mjs'),
+    [
+      "import { execFileSync } from 'node:child_process';",
+      "import { readFileSync } from 'node:fs';",
+      "if (process.env.TURNLEAF_REUSE_WEB_BUILD !== 'true') {",
+      "  console.error('Expected TURNLEAF_REUSE_WEB_BUILD=true for ios:check');",
+      '  process.exit(1);',
+      '}',
+      "if (process.env.TEST_FAIL_IOS_CHECK === '1') {",
+      "  console.error('Simulated ios:check failure');",
+      '  process.exit(1);',
+      '}',
+      "const dirtyIos = execFileSync('git', ['status', '--porcelain', '--', 'ios'], { encoding: 'utf8' }).trim();",
+      'if (dirtyIos) {',
+      '  console.error(`Dirty ios tree: ${dirtyIos}`);',
+      '  process.exit(1);',
+      '}',
+      "const pkg = JSON.parse(readFileSync('package.json', 'utf8'));",
+      "const pbx = readFileSync('ios/App/App.xcodeproj/project.pbxproj', 'utf8');",
+      'if (!pbx.includes(`MARKETING_VERSION = ${pkg.version};`)) {',
+      "  console.error('MARKETING_VERSION mismatch');",
+      '  process.exit(1);',
+      '}',
+    ].join('\n'),
+  );
+
+  writeFileSync(join(seedDir, '.gitignore'), 'node_modules\n');
+  writeFileSync(
+    join(seedDir, 'package.json'),
+    `${JSON.stringify(
+      {
+        name: 'turnleaf-release-fixture',
+        private: true,
+        version,
+        type: 'module',
+        scripts: {
+          'release:cut': 'node scripts/release-cut.mjs',
+          'release:finalize': 'node scripts/finalize-release-notes.mjs',
+          'release:notes': 'node scripts/release-notes.mjs',
+          'ios:sync': 'node scripts/test-ios-sync.mjs',
+          verify: 'node scripts/test-verify.mjs',
+          'ios:check': 'node scripts/test-ios-check.mjs',
+        },
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  writeFileSync(join(seedDir, 'RELEASE_NOTES.md'), releaseNotes);
+  writeFileSync(
+    join(seedDir, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj'),
+    [
+      '// !$*UTF8*$!',
+      '{',
+      `  MARKETING_VERSION = ${version};`,
+      `  MARKETING_VERSION = ${version};`,
+      '}',
+      '',
+    ].join('\n'),
+  );
+  writeFileSync(
+    join(seedDir, 'ios', 'App', 'CapApp-SPM', 'Package.swift'),
+    '// swift-tools-version: 5.9\n',
+  );
+  writeFileSync(join(seedDir, 'src', 'nested', 'placeholder.txt'), 'fixture\n');
+
+  git(seedDir, ['add', '.']);
+  git(seedDir, ['commit', '-m', 'chore: seed fixture repo']);
+  git(seedDir, ['tag', '-a', `v${version}`, '-m', `Release v${version}`]);
+  git(seedDir, ['remote', 'add', 'origin', remoteDir]);
+  git(seedDir, ['push', '-u', 'origin', 'master', `refs/tags/v${version}`]);
+
+  git(sandbox, ['clone', remoteDir, worktree]);
+  git(worktree, ['config', 'user.name', 'Turnleaf Test']);
+  git(worktree, ['config', 'user.email', 'test@turnleaf.local']);
+  git(worktree, ['config', 'core.hooksPath', '.githooks']);
+  symlinkSync(join(projectRoot, 'node_modules'), join(worktree, 'node_modules'), 'dir');
+
+  return { sandbox, remoteDir, seedDir, worktree };
+}
+
+afterEach(() => {
+  process.chdir(originalCwd);
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop(), { recursive: true, force: true });
+  }
+});
+
+describe('bumpSemver and compareSemver', () => {
+  it('increments patch, minor, major, and higher explicit versions cleanly', () => {
     expect(bumpSemver('0.3.5', 'patch')).toBe('0.3.6');
     expect(bumpSemver('0.3.5', 'minor')).toBe('0.4.0');
     expect(bumpSemver('0.3.5', 'major')).toBe('1.0.0');
     expect(bumpSemver('0.3.5', '0.5.2')).toBe('0.5.2');
+    expect(compareSemver('0.5.0', '0.4.9')).toBe(1);
+    expect(compareSemver('0.4.0', '0.4.0')).toBe(0);
+    expect(compareSemver('0.3.9', '0.4.0')).toBe(-1);
   });
 
-  it('rejects invalid current versions or bump targets', () => {
+  it('rejects invalid versions, invalid bump tokens, equal versions, and SemVer downgrades', () => {
     expect(() => bumpSemver('0.3.5+284', 'minor')).toThrow(/Invalid SemVer/);
     expect(() => bumpSemver('0.3.5', 'nightly')).toThrow(/Invalid bump/);
+    expect(() => bumpSemver('0.4.0', '0.4.0')).toThrow(/must be greater than current version/);
+    expect(() => bumpSemver('0.4.0', '0.3.9')).toThrow(/must be greater than current version/);
+    expect(() => bumpSemver('1.0.0', '0.9.9')).toThrow(/must be greater than current version/);
+    expect(() => bumpSemver('0.4.2', '0.4.1')).toThrow(/must be greater than current version/);
+  });
+});
+
+describe('release notes hooks, extraction, and workflow guards', () => {
+  it('skips Merge and chore(release): subjects in update-release-notes and post-commit', () => {
+    expect(shouldSkipReleaseNoteSubject('')).toBe(true);
+    expect(shouldSkipReleaseNoteSubject('Merge pull request #42 from feature')).toBe(true);
+    expect(shouldSkipReleaseNoteSubject('chore(release): v0.4.0')).toBe(true);
+    expect(shouldSkipReleaseNoteSubject('CHORE(release): v1.0.0')).toBe(true);
+    expect(shouldSkipReleaseNoteSubject('feat: add German locale')).toBe(false);
+
+    const { worktree } = setupReleaseRepoFixture();
+    const beforeNotes = readFileSync(join(worktree, 'RELEASE_NOTES.md'), 'utf8');
+
+    expect(updateReleaseNotesForSubject('chore(release): v0.5.0', { rootDir: worktree })).toBe(
+      false,
+    );
+    expect(readFileSync(join(worktree, 'RELEASE_NOTES.md'), 'utf8')).toBe(beforeNotes);
+
+    // Even a direct commit with chore(release): subject and active .githooks/post-commit must not amend RELEASE_NOTES.md
+    writeFileSync(join(worktree, 'src', 'nested', 'placeholder.txt'), 'updated\n');
+    git(worktree, ['add', 'src/nested/placeholder.txt']);
+    git(worktree, ['commit', '--no-verify', '-m', 'chore(release): v0.5.0']);
+    expect(readFileSync(join(worktree, 'RELEASE_NOTES.md'), 'utf8')).toBe(beforeNotes);
+
+    // Normal commits with active .githooks/post-commit still append to ## Unreleased
+    writeFileSync(join(worktree, 'src', 'nested', 'placeholder.txt'), 'feature change\n');
+    git(worktree, ['add', 'src/nested/placeholder.txt']);
+    git(worktree, ['commit', '-m', 'fix: preserve bookmark order']);
+    expect(readFileSync(join(worktree, 'RELEASE_NOTES.md'), 'utf8')).toContain(
+      '- fix: preserve bookmark order',
+    );
+  });
+
+  it('validates release notes extraction and rejects missing or chore(release):-polluted sections', () => {
+    const dir = createTempDir();
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ version: '0.5.0' }));
+    writeFileSync(
+      join(dir, 'RELEASE_NOTES.md'),
+      ['# Release Notes', '', '## Unreleased', '', '## 0.5.0', '', '- feat: ship sync', ''].join(
+        '\n',
+      ),
+    );
+
+    expect(extractReleaseNotes({ rootDir: dir })).toBe('## 0.5.0\n\n- feat: ship sync\n');
+    expect(() => extractReleaseNotes({ rootDir: dir, version: '0.6.0' })).toThrow(
+      /Could not find release notes under ## 0\.6\.0/,
+    );
+
+    writeFileSync(
+      join(dir, 'RELEASE_NOTES.md'),
+      [
+        '# Release Notes',
+        '',
+        '## Unreleased',
+        '',
+        '## 0.5.0',
+        '',
+        '- feat: ship sync',
+        '- chore(release): v0.5.0',
+        '',
+      ].join('\n'),
+    );
+    expect(() => extractReleaseNotes({ rootDir: dir })).toThrow(
+      /must not contain chore\(release\): entries/,
+    );
+  });
+
+  it('restricts release:finalize to workflow_dispatch and validates tag notes in android-release.yml', () => {
+    const workflow = readFileSync(
+      join(projectRoot, '.github', 'workflows', 'android-release.yml'),
+      'utf8',
+    );
+    expect(workflow).toContain(
+      "- name: Finalize release notes\n        if: steps.release_preflight.outputs.already_released != 'true' && github.event_name == 'workflow_dispatch'\n        run: npm run release:finalize",
+    );
+    expect(workflow).toContain(
+      "- name: Validate release notes\n        if: steps.release_preflight.outputs.already_released != 'true'\n        run: npm run --silent release:notes > /dev/null",
+    );
+
+    const repoNotes = readFileSync(join(projectRoot, 'RELEASE_NOTES.md'), 'utf8');
+    expect(repoNotes).not.toMatch(/^-\s+chore\(release\):/m);
+  });
+});
+
+describe('release-cut main() integration with bare remote', { timeout: 20_000 }, () => {
+  it('cuts a clean minor release from a subdirectory, leaves Unreleased empty, and pushes master + tag atomically', () => {
+    const { worktree, remoteDir } = setupReleaseRepoFixture();
+    const logs = [];
+
+    process.chdir(join(worktree, 'src', 'nested'));
+    const result = main(['minor'], {
+      root: worktree,
+      stdio: 'pipe',
+      log: (msg) => logs.push(msg),
+    });
+
+    expect(result).toEqual({
+      dryRun: false,
+      previousVersion: '0.4.0',
+      nextVersion: '0.5.0',
+      tag: 'v0.5.0',
+    });
+    expect(logs).toContain('Cut and pushed release v0.5.0.');
+
+    const updatedPkg = JSON.parse(readFileSync(join(worktree, 'package.json'), 'utf8'));
+    expect(updatedPkg.version).toBe('0.5.0');
+
+    const notes = readFileSync(join(worktree, 'RELEASE_NOTES.md'), 'utf8');
+    expect(notes).toContain('## Unreleased\n\n## 0.5.0\n\n- feat: add offline chapter bookmarks');
+    expect(notes).not.toContain('chore(release):');
+
+    const extracted = extractReleaseNotes({ rootDir: worktree });
+    expect(extracted).toContain('## 0.5.0');
+    expect(extracted).not.toContain('chore(release):');
+
+    const localHead = git(worktree, ['rev-parse', 'HEAD']).trim();
+    const remoteMaster = git(remoteDir, ['rev-parse', 'refs/heads/master']).trim();
+    const remoteTagCommit = git(remoteDir, ['rev-parse', 'refs/tags/v0.5.0^{commit}']).trim();
+    expect(remoteMaster).toBe(localHead);
+    expect(remoteTagCommit).toBe(localHead);
+    expect(git(worktree, ['status', '--porcelain']).trim()).toBe('');
+
+    // Consecutive no-op cut fails immediately without modifying tracked files or refs
+    expect(() => main(['patch'], { root: worktree, stdio: 'pipe', log: () => {} })).toThrow(
+      /feat: or fix: entries under ## Unreleased/,
+    );
+    expect(git(worktree, ['rev-parse', 'HEAD']).trim()).toBe(localHead);
+    expect(git(worktree, ['status', '--porcelain']).trim()).toBe('');
+  });
+
+  it('cuts a clean patch release via CLI from a nested subdirectory when Unreleased has fix: notes', () => {
+    const { worktree, remoteDir } = setupReleaseRepoFixture({
+      releaseNotes: [
+        '# Release Notes',
+        '',
+        '## Unreleased',
+        '',
+        '## 0.4.0',
+        '',
+        '- feat: initial release notes entry',
+        '',
+      ].join('\n'),
+    });
+
+    writeFileSync(join(worktree, 'src', 'nested', 'placeholder.txt'), 'patched\n');
+    git(worktree, ['add', 'src/nested/placeholder.txt']);
+    git(worktree, ['commit', '-m', 'fix: handle intermittent timeout']);
+    git(worktree, ['push', 'origin', 'master']);
+
+    const cliRun = spawnSync(process.execPath, ['../../scripts/release-cut.mjs', 'patch'], {
+      cwd: join(worktree, 'src', 'nested'),
+      encoding: 'utf8',
+    });
+    expect(cliRun.status).toBe(0);
+    expect(cliRun.stdout).toContain('Cut and pushed release v0.4.1.');
+    expect(git(remoteDir, ['rev-parse', 'refs/tags/v0.4.1^{commit}']).trim()).toBe(
+      git(worktree, ['rev-parse', 'HEAD']).trim(),
+    );
+    expect(readFileSync(join(worktree, 'RELEASE_NOTES.md'), 'utf8')).not.toContain(
+      'chore(release):',
+    );
+
+    const failedCliRun = spawnSync(process.execPath, ['../../scripts/release-cut.mjs'], {
+      cwd: join(worktree, 'src', 'nested'),
+      encoding: 'utf8',
+    });
+    expect(failedCliRun.status).toBe(1);
+    expect(failedCliRun.stderr).toContain('Usage: npm run release:cut');
+  });
+
+  it('runs read-only preflights during --dry-run and rejects invalid state before exiting', () => {
+    const { worktree, remoteDir } = setupReleaseRepoFixture();
+    const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
+    const initialPkg = readFileSync(join(worktree, 'package.json'), 'utf8');
+    const logs = [];
+
+    process.chdir(join(worktree, 'src', 'nested'));
+    const dryResult = main(['minor', '--dry-run'], {
+      root: worktree,
+      stdio: 'pipe',
+      log: (msg) => logs.push(msg),
+    });
+
+    expect(dryResult).toEqual({
+      dryRun: true,
+      previousVersion: '0.4.0',
+      nextVersion: '0.5.0',
+      tag: 'v0.5.0',
+    });
+    expect(logs).toEqual(['[dry-run] Would bump 0.4.0 -> 0.5.0 and tag v0.5.0']);
+    expect(readFileSync(join(worktree, 'package.json'), 'utf8')).toBe(initialPkg);
+    expect(git(worktree, ['rev-parse', 'HEAD']).trim()).toBe(initialHead);
+    expect(git(remoteDir, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
+
+    // --dry-run still enforces policy, version, clean tree, and remote sync gates
+    expect(() =>
+      main(['patch', '--dry-run'], { root: worktree, stdio: 'pipe', log: () => {} }),
+    ).toThrow(/Cannot cut a patch release when ## Unreleased contains feat: changes/);
+    expect(() =>
+      main(['0.4.1', '--dry-run'], { root: worktree, stdio: 'pipe', log: () => {} }),
+    ).toThrow(/Cannot cut a patch release when ## Unreleased contains feat: changes/);
+    expect(() =>
+      main(['0.4.0', '--dry-run'], { root: worktree, stdio: 'pipe', log: () => {} }),
+    ).toThrow(/must be greater than current version/);
+    expect(() => main([], { root: worktree, stdio: 'pipe', log: () => {} })).toThrow(/Usage:/);
+    expect(() =>
+      main(['minor', '--bogus'], { root: worktree, stdio: 'pipe', log: () => {} }),
+    ).toThrow(/Usage:/);
+  });
+
+  it('rejects non-shipping notes, stray chore(release): bullets, dirty worktrees, and non-master branches without changing files', () => {
+    const { worktree } = setupReleaseRepoFixture({
+      releaseNotes: [
+        '# Release Notes',
+        '',
+        '## Unreleased',
+        '',
+        '- chore(deps): bump vitest',
+        '- refactor: simplify helper',
+        '',
+        '## 0.4.0',
+        '',
+        '- feat: initial release',
+        '',
+      ].join('\n'),
+    });
+    const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
+    const snapshotPkg = readFileSync(join(worktree, 'package.json'), 'utf8');
+
+    expect(() => main(['patch'], { root: worktree, stdio: 'pipe', log: () => {} })).toThrow(
+      /feat: or fix: entries under ## Unreleased/,
+    );
+    expect(readFileSync(join(worktree, 'package.json'), 'utf8')).toBe(snapshotPkg);
+    expect(git(worktree, ['rev-parse', 'HEAD']).trim()).toBe(initialHead);
+
+    expect(() =>
+      validateUnreleasedNotes({
+        rootDir: worktree,
+        currentVersion: '0.4.0',
+        nextVersion: '0.5.0',
+        bump: 'minor',
+      }),
+    ).toThrow(/feat: or fix:/);
+
+    const notesDir = createTempDir();
+    writeFileSync(
+      join(notesDir, 'RELEASE_NOTES.md'),
+      [
+        '# Release Notes',
+        '',
+        '## Unreleased',
+        '',
+        '- feat: add reader bookmark',
+        '- chore(release): v0.4.0',
+        '',
+      ].join('\n'),
+    );
+    expect(() =>
+      validateUnreleasedNotes({
+        rootDir: notesDir,
+        currentVersion: '0.4.0',
+        nextVersion: '0.5.0',
+        bump: 'minor',
+      }),
+    ).toThrow(/stray chore\(release\): entry/);
+
+    writeFileSync(
+      join(notesDir, 'RELEASE_NOTES.md'),
+      '# Release Notes\n\n## 0.4.0\n\n- feat: init\n',
+    );
+    expect(() =>
+      validateUnreleasedNotes({
+        rootDir: notesDir,
+        currentVersion: '0.4.0',
+        nextVersion: '0.5.0',
+        bump: 'minor',
+      }),
+    ).toThrow(/Could not find an Unreleased section/);
+
+    // Dirty working tree check
+    writeFileSync(join(worktree, 'src', 'nested', 'placeholder.txt'), 'uncommitted\n');
+    expect(() =>
+      main(['minor', '--dry-run'], { root: worktree, stdio: 'pipe', log: () => {} }),
+    ).toThrow(/Working tree is not clean/);
+    git(worktree, ['checkout', '--', 'src/nested/placeholder.txt']);
+
+    // Non-master branch check
+    git(worktree, ['checkout', '-b', 'feature/test-branch']);
+    expect(() =>
+      main(['minor', '--dry-run'], { root: worktree, stdio: 'pipe', log: () => {} }),
+    ).toThrow(/Releases must be cut from master/);
+  });
+
+  it('rejects diverged origin/master and pre-existing local or remote tags, and aborts atomically on race collisions', () => {
+    const { worktree, seedDir, remoteDir } = setupReleaseRepoFixture();
+    const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
+
+    // 1. Remote tag collision detected during preflight
+    git(remoteDir, ['update-ref', 'refs/tags/v0.5.0', initialHead]);
+    expect(() => main(['minor'], { root: worktree, stdio: 'pipe', log: () => {} })).toThrow(
+      /Tag v0\.5\.0 already exists on origin/,
+    );
+    git(remoteDir, ['update-ref', '-d', 'refs/tags/v0.5.0']);
+
+    // 2. Local tag collision detected during preflight
+    git(worktree, ['tag', 'v0.5.0']);
+    expect(() => main(['minor'], { root: worktree, stdio: 'pipe', log: () => {} })).toThrow(
+      /Tag v0\.5\.0 already exists locally/,
+    );
+    git(worktree, ['tag', '-d', 'v0.5.0']);
+
+    // 3. Concurrent remote tag race during verify -> git push --atomic rejects BOTH master and tag
+    expect(() =>
+      main(['minor'], {
+        root: worktree,
+        stdio: 'pipe',
+        env: {
+          ...process.env,
+          TEST_REMOTE_DIR: remoteDir,
+          TEST_RACE_REMOTE_TAG: 'v0.5.0',
+        },
+        log: () => {},
+      }),
+    ).toThrow();
+    expect(git(remoteDir, ['rev-parse', 'refs/heads/master']).trim()).toBe(initialHead);
+    expect(git(worktree, ['rev-parse', 'HEAD']).trim()).toBe(initialHead);
+    expect(git(worktree, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
+    expect(git(worktree, ['status', '--porcelain']).trim()).toBe('');
+    git(remoteDir, ['update-ref', '-d', 'refs/tags/v0.5.0']);
+
+    // 4. origin/master advances ahead of local master -> git fetch catches divergence in preflight
+    writeFileSync(join(seedDir, 'src', 'nested', 'placeholder.txt'), 'upstream commit\n');
+    git(seedDir, ['add', 'src/nested/placeholder.txt']);
+    git(seedDir, ['commit', '-m', 'fix: upstream hotfix']);
+    git(seedDir, ['push', 'origin', 'master']);
+
+    expect(() => main(['minor'], { root: worktree, stdio: 'pipe', log: () => {} })).toThrow(
+      /out of sync with origin\/master/,
+    );
+    expect(git(worktree, ['rev-parse', 'HEAD']).trim()).toBe(initialHead);
+    expect(git(worktree, ['status', '--porcelain']).trim()).toBe('');
+  });
+
+  it('resets HEAD without tagging or pushing when verify or ios:check fails during a subdirectory run', () => {
+    const { worktree, remoteDir } = setupReleaseRepoFixture();
+    const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
+    const initialPkg = readFileSync(join(worktree, 'package.json'), 'utf8');
+    const initialNotes = readFileSync(join(worktree, 'RELEASE_NOTES.md'), 'utf8');
+
+    process.chdir(join(worktree, 'src', 'nested'));
+
+    expect(() =>
+      main(['minor'], {
+        root: worktree,
+        stdio: 'pipe',
+        env: { ...process.env, TEST_FAIL_VERIFY: '1' },
+        log: () => {},
+      }),
+    ).toThrow();
+
+    expect(git(worktree, ['rev-parse', 'HEAD']).trim()).toBe(initialHead);
+    expect(git(worktree, ['status', '--porcelain']).trim()).toBe('');
+    expect(git(worktree, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
+    expect(git(remoteDir, ['rev-parse', 'refs/heads/master']).trim()).toBe(initialHead);
+    expect(git(remoteDir, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
+    expect(readFileSync(join(worktree, 'package.json'), 'utf8')).toBe(initialPkg);
+    expect(readFileSync(join(worktree, 'RELEASE_NOTES.md'), 'utf8')).toBe(initialNotes);
+
+    expect(() =>
+      main(['minor'], {
+        root: worktree,
+        stdio: 'pipe',
+        env: { ...process.env, TEST_FAIL_IOS_CHECK: '1' },
+        log: () => {},
+      }),
+    ).toThrow();
+
+    expect(git(worktree, ['rev-parse', 'HEAD']).trim()).toBe(initialHead);
+    expect(git(worktree, ['status', '--porcelain']).trim()).toBe('');
+    expect(git(worktree, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
+    expect(git(remoteDir, ['rev-parse', 'refs/heads/master']).trim()).toBe(initialHead);
+    expect(git(remoteDir, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
+    expect(readFileSync(join(worktree, 'package.json'), 'utf8')).toBe(initialPkg);
+    expect(readFileSync(join(worktree, 'RELEASE_NOTES.md'), 'utf8')).toBe(initialNotes);
   });
 });
