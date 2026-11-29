@@ -41,9 +41,13 @@ interface PatchedContents extends InternalContents {
 interface PatchedRendition extends InternalRendition {
   _destroyed?: boolean | undefined;
   _locationEpoch?: number | undefined;
+  _reportedLocationEpoch?: number | undefined;
+  _navigationCount?: number | undefined;
   _reportLocationPending?: boolean | undefined;
   _reportLocationPromise?: Promise<unknown> | undefined;
 }
+
+const renditionResizeTargetCfis = new WeakMap<object, string>();
 
 const SCHEME_RE = /^[a-zA-Z][a-zA-Z\d+.-]*:/;
 const STYLE_TAG_RE = /(<(?:[\w-]+:)?style\b[^>]*>)([\s\S]*?)(<\/(?:[\w-]+:)?style\s*>)/gi;
@@ -382,13 +386,52 @@ function updateLockedDimensions(view: IframeView, width: number, height: number)
   }
 }
 
+export function setRenditionResizeTargetCfi(
+  rendition: Rendition | InternalRendition | null | undefined,
+  targetCfi: string | null | undefined,
+): void {
+  if (!rendition || typeof rendition !== 'object') return;
+  if (targetCfi) {
+    renditionResizeTargetCfis.set(rendition, targetCfi);
+  } else {
+    renditionResizeTargetCfis.delete(rendition);
+  }
+}
+
+function getRenditionResizeTargetCfi(
+  rendition: Rendition | InternalRendition | null | undefined,
+): string | undefined {
+  if (!rendition || typeof rendition !== 'object') return undefined;
+  return renditionResizeTargetCfis.get(rendition);
+}
+
+export function hasDisplayedRenditionViews(
+  rendition: Rendition | InternalRendition | null | undefined,
+): boolean {
+  const manager = (rendition as unknown as PatchedRendition | null | undefined)?.manager as
+    DefaultViewManager | undefined;
+  if (!manager || typeof manager.views?.displayed !== 'function') return false;
+  return manager.views.displayed().length > 0;
+}
+
+export function isRenditionNavigationInFlight(
+  rendition: Rendition | InternalRendition | null | undefined,
+): boolean {
+  const internal = rendition as unknown as PatchedRendition | null | undefined;
+  if (!internal) return false;
+  return Boolean(internal.displaying) || (internal._navigationCount ?? 0) > 0;
+}
+
 export function cleanupEpubjsRendition(
   rendition: Rendition | null | undefined,
   book: unknown,
 ): void {
   if (!rendition) return;
+  renditionResizeTargetCfis.delete(rendition);
   const internal = rendition as unknown as PatchedRendition;
   internal._destroyed = true;
+  internal._reportedLocationEpoch = 0;
+  internal._navigationCount = 0;
   internal._reportLocationPending = false;
   internal._reportLocationPromise = undefined;
 
@@ -685,10 +728,23 @@ export function installEpubjsPatches(): void {
       return;
     }
 
-    let targetCfi = epubcfi;
+    const rendition = (this as unknown as { renditionQueue?: { context?: PatchedRendition } })
+      .renditionQueue?.context;
+    const isBusy = Boolean(rendition?.displaying) || (rendition?._navigationCount ?? 0) > 0;
+    const hasFreshLocation =
+      !rendition || (rendition._reportedLocationEpoch ?? 0) === (rendition._locationEpoch ?? 0);
+    let targetCfi = epubcfi ?? getRenditionResizeTargetCfi(rendition);
     const displayedBefore = (this.views?.displayed?.() ?? []) as IframeView[];
-    if (!targetCfi && displayedBefore.length > 0) {
-      targetCfi = this.location?.[0]?.mapping?.start;
+    if (!targetCfi && !isBusy && displayedBefore.length > 0) {
+      if (hasFreshLocation) {
+        const cachedStart = this.location?.[0]?.mapping?.start;
+        if (
+          cachedStart &&
+          displayedBefore.some((view) => cfiMatchesSection(cachedStart, view.section?.cfiBase))
+        ) {
+          targetCfi = cachedStart;
+        }
+      }
       if (!targetCfi) {
         try {
           targetCfi = this.currentLocation()?.[0]?.mapping?.start;
@@ -747,7 +803,12 @@ export function installEpubjsPatches(): void {
       epubcfi,
     );
 
-    const targetCfi = epubcfi || this.location?.start?.cfi;
+    const isBusy = Boolean(this.displaying) || (this._navigationCount ?? 0) > 0;
+    if (isBusy) return;
+
+    const hasFreshLocation = (this._reportedLocationEpoch ?? 0) === (this._locationEpoch ?? 0);
+    const fallbackLocationCfi = hasFreshLocation ? this.location?.start?.cfi : undefined;
+    const targetCfi = epubcfi || getRenditionResizeTargetCfi(this) || fallbackLocationCfi;
     const manager = this.manager as DefaultViewManager | undefined;
     const displayedViews = (manager?.views?.displayed?.() ?? []) as IframeView[];
 
@@ -757,18 +818,16 @@ export function installEpubjsPatches(): void {
         !targetCfi.startsWith('epubcfi(') ||
         displayedViews.some((view) => cfiMatchesSection(targetCfi, view.section?.cfiBase));
 
-      if (!matchesMountedSection && targetCfi && !this.displaying) {
+      if (!matchesMountedSection && targetCfi) {
         void this.display(targetCfi);
         return;
       }
 
-      if (!this.displaying) {
-        void this.reportLocation();
-      }
+      void this.reportLocation();
       return;
     }
 
-    if (!this.displaying && targetCfi) {
+    if (targetCfi) {
       void this.display(targetCfi);
     }
   };
@@ -784,6 +843,46 @@ export function installEpubjsPatches(): void {
     return originalRenditionDisplay.call(this, target);
   };
 
+  const runDirectionalStep = (
+    rendition: PatchedRendition,
+    direction: 'next' | 'prev',
+  ): Promise<unknown> => {
+    if (rendition._destroyed || !rendition.q) {
+      return Promise.resolve();
+    }
+    rendition._locationEpoch = (rendition._locationEpoch ?? 0) + 1;
+    rendition._reportLocationPending = false;
+    rendition._reportLocationPromise = undefined;
+    rendition._navigationCount = (rendition._navigationCount ?? 0) + 1;
+    return rendition.q
+      .enqueue(() => {
+        const manager = rendition.manager as
+          | (DefaultViewManager & {
+              next?: () => unknown;
+              prev?: () => unknown;
+            })
+          | undefined;
+        const step = direction === 'next' ? manager?.next : manager?.prev;
+        return typeof step === 'function' ? step.call(manager) : undefined;
+      })
+      .finally(() => {
+        rendition._navigationCount = Math.max(0, (rendition._navigationCount ?? 1) - 1);
+      })
+      .then(() => rendition.reportLocation());
+  };
+
+  InternalRendition.prototype.next = function patchedRenditionNext(
+    this: PatchedRendition,
+  ): Promise<unknown> {
+    return runDirectionalStep(this, 'next');
+  };
+
+  InternalRendition.prototype.prev = function patchedRenditionPrev(
+    this: PatchedRendition,
+  ): Promise<unknown> {
+    return runDirectionalStep(this, 'prev');
+  };
+
   InternalRendition.prototype.reportLocation = function patchedReportLocation(
     this: PatchedRendition,
   ): Promise<unknown> {
@@ -796,26 +895,33 @@ export function installEpubjsPatches(): void {
 
     const epoch = this._locationEpoch ?? 0;
     this._reportLocationPending = true;
+    let frameScheduled = false;
+    const clearPending = (): void => {
+      if (this._reportLocationPromise === promise) {
+        this._reportLocationPending = false;
+        this._reportLocationPromise = undefined;
+      }
+    };
     const promise = this.q
       .enqueue(() => {
-        if (this._reportLocationPromise === promise) {
-          this._reportLocationPending = false;
-          this._reportLocationPromise = undefined;
-        }
         if (
           this._destroyed ||
           !this.manager ||
           !this.book ||
           (this._locationEpoch ?? 0) !== epoch ||
-          Boolean(this.displaying)
+          Boolean(this.displaying) ||
+          (this._navigationCount ?? 0) > 0
         ) {
+          clearPending();
           return;
         }
         const scheduleFrame =
           typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
             ? window.requestAnimationFrame.bind(window)
             : (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0);
+        frameScheduled = true;
         scheduleFrame(() => {
+          clearPending();
           const manager = this.manager as DefaultViewManager | undefined;
           if (
             this._destroyed ||
@@ -823,7 +929,8 @@ export function installEpubjsPatches(): void {
             !this.book ||
             !manager.rendered ||
             (this._locationEpoch ?? 0) !== epoch ||
-            Boolean(this.displaying)
+            Boolean(this.displaying) ||
+            (this._navigationCount ?? 0) > 0
           ) {
             return;
           }
@@ -833,7 +940,8 @@ export function installEpubjsPatches(): void {
               !this.book ||
               !raw ||
               (this._locationEpoch ?? 0) !== epoch ||
-              Boolean(this.displaying)
+              Boolean(this.displaying) ||
+              (this._navigationCount ?? 0) > 0
             ) {
               return;
             }
@@ -847,6 +955,7 @@ export function installEpubjsPatches(): void {
             ).located(raw);
             if (!located?.start || !located.end) return;
             this.location = located;
+            this._reportedLocationEpoch = epoch;
             this.emit(EVENTS.RENDITION.LOCATION_CHANGED, {
               index: located.start.index,
               href: located.start.href,
@@ -866,9 +975,8 @@ export function installEpubjsPatches(): void {
         });
       })
       .finally(() => {
-        if (this._reportLocationPromise === promise) {
-          this._reportLocationPending = false;
-          this._reportLocationPromise = undefined;
+        if (!frameScheduled) {
+          clearPending();
         }
       });
 

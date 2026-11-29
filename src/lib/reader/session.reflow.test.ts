@@ -1086,4 +1086,225 @@ describe('ReaderSession concurrent inset resize, in-place column reflow, large-f
       expect(retained).toBe(0);
     }
   });
+
+  it('buffers a ResizeObserver callback fired before rendition.started settles and applies the resized dimensions on open', async () => {
+    const { blobUrl } = await createTestEpubBlobUrl({ paragraphCount: 6 });
+    const session = new ReaderSession(blobUrl);
+
+    const openPromise = session.open(
+      viewport,
+      null,
+      null,
+      null,
+      defaultAppearance,
+      () => undefined,
+      () => undefined,
+    );
+
+    const renditionDuringOpen = (session as unknown as { rendition: { manager?: unknown } | null })
+      .rendition;
+    expect(renditionDuringOpen?.manager).toBeUndefined();
+
+    // Simulate concurrent native ReaderChrome inset expansion before rendition.started resolves.
+    viewportRect = new DOMRect(0, 0, 412, 891);
+    expect(() => {
+      for (const observerCallback of [...resizeObservers]) {
+        observerCallback(
+          [{ contentRect: { width: 412, height: 891 } } as ResizeObserverEntry],
+          {} as ResizeObserver,
+        );
+      }
+    }).not.toThrow();
+
+    await openPromise;
+
+    const mountedIframe = viewport.querySelector('iframe');
+    expect(mountedIframe).not.toBeNull();
+    expect(mountedIframe!.style.height).toBe('891px');
+    const expandedWidth = Number.parseFloat(mountedIframe!.style.width);
+    expect(expandedWidth).toBeGreaterThanOrEqual(412);
+    expect(expandedWidth % 412).toBe(0);
+
+    session.destroy();
+  });
+
+  it('keeps advancing to Chapter Two when an immersive ResizeObserver callback fires mid-session.next() and before open reportLocation settles', async () => {
+    const { blobUrl } = await createTestEpubBlobUrl({ paragraphCount: 2 });
+
+    let holdReportLocationRaf = true;
+    const heldRafQueue: FrameRequestCallback[] = [];
+    const realSetTimeout = window.setTimeout.bind(window);
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb: FrameRequestCallback) => {
+      if (holdReportLocationRaf && cb.toString().includes('emitLocated')) {
+        heldRafQueue.push(cb);
+        return heldRafQueue.length + 2000;
+      }
+      return realSetTimeout(() => cb(performance.now()), 0) as unknown as number;
+    });
+
+    const relocations: Array<{ loc: ReaderLocation; origin: string }> = [];
+    const session = new ReaderSession(blobUrl);
+    await session.open(
+      viewport,
+      null,
+      null,
+      null,
+      defaultAppearance,
+      (loc, origin) => relocations.push({ loc, origin }),
+      () => undefined,
+    );
+
+    // Chapter 1 DOM is visible (1-page chapter), while open()'s reportLocation rAF has not fired yet.
+    expect(viewport.querySelector('iframe')?.contentDocument?.body.textContent).toContain(
+      'Chapter One',
+    );
+    expect(relocations).toHaveLength(0);
+
+    // Pause DefaultViewManager.append right after DefaultViewManager.next() calls this.clear()
+    // (so views.displayed() is empty) to fire the concurrent immersive ResizeObserver callback.
+    const manager = (
+      session as unknown as {
+        rendition: {
+          manager: DefaultViewManager & {
+            append: (section: Section, forceRight?: boolean) => Promise<unknown>;
+          };
+        };
+      }
+    ).rendition.manager;
+    Object.defineProperty(manager.container, 'offsetWidth', {
+      configurable: true,
+      get: () => Math.floor(viewport.getBoundingClientRect().width),
+    });
+    manager.container.scrollLeft = Math.max(0, manager.container.scrollWidth - 400);
+    const originalAppend = manager.append.bind(manager);
+    let releaseAppend!: () => void;
+    const appendPaused = new Promise<void>((resolve) => {
+      releaseAppend = resolve;
+    });
+    let notifyAppendEntered!: () => void;
+    const appendEntered = new Promise<void>((resolve) => {
+      notifyAppendEntered = resolve;
+    });
+    vi.spyOn(manager, 'append').mockImplementationOnce(async (section, forceRight) => {
+      notifyAppendEntered();
+      await appendPaused;
+      return originalAppend(section, forceRight);
+    });
+
+    const nextPromise = session.next();
+    await appendEntered;
+    expect(manager.views.displayed()).toHaveLength(0);
+
+    viewportRect = new DOMRect(0, 0, 412, 891);
+    for (const observerCallback of [...resizeObservers]) {
+      observerCallback(
+        [{ contentRect: { width: 412, height: 891 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+    }
+
+    releaseAppend();
+    holdReportLocationRaf = false;
+    while (heldRafQueue.length > 0) {
+      heldRafQueue.shift()?.(performance.now());
+    }
+
+    await nextPromise;
+    await vi.waitFor(() => {
+      expect(relocations.some((entry) => entry.loc.spineIndex === 1)).toBe(true);
+    });
+
+    const activeIframe = viewport.querySelector('iframe');
+    expect(activeIframe).not.toBeNull();
+    expect(activeIframe!.contentDocument?.body.textContent).toContain('Chapter Two');
+    expect(activeIframe!.contentDocument?.body.textContent).not.toContain('Chapter One');
+    expect(activeIframe!.style.height).toBe('891px');
+
+    const latestRelocation = relocations.at(-1)!;
+    expect(latestRelocation.loc.spineIndex).toBe(1);
+    expect(latestRelocation.loc.href).toBe('ch2.xhtml');
+    expect(latestRelocation.origin).toBe('navigation');
+
+    session.destroy();
+  });
+
+  it('does not revert to Chapter One when ResizeObserver fires after session.next() mounts Chapter Two before reportLocation rAF runs', async () => {
+    const { blobUrl } = await createTestEpubBlobUrl({ paragraphCount: 2 });
+
+    let holdReportLocationRaf = false;
+    const heldRafQueue: FrameRequestCallback[] = [];
+    const realSetTimeout = window.setTimeout.bind(window);
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb: FrameRequestCallback) => {
+      if (holdReportLocationRaf && cb.toString().includes('emitLocated')) {
+        heldRafQueue.push(cb);
+        return heldRafQueue.length + 3000;
+      }
+      return realSetTimeout(() => cb(performance.now()), 0) as unknown as number;
+    });
+
+    const relocations: Array<{ loc: ReaderLocation; origin: string }> = [];
+    const session = new ReaderSession(blobUrl);
+    await session.open(
+      viewport,
+      null,
+      null,
+      null,
+      defaultAppearance,
+      (loc, origin) => relocations.push({ loc, origin }),
+      () => undefined,
+    );
+
+    // Wait for Chapter One's initial relocation so rendition.location & manager.location cache Chapter One.
+    await vi.waitFor(() => {
+      expect(relocations.some((entry) => entry.loc.spineIndex === 0)).toBe(true);
+    });
+
+    const manager = (
+      session as unknown as {
+        rendition: { manager: DefaultViewManager };
+      }
+    ).rendition.manager;
+    Object.defineProperty(manager.container, 'offsetWidth', {
+      configurable: true,
+      get: () => Math.floor(viewport.getBoundingClientRect().width),
+    });
+    manager.container.scrollLeft = Math.max(0, manager.container.scrollWidth - 400);
+
+    // Hold the reportLocation rAF for session.next() so ResizeObserver fires in the exact window
+    // where Chapter Two is already displayed, _navigationCount is 0, and cached location is still Chapter One.
+    holdReportLocationRaf = true;
+    await session.next();
+
+    expect(viewport.querySelector('iframe')?.contentDocument?.body.textContent).toContain(
+      'Chapter Two',
+    );
+
+    viewportRect = new DOMRect(0, 0, 412, 891);
+    for (const observerCallback of [...resizeObservers]) {
+      observerCallback(
+        [{ contentRect: { width: 412, height: 891 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+    }
+
+    holdReportLocationRaf = false;
+    while (heldRafQueue.length > 0) {
+      heldRafQueue.shift()?.(performance.now());
+    }
+    await new Promise<void>((resolve) => realSetTimeout(resolve, 20));
+
+    const activeIframe = viewport.querySelector('iframe');
+    expect(activeIframe).not.toBeNull();
+    expect(activeIframe!.contentDocument?.body.textContent).toContain('Chapter Two');
+    expect(activeIframe!.contentDocument?.body.textContent).not.toContain('Chapter One');
+    expect(activeIframe!.style.height).toBe('891px');
+
+    await vi.waitFor(() => {
+      expect(relocations.at(-1)?.loc.spineIndex).toBe(1);
+    });
+    expect(relocations.at(-1)?.loc.href).toBe('ch2.xhtml');
+    expect(relocations.at(-1)?.origin).toBe('navigation');
+
+    session.destroy();
+  });
 });

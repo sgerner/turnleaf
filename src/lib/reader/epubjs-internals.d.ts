@@ -105,6 +105,8 @@ declare module 'epubjs/src/rendition' {
     hooks?: Record<string, { clear?: () => void } | undefined>;
     emit(event: string, ...args: unknown[]): void;
     display(target?: string | number): Promise<unknown>;
+    next(): Promise<unknown>;
+    prev(): Promise<unknown>;
     afterDisplayed(view: unknown): void;
     reportLocation(): Promise<unknown>;
     onResized(size: { width: number; height: number }, epubcfi?: string): void;
