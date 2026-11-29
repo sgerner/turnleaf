@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- ci: restrict iOS simulator slices and scope Swift caches
 - fix: guard local progress writes across database reset
 - refactor: consolidate reader preference and bookmark helpers
 - chore(release): v0.4.0
