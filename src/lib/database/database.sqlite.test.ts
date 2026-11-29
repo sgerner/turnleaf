@@ -304,4 +304,130 @@ describe('native metadata transactions against SQLite', () => {
 
     expect([readBook(db, baseBook.id), readBook(db, unmatched.id)]).toEqual(before);
   });
+
+  it('upgrades a v7 SQLite database to v8 preserving downloads and reading_state while defaulting has_cover_image to NULL', async () => {
+    db = new DatabaseSync(':memory:');
+    db.exec('PRAGMA foreign_keys = ON;');
+    const v7Migrations = migrations.filter((migration) => migration.version <= 7);
+    const migrationV8 = migrations.find((migration) => migration.version === 8)!;
+    for (const migration of v7Migrations) db.exec(migration.statements);
+
+    db.prepare(
+      `INSERT INTO server_config
+        (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+        VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(
+      'server',
+      'Test server',
+      'https://books.example.com',
+      'credential',
+      null,
+      baseBook.createdAt,
+    );
+
+    db.prepare(
+      `INSERT INTO books
+        (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+         description_html, format, pages, pages_read, created_at, last_read_at, download_path,
+         download_status, file_size, metadata_refreshed_at, remote_available)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+    ).run(
+      baseBook.id,
+      baseBook.serverId,
+      baseBook.libraryId,
+      baseBook.seriesId,
+      baseBook.volumeId,
+      baseBook.chapterId,
+      baseBook.title,
+      baseBook.author,
+      baseBook.series,
+      baseBook.descriptionHtml,
+      baseBook.format,
+      baseBook.pages,
+      baseBook.pagesRead,
+      baseBook.createdAt,
+      baseBook.lastReadAt,
+      baseBook.downloadPath,
+      baseBook.downloadStatus,
+      baseBook.fileSize,
+      '2026-09-01T00:00:00.000Z',
+    );
+    db.prepare(
+      `INSERT INTO reading_state
+        (book_id, cfi, kavita_xpath, percentage, local_updated_at, synced_local_updated_at,
+         server_updated_at, pending_sync, sync_revision)
+        VALUES (?, 'epubcfi(/6/2)', '/body/p[1]', 0.5, '2026-09-02T00:00:00.000Z', NULL, NULL, 1, 2)`,
+    ).run(baseBook.id);
+
+    db.exec(migrationV8.statements);
+
+    expect(readBook(db, baseBook.id)).toMatchObject({
+      download_path: baseBook.downloadPath,
+      download_status: baseBook.downloadStatus,
+      file_size: baseBook.fileSize,
+      pages_read: baseBook.pagesRead,
+      has_cover_image: null,
+    });
+    expect(
+      db.prepare('SELECT cfi, sync_revision FROM reading_state WHERE book_id=?').get(baseBook.id),
+    ).toEqual({
+      cfi: 'epubcfi(/6/2)',
+      sync_revision: 2,
+    });
+
+    const adapter = createAdapter(db);
+    // Refreshing with hasCoverImage: false persists 0 while keeping local download columns intact.
+    await reconcileBooksInTransaction(
+      adapter,
+      'server',
+      [
+        {
+          ...baseBook,
+          downloadPath: null,
+          downloadStatus: 'none',
+          fileSize: null,
+          hasCoverImage: false,
+        },
+      ],
+      '2026-09-03T00:00:00.000Z',
+    );
+    expect(readBook(db, baseBook.id)).toMatchObject({
+      download_path: baseBook.downloadPath,
+      download_status: baseBook.downloadStatus,
+      file_size: baseBook.fileSize,
+      has_cover_image: 0,
+    });
+
+    // An omitted hasCoverImage keeps the saved 0 rather than erasing it.
+    await reconcileBooksInTransaction(
+      adapter,
+      'server',
+      [{ ...baseBook, downloadPath: null, downloadStatus: 'none', fileSize: null }],
+      '2026-09-04T00:00:00.000Z',
+      true,
+    );
+    expect(readBook(db, baseBook.id)).toMatchObject({
+      has_cover_image: 0,
+    });
+
+    // Adding a cover on Kavita flips has_cover_image from 0 to 1.
+    await reconcileBooksInTransaction(
+      adapter,
+      'server',
+      [
+        {
+          ...baseBook,
+          downloadPath: null,
+          downloadStatus: 'none',
+          fileSize: null,
+          hasCoverImage: true,
+        },
+      ],
+      '2026-09-05T00:00:00.000Z',
+    );
+    expect(readBook(db, baseBook.id)).toMatchObject({
+      download_path: baseBook.downloadPath,
+      has_cover_image: 1,
+    });
+  });
 });

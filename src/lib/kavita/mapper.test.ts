@@ -361,3 +361,32 @@ it('maps EPUBs when Kavita omits optional names, covers, or file extensions', ()
     },
   ]);
 });
+
+it('propagates known hasCoverImage flags from SeriesDto and leaves omitted values undefined', () => {
+  const detail = normalizeSeriesDetail({
+    volumes: [
+      {
+        id: 1,
+        chapters: [
+          { id: 101, files: [{ id: 101, format: 3, bytes: 512, extension: '.epub' }] },
+          { id: 102, files: [{ id: 102, format: 3, bytes: 512, extension: '.epub' }] },
+        ],
+      },
+    ],
+  });
+  const [withCover, withoutCover, unknownCover] = normalizeSeriesPage([
+    { id: 1, libraryId: 1, format: 3, hasCoverImage: true },
+    { id: 2, libraryId: 1, format: 3, hasCoverImage: false },
+    { id: 3, libraryId: 1, format: 3 },
+  ]);
+
+  expect(mapSeriesToBooks('primary', withCover!, detail).map((book) => book.hasCoverImage)).toEqual(
+    [true, true],
+  );
+  expect(
+    mapSeriesToBooks('primary', withoutCover!, detail).map((book) => book.hasCoverImage),
+  ).toEqual([false, false]);
+  const unknownBooks = mapSeriesToBooks('primary', unknownCover!, detail);
+  expect(unknownBooks.map((book) => book.hasCoverImage)).toEqual([undefined, undefined]);
+  expect(unknownBooks.every((book) => !('hasCoverImage' in book))).toBe(true);
+});

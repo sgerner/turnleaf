@@ -161,6 +161,31 @@ describe('normalizeSeriesPage', () => {
     expect(JSON.stringify(normalized)).not.toContain(secret);
   });
 
+  it('retains boolean hasCoverImage values while treating omitted or non-boolean values as unknown without warnings', () => {
+    clearDiagnostics();
+    const secret = 'PRIVATE-HAS-COVER-9182';
+    const normalized = normalizeSeriesPage([
+      series({ id: 1, hasCoverImage: true }),
+      series({ id: 2, hasCoverImage: false, coverImage: null }),
+      series({ id: 3 }),
+      series({ id: 4, hasCoverImage: null }),
+      series({ id: 5, hasCoverImage: 'false' }),
+      series({ id: 6, hasCoverImage: { private: secret } }),
+    ]);
+
+    expect(normalized.map((item) => [item.id, item.hasCoverImage])).toEqual([
+      [1, true],
+      [2, false],
+      [3, undefined],
+      [4, undefined],
+      [5, undefined],
+      [6, undefined],
+    ]);
+    expect('hasCoverImage' in normalized[2]!).toBe(false);
+    expect(getDiagnosticCount()).toBe(0);
+    expect(exportDiagnostics({ appVersion: 'test', platform: 'web' })).not.toContain(secret);
+  });
+
   it('reports the exact missing series ID path and expected shape', () => {
     expectPayloadError(
       () => normalizeSeriesPage([series({ id: undefined })]),

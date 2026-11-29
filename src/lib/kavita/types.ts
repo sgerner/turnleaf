@@ -29,6 +29,7 @@ export interface KavitaSeries {
   created: string;
   latestReadDate: string;
   coverImage?: string | null;
+  hasCoverImage?: boolean;
 }
 
 export interface KavitaPerson {

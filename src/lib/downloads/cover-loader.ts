@@ -1,9 +1,12 @@
 export interface CoverLoadItem {
   seriesId: number;
+  hasCoverImage?: boolean | undefined;
 }
 
 export interface SharedCoverLoader<T> {
   load: (seriesId: number) => Promise<T>;
+  hasMissing: (seriesId: number) => boolean;
+  clearMissing: () => void;
   waitForIdle: () => Promise<void>;
   cancel: () => void;
   retain: (seriesIds: ReadonlySet<number>) => void;
@@ -18,6 +21,20 @@ export interface CoverLoaderOptions<T> {
   dispose?: (cover: T) => void;
 }
 
+export function isCoverNotFoundError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  if ((error as { name?: unknown }).name === 'AbortError') return false;
+  if ((error as { status?: unknown }).status === 404) return true;
+  const data = (error as { data?: unknown }).data;
+  return Boolean(
+    data && typeof data === 'object' && (data as { httpStatus?: unknown }).httpStatus === 404,
+  );
+}
+
+function createCachedCoverNotFoundError(): Error & { readonly status: 404 } {
+  return Object.assign(new Error('Cover not found (404).'), { status: 404 as const });
+}
+
 /**
  * Share physical cover requests across refresh generations. A view can be
  * cancelled and replaced while a native transfer is still running; keeping
@@ -30,14 +47,17 @@ export function createSharedCoverLoader<T>(
 ): SharedCoverLoader<T> {
   type Request = {
     controller: AbortController;
+    generation: number;
     promise: Promise<T>;
     resolve: (value: T | PromiseLike<T>) => void;
     reject: (reason?: unknown) => void;
   };
   const requests = new Map<number, Request>();
   const pending: Array<{ seriesId: number; request: Request }> = [];
+  const missing = new Set<number>();
   const maxConcurrency = Math.max(1, Math.floor(Number.isFinite(concurrency) ? concurrency : 1));
   let active = 0;
+  let missingGeneration = 0;
 
   function finish(seriesId: number, request: Request): void {
     if (requests.get(seriesId) === request) requests.delete(seriesId);
@@ -61,27 +81,69 @@ export function createSharedCoverLoader<T>(
           if (request.controller.signal.aborted) throw new DOMException('Aborted', 'AbortError');
           return load(seriesId, request.controller.signal);
         })
-        .then(request.resolve, request.reject)
+        .then(
+          (cover) => {
+            missing.delete(seriesId);
+            request.resolve(cover);
+          },
+          (error: unknown) => {
+            if (
+              request.generation === missingGeneration &&
+              !request.controller.signal.aborted &&
+              isCoverNotFoundError(error)
+            ) {
+              missing.add(seriesId);
+            }
+            request.reject(error);
+          },
+        )
         .finally(() => finish(seriesId, request));
     }
   }
 
+  function enqueue(seriesId: number): Promise<T> {
+    const controller = new AbortController();
+    let resolve!: Request['resolve'];
+    let reject!: Request['reject'];
+    const promise = new Promise<T>((promiseResolve, promiseReject) => {
+      resolve = promiseResolve;
+      reject = promiseReject;
+    });
+    const request: Request = {
+      controller,
+      generation: missingGeneration,
+      promise,
+      resolve,
+      reject,
+    };
+    requests.set(seriesId, request);
+    pending.push({ seriesId, request });
+    pump();
+    return promise;
+  }
+
   return {
     load(seriesId) {
+      if (missing.has(seriesId)) {
+        return Promise.reject(createCachedCoverNotFoundError());
+      }
       const existing = requests.get(seriesId);
-      if (existing) return existing.promise;
-      const controller = new AbortController();
-      let resolve!: Request['resolve'];
-      let reject!: Request['reject'];
-      const promise = new Promise<T>((promiseResolve, promiseReject) => {
-        resolve = promiseResolve;
-        reject = promiseReject;
-      });
-      const request = { controller, promise, resolve, reject };
-      requests.set(seriesId, request);
-      pending.push({ seriesId, request });
-      pump();
-      return promise;
+      if (existing) {
+        if (existing.generation === missingGeneration) return existing.promise;
+        return existing.promise.catch((error: unknown) => {
+          if (!isCoverNotFoundError(error)) throw error;
+          const current = requests.get(seriesId);
+          return current?.generation === missingGeneration ? current.promise : enqueue(seriesId);
+        });
+      }
+      return enqueue(seriesId);
+    },
+    hasMissing(seriesId) {
+      return missing.has(seriesId);
+    },
+    clearMissing() {
+      missingGeneration += 1;
+      missing.clear();
     },
     async waitForIdle() {
       await Promise.allSettled([...requests.values()].map(({ promise }) => promise));
@@ -123,7 +185,12 @@ export async function loadCoversWithConcurrency<T>(
   { signal, concurrency = 6, hasCover, load, onLoaded, dispose }: CoverLoaderOptions<T>,
 ): Promise<void> {
   const seriesIds = [
-    ...new Set(items.map((item) => item.seriesId).filter((seriesId) => !hasCover?.(seriesId))),
+    ...new Set(
+      items
+        .filter((item) => item.hasCoverImage !== false)
+        .map((item) => item.seriesId)
+        .filter((seriesId) => !hasCover?.(seriesId)),
+    ),
   ];
   if (signal.aborted || seriesIds.length === 0) return;
 

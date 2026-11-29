@@ -105,4 +105,10 @@ export const migrations = [
       );
     `,
   },
+  {
+    version: 8,
+    statements: `
+      ALTER TABLE books ADD COLUMN has_cover_image INTEGER;
+    `,
+  },
 ] as const;

@@ -26,6 +26,20 @@ export class EpubTransferError extends Error {
   }
 }
 
+export class CoverTransferError extends Error {
+  constructor(
+    readonly status: number | undefined,
+    readonly connectionFailed = false,
+  ) {
+    super(
+      status === undefined
+        ? 'The cover transfer failed.'
+        : `The cover transfer failed (${status}).`,
+    );
+    this.name = 'CoverTransferError';
+  }
+}
+
 function decodeNativeBytes(data: string | Blob): Uint8Array {
   if (typeof data !== 'string') throw new Error('The native EPUB could not be inspected.');
   const binary = atob(data);
@@ -388,6 +402,11 @@ export async function cacheCover(
       await Filesystem.deleteFile({ path: temporaryPath, directory: Directory.Data }).catch(
         () => {},
       );
+      if (error instanceof KavitaError || error instanceof DOMException) throw error;
+      const { code, status } = readTransferFailure(error);
+      if (status !== undefined || code !== undefined) {
+        throw new CoverTransferError(status, code === 'OS-PLUG-FLTR-0008');
+      }
       throw error;
     }
   }

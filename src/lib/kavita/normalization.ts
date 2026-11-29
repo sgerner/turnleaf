@@ -187,6 +187,7 @@ export function normalizeSeriesPage(payload: unknown): KavitaSeries[] {
     const normalizedFormat = format === 3 ? 3 : -1;
     const name = typeof row.name === 'string' ? row.name : null;
     const coverImage = typeof row.coverImage === 'string' ? row.coverImage : null;
+    const hasCoverImage = typeof row.hasCoverImage === 'boolean' ? row.hasCoverImage : undefined;
     const pages = count(row.pages, SERIES_ENDPOINT, '$', index, 'pages');
     const pagesRead = progress(row.pagesRead, SERIES_ENDPOINT, '$', index, 'pagesRead');
     const created = date(row.created, SERIES_ENDPOINT, '$', index, 'created');
@@ -206,6 +207,7 @@ export function normalizeSeriesPage(payload: unknown): KavitaSeries[] {
             format: normalizedFormat,
             name,
             coverImage,
+            ...(hasCoverImage === undefined ? {} : { hasCoverImage }),
             pages,
             created,
             latestReadDate,
@@ -216,6 +218,7 @@ export function normalizeSeriesPage(payload: unknown): KavitaSeries[] {
             format: normalizedFormat,
             name,
             coverImage,
+            ...(hasCoverImage === undefined ? {} : { hasCoverImage }),
             pages,
             pagesRead,
             created,

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: persist cover presence in SQLite and cache 404 cover misses
 - chore(release): v0.4.0
 
 ## 0.4.0

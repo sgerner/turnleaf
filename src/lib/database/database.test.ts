@@ -1212,3 +1212,66 @@ it('saves normalized browser remote progress and guards against concurrent local
   await expect(saveRemoteProgress(existingBook, clampedRemote, saved)).resolves.toBe(false);
   expect(setItemSpy).not.toHaveBeenCalled();
 });
+
+it('persists browser hasCoverImage across refreshes, partial snapshots, and cover additions', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+
+  const coverless: BookRecord = {
+    ...existingBook,
+    id: 'server:1:10',
+    seriesId: 1,
+    hasCoverImage: false,
+  };
+  const covered: BookRecord = {
+    ...existingBook,
+    id: 'server:2:20',
+    seriesId: 2,
+    chapterId: 20,
+    hasCoverImage: true,
+  };
+  const legacyUnknown: BookRecord = {
+    ...existingBook,
+    id: 'server:3:30',
+    seriesId: 3,
+    chapterId: 30,
+  };
+
+  await reconcileBooks('server', [coverless, covered, legacyUnknown]);
+  expect((await getBooks('server')).map((book) => [book.seriesId, book.hasCoverImage])).toEqual([
+    [1, false],
+    [2, true],
+    [3, undefined],
+  ]);
+
+  // Partial or older-server snapshots that omit hasCoverImage preserve known cover presence.
+  await reconcileBooks(
+    'server',
+    [
+      { ...refreshedBook, id: coverless.id, seriesId: 1 },
+      { ...refreshedBook, id: covered.id, seriesId: 2, chapterId: 20 },
+    ],
+    { preserveMissing: true },
+  );
+  expect((await getBooks('server')).map((book) => [book.seriesId, book.hasCoverImage])).toEqual([
+    [1, false],
+    [2, true],
+    [3, undefined],
+  ]);
+
+  // When a cover is later added on Kavita, hasCoverImage updates from false to true while preserving local downloads.
+  await reconcileBooks('server', [
+    { ...refreshedBook, id: coverless.id, seriesId: 1, hasCoverImage: true },
+    { ...refreshedBook, id: covered.id, seriesId: 2, chapterId: 20, hasCoverImage: false },
+    { ...refreshedBook, id: legacyUnknown.id, seriesId: 3, chapterId: 30, hasCoverImage: false },
+  ]);
+  const updated = await getBooks('server');
+  expect(updated.map((book) => [book.seriesId, book.hasCoverImage, book.downloadPath])).toEqual([
+    [1, true, existingBook.downloadPath],
+    [2, false, existingBook.downloadPath],
+    [3, false, existingBook.downloadPath],
+  ]);
+});

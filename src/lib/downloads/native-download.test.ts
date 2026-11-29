@@ -38,7 +38,12 @@ vi.mock('@capacitor/filesystem', () => ({
 import { FileTransfer } from '@capacitor/file-transfer';
 import { Filesystem } from '@capacitor/filesystem';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
-import { cacheCover, downloadEpub, verifyDownloadedEpub } from './native-download';
+import {
+  CoverTransferError,
+  cacheCover,
+  downloadEpub,
+  verifyDownloadedEpub,
+} from './native-download';
 
 function encoded(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes));
@@ -487,6 +492,86 @@ describe('native cover cache', () => {
       }
       expect(native.renamed).toBe(false);
       expect(native.deleted).toContain('covers/server-1/7.img.partial');
+    },
+  );
+
+  it.each([
+    {
+      label: 'HTTP 404',
+      rawError: {
+        code: 'OS-PLUG-FLTR-0010',
+        message: 'HTTP error for Secret Book Title at https://private.example/cover',
+        data: {
+          httpStatus: 404,
+          body: 'Secret Book Title Missing Cover',
+          source: 'https://private.example/api/Image/series-cover?seriesId=7',
+        },
+      },
+      expectedStatus: 404,
+      expectedConnectionFailed: false,
+    },
+    {
+      label: 'HTTP 503',
+      rawError: {
+        code: 'OS-PLUG-FLTR-0010',
+        data: { httpStatus: 503, body: 'Private Upstream Error' },
+      },
+      expectedStatus: 503,
+      expectedConnectionFailed: false,
+    },
+    {
+      label: 'offline connection failure',
+      rawError: {
+        code: 'OS-PLUG-FLTR-0008',
+        message: 'Unable to connect to https://private.example',
+      },
+      expectedStatus: undefined,
+      expectedConnectionFailed: true,
+    },
+  ])(
+    'exposes CoverTransferError metadata for $label without leaking secrets or leaving partial files',
+    async ({ rawError, expectedStatus, expectedConnectionFailed }) => {
+      vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+        if (path === 'covers/server-1' || path === 'covers/server-1/7.img') {
+          throw new Error('uncached');
+        }
+        return {
+          type: 'file',
+          size: 0,
+          name: path,
+          mtime: 0,
+          uri: `file://${path}`,
+        };
+      });
+      vi.mocked(FileTransfer.downloadFile).mockRejectedValueOnce(rawError);
+
+      let caught: unknown;
+      try {
+        await cacheCover(
+          'https://private.example/api/Image/series-cover?seriesId=7',
+          'super-secret-api-key',
+          7,
+          undefined,
+          'server-1',
+          true,
+          'https://private.example',
+        );
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught).toBeInstanceOf(CoverTransferError);
+      const transferError = caught as CoverTransferError;
+      expect(transferError.status).toBe(expectedStatus);
+      expect(transferError.connectionFailed).toBe(expectedConnectionFailed);
+      expect(transferError.message).not.toMatch(
+        /Secret Book Title|private\.example|super-secret|Upstream/i,
+      );
+      expect(native.renamed).toBe(false);
+      expect(native.deleted).toContain('covers/server-1/7.img.partial');
+
+      const log = exportDiagnostics({ appVersion: 'test', platform: 'android' });
+      expect(log).not.toMatch(/Secret Book Title|private\.example|super-secret|Upstream/i);
     },
   );
 });

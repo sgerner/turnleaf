@@ -55,6 +55,8 @@ function mapChapterToBook(
   const bookSeries =
     chapter.titleName && series.name && chapter.titleName !== series.name ? series.name : null;
   const descriptionHtml = chapter.summary || null;
+  const coverPresence =
+    typeof series.hasCoverImage === 'boolean' ? { hasCoverImage: series.hasCoverImage } : {};
   const pages = chapter.pages || series.pages;
   const pagesRead = chapter.pagesRead ?? 0;
   const readAt = lastReadAt(chapter);
@@ -70,6 +72,7 @@ function mapChapterToBook(
       author,
       series: bookSeries,
       descriptionHtml,
+      ...coverPresence,
       format: 'epub',
       pages,
       pagesRead,
@@ -92,6 +95,7 @@ function mapChapterToBook(
     author,
     series: bookSeries,
     descriptionHtml,
+    ...coverPresence,
     format: 'epub',
     pages,
     pagesRead,

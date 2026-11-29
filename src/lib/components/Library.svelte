@@ -298,6 +298,18 @@
     if (focusedRow > lastRow && focusedRow < totalRows) rows.push(focusedRow);
     return rows;
   });
+  const withCoverSeriesIds = $derived(
+    new Set(
+      displayableBooks.filter((book) => book.hasCoverImage === true).map((book) => book.seriesId),
+    ),
+  );
+  const coverlessSeriesIds = $derived(
+    new Set(
+      displayableBooks
+        .filter((book) => book.hasCoverImage === false && !withCoverSeriesIds.has(book.seriesId))
+        .map((book) => book.seriesId),
+    ),
+  );
   let visibleCoverKey = $derived.by(() => {
     if (reading) return `${coverReloadRequest}:`;
     const firstIndex = virtualWindow.startIndex;
@@ -307,7 +319,14 @@
         ? visibleBooks.slice(firstIndex, endIndex)
         : visibleBooks.slice(0, Math.min(visibleBooks.length, gridColumns * 3));
     const booksToCover = continueBook ? [continueBook, ...viewportBooks] : viewportBooks;
-    return `${coverReloadRequest}:${[...new Set(booksToCover.map((book) => book.seriesId))].join(',')}`;
+    const seriesIds = [
+      ...new Set(
+        booksToCover
+          .map((book) => book.seriesId)
+          .filter((seriesId) => !coverlessSeriesIds.has(seriesId)),
+      ),
+    ];
+    return `${coverReloadRequest}:${seriesIds.join(',')}`;
   });
   let scrollContainer: HTMLElement | null = null;
   let scrollTarget: HTMLElement | Window | null = null;
@@ -953,6 +972,7 @@
       await reconcileBooks(server.id, mapped, { preserveMissing: incomplete, snapshotStartedAt });
       if (destroyed) return;
       books = await getBooks(server.id, { includeDescription: false });
+      sharedCoverLoader.clearMissing();
       retainCoversFor(books);
       coverReloadRequest += 1;
       if (downloadNeedsRefresh && downloadFailureBook) {
@@ -1022,12 +1042,15 @@
   }
 
   function clearCovers(): void {
+    sharedCoverLoader.clearMissing();
     for (const cover of covers.values()) revokeBrowserCover(cover);
     covers.clear();
   }
 
   function retainCoversFor(items: BookRecord[]): void {
-    const seriesIds = new Set(items.map((item) => item.seriesId));
+    const seriesIds = new Set(
+      items.filter((item) => item.hasCoverImage !== false).map((item) => item.seriesId),
+    );
     for (const [seriesId, cover] of covers) {
       if (seriesIds.has(seriesId)) continue;
       revokeBrowserCover(cover);
@@ -1056,7 +1079,10 @@
       await loadCoversWithConcurrency(items, {
         signal: controller.signal,
         concurrency: COVER_LOAD_CONCURRENCY,
-        hasCover: (seriesId) => Boolean(covers.get(seriesId)),
+        hasCover: (seriesId) =>
+          Boolean(covers.get(seriesId)) ||
+          coverlessSeriesIds.has(seriesId) ||
+          sharedCoverLoader.hasMissing(seriesId),
         load: (seriesId) => sharedCoverLoader.load(seriesId),
         onLoaded: (seriesId, cover) => {
           if (destroyed || controller.signal.aborted || generation !== coverLoadGeneration) {
