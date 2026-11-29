@@ -126,7 +126,7 @@
         coverKey,
         signal,
         server.id,
-        await networkAvailable(),
+        networkAvailable,
         serverOrigin,
       );
     }
