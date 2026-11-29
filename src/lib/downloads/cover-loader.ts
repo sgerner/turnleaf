@@ -9,6 +9,14 @@ export interface SharedCoverLoader<T> {
   retain: (seriesIds: ReadonlySet<number>) => void;
 }
 
+export interface SharedCoverLoaderOptions<T> {
+  concurrency?: number;
+  readCached?: (
+    seriesId: number,
+    signal: AbortSignal,
+  ) => T | null | undefined | Promise<T | null | undefined>;
+}
+
 export interface CoverLoaderOptions<T> {
   signal: AbortSignal;
   concurrency?: number;
@@ -18,58 +26,89 @@ export interface CoverLoaderOptions<T> {
   dispose?: (cover: T) => void;
 }
 
+function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'then' in value &&
+    typeof (value as { then?: unknown }).then === 'function'
+  );
+}
+
 /**
- * Share physical cover requests across refresh generations. A view can be
- * cancelled and replaced while a native transfer is still running; keeping
- * that transfer alive lets the replacement view consume its result instead of
- * starting a second transfer for the same series.
+ * Share physical cover requests across refresh generations. Local cache checks
+ * run immediately outside the remote concurrency limit, cancellable offscreen
+ * requests abort when retained series change, and non-cancellable transfers
+ * remain tracked until they settle.
  */
 export function createSharedCoverLoader<T>(
   load: (seriesId: number, signal: AbortSignal) => Promise<T>,
-  concurrency = 6,
+  concurrencyOrOptions: number | SharedCoverLoaderOptions<T> = 6,
 ): SharedCoverLoader<T> {
   type Request = {
+    seriesId: number;
     controller: AbortController;
     promise: Promise<T>;
     resolve: (value: T | PromiseLike<T>) => void;
     reject: (reason?: unknown) => void;
   };
+  const options =
+    typeof concurrencyOrOptions === 'number'
+      ? { concurrency: concurrencyOrOptions }
+      : concurrencyOrOptions;
+  const requestedConcurrency = options.concurrency ?? 6;
+  const readCached = options.readCached;
   const requests = new Map<number, Request>();
-  const pending: Array<{ seriesId: number; request: Request }> = [];
-  const maxConcurrency = Math.max(1, Math.floor(Number.isFinite(concurrency) ? concurrency : 1));
+  const pending: Request[] = [];
+  const inFlight = new Set<Promise<void>>();
+  const maxConcurrency = Math.max(
+    1,
+    Math.floor(Number.isFinite(requestedConcurrency) ? requestedConcurrency : 1),
+  );
   let active = 0;
 
-  function finish(seriesId: number, request: Request): void {
-    if (requests.get(seriesId) === request) requests.delete(seriesId);
+  function finish(request: Request, remoteWork: Promise<void>): void {
+    if (requests.get(request.seriesId) === request) requests.delete(request.seriesId);
+    inFlight.delete(remoteWork);
     active = Math.max(0, active - 1);
+    pump();
+  }
+
+  function enqueueRemote(request: Request): void {
+    if (request.controller.signal.aborted) {
+      if (requests.get(request.seriesId) === request) requests.delete(request.seriesId);
+      request.reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    pending.push(request);
     pump();
   }
 
   function pump(): void {
     while (active < maxConcurrency && pending.length > 0) {
-      const next = pending.shift();
-      if (!next) return;
-      const { seriesId, request } = next;
+      const request = pending.shift();
+      if (!request) return;
       if (request.controller.signal.aborted) {
         request.reject(new DOMException('Aborted', 'AbortError'));
-        if (requests.get(seriesId) === request) requests.delete(seriesId);
+        if (requests.get(request.seriesId) === request) requests.delete(request.seriesId);
         continue;
       }
       active += 1;
-      void Promise.resolve()
+      const remoteWork = Promise.resolve()
         .then(() => {
           if (request.controller.signal.aborted) throw new DOMException('Aborted', 'AbortError');
-          return load(seriesId, request.controller.signal);
+          return load(request.seriesId, request.controller.signal);
         })
         .then(request.resolve, request.reject)
-        .finally(() => finish(seriesId, request));
+        .finally(() => finish(request, remoteWork));
+      inFlight.add(remoteWork);
     }
   }
 
   return {
     load(seriesId) {
       const existing = requests.get(seriesId);
-      if (existing) return existing.promise;
+      if (existing && !existing.controller.signal.aborted) return existing.promise;
       const controller = new AbortController();
       let resolve!: Request['resolve'];
       let reject!: Request['reject'];
@@ -77,35 +116,84 @@ export function createSharedCoverLoader<T>(
         resolve = promiseResolve;
         reject = promiseReject;
       });
-      const request = { controller, promise, resolve, reject };
+      promise.catch(() => {});
+      const request: Request = { seriesId, controller, promise, resolve, reject };
       requests.set(seriesId, request);
-      pending.push({ seriesId, request });
-      pump();
+
+      if (readCached) {
+        try {
+          const cached = readCached(seriesId, controller.signal);
+          if (isPromiseLike<T | null | undefined>(cached)) {
+            const cacheWork = Promise.resolve(cached)
+              .then((hit) => {
+                if (controller.signal.aborted) {
+                  throw new DOMException('Aborted', 'AbortError');
+                }
+                if (hit !== null && hit !== undefined) {
+                  if (requests.get(seriesId) === request) requests.delete(seriesId);
+                  resolve(hit);
+                  return;
+                }
+                enqueueRemote(request);
+              })
+              .catch((error: unknown) => {
+                if (requests.get(seriesId) === request) requests.delete(seriesId);
+                reject(error);
+              })
+              .finally(() => {
+                inFlight.delete(cacheWork);
+              });
+            inFlight.add(cacheWork);
+            return promise;
+          }
+          if (cached !== null && cached !== undefined) {
+            requests.delete(seriesId);
+            resolve(cached);
+            return promise;
+          }
+        } catch (error) {
+          requests.delete(seriesId);
+          reject(error);
+          return promise;
+        }
+      }
+
+      enqueueRemote(request);
       return promise;
     },
     async waitForIdle() {
-      await Promise.allSettled([...requests.values()].map(({ promise }) => promise));
+      while (inFlight.size > 0 || pending.length > 0) {
+        await Promise.allSettled([
+          ...inFlight,
+          ...Array.from(requests.values(), ({ promise }) => promise),
+        ]);
+      }
     },
     cancel() {
-      const queuedRequests = new Set(pending.map(({ request }) => request));
-      for (const [seriesId, request] of requests) {
-        const { controller, reject } = request;
-        controller.abort();
-        reject(new DOMException('Aborted', 'AbortError'));
-        if (queuedRequests.has(request) && requests.get(seriesId) === request) {
-          requests.delete(seriesId);
-        }
+      for (const queued of pending) {
+        queued.controller.abort();
+        queued.reject(new DOMException('Aborted', 'AbortError'));
       }
       pending.length = 0;
+      for (const request of requests.values()) {
+        request.controller.abort();
+        request.reject(new DOMException('Aborted', 'AbortError'));
+      }
+      requests.clear();
     },
     retain(seriesIds) {
       for (let index = pending.length - 1; index >= 0; index -= 1) {
         const queued = pending[index];
         if (!queued || seriesIds.has(queued.seriesId)) continue;
-        queued.request.controller.abort();
-        queued.request.reject(new DOMException('Aborted', 'AbortError'));
-        if (requests.get(queued.seriesId) === queued.request) requests.delete(queued.seriesId);
+        queued.controller.abort();
+        queued.reject(new DOMException('Aborted', 'AbortError'));
+        if (requests.get(queued.seriesId) === queued) requests.delete(queued.seriesId);
         pending.splice(index, 1);
+      }
+      for (const [seriesId, request] of requests) {
+        if (seriesIds.has(seriesId)) continue;
+        request.controller.abort();
+        requests.delete(seriesId);
       }
     },
   };

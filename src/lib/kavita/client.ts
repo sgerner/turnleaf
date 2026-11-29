@@ -127,14 +127,30 @@ export class KavitaClient {
     if (Capacitor.isNativePlatform()) {
       throw new Error('Covers on native platforms must use cacheCover.');
     }
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const url = this.coverUrl(seriesId);
     return this.withBrowserTimeout(signal, async (combined) => {
-      const response = await this.browserFetchWithRedirects(url, {
-        signal: combined,
-        headers: { 'x-api-key': this.apiKey },
+      if (combined.aborted) throw new DOMException('Aborted', 'AbortError');
+      let onAbort: (() => void) | undefined;
+      const aborted = new Promise<never>((_, reject) => {
+        onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+        combined.addEventListener('abort', onAbort, { once: true });
       });
-      this.assertStatus(response.status);
-      return await response.blob();
+      aborted.catch(() => {});
+      try {
+        const fetchPromise = this.browserFetchWithRedirects(url, {
+          signal: combined,
+          headers: { 'x-api-key': this.apiKey },
+        });
+        fetchPromise.catch(() => {});
+        const response = await Promise.race([fetchPromise, aborted]);
+        this.assertStatus(response.status);
+        const blobPromise = response.blob();
+        blobPromise.catch(() => {});
+        return await Promise.race([blobPromise, aborted]);
+      } finally {
+        if (onAbort) combined.removeEventListener('abort', onAbort);
+      }
     });
   }
 

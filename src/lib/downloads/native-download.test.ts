@@ -32,13 +32,14 @@ vi.mock('@capacitor/filesystem', () => ({
     readFile: vi.fn(),
     rename: vi.fn(),
     deleteFile: vi.fn(),
+    rmdir: vi.fn(),
   },
 }));
 
 import { FileTransfer } from '@capacitor/file-transfer';
 import { Filesystem } from '@capacitor/filesystem';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
-import { cacheCover, downloadEpub, verifyDownloadedEpub } from './native-download';
+import { cacheCover, clearCoverCache, downloadEpub, verifyDownloadedEpub } from './native-download';
 
 function encoded(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes));
@@ -56,6 +57,7 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ remove: vi.fn(async () => {}) });
   vi.mocked(Filesystem.mkdir).mockReset().mockResolvedValue(undefined);
+  vi.mocked(Filesystem.rmdir).mockReset().mockResolvedValue(undefined);
   vi.mocked(Filesystem.rename)
     .mockReset()
     .mockImplementation(async () => {
@@ -489,4 +491,243 @@ describe('native cover cache', () => {
       expect(native.deleted).toContain('covers/server-1/7.img.partial');
     },
   );
+
+  it('resolves locally cached covers in under 10 ms while six remote FileTransfer downloads remain active', async () => {
+    const releases: Array<() => void> = [];
+    const cachedPaths = new Set(
+      Array.from({ length: 6 }, (_, index) => `covers/server-1/${5_000 + index}.img`),
+    );
+
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (cachedPaths.has(path) || path.endsWith('.partial')) {
+        return {
+          type: 'file',
+          size: 128,
+          name: path,
+          mtime: 0,
+          uri: `file://${path}`,
+        };
+      }
+      if (path === 'covers/server-1') {
+        return {
+          type: 'directory',
+          size: 0,
+          name: path,
+          mtime: 0,
+          uri: `file://${path}`,
+        };
+      }
+      throw new Error('uncached');
+    });
+
+    vi.mocked(FileTransfer.downloadFile).mockImplementation(
+      async () =>
+        await new Promise((resolve) => {
+          releases.push(() => resolve({} as never));
+        }),
+    );
+
+    const offscreen = Array.from({ length: 6 }, (_, index) =>
+      cacheCover(
+        `https://books.example.com/api/Image/series-cover?seriesId=${index + 1}`,
+        'secret',
+        index + 1,
+        undefined,
+        'server-1',
+        true,
+        'https://books.example.com',
+      ),
+    );
+    await vi.waitFor(() => {
+      expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(6);
+    });
+
+    const start = performance.now();
+    const cachedResults = await Promise.all(
+      Array.from({ length: 6 }, (_, index) => {
+        const seriesId = 5_000 + index;
+        return cacheCover(
+          `https://books.example.com/api/Image/series-cover?seriesId=${seriesId}`,
+          'secret',
+          seriesId,
+          undefined,
+          'server-1',
+          false,
+          'https://books.example.com',
+        );
+      }),
+    );
+    const elapsedMs = performance.now() - start;
+
+    expect(elapsedMs).toBeLessThan(10);
+    expect(cachedResults).toEqual(
+      Array.from({ length: 6 }, (_, index) => `web://file://covers/server-1/${5_000 + index}.img`),
+    );
+    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(6);
+
+    releases.forEach((release) => release());
+    await Promise.all(offscreen);
+  });
+
+  it('caps concurrent native FileTransfer cover downloads at six and settles active writes before clearCoverCache', async () => {
+    const releases: Array<() => void> = [];
+    let activeTransfers = 0;
+    let maximumActiveTransfers = 0;
+
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === 'covers/server-1') {
+        return {
+          type: 'directory',
+          size: 0,
+          name: path,
+          mtime: 0,
+          uri: `file://${path}`,
+        };
+      }
+      if (path.endsWith('.partial')) {
+        return {
+          type: 'file',
+          size: 256,
+          name: path,
+          mtime: 0,
+          uri: `file://${path}`,
+        };
+      }
+      throw new Error('uncached');
+    });
+
+    vi.mocked(FileTransfer.downloadFile).mockImplementation(async () => {
+      activeTransfers += 1;
+      maximumActiveTransfers = Math.max(maximumActiveTransfers, activeTransfers);
+      await new Promise<void>((resolve) => {
+        releases.push(resolve);
+      });
+      activeTransfers -= 1;
+      return {} as never;
+    });
+
+    const requests = Array.from({ length: 10 }, (_, index) =>
+      cacheCover(
+        `https://books.example.com/api/Image/series-cover?seriesId=${index + 1}`,
+        'secret',
+        index + 1,
+        undefined,
+        'server-1',
+        true,
+        'https://books.example.com',
+      ),
+    );
+
+    await vi.waitFor(() => {
+      expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(6);
+    });
+    expect(activeTransfers).toBe(6);
+    expect(maximumActiveTransfers).toBe(6);
+
+    releases.shift()?.();
+    releases.shift()?.();
+    await expect(Promise.all([requests[0], requests[1]])).resolves.toEqual([
+      'web://file://covers/server-1/1.img',
+      'web://file://covers/server-1/2.img',
+    ]);
+    await vi.waitFor(() => {
+      expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(8);
+    });
+    expect(maximumActiveTransfers).toBe(6);
+
+    let cleared = false;
+    const clearing = clearCoverCache().then(() => {
+      cleared = true;
+    });
+    await expect(requests[8]).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(requests[9]).rejects.toMatchObject({ name: 'AbortError' });
+    expect(Filesystem.rmdir).not.toHaveBeenCalled();
+    expect(cleared).toBe(false);
+
+    while (releases.length > 0) releases.shift()?.();
+    await clearing;
+    expect(cleared).toBe(true);
+    expect(maximumActiveTransfers).toBe(6);
+    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(8);
+    expect(Filesystem.rmdir).toHaveBeenCalledExactlyOnceWith({
+      path: 'covers',
+      directory: 'DATA',
+      recursive: true,
+    });
+    await Promise.allSettled(requests);
+  });
+
+  it('shares an in-flight native cover transfer across offscreen abort and re-entry without colliding .partial writes', async () => {
+    let releaseTransfer: (() => void) | undefined;
+
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === 'covers/server-1') {
+        return {
+          type: 'directory',
+          size: 0,
+          name: path,
+          mtime: 0,
+          uri: `file://${path}`,
+        };
+      }
+      if (path.endsWith('.partial')) {
+        return {
+          type: 'file',
+          size: 128,
+          name: path,
+          mtime: 0,
+          uri: `file://${path}`,
+        };
+      }
+      throw new Error('uncached');
+    });
+
+    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => {
+        releaseTransfer = resolve;
+      });
+      return {} as never;
+    });
+
+    const firstController = new AbortController();
+    const first = cacheCover(
+      'https://books.example.com/api/Image/series-cover?seriesId=42',
+      'secret',
+      42,
+      firstController.signal,
+      'server-1',
+      true,
+      'https://books.example.com',
+    );
+    await vi.waitFor(() => {
+      expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
+    });
+
+    firstController.abort();
+
+    const secondController = new AbortController();
+    const second = cacheCover(
+      'https://books.example.com/api/Image/series-cover?seriesId=42',
+      'secret',
+      42,
+      secondController.signal,
+      'server-1',
+      true,
+      'https://books.example.com',
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
+    expect(native.deleted).toEqual(['covers/server-1/42.img.partial']);
+
+    releaseTransfer?.();
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(second).resolves.toBe('web://file://covers/server-1/42.img');
+    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
+    expect(Filesystem.rename).toHaveBeenCalledExactlyOnceWith({
+      from: 'covers/server-1/42.img.partial',
+      to: 'covers/server-1/42.img',
+      directory: 'DATA',
+    });
+  });
 });

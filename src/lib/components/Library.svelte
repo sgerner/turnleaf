@@ -119,23 +119,50 @@
   let activeApiKey = $derived(apiKey);
   const client = $derived(new KavitaClient(server.baseUrl, activeApiKey));
   const serverOrigin = $derived(new URL(server.baseUrl).origin);
-  const sharedCoverLoader = createSharedCoverLoader<string | Blob>(async (seriesId, signal) => {
-    if (Capacitor.isNativePlatform()) {
-      return cacheCover(
-        client.coverUrl(seriesId),
-        activeApiKey,
-        seriesId,
-        signal,
-        server.id,
-        await networkAvailable(),
-        serverOrigin,
-      );
-    }
-    if (offline) throw new Error('Offline');
-    const blob = await client.getCover(seriesId, signal);
-    if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-    return blob;
-  });
+  const COVER_LOAD_CONCURRENCY = 6;
+  const sharedCoverLoader = createSharedCoverLoader<string | Blob>(
+    async (seriesId, signal) => {
+      if (Capacitor.isNativePlatform()) {
+        return cacheCover(
+          client.coverUrl(seriesId),
+          activeApiKey,
+          seriesId,
+          signal,
+          server.id,
+          await networkAvailable(),
+          serverOrigin,
+        );
+      }
+      if (offline) throw new Error('Offline');
+      const blob = await client.getCover(seriesId, signal);
+      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      return blob;
+    },
+    {
+      concurrency: COVER_LOAD_CONCURRENCY,
+      readCached: (seriesId, signal) => {
+        if (!Capacitor.isNativePlatform()) return null;
+        return (async () => {
+          try {
+            return await cacheCover(
+              client.coverUrl(seriesId),
+              activeApiKey,
+              seriesId,
+              signal,
+              server.id,
+              false,
+              serverOrigin,
+            );
+          } catch (error) {
+            if (signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
+              throw error;
+            }
+            return null;
+          }
+        })();
+      },
+    },
+  );
   let books = $state<BookRecord[]>([]);
   let displayableBooks = $derived(
     books.filter((book) => book.remoteAvailable !== false || Boolean(book.downloadPath)),
@@ -324,7 +351,6 @@
   const cleanups: Array<() => Promise<void>> = [];
   const SERIES_DETAIL_BATCH_SIZE = 8;
   const VIRTUALIZATION_OVERSCAN_ROWS = 2;
-  const COVER_LOAD_CONCURRENCY = 6;
   const OFFSCREEN_COVER_LIMIT = 48;
   let destroyed = false;
   let coverLoadController: AbortController | null = null;
@@ -1055,7 +1081,7 @@
     try {
       await loadCoversWithConcurrency(items, {
         signal: controller.signal,
-        concurrency: COVER_LOAD_CONCURRENCY,
+        concurrency: Math.max(COVER_LOAD_CONCURRENCY, items.length),
         hasCover: (seriesId) => Boolean(covers.get(seriesId)),
         load: (seriesId) => sharedCoverLoader.load(seriesId),
         onLoaded: (seriesId, cover) => {
@@ -1731,6 +1757,8 @@
     try {
       for (const book of books.filter((item) => item.downloadPath)) await remove(book);
       cancelCoverLoading();
+      sharedCoverLoader.retain(new Set());
+      await sharedCoverLoader.waitForIdle();
       await clearCoverCache().catch(() => {});
       clearCovers();
       if (!credentialCleanupComplete) {

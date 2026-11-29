@@ -155,8 +155,11 @@ async function downloadFileWithRedirects(options: {
   connectTimeout?: number;
   readTimeout?: number;
   signal?: AbortSignal | undefined;
+  isAborted?: (() => boolean) | undefined;
   onHop?: ((url: string) => void) | undefined;
 }): Promise<void> {
+  const aborted = () =>
+    options.isAborted ? options.isAborted() : Boolean(options.signal?.aborted);
   const redirects = createRedirectState(
     options.initialUrl,
     options.serverOrigin,
@@ -164,7 +167,7 @@ async function downloadFileWithRedirects(options: {
     options.normalizedInitialUrl,
   );
   while (true) {
-    if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (aborted()) throw new DOMException('Aborted', 'AbortError');
     options.onHop?.(redirects.currentUrl);
     try {
       await FileTransfer.downloadFile({
@@ -176,10 +179,10 @@ async function downloadFileWithRedirects(options: {
         ...(options.connectTimeout !== undefined ? { connectTimeout: options.connectTimeout } : {}),
         ...(options.readTimeout !== undefined ? { readTimeout: options.readTimeout } : {}),
       });
-      if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (aborted()) throw new DOMException('Aborted', 'AbortError');
       return;
     } catch (error) {
-      if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (aborted()) throw new DOMException('Aborted', 'AbortError');
       const { code, status, headers } = readTransferFailure(error);
       if (code === 'OS-PLUG-FLTR-0010' && status !== undefined && status >= 300 && status < 400) {
         const nextUrl = advanceRedirect(redirects, status, nativeHeader(headers, 'location'));
@@ -339,6 +342,96 @@ export async function deleteDownloadedEpub(relativePath: string): Promise<void> 
   await Filesystem.deleteFile({ path: relativePath, directory: Directory.Data });
 }
 
+const MAX_CONCURRENT_COVER_TRANSFERS = 6;
+
+interface CoverTransferSubscriber {
+  signal: AbortSignal | undefined;
+  resolve: (url: string) => void;
+  reject: (reason?: unknown) => void;
+  cleanup?: (() => void) | undefined;
+}
+
+interface CoverTransferEntry {
+  path: string;
+  subscribers: Set<CoverTransferSubscriber>;
+  started: boolean;
+  closing: boolean;
+  aborted: boolean;
+  work?: Promise<void> | undefined;
+  execute: (isAborted: () => boolean) => Promise<string>;
+}
+
+const coverTransfers = new Map<string, CoverTransferEntry>();
+const pendingCoverTransfers: CoverTransferEntry[] = [];
+const activeCoverTransfers = new Set<Promise<void>>();
+
+function pumpCoverTransfers(): void {
+  while (
+    activeCoverTransfers.size < MAX_CONCURRENT_COVER_TRANSFERS &&
+    pendingCoverTransfers.length > 0
+  ) {
+    const next = pendingCoverTransfers.shift();
+    if (!next) return;
+    const hasLiveSubscriber =
+      !next.aborted && [...next.subscribers].some((sub) => !sub.signal?.aborted);
+    if (!hasLiveSubscriber) {
+      next.closing = true;
+      if (coverTransfers.get(next.path) === next) coverTransfers.delete(next.path);
+      for (const sub of next.subscribers) {
+        sub.cleanup?.();
+        sub.reject(new DOMException('Aborted', 'AbortError'));
+      }
+      next.subscribers.clear();
+      continue;
+    }
+    next.started = true;
+    const isAborted = () =>
+      next.aborted || [...next.subscribers].every((sub) => Boolean(sub.signal?.aborted));
+    const work = Promise.resolve()
+      .then(() => next.execute(isAborted))
+      .then(
+        (url) => {
+          for (const sub of next.subscribers) {
+            sub.cleanup?.();
+            if (next.aborted || sub.signal?.aborted) {
+              sub.reject(new DOMException('Aborted', 'AbortError'));
+            } else {
+              sub.resolve(url);
+            }
+          }
+        },
+        (error: unknown) => {
+          for (const sub of next.subscribers) {
+            sub.cleanup?.();
+            if (next.aborted || sub.signal?.aborted) {
+              sub.reject(new DOMException('Aborted', 'AbortError'));
+            } else {
+              sub.reject(error);
+            }
+          }
+        },
+      )
+      .finally(() => {
+        next.subscribers.clear();
+        activeCoverTransfers.delete(work);
+        if (coverTransfers.get(next.path) === next) coverTransfers.delete(next.path);
+        pumpCoverTransfers();
+      });
+    next.work = work;
+    activeCoverTransfers.add(work);
+  }
+}
+
+async function readCachedCoverFile(path: string, signal?: AbortSignal): Promise<string | null> {
+  const valid = await Filesystem.stat({ path, directory: Directory.Data }).catch(() => null);
+  if (!valid || valid.type !== 'file' || valid.size === 0) return null;
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  if (valid.uri) return Capacitor.convertFileSrc(valid.uri);
+  const existing = await Filesystem.getUri({ path, directory: Directory.Data });
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  return Capacitor.convertFileSrc(existing.uri);
+}
+
 export async function cacheCover(
   downloadUrl: string,
   apiKey: string,
@@ -358,49 +451,127 @@ export async function cacheCover(
   const directory = `covers/${namespace}`;
   const path = `${directory}/${seriesId}.img`;
   const temporaryPath = `${path}.partial`;
-  const valid = await Filesystem.stat({ path, directory: Directory.Data }).catch(() => null);
-  if (!valid || valid.type !== 'file' || valid.size === 0) {
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    if (!allowDownload) throw new Error('Offline');
-    await ensureDataDirectory(directory);
-    await Filesystem.deleteFile({ path: temporaryPath, directory: Directory.Data }).catch(() => {});
-    const temporary = await Filesystem.getUri({ path: temporaryPath, directory: Directory.Data });
-    try {
-      await downloadFileWithRedirects({
-        initialUrl: target.url,
-        normalizedInitialUrl: target.normalizedUrl,
-        serverOrigin: target.serverOrigin,
-        path: temporary.uri,
-        apiKey,
-        connectTimeout: 5_000,
-        readTimeout: 5_000,
-        signal,
-      });
-      const downloaded = await Filesystem.stat({ path: temporaryPath, directory: Directory.Data });
-      if (downloaded.type !== 'file' || downloaded.size === 0)
-        throw new Error('Kavita returned an empty cover.');
-      await Filesystem.rename({
-        from: temporaryPath,
-        to: path,
-        directory: Directory.Data,
-      });
-    } catch (error) {
-      await Filesystem.deleteFile({ path: temporaryPath, directory: Directory.Data }).catch(
-        () => {},
-      );
-      throw error;
-    }
-  }
+
+  const cached = await readCachedCoverFile(path, signal);
+  if (cached !== null) return cached;
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-  if (valid?.type === 'file' && valid.size > 0 && valid.uri) {
-    return Capacitor.convertFileSrc(valid.uri);
+  if (!allowDownload) throw new Error('Offline');
+
+  const closingEntry = coverTransfers.get(path);
+  if (closingEntry?.closing && closingEntry.work) {
+    await closingEntry.work;
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    const settledCached = await readCachedCoverFile(path, signal);
+    if (settledCached !== null) return settledCached;
   }
-  const existing = await Filesystem.getUri({ path, directory: Directory.Data });
-  return Capacitor.convertFileSrc(existing.uri);
+
+  let entry = coverTransfers.get(path);
+  if (!entry || entry.closing) {
+    const created: CoverTransferEntry = {
+      path,
+      subscribers: new Set(),
+      started: false,
+      closing: false,
+      aborted: false,
+      execute: async (isAborted) => {
+        if (isAborted()) throw new DOMException('Aborted', 'AbortError');
+        await ensureDataDirectory(directory);
+        await Filesystem.deleteFile({ path: temporaryPath, directory: Directory.Data }).catch(
+          () => {},
+        );
+        const temporary = await Filesystem.getUri({
+          path: temporaryPath,
+          directory: Directory.Data,
+        });
+        try {
+          await downloadFileWithRedirects({
+            initialUrl: target.url,
+            normalizedInitialUrl: target.normalizedUrl,
+            serverOrigin: target.serverOrigin,
+            path: temporary.uri,
+            apiKey,
+            connectTimeout: 5_000,
+            readTimeout: 5_000,
+            isAborted,
+          });
+          created.closing = true;
+          const downloaded = await Filesystem.stat({
+            path: temporaryPath,
+            directory: Directory.Data,
+          });
+          if (downloaded.type !== 'file' || downloaded.size === 0)
+            throw new Error('Kavita returned an empty cover.');
+          await Filesystem.rename({
+            from: temporaryPath,
+            to: path,
+            directory: Directory.Data,
+          });
+        } catch (error) {
+          created.closing = true;
+          await Filesystem.deleteFile({ path: temporaryPath, directory: Directory.Data }).catch(
+            () => {},
+          );
+          throw error;
+        }
+        const existing = await Filesystem.getUri({ path, directory: Directory.Data });
+        return Capacitor.convertFileSrc(existing.uri);
+      },
+    };
+    entry = created;
+    coverTransfers.set(path, entry);
+    pendingCoverTransfers.push(entry);
+  }
+
+  const transferEntry = entry;
+  let resolve!: (url: string) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<string>((promiseResolve, promiseReject) => {
+    resolve = promiseResolve;
+    reject = promiseReject;
+  });
+  promise.catch(() => {});
+
+  const subscriber: CoverTransferSubscriber = { signal, resolve, reject };
+  if (signal) {
+    const onAbort = () => {
+      if (!transferEntry.started) {
+        transferEntry.subscribers.delete(subscriber);
+        subscriber.cleanup?.();
+        reject(new DOMException('Aborted', 'AbortError'));
+        if (transferEntry.subscribers.size === 0) {
+          const queuedIndex = pendingCoverTransfers.indexOf(transferEntry);
+          if (queuedIndex >= 0) pendingCoverTransfers.splice(queuedIndex, 1);
+          if (coverTransfers.get(path) === transferEntry) coverTransfers.delete(path);
+        }
+      }
+    };
+    subscriber.cleanup = () => signal.removeEventListener('abort', onAbort);
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
+  transferEntry.subscribers.add(subscriber);
+  pumpCoverTransfers();
+  return promise;
 }
 
 export async function clearCoverCache(): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
+  for (const queued of pendingCoverTransfers) {
+    queued.aborted = true;
+    queued.closing = true;
+    if (coverTransfers.get(queued.path) === queued) coverTransfers.delete(queued.path);
+    for (const sub of queued.subscribers) {
+      sub.cleanup?.();
+      sub.reject(new DOMException('Aborted', 'AbortError'));
+    }
+    queued.subscribers.clear();
+  }
+  pendingCoverTransfers.length = 0;
+  for (const activeEntry of coverTransfers.values()) {
+    activeEntry.aborted = true;
+  }
+  while (activeCoverTransfers.size > 0) {
+    await Promise.allSettled([...activeCoverTransfers]);
+  }
   await Filesystem.rmdir({ path: 'covers', directory: Directory.Data, recursive: true }).catch(
     () => {},
   );

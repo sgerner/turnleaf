@@ -895,3 +895,39 @@ it('rejects duplicate EPUB IDs within a single page before reconciliation', asyn
     'repeated series page',
   );
 });
+
+it('aborts active browser getCover requests immediately during fetch or body download', async () => {
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+  const fetchSignals: AbortSignal[] = [];
+
+  vi.mocked(fetch).mockImplementationOnce(((_url, init) => {
+    if (init?.signal) fetchSignals.push(init.signal);
+    return new Promise<Response>(() => {});
+  }) as typeof fetch);
+
+  const fetchController = new AbortController();
+  const pendingFetch = client.getCover(10, fetchController.signal);
+  await vi.waitFor(() => {
+    expect(fetchSignals).toHaveLength(1);
+  });
+
+  fetchController.abort();
+  expect(fetchSignals[0]?.aborted).toBe(true);
+  await expect(pendingFetch).rejects.toMatchObject({ name: 'AbortError' });
+
+  vi.mocked(fetch).mockResolvedValueOnce({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    blob: () => new Promise<Blob>(() => {}),
+  } as unknown as Response);
+
+  const bodyController = new AbortController();
+  const pendingBody = client.getCover(11, bodyController.signal);
+  await vi.waitFor(() => {
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  bodyController.abort();
+  await expect(pendingBody).rejects.toMatchObject({ name: 'AbortError' });
+});
