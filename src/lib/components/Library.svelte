@@ -6,6 +6,7 @@
   import { SvelteMap } from 'svelte/reactivity';
   import { fade, fly } from 'svelte/transition';
   import {
+    getBookById,
     getBooks,
     getReadingState,
     getPreferences,
@@ -143,7 +144,7 @@
         seriesId,
         signal,
         server.id,
-        await networkAvailable(),
+        networkAvailable,
         serverOrigin,
       );
     }
@@ -349,7 +350,7 @@
   let coverLoadController: AbortController | null = null;
   let coverLoadGeneration = 0;
 
-  function getBookById(bookId: string): BookRecord | null {
+  function findCatalogBook(bookId: string): BookRecord | null {
     const index = bookIndexById.get(bookId);
     return index === undefined ? null : (books[index] ?? null);
   }
@@ -380,6 +381,20 @@
     if (!haveSameBookStructure(previous, next)) catalogStructureRevision += 1;
     if (previous.lastReadAt !== next.lastReadAt) recentOrderRevision += 1;
     return next;
+  }
+
+  function upsertCatalogBook(next: BookRecord): void {
+    if (bookIndexById.has(next.id)) {
+      updateBookById(next.id, () => next);
+      return;
+    }
+    setCatalogBooks([...books, next]);
+  }
+
+  function removeCatalogBookById(bookId: string): void {
+    const index = bookIndexById.get(bookId);
+    if (index === undefined) return;
+    setCatalogBooks([...books.slice(0, index), ...books.slice(index + 1)]);
   }
 
   function clearBooksDownloadsById(bookIds: readonly string[]): void {
@@ -1103,7 +1118,7 @@
       if (setCatalogBooks(refreshedBooks)) retainCoversFor(books);
       coverReloadRequest += 1;
       if (downloadNeedsRefresh && downloadFailureBook) {
-        const refreshedFailure = getBookById(downloadFailureBook.id);
+        const refreshedFailure = findCatalogBook(downloadFailureBook.id);
         downloadNeedsRefresh = false;
         if (refreshedFailure?.downloadPath) {
           downloadFailureBook = null;
@@ -1263,18 +1278,18 @@
       let status: number | undefined;
       let cleanupFailed = false;
       if (downloadedPath) {
-        const savedBooks = await getBooks(server.id, { includeDescription: false }).catch(
-          () => null,
+        const lookup = await getBookById(book.id, { includeDescription: false }).then(
+          (savedBook) => ({ ok: true as const, savedBook }),
+          () => ({ ok: false as const, savedBook: null }),
         );
         const persistedBook =
-          savedBooks?.find((item) => item.id === book.id && item.downloadPath === downloadedPath) ??
-          null;
-        if (persistedBook && savedBooks) {
-          setCatalogBooks(savedBooks);
+          lookup.ok && lookup.savedBook?.downloadPath === downloadedPath ? lookup.savedBook : null;
+        if (persistedBook) {
+          upsertCatalogBook(persistedBook);
           message = t('library.msg.bookReadyOffline', { title: book.title });
           return persistedBook;
         }
-        if (savedBooks) {
+        if (lookup.ok) {
           try {
             await deleteDownloadedEpub(downloadedPath);
             downloadedPath = null;
@@ -1453,8 +1468,9 @@
     if (!file) {
       await removeDownload(book.id);
       message = t('library.msg.downloadedFileMissing');
-      setCatalogBooks(await getBooks(server.id, { includeDescription: false }));
-      const refreshed = getBookById(book.id);
+      const refreshed = await getBookById(book.id, { includeDescription: false });
+      if (refreshed) upsertCatalogBook(refreshed);
+      else removeCatalogBookById(book.id);
       if (refreshed) await open(refreshed, options);
       return;
     }
@@ -2451,7 +2467,7 @@
       >
         <p class="min-w-0 flex-1">{message}</p>
         {#if downloadingBookId}
-          {@const downloadingBook = getBookById(downloadingBookId)}
+          {@const downloadingBook = findCatalogBook(downloadingBookId)}
           <div class="flex shrink-0 items-center gap-2">
             {@render downloadProgressBar(
               downloadingBook,

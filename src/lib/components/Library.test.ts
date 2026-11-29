@@ -30,6 +30,10 @@ const mocks = vi.hoisted(() => ({
     vi.fn<
       (serverId: string, options?: { includeDescription?: boolean }) => Promise<BookRecord[]>
     >(),
+  getBookById:
+    vi.fn<
+      (bookId: string, options?: { includeDescription?: boolean }) => Promise<BookRecord | null>
+    >(),
   getReadingState: vi.fn<(bookId: string) => Promise<StoredReadingState | null>>(),
   getPreferences: vi.fn<(keys: readonly string[]) => Promise<Map<string, string>>>(),
   getSyncStatus: vi.fn<(serverId: string) => Promise<SyncStatus>>(),
@@ -156,6 +160,7 @@ vi.mock('@capacitor/network', () => ({
 
 vi.mock('../database/database', () => ({
   getBooks: mocks.getBooks,
+  getBookById: mocks.getBookById,
   getReadingState: mocks.getReadingState,
   getPreferences: mocks.getPreferences,
   getSyncStatus: mocks.getSyncStatus,
@@ -384,6 +389,10 @@ describe('Library card snippets', () => {
     mocks.preferences = new Map();
     mocks.readerProps = null;
     mocks.getBooks.mockImplementation(async () => mocks.books.map((book) => ({ ...book })));
+    mocks.getBookById.mockImplementation(async (bookId) => {
+      const found = mocks.books.find((book) => book.id === bookId);
+      return found ? { ...found } : null;
+    });
     mocks.getReadingState.mockResolvedValue(null);
     mocks.getPreferences.mockImplementation(async () => new Map(mocks.preferences));
     mocks.getSyncStatus.mockImplementation(async () => ({ ...mocks.syncStatus }));
@@ -1006,6 +1015,7 @@ describe('Library.svelte raw catalog state and batched cleanup', () => {
       lastUpdatedAt: null,
     });
     mocks.getBooks.mockResolvedValue([]);
+    mocks.getBookById.mockResolvedValue(null);
     mocks.getReadingState.mockResolvedValue(null);
     mocks.acceptRemoteProgress.mockResolvedValue(true);
     mocks.markDownloaded.mockResolvedValue(undefined);

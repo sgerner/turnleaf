@@ -223,9 +223,9 @@ describe('native metadata transactions against SQLite', () => {
 
     await reconcileBooksInTransaction(
       {
-        executeTransaction(tasks) {
+        executeSet(tasks) {
           expect(Math.max(...tasks.map((task) => task.values?.length ?? 0))).toBeLessThan(999);
-          return adapter.executeTransaction(tasks);
+          return adapter.executeSet(tasks);
         },
       },
       'server',
@@ -272,10 +272,10 @@ describe('native metadata transactions against SQLite', () => {
     const removedIds = catalog.slice(0, 1_050).map((book) => book.id);
     await removeDownloadsInTransaction(
       {
-        executeTransaction(tasks) {
+        executeSet(tasks) {
           transactionCalls += 1;
           expect(Math.max(...tasks.map((task) => task.values?.length ?? 0))).toBeLessThan(999);
-          return adapter.executeTransaction(tasks);
+          return adapter.executeSet(tasks);
         },
       },
       removedIds,
