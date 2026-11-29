@@ -1,6 +1,6 @@
 # iOS Build on macOS
 
-The iOS Capacitor project is synchronized on Linux (`npm run ios:check`) and compiled for an unsigned iPhone Simulator target on `macos-latest` (`npm run ios:simulator`) in CI, alongside CodeQL Swift analysis.
+The iOS Capacitor project is synchronized and verified unconditionally on Linux (`npm run ios:check` on `ubuntu-latest`) on every CI run, and compiled for an unsigned iPhone Simulator target on `macos-latest` (`npm run ios:simulator` in `ios-simulator-build`) alongside CodeQL Swift analysis (`analyze (swift)`) when `ios/`, `capacitor.config.ts`, iOS scripts, workflows, or Capacitor versions change (and on manual `workflow_dispatch` or weekly scheduled CodeQL runs).
 
 The iOS production release status remains **unverified** until signed archive and physical-device checks below are completed on macOS and at least one real iPhone. Record the date, device/OS, app build, and result for each check before describing an iOS build as ready.
 

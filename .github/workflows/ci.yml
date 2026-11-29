@@ -5,6 +5,11 @@ on:
     branches:
       - master
   pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - closed
   workflow_dispatch:
 
 concurrency:
@@ -16,17 +21,32 @@ permissions:
 
 jobs:
   web-and-android-checks:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
+    outputs:
+      ios_changed: ${{ steps.ios_changes.outputs.ios_changed }}
 
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm
+
+      - name: Detect iOS changes
+        id: ios_changes
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          PULL_REQUEST_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PULL_REQUEST_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: node scripts/detect-ios-changes.mjs
 
       - name: Set up Java
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -76,6 +96,7 @@ jobs:
 
   ios-simulator-build:
     needs: web-and-android-checks
+    if: github.event.action != 'closed' && needs.web-and-android-checks.outputs.ios_changed == 'true'
     runs-on: macos-latest
     timeout-minutes: 25
 
@@ -113,6 +134,7 @@ jobs:
 
   android-emulator-smoke:
     needs: web-and-android-checks
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -187,3 +209,45 @@ jobs:
           emulator-boot-timeout: 900
           disable-animations: true
           script: npm run android:journey
+
+  ci-gate:
+    needs:
+      - web-and-android-checks
+      - android-emulator-smoke
+      - ios-simulator-build
+    if: always() && github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Verify CI job results
+        env:
+          WEB_CHECKS_RESULT: ${{ needs.web-and-android-checks.result }}
+          ANDROID_SMOKE_RESULT: ${{ needs.android-emulator-smoke.result }}
+          IOS_SIMULATOR_RESULT: ${{ needs.ios-simulator-build.result }}
+          IOS_CHANGED: ${{ needs.web-and-android-checks.outputs.ios_changed }}
+        run: |
+          set -eu
+          echo "web-and-android-checks: ${WEB_CHECKS_RESULT}"
+          echo "android-emulator-smoke: ${ANDROID_SMOKE_RESULT}"
+          echo "ios-simulator-build: ${IOS_SIMULATOR_RESULT} (ios_changed=${IOS_CHANGED})"
+
+          if [ "${WEB_CHECKS_RESULT}" != "success" ]; then
+            echo "Required job web-and-android-checks did not pass (${WEB_CHECKS_RESULT})." >&2
+            exit 1
+          fi
+
+          if [ "${ANDROID_SMOKE_RESULT}" != "success" ]; then
+            echo "Required job android-emulator-smoke did not pass (${ANDROID_SMOKE_RESULT})." >&2
+            exit 1
+          fi
+
+          if [ "${IOS_CHANGED}" = "true" ]; then
+            if [ "${IOS_SIMULATOR_RESULT}" != "success" ]; then
+              echo "ios-simulator-build must succeed when ios_changed=true (got ${IOS_SIMULATOR_RESULT})." >&2
+              exit 1
+            fi
+          elif [ "${IOS_SIMULATOR_RESULT}" != "success" ] && [ "${IOS_SIMULATOR_RESULT}" != "skipped" ]; then
+            echo "ios-simulator-build neither succeeded nor skipped (got ${IOS_SIMULATOR_RESULT})." >&2
+            exit 1
+          fi
