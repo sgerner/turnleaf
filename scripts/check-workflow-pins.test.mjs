@@ -17,11 +17,11 @@ const workflowsDir = resolve(scriptDir, '..', '.github', 'workflows');
 const releaseWorkflowPath = join(workflowsDir, 'android-release.yml');
 
 describe('workflow SHA pin verification', () => {
-  it('passes on all repository workflows with 44 pinned uses steps', async () => {
+  it('passes on all repository workflows with 45 pinned uses steps', async () => {
     const result = await checkWorkflowPins();
     expect(result.ok).toBe(true);
     expect(result.workflowCount).toBe(4);
-    expect(result.checkedCount).toBe(44);
+    expect(result.checkedCount).toBe(45);
     expect(result.violations).toEqual([]);
   });
 
