@@ -1,19 +1,21 @@
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createCdpClient } from './android-cdp.mjs';
 import { runCleanup } from './android-cleanup.mjs';
 import { resolveDeviceSerial } from './android-device.mjs';
-import { main as smoke } from './android-smoke.mjs';
+import { main as smoke, redactDiagnostics } from './android-smoke.mjs';
 
 const packageName = process.env.ANDROID_PACKAGE_NAME || 'app.turnleaf.reader.debug';
 const title = 'Turnleaf CI EPUB';
 const key = 'turnleaf-ci-only';
+const SCREENSHOT_MAX_BUFFER = 25 * 1024 * 1024;
+const execFileAsync = promisify(execFile);
 const coverPng = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
   'base64',
@@ -21,13 +23,15 @@ const coverPng = Buffer.from(
 let deviceSerial;
 const adb = async (...args) =>
   (
-    await promisify(execFile)('adb', [...(deviceSerial ? ['-s', deviceSerial] : []), ...args], {
+    await execFileAsync('adb', [...(deviceSerial ? ['-s', deviceSerial] : []), ...args], {
       timeout: 20_000,
     })
   ).stdout.trim();
 
-async function waitFor(label, check) {
-  const end = Date.now() + 30_000;
+export { redactDiagnostics };
+
+export async function waitFor(label, check, { timeoutMs = 30_000, pollMs = 250 } = {}) {
+  const end = Date.now() + timeoutMs;
   let lastError;
   do {
     if (receivedSignal)
@@ -40,34 +44,49 @@ async function waitFor(label, check) {
     } catch (error) {
       lastError = error;
     }
-    await delay(250);
+    await delay(pollMs);
   } while (Date.now() < end);
   throw new Error(`Timed out waiting for ${label}.`, { cause: lastError });
 }
 
-async function connectWebView() {
-  const pid = await waitFor('app process', () => adb('shell', 'pidof', packageName));
-  const port = await adb('forward', 'tcp:0', `localabstract:webview_devtools_remote_${pid}`);
+export async function connectWebView({
+  adbRunner = adb,
+  fetchImpl = fetch,
+  WebSocketImpl = WebSocket,
+  waitForImpl = waitFor,
+  openTimeoutMs = 5_000,
+  targetPackageName = packageName,
+} = {}) {
+  const pid = await waitForImpl('app process', () =>
+    adbRunner('shell', 'pidof', targetPackageName),
+  );
+  const port = await adbRunner('forward', 'tcp:0', `localabstract:webview_devtools_remote_${pid}`);
+  let socket;
   try {
-    const endpoint = await waitFor('debug WebView', async () => {
-      const response = await fetch(`http://127.0.0.1:${port}/json/list`, {
+    const endpoint = await waitForImpl('debug WebView', async () => {
+      const response = await fetchImpl(`http://127.0.0.1:${port}/json/list`, {
         signal: AbortSignal.timeout(1000),
       });
       const pages = await response.json();
       return pages.find((page) => page.type === 'page')?.webSocketDebuggerUrl;
     });
-    const socket = new WebSocket(endpoint);
-    await once(socket, 'open', { signal: AbortSignal.timeout(5_000) });
+    socket = new WebSocketImpl(endpoint);
+    await once(socket, 'open', { signal: AbortSignal.timeout(openTimeoutMs) });
     const cdp = createCdpClient(socket);
     return {
       evaluate: (expression) => cdp.evaluate(expression),
       async close() {
         cdp.close();
-        await adb('forward', '--remove', `tcp:${port}`);
+        await adbRunner('forward', '--remove', `tcp:${port}`);
       },
     };
   } catch (error) {
-    await adb('forward', '--remove', `tcp:${port}`);
+    try {
+      socket?.close();
+    } catch {
+      // Ignore errors closing an unopened or failed WebSocket handle.
+    }
+    await adbRunner('forward', '--remove', `tcp:${port}`);
     throw error;
   }
 }
@@ -242,7 +261,7 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
   };
 }
 
-const click = (selector) => `(() => {
+export const click = (selector) => `(() => {
   const button = document.querySelector(${JSON.stringify(selector)});
   if (!button || button.disabled) return false;
   button.click();
@@ -273,6 +292,153 @@ function assertRedirectIsolation(fixture) {
     throw new Error(
       `Cross-origin redirect received ${fixture.foreignRequests.length} request(s) and ${fixture.foreignAuthHeaders} x-api-key header(s).`,
     );
+  }
+}
+
+const webViewDiagnosticExpression = `(async () => {
+  let networkStatus = null;
+  try {
+    networkStatus = (await Capacitor?.Plugins?.Network?.getStatus?.()) ?? null;
+  } catch {
+    networkStatus = null;
+  }
+  const controls = Array.from(document.querySelectorAll('button, input[type="checkbox"]')).map(
+    (element) => ({
+      tag: element.tagName.toLowerCase(),
+      type: element.getAttribute('type') || undefined,
+      disabled: Boolean(element.disabled),
+      checked: element.tagName === 'INPUT' ? Boolean(element.checked) : undefined,
+      label:
+        element.getAttribute('aria-label') ||
+        element.textContent?.trim()?.slice(0, 120) ||
+        undefined,
+    }),
+  );
+  const notices = Array.from(document.querySelectorAll('[role="alert"], [role="status"]'))
+    .map((element) => element.textContent?.trim())
+    .filter(Boolean);
+  return {
+    href: window.location.href,
+    title: document.title,
+    readyState: document.readyState,
+    navigatorOnLine: navigator.onLine,
+    networkStatus,
+    notices,
+    controls,
+  };
+})()`;
+
+export async function setEmulatorOffline({ adbRunner = adb, web, waitForImpl = waitFor }) {
+  await adbRunner('shell', 'svc', 'data', 'disable');
+  await adbRunner('shell', 'svc', 'wifi', 'disable');
+  await waitForImpl('offline state', async () => {
+    const connected = await web.evaluate(
+      'Capacitor.Plugins.Network.getStatus().then(status => status.connected)',
+    );
+    return connected === false;
+  });
+}
+
+export async function reconnectEmulatorWifi({ adbRunner = adb, web, waitForImpl = waitFor }) {
+  await adbRunner('shell', 'svc', 'wifi', 'enable');
+  await waitForImpl('online state', async () => {
+    const connected = await web.evaluate(
+      'Capacitor.Plugins.Network.getStatus().then(status => status.connected)',
+    );
+    return connected === true;
+  });
+}
+
+export async function captureFailureDiagnostics({
+  diagnosticsDir = process.env.ANDROID_DIAGNOSTICS_DIR,
+  serial = deviceSerial,
+  web,
+  fixture,
+  error,
+  execFileImpl = execFileAsync,
+  logger = console,
+} = {}) {
+  const serialArgs = serial ? ['-s', serial] : [];
+  const runAdbText = async (...args) =>
+    serial
+      ? redactDiagnostics(
+          (
+            await execFileImpl('adb', [...serialArgs, ...args], {
+              timeout: 20_000,
+              maxBuffer: 10 * 1024 * 1024,
+            }).catch(() => ({ stdout: '' }))
+          ).stdout.trim(),
+        )
+      : '';
+
+  const crashes = await runAdbText('logcat', '-d', '-b', 'crash', '-t', '80');
+  if (crashes) logger.error(crashes);
+
+  if (!diagnosticsDir) return;
+  const targetDir = resolve(diagnosticsDir);
+  await mkdir(targetDir, { recursive: true });
+
+  let webViewSnapshot = { connected: false };
+  if (web) {
+    try {
+      const state = await web.evaluate(webViewDiagnosticExpression);
+      webViewSnapshot = { connected: true, state };
+    } catch (evaluationError) {
+      webViewSnapshot = {
+        connected: false,
+        evaluationError: redactDiagnostics(evaluationError?.message ?? evaluationError),
+      };
+    }
+  }
+
+  const [fullLogcat, connectivity] = await Promise.all([
+    runAdbText('logcat', '-d', '-t', '500'),
+    runAdbText('shell', 'dumpsys', 'connectivity'),
+  ]);
+
+  const summaryPayload = {
+    serial: serial ?? null,
+    packageName,
+    error: redactDiagnostics(error?.stack || error?.message || error),
+    cause: error?.cause
+      ? redactDiagnostics(error.cause?.stack || error.cause?.message || error.cause)
+      : null,
+    fixture: fixture
+      ? {
+          uploadsCount: fixture.uploads.length,
+          downloads: fixture.downloads,
+          covers: fixture.covers,
+          coverRedirects: fixture.coverRedirects,
+          downloadRedirects: fixture.downloadRedirects,
+          offlineRequests: fixture.offlineRequests,
+          notFoundPaths: fixture.notFoundPaths,
+          foreignRequests: fixture.foreignRequests,
+          foreignAuthHeaders: fixture.foreignAuthHeaders,
+        }
+      : null,
+    webView: webViewSnapshot,
+  };
+
+  await Promise.all([
+    writeFile(join(targetDir, 'crash-logcat.txt'), `${crashes}\n`, 'utf8'),
+    writeFile(join(targetDir, 'logcat.txt'), `${fullLogcat}\n`, 'utf8'),
+    writeFile(join(targetDir, 'connectivity.txt'), `${connectivity}\n`, 'utf8'),
+    writeFile(
+      join(targetDir, 'webview-state.json'),
+      `${redactDiagnostics(JSON.stringify(summaryPayload, null, 2))}\n`,
+      'utf8',
+    ),
+  ]);
+
+  if (serial) {
+    const screenshot = await execFileImpl('adb', [...serialArgs, 'exec-out', 'screencap', '-p'], {
+      encoding: 'buffer',
+      timeout: 20_000,
+      maxBuffer: SCREENSHOT_MAX_BUFFER,
+    }).catch(() => null);
+    if (screenshot?.stdout?.length) {
+      await writeFile(join(targetDir, 'screencap.png'), Buffer.from(screenshot.stdout));
+    }
   }
 }
 
@@ -309,6 +475,7 @@ async function run() {
       apkPath: process.env.ANDROID_APK_PATH,
       resetData: true,
       serial: deviceSerial,
+      captureDiagnostics: false,
     });
     throwIfInterrupted();
     web = await connectWebView();
@@ -323,7 +490,7 @@ async function run() {
       fill('#kavita-auth-key', ${JSON.stringify(key)});
     })()`);
     await waitFor('HTTP consent control', () => web.evaluate(click('input[type=checkbox]')));
-    await web.evaluate(click('button[type=submit]'));
+    await waitFor('onboarding submit control', () => web.evaluate(click('button[type=submit]')));
 
     await waitFor('catalog book card', () =>
       web.evaluate("Boolean(document.querySelector('[data-book-open]'))"),
@@ -352,14 +519,7 @@ async function run() {
     if (fixture.downloads !== 1) throw new Error('Expected one EPUB transfer.');
 
     disabledNetwork = true;
-    await adb('shell', 'svc', 'wifi', 'disable');
-    await adb('shell', 'svc', 'data', 'disable');
-    await waitFor('offline state', async () => {
-      const connected = await web.evaluate(
-        'Capacitor.Plugins.Network.getStatus().then(status => status.connected)',
-      );
-      return connected === false;
-    });
+    await setEmulatorOffline({ adbRunner: adb, web, waitForImpl: waitFor });
     fixture.setOffline(true);
     const uploadCount = fixture.uploads.length;
     await waitFor('next-page control', () => web.evaluate(click('[aria-label="Next page"]')));
@@ -404,9 +564,7 @@ async function run() {
     }
 
     fixture.setOffline(false);
-    await adb('shell', 'svc', 'wifi', 'enable');
-    await adb('shell', 'svc', 'data', 'enable');
-    disabledNetwork = false;
+    await reconnectEmulatorWifi({ adbRunner: adb, web, waitForImpl: waitFor });
     await waitFor('queued passage uploaded after reconnect', () =>
       fixture.uploads
         .slice(uploadCount)
@@ -436,10 +594,12 @@ async function run() {
     journeyPassed = true;
   } catch (error) {
     journeyError = error;
-    if (deviceSerial) {
-      const crashes = await adb('logcat', '-d', '-b', 'crash', '-t', '80').catch(() => '');
-      if (crashes) console.error(crashes);
-    }
+    await captureFailureDiagnostics({
+      serial: deviceSerial,
+      web,
+      fixture,
+      error,
+    }).catch(() => {});
   } finally {
     const cleanup = [];
     if (disabledNetwork) {
@@ -468,7 +628,7 @@ async function run() {
   }
 
   if (journeyError) {
-    if (cleanupError) console.error(cleanupError.message);
+    if (cleanupError) console.error(redactDiagnostics(cleanupError.message));
     throw journeyError;
   }
   if (cleanupError) throw cleanupError;
@@ -477,7 +637,7 @@ async function run() {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   await run().catch((error) => {
-    console.error(error);
+    console.error(redactDiagnostics(error?.stack || error?.message || error));
     process.exitCode ??= 1;
   });
 }

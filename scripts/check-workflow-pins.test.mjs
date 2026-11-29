@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,14 +12,28 @@ import {
 } from './check-workflow-pins.mjs';
 
 const scriptPath = resolve(dirname(fileURLToPath(import.meta.url)), 'check-workflow-pins.mjs');
+const workflowsDir = resolve(dirname(fileURLToPath(import.meta.url)), '..', '.github', 'workflows');
 
 describe('workflow SHA pin verification', () => {
-  it('passes on all repository workflows with 39 pinned uses steps', async () => {
+  it('passes on all repository workflows with 41 pinned uses steps and failure diagnostic uploads', async () => {
     const result = await checkWorkflowPins();
     expect(result.ok).toBe(true);
     expect(result.workflowCount).toBe(4);
-    expect(result.checkedCount).toBe(39);
+    expect(result.checkedCount).toBe(41);
     expect(result.violations).toEqual([]);
+
+    const [ciWorkflow, releaseWorkflow] = await Promise.all([
+      readFile(join(workflowsDir, 'ci.yml'), 'utf8'),
+      readFile(join(workflowsDir, 'android-release.yml'), 'utf8'),
+    ]);
+    expect(ciWorkflow).toContain('ANDROID_DIAGNOSTICS_DIR:');
+    expect(ciWorkflow).toContain('name: android-emulator-diagnostics');
+    expect(ciWorkflow).toContain('if: failure()');
+    expect(releaseWorkflow).toContain('ANDROID_DIAGNOSTICS_DIR:');
+    expect(releaseWorkflow).toContain('name: android-release-emulator-diagnostics');
+    expect(releaseWorkflow).toContain(
+      "if: failure() && steps.release_preflight.outputs.already_released != 'true'",
+    );
   });
 
   it('accepts lowercase 40-hex commit SHAs with # vX.Y.Z comments and sub-actions', () => {

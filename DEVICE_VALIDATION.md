@@ -11,9 +11,10 @@ npm ci
 npm run verify
 npm run android:debug
 npm run android:smoke
+npm run android:journey
 ```
 
-`npm run verify` runs the same web quality gates used by pull-request CI. `android:smoke` installs the debug APK as `app.turnleaf.reader.debug`, starts its main activity, and verifies that the application process stays alive. The `.debug` application ID lets contributors test alongside a signed production install without replacing it. The CI emulator job runs the same script on an API 29 default x86 Nexus 5 image.
+`npm run verify` runs the same web quality gates used by pull-request CI. `android:smoke` installs the debug APK as `app.turnleaf.reader.debug`, starts its main activity, and verifies that the application process stays alive. The `.debug` application ID lets contributors test alongside a signed production install without replacing it. `npm run android:journey` exercises onboarding, cross-origin redirect isolation, EPUB download, offline reading across an app restart, and reconnect progress sync on an attached emulator. The CI emulator job runs `npm run android:journey` on an API 36 `google_apis` `x86_64` `pixel_6` image and uploads redacted failure snapshots when a step fails.
 
 ## Android accessibility pass
 

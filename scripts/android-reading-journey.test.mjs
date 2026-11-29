@@ -1,5 +1,18 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { startFixture } from './android-reading-journey.mjs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { runCleanup } from './android-cleanup.mjs';
+import {
+  captureFailureDiagnostics,
+  click,
+  connectWebView,
+  reconnectEmulatorWifi,
+  redactDiagnostics,
+  setEmulatorOffline,
+  startFixture,
+  waitFor,
+} from './android-reading-journey.mjs';
 
 const fixtures = [];
 
@@ -74,5 +87,186 @@ describe('Android reading journey fixture', () => {
     });
     expect(fixture.foreignRequests).toEqual(['/probe', '/probe-auth']);
     expect(fixture.foreignAuthHeaders).toBe(1);
+  });
+
+  it('closes a timed-out WebSocket handle and removes the ADB port forward in connectWebView', async () => {
+    const adbCalls = [];
+    let closedCount = 0;
+
+    class StalledWebSocket extends EventTarget {
+      constructor(url) {
+        super();
+        this.url = url;
+      }
+      close() {
+        closedCount += 1;
+      }
+    }
+
+    await expect(
+      connectWebView({
+        targetPackageName: 'app.turnleaf.reader.debug',
+        openTimeoutMs: 15,
+        adbRunner: async (...args) => {
+          adbCalls.push(args);
+          if (args[0] === 'shell' && args[1] === 'pidof') return '7788';
+          if (args[0] === 'forward' && args[1] === 'tcp:0') return '49152';
+          return '';
+        },
+        fetchImpl: async () => ({
+          json: async () => [
+            { type: 'page', webSocketDebuggerUrl: 'ws://127.0.0.1:49152/devtools/page/1' },
+          ],
+        }),
+        WebSocketImpl: StalledWebSocket,
+        waitForImpl: async (_label, check) => check(),
+      }),
+    ).rejects.toThrow();
+
+    expect(closedCount).toBe(1);
+    expect(adbCalls).toContainEqual(['forward', '--remove', 'tcp:49152']);
+  });
+
+  it('polls button[type=submit], disables data before Wi-Fi, awaits connected === true on reconnect, and restores radios', async () => {
+    const submitExpression = click('button[type=submit]');
+    expect(submitExpression).toContain('"button[type=submit]"');
+
+    let submitAttempts = 0;
+    await waitFor(
+      'onboarding submit control',
+      async () => {
+        submitAttempts += 1;
+        return submitAttempts >= 3;
+      },
+      { timeoutMs: 250, pollMs: 5 },
+    );
+    expect(submitAttempts).toBe(3);
+
+    const adbCommands = [];
+    const adbRunner = async (...args) => {
+      adbCommands.push(args.join(' '));
+      return '';
+    };
+
+    let offlinePolls = 0;
+    await setEmulatorOffline({
+      adbRunner,
+      web: {
+        evaluate: async () => {
+          offlinePolls += 1;
+          return offlinePolls < 2 ? true : false;
+        },
+      },
+      waitForImpl: (label, check) => waitFor(label, check, { timeoutMs: 250, pollMs: 5 }),
+    });
+    expect(adbCommands.slice(0, 2)).toEqual(['shell svc data disable', 'shell svc wifi disable']);
+
+    let onlinePolls = 0;
+    await reconnectEmulatorWifi({
+      adbRunner,
+      web: {
+        evaluate: async () => {
+          onlinePolls += 1;
+          return onlinePolls >= 2;
+        },
+      },
+      waitForImpl: (label, check) => waitFor(label, check, { timeoutMs: 250, pollMs: 5 }),
+    });
+    expect(adbCommands).toEqual([
+      'shell svc data disable',
+      'shell svc wifi disable',
+      'shell svc wifi enable',
+    ]);
+    expect(onlinePolls).toBe(2);
+
+    const cleanupFailures = await runCleanup(
+      [
+        ['restore Wi-Fi', () => adbRunner('shell', 'svc', 'wifi', 'enable')],
+        ['restore mobile data', () => adbRunner('shell', 'svc', 'data', 'enable')],
+      ],
+      { retryDelayMs: 0 },
+    );
+    expect(cleanupFailures).toEqual([]);
+    expect(adbCommands.slice(-2)).toEqual(['shell svc wifi enable', 'shell svc data enable']);
+  });
+
+  it('saves redacted logcat, connectivity, WebView state, and screencap -p snapshots to ANDROID_DIAGNOSTICS_DIR', async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'turnleaf-journey-diag-'));
+    const fixture = await startFixture();
+    fixtures.push(fixture);
+
+    try {
+      const pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+      const loggedErrors = [];
+      const execFileImpl = vi.fn(async (_cmd, args) => {
+        const subcommand = args.slice(2).join(' ');
+        if (subcommand === 'logcat -d -b crash -t 80') {
+          return { stdout: 'Crash header x-api-key: turnleaf-ci-only\n', stderr: '' };
+        }
+        if (subcommand === 'logcat -d -t 500') {
+          return {
+            stdout:
+              'I/CapacitorHttp: {"headers":{"x-api-key":"live-user-key"}} key=turnleaf-ci-only\n',
+            stderr: '',
+          };
+        }
+        if (subcommand === 'shell dumpsys connectivity') {
+          return {
+            stdout:
+              'Active default network: 100 WIFI NET_CAPABILITY_VALIDATED x-api-key=leak-key\n',
+            stderr: '',
+          };
+        }
+        if (subcommand === 'exec-out screencap -p') {
+          return { stdout: pngBytes, stderr: Buffer.alloc(0) };
+        }
+        return { stdout: '', stderr: '' };
+      });
+
+      await captureFailureDiagnostics({
+        diagnosticsDir: tempDir,
+        serial: 'emulator-5554',
+        web: {
+          evaluate: async () => ({
+            href: 'https://localhost/',
+            title: 'Turnleaf',
+            readyState: 'complete',
+            navigatorOnLine: true,
+            networkStatus: { connected: true, connectionType: 'wifi' },
+            notices: ['Rejected turnleaf-ci-only and x-api-key: inline-secret'],
+            controls: [{ tag: 'button', type: 'submit', disabled: false, label: 'Connect' }],
+          }),
+        },
+        fixture,
+        error: new Error('Timed out with key turnleaf-ci-only and x-api-key: err-secret'),
+        execFileImpl,
+        logger: { error: (msg) => loggedErrors.push(msg) },
+      });
+
+      const logcat = await readFile(join(tempDir, 'logcat.txt'), 'utf8');
+      const crashLogcat = await readFile(join(tempDir, 'crash-logcat.txt'), 'utf8');
+      const connectivity = await readFile(join(tempDir, 'connectivity.txt'), 'utf8');
+      const webViewRaw = await readFile(join(tempDir, 'webview-state.json'), 'utf8');
+      const screencap = await readFile(join(tempDir, 'screencap.png'));
+
+      for (const content of [logcat, crashLogcat, connectivity, webViewRaw, ...loggedErrors]) {
+        expect(content).not.toContain('turnleaf-ci-only');
+        expect(content).not.toContain('live-user-key');
+        expect(content).not.toContain('leak-key');
+        expect(content).not.toContain('inline-secret');
+        expect(content).not.toContain('err-secret');
+      }
+
+      const parsedState = JSON.parse(webViewRaw);
+      expect(parsedState.webView.connected).toBe(true);
+      expect(parsedState.webView.state.networkStatus).toEqual({
+        connected: true,
+        connectionType: 'wifi',
+      });
+      expect(Buffer.compare(screencap, pngBytes)).toBe(0);
+      expect(redactDiagnostics('{"x-api-key":"abc"}')).toBe('{"x-api-key":"[REDACTED]"}');
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
   });
 });

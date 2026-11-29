@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import type * as DatabaseModule from '../database/database';
 import type * as ThemesModule from '../themes/themes';
 import {
   getBooks,
@@ -11,7 +12,23 @@ import {
   saveServer,
   type BookRecord,
   type ServerConfig,
+  type SyncStatus,
 } from '../database/database';
+
+let syncStatusInterceptor:
+  ((serverId: string, actual: typeof DatabaseModule.getSyncStatus) => Promise<SyncStatus>) | null =
+  null;
+
+vi.mock('../database/database', async (importOriginal) => {
+  const actual = await importOriginal<typeof DatabaseModule>();
+  return {
+    ...actual,
+    getSyncStatus: (serverId: string) =>
+      syncStatusInterceptor
+        ? syncStatusInterceptor(serverId, actual.getSyncStatus)
+        : actual.getSyncStatus(serverId),
+  };
+});
 
 const networkListeners = new Set<
   (status: { connected: boolean; connectionType: string }) => void
@@ -236,6 +253,7 @@ async function mountLibrary(
 
 beforeEach(async () => {
   networkConnected = true;
+  syncStatusInterceptor = null;
   networkListeners.clear();
   appStateListeners.clear();
   verifyDownloadedEpubMock.mockClear();
@@ -413,6 +431,147 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
 
     secondUploadGate.resolve();
     await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+  });
+
+  it('queues one retry and uploads pending progress when connected: true fires while syncWork awaits refreshSyncStatus()', async () => {
+    networkConnected = false;
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/10)', '//body/p[10]', 0.65, 2);
+
+    const enteringCleanup = deferred<void>();
+    const releaseCleanup = deferred<void>();
+    let syncStatusCalls = 0;
+    let progressUploads = 0;
+
+    syncStatusInterceptor = async (serverId, actualGetSyncStatus) => {
+      syncStatusCalls += 1;
+      // Call 1 is initial onMount refreshSyncStatus(); call 2 is runProgressSync finally cleanup.
+      if (syncStatusCalls === 2) {
+        enteringCleanup.resolve();
+        await releaseCleanup.promise;
+      }
+      return actualGetSyncStatus(serverId);
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        progressUploads += 1;
+        if (progressUploads === 1) {
+          throw new TypeError('Network handover interrupted upload');
+        }
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(0)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(0));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    await mountLibrary();
+    await waitForCondition(() => syncStatusCalls >= 1);
+
+    // Initial reconnect triggers syncWork, which fails during handover and awaits refreshSyncStatus() in finally
+    networkConnected = true;
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'cellular' });
+    }
+    await enteringCleanup.promise;
+
+    // Transient handover drops and reconnects while prior syncWork is still awaiting refreshSyncStatus()
+    networkConnected = false;
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    networkConnected = true;
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+    // Additional background trigger coalesces into the single queued retry
+    for (const listener of appStateListeners) {
+      listener({ isActive: false });
+    }
+
+    expect(progressUploads).toBe(1);
+    expect((await getPendingSync(server.id)).length).toBe(1);
+
+    releaseCleanup.resolve();
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(progressUploads).toBe(2);
+  });
+
+  it('stops a queued sync retry pass without sending requests when offline again before the retry runs', async () => {
+    networkConnected = false;
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/12)', '//body/p[12]', 0.7, 2);
+
+    const enteringCleanup = deferred<void>();
+    const releaseCleanup = deferred<void>();
+    let syncStatusCalls = 0;
+    let progressUploads = 0;
+
+    syncStatusInterceptor = async (serverId, actualGetSyncStatus) => {
+      syncStatusCalls += 1;
+      if (syncStatusCalls === 2) {
+        enteringCleanup.resolve();
+        await releaseCleanup.promise;
+      }
+      return actualGetSyncStatus(serverId);
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        progressUploads += 1;
+        throw new TypeError('Network lost');
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(0)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(0));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    await mountLibrary();
+    await waitForCondition(() => syncStatusCalls >= 1);
+
+    networkConnected = true;
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'cellular' });
+    }
+    await enteringCleanup.promise;
+
+    // Queue retry on reconnect, then go offline again before prior syncWork finishes cleanup
+    networkConnected = false;
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    networkConnected = true;
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+    networkConnected = false;
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+
+    releaseCleanup.resolve();
+    await waitForCondition(() => syncStatusCalls >= 3);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(progressUploads).toBe(1);
+    expect((await getPendingSync(server.id)).length).toBe(1);
   });
 
   it('awaits active syncWork in updateApiKey before switching keys, then runs syncProgress and refresh concurrently while preserving notice', async () => {

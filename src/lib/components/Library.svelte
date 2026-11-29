@@ -259,6 +259,7 @@
   });
   let syncing = $state(false);
   let syncWork: Promise<void> | null = null;
+  let queuedSyncFeedback: boolean | null = null;
   let activeSyncStartRevision: number | null = null;
   let resolvingOpenProgress = $state(false);
   let openProgressProbe = $state.raw<AbortController | null>(null);
@@ -820,14 +821,33 @@
   }
 
   function syncProgress(showFeedback = true): Promise<void> {
-    if (syncWork) return syncWork;
     if (destroyed || conflict || resolvingOpenProgress || acceptingRemoteProgress) {
       return Promise.resolve();
     }
-    syncWork = runProgressSync(showFeedback).finally(() => {
-      syncWork = null;
+    if (syncWork) {
+      queuedSyncFeedback = Boolean(queuedSyncFeedback) || showFeedback;
+      return syncWork;
+    }
+    const work = (async () => {
+      let nextFeedback: boolean | null = showFeedback;
+      while (nextFeedback !== null) {
+        const currentFeedback = nextFeedback;
+        queuedSyncFeedback = null;
+        await runProgressSync(currentFeedback);
+        if (destroyed || conflict || resolvingOpenProgress || acceptingRemoteProgress) {
+          queuedSyncFeedback = null;
+          break;
+        }
+        nextFeedback = queuedSyncFeedback;
+      }
+    })().finally(() => {
+      if (syncWork === work) {
+        syncWork = null;
+        syncing = false;
+      }
     });
-    return syncWork;
+    syncWork = work;
+    return work;
   }
 
   function setMessage(next: string): void {
@@ -862,7 +882,15 @@
     } finally {
       await refreshSyncStatus();
       activeSyncStartRevision = null;
-      syncing = false;
+      if (
+        queuedSyncFeedback === null ||
+        destroyed ||
+        conflict ||
+        resolvingOpenProgress ||
+        acceptingRemoteProgress
+      ) {
+        syncing = false;
+      }
     }
   }
 

@@ -14,6 +14,7 @@
 - On macOS with Xcode installed, run `npm run ios:simulator` to compile the unsigned iPhone Simulator `App.app` bundle and verify `PrivacyInfo.xcprivacy` and `CFBundleShortVersionString`.
 - Android release signing prefers `TURNLEAF_STORE_FILE`, `TURNLEAF_STORE_PASSWORD`, `TURNLEAF_KEY_ALIAS`, and `TURNLEAF_KEY_PASSWORD` environment variables over UTF-8 `android/keystore.properties` (which follows Java `Properties` escaping such as `\\` and leading `\ `); use `npm run android:release -- --no-daemon` for single-use signed builds and never write signing secrets into workspace files in CI.
 - Run `npm run verify` for web quality gates, and run `npm run android:lint` (plus `npm run android:debug`) when touching Capacitor or Android files so local runs match CI.
+- Set `ANDROID_DIAGNOSTICS_DIR=/tmp/turnleaf-android-diagnostics` when running `npm run android:journey` or `npm run android:smoke` locally to inspect redacted `logcat.txt`, `crash-logcat.txt`, `connectivity.txt`, `webview-state.json`, and `screencap.png` failure snapshots; CI uploads the same redacted bundle as `android-emulator-diagnostics` (or `android-release-emulator-diagnostics` on release runs) on failure.
 - Keep changes small and explicit; do not add abstractions unless they solve a real problem.
 
 ## Release Policy (All Agents)

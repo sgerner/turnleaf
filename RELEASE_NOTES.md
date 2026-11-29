@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: queue sync retries and upload Android failure snapshots
 - chore(release): v0.4.0
 
 ## 0.4.0
