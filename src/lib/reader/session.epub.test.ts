@@ -1423,7 +1423,11 @@ describe('ReaderSession', () => {
     }
   });
 
-  it('waits for active EPUB.js queue operations before resizing and cancels pending timers on destroy', async () => {
+  it('retries initial serverXPath restoration when an in-flight view is aborted during resize', async () => {
+    mockBook.spine.sections = [
+      { href: 'chapter-1.xhtml', index: 0 },
+      { href: 'chapter-2.xhtml', index: 1 },
+    ];
     const resizeCallbacks: ResizeObserverCallback[] = [];
     class TestResizeObserver {
       constructor(callback: ResizeObserverCallback) {
@@ -1434,46 +1438,69 @@ describe('ReaderSession', () => {
     }
     vi.stubGlobal('ResizeObserver', TestResizeObserver);
 
-    let resolveQueue!: () => void;
-    const queuePromise = new Promise<void>((resolve) => {
-      resolveQueue = resolve;
+    const chapterTwoDoc = new DOMParser().parseFromString(
+      '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>First</p><p>Second paragraph</p></body></html>',
+      'application/xhtml+xml',
+    );
+    const resolvedXPathCfi = 'epubcfi(/6/4!/4/4/1:0)';
+    mockRendition.getContents.mockReturnValue([
+      {
+        sectionIndex: 1,
+        document: chapterTwoDoc,
+        cfiFromRange: () => resolvedXPathCfi,
+        cfiFromNode: () => resolvedXPathCfi,
+        range: () => ({}) as Range,
+      },
+    ]);
+
+    let rejectFirstChapterLoad!: (reason?: unknown) => void;
+    let firstAttempt = true;
+    mockRendition.display.mockImplementation((target?: string) => {
+      if (target === 'chapter-2.xhtml' && firstAttempt) {
+        firstAttempt = false;
+        return new Promise<void>((_resolve, reject) => {
+          rejectFirstChapterLoad = reject;
+        });
+      }
+      return Promise.resolve();
     });
-    const renditionExtras = mockRendition as typeof mockRendition & {
-      q?: { running?: boolean; defered?: { promise: Promise<void> } };
-    };
+    mockRendition.resize.mockImplementationOnce(() => {
+      const aborted = new Error('EPUB view destroyed before display completed.');
+      aborted.name = 'TurnleafViewDisplayAborted';
+      rejectFirstChapterLoad(aborted);
+    });
 
-    try {
-      const viewport = document.createElement('div');
-      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 412, 867));
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 412, 867));
 
-      const session = new ReaderSession('book.epub');
-      await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+    const session = new ReaderSession('book.epub');
+    const openPromise = session.open(
+      viewport,
+      null,
+      '//body/DocFragment[2]/body/p[2]',
+      null,
+      defaultAppearance,
+      vi.fn(),
+      vi.fn(),
+    );
 
-      renditionExtras.q = { running: true, defered: { promise: queuePromise } };
-      resizeCallbacks[0]?.(
-        [{ contentRect: { width: 412, height: 915 } } as ResizeObserverEntry],
-        {} as ResizeObserver,
-      );
-      expect(mockRendition.resize).not.toHaveBeenCalled();
+    await vi.waitFor(() => {
+      expect(mockRendition.display).toHaveBeenCalledWith('chapter-2.xhtml');
+    });
 
-      renditionExtras.q.running = false;
-      resolveQueue();
-      await vi.waitFor(() => {
-        expect(mockRendition.resize).toHaveBeenCalledWith(412, 915);
-      });
+    resizeCallbacks[0]?.(
+      [{ contentRect: { width: 412, height: 915 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
 
-      mockRendition.resize.mockClear();
-      renditionExtras.q = { running: true, defered: { promise: Promise.resolve() } };
-      resizeCallbacks[0]?.(
-        [{ contentRect: { width: 412, height: 900 } } as ResizeObserverEntry],
-        {} as ResizeObserver,
-      );
-      session.destroy();
-      renditionExtras.q.running = false;
-      await new Promise((resolve) => setTimeout(resolve, 35));
-      expect(mockRendition.resize).not.toHaveBeenCalled();
-    } finally {
-      delete renditionExtras.q;
-    }
+    await openPromise;
+    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(412, 915);
+    expect(mockRendition.display.mock.calls).toEqual([
+      ['chapter-2.xhtml'],
+      ['chapter-2.xhtml'],
+      [resolvedXPathCfi],
+    ]);
+
+    session.destroy();
   });
 });
