@@ -30,6 +30,8 @@ vi.mock('@capacitor-community/sqlite', () => ({
       native.database = null;
       native.isOpen = false;
       rmSync(native.databasePath, { force: true });
+      rmSync(`${native.databasePath}-wal`, { force: true });
+      rmSync(`${native.databasePath}-shm`, { force: true });
     },
   },
   SQLiteConnection: class {
@@ -92,6 +94,38 @@ describe('native progress transactions against SQLite', () => {
     native.failTransactionAt = null;
     native.onTransactionTask = null;
     rmSync(directory, { recursive: true, force: true });
+  });
+
+  it('enables WAL and NORMAL modes on SQLite open and reads single books via getBookById', async () => {
+    const database = await importDatabase();
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [
+      { ...book, descriptionHtml: '<p>Saved summary</p>' },
+      { ...book, id: 'server:1:11', chapterId: 11, title: 'Second Book' },
+    ]);
+
+    expect(native.database?.prepare('PRAGMA journal_mode').get()).toEqual({
+      journal_mode: 'wal',
+    });
+    expect(native.database?.prepare('PRAGMA synchronous').get()).toEqual({
+      synchronous: 1,
+    });
+    expect(native.database?.prepare('PRAGMA foreign_keys').get()).toEqual({
+      foreign_keys: 1,
+    });
+
+    await expect(
+      database.getBookById(book.id, { includeDescription: false }),
+    ).resolves.toMatchObject({
+      id: book.id,
+      title: book.title,
+      descriptionHtml: null,
+    });
+    await expect(database.getBookById(book.id)).resolves.toMatchObject({
+      id: book.id,
+      descriptionHtml: '<p>Saved summary</p>',
+    });
+    await expect(database.getBookById('server:missing')).resolves.toBeNull();
   });
 
   it('persists a remote-only position across reopen without scheduling an upload', async () => {
@@ -881,6 +915,14 @@ describe('native progress transactions against SQLite', () => {
           { id: book.id, lastReadAt: '2026-09-07T13:45:00.123Z' },
           { id: unreadSibling.id, lastReadAt: null },
         ]);
+        expect(await database.getBookById(book.id)).toMatchObject({
+          id: book.id,
+          lastReadAt: '2026-09-07T13:45:00.123Z',
+        });
+        expect(await database.getBookById(unreadSibling.id)).toMatchObject({
+          id: unreadSibling.id,
+          lastReadAt: null,
+        });
         expect(await database.getReadingState(book.id)).toMatchObject({
           serverUpdatedAt: '2026-09-07T13:45:00.000Z',
         });
