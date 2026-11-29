@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- fix(reader,i18n): add locale annotation keys and preserve start CFI before initial relocation
+- feat: validate CFIs and restore highlights by excerpt
+- refactor: consolidate reader preference and bookmark helpers
 - chore(release): v0.4.0
 
 ## 0.4.0
