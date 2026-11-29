@@ -34,6 +34,7 @@
     EPUB_DOWNLOAD_ENDPOINT,
     EpubTransferError,
     verifyDownloadedEpub,
+    type DownloadedBookFile,
   } from '../downloads/native-download';
   import { EpubValidationError } from '../downloads/epub-validation';
   import {
@@ -52,6 +53,11 @@
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
   import DialogShell from './DialogShell.svelte';
   import TurnleafLogo from './TurnleafLogo.svelte';
+  import {
+    prepareBookOpen,
+    type DownloadedBookResult,
+    type OpenProgressCheckResult,
+  } from './book-open';
   import {
     calculateVirtualWindow,
     columnsForWidth,
@@ -1073,7 +1079,7 @@
     }
   }
 
-  async function download(book: BookRecord): Promise<BookRecord | null> {
+  async function downloadBookFile(book: BookRecord): Promise<DownloadedBookResult | null> {
     if (downloadingBookId || cleanupInProgress) {
       message = t('library.msg.downloadBusy');
       return null;
@@ -1084,7 +1090,7 @@
     failedDownloadCleanupPath = null;
     downloadNeedsRefresh = false;
     message = t('library.msg.downloadingBook', { title: book.title });
-    let downloadedPath: string | null = null;
+    let downloadedFile: DownloadedBookFile | null = null;
     try {
       const file = await downloadEpub(
         client.downloadUrl(book.chapterId),
@@ -1095,9 +1101,9 @@
         },
         serverOrigin,
       );
-      downloadedPath = file.relativePath;
+      downloadedFile = file;
       await markDownloaded(book.id, file.relativePath, file.size);
-      downloadedPath = null;
+      downloadedFile = null;
       const refreshed = {
         ...book,
         downloadPath: file.relativePath,
@@ -1106,12 +1112,13 @@
       };
       books = books.map((item) => (item.id === book.id ? refreshed : item));
       message = t('library.msg.bookReadyOffline', { title: book.title });
-      return refreshed;
+      return { book: refreshed, file };
     } catch (error) {
       let detail = 'download-storage';
       let status: number | undefined;
       let cleanupFailed = false;
-      if (downloadedPath) {
+      if (downloadedFile) {
+        const downloadedPath = downloadedFile.relativePath;
         const savedBooks = await getBooks(server.id, { includeDescription: false }).catch(
           () => null,
         );
@@ -1121,12 +1128,12 @@
         if (persistedBook && savedBooks) {
           books = savedBooks;
           message = t('library.msg.bookReadyOffline', { title: book.title });
-          return persistedBook;
+          return { book: persistedBook, file: downloadedFile };
         }
         if (savedBooks) {
           try {
             await deleteDownloadedEpub(downloadedPath);
-            downloadedPath = null;
+            downloadedFile = null;
           } catch {
             cleanupFailed = true;
             failedDownloadCleanupPath = downloadedPath;
@@ -1175,6 +1182,11 @@
       downloadingBookId = null;
       downloadPercent = null;
     }
+  }
+
+  async function download(book: BookRecord): Promise<BookRecord | null> {
+    const downloaded = await downloadBookFile(book);
+    return downloaded?.book ?? null;
   }
 
   async function retryDownloadCleanup(): Promise<void> {
@@ -1229,13 +1241,25 @@
     return true;
   }
 
-  async function checkOpenProgress(book: BookRecord, force?: boolean) {
+  async function checkOpenProgress(
+    book: BookRecord,
+    force?: boolean,
+    probe = new AbortController(),
+  ): Promise<OpenProgressCheckResult> {
     try {
       let remote: KavitaProgress | null = null;
-      if (!offline && (!kavitaUnreachable || force) && book.remoteAvailable !== false) {
-        const probe = new AbortController();
+      if (
+        !probe.signal.aborted &&
+        !offline &&
+        (!kavitaUnreachable || force) &&
+        book.remoteAvailable !== false
+      ) {
         openProgressProbe = probe;
         const abort = new Promise<null>((resolve) => {
+          if (probe.signal.aborted) {
+            resolve(null);
+            return;
+          }
           probe.signal.addEventListener('abort', () => resolve(null), { once: true });
         });
         const timer = window.setTimeout(() => probe.abort(), 1_500);
@@ -1245,7 +1269,7 @@
             abort,
             (async () => {
               // Compare revisions only after any previous upload has settled.
-              await upload;
+              await upload?.catch(() => {});
               if (probe.signal.aborted) return null;
               if (!(await networkAvailable()) || probe.signal.aborted) return null;
               return client.getProgress(book.chapterId, probe.signal).catch(() => null);
@@ -1253,7 +1277,7 @@
           ]);
         } finally {
           window.clearTimeout(timer);
-          openProgressProbe = null;
+          if (openProgressProbe === probe) openProgressProbe = null;
         }
       }
       return { ok: true as const, local: await getReadingState(book.id), remote };
@@ -1263,103 +1287,93 @@
   }
 
   async function open(book: BookRecord, options: { preferFurthest?: boolean } = {}): Promise<void> {
-    if (!book.downloadPath) {
-      const refreshed = await download(book);
-      if (refreshed) await open(refreshed, options);
+    if (destroyed || reading || conflict || resolvingOpenProgress) return;
+    if (!book.downloadPath && (downloadingBookId || cleanupInProgress)) {
+      await download(book);
       return;
     }
-    if (destroyed || reading || conflict || resolvingOpenProgress) return;
     resolvingOpenProgress = true;
-    let file: Awaited<ReturnType<typeof verifyDownloadedEpub>>;
-    let local: StoredReadingState | null = null;
-    let remote: KavitaProgress | null = null;
     try {
-      const fileCheck = verifyDownloadedEpub(book.downloadPath).then(
-        (verified) => ({ ok: true as const, verified }),
-        (error: unknown) => ({ ok: false as const, error }),
-      );
-      const [verification, progress] = await Promise.all([
-        fileCheck,
-        checkOpenProgress(book, options.preferFurthest),
-      ]);
-      if (!verification.ok) {
-        message = t('library.msg.openReadFailed');
+      const prepared = await prepareBookOpen(book, {
+        preferFurthest: options.preferFurthest,
+        downloadBook: downloadBookFile,
+        verifyDownloadedEpub,
+        checkOpenProgress,
+        clearMissingDownload: async (missingBook) => {
+          await removeDownload(missingBook.id);
+          message = t('library.msg.downloadedFileMissing');
+          books = await getBooks(server.id, { includeDescription: false });
+          return books.find((item) => item.id === missingBook.id) ?? null;
+        },
+        isDestroyed: () => destroyed,
+      });
+      if (destroyed) return;
+      if (prepared.status !== 'ready') {
+        if (prepared.status === 'read-failed') {
+          message = t('library.msg.openReadFailed');
+        } else if (prepared.status === 'progress-failed') {
+          message = t('library.msg.openProgressFailed');
+        }
         return;
       }
-      file = verification.verified;
-      if (file && !progress.ok) {
-        message = t('library.msg.openProgressFailed');
+
+      const { book: resolvedBook, file, local, remote } = prepared;
+      const preferFurthest = shouldPreferFurthest(pendingAutoSync, options.preferFurthest);
+      const openProgress = chooseOpenProgress(local, remote, resolvedBook.pages, preferFurthest);
+      if (openProgress === 'remote' && remote) {
+        try {
+          if (!(await saveRemoteProgress(resolvedBook, remote, local))) {
+            message = t('library.msg.savedPositionChangedReopen');
+            return;
+          }
+          updateRemoteBookProgress(resolvedBook, remote);
+        } catch {
+          message = t('library.msg.saveRemotePositionFailed');
+          return;
+        }
+        if (destroyed) return;
+        reading = {
+          book: resolvedBook,
+          url: file.webViewUrl,
+          cfi: null,
+          xpath: remote.bookScrollId ?? null,
+          percentage: remotePercentage(remote, resolvedBook),
+        };
         return;
       }
-      if (file && progress.ok) [local, remote] = [progress.local, progress.remote];
+      if (openProgress === 'local') {
+        reading = {
+          book: resolvedBook,
+          url: file.webViewUrl,
+          cfi: local?.cfi || null,
+          xpath: local?.xpath ?? null,
+          percentage: local?.percentage ?? null,
+        };
+        resolvingOpenProgress = false;
+        if (preferFurthest) void syncProgress(false);
+        return;
+      }
+      if (openProgress === 'conflict' && local && remote) {
+        openConflict({ book: resolvedBook, url: file.webViewUrl, local, remote });
+        return;
+      }
+      reading = {
+        book: resolvedBook,
+        url: file.webViewUrl,
+        cfi: local?.cfi ?? null,
+        xpath: local ? null : (remote?.bookScrollId ?? null),
+        percentage:
+          !local && remote
+            ? remotePercentage(remote, resolvedBook)
+            : !local
+              ? metadataPercentage(resolvedBook)
+              : null,
+      };
     } catch {
       message = t('library.msg.openProgressFailed');
-      return;
     } finally {
       resolvingOpenProgress = false;
     }
-    if (destroyed) return;
-    if (!file) {
-      await removeDownload(book.id);
-      message = t('library.msg.downloadedFileMissing');
-      books = await getBooks(server.id, { includeDescription: false });
-      const refreshed = books.find((item) => item.id === book.id) ?? null;
-      if (refreshed) await open(refreshed, options);
-      return;
-    }
-    const preferFurthest = shouldPreferFurthest(pendingAutoSync, options.preferFurthest);
-    const openProgress = chooseOpenProgress(local, remote, book.pages, preferFurthest);
-    if (openProgress === 'remote' && remote) {
-      resolvingOpenProgress = true;
-      try {
-        if (!(await saveRemoteProgress(book, remote, local))) {
-          message = t('library.msg.savedPositionChangedReopen');
-          return;
-        }
-        updateRemoteBookProgress(book, remote);
-      } catch {
-        message = t('library.msg.saveRemotePositionFailed');
-        return;
-      } finally {
-        resolvingOpenProgress = false;
-      }
-      if (destroyed) return;
-      reading = {
-        book,
-        url: file.webViewUrl,
-        cfi: null,
-        xpath: remote.bookScrollId ?? null,
-        percentage: remotePercentage(remote, book),
-      };
-      return;
-    }
-    if (openProgress === 'local') {
-      reading = {
-        book,
-        url: file.webViewUrl,
-        cfi: local?.cfi || null,
-        xpath: local?.xpath ?? null,
-        percentage: local?.percentage ?? null,
-      };
-      if (preferFurthest) void syncProgress(false);
-      return;
-    }
-    if (openProgress === 'conflict' && local && remote) {
-      openConflict({ book, url: file.webViewUrl, local, remote });
-      return;
-    }
-    reading = {
-      book,
-      url: file.webViewUrl,
-      cfi: local?.cfi ?? null,
-      xpath: local ? null : (remote?.bookScrollId ?? null),
-      percentage:
-        !local && remote
-          ? remotePercentage(remote, book)
-          : !local
-            ? metadataPercentage(book)
-            : null,
-    };
   }
 
   async function retryReaderDownload(): Promise<void> {
@@ -2109,7 +2123,7 @@
         {offlineMessage}
       </div>
     {/if}
-    {#if resolvingOpenProgress}
+    {#if resolvingOpenProgress && !downloadingBookId}
       <div class="alert preset-tonal-surface mt-4 flex flex-wrap items-center gap-3">
         <p role="status">{t('library.openingDownloadedBook')}</p>
         {#if openProgressProbe}
