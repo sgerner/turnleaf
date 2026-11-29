@@ -3045,9 +3045,11 @@
     .reader-toolbar-title {
       display: block;
     }
+  }
 
+  @media (max-width: 22.75rem) {
     .reader-bookmark-corner.controls-open {
-      top: calc(var(--reader-safe-top) + 6.25rem);
+      top: calc(var(--reader-safe-top) + 6.5rem);
     }
   }
 
