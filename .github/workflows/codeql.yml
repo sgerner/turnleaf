@@ -9,6 +9,11 @@ on:
     branches:
       - main
       - master
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - closed
   schedule:
     - cron: 17 3 * * 1
   workflow_dispatch:
@@ -23,8 +28,34 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  detect-ios-changes:
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      ios_changed: ${{ steps.ios_changes.outputs.ios_changed }}
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Detect iOS changes
+        id: ios_changes
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          PULL_REQUEST_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PULL_REQUEST_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: node scripts/detect-ios-changes.mjs
+
   analyze:
-    runs-on: ${{ matrix.language == 'swift' && 'macos-latest' || 'ubuntu-latest' }}
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
     timeout-minutes: 45
 
     strategy:
@@ -35,15 +66,13 @@ jobs:
             build-mode: none
           - language: java-kotlin
             build-mode: manual
-          - language: swift
-            build-mode: manual
 
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Node.js
-        if: matrix.language == 'java-kotlin' || matrix.language == 'swift'
+        if: matrix.language == 'java-kotlin'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
@@ -83,24 +112,6 @@ jobs:
             exit 1
           fi
 
-      - name: Cache SwiftPM packages
-        if: matrix.language == 'swift'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/turnleaf-spm
-          key: spm-${{ runner.os }}-${{ hashFiles('ios/App/CapApp-SPM/Package.swift', 'package-lock.json') }}
-          restore-keys: |
-            spm-${{ runner.os }}-
-
-      - name: Prepare iOS project and prebuild SwiftPM dependencies
-        if: matrix.language == 'swift'
-        run: |
-          npm ci
-          npm run ios:simulator
-          rm -rf ios/App/DerivedData/Build/Intermediates.noindex/App.build \
-            ios/App/DerivedData/Build/Products/Debug-iphonesimulator/App.app
-          find ios/App/App -name '*.swift' -exec touch {} +
-
       - name: Initialize CodeQL
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
@@ -112,11 +123,56 @@ jobs:
         working-directory: android
         run: ./gradlew :app:compileDebugJavaWithJavac --no-daemon
 
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}
+
+  analyze-swift:
+    name: analyze (swift)
+    needs: detect-ios-changes
+    if: github.event.action != 'closed' && needs.detect-ios-changes.outputs.ios_changed == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Cache SwiftPM packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/turnleaf-spm
+          key: spm-${{ runner.os }}-${{ hashFiles('ios/App/CapApp-SPM/Package.swift', 'package-lock.json') }}
+          restore-keys: |
+            spm-${{ runner.os }}-
+
+      - name: Prepare iOS project and prebuild SwiftPM dependencies
+        run: |
+          npm ci
+          npm run ios:simulator
+          rm -rf ios/App/DerivedData/Build/Intermediates.noindex/App.build \
+            ios/App/DerivedData/Build/Products/Debug-iphonesimulator/App.app
+          find ios/App/App -name '*.swift' -exec touch {} +
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: swift
+          build-mode: manual
+
       - name: Build iOS Simulator target for CodeQL
-        if: matrix.language == 'swift'
         env:
           TURNLEAF_SKIP_IOS_SYNC: 'true'
         run: npm run ios:simulator
 
       - name: Perform CodeQL analysis
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:swift
