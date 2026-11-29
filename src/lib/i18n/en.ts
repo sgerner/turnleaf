@@ -349,8 +349,9 @@ export const en = {
   'reader.nextPage': 'Next page',
   'reader.showControls': 'Show reading controls',
   'reader.hideControls': 'Hide reading controls',
-  'reader.returnToLinkAriaLabel': 'Return to the location before this link',
+  'reader.returnToLinkAriaLabel': 'Return to link, previous location',
   'reader.returnToLink': 'Return to link',
+  'reader.untitledSection': 'Section {number}',
   'reader.bookProgressAriaLabel': 'Book reading progress',
   'reader.toolbar.backAriaLabel': 'Back to library',
   'reader.toolbar.contents': 'Contents',
@@ -433,6 +434,7 @@ export const en = {
     'You can save up to {max} bookmarks per book. Delete a bookmark to add another.',
   'reader.bookmarks.recentTitle': 'Recent locations',
   'reader.bookmarks.recentEmpty': 'Recent page turns will appear here.',
+  'reader.bookmarks.currentPage': 'current page',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Highlights and notes',
@@ -494,6 +496,54 @@ export const en = {
   'bookLabels.downloadedForOffline': 'downloaded for offline reading',
   'bookLabels.percentComplete': '{percent}% complete',
   'bookLabels.bookActionsFor': 'Book actions for {title}',
+
+  // Typed server URL, Kavita transport, redirect, sync & EPUB archive errors
+  'sync.error.failed': 'Sync failed',
+  'error.serverUrl.empty': 'Enter your Kavita server address.',
+  'error.serverUrl.invalidUrl': 'Enter a valid server address, such as https://books.example.com.',
+  'error.serverUrl.invalidProtocol': 'The server address must use HTTPS or HTTP.',
+  'error.serverUrl.forbiddenParts':
+    'Remove credentials, query parameters, and fragments from the address.',
+  'error.kavita.timeout': 'Kavita did not respond in time.',
+  'error.kavita.offline': 'Kavita could not be reached while offline.',
+  'error.kavita.unreachable': 'Kavita could not be reached. Check the address and network.',
+  'error.kavita.authRejected': 'Kavita rejected this auth key.',
+  'error.kavita.httpStatus': 'Kavita returned an error ({status}).',
+  'error.kavita.invalidPayload': 'Kavita response at {target} could not be read.',
+  'error.kavita.malformedJson': 'Kavita returned malformed JSON at {endpoint}.',
+  'error.kavita.invalidProgress': 'Kavita returned an invalid reading progress response.',
+  'error.kavita.oversizedSeriesPage': 'Kavita returned an oversized series page.',
+  'error.kavita.repeatedSeriesPage': 'Kavita returned a repeated series page.',
+  'error.kavita.tooManySeries': 'Kavita returned too many series.',
+  'error.kavita.tooManySeriesPages': 'Kavita returned too many series pages.',
+  'error.kavita.redirectHttpsToHttp':
+    'Kavita redirected from HTTPS to insecure HTTP. Check the server’s proxy configuration.',
+  'error.kavita.redirectHttpToHttps':
+    'Kavita redirected from HTTP to HTTPS. Update the saved address to its final HTTPS address.',
+  'error.kavita.redirectDifferentServer':
+    'Kavita redirected to a different server. Update the saved address to its final address.',
+  'error.kavita.redirectOpaque':
+    'Kavita redirected, but the browser could not safely verify the destination. Update the saved address to Kavita’s final address.',
+  'error.kavita.redirectUnsupported':
+    'Kavita returned a redirect type Turnleaf cannot follow. Update the saved address to the final API address.',
+  'error.kavita.redirectMissingLocation': 'Kavita redirected without a destination address.',
+  'error.kavita.redirectInvalidLocation': 'Kavita returned an invalid redirect address.',
+  'error.kavita.redirectMethodChange':
+    'Kavita redirected a POST request with a status that changes its method. Update the saved address to the final API address.',
+  'error.kavita.redirectTooMany':
+    'Kavita redirected too many times. Check the saved server address.',
+  'error.kavita.redirectLoop': 'Kavita redirected in a loop. Check the saved server address.',
+  'error.kavita.invalidDownloadAddress': 'Invalid Kavita download address.',
+  'error.kavita.invalidServerOrigin': 'Invalid Kavita server origin.',
+  'error.epub.emptyOrTooSmall': 'The downloaded EPUB is empty or too small.',
+  'error.epub.tooLarge': 'The downloaded EPUB is too large.',
+  'error.epub.expandedTooLarge': 'The EPUB expands beyond the supported size.',
+  'error.epub.truncated': 'The downloaded EPUB is truncated.',
+  'error.epub.notEpub': 'The downloaded file is not an EPUB container.',
+  'error.epub.unsupportedOrEncrypted': 'The EPUB uses an unsupported or encrypted ZIP entry.',
+  'error.epub.unsafePath': 'The EPUB contains an unsafe archive path.',
+  'error.epub.missingContainer': 'The EPUB is missing its required container files.',
+  'error.epub.corruptedArchive': 'The downloaded EPUB archive is corrupted or malformed.',
 } as const satisfies Record<string, string>;
 
 export type MessageKey = keyof typeof en;

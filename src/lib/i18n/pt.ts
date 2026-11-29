@@ -361,15 +361,16 @@ export const pt: PartialMessages = {
   'reader.nextPage': 'Próxima página',
   'reader.showControls': 'Mostrar controles de leitura',
   'reader.hideControls': 'Ocultar controles de leitura',
-  'reader.returnToLinkAriaLabel': 'Voltar à posição anterior a este link',
+  'reader.returnToLinkAriaLabel': 'Voltar ao link, posição anterior',
   'reader.returnToLink': 'Voltar ao link',
+  'reader.untitledSection': 'Seção {number}',
   'reader.bookProgressAriaLabel': 'Progresso de leitura do livro',
   'reader.toolbar.backAriaLabel': 'Voltar à biblioteca',
   'reader.toolbar.contents': 'Sumário',
   'reader.toolbar.textAriaLabel': 'Texto, aparência de leitura',
   'reader.toolbar.textTitle': 'Aparência de leitura',
   'reader.toolbar.text': 'Texto',
-  'reader.toolbar.marksAriaLabel': 'Marcadores e histórico',
+  'reader.toolbar.marksAriaLabel': 'Marcas, marcadores e histórico',
   'reader.toolbar.marksTitle': 'Abrir marcadores e histórico',
   'reader.toolbar.marks': 'Marcas',
   'reader.toolbar.notesAriaLabel': 'Notas: destaques e anotações',
@@ -445,6 +446,7 @@ export const pt: PartialMessages = {
     'Você pode salvar até {max} marcadores por livro. Exclua um para adicionar outro.',
   'reader.bookmarks.recentTitle': 'Locais recentes',
   'reader.bookmarks.recentEmpty': 'As viradas de página recentes aparecerão aqui.',
+  'reader.bookmarks.currentPage': 'página atual',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Destaques e notas',
@@ -506,4 +508,56 @@ export const pt: PartialMessages = {
   'bookLabels.downloadedForOffline': 'baixado para leitura offline',
   'bookLabels.percentComplete': '{percent}% concluído',
   'bookLabels.bookActionsFor': 'Ações do livro {title}',
+
+  // Typed server URL, Kavita transport, redirect, sync & EPUB archive errors
+  'sync.error.failed': 'Falha na sincronização',
+  'error.serverUrl.empty': 'Insira o endereço do seu servidor Kavita.',
+  'error.serverUrl.invalidUrl':
+    'Insira um endereço de servidor válido, como https://books.example.com.',
+  'error.serverUrl.invalidProtocol': 'O endereço do servidor deve usar HTTPS ou HTTP.',
+  'error.serverUrl.forbiddenParts':
+    'Remova credenciais, parâmetros de consulta e fragmentos do endereço.',
+  'error.kavita.timeout': 'O Kavita não respondeu a tempo.',
+  'error.kavita.offline': 'Não foi possível conectar ao Kavita offline.',
+  'error.kavita.unreachable': 'Não foi possível alcançar o Kavita. Verifique o endereço e a rede.',
+  'error.kavita.authRejected': 'O Kavita rejeitou esta chave de autenticação.',
+  'error.kavita.httpStatus': 'O Kavita retornou um erro ({status}).',
+  'error.kavita.invalidPayload': 'Não foi possível ler a resposta do Kavita em {target}.',
+  'error.kavita.malformedJson': 'O Kavita retornou JSON malformado em {endpoint}.',
+  'error.kavita.invalidProgress':
+    'O Kavita retornou uma resposta de progresso de leitura inválida.',
+  'error.kavita.oversizedSeriesPage': 'O Kavita retornou uma página de séries grande demais.',
+  'error.kavita.repeatedSeriesPage': 'O Kavita retornou uma página de séries repetida.',
+  'error.kavita.tooManySeries': 'O Kavita retornou séries demais.',
+  'error.kavita.tooManySeriesPages': 'O Kavita retornou páginas de séries demais.',
+  'error.kavita.redirectHttpsToHttp':
+    'O Kavita redirecionou de HTTPS para HTTP inseguro. Verifique a configuração de proxy do servidor.',
+  'error.kavita.redirectHttpToHttps':
+    'O Kavita redirecionou de HTTP para HTTPS. Atualize o endereço salvo para o endereço HTTPS final.',
+  'error.kavita.redirectDifferentServer':
+    'O Kavita redirecionou para outro servidor. Atualize o endereço salvo para o endereço final.',
+  'error.kavita.redirectOpaque':
+    'O Kavita redirecionou, mas o navegador não pôde verificar o destino com segurança. Atualize o endereço salvo para o endereço final do Kavita.',
+  'error.kavita.redirectUnsupported':
+    'O Kavita retornou um tipo de redirecionamento que o Turnleaf não pode seguir. Atualize o endereço salvo para o endereço final da API.',
+  'error.kavita.redirectMissingLocation': 'O Kavita redirecionou sem um endereço de destino.',
+  'error.kavita.redirectInvalidLocation':
+    'O Kavita retornou um endereço de redirecionamento inválido.',
+  'error.kavita.redirectMethodChange':
+    'O Kavita redirecionou uma solicitação POST com um status que altera seu método. Atualize o endereço salvo para o endereço final da API.',
+  'error.kavita.redirectTooMany':
+    'O Kavita redirecionou vezes demais. Verifique o endereço do servidor salvo.',
+  'error.kavita.redirectLoop':
+    'O Kavita redirecionou em loop. Verifique o endereço do servidor salvo.',
+  'error.kavita.invalidDownloadAddress': 'Endereço de download do Kavita inválido.',
+  'error.kavita.invalidServerOrigin': 'Origem do servidor Kavita inválida.',
+  'error.epub.emptyOrTooSmall': 'O EPUB baixado está vazio ou é pequeno demais.',
+  'error.epub.tooLarge': 'O EPUB baixado é grande demais.',
+  'error.epub.expandedTooLarge': 'O EPUB excede o tamanho descompactado suportado.',
+  'error.epub.truncated': 'O EPUB baixado está incompleto ou truncado.',
+  'error.epub.notEpub': 'O arquivo baixado não é um contêiner EPUB.',
+  'error.epub.unsupportedOrEncrypted': 'O EPUB usa uma entrada ZIP não suportada ou criptografada.',
+  'error.epub.unsafePath': 'O EPUB contém um caminho de arquivo inseguro.',
+  'error.epub.missingContainer': 'Faltam os arquivos de contêiner obrigatórios no EPUB.',
+  'error.epub.corruptedArchive': 'O arquivo EPUB baixado está corrompido ou malformado.',
 };

@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { setLocalePreference } from '../i18n/index.svelte';
 import {
   MAX_BOOKMARKS,
+  formatStoredLocationLabel,
   parseBookmarks,
   parseLocationHistory,
   recordLocation,
@@ -99,5 +101,29 @@ describe('reader bookmarks and history', () => {
   it('ignores malformed persisted values', () => {
     expect(parseBookmarks('{"bad":true}')).toEqual([]);
     expect(parseBookmarks(JSON.stringify([{ ...location, id: 'x' }]))).toEqual([]);
+  });
+
+  afterEach(() => {
+    setLocalePreference('system');
+  });
+
+  it('localizes untitled bookmark and history fallbacks while preserving custom names', () => {
+    const untitled = { cfi: 'epubcfi(/6/2!/4/2)', href: '#frag', percentage: 0.42 };
+
+    setLocalePreference('en');
+    const createdInEnglish = toggleBookmark([], untitled, '2026-01-01T00:00:00.000Z');
+    expect(createdInEnglish[0]?.label).toBe('42% · current page');
+
+    setLocalePreference('es');
+    expect(formatStoredLocationLabel(createdInEnglish[0]!)).toBe('42% · página actual');
+
+    const historyInSpanish = recordLocation([], untitled, '2026-01-01T00:00:00.000Z');
+    expect(historyInSpanish[0]?.label).toBe('42% · página actual');
+
+    setLocalePreference('ja');
+    expect(formatStoredLocationLabel(historyInSpanish[0]!)).toBe('42% · 現在のページ');
+
+    const customRenamed = renameBookmark(createdInEnglish, createdInEnglish[0]!.id, 'Key passage');
+    expect(formatStoredLocationLabel(customRenamed[0]!)).toBe('Key passage');
   });
 });

@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DatabaseModule from './lib/database/database';
+import { setLocalePreference } from './lib/i18n/index.svelte';
 import type * as ThemesModule from './lib/themes/themes';
 
 const mocks = vi.hoisted(() => ({
@@ -94,6 +97,7 @@ afterEach(() => {
     unmount(instance);
     instance = null;
   }
+  setLocalePreference('system');
 });
 
 describe('App cold boot appearance and reconciliation', () => {
@@ -154,5 +158,74 @@ describe('App cold boot appearance and reconciliation', () => {
       expect(document.documentElement.dataset.theme).toBe('fennec');
       expect(document.documentElement.dataset.mode).toBe('light');
     });
+  });
+
+  it('validates cached uiLocale against the 8-locale allowlist in boot-theme.js', () => {
+    const script = readFileSync(resolve(process.cwd(), 'public/boot-theme.js'), 'utf8');
+    document.documentElement.lang = 'en';
+
+    window.localStorage.setItem(
+      'turnleaf_boot_theme_v1',
+      JSON.stringify({ theme: 'fennec', mode: 'dark', uiLocale: 'ja' }),
+    );
+    new Function(script)();
+    expect(document.documentElement.lang).toBe('ja');
+
+    window.localStorage.setItem(
+      'turnleaf_boot_theme_v1',
+      JSON.stringify({ theme: 'fennec', mode: 'dark', uiLocale: 'ko-KR' }),
+    );
+    document.documentElement.lang = 'en';
+    new Function(script)();
+    expect(document.documentElement.lang).toBe('en');
+
+    window.localStorage.setItem(
+      'turnleaf_boot_theme_v1',
+      JSON.stringify({ theme: 'fennec', mode: 'dark', uiLocale: '<script>alert(1)</script>' }),
+    );
+    new Function(script)();
+    expect(document.documentElement.lang).toBe('en');
+  });
+
+  it('restores cached uiLocale during cold splash and preserves it on databaseOpenFailed recovery screen', async () => {
+    writeBootThemeCache('eink', 'light', 'es');
+    let rejectPreferences!: (reason?: unknown) => void;
+    mocks.getPreferences.mockImplementationOnce(
+      () =>
+        new Promise<Map<string, string>>((_, reject) => {
+          rejectPreferences = reject;
+        }),
+    );
+
+    instance = mount(App, { target });
+    flushSync();
+
+    expect(document.documentElement.lang).toBe('es');
+    expect(target.querySelector('main')?.getAttribute('aria-label')).toBe('Abriendo Turnleaf');
+    expect(target.textContent).toContain('Abriendo tu biblioteca…');
+
+    rejectPreferences(new Error('SQLite corrupt'));
+
+    await vi.waitFor(() => {
+      const alert = target.querySelector('[role="alert"]');
+      expect(alert?.textContent).toContain('Turnleaf no pudo abrir sus datos locales.');
+    });
+    expect(document.documentElement.lang).toBe('es');
+    expect(target.textContent).toContain('Reintentar');
+    expect(target.textContent).toContain('Restablecer datos locales');
+  });
+
+  it('keeps LanguageSelect and Onboarding free of reader module imports so reader chunks remain lazy-loaded', () => {
+    const languageSelectSource = readFileSync(
+      resolve(process.cwd(), 'src/lib/components/LanguageSelect.svelte'),
+      'utf8',
+    );
+    const onboardingSource = readFileSync(
+      resolve(process.cwd(), 'src/lib/components/Onboarding.svelte'),
+      'utf8',
+    );
+
+    expect(languageSelectSource).not.toMatch(/from\s+['"][^'"]*reader/i);
+    expect(onboardingSource).not.toMatch(/from\s+['"][^'"]*reader/i);
   });
 });

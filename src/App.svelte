@@ -28,6 +28,7 @@
     isSkeletonTheme,
     loadTheme,
     normalizeUiMode,
+    readBootLocaleCache,
     readBootThemeCache,
     syncShellAppearanceChrome,
     writeBootThemeCache,
@@ -61,6 +62,10 @@
   }
 
   const bootAppearance = resolveInitialAppearance();
+  const initialBootLocale = readBootLocaleCache();
+  if (initialBootLocale) {
+    untrack(() => initLocale(initialBootLocale));
+  }
 
   let server = $state<ServerConfig | null>(null);
   let booting = $state(Capacitor.isNativePlatform());
@@ -86,7 +91,8 @@
         getServer(),
         getPreferences([themePreferenceKey, modePreferenceKey, LOCALE_PREFERENCE_KEY]),
       ]);
-      initLocale(preferences.get(LOCALE_PREFERENCE_KEY));
+      const savedLocale = preferences.get(LOCALE_PREFERENCE_KEY);
+      initLocale(savedLocale);
       const savedTheme = preferences.get(themePreferenceKey);
       const savedMode = preferences.get(modePreferenceKey);
       const requestedTheme = savedTheme && isSkeletonTheme(savedTheme) ? savedTheme : DEFAULT_THEME;
@@ -96,8 +102,13 @@
       const resolvedMode = normalizeUiMode(savedMode);
       uiTheme = resolvedTheme;
       uiMode = resolvedMode;
-      if (savedTheme !== undefined || savedMode !== undefined) {
-        writeBootThemeCache(resolvedTheme, resolvedMode);
+      if (
+        savedTheme !== undefined ||
+        savedMode !== undefined ||
+        savedLocale !== undefined ||
+        readBootLocaleCache() !== null
+      ) {
+        writeBootThemeCache(resolvedTheme, resolvedMode, savedLocale ?? 'system');
       }
       if (saved) {
         server = saved;

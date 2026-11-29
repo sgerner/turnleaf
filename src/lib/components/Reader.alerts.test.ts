@@ -596,7 +596,7 @@ describe('Reader alert modals and focus containment', () => {
     await settle();
 
     const returnLinkBtn = target.querySelector<HTMLButtonElement>(
-      '[aria-label="Return to the location before this link"]',
+      '[aria-label="Return to link, previous location"]',
     );
     expect(returnLinkBtn).not.toBeNull();
     mocks.displayCfiImpl.mockRejectedValueOnce(new Error('Link target gone'));
@@ -607,9 +607,7 @@ describe('Reader alert modals and focus containment', () => {
     expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(
       'The location before this link is no longer available in the current EPUB.',
     );
-    expect(
-      target.querySelector('[aria-label="Return to the location before this link"]'),
-    ).toBeNull();
+    expect(target.querySelector('[aria-label="Return to link, previous location"]')).toBeNull();
 
     backHandler?.();
     await settle();
@@ -617,7 +615,7 @@ describe('Reader alert modals and focus containment', () => {
     expect(target.querySelector('[role="alertdialog"]')).toBeNull();
     expect(onBack).not.toHaveBeenCalled();
     const remountedReturnLinkBtn = target.querySelector<HTMLButtonElement>(
-      '[aria-label="Return to the location before this link"]',
+      '[aria-label="Return to link, previous location"]',
     );
     expect(remountedReturnLinkBtn).not.toBeNull();
     expect(document.activeElement).toBe(remountedReturnLinkBtn);

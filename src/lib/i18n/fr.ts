@@ -363,15 +363,16 @@ export const fr: PartialMessages = {
   'reader.nextPage': 'Page suivante',
   'reader.showControls': 'Afficher les contrôles de lecture',
   'reader.hideControls': 'Masquer les contrôles de lecture',
-  'reader.returnToLinkAriaLabel': 'Revenir à la position avant ce lien',
+  'reader.returnToLinkAriaLabel': 'Revenir au lien, position précédente',
   'reader.returnToLink': 'Revenir au lien',
+  'reader.untitledSection': 'Section {number}',
   'reader.bookProgressAriaLabel': 'Progression de lecture du livre',
   'reader.toolbar.backAriaLabel': 'Retour à la bibliothèque',
   'reader.toolbar.contents': 'Sommaire',
   'reader.toolbar.textAriaLabel': 'Texte, apparence de lecture',
   'reader.toolbar.textTitle': 'Apparence de lecture',
   'reader.toolbar.text': 'Texte',
-  'reader.toolbar.marksAriaLabel': 'Marque-pages et historique',
+  'reader.toolbar.marksAriaLabel': 'Repères, marque-pages et historique',
   'reader.toolbar.marksTitle': 'Ouvrir les marque-pages et l’historique',
   'reader.toolbar.marks': 'Repères',
   'reader.toolbar.notesAriaLabel': 'Notes : surlignages et annotations',
@@ -379,7 +380,7 @@ export const fr: PartialMessages = {
   'reader.toolbar.notes': 'Notes',
   'reader.toolbar.searchTitle': 'Rechercher dans ce livre',
   'reader.toolbar.search': 'Rechercher',
-  'reader.toolbar.syncTitle': 'Synchroniser la dernière position de lecture',
+  'reader.toolbar.syncTitle': 'Sync, synchroniser la dernière position de lecture',
   'reader.toolbar.sync': 'Sync',
   'reader.closePanelAriaLabel': 'Fermer le panneau du lecteur',
   'reader.showReadingDetails': 'Afficher les détails de lecture',
@@ -447,6 +448,7 @@ export const fr: PartialMessages = {
     'Vous pouvez enregistrer jusqu’à {max} marque-pages par livre. Supprimez-en un pour en ajouter un autre.',
   'reader.bookmarks.recentTitle': 'Emplacements récents',
   'reader.bookmarks.recentEmpty': 'Vos pages récentes apparaîtront ici.',
+  'reader.bookmarks.currentPage': 'page actuelle',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Surlignages et notes',
@@ -510,4 +512,56 @@ export const fr: PartialMessages = {
   'bookLabels.downloadedForOffline': 'téléchargé pour lecture hors ligne',
   'bookLabels.percentComplete': '{percent}% terminé',
   'bookLabels.bookActionsFor': 'Actions du livre {title}',
+
+  // Typed server URL, Kavita transport, redirect, sync & EPUB archive errors
+  'sync.error.failed': 'Échec de la synchronisation',
+  'error.serverUrl.empty': 'Saisissez l’adresse de votre serveur Kavita.',
+  'error.serverUrl.invalidUrl':
+    'Saisissez une adresse de serveur valide, comme https://books.example.com.',
+  'error.serverUrl.invalidProtocol': 'L’adresse du serveur doit utiliser HTTPS ou HTTP.',
+  'error.serverUrl.forbiddenParts':
+    'Supprimez les identifiants, paramètres de requête et fragments de l’adresse.',
+  'error.kavita.timeout': 'Kavita n’a pas répondu à temps.',
+  'error.kavita.offline': 'Impossible de joindre Kavita hors ligne.',
+  'error.kavita.unreachable': 'Impossible de joindre Kavita. Vérifiez l’adresse et le réseau.',
+  'error.kavita.authRejected': 'Kavita a refusé cette clé d’authentification.',
+  'error.kavita.httpStatus': 'Kavita a renvoyé une erreur ({status}).',
+  'error.kavita.invalidPayload': 'Impossible de lire la réponse de Kavita à {target}.',
+  'error.kavita.malformedJson': 'Kavita a renvoyé un JSON mal formé à {endpoint}.',
+  'error.kavita.invalidProgress':
+    'Kavita a renvoyé une réponse de progression de lecture non valide.',
+  'error.kavita.oversizedSeriesPage': 'Kavita a renvoyé une page de séries surdimensionnée.',
+  'error.kavita.repeatedSeriesPage': 'Kavita a renvoyé une page de séries en double.',
+  'error.kavita.tooManySeries': 'Kavita a renvoyé trop de séries.',
+  'error.kavita.tooManySeriesPages': 'Kavita a renvoyé trop de pages de séries.',
+  'error.kavita.redirectHttpsToHttp':
+    'Kavita a redirigé de HTTPS vers du HTTP non sécurisé. Vérifiez la configuration du proxy du serveur.',
+  'error.kavita.redirectHttpToHttps':
+    'Kavita a redirigé de HTTP vers HTTPS. Mettez à jour l’adresse enregistrée avec l’adresse HTTPS finale.',
+  'error.kavita.redirectDifferentServer':
+    'Kavita a redirigé vers un autre serveur. Mettez à jour l’adresse enregistrée avec l’adresse finale.',
+  'error.kavita.redirectOpaque':
+    'Kavita a redirigé, mais le navigateur n’a pas pu vérifier la destination en toute sécurité. Mettez à jour l’adresse enregistrée avec l’adresse finale de Kavita.',
+  'error.kavita.redirectUnsupported':
+    'Kavita a renvoyé un type de redirection que Turnleaf ne peut pas suivre. Mettez à jour l’adresse enregistrée avec l’adresse finale de l’API.',
+  'error.kavita.redirectMissingLocation': 'Kavita a redirigé sans adresse de destination.',
+  'error.kavita.redirectInvalidLocation': 'Kavita a renvoyé une adresse de redirection non valide.',
+  'error.kavita.redirectMethodChange':
+    'Kavita a redirigé une requête POST avec un statut modifiant sa méthode. Mettez à jour l’adresse enregistrée avec l’adresse finale de l’API.',
+  'error.kavita.redirectTooMany':
+    'Kavita a effectué trop de redirections. Vérifiez l’adresse enregistrée du serveur.',
+  'error.kavita.redirectLoop':
+    'Kavita a redirigé en boucle. Vérifiez l’adresse enregistrée du serveur.',
+  'error.kavita.invalidDownloadAddress': 'Adresse de téléchargement Kavita non valide.',
+  'error.kavita.invalidServerOrigin': 'Origine du serveur Kavita non valide.',
+  'error.epub.emptyOrTooSmall': 'L’EPUB téléchargé est vide ou trop petit.',
+  'error.epub.tooLarge': 'L’EPUB téléchargé est trop volumineux.',
+  'error.epub.expandedTooLarge': 'L’EPUB dépasse la taille décompressée prise en charge.',
+  'error.epub.truncated': 'L’EPUB téléchargé est incomplet ou tronqué.',
+  'error.epub.notEpub': 'Le fichier téléchargé n’est pas un conteneur EPUB.',
+  'error.epub.unsupportedOrEncrypted':
+    'L’EPUB utilise une entrée ZIP non prise en charge ou chiffrée.',
+  'error.epub.unsafePath': 'L’EPUB contient un chemin d’archive non sécurisé.',
+  'error.epub.missingContainer': 'Il manque à l’EPUB ses fichiers de conteneur requis.',
+  'error.epub.corruptedArchive': 'L’archive EPUB téléchargée est corrompue ou mal formée.',
 };

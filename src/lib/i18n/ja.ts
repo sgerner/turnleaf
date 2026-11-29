@@ -361,10 +361,11 @@ export const ja: PartialMessages = {
   'reader.nextPage': '次のページ',
   'reader.showControls': '読書コントロールを表示',
   'reader.hideControls': '読書コントロールを隠す',
-  'reader.returnToLinkAriaLabel': 'リンク前の位置に戻る',
+  'reader.returnToLinkAriaLabel': 'リンク前に戻る（元の位置）',
   'reader.returnToLink': 'リンク前に戻る',
+  'reader.untitledSection': 'セクション {number}',
   'reader.bookProgressAriaLabel': '書籍の読書進捗',
-  'reader.toolbar.backAriaLabel': 'ライブラリに戻る',
+  'reader.toolbar.backAriaLabel': '戻る（ライブラリへ）',
   'reader.toolbar.contents': '目次',
   'reader.toolbar.textAriaLabel': '文字と読書外観',
   'reader.toolbar.textTitle': '読書外観',
@@ -375,9 +376,9 @@ export const ja: PartialMessages = {
   'reader.toolbar.notesAriaLabel': 'メモ：ハイライトと注釈',
   'reader.toolbar.notesTitle': 'ハイライトとメモを開く',
   'reader.toolbar.notes': 'メモ',
-  'reader.toolbar.searchTitle': 'この本を検索',
+  'reader.toolbar.searchTitle': '検索：この本を検索',
   'reader.toolbar.search': '検索',
-  'reader.toolbar.syncTitle': '最新の読書位置を同期',
+  'reader.toolbar.syncTitle': '同期：最新の読書位置を同期',
   'reader.toolbar.sync': '同期',
   'reader.closePanelAriaLabel': 'リーダーパネルを閉じる',
   'reader.showReadingDetails': '読書詳細を表示',
@@ -444,6 +445,7 @@ export const ja: PartialMessages = {
     '1 冊につき最大 {max} 件のしおりを保存できます。追加するには既存のしおりを削除してください。',
   'reader.bookmarks.recentTitle': '最近の履歴',
   'reader.bookmarks.recentEmpty': '最近のページ移動がここに表示されます。',
+  'reader.bookmarks.currentPage': '現在のページ',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'ハイライトとメモ',
@@ -461,8 +463,8 @@ export const ja: PartialMessages = {
   'reader.annotations.exportedMarkdown': '書き出された Markdown',
   'reader.annotations.empty': 'ハイライトはまだありません。',
   'reader.annotations.editNote': 'メモを編集',
-  'reader.annotations.editNoteAriaLabel': '「{excerpt}」のメモを編集',
-  'reader.annotations.deleteHighlightAriaLabel': 'ハイライト「{excerpt}」を削除',
+  'reader.annotations.editNoteAriaLabel': 'メモを編集：「{excerpt}」',
+  'reader.annotations.deleteHighlightAriaLabel': '削除：ハイライト「{excerpt}」',
   'reader.annotations.highlightSaved': 'ハイライトを保存しました。',
   'reader.annotations.highlightAndNoteSaved': 'ハイライトとメモを保存しました。',
   'reader.annotations.limitReached':
@@ -506,4 +508,56 @@ export const ja: PartialMessages = {
   'bookLabels.downloadedForOffline': 'オフライン読書用にダウンロード済み',
   'bookLabels.percentComplete': '{percent}% 完了',
   'bookLabels.bookActionsFor': '{title} の書籍操作',
+
+  // Typed server URL, Kavita transport, redirect, sync & EPUB archive errors
+  'sync.error.failed': '同期に失敗しました',
+  'error.serverUrl.empty': 'Kavita サーバーのアドレスを入力してください。',
+  'error.serverUrl.invalidUrl':
+    'https://books.example.com のような有効なサーバーアドレスを入力してください。',
+  'error.serverUrl.invalidProtocol': 'サーバーアドレスには HTTPS または HTTP を使用してください。',
+  'error.serverUrl.forbiddenParts':
+    'アドレスから認証情報、クエリパラメータ、フラグメントを削除してください。',
+  'error.kavita.timeout': 'Kavita が時間内に応答しませんでした。',
+  'error.kavita.offline': 'オフラインのため Kavita に接続できませんでした。',
+  'error.kavita.unreachable':
+    'Kavita に接続できませんでした。アドレスとネットワークを確認してください。',
+  'error.kavita.authRejected': 'Kavita がこの認証キーを拒否しました。',
+  'error.kavita.httpStatus': 'Kavita がエラーを返しました（{status}）。',
+  'error.kavita.invalidPayload': '{target} の Kavita レスポンスを読み取れませんでした。',
+  'error.kavita.malformedJson': 'Kavita が {endpoint} で不正な JSON を返しました。',
+  'error.kavita.invalidProgress': 'Kavita が無効な読書進捗レスポンスを返しました。',
+  'error.kavita.oversizedSeriesPage': 'Kavita が上限を超えるシリーズページを返しました。',
+  'error.kavita.repeatedSeriesPage': 'Kavita が重複したシリーズページを返しました。',
+  'error.kavita.tooManySeries': 'Kavita が返すシリーズ数が多すぎます。',
+  'error.kavita.tooManySeriesPages': 'Kavita が返すシリーズページ数が多すぎます。',
+  'error.kavita.redirectHttpsToHttp':
+    'Kavita が HTTPS から安全でない HTTP へリダイレクトしました。サーバーのプロキシ設定を確認してください。',
+  'error.kavita.redirectHttpToHttps':
+    'Kavita が HTTP から HTTPS へリダイレクトしました。保存済みアドレスを最終的な HTTPS アドレスに更新してください。',
+  'error.kavita.redirectDifferentServer':
+    'Kavita が別のサーバーへリダイレクトしました。保存済みアドレスを最終的なアドレスに更新してください。',
+  'error.kavita.redirectOpaque':
+    'Kavita がリダイレクトしましたが、ブラウザが接続先を安全に検証できませんでした。保存済みアドレスを Kavita の最終アドレスに更新してください。',
+  'error.kavita.redirectUnsupported':
+    'Kavita が Turnleaf で追跡できない形式のリダイレクトを返しました。保存済みアドレスを最終 API アドレスに更新してください。',
+  'error.kavita.redirectMissingLocation': 'Kavita が転送先アドレスなしでリダイレクトしました。',
+  'error.kavita.redirectInvalidLocation': 'Kavita が無効なリダイレクト先アドレスを返しました。',
+  'error.kavita.redirectMethodChange':
+    'Kavita がメソッドを変更するステータスで POST リクエストをリダイレクトしました。保存済みアドレスを最終 API アドレスに更新してください。',
+  'error.kavita.redirectTooMany':
+    'Kavita のリダイレクト回数が上限を超えました。保存済みのサーバーアドレスを確認してください。',
+  'error.kavita.redirectLoop':
+    'Kavita のリダイレクトがループしています。保存済みのサーバーアドレスを確認してください。',
+  'error.kavita.invalidDownloadAddress': 'Kavita のダウンロードアドレスが無効です。',
+  'error.kavita.invalidServerOrigin': 'Kavita のサーバーオリジンが無効です。',
+  'error.epub.emptyOrTooSmall': 'ダウンロードした EPUB が空であるか、小さすぎます。',
+  'error.epub.tooLarge': 'ダウンロードした EPUB が大きすぎます。',
+  'error.epub.expandedTooLarge': 'この EPUB は展開後のサイズが上限を超えています。',
+  'error.epub.truncated': 'ダウンロードした EPUB が不完全または途切れています。',
+  'error.epub.notEpub': 'ダウンロードしたファイルは EPUB コンテナではありません。',
+  'error.epub.unsupportedOrEncrypted':
+    'この EPUB には非対応または暗号化された ZIP エントリが含まれています。',
+  'error.epub.unsafePath': 'この EPUB には安全でないアーカイブパスが含まれています。',
+  'error.epub.missingContainer': 'この EPUB には必須のコンテナファイルがありません。',
+  'error.epub.corruptedArchive': 'ダウンロードした EPUB アーカイブが破損または不正です。',
 };

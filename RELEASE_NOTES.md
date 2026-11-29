@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat: add shared language selector and typed localized errors
 - chore(release): v0.4.0
 
 ## 0.4.0

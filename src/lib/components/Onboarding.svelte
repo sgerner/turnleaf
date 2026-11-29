@@ -1,13 +1,24 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { fade, fly } from 'svelte/transition';
-  import { saveServer, type ServerConfig } from '../database/database';
+  import { saveServer, setPreference, type ServerConfig } from '../database/database';
   import { KavitaClient, KavitaError } from '../kavita/client';
   import { normalizeServerUrl, ServerUrlError } from '../kavita/url';
   import { removeApiKey, saveApiKey } from '../native/credentials';
   import { getDiagnosticCount, recordDiagnostic, subscribeDiagnostics } from '../diagnostics/log';
-  import { t } from '../i18n/index.svelte';
+  import { LocalizedUiError, localizeError } from '../i18n/errors';
+  import {
+    LOCALE_PREFERENCE_KEY,
+    setLocalePreference,
+    t,
+    type LocalePreference,
+    type MessageKey,
+    type TranslatedText,
+  } from '../i18n/index.svelte';
+  import { mirrorBootLocale } from '../themes/themes';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
+  import LanguageSelect from './LanguageSelect.svelte';
+  import LocalizedText from './LocalizedText.svelte';
   import TurnleafLogo from './TurnleafLogo.svelte';
 
   let {
@@ -25,13 +36,28 @@
   let serverUrl = $state(untrack(() => (editAddress ? (savedServer?.baseUrl ?? '') : '')));
   let changeServerAddress = $state(untrack(() => editAddress));
   let displayName = $state(t('onboarding.defaultLibraryName'));
+  let displayNameEdited = $state(false);
   let apiKey = $state('');
   let allowHttp = $state(false);
   let busy = $state(false);
-  let error = $state('');
+  let errorCause = $state<unknown>(null);
   let invalidField = $state<'address' | 'key' | null>(null);
   let showKey = $state(false);
   let diagnosticCount = $state(getDiagnosticCount());
+
+  const errorSegments = $derived<TranslatedText[]>(
+    errorCause !== null ? [localizeError(errorCause, 'onboarding.error.setupFailed')] : [],
+  );
+  const hasError = $derived(errorSegments.length > 0);
+
+  function handleLocaleChange(next: LocalePreference): void {
+    setLocalePreference(next);
+    mirrorBootLocale(next);
+    void setPreference(LOCALE_PREFERENCE_KEY, next).catch(() => {});
+    if (!savedServer && !displayNameEdited) {
+      displayName = t('onboarding.defaultLibraryName');
+    }
+  }
 
   $effect(() =>
     subscribeDiagnostics((count) => {
@@ -42,7 +68,7 @@
   async function saveConnection(
     server: ServerConfig,
     key: string,
-    messages: { saveFailed: string; cleanupFailed: string },
+    messages: { saveFailed: MessageKey; cleanupFailed: MessageKey },
   ): Promise<void> {
     try {
       await saveApiKey(server.credentialRef, key);
@@ -65,20 +91,24 @@
           endpoint: 'local/credentials',
           detail: 'credential-cleanup-failed',
         });
-        throw new Error(messages.cleanupFailed, { cause: cleanupError });
+        const wrapped = new LocalizedUiError(messages.cleanupFailed);
+        wrapped.cause = cleanupError;
+        throw wrapped;
       }
       recordDiagnostic({
         category: 'startup',
         endpoint: 'local/database',
         detail: 'server-save-failed',
       });
-      throw new Error(messages.saveFailed, { cause: storageError });
+      const wrapped = new LocalizedUiError(messages.saveFailed);
+      wrapped.cause = storageError;
+      throw wrapped;
     }
   }
 
   async function connect(event: SubmitEvent): Promise<void> {
     event.preventDefault();
-    error = '';
+    errorCause = null;
     invalidField = null;
     busy = true;
     const changingServerAddress = Boolean(savedServer && changeServerAddress);
@@ -97,7 +127,7 @@
           endpoint: 'local/setup',
           detail: 'insecure-http-blocked',
         });
-        throw new Error(t('onboarding.error.acceptHttp'));
+        throw new LocalizedUiError('onboarding.error.acceptHttp');
       }
       const key = apiKey.trim();
       if (!key) {
@@ -107,7 +137,7 @@
           endpoint: 'local/setup',
           detail: 'missing-auth-key',
         });
-        throw new Error(t('onboarding.error.missingAuthKey'));
+        throw new LocalizedUiError('onboarding.error.missingAuthKey');
       }
 
       const result = await new KavitaClient(normalized.baseUrl, key).testConnection();
@@ -117,7 +147,7 @@
           endpoint: '/api/Library/libraries',
           detail: 'no-book-libraries',
         });
-        throw new Error(t('onboarding.error.noBookLibraries'));
+        throw new LocalizedUiError('onboarding.error.noBookLibraries');
       }
 
       if (savedServer) {
@@ -132,8 +162,8 @@
             lastConnectedAt: new Date().toISOString(),
           };
           await saveConnection(connectedServer, key, {
-            saveFailed: t('onboarding.error.reconnectSaveFailed'),
-            cleanupFailed: t('onboarding.error.reconnectCleanupFailed'),
+            saveFailed: 'onboarding.error.reconnectSaveFailed',
+            cleanupFailed: 'onboarding.error.reconnectCleanupFailed',
           });
           await removeApiKey(savedServer.credentialRef).catch(() => {});
         } else {
@@ -164,8 +194,8 @@
       };
 
       await saveConnection(server, key, {
-        saveFailed: t('onboarding.error.setupSaveFailed'),
-        cleanupFailed: t('onboarding.error.setupCleanupFailed'),
+        saveFailed: 'onboarding.error.setupSaveFailed',
+        cleanupFailed: 'onboarding.error.setupCleanupFailed',
       });
       apiKey = '';
       onConnected(server, key);
@@ -194,15 +224,7 @@
         }
       }
       if (cause instanceof KavitaError && cause.kind === 'authentication') invalidField = 'key';
-      if (
-        cause instanceof KavitaError ||
-        cause instanceof ServerUrlError ||
-        cause instanceof Error
-      ) {
-        error = cause.message;
-      } else {
-        error = t('onboarding.error.setupFailed');
-      }
+      errorCause = cause ?? new LocalizedUiError('onboarding.error.setupFailed');
     } finally {
       unsubscribe();
       busy = false;
@@ -242,6 +264,13 @@
       class="card preset-filled-surface-50-950 space-y-5 p-6 shadow-2xl sm:p-8"
       onsubmit={connect}
     >
+      <LanguageSelect
+        id="onboarding-language"
+        variant="onboarding"
+        disabled={busy}
+        onchange={handleLocaleChange}
+      />
+
       {#if !savedServer || changeServerAddress}
         <label class="label">
           <span class="label-text">
@@ -257,7 +286,7 @@
             placeholder="https://books.example.com"
             bind:value={serverUrl}
             aria-invalid={invalidField === 'address' || undefined}
-            aria-describedby={error ? 'connection-error' : undefined}
+            aria-describedby={hasError ? 'connection-error' : undefined}
             required
           />
         </label>
@@ -286,7 +315,7 @@
           onclick={() => {
             changeServerAddress = !changeServerAddress;
             serverUrl = changeServerAddress ? savedServer.baseUrl : '';
-            error = '';
+            errorCause = null;
             invalidField = null;
           }}
         >
@@ -313,7 +342,7 @@
             spellcheck="false"
             bind:value={apiKey}
             aria-invalid={invalidField === 'key' || undefined}
-            aria-describedby={error ? 'connection-error' : undefined}
+            aria-describedby={hasError ? 'connection-error' : undefined}
             required
           />
           <button
@@ -335,21 +364,28 @@
             {t('onboarding.libraryNameLabel')}
             <span class="text-surface-600-400">{t('onboarding.optional')}</span>
           </span>
-          <input class="input" autocomplete="off" bind:value={displayName} />
+          <input
+            class="input"
+            autocomplete="off"
+            bind:value={displayName}
+            oninput={() => {
+              displayNameEdited = true;
+            }}
+          />
         </label>
       {/if}
 
       <div
         id="connection-error"
         role="alert"
-        class:card={error}
-        class:p-4={error}
-        class:preset-tonal-error={error}
+        class:card={hasError}
+        class:p-4={hasError}
+        class:preset-tonal-error={hasError}
       >
-        {error}
+        <LocalizedText segments={errorSegments} />
       </div>
 
-      {#if error || diagnosticCount > 0}
+      {#if hasError || diagnosticCount > 0}
         <DiagnosticsPanel compact kavitaVersion={savedServer?.kavitaVersion} />
       {/if}
 

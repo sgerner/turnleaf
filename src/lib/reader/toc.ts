@@ -1,4 +1,5 @@
 import type { VirtualWindow } from '../components/library-virtualization';
+import { t } from '../i18n/index.svelte';
 
 export interface TocItem {
   label: string;
@@ -287,7 +288,7 @@ export function sectionLabelForHref(
       }
     }
   }
-  return `Section ${spineIndex + 1}`;
+  return t('reader.untitledSection', { number: spineIndex + 1 });
 }
 
 export function getRenderedTocIndices(

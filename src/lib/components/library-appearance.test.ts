@@ -13,9 +13,16 @@ const mocks = vi.hoisted(() => ({
   getSyncStatus: vi.fn(async () => ({
     pendingCount: 0,
     failedCount: 0,
-    lastError: null,
-    lastUpdatedAt: null,
+    lastError: null as string | null,
+    lastUpdatedAt: null as string | null,
   })),
+  saveApiKey: vi.fn(async () => undefined),
+  networkConnected: false,
+}));
+
+vi.mock('../native/credentials', () => ({
+  saveApiKey: mocks.saveApiKey,
+  removeApiKey: vi.fn(async () => undefined),
 }));
 
 vi.mock('@capacitor/core', () => ({
@@ -27,7 +34,10 @@ vi.mock('@capacitor/core', () => ({
 
 vi.mock('@capacitor/network', () => ({
   Network: {
-    getStatus: vi.fn(async () => ({ connected: false, connectionType: 'none' })),
+    getStatus: vi.fn(async () => ({
+      connected: mocks.networkConnected,
+      connectionType: mocks.networkConnected ? 'wifi' : 'none',
+    })),
     addListener: vi.fn(async () => ({ remove: async () => undefined })),
   },
 }));
@@ -59,8 +69,12 @@ vi.mock('../database/database', async (importOriginal) => {
 });
 
 import Library from './Library.svelte';
-import { LOCALE_PREFERENCE_KEY, setLocalePreference } from '../i18n/index.svelte';
-import { skeletonThemes } from '../themes/themes';
+import {
+  LOCALE_PREFERENCE_KEY,
+  SUPPORTED_LOCALES,
+  setLocalePreference,
+} from '../i18n/index.svelte';
+import { BOOT_THEME_STORAGE_KEY, skeletonThemes } from '../themes/themes';
 
 const server = {
   id: 'server-1',
@@ -91,6 +105,18 @@ beforeEach(() => {
   mocks.getPreferences.mockResolvedValue(new Map());
   mocks.getBooks.mockReset();
   mocks.getBooks.mockResolvedValue([]);
+  mocks.getSyncStatus.mockReset();
+  mocks.getSyncStatus.mockResolvedValue({
+    pendingCount: 0,
+    failedCount: 0,
+    lastError: null,
+    lastUpdatedAt: null,
+  });
+  mocks.saveApiKey.mockReset();
+  mocks.saveApiKey.mockResolvedValue(undefined);
+  mocks.networkConnected = false;
+  window.localStorage.clear();
+  vi.restoreAllMocks();
   target = document.createElement('div');
   document.body.innerHTML = '';
   document.body.append(target);
@@ -365,5 +391,100 @@ describe('Library Settings appearance and palette switching', () => {
     expect(target.querySelector('#library-settings-title')?.textContent).toBe('设置');
     expect(document.documentElement.lang).toBe('zh-Hans');
     expect(mocks.setPreference).toHaveBeenCalledWith(LOCALE_PREFERENCE_KEY, 'zh-Hans');
+    expect(JSON.parse(window.localStorage.getItem(BOOT_THEME_STORAGE_KEY) ?? '{}')).toMatchObject({
+      theme: 'fennec',
+      mode: 'dark',
+      uiLocale: 'zh-Hans',
+    });
+
+    const label = target.querySelector<HTMLLabelElement>('label[for="library-settings-language"]')!;
+    expect(label.textContent?.trim()).toBe('语言');
+    const descId = languageSelect.getAttribute('aria-describedby')!;
+    expect(descId).toBe('library-settings-language-description');
+    expect(target.querySelector(`#${descId}`)?.textContent?.trim()).toBe(
+      '选择界面显示语言。尚未翻译的条目将自动回退为英文。',
+    );
+    const options = [...languageSelect.querySelectorAll('option')];
+    expect(options[0]?.hasAttribute('lang')).toBe(false);
+    for (const [index, locale] of SUPPORTED_LOCALES.entries()) {
+      expect(options[index + 1]?.getAttribute('lang')).toBe(locale.code);
+    }
+  });
+
+  it('localizes catalog refresh, sync, and API key errors in non-English views and wraps unmapped English errors in span[lang="en"]', async () => {
+    setLocalePreference('fr');
+    mocks.networkConnected = true;
+    mocks.getSyncStatus.mockResolvedValue({
+      pendingCount: 1,
+      failedCount: 1,
+      lastError: 'Custom sync transport fault',
+      lastUpdatedAt: '2026-09-01T00:00:00.000Z',
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Series/v2') {
+        return new Response('Bad gateway', { status: 502 });
+      }
+      if (url.pathname === '/api/Library/libraries') {
+        return new Response(JSON.stringify([{ id: 1, name: 'Books', type: 2 }]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.pathname === '/api/Server/server-info-slim') {
+        return new Response(JSON.stringify({ kavitaVersion: '0.8.8' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    instance = mount(Library, {
+      target,
+      props: {
+        server,
+        apiKey: 'test-key',
+        theme: 'fennec',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onChangeServerAddress: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(target.textContent).toContain('Kavita a renvoyé une erreur (502).');
+    });
+
+    const syncBanner = [...target.querySelectorAll('[role="status"]')].find((el) =>
+      el.textContent?.includes('Dernière erreur'),
+    )!;
+    expect(syncBanner).toBeTruthy();
+    expect(syncBanner.querySelector('span[lang="en"]')?.textContent).toBe(
+      'Custom sync transport fault',
+    );
+
+    target.querySelector<HTMLButtonElement>('button[aria-label="Ouvrir les paramètres"]')!.click();
+    flushSync();
+
+    mocks.saveApiKey.mockRejectedValueOnce(new Error('Secure enclave unavailable'));
+    const keyInput = target.querySelector<HTMLInputElement>('#replacement-api-key')!;
+    keyInput.value = 'next-secret';
+    keyInput.dispatchEvent(new Event('input', { bubbles: true }));
+    keyInput
+      .closest('form')!
+      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+
+    await vi.waitFor(() => {
+      const settingsErr = target.querySelector('#settings-key-error')!;
+      expect(settingsErr.querySelector('span[lang="en"]')?.textContent).toBe(
+        'Secure enclave unavailable',
+      );
+    });
   });
 });

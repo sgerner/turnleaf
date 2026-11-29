@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { calculateVirtualWindow } from '../components/library-virtualization';
+import { setLocalePreference } from '../i18n/index.svelte';
 import {
   TOC_OVERSCAN_ROWS,
   TOC_ROW_HEIGHT_PX,
@@ -135,5 +136,22 @@ describe('TOC path resolution and indexing', () => {
     expect(midIndices).toContain(800);
     expect(midIndices.length).toBeLessThan(25);
     expect(midIndices).toEqual([...new Set(midIndices)].sort((a, b) => a - b));
+  });
+
+  afterEach(() => {
+    setLocalePreference('system');
+  });
+
+  it('localizes untitled section fallbacks in sectionLabelForHref across active UI locales', () => {
+    const indexed = indexToc([]);
+
+    setLocalePreference('es');
+    expect(sectionLabelForHref(indexed.labels, 'Text/unlisted.xhtml', 3)).toBe('Sección 4');
+
+    setLocalePreference('ja');
+    expect(sectionLabelForHref(indexed.labels, '', 0)).toBe('セクション 1');
+
+    setLocalePreference('en');
+    expect(sectionLabelForHref(indexed.labels, '', 0)).toBe('Section 1');
   });
 });

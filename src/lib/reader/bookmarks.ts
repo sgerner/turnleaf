@@ -1,3 +1,5 @@
+import { SUPPORTED_LOCALES, t, translate } from '../i18n/index.svelte';
+
 export interface StoredReaderLocation {
   id: string;
   cfi: string;
@@ -46,8 +48,21 @@ export function parseLocationHistory(value: string | null): StoredReaderLocation
 
 function locationLabel(percentage: number, href: string): string {
   const percent = Math.round(Math.max(0, Math.min(1, percentage)) * 100);
-  const chapter = href.split('#', 1)[0]?.split('/').pop() || 'current page';
+  const chapter = href.split('#', 1)[0]?.split('/').pop() || t('reader.bookmarks.currentPage');
   return `${percent}% · ${chapter}`;
+}
+
+export function formatStoredLocationLabel(location: StoredReaderLocation): string {
+  const chapter = location.href.split('#', 1)[0]?.split('/').pop();
+  if (chapter) return location.label;
+  const percent = Math.round(Math.max(0, Math.min(1, location.percentage)) * 100);
+  const currentFallback = `${percent}% · ${t('reader.bookmarks.currentPage')}`;
+  if (location.label === currentFallback) return currentFallback;
+  const matchesKnownDefault = SUPPORTED_LOCALES.some(
+    (option) =>
+      location.label === `${percent}% · ${translate(option.code, 'reader.bookmarks.currentPage')}`,
+  );
+  return matchesKnownDefault ? currentFallback : location.label;
 }
 
 function bookmarkLocation(

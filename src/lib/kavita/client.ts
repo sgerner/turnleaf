@@ -9,9 +9,15 @@ import {
   normalizeSeriesDetail,
 } from './normalization';
 import { recordDiagnostic } from '../diagnostics/log';
-import { advanceRedirect, createRedirectState, KavitaError, nativeHeader } from './redirects';
+import {
+  advanceRedirect,
+  createRedirectState,
+  KavitaError,
+  type KavitaErrorCode,
+  nativeHeader,
+} from './redirects';
 
-export { KavitaError };
+export { KavitaError, type KavitaErrorCode };
 
 const REQUEST_TIMEOUT_MS = 12_000;
 const BOOK_LIBRARY_TYPE = 2;
@@ -34,9 +40,13 @@ function normalizePayload<T>(endpoint: string, read: () => T, context = ''): T {
       actualType: error.actualType,
       detail: 'invalid-field',
     });
+    const target = `${endpoint}${context ? ` (${context})` : ''}`;
     throw new KavitaError(
-      `Kavita response at ${endpoint}${context ? ` (${context})` : ''} could not be read: ${error.message}`,
+      `Kavita response at ${target} could not be read: ${error.message}`,
       'invalid-response',
+      undefined,
+      'invalid-payload',
+      { target },
     );
   }
 }
@@ -85,22 +95,42 @@ export class KavitaClient {
       const page = normalizePayload('/api/Series/v2', () => normalizeSeriesPage(payload));
       const rawPageLength = (payload as unknown[]).length;
       if (rawPageLength > SERIES_PAGE_SIZE)
-        throw new KavitaError('Kavita returned an oversized series page.', 'invalid-response');
+        throw new KavitaError(
+          'Kavita returned an oversized series page.',
+          'invalid-response',
+          undefined,
+          'oversized-series-page',
+        );
       const pageIds = new Set<number>();
       page.forEach((item) => {
         if (pageIds.has(item.id) || seenSeriesIds.has(item.id)) {
-          throw new KavitaError('Kavita returned a repeated series page.', 'invalid-response');
+          throw new KavitaError(
+            'Kavita returned a repeated series page.',
+            'invalid-response',
+            undefined,
+            'repeated-series-page',
+          );
         }
         pageIds.add(item.id);
         seenSeriesIds.add(item.id);
       });
       series.push(...page);
       if (series.length > MAX_SERIES_RESULTS) {
-        throw new KavitaError('Kavita returned too many series.', 'invalid-response');
+        throw new KavitaError(
+          'Kavita returned too many series.',
+          'invalid-response',
+          undefined,
+          'too-many-series',
+        );
       }
       if (rawPageLength < SERIES_PAGE_SIZE) return series;
     }
-    throw new KavitaError('Kavita returned too many series pages.', 'invalid-response');
+    throw new KavitaError(
+      'Kavita returned too many series pages.',
+      'invalid-response',
+      undefined,
+      'too-many-series-pages',
+    );
   }
 
   async getSeriesDetail(seriesId: number, signal?: AbortSignal): Promise<KavitaSeriesDetail> {
@@ -147,6 +177,8 @@ export class KavitaClient {
         throw new KavitaError(
           'Kavita returned an invalid reading progress response.',
           'invalid-response',
+          undefined,
+          'invalid-progress',
         );
       }
       return progress;
@@ -164,6 +196,8 @@ export class KavitaClient {
         throw new KavitaError(
           'Kavita returned an invalid reading progress response.',
           'invalid-response',
+          undefined,
+          'invalid-progress',
         );
       }
       return progress;
@@ -202,10 +236,10 @@ export class KavitaClient {
       } catch (error) {
         if (error instanceof KavitaError) throw error;
         recordDiagnostic({ category: 'request', endpoint: path, detail: 'network-error' });
-        const message = timeoutSignal.aborted
-          ? 'Kavita did not respond in time.'
-          : 'Kavita could not be reached. Check the address and network.';
-        throw new KavitaError(message, 'network');
+        const [message, code]: [string, KavitaErrorCode] = timeoutSignal.aborted
+          ? ['Kavita did not respond in time.', 'timeout']
+          : ['Kavita could not be reached. Check the address and network.', 'unreachable'];
+        throw new KavitaError(message, 'network', undefined, code);
       }
     });
   }
@@ -233,7 +267,12 @@ export class KavitaClient {
         const networkStatus = await Network.getStatus().catch(() => null);
         if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
         if (networkStatus?.connected !== true || navigator.onLine === false) {
-          throw new KavitaError('Kavita could not be reached while offline.', 'network');
+          throw new KavitaError(
+            'Kavita could not be reached while offline.',
+            'network',
+            undefined,
+            'offline',
+          );
         }
         response = await CapacitorHttp.request({ ...options, url: redirects.currentUrl });
         if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -256,6 +295,8 @@ export class KavitaClient {
       throw new KavitaError(
         'Kavita could not be reached. Check the address and network.',
         'network',
+        undefined,
+        'unreachable',
       );
     }
   }
@@ -297,9 +338,13 @@ export class KavitaClient {
     } catch {
       if (endpoint === '/api/Health') return undefined as T;
       recordDiagnostic({ category: 'validation', endpoint, detail: 'invalid-json' });
+      const route = endpoint.split('?')[0] ?? endpoint;
       throw new KavitaError(
-        `Kavita returned malformed JSON at ${endpoint.split('?')[0]}.`,
+        `Kavita returned malformed JSON at ${route}.`,
         'invalid-response',
+        undefined,
+        'malformed-json',
+        { endpoint: route },
       );
     }
   }
@@ -309,10 +354,23 @@ export class KavitaClient {
       recordDiagnostic({ category: 'response', endpoint, status });
     }
     if (status === 401 || status === 403) {
-      throw new KavitaError('Kavita rejected this auth key.', 'authentication', status);
+      throw new KavitaError(
+        'Kavita rejected this auth key.',
+        'authentication',
+        status,
+        'auth-rejected',
+      );
     }
     if (status < 200 || status >= 300) {
-      throw new KavitaError(`Kavita returned an error (${status}).`, 'server', status);
+      throw new KavitaError(
+        `Kavita returned an error (${status}).`,
+        'server',
+        status,
+        'http-status',
+        {
+          status,
+        },
+      );
     }
   }
 

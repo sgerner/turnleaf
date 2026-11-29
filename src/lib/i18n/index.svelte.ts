@@ -13,6 +13,14 @@ export type LocaleCode = 'en' | 'zh-Hans' | 'es' | 'fr' | 'hi' | 'pt' | 'de' | '
 export type LocalePreference = 'system' | LocaleCode;
 export type MessageParams = Record<string, string | number>;
 
+export interface TranslatedText {
+  text: string;
+  lang?: 'en';
+}
+
+export type SegmentParam = string | number | TranslatedText;
+export type SegmentParams = Record<string, SegmentParam>;
+
 export interface LocaleOption {
   code: LocaleCode;
   nativeName: string;
@@ -101,15 +109,90 @@ export function formatMessage(template: string, params?: MessageParams): string 
   });
 }
 
+export function translateWithLang(
+  locale: LocaleCode,
+  key: MessageKey,
+  params?: MessageParams,
+  overrides?: Partial<Record<LocaleCode, PartialMessages>>,
+): TranslatedText {
+  const table = overrides?.[locale] ?? LOCALE_MESSAGES[locale];
+  const localTemplate = table?.[key];
+  const usedEnglishFallback = locale !== 'en' && localTemplate === undefined;
+  const text = formatMessage(localTemplate ?? en[key], params);
+  return usedEnglishFallback ? { text, lang: 'en' } : { text };
+}
+
 export function translate(
   locale: LocaleCode,
   key: MessageKey,
   params?: MessageParams,
   overrides?: Partial<Record<LocaleCode, PartialMessages>>,
 ): string {
+  return translateWithLang(locale, key, params, overrides).text;
+}
+
+export function mergeSegments(segments: readonly TranslatedText[]): TranslatedText[] {
+  const merged: TranslatedText[] = [];
+  for (const segment of segments) {
+    if (!segment.text) continue;
+    const previous = merged[merged.length - 1];
+    if (previous && previous.lang === segment.lang) {
+      merged[merged.length - 1] =
+        previous.lang === 'en'
+          ? { text: previous.text + segment.text, lang: 'en' }
+          : { text: previous.text + segment.text };
+    } else {
+      merged.push(
+        segment.lang === 'en' ? { text: segment.text, lang: 'en' } : { text: segment.text },
+      );
+    }
+  }
+  return merged;
+}
+
+export function interpolateSegments(
+  locale: LocaleCode,
+  key: MessageKey,
+  params?: SegmentParams,
+  overrides?: Partial<Record<LocaleCode, PartialMessages>>,
+): TranslatedText[] {
   const table = overrides?.[locale] ?? LOCALE_MESSAGES[locale];
-  const template = table?.[key] ?? en[key];
-  return formatMessage(template, params);
+  const localTemplate = table?.[key];
+  const templateLang: 'en' | undefined =
+    locale !== 'en' && localTemplate === undefined ? 'en' : undefined;
+  const template = localTemplate ?? en[key];
+  if (!params) {
+    return mergeSegments([
+      templateLang ? { text: template, lang: templateLang } : { text: template },
+    ]);
+  }
+
+  const raw: TranslatedText[] = [];
+  let lastIndex = 0;
+  for (const match of template.matchAll(/\{(\w+)\}/g)) {
+    const index = match.index ?? 0;
+    if (index > lastIndex) {
+      const slice = template.slice(lastIndex, index);
+      raw.push(templateLang ? { text: slice, lang: templateLang } : { text: slice });
+    }
+    const name = match[1]!;
+    const value = params[name];
+    if (value === undefined) {
+      raw.push(templateLang ? { text: match[0], lang: templateLang } : { text: match[0] });
+    } else if (typeof value === 'object') {
+      raw.push(value);
+    } else {
+      raw.push(
+        templateLang ? { text: String(value), lang: templateLang } : { text: String(value) },
+      );
+    }
+    lastIndex = index + match[0].length;
+  }
+  if (lastIndex < template.length) {
+    const tail = template.slice(lastIndex);
+    raw.push(templateLang ? { text: tail, lang: templateLang } : { text: tail });
+  }
+  return mergeSegments(raw);
 }
 
 let localePreference = $state<LocalePreference>('system');
@@ -142,6 +225,14 @@ export function initLocale(savedPreference?: string | null): LocaleCode {
 
 export function t(key: MessageKey, params?: MessageParams): string {
   return translate(resolvedLocale, key, params);
+}
+
+export function tWithLang(key: MessageKey, params?: MessageParams): TranslatedText {
+  return translateWithLang(resolvedLocale, key, params);
+}
+
+export function tSegments(key: MessageKey, params?: SegmentParams): TranslatedText[] {
+  return interpolateSegments(resolvedLocale, key, params);
 }
 
 export type { MessageKey, Messages, PartialMessages } from './en';

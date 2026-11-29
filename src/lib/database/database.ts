@@ -1248,14 +1248,17 @@ export async function setPreferences(preferences: ReadonlyMap<string, string>): 
   if (!Capacitor.isNativePlatform()) {
     let nextTheme: string | undefined;
     let nextMode: string | undefined;
+    let nextLocale: string | undefined;
     updateBrowserState((state) => {
       for (const [key, value] of preferences) state.preferences[key] = value;
       nextTheme = state.preferences.uiTheme;
       nextMode = state.preferences.uiMode;
+      nextLocale = state.preferences.uiLocale;
     });
     mirrorBootThemePreferences(preferences, {
       theme: nextTheme,
       mode: nextMode,
+      uiLocale: nextLocale,
     });
     return;
   }

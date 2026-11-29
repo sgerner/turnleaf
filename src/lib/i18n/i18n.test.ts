@@ -1,8 +1,17 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it } from 'vitest';
+import { EpubValidationError } from '../downloads/epub-validation';
+import { KavitaError } from '../kavita/client';
+import { ServerUrlError } from '../kavita/url';
 import { de } from './de';
 import { en, type MessageKey, type PartialMessages } from './en';
+import {
+  LocalizedUiError,
+  formatSyncFailureMessage,
+  localizeError,
+  localizeStoredSyncError,
+} from './errors';
 import { es } from './es';
 import { fr } from './fr';
 import { hi } from './hi';
@@ -10,15 +19,18 @@ import { ja } from './ja';
 import { pt } from './pt';
 import { zhHans } from './zh-Hans';
 import {
+  SUPPORTED_LOCALES,
   formatMessage,
   getLocalePreference,
   getResolvedLocale,
   initLocale,
+  interpolateSegments,
   normalizeLocalePreference,
   resolveSystemLocale,
   setLocalePreference,
   t,
   translate,
+  translateWithLang,
 } from './index.svelte';
 
 function extractPlaceholders(value: string): string[] {
@@ -124,6 +136,115 @@ describe('i18n locale resolution and fallback', () => {
           extractPlaceholders(translated!),
           `placeholder mismatch for ${locale}:${key}`,
         ).toEqual(extractPlaceholders(en[key]));
+      }
+    }
+  });
+
+  it('attaches lang="en" metadata when falling back to English in non-English locales', () => {
+    const partialOverrides = {
+      es: {
+        'settings.title': 'Ajustes',
+      },
+    };
+    expect(translateWithLang('es', 'settings.title', undefined, partialOverrides)).toEqual({
+      text: 'Ajustes',
+    });
+    expect(translateWithLang('es', 'common.cancel', undefined, partialOverrides)).toEqual({
+      text: 'Cancel',
+      lang: 'en',
+    });
+    expect(translateWithLang('en', 'common.cancel', undefined, partialOverrides)).toEqual({
+      text: 'Cancel',
+    });
+
+    expect(
+      interpolateSegments('es', 'library.lastError', {
+        error: { text: 'Socket closed unexpectedly', lang: 'en' },
+      }),
+    ).toEqual([{ text: 'Último error: ' }, { text: 'Socket closed unexpectedly', lang: 'en' }]);
+  });
+
+  it('localizes typed URL, Kavita, sync, and EPUB errors while keeping Error.message English and tagging unmapped errors', () => {
+    const urlErr = new ServerUrlError(
+      'Only http:// and https:// server URLs are supported.',
+      'invalid-protocol',
+    );
+    expect(urlErr.message).toBe('Only http:// and https:// server URLs are supported.');
+    expect(localizeError(urlErr, 'onboarding.error.setupFailed', 'fr')).toEqual({
+      text: fr['error.serverUrl.invalidProtocol']!,
+    });
+
+    const kavitaHttpErr = new KavitaError(
+      'Kavita returned an error (502).',
+      'server',
+      502,
+      'http-status',
+      { status: 502 },
+    );
+    expect(kavitaHttpErr.message).toBe('Kavita returned an error (502).');
+    expect(localizeError(kavitaHttpErr, 'library.msg.refreshFailed', 'ja')).toEqual({
+      text: translate('ja', 'error.kavita.httpStatus', { status: 502 }),
+    });
+
+    const epubErr = new EpubValidationError('The downloaded EPUB is truncated.', 'truncated');
+    expect(epubErr.message).toBe('The downloaded EPUB is truncated.');
+    expect(localizeError(epubErr, 'library.msg.downloadSaveFailed', 'de')).toEqual({
+      text: de['error.epub.truncated']!,
+    });
+
+    const uiErr = new LocalizedUiError('onboarding.error.missingAuthKey');
+    expect(localizeError(uiErr, 'onboarding.error.setupFailed', 'pt')).toEqual({
+      text: pt['onboarding.error.missingAuthKey']!,
+    });
+
+    const rawErr = new Error('Native keystore timed out');
+    expect(localizeError(rawErr, 'onboarding.error.setupFailed', 'es')).toEqual({
+      text: 'Native keystore timed out',
+      lang: 'en',
+    });
+    expect(localizeError(rawErr, 'onboarding.error.setupFailed', 'en')).toEqual({
+      text: 'Native keystore timed out',
+    });
+
+    expect(formatSyncFailureMessage('non-error', 'hi')).toBe(hi['sync.error.failed']);
+    expect(formatSyncFailureMessage(rawErr, 'hi')).toBe('Native keystore timed out');
+    expect(localizeStoredSyncError('Sync failed', 'zh-Hans')).toEqual({
+      text: zhHans['sync.error.failed']!,
+    });
+    expect(localizeStoredSyncError('Kavita returned an error (503).', 'es')).toEqual({
+      text: translate('es', 'error.kavita.httpStatus', { status: 503 }),
+    });
+    expect(localizeStoredSyncError('first item failed', 'fr')).toEqual({
+      text: 'first item failed',
+      lang: 'en',
+    });
+    expect(localizeStoredSyncError('first item failed', 'en')).toEqual({
+      text: 'first item failed',
+    });
+  });
+
+  it('satisfies WCAG 2.5.3 Label in Name across all 8 locales for reader controls with visible text', () => {
+    const labelPairs: ReadonlyArray<readonly [MessageKey, MessageKey]> = [
+      ['reader.returnToLink', 'reader.returnToLinkAriaLabel'],
+      ['common.back', 'reader.toolbar.backAriaLabel'],
+      ['reader.toolbar.contents', 'reader.toolbar.contents'],
+      ['reader.toolbar.text', 'reader.toolbar.textAriaLabel'],
+      ['reader.toolbar.marks', 'reader.toolbar.marksAriaLabel'],
+      ['reader.toolbar.notes', 'reader.toolbar.notesAriaLabel'],
+      ['reader.toolbar.search', 'reader.toolbar.searchTitle'],
+      ['reader.toolbar.sync', 'reader.toolbar.syncTitle'],
+      ['reader.annotations.editNote', 'reader.annotations.editNoteAriaLabel'],
+      ['common.delete', 'reader.annotations.deleteHighlightAriaLabel'],
+    ];
+
+    for (const option of SUPPORTED_LOCALES) {
+      for (const [visibleKey, ariaKey] of labelPairs) {
+        const visible = translate(option.code, visibleKey, { excerpt: 'Sample excerpt' }).trim();
+        const ariaLabel = translate(option.code, ariaKey, { excerpt: 'Sample excerpt' }).trim();
+        expect(
+          ariaLabel.startsWith(visible),
+          `WCAG 2.5.3 mismatch in ${option.code} for ${visibleKey} ("${visible}") vs ${ariaKey} ("${ariaLabel}")`,
+        ).toBe(true);
       }
     }
   });

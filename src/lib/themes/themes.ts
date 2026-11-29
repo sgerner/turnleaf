@@ -1,5 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import { StatusBar, Style } from '@capacitor/status-bar';
+import { initLocale, isLocaleCode, type LocaleCode } from '../i18n/index.svelte';
 import { enqueueNativeWindowAction } from '../native/reader-native-features';
 
 const themeStyles = {
@@ -49,6 +50,7 @@ export interface ThemeMetadata extends ThemeSwatch, ThemeSurfaceTokens {}
 export interface BootThemeCache extends ThemeSurfaceTokens {
   readonly theme: SkeletonTheme;
   readonly mode: UiMode;
+  readonly uiLocale?: LocaleCode;
 }
 
 export const BOOT_THEME_STORAGE_KEY = 'turnleaf_boot_theme_v1';
@@ -288,6 +290,20 @@ export function getThemeRootBackground(theme: string, mode: UiMode): string {
   return mode === 'light' ? tokens.rootBgLight : tokens.rootBgDark;
 }
 
+export function readBootLocaleCache(): LocaleCode | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(BOOT_THEME_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const candidate = (parsed as { uiLocale?: unknown }).uiLocale;
+    return typeof candidate === 'string' && isLocaleCode(candidate) ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
 export function readBootThemeCache(): BootThemeCache | null {
   if (typeof window === 'undefined' || !window.localStorage) return null;
   try {
@@ -297,6 +313,10 @@ export function readBootThemeCache(): BootThemeCache | null {
     if (typeof parsed.theme !== 'string' || !isSkeletonTheme(parsed.theme)) return null;
     if (parsed.mode !== 'light' && parsed.mode !== 'dark') return null;
     const defaults = themeTokens[parsed.theme];
+    const validLocale =
+      typeof parsed.uiLocale === 'string' && isLocaleCode(parsed.uiLocale)
+        ? parsed.uiLocale
+        : undefined;
     return {
       theme: parsed.theme,
       mode: parsed.mode,
@@ -316,16 +336,23 @@ export function readBootThemeCache(): BootThemeCache | null {
         typeof parsed.surfaceDark === 'string' && parsed.surfaceDark
           ? parsed.surfaceDark
           : defaults.surfaceDark,
+      ...(validLocale ? { uiLocale: validLocale } : {}),
     };
   } catch {
     return null;
   }
 }
 
-export function writeBootThemeCache(theme: string, mode: UiMode): void {
+export function writeBootThemeCache(theme: string, mode: UiMode, uiLocale?: string | null): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   const resolvedTheme = isSkeletonTheme(theme) ? theme : DEFAULT_THEME;
   const resolvedMode = normalizeUiMode(mode);
+  const resolvedLocale: LocaleCode | null =
+    uiLocale === undefined
+      ? readBootLocaleCache()
+      : typeof uiLocale === 'string' && isLocaleCode(uiLocale)
+        ? uiLocale
+        : null;
   const surfaces = themeTokens[resolvedTheme];
   const payload: BootThemeCache = {
     theme: resolvedTheme,
@@ -334,6 +361,7 @@ export function writeBootThemeCache(theme: string, mode: UiMode): void {
     rootBgDark: surfaces.rootBgDark,
     surfaceLight: surfaces.surfaceLight,
     surfaceDark: surfaces.surfaceDark,
+    ...(resolvedLocale ? { uiLocale: resolvedLocale } : {}),
   };
   try {
     window.localStorage.setItem(BOOT_THEME_STORAGE_KEY, JSON.stringify(payload));
@@ -342,17 +370,36 @@ export function writeBootThemeCache(theme: string, mode: UiMode): void {
   }
 }
 
-export function mirrorBootThemePreferences(
-  preferences: ReadonlyMap<string, string>,
+export function mirrorBootLocale(
+  preference: string | null | undefined,
   fallback?: { theme?: string | undefined; mode?: string | undefined },
 ): void {
-  if (!preferences.has('uiTheme') && !preferences.has('uiMode')) return;
+  const cached = readBootThemeCache();
+  const nextTheme = cached?.theme ?? fallback?.theme ?? DEFAULT_THEME;
+  const nextMode = normalizeUiMode(cached?.mode ?? fallback?.mode ?? DEFAULT_MODE);
+  writeBootThemeCache(nextTheme, nextMode, preference ?? 'system');
+}
+
+export function mirrorBootThemePreferences(
+  preferences: ReadonlyMap<string, string>,
+  fallback?: {
+    theme?: string | undefined;
+    mode?: string | undefined;
+    uiLocale?: string | undefined;
+  },
+): void {
+  if (!preferences.has('uiTheme') && !preferences.has('uiMode') && !preferences.has('uiLocale')) {
+    return;
+  }
   const cached = readBootThemeCache();
   const nextTheme = preferences.get('uiTheme') ?? cached?.theme ?? fallback?.theme ?? DEFAULT_THEME;
   const nextMode = normalizeUiMode(
     preferences.get('uiMode') ?? cached?.mode ?? fallback?.mode ?? DEFAULT_MODE,
   );
-  writeBootThemeCache(nextTheme, nextMode);
+  const nextLocale = preferences.has('uiLocale')
+    ? (preferences.get('uiLocale') ?? 'system')
+    : fallback?.uiLocale;
+  writeBootThemeCache(nextTheme, nextMode, nextLocale);
 }
 
 export function clearBootThemeCache(): void {
@@ -366,6 +413,10 @@ export function clearBootThemeCache(): void {
 
 export function applyCachedBootTheme(): { theme: SkeletonTheme; mode: UiMode } {
   const cached = readBootThemeCache();
+  const bootLocale = cached?.uiLocale ?? readBootLocaleCache();
+  if (bootLocale) {
+    initLocale(bootLocale);
+  }
   const theme = cached?.theme ?? DEFAULT_THEME;
   const mode = cached?.mode ?? DEFAULT_MODE;
 

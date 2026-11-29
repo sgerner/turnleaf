@@ -38,6 +38,7 @@
   } from '../reader/annotations';
   import {
     MAX_BOOKMARKS,
+    formatStoredLocationLabel,
     parseBookmarks,
     parseLocationHistory,
     recordLocation,
@@ -941,7 +942,7 @@
 
   function startBookmarkEdit(bookmark: StoredReaderLocation): void {
     editingBookmarkId = bookmark.id;
-    bookmarkDraft = bookmark.label;
+    bookmarkDraft = formatStoredLocationLabel(bookmark);
     focusReaderTarget(bookmarksPanel, 'bookmark-editor', bookmark.id);
   }
 
@@ -2218,13 +2219,13 @@
                           data-reader-focus-id={bookmark.id}
                           onclick={() => void returnToLocation(bookmark)}
                         >
-                          {bookmark.label}
+                          {formatStoredLocationLabel(bookmark)}
                         </button>
                         <button
                           class="btn btn-sm preset-tonal-surface h-11 w-11 p-0"
                           type="button"
                           aria-label={t('reader.bookmarks.renameAriaLabel', {
-                            label: bookmark.label,
+                            label: formatStoredLocationLabel(bookmark),
                           })}
                           data-reader-focus="bookmark-rename"
                           data-reader-focus-id={bookmark.id}
@@ -2236,7 +2237,7 @@
                           class="btn btn-sm preset-tonal-error h-11 w-11 p-0"
                           type="button"
                           aria-label={t('reader.bookmarks.deleteAriaLabel', {
-                            label: bookmark.label,
+                            label: formatStoredLocationLabel(bookmark),
                           })}
                           data-reader-focus="bookmark-delete"
                           data-reader-focus-id={bookmark.id}
@@ -2270,7 +2271,7 @@
                       type="button"
                       onclick={() => void returnToLocation(entry)}
                     >
-                      {entry.label}
+                      {formatStoredLocationLabel(entry)}
                     </button>
                   </li>
                 {/each}
