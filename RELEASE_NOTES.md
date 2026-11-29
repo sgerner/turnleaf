@@ -4,6 +4,7 @@
 
 - Preload reader in parallel, trim bundles, and enable Android R8
 - fix: serialize native SQLite resets and guard clear/reset interleaving
+- ci: restrict iOS simulator slices and scope Swift caches
 - refactor: consolidate reader preference and bookmark helpers
 - chore(release): v0.4.0
 
