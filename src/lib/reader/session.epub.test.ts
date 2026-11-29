@@ -34,8 +34,6 @@ const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
     getContents: vi.fn((): unknown[] => []),
     resize: vi.fn(),
     destroy: vi.fn(),
-    q: undefined as { enqueue: <T>(task: () => T | Promise<T>) => Promise<T> } | undefined,
-    manager: undefined as { stage?: unknown } | undefined,
   };
   const spine = {
     sections: [...defaultSpineSections],
@@ -60,7 +58,7 @@ vi.mock('epubjs', () => ({ default: vi.fn(() => mockBook) }));
 import { ReaderSession, resolveReaderKeyboardAction } from './session';
 
 function getRenditionListener(
-  event: 'click' | 'keydown' | 'relocated',
+  event: 'click' | 'keydown' | 'relocated' | 'resized',
 ): (...args: unknown[]) => void {
   const listener = mockRendition.on.mock.calls.find(([name]) => name === event)?.[1];
   if (typeof listener !== 'function') {
@@ -89,8 +87,6 @@ describe('ReaderSession', () => {
     mockBook.navigation.toc = [];
     mockBook.spine.sections = [...defaultSpineSections];
     mockRendition.location = undefined;
-    mockRendition.q = undefined;
-    mockRendition.manager = undefined;
   });
 
   afterEach(() => vi.unstubAllGlobals());
@@ -1096,84 +1092,97 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
-  it('re-displays when resized before initial location settles and serializes overlapping resizes with navigation', async () => {
-    const resizeCallbacks: ResizeObserverCallback[] = [];
-    class TestResizeObserver {
-      constructor(callback: ResizeObserverCallback) {
-        resizeCallbacks.push(callback);
-      }
-      observe(): void {}
-      disconnect(): void {}
-    }
-    vi.stubGlobal('ResizeObserver', TestResizeObserver);
-
-    let queueTail = Promise.resolve();
-    mockRendition.q = {
-      enqueue: <T>(task: () => T | Promise<T>): Promise<T> => {
-        const run = queueTail.then(task, task);
-        queueTail = run.then(
-          () => undefined,
-          () => undefined,
-        );
-        return run;
-      },
+  it('keeps next-chapter navigation pending across pre-step, stale initial, and resized relocations', async () => {
+    const onLocation = vi.fn();
+    let createViewSpy: ((section: { href: string; index: number }) => unknown) | undefined;
+    let runQueuedNext!: () => void;
+    const manager = {
+      createView: vi.fn((section: { href: string; index: number }) => ({ section })),
+      clear: vi.fn(),
+      next: vi.fn(() => {
+        createViewSpy?.({ href: 'second.xhtml', index: 1 });
+      }),
     };
-    mockRendition.manager = { stage: {} };
-
-    const viewport = document.createElement('div');
-    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 412, 867));
-
-    const session = new ReaderSession('book.epub');
-    await session.open(
-      viewport,
-      'epubcfi(/6/2!/4/2/1:0)',
-      null,
-      null,
-      defaultAppearance,
-      vi.fn(),
-      vi.fn(),
-    );
-    const relocated = getRenditionListener('relocated');
-    mockRendition.display.mockClear();
-
-    // Resize before rendition.location is populated re-displays the restored target.
-    resizeCallbacks[0]?.(
-      [{ contentRect: { width: 412, height: 891 } } as ResizeObserverEntry],
-      {} as ResizeObserver,
-    );
-    await vi.waitFor(() => {
-      expect(mockRendition.resize).toHaveBeenCalledWith(412, 891, 'epubcfi(/6/2!/4/2/1:0)');
-      expect(mockRendition.display).toHaveBeenCalledWith('epubcfi(/6/2!/4/2/1:0)');
-    });
-
-    mockRendition.location = { start: { cfi: 'epubcfi(/6/2!/4/2/1:0)' } };
-    relocated(location('epubcfi(/6/2!/4/2/1:0)'));
-
-    mockRendition.next.mockImplementationOnce(async () => {
-      mockRendition.location = { start: { cfi: 'epubcfi(/6/4!/4/2/1:0)' } };
-      relocated(location('epubcfi(/6/4!/4/2/1:0)'));
-    });
-
-    // Trigger resize -> next() -> second resize concurrently (API 36 NoteExport + Next page pattern).
-    resizeCallbacks[0]?.(
-      [{ contentRect: { width: 412, height: 900 } } as ResizeObserverEntry],
-      {} as ResizeObserver,
-    );
-    const nextPromise = session.next();
-    resizeCallbacks[0]?.(
-      [{ contentRect: { width: 412, height: 915 } } as ResizeObserverEntry],
-      {} as ResizeObserver,
+    (mockRendition as unknown as { manager?: typeof manager }).manager = manager;
+    mockRendition.next.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          runQueuedNext = () => {
+            manager.next();
+            resolve();
+          };
+        }),
     );
 
-    await nextPromise;
-    await vi.waitFor(() => {
-      expect(mockRendition.next).toHaveBeenCalledOnce();
-      expect(mockRendition.resize).toHaveBeenCalledWith(
-        412,
-        915,
-        expect.stringMatching(/^epubcfi\(/),
+    try {
+      const session = new ReaderSession('book.epub');
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        onLocation,
+        vi.fn(),
       );
-    });
-    session.destroy();
+      createViewSpy = manager.createView;
+      const relocated = getRenditionListener('relocated');
+      const resized = getRenditionListener('resized');
+
+      mockRendition.display.mockClear();
+      const nextPromise = session.next();
+
+      // Pre-step chapter-1 relocation while manager.next is still queued behind a prior display.
+      relocated({
+        start: {
+          href: 'first.xhtml',
+          index: 0,
+          cfi: 'epubcfi(/6/2!/4/2/1:0)',
+          displayed: { page: 1, total: 1 },
+        },
+      });
+      expect(onLocation).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cfi: 'epubcfi(/6/2!/4/2/1:0)', href: 'first.xhtml' }),
+        'restore',
+      );
+
+      runQueuedNext();
+      await nextPromise;
+
+      // Stale initial chapter-1 relocation after manager.next must still not consume userNavigationPending.
+      relocated({
+        start: {
+          href: 'first.xhtml',
+          index: 0,
+          cfi: 'epubcfi(/6/2!/4/2/1:0)',
+          displayed: { page: 1, total: 1 },
+        },
+      });
+      expect(onLocation).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cfi: 'epubcfi(/6/2!/4/2/1:0)', href: 'first.xhtml' }),
+        'restore',
+      );
+
+      // Resize before chapter-2 relocated settles re-displays second.xhtml instead of initialDisplayTarget.
+      resized();
+      await Promise.resolve();
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('second.xhtml');
+
+      relocated({
+        start: {
+          href: 'second.xhtml',
+          index: 1,
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          displayed: { page: 1, total: 1 },
+        },
+      });
+      expect(onLocation).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cfi: 'epubcfi(/6/4!/4/2/1:0)', href: 'second.xhtml' }),
+        'navigation',
+      );
+      session.destroy();
+    } finally {
+      delete (mockRendition as unknown as { manager?: typeof manager }).manager;
+    }
   });
 });
