@@ -496,6 +496,21 @@ export const pt: PartialMessages = {
     'O local anterior a este link não está mais disponível no EPUB atual.',
   'reader.error.pageDisplayFailed': 'Esta página não pôde ser exibida. Tente reabrir o livro.',
 
+  // Reader illustration viewer
+  'reader.imageViewer.title': 'Visualizador de ilustrações',
+  'reader.imageViewer.closeAriaLabel': 'Fechar visualizador de ilustrações',
+  'reader.imageViewer.zoomOut': 'Diminuir zoom',
+  'reader.imageViewer.zoomIn': 'Aumentar zoom',
+  'reader.imageViewer.fit': 'Ajustar',
+  'reader.imageViewer.fitAriaLabel': 'Ajustar ilustração à tela',
+  'reader.imageViewer.actualSize': '100%',
+  'reader.imageViewer.actualSizeAriaLabel': 'Mostrar ilustração em 100% do tamanho real',
+  'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.canvasAriaLabel': 'Área interativa da ilustração',
+  'reader.imageViewer.keyboardHelp':
+    'Use mais e menos ou os botões para aplicar zoom, as setas ou arraste para mover quando ampliado e Escape para fechar.',
+  'reader.imageViewer.illustrationAlt': 'Ilustração do livro',
+
   // Book accessibility labels
   'bookLabels.byAuthor': 'por {author}',
   'bookLabels.removedFromServer': 'removido do servidor',

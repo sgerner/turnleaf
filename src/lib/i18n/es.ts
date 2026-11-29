@@ -494,6 +494,21 @@ export const es: PartialMessages = {
   'reader.error.pageDisplayFailed':
     'No se pudo mostrar esta página. Intenta volver a abrir el libro.',
 
+  // Reader illustration viewer
+  'reader.imageViewer.title': 'Visor de ilustraciones',
+  'reader.imageViewer.closeAriaLabel': 'Cerrar visor de ilustraciones',
+  'reader.imageViewer.zoomOut': 'Alejar',
+  'reader.imageViewer.zoomIn': 'Acercar',
+  'reader.imageViewer.fit': 'Ajustar',
+  'reader.imageViewer.fitAriaLabel': 'Ajustar ilustración a la pantalla',
+  'reader.imageViewer.actualSize': '100%',
+  'reader.imageViewer.actualSizeAriaLabel': 'Mostrar ilustración al 100 % de su tamaño real',
+  'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.canvasAriaLabel': 'Lienzo interactivo de ilustración',
+  'reader.imageViewer.keyboardHelp':
+    'Usa más y menos o los botones para acercar o alejar, las flechas o arrastrar para desplazar y Escape para cerrar.',
+  'reader.imageViewer.illustrationAlt': 'Ilustración del libro',
+
   // Book accessibility labels
   'bookLabels.byAuthor': 'por {author}',
   'bookLabels.removedFromServer': 'eliminado del servidor',

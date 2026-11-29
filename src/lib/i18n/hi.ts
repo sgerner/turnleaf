@@ -472,6 +472,21 @@ export const hi: PartialMessages = {
   'reader.error.linkLocationUnavailable': 'इस लिंक से पहले का स्थान वर्तमान EPUB में अब उपलब्ध नहीं है।',
   'reader.error.pageDisplayFailed': 'यह पृष्ठ प्रदर्शित नहीं किया जा सका। पुस्तक फिर से खोलने का प्रयास करें।',
 
+  // Reader illustration viewer
+  'reader.imageViewer.title': 'चित्र दर्शक',
+  'reader.imageViewer.closeAriaLabel': 'चित्र दर्शक बंद करें',
+  'reader.imageViewer.zoomOut': 'ज़ूम आउट करें',
+  'reader.imageViewer.zoomIn': 'ज़ूम इन करें',
+  'reader.imageViewer.fit': 'फ़िट',
+  'reader.imageViewer.fitAriaLabel': 'चित्र को स्क्रीन के अनुसार फ़िट करें',
+  'reader.imageViewer.actualSize': '100%',
+  'reader.imageViewer.actualSizeAriaLabel': 'चित्र को 100% वास्तविक आकार में दिखाएं',
+  'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.canvasAriaLabel': 'इंटरैक्टिव चित्र क्षेत्र',
+  'reader.imageViewer.keyboardHelp':
+    'ज़ूम करने के लिए प्लस और माइनस या टूलबार बटन का उपयोग करें, ज़ूम होने पर खिसकाने के लिए तीर कुंजियों या ड्रैग का उपयोग करें, और बंद करने के लिए Escape दबाएं।',
+  'reader.imageViewer.illustrationAlt': 'पुस्तक चित्र',
+
   // Book accessibility labels
   'bookLabels.byAuthor': 'लेखक {author}',
   'bookLabels.removedFromServer': 'सर्वर से हटाया गया',

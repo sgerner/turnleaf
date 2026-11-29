@@ -1,4 +1,5 @@
 import ePub, { type Contents, type Location, type Rendition } from 'epubjs';
+import { activeElement } from '../a11y/modal-focus';
 import type { Appearance } from './appearance';
 import {
   clipReaderSearchExcerpt,
@@ -33,6 +34,15 @@ export type ReaderLocationOrigin = 'link' | 'navigation' | 'restore';
 export interface ReaderSelection {
   cfi: string;
   text: string;
+}
+
+export interface ReaderIllustration {
+  src: string;
+  alt: string;
+  caption: string;
+  naturalWidth: number;
+  naturalHeight: number;
+  revokeOnClose: boolean;
 }
 
 export type ReaderKeyboardAction = 'next' | 'previous' | 'clear-selection' | null;
@@ -106,6 +116,126 @@ const PASSAGE_BLOCK_SELECTOR = 'p, li, blockquote, pre, h1, h2, h3, h4, h5, h6, 
 const FOCUSABLE_LINK_SELECTOR = 'a[href], area[href]';
 const SAVED_TABINDEX_ATTR = 'data-turnleaf-tabindex';
 const VIEWPORT_RECT_EPSILON = 0.5;
+const POINTER_DRAG_THRESHOLD_PX = 8;
+const RECENT_SCROLL_GUARD_MS = 200;
+const HORIZONTAL_CLIP_OVERFLOWS = new Set(['auto', 'scroll', 'hidden', 'clip']);
+const SVG_DIMENSION_PATTERN = /^\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*$/i;
+
+function computeHorizontalBoxBorders(element: Element, win: Window): number {
+  const style = win.getComputedStyle(element);
+  return (
+    (Number.parseFloat(style.paddingRight) || 0) +
+    (Number.parseFloat(style.paddingLeft) || 0) +
+    (Number.parseFloat(style.marginRight) || 0) +
+    (Number.parseFloat(style.marginLeft) || 0) +
+    (Number.parseFloat(style.borderRightWidth) || 0) +
+    (Number.parseFloat(style.borderLeftWidth) || 0)
+  );
+}
+
+export function measureClampedContentsTextWidth(contents: {
+  document?: Document | null;
+  content?: HTMLElement | null;
+  window?: Window | null;
+}): number {
+  const doc = contents.document;
+  const content = contents.content ?? doc?.body ?? null;
+  if (!doc || !content) return 0;
+  const win = contents.window ?? doc.defaultView ?? window;
+  const borderWidth = computeHorizontalBoxBorders(content, win);
+
+  const clipContainers = new Set<Element>();
+  for (const element of content.querySelectorAll('*')) {
+    const overflowX = win.getComputedStyle(element).overflowX;
+    if (HORIZONTAL_CLIP_OVERFLOWS.has(overflowX)) {
+      clipContainers.add(element);
+    }
+  }
+
+  let rawWidth: number;
+  if (clipContainers.size === 0) {
+    const range = doc.createRange();
+    range.selectNodeContents(content);
+    rawWidth = range.getBoundingClientRect().width;
+  } else {
+    const ancestors = new Set<Element>([content]);
+    for (const clip of clipContainers) {
+      for (
+        let parent = clip.parentElement;
+        parent && parent !== content;
+        parent = parent.parentElement
+      ) {
+        ancestors.add(parent);
+      }
+    }
+
+    let minLeft = Number.POSITIVE_INFINITY;
+    let maxRight = Number.NEGATIVE_INFINITY;
+    const includeRect = (rect: DOMRect | DOMRectReadOnly) => {
+      if (rect.width <= 0 && rect.height <= 0) return;
+      if (rect.left < minLeft) minLeft = rect.left;
+      if (rect.right > maxRight) maxRight = rect.right;
+    };
+    const range = doc.createRange();
+    const visitChildren = (parent: Element) => {
+      let runStart: ChildNode | null = null;
+      let runEnd: ChildNode | null = null;
+      const flushRun = () => {
+        if (!runStart || !runEnd) return;
+        range.setStartBefore(runStart);
+        range.setEndAfter(runEnd);
+        includeRect(range.getBoundingClientRect());
+        runStart = null;
+        runEnd = null;
+      };
+      for (const child of parent.childNodes) {
+        if (child.nodeType === Node.ELEMENT_NODE) {
+          const childElement = child as Element;
+          if (clipContainers.has(childElement)) {
+            flushRun();
+            includeRect(childElement.getBoundingClientRect());
+            continue;
+          }
+          if (ancestors.has(childElement)) {
+            flushRun();
+            visitChildren(childElement);
+            continue;
+          }
+        }
+        if (!runStart) runStart = child;
+        runEnd = child;
+      }
+      flushRun();
+    };
+    visitChildren(content);
+    rawWidth = maxRight > minLeft ? maxRight - minLeft : 0;
+  }
+
+  return Math.round(rawWidth + borderWidth);
+}
+
+const epubContentsClass = (
+  ePub as unknown as {
+    Contents?: {
+      prototype?: {
+        textWidth?: (this: Contents) => number;
+      };
+    };
+  }
+).Contents;
+if (epubContentsClass?.prototype) {
+  epubContentsClass.prototype.textWidth = function clampedContentsTextWidth(
+    this: Contents,
+  ): number {
+    return measureClampedContentsTextWidth(
+      this as unknown as {
+        document?: Document | null;
+        content?: HTMLElement | null;
+        window?: Window | null;
+      },
+    );
+  };
+}
 
 function normalizePassageText(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
@@ -211,15 +341,149 @@ function sanitizeCss(value: string): string {
   );
 }
 
-function isLocalContentUrl(value: string, document: Document): boolean {
+function resolveDocumentBaseUri(document: Document, fallbackWindow?: Window | null): string {
+  const baseUri = document.baseURI;
+  if (baseUri && baseUri !== 'about:blank') return baseUri;
+  const winHref = fallbackWindow?.location?.href;
+  if (winHref && winHref !== 'about:blank') return winHref;
+  return typeof window !== 'undefined' ? window.location.href : 'http://localhost/';
+}
+
+function isLocalContentUrl(
+  value: string,
+  document: Document,
+  fallbackWindow?: Window | null,
+): boolean {
   try {
-    const url = new URL(value, document.baseURI);
+    const url = new URL(value, resolveDocumentBaseUri(document, fallbackWindow));
     if (['blob:', 'file:', 'capacitor:', 'ionic:'].includes(url.protocol)) return true;
     if (!['http:', 'https:'].includes(url.protocol)) return false;
     return ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
   } catch {
     return false;
   }
+}
+
+function extractIllustrationText(element: Element): { alt: string; caption: string } {
+  const resolveAriaLabelledBy = (): string => {
+    const ids = (element.getAttribute('aria-labelledby') ?? '').trim().split(/\s+/).filter(Boolean);
+    if (ids.length === 0) return '';
+    const ownerDoc = element.ownerDocument;
+    return ids
+      .map((id) => ownerDoc?.getElementById(id)?.textContent ?? '')
+      .filter(Boolean)
+      .join(' ');
+  };
+  let rawAlt = '';
+  if (element.localName === 'img') {
+    rawAlt =
+      element.getAttribute('alt') ?? element.getAttribute('aria-label') ?? resolveAriaLabelledBy();
+  } else if (element.localName === 'svg') {
+    const ariaLabel = element.getAttribute('aria-label') ?? '';
+    const labelledBy = resolveAriaLabelledBy();
+    const titleText = element.querySelector('title')?.textContent ?? '';
+    const descText = element.querySelector('desc')?.textContent ?? '';
+    rawAlt = ariaLabel || labelledBy || titleText || descText;
+  }
+  const figure = element.closest('figure');
+  const rawCaption = figure?.querySelector('figcaption')?.textContent ?? '';
+  return {
+    alt: normalizePassageText(rawAlt),
+    caption: normalizePassageText(rawCaption),
+  };
+}
+
+function parseSvgPixelAttribute(value: string | null): number {
+  if (!value) return 0;
+  const match = value.match(SVG_DIMENSION_PATTERN);
+  if (!match?.[1]) return 0;
+  const parsed = Number.parseFloat(match[1]);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function measureSvgDimensions(svg: Element): { naturalWidth: number; naturalHeight: number } {
+  let viewBoxWidth = 0;
+  let viewBoxHeight = 0;
+  const viewBoxAttr = svg.getAttribute('viewBox');
+  if (viewBoxAttr) {
+    const parts = viewBoxAttr
+      .trim()
+      .split(/[\s,]+/)
+      .map((part) => Number.parseFloat(part));
+    if (
+      parts.length === 4 &&
+      parts.every((part) => Number.isFinite(part)) &&
+      (parts[2] ?? 0) > 0 &&
+      (parts[3] ?? 0) > 0
+    ) {
+      viewBoxWidth = parts[2]!;
+      viewBoxHeight = parts[3]!;
+    }
+  }
+  const attrWidth = parseSvgPixelAttribute(svg.getAttribute('width'));
+  const attrHeight = parseSvgPixelAttribute(svg.getAttribute('height'));
+  const rect = typeof svg.getBoundingClientRect === 'function' ? svg.getBoundingClientRect() : null;
+  const rectWidth = rect && rect.width > 0 ? rect.width : 0;
+  const rectHeight = rect && rect.height > 0 ? rect.height : 0;
+  return {
+    naturalWidth: Math.max(1, Math.round(viewBoxWidth || attrWidth || rectWidth || 800)),
+    naturalHeight: Math.max(1, Math.round(viewBoxHeight || attrHeight || rectHeight || 600)),
+  };
+}
+
+function blobToDataUrl(blob: Blob): Promise<string | null> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function inlineLocalSvgImages(
+  svg: Element,
+  sourceDoc: Document,
+  sourceWindow?: Window | null,
+): Promise<void> {
+  const images = [...svg.querySelectorAll('image')];
+  await Promise.all(
+    images.map(async (image) => {
+      const hrefAttr = image.hasAttribute('href')
+        ? 'href'
+        : image.hasAttribute('xlink:href')
+          ? 'xlink:href'
+          : null;
+      if (!hrefAttr) return;
+      const rawHref = image.getAttribute(hrefAttr) ?? '';
+      if (!rawHref || SAFE_DATA_IMAGE.test(rawHref.trim())) return;
+      if (
+        !isSafeEpubReference(rawHref, 'resource') ||
+        !isLocalContentUrl(rawHref, sourceDoc, sourceWindow)
+      ) {
+        image.removeAttribute('href');
+        image.removeAttribute('xlink:href');
+        return;
+      }
+      try {
+        const resolved = new URL(rawHref, resolveDocumentBaseUri(sourceDoc, sourceWindow));
+        const response = await fetch(resolved);
+        if (!response.ok) return;
+        const blob = await response.blob();
+        if (!blob.type.toLowerCase().startsWith('image/')) {
+          image.removeAttribute('href');
+          image.removeAttribute('xlink:href');
+          return;
+        }
+        const dataUrl = await blobToDataUrl(blob);
+        if (dataUrl && SAFE_DATA_IMAGE.test(dataUrl)) {
+          image.setAttribute('href', dataUrl);
+          if (image.hasAttribute('xlink:href')) image.setAttribute('xlink:href', dataUrl);
+        }
+      } catch {
+        // Keep safe local reference if fetch is unavailable in test environments.
+      }
+    }),
+  );
 }
 
 function decodeDataStylesheet(value: string): string | null {
@@ -395,12 +659,19 @@ export class ReaderSession {
   private lockedScrollLeft = 0;
   private displayOperationCount = 0;
   private aligningFocusTarget: Element | null = null;
-  private renderedListener: (() => void) | null = null;
+  private renderedListener:
+    ((section?: unknown, view?: { expand?: () => void; width?: () => unknown }) => void) | null =
+    null;
   private resizedListener: (() => void) | null = null;
   private unloadedHookRegistered = false;
   private readonly trackedContents = new Set<Contents>();
   private readonly contentCleanups = new Map<Contents, Array<() => void>>();
   private highlightCfis = new Set<string>();
+  private pointerGesture: { startX: number; startY: number; moved: boolean } | null = null;
+  private lastContentScrollAt = 0;
+  private illustrationGeneration = 0;
+  private onIllustration:
+    ((illustration: ReaderIllustration, opener: HTMLElement | null) => void) | null = null;
   private onLocation:
     | ((
         location: ReaderLocation,
@@ -439,8 +710,10 @@ export class ReaderSession {
     onTap: (zone: 'previous' | 'center' | 'next') => void,
     onSelection?: (selection: ReaderSelection | null) => void,
     onKeyboardNavigation?: (event: KeyboardEvent) => void,
+    onIllustration?: (illustration: ReaderIllustration, opener: HTMLElement | null) => void,
   ): Promise<void> {
     this.viewportTarget = target;
+    this.onIllustration = onIllustration ?? null;
     this.rendition = this.book.renderTo(target, {
       width: '100%',
       height: '100%',
@@ -568,7 +841,8 @@ export class ReaderSession {
       }
     };
     this.rendition.on('relocated', this.relocated);
-    this.renderedListener = () => {
+    this.renderedListener = (_section, view) => {
+      this.syncViewExpansion(view);
       const container = this.bindEpubContainer();
       if (container) this.lockedScrollLeft = container.scrollLeft;
       this.syncVisibleColumnLinks();
@@ -581,12 +855,18 @@ export class ReaderSession {
     this.rendition.on('rendered', this.renderedListener);
     this.rendition.on('resized', this.resizedListener);
     this.contentClick = (event, contents) => {
-      const eventTarget = event.target as Element | null;
+      const gestureMoved = this.pointerGesture?.moved ?? false;
+      this.pointerGesture = null;
       const selection = contents.window.getSelection();
       if (selection && !selection.isCollapsed) return;
-      const link = eventTarget?.closest?.('a') as HTMLAnchorElement | null;
-      if (link) {
-        const href = link.getAttribute('href') ?? '';
+      if (gestureMoved || Date.now() - this.lastContentScrollAt < RECENT_SCROLL_GUARD_MS) {
+        return;
+      }
+      const eventTarget = event.target as Element | null;
+      if (this.isScrollbarClick(event, eventTarget)) return;
+      const anchor = eventTarget?.closest?.('a, area') ?? null;
+      if (anchor && (anchor.hasAttribute('href') || anchor.hasAttribute('xlink:href'))) {
+        const href = anchor.getAttribute('href') ?? anchor.getAttribute('xlink:href') ?? '';
         if (isSafeEpubReference(href, 'link')) this.beginLinkedNavigation();
         return;
       }
@@ -596,6 +876,18 @@ export class ReaderSession {
       ) {
         return;
       }
+      const media = eventTarget?.closest?.('svg, img') ?? null;
+      if (media && this.onIllustration) {
+        const frameElement = (contents.window?.frameElement as HTMLElement | null) ?? null;
+        const active = activeElement();
+        const opener =
+          active && active !== document.body && active !== document.documentElement
+            ? active
+            : frameElement;
+        void this.handleIllustrationTap(media, contents, opener);
+        return;
+      }
+      if (anchor) return;
       const frame = contents.window.frameElement;
       const viewport = target.getBoundingClientRect();
       if (!frame || viewport.width === 0) return;
@@ -909,15 +1201,40 @@ export class ReaderSession {
           },
       'img, svg, video, canvas, table, pre, blockquote': {
         'max-width': '100% !important',
+        'box-sizing': 'border-box !important',
+      },
+      pre: {
+        'white-space': 'pre-wrap !important',
+        'overflow-wrap': 'anywhere !important',
+      },
+      'pre code': {
+        'white-space': 'inherit !important',
+      },
+      table: {
+        display: 'block !important',
+        'overflow-x': 'auto !important',
+        '-webkit-overflow-scrolling': 'touch',
+        'touch-action': 'pan-x pan-y',
       },
       img: {
         height: 'auto !important',
+        cursor: 'zoom-in',
+      },
+      svg: {
+        cursor: 'zoom-in',
+      },
+      'svg[viewBox]': {
+        height: 'auto !important',
+      },
+      'a[href] img, a[href] svg': {
+        cursor: 'pointer',
       },
       a: { color: `${this.resolveToken(colors.link)} !important` },
       '::selection': { background: `${this.resolveToken(colors.selection)} !important` },
     });
     rendition.themes.select('turnleaf');
     if (!layoutChanged) return;
+    this.syncAllViewsExpansion();
     this.syncVisibleColumnLinks();
     const cfi = this.current?.start.cfi ?? rendition.location?.start.cfi ?? null;
     if (!cfi) return;
@@ -930,6 +1247,10 @@ export class ReaderSession {
 
   destroy(): void {
     this.locationGeneration += 1;
+    this.illustrationGeneration += 1;
+    this.pointerGesture = null;
+    this.lastContentScrollAt = 0;
+    this.onIllustration = null;
     for (const contents of [...this.trackedContents]) {
       this.cleanupContents(contents);
     }
@@ -985,6 +1306,17 @@ export class ReaderSession {
   }
 
   private async prepareContents(contents: Contents): Promise<void> {
+    const mutableContents = contents as Contents & { textWidth?: () => number };
+    if (typeof mutableContents.textWidth === 'function') {
+      mutableContents.textWidth = () =>
+        measureClampedContentsTextWidth(
+          contents as unknown as {
+            document?: Document | null;
+            content?: HTMLElement | null;
+            window?: Window | null;
+          },
+        );
+    }
     await this.harden(contents);
     this.registerContentFocusAndLinks(contents);
     this.syncVisibleColumnLinks();
@@ -1028,7 +1360,13 @@ export class ReaderSession {
       if (focusTarget === doc.documentElement || focusTarget === doc.body) return;
 
       const metrics = this.getViewportMetrics(contents);
-      if (!metrics || this.isElementVisibleInViewport(focusTarget, contents, metrics)) {
+      const enclosingTable = focusTarget.closest?.('table') ?? null;
+      if (
+        !metrics ||
+        this.isElementVisibleInViewport(focusTarget, contents, metrics) ||
+        (enclosingTable !== null &&
+          this.isElementVisibleInViewport(enclosingTable, contents, metrics))
+      ) {
         if (
           container &&
           !this.isProgrammaticScrollAllowed() &&
@@ -1044,15 +1382,203 @@ export class ReaderSession {
       void this.alignOffscreenFocus(cfi, focusTarget, contents);
     };
 
+    const handlePointerDown = (event: PointerEvent) => {
+      this.pointerGesture = { startX: event.clientX, startY: event.clientY, moved: false };
+    };
+    const handlePointerMove = (event: PointerEvent) => {
+      if (!this.pointerGesture || this.pointerGesture.moved) return;
+      const distance = Math.hypot(
+        event.clientX - this.pointerGesture.startX,
+        event.clientY - this.pointerGesture.startY,
+      );
+      if (distance > POINTER_DRAG_THRESHOLD_PX) {
+        this.pointerGesture.moved = true;
+      }
+    };
+    const handleContentScroll = () => {
+      this.lastContentScrollAt = Date.now();
+      this.syncVisibleColumnLinks();
+    };
+
     doc.addEventListener('focusin', handleFocusIn);
+    doc.addEventListener('pointerdown', handlePointerDown, { passive: true });
+    doc.addEventListener('pointermove', handlePointerMove, { passive: true });
+    doc.addEventListener('scroll', handleContentScroll, { capture: true, passive: true });
     this.addContentCleanup(contents, () => {
       doc.removeEventListener('focusin', handleFocusIn);
+      doc.removeEventListener('pointerdown', handlePointerDown);
+      doc.removeEventListener('pointermove', handlePointerMove);
+      doc.removeEventListener('scroll', handleContentScroll, true);
       if (doc.querySelectorAll) {
         for (const link of doc.querySelectorAll<HTMLElement>(`[${SAVED_TABINDEX_ATTR}]`)) {
           this.restoreSavedTabIndex(link);
         }
       }
     });
+  }
+
+  private isScrollbarClick(event: MouseEvent, target: Element | null): boolean {
+    const candidate = (target?.closest?.('table, pre') ?? target) as HTMLElement | null;
+    if (!candidate || typeof candidate.getBoundingClientRect !== 'function') return false;
+    const clientWidth = candidate.clientWidth || 0;
+    const clientHeight = candidate.clientHeight || 0;
+    if (clientWidth <= 0 && clientHeight <= 0) return false;
+    const hasHorizontalScrollbar = clientWidth > 0 && candidate.scrollWidth > clientWidth;
+    const hasVerticalScrollbar = clientHeight > 0 && candidate.scrollHeight > clientHeight;
+    if (!hasHorizontalScrollbar && !hasVerticalScrollbar) return false;
+    const rect = candidate.getBoundingClientRect();
+    const offsetX = event.clientX - rect.left;
+    const offsetY = event.clientY - rect.top;
+    return (
+      (hasVerticalScrollbar && offsetX >= clientWidth) ||
+      (hasHorizontalScrollbar && offsetY >= clientHeight)
+    );
+  }
+
+  private syncViewExpansion(view?: { expand?: () => void; width?: () => unknown }): void {
+    if (!view || typeof view.expand !== 'function') return;
+    const before = typeof view.width === 'function' ? Number(view.width()) : undefined;
+    this.displayOperationCount += 1;
+    try {
+      view.expand();
+      const after = typeof view.width === 'function' ? Number(view.width()) : undefined;
+      if (before !== undefined && after !== undefined && before !== after) {
+        (
+          this.rendition as (Rendition & { reportLocation?: () => void }) | null
+        )?.reportLocation?.();
+      }
+    } finally {
+      const container = this.bindEpubContainer();
+      if (container) this.lockedScrollLeft = container.scrollLeft;
+      this.displayOperationCount = Math.max(0, this.displayOperationCount - 1);
+    }
+  }
+
+  private syncAllViewsExpansion(): void {
+    type ExpandableView = { expand?: () => void; width?: () => unknown };
+    const rendition = this.rendition as unknown as {
+      views?: () => ExpandableView[] | { forEach?: (cb: (view: ExpandableView) => void) => void };
+    } | null;
+    const views = typeof rendition?.views === 'function' ? rendition.views() : null;
+    if (!views) return;
+    if (Array.isArray(views)) {
+      for (const view of views) this.syncViewExpansion(view);
+    } else if (typeof views.forEach === 'function') {
+      views.forEach((view: ExpandableView) => this.syncViewExpansion(view));
+    }
+  }
+
+  private async handleIllustrationTap(
+    element: Element,
+    contents: Contents,
+    opener: HTMLElement | null,
+  ): Promise<void> {
+    const generation = ++this.illustrationGeneration;
+    const illustration = await this.extractIllustration(element, contents);
+    if (!illustration) return;
+    if (generation !== this.illustrationGeneration || !this.rendition || !this.onIllustration) {
+      if (illustration.revokeOnClose && illustration.src.startsWith('blob:')) {
+        URL.revokeObjectURL(illustration.src);
+      }
+      return;
+    }
+    this.onIllustration(illustration, opener);
+  }
+
+  private async extractIllustration(
+    element: Element,
+    contents: Contents,
+  ): Promise<ReaderIllustration | null> {
+    const doc = contents.document ?? element.ownerDocument;
+    const win = contents.window ?? doc?.defaultView ?? null;
+    if (!doc) return null;
+
+    if (element.localName === 'img') {
+      const img = element as HTMLImageElement;
+      const rawSrc = img.getAttribute('src')?.trim() ?? '';
+      const currentSrc = img.currentSrc?.trim() || '';
+      const chosen = currentSrc || rawSrc;
+      if (!chosen) return null;
+      const safeData = SAFE_DATA_IMAGE.test(chosen);
+      const safeLocal =
+        !safeData &&
+        isSafeEpubReference(rawSrc || chosen, 'resource') &&
+        isLocalContentUrl(chosen, doc, win);
+      if (!safeData && !safeLocal) return null;
+      const resolvedSrc = safeData
+        ? chosen
+        : new URL(chosen, resolveDocumentBaseUri(doc, win)).href;
+      const rect =
+        typeof img.getBoundingClientRect === 'function' ? img.getBoundingClientRect() : null;
+      const attrWidth = parseSvgPixelAttribute(img.getAttribute('width'));
+      const attrHeight = parseSvgPixelAttribute(img.getAttribute('height'));
+      const naturalWidth = Math.max(
+        1,
+        Math.round(img.naturalWidth || attrWidth || rect?.width || 800),
+      );
+      const naturalHeight = Math.max(
+        1,
+        Math.round(img.naturalHeight || attrHeight || rect?.height || 600),
+      );
+      const { alt, caption } = extractIllustrationText(img);
+      return {
+        src: resolvedSrc,
+        alt,
+        caption,
+        naturalWidth,
+        naturalHeight,
+        revokeOnClose: false,
+      };
+    }
+
+    if (element.localName === 'svg') {
+      let rootSvg = element;
+      while (rootSvg.parentElement?.closest?.('svg')) {
+        rootSvg = rootSvg.parentElement.closest('svg')!;
+      }
+      const { naturalWidth, naturalHeight } = measureSvgDimensions(rootSvg);
+      const { alt, caption } = extractIllustrationText(rootSvg);
+
+      const scratchDoc = new DOMParser().parseFromString(
+        '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body></body></html>',
+        'application/xhtml+xml',
+      );
+      const clonedSvg = scratchDoc.importNode(rootSvg, true) as Element;
+      clonedSvg.querySelectorAll('foreignObject').forEach((node) => node.remove());
+      scratchDoc.body.appendChild(clonedSvg);
+      await sanitizeEpubDocument(scratchDoc, this.stylesheetCache);
+      await inlineLocalSvgImages(clonedSvg, doc, win);
+
+      clonedSvg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+      const hasXlinkHref =
+        clonedSvg.hasAttribute('xlink:href') ||
+        [...clonedSvg.querySelectorAll('*')].some((node) => node.hasAttribute('xlink:href'));
+      if (!clonedSvg.hasAttribute('xmlns:xlink') && hasXlinkHref) {
+        clonedSvg.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink');
+      }
+      if (!clonedSvg.hasAttribute('viewBox')) {
+        clonedSvg.setAttribute('viewBox', `0 0 ${naturalWidth} ${naturalHeight}`);
+      }
+      clonedSvg.setAttribute('width', String(naturalWidth));
+      clonedSvg.setAttribute('height', String(naturalHeight));
+      const styledSvg = clonedSvg as Element & { style?: CSSStyleDeclaration };
+      styledSvg.style?.removeProperty('max-width');
+      styledSvg.style?.removeProperty('max-height');
+
+      const serialized = new XMLSerializer().serializeToString(clonedSvg);
+      const blob = new Blob([serialized], { type: 'image/svg+xml;charset=utf-8' });
+      const src = URL.createObjectURL(blob);
+      return {
+        src,
+        alt,
+        caption,
+        naturalWidth,
+        naturalHeight,
+        revokeOnClose: true,
+      };
+    }
+
+    return null;
   }
 
   private cleanupContents(contents: Contents): void {

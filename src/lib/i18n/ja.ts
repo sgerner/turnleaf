@@ -496,6 +496,21 @@ export const ja: PartialMessages = {
   'reader.error.pageDisplayFailed':
     'このページを表示できませんでした。書籍を開き直してみてください。',
 
+  // Reader illustration viewer
+  'reader.imageViewer.title': '挿絵ビューアー',
+  'reader.imageViewer.closeAriaLabel': '挿絵ビューアーを閉じる',
+  'reader.imageViewer.zoomOut': '縮小',
+  'reader.imageViewer.zoomIn': '拡大',
+  'reader.imageViewer.fit': '全体表示',
+  'reader.imageViewer.fitAriaLabel': '挿絵を画面に合わせて表示',
+  'reader.imageViewer.actualSize': '100%',
+  'reader.imageViewer.actualSizeAriaLabel': '挿絵を 100% の原寸で表示',
+  'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.canvasAriaLabel': '操作可能な挿絵キャンバス',
+  'reader.imageViewer.keyboardHelp':
+    'プラス・マイナスキーまたはボタンで拡大縮小し、拡大時は矢印キーまたはドラッグで移動、Escape キーで閉じます。',
+  'reader.imageViewer.illustrationAlt': '書籍の挿絵',
+
   // Book accessibility labels
   'bookLabels.byAuthor': '著者 {author}',
   'bookLabels.removedFromServer': 'サーバーから削除済み',

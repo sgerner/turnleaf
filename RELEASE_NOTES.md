@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat: contain inline tables and add reader image viewer
 - chore(release): v0.4.0
 
 ## 0.4.0

@@ -1,0 +1,648 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { fade } from 'svelte/transition';
+  import { trapModalKeydown } from '../a11y/modal-focus';
+  import { t } from '../i18n/index.svelte';
+  import type { ReaderIllustration } from '../reader/session';
+
+  const ZOOM_STEP = 1.35;
+  const KEYBOARD_PAN_STEP_PX = 64;
+  const KEYBOARD_PAN_FAST_STEP_PX = 160;
+  const FALLBACK_STAGE_WIDTH = 390;
+  const FALLBACK_STAGE_HEIGHT = 700;
+
+  type ActivePointer = {
+    id: number;
+    x: number;
+    y: number;
+  };
+
+  type PinchGesture = {
+    startDistance: number;
+    startMidX: number;
+    startMidY: number;
+    startScale: number;
+    startPanX: number;
+    startPanY: number;
+  };
+
+  let {
+    illustration,
+    onClose,
+    dialogElement = $bindable<HTMLElement | null>(null),
+  }: {
+    illustration: ReaderIllustration;
+    onClose: () => void;
+    dialogElement?: HTMLElement | null;
+  } = $props();
+
+  let stageElement = $state<HTMLDivElement | null>(null);
+  let stageWidth = $state(FALLBACK_STAGE_WIDTH);
+  let stageHeight = $state(FALLBACK_STAGE_HEIGHT);
+  let loadedDimensions = $state<{ src: string; width: number; height: number } | null>(null);
+  let userScale = $state<{ src: string; value: number } | null>(null);
+  let userPan = $state<{ src: string; x: number; y: number }>({ src: '', x: 0, y: 0 });
+  let isDragging = $state(false);
+
+  let activePointers: ActivePointer[] = [];
+  let dragLastPoint: { x: number; y: number } | null = null;
+  let pinchGesture: PinchGesture | null = null;
+
+  const naturalWidth = $derived(
+    loadedDimensions?.src === illustration.src && loadedDimensions.width > 0
+      ? loadedDimensions.width
+      : Math.max(1, illustration.naturalWidth),
+  );
+
+  const naturalHeight = $derived(
+    loadedDimensions?.src === illustration.src && loadedDimensions.height > 0
+      ? loadedDimensions.height
+      : Math.max(1, illustration.naturalHeight),
+  );
+
+  const fitScale = $derived.by(() => {
+    const widthRatio = Math.max(1, stageWidth) / naturalWidth;
+    const heightRatio = Math.max(1, stageHeight) / naturalHeight;
+    const nextFit = Math.min(widthRatio, heightRatio);
+    return Number.isFinite(nextFit) && nextFit > 0 ? nextFit : 1;
+  });
+
+  const minScale = $derived(Math.min(fitScale, 1));
+  const maxScale = $derived(Math.max(4, fitScale * 6));
+
+  function clampScaleValue(value: number): number {
+    if (!Number.isFinite(value) || value <= 0) return fitScale;
+    return Math.min(maxScale, Math.max(minScale, value));
+  }
+
+  function maxPanFor(renderedSize: number, containerSize: number): number {
+    return Math.max(0, (renderedSize - containerSize) / 2);
+  }
+
+  function clampPanValue(value: number, maxOffset: number): number {
+    if (!Number.isFinite(value) || maxOffset <= 0) return 0;
+    return Math.min(maxOffset, Math.max(-maxOffset, value));
+  }
+
+  const scale = $derived(
+    userScale?.src === illustration.src ? clampScaleValue(userScale.value) : fitScale,
+  );
+
+  const renderedWidth = $derived(naturalWidth * scale);
+  const renderedHeight = $derived(naturalHeight * scale);
+  const maxPanX = $derived(maxPanFor(renderedWidth, stageWidth));
+  const maxPanY = $derived(maxPanFor(renderedHeight, stageHeight));
+
+  const panX = $derived(userPan.src === illustration.src ? clampPanValue(userPan.x, maxPanX) : 0);
+  const panY = $derived(userPan.src === illustration.src ? clampPanValue(userPan.y, maxPanY) : 0);
+
+  const canPan = $derived(maxPanX > 0.5 || maxPanY > 0.5);
+  const isFit = $derived(Math.abs(scale - fitScale) < 0.005);
+  const isActualSize = $derived(Math.abs(scale - 1) < 0.005);
+  const canZoomOut = $derived(scale > minScale + 0.002);
+  const canZoomIn = $derived(scale < maxScale - 0.002);
+  const zoomPercent = $derived(Math.max(1, Math.round(scale * 100)));
+
+  const primaryCaption = $derived(illustration.caption || illustration.alt);
+  const secondaryDescription = $derived(
+    illustration.caption &&
+      illustration.alt &&
+      illustration.caption.toLowerCase() !== illustration.alt.toLowerCase()
+      ? illustration.alt
+      : '',
+  );
+  const hasMetadataFooter = $derived(Boolean(primaryCaption));
+
+  function measureStage(): void {
+    const el = stageElement;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const measuredWidth = rect.width || el.clientWidth;
+    const measuredHeight = rect.height || el.clientHeight;
+    if (measuredWidth > 0 && measuredHeight > 0) {
+      stageWidth = measuredWidth;
+      stageHeight = measuredHeight;
+      return;
+    }
+    if (typeof window !== 'undefined') {
+      stageWidth = Math.max(240, window.innerWidth || FALLBACK_STAGE_WIDTH);
+      stageHeight = Math.max(240, (window.innerHeight || 844) - 140);
+    }
+  }
+
+  onMount(() => {
+    measureStage();
+    if (stageElement && typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(() => measureStage());
+      observer.observe(stageElement);
+      return () => observer.disconnect();
+    }
+    return undefined;
+  });
+
+  function handleImageLoad(event: Event): void {
+    const img = event.currentTarget as HTMLImageElement | null;
+    if (!img) return;
+    if (img.naturalWidth > 0 && img.naturalHeight > 0 && !illustration.revokeOnClose) {
+      loadedDimensions = {
+        src: illustration.src,
+        width: img.naturalWidth,
+        height: img.naturalHeight,
+      };
+    }
+    measureStage();
+  }
+
+  function applyScaleAtOffset(
+    targetScale: number,
+    focusOffsetX = 0,
+    focusOffsetY = 0,
+    baseScale = scale,
+    basePanX = panX,
+    basePanY = panY,
+  ): void {
+    const nextScale = clampScaleValue(targetScale);
+    const nextMaxPanX = maxPanFor(naturalWidth * nextScale, stageWidth);
+    const nextMaxPanY = maxPanFor(naturalHeight * nextScale, stageHeight);
+    const ratio = baseScale > 0 ? nextScale / baseScale : 1;
+    const rawNextPanX = focusOffsetX - (focusOffsetX - basePanX) * ratio;
+    const rawNextPanY = focusOffsetY - (focusOffsetY - basePanY) * ratio;
+    userScale = { src: illustration.src, value: nextScale };
+    userPan = {
+      src: illustration.src,
+      x: clampPanValue(rawNextPanX, nextMaxPanX),
+      y: clampPanValue(rawNextPanY, nextMaxPanY),
+    };
+  }
+
+  function zoomIn(): void {
+    if (!canZoomIn) return;
+    applyScaleAtOffset(scale * ZOOM_STEP);
+  }
+
+  function zoomOut(): void {
+    if (!canZoomOut) return;
+    applyScaleAtOffset(scale / ZOOM_STEP);
+  }
+
+  function resetToFit(): void {
+    userScale = null;
+    userPan = { src: illustration.src, x: 0, y: 0 };
+  }
+
+  function resetToActualSize(): void {
+    userScale = { src: illustration.src, value: 1 };
+    userPan = { src: illustration.src, x: 0, y: 0 };
+  }
+
+  function panBy(deltaX: number, deltaY: number): void {
+    if (!canPan) return;
+    userPan = {
+      src: illustration.src,
+      x: clampPanValue(panX + deltaX, maxPanX),
+      y: clampPanValue(panY + deltaY, maxPanY),
+    };
+  }
+
+  function stageFocusOffset(clientX: number, clientY: number): { x: number; y: number } {
+    if (!stageElement) return { x: 0, y: 0 };
+    const rect = stageElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
+    return {
+      x: clientX - (rect.left + rect.width / 2),
+      y: clientY - (rect.top + rect.height / 2),
+    };
+  }
+
+  function pointerPairMetrics(
+    first: ActivePointer,
+    second: ActivePointer,
+  ): { distance: number; midX: number; midY: number } {
+    return {
+      distance: Math.max(1, Math.hypot(second.x - first.x, second.y - first.y)),
+      midX: (first.x + second.x) / 2,
+      midY: (first.y + second.y) / 2,
+    };
+  }
+
+  function handleStagePointerDown(event: PointerEvent): void {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    measureStage();
+    stageElement?.setPointerCapture?.(event.pointerId);
+    const existingIndex = activePointers.findIndex((entry) => entry.id === event.pointerId);
+    const nextPoint: ActivePointer = {
+      id: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+    };
+    if (existingIndex >= 0) activePointers[existingIndex] = nextPoint;
+    else activePointers.push(nextPoint);
+
+    if (activePointers.length === 1) {
+      dragLastPoint = { x: event.clientX, y: event.clientY };
+      pinchGesture = null;
+      isDragging = canPan;
+    } else if (activePointers.length >= 2) {
+      const metrics = pointerPairMetrics(activePointers[0]!, activePointers[1]!);
+      pinchGesture = {
+        startDistance: metrics.distance,
+        startMidX: metrics.midX,
+        startMidY: metrics.midY,
+        startScale: scale,
+        startPanX: panX,
+        startPanY: panY,
+      };
+      dragLastPoint = null;
+      isDragging = false;
+    }
+  }
+
+  function handleStagePointerMove(event: PointerEvent): void {
+    const index = activePointers.findIndex((entry) => entry.id === event.pointerId);
+    if (index < 0) return;
+    activePointers[index] = {
+      id: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+    };
+
+    if (activePointers.length >= 2 && pinchGesture) {
+      const metrics = pointerPairMetrics(activePointers[0]!, activePointers[1]!);
+      const targetScale = pinchGesture.startScale * (metrics.distance / pinchGesture.startDistance);
+      const startOffset = stageFocusOffset(pinchGesture.startMidX, pinchGesture.startMidY);
+      const midDeltaX = metrics.midX - pinchGesture.startMidX;
+      const midDeltaY = metrics.midY - pinchGesture.startMidY;
+      const nextScale = clampScaleValue(targetScale);
+      const ratio = pinchGesture.startScale > 0 ? nextScale / pinchGesture.startScale : 1;
+      const rawPanX = startOffset.x + midDeltaX - (startOffset.x - pinchGesture.startPanX) * ratio;
+      const rawPanY = startOffset.y + midDeltaY - (startOffset.y - pinchGesture.startPanY) * ratio;
+      const nextMaxPanX = maxPanFor(naturalWidth * nextScale, stageWidth);
+      const nextMaxPanY = maxPanFor(naturalHeight * nextScale, stageHeight);
+      userScale = { src: illustration.src, value: nextScale };
+      userPan = {
+        src: illustration.src,
+        x: clampPanValue(rawPanX, nextMaxPanX),
+        y: clampPanValue(rawPanY, nextMaxPanY),
+      };
+      return;
+    }
+
+    if (activePointers.length === 1 && dragLastPoint) {
+      const deltaX = event.clientX - dragLastPoint.x;
+      const deltaY = event.clientY - dragLastPoint.y;
+      dragLastPoint = { x: event.clientX, y: event.clientY };
+      if (canPan) {
+        isDragging = true;
+        panBy(deltaX, deltaY);
+      }
+    }
+  }
+
+  function handleStagePointerEnd(event: PointerEvent): void {
+    activePointers = activePointers.filter((entry) => entry.id !== event.pointerId);
+    if (stageElement?.hasPointerCapture?.(event.pointerId)) {
+      stageElement.releasePointerCapture(event.pointerId);
+    }
+    if (activePointers.length === 1) {
+      const remaining = activePointers[0]!;
+      dragLastPoint = { x: remaining.x, y: remaining.y };
+      pinchGesture = null;
+      isDragging = false;
+    } else if (activePointers.length === 0) {
+      dragLastPoint = null;
+      pinchGesture = null;
+      isDragging = false;
+    }
+  }
+
+  function handleStageWheel(event: WheelEvent): void {
+    event.preventDefault();
+    measureStage();
+    const factor = event.deltaY < 0 ? 1.18 : 1 / 1.18;
+    const offset = stageFocusOffset(event.clientX, event.clientY);
+    applyScaleAtOffset(scale * factor, offset.x, offset.y);
+  }
+
+  function handleStageDoubleClick(event: MouseEvent): void {
+    measureStage();
+    if (isActualSize) {
+      resetToFit();
+      return;
+    }
+    const offset = stageFocusOffset(event.clientX, event.clientY);
+    applyScaleAtOffset(1, offset.x, offset.y);
+  }
+
+  function handleDialogKeydown(event: KeyboardEvent): void {
+    if (dialogElement) {
+      trapModalKeydown(event, dialogElement, onClose);
+    }
+    if (event.defaultPrevented) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+    const step = event.shiftKey ? KEYBOARD_PAN_FAST_STEP_PX : KEYBOARD_PAN_STEP_PX;
+    if (event.key === '+' || event.key === '=') {
+      event.preventDefault();
+      zoomIn();
+    } else if (event.key === '-' || event.key === '_') {
+      event.preventDefault();
+      zoomOut();
+    } else if (event.key === '0') {
+      event.preventDefault();
+      resetToFit();
+    } else if (event.key === '1') {
+      event.preventDefault();
+      resetToActualSize();
+    } else if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      panBy(step, 0);
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      panBy(-step, 0);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      panBy(0, step);
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      panBy(0, -step);
+    }
+  }
+</script>
+
+<div
+  bind:this={dialogElement}
+  id="reader-image-viewer"
+  class="reader-image-viewer"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="reader-image-viewer-title"
+  aria-describedby={hasMetadataFooter
+    ? 'reader-image-viewer-caption reader-image-viewer-help'
+    : 'reader-image-viewer-help'}
+  tabindex="-1"
+  onkeydown={handleDialogKeydown}
+  transition:fade={{ duration: 120 }}
+>
+  <h2 id="reader-image-viewer-title" class="sr-only">
+    {t('reader.imageViewer.title')}
+  </h2>
+  <p id="reader-image-viewer-help" class="sr-only">
+    {t('reader.imageViewer.keyboardHelp')}
+  </p>
+
+  <header class="viewer-toolbar">
+    <div class="viewer-controls">
+      <button
+        class="btn preset-tonal-surface viewer-btn"
+        class:viewer-btn-limit={!canZoomOut}
+        type="button"
+        aria-label={t('reader.imageViewer.zoomOut')}
+        aria-disabled={!canZoomOut}
+        title={t('reader.imageViewer.zoomOut')}
+        onclick={zoomOut}
+      >
+        <svg class="viewer-icon" aria-hidden="true" viewBox="0 0 24 24">
+          <path fill="currentColor" d="M5 11h14v2H5v-2Z" />
+        </svg>
+      </button>
+
+      <span class="viewer-zoom-readout tabular-nums" role="status" aria-live="polite">
+        {t('reader.imageViewer.zoomLevel', { percent: zoomPercent })}
+      </span>
+
+      <button
+        class="btn preset-tonal-surface viewer-btn"
+        class:viewer-btn-limit={!canZoomIn}
+        type="button"
+        aria-label={t('reader.imageViewer.zoomIn')}
+        aria-disabled={!canZoomIn}
+        title={t('reader.imageViewer.zoomIn')}
+        onclick={zoomIn}
+      >
+        <svg class="viewer-icon" aria-hidden="true" viewBox="0 0 24 24">
+          <path fill="currentColor" d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6V5Z" />
+        </svg>
+      </button>
+
+      <button
+        class="btn viewer-btn viewer-text-btn {isFit
+          ? 'preset-filled-primary-700-300 active-mode'
+          : 'preset-tonal-surface'}"
+        type="button"
+        aria-label={t('reader.imageViewer.fitAriaLabel')}
+        aria-pressed={isFit}
+        title={t('reader.imageViewer.fitAriaLabel')}
+        onclick={resetToFit}
+      >
+        {t('reader.imageViewer.fit')}
+      </button>
+
+      <button
+        class="btn viewer-btn viewer-text-btn {isActualSize
+          ? 'preset-filled-primary-700-300 active-mode'
+          : 'preset-tonal-surface'}"
+        type="button"
+        aria-label={t('reader.imageViewer.actualSizeAriaLabel')}
+        aria-pressed={isActualSize}
+        title={t('reader.imageViewer.actualSizeAriaLabel')}
+        onclick={resetToActualSize}
+      >
+        {t('reader.imageViewer.actualSize')}
+      </button>
+    </div>
+
+    <button
+      class="btn preset-tonal-surface viewer-btn"
+      type="button"
+      aria-label={t('reader.imageViewer.closeAriaLabel')}
+      title={t('common.close')}
+      onclick={onClose}
+    >
+      <svg class="viewer-icon" aria-hidden="true" viewBox="0 0 24 24">
+        <path
+          fill="currentColor"
+          d="M18.3 5.71 12 12l6.3 6.29-1.41 1.42L10.59 13.4 4.29 19.71 2.88 18.29 9.17 12 2.88 5.71 4.29 4.29l6.3 6.3 6.29-6.3 1.42 1.42Z"
+        />
+      </svg>
+    </button>
+  </header>
+
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+  <div
+    bind:this={stageElement}
+    class="viewer-stage"
+    class:viewer-stage-pannable={canPan}
+    class:viewer-stage-dragging={isDragging}
+    role="region"
+    aria-label={t('reader.imageViewer.canvasAriaLabel')}
+    tabindex="0"
+    onpointerdown={handleStagePointerDown}
+    onpointermove={handleStagePointerMove}
+    onpointerup={handleStagePointerEnd}
+    onpointercancel={handleStagePointerEnd}
+    onlostpointercapture={handleStagePointerEnd}
+    onwheel={handleStageWheel}
+    ondblclick={handleStageDoubleClick}
+  >
+    <img
+      class="viewer-image"
+      src={illustration.src}
+      alt={illustration.alt || illustration.caption || t('reader.imageViewer.illustrationAlt')}
+      draggable="false"
+      onload={handleImageLoad}
+      style:width={`${renderedWidth}px`}
+      style:height={`${renderedHeight}px`}
+      style:transform={`translate3d(calc(-50% + ${panX}px), calc(-50% + ${panY}px), 0)`}
+    />
+  </div>
+
+  {#if hasMetadataFooter}
+    <footer id="reader-image-viewer-caption" class="viewer-caption">
+      <p class="viewer-caption-primary">{primaryCaption}</p>
+      {#if secondaryDescription}
+        <p class="viewer-caption-secondary">{secondaryDescription}</p>
+      {/if}
+    </footer>
+  {/if}
+</div>
+
+<style>
+  .reader-image-viewer {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    background: var(--reader-background, var(--color-surface-50));
+    color: var(--reader-text, var(--color-surface-950));
+    user-select: none;
+    touch-action: none;
+  }
+
+  :global([data-mode='light']) .reader-image-viewer {
+    color-scheme: light;
+  }
+
+  :global([data-mode='dark']) .reader-image-viewer {
+    color-scheme: dark;
+  }
+
+  .viewer-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.375rem;
+    padding-top: max(0.5rem, env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+    padding-bottom: 0.5rem;
+    padding-left: max(0.75rem, env(safe-area-inset-left, 0px));
+    padding-right: max(0.75rem, env(safe-area-inset-right, 0px));
+    border-bottom: 1px solid color-mix(in oklab, currentColor 18%, transparent);
+    background: var(--reader-background, var(--color-surface-50));
+    flex-shrink: 0;
+  }
+
+  .viewer-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem;
+  }
+
+  .viewer-btn {
+    min-width: 3rem;
+    min-height: 3rem;
+    padding-inline: 0.625rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .viewer-text-btn {
+    font-size: 0.875rem;
+    font-weight: 600;
+  }
+
+  .viewer-btn-limit {
+    opacity: 0.45;
+  }
+
+  .active-mode {
+    box-shadow: inset 0 0 0 2px currentColor;
+  }
+
+  .viewer-icon {
+    width: 1.25rem;
+    height: 1.25rem;
+    flex: 0 0 auto;
+  }
+
+  .viewer-zoom-readout {
+    min-width: 3.25rem;
+    text-align: center;
+    font-size: 0.875rem;
+    font-weight: 600;
+  }
+
+  .viewer-stage {
+    position: relative;
+    flex: 1 1 0%;
+    min-height: 0;
+    width: 100%;
+    overflow: hidden;
+    touch-action: none;
+    cursor: zoom-in;
+    outline-offset: -2px;
+  }
+
+  .viewer-stage-pannable {
+    cursor: grab;
+  }
+
+  .viewer-stage-dragging {
+    cursor: grabbing;
+  }
+
+  .viewer-image {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    max-width: none !important;
+    max-height: none !important;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-drag: none;
+  }
+
+  .viewer-caption {
+    flex-shrink: 0;
+    max-height: 28dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+    user-select: text;
+    border-top: 1px solid color-mix(in oklab, currentColor 18%, transparent);
+    background: var(--reader-background, var(--color-surface-50));
+    padding-top: 0.625rem;
+    padding-bottom: max(
+      0.75rem,
+      env(safe-area-inset-bottom, 0px),
+      var(--safe-area-inset-bottom, 0px)
+    );
+    padding-left: max(1rem, env(safe-area-inset-left, 0px));
+    padding-right: max(1rem, env(safe-area-inset-right, 0px));
+  }
+
+  .viewer-caption-primary {
+    font-size: 0.875rem;
+    line-height: 1.45;
+  }
+
+  .viewer-caption-secondary {
+    margin-top: 0.25rem;
+    font-size: 0.8125rem;
+    line-height: 1.4;
+    opacity: 0.85;
+  }
+</style>

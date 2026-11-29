@@ -484,6 +484,21 @@ export const en = {
     'The location before this link is no longer available in the current EPUB.',
   'reader.error.pageDisplayFailed': 'This page could not be displayed. Try reopening the book.',
 
+  // Reader illustration viewer
+  'reader.imageViewer.title': 'Illustration viewer',
+  'reader.imageViewer.closeAriaLabel': 'Close illustration viewer',
+  'reader.imageViewer.zoomOut': 'Zoom out',
+  'reader.imageViewer.zoomIn': 'Zoom in',
+  'reader.imageViewer.fit': 'Fit',
+  'reader.imageViewer.fitAriaLabel': 'Fit illustration to screen',
+  'reader.imageViewer.actualSize': '100%',
+  'reader.imageViewer.actualSizeAriaLabel': 'Show illustration at 100% actual size',
+  'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.canvasAriaLabel': 'Interactive illustration canvas',
+  'reader.imageViewer.keyboardHelp':
+    'Use plus and minus or the toolbar buttons to zoom, arrow keys or drag to pan when zoomed in, and Escape to close.',
+  'reader.imageViewer.illustrationAlt': 'Book illustration',
+
   // Book accessibility labels
   'bookLabels.byAuthor': 'by {author}',
   'bookLabels.removedFromServer': 'removed from server',

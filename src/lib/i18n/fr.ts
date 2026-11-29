@@ -500,6 +500,21 @@ export const fr: PartialMessages = {
   'reader.error.pageDisplayFailed':
     'Impossible d’afficher cette page. Essayez de rouvrir le livre.',
 
+  // Reader illustration viewer
+  'reader.imageViewer.title': 'Visionneuse d’illustrations',
+  'reader.imageViewer.closeAriaLabel': 'Fermer la visionneuse d’illustrations',
+  'reader.imageViewer.zoomOut': 'Zoom arrière',
+  'reader.imageViewer.zoomIn': 'Zoom avant',
+  'reader.imageViewer.fit': 'Ajuster',
+  'reader.imageViewer.fitAriaLabel': 'Ajuster l’illustration à l’écran',
+  'reader.imageViewer.actualSize': '100%',
+  'reader.imageViewer.actualSizeAriaLabel': 'Afficher l’illustration à 100 % de sa taille réelle',
+  'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.canvasAriaLabel': 'Zone d’illustration interactive',
+  'reader.imageViewer.keyboardHelp':
+    'Utilisez plus et moins ou les boutons pour zoomer, les flèches ou le glissement pour déplacer l’image agrandie et Échap pour fermer.',
+  'reader.imageViewer.illustrationAlt': 'Illustration du livre',
+
   // Book accessibility labels
   'bookLabels.byAuthor': 'par {author}',
   'bookLabels.removedFromServer': 'retiré du serveur',

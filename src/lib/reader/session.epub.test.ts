@@ -1063,4 +1063,264 @@ describe('ReaderSession', () => {
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/4!/4/2/1:0)');
     session.destroy();
   });
+
+  it('re-expands rendered views and reports updated location when table styles shrink overflow width', async () => {
+    const reportLocation = vi.fn();
+    (mockRendition as typeof mockRendition & { reportLocation?: () => void }).reportLocation =
+      reportLocation;
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      vi.fn(),
+      vi.fn(),
+    );
+
+    const rendered = mockRendition.on.mock.calls.find(([name]) => name === 'rendered')?.[1];
+    expect(typeof rendered).toBe('function');
+
+    let currentWidth = 780;
+    const expand = vi.fn(() => {
+      currentWidth = 390;
+    });
+    rendered(
+      {},
+      {
+        expand,
+        width: () => currentWidth,
+      },
+    );
+
+    expect(expand).toHaveBeenCalledOnce();
+    expect(reportLocation).toHaveBeenCalledOnce();
+    delete (mockRendition as typeof mockRendition & { reportLocation?: () => void }).reportLocation;
+    session.destroy();
+  });
+
+  it('suppresses accidental page turns during pointer drags, table scrolling, and scrollbar clicks', async () => {
+    const onTap = vi.fn();
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), onTap);
+
+    const prepare = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+    const click = getRenditionListener('click');
+    const frame = document.createElement('iframe');
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+
+    const doc = document.implementation.createHTMLDocument('scroll-guard');
+    doc.body.innerHTML = `
+      <table id="wide-table"><tbody><tr><td id="cell">Wide value</td></tr></tbody></table>
+      <p id="prose">Body paragraph</p>
+    `;
+    const table = doc.getElementById('wide-table') as HTMLElement;
+    const cell = doc.getElementById('cell') as HTMLElement;
+    const prose = doc.getElementById('prose') as HTMLElement;
+    Object.defineProperties(table, {
+      clientWidth: { value: 350, configurable: true },
+      scrollWidth: { value: 920, configurable: true },
+      clientHeight: { value: 120, configurable: true },
+      scrollHeight: { value: 134, configurable: true },
+    });
+    vi.spyOn(table, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 100, 350, 134));
+
+    const contents = {
+      document: doc,
+      content: doc.body,
+      window: {
+        frameElement: frame,
+        innerWidth: 390,
+        getSelection: () => ({ isCollapsed: true }),
+      },
+    } as unknown as Contents;
+    await prepare(contents);
+
+    // 1. Horizontal pointer drag across table cell
+    const down = new Event('pointerdown', { bubbles: true });
+    Object.assign(down, { clientX: 300, clientY: 140 });
+    doc.dispatchEvent(down);
+    const move = new Event('pointermove', { bubbles: true });
+    Object.assign(move, { clientX: 180, clientY: 142 });
+    doc.dispatchEvent(move);
+    click({ target: cell, clientX: 180, clientY: 142 }, contents);
+    expect(onTap).not.toHaveBeenCalled();
+
+    // 2. Click inside horizontal scrollbar track (offsetY >= clientHeight)
+    click({ target: table, clientX: 320, clientY: 226 }, contents);
+    expect(onTap).not.toHaveBeenCalled();
+
+    // 3. Click right after a content scroll event
+    let now = 10_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    doc.dispatchEvent(new Event('scroll'));
+    now += 50;
+    click({ target: cell, clientX: 340, clientY: 140 }, contents);
+    expect(onTap).not.toHaveBeenCalled();
+
+    // 4. Ordinary tap after scroll guard window still turns pages
+    now += 300;
+    click({ target: prose, clientX: 340, clientY: 400 }, contents);
+    expect(onTap).toHaveBeenCalledExactlyOnceWith('next');
+
+    nowSpy.mockRestore();
+    session.destroy();
+  });
+
+  it('opens the modal viewer for standalone img and svg taps across all zones while keeping linked images navigable', async () => {
+    const onLocation = vi.fn();
+    const onTap = vi.fn();
+    const onIllustration = vi.fn();
+    let createdBlob: Blob | null = null;
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      createdBlob = obj as Blob;
+      return 'blob:turnleaf-test-svg';
+    });
+
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+    const frame = document.createElement('iframe');
+    viewport.appendChild(frame);
+    document.body.appendChild(viewport);
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+
+    await session.open(
+      viewport,
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      onTap,
+      undefined,
+      undefined,
+      onIllustration,
+    );
+
+    const relocated = getRenditionListener('relocated');
+    relocated(location('epubcfi(/6/2!/4/2/1:0)'));
+    onLocation.mockClear();
+
+    const click = getRenditionListener('click');
+    const doc = document.implementation.createHTMLDocument('illustrations');
+    Object.defineProperty(doc, 'baseURI', {
+      value: 'http://localhost/epub/OEBPS/chapter1.xhtml',
+      configurable: true,
+    });
+    doc.body.innerHTML = `
+      <figure>
+        <img id="standalone-img" src="images/map.png" alt="Harbor chart" width="1600" height="1200" />
+        <figcaption>Figure 2.1: Northern harbor sounding map.</figcaption>
+      </figure>
+      <figure>
+        <svg id="standalone-svg" viewBox="0 0 1600 1200" style="max-width: 100%;">
+          <title>Turbine cross-section</title>
+          <script>alert('xss')</script>
+          <rect id="svg-shape" width="1600" height="1200" onclick="alert('xss')" />
+        </svg>
+      </figure>
+      <a id="linked-anchor" href="chapter2.xhtml#footnote-3">
+        <img id="linked-img" src="images/footnote-icon.png" alt="Footnote diagram" width="800" height="600" />
+      </a>
+    `;
+
+    const standaloneImg = doc.getElementById('standalone-img') as HTMLImageElement;
+    Object.defineProperties(standaloneImg, {
+      naturalWidth: { value: 1600, configurable: true },
+      naturalHeight: { value: 1200, configurable: true },
+    });
+    const svgShape = doc.getElementById('svg-shape')!;
+    const linkedImg = doc.getElementById('linked-img')!;
+
+    const contents = {
+      document: doc,
+      content: doc.body,
+      window: {
+        frameElement: frame,
+        innerWidth: 390,
+        location: { href: 'http://localhost/epub/OEBPS/chapter1.xhtml' },
+        getSelection: () => ({ isCollapsed: true }),
+      },
+    } as unknown as Contents;
+
+    // Tap left (x=30), center (x=195), and right (x=360) on standalone 1600x1200 img
+    for (const [idx, clientX] of [30, 195, 360].entries()) {
+      click({ target: standaloneImg, clientX, clientY: 200 }, contents);
+      await vi.waitFor(() => {
+        expect(onIllustration).toHaveBeenCalledTimes(idx + 1);
+      });
+    }
+    expect(onTap).not.toHaveBeenCalled();
+    expect(onIllustration).toHaveBeenLastCalledWith(
+      {
+        src: 'http://localhost/epub/OEBPS/images/map.png',
+        alt: 'Harbor chart',
+        caption: 'Figure 2.1: Northern harbor sounding map.',
+        naturalWidth: 1600,
+        naturalHeight: 1200,
+        revokeOnClose: false,
+      },
+      frame,
+    );
+
+    // Tap inside standalone 1600x1200 svg child element
+    click({ target: svgShape, clientX: 350, clientY: 420 }, contents);
+    await vi.waitFor(() => {
+      expect(onIllustration).toHaveBeenCalledTimes(4);
+    });
+    expect(onTap).not.toHaveBeenCalled();
+    expect(onIllustration).toHaveBeenLastCalledWith(
+      {
+        src: 'blob:turnleaf-test-svg',
+        alt: 'Turbine cross-section',
+        caption: '',
+        naturalWidth: 1600,
+        naturalHeight: 1200,
+        revokeOnClose: true,
+      },
+      frame,
+    );
+    expect(createdBlob).not.toBeNull();
+    const svgMarkup = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(createdBlob!);
+    });
+    expect(svgMarkup).toContain('xmlns="http://www.w3.org/2000/svg"');
+    expect(svgMarkup).toContain('width="1600"');
+    expect(svgMarkup).toContain('height="1200"');
+    expect(svgMarkup).not.toContain('<script');
+    expect(svgMarkup).not.toContain('onclick');
+    expect(svgMarkup).not.toContain('max-width');
+
+    // Tap image wrapped in internal anchor link -> preserves link navigation + return target
+    click({ target: linkedImg, clientX: 195, clientY: 600 }, contents);
+    await Promise.resolve();
+    expect(onIllustration).toHaveBeenCalledTimes(4);
+    expect(onTap).not.toHaveBeenCalled();
+
+    relocated({
+      start: {
+        cfi: 'epubcfi(/6/4!/4/6/1:0)',
+        href: 'second.xhtml',
+        index: 1,
+        percentage: 0.5,
+        displayed: { page: 1, total: 3 },
+      },
+    } as Location);
+    expect(onLocation).toHaveBeenCalledWith(
+      expect.objectContaining({ cfi: 'epubcfi(/6/4!/4/6/1:0)', href: 'second.xhtml' }),
+      'link',
+      { cfi: 'epubcfi(/6/2!/4/2/1:0)', href: 'chapter.xhtml' },
+    );
+
+    session.destroy();
+    viewport.remove();
+  });
 });

@@ -440,6 +440,21 @@ export const zhHans: PartialMessages = {
   'reader.error.linkLocationUnavailable': '当前 EPUB 中已无法找到跳转链接前的位置。',
   'reader.error.pageDisplayFailed': '无法显示此页。请尝试重新打开书籍。',
 
+  // Reader illustration viewer
+  'reader.imageViewer.title': '插图查看器',
+  'reader.imageViewer.closeAriaLabel': '关闭插图查看器',
+  'reader.imageViewer.zoomOut': '缩小',
+  'reader.imageViewer.zoomIn': '放大',
+  'reader.imageViewer.fit': '适应屏幕',
+  'reader.imageViewer.fitAriaLabel': '将插图适应屏幕大小',
+  'reader.imageViewer.actualSize': '100%',
+  'reader.imageViewer.actualSizeAriaLabel': '按 100% 原始尺寸显示插图',
+  'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.canvasAriaLabel': '可交互插图画布',
+  'reader.imageViewer.keyboardHelp':
+    '使用加减键或工具栏按钮缩放，放大后使用方向键或拖动平移，按 Escape 关闭。',
+  'reader.imageViewer.illustrationAlt': '书籍插图',
+
   // Book accessibility labels
   'bookLabels.byAuthor': '作者 {author}',
   'bookLabels.removedFromServer': '已从服务器移除',
