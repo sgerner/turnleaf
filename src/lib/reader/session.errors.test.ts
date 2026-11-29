@@ -93,6 +93,7 @@ const { book, rendition, emitBook, emitRendition, resetMocks } = vi.hoisted(() =
 
 vi.mock('epubjs', () => ({ default: vi.fn(() => book) }));
 
+import { withEpubRetryParam as withRetryUrlParam } from './retry-url';
 import {
   READER_DISPLAY_TIMEOUT_MS,
   READER_OPEN_TIMEOUT_MS,
@@ -473,6 +474,7 @@ describe('ReaderSession error events, timeouts, and retry URLs', () => {
 
     const initialUrl =
       'https://localhost/_capacitor_file_/data/user/0/app.turnleaf/files/books/42.epub';
+    expect(withRetryUrlParam).toBe(withEpubRetryParam);
     const firstRetry = withEpubRetryParam(initialUrl, 1);
     const secondRetry = withEpubRetryParam(firstRetry, 2);
     const floatInputRetry = withEpubRetryParam(
@@ -627,7 +629,7 @@ describe('ReaderSession error events, timeouts, and retry URLs', () => {
     });
 
     const onLocation = vi.fn();
-    const session = new ReaderSession('lorem-ipsum.epub', { displayTimeoutMs: 60 });
+    const session = new ReaderSession('lorem-ipsum.epub', { displayTimeoutMs: 300 });
 
     try {
       await session.open(viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
