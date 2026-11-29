@@ -2743,6 +2743,7 @@
     bind:dialogElement={conflictDialog}
     width="sm"
     labelledBy="sync-conflict-title"
+    ariaDescribedBy="sync-conflict-description"
     onClose={closeConflict}
   >
     {#snippet header()}
@@ -2770,7 +2771,10 @@
       </div>
     {/snippet}
 
-    <p class="break-words text-surface-600-400 [overflow-wrap:anywhere]">
+    <p
+      id="sync-conflict-description"
+      class="break-words text-surface-600-400 [overflow-wrap:anywhere]"
+    >
       {t('conflict.descriptionPrefix')}<strong>{conflict.book.title}</strong>{t(
         'conflict.descriptionSuffix',
       )}

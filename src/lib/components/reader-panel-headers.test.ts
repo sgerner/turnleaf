@@ -410,6 +410,9 @@ describe('Unified DialogShell headers, scroll containers, and focus behavior', (
       'library-settings-title',
     ]);
     expect(getStaticAttribute(libraryShells[1]!, 'width')).toBe('sm');
+    expect(getStaticAttribute(libraryShells[1]!, 'ariaDescribedBy')).toBe(
+      'sync-conflict-description',
+    );
 
     expect(() =>
       compile(readerSource, { filename: 'Reader.svelte', generate: 'client' }),
@@ -724,10 +727,12 @@ describe('Unified DialogShell headers, scroll containers, and focus behavior', (
       '[role="dialog"][aria-labelledby="sync-conflict-title"]',
     )!;
     expect(conflictDialog.classList.contains('max-w-sm')).toBe(true);
+    expect(conflictDialog.getAttribute('aria-describedby')).toBe('sync-conflict-description');
     const conflictHeader = conflictDialog.querySelector<HTMLElement>(':scope > .dialog-header')!;
     const conflictBody = conflictDialog.querySelector<HTMLElement>(':scope > .dialog-body')!;
     expect(conflictHeader.classList.contains('shrink-0')).toBe(true);
     expect(conflictBody.classList.contains('overflow-y-auto')).toBe(true);
+    expect(conflictBody.querySelector('#sync-conflict-description')).not.toBeNull();
 
     const closeConflictBtn = conflictHeader.querySelector<HTMLButtonElement>(
       'button[aria-label="Close"]',
