@@ -419,3 +419,69 @@ it('mirrors native SQLite theme and mode preferences to browser localStorage and
     vi.unstubAllGlobals();
   }
 });
+
+it('keeps the pending-flush scheduling flag generation-owned when an obsolete open continuation settles after reset', async () => {
+  const { resetLocalDatabase, saveLocalProgress, setPreferences } = await import('./database');
+  await resetLocalDatabase();
+  mocks.reset();
+
+  let resolvePreResetOpen!: () => void;
+  let resolvePostResetOpen!: () => void;
+  mocks.db.open
+    .mockImplementationOnce(
+      () =>
+        new Promise<undefined>((resolve) => {
+          resolvePreResetOpen = () => resolve(undefined);
+        }),
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise<undefined>((resolve) => {
+          resolvePostResetOpen = () => resolve(undefined);
+        }),
+    );
+
+  const preResetWrite = setPreferences(new Map([['preResetKey', 'stale']]));
+  await resetLocalDatabase();
+  await preResetWrite;
+
+  let releaseBlockerTransaction!: () => void;
+  mocks.executeTransaction.mockImplementation(async (tasks: capTask[]) => {
+    const isProgressWrite = tasks.some((task) =>
+      task.statement.includes('INSERT INTO reading_state'),
+    );
+    if (isProgressWrite) {
+      await new Promise<void>((resolve) => {
+        releaseBlockerTransaction = resolve;
+      });
+    }
+    return { changes: { changes: tasks.length } };
+  });
+
+  const blocker = saveLocalProgress(book, readingState.cfi, readingState.xpath, 0.4);
+  const postResetWrite1 = setPreferences(new Map([['postResetKey1', 'first']]));
+
+  resolvePreResetOpen();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  resolvePostResetOpen();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+
+  // Obsolete generation's openDatabase().then(...) has now run while postResetWrite1's flush
+  // is still queued behind blocker; postResetWrite2 must coalesce into that same scheduled flush.
+  const postResetWrite2 = setPreferences(new Map([['postResetKey2', 'second']]));
+  releaseBlockerTransaction();
+
+  await Promise.all([blocker, postResetWrite1, postResetWrite2]);
+
+  expect(mocks.db.run).toHaveBeenCalledTimes(1);
+  const [statement, values] = mocks.db.run.mock.calls[0] ?? [];
+  expect(statement).toContain('INSERT INTO preferences');
+  expect(values).toEqual([
+    'postResetKey1',
+    'first',
+    expect.any(String),
+    'postResetKey2',
+    'second',
+    expect.any(String),
+  ]);
+});

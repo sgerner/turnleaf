@@ -75,7 +75,7 @@ const PREFERENCE_RETRY_DELAYS_MS = [5, 15, 30, 60, 120] as const;
 let databaseResetGeneration = 0;
 let preferenceWriteRevision = 0;
 let preferenceFlushedRevision = 0;
-let unstartedPreferenceFlushQueued = false;
+let scheduledPreferenceFlushGeneration: number | null = null;
 let preferenceRetryCount = 0;
 let preferenceRetryTimer: ReturnType<typeof setTimeout> | null = null;
 const pendingNativePreferences = new Map<string, PendingPreferenceEntry>();
@@ -84,7 +84,7 @@ const preferenceWaiters: PreferenceWaiter[] = [];
 function clearPendingPreferenceState(): void {
   databaseResetGeneration += 1;
   pendingNativePreferences.clear();
-  unstartedPreferenceFlushQueued = false;
+  scheduledPreferenceFlushGeneration = null;
   preferenceRetryCount = 0;
   if (preferenceRetryTimer !== null) {
     clearTimeout(preferenceRetryTimer);
@@ -251,16 +251,20 @@ export async function openDatabase(): Promise<SQLiteDBConnection> {
 
   if (opening) return opening;
   const openGeneration = databaseResetGeneration;
-  const currentOpening = openNativeDatabase();
-  opening = currentOpening;
-  try {
-    const db = await currentOpening;
+  let currentOpening: Promise<SQLiteDBConnection> | null = null;
+  currentOpening = (async (): Promise<SQLiteDBConnection> => {
+    const db = await openNativeDatabase();
     if (openGeneration !== databaseResetGeneration) {
+      if (opening === currentOpening) opening = null;
       await db.close().catch(() => undefined);
       return openDatabase();
     }
     connection = db;
     return db;
+  })();
+  opening = currentOpening;
+  try {
+    return await currentOpening;
   } finally {
     if (opening === currentOpening) opening = null;
   }
@@ -1299,10 +1303,13 @@ function rejectPreferenceWaitersThrough(
   }
 }
 
-function schedulePreferenceRetry(generation: number): boolean {
-  const delayMs = PREFERENCE_RETRY_DELAYS_MS[preferenceRetryCount];
+function schedulePreferenceRetry(generation: number, batchRetryCount: number): boolean {
+  const delayMs = PREFERENCE_RETRY_DELAYS_MS[batchRetryCount];
   if (delayMs === undefined) return false;
-  preferenceRetryCount += 1;
+  if (scheduledPreferenceFlushGeneration === generation) {
+    return true;
+  }
+  preferenceRetryCount = batchRetryCount + 1;
   if (preferenceRetryTimer !== null) {
     clearTimeout(preferenceRetryTimer);
   }
@@ -1316,11 +1323,14 @@ function schedulePreferenceRetry(generation: number): boolean {
 
 function enqueuePreferenceFlushOnConnection(db: SQLiteDBConnection, generation: number): void {
   void enqueueNativeWrite(async () => {
-    unstartedPreferenceFlushQueued = false;
+    if (scheduledPreferenceFlushGeneration === generation) {
+      scheduledPreferenceFlushGeneration = null;
+    }
     if (generation !== databaseResetGeneration || pendingNativePreferences.size === 0) {
       return;
     }
     const snapshot = new Map(pendingNativePreferences);
+    const batchRetryCount = preferenceRetryCount;
     const batchValues = new Map<string, string>();
     let batchMaxRevision = preferenceFlushedRevision;
     for (const [key, entry] of snapshot) {
@@ -1347,11 +1357,10 @@ function enqueuePreferenceFlushOnConnection(db: SQLiteDBConnection, generation: 
       resolvePreferenceWaitersThrough(generation, preferenceFlushedRevision);
     } catch (error) {
       if (generation !== databaseResetGeneration) return;
-      if (isTransientSqliteLockError(error)) {
-        if (!schedulePreferenceRetry(generation)) {
-          preferenceRetryCount = 0;
-          rejectPreferenceWaitersThrough(generation, batchMaxRevision, error);
-        }
+      if (
+        isTransientSqliteLockError(error) &&
+        schedulePreferenceRetry(generation, batchRetryCount)
+      ) {
         return;
       }
       preferenceRetryCount = 0;
@@ -1361,7 +1370,7 @@ function enqueuePreferenceFlushOnConnection(db: SQLiteDBConnection, generation: 
         }
       }
       rejectPreferenceWaitersThrough(generation, batchMaxRevision, error);
-      if (pendingNativePreferences.size > 0 && !unstartedPreferenceFlushQueued) {
+      if (pendingNativePreferences.size > 0) {
         scheduleNativePreferenceFlush(generation);
       }
     }
@@ -1369,29 +1378,44 @@ function enqueuePreferenceFlushOnConnection(db: SQLiteDBConnection, generation: 
 }
 
 function scheduleNativePreferenceFlush(generation: number): void {
-  if (unstartedPreferenceFlushQueued || pendingNativePreferences.size === 0) return;
-  unstartedPreferenceFlushQueued = true;
+  if (
+    generation !== databaseResetGeneration ||
+    scheduledPreferenceFlushGeneration === generation ||
+    pendingNativePreferences.size === 0
+  ) {
+    return;
+  }
+  scheduledPreferenceFlushGeneration = generation;
   if (connection) {
     enqueuePreferenceFlushOnConnection(connection, generation);
     return;
   }
   const snapshotRevision = preferenceWriteRevision;
+  const batchRetryCount = preferenceRetryCount;
   void openDatabase().then(
     (db) => {
       if (generation !== databaseResetGeneration) {
-        unstartedPreferenceFlushQueued = false;
+        if (scheduledPreferenceFlushGeneration === generation) {
+          scheduledPreferenceFlushGeneration = null;
+        }
         return;
       }
       enqueuePreferenceFlushOnConnection(db, generation);
     },
     (error: unknown) => {
-      if (generation !== databaseResetGeneration) return;
-      unstartedPreferenceFlushQueued = false;
-      if (isTransientSqliteLockError(error)) {
-        if (!schedulePreferenceRetry(generation)) {
-          preferenceRetryCount = 0;
-          rejectPreferenceWaitersThrough(generation, snapshotRevision, error);
+      if (generation !== databaseResetGeneration) {
+        if (scheduledPreferenceFlushGeneration === generation) {
+          scheduledPreferenceFlushGeneration = null;
         }
+        return;
+      }
+      if (scheduledPreferenceFlushGeneration === generation) {
+        scheduledPreferenceFlushGeneration = null;
+      }
+      if (
+        isTransientSqliteLockError(error) &&
+        schedulePreferenceRetry(generation, batchRetryCount)
+      ) {
         return;
       }
       preferenceRetryCount = 0;

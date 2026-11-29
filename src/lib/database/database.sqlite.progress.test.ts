@@ -83,6 +83,7 @@ describe('native progress transactions against SQLite', () => {
     native.isOpen = false;
     native.failTransactionAt = null;
     native.onTransactionTask = null;
+    native.createAdapter = () => createSqliteTestAdapter(native);
   });
 
   afterEach(() => {
@@ -91,6 +92,7 @@ describe('native progress transactions against SQLite', () => {
     native.isOpen = false;
     native.failTransactionAt = null;
     native.onTransactionTask = null;
+    native.createAdapter = () => createSqliteTestAdapter(native);
     rmSync(directory, { recursive: true, force: true });
   });
 
@@ -908,5 +910,145 @@ describe('native progress transactions against SQLite', () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
 
     expect(await database.getPreferences(['readerBookmarks:server:1:10'])).toEqual(new Map());
+  });
+
+  it('drops exhausted SQLITE_BUSY revisions from getPreferences and does not commit them on a later unrelated write', async () => {
+    const database = await importDatabase();
+    await database.setPreferences(
+      new Map([
+        ['keepKey', 'baseline'],
+        ['overwrittenKey', 'committed-old'],
+      ]),
+    );
+
+    const lockHolder = new DatabaseSync(native.databasePath);
+    lockHolder.exec('BEGIN IMMEDIATE');
+    try {
+      await expect(
+        database.setPreferences(
+          new Map([
+            ['overwrittenKey', 'rejected-new'],
+            ['exhaustedOnlyKey', 'rejected-only'],
+          ]),
+        ),
+      ).rejects.toThrow(/database is locked|sqlite_busy/i);
+
+      expect(
+        await database.getPreferences(['keepKey', 'overwrittenKey', 'exhaustedOnlyKey']),
+      ).toEqual(
+        new Map([
+          ['keepKey', 'baseline'],
+          ['overwrittenKey', 'committed-old'],
+        ]),
+      );
+    } finally {
+      if (lockHolder.isOpen) {
+        lockHolder.exec('ROLLBACK');
+        lockHolder.close();
+      }
+    }
+
+    await database.setPreferences(new Map([['unrelatedKey', 'committed-later']]));
+
+    const expected = new Map([
+      ['keepKey', 'baseline'],
+      ['overwrittenKey', 'committed-old'],
+      ['unrelatedKey', 'committed-later'],
+    ]);
+    expect(
+      await database.getPreferences([
+        'keepKey',
+        'overwrittenKey',
+        'exhaustedOnlyKey',
+        'unrelatedKey',
+      ]),
+    ).toEqual(expected);
+
+    const reopened = await reopenDatabase(database);
+    expect(
+      await reopened.getPreferences([
+        'keepKey',
+        'overwrittenKey',
+        'exhaustedOnlyKey',
+        'unrelatedKey',
+      ]),
+    ).toEqual(expected);
+  });
+
+  it('drops only failed revisions still owned by an exhausted SQLITE_BUSY batch while preserving and scheduling newer values', async () => {
+    let preferenceRunAttempts = 0;
+    let onTerminalLockError: (() => void) | null = null;
+    native.createAdapter = () => {
+      const base = createSqliteTestAdapter(native);
+      return {
+        ...base,
+        async run(statement: string, values: unknown[] = []) {
+          if (!statement.includes('INSERT INTO preferences')) {
+            return base.run(statement, values);
+          }
+          preferenceRunAttempts += 1;
+          try {
+            return await base.run(statement, values);
+          } catch (error) {
+            if (preferenceRunAttempts === 6 && onTerminalLockError) {
+              const hook = onTerminalLockError;
+              onTerminalLockError = null;
+              hook();
+            }
+            throw error;
+          }
+        },
+      };
+    };
+
+    const database = await importDatabase();
+    await database.openDatabase();
+
+    const lockHolder = new DatabaseSync(native.databasePath);
+    lockHolder.exec('BEGIN IMMEDIATE');
+    let newerWrite: Promise<void> | undefined;
+    onTerminalLockError = () => {
+      if (lockHolder.isOpen) {
+        lockHolder.exec('ROLLBACK');
+        lockHolder.close();
+      }
+      newerWrite = database.setPreferences(
+        new Map([
+          ['sharedKey', 'newer-value'],
+          ['newerOnlyKey', 'fresh-value'],
+        ]),
+      );
+    };
+
+    try {
+      const exhaustedWrite = database.setPreferences(
+        new Map([
+          ['staleFailedKey', 'dropped-value'],
+          ['sharedKey', 'stale-rejected-value'],
+        ]),
+      );
+
+      await expect(exhaustedWrite).rejects.toThrow(/database is locked|sqlite_busy/i);
+      expect(newerWrite).toBeDefined();
+      await expect(newerWrite).resolves.toBeUndefined();
+    } finally {
+      if (lockHolder.isOpen) {
+        lockHolder.exec('ROLLBACK');
+        lockHolder.close();
+      }
+    }
+
+    const expected = new Map([
+      ['sharedKey', 'newer-value'],
+      ['newerOnlyKey', 'fresh-value'],
+    ]);
+    expect(await database.getPreferences(['staleFailedKey', 'sharedKey', 'newerOnlyKey'])).toEqual(
+      expected,
+    );
+
+    const reopened = await reopenDatabase(database);
+    expect(await reopened.getPreferences(['staleFailedKey', 'sharedKey', 'newerOnlyKey'])).toEqual(
+      expected,
+    );
   });
 });
