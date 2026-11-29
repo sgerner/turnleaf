@@ -6,8 +6,8 @@ import type {
   KavitaSeriesDetail,
   KavitaVolume,
 } from './types';
+import { EMPTY_DATE } from './validation';
 
-const EMPTY_DATE = '0001-01-01T00:00:00';
 const COVER_KEY_PATTERN = /^s(\d+)-v(\d+)-c(\d+)\.([a-z]+)(?:--([a-z0-9]+))?$/;
 
 export interface ParsedCoverKey {
@@ -76,63 +76,32 @@ function mapChapterToBook(
       : writers.length === 1
         ? writers[0]!.name || null
         : writers.map((writer) => writer.name).join(', ') || null;
-  const id = `${serverId}:${series.id}:${chapter.id}`;
-  const title = chapter.titleName || chapter.title || series.name || `Book ${chapter.id}`;
-  const bookSeries =
-    chapter.titleName && series.name && chapter.titleName !== series.name ? series.name : null;
-  const descriptionHtml = chapter.summary || null;
-  const coverKey = computeCoverKey(series, chapter, volume);
-  const pages = chapter.pages || series.pages;
-  const pagesRead = chapter.pagesRead ?? 0;
-  const readAt = lastReadAt(chapter);
-  if (chapter.pagesRead !== undefined && chapter.lastReadingProgressUtc) {
-    return {
-      id,
-      serverId,
-      libraryId: series.libraryId,
-      seriesId: series.id,
-      volumeId: chapter.volumeId,
-      chapterId: chapter.id,
-      title,
-      author,
-      series: bookSeries,
-      descriptionHtml,
-      coverKey,
-      format: 'epub',
-      pages,
-      pagesRead,
-      createdAt: series.created,
-      lastReadAt: readAt,
-      downloadPath: null,
-      downloadStatus: 'none',
-      fileSize: file.bytes,
-      remoteAvailable: true,
-    };
-  }
-  return {
-    id,
+  const book: BookRecord = {
+    id: `${serverId}:${series.id}:${chapter.id}`,
     serverId,
     libraryId: series.libraryId,
     seriesId: series.id,
     volumeId: chapter.volumeId,
     chapterId: chapter.id,
-    title,
+    title: chapter.titleName || chapter.title || series.name || `Book ${chapter.id}`,
     author,
-    series: bookSeries,
-    descriptionHtml,
-    coverKey,
+    series:
+      chapter.titleName && series.name && chapter.titleName !== series.name ? series.name : null,
+    descriptionHtml: chapter.summary || null,
+    coverKey: computeCoverKey(series, chapter, volume),
     format: 'epub',
-    pages,
-    pagesRead,
-    ...(chapter.pagesRead === undefined ? { remoteProgressKnown: false } : {}),
-    ...(!chapter.lastReadingProgressUtc ? { remoteReadDateKnown: false } : {}),
+    pages: chapter.pages || series.pages,
+    pagesRead: chapter.pagesRead ?? 0,
     createdAt: series.created,
-    lastReadAt: readAt,
+    lastReadAt: lastReadAt(chapter),
     downloadPath: null,
     downloadStatus: 'none',
     fileSize: file.bytes,
     remoteAvailable: true,
   };
+  if (chapter.pagesRead === undefined) book.remoteProgressKnown = false;
+  if (!chapter.lastReadingProgressUtc) book.remoteReadDateKnown = false;
+  return book;
 }
 
 export function computeCoverKey(
