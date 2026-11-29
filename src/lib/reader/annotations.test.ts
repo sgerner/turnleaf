@@ -9,6 +9,7 @@ import {
   formatAnnotationPercentage,
   parseAnnotations,
   removeAnnotation,
+  serializeAnnotations,
   sortAnnotations,
   updateAnnotation,
   type StoredAnnotation,
@@ -16,8 +17,18 @@ import {
 
 describe('reader annotations', () => {
   it('ignores malformed stored values', () => {
+    expect(parseAnnotations(null)).toEqual([]);
+    expect(parseAnnotations('')).toEqual([]);
+    expect(parseAnnotations('{malformed')).toEqual([]);
     expect(parseAnnotations('{"bad":true}')).toEqual([]);
     expect(parseAnnotations('[{"id":"ok"}]')).toEqual([]);
+  });
+
+  it('round-trips annotations through serializeAnnotations and parseAnnotations', () => {
+    const saved = addAnnotation([], 'epubcfi(/6/2)', 'Selected quote', 'Saved note', '2026');
+    const raw = serializeAnnotations(saved);
+
+    expect(parseAnnotations(raw)).toEqual(saved);
   });
 
   it('loads all valid stored annotations without truncating at MAX_ANNOTATIONS', () => {

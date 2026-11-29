@@ -1,4 +1,5 @@
 import { EpubCFI } from 'epubjs';
+import { parseStoredArray } from './preferences';
 
 export interface AnnotationLocationMetadata {
   href?: string;
@@ -76,43 +77,42 @@ function normalizeLocationMetadata(
   return result;
 }
 
-function parseAnnotationRecord(value: unknown): StoredAnnotation | null {
-  if (!value || typeof value !== 'object') return null;
-  const candidate = value as Partial<StoredAnnotation>;
-  if (
-    typeof candidate.id !== 'string' ||
-    typeof candidate.cfi !== 'string' ||
-    typeof candidate.excerpt !== 'string' ||
-    typeof candidate.note !== 'string' ||
-    typeof candidate.createdAt !== 'string'
-  ) {
-    return null;
-  }
-  const metadata = normalizeLocationMetadata(candidate);
-  return {
+interface RawAnnotationRecord {
+  id: string;
+  cfi: string;
+  excerpt: string;
+  note: string;
+  createdAt: string;
+  href?: unknown;
+  chapter?: unknown;
+  percentage?: unknown;
+}
+
+function isRawAnnotation(value: unknown): value is RawAnnotationRecord {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Partial<RawAnnotationRecord>;
+  return (
+    typeof candidate.id === 'string' &&
+    typeof candidate.cfi === 'string' &&
+    typeof candidate.excerpt === 'string' &&
+    typeof candidate.note === 'string' &&
+    typeof candidate.createdAt === 'string'
+  );
+}
+
+export function serializeAnnotations(annotations: readonly StoredAnnotation[]): string {
+  return JSON.stringify(annotations);
+}
+
+export function parseAnnotations(raw: string | null): StoredAnnotation[] {
+  return parseStoredArray(raw, isRawAnnotation).map((candidate) => ({
     id: candidate.id,
     cfi: candidate.cfi,
     excerpt: candidate.excerpt,
     note: candidate.note,
     createdAt: candidate.createdAt,
-    ...metadata,
-  };
-}
-
-export function parseAnnotations(raw: string | null): StoredAnnotation[] {
-  if (!raw) return [];
-  try {
-    const value: unknown = JSON.parse(raw);
-    if (!Array.isArray(value)) return [];
-    const parsed: StoredAnnotation[] = [];
-    for (const item of value) {
-      const record = parseAnnotationRecord(item);
-      if (record) parsed.push(record);
-    }
-    return parsed;
-  } catch {
-    return [];
-  }
+    ...normalizeLocationMetadata(candidate as AnnotationLocationMetadata),
+  }));
 }
 
 export function addAnnotation(
