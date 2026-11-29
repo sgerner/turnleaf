@@ -48,7 +48,9 @@ export function resolveReaderKeyboardAction(
     return options.hasSelection ? 'clear-selection' : null;
   }
   const target = event.target as Element | null;
-  if (target?.closest?.('button, a, input, select, textarea, [contenteditable="true"]')) {
+  if (
+    target?.closest?.('button, a, input, select, textarea, audio, video, [contenteditable="true"]')
+  ) {
     return null;
   }
   if (event.key === 'ArrowLeft' || event.key === 'PageUp') return 'previous';
@@ -202,7 +204,7 @@ const MODE_COLORS = {
   },
 } as const;
 
-type EpubReferenceKind = 'link' | 'resource' | 'stylesheet';
+type EpubReferenceKind = 'link' | 'media' | 'resource' | 'stylesheet';
 
 const RESOURCE_ATTRIBUTES = new Set([
   'action',
@@ -221,6 +223,8 @@ const RESOURCE_ATTRIBUTES = new Set([
 const SAFE_DATA_IMAGE = /^data:image\/(?:gif|jpe?g|png|webp|avif);base64,[a-z0-9+/=\s]+$/i;
 const SAFE_DATA_FONT =
   /^data:(?:font\/(?:otf|ttf|woff2?)|application\/(?:font-sfnt|font-woff2?|vnd\.ms-opentype|x-font-(?:otf|truetype|ttf|woff)));base64,[a-z0-9+/=\s]+$/i;
+const SAFE_DATA_MEDIA =
+  /^data:(?:audio\/(?:aac|flac|mp3|mp4|mpeg|ogg|opus|vorbis|wav|wave|webm|x-aac|x-aiff|x-flac|x-m4a|x-pn-wav|x-wav|vnd\.wave)|video\/(?:mp4|ogg|quicktime|webm|x-m4v));base64,[a-z0-9+/=\s]+$/i;
 const SAFE_DATA_STYLESHEET = /^data:text\/css(?:;charset=[^;,]+)?(?:;base64)?,/i;
 const EPUB_ARCHIVE_ORIGIN = 'https://epub.turnleaf.invalid';
 const EPUBJS_THEME_STYLE_PREFIX = 'epubjs-inserted-css-';
@@ -373,6 +377,9 @@ function isSafeEpubReference(
   if (!decoded) return false;
   if (decoded.startsWith('#')) return true;
   if (kind === 'resource' && (SAFE_DATA_IMAGE.test(decoded) || SAFE_DATA_FONT.test(decoded))) {
+    return true;
+  }
+  if (kind === 'media' && SAFE_DATA_MEDIA.test(decoded)) {
     return true;
   }
   if (kind === 'stylesheet' && SAFE_DATA_STYLESHEET.test(decoded)) return true;
@@ -1609,13 +1616,22 @@ export async function sanitizeEpubDocument(
       }
       if (!RESOURCE_ATTRIBUTES.has(name) && !RESOURCE_ATTRIBUTES.has(localName)) continue;
       const isHref = name === 'href' || localName === 'href';
+      const isSrc = name === 'src' || localName === 'src';
       const isStylesheet = isHref && tag === 'link';
+      const isMediaSource =
+        isSrc &&
+        (tag === 'audio' ||
+          tag === 'video' ||
+          (tag === 'source' &&
+            ['audio', 'video'].includes(element.parentElement?.localName.toLowerCase() ?? '')));
       const kind =
         isHref && (tag === 'a' || tag === 'area')
           ? 'link'
           : isStylesheet
             ? 'stylesheet'
-            : 'resource';
+            : isMediaSource
+              ? 'media'
+              : 'resource';
       if (!isSafeEpubReference(attribute.value, kind, document.baseURI)) {
         element.removeAttribute(attribute.name);
         if (isStylesheet) element.remove();
@@ -2417,7 +2433,9 @@ export class ReaderSession {
       }
       if (
         event.defaultPrevented ||
-        eventTarget?.closest?.('button, input, select, textarea, [contenteditable="true"]')
+        eventTarget?.closest?.(
+          'button, input, select, textarea, audio, video, [contenteditable="true"]',
+        )
       ) {
         return;
       }
@@ -3387,7 +3405,7 @@ export class ReaderSession {
 
       const focusTarget =
         (rawTarget.closest?.(
-          'a[href], area[href], button, input, select, textarea, [tabindex]',
+          'a[href], area[href], button, input, select, textarea, audio, video, [tabindex]',
         ) as HTMLElement | null) ?? (rawTarget as HTMLElement);
       if (focusTarget === doc.documentElement || focusTarget === doc.body) return;
 

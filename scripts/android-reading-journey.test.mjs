@@ -26,8 +26,10 @@ function createJourneyWindow({
   leadBorderWidth = '3px',
   leadBorderColor = 'rgb(180, 83, 9)',
   fontStatus = 'loaded',
-  csp = "default-src 'none'; script-src 'none'; connect-src 'none'; form-action 'none'; img-src 'self' data: blob:",
+  csp = "default-src 'none'; script-src 'none'; connect-src 'none'; form-action 'none'; img-src 'self' data: blob:; media-src 'self' data: blob:",
   bodyHtml = '',
+  localAudio = null,
+  embeddedAudio = null,
 } = {}) {
   const dom = new JSDOM('<!doctype html><html><body></body></html>', {
     runScripts: 'outside-only',
@@ -50,6 +52,8 @@ function createJourneyWindow({
       if (selector === 'h1') return heading;
       if (selector === 'p.lead') return lead;
       if (selector === 'meta[http-equiv="Content-Security-Policy"]') return metaCsp;
+      if (selector === '#local-audio') return localAudio;
+      if (selector === '#embedded-audio') return embeddedAudio;
       return null;
     },
   };
@@ -160,6 +164,8 @@ describe('Android reading journey fixture', () => {
     expect(archiveText).toContain('/hostile/img-src.png');
     expect(archiveText).toContain('/hostile/img-srcset.png');
     expect(archiveText).toContain('/hostile/svg-image.png');
+    expect(archiveText).toContain('/hostile/audio-src.mp3');
+    expect(archiveText).toContain('/hostile/video-src.mp4');
     expect(archiveText).toContain('/hostile/video-poster.png');
     expect(archiveText).toContain('/hostile/inline-bg.png');
     expect(archiveText).toContain('/hostile/packaged-bg.png');
@@ -218,6 +224,42 @@ describe('Android reading journey styledChapter and chapterIsolated probes', () 
       bodyHtml: '<img src="http://127.0.0.1:9999/hostile/img-src.png" />',
     });
     expect(leakedMarkupWindow.eval(chapterIsolated(1))).toBe(false);
+
+    const missingMediaCspWindow = createJourneyWindow({
+      chapter: 1,
+      csp: "default-src 'none'; script-src 'none'; connect-src 'none'; form-action 'none'; img-src 'self' data: blob:",
+    });
+    expect(missingMediaCspWindow.eval(chapterIsolated(1))).toBe(false);
+
+    const readyMediaWindow = createJourneyWindow({
+      chapter: 1,
+      localAudio: {
+        getAttribute: (name) => (name === 'src' ? 'blob:https://localhost/audio-1' : null),
+        error: null,
+        readyState: 4,
+      },
+      embeddedAudio: {
+        getAttribute: (name) => (name === 'src' ? 'data:audio/wav;base64,UklGRg==' : null),
+        error: null,
+        readyState: 4,
+      },
+    });
+    expect(await readyMediaWindow.eval(styledChapter(1))).toBe(true);
+
+    const blockedMediaWindow = createJourneyWindow({
+      chapter: 1,
+      localAudio: {
+        getAttribute: (name) => (name === 'src' ? 'blob:https://localhost/audio-1' : null),
+        error: { code: 4 },
+        readyState: 0,
+      },
+      embeddedAudio: {
+        getAttribute: (name) => (name === 'src' ? 'data:audio/wav;base64,UklGRg==' : null),
+        error: null,
+        readyState: 4,
+      },
+    });
+    expect(await blockedMediaWindow.eval(styledChapter(1))).toBe(false);
   });
 
   it('surfaces unexpected CSP violations while recording blocked hostile base-uri probes separately', async () => {

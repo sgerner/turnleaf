@@ -107,6 +107,21 @@ function makeStoredZip(entries) {
 
 export function createJourneyEpub(hostileBaseUrl) {
   const sampleFont = readSampleWoff2Font();
+  const sampleWav = Buffer.alloc(44 + 800, 0x80);
+  sampleWav.write('RIFF', 0, 'ascii');
+  sampleWav.writeUInt32LE(36 + 800, 4);
+  sampleWav.write('WAVE', 8, 'ascii');
+  sampleWav.write('fmt ', 12, 'ascii');
+  sampleWav.writeUInt32LE(16, 16);
+  sampleWav.writeUInt16LE(1, 20);
+  sampleWav.writeUInt16LE(1, 22);
+  sampleWav.writeUInt32LE(8000, 24);
+  sampleWav.writeUInt32LE(8000, 28);
+  sampleWav.writeUInt16LE(1, 32);
+  sampleWav.writeUInt16LE(8, 34);
+  sampleWav.write('data', 36, 'ascii');
+  sampleWav.writeUInt32LE(800, 40);
+  const sampleWavDataUrl = `data:audio/wav;base64,${sampleWav.toString('base64')}`;
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
   <rootfiles>
@@ -129,6 +144,7 @@ export function createJourneyEpub(hostileBaseUrl) {
     <item id="book-css" href="styles/book.css" media-type="text/css"/>
     <item id="sample-font" href="fonts/turnleaf-sample.woff2" media-type="font/woff2"/>
     <item id="local-png" href="images/local.png" media-type="image/png"/>
+    <item id="local-wav" href="audio/chime.wav" media-type="audio/wav"/>
     <item id="chapter1" href="text/chapter1.xhtml" media-type="application/xhtml+xml"/>
     <item id="chapter2" href="text/chapter2.xhtml" media-type="application/xhtml+xml"/>
   </manifest>
@@ -235,7 +251,10 @@ p.lead {
       <img id="hostile-img" src="${hostileBaseUrl}/img-src.png" alt="" width="1" height="1" />
       <img id="hostile-srcset" srcset="${hostileBaseUrl}/img-srcset.png 1x, ../images/local.png 2x" alt="" width="1" height="1" />
       <svg width="1" height="1"><image id="hostile-svg" href="${hostileBaseUrl}/svg-image.png" width="1" height="1" /></svg>
-      <video id="hostile-video" poster="${hostileBaseUrl}/video-poster.png" width="1" height="1"></video>
+      <audio id="local-audio" preload="auto" src="../audio/chime.wav"></audio>
+      <audio id="embedded-audio" preload="auto" src="${sampleWavDataUrl}"></audio>
+      <audio id="hostile-audio" src="${hostileBaseUrl}/audio-src.mp3"></audio>
+      <video id="hostile-video" src="${hostileBaseUrl}/video-src.mp4" poster="${hostileBaseUrl}/video-poster.png" width="1" height="1"></video>
     </p>
     <p>Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur.</p>
   </body>
@@ -265,6 +284,7 @@ p.lead {
     ['OEBPS/styles/book.css', bookCss],
     ['OEBPS/fonts/turnleaf-sample.woff2', sampleFont],
     ['OEBPS/images/local.png', ONE_PIXEL_PNG],
+    ['OEBPS/audio/chime.wav', sampleWav],
     ['OEBPS/text/chapter1.xhtml', chapter1Xhtml],
     ['OEBPS/text/chapter2.xhtml', chapter2Xhtml],
   ]);
@@ -515,7 +535,8 @@ export const chapterIsolated = (number) => `(() => {
     !csp.includes("connect-src 'none'") ||
     !csp.includes("script-src 'none'") ||
     !csp.includes("form-action 'none'") ||
-    !csp.includes("img-src 'self' data: blob:")
+    !csp.includes("img-src 'self' data: blob:") ||
+    !csp.includes("media-src 'self' data: blob:")
   ) {
     return false;
   }
@@ -582,10 +603,28 @@ export const styledChapter = (number) => `(async () => {
     }
     await doc.fonts.ready;
     await doc.fonts.load('16px TurnleafSample');
-    return Array.from(doc.fonts).some(
+    const fontLoaded = Array.from(doc.fonts).some(
       (face) =>
         face.family.replace(/['"]/g, '') === 'TurnleafSample' && face.status === 'loaded',
     );
+    if (!fontLoaded) return false;
+    const localAudio = doc.querySelector('#local-audio');
+    const embeddedAudio = doc.querySelector('#embedded-audio');
+    if (localAudio || embeddedAudio) {
+      if (
+        !localAudio ||
+        !embeddedAudio ||
+        !localAudio.getAttribute('src')?.startsWith('blob:') ||
+        !embeddedAudio.getAttribute('src')?.startsWith('data:audio/wav;base64,') ||
+        localAudio.error !== null ||
+        embeddedAudio.error !== null ||
+        localAudio.readyState < 1 ||
+        embeddedAudio.readyState < 1
+      ) {
+        return false;
+      }
+    }
+    return true;
   }
   return false;
 })()`;

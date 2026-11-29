@@ -20,6 +20,30 @@ const ONE_PIXEL_PNG = Buffer.from(
   'base64',
 );
 
+function createPcmWavBuffer(sampleCount = 800, sampleRate = 8000): Buffer {
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0, 'ascii');
+  header.writeUInt32LE(36 + sampleCount, 4);
+  header.write('WAVE', 8, 'ascii');
+  header.write('fmt ', 12, 'ascii');
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate, 28);
+  header.writeUInt16LE(1, 32);
+  header.writeUInt16LE(8, 34);
+  header.write('data', 36, 'ascii');
+  header.writeUInt32LE(sampleCount, 40);
+  const pcm = Buffer.alloc(sampleCount, 0x80);
+  return Buffer.concat([header, pcm]);
+}
+
+const SAMPLE_WAV_BYTES = createPcmWavBuffer();
+const SAMPLE_WAV_DATA_URL = `data:audio/wav;base64,${SAMPLE_WAV_BYTES.toString('base64')}`;
+const SAMPLE_MP4_BYTES = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
+const SAMPLE_MP4_DATA_URL = `data:video/mp4;base64,${SAMPLE_MP4_BYTES.toString('base64')}`;
+
 function buildEpubArchive(entries: Array<[string, string | Uint8Array]>): ArrayBuffer {
   const localParts: Buffer[] = [];
   const centralParts: Buffer[] = [];
@@ -148,6 +172,52 @@ function parseCspDirectives(csp: string): Map<string, string[]> {
         return [name ?? '', values];
       }),
   );
+}
+
+function getEffectiveFetchSources(directives: Map<string, string[]>, directive: string): string[] {
+  const sources = directives.get(directive) ?? directives.get('default-src') ?? [];
+  return sources.includes("'none'") ? [] : sources;
+}
+
+function intersectCspFetchDirective(
+  parentDirectives: Map<string, string[]>,
+  chapterDirectives: Map<string, string[]>,
+  directive: string,
+): string[] {
+  const parentSources = new Set(getEffectiveFetchSources(parentDirectives, directive));
+  return getEffectiveFetchSources(chapterDirectives, directive).filter((source) =>
+    parentSources.has(source),
+  );
+}
+
+function isUrlAllowedByEffectiveSources(
+  rawUrl: string,
+  effectiveSources: readonly string[],
+  selfOrigin = window.location.origin,
+): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  if (trimmed.toLowerCase().startsWith('data:')) return effectiveSources.includes('data:');
+  if (trimmed.toLowerCase().startsWith('blob:')) {
+    return effectiveSources.includes('blob:') && isSameOriginMediaBlob(trimmed, selfOrigin);
+  }
+  try {
+    const parsed = new URL(trimmed, `${selfOrigin}/`);
+    if (parsed.origin === selfOrigin) return effectiveSources.includes("'self'");
+    return effectiveSources.includes(parsed.protocol);
+  } catch {
+    return false;
+  }
+}
+
+function isSameOriginMediaBlob(blobUrl: string, selfOrigin: string): boolean {
+  const inner = blobUrl.slice(5);
+  if (inner.toLowerCase().startsWith('nodedata:')) return true;
+  try {
+    return new URL(inner).origin === selfOrigin;
+  } catch {
+    return false;
+  }
 }
 
 function installObjectUrlTracker(): {
@@ -383,10 +453,38 @@ it('enforces explicit EPUB and parent CSP directives and preserves every local p
       .querySelector('meta[http-equiv="Content-Security-Policy"]')
       ?.getAttribute('content') ?? '';
   const parentDirectives = parseCspDirectives(parentCsp);
+  expect(parentDirectives.get('default-src')).toEqual(["'self'", 'capacitor:']);
+  expect(parentDirectives.get('connect-src')).toEqual([
+    "'self'",
+    'capacitor:',
+    'blob:',
+    'https:',
+    'http:',
+  ]);
   expect(parentDirectives.get('img-src')).toEqual(["'self'", 'capacitor:', 'data:', 'blob:']);
+  expect(parentDirectives.get('media-src')).toEqual(["'self'", 'capacitor:', 'data:', 'blob:']);
+  expect(parentDirectives.get('style-src')).toEqual(["'self'", "'unsafe-inline'", 'blob:']);
+  expect(parentDirectives.get('font-src')).toEqual(["'self'", 'data:', 'blob:']);
   expect(parentDirectives.get('frame-src')).toEqual(["'self'", 'capacitor:', 'blob:']);
+  expect(parentDirectives.get('script-src')).toEqual(["'self'"]);
   expect(parentDirectives.get('base-uri')).toEqual(["'self'"]);
   expect(parentDirectives.get('object-src')).toEqual(["'none'"]);
+  expect(parentDirectives.get('form-action')).toEqual(["'none'"]);
+
+  // Verify the effective chapter media-src policy (parent CSP intersected with chapter CSP).
+  expect(intersectCspFetchDirective(parentDirectives, epubDirectives, 'media-src')).toEqual([
+    "'self'",
+    'data:',
+    'blob:',
+  ]);
+  expect(intersectCspFetchDirective(parentDirectives, epubDirectives, 'connect-src')).toEqual([]);
+  expect(intersectCspFetchDirective(parentDirectives, epubDirectives, 'script-src')).toEqual([]);
+  expect(intersectCspFetchDirective(parentDirectives, epubDirectives, 'object-src')).toEqual([]);
+  const parentWithoutMediaSrc = new Map(parentDirectives);
+  parentWithoutMediaSrc.delete('media-src');
+  expect(intersectCspFetchDirective(parentWithoutMediaSrc, epubDirectives, 'media-src')).toEqual([
+    "'self'",
+  ]);
 
   // Exercise every local asset permission required by sanitized EPUBs vs remote counterparts.
   const tracker = installObjectUrlTracker();
@@ -418,8 +516,12 @@ it('enforces explicit EPUB and parent CSP directives and preserves every local p
         '<p id="inline-attr" class="blob-styled data-styled inline-styled" style="font-style: italic">Local styling</p>',
         `<img id="blob-img" src="${blobImgUrl}" />`,
         '<img id="data-img" src="data:image/png;base64,iVBORw0KGgo=" />',
+        `<img id="audio-data-on-img" src="${SAMPLE_WAV_DATA_URL}" />`,
         '<img id="remote-img" src="https://attacker.example/remote.png" />',
         `<audio id="blob-audio" src="${blobAudioUrl}" />`,
+        `<audio id="data-audio" src="${SAMPLE_WAV_DATA_URL}" />`,
+        `<video id="data-video" src="${SAMPLE_MP4_DATA_URL}" poster="data:image/png;base64,iVBORw0KGgo=" />`,
+        '<audio id="playlist-audio" src="data:audio/mpegurl;base64,aHR0cHM6Ly9hdHRhY2tlci5leGFtcGxlL3NlZ21lbnQudHM=" />',
         '<audio id="remote-audio" src="https://attacker.example/remote.mp3" />',
         '</body>',
         '</html>',
@@ -445,8 +547,15 @@ it('enforces explicit EPUB and parent CSP directives and preserves every local p
     expect(doc.querySelector('#data-img')?.getAttribute('src')).toBe(
       'data:image/png;base64,iVBORw0KGgo=',
     );
+    expect(doc.querySelector('#audio-data-on-img')?.getAttribute('src')).toBeNull();
     expect(doc.querySelector('#remote-img')?.getAttribute('src')).toBeNull();
     expect(doc.querySelector('#blob-audio')?.getAttribute('src')).toBe(blobAudioUrl);
+    expect(doc.querySelector('#data-audio')?.getAttribute('src')).toBe(SAMPLE_WAV_DATA_URL);
+    expect(doc.querySelector('#data-video')?.getAttribute('src')).toBe(SAMPLE_MP4_DATA_URL);
+    expect(doc.querySelector('#data-video')?.getAttribute('poster')).toBe(
+      'data:image/png;base64,iVBORw0KGgo=',
+    );
+    expect(doc.querySelector('#playlist-audio')?.getAttribute('src')).toBeNull();
     expect(doc.querySelector('#remote-audio')?.getAttribute('src')).toBeNull();
   } finally {
     URL.revokeObjectURL(blobCssUrl);
@@ -1584,6 +1693,259 @@ it('aborts EPUB open before chapter serialization when the pre-serialization spi
       expect(tracker.revokedUrls).toContain(url);
     }
   } finally {
+    viewport.remove();
+    tracker.restore();
+  }
+});
+
+it('unpacks, sanitizes, and plays packaged blob and data media under the effective media CSP while blocking external media', async () => {
+  const tracker = installObjectUrlTracker();
+  const outboundRequests: string[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const target =
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      outboundRequests.push(target);
+      throw new Error(`Unexpected network fetch: ${target}`);
+    }),
+  );
+
+  const rectList = () =>
+    ({
+      length: 1,
+      item: () => new DOMRect(0, 0, 320, 24),
+      0: new DOMRect(0, 0, 320, 24),
+      [Symbol.iterator]: function* () {
+        yield new DOMRect(0, 0, 320, 24);
+      },
+    }) as unknown as DOMRectList;
+  Range.prototype.getBoundingClientRect ??= () => new DOMRect(0, 0, 320, 480);
+  Range.prototype.getClientRects ??= rectList;
+  const nativeCreateElement = document.createElement.bind(document);
+  vi.spyOn(document, 'createElement').mockImplementation(((
+    tagName: string,
+    options?: ElementCreationOptions,
+  ) => {
+    const element = nativeCreateElement(tagName, options);
+    if (tagName.toLowerCase() === 'iframe') {
+      const frame = element as HTMLIFrameElement;
+      element.addEventListener(
+        'load',
+        () => {
+          const frameWin = frame.contentWindow as (Window & typeof globalThis) | null;
+          const frameDoc = frame.contentDocument;
+          if (!frameWin || !frameDoc) return;
+          if (frame.srcdoc && !frameDoc.body?.children.length) {
+            const parsed = new DOMParser().parseFromString(frame.srcdoc, 'text/html');
+            frameDoc.documentElement.replaceWith(frameDoc.importNode(parsed.documentElement, true));
+          }
+          frameWin.scrollTo = () => {};
+          frameWin.Range.prototype.getBoundingClientRect ??= () => new DOMRect(0, 0, 320, 480);
+          frameWin.Range.prototype.getClientRects ??= rectList;
+        },
+        true,
+      );
+    }
+    return element;
+  }) as typeof document.createElement);
+
+  const mediaChapter = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <head>
+    <title>Media Chapter</title>
+  </head>
+  <body>
+    <p>Chapter with packaged audio and video</p>
+    <audio id="packaged-audio" controls="controls" src="../Audio/sample.wav"></audio>
+    <audio id="packaged-source-audio" controls="controls">
+      <source id="packaged-audio-source" src="../Audio/sample.wav" type="audio/wav" />
+      <source id="remote-audio-source" src="https://attacker.example/fallback.mp3" type="audio/mpeg" />
+    </audio>
+    <audio id="inline-data-audio" controls="controls" src="${SAMPLE_WAV_DATA_URL}"></audio>
+    <video id="packaged-video" controls="controls" src="../Video/sample.mp4" poster="../Images/poster.png"></video>
+    <video id="inline-data-video" controls="controls" src="${SAMPLE_MP4_DATA_URL}"></video>
+    <audio id="remote-audio" src="https://attacker.example/remote.mp3"></audio>
+    <video id="remote-video" src="https://attacker.example/remote.mp4" poster="https://attacker.example/poster.png">
+      <track id="remote-track" kind="captions" src="https://attacker.example/captions.vtt" />
+    </video>
+    <audio id="foreign-blob-audio" src="blob:https://attacker.example/foreign.wav"></audio>
+    <audio id="playlist-data-audio" src="data:audio/mpegurl;base64,aHR0cHM6Ly9hdHRhY2tlci5leGFtcGxlL3NlZ21lbnQudHM="></audio>
+  </body>
+</html>`;
+
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="media-book-id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="media-book-id">urn:uuid:media-epub-fixture</dc:identifier>
+    <dc:title>Packaged Media Fixture</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="chapter-1" href="Text/chapter-1.xhtml" media-type="application/xhtml+xml" />
+    <item id="sample-audio" href="Audio/sample.wav" media-type="audio/wav" />
+    <item id="sample-video" href="Video/sample.mp4" media-type="video/mp4" />
+    <item id="poster-image" href="Images/poster.png" media-type="image/png" />
+  </manifest>
+  <spine>
+    <itemref idref="chapter-1" />
+  </spine>
+</package>`;
+
+  const archive = buildEpubArchive([
+    ['mimetype', 'application/epub+zip'],
+    [
+      'META-INF/container.xml',
+      '<?xml version="1.0" encoding="UTF-8"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
+    ],
+    ['OEBPS/content.opf', opf],
+    ['OEBPS/Text/chapter-1.xhtml', mediaChapter],
+    ['OEBPS/Audio/sample.wav', SAMPLE_WAV_BYTES],
+    ['OEBPS/Video/sample.mp4', SAMPLE_MP4_BYTES],
+    ['OEBPS/Images/poster.png', ONE_PIXEL_PNG],
+  ]);
+
+  const parsedIndex = new DOMParser().parseFromString(indexHtml, 'text/html');
+  const parentDirectives = parseCspDirectives(
+    parsedIndex
+      .querySelector('meta[http-equiv="Content-Security-Policy"]')
+      ?.getAttribute('content') ?? '',
+  );
+
+  const viewport = document.createElement('div');
+  Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 400 });
+  Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 600 });
+  vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 600));
+  document.body.appendChild(viewport);
+
+  const onTap = vi.fn();
+  const session = new ReaderSession(archive);
+  const playedSources: string[] = [];
+
+  try {
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), onTap);
+    expect(outboundRequests).toEqual([]);
+
+    const frame = viewport.querySelector('iframe');
+    expect(String(frame?.sandbox)).toBe('allow-same-origin');
+    const chapterDoc = frame?.contentDocument;
+    expect(chapterDoc).toBeTruthy();
+
+    const chapterDirectives = parseCspDirectives(
+      chapterDoc
+        ?.querySelector('meta[http-equiv="Content-Security-Policy"]')
+        ?.getAttribute('content') ?? '',
+    );
+    const effectiveMediaSources = intersectCspFetchDirective(
+      parentDirectives,
+      chapterDirectives,
+      'media-src',
+    );
+    expect(effectiveMediaSources).toEqual(["'self'", 'data:', 'blob:']);
+
+    const MediaElementProto = (
+      frame?.contentWindow as unknown as { HTMLMediaElement?: typeof HTMLMediaElement } | null
+    )?.HTMLMediaElement?.prototype;
+    expect(MediaElementProto).toBeTruthy();
+    vi.spyOn(MediaElementProto!, 'play').mockImplementation(async function (
+      this: HTMLMediaElement,
+    ) {
+      const candidate =
+        this.getAttribute('src') ?? this.querySelector('source')?.getAttribute('src') ?? '';
+      if (
+        !candidate ||
+        !isUrlAllowedByEffectiveSources(candidate, effectiveMediaSources, window.location.origin)
+      ) {
+        throw new DOMException(
+          'Failed to load because no supported source was found.',
+          'NotSupportedError',
+        );
+      }
+      playedSources.push(candidate);
+    });
+
+    const packagedAudio = chapterDoc!.querySelector<HTMLAudioElement>('#packaged-audio')!;
+    const packagedSourceAudio =
+      chapterDoc!.querySelector<HTMLAudioElement>('#packaged-source-audio')!;
+    const packagedAudioSource =
+      chapterDoc!.querySelector<HTMLSourceElement>('#packaged-audio-source')!;
+    const inlineDataAudio = chapterDoc!.querySelector<HTMLAudioElement>('#inline-data-audio')!;
+    const packagedVideo = chapterDoc!.querySelector<HTMLVideoElement>('#packaged-video')!;
+    const inlineDataVideo = chapterDoc!.querySelector<HTMLVideoElement>('#inline-data-video')!;
+
+    expect(packagedAudio.getAttribute('src')).toMatch(/^blob:/);
+    expect(packagedAudioSource.getAttribute('src')).toBe(packagedAudio.getAttribute('src'));
+    expect(inlineDataAudio.getAttribute('src')).toBe(SAMPLE_WAV_DATA_URL);
+    expect(packagedVideo.getAttribute('src')).toMatch(/^blob:/);
+    expect(packagedVideo.getAttribute('poster')).toMatch(/^blob:/);
+    expect(inlineDataVideo.getAttribute('src')).toBe(SAMPLE_MP4_DATA_URL);
+
+    // Hostile remote, cross-origin blob, and playlist data media sources are stripped.
+    expect(chapterDoc!.querySelector('#remote-audio-source')?.getAttribute('src')).toBeNull();
+    expect(chapterDoc!.querySelector('#remote-audio')?.getAttribute('src')).toBeNull();
+    expect(chapterDoc!.querySelector('#remote-video')?.getAttribute('src')).toBeNull();
+    expect(chapterDoc!.querySelector('#remote-video')?.getAttribute('poster')).toBeNull();
+    expect(chapterDoc!.querySelector('#remote-track')?.getAttribute('src')).toBeNull();
+    expect(chapterDoc!.querySelector('#foreign-blob-audio')?.getAttribute('src')).toBeNull();
+    expect(chapterDoc!.querySelector('#playlist-data-audio')?.getAttribute('src')).toBeNull();
+
+    // Verify packaged blob: and data: audio/video elements play under the effective media CSP.
+    await expect(packagedAudio.play()).resolves.toBeUndefined();
+    await expect(packagedSourceAudio.play()).resolves.toBeUndefined();
+    await expect(inlineDataAudio.play()).resolves.toBeUndefined();
+    await expect(packagedVideo.play()).resolves.toBeUndefined();
+    await expect(inlineDataVideo.play()).resolves.toBeUndefined();
+    expect(playedSources).toHaveLength(5);
+
+    const remoteAudio = chapterDoc!.querySelector<HTMLAudioElement>('#remote-audio')!;
+    await expect(remoteAudio.play()).rejects.toMatchObject({ name: 'NotSupportedError' });
+
+    // Clicking packaged media controls must not turn the reader page.
+    vi.spyOn(frame!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 600));
+    packagedAudio.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 40 }));
+    packagedVideo.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 360 }));
+    expect(onTap).not.toHaveBeenCalled();
+
+    // Verify base64 replacement mode (data:audio/x-wav;base64,... and data:video/mp4;base64,...) also survives post-render sanitization.
+    const base64Book = ePub(archive.slice(0), { replacements: 'base64' });
+    registerEpubSpineSanitizer(
+      base64Book as unknown as Parameters<typeof registerEpubSpineSanitizer>[0],
+    );
+    try {
+      await base64Book.opened;
+      await (base64Book as unknown as { replacements: () => Promise<unknown> }).replacements();
+      const renderedBase64 = await base64Book.spine.get(0).render(base64Book.load.bind(base64Book));
+      const base64Doc = new DOMParser().parseFromString(renderedBase64, 'text/html');
+      await sanitizeEpubDocument(base64Doc);
+      const base64AudioSrc = base64Doc.querySelector('#packaged-audio')?.getAttribute('src') ?? '';
+      const base64VideoSrc = base64Doc.querySelector('#packaged-video')?.getAttribute('src') ?? '';
+      expect(base64AudioSrc).toMatch(/^data:audio\/(?:x-)?wav;base64,/);
+      expect(base64VideoSrc).toMatch(/^data:video\/mp4;base64,/);
+      expect(
+        isUrlAllowedByEffectiveSources(
+          base64AudioSrc,
+          effectiveMediaSources,
+          window.location.origin,
+        ),
+      ).toBe(true);
+      expect(
+        isUrlAllowedByEffectiveSources(
+          base64VideoSrc,
+          effectiveMediaSources,
+          window.location.origin,
+        ),
+      ).toBe(true);
+    } finally {
+      base64Book.destroy();
+    }
+
+    session.destroy();
+    for (const url of tracker.createdUrls) {
+      expect(tracker.revokedUrls).toContain(url);
+    }
+    expect(outboundRequests).toEqual([]);
+  } finally {
+    session.destroy();
     viewport.remove();
     tracker.restore();
   }
