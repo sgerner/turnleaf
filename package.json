@@ -59,7 +59,7 @@
     "@skeletonlabs/skeleton": "^5.0.6",
     "@sveltejs/vite-plugin-svelte": "^7.3.2",
     "@tailwindcss/vite": "^4.3.5",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "eslint": "^10.15.0",
     "eslint-plugin-svelte": "^3.24.1",
     "globals": "^17.14.0",
