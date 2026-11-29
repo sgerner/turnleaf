@@ -14,6 +14,7 @@ import {
   fetchProxyTarget,
   validateProxyTarget,
 } from './scripts/dev-proxy.ts';
+import { epubjsBundleStubs } from './scripts/epubjs-bundle-stubs.ts';
 
 const packageJson = JSON.parse(
   readFileSync(new URL('./package.json', import.meta.url), 'utf8'),
@@ -69,7 +70,7 @@ function kavitaDevProxy(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [tailwindcss(), svelte(), kavitaDevProxy()],
+  plugins: [tailwindcss(), svelte(), kavitaDevProxy(), epubjsBundleStubs()],
   ...(process.env.VITEST ? { resolve: { conditions: ['browser'] } } : {}),
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),
