@@ -3,41 +3,78 @@
   import { fade, fly } from 'svelte/transition';
   import { trapModalKeydown } from '../a11y/modal-focus';
 
+  type DialogWidth = 'sm' | 'md' | 'lg';
+  type DialogVariant = 'center' | 'reader-sheet';
+
+  const WIDTH_CLASSES: Record<DialogWidth, string> = {
+    sm: 'max-w-sm',
+    md: 'max-w-md',
+    lg: 'max-w-[30rem]',
+  };
+
   let {
+    id,
     labelledBy,
+    ariaDescribedBy,
+    width,
+    variant = 'center',
     onClose,
+    onBodyScroll,
     dialogElement = $bindable<HTMLElement | null>(null),
+    bodyElement = $bindable<HTMLElement | null>(null),
     header,
     children,
   }: {
+    id?: string | undefined;
     labelledBy: string;
+    ariaDescribedBy?: string | undefined;
+    width?: DialogWidth | undefined;
+    variant?: DialogVariant | undefined;
     onClose: () => void;
+    onBodyScroll?:
+      ((event: UIEvent & { currentTarget: EventTarget & HTMLDivElement }) => void) | undefined;
     dialogElement?: HTMLElement | null;
+    bodyElement?: HTMLElement | null;
     header: Snippet;
     children: Snippet;
   } = $props();
+
+  const isReaderSheet = $derived(variant === 'reader-sheet');
+  const resolvedWidth = $derived(width ?? (isReaderSheet ? 'lg' : 'md'));
 </script>
 
 <div
-  class="dialog-backdrop fixed inset-0 z-50 grid place-items-center bg-black/55 p-4"
+  class={isReaderSheet
+    ? 'dialog-backdrop dialog-backdrop-reader-sheet'
+    : 'dialog-backdrop fixed inset-0 z-50 grid place-items-center bg-black/55 p-4'}
   role="presentation"
-  transition:fade
+  transition:fade={{ duration: isReaderSheet ? 120 : 150 }}
   onclick={(event) => event.target === event.currentTarget && onClose()}
 >
   <div
+    {id}
     bind:this={dialogElement}
-    class="dialog-card card preset-filled-surface-50-950 relative flex w-full max-w-md flex-col overflow-hidden"
+    class="dialog-card card preset-filled-surface-50-950 relative flex w-full {WIDTH_CLASSES[
+      resolvedWidth
+    ]} flex-col overflow-hidden {isReaderSheet ? 'dialog-card-reader-sheet' : 'shadow-2xl'}"
     role="dialog"
     aria-modal="true"
     aria-labelledby={labelledBy}
+    aria-describedby={ariaDescribedBy}
     tabindex="-1"
     onkeydown={(event) => trapModalKeydown(event, event.currentTarget, onClose)}
-    transition:fly={{ y: 16, duration: 150 }}
+    transition:fly={{ y: isReaderSheet ? 12 : 16, duration: 150 }}
   >
-    <div class="dialog-header shrink-0 px-6 pb-3 pt-6">
+    <div class="dialog-header shrink-0 {isReaderSheet ? 'px-5 pb-3 pt-5' : 'px-6 pb-3 pt-6'}">
       {@render header()}
     </div>
-    <div class="dialog-body flex-1 min-h-0 overflow-y-auto px-6 pb-6">
+    <div
+      bind:this={bodyElement}
+      class="dialog-body flex-1 min-h-0 overflow-y-auto overflow-x-hidden {isReaderSheet
+        ? 'px-5 pb-5'
+        : 'px-6 pb-6'}"
+      onscroll={onBodyScroll}
+    >
       {@render children()}
     </div>
   </div>
@@ -49,27 +86,120 @@
     max-height: 88dvh;
   }
 
+  .dialog-backdrop-reader-sheet {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
+    padding-top: max(16px, env(safe-area-inset-top, 0px));
+    padding-inline: 16px;
+    padding-bottom: max(56px, calc(env(safe-area-inset-bottom, 0px) + 44px));
+    background: hsl(0 0% 0% / 0.24);
+    pointer-events: auto;
+  }
+
+  .dialog-card-reader-sheet {
+    max-height: min(82vh, 100%);
+    max-height: min(82dvh, 100%);
+  }
+
+  .dialog-card-reader-sheet :global(button:not([data-toc-index])),
+  .dialog-card-reader-sheet :global(input),
+  .dialog-card-reader-sheet :global(select) {
+    min-height: 2.75rem;
+  }
+
+  .dialog-card-reader-sheet :global(button[data-toc-index]) {
+    height: 100%;
+    min-height: 44px;
+    padding-block: 0;
+  }
+
+  .dialog-card-reader-sheet :global(input[type='range']) {
+    touch-action: pan-x;
+  }
+
   .dialog-body {
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
     scroll-padding-block: 8px;
   }
 
-  @media (max-height: 24rem) {
+  .dialog-body :global(.btn:not(.w-11):not([data-toc-index])) {
+    max-width: 100%;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.25;
+  }
+
+  .dialog-body :global(.btn.justify-start) {
+    text-align: left;
+  }
+
+  .dialog-body :global(.btn > svg) {
+    flex-shrink: 0;
+  }
+
+  @media (max-width: 25rem) {
     .dialog-backdrop {
-      padding: 0.25rem 0.5rem;
+      padding-inline: 12px;
     }
 
-    .dialog-card {
+    .dialog-backdrop-reader-sheet {
+      padding-top: max(12px, env(safe-area-inset-top, 0px));
+      padding-bottom: max(48px, calc(env(safe-area-inset-bottom, 0px) + 36px));
+    }
+
+    .dialog-header {
+      padding: 16px 16px 10px;
+    }
+
+    .dialog-body {
+      padding: 0 16px 16px;
+    }
+  }
+
+  @media (max-height: 30rem) {
+    .dialog-backdrop,
+    .dialog-backdrop-reader-sheet {
+      padding: 6px 12px;
+    }
+
+    .dialog-card,
+    .dialog-card-reader-sheet {
       max-height: 100%;
     }
 
     .dialog-header {
-      padding: 0.375rem 0.75rem;
+      padding: 8px 16px;
     }
 
     .dialog-body {
-      padding: 0 0.75rem 0.75rem;
+      padding: 0 16px 12px;
+    }
+  }
+
+  @media (max-height: 24rem) {
+    .dialog-backdrop,
+    .dialog-backdrop-reader-sheet {
+      padding: 4px 8px;
+    }
+
+    .dialog-card,
+    .dialog-card-reader-sheet {
+      max-height: 100%;
+    }
+
+    .dialog-header {
+      padding: 6px 12px;
+    }
+
+    .dialog-body {
+      padding: 0 12px 12px;
     }
   }
 </style>

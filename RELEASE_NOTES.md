@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: unify library modals and reader panels on DialogShell
 - chore(release): v0.4.0
 
 ## 0.4.0

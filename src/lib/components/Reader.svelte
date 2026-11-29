@@ -64,6 +64,7 @@
     indexToc,
     sectionLabelForHref,
   } from '../reader/toc';
+  import DialogShell from './DialogShell.svelte';
   import { calculateVirtualWindow, type VirtualWindow } from './library-virtualization';
   import { t } from '../i18n/index.svelte';
 
@@ -1703,68 +1704,54 @@
         </div>
       </header>
 
-      {#if settingsVisible || tocVisible || bookmarksVisible || annotationsVisible || searchVisible}
-        <button
-          class="reader-panel-backdrop"
-          type="button"
-          tabindex="-1"
-          aria-label={t('reader.closePanelAriaLabel')}
-          onclick={() =>
-            settingsVisible
-              ? closeSettings()
-              : tocVisible
-                ? closeToc()
-                : bookmarksVisible
-                  ? closeBookmarks()
-                  : annotationsVisible
-                    ? closeAnnotations()
-                    : closeSearch()}
-        ></button>
-      {/if}
-
       {#snippet readerPanelHeader(
         titleId: string,
         heading: string,
         closeLabel: string,
         onClose: () => void,
       )}
-        <button
-          class="btn btn-sm preset-tonal-surface absolute right-3 top-3 h-11 w-11 p-0"
-          type="button"
-          onclick={onClose}
-          aria-label={closeLabel}
-          title={t('common.close')}
-        >
-          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
-            <path
-              fill="currentColor"
-              d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
-            />
-          </svg>
-        </button>
-        <h2 id={titleId} class="font-serif text-xl">{heading}</h2>
+        <div class="flex items-start justify-between gap-3">
+          <h2
+            id={titleId}
+            class="min-w-0 flex-1 [overflow-wrap:anywhere] font-serif text-xl leading-snug"
+          >
+            {heading}
+          </h2>
+          <button
+            class="btn btn-sm preset-tonal-surface h-11 w-11 shrink-0 p-0"
+            type="button"
+            onclick={onClose}
+            aria-label={closeLabel}
+            title={t('common.close')}
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
+              <path
+                fill="currentColor"
+                d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+              />
+            </svg>
+          </button>
+        </div>
       {/snippet}
 
       {#if settingsVisible}
-        <div
-          bind:this={settingsPanel}
-          class="reader-settings card preset-filled-surface-50-950 relative"
+        <DialogShell
           id="reader-appearance"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="reader-appearance-title"
-          tabindex="-1"
-          onkeydown={(event) => trapModalKeydown(event, settingsPanel!, closeSettings)}
-          transition:fly={{ y: 12, duration: 150 }}
+          variant="reader-sheet"
+          bind:dialogElement={settingsPanel}
+          labelledBy="reader-appearance-title"
+          onClose={closeSettings}
         >
-          {@render readerPanelHeader(
-            'reader-appearance-title',
-            t('reader.appearance.title'),
-            t('reader.appearance.closeAriaLabel'),
-            closeSettings,
-          )}
+          {#snippet header()}
+            {@render readerPanelHeader(
+              'reader-appearance-title',
+              t('reader.appearance.title'),
+              t('reader.appearance.closeAriaLabel'),
+              closeSettings,
+            )}
+          {/snippet}
           <div
-            class="mt-4 grid grid-cols-2 gap-2"
+            class="mt-1 grid grid-cols-2 gap-2"
             role="group"
             aria-label={t('reader.appearance.colorModeAriaLabel')}
           >
@@ -1905,7 +1892,7 @@
           </label>
           <label class="mt-4 flex min-h-12 items-center gap-3">
             <input
-              class="checkbox"
+              class="checkbox shrink-0"
               type="checkbox"
               checked={appearance.publisherStyles}
               onchange={(event) =>
@@ -1915,7 +1902,7 @@
           </label>
           <label class="mt-4 flex min-h-12 items-center gap-3">
             <input
-              class="checkbox"
+              class="checkbox shrink-0"
               type="checkbox"
               checked={appearance.hyphenation}
               onchange={(event) => updateAppearance({ hyphenation: event.currentTarget.checked })}
@@ -1924,7 +1911,7 @@
           </label>
           <label class="mt-4 flex min-h-12 items-center gap-3">
             <input
-              class="checkbox"
+              class="checkbox shrink-0"
               type="checkbox"
               checked={appearance.progressBar}
               onchange={(event) => updateAppearance({ progressBar: event.currentTarget.checked })}
@@ -1933,7 +1920,7 @@
           </label>
           <label class="mt-4 flex min-h-12 items-center gap-3">
             <input
-              class="checkbox"
+              class="checkbox shrink-0"
               type="checkbox"
               checked={appearance.keepAwake}
               onchange={(event) => updateAppearance({ keepAwake: event.currentTarget.checked })}
@@ -1943,7 +1930,7 @@
           {#if androidReader}
             <label class="mt-4 flex min-h-12 items-center gap-3">
               <input
-                class="checkbox"
+                class="checkbox shrink-0"
                 type="checkbox"
                 checked={appearance.volumeButtons}
                 onchange={(event) =>
@@ -1952,137 +1939,129 @@
               {t('reader.appearance.volumeButtons')}
             </label>
           {/if}
-        </div>
+        </DialogShell>
       {/if}
 
-      {#if tocVisible}
-        <div
-          bind:this={tocPanel}
-          class="reader-settings card preset-filled-surface-50-950 relative"
-          id="reader-contents"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="reader-contents-title"
-          tabindex="-1"
-          onkeydown={(event) => trapModalKeydown(event, tocPanel!, closeToc)}
-          transition:fly={{ y: 12, duration: 150 }}
-        >
-          {@render readerPanelHeader(
-            'reader-contents-title',
-            t('reader.toc.title'),
-            t('reader.toc.closeAriaLabel'),
-            closeToc,
-          )}
-          {#snippet contentsList(items: TocItem[])}
-            <ul class="mt-2 grid list-none gap-1 p-0">
-              {#each items as item, index (`${item.href}-${index}`)}
-                {@const itemSectionHref = canonicalSectionHref(item.href)}
-                {@const isCurrent =
-                  activeSectionHref !== '' && itemSectionHref === activeSectionHref}
-                <li>
-                  <button
-                    class="btn w-full justify-start text-left {isCurrent
-                      ? 'preset-filled-primary-700-300'
-                      : ''}"
-                    aria-current={isCurrent ? 'location' : undefined}
-                    type="button"
-                    onclick={() => {
-                      void session?.display(item.href);
-                      closeToc();
-                    }}
-                  >
-                    {item.label}
-                  </button>
-                  {#if item.children.length > 0}
-                    <div class="ml-4 border-l border-surface-300/50 pl-2">
-                      {@render contentsList(item.children)}
-                    </div>
-                  {/if}
-                </li>
-              {/each}
-            </ul>
-          {/snippet}
-          <div
-            bind:this={tocScrollContainer}
-            class="mt-3 max-h-[55dvh] overflow-auto"
-            onscroll={scheduleTocVirtualWindow}
-          >
-            {#if toc.length > 0}
-              {#if tocVirtualized}
-                <ul
-                  class="relative mt-2 list-none p-0"
-                  style:height={`${tocVirtualWindow.totalHeight}px`}
-                  onfocusin={handleTocFocusIn}
-                  onfocusout={scheduleTocVirtualWindow}
-                >
-                  {#each renderedTocIndices as rowIndex (rowIndex)}
-                    {@const row = tocRows[rowIndex]!}
-                    {@const isCurrent =
-                      activeSectionHref !== '' && row.sectionHref === activeSectionHref}
-                    <li
-                      class="absolute inset-x-0 flex items-center"
-                      style:top={`${row.index * TOC_ROW_HEIGHT_PX}px`}
-                      style:height={`${TOC_ROW_HEIGHT_PX}px`}
-                      aria-setsize={tocRows.length}
-                      aria-posinset={row.index + 1}
-                    >
-                      <div
-                        class="min-w-0 flex-1 {row.depth > 0
-                          ? 'border-l border-surface-300/50 pl-2'
-                          : ''}"
-                        style:margin-left={row.depth > 0 ? `${row.depth}rem` : undefined}
-                      >
-                        <button
-                          class="btn w-full justify-start text-left {isCurrent
-                            ? 'preset-filled-primary-700-300'
-                            : ''}"
-                          aria-current={isCurrent ? 'location' : undefined}
-                          data-toc-index={row.index}
-                          type="button"
-                          onkeydown={(event) => void continueTocTabbing(event, row.index)}
-                          onclick={() => {
-                            void session?.display(row.href);
-                            closeToc();
-                          }}
-                        >
-                          <span class="truncate">{row.label}</span>
-                        </button>
-                      </div>
-                    </li>
-                  {/each}
-                </ul>
-              {:else}
-                {@render contentsList(toc)}
+      {#snippet contentsList(items: TocItem[])}
+        <ul class="mt-1 grid grid-cols-1 list-none gap-1 p-0">
+          {#each items as item, index (`${item.href}-${index}`)}
+            {@const itemSectionHref = canonicalSectionHref(item.href)}
+            {@const isCurrent = activeSectionHref !== '' && itemSectionHref === activeSectionHref}
+            <li>
+              <button
+                class="btn w-full justify-start text-left {isCurrent
+                  ? 'preset-filled-primary-700-300'
+                  : ''}"
+                aria-current={isCurrent ? 'location' : undefined}
+                type="button"
+                onclick={() => {
+                  void session?.display(item.href);
+                  closeToc();
+                }}
+              >
+                {item.label}
+              </button>
+              {#if item.children.length > 0}
+                <div class="ml-4 border-l border-surface-300/50 pl-2">
+                  {@render contentsList(item.children)}
+                </div>
               {/if}
+            </li>
+          {/each}
+        </ul>
+      {/snippet}
+
+      {#if tocVisible}
+        <DialogShell
+          id="reader-contents"
+          variant="reader-sheet"
+          bind:dialogElement={tocPanel}
+          bind:bodyElement={tocScrollContainer}
+          labelledBy="reader-contents-title"
+          onClose={closeToc}
+          onBodyScroll={scheduleTocVirtualWindow}
+        >
+          {#snippet header()}
+            {@render readerPanelHeader(
+              'reader-contents-title',
+              t('reader.toc.title'),
+              t('reader.toc.closeAriaLabel'),
+              closeToc,
+            )}
+          {/snippet}
+          {#if toc.length > 0}
+            {#if tocVirtualized}
+              <ul
+                class="relative m-0 list-none p-0"
+                style:height={`${tocVirtualWindow.totalHeight}px`}
+                onfocusin={handleTocFocusIn}
+                onfocusout={scheduleTocVirtualWindow}
+              >
+                {#each renderedTocIndices as rowIndex (rowIndex)}
+                  {@const row = tocRows[rowIndex]!}
+                  {@const isCurrent =
+                    activeSectionHref !== '' && row.sectionHref === activeSectionHref}
+                  <li
+                    class="absolute inset-x-0 flex items-center"
+                    style:top={`${row.index * TOC_ROW_HEIGHT_PX}px`}
+                    style:height={`${TOC_ROW_HEIGHT_PX}px`}
+                    aria-setsize={tocRows.length}
+                    aria-posinset={row.index + 1}
+                  >
+                    <div
+                      class="h-full min-w-0 flex-1 {row.depth > 0
+                        ? 'border-l border-surface-300/50 pl-2'
+                        : ''}"
+                      style:margin-left={row.depth > 0 ? `${row.depth}rem` : undefined}
+                    >
+                      <button
+                        class="btn w-full justify-start text-left {isCurrent
+                          ? 'preset-filled-primary-700-300'
+                          : ''}"
+                        aria-current={isCurrent ? 'location' : undefined}
+                        data-toc-index={row.index}
+                        type="button"
+                        onkeydown={(event) => void continueTocTabbing(event, row.index)}
+                        onclick={() => {
+                          void session?.display(row.href);
+                          closeToc();
+                        }}
+                      >
+                        <span class="truncate">{row.label}</span>
+                      </button>
+                    </div>
+                  </li>
+                {/each}
+              </ul>
             {:else}
-              <p class="py-3 text-sm text-surface-700-300">
-                {t('reader.toc.empty')}
-              </p>
+              {@render contentsList(toc)}
             {/if}
-          </div>
-        </div>
+          {:else}
+            <p class="py-3 text-sm text-surface-700-300">
+              {t('reader.toc.empty')}
+            </p>
+          {/if}
+        </DialogShell>
       {/if}
 
       {#if searchVisible}
-        <div
-          bind:this={searchPanel}
-          class="reader-settings card preset-filled-surface-50-950 relative max-h-[75dvh] overflow-auto"
+        <DialogShell
           id="reader-search"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="reader-search-title"
-          tabindex="-1"
-          onkeydown={(event) => trapModalKeydown(event, searchPanel!, closeSearch)}
-          transition:fly={{ y: 12, duration: 150 }}
+          variant="reader-sheet"
+          bind:dialogElement={searchPanel}
+          labelledBy="reader-search-title"
+          onClose={closeSearch}
         >
-          {@render readerPanelHeader(
-            'reader-search-title',
-            t('reader.search.title'),
-            t('reader.search.closeAriaLabel'),
-            closeSearch,
-          )}
+          {#snippet header()}
+            {@render readerPanelHeader(
+              'reader-search-title',
+              t('reader.search.title'),
+              t('reader.search.closeAriaLabel'),
+              closeSearch,
+            )}
+          {/snippet}
           <form
-            class="mt-4 flex gap-2"
+            class="mt-1 flex flex-wrap gap-2"
             onsubmit={(event) => {
               event.preventDefault();
               void runSearch();
@@ -2091,7 +2070,7 @@
             <label class="sr-only" for="reader-search-query">{t('reader.search.title')}</label>
             <input
               id="reader-search-query"
-              class="input min-w-0 flex-1"
+              class="input min-w-[10rem] flex-1"
               type="search"
               bind:value={searchQuery}
               placeholder={t('reader.search.placeholder')}
@@ -2117,7 +2096,10 @@
             {/if}
           </p>
           {#if searchResults.length > 0}
-            <ol class="mt-4 grid gap-2" aria-label={t('reader.search.resultsAriaLabel')}>
+            <ol
+              class="mt-4 grid grid-cols-1 gap-2"
+              aria-label={t('reader.search.resultsAriaLabel')}
+            >
               {#each searchResults as result, index (result.cfi)}
                 <li>
                   <button
@@ -2137,28 +2119,26 @@
               {/each}
             </ol>
           {/if}
-        </div>
+        </DialogShell>
       {/if}
 
       {#if bookmarksVisible}
-        <div
-          bind:this={bookmarksPanel}
-          class="reader-settings card preset-filled-surface-50-950 relative max-h-[75dvh] overflow-auto"
+        <DialogShell
           id="reader-bookmarks"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="reader-bookmarks-title"
-          tabindex="-1"
-          onkeydown={(event) => trapModalKeydown(event, bookmarksPanel!, closeBookmarks)}
-          transition:fly={{ y: 12, duration: 150 }}
+          variant="reader-sheet"
+          bind:dialogElement={bookmarksPanel}
+          labelledBy="reader-bookmarks-title"
+          onClose={closeBookmarks}
         >
-          {@render readerPanelHeader(
-            'reader-bookmarks-title',
-            t('reader.bookmarks.title'),
-            t('reader.bookmarks.closeAriaLabel'),
-            closeBookmarks,
-          )}
-          <p class="mt-2 text-sm text-surface-700-300">
+          {#snippet header()}
+            {@render readerPanelHeader(
+              'reader-bookmarks-title',
+              t('reader.bookmarks.title'),
+              t('reader.bookmarks.closeAriaLabel'),
+              closeBookmarks,
+            )}
+          {/snippet}
+          <p class="text-sm text-surface-700-300">
             {t('reader.bookmarks.description')}
           </p>
           {#if location}
@@ -2187,19 +2167,19 @@
             {#if bookmarks.length === 0}
               <p class="mt-2 text-sm text-surface-700-300">{t('reader.bookmarks.empty')}</p>
             {:else}
-              <ul class="mt-2 grid list-none gap-2 p-0">
+              <ul class="mt-2 grid grid-cols-1 list-none gap-2 p-0">
                 {#each bookmarks as bookmark (bookmark.id)}
                   <li class="rounded-lg preset-tonal-surface p-2">
                     {#if editingBookmarkId === bookmark.id}
                       <form
-                        class="flex gap-2"
+                        class="flex flex-wrap gap-2"
                         onsubmit={(event) => {
                           event.preventDefault();
                           saveBookmarkName(bookmark);
                         }}
                       >
                         <input
-                          class="input min-w-0 flex-1"
+                          class="input min-w-[8rem] flex-1"
                           aria-label={t('reader.bookmarks.nameAriaLabel')}
                           data-reader-focus="bookmark-editor"
                           data-reader-focus-id={bookmark.id}
@@ -2210,9 +2190,9 @@
                         </button>
                       </form>
                     {:else}
-                      <div class="flex items-center gap-2">
+                      <div class="flex flex-wrap items-center justify-end gap-2">
                         <button
-                          class="min-w-0 flex-1 truncate text-left text-sm font-medium"
+                          class="min-w-[8rem] flex-1 line-clamp-2 [overflow-wrap:anywhere] text-left text-sm font-medium"
                           type="button"
                           data-reader-focus="bookmark-location"
                           data-reader-focus-id={bookmark.id}
@@ -2221,7 +2201,7 @@
                           {bookmark.label}
                         </button>
                         <button
-                          class="btn btn-sm preset-tonal-surface h-11 w-11 p-0"
+                          class="btn btn-sm preset-tonal-surface h-11 w-11 shrink-0 p-0"
                           type="button"
                           aria-label={t('reader.bookmarks.renameAriaLabel', {
                             label: bookmark.label,
@@ -2233,7 +2213,7 @@
                           <span aria-hidden="true">✎</span>
                         </button>
                         <button
-                          class="btn btn-sm preset-tonal-error h-11 w-11 p-0"
+                          class="btn btn-sm preset-tonal-error h-11 w-11 shrink-0 p-0"
                           type="button"
                           aria-label={t('reader.bookmarks.deleteAriaLabel', {
                             label: bookmark.label,
@@ -2262,7 +2242,7 @@
             {#if locationHistory.length === 0}
               <p class="mt-2 text-sm text-surface-700-300">{t('reader.bookmarks.recentEmpty')}</p>
             {:else}
-              <ul class="mt-2 grid list-none gap-1 p-0">
+              <ul class="mt-2 grid grid-cols-1 list-none gap-1 p-0">
                 {#each locationHistory as entry (entry.id + entry.savedAt)}
                   <li>
                     <button
@@ -2277,28 +2257,26 @@
               </ul>
             {/if}
           </section>
-        </div>
+        </DialogShell>
       {/if}
 
       {#if annotationsVisible}
-        <div
-          bind:this={annotationsPanel}
-          class="reader-settings card preset-filled-surface-50-950 relative max-h-[75dvh] overflow-auto"
+        <DialogShell
           id="reader-annotations"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="reader-annotations-title"
-          tabindex="-1"
-          onkeydown={(event) => trapModalKeydown(event, annotationsPanel!, closeAnnotations)}
-          transition:fly={{ y: 12, duration: 150 }}
+          variant="reader-sheet"
+          bind:dialogElement={annotationsPanel}
+          labelledBy="reader-annotations-title"
+          onClose={closeAnnotations}
         >
-          {@render readerPanelHeader(
-            'reader-annotations-title',
-            t('reader.annotations.title'),
-            t('reader.annotations.closeAriaLabel'),
-            closeAnnotations,
-          )}
-          <p class="mt-2 text-sm text-surface-700-300">
+          {#snippet header()}
+            {@render readerPanelHeader(
+              'reader-annotations-title',
+              t('reader.annotations.title'),
+              t('reader.annotations.closeAriaLabel'),
+              closeAnnotations,
+            )}
+          {/snippet}
+          <p class="text-sm text-surface-700-300">
             {t('reader.annotations.description')}
           </p>
           {#if annotationLimitMessage}
@@ -2320,7 +2298,7 @@
                 <span class="label-text">{t('reader.annotations.noteOptional')}</span>
                 <textarea class="textarea min-h-20" bind:value={annotationDraft}></textarea>
               </label>
-              <div class="mt-3 flex gap-2">
+              <div class="mt-3 flex flex-wrap gap-2">
                 <button class="btn preset-filled-primary-700-300 flex-1" type="submit">
                   {t('reader.annotations.saveHighlight')}
                 </button>
@@ -2373,7 +2351,7 @@
                 <span class="label-text">{t('reader.annotations.noteOptional')}</span>
                 <textarea class="textarea min-h-20" bind:value={annotationDraft}></textarea>
               </label>
-              <div class="mt-3 flex gap-2">
+              <div class="mt-3 flex flex-wrap gap-2">
                 <button class="btn preset-filled-primary-700-300 flex-1" type="submit">
                   {t('reader.annotations.saveHighlight')}
                 </button>
@@ -2417,11 +2395,11 @@
           {#if annotations.length === 0}
             <p class="mt-2 text-sm text-surface-700-300">{t('reader.annotations.empty')}</p>
           {:else}
-            <div class="mt-2 grid gap-2">
+            <div class="mt-2 grid grid-cols-1 gap-2">
               {#each annotations as annotation (annotation.id)}
                 <article class="rounded-lg preset-tonal-surface p-3">
                   <button
-                    class="w-full text-left text-sm italic"
+                    class="w-full text-left text-sm italic [overflow-wrap:anywhere]"
                     type="button"
                     onclick={() => {
                       void session?.displayCfi(annotation.cfi);
@@ -2432,7 +2410,7 @@
                   </button>
                   {#if editingAnnotationId === annotation.id}
                     <form
-                      class="mt-2 grid gap-2"
+                      class="mt-2 grid grid-cols-1 gap-2"
                       onsubmit={(event) => {
                         event.preventDefault();
                         editAnnotation(annotation);
@@ -2449,7 +2427,7 @@
                             annotationDrafts.set(annotation.id, event.currentTarget.value)}
                         ></textarea>
                       </label>
-                      <div class="flex gap-2">
+                      <div class="flex flex-wrap gap-2">
                         <button class="btn btn-sm preset-filled-primary-700-300" type="submit">
                           {t('common.save')}
                         </button>
@@ -2464,9 +2442,11 @@
                     </form>
                   {:else}
                     {#if annotation.note}
-                      <p class="mt-2 whitespace-pre-wrap text-sm">{annotation.note}</p>
+                      <p class="mt-2 whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">
+                        {annotation.note}
+                      </p>
                     {/if}
-                    <div class="mt-2 flex justify-end gap-2">
+                    <div class="mt-2 flex flex-wrap justify-end gap-2">
                       <button
                         class="btn btn-sm preset-tonal-surface"
                         type="button"
@@ -2495,7 +2475,7 @@
               {/each}
             </div>
           {/if}
-        </div>
+        </DialogShell>
       {/if}
     </div>
   {/if}
@@ -2750,19 +2730,8 @@
     z-index: 20;
   }
 
-  .reader-bar,
-  .reader-settings {
+  .reader-bar {
     pointer-events: auto;
-  }
-
-  .reader-settings :global(button),
-  .reader-settings :global(input),
-  .reader-settings :global(select) {
-    min-height: 2.75rem;
-  }
-
-  .reader-settings :global(input[type='range']) {
-    touch-action: pan-x;
   }
 
   .reader-bar {
@@ -2901,28 +2870,6 @@
     min-width: 3rem;
     min-height: 2.75rem;
     color: var(--reader-bar-text);
-  }
-
-  .reader-settings {
-    position: absolute;
-    left: 1rem;
-    right: 1rem;
-    bottom: max(4rem, calc(env(safe-area-inset-bottom) + 3rem));
-    margin-inline: auto;
-    max-width: 30rem;
-    max-height: min(75dvh, calc(100dvh - max(4rem, env(safe-area-inset-bottom) + 3rem) - 1rem));
-    overflow: auto;
-    padding: 1.25rem;
-    z-index: 1;
-  }
-
-  .reader-panel-backdrop {
-    position: absolute;
-    z-index: 0;
-    inset: 0;
-    border: 0;
-    background: hsl(0 0% 0% / 0.24);
-    pointer-events: auto;
   }
 
   .active-mode {

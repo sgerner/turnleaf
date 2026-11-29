@@ -38,10 +38,28 @@ describe('DialogShell', () => {
     host.remove();
   });
 
-  function mountShell(onClose = vi.fn()) {
+  function mountShell(
+    options: {
+      id?: string;
+      ariaDescribedBy?: string;
+      width?: 'sm' | 'md' | 'lg';
+      variant?: 'center' | 'reader-sheet';
+      onClose?: () => void;
+      onBodyScroll?: () => void;
+    } = {},
+  ) {
+    if (instance) {
+      void unmount(instance);
+      instance = null;
+      host.replaceChildren();
+    }
+
+    const onClose = options.onClose ?? vi.fn();
+    const onBodyScroll = options.onBodyScroll ?? vi.fn();
+
     const header = createRawSnippet(() => ({
       render: () => `
-        <div class="header-row">
+        <div class="header-row flex items-start justify-between gap-3">
           <h2 id="test-dialog-title">Settings</h2>
           <button type="button" data-testid="close-button">Close</button>
         </div>
@@ -51,6 +69,7 @@ describe('DialogShell', () => {
     const children = createRawSnippet(() => ({
       render: () => `
         <div class="body-controls">
+          <p id="test-dialog-desc">Dialog description</p>
           <button type="button" data-testid="first-body-control">Light</button>
           <input type="text" data-testid="middle-body-input" />
           <button type="button" data-testid="last-body-control">Clear diagnostics</button>
@@ -61,30 +80,51 @@ describe('DialogShell', () => {
     instance = mount(DialogShell, {
       target: host,
       props: {
+        id: options.id,
         labelledBy: 'test-dialog-title',
+        ariaDescribedBy: options.ariaDescribedBy,
+        width: options.width,
+        variant: options.variant,
         onClose,
+        onBodyScroll,
         header,
         children,
       },
     });
 
+    const backdrop = host.querySelector<HTMLElement>('[role="presentation"]')!;
     const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+    const headerContainer = dialog.querySelector<HTMLElement>('.dialog-header')!;
+    const bodyContainer = dialog.querySelector<HTMLElement>('.dialog-body')!;
     const closeButton = host.querySelector<HTMLButtonElement>('[data-testid="close-button"]')!;
     const firstBody = host.querySelector<HTMLButtonElement>('[data-testid="first-body-control"]')!;
     const lastBody = host.querySelector<HTMLButtonElement>('[data-testid="last-body-control"]')!;
 
-    return { onClose, dialog, closeButton, firstBody, lastBody };
+    return {
+      onClose,
+      onBodyScroll,
+      backdrop,
+      dialog,
+      headerContainer,
+      bodyContainer,
+      closeButton,
+      firstBody,
+      lastBody,
+    };
   }
 
   it('separates a non-sticky header from a scrollable body while preserving ARIA attributes and DOM order', () => {
-    const { dialog, closeButton, firstBody, lastBody } = mountShell();
+    const { dialog, headerContainer, bodyContainer, closeButton, firstBody, lastBody } =
+      mountShell();
 
     expect(dialog.getAttribute('aria-modal')).toBe('true');
     expect(dialog.getAttribute('aria-labelledby')).toBe('test-dialog-title');
+    expect(dialog.getAttribute('aria-describedby')).toBeNull();
+    expect(dialog.classList.contains('max-w-md')).toBe(true);
     expect(dialog.tabIndex).toBe(-1);
 
-    const headerContainer = dialog.children[0] as HTMLElement;
-    const bodyContainer = dialog.children[1] as HTMLElement;
+    expect(dialog.children[0]).toBe(headerContainer);
+    expect(dialog.children[1]).toBe(bodyContainer);
     expect(headerContainer.classList.contains('shrink-0')).toBe(true);
     expect(headerContainer.classList.contains('sticky')).toBe(false);
     expect(bodyContainer.classList.contains('flex-1')).toBe(true);
@@ -100,6 +140,64 @@ describe('DialogShell', () => {
 
     focusFirstElement(dialog);
     expect(document.activeElement).toBe(closeButton);
+  });
+
+  it('supports optional id, ariaDescribedBy, width presets, and body scroll callbacks', () => {
+    const smMount = mountShell({
+      id: 'sync-conflict-dialog',
+      ariaDescribedBy: 'test-dialog-desc',
+      width: 'sm',
+    });
+
+    expect(smMount.dialog.id).toBe('sync-conflict-dialog');
+    expect(smMount.dialog.getAttribute('aria-describedby')).toBe('test-dialog-desc');
+    expect(smMount.dialog.classList.contains('max-w-sm')).toBe(true);
+
+    smMount.bodyContainer.scrollTop = 120;
+    smMount.bodyContainer.dispatchEvent(new Event('scroll'));
+    expect(smMount.onBodyScroll).toHaveBeenCalledTimes(1);
+
+    const lgMount = mountShell({ width: 'lg' });
+    expect(lgMount.dialog.classList.contains('max-w-[30rem]')).toBe(true);
+  });
+
+  it('renders reader-sheet variant inside overlay bounds with pinned header and scrollable body', () => {
+    const {
+      onClose,
+      onBodyScroll,
+      backdrop,
+      dialog,
+      headerContainer,
+      bodyContainer,
+      closeButton,
+      lastBody,
+    } = mountShell({
+      id: 'reader-contents',
+      variant: 'reader-sheet',
+    });
+
+    expect(backdrop.classList.contains('dialog-backdrop-reader-sheet')).toBe(true);
+    expect(backdrop.classList.contains('fixed')).toBe(false);
+    expect(dialog.id).toBe('reader-contents');
+    expect(dialog.classList.contains('dialog-card-reader-sheet')).toBe(true);
+    expect(dialog.classList.contains('max-w-[30rem]')).toBe(true);
+    expect(headerContainer.classList.contains('shrink-0')).toBe(true);
+    expect(bodyContainer.classList.contains('overflow-y-auto')).toBe(true);
+
+    bodyContainer.dispatchEvent(new Event('scroll'));
+    expect(onBodyScroll).toHaveBeenCalledTimes(1);
+
+    lastBody.focus();
+    const forward = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    lastBody.dispatchEvent(forward);
+    expect(document.activeElement).toBe(closeButton);
+
+    backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it('wraps forward Tab and backward Shift+Tab between header and scrollable body controls', () => {
@@ -127,8 +225,7 @@ describe('DialogShell', () => {
   });
 
   it('dismisses on Escape and backdrop click without closing on dialog body clicks', () => {
-    const { onClose, dialog, firstBody } = mountShell();
-    const backdrop = host.querySelector<HTMLElement>('[role="presentation"]')!;
+    const { onClose, backdrop, dialog, firstBody } = mountShell();
 
     firstBody.click();
     dialog.click();

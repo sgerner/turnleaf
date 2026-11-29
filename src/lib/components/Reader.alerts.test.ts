@@ -554,11 +554,17 @@ describe('Reader alert modals and focus containment', () => {
       'This saved location is no longer available in the current EPUB.',
     );
 
-    // .reader-overlay and #reader-bookmarks stay mounted behind the z-40 alertdialog and become inert
+    // .reader-overlay and #reader-bookmarks (DialogShell reader-sheet) stay mounted behind the z-40 alertdialog and become inert
     const overlay = target.querySelector('.reader-overlay');
+    const bookmarksDialog = target.querySelector<HTMLElement>('#reader-bookmarks');
     expect(overlay).not.toBeNull();
     expect(isMarkedInert(overlay)).toBe(true);
-    expect(target.querySelector('#reader-bookmarks')).not.toBeNull();
+    expect(bookmarksDialog).not.toBeNull();
+    expect(overlay!.contains(bookmarksDialog)).toBe(true);
+    expect(bookmarksDialog!.classList.contains('dialog-card-reader-sheet')).toBe(true);
+    expect(bookmarksDialog!.querySelector(':scope > .dialog-header')).not.toBeNull();
+    expect(bookmarksDialog!.querySelector(':scope > .dialog-body')).not.toBeNull();
+    expect(bookmarksDialog!.closest('[inert]') ?? (overlay as HTMLElement).inert).toBeTruthy();
 
     const dismissBtn = Array.from(errorDialog!.querySelectorAll<HTMLButtonElement>('button')).find(
       (btn) => btn.textContent?.trim() === 'Dismiss',

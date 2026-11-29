@@ -82,13 +82,7 @@
     SUPPORTED_LOCALES,
     t,
   } from '../i18n/index.svelte';
-  import {
-    activeElement,
-    focusModal,
-    restoreFocus,
-    restoreModalFocus,
-    trapModalKeydown,
-  } from '../a11y/modal-focus';
+  import { activeElement, focusModal, restoreFocus, restoreModalFocus } from '../a11y/modal-focus';
 
   let {
     server,
@@ -2574,39 +2568,31 @@
 {/if}
 
 {#if actionMenuBook}
-  <div
-    class="fixed inset-0 z-40 grid place-items-center bg-black/45 p-4"
-    role="presentation"
-    transition:fade
-    onclick={(event) => event.target === event.currentTarget && closeMenu()}
+  {@const book = actionMenuBook}
+  <DialogShell
+    bind:dialogElement={actionMenuDialog}
+    labelledBy="book-actions-title"
+    ariaDescribedBy={book.remoteAvailable === false ? 'book-actions-removed-warning' : undefined}
+    onClose={closeMenu}
   >
-    <div
-      bind:this={actionMenuDialog}
-      class="card preset-filled-surface-50-950 w-full max-w-md overflow-hidden p-4 shadow-2xl"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="book-actions-title"
-      aria-describedby={actionMenuBook.remoteAvailable === false
-        ? 'book-actions-removed-warning'
-        : undefined}
-      tabindex="-1"
-      onkeydown={(event) => trapModalKeydown(event, actionMenuDialog!, closeMenu)}
-      transition:fly={{ y: 16, duration: 150 }}
-    >
-      <div class="flex items-start justify-between gap-4">
-        <div class="min-w-0">
+    {#snippet header()}
+      <div class="flex items-start justify-between gap-3">
+        <div class="min-w-0 flex-1">
           <p class="text-xs uppercase tracking-wider text-surface-700-300">
             {t('bookActions.eyebrow')}
           </p>
-          <h2 id="book-actions-title" class="mt-1 truncate font-serif text-2xl text-surface-950-50">
-            {actionMenuBook.title}
+          <h2
+            id="book-actions-title"
+            class="mt-1 line-clamp-2 [overflow-wrap:anywhere] font-serif text-2xl leading-tight text-surface-950-50"
+          >
+            {book.title}
           </h2>
-          <p class="truncate text-sm text-surface-700-300">
-            {actionMenuBook.author ?? t('library.unknownAuthor')}
+          <p class="mt-0.5 truncate text-sm text-surface-700-300">
+            {book.author ?? t('library.unknownAuthor')}
           </p>
         </div>
         <button
-          class="btn btn-sm h-11 w-11 !p-0"
+          class="btn btn-sm preset-tonal-surface h-11 w-11 shrink-0 !p-0"
           type="button"
           onclick={closeMenu}
           aria-label={t('bookActions.closeAriaLabel')}
@@ -2620,203 +2606,213 @@
           </svg>
         </button>
       </div>
+    {/snippet}
 
-      {#if actionMenuBook.remoteAvailable === false}
-        <div
-          id="book-actions-removed-warning"
-          class="mt-4 flex items-start gap-2.5 rounded-xl border border-warning-600-400 bg-warning-500/15 p-3 text-sm text-surface-950-50"
+    {#if actionMenuBook.remoteAvailable === false}
+      <div
+        id="book-actions-removed-warning"
+        class="mb-4 flex items-start gap-2.5 rounded-xl border border-warning-600-400 bg-warning-500/15 p-3 text-sm text-surface-950-50"
+      >
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 24 24"
+          class="mt-0.5 h-5 w-5 shrink-0 text-warning-800-200"
         >
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 24 24"
-            class="mt-0.5 h-5 w-5 shrink-0 text-warning-800-200"
-          >
-            <path
-              fill="currentColor"
-              d="M12 2 1 21h22L12 2Zm0 4.2L19.5 19h-15L12 6.2ZM11 10v4h2v-4h-2Zm0 5v2h2v-2h-2Z"
-            />
-          </svg>
-          <p>{t('bookActions.removedWarning')}</p>
-        </div>
-      {/if}
-
-      <div class="mt-4 grid gap-2">
-        <button
-          class="btn preset-filled-primary-700-300 justify-start"
-          type="button"
-          onclick={() => {
-            const book = actionMenuBook;
-            closeMenu();
-            if (book) void open(book);
-          }}
-        >
-          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
-            <path fill="currentColor" d="M8 5v14l11-7z" />
-          </svg>
-          <span>
-            {actionMenuBook.downloadPath
-              ? t('bookActions.openBook')
-              : t('bookActions.downloadAndOpen')}
-          </span>
-        </button>
-        {#if !actionMenuBook.downloadPath}
-          <button
-            class="btn preset-tonal-surface justify-start"
-            type="button"
-            disabled={Boolean(downloadingBookId) ||
-              offline ||
-              actionMenuBook.remoteAvailable === false}
-            onclick={() => {
-              const book = actionMenuBook;
-              closeMenu();
-              if (book) void download(book);
-            }}
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
-              <path fill="currentColor" d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z" />
-            </svg>
-            <span>{t('bookActions.downloadForOffline')}</span>
-          </button>
-        {/if}
-        <button
-          class="btn preset-tonal-primary justify-start"
-          type="button"
-          onclick={() => {
-            const book = actionMenuBook;
-            closeMenu();
-            if (book) void syncFurthest(book);
-          }}
-        >
-          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
-            <path
-              fill="currentColor"
-              d="M12 4V2a10 10 0 0 0-7.07 17.07l1.42-1.42A8 8 0 1 1 12 4Z"
-            />
-          </svg>
-          <span>{t('bookActions.syncFurthestRead')}</span>
-        </button>
-        <button
-          class="btn preset-tonal-tertiary justify-start"
-          type="button"
-          onclick={() => {
-            const book = actionMenuBook;
-            closeMenu();
-            if (book) void markDone(book);
-          }}
-        >
-          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
-            <path fill="currentColor" d="M9 16.17 4.83 12l-1.42 1.41L9 19l12-12-1.41-1.41z" />
-          </svg>
-          <span>{t('bookActions.markAsRead')}</span>
-        </button>
-        {#if actionMenuBook.downloadPath}
-          <button
-            class="btn preset-outlined-error-500 justify-start"
-            type="button"
-            aria-describedby={actionMenuBook.remoteAvailable === false
-              ? 'book-actions-removed-warning'
-              : undefined}
-            onclick={() => {
-              const book = actionMenuBook;
-              closeMenu();
-              if (book) void remove(book);
-            }}
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
-              <path
-                fill="currentColor"
-                d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
-              />
-            </svg>
-            <span>{t('bookActions.removeDownload')}</span>
-          </button>
-        {/if}
+          <path
+            fill="currentColor"
+            d="M12 2 1 21h22L12 2Zm0 4.2L19.5 19h-15L12 6.2ZM11 10v4h2v-4h-2Zm0 5v2h2v-2h-2Z"
+          />
+        </svg>
+        <p>{t('bookActions.removedWarning')}</p>
       </div>
+    {/if}
+
+    <div class="grid grid-cols-1 gap-2">
+      <button
+        class="btn preset-filled-primary-700-300 justify-start"
+        type="button"
+        onclick={() => {
+          const book = actionMenuBook;
+          closeMenu();
+          if (book) void open(book);
+        }}
+      >
+        <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+          <path fill="currentColor" d="M8 5v14l11-7z" />
+        </svg>
+        <span>
+          {actionMenuBook.downloadPath
+            ? t('bookActions.openBook')
+            : t('bookActions.downloadAndOpen')}
+        </span>
+      </button>
+      {#if !actionMenuBook.downloadPath}
+        <button
+          class="btn preset-tonal-surface justify-start"
+          type="button"
+          disabled={Boolean(downloadingBookId) ||
+            offline ||
+            actionMenuBook.remoteAvailable === false}
+          onclick={() => {
+            const book = actionMenuBook;
+            closeMenu();
+            if (book) void download(book);
+          }}
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+            <path fill="currentColor" d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z" />
+          </svg>
+          <span>{t('bookActions.downloadForOffline')}</span>
+        </button>
+      {/if}
+      <button
+        class="btn preset-tonal-primary justify-start"
+        type="button"
+        onclick={() => {
+          const book = actionMenuBook;
+          closeMenu();
+          if (book) void syncFurthest(book);
+        }}
+      >
+        <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+          <path fill="currentColor" d="M12 4V2a10 10 0 0 0-7.07 17.07l1.42-1.42A8 8 0 1 1 12 4Z" />
+        </svg>
+        <span>{t('bookActions.syncFurthestRead')}</span>
+      </button>
+      <button
+        class="btn preset-tonal-tertiary justify-start"
+        type="button"
+        onclick={() => {
+          const book = actionMenuBook;
+          closeMenu();
+          if (book) void markDone(book);
+        }}
+      >
+        <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+          <path fill="currentColor" d="M9 16.17 4.83 12l-1.42 1.41L9 19l12-12-1.41-1.41z" />
+        </svg>
+        <span>{t('bookActions.markAsRead')}</span>
+      </button>
+      {#if actionMenuBook.downloadPath}
+        <button
+          class="btn preset-outlined-error-500 justify-start"
+          type="button"
+          aria-describedby={actionMenuBook.remoteAvailable === false
+            ? 'book-actions-removed-warning'
+            : undefined}
+          onclick={() => {
+            const book = actionMenuBook;
+            closeMenu();
+            if (book) void remove(book);
+          }}
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+            <path
+              fill="currentColor"
+              d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+            />
+          </svg>
+          <span>{t('bookActions.removeDownload')}</span>
+        </button>
+      {/if}
     </div>
-  </div>
+  </DialogShell>
 {/if}
 
 {#if conflict}
-  <div
-    class="fixed inset-0 z-40 grid place-items-center bg-black/55 p-5"
-    role="presentation"
-    transition:fade
-    onclick={(event) => event.target === event.currentTarget && closeConflict()}
+  <DialogShell
+    bind:dialogElement={conflictDialog}
+    width="sm"
+    labelledBy="sync-conflict-title"
+    onClose={closeConflict}
   >
-    <div
-      bind:this={conflictDialog}
-      class="card preset-filled-surface-50-950 w-full max-w-sm p-6"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="sync-conflict-title"
-      tabindex="-1"
-      onkeydown={(event) => trapModalKeydown(event, conflictDialog!, closeConflict)}
-      transition:fly={{ y: 16, duration: 150 }}
-    >
-      <h2 id="sync-conflict-title" class="font-serif text-2xl">{t('conflict.title')}</h2>
-      <p class="mt-3 text-surface-600-400">
-        {t('conflict.descriptionPrefix')}<strong>{conflict.book.title}</strong>{t(
-          'conflict.descriptionSuffix',
-        )}
-      </p>
-      <dl class="mt-4 grid gap-2 text-sm">
-        <div>
-          <dt class="font-medium">{t('conflict.thisDevice')}</dt>
-          <dd>
-            {Math.round(conflict.local.percentage * 100)}% ·
-            {new Date(conflict.local.localUpdatedAt).toLocaleString()}
-          </dd>
-        </div>
-        <div>
-          <dt class="font-medium">{t('conflict.kavita')}</dt>
-          <dd>
-            {#if conflict.book.pages > 0}
-              {t('conflict.pageOf', { page: conflict.remote.pageNum, total: conflict.book.pages })}
-            {:else}
-              {t('conflict.page', { page: conflict.remote.pageNum })}
-            {/if}
-            {#if conflict.remote.lastModifiedUtc}
-              · {new Date(conflict.remote.lastModifiedUtc).toLocaleString()}
-            {/if}
-          </dd>
-        </div>
-      </dl>
-      <div class="mt-6 grid gap-3">
-        {#if conflictError}
-          <p class="text-sm text-error-700-300" role="alert">{conflictError}</p>
-        {/if}
-        <button
-          class="btn preset-filled-primary-700-300"
-          type="button"
-          disabled={acceptingRemoteProgress}
-          onclick={() => {
-            reading = {
-              book: conflict!.book,
-              url: conflict!.url,
-              cfi: conflict!.local.cfi || null,
-              xpath: conflict!.local.xpath,
-              percentage: conflict!.local.percentage,
-            };
-            closeConflict();
-            void syncProgress(false);
-          }}
+    {#snippet header()}
+      <div class="flex items-start justify-between gap-3">
+        <h2
+          id="sync-conflict-title"
+          class="min-w-0 flex-1 [overflow-wrap:anywhere] font-serif text-2xl leading-tight"
         >
-          {t('conflict.continueLocal')}
-        </button>
+          {t('conflict.title')}
+        </h2>
         <button
-          class="btn preset-tonal-primary"
+          class="btn btn-sm preset-tonal-surface h-11 w-11 shrink-0 p-0"
           type="button"
-          disabled={acceptingRemoteProgress}
-          onclick={() => void continueFromKavita()}
+          onclick={closeConflict}
+          aria-label={t('common.close')}
+          title={t('common.close')}
         >
-          {acceptingRemoteProgress ? t('conflict.savingChoice') : t('conflict.continueKavita')}
-        </button>
-        <button class="btn preset-tonal-surface" type="button" onclick={closeConflict}>
-          {t('common.cancel')}
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+            <path
+              fill="currentColor"
+              d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+            />
+          </svg>
         </button>
       </div>
+    {/snippet}
+
+    <p class="text-surface-600-400 [overflow-wrap:anywhere]">
+      {t('conflict.descriptionPrefix')}<strong>{conflict.book.title}</strong>{t(
+        'conflict.descriptionSuffix',
+      )}
+    </p>
+    <dl class="mt-4 grid gap-2 text-sm">
+      <div>
+        <dt class="font-medium">{t('conflict.thisDevice')}</dt>
+        <dd>
+          {Math.round(conflict.local.percentage * 100)}% ·
+          {new Date(conflict.local.localUpdatedAt).toLocaleString()}
+        </dd>
+      </div>
+      <div>
+        <dt class="font-medium">{t('conflict.kavita')}</dt>
+        <dd>
+          {#if conflict.book.pages > 0}
+            {t('conflict.pageOf', { page: conflict.remote.pageNum, total: conflict.book.pages })}
+          {:else}
+            {t('conflict.page', { page: conflict.remote.pageNum })}
+          {/if}
+          {#if conflict.remote.lastModifiedUtc}
+            · {new Date(conflict.remote.lastModifiedUtc).toLocaleString()}
+          {/if}
+        </dd>
+      </div>
+    </dl>
+    <div class="mt-6 grid grid-cols-1 gap-3">
+      {#if conflictError}
+        <p class="text-sm text-error-700-300" role="alert">{conflictError}</p>
+      {/if}
+      <button
+        class="btn preset-filled-primary-700-300"
+        type="button"
+        disabled={acceptingRemoteProgress}
+        onclick={() => {
+          reading = {
+            book: conflict!.book,
+            url: conflict!.url,
+            cfi: conflict!.local.cfi || null,
+            xpath: conflict!.local.xpath,
+            percentage: conflict!.local.percentage,
+          };
+          closeConflict();
+          void syncProgress(false);
+        }}
+      >
+        {t('conflict.continueLocal')}
+      </button>
+      <button
+        class="btn preset-tonal-primary"
+        type="button"
+        disabled={acceptingRemoteProgress}
+        onclick={() => void continueFromKavita()}
+      >
+        {acceptingRemoteProgress ? t('conflict.savingChoice') : t('conflict.continueKavita')}
+      </button>
+      <button class="btn preset-tonal-surface" type="button" onclick={closeConflict}>
+        {t('common.cancel')}
+      </button>
     </div>
-  </div>
+  </DialogShell>
 {/if}
 
 {#if settingsVisible}
@@ -2826,13 +2822,19 @@
     onClose={closeSettings}
   >
     {#snippet header()}
-      <div class="flex items-center justify-between gap-3">
-        <h2 id="library-settings-title" class="font-serif text-3xl">{t('settings.title')}</h2>
+      <div class="flex items-start justify-between gap-3">
+        <h2
+          id="library-settings-title"
+          class="min-w-0 flex-1 [overflow-wrap:anywhere] font-serif text-3xl leading-tight"
+        >
+          {t('settings.title')}
+        </h2>
         <button
           class="btn btn-sm preset-tonal-surface h-11 w-11 shrink-0 p-0"
           type="button"
           onclick={closeSettings}
           aria-label={t('settings.closeAriaLabel')}
+          title={t('common.close')}
         >
           <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
             <path
