@@ -188,6 +188,8 @@
   let syncingLatest = $state(false);
   let destroyed = false;
   let localNavigationDuringSession = false;
+  let turnInFlight = false;
+  let queuedTurnDirection: 'next' | 'previous' | null = null;
   const nativeFeatures = Capacitor.isNativePlatform()
     ? createReaderNativeFeatures({
         hideStatusBar: () => StatusBar.hide({ animation: Animation.None }),
@@ -204,6 +206,7 @@
     document.title = `${title} · Turnleaf`;
     if (registerBackHandler) removeBackHandler = registerBackHandler(handleBackButton);
     window.addEventListener('keydown', handleKeyboardNavigation);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     const preferences = await getPreferences([
       'appearance',
       `readerBookmarks:${bookId}`,
@@ -309,7 +312,10 @@
       const handle = await App.addListener('appStateChange', ({ isActive }) => {
         if (destroyed) return;
         if (isActive) void syncLatestLocation(false);
-        else flushPendingPreferences();
+        else {
+          session?.flushPendingNavigation?.();
+          flushPendingPreferences();
+        }
       });
       if (destroyed) {
         await handle.remove();
@@ -370,11 +376,14 @@
   }
 
   onDestroy(() => {
+    queuedTurnDirection = null;
+    session?.flushPendingNavigation?.();
     destroyed = true;
     onMountChange?.(false);
     removeBackHandler?.();
     removeBackHandler = null;
     window.removeEventListener('keydown', handleKeyboardNavigation);
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
     document.title = previousDocumentTitle;
     if (hideTimer !== null) window.clearTimeout(hideTimer);
     if (tocVirtualizationFrame !== null) window.cancelAnimationFrame(tocVirtualizationFrame);
@@ -1182,15 +1191,35 @@
 
   async function turn(direction: 'next' | 'previous'): Promise<void> {
     if (!session || Boolean(error)) return;
+    if (turnInFlight) {
+      queuedTurnDirection = direction;
+      return;
+    }
+    turnInFlight = true;
+    let nextDirection: 'next' | 'previous' | null = direction;
     const opener = activeElement();
     try {
-      if (direction === 'next') await session.next();
-      else await session.previous();
+      while (nextDirection && session && !destroyed && !error) {
+        const currentDirection = nextDirection;
+        nextDirection = null;
+        if (currentDirection === 'next') await session.next();
+        else await session.previous();
+        if (queuedTurnDirection !== null) {
+          nextDirection = queuedTurnDirection;
+          queuedTurnDirection = null;
+        }
+      }
     } catch (cause) {
-      openReaderError(
-        cause instanceof Error ? cause.message : t('reader.error.pageDisplayFailed'),
-        opener,
-      );
+      queuedTurnDirection = null;
+      if (!destroyed) {
+        openReaderError(
+          cause instanceof Error ? cause.message : t('reader.error.pageDisplayFailed'),
+          opener,
+        );
+      }
+    } finally {
+      turnInFlight = false;
+      queuedTurnDirection = null;
     }
   }
 
@@ -1325,6 +1354,12 @@
     }
   }
 
+  function handleVisibilityChange(): void {
+    if (destroyed || document.visibilityState !== 'hidden') return;
+    session?.flushPendingNavigation?.();
+    flushPendingPreferences();
+  }
+
   function handleKeyboardNavigation(event: KeyboardEvent): void {
     if (destroyed || event.defaultPrevented) return;
     if (
@@ -1369,6 +1404,7 @@
       if (restoreFrameFocus) restoreViewportFrameFocus();
       return;
     }
+    if (event.repeat) return;
     void turn(action);
   }
 

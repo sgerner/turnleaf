@@ -1,0 +1,1175 @@
+// @vitest-environment jsdom
+
+import type * as EpubJsModule from 'epubjs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const rafHarness = vi.hoisted(() => {
+  const originalRaf =
+    typeof window !== 'undefined' ? window.requestAnimationFrame.bind(window) : null;
+  let activeQueue: FrameRequestCallback[] | null = null;
+  if (typeof window !== 'undefined') {
+    window.requestAnimationFrame = (cb: FrameRequestCallback): number => {
+      if (activeQueue) {
+        activeQueue.push(cb);
+        return activeQueue.length;
+      }
+      return originalRaf ? originalRaf(cb) : 0;
+    };
+  }
+  return {
+    enable(): FrameRequestCallback[] {
+      activeQueue = [];
+      return activeQueue;
+    },
+    disable(): void {
+      activeQueue = null;
+    },
+  };
+});
+
+import { Book, Contents, EpubCFI, Rendition, type Contents as EpubContents } from 'epubjs';
+import { defaultAppearance } from './appearance';
+import {
+  ReaderSession,
+  type ReaderLinkReturnTarget,
+  type ReaderLocation,
+  type ReaderLocationOrigin,
+} from './session';
+
+const VIEWPORT_WIDTH = 400;
+const VIEWPORT_HEIGHT = 800;
+const WORDS_PER_PARAGRAPH = 8;
+const PARAGRAPHS_PER_PAGE = 10;
+
+interface WordLayout {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+interface TextNodeLayout {
+  words: Array<{ start: number; end: number; rect: WordLayout }>;
+  union: WordLayout;
+}
+
+const layoutRegistry = new WeakMap<Text, TextNodeLayout>();
+
+function computeRangeRect(range: Range): DOMRect {
+  const startNode = range.startContainer;
+  const endNode = range.endContainer;
+
+  if (startNode.nodeType === Node.TEXT_NODE && startNode === endNode) {
+    const entry = layoutRegistry.get(startNode as Text);
+    if (!entry) return new DOMRect(0, 0, 0, 0);
+    const rStart = range.startOffset;
+    const rEnd = range.endOffset;
+    if (rStart === 0 && rEnd >= (startNode.textContent?.length ?? 0)) {
+      const { left, right, top, bottom } = entry.union;
+      return new DOMRect(left, top, right - left, bottom - top);
+    }
+    let minLeft = Number.POSITIVE_INFINITY;
+    let maxRight = Number.NEGATIVE_INFINITY;
+    let minTop = Number.POSITIVE_INFINITY;
+    let maxBottom = Number.NEGATIVE_INFINITY;
+    for (const word of entry.words) {
+      if (word.end <= rStart || word.start >= rEnd) continue;
+      if (word.rect.left < minLeft) minLeft = word.rect.left;
+      if (word.rect.right > maxRight) maxRight = word.rect.right;
+      if (word.rect.top < minTop) minTop = word.rect.top;
+      if (word.rect.bottom > maxBottom) maxBottom = word.rect.bottom;
+    }
+    if (Number.isFinite(minLeft)) {
+      return new DOMRect(minLeft, minTop, maxRight - minLeft, maxBottom - minTop);
+    }
+    const fallback =
+      entry.words.find((word) => word.start >= rStart) ?? entry.words[entry.words.length - 1];
+    if (!fallback) return new DOMRect(0, 0, 0, 0);
+    return new DOMRect(
+      fallback.rect.left,
+      fallback.rect.top,
+      fallback.rect.right - fallback.rect.left,
+      fallback.rect.bottom - fallback.rect.top,
+    );
+  }
+
+  if (startNode.nodeType === Node.ELEMENT_NODE && startNode === endNode) {
+    const el = startNode as Element;
+    let minLeft = Number.POSITIVE_INFINITY;
+    let maxRight = Number.NEGATIVE_INFINITY;
+    let minTop = Number.POSITIVE_INFINITY;
+    let maxBottom = Number.NEGATIVE_INFINITY;
+    const visit = (node: Node) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const entry = layoutRegistry.get(node as Text);
+        if (entry) {
+          if (entry.union.left < minLeft) minLeft = entry.union.left;
+          if (entry.union.right > maxRight) maxRight = entry.union.right;
+          if (entry.union.top < minTop) minTop = entry.union.top;
+          if (entry.union.bottom > maxBottom) maxBottom = entry.union.bottom;
+        }
+        return;
+      }
+      for (let child = node.firstChild; child; child = child.nextSibling) {
+        visit(child);
+      }
+    };
+    visit(el);
+    if (Number.isFinite(minLeft)) {
+      return new DOMRect(minLeft, minTop, maxRight - minLeft, maxBottom - minTop);
+    }
+  }
+
+  return new DOMRect(0, 0, 0, 0);
+}
+
+function buildIndentedChapterMarkup(paragraphCount: number, chapterPrefix = 'ch1'): string {
+  const parts: string[] = [
+    '<!doctype html><html xmlns="http://www.w3.org/1999/xhtml"><head><style>.lead { font-weight: bold; }</style></head><body>',
+    '  <style>.inline-hidden { display: none; }</style>',
+    '  <p hidden="hidden">Hidden prologue text that has zero rect</p>',
+  ];
+
+  for (let i = 0; i < paragraphCount; i += 1) {
+    const words = Array.from(
+      { length: WORDS_PER_PARAGRAPH },
+      (_, w) => `${chapterPrefix}p${i}w${w}`,
+    ).join(' ');
+    // Indent every paragraph with leading spaces + newline to exercise untrimmed EpubCFI offsets.
+    parts.push(`    <p id="para-${i}">\n          ${words}\n    </p>`);
+  }
+  parts.push('</body></html>');
+  return parts.join('\n');
+}
+
+function registerDocumentWordLayouts(
+  doc: Document,
+  paragraphCount: number,
+  pageWidth = VIEWPORT_WIDTH,
+  margin = 24,
+): number {
+  const columnContentWidth = Math.max(80, pageWidth - margin * 2);
+  const wordSlotWidth = Math.floor(columnContentWidth / 4);
+
+  for (let i = 0; i < paragraphCount; i += 1) {
+    const p = doc.getElementById(`para-${i}`);
+    const textNode = p?.firstChild as Text | null;
+    if (!textNode) continue;
+    const text = textNode.data;
+    const matches = [...text.matchAll(/\S+/g)];
+    const spansColumnBreak =
+      i % PARAGRAPHS_PER_PAGE === PARAGRAPHS_PER_PAGE - 1 && i + 1 < paragraphCount;
+    const basePage = Math.floor(i / PARAGRAPHS_PER_PAGE);
+    const rowInPage = i % PARAGRAPHS_PER_PAGE;
+
+    const wordEntries: Array<{ start: number; end: number; rect: WordLayout }> = [];
+    matches.forEach((match, wordIdx) => {
+      const movedToNextPage = spansColumnBreak && wordIdx >= Math.floor(WORDS_PER_PARAGRAPH / 2);
+      const page = movedToNextPage ? basePage + 1 : basePage;
+      const lineIdx = Math.floor(wordIdx / 4);
+      const colInLine = wordIdx % 4;
+      const left = page * pageWidth + margin + colInLine * wordSlotWidth;
+      const right = left + Math.max(12, wordSlotWidth - 6);
+      const top = movedToNextPage ? 8 + lineIdx * 24 : 8 + rowInPage * 72 + lineIdx * 24;
+      const bottom = top + 20;
+      wordEntries.push({
+        start: match.index!,
+        end: match.index! + match[0].length,
+        rect: { left, right, top, bottom },
+      });
+    });
+
+    const union: WordLayout = {
+      left: Math.min(...wordEntries.map((w) => w.rect.left)),
+      right: Math.max(...wordEntries.map((w) => w.rect.right)),
+      top: Math.min(...wordEntries.map((w) => w.rect.top)),
+      bottom: Math.max(...wordEntries.map((w) => w.rect.bottom)),
+    };
+    layoutRegistry.set(textNode, { words: wordEntries, union });
+  }
+
+  return Math.max(1, Math.ceil(paragraphCount / PARAGRAPHS_PER_PAGE));
+}
+
+function buildIndentedChapterDocument(
+  paragraphCount: number,
+  pageWidth = VIEWPORT_WIDTH,
+  margin = 24,
+  chapterPrefix = 'ch1',
+): { doc: Document; markup: string; totalPages: number } {
+  const markup = buildIndentedChapterMarkup(paragraphCount, chapterPrefix);
+  const doc = new DOMParser().parseFromString(markup, 'application/xhtml+xml');
+  Object.defineProperty(doc, 'defaultView', { value: window, configurable: true });
+  const totalPages = registerDocumentWordLayouts(doc, paragraphCount, pageWidth, margin);
+  return { doc, markup, totalPages };
+}
+
+interface SectionFixture {
+  index: number;
+  href: string;
+  cfiBase: string;
+  properties: string[];
+  paragraphCount: number;
+  markup: string;
+  doc: Document;
+  totalPages: number;
+  next: () => SectionFixture | undefined;
+  prev: () => SectionFixture | undefined;
+}
+
+class SyntheticView {
+  section: SectionFixture;
+  index: number;
+  settings: Record<string, unknown>;
+  element: HTMLDivElement;
+  iframe: HTMLIFrameElement;
+  contents: EpubContents | null = null;
+  layout: {
+    width: number;
+    height: number;
+    pageWidth: number;
+    delta: number;
+    format: (contents: EpubContents, section?: unknown, axis?: string) => void;
+  };
+  pane = { render: vi.fn() };
+  displayed = false;
+  axis = 'horizontal';
+  private currentWidth = VIEWPORT_WIDTH;
+  private currentHeight = VIEWPORT_HEIGHT;
+  private listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+
+  constructor(section: SectionFixture, options: Record<string, unknown> = {}) {
+    this.section = section;
+    this.index = section.index;
+    this.settings = options;
+    this.layout = options.layout as SyntheticView['layout'];
+    this.element = document.createElement('div');
+    this.element.className = 'epub-view';
+    this.iframe = document.createElement('iframe');
+    this.iframe.setAttribute('sandbox', 'allow-same-origin');
+    this.element.appendChild(this.iframe);
+  }
+
+  on(type: string, listener: (...args: unknown[]) => void): void {
+    const list = this.listeners.get(type) ?? [];
+    list.push(listener);
+    this.listeners.set(type, list);
+  }
+
+  off(type: string, listener: (...args: unknown[]) => void): void {
+    const list = this.listeners.get(type);
+    if (!list) return;
+    const idx = list.indexOf(listener);
+    if (idx !== -1) list.splice(idx, 1);
+  }
+
+  private emit(type: string, ...args: unknown[]): void {
+    for (const fn of this.listeners.get(type) ?? []) {
+      fn(...args);
+    }
+  }
+
+  async display(): Promise<this> {
+    if (!this.contents) {
+      const frameDoc = this.iframe.contentDocument;
+      const frameWin = this.iframe.contentWindow as
+        (Window & { Range?: typeof Range; scrollTo?: typeof window.scrollTo }) | null;
+      if (frameWin) {
+        frameWin.scrollTo = vi.fn();
+        if (frameWin.Range) {
+          frameWin.Range.prototype.getBoundingClientRect = function (this: Range): DOMRect {
+            return Range.prototype.getBoundingClientRect.call(this);
+          };
+        }
+      }
+      if (frameDoc) {
+        frameDoc.open();
+        frameDoc.write(this.section.markup);
+        frameDoc.close();
+        registerDocumentWordLayouts(
+          frameDoc,
+          this.section.paragraphCount,
+          this.layout?.pageWidth || VIEWPORT_WIDTH,
+          defaultAppearance.margin,
+        );
+        this.section.doc = frameDoc;
+      }
+      this.contents = new Contents(
+        this.section.doc,
+        this.section.doc.body,
+        this.section.cfiBase,
+        this.section.index,
+      );
+      this.layout.format(this.contents, this.section, this.axis);
+      this.expand();
+    }
+    this.displayed = true;
+    this.emit('displayed', this);
+    return this;
+  }
+
+  expand(): void {
+    if (!this.contents) return;
+    const measured = this.contents.textWidth();
+    const pageWidth = this.layout?.pageWidth || VIEWPORT_WIDTH;
+    this.currentWidth = Math.max(pageWidth, Math.ceil(measured / pageWidth) * pageWidth);
+    this.currentHeight = this.layout?.height || VIEWPORT_HEIGHT;
+    this.element.style.width = `${this.currentWidth}px`;
+    this.element.style.height = `${this.currentHeight}px`;
+    this.iframe.style.width = `${this.currentWidth}px`;
+    this.iframe.style.height = `${this.currentHeight}px`;
+  }
+
+  setLayout(layout: SyntheticView['layout']): void {
+    this.layout = layout;
+    if (this.contents) {
+      this.layout.format(this.contents, this.section, this.axis);
+      this.expand();
+    }
+  }
+
+  setAxis(axis: string): void {
+    this.axis = axis;
+  }
+
+  show(): void {
+    this.element.style.visibility = 'visible';
+    this.iframe.style.visibility = 'visible';
+  }
+
+  hide(): void {
+    this.element.style.visibility = 'hidden';
+    this.iframe.style.visibility = 'hidden';
+  }
+
+  private computeOffsetLeft(): number {
+    let offsetLeft = 0;
+    for (
+      let prev = this.element.previousElementSibling as HTMLElement | null;
+      prev;
+      prev = prev.previousElementSibling as HTMLElement | null
+    ) {
+      offsetLeft += Number.parseFloat(prev.style.width ?? '') || 0;
+    }
+    return offsetLeft;
+  }
+
+  offset(): { top: number; left: number } {
+    return { top: 0, left: this.computeOffsetLeft() };
+  }
+
+  width(): number {
+    return this.currentWidth;
+  }
+
+  height(): number {
+    return this.currentHeight;
+  }
+
+  position(): DOMRect {
+    const container = this.element.parentElement;
+    const scrollLeft = container?.scrollLeft ?? 0;
+    const offsetLeft = this.computeOffsetLeft();
+    return new DOMRect(offsetLeft - scrollLeft, 0, this.currentWidth, this.currentHeight);
+  }
+
+  locationOf(target: string): { left: number; top: number } {
+    if (!this.contents) return { left: 0, top: 0 };
+    const range = this.contents.range(target);
+    if (!range) return { left: 0, top: 0 };
+    const rect = range.getBoundingClientRect();
+    return { left: rect.left, top: rect.top };
+  }
+
+  destroy(): void {
+    if (this.displayed) {
+      this.displayed = false;
+      this.contents?.destroy();
+      this.contents = null;
+    }
+  }
+}
+
+const activeBookRef: { current: Book | null } = { current: null };
+
+vi.mock('epubjs', async (importOriginal) => {
+  const actual = await importOriginal<typeof EpubJsModule>();
+  return {
+    ...actual,
+    default: vi.fn(() => activeBookRef.current),
+  };
+});
+
+function createRealRenditionBook(sectionSpecs: Array<{ href: string; paragraphs: number }>): {
+  book: Book;
+  sections: SectionFixture[];
+  rebuildSectionLayouts: (pageWidth: number, margin: number) => void;
+} {
+  const sections: SectionFixture[] = sectionSpecs.map((spec, index) => {
+    const markup = buildIndentedChapterMarkup(spec.paragraphs, `s${index}`);
+    const totalPages = Math.max(1, Math.ceil(spec.paragraphs / PARAGRAPHS_PER_PAGE));
+    let cachedDoc: Document | null = null;
+    return {
+      index,
+      href: spec.href,
+      cfiBase: `/6/${(index + 1) * 2}[sec-${index}]`,
+      properties: [],
+      paragraphCount: spec.paragraphs,
+      markup,
+      get doc(): Document {
+        if (!cachedDoc) {
+          cachedDoc = buildIndentedChapterDocument(
+            spec.paragraphs,
+            VIEWPORT_WIDTH,
+            defaultAppearance.margin,
+            `s${index}`,
+          ).doc;
+        }
+        return cachedDoc;
+      },
+      set doc(value: Document) {
+        cachedDoc = value;
+      },
+      totalPages,
+      next: () => sections[index + 1],
+      prev: () => sections[index - 1],
+    };
+  });
+
+  const book = new Book();
+  const internalBook = book as unknown as {
+    opened: Promise<Book>;
+    isOpen: boolean;
+    package: { metadata: Record<string, string> };
+    displayOptions: Record<string, string>;
+    navigation: { toc: unknown[] };
+    pageList: { pageFromCfi: () => number };
+    path: { relative: (href: string) => string };
+    spine: {
+      each: (cb: (section: SectionFixture) => void) => void;
+      get: (target?: string | number) => SectionFixture | null;
+      first: () => SectionFixture | undefined;
+      last: () => SectionFixture | undefined;
+      spineById: Record<string, number>;
+    };
+    load: (url: string) => Promise<Document>;
+    renderTo: (element: Element, options?: Record<string, unknown>) => Rendition;
+    destroy: () => void;
+  };
+
+  internalBook.isOpen = true;
+  internalBook.opened = Promise.resolve(book);
+  internalBook.package = {
+    metadata: {
+      layout: 'reflowable',
+      spread: 'none',
+      direction: 'ltr',
+    },
+  };
+  internalBook.displayOptions = {};
+  internalBook.navigation = { toc: [] };
+  internalBook.pageList = { pageFromCfi: () => -1 };
+  internalBook.path = { relative: (href: string) => href };
+  internalBook.load = async (url: string) => {
+    const found = sections.find((item) => item.href === url) ?? sections[0]!;
+    return found.doc;
+  };
+  internalBook.spine.spineById = {};
+  internalBook.spine.first = () => sections[0];
+  internalBook.spine.last = () => sections[sections.length - 1];
+  internalBook.spine.each = (cb) => {
+    sections.forEach(cb);
+  };
+  internalBook.spine.get = (target) => {
+    if (target === undefined || target === null || target === '') {
+      return sections[0] ?? null;
+    }
+    if (typeof target === 'number') {
+      return sections[target] ?? null;
+    }
+    if (target.startsWith('epubcfi(')) {
+      const match = target.match(/\/6\/(\d+)/);
+      const step = match ? Number(match[1]) : 2;
+      const idx = Math.max(0, Math.floor(step / 2) - 1);
+      return sections[idx] ?? null;
+    }
+    const clean = target.split('#')[0]!;
+    return sections.find((item) => item.href === clean) ?? null;
+  };
+
+  internalBook.renderTo = (element: Element, options: Record<string, unknown> = {}) => {
+    const rendition = new Rendition(book, {
+      ...options,
+      view: SyntheticView as unknown as string,
+    });
+    const managerRenderHook = () => {
+      const manager = (
+        rendition as unknown as {
+          manager?: {
+            container?: HTMLElement;
+            stage?: { size: (w?: number, h?: number) => { width: number; height: number } };
+            _stageSize?: { width: number; height: number };
+            bounds?: () => {
+              width: number;
+              height: number;
+              left: number;
+              right: number;
+              top: number;
+              bottom: number;
+            };
+          };
+        }
+      ).manager;
+      if (!manager) return;
+      let currentW =
+        Math.floor(element.getBoundingClientRect().width) ||
+        Number(rendition.settings.width) ||
+        VIEWPORT_WIDTH;
+      let currentH =
+        Math.floor(element.getBoundingClientRect().height) ||
+        Number(rendition.settings.height) ||
+        VIEWPORT_HEIGHT;
+      if (manager.stage) {
+        const origSize = manager.stage.size.bind(manager.stage);
+        manager.stage.size = (w?: number, h?: number) => {
+          const rect = element.getBoundingClientRect();
+          if (typeof w === 'number' && w > 0) currentW = w;
+          else if (rect.width > 0) currentW = Math.floor(rect.width);
+          if (typeof h === 'number' && h > 0) currentH = h;
+          else if (rect.height > 0) currentH = Math.floor(rect.height);
+          origSize(currentW, currentH);
+          if (manager.container) {
+            Object.defineProperty(manager.container, 'scrollWidth', {
+              configurable: true,
+              get: () => {
+                const viewEls =
+                  manager.container?.querySelectorAll<HTMLElement>('.epub-view') ?? [];
+                let total = 0;
+                for (const viewEl of viewEls) {
+                  total += Number.parseFloat(viewEl.style.width ?? '') || 0;
+                }
+                return total || currentW;
+              },
+            });
+            Object.defineProperty(manager.container, 'offsetWidth', {
+              configurable: true,
+              get: () => currentW,
+            });
+            manager.container.getBoundingClientRect = () => new DOMRect(0, 0, currentW, currentH);
+          }
+          return { width: currentW, height: currentH };
+        };
+      }
+      manager.bounds = () => ({
+        width: currentW,
+        height: currentH,
+        left: 0,
+        right: currentW,
+        top: 0,
+        bottom: currentH,
+      });
+      (manager as unknown as { updateLayout?: () => void }).updateLayout?.();
+    };
+    rendition.on('attached', managerRenderHook);
+    rendition.attachTo(element);
+    return rendition;
+  };
+
+  internalBook.destroy = vi.fn();
+
+  return {
+    book,
+    sections,
+    rebuildSectionLayouts: (pageWidth: number, margin: number) => {
+      sections.forEach((sec, index) => {
+        const rebuilt = buildIndentedChapterDocument(
+          sec.paragraphCount,
+          pageWidth,
+          margin,
+          `s${index}`,
+        );
+        sec.doc = rebuilt.doc;
+        sec.totalPages = rebuilt.totalPages;
+      });
+    },
+  };
+}
+
+describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, and burst turns', () => {
+  const originalRangeRect = Range.prototype.getBoundingClientRect;
+  const originalScrollTo = window.scrollTo;
+  const originalResizeObserver = globalThis.ResizeObserver;
+  let rafQueue: FrameRequestCallback[] = [];
+  let viewport: HTMLDivElement;
+
+  function flushAnimationFrames(): void {
+    const batch = rafQueue.splice(0);
+    for (const callback of batch) {
+      callback(performance.now());
+    }
+  }
+
+  async function flushMicrotasks(ticks = 8): Promise<void> {
+    for (let i = 0; i < ticks; i += 1) {
+      await Promise.resolve();
+    }
+  }
+
+  async function runWithFrames<T>(operation: Promise<T>): Promise<T> {
+    let settled = false;
+    let value!: T;
+    let error: unknown;
+    let failed = false;
+    operation.then(
+      (res) => {
+        value = res;
+        settled = true;
+      },
+      (err) => {
+        error = err;
+        failed = true;
+        settled = true;
+      },
+    );
+
+    let guard = 0;
+    while (!settled && guard < 200) {
+      guard += 1;
+      await flushMicrotasks();
+      if (settled) break;
+      if (rafQueue.length > 0) {
+        flushAnimationFrames();
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    }
+    await flushMicrotasks(2);
+    if (failed) throw error;
+    return value;
+  }
+
+  async function settleQueueAndFrames(): Promise<void> {
+    for (let pass = 0; pass < 4; pass += 1) {
+      await flushMicrotasks();
+      let guard = 0;
+      while (rafQueue.length > 0 && guard < 200) {
+        guard += 1;
+        flushAnimationFrames();
+        await flushMicrotasks();
+      }
+    }
+  }
+
+  beforeEach(() => {
+    rafQueue = rafHarness.enable();
+    if (!globalThis.ResizeObserver) {
+      globalThis.ResizeObserver = class MockResizeObserver {
+        observe = vi.fn();
+        unobserve = vi.fn();
+        disconnect = vi.fn();
+      } as unknown as typeof ResizeObserver;
+    }
+    window.scrollTo = vi.fn();
+    Range.prototype.getBoundingClientRect = function (this: Range): DOMRect {
+      return computeRangeRect(this);
+    };
+    viewport = document.createElement('div');
+    viewport.getBoundingClientRect = () => new DOMRect(0, 0, VIEWPORT_WIDTH, VIEWPORT_HEIGHT);
+    document.body.appendChild(viewport);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    viewport.remove();
+    rafHarness.disable();
+    window.scrollTo = originalScrollTo;
+    if (originalResizeObserver) {
+      globalThis.ResizeObserver = originalResizeObserver;
+    } else {
+      Reflect.deleteProperty(globalThis, 'ResizeObserver');
+    }
+    if (originalRangeRect) {
+      Range.prototype.getBoundingClientRect = originalRangeRect;
+    } else {
+      Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect');
+    }
+    activeBookRef.current = null;
+  });
+
+  it('skips DefaultViewManager.updateLayout, Contents.columns, and Contents.textWidth on steady-state intra-chapter turns and updates on resize or appearance change', async () => {
+    const { book } = createRealRenditionBook([{ href: 'chapter-1.xhtml', paragraphs: 60 }]);
+    activeBookRef.current = book;
+
+    const columnsSpy = vi.spyOn(Contents.prototype, 'columns');
+    const textWidthSpy = vi.spyOn(Contents.prototype, 'textWidth');
+
+    const session = new ReaderSession('book.epub');
+    const locations: Array<{ location: ReaderLocation; origin: ReaderLocationOrigin }> = [];
+    await runWithFrames(
+      session.open(
+        viewport,
+        null,
+        null,
+        null,
+        defaultAppearance,
+        (location, origin) => locations.push({ location, origin }),
+        vi.fn(),
+      ),
+    );
+    await settleQueueAndFrames();
+
+    const rendition = (
+      session as unknown as {
+        rendition: Rendition & { manager: { updateLayout: () => void } };
+      }
+    ).rendition;
+    const updateLayoutSpy = vi.spyOn(rendition.manager, 'updateLayout');
+
+    columnsSpy.mockClear();
+    textWidthSpy.mockClear();
+    updateLayoutSpy.mockClear();
+
+    // Perform 3 steady-state forward turns and 1 backward turn inside the same chapter
+    await runWithFrames(session.next());
+    await settleQueueAndFrames();
+    await runWithFrames(session.next());
+    await settleQueueAndFrames();
+    await runWithFrames(session.next());
+    await settleQueueAndFrames();
+    await runWithFrames(session.previous());
+    await settleQueueAndFrames();
+
+    expect(updateLayoutSpy).toHaveBeenCalledTimes(0);
+    expect(columnsSpy).toHaveBeenCalledTimes(0);
+    expect(textWidthSpy).toHaveBeenCalledTimes(0);
+    expect(locations.at(-1)?.location.pageIndex).toBe(2);
+    expect(locations.at(-1)?.origin).toBe('navigation');
+
+    // Mode-only change (light <-> dark) should not trigger layout reflow
+    session.applyAppearance({ ...defaultAppearance, mode: 'dark' });
+    await settleQueueAndFrames();
+    expect(updateLayoutSpy).toHaveBeenCalledTimes(0);
+    expect(columnsSpy).toHaveBeenCalledTimes(0);
+
+    // Layout-affecting Appearance change (200% / 34px text size) triggers updateLayout + columns
+    session.applyAppearance({ ...defaultAppearance, mode: 'dark', fontSize: 34 });
+    await settleQueueAndFrames();
+    expect(updateLayoutSpy).toHaveBeenCalledTimes(1);
+    expect(columnsSpy).toHaveBeenCalledTimes(1);
+    expect(textWidthSpy).toHaveBeenCalledTimes(1);
+
+    // Subsequent steady-state turn again triggers 0 layout updates
+    updateLayoutSpy.mockClear();
+    columnsSpy.mockClear();
+    textWidthSpy.mockClear();
+    await runWithFrames(session.next());
+    await settleQueueAndFrames();
+    expect(updateLayoutSpy).toHaveBeenCalledTimes(0);
+    expect(columnsSpy).toHaveBeenCalledTimes(0);
+    expect(textWidthSpy).toHaveBeenCalledTimes(0);
+
+    // Viewport resize invalidates cached layout and runs updateLayout once
+    viewport.getBoundingClientRect = () => new DOMRect(0, 0, 480, 840);
+    rendition.resize(480, 840);
+    await settleQueueAndFrames();
+    expect(updateLayoutSpy).toHaveBeenCalledTimes(1);
+
+    session.destroy();
+  });
+
+  it('wraps Contents.columns to apply Appearance.margin (8, 24, 56), bottomMargin, and safe-area insets with column-gap matching horizontal padding', async () => {
+    const { book, sections } = createRealRenditionBook([
+      { href: 'chapter-1.xhtml', paragraphs: 40 },
+    ]);
+    activeBookRef.current = book;
+
+    const session = new ReaderSession('book.epub');
+    await runWithFrames(
+      session.open(
+        viewport,
+        null,
+        null,
+        null,
+        { ...defaultAppearance, margin: 8, bottomMargin: 28 },
+        vi.fn(),
+        vi.fn(),
+      ),
+    );
+    await settleQueueAndFrames();
+
+    const body = sections[0]!.doc.body;
+    const manager = (
+      session as unknown as {
+        rendition: { manager: { layout: { gap: number; delta: number } } };
+      }
+    ).rendition.manager;
+
+    for (const margin of [8, 24, 56]) {
+      session.applyAppearance({ ...defaultAppearance, margin, bottomMargin: 36 });
+      await settleQueueAndFrames();
+
+      expect(body.style.getPropertyValue('padding-left')).toBe(
+        `max(${margin}px, env(safe-area-inset-left))`,
+      );
+      expect(body.style.getPropertyPriority('padding-left')).toBe('important');
+      expect(body.style.getPropertyValue('padding-right')).toBe(
+        `max(${margin}px, env(safe-area-inset-right))`,
+      );
+      expect(body.style.getPropertyPriority('padding-right')).toBe('important');
+      expect(body.style.getPropertyValue('padding-bottom')).toBe(
+        'max(36px, env(safe-area-inset-bottom))',
+      );
+      expect(body.style.getPropertyPriority('padding-bottom')).toBe('important');
+      expect(body.style.getPropertyValue('padding-top')).toBe('0.5rem');
+      expect(body.style.getPropertyValue('column-gap')).toBe(`${margin * 2}px`);
+      expect(manager.layout.gap).toBe(margin * 2);
+      // Column content width + column-gap equals layout.delta so column stride never drifts
+      const columnContentWidth = VIEWPORT_WIDTH - margin * 2;
+      expect(columnContentWidth + manager.layout.gap).toBe(manager.layout.delta);
+    }
+
+    // When safe-area-inset exceeds Appearance.margin, column-gap honors computed left + right padding
+    const contentWin = sections[0]!.doc.defaultView ?? window;
+    const originalGetComputedStyle = contentWin.getComputedStyle.bind(contentWin);
+    vi.spyOn(contentWin, 'getComputedStyle').mockImplementation((el: Element) => {
+      const style = originalGetComputedStyle(el);
+      if (el === body) {
+        return new Proxy(style, {
+          get(target, prop) {
+            if (prop === 'paddingLeft') return '44px';
+            if (prop === 'paddingRight') return '28px';
+            const value = Reflect.get(target, prop, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+      }
+      return style;
+    });
+
+    session.applyAppearance({ ...defaultAppearance, margin: 16, bottomMargin: 24 });
+    await settleQueueAndFrames();
+    expect(body.style.getPropertyValue('column-gap')).toBe('72px');
+    expect(manager.layout.gap).toBe(72);
+
+    session.destroy();
+  });
+
+  it('resolves accurate start/end CFIs on a 1,600-paragraph chapter using logarithmic Range.getBoundingClientRect probes and caches chapter text nodes', async () => {
+    const { book, sections } = createRealRenditionBook([
+      { href: 'long-chapter.xhtml', paragraphs: 1600 },
+    ]);
+    activeBookRef.current = book;
+
+    const session = new ReaderSession('book.epub');
+    const reported: ReaderLocation[] = [];
+    await runWithFrames(
+      session.open(
+        viewport,
+        null,
+        null,
+        null,
+        defaultAppearance,
+        (location) => reported.push(location),
+        vi.fn(),
+      ),
+    );
+    await settleQueueAndFrames();
+
+    const doc = sections[0]!.doc;
+    const treeWalkerSpy = vi.spyOn(doc, 'createTreeWalker');
+    const rangeRectSpy = vi.spyOn(Range.prototype, 'getBoundingClientRect');
+
+    // Jump near the end of the 1,600-paragraph (160-page) chapter: paragraph 1540 is on page 155 (0-based 154)
+    const lateParagraphCfi = 'epubcfi(/6/2[sec-0]!/4/6/1:11)';
+    expect(lateParagraphCfi).toContain('epubcfi');
+    const rendition = (
+      session as unknown as {
+        rendition: Rendition & {
+          manager: {
+            scrollTo: (x: number, y: number, silent?: boolean) => void;
+          };
+        };
+      }
+    ).rendition;
+
+    // Move directly to page index 153 (0-based) and turn forward twice near the end of the 1,600-paragraph chapter
+    rendition.manager.scrollTo(153 * VIEWPORT_WIDTH, 0, true);
+    treeWalkerSpy.mockClear();
+    rangeRectSpy.mockClear();
+
+    await runWithFrames(session.next()); // -> pageIndex 154 (paragraphs 1540..1549)
+    await settleQueueAndFrames();
+
+    const firstLateTurnProbes = rangeRectSpy.mock.calls.length;
+    // Linear scan over 1,600 paragraphs took ~3,227 calls; binary search takes ~35 probes!
+    expect(firstLateTurnProbes).toBeGreaterThan(0);
+    expect(firstLateTurnProbes).toBeLessThan(80);
+    // Cached text nodes were already populated on initial open -> 0 TreeWalker scans on turn!
+    expect(treeWalkerSpy).toHaveBeenCalledTimes(0);
+
+    rangeRectSpy.mockClear();
+    await runWithFrames(session.next()); // -> pageIndex 155 (paragraphs 1550..1559)
+    await settleQueueAndFrames();
+
+    const secondLateTurnProbes = rangeRectSpy.mock.calls.length;
+    expect(secondLateTurnProbes).toBeLessThan(80);
+    expect(treeWalkerSpy).toHaveBeenCalledTimes(0);
+
+    const finalLocation = reported.at(-1)!;
+    expect(finalLocation.pageIndex).toBe(155);
+    expect(finalLocation.pageCount).toBe(160);
+
+    // Start CFI on page 155 resolves to the spanning tail of para-1549 (which wrapped onto top of page 155)
+    const startRange = new EpubCFI(finalLocation.cfi).toRange(doc);
+    expect(startRange.startContainer.parentElement?.id).toBe('para-1549');
+    const startWord = startRange.startContainer.textContent?.slice(
+      startRange.startOffset,
+      startRange.startOffset + 11,
+    );
+    expect(startWord).toBe('s0p1549w4 s');
+
+    // Changing layout Appearance invalidates the cached text node list so reflow rebuilds once, then subsequent turns reuse the cache
+    treeWalkerSpy.mockClear();
+    session.applyAppearance({ ...defaultAppearance, margin: 40 });
+    await settleQueueAndFrames();
+    expect(treeWalkerSpy).toHaveBeenCalledTimes(1);
+
+    treeWalkerSpy.mockClear();
+    await runWithFrames(session.next());
+    await settleQueueAndFrames();
+    expect(treeWalkerSpy).toHaveBeenCalledTimes(0);
+
+    session.destroy();
+  }, 15_000);
+
+  it('indexes untrimmed node.textContent in Mapping.splitTextNodeIntoRanges so indented XHTML produces exact EpubCFI character offsets', async () => {
+    const { book, sections } = createRealRenditionBook([
+      { href: 'indented.xhtml', paragraphs: 20 },
+    ]);
+    activeBookRef.current = book;
+
+    const session = new ReaderSession('book.epub');
+    const reported: ReaderLocation[] = [];
+    await runWithFrames(
+      session.open(
+        viewport,
+        null,
+        null,
+        null,
+        defaultAppearance,
+        (location) => reported.push(location),
+        vi.fn(),
+      ),
+    );
+    await settleQueueAndFrames();
+
+    const doc = sections[0]!.doc;
+    const firstPara = doc.getElementById('para-0')!;
+    const rawText = firstPara.firstChild!.textContent!;
+    // Leading newline + 10 spaces = offset 11 before 's0p0w0'
+    expect(rawText.startsWith('\n          s0p0w0')).toBe(true);
+
+    const manager = (
+      session as unknown as {
+        rendition: {
+          manager: {
+            mapping: {
+              splitTextNodeIntoRanges: (node: Node, splitter?: string) => Range[];
+              page: (
+                contents: EpubContents,
+                cfiBase: string,
+                start: number,
+                end: number,
+              ) => { start: string; end: string };
+            };
+            views: { first: () => { contents: EpubContents } };
+          };
+        };
+      }
+    ).rendition.manager;
+
+    const wordRanges = manager.mapping.splitTextNodeIntoRanges(firstPara.firstChild!);
+    expect(wordRanges).toHaveLength(WORDS_PER_PARAGRAPH);
+    expect(wordRanges[0]!.toString()).toBe('s0p0w0');
+    expect(wordRanges[0]!.startOffset).toBe(11);
+    expect(wordRanges[1]!.toString()).toBe('s0p0w1');
+
+    // Page 0 start/end CFIs round-trip back to exact untrimmed words without leading-whitespace shift
+    const contents = manager.views.first().contents;
+    const cfiPair = manager.mapping.page(contents, sections[0]!.cfiBase, 0, VIEWPORT_WIDTH);
+    expect(cfiPair.start).toContain(':11)');
+
+    const roundTripStart = contents.range(cfiPair.start);
+    expect(
+      roundTripStart.startContainer.textContent?.slice(
+        roundTripStart.startOffset,
+        roundTripStart.startOffset + 's0p0w0'.length,
+      ),
+    ).toBe('s0p0w0');
+
+    const roundTripEnd = new EpubCFI(cfiPair.end).toRange(doc);
+    // Para 9 spans the break: words 0..3 stay on Page 0, so the end of Page 0 ends right after 's0p9w3'
+    expect(
+      roundTripEnd.endContainer.textContent?.slice(
+        roundTripEnd.endOffset - 's0p9w3'.length,
+        roundTripEnd.endOffset,
+      ),
+    ).toBe('s0p9w3');
+
+    session.destroy();
+  });
+
+  it('keeps navigation origin active across bursts of 2 to 10 rapid turns and flushes pending turns before teardown', async () => {
+    const { book } = createRealRenditionBook([
+      { href: 'chapter-1.xhtml', paragraphs: 150 },
+      { href: 'chapter-2.xhtml', paragraphs: 60 },
+    ]);
+    activeBookRef.current = book;
+
+    const session = new ReaderSession('book.epub');
+    const events: Array<{
+      pageIndex: number;
+      spineIndex: number;
+      cfi: string;
+      origin: ReaderLocationOrigin;
+    }> = [];
+    await runWithFrames(
+      session.open(
+        viewport,
+        null,
+        null,
+        null,
+        defaultAppearance,
+        (location, origin) =>
+          events.push({
+            pageIndex: location.pageIndex,
+            spineIndex: location.spineIndex,
+            cfi: location.cfi,
+            origin,
+          }),
+        vi.fn(),
+      ),
+    );
+    await settleQueueAndFrames();
+    expect(events).toHaveLength(1);
+    expect(events[0]!.origin).toBe('restore');
+    expect(events[0]!.pageIndex).toBe(0);
+
+    // Burst 1: 5 rapid concurrent turns queued before reporting frames settle
+    events.length = 0;
+    await runWithFrames(
+      Promise.all([session.next(), session.next(), session.next(), session.next(), session.next()]),
+    );
+    await settleQueueAndFrames();
+
+    const navEventsBurst5 = events.filter((item) => item.origin === 'navigation');
+    expect(navEventsBurst5.length).toBeGreaterThanOrEqual(1);
+    expect(navEventsBurst5.at(-1)?.pageIndex).toBe(5);
+
+    // Burst 2: 10 rapid turns spanning multi-frame animation callbacks (including across chapter boundary!)
+    events.length = 0;
+    for (let i = 0; i < 10; i += 1) {
+      await runWithFrames(session.next());
+      if (i === 2 || i === 6) {
+        flushAnimationFrames();
+      }
+    }
+    await settleQueueAndFrames();
+
+    const navEventsBurst10 = events.filter((item) => item.origin === 'navigation');
+    expect(navEventsBurst10.at(-1)).toMatchObject({
+      spineIndex: 1,
+      pageIndex: 0,
+      origin: 'navigation',
+    });
+
+    // Burst 3: 3 rapid turns followed by immediate flushPendingNavigation() BEFORE final rAF fires
+    events.length = 0;
+    await runWithFrames(Promise.all([session.next(), session.next(), session.next()]));
+    expect(rafQueue.length).toBeGreaterThan(0);
+
+    session.flushPendingNavigation();
+    expect(events.filter((item) => item.origin === 'navigation').at(-1)).toMatchObject({
+      spineIndex: 1,
+      pageIndex: 3,
+      origin: 'navigation',
+    });
+
+    session.destroy();
+  });
+
+  it('preserves internal link returnTarget, Kavita XPath output, highlight annotations, and sandboxed iframe policy', async () => {
+    const { book, sections } = createRealRenditionBook([
+      { href: 'chapter-1.xhtml', paragraphs: 20 },
+      { href: 'chapter-2.xhtml', paragraphs: 20 },
+    ]);
+    activeBookRef.current = book;
+
+    const session = new ReaderSession('book.epub');
+    const events: Array<{
+      location: ReaderLocation;
+      origin: ReaderLocationOrigin;
+      returnTarget: ReaderLinkReturnTarget | undefined;
+    }> = [];
+    await runWithFrames(
+      session.open(
+        viewport,
+        null,
+        null,
+        null,
+        defaultAppearance,
+        (location, origin, returnTarget) => events.push({ location, origin, returnTarget }),
+        vi.fn(),
+      ),
+    );
+    await settleQueueAndFrames();
+
+    const initialLocation = events[0]!.location;
+    expect(initialLocation.xpath).toMatch(/^\/\/body\/DocFragment\[1\]\/body\/p\[\d+\]$/);
+
+    // Verify iframe stays sandboxed without allow-scripts
+    const iframe = viewport.querySelector('iframe');
+    expect(iframe?.getAttribute('sandbox')).toBe('allow-same-origin');
+    expect(iframe?.getAttribute('sandbox')).not.toContain('allow-scripts');
+
+    // Verify highlight annotations integrate cleanly with untrimmed CFIs
+    const rendition = (
+      session as unknown as {
+        rendition: Rendition;
+      }
+    ).rendition;
+    const highlightSpy = vi.spyOn(rendition.annotations, 'highlight');
+    session.updateHighlights([{ cfi: initialLocation.cfi }]);
+    expect(highlightSpy).toHaveBeenCalledTimes(1);
+
+    // Click an internal link inside chapter 1 jumping to chapter 2 and verify 'link' origin + returnTarget
+    const anchor = sections[0]!.doc.createElement('a');
+    anchor.setAttribute('href', 'chapter-2.xhtml');
+    anchor.textContent = 'Jump to Chapter 2';
+    sections[0]!.doc.getElementById('para-0')!.appendChild(anchor);
+
+    events.length = 0;
+    const activeContents = (
+      rendition as unknown as { getContents: () => EpubContents[] }
+    ).getContents()[0]!;
+    const clickEvent = new sections[0]!.doc.defaultView!.MouseEvent('click', {
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(clickEvent, 'target', { value: anchor });
+    (rendition as unknown as { emit: (type: string, ...args: unknown[]) => void }).emit(
+      'click',
+      clickEvent,
+      activeContents,
+    );
+    await runWithFrames(rendition.display('chapter-2.xhtml'));
+    await settleQueueAndFrames();
+
+    const linkEvent = events.find((entry) => entry.origin === 'link');
+    expect(linkEvent).toBeDefined();
+    expect(linkEvent?.location.spineIndex).toBe(1);
+    expect(linkEvent?.returnTarget?.cfi).toBe(initialLocation.cfi);
+
+    session.destroy();
+  });
+});

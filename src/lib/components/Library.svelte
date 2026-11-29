@@ -321,6 +321,7 @@
   let observedTheme = untrack(() => theme);
   let virtualizationFrame: number | null = null;
   let syncTimer: number | null = null;
+  let localProgressWrite = Promise.resolve();
   const cleanups: Array<() => Promise<void>> = [];
   const SERIES_DETAIL_BATCH_SIZE = 8;
   const VIRTUALIZATION_OVERSCAN_ROWS = 2;
@@ -766,7 +767,11 @@
     cleanups.push(
       await registerListener(
         await App.addListener('appStateChange', ({ isActive }) => {
-          if (!destroyed && !isActive) void syncProgress(false);
+          if (!destroyed && !isActive) {
+            void localProgressWrite.then(() => {
+              if (!destroyed) void syncProgress(false);
+            });
+          }
         }),
       ),
     );
@@ -1398,7 +1403,15 @@
       savedBook.lastReadAt = lastReadAt;
     }
     if (syncTimer !== null) window.clearTimeout(syncTimer);
-    syncTimer = window.setTimeout(() => void syncProgress(false), 2_500);
+    syncTimer = window.setTimeout(() => {
+      void localProgressWrite.then(() => {
+        if (!destroyed) void syncProgress(false);
+      });
+    }, 2_500);
+  }
+
+  function queueRelocated(book: BookRecord, location: ReaderLocation): void {
+    localProgressWrite = localProgressWrite.then(() => relocated(book, location)).catch(() => {});
   }
 
   async function syncLatestForReader(
@@ -1676,11 +1689,6 @@
     await setPreference('syncFurthest', String(next));
   }
 
-  function handleRelocated(location: ReaderLocation): void {
-    if (!reading) return;
-    void relocated(reading.book, location);
-  }
-
   function registerReaderBackHandler(handler: () => boolean): () => void {
     readerBackHandler = handler;
     return () => {
@@ -1759,17 +1767,18 @@
   {#await import('./Reader.svelte')}
     <p class="m-8" role="status">{t('library.openingReader')}</p>
   {:then { default: Reader }}
+    {@const activeBook = reading.book}
     <Reader
       bookUrl={reading.url}
-      bookId={reading.book.id}
-      title={reading.book.title}
+      bookId={activeBook.id}
+      title={activeBook.title}
       defaultMode={mode}
       initialCfi={reading.cfi}
       initialXPath={reading.xpath}
       initialPercentage={reading.percentage}
       onBack={() => void closeReader()}
-      onRelocated={handleRelocated}
-      onSyncLatest={(manual) => syncLatestForReader(reading!.book, manual)}
+      onRelocated={(location) => queueRelocated(activeBook, location)}
+      onSyncLatest={(manual) => syncLatestForReader(activeBook, manual)}
       onRetryDownload={offline || reading.book.remoteAvailable === false
         ? undefined
         : retryReaderDownload}

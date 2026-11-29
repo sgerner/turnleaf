@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(reader): optimize pagination hooks, binary-search CFI mapping, and burst turns
 - chore(release): v0.4.0
 
 ## 0.4.0

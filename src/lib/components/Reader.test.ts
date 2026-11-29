@@ -4,14 +4,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import type * as SessionModule from '../reader/session';
 
-const { getPreferencesMock, setPreferencesMock, openSessionMock, destroySessionMock } = vi.hoisted(
-  () => ({
-    getPreferencesMock: vi.fn(),
-    setPreferencesMock: vi.fn(),
-    openSessionMock: vi.fn(),
-    destroySessionMock: vi.fn(),
-  }),
-);
+const {
+  getPreferencesMock,
+  setPreferencesMock,
+  openSessionMock,
+  nextSessionMock,
+  previousSessionMock,
+  flushPendingNavigationMock,
+  destroySessionMock,
+} = vi.hoisted(() => ({
+  getPreferencesMock: vi.fn(),
+  setPreferencesMock: vi.fn(),
+  openSessionMock: vi.fn(),
+  nextSessionMock: vi.fn(),
+  previousSessionMock: vi.fn(),
+  flushPendingNavigationMock: vi.fn(),
+  destroySessionMock: vi.fn(),
+}));
 
 vi.mock('../database/database', () => ({
   getPreferences: getPreferencesMock,
@@ -24,6 +33,9 @@ vi.mock('../reader/session', async (importOriginal) => {
     ...actual,
     ReaderSession: class MockReaderSession {
       open = openSessionMock;
+      next = nextSessionMock;
+      previous = previousSessionMock;
+      flushPendingNavigation = flushPendingNavigationMock;
       tableOfContents = () => [];
       getVisiblePassages = () => [];
       clearTextSelection = vi.fn();
@@ -67,6 +79,9 @@ describe('Reader mount lifecycle', () => {
     getPreferencesMock.mockResolvedValue(new Map());
     setPreferencesMock.mockResolvedValue(undefined);
     openSessionMock.mockResolvedValue(undefined);
+    nextSessionMock.mockResolvedValue(undefined);
+    previousSessionMock.mockResolvedValue(undefined);
+    flushPendingNavigationMock.mockReset();
     target = document.createElement('div');
     document.body.append(target);
   });
@@ -77,6 +92,168 @@ describe('Reader mount lifecycle', () => {
       mounted = null;
     }
     target.remove();
+  });
+
+  it('drops KeyboardEvent.repeat page-turn events for ArrowRight, ArrowLeft, PageDown, PageUp, and Space without stalling post-release turns', async () => {
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:repeat-book',
+        bookId: 'book-repeat',
+        title: 'Repeat Test Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(openSessionMock).toHaveBeenCalledOnce();
+    });
+
+    const iframeKeyboardHandler = openSessionMock.mock.calls[0]?.[8] as
+      ((event: KeyboardEvent) => void) | undefined;
+    expect(typeof iframeKeyboardHandler).toBe('function');
+
+    for (const key of ['ArrowRight', 'PageDown', ' ']) {
+      nextSessionMock.mockClear();
+      const initialDown = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      window.dispatchEvent(initialDown);
+      expect(initialDown.defaultPrevented).toBe(true);
+      await vi.waitFor(() => {
+        expect(nextSessionMock).toHaveBeenCalledTimes(1);
+      });
+
+      for (let i = 0; i < 6; i += 1) {
+        const repeated = new KeyboardEvent('keydown', {
+          key,
+          repeat: true,
+          bubbles: true,
+          cancelable: true,
+        });
+        window.dispatchEvent(repeated);
+        expect(repeated.defaultPrevented).toBe(true);
+
+        const iframeRepeated = new KeyboardEvent('keydown', {
+          key,
+          repeat: true,
+          bubbles: true,
+          cancelable: true,
+        });
+        iframeKeyboardHandler!(iframeRepeated);
+        expect(iframeRepeated.defaultPrevented).toBe(true);
+      }
+
+      expect(nextSessionMock).toHaveBeenCalledTimes(1);
+    }
+
+    for (const key of ['ArrowLeft', 'PageUp']) {
+      previousSessionMock.mockClear();
+      const initialDown = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      window.dispatchEvent(initialDown);
+      expect(initialDown.defaultPrevented).toBe(true);
+      await vi.waitFor(() => {
+        expect(previousSessionMock).toHaveBeenCalledTimes(1);
+      });
+
+      for (let i = 0; i < 5; i += 1) {
+        const repeated = new KeyboardEvent('keydown', {
+          key,
+          repeat: true,
+          bubbles: true,
+          cancelable: true,
+        });
+        window.dispatchEvent(repeated);
+        expect(repeated.defaultPrevented).toBe(true);
+      }
+
+      expect(previousSessionMock).toHaveBeenCalledTimes(1);
+    }
+
+    // Immediate fresh press after key release executes without any queued stall
+    nextSessionMock.mockClear();
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }),
+    );
+    await vi.waitFor(() => {
+      expect(nextSessionMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('coalesces overlapping turn inputs to a single latest pending direction while a turn is in flight and flushes pending navigation on hide or unmount', async () => {
+    let resolveFirstTurn!: () => void;
+    const callLog: Array<'next' | 'previous'> = [];
+    nextSessionMock.mockImplementation(async () => {
+      callLog.push('next');
+    });
+    previousSessionMock.mockImplementation(async () => {
+      callLog.push('previous');
+    });
+
+    nextSessionMock.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          callLog.push('next');
+          resolveFirstTurn = resolve;
+        }),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:coalesce-book',
+        bookId: 'book-coalesce',
+        title: 'Coalesce Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(openSessionMock).toHaveBeenCalledOnce();
+    });
+
+    const tapHandler = openSessionMock.mock.calls[0]?.[6] as
+      ((zone: 'previous' | 'center' | 'next') => void) | undefined;
+    expect(typeof tapHandler).toBe('function');
+
+    // Start first turn (in-flight), then fire 5 overlapping inputs ending with 'previous'
+    tapHandler!('next');
+    tapHandler!('next');
+    tapHandler!('next');
+    tapHandler!('previous');
+    tapHandler!('next');
+    tapHandler!('previous');
+
+    expect(callLog).toEqual(['next']);
+
+    // Resolving the active turn drains only the single latest coalesced direction ('previous')
+    resolveFirstTurn();
+    await vi.waitFor(() => {
+      expect(callLog).toEqual(['next', 'previous']);
+    });
+    await Promise.resolve();
+    expect(nextSessionMock).toHaveBeenCalledTimes(1);
+    expect(previousSessionMock).toHaveBeenCalledTimes(1);
+
+    // Visibility hidden flushes pending navigation
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'hidden',
+    });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(flushPendingNavigationMock).toHaveBeenCalledTimes(1);
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'visible',
+    });
+
+    // Unmounting Reader also flushes pending navigation before session.destroy()
+    await unmount(mounted);
+    mounted = null;
+    expect(flushPendingNavigationMock).toHaveBeenCalledTimes(2);
+    expect(destroySessionMock).toHaveBeenCalledTimes(1);
   });
 
   it('reports true on mount and false on destroy through onMountChange', async () => {
