@@ -63,6 +63,18 @@ interface SpineSection {
   unload: () => void;
 }
 
+interface SerializableSpineSection {
+  output?: string;
+  url?: string;
+}
+
+type SpineSerializeCallback = (
+  output: string,
+  section: SerializableSpineSection,
+) => Promise<void> | void;
+
+type ThemeRuleMap = Record<string, Record<string, string>>;
+
 interface EpubTocItem {
   label: string;
   href: string;
@@ -105,6 +117,8 @@ const SAFE_DATA_STYLESHEET = /^data:text\/css(?:;charset=[^;,]+)?(?:;base64)?,/i
 const PASSAGE_BLOCK_SELECTOR = 'p, li, blockquote, pre, h1, h2, h3, h4, h5, h6, dt, dd, figcaption';
 const FOCUSABLE_LINK_SELECTOR = 'a[href], area[href]';
 const SAVED_TABINDEX_ATTR = 'data-turnleaf-tabindex';
+const SANITIZED_HEAD_ATTR = 'data-turnleaf-sanitized';
+const TURNLEAF_THEME_STYLE_ID = 'epubjs-inserted-css-turnleaf';
 const VIEWPORT_RECT_EPSILON = 0.5;
 
 function normalizePassageText(value: string): string {
@@ -254,10 +268,14 @@ async function loadLocalStylesheet(url: URL, cache: StylesheetCache): Promise<st
   return stylesheet;
 }
 
-async function sanitizeStylesheets(document: Document, cache: StylesheetCache): Promise<void> {
-  const links = [...document.querySelectorAll<HTMLLinkElement>('link[href]')].filter((link) =>
+function getStylesheetLinks(document: Document): HTMLLinkElement[] {
+  return [...document.querySelectorAll<HTMLLinkElement>('link[href]')].filter((link) =>
     (link.getAttribute('rel') ?? '').toLowerCase().split(/\s+/).includes('stylesheet'),
   );
+}
+
+async function sanitizeStylesheets(document: Document, cache: StylesheetCache): Promise<void> {
+  const links = getStylesheetLinks(document);
   await Promise.all(
     links.map(async (link) => {
       const href = link.getAttribute('href') ?? '';
@@ -275,13 +293,19 @@ async function sanitizeStylesheets(document: Document, cache: StylesheetCache): 
   );
 }
 
-function installEpubContentPolicy(document: Document): void {
-  const head =
+function ensureDocumentHead(document: Document): HTMLElement {
+  return (
     document.head ??
+    document.querySelector<HTMLElement>('head') ??
     document.documentElement.insertBefore(
       document.createElement('head'),
       document.documentElement.firstChild,
-    );
+    )
+  );
+}
+
+function installEpubContentPolicy(document: Document): void {
+  const head = ensureDocumentHead(document);
   const policy = document.createElement('meta');
   policy.setAttribute('http-equiv', 'Content-Security-Policy');
   policy.setAttribute(
@@ -302,6 +326,71 @@ function installEpubContentPolicy(document: Document): void {
     ].join('; '),
   );
   head.prepend(policy);
+}
+
+function serializeThemeRules(rules: ThemeRuleMap): string {
+  return Object.entries(rules)
+    .map(([selector, declarations]) => {
+      const body = Object.entries(declarations)
+        .map(([property, value]) => `${property}: ${value};`)
+        .join(' ');
+      return `${selector} { ${body} }`;
+    })
+    .join('\n');
+}
+
+function upsertTurnleafStylesheet(
+  document: Document,
+  css: string,
+  expectedRuleCount?: number,
+): void {
+  if (!css || !document?.documentElement) return;
+  const head = ensureDocumentHead(document);
+  let style = document.getElementById(TURNLEAF_THEME_STYLE_ID) as HTMLStyleElement | null;
+  if (!style) {
+    style = document.createElement('style');
+    style.id = TURNLEAF_THEME_STYLE_ID;
+    head.appendChild(style);
+  } else if (style.parentElement !== head) {
+    head.appendChild(style);
+  }
+  const rulesMatch =
+    expectedRuleCount === undefined ||
+    style.sheet == null ||
+    style.sheet.cssRules.length === expectedRuleCount;
+  if (!rulesMatch) {
+    style.textContent = '';
+  }
+  if (style.textContent !== css) {
+    style.textContent = css;
+  }
+}
+
+function parseSerializedChapterDocument(markup: string): Document {
+  const parser = new DOMParser();
+  const xmlDocument = parser.parseFromString(markup, 'application/xhtml+xml');
+  if (
+    !xmlDocument.querySelector('parsererror') &&
+    xmlDocument.documentElement?.namespaceURI === 'http://www.w3.org/1999/xhtml'
+  ) {
+    const htmlDocument = parser.parseFromString(
+      '<!DOCTYPE html><html><head></head><body></body></html>',
+      'text/html',
+    );
+    htmlDocument.replaceChild(
+      htmlDocument.importNode(xmlDocument.documentElement, true),
+      htmlDocument.documentElement,
+    );
+    return htmlDocument;
+  }
+  return parser.parseFromString(markup, 'text/html');
+}
+
+function createSanitizedHeadToken(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `turnleaf-${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`;
 }
 
 function isSafeBaseReference(value: string, document: Document): boolean {
@@ -371,6 +460,7 @@ export async function sanitizeEpubDocument(
 export class ReaderSession {
   private readonly book;
   private readonly stylesheetCache: StylesheetCache = new Map();
+  private readonly sanitizedHeadToken = createSanitizedHeadToken();
   private rendition: Rendition | null = null;
   private relocated: ((location: Location) => void) | null = null;
   private contentClick: ((event: MouseEvent, contents: Contents) => void) | null = null;
@@ -388,6 +478,11 @@ export class ReaderSession {
   private pendingLinkReturnTarget: ReaderLinkReturnTarget | null = null;
   private reflowPending = false;
   private appearance: Appearance | null = null;
+  private themeCss = '';
+  private themeRuleCount = 0;
+  private themeAppliedToRendition = false;
+  private serializeHook: SpineSerializeCallback | null = null;
+  private destroyed = false;
   private resizeObserver: ResizeObserver | null = null;
   private viewportSize: { width: number; height: number } | null = null;
   private viewportTarget: HTMLElement | null = null;
@@ -440,6 +535,7 @@ export class ReaderSession {
     onSelection?: (selection: ReaderSelection | null) => void,
     onKeyboardNavigation?: (event: KeyboardEvent) => void,
   ): Promise<void> {
+    this.destroyed = false;
     this.viewportTarget = target;
     this.rendition = this.book.renderTo(target, {
       width: '100%',
@@ -452,6 +548,15 @@ export class ReaderSession {
     });
     this.observeViewport(target);
     this.bindEpubContainer();
+    const bookOpened = (this.book as { opened?: Promise<unknown> }).opened;
+    if (bookOpened && typeof bookOpened.then === 'function') {
+      void bookOpened.then(
+        () => this.registerSerializeHook(),
+        () => {},
+      );
+    } else {
+      this.registerSerializeHook();
+    }
     this.rendition.hooks.content.register((contents: Contents) => this.prepareContents(contents));
     if (!this.unloadedHookRegistered && this.rendition.hooks.unloaded?.register) {
       this.unloadedHookRegistered = true;
@@ -612,6 +717,10 @@ export class ReaderSession {
     this.applyAppearance(appearance);
     const restoreGeneration = this.beginLocationOperation(false);
     await this.rendition.started;
+    if (bookOpened && typeof bookOpened.then === 'function') {
+      await bookOpened;
+    }
+    this.registerSerializeHook();
     this.bindEpubContainer();
     if (!this.isCurrentLocationOperation(restoreGeneration)) return;
     if (cfi) {
@@ -852,9 +961,13 @@ export class ReaderSession {
   applyAppearance(value: Appearance): void {
     const previous = this.appearance;
     this.appearance = { ...value };
+    const rules = this.buildThemeRules(value);
+    this.themeCss = serializeThemeRules(rules);
+    this.themeRuleCount = Object.keys(rules).length;
     const rendition = this.rendition;
     if (!rendition) return;
     const layoutChanged =
+      this.themeAppliedToRendition &&
       previous !== null &&
       (previous.fontFamily !== value.fontFamily ||
         previous.fontSize !== value.fontSize ||
@@ -865,58 +978,32 @@ export class ReaderSession {
         previous.alignment !== value.alignment ||
         previous.publisherStyles !== value.publisherStyles ||
         previous.hyphenation !== value.hyphenation);
-    const themeChanged = !previous || previous.mode !== value.mode || layoutChanged;
+    const themeChanged =
+      !this.themeAppliedToRendition || !previous || previous.mode !== value.mode || layoutChanged;
     if (!themeChanged) return;
+    this.themeAppliedToRendition = true;
+    const themesWithCss = rendition.themes as typeof rendition.themes & {
+      registerCss?: (name: string, css: string) => void;
+    };
+    if (typeof themesWithCss.registerCss === 'function') {
+      themesWithCss.registerCss('turnleaf', this.themeCss);
+    } else {
+      rendition.themes.register('turnleaf', rules);
+    }
+    rendition.themes.select('turnleaf');
     const loadedContents =
       typeof (rendition as Partial<Rendition>).getContents === 'function'
         ? (rendition.getContents() as unknown as Contents | Contents[])
         : [];
-    for (const content of Array.isArray(loadedContents) ? loadedContents : [loadedContents]) {
-      content?.document?.getElementById('epubjs-inserted-css-turnleaf')?.remove();
+    const mountedContents = new Set<Contents>([
+      ...(Array.isArray(loadedContents) ? loadedContents : loadedContents ? [loadedContents] : []),
+      ...this.trackedContents,
+    ]);
+    for (const content of mountedContents) {
+      if (content?.document) {
+        upsertTurnleafStylesheet(content.document, this.themeCss, this.themeRuleCount);
+      }
     }
-    const colors = MODE_COLORS[value.mode];
-    const family =
-      value.fontFamily === 'book'
-        ? 'Iowan Old Style, Georgia, serif'
-        : value.fontFamily === 'accessible'
-          ? 'Atkinson Hyperlegible, Verdana, sans-serif'
-          : 'Avenir Next, Segoe UI, sans-serif';
-    const hyphens = value.hyphenation ? 'auto' : 'none';
-    rendition.themes.register('turnleaf', {
-      html: {
-        background: `${this.resolveToken(colors.background)} !important`,
-        'box-sizing': 'border-box',
-      },
-      body: {
-        color: `${this.resolveToken(colors.text)} !important`,
-        background: `${this.resolveToken(colors.background)} !important`,
-        'font-family': `${family} !important`,
-        'font-size': `${value.fontSize}px !important`,
-        'line-height': `${value.lineHeight} !important`,
-        'text-align': value.publisherStyles ? value.alignment : `${value.alignment} !important`,
-        padding: `0.5rem max(${value.margin}px, env(safe-area-inset-right)) max(${value.bottomMargin}px, env(safe-area-inset-bottom)) max(${value.margin}px, env(safe-area-inset-left)) !important`,
-        'box-sizing': 'border-box',
-      },
-      p: value.publisherStyles
-        ? {
-            'margin-bottom': `${value.paragraphSpacing}em`,
-            hyphens,
-          }
-        : {
-            'margin-bottom': `${value.paragraphSpacing}em !important`,
-            'text-align': `${value.alignment} !important`,
-            hyphens: `${hyphens} !important`,
-          },
-      'img, svg, video, canvas, table, pre, blockquote': {
-        'max-width': '100% !important',
-      },
-      img: {
-        height: 'auto !important',
-      },
-      a: { color: `${this.resolveToken(colors.link)} !important` },
-      '::selection': { background: `${this.resolveToken(colors.selection)} !important` },
-    });
-    rendition.themes.select('turnleaf');
     if (!layoutChanged) return;
     this.syncVisibleColumnLinks();
     const cfi = this.current?.start.cfi ?? rendition.location?.start.cfi ?? null;
@@ -929,7 +1016,12 @@ export class ReaderSession {
   }
 
   destroy(): void {
+    this.destroyed = true;
     this.locationGeneration += 1;
+    if (this.serializeHook) {
+      this.getSerializeHookRegistry()?.deregister?.(this.serializeHook);
+      this.serializeHook = null;
+    }
     for (const contents of [...this.trackedContents]) {
       this.cleanupContents(contents);
     }
@@ -965,6 +1057,9 @@ export class ReaderSession {
     this.current = null;
     this.userNavigationStartCfi = null;
     this.appearance = null;
+    this.themeCss = '';
+    this.themeRuleCount = 0;
+    this.themeAppliedToRendition = false;
     this.highlightCfis.clear();
     this.reflowPending = false;
     this.spine = null;
@@ -985,13 +1080,123 @@ export class ReaderSession {
   }
 
   private async prepareContents(contents: Contents): Promise<void> {
-    await this.harden(contents);
+    const doc = contents.document;
+    if (doc && !this.hasSanitizedHeadStyles(doc)) {
+      await this.harden(contents);
+    }
+    if (doc && this.themeCss) {
+      upsertTurnleafStylesheet(doc, this.themeCss, this.themeRuleCount);
+    }
     this.registerContentFocusAndLinks(contents);
     this.syncVisibleColumnLinks();
   }
 
   private harden(contents: Contents): Promise<void> {
     return sanitizeEpubDocument(contents.document, this.stylesheetCache);
+  }
+
+  private hasSanitizedHeadStyles(document: Document): boolean {
+    const head = document.head ?? document.querySelector<HTMLElement>('head');
+    if (!head) return false;
+    if (head.getAttribute(SANITIZED_HEAD_ATTR) !== this.sanitizedHeadToken) return false;
+    return getStylesheetLinks(document).length === 0;
+  }
+
+  private getSerializeHookRegistry(): {
+    register?: (callback: SpineSerializeCallback) => void;
+    deregister?: (callback: SpineSerializeCallback) => void;
+  } | null {
+    const spine = (
+      this.book as typeof this.book & {
+        spine?: {
+          hooks?: {
+            serialize?: {
+              register?: (callback: SpineSerializeCallback) => void;
+              deregister?: (callback: SpineSerializeCallback) => void;
+            };
+          };
+        };
+      }
+    ).spine;
+    return spine?.hooks?.serialize ?? null;
+  }
+
+  private registerSerializeHook(): void {
+    if (this.destroyed || !this.rendition || this.serializeHook) return;
+    const serializeHooks = this.getSerializeHookRegistry();
+    if (!serializeHooks?.register) return;
+    const hook: SpineSerializeCallback = (output, section) =>
+      this.serializeSection(output, section);
+    this.serializeHook = hook;
+    serializeHooks.register(hook);
+  }
+
+  private async serializeSection(output: string, section: SerializableSpineSection): Promise<void> {
+    if (this.destroyed) return;
+    const rawMarkup =
+      typeof section?.output === 'string' && section.output.length > 0 ? section.output : output;
+    if (!rawMarkup) return;
+    const chapterDocument = parseSerializedChapterDocument(rawMarkup);
+    const sectionUrl = typeof section?.url === 'string' ? section.url : '';
+    if (sectionUrl.startsWith('/') && isSafeEpubReference(sectionUrl.slice(1), 'link')) {
+      const base = chapterDocument.querySelector('head > base');
+      if (base?.getAttribute('href') === `null${sectionUrl}`) {
+        base.setAttribute('href', `http://localhost${sectionUrl}`);
+      }
+    }
+    await sanitizeEpubDocument(chapterDocument, this.stylesheetCache);
+    if (this.destroyed || !chapterDocument.documentElement) return;
+    const head = ensureDocumentHead(chapterDocument);
+    head.setAttribute(SANITIZED_HEAD_ATTR, this.sanitizedHeadToken);
+    if (this.themeCss) {
+      upsertTurnleafStylesheet(chapterDocument, this.themeCss, this.themeRuleCount);
+    }
+    section.output = `<!DOCTYPE html>\n${chapterDocument.documentElement.outerHTML}`;
+  }
+
+  private buildThemeRules(value: Appearance): ThemeRuleMap {
+    const colors = MODE_COLORS[value.mode];
+    const family =
+      value.fontFamily === 'book'
+        ? 'Iowan Old Style, Georgia, serif'
+        : value.fontFamily === 'accessible'
+          ? 'Atkinson Hyperlegible, Verdana, sans-serif'
+          : 'Avenir Next, Segoe UI, sans-serif';
+    const hyphens = value.hyphenation ? 'auto' : 'none';
+    return {
+      html: {
+        background: `${this.resolveToken(colors.background)} !important`,
+        'box-sizing': 'border-box',
+      },
+      body: {
+        color: `${this.resolveToken(colors.text)} !important`,
+        background: `${this.resolveToken(colors.background)} !important`,
+        'font-family': `${family} !important`,
+        'font-size': `${value.fontSize}px !important`,
+        'line-height': `${value.lineHeight} !important`,
+        'text-align': value.publisherStyles ? value.alignment : `${value.alignment} !important`,
+        padding: `0.5rem max(${value.margin}px, env(safe-area-inset-right)) max(${value.bottomMargin}px, env(safe-area-inset-bottom)) max(${value.margin}px, env(safe-area-inset-left)) !important`,
+        'box-sizing': 'border-box',
+      },
+      p: value.publisherStyles
+        ? {
+            'margin-bottom': `${value.paragraphSpacing}em`,
+            hyphens,
+          }
+        : {
+            'margin-bottom': `${value.paragraphSpacing}em !important`,
+            'text-align': `${value.alignment} !important`,
+            hyphens: `${hyphens} !important`,
+          },
+      'img, svg, video, canvas, table, pre, blockquote': {
+        'max-width': '100% !important',
+      },
+      img: {
+        height: 'auto !important',
+      },
+      a: { color: `${this.resolveToken(colors.link)} !important` },
+      '::selection': { background: `${this.resolveToken(colors.selection)} !important` },
+    };
   }
 
   private addContentCleanup(contents: Contents, cleanup: () => void): void {

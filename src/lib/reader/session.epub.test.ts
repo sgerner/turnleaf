@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 
+import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
 import type { Contents, Location } from 'epubjs';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { calculateVirtualWindow } from '../components/library-virtualization';
 import { defaultAppearance, type Appearance } from './appearance';
 import {
@@ -15,7 +18,8 @@ import {
 type TestTocItem = { label: string; href: string; subitems?: TestTocItem[] };
 type TestSpineSection = { href: string; index: number };
 
-const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
+const { defaultSpineSections, epubTestMode, mockBook, mockRendition } = vi.hoisted(() => {
+  const epubTestMode = { useRealEpub: false };
   const defaultSpineSections: TestSpineSection[] = [
     { href: 'first.xhtml', index: 0 },
     { href: 'second.xhtml', index: 1 },
@@ -48,12 +52,27 @@ const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
     spine,
     navigation: { toc: [] as TestTocItem[] },
   };
-  return { defaultSpineSections, mockBook: book, mockRendition: rendition };
+  return { defaultSpineSections, epubTestMode, mockBook: book, mockRendition: rendition };
 });
 
-vi.mock('epubjs', () => ({ default: vi.fn(() => mockBook) }));
+vi.mock('epubjs', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  const realEpub = actual.default as (...args: unknown[]) => unknown;
+  return {
+    ...actual,
+    default: vi.fn((...args: unknown[]) =>
+      epubTestMode.useRealEpub ? realEpub(...args) : mockBook,
+    ),
+  };
+});
 
-import { ReaderSession, resolveReaderKeyboardAction } from './session';
+import {
+  ReaderSession,
+  resolveReaderKeyboardAction,
+  type ReaderLinkReturnTarget,
+  type ReaderLocation,
+  type ReaderLocationOrigin,
+} from './session';
 
 function getRenditionListener(
   event: 'click' | 'keydown' | 'relocated',
@@ -1061,6 +1080,907 @@ describe('ReaderSession', () => {
       },
     });
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/4!/4/2/1:0)');
+    session.destroy();
+  });
+});
+
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function buildStoredEpubZip(files: Array<[string, string]>): Uint8Array {
+  const encoder = new TextEncoder();
+  const entries = files.map(([name, content]) => {
+    const nameBytes = encoder.encode(name);
+    const dataBytes = encoder.encode(content);
+    return { nameBytes, dataBytes, crc: crc32(dataBytes), offset: 0 };
+  });
+
+  let localSize = 0;
+  for (const entry of entries) {
+    entry.offset = localSize;
+    localSize += 30 + entry.nameBytes.length + entry.dataBytes.length;
+  }
+
+  let centralSize = 0;
+  for (const entry of entries) {
+    centralSize += 46 + entry.nameBytes.length;
+  }
+
+  const output = new Uint8Array(localSize + centralSize + 22);
+  const view = new DataView(output.buffer);
+
+  for (const entry of entries) {
+    const pos = entry.offset;
+    view.setUint32(pos, 0x04034b50, true);
+    view.setUint16(pos + 4, 20, true);
+    view.setUint16(pos + 8, 0, true);
+    view.setUint16(pos + 12, 33, true);
+    view.setUint32(pos + 14, entry.crc, true);
+    view.setUint32(pos + 18, entry.dataBytes.length, true);
+    view.setUint32(pos + 22, entry.dataBytes.length, true);
+    view.setUint16(pos + 26, entry.nameBytes.length, true);
+    output.set(entry.nameBytes, pos + 30);
+    output.set(entry.dataBytes, pos + 30 + entry.nameBytes.length);
+  }
+
+  let centralOffset = localSize;
+  for (const entry of entries) {
+    view.setUint32(centralOffset, 0x02014b50, true);
+    view.setUint16(centralOffset + 4, 20, true);
+    view.setUint16(centralOffset + 6, 20, true);
+    view.setUint16(centralOffset + 10, 0, true);
+    view.setUint16(centralOffset + 14, 33, true);
+    view.setUint32(centralOffset + 16, entry.crc, true);
+    view.setUint32(centralOffset + 20, entry.dataBytes.length, true);
+    view.setUint32(centralOffset + 24, entry.dataBytes.length, true);
+    view.setUint16(centralOffset + 28, entry.nameBytes.length, true);
+    view.setUint32(centralOffset + 42, entry.offset, true);
+    output.set(entry.nameBytes, centralOffset + 46);
+    centralOffset += 46 + entry.nameBytes.length;
+  }
+
+  view.setUint32(centralOffset, 0x06054b50, true);
+  view.setUint16(centralOffset + 8, entries.length, true);
+  view.setUint16(centralOffset + 10, entries.length, true);
+  view.setUint32(centralOffset + 12, centralSize, true);
+  view.setUint32(centralOffset + 16, localSize, true);
+  return output;
+}
+
+function buildSubdirectoryStyledEpub(): Uint8Array {
+  const makeParagraphs = (chapter: number) =>
+    Array.from({ length: 20 }, (_, idx) => {
+      const n = idx + 1;
+      const prose =
+        'Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.';
+      if (chapter === 1 && n === 10) {
+        return `    <p id="c1-p10" class="lead">Passage 1.10 with <a id="cross-note" href="Chapter%202.xhtml#c2-note">cross-chapter footnote</a>. ${prose}</p>`;
+      }
+      if (chapter === 2 && n === 15) {
+        return `    <p id="c2-note">Passage 2.15 target note: distinctive sentinel phrase for search and fragment jumps. ${prose}</p>`;
+      }
+      return `    <p id="c${chapter}-p${n}">Passage ${chapter}.${n}: ${prose}</p>`;
+    }).join('\n');
+
+  return buildStoredEpubZip([
+    ['mimetype', 'application/epub+zip'],
+    [
+      'META-INF/container.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`,
+    ],
+    [
+      'OEBPS/content.opf',
+      `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id" xml:lang="en">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="pub-id">urn:uuid:turnleaf-subdir-style-test</dc:identifier>
+    <dc:title>Subdirectory Styled Fixture</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="nav" href="Text/nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ncx" href="Text/toc.ncx" media-type="application/x-dtbncx+xml"/>
+    <item id="css" href="Styles/book.css" media-type="text/css"/>
+    <item id="ch1" href="Text/Chapter%201.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="Text/Chapter%202.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine toc="ncx">
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+  </spine>
+</package>`,
+    ],
+    [
+      'OEBPS/Styles/book.css',
+      `.lead { font-size: 24px; text-align: center; }
+.remote-leak { background-image: url("https://attacker.example/leak.png"); }`,
+    ],
+    [
+      'OEBPS/Text/nav.xhtml',
+      `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Contents</title></head>
+  <body>
+    <nav epub:type="toc">
+      <ol>
+        <li><a href="Chapter%201.xhtml">Chapter One</a></li>
+        <li><a href="Chapter%202.xhtml#c2-note">Chapter Two Note</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`,
+    ],
+    [
+      'OEBPS/Text/toc.ncx',
+      `<?xml version="1.0" encoding="UTF-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <head><meta name="dtb:uid" content="urn:uuid:turnleaf-subdir-style-test"/></head>
+  <docTitle><text>Subdirectory Styled Fixture</text></docTitle>
+  <navMap>
+    <navPoint id="np-1" playOrder="1">
+      <navLabel><text>Chapter One</text></navLabel>
+      <content src="Chapter%201.xhtml"/>
+    </navPoint>
+    <navPoint id="np-2" playOrder="2">
+      <navLabel><text>Chapter Two Note</text></navLabel>
+      <content src="Chapter%202.xhtml#c2-note"/>
+    </navPoint>
+  </navMap>
+</ncx>`,
+    ],
+    [
+      'OEBPS/Text/Chapter 1.xhtml',
+      `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head>
+    <title>Chapter One</title>
+    <link rel="stylesheet" href="../Styles/book.css"/>
+  </head>
+  <body>
+    <a id="top-anchor"/>
+    <h1>Chapter One</h1>
+${makeParagraphs(1)}
+  </body>
+</html>`,
+    ],
+    [
+      'OEBPS/Text/Chapter 2.xhtml',
+      `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head>
+    <title>Chapter Two</title>
+    <link rel="stylesheet" href="../Styles/book.css"/>
+  </head>
+  <body>
+    <h1>Chapter Two</h1>
+${makeParagraphs(2)}
+  </body>
+</html>`,
+    ],
+  ]);
+}
+
+interface ColumnLayoutResult {
+  totalColumns: number;
+  columnWidth: number;
+  paddingX: number;
+  blockRects: Map<Element, DOMRect[]>;
+}
+
+const VIEWPORT_WIDTH = 366;
+const VIEWPORT_HEIGHT = 600;
+
+function parseHorizontalPadding(paddingValue: string): number {
+  const maxMatches = [...paddingValue.matchAll(/max\(\s*(\d+(?:\.\d+)?)px/g)];
+  if (maxMatches[0]?.[1]) return Number(maxMatches[0][1]);
+  const pxMatch = paddingValue.match(/(\d+(?:\.\d+)?)px/);
+  return pxMatch?.[1] ? Number(pxMatch[1]) : 8;
+}
+
+function parseBottomPadding(paddingValue: string): number {
+  const maxMatches = [...paddingValue.matchAll(/max\(\s*(\d+(?:\.\d+)?)px/g)];
+  if (maxMatches[1]?.[1]) return Number(maxMatches[1][1]);
+  return 8;
+}
+
+function computeIframeColumnLayout(doc: Document): ColumnLayoutResult {
+  const win = doc.defaultView ?? window;
+  const body = doc.body;
+  const blockRects = new Map<Element, DOMRect[]>();
+  if (!body) {
+    return { totalColumns: 1, columnWidth: VIEWPORT_WIDTH - 16, paddingX: 8, blockRects };
+  }
+
+  const bodyStyle = win.getComputedStyle(body);
+  const baseFontSize = parseFloat(bodyStyle.fontSize) || 16;
+  const rawLineHeight = parseFloat(bodyStyle.lineHeight);
+  const lineHeightRatio = Number.isFinite(rawLineHeight)
+    ? rawLineHeight > 4
+      ? rawLineHeight / baseFontSize
+      : rawLineHeight
+    : 1.2;
+  const paddingX = parseHorizontalPadding(bodyStyle.padding || '');
+  const paddingBottom = parseBottomPadding(bodyStyle.padding || '');
+  const columnWidth = Math.max(120, VIEWPORT_WIDTH - paddingX * 2);
+  const usableHeight = Math.max(180, VIEWPORT_HEIGHT - 16 - paddingBottom);
+
+  let column = 0;
+  let cursorY = 0;
+  const blocks = Array.from(body.children);
+  for (const block of blocks) {
+    const style = win.getComputedStyle(block);
+    const fontSize = parseFloat(style.fontSize) || baseFontSize;
+    const lineHeightPx = fontSize * lineHeightRatio;
+    const rawMarginBottom = style.marginBottom || '';
+    const marginBottomPx = rawMarginBottom.endsWith('em')
+      ? (parseFloat(rawMarginBottom) || 0) * fontSize
+      : parseFloat(rawMarginBottom) || fontSize * 0.4;
+    const textLength = Math.max(1, (block.textContent ?? '').trim().length);
+    const charsPerLine = Math.max(10, Math.floor(columnWidth / (fontSize * 0.56)));
+    const totalLines = Math.max(1, Math.ceil(textLength / charsPerLine));
+
+    const rects: DOMRect[] = [];
+    let remainingLines = totalLines;
+    while (remainingLines > 0) {
+      const availableLines = Math.floor((usableHeight - cursorY) / lineHeightPx);
+      if (availableLines <= 0) {
+        column += 1;
+        cursorY = 0;
+        continue;
+      }
+      const linesHere = Math.min(remainingLines, availableLines);
+      const heightHere = linesHere * lineHeightPx;
+      rects.push(
+        new DOMRect(column * VIEWPORT_WIDTH + paddingX, 8 + cursorY, columnWidth, heightHere),
+      );
+      cursorY += heightHere;
+      remainingLines -= linesHere;
+      if (remainingLines > 0) {
+        column += 1;
+        cursorY = 0;
+      }
+    }
+    cursorY += marginBottomPx;
+    if (cursorY >= usableHeight) {
+      column += 1;
+      cursorY = 0;
+    }
+    blockRects.set(block, rects);
+  }
+
+  return { totalColumns: Math.max(1, column + 1), columnWidth, paddingX, blockRects };
+}
+
+const iframeRangeResolvers = new WeakMap<Document, (range: Range) => DOMRect[]>();
+
+function installIframeGeometry(iframe: HTMLIFrameElement): void {
+  const doc = iframe.contentDocument;
+  const win = iframe.contentWindow as
+    | (Window & {
+        Element?: typeof Element;
+        Range?: typeof Range;
+        requestAnimationFrame?: typeof requestAnimationFrame;
+        scrollTo?: (...args: unknown[]) => void;
+      })
+    | null;
+  if (!doc || !win) return;
+
+  win.scrollTo = () => {};
+  if (typeof win.requestAnimationFrame !== 'function') {
+    win.requestAnimationFrame = (cb: FrameRequestCallback) =>
+      window.setTimeout(() => cb(performance.now()), 0);
+  }
+
+  const resolveElementRects = (element: Element): DOMRect[] => {
+    const layout = computeIframeColumnLayout(doc);
+    if (element === doc.body || element === doc.documentElement) {
+      const totalWidth =
+        (layout.totalColumns - 1) * VIEWPORT_WIDTH + layout.paddingX + layout.columnWidth;
+      return [new DOMRect(0, 0, totalWidth, VIEWPORT_HEIGHT)];
+    }
+    let block: Element | null = element;
+    while (block && block.parentElement && block.parentElement !== doc.body) {
+      block = block.parentElement;
+    }
+    return (block && layout.blockRects.get(block)) ?? [new DOMRect(layout.paddingX, 8, 80, 20)];
+  };
+
+  const resolveRangeRects = (range: Range): DOMRect[] => {
+    const layout = computeIframeColumnLayout(doc);
+    if (
+      (range.startContainer === doc.body || range.startContainer === doc.documentElement) &&
+      range.startOffset === 0 &&
+      range.endOffset >= range.startContainer.childNodes.length &&
+      range.endOffset > 0
+    ) {
+      const totalWidth =
+        (layout.totalColumns - 1) * VIEWPORT_WIDTH + layout.paddingX + layout.columnWidth;
+      return [new DOMRect(0, 0, totalWidth, VIEWPORT_HEIGHT)];
+    }
+
+    const startNode =
+      range.startContainer.nodeType === Node.ELEMENT_NODE
+        ? (range.startContainer.childNodes[range.startOffset] ?? range.startContainer)
+        : range.startContainer;
+    const element =
+      startNode.nodeType === Node.ELEMENT_NODE ? (startNode as Element) : startNode.parentElement;
+    if (!element) return [new DOMRect(layout.paddingX, 8, 10, 18)];
+
+    const rects = resolveElementRects(element);
+    if (rects.length <= 1 || range.startContainer.nodeType !== Node.TEXT_NODE) {
+      return [rects[0]!];
+    }
+    const totalLen = Math.max(1, (range.startContainer.textContent ?? '').length);
+    const ratio = Math.min(0.999, Math.max(0, range.startOffset / totalLen));
+    const index = Math.min(rects.length - 1, Math.floor(ratio * rects.length));
+    return [rects[index]!];
+  };
+
+  iframeRangeResolvers.set(doc, resolveRangeRects);
+
+  if (win.Element) {
+    win.Element.prototype.getClientRects = function (this: Element): DOMRectList {
+      return resolveElementRects(this) as unknown as DOMRectList;
+    };
+    win.Element.prototype.getBoundingClientRect = function (this: Element): DOMRect {
+      return resolveElementRects(this)[0] ?? new DOMRect(0, 0, 0, 0);
+    };
+  }
+
+  if (win.Range) {
+    win.Range.prototype.getClientRects = function (this: Range): DOMRectList {
+      return resolveRangeRects(this) as unknown as DOMRectList;
+    };
+    win.Range.prototype.getBoundingClientRect = function (this: Range): DOMRect {
+      return resolveRangeRects(this)[0] ?? new DOMRect(0, 0, 0, 0);
+    };
+  }
+}
+
+describe('ReaderSession unmocked EPUB layout', () => {
+  let server: Server;
+  let baseUrl = '';
+  let restoreDomShims: (() => void) | null = null;
+  const activeViewports: HTMLElement[] = [];
+
+  async function waitForRelocated<T>(events: T[], previousCount: number): Promise<T> {
+    await vi.waitFor(() => {
+      expect(events.length).toBeGreaterThan(previousCount);
+    });
+    return events.at(-1)!;
+  }
+
+  beforeAll(async () => {
+    const sampleEpub = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
+    const subdirStyledEpub = buildSubdirectoryStyledEpub();
+    server = createServer((req, res) => {
+      const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
+      const payload =
+        pathname === '/books/lorem-ipsum.epub'
+          ? sampleEpub
+          : pathname === '/books/subdir-styled.epub'
+            ? subdirStyledEpub
+            : null;
+      if (!payload) {
+        res.writeHead(404, { 'Access-Control-Allow-Origin': '*' }).end();
+        return;
+      }
+      res
+        .writeHead(200, {
+          'Access-Control-Allow-Origin': '*',
+          'Content-Type': 'application/epub+zip',
+          'Content-Length': payload.byteLength,
+        })
+        .end(payload);
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+    baseUrl = `http://127.0.0.1:${port}`;
+  });
+
+  afterAll(() => {
+    server?.close();
+  });
+
+  beforeEach(() => {
+    epubTestMode.useRealEpub = true;
+
+    const originalCreateObjectUrl = window.URL.createObjectURL;
+    const originalRevokeObjectUrl = window.URL.revokeObjectURL;
+    window.URL.createObjectURL = URL.createObjectURL.bind(URL);
+    window.URL.revokeObjectURL = URL.revokeObjectURL.bind(URL);
+
+    const originalAppendChild = HTMLElement.prototype.appendChild;
+    const originalGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+    const originalRangeGetClientRects = Object.getOwnPropertyDescriptor(
+      Range.prototype,
+      'getClientRects',
+    );
+    const originalRangeGetBoundingClientRect = Object.getOwnPropertyDescriptor(
+      Range.prototype,
+      'getBoundingClientRect',
+    );
+    const originalOffsetWidth = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'offsetWidth',
+    );
+    const originalOffsetHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'offsetHeight',
+    );
+    const originalClientWidth = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth');
+    const originalClientHeight = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight');
+    const originalScrollWidth = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollWidth');
+    const originalScrollHeight = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight');
+
+    Range.prototype.getClientRects = function (this: Range): DOMRectList {
+      const ownerDoc = this.startContainer?.ownerDocument;
+      const resolver = ownerDoc ? iframeRangeResolvers.get(ownerDoc) : undefined;
+      if (resolver) {
+        return resolver(this) as unknown as DOMRectList;
+      }
+      return (originalRangeGetClientRects?.value?.call(this) ?? []) as DOMRectList;
+    };
+
+    Range.prototype.getBoundingClientRect = function (this: Range): DOMRect {
+      const ownerDoc = this.startContainer?.ownerDocument;
+      const resolver = ownerDoc ? iframeRangeResolvers.get(ownerDoc) : undefined;
+      if (resolver) {
+        return resolver(this)[0] ?? new DOMRect(0, 0, 0, 0);
+      }
+      return (
+        (originalRangeGetBoundingClientRect?.value?.call(this) as DOMRect | undefined) ??
+        new DOMRect(0, 0, 0, 0)
+      );
+    };
+
+    HTMLElement.prototype.appendChild = function <T extends Node>(this: HTMLElement, child: T): T {
+      const isSrcdocIframe =
+        child instanceof HTMLIFrameElement && Boolean(child.getAttribute('srcdoc'));
+      const savedOnload = isSrcdocIframe ? child.onload : null;
+      if (isSrcdocIframe) {
+        child.onload = null;
+      }
+      const appended = originalAppendChild.call(this, child) as T;
+      if (isSrcdocIframe) {
+        const iframe = child as unknown as HTMLIFrameElement;
+        const markup = iframe.getAttribute('srcdoc') ?? '';
+        iframe.contentDocument?.open();
+        iframe.contentDocument?.write(markup);
+        iframe.contentDocument?.close();
+        installIframeGeometry(iframe);
+        savedOnload?.call(iframe, new Event('load'));
+      }
+      return appended;
+    };
+
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement): DOMRect {
+      if (this.dataset.readerViewport === 'true' || this.classList.contains('epub-container')) {
+        return new DOMRect(0, 0, VIEWPORT_WIDTH, VIEWPORT_HEIGHT);
+      }
+      if (this.classList.contains('epub-view') || this instanceof HTMLIFrameElement) {
+        const container = this.closest('.epub-container') as HTMLElement | null;
+        const scrollLeft = container?.scrollLeft ?? 0;
+        const width = parseFloat(this.style.width) || VIEWPORT_WIDTH;
+        const height = parseFloat(this.style.height) || VIEWPORT_HEIGHT;
+        return new DOMRect(-scrollLeft, 0, width, height);
+      }
+      return originalGetBoundingClientRect.call(this);
+    };
+
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.dataset.readerViewport === 'true' || this.classList.contains('epub-container')) {
+          return VIEWPORT_WIDTH;
+        }
+        if (this.classList.contains('epub-view') || this instanceof HTMLIFrameElement) {
+          return parseFloat(this.style.width) || VIEWPORT_WIDTH;
+        }
+        return originalOffsetWidth?.get?.call(this) ?? 0;
+      },
+    });
+
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.dataset.readerViewport === 'true' || this.classList.contains('epub-container')) {
+          return VIEWPORT_HEIGHT;
+        }
+        if (this.classList.contains('epub-view') || this instanceof HTMLIFrameElement) {
+          return parseFloat(this.style.height) || VIEWPORT_HEIGHT;
+        }
+        return originalOffsetHeight?.get?.call(this) ?? 0;
+      },
+    });
+
+    Object.defineProperty(Element.prototype, 'clientWidth', {
+      configurable: true,
+      get(this: Element) {
+        if (
+          (this instanceof HTMLElement && this.dataset.readerViewport === 'true') ||
+          this.classList.contains('epub-container')
+        ) {
+          return VIEWPORT_WIDTH;
+        }
+        return originalClientWidth?.get?.call(this) ?? 0;
+      },
+    });
+
+    Object.defineProperty(Element.prototype, 'clientHeight', {
+      configurable: true,
+      get(this: Element) {
+        if (
+          (this instanceof HTMLElement && this.dataset.readerViewport === 'true') ||
+          this.classList.contains('epub-container')
+        ) {
+          return VIEWPORT_HEIGHT;
+        }
+        return originalClientHeight?.get?.call(this) ?? 0;
+      },
+    });
+
+    Object.defineProperty(Element.prototype, 'scrollWidth', {
+      configurable: true,
+      get(this: Element) {
+        if (this.classList.contains('epub-container')) {
+          const views = Array.from(this.querySelectorAll<HTMLElement>('.epub-view'));
+          const total = views.reduce(
+            (sum, view) => sum + (parseFloat(view.style.width) || VIEWPORT_WIDTH),
+            0,
+          );
+          return Math.max(VIEWPORT_WIDTH, total);
+        }
+        if (this instanceof HTMLElement && this.ownerDocument !== document) {
+          const layout = computeIframeColumnLayout(this.ownerDocument);
+          return layout.totalColumns * VIEWPORT_WIDTH;
+        }
+        return originalScrollWidth?.get?.call(this) ?? 0;
+      },
+    });
+
+    Object.defineProperty(Element.prototype, 'scrollHeight', {
+      configurable: true,
+      get(this: Element) {
+        if (
+          (this instanceof HTMLElement && this.dataset.readerViewport === 'true') ||
+          this.classList.contains('epub-container') ||
+          (this instanceof HTMLElement && this.ownerDocument !== document)
+        ) {
+          return VIEWPORT_HEIGHT;
+        }
+        return originalScrollHeight?.get?.call(this) ?? 0;
+      },
+    });
+
+    restoreDomShims = () => {
+      window.URL.createObjectURL = originalCreateObjectUrl;
+      window.URL.revokeObjectURL = originalRevokeObjectUrl;
+      HTMLElement.prototype.appendChild = originalAppendChild;
+      HTMLElement.prototype.getBoundingClientRect = originalGetBoundingClientRect;
+      if (originalRangeGetClientRects) {
+        Object.defineProperty(Range.prototype, 'getClientRects', originalRangeGetClientRects);
+      } else {
+        Reflect.deleteProperty(Range.prototype, 'getClientRects');
+      }
+      if (originalRangeGetBoundingClientRect) {
+        Object.defineProperty(
+          Range.prototype,
+          'getBoundingClientRect',
+          originalRangeGetBoundingClientRect,
+        );
+      } else {
+        Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect');
+      }
+      if (originalOffsetWidth) {
+        Object.defineProperty(HTMLElement.prototype, 'offsetWidth', originalOffsetWidth);
+      }
+      if (originalOffsetHeight) {
+        Object.defineProperty(HTMLElement.prototype, 'offsetHeight', originalOffsetHeight);
+      }
+      if (originalClientWidth) {
+        Object.defineProperty(Element.prototype, 'clientWidth', originalClientWidth);
+      }
+      if (originalClientHeight) {
+        Object.defineProperty(Element.prototype, 'clientHeight', originalClientHeight);
+      }
+      if (originalScrollWidth) {
+        Object.defineProperty(Element.prototype, 'scrollWidth', originalScrollWidth);
+      }
+      if (originalScrollHeight) {
+        Object.defineProperty(Element.prototype, 'scrollHeight', originalScrollHeight);
+      }
+    };
+  });
+
+  afterEach(() => {
+    epubTestMode.useRealEpub = false;
+    while (activeViewports.length > 0) {
+      activeViewports.pop()?.remove();
+    }
+    restoreDomShims?.();
+    restoreDomShims = null;
+    vi.unstubAllGlobals();
+  });
+
+  function createMountedViewport(): HTMLElement {
+    const viewport = document.createElement('div');
+    viewport.dataset.readerViewport = 'true';
+    document.body.appendChild(viewport);
+    activeViewports.push(viewport);
+    return viewport;
+  }
+
+  it.each([14, 18, 28, 34])(
+    'restores multi-page initialCfi at %ipx without rewinding and advances one page on next()',
+    async (fontSize) => {
+      const appearance: Appearance = { ...defaultAppearance, fontSize };
+      const firstEvents: Array<{ location: ReaderLocation; origin: ReaderLocationOrigin }> = [];
+      const firstViewport = createMountedViewport();
+      const firstSession = new ReaderSession(`${baseUrl}/books/lorem-ipsum.epub`);
+
+      await firstSession.open(
+        firstViewport,
+        null,
+        null,
+        null,
+        appearance,
+        (loc, origin) => firstEvents.push({ location: loc, origin }),
+        vi.fn(),
+      );
+      const initialOpened = await waitForRelocated(firstEvents, 0);
+
+      expect(initialOpened.location.pageCount).toBeGreaterThanOrEqual(4);
+      const turnsToTake = Math.min(4, initialOpened.location.pageCount - 2);
+      for (let step = 0; step < turnsToTake; step += 1) {
+        const before = firstEvents.length;
+        await firstSession.next();
+        await waitForRelocated(firstEvents, before);
+      }
+
+      const saved = firstEvents.at(-1)!.location;
+      const firstContainer = firstViewport.querySelector<HTMLElement>('.epub-container')!;
+      const savedScrollLeft = firstContainer.scrollLeft;
+      expect(saved.pageIndex).toBe(turnsToTake);
+      expect(savedScrollLeft).toBe(turnsToTake * VIEWPORT_WIDTH);
+      firstSession.destroy();
+
+      const reopenEvents: Array<{ location: ReaderLocation; origin: ReaderLocationOrigin }> = [];
+      const reopenViewport = createMountedViewport();
+      const reopenSession = new ReaderSession(`${baseUrl}/books/lorem-ipsum.epub`);
+
+      await reopenSession.open(
+        reopenViewport,
+        saved.cfi,
+        saved.xpath,
+        saved.percentage,
+        appearance,
+        (loc, origin) => reopenEvents.push({ location: loc, origin }),
+        vi.fn(),
+      );
+      const restored = await waitForRelocated(reopenEvents, 0);
+
+      const reopenContainer = reopenViewport.querySelector<HTMLElement>('.epub-container')!;
+      expect(restored.origin).toBe('restore');
+      expect(restored.location.pageIndex).toBe(saved.pageIndex);
+      expect(restored.location.pageCount).toBe(saved.pageCount);
+      expect(reopenContainer.scrollLeft).toBe(savedScrollLeft);
+
+      // Spurious non-programmatic scroll snaps back to lockedScrollLeft.
+      reopenContainer.scrollLeft = 0;
+      reopenContainer.dispatchEvent(new Event('scroll'));
+      expect(reopenContainer.scrollLeft).toBe(savedScrollLeft);
+
+      // Turning to the next page advances exactly one styled column forward.
+      const beforeTurn = reopenEvents.length;
+      await reopenSession.next();
+      const afterTurn = await waitForRelocated(reopenEvents, beforeTurn);
+      expect(afterTurn.origin).toBe('navigation');
+      expect(afterTurn.location.pageIndex).toBe(saved.pageIndex + 1);
+      expect(reopenContainer.scrollLeft).toBe(savedScrollLeft + VIEWPORT_WIDTH);
+
+      reopenSession.destroy();
+    },
+  );
+
+  it('opens uncached cross-chapter #fragment links, search/bookmark CFIs, and returnToLink on the exact column', async () => {
+    const events: Array<{
+      location: ReaderLocation;
+      origin: ReaderLocationOrigin;
+      returnTarget?: ReaderLinkReturnTarget;
+    }> = [];
+    const viewport = createMountedViewport();
+    const session = new ReaderSession(`${baseUrl}/books/lorem-ipsum.epub`);
+    const appearance: Appearance = { ...defaultAppearance, fontSize: 28 };
+
+    await session.open(
+      viewport,
+      null,
+      null,
+      null,
+      appearance,
+      (loc, origin, returnTarget) =>
+        events.push(
+          returnTarget ? { location: loc, origin, returnTarget } : { location: loc, origin },
+        ),
+      vi.fn(),
+    );
+    await waitForRelocated(events, 0);
+
+    // Search an uncached second chapter and jump via displayCfi (search result / bookmark flow).
+    const hits = await session.search('Reference target passage in Chapter 2');
+    expect(hits.length).toBeGreaterThan(0);
+    const targetHit = hits[0]!;
+    expect(targetHit.spineIndex).toBe(1);
+
+    const beforeSearchJump = events.length;
+    expect(await session.displayCfi(targetHit.cfi)).toBe(true);
+    const afterSearchJump = await waitForRelocated(events, beforeSearchJump);
+    const container = viewport.querySelector<HTMLElement>('.epub-container')!;
+    expect(afterSearchJump.origin).toBe('navigation');
+    expect(afterSearchJump.location.spineIndex).toBe(1);
+    expect(afterSearchJump.location.pageIndex).toBeGreaterThan(3);
+    expect(container.scrollLeft).toBe(afterSearchJump.location.pageIndex * VIEWPORT_WIDTH);
+    expect(
+      session.getVisiblePassages().some((p) => p.text.includes('Reference target passage')),
+    ).toBe(true);
+
+    // Jump to mid-Chapter 1 containing the cross-chapter link (#ch1-note-ref), click it to jump to uncached/reloaded Chapter 2 #ch2-p16, then returnToLink.
+    const beforeSourceJump = events.length;
+    await session.display('text/chapter1.xhtml#ch1-p14');
+    const sourceEvent = await waitForRelocated(events, beforeSourceJump);
+    const sourceLocation = sourceEvent.location;
+    const sourceScrollLeft = container.scrollLeft;
+    expect(sourceLocation.spineIndex).toBe(0);
+    expect(sourceLocation.pageIndex).toBeGreaterThan(2);
+
+    const frame = viewport.querySelector('iframe')!;
+    const noteLink = frame.contentDocument!.getElementById('ch1-note-ref') as HTMLAnchorElement;
+    expect(noteLink).not.toBeNull();
+    const beforeLinkClick = events.length;
+    noteLink.click();
+
+    const linkArrival = await waitForRelocated(events, beforeLinkClick);
+    expect(linkArrival.origin).toBe('link');
+    expect(linkArrival.location.spineIndex).toBe(1);
+    expect(linkArrival.returnTarget).toEqual({
+      cfi: sourceLocation.cfi,
+      href: sourceLocation.href,
+    });
+    expect(linkArrival.location.pageIndex).toBeGreaterThan(3);
+    expect(container.scrollLeft).toBe(linkArrival.location.pageIndex * VIEWPORT_WIDTH);
+    expect(
+      session.getVisiblePassages().some((p) => p.text.includes('Reference target passage')),
+    ).toBe(true);
+
+    // One-tap returnToLink calls displayCfi(returnTarget.cfi) and restores the exact Chapter 1 column.
+    const beforeReturn = events.length;
+    expect(await session.displayCfi(linkArrival.returnTarget!.cfi)).toBe(true);
+    const returned = await waitForRelocated(events, beforeReturn);
+    expect(returned.location.spineIndex).toBe(0);
+    expect(returned.location.pageIndex).toBe(sourceLocation.pageIndex);
+    expect(container.scrollLeft).toBe(sourceScrollLeft);
+
+    session.destroy();
+  });
+
+  it('updates mounted stylesheets in place on applyAppearance, skips duplicate stylesheet fetches, and preserves subdirectory TOCs and XPaths', async () => {
+    const originalFetch = globalThis.fetch;
+    let blobStylesheetFetches = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const href = input instanceof URL ? input.href : String(input);
+        if (href.startsWith('blob:')) {
+          blobStylesheetFetches += 1;
+        }
+        return originalFetch(input, init);
+      }),
+    );
+
+    const events: Array<{ location: ReaderLocation; origin: ReaderLocationOrigin }> = [];
+    const viewport = createMountedViewport();
+    const session = new ReaderSession(`${baseUrl}/books/subdir-styled.epub`);
+
+    await session.open(
+      viewport,
+      null,
+      null,
+      null,
+      defaultAppearance,
+      (loc, origin) => events.push({ location: loc, origin }),
+      vi.fn(),
+    );
+    const initialSubdirEvent = await waitForRelocated(events, 0);
+
+    // Subdirectory Text/nav.xhtml and Text/toc.ncx resolve without No Section Found errors.
+    const toc = session.tableOfContents();
+    expect(toc).toEqual([
+      { label: 'Chapter One', href: 'Text/Chapter%201.xhtml', children: [] },
+      { label: 'Chapter Two Note', href: 'Text/Chapter%202.xhtml#c2-note', children: [] },
+    ]);
+    const indexed = indexToc(toc);
+    expect(sectionLabelForHref(indexed.labels, initialSubdirEvent.location.href, 0)).toBe(
+      'Chapter One',
+    );
+
+    // Local stylesheet was sanitized & inlined once in serialize; prepareContents skipped duplicate fetch.
+    expect(blobStylesheetFetches).toBe(1);
+    const ch1Doc = viewport.querySelector('iframe')!.contentDocument!;
+    expect(ch1Doc.querySelector('link[rel="stylesheet"]')).toBeNull();
+    expect(
+      ch1Doc.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content'),
+    ).toContain("script-src 'none'");
+    expect(ch1Doc.head.innerHTML).not.toContain('attacker.example');
+
+    // Self-closing <a id="top-anchor"/> in XHTML body preserved exact sibling structure and Kavita XPath.
+    expect(ch1Doc.getElementById('top-anchor')?.children).toHaveLength(0);
+    expect(initialSubdirEvent.location.xpath).toBe('//body/DocFragment[1]/body/h1[1]');
+
+    // Focus/link listeners remain active via prepareContents: off-screen links get tabindex="-1".
+    const crossLink = ch1Doc.getElementById('cross-note')!;
+    expect(crossLink.getAttribute('tabindex')).toBe('-1');
+
+    // Advance deep into Chapter 1, then apply live typography change: #epubjs-inserted-css-turnleaf updates in place.
+    let prevLen = events.length;
+    await session.next();
+    await waitForRelocated(events, prevLen);
+    prevLen = events.length;
+    await session.next();
+    const beforeAppearanceEvent = await waitForRelocated(events, prevLen);
+    const styleNodeBefore = ch1Doc.getElementById('epubjs-inserted-css-turnleaf');
+    expect(styleNodeBefore).not.toBeNull();
+    const pageCountAt18 = beforeAppearanceEvent.location.pageCount;
+
+    session.applyAppearance({
+      ...defaultAppearance,
+      fontSize: 30,
+      publisherStyles: false,
+      alignment: 'justify',
+    });
+
+    await vi.waitFor(() => {
+      expect(events.at(-1)!.location.pageCount).toBeGreaterThan(pageCountAt18);
+    });
+    const styleNodeAfter = ch1Doc.getElementById('epubjs-inserted-css-turnleaf');
+    expect(styleNodeAfter).toBe(styleNodeBefore);
+    expect(styleNodeAfter?.textContent).toContain('font-size: 30px !important;');
+
+    // Navigating via subdirectory TOC #fragment target opens Chapter 2 with updated 30px rules already in <head> and zero extra CSS fetches.
+    const beforeTocDisplay = events.length;
+    await session.display(toc[1]!.href);
+    const ch2ArrivalEvent = await waitForRelocated(events, beforeTocDisplay);
+    const ch2Arrival = ch2ArrivalEvent.location;
+    expect(ch2Arrival.spineIndex).toBe(1);
+    expect(ch2Arrival.pageIndex).toBeGreaterThan(4);
+    expect(blobStylesheetFetches).toBe(1);
+
+    const ch2Doc = viewport.querySelector('iframe')!.contentDocument!;
+    expect(ch2Doc.getElementById('epubjs-inserted-css-turnleaf')?.textContent).toContain(
+      'font-size: 30px !important;',
+    );
+    expect(
+      session.getVisiblePassages().some((p) => p.text.includes('Passage 2.15 target note')),
+    ).toBe(true);
+
     session.destroy();
   });
 });

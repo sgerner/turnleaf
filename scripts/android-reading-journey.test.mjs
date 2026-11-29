@@ -75,4 +75,24 @@ describe('Android reading journey fixture', () => {
     expect(fixture.foreignRequests).toEqual(['/probe', '/probe-auth']);
     expect(fixture.foreignAuthHeaders).toBe(1);
   });
+
+  it('serves the multi-page sample EPUB with valid navigation and chapter anchors', async () => {
+    const fixture = await startFixture();
+    fixtures.push(fixture);
+
+    const epubResponse = await fetch(
+      `http://127.0.0.1:${fixture.port}/api/Download/chapter?chapterId=1`,
+      {
+        headers: { 'x-api-key': 'turnleaf-ci-only' },
+      },
+    );
+    expect(epubResponse.status).toBe(200);
+    expect(epubResponse.headers.get('content-type')).toBe('application/epub+zip');
+    const epubBytes = new Uint8Array(await epubResponse.arrayBuffer());
+    // Uncompressed leading mimetype record ("application/epub+zip" at offset 38).
+    const headerText = new TextDecoder().decode(epubBytes.slice(30, 58));
+    expect(headerText).toBe('mimetypeapplication/epub+zip');
+    expect(epubBytes.byteLength).toBeGreaterThan(3_000);
+    expect(fixture.downloads).toBe(1);
+  });
 });

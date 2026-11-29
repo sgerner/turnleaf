@@ -253,6 +253,54 @@ const chapter = (number) => `Array.from(document.querySelectorAll('iframe')).som
   frame => frame.contentDocument?.querySelector('h1')?.textContent === 'Chapter ${number}'
 )`;
 
+export const readerChapterSnapshot = (number) => `(() => {
+  const container = document.querySelector('.epub-container');
+  const frame = Array.from(document.querySelectorAll('iframe')).find(
+    item => item.contentDocument?.querySelector('h1')?.textContent === 'Chapter ${number}'
+  );
+  if (!container || !frame?.contentDocument) return null;
+  const viewportRect = container.getBoundingClientRect();
+  const frameRect = frame.getBoundingClientRect();
+  if (viewportRect.width <= 0) return null;
+  const visibleParagraphIds = Array.from(frame.contentDocument.querySelectorAll('p[id]'))
+    .filter(paragraph => {
+      const rects = Array.from(paragraph.getClientRects()).filter(
+        rect => rect.width > 0 || rect.height > 0
+      );
+      return rects.some(rect => {
+        const left = frameRect.left - viewportRect.left + rect.left;
+        const right = frameRect.left - viewportRect.left + rect.right;
+        return right > 0.5 && left < viewportRect.width - 0.5;
+      });
+    })
+    .map(paragraph => paragraph.id);
+  const headingRect = frame.contentDocument.querySelector('h1')?.getBoundingClientRect();
+  const headingLeft = headingRect ? frameRect.left - viewportRect.left + headingRect.left : 0;
+  const headingRight = headingRect ? frameRect.left - viewportRect.left + headingRect.right : 0;
+  const headingVisible = Boolean(
+    headingRect && headingRight > 0.5 && headingLeft < viewportRect.width - 0.5
+  );
+  const progressValue = Number(
+    document.querySelector('.reader-progress')?.getAttribute('aria-valuenow') ?? NaN
+  );
+  return {
+    scrollLeft: Math.round(container.scrollLeft),
+    viewportWidth: Math.round(viewportRect.width),
+    scrollWidth: Math.round(container.scrollWidth),
+    progressValue,
+    headingVisible,
+    visibleParagraphIds,
+  };
+})()`;
+
+const readerPositionKey = `(() => {
+  const container = document.querySelector('.epub-container');
+  const heading = Array.from(document.querySelectorAll('iframe'))
+    .map(frame => frame.contentDocument?.querySelector('h1')?.textContent ?? '')
+    .find(Boolean) ?? '';
+  return container && heading ? \`\${heading}:\${Math.round(container.scrollLeft)}\` : null;
+})()`;
+
 const renderedCover = `(() => {
   const image = document.querySelector('[data-book-open]')?.parentElement?.querySelector('img');
   return Boolean(image && image.complete && image.naturalWidth > 0);
@@ -362,12 +410,39 @@ async function run() {
     });
     fixture.setOffline(true);
     const uploadCount = fixture.uploads.length;
-    await waitFor('next-page control', () => web.evaluate(click('[aria-label="Next page"]')));
+    const turnNextPage = async (label) => {
+      const before = await waitFor(`${label} (before)`, () => web.evaluate(readerPositionKey));
+      await waitFor(`${label} (click)`, () => web.evaluate(click('[aria-label="Next page"]')));
+      return waitFor(`${label} (relocated)`, async () => {
+        const after = await web.evaluate(readerPositionKey);
+        return after && after !== before ? after : false;
+      });
+    };
+    for (let step = 0; step < 36 && !(await web.evaluate(chapter(2))); step += 1) {
+      await turnNextPage(`advance toward second chapter (${step + 1})`);
+    }
     await waitFor('second chapter', () => web.evaluate(chapter(2)));
-    await waitFor('reader position in the second chapter', () =>
-      web.evaluate(
-        'Number(document.querySelector(".reader-progress")?.getAttribute("aria-valuenow")) >= 50',
-      ),
+    await turnNextPage('advance into second chapter page 2');
+    await turnNextPage('advance into second chapter page 3');
+    const chapter2Progress = (snapshot) => {
+      const pageIndex = Math.round(snapshot.scrollLeft / snapshot.viewportWidth);
+      const pageCount = Math.max(1, Math.round(snapshot.scrollWidth / snapshot.viewportWidth));
+      return Math.round(((1 + pageIndex / pageCount) / 2) * 100);
+    };
+    const savedMidChapter = await waitFor(
+      'mid-chapter reader position in the second chapter',
+      async () => {
+        const snapshot = await web.evaluate(readerChapterSnapshot(2));
+        if (!snapshot) return false;
+        const midChapter =
+          snapshot.scrollWidth >= snapshot.viewportWidth * 4 &&
+          snapshot.scrollLeft >= snapshot.viewportWidth * 2 &&
+          snapshot.progressValue === chapter2Progress(snapshot) &&
+          snapshot.progressValue > 50 &&
+          !snapshot.headingVisible &&
+          snapshot.visibleParagraphIds.length > 0;
+        return midChapter ? snapshot : false;
+      },
     );
     await waitFor('return to library control', async () => {
       if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
@@ -396,7 +471,37 @@ async function run() {
     web = await connectWebView();
     await waitFor('rendered offline cover after restart', () => web.evaluate(renderedCover));
     await waitFor('offline catalog book', () => web.evaluate(click('[data-book-open]')));
-    await waitFor('offline passage restored after restart', () => web.evaluate(chapter(2)));
+    const restoredMidChapter = await waitFor(
+      'mid-chapter offline passage restored after restart',
+      async () => {
+        const snapshot = await web.evaluate(readerChapterSnapshot(2));
+        return snapshot && snapshot.visibleParagraphIds.length > 0 && snapshot.progressValue > 0
+          ? snapshot
+          : false;
+      },
+    );
+    if (
+      restoredMidChapter.scrollLeft !== savedMidChapter.scrollLeft ||
+      restoredMidChapter.progressValue !== savedMidChapter.progressValue ||
+      restoredMidChapter.headingVisible ||
+      restoredMidChapter.visibleParagraphIds[0] !== savedMidChapter.visibleParagraphIds[0]
+    ) {
+      throw new Error(
+        `Offline reopen rewound mid-chapter position: expected ${JSON.stringify(savedMidChapter)}, got ${JSON.stringify(restoredMidChapter)}.`,
+      );
+    }
+    await turnNextPage('advance one page after offline restore');
+    const advancedAfterRestore = await waitFor('next column after offline restore', async () => {
+      const snapshot = await web.evaluate(readerChapterSnapshot(2));
+      return snapshot &&
+        snapshot.scrollLeft === restoredMidChapter.scrollLeft + restoredMidChapter.viewportWidth &&
+        snapshot.progressValue >= restoredMidChapter.progressValue
+        ? snapshot
+        : false;
+    });
+    if (advancedAfterRestore.progressValue < restoredMidChapter.progressValue) {
+      throw new Error('Expected next page after offline restore to preserve forward progress.');
+    }
     if (fixture.offlineRequests.length > 0) {
       throw new Error(
         `Turnleaf sent authenticated requests offline (${offlineRequestsBeforeRestart} before restart): ${fixture.offlineRequests.join(', ')}.`,
@@ -407,12 +512,13 @@ async function run() {
     await adb('shell', 'svc', 'wifi', 'enable');
     await adb('shell', 'svc', 'data', 'enable');
     disabledNetwork = false;
-    await waitFor('queued passage uploaded after reconnect', () =>
+    await waitFor('queued mid-chapter passage uploaded after reconnect', () =>
       fixture.uploads
         .slice(uploadCount)
         .some(
           (progress) =>
-            progress.chapterId === 1 && progress.bookScrollId?.includes('DocFragment[2]'),
+            progress.chapterId === 1 &&
+            /^\/\/body\/DocFragment\[2\]\/body\/p\[\d+\]$/.test(progress.bookScrollId ?? ''),
         ),
     );
     await waitFor('return to library after reconnect', async () => {
