@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import type { capTask } from '@capacitor-community/sqlite';
+import type { capSQLiteSet } from '@capacitor-community/sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   migrateDatabase,
@@ -242,9 +242,9 @@ describe('native metadata transactions against SQLite', () => {
 
     await reconcileBooksInTransaction(
       {
-        executeTransaction(tasks) {
+        executeSet(tasks) {
           expect(Math.max(...tasks.map((task) => task.values?.length ?? 0))).toBeLessThan(999);
-          return adapter.executeTransaction(tasks);
+          return adapter.executeSet(tasks);
         },
       },
       'server',
@@ -850,16 +850,19 @@ describe('native metadata transactions against SQLite', () => {
 
       const failingAdapter: Parameters<typeof reconcileBooksInTransaction>[0] = {
         query: baseAdapter.query,
-        executeTransaction(tasks: capTask[]) {
+        executeSet(tasks: capSQLiteSet[]) {
           db.exec('BEGIN');
           try {
             for (const task of tasks) {
+              if (!task.statement || !Array.isArray(task.values)) {
+                throw new Error('ExecuteSet: Must provide a set as Array of {statement,values}');
+              }
               if (task.statement.includes(faultTarget)) {
                 throw Object.assign(new Error(`SQLITE_IOERR on ${faultTarget}`), {
                   code: 'SQLITE_IOERR',
                 });
               }
-              db.prepare(task.statement).run(...((task.values ?? []) as SQLInputValue[]));
+              db.prepare(task.statement).run(...(task.values as SQLInputValue[]));
             }
             db.exec('COMMIT');
             return Promise.resolve({ changes: { changes: tasks.length } });
@@ -1167,9 +1170,13 @@ describe('idempotent v8 schema upgrades across earlier versions', () => {
         (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
       );
       expect(userVersion).toBe(V8_MIGRATION_VERSION);
-      expect(queriedStatements.some((sql) => sql.includes("PRAGMA table_info('books')"))).toBe(
-        true,
-      );
+      if (startVersion < V8_MIGRATION_VERSION) {
+        expect(queriedStatements.some((sql) => sql.includes("PRAGMA table_info('books')"))).toBe(
+          true,
+        );
+      } else {
+        expect(queriedStatements).toEqual([]);
+      }
 
       const booksColumns = readTableColumnNames(db, 'books');
       expect(booksColumns).toEqual(EXPECTED_V8_BOOK_COLUMNS);
@@ -1249,12 +1256,11 @@ describe('idempotent v8 schema upgrades across earlier versions', () => {
       },
     },
     {
-      name: 'v8 missing downloaded_pages and chapter_key',
+      name: 'v7 with pre-existing remote_file_size and downloaded_bytes',
       setup: (target: DatabaseSync) => {
         target.exec(`
           ALTER TABLE books ADD COLUMN remote_file_size INTEGER;
           ALTER TABLE books ADD COLUMN downloaded_bytes INTEGER;
-          PRAGMA user_version = 8;
         `);
         target
           .prepare(
