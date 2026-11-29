@@ -80,6 +80,18 @@ interface BrowserSyncQueueRow {
 
 const BROWSER_STORAGE_KEY = 'turnleaf_browser_database_v1';
 
+const READER_BOOK_PREFERENCE_PREFIXES = [
+  'readerAnnotations:',
+  'readerBookmarks:',
+  'readerHistory:',
+] as const;
+
+function deleteBrowserBookPreferences(preferences: Record<string, string>, bookId: string): void {
+  for (const prefix of READER_BOOK_PREFERENCE_PREFIXES) {
+    delete preferences[`${prefix}${bookId}`];
+  }
+}
+
 function enqueueNativeWrite<T>(operation: () => Promise<T>): Promise<T> {
   const next = nativeTransactionQueue.then(operation);
   nativeTransactionQueue = next.then(
@@ -300,10 +312,17 @@ export async function saveServer(config: ServerConfig): Promise<void> {
   );
 }
 
+const readerPreferencePrefixSelect = `SELECT 'readerAnnotations:' AS prefix
+  UNION ALL SELECT 'readerBookmarks:'
+  UNION ALL SELECT 'readerHistory:'`;
+
 export async function removeServer(serverId: string): Promise<void> {
   if (!Capacitor.isNativePlatform()) {
     updateBrowserState((state) => {
       if (state.serverConfig?.id !== serverId) return false;
+      for (const book of state.books) {
+        deleteBrowserBookPreferences(state.preferences, book.id);
+      }
       state.serverConfig = null;
       state.books = [];
       state.readingState = {};
@@ -312,7 +331,18 @@ export async function removeServer(serverId: string): Promise<void> {
     return;
   }
   const db = await openDatabase();
-  await executeNativeRun(db, 'DELETE FROM server_config WHERE id=?', [serverId]);
+  await executeNativeTransaction(db, [
+    {
+      statement: `DELETE FROM preferences WHERE key IN (
+        SELECT prefix || books.id
+        FROM books
+        CROSS JOIN (${readerPreferencePrefixSelect})
+        WHERE books.server_id=?
+      )`,
+      values: [serverId],
+    },
+    { statement: 'DELETE FROM server_config WHERE id=?', values: [serverId] },
+  ]);
 }
 
 export async function getServer(): Promise<ServerConfig | null> {
@@ -374,6 +404,14 @@ export async function reconcileBooks(
                 Boolean(state.readingState[book.id]),
             )
             .map((book) => ({ ...withoutRemoteProgressMarkers(book), remoteAvailable: false }));
+      if (!preserveMissing) {
+        const retainedIds = new Set(retained.map((book) => book.id));
+        for (const book of unmatched) {
+          if (!retainedIds.has(book.id)) {
+            deleteBrowserBookPreferences(state.preferences, book.id);
+          }
+        }
+      }
       const began = snapshotStartedAt ? Date.parse(snapshotStartedAt) : Infinity;
       const merged = [...incoming.values()].map((book) => {
         const previous = existingById.get(book.id);
@@ -524,6 +562,16 @@ export async function reconcileBooksInTransaction(
     );
   }
   if (!preserveMissing) {
+    tasks.push({
+      statement: `DELETE FROM preferences WHERE key IN (
+        SELECT prefix || books.id
+        FROM books
+        CROSS JOIN (${readerPreferencePrefixSelect})
+        WHERE books.server_id=? AND books.remote_available=0
+          AND NOT ${retainedBookCondition}
+      )`,
+      values: [serverId],
+    });
     tasks.push({
       statement: `DELETE FROM books WHERE server_id=? AND remote_available=0
         AND NOT ${retainedBookCondition}`,

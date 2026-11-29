@@ -106,6 +106,35 @@ const PASSAGE_BLOCK_SELECTOR = 'p, li, blockquote, pre, h1, h2, h3, h4, h5, h6, 
 const FOCUSABLE_LINK_SELECTOR = 'a[href], area[href]';
 const SAVED_TABINDEX_ATTR = 'data-turnleaf-tabindex';
 const VIEWPORT_RECT_EPSILON = 0.5;
+const CFI_STEP_PATTERN = /^(\d+)(?:\[[^\]]*\])?$/;
+
+export function parseCfiSpineIndex(cfi: string): number | null {
+  const trimmed = cfi.trim();
+  if (!trimmed.startsWith('epubcfi(/') || !trimmed.endsWith(')')) return null;
+  const inner = trimmed.slice(8, -1);
+  const bangIndex = inner.indexOf('!');
+  if (bangIndex <= 0) return null;
+  const base = inner.slice(0, bangIndex);
+  if (!base.startsWith('/')) return null;
+  const steps = base.slice(1).split('/');
+  if (steps.length !== 2) return null;
+  const spineStepMatch = CFI_STEP_PATTERN.exec(steps[0] ?? '');
+  const itemStepMatch = CFI_STEP_PATTERN.exec(steps[1] ?? '');
+  if (!spineStepMatch?.[1] || !itemStepMatch?.[1]) return null;
+  const spineStep = Number(spineStepMatch[1]);
+  const itemStep = Number(itemStepMatch[1]);
+  if (
+    !Number.isSafeInteger(spineStep) ||
+    !Number.isSafeInteger(itemStep) ||
+    spineStep < 2 ||
+    spineStep % 2 !== 0 ||
+    itemStep < 2 ||
+    itemStep % 2 !== 0
+  ) {
+    return null;
+  }
+  return itemStep / 2 - 1;
+}
 
 function normalizePassageText(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
@@ -395,12 +424,20 @@ export class ReaderSession {
   private lockedScrollLeft = 0;
   private displayOperationCount = 0;
   private aligningFocusTarget: Element | null = null;
-  private renderedListener: (() => void) | null = null;
+  private renderedListener:
+    | ((section?: { index?: number }, view?: { index?: number; contents?: Contents }) => void)
+    | null = null;
   private resizedListener: (() => void) | null = null;
   private unloadedHookRegistered = false;
   private readonly trackedContents = new Set<Contents>();
   private readonly contentCleanups = new Map<Contents, Array<() => void>>();
-  private highlightCfis = new Set<string>();
+  private readonly desiredHighlightCfis = new Map<string, number | null>();
+  private readonly highlightsBySection = new Map<number, Set<string>>();
+  private readonly unscopedHighlightCfis = new Set<string>();
+  private readonly registeredHighlightCfis = new Set<string>();
+  private readonly attemptedHighlightCfis = new Set<string>();
+  private readonly activeSpineIndices = new Set<number>();
+  private initialOpenSpineIndex: number | null = null;
   private onLocation:
     | ((
         location: ReaderLocation,
@@ -441,6 +478,8 @@ export class ReaderSession {
     onKeyboardNavigation?: (event: KeyboardEvent) => void,
   ): Promise<void> {
     this.viewportTarget = target;
+    this.activeSpineIndices.clear();
+    this.initialOpenSpineIndex = null;
     this.rendition = this.book.renderTo(target, {
       width: '100%',
       height: '100%',
@@ -455,9 +494,20 @@ export class ReaderSession {
     this.rendition.hooks.content.register((contents: Contents) => this.prepareContents(contents));
     if (!this.unloadedHookRegistered && this.rendition.hooks.unloaded?.register) {
       this.unloadedHookRegistered = true;
-      this.rendition.hooks.unloaded.register((view: { contents?: Contents } | undefined) => {
-        if (view?.contents) this.cleanupContents(view.contents);
-      });
+      this.rendition.hooks.unloaded.register(
+        (view: { index?: number; contents?: Contents } | undefined) => {
+          const unloadedIndex =
+            typeof view?.index === 'number'
+              ? view.index
+              : typeof view?.contents?.sectionIndex === 'number'
+                ? view.contents.sectionIndex
+                : null;
+          if (unloadedIndex !== null) {
+            this.activeSpineIndices.delete(unloadedIndex);
+          }
+          if (view?.contents) this.cleanupContents(view.contents);
+        },
+      );
     }
     if (onSelection) {
       this.rendition.hooks.content.register((contents: Contents) => {
@@ -552,6 +602,10 @@ export class ReaderSession {
       const returnTarget = origin === 'link' ? this.pendingLinkReturnTarget : null;
       if (startCfi !== location.start.cfi) onSelection?.(null);
       this.current = location;
+      this.activateSpineSection(location.start?.index);
+      if (location.end?.index !== location.start?.index) {
+        this.activateSpineSection(location.end?.index);
+      }
       if (isUserNavigation || this.userNavigationOrigin === 'link') {
         this.userNavigationPending = false;
         this.userNavigationStartCfi = null;
@@ -568,7 +622,16 @@ export class ReaderSession {
       }
     };
     this.rendition.on('relocated', this.relocated);
-    this.renderedListener = () => {
+    this.renderedListener = (section, view) => {
+      const renderedIndex =
+        typeof section?.index === 'number'
+          ? section.index
+          : typeof view?.index === 'number'
+            ? view.index
+            : typeof view?.contents?.sectionIndex === 'number'
+              ? view.contents.sectionIndex
+              : null;
+      this.activateSpineSection(renderedIndex);
       const container = this.bindEpubContainer();
       if (container) this.lockedScrollLeft = container.scrollLeft;
       this.syncVisibleColumnLinks();
@@ -616,7 +679,10 @@ export class ReaderSession {
     if (!this.isCurrentLocationOperation(restoreGeneration)) return;
     if (cfi) {
       try {
-        if (await this.displayAtGeneration(cfi, restoreGeneration)) return;
+        if (await this.displayAtGeneration(cfi, restoreGeneration)) {
+          this.initialOpenSpineIndex = parseCfiSpineIndex(cfi) ?? 0;
+          return;
+        }
       } catch {
         // A saved CFI can name a section removed in a newer copy of the EPUB.
       }
@@ -629,6 +695,7 @@ export class ReaderSession {
     ) {
       return;
     }
+    this.initialOpenSpineIndex = 0;
     await this.displayAtGeneration(undefined, restoreGeneration);
   }
 
@@ -690,28 +757,116 @@ export class ReaderSession {
     const rendition = this.rendition;
     if (!rendition) return;
 
-    const next = new Set(annotations.map((annotation) => annotation.cfi));
-    for (const cfi of this.highlightCfis) {
-      if (!next.has(cfi)) rendition.annotations.remove(cfi, 'highlight');
+    const next = new Set<string>();
+    for (const annotation of annotations) {
+      if (annotation.cfi) next.add(annotation.cfi);
     }
 
-    const applied = new Set<string>();
-    for (const cfi of next) {
-      if (this.highlightCfis.has(cfi)) {
-        applied.add(cfi);
-        continue;
+    for (const [cfi, spineIndex] of this.desiredHighlightCfis) {
+      if (next.has(cfi)) continue;
+      this.desiredHighlightCfis.delete(cfi);
+      this.attemptedHighlightCfis.delete(cfi);
+      if (spineIndex === null) {
+        this.unscopedHighlightCfis.delete(cfi);
+      } else {
+        const bucket = this.highlightsBySection.get(spineIndex);
+        if (bucket) {
+          bucket.delete(cfi);
+          if (bucket.size === 0) this.highlightsBySection.delete(spineIndex);
+        }
       }
-      try {
-        rendition.annotations.highlight(cfi, {}, undefined, 'turnleaf-highlight', {
-          fill: '#facc15',
-          'fill-opacity': '0.38',
-        });
-        applied.add(cfi);
-      } catch {
-        // A saved CFI can stop matching after an EPUB is replaced or changed.
+      if (this.registeredHighlightCfis.delete(cfi)) {
+        rendition.annotations.remove(cfi, 'highlight');
       }
     }
-    this.highlightCfis = applied;
+
+    for (const cfi of next) {
+      if (this.desiredHighlightCfis.has(cfi)) continue;
+      const spineIndex = parseCfiSpineIndex(cfi);
+      this.desiredHighlightCfis.set(cfi, spineIndex);
+      if (spineIndex === null) {
+        this.unscopedHighlightCfis.add(cfi);
+      } else {
+        let bucket = this.highlightsBySection.get(spineIndex);
+        if (!bucket) {
+          bucket = new Set<string>();
+          this.highlightsBySection.set(spineIndex, bucket);
+        }
+        bucket.add(cfi);
+      }
+    }
+
+    for (const cfi of this.unscopedHighlightCfis) {
+      this.registerHighlightCfi(cfi);
+    }
+    for (const spineIndex of this.getEffectiveActiveSpineIndices()) {
+      this.attachSectionHighlights(spineIndex);
+    }
+  }
+
+  private registerHighlightCfi(cfi: string): void {
+    const rendition = this.rendition;
+    if (
+      !rendition ||
+      this.registeredHighlightCfis.has(cfi) ||
+      this.attemptedHighlightCfis.has(cfi)
+    ) {
+      return;
+    }
+    this.attemptedHighlightCfis.add(cfi);
+    try {
+      rendition.annotations.highlight(cfi, {}, undefined, 'turnleaf-highlight', {
+        fill: '#facc15',
+        'fill-opacity': '0.38',
+      });
+      this.registeredHighlightCfis.add(cfi);
+    } catch {
+      // A saved CFI can stop matching after an EPUB is replaced or changed.
+    }
+  }
+
+  private attachSectionHighlights(spineIndex: number): void {
+    const sectionCfis = this.highlightsBySection.get(spineIndex);
+    if (!sectionCfis || sectionCfis.size === 0) return;
+    for (const cfi of sectionCfis) {
+      this.registerHighlightCfi(cfi);
+    }
+  }
+
+  private activateSpineSection(spineIndex: number | null | undefined): void {
+    if (typeof spineIndex !== 'number' || !Number.isInteger(spineIndex) || spineIndex < 0) return;
+    this.activeSpineIndices.add(spineIndex);
+    this.attachSectionHighlights(spineIndex);
+  }
+
+  private getEffectiveActiveSpineIndices(): Iterable<number> {
+    if (typeof this.current?.start?.index === 'number') {
+      this.activeSpineIndices.add(this.current.start.index);
+    }
+    if (typeof this.current?.end?.index === 'number') {
+      this.activeSpineIndices.add(this.current.end.index);
+    }
+    const renditionLocation = this.rendition?.location;
+    if (typeof renditionLocation?.start?.index === 'number') {
+      this.activeSpineIndices.add(renditionLocation.start.index);
+    }
+    const rendition = this.rendition as
+      (Rendition & { getContents?: () => Contents | Contents[] }) | null;
+    const loaded = typeof rendition?.getContents === 'function' ? rendition.getContents() : null;
+    for (const item of Array.isArray(loaded) ? loaded : loaded ? [loaded] : []) {
+      if (typeof item?.sectionIndex === 'number') {
+        this.activeSpineIndices.add(item.sectionIndex);
+      }
+    }
+    for (const item of this.trackedContents) {
+      if (typeof item.sectionIndex === 'number') {
+        this.activeSpineIndices.add(item.sectionIndex);
+      }
+    }
+    if (this.activeSpineIndices.size > 0) {
+      return this.activeSpineIndices;
+    }
+    return [this.initialOpenSpineIndex ?? 0];
   }
 
   getVisiblePassages(): ReaderSelection[] {
@@ -965,7 +1120,13 @@ export class ReaderSession {
     this.current = null;
     this.userNavigationStartCfi = null;
     this.appearance = null;
-    this.highlightCfis.clear();
+    this.desiredHighlightCfis.clear();
+    this.highlightsBySection.clear();
+    this.unscopedHighlightCfis.clear();
+    this.registeredHighlightCfis.clear();
+    this.attemptedHighlightCfis.clear();
+    this.activeSpineIndices.clear();
+    this.initialOpenSpineIndex = null;
     this.reflowPending = false;
     this.spine = null;
     this.stylesheetCache.clear();
@@ -987,6 +1148,7 @@ export class ReaderSession {
   private async prepareContents(contents: Contents): Promise<void> {
     await this.harden(contents);
     this.registerContentFocusAndLinks(contents);
+    this.activateSpineSection(contents.sectionIndex);
     this.syncVisibleColumnLinks();
   }
 
@@ -1385,6 +1547,7 @@ export class ReaderSession {
     try {
       await this.runDisplayOperation(() => rendition.display(section.href));
       if (!this.isCurrentLocationOperation(generation)) return false;
+      this.initialOpenSpineIndex = target.spineIndex;
       if (target.contentXPath === '/html/body') return true;
       const contents = (rendition.getContents() as unknown as Contents[]).find(
         (item) => item.sectionIndex === target.spineIndex,
@@ -1422,10 +1585,13 @@ export class ReaderSession {
     const { sections } = this.getSpine();
     if (!sections.length) return false;
     const position = Math.max(0, Math.min(0.999, percentage));
-    const section = sections[Math.floor(position * sections.length)];
+    const sectionIndex = Math.floor(position * sections.length);
+    const section = sections[sectionIndex];
     if (!section) return false;
     try {
-      return await this.displayAtGeneration(section.href, generation);
+      const opened = await this.displayAtGeneration(section.href, generation);
+      if (opened) this.initialOpenSpineIndex = sectionIndex;
+      return opened;
     } catch {
       return false;
     }

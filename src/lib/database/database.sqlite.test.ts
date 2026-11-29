@@ -304,4 +304,153 @@ describe('native metadata transactions against SQLite', () => {
 
     expect([readBook(db, baseBook.id), readBook(db, unmatched.id)]).toEqual(before);
   });
+
+  it('purges orphaned reader preferences for removed books while retaining kept books and bounded SQL parameters', async () => {
+    db = createDatabase();
+    db.exec(`INSERT INTO server_config
+      (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+      VALUES ('other', 'Other server', 'https://other.example.com', 'cred-2', NULL, '2026-01-01T00:00:00.000Z')`);
+    const adapter = createAdapter(db);
+
+    const removedBooks = Array.from({ length: 400 }, (_, index) => ({
+      ...baseBook,
+      id: `server:9:${index}`,
+      chapterId: 1_000 + index,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: null,
+    }));
+    const retainedByDownload = {
+      ...baseBook,
+      id: 'server:1:downloaded',
+      chapterId: 201,
+      downloadPath: 'books/downloaded.epub',
+      downloadStatus: 'available',
+    };
+    const retainedByReading = {
+      ...baseBook,
+      id: 'server:1:reading',
+      chapterId: 202,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: null,
+    };
+    const retainedByQueue = {
+      ...baseBook,
+      id: 'server:1:queued',
+      chapterId: 203,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: null,
+    };
+    const activeBook = {
+      ...baseBook,
+      id: 'server:1:active',
+      chapterId: 204,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: null,
+    };
+    const otherServerBook = {
+      ...baseBook,
+      id: 'other:1:50',
+      serverId: 'other',
+      chapterId: 205,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: null,
+    };
+
+    await replaceBooksInTransaction(adapter, 'server', [
+      ...removedBooks,
+      retainedByDownload,
+      retainedByReading,
+      retainedByQueue,
+      activeBook,
+    ]);
+    await replaceBooksInTransaction(adapter, 'other', [otherServerBook]);
+
+    db.prepare(
+      `INSERT INTO reading_state
+        (book_id, cfi, kavita_xpath, percentage, local_updated_at, synced_local_updated_at, server_updated_at, pending_sync)
+        VALUES (?, 'epubcfi(/6/2!/4/2:0)', '/book[1]/body/p[1]', 0.2, '2026-01-02T00:00:00.000Z', NULL, NULL, 0)`,
+    ).run(retainedByReading.id);
+    db.prepare(
+      `INSERT INTO sync_queue
+        (book_id, payload_json, attempt_count, last_attempt_at, last_error, created_at, updated_at, revision)
+        VALUES (?, '{"pageNum":10}', 0, NULL, NULL, '2026-01-02T00:00:00.000Z', '2026-01-02T00:00:00.000Z', 1)`,
+    ).run(retainedByQueue.id);
+
+    const insertPref = db.prepare(
+      `INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, '2026-01-02T00:00:00.000Z')`,
+    );
+    insertPref.run('appearance', '{"mode":"dark"}');
+    insertPref.run('uiTheme', 'eink');
+    for (const book of [
+      ...removedBooks,
+      retainedByDownload,
+      retainedByReading,
+      retainedByQueue,
+      activeBook,
+      otherServerBook,
+    ]) {
+      insertPref.run(`readerAnnotations:${book.id}`, '[{"id":"a1"}]');
+      insertPref.run(`readerBookmarks:${book.id}`, '[{"id":"b1"}]');
+      insertPref.run(`readerHistory:${book.id}`, '[{"id":"h1"}]');
+    }
+
+    // Partial snapshot (preserveMissing=true) keeps all preferences intact
+    await reconcileBooksInTransaction(
+      adapter,
+      'server',
+      [activeBook],
+      '2026-09-10T00:00:00.000Z',
+      true,
+    );
+    expect(
+      db
+        .prepare(`SELECT COUNT(*) AS total FROM preferences WHERE key LIKE 'reader%server:9:%'`)
+        .get(),
+    ).toEqual({ total: 1_200 });
+
+    // Full snapshot removes unretained books and their 1,200 reader preferences with bounded SQL params
+    await reconcileBooksInTransaction(
+      {
+        executeTransaction(tasks) {
+          expect(Math.max(...tasks.map((task) => task.values?.length ?? 0))).toBeLessThan(999);
+          return adapter.executeTransaction(tasks);
+        },
+      },
+      'server',
+      [activeBook],
+      '2026-09-10T00:01:00.000Z',
+      false,
+    );
+
+    expect(
+      db
+        .prepare(`SELECT COUNT(*) AS total FROM preferences WHERE key LIKE 'reader%server:9:%'`)
+        .get(),
+    ).toEqual({ total: 0 });
+
+    for (const kept of [
+      retainedByDownload,
+      retainedByReading,
+      retainedByQueue,
+      activeBook,
+      otherServerBook,
+    ]) {
+      for (const prefix of ['readerAnnotations:', 'readerBookmarks:', 'readerHistory:']) {
+        expect(
+          db.prepare('SELECT value FROM preferences WHERE key=?').get(`${prefix}${kept.id}`),
+        ).toBeDefined();
+      }
+    }
+    expect(db.prepare('SELECT value FROM preferences WHERE key=?').get('appearance')).toEqual({
+      value: '{"mode":"dark"}',
+    });
+    expect(db.prepare('SELECT value FROM preferences WHERE key=?').get('uiTheme')).toEqual({
+      value: 'eink',
+    });
+  });
 });

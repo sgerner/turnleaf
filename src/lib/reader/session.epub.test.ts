@@ -21,7 +21,10 @@ const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
     { href: 'second.xhtml', index: 1 },
   ];
   const rendition = {
-    hooks: { content: { register: vi.fn() } },
+    hooks: {
+      content: { register: vi.fn() },
+      unloaded: { register: vi.fn() },
+    },
     on: vi.fn(),
     off: vi.fn(),
     started: Promise.resolve(),
@@ -53,10 +56,10 @@ const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
 
 vi.mock('epubjs', () => ({ default: vi.fn(() => mockBook) }));
 
-import { ReaderSession, resolveReaderKeyboardAction } from './session';
+import { ReaderSession, parseCfiSpineIndex, resolveReaderKeyboardAction } from './session';
 
 function getRenditionListener(
-  event: 'click' | 'keydown' | 'relocated',
+  event: 'click' | 'keydown' | 'relocated' | 'rendered',
 ): (...args: unknown[]) => void {
   const listener = mockRendition.on.mock.calls.find(([name]) => name === event)?.[1];
   if (typeof listener !== 'function') {
@@ -1061,6 +1064,109 @@ describe('ReaderSession', () => {
       },
     });
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/4!/4/2/1:0)');
+    session.destroy();
+  });
+
+  it('parses spine indices from standard EPUB CFIs without instantiating EpubCFI', () => {
+    expect(parseCfiSpineIndex('epubcfi(/6/2!/4/2/1:0)')).toBe(0);
+    expect(parseCfiSpineIndex('epubcfi(/6/4[chap01ref]!/4/2,/1:0,/1:8)')).toBe(1);
+    expect(parseCfiSpineIndex('epubcfi(/6[spine]/40[ch20]!/4/2:0)')).toBe(19);
+    expect(parseCfiSpineIndex('  epubcfi(/6/12!/4/2/1:0)  ')).toBe(5);
+
+    expect(parseCfiSpineIndex('epubcfi(/6/3!/4/2/1:0)')).toBeNull();
+    expect(parseCfiSpineIndex('epubcfi(/6/0!/4/2/1:0)')).toBeNull();
+    expect(parseCfiSpineIndex('epubcfi(/4/2/1:0)')).toBeNull();
+    expect(parseCfiSpineIndex('epubcfi(/6/2)')).toBeNull();
+    expect(parseCfiSpineIndex('non-standard-cfi')).toBeNull();
+  });
+
+  it('registers highlights lazily for active spine sections, attaches on chapter render, and diffs incrementally', async () => {
+    mockBook.spine.sections = Array.from({ length: 20 }, (_, index) => ({
+      href: `ch-${index + 1}.xhtml`,
+      index,
+    }));
+
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      'epubcfi(/6/2!/4/2/1:0)',
+      null,
+      null,
+      defaultAppearance,
+      vi.fn(),
+      vi.fn(),
+    );
+
+    const rendered = getRenditionListener('rendered');
+    rendered({ index: 0 });
+
+    const allSavedAnnotations = Array.from({ length: 40 }, (_, idx) => {
+      const spineIndex = idx % 20;
+      const spineStep = (spineIndex + 1) * 2;
+      return { cfi: `epubcfi(/6/${spineStep}!/4/2/${(idx + 1) * 2}:0)` };
+    });
+    const nonStandard = { cfi: 'epubcfi(/4/2:0)' };
+
+    session.updateHighlights([...allSavedAnnotations, nonStandard]);
+
+    // Only Chapter 0's 2 CFIs + the non-standard fallback CFI are registered on open (37 unopened-chapter CFIs skipped)
+    expect(mockRendition.annotations.highlight).toHaveBeenCalledTimes(3);
+    expect(mockRendition.annotations.highlight.mock.calls.map(([cfi]) => cfi)).toEqual([
+      'epubcfi(/4/2:0)',
+      'epubcfi(/6/2!/4/2/2:0)',
+      'epubcfi(/6/2!/4/2/42:0)',
+    ]);
+
+    // Rendering Chapter 5 attaches only Chapter 5's 2 pending highlights
+    mockRendition.annotations.highlight.mockClear();
+    rendered({ index: 5 });
+    expect(mockRendition.annotations.highlight).toHaveBeenCalledTimes(2);
+    expect(mockRendition.annotations.highlight.mock.calls.map(([cfi]) => cfi)).toEqual([
+      'epubcfi(/6/12!/4/2/12:0)',
+      'epubcfi(/6/12!/4/2/52:0)',
+    ]);
+
+    // Re-rendering Chapter 5 does not duplicate highlight registrations
+    mockRendition.annotations.highlight.mockClear();
+    rendered({ index: 5 });
+    expect(mockRendition.annotations.highlight).not.toHaveBeenCalled();
+
+    // Incremental addition: 1 new highlight on active Chapter 5 registers immediately; 1 on unopened Chapter 12 defers
+    const activeNew = { cfi: 'epubcfi(/6/12!/4/2/90:0)' };
+    const unopenedNew = { cfi: 'epubcfi(/6/26!/4/2/92:0)' };
+    const expanded = [...allSavedAnnotations, nonStandard, activeNew, unopenedNew];
+    session.updateHighlights(expanded);
+    expect(mockRendition.annotations.highlight).toHaveBeenCalledTimes(1);
+    expect(mockRendition.annotations.highlight).toHaveBeenCalledWith(
+      activeNew.cfi,
+      {},
+      undefined,
+      'turnleaf-highlight',
+      { fill: '#facc15', 'fill-opacity': '0.38' },
+    );
+    expect(mockRendition.annotations.remove).not.toHaveBeenCalled();
+
+    // Incremental removal: dropping unopened Chapter 12 highlight skips remove(); dropping active Chapter 5 highlight calls remove() once
+    mockRendition.annotations.highlight.mockClear();
+    session.updateHighlights([...allSavedAnnotations, nonStandard]);
+    expect(mockRendition.annotations.highlight).not.toHaveBeenCalled();
+    expect(mockRendition.annotations.remove).toHaveBeenCalledExactlyOnceWith(
+      activeNew.cfi,
+      'highlight',
+    );
+
+    // Unloading Chapter 0 prevents future Chapter 0 additions from registering until Chapter 0 renders again
+    const unloadedCallback = mockRendition.hooks.unloaded.register.mock.calls[0]?.[0] as
+      ((view: { index?: number }) => void) | undefined;
+    unloadedCallback?.({ index: 0 });
+    const deferredCh0 = { cfi: 'epubcfi(/6/2!/4/2/98:0)' };
+    session.updateHighlights([...allSavedAnnotations, nonStandard, deferredCh0]);
+    expect(mockRendition.annotations.highlight).not.toHaveBeenCalled();
+
+    rendered({ index: 0 });
+    expect(mockRendition.annotations.highlight).toHaveBeenCalledTimes(1);
+    expect(mockRendition.annotations.highlight.mock.calls[0]?.[0]).toBe(deferredCh0.cfi);
+
     session.destroy();
   });
 });

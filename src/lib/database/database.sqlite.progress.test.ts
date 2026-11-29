@@ -852,4 +852,89 @@ describe('native progress transactions against SQLite', () => {
       pendingSync: true,
     });
   });
+
+  it('preserves reader preferences across saveServer updates and purges them atomically on removeServer', async () => {
+    const database = await importDatabase();
+    const otherServer = {
+      ...server,
+      id: 'other-server',
+      baseUrl: 'https://other.example.com',
+    };
+    const otherBook = {
+      ...book,
+      id: 'other-server:1:99',
+      serverId: otherServer.id,
+      chapterId: 99,
+    };
+
+    await database.saveServer(server);
+    await database.saveServer(otherServer);
+    await database.reconcileBooks(server.id, [book]);
+    await database.reconcileBooks(otherServer.id, [otherBook]);
+    await database.setPreferences(
+      new Map([
+        ['appearance', '{"mode":"dark"}'],
+        ['uiTheme', 'vintage'],
+        [`readerAnnotations:${book.id}`, '[{"id":"a-1"}]'],
+        [`readerBookmarks:${book.id}`, '[{"id":"b-1"}]'],
+        [`readerHistory:${book.id}`, '[{"id":"h-1"}]'],
+        [`readerAnnotations:${otherBook.id}`, '[{"id":"a-other"}]'],
+        [`readerBookmarks:${otherBook.id}`, '[{"id":"b-other"}]'],
+        [`readerHistory:${otherBook.id}`, '[{"id":"h-other"}]'],
+      ]),
+    );
+
+    // Updating server_config via saveServer preserves all reader preferences
+    await database.saveServer({
+      ...server,
+      displayName: 'Renamed Kavita',
+      lastConnectedAt: '2026-02-01T00:00:00.000Z',
+    });
+    expect(
+      (
+        await database.getPreferences([
+          `readerAnnotations:${book.id}`,
+          `readerBookmarks:${book.id}`,
+          `readerHistory:${book.id}`,
+        ])
+      ).size,
+    ).toBe(3);
+
+    // Failed removeServer transaction rolls back preference deletion when server_config delete fails
+    native.failTransactionAt = 1;
+    await expect(database.removeServer(server.id)).rejects.toThrow(
+      'injected transaction failure at 1',
+    );
+    expect(
+      (
+        await database.getPreferences([
+          `readerAnnotations:${book.id}`,
+          `readerBookmarks:${book.id}`,
+          `readerHistory:${book.id}`,
+        ])
+      ).size,
+    ).toBe(3);
+    expect(await database.getBooks(server.id)).toHaveLength(1);
+
+    // Successful removeServer purges target server's per-book reader preferences while keeping global & other-server preferences
+    await database.removeServer(server.id);
+    const remaining = await database.getPreferences([
+      'appearance',
+      'uiTheme',
+      `readerAnnotations:${book.id}`,
+      `readerBookmarks:${book.id}`,
+      `readerHistory:${book.id}`,
+      `readerAnnotations:${otherBook.id}`,
+      `readerBookmarks:${otherBook.id}`,
+      `readerHistory:${otherBook.id}`,
+    ]);
+    expect(remaining.get('appearance')).toBe('{"mode":"dark"}');
+    expect(remaining.get('uiTheme')).toBe('vintage');
+    expect(remaining.has(`readerAnnotations:${book.id}`)).toBe(false);
+    expect(remaining.has(`readerBookmarks:${book.id}`)).toBe(false);
+    expect(remaining.has(`readerHistory:${book.id}`)).toBe(false);
+    expect(remaining.get(`readerAnnotations:${otherBook.id}`)).toBe('[{"id":"a-other"}]');
+    expect(remaining.get(`readerBookmarks:${otherBook.id}`)).toBe('[{"id":"b-other"}]');
+    expect(remaining.get(`readerHistory:${otherBook.id}`)).toBe('[{"id":"h-other"}]');
+  });
 });

@@ -1212,3 +1212,121 @@ it('saves normalized browser remote progress and guards against concurrent local
   await expect(saveRemoteProgress(existingBook, clampedRemote, saved)).resolves.toBe(false);
   expect(setItemSpy).not.toHaveBeenCalled();
 });
+
+it('purges orphaned reader preferences in browser storage on book and server removal while keeping retained and global keys', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+
+  const serverConfig = {
+    id: 'server',
+    displayName: 'Home Kavita',
+    baseUrl: 'https://books.example.com',
+    credentialRef: 'kavita_server',
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  };
+  const unretainedBook: BookRecord = {
+    ...existingBook,
+    id: 'server:1:gone',
+    chapterId: 91,
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: null,
+  };
+  const downloadedBook: BookRecord = {
+    ...existingBook,
+    id: 'server:1:downloaded',
+    chapterId: 92,
+    downloadPath: 'books/kept.epub',
+    downloadStatus: 'available',
+    fileSize: 2048,
+  };
+  const readingBook: BookRecord = {
+    ...existingBook,
+    id: 'server:1:reading',
+    chapterId: 93,
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: null,
+  };
+  const activeBook: BookRecord = {
+    ...existingBook,
+    id: 'server:1:active',
+    chapterId: 94,
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: null,
+  };
+
+  await saveServer(serverConfig);
+  await reconcileBooks('server', [unretainedBook, downloadedBook, readingBook, activeBook]);
+  await saveLocalProgress(readingBook, 'epubcfi(/6/2!/4/2:0)', '/book[1]/body/p[1]', 0.3);
+
+  const initialPrefs = new Map<string, string>([
+    ['appearance', '{"mode":"light"}'],
+    ['uiTheme', 'eink'],
+  ]);
+  for (const book of [unretainedBook, downloadedBook, readingBook, activeBook]) {
+    initialPrefs.set(`readerAnnotations:${book.id}`, '[{"id":"a"}]');
+    initialPrefs.set(`readerBookmarks:${book.id}`, '[{"id":"b"}]');
+    initialPrefs.set(`readerHistory:${book.id}`, '[{"id":"h"}]');
+  }
+  await setPreferences(initialPrefs);
+
+  // preserveMissing=true keeps unmatched book preferences
+  await reconcileBooks('server', [activeBook], { preserveMissing: true });
+  expect(
+    (
+      await getPreferences([
+        `readerAnnotations:${unretainedBook.id}`,
+        `readerBookmarks:${unretainedBook.id}`,
+        `readerHistory:${unretainedBook.id}`,
+      ])
+    ).size,
+  ).toBe(3);
+
+  // Full snapshot deletes unretained book preferences while keeping downloaded, readingState, active, and global preferences
+  await reconcileBooks('server', [activeBook]);
+  expect(
+    (
+      await getPreferences([
+        `readerAnnotations:${unretainedBook.id}`,
+        `readerBookmarks:${unretainedBook.id}`,
+        `readerHistory:${unretainedBook.id}`,
+      ])
+    ).size,
+  ).toBe(0);
+  for (const kept of [downloadedBook, readingBook, activeBook]) {
+    expect(
+      (
+        await getPreferences([
+          `readerAnnotations:${kept.id}`,
+          `readerBookmarks:${kept.id}`,
+          `readerHistory:${kept.id}`,
+        ])
+      ).size,
+    ).toBe(3);
+  }
+
+  // saveServer updates preserve preferences
+  await saveServer({ ...serverConfig, displayName: 'Updated Kavita' });
+  expect((await getPreferences([`readerAnnotations:${activeBook.id}`])).size).toBe(1);
+
+  // removeServer deletes remaining book preferences while keeping global preferences
+  await removeServer('server');
+  const afterRemove = await getPreferences([
+    'appearance',
+    'uiTheme',
+    `readerAnnotations:${downloadedBook.id}`,
+    `readerBookmarks:${readingBook.id}`,
+    `readerHistory:${activeBook.id}`,
+  ]);
+  expect(afterRemove.get('appearance')).toBe('{"mode":"light"}');
+  expect(afterRemove.get('uiTheme')).toBe('eink');
+  expect(afterRemove.has(`readerAnnotations:${downloadedBook.id}`)).toBe(false);
+  expect(afterRemove.has(`readerBookmarks:${readingBook.id}`)).toBe(false);
+  expect(afterRemove.has(`readerHistory:${activeBook.id}`)).toBe(false);
+});
