@@ -6,6 +6,7 @@
 - Keep the `## Unreleased` section current.
 - A local git hook amends each commit with a `RELEASE_NOTES.md` update from the commit subject when hooks are installed.
 - Use `npm run release:notes` to extract the release body for GitHub releases.
+- Run `npm run release:check` (`scripts/check-release-inputs.mjs`, with unit coverage in `scripts/check-release-inputs.test.mjs`; supports `--base <rev>`, `--head <rev>`, and `--force`) locally to inspect `should_release`, `base_revision`, and `reason` against the latest published release's `Tested revision` (falling back to the latest release tag or nearest `v*` tag ancestor). In `.github/workflows/android-release.yml`, `npm run release:check` runs before Java, Android SDK, `npm ci`, keystore decoding, and APK compilation so non-shipping diffs skip signing and `publish-github-release` automatically while `workflow_dispatch` forces `should_release=true`.
 - For Android Java or CodeQL build changes, run `npm run build`, `npx cap sync android`, and `(cd android && ./gradlew :app:compileDebugJavaWithJavac --no-daemon)` locally.
 - Use `npm run android:verify-release` to verify a signed release APK's signature and SHA-256 digest locally.
 - Pin external GitHub Actions in `.github/workflows/` to full 40-character lowercase commit SHAs with `# vX.Y.Z` version comments; run `npm run workflow:check` (included in `npm run verify`) to verify workflow pins and quality gates locally.

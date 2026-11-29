@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- ci(release): gate Android releases on shipping input diffs
 - chore(release): v0.4.0
 
 ## 0.4.0
