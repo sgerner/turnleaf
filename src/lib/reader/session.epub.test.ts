@@ -596,7 +596,7 @@ describe('ReaderSession', () => {
       {},
       undefined,
       'turnleaf-highlight',
-      { fill: '#facc15', 'fill-opacity': '0.38' },
+      { fill: '#facc15', 'fill-opacity': '0.35' },
     );
 
     session.updateHighlights([]);
@@ -605,6 +605,77 @@ describe('ReaderSession', () => {
       'highlight',
     );
     session.destroy();
+  });
+
+  it('refreshes active highlights with mode-aware and eink grayscale fills when appearance or theme changes', async () => {
+    const prevTheme = document.documentElement.dataset.theme;
+    const cfi = 'epubcfi(/6/2!/4/2/1:0,/1:0,/1:8)';
+    try {
+      const session = new ReaderSession('book.epub');
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+
+      session.updateHighlights([{ cfi }]);
+      expect(mockRendition.annotations.highlight).toHaveBeenLastCalledWith(
+        cfi,
+        {},
+        undefined,
+        'turnleaf-highlight',
+        { fill: '#facc15', 'fill-opacity': '0.35' },
+      );
+
+      vi.clearAllMocks();
+      session.applyAppearance({ ...defaultAppearance, mode: 'dark' });
+      expect(mockRendition.annotations.remove).toHaveBeenCalledWith(cfi, 'highlight');
+      expect(mockRendition.annotations.highlight).toHaveBeenCalledExactlyOnceWith(
+        cfi,
+        {},
+        undefined,
+        'turnleaf-highlight',
+        { fill: '#facc15', 'fill-opacity': '0.18' },
+      );
+      expect(mockRendition.display).not.toHaveBeenCalled();
+
+      vi.clearAllMocks();
+      document.documentElement.dataset.theme = 'eink';
+      session.applyAppearance({ ...defaultAppearance, mode: 'dark' });
+      expect(mockRendition.annotations.remove).toHaveBeenCalledWith(cfi, 'highlight');
+      expect(mockRendition.annotations.highlight).toHaveBeenCalledExactlyOnceWith(
+        cfi,
+        {},
+        undefined,
+        'turnleaf-highlight',
+        { fill: '#ffffff', 'fill-opacity': '0.18' },
+      );
+      expect(mockRendition.display).not.toHaveBeenCalled();
+
+      vi.clearAllMocks();
+      session.applyAppearance({ ...defaultAppearance, mode: 'light' });
+      expect(mockRendition.annotations.remove).toHaveBeenCalledWith(cfi, 'highlight');
+      expect(mockRendition.annotations.highlight).toHaveBeenCalledExactlyOnceWith(
+        cfi,
+        {},
+        undefined,
+        'turnleaf-highlight',
+        { fill: '#000000', 'fill-opacity': '0.16' },
+      );
+      expect(mockRendition.display).not.toHaveBeenCalled();
+
+      session.destroy();
+    } finally {
+      if (prevTheme === undefined) {
+        delete document.documentElement.dataset.theme;
+      } else {
+        document.documentElement.dataset.theme = prevTheme;
+      }
+    }
   });
 
   it('reflows the rendition when the reader viewport changes size', async () => {

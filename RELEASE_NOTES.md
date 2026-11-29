@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: override dark-mode CSS cascade and underlay SVG highlights
 - chore(release): v0.4.0
 
 ## 0.4.0
