@@ -1,8 +1,8 @@
 import ePub, { type Contents, type Location, type Rendition } from 'epubjs';
 import type { Appearance } from './appearance';
 import {
-  clipReaderSearchExcerpt,
   normalizeReaderSearchQuery,
+  searchSectionDocument,
   type ReaderSearchResult,
 } from './search';
 import { parseKavitaXPath, resolveContentXPath, toKavitaXPath } from './kavita-xpath';
@@ -59,7 +59,10 @@ export function resolveReaderKeyboardAction(
 interface SpineSection {
   href: string;
   index: number;
+  document?: Document | undefined;
+  contents?: Element | undefined;
   load: (request: (url: string) => Promise<Document>) => Promise<unknown>;
+  cfiFromRange: (range: Range) => string;
   unload: () => void;
 }
 
@@ -91,6 +94,59 @@ interface EpubTocItem {
   label: string;
   href: string;
   subitems?: EpubTocItem[];
+}
+
+interface ContentReadiness {
+  promise: Promise<void>;
+  resolve: () => void;
+}
+
+interface ExpandableContents {
+  resizeCheck?: (() => void) | undefined;
+}
+
+interface ExpandableView {
+  contents?: Contents | undefined;
+  displayed?: boolean | undefined;
+  display?: ((...args: unknown[]) => Promise<unknown>) | undefined;
+  destroy?: ((...args: unknown[]) => unknown) | undefined;
+  expand?: ((force?: boolean) => void) | undefined;
+  pane?: { render?: (() => void) | undefined } | undefined;
+}
+
+interface RenditionViewCollection {
+  forEach?: ((callback: (view: ExpandableView) => void) => void) | undefined;
+}
+
+interface ExpandableRendition {
+  q?: unknown;
+  displaying?:
+    | {
+        promise?: Promise<unknown> | undefined;
+        resolve?: ((value?: unknown) => void) | undefined;
+        reject?: ((reason?: unknown) => void) | undefined;
+      }
+    | undefined;
+  manager?:
+    | {
+        rendered?: boolean | undefined;
+        clear?: ((...args: unknown[]) => unknown) | undefined;
+        createView?: ((...args: unknown[]) => ExpandableView) | undefined;
+      }
+    | undefined;
+  views?: (() => RenditionViewCollection | null | undefined) | undefined;
+}
+
+const ABORTED_VIEW_DISPLAY = 'TurnleafViewDisplayAborted';
+
+function createAbortedViewDisplayError(): Error {
+  const error = new Error('EPUB view destroyed before display completed.');
+  error.name = ABORTED_VIEW_DISPLAY;
+  return error;
+}
+
+function isAbortedViewDisplayError(error: unknown): boolean {
+  return error instanceof Error && error.name === ABORTED_VIEW_DISPLAY;
 }
 
 const MODE_COLORS = {
@@ -462,8 +518,9 @@ export async function sanitizeEpubDocument(
   });
 
   document.querySelectorAll('style').forEach((style) => {
-    const safeStyle = sanitizeCss(style.textContent ?? '');
-    style.textContent = safeStyle;
+    const current = style.textContent;
+    if (!current) return;
+    style.textContent = sanitizeCss(current);
   });
   await sanitizeStylesheets(document, stylesheetCache);
   installEpubContentPolicy(document);
@@ -473,6 +530,11 @@ export class ReaderSession {
   private readonly book;
   private readonly stylesheetCache: StylesheetCache = new Map();
   private readonly sanitizedHeadToken = createSanitizedHeadToken();
+  private readonly contentReadiness = new WeakMap<Contents, ContentReadiness>();
+  private readonly pendingViewWaits = new Set<() => void>();
+  private resizeRevision = 0;
+  private activeInitialDisplay = false;
+  private initialDisplayTarget: string | null = null;
   private rendition: Rendition | null = null;
   private relocated: ((location: Location) => void) | null = null;
   private contentClick: ((event: MouseEvent, contents: Contents) => void) | null = null;
@@ -501,7 +563,8 @@ export class ReaderSession {
   private epubContainer: HTMLElement | null = null;
   private lockedScrollLeft = 0;
   private displayOperationCount = 0;
-  private activeUserNavigations = 0;
+  private readonly pendingUserNavigations = new Set<symbol>();
+  private hasRelocatedInUserNavigationChain = false;
   private queuedPageSteps = 0;
   private hasIssuedDisplay = false;
   private lastDisplayTarget: string | undefined = undefined;
@@ -673,15 +736,17 @@ export class ReaderSession {
       const startCfi = this.userNavigationStartCfi ?? previousCfi;
       const isTrailingDuplicateNavigationEcho =
         this.userNavigationPending &&
+        this.hasRelocatedInUserNavigationChain &&
         !this.reflowPending &&
         previousCfi !== null &&
         previousCfi === location.start.cfi &&
-        this.current?.end.cfi === location.end.cfi &&
+        this.current?.end?.cfi === location.end?.cfi &&
         this.current?.start.displayed.page === location.start.displayed.page &&
         this.current?.start.displayed.total === location.start.displayed.total;
       if (isTrailingDuplicateNavigationEcho) {
-        if (this.activeUserNavigations === 0) {
+        if (this.pendingUserNavigations.size === 0 && this.queuedPageSteps === 0) {
           this.userNavigationPending = false;
+          this.hasRelocatedInUserNavigationChain = false;
           this.userNavigationStartCfi = null;
           this.userNavigationOrigin = 'navigation';
           this.pendingLinkReturnTarget = null;
@@ -696,6 +761,7 @@ export class ReaderSession {
       const returnTarget = origin === 'link' ? this.pendingLinkReturnTarget : null;
       if (startCfi !== location.start.cfi) onSelection?.(null);
       this.current = location;
+      this.initialDisplayTarget = null;
       this.lastDisplayTarget = location.start.cfi;
       if (origin !== 'restore') {
         if (!this.preserveExplicitAnchor || !this.anchorCfi) {
@@ -705,7 +771,12 @@ export class ReaderSession {
         this.anchorCfi = location.start.cfi;
       }
       if (isUserNavigation || this.userNavigationOrigin === 'link') {
-        if (this.activeUserNavigations > 0) {
+        const firstToken = this.pendingUserNavigations.values().next().value;
+        if (firstToken !== undefined) {
+          this.pendingUserNavigations.delete(firstToken);
+        }
+        if (this.pendingUserNavigations.size > 0 || this.queuedPageSteps > 0) {
+          this.hasRelocatedInUserNavigationChain = true;
           this.userNavigationStartCfi = location.start.cfi;
           if (this.userNavigationOrigin === 'link') {
             this.userNavigationOrigin = 'navigation';
@@ -713,6 +784,7 @@ export class ReaderSession {
           }
         } else {
           this.userNavigationPending = false;
+          this.hasRelocatedInUserNavigationChain = false;
           this.userNavigationStartCfi = null;
           this.userNavigationOrigin = 'navigation';
           this.pendingLinkReturnTarget = null;
@@ -735,9 +807,11 @@ export class ReaderSession {
       this.syncVisibleColumnLinks();
     };
     this.resizedListener = () => {
+      this.resizeRevision += 1;
       this.handleRenditionResized();
     };
     this.rendition.on('rendered', this.renderedListener);
+    this.rendition.on('displayed', this.renderedListener);
     this.rendition.on('resized', this.resizedListener);
     this.contentClick = (event, contents) => {
       const eventTarget = event.target as Element | null;
@@ -777,6 +851,7 @@ export class ReaderSession {
     this.registerSerializeHook();
     this.bindEpubContainer();
     if (!this.isCurrentLocationOperation(restoreGeneration)) return;
+    this.installViewExpansion(this.rendition);
     if (cfi) {
       try {
         if (await this.displayAtGeneration(cfi, restoreGeneration)) return;
@@ -952,28 +1027,32 @@ export class ReaderSession {
   }
 
   async search(query: string, signal?: AbortSignal, limit = 100): Promise<ReaderSearchResult[]> {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const normalizedQuery = normalizeReaderSearchQuery(query);
-    if (!normalizedQuery) return [];
+    if (!normalizedQuery || !(limit > 0)) return [];
     const results: ReaderSearchResult[] = [];
     const { sections } = this.getSpine();
     const request = this.book.load.bind(this.book) as (url: string) => Promise<Document>;
 
     for (const section of sections) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      const wasLoaded = Boolean((section as unknown as { contents?: unknown }).contents);
+      const remaining = limit - results.length;
+      if (remaining <= 0) break;
+      const wasLoaded = Boolean(section.contents);
       try {
         await section.load(request);
-        const matches = (
-          section as unknown as {
-            search: (value: string) => Array<{ cfi: string; excerpt: string }>;
-          }
-        ).search(normalizedQuery);
+        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        if (!section.document) continue;
+        const matches = searchSectionDocument(
+          section.document,
+          normalizedQuery,
+          (range) => section.cfiFromRange(range),
+          { limit: remaining, signal },
+        );
         for (const match of matches) {
-          if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-          if (!match.cfi) continue;
           results.push({
             cfi: match.cfi,
-            excerpt: clipReaderSearchExcerpt(match.excerpt),
+            excerpt: match.excerpt,
             href: section.href,
             spineIndex: section.index,
           });
@@ -989,19 +1068,32 @@ export class ReaderSession {
   async display(href: string): Promise<void> {
     if (!this.rendition) throw new Error('Reader is not open.');
     const target = this.resolveDisplayTarget(href);
-    this.anchorCfi = target.startsWith('epubcfi(') ? target : null;
+    const previousAnchor = this.anchorCfi;
+    const previousTarget = this.lastDisplayTarget;
+    const nextAnchor = target.startsWith('epubcfi(') ? target : null;
+    this.anchorCfi = nextAnchor;
     this.lastDisplayTarget = target;
-    await this.navigate(() => this.rendition!.display(target), target.startsWith('epubcfi('));
+    try {
+      await this.navigate(() => this.rendition!.display(target), nextAnchor !== null);
+    } catch (error) {
+      if (this.anchorCfi === nextAnchor) this.anchorCfi = previousAnchor;
+      if (this.lastDisplayTarget === target) this.lastDisplayTarget = previousTarget;
+      throw error;
+    }
   }
 
   async displayCfi(cfi: string): Promise<boolean> {
     if (!this.rendition) return false;
+    const previousAnchor = this.anchorCfi;
+    const previousTarget = this.lastDisplayTarget;
+    this.anchorCfi = cfi;
+    this.lastDisplayTarget = cfi;
     try {
-      this.anchorCfi = cfi;
-      this.lastDisplayTarget = cfi;
       await this.navigate(() => this.rendition!.display(cfi), true);
       return true;
     } catch {
+      if (this.anchorCfi === cfi) this.anchorCfi = previousAnchor;
+      if (this.lastDisplayTarget === cfi) this.lastDisplayTarget = previousTarget;
       return false;
     }
   }
@@ -1078,6 +1170,10 @@ export class ReaderSession {
       this.getSerializeHookRegistry()?.deregister?.(this.serializeHook);
       this.serializeHook = null;
     }
+    for (const abort of [...this.pendingViewWaits]) {
+      abort();
+    }
+    this.pendingViewWaits.clear();
     for (const contents of [...this.trackedContents]) {
       this.cleanupContents(contents);
     }
@@ -1088,8 +1184,10 @@ export class ReaderSession {
       this.epubContainer = null;
     }
     if (this.rendition && this.relocated) this.rendition.off('relocated', this.relocated);
-    if (this.rendition && this.renderedListener)
+    if (this.rendition && this.renderedListener) {
       this.rendition.off('rendered', this.renderedListener);
+      this.rendition.off('displayed', this.renderedListener);
+    }
     if (this.rendition && this.resizedListener) this.rendition.off('resized', this.resizedListener);
     if (this.rendition && this.contentClick) this.rendition.off('click', this.contentClick);
     if (this.rendition && this.keyboardNavigation)
@@ -1101,7 +1199,11 @@ export class ReaderSession {
     this.viewportTarget = null;
     this.lockedScrollLeft = 0;
     this.displayOperationCount = 0;
-    this.activeUserNavigations = 0;
+    this.resizeRevision = 0;
+    this.activeInitialDisplay = false;
+    this.initialDisplayTarget = null;
+    this.pendingUserNavigations.clear();
+    this.hasRelocatedInUserNavigationChain = false;
     this.queuedPageSteps = 0;
     this.hasIssuedDisplay = false;
     this.lastDisplayTarget = undefined;
@@ -1144,15 +1246,20 @@ export class ReaderSession {
   }
 
   private async prepareContents(contents: Contents): Promise<void> {
-    const doc = contents.document;
-    if (doc && !this.hasSanitizedHeadStyles(doc)) {
-      await this.harden(contents);
+    const readiness = this.getContentReadiness(contents);
+    try {
+      const doc = contents.document;
+      if (doc && !this.hasSanitizedHeadStyles(doc)) {
+        await this.harden(contents);
+      }
+      if (doc && this.themeCss) {
+        upsertTurnleafStylesheet(doc, this.themeCss, this.themeRuleCount);
+      }
+      this.registerContentFocusAndLinks(contents);
+      this.syncVisibleColumnLinks();
+    } finally {
+      readiness.resolve();
     }
-    if (doc && this.themeCss) {
-      upsertTurnleafStylesheet(doc, this.themeCss, this.themeRuleCount);
-    }
-    this.registerContentFocusAndLinks(contents);
-    this.syncVisibleColumnLinks();
   }
 
   private harden(contents: Contents): Promise<void> {
@@ -1263,6 +1370,124 @@ export class ReaderSession {
     };
   }
 
+  private getContentReadiness(contents: Contents): ContentReadiness {
+    const existing = this.contentReadiness.get(contents);
+    if (existing) return existing;
+    let resolve: () => void = () => {};
+    const promise = new Promise<void>((res) => {
+      resolve = res;
+    });
+    const created: ContentReadiness = { promise, resolve };
+    this.contentReadiness.set(contents, created);
+    return created;
+  }
+
+  private installViewExpansion(rendition: Rendition): void {
+    const manager = (rendition as unknown as ExpandableRendition).manager;
+    if (!manager || typeof manager.createView !== 'function') return;
+    if (typeof manager.clear === 'function') {
+      const clear = manager.clear.bind(manager);
+      manager.clear = (...args: unknown[]) => {
+        for (const abort of [...this.pendingViewWaits]) {
+          abort();
+        }
+        return clear(...args);
+      };
+    }
+    const createView = manager.createView.bind(manager);
+    manager.createView = (...args: unknown[]) => {
+      const view = createView(...args);
+      if (view && typeof view === 'object') {
+        this.wrapViewLifecycle(view);
+      }
+      return view;
+    };
+  }
+
+  private wrapViewLifecycle(view: ExpandableView): void {
+    let destroyed = false;
+    let displayInFlight = false;
+    let callerAwaitsDisplay = false;
+    let activeDisplaying: ExpandableRendition['displaying'] = undefined;
+    let rejectDestroyed: (reason?: unknown) => void = () => {};
+    const destroyedPromise = new Promise<never>((_resolve, reject) => {
+      rejectDestroyed = reject;
+    });
+    destroyedPromise.catch(() => {});
+
+    const abortPendingDisplay = () => {
+      if (destroyed) return;
+      destroyed = true;
+      if (!displayInFlight) return;
+      const error = createAbortedViewDisplayError();
+      const expandableRendition = this.rendition as unknown as ExpandableRendition | null;
+      if (expandableRendition && expandableRendition.displaying === activeDisplaying) {
+        expandableRendition.displaying = undefined;
+      }
+      if (callerAwaitsDisplay) {
+        activeDisplaying?.promise?.catch?.(() => {});
+        activeDisplaying?.reject?.(error);
+      } else {
+        activeDisplaying?.resolve?.(undefined);
+      }
+      rejectDestroyed(error);
+    };
+
+    if (typeof view.destroy === 'function') {
+      const destroy = view.destroy.bind(view);
+      view.destroy = (...args: unknown[]) => {
+        abortPendingDisplay();
+        return destroy(...args);
+      };
+    }
+
+    if (typeof view.display === 'function') {
+      const display = view.display.bind(view);
+      view.display = async (...args: unknown[]) => {
+        callerAwaitsDisplay = this.displayOperationCount > 0;
+        activeDisplaying = (this.rendition as unknown as ExpandableRendition | null)?.displaying;
+        displayInFlight = true;
+        this.pendingViewWaits.add(abortPendingDisplay);
+        try {
+          const rawDisplayed = display(...args);
+          rawDisplayed?.catch?.(() => {});
+          const displayed = await Promise.race([rawDisplayed, destroyedPromise]);
+          if (destroyed || !this.rendition || !view.contents) {
+            throw createAbortedViewDisplayError();
+          }
+          const readiness = this.getContentReadiness(view.contents);
+          await Promise.race([readiness.promise, destroyedPromise]);
+          if (destroyed || !this.rendition || !view.contents) {
+            throw createAbortedViewDisplayError();
+          }
+          this.expandStyledView(view);
+          return displayed;
+        } finally {
+          displayInFlight = false;
+          activeDisplaying = undefined;
+          this.pendingViewWaits.delete(abortPendingDisplay);
+        }
+      };
+    }
+  }
+
+  private expandStyledView(view: ExpandableView): void {
+    if (!view.contents || view.displayed === false) return;
+    (view.contents as unknown as ExpandableContents).resizeCheck?.();
+    view.expand?.();
+    view.pane?.render?.();
+  }
+
+  private expandActiveViews(rendition: Rendition): void {
+    const views = (rendition as unknown as ExpandableRendition).views?.();
+    if (!views || typeof views.forEach !== 'function') return;
+    views.forEach((view) => {
+      if (view && typeof view === 'object' && view.displayed !== false) {
+        this.expandStyledView(view);
+      }
+    });
+  }
+
   private addContentCleanup(contents: Contents, cleanup: () => void): void {
     const existing = this.contentCleanups.get(contents);
     if (existing) existing.push(cleanup);
@@ -1325,6 +1550,7 @@ export class ReaderSession {
   }
 
   private cleanupContents(contents: Contents): void {
+    this.contentReadiness.delete(contents);
     const cleanups = this.contentCleanups.get(contents);
     if (cleanups) {
       for (const cleanup of cleanups) cleanup();
@@ -1363,9 +1589,11 @@ export class ReaderSession {
     contents: Contents,
   ): Promise<void> {
     if (!this.rendition) return;
+    const previousAnchor = this.anchorCfi;
+    const previousTarget = this.lastDisplayTarget;
+    this.anchorCfi = cfi;
+    this.lastDisplayTarget = cfi;
     try {
-      this.anchorCfi = cfi;
-      this.lastDisplayTarget = cfi;
       await this.navigate(() => this.rendition!.display(cfi), true);
       const container = this.bindEpubContainer(contents);
       if (container) this.lockedScrollLeft = container.scrollLeft;
@@ -1379,6 +1607,8 @@ export class ReaderSession {
         }
       }
     } catch {
+      if (this.anchorCfi === cfi) this.anchorCfi = previousAnchor;
+      if (this.lastDisplayTarget === cfi) this.lastDisplayTarget = previousTarget;
       // Ignore canceled or stale focus alignment when switching chapters.
     }
   }
@@ -1399,7 +1629,8 @@ export class ReaderSession {
   }
 
   private isProgrammaticScrollAllowed(): boolean {
-    return this.displayOperationCount > 0 || this.userNavigationPending;
+    const displaying = (this.rendition as unknown as ExpandableRendition | null)?.displaying;
+    return this.displayOperationCount > 0 || this.userNavigationPending || Boolean(displaying);
   }
 
   private async runDisplayOperation<T>(operation: () => Promise<T>): Promise<T> {
@@ -1586,11 +1817,16 @@ export class ReaderSession {
     this.resizeObserver = new ResizeObserver((entries) => {
       const entry = entries[0];
       if (!entry || !this.rendition) return;
+      const expandable = this.rendition as unknown as ExpandableRendition;
+      if (!expandable.manager ? 'q' in expandable : expandable.manager.rendered === false) {
+        return;
+      }
       const width = Math.floor(entry.contentRect.width);
       const height = Math.floor(entry.contentRect.height);
       if (!width || !height) return;
       if (this.viewportSize?.width === width && this.viewportSize.height === height) return;
       this.viewportSize = { width, height };
+      this.resizeRevision += 1;
       const countBefore = this.displayOperationCount;
       this.displayOperationCount += 1;
       try {
@@ -1684,12 +1920,18 @@ export class ReaderSession {
 
     let pendingRelocation: Promise<void> | null = null;
     try {
-      await this.navigate(async () => {
+      await this.navigate(async (releaseNavigationToken) => {
         for (let attempt = 0; attempt < 3; attempt += 1) {
-          if (this.destroyed || this.rendition !== rendition) return;
+          if (this.destroyed || this.rendition !== rendition) {
+            releaseNavigationToken();
+            return;
+          }
           while (this.activeResizeWork) {
             await this.activeResizeWork;
-            if (this.destroyed || this.rendition !== rendition) return;
+            if (this.destroyed || this.rendition !== rendition) {
+              releaseNavigationToken();
+              return;
+            }
           }
           const resizeGenBefore = this.resizeGeneration;
           const stepOutcome = await rendition.q!.enqueue!(async () => {
@@ -1710,13 +1952,17 @@ export class ReaderSession {
             const remainingQueuedSteps = releaseQueuedStep();
             return remainingQueuedSteps === 0 ? ('report' as const) : ('coalesced' as const);
           });
-          if (stepOutcome === 'aborted' || stepOutcome === 'coalesced') return;
+          if (stepOutcome === 'aborted' || stepOutcome === 'coalesced') {
+            releaseNavigationToken();
+            return;
+          }
           if (stepOutcome === 'report') {
             pendingRelocation = this.awaitQueuedRelocation();
             await rendition.reportLocation!();
             return;
           }
         }
+        releaseNavigationToken();
       }, false);
       if (pendingRelocation) {
         await pendingRelocation;
@@ -1733,12 +1979,22 @@ export class ReaderSession {
       const container = this.bindEpubContainer();
       if (container) this.lockedScrollLeft = container.scrollLeft;
       this.syncVisibleColumnLinks();
+      if (
+        !rendition.location?.start?.cfi &&
+        !this.activeInitialDisplay &&
+        this.initialDisplayTarget !== null
+      ) {
+        const fallbackTarget = this.initialDisplayTarget;
+        void this.runDisplayOperation(() =>
+          fallbackTarget ? rendition.display(fallbackTarget) : rendition.display(),
+        ).catch(() => {});
+      }
       return;
     }
 
     const hasRenditionLocation = Boolean(rendition.location?.start?.cfi);
     (rendition as unknown as { location?: Location | undefined }).location = undefined;
-    if (!hasRenditionLocation && !this.hasIssuedDisplay) {
+    if (!hasRenditionLocation && (!this.hasIssuedDisplay || this.activeInitialDisplay)) {
       const container = this.bindEpubContainer();
       if (container) this.lockedScrollLeft = container.scrollLeft;
       this.syncVisibleColumnLinks();
@@ -1814,20 +2070,52 @@ export class ReaderSession {
     target: string | undefined,
     generation: number,
   ): Promise<boolean> {
-    const rendition = this.rendition;
-    if (!rendition || !this.isCurrentLocationOperation(generation)) return false;
-    this.hasIssuedDisplay = true;
-    this.anchorCfi = target?.startsWith('epubcfi(') ? target : null;
-    this.lastDisplayTarget = target;
-    await this.runDisplayOperation(async () => {
-      if (target === undefined) await rendition.display();
-      else await rendition.display(target);
-      await this.awaitQueuedRelocation();
-      while (this.activeResizeWork) {
-        await this.activeResizeWork;
+    const previousAnchor = this.anchorCfi;
+    const previousTarget = this.lastDisplayTarget;
+    const nextAnchor = target?.startsWith('epubcfi(') ? target : null;
+    while (this.isCurrentLocationOperation(generation)) {
+      const rendition = this.rendition;
+      if (!rendition) return false;
+      this.hasIssuedDisplay = true;
+      this.anchorCfi = nextAnchor;
+      this.lastDisplayTarget = target;
+      if (!rendition.location?.start?.cfi) {
+        this.initialDisplayTarget = target ?? '';
       }
-    });
-    return this.isCurrentLocationOperation(generation);
+      const resizeRevisionBefore = this.resizeRevision;
+      this.activeInitialDisplay = true;
+      try {
+        await this.runDisplayOperation(async () => {
+          if (target === undefined) await rendition.display();
+          else await rendition.display(target);
+          await this.awaitQueuedRelocation();
+          while (this.activeResizeWork) {
+            await this.activeResizeWork;
+          }
+        });
+        return this.isCurrentLocationOperation(generation);
+      } catch (error) {
+        if (!this.isCurrentLocationOperation(generation)) {
+          if (this.anchorCfi === nextAnchor) this.anchorCfi = previousAnchor;
+          if (this.lastDisplayTarget === target) this.lastDisplayTarget = previousTarget;
+          return false;
+        }
+        if (isAbortedViewDisplayError(error)) {
+          if (this.resizeRevision !== resizeRevisionBefore && !rendition.location?.start?.cfi) {
+            continue;
+          }
+          if (this.anchorCfi === nextAnchor) this.anchorCfi = previousAnchor;
+          if (this.lastDisplayTarget === target) this.lastDisplayTarget = previousTarget;
+          return false;
+        }
+        if (this.anchorCfi === nextAnchor) this.anchorCfi = previousAnchor;
+        if (this.lastDisplayTarget === target) this.lastDisplayTarget = previousTarget;
+        throw error;
+      } finally {
+        this.activeInitialDisplay = false;
+      }
+    }
+    return false;
   }
 
   private async displayXPath(xpath: string, generation: number): Promise<boolean> {
@@ -1837,10 +2125,18 @@ export class ReaderSession {
     if (!target) return false;
     const section = this.getSpine().sections[target.spineIndex];
     if (!section) return false;
+    const previousAnchor = this.anchorCfi;
+    const previousTarget = this.lastDisplayTarget;
+    let attemptedAnchor: string | null = null;
+    let attemptedTarget: string = section.href;
+    const restorePreviousTarget = () => {
+      if (this.anchorCfi === attemptedAnchor) this.anchorCfi = previousAnchor;
+      if (this.lastDisplayTarget === attemptedTarget) this.lastDisplayTarget = previousTarget;
+    };
     try {
       this.hasIssuedDisplay = true;
-      this.anchorCfi = null;
-      this.lastDisplayTarget = section.href;
+      this.anchorCfi = attemptedAnchor;
+      this.lastDisplayTarget = attemptedTarget;
       await this.runDisplayOperation(async () => {
         await rendition.display(section.href);
         if (target.contentXPath === '/html/body') {
@@ -1850,16 +2146,30 @@ export class ReaderSession {
           }
         }
       });
-      if (!this.isCurrentLocationOperation(generation)) return false;
+      if (!this.isCurrentLocationOperation(generation)) {
+        restorePreviousTarget();
+        return false;
+      }
       if (target.contentXPath === '/html/body') return true;
       const contents = (rendition.getContents() as unknown as Contents[]).find(
         (item) => item.sectionIndex === target.spineIndex,
       );
-      if (!contents) return false;
+      if (!contents) {
+        restorePreviousTarget();
+        return false;
+      }
       const node = resolveContentXPath(contents.document, target.contentXPath);
-      if (!node) return false;
+      if (!node) {
+        restorePreviousTarget();
+        return false;
+      }
       const cfi = this.cfiFromXPathNode(contents, node);
-      if (!(contents.range(cfi) as Range | null)) return false;
+      if (!(contents.range(cfi) as Range | null)) {
+        restorePreviousTarget();
+        return false;
+      }
+      attemptedAnchor = cfi;
+      attemptedTarget = cfi;
       this.anchorCfi = cfi;
       this.lastDisplayTarget = cfi;
       await this.runDisplayOperation(async () => {
@@ -1869,8 +2179,13 @@ export class ReaderSession {
           await this.activeResizeWork;
         }
       });
-      return this.isCurrentLocationOperation(generation);
+      if (!this.isCurrentLocationOperation(generation)) {
+        restorePreviousTarget();
+        return false;
+      }
+      return true;
     } catch {
+      restorePreviousTarget();
       // A server XPath from a changed EPUB is not safe to guess around.
       return false;
     }
@@ -1906,34 +2221,46 @@ export class ReaderSession {
   }
 
   private async navigate(
-    display: () => Promise<unknown>,
+    display: (releaseNavigationToken: () => void) => Promise<unknown>,
     preserveExplicitAnchor = false,
   ): Promise<void> {
     const generation = this.beginLocationOperation(true);
     this.preserveExplicitAnchor = preserveExplicitAnchor;
-    this.activeUserNavigations += 1;
-    try {
-      await this.runDisplayOperation(display);
-    } catch (error) {
-      if (this.isCurrentLocationOperation(generation) && this.activeUserNavigations <= 1) {
+    const token = Symbol('user-navigation');
+    this.pendingUserNavigations.add(token);
+    const releaseNavigationToken = () => {
+      this.pendingUserNavigations.delete(token);
+      if (
+        this.isCurrentLocationOperation(generation) &&
+        this.pendingUserNavigations.size === 0 &&
+        this.queuedPageSteps === 0
+      ) {
         this.userNavigationPending = false;
+        this.hasRelocatedInUserNavigationChain = false;
         this.userNavigationStartCfi = null;
         this.preserveExplicitAnchor = false;
       }
+    };
+    try {
+      await this.runDisplayOperation(() => display(releaseNavigationToken));
+    } catch (error) {
+      releaseNavigationToken();
       throw error;
-    } finally {
-      this.activeUserNavigations = Math.max(0, this.activeUserNavigations - 1);
     }
   }
 
   private beginLocationOperation(userNavigation: boolean): number {
     this.locationGeneration += 1;
+    if (!userNavigation) {
+      this.pendingUserNavigations.clear();
+      this.hasRelocatedInUserNavigationChain = false;
+      this.preserveExplicitAnchor = false;
+    } else if (!this.userNavigationPending) {
+      this.hasRelocatedInUserNavigationChain = false;
+    }
     this.userNavigationPending = userNavigation;
     this.userNavigationOrigin = userNavigation ? 'navigation' : 'restore';
     this.pendingLinkReturnTarget = null;
-    if (!userNavigation) {
-      this.preserveExplicitAnchor = false;
-    }
     this.userNavigationStartCfi = userNavigation
       ? (this.current?.start.cfi ?? this.rendition?.location?.start.cfi ?? null)
       : null;
@@ -1944,6 +2271,8 @@ export class ReaderSession {
     const start = this.current?.start ?? this.rendition?.location?.start;
     if (!start) return;
     this.locationGeneration += 1;
+    this.pendingUserNavigations.clear();
+    this.hasRelocatedInUserNavigationChain = false;
     this.userNavigationPending = true;
     this.preserveExplicitAnchor = false;
     this.anchorCfi = null;
@@ -1961,6 +2290,7 @@ export class ReaderSession {
     if (!rendition || !this.isCurrentLocationOperation(generation) || this.userNavigationPending) {
       return;
     }
+    this.expandActiveViews(rendition);
     void this.runDisplayOperation(() => rendition.display(cfi)).catch(() => {
       // The current passage may disappear while a reflow is being applied.
     });
