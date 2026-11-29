@@ -1,9 +1,15 @@
+import { de } from './de';
 import { en, type MessageKey, type PartialMessages } from './en';
+import { es } from './es';
+import { fr } from './fr';
+import { hi } from './hi';
+import { ja } from './ja';
+import { pt } from './pt';
 import { zhHans } from './zh-Hans';
 
 export const LOCALE_PREFERENCE_KEY = 'uiLocale';
 
-export type LocaleCode = 'en' | 'zh-Hans';
+export type LocaleCode = 'en' | 'zh-Hans' | 'es' | 'fr' | 'hi' | 'pt' | 'de' | 'ja';
 export type LocalePreference = 'system' | LocaleCode;
 export type MessageParams = Record<string, string | number>;
 
@@ -15,15 +21,27 @@ export interface LocaleOption {
 export const SUPPORTED_LOCALES: readonly LocaleOption[] = [
   { code: 'en', nativeName: 'English' },
   { code: 'zh-Hans', nativeName: '简体中文' },
+  { code: 'es', nativeName: 'Español' },
+  { code: 'fr', nativeName: 'Français' },
+  { code: 'hi', nativeName: 'हिन्दी' },
+  { code: 'pt', nativeName: 'Português' },
+  { code: 'de', nativeName: 'Deutsch' },
+  { code: 'ja', nativeName: '日本語' },
 ];
 
 const LOCALE_MESSAGES: Record<LocaleCode, PartialMessages> = {
   en,
   'zh-Hans': zhHans,
+  es,
+  fr,
+  hi,
+  pt,
+  de,
+  ja,
 };
 
 export function isLocaleCode(value: string): value is LocaleCode {
-  return value === 'en' || value === 'zh-Hans';
+  return value in LOCALE_MESSAGES;
 }
 
 export function normalizeLocalePreference(value: string | null | undefined): LocalePreference {
@@ -56,9 +74,13 @@ export function resolveSystemLocale(languages?: readonly string[] | null): Local
     ) {
       return 'zh-Hans';
     }
-    if (tag === 'en' || tag.startsWith('en-')) {
-      return 'en';
-    }
+    if (tag === 'es' || tag.startsWith('es-')) return 'es';
+    if (tag === 'fr' || tag.startsWith('fr-')) return 'fr';
+    if (tag === 'hi' || tag.startsWith('hi-')) return 'hi';
+    if (tag === 'pt' || tag.startsWith('pt-')) return 'pt';
+    if (tag === 'de' || tag.startsWith('de-')) return 'de';
+    if (tag === 'ja' || tag.startsWith('ja-')) return 'ja';
+    if (tag === 'en' || tag.startsWith('en-')) return 'en';
   }
 
   return 'en';

@@ -1,3 +1,5 @@
+import { parseStoredArray } from './preferences';
+
 export interface StoredReaderLocation {
   id: string;
   cfi: string;
@@ -34,24 +36,20 @@ function validLocation(value: unknown): value is StoredReaderLocation {
   );
 }
 
-function parseLocations(value: string | null, limit?: number): StoredReaderLocation[] {
-  if (!value) return [];
-  try {
-    const parsed: unknown = JSON.parse(value);
-    if (!Array.isArray(parsed)) return [];
-    const locations = parsed.filter(validLocation);
-    return limit === undefined ? locations : locations.slice(0, limit);
-  } catch {
-    return [];
-  }
+export function serializeLocations(locations: readonly StoredReaderLocation[]): string {
+  return JSON.stringify(locations);
 }
 
 export function parseBookmarks(value: string | null): StoredReaderLocation[] {
-  return parseLocations(value);
+  return parseStoredArray(value, validLocation);
 }
 
 export function parseLocationHistory(value: string | null): StoredReaderLocation[] {
-  return parseLocations(value, MAX_HISTORY);
+  return parseStoredArray(value, validLocation, MAX_HISTORY);
+}
+
+function locationId(location: Pick<StoredReaderLocation, 'cfi' | 'href'>): string {
+  return `${location.cfi}|${location.href}`;
 }
 
 function locationLabel(percentage: number, href: string): string {
@@ -66,10 +64,18 @@ function bookmarkLocation(
 ): StoredReaderLocation {
   return {
     ...current,
-    id: `${current.cfi}|${current.href}`,
+    id: locationId(current),
     label: locationLabel(current.percentage, current.href),
     savedAt,
   };
+}
+
+export function findBookmark(
+  bookmarks: readonly StoredReaderLocation[],
+  current: Pick<StoredReaderLocation, 'cfi' | 'href'>,
+): StoredReaderLocation | null {
+  const id = locationId(current);
+  return bookmarks.find((bookmark) => bookmark.id === id) ?? null;
 }
 
 export function toggleBookmark(
@@ -77,7 +83,7 @@ export function toggleBookmark(
   current: Omit<StoredReaderLocation, 'id' | 'savedAt' | 'label'>,
   savedAt = new Date().toISOString(),
 ): StoredReaderLocation[] {
-  const id = `${current.cfi}|${current.href}`;
+  const id = locationId(current);
   const existing = bookmarks.findIndex((bookmark) => bookmark.id === id);
   if (existing >= 0) return bookmarks.filter((_, index) => index !== existing);
   if (bookmarks.length >= MAX_BOOKMARKS) return [...bookmarks];
@@ -123,17 +129,10 @@ function validReturnLocation(value: unknown): value is StoredReturnLocation {
 }
 
 export function parseReturnStack(value: string | null): StoredReturnLocation[] {
-  if (!value) return [];
-  try {
-    const parsed: unknown = JSON.parse(value);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter(validReturnLocation)
-      .map((entry) => ({ cfi: entry.cfi, href: entry.href }))
-      .slice(0, MAX_RETURN_STACK);
-  } catch {
-    return [];
-  }
+  return parseStoredArray(value, validReturnLocation, MAX_RETURN_STACK).map((entry) => ({
+    cfi: entry.cfi,
+    href: entry.href,
+  }));
 }
 
 export function pushReturnLocation(

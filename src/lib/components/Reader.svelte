@@ -32,11 +32,13 @@
     annotationsMarkdown,
     parseAnnotations,
     removeAnnotation,
+    serializeAnnotations,
     updateAnnotation,
     type StoredAnnotation,
   } from '../reader/annotations';
   import {
     MAX_BOOKMARKS,
+    findBookmark,
     parseBookmarks,
     parseLocationHistory,
     parseReturnStack,
@@ -47,10 +49,12 @@
     removeBookmark,
     renameBookmark,
     returnStackPreferenceKey,
+    serializeLocations,
     toggleBookmark,
     type StoredReaderLocation,
     type StoredReturnLocation,
   } from '../reader/bookmarks';
+  import { readerPreferenceKeys } from '../reader/preferences';
   import {
     activeElement,
     focusFirstElement,
@@ -206,6 +210,8 @@
       })
     : null;
 
+  const preferenceKeys = $derived(readerPreferenceKeys(bookId));
+
   onMount(async () => {
     onMountChange?.(true);
     previousDocumentTitle = document.title;
@@ -214,17 +220,17 @@
     window.addEventListener('keydown', handleKeyboardNavigation);
     const preferences = await getPreferences([
       'appearance',
-      `readerBookmarks:${bookId}`,
-      `readerHistory:${bookId}`,
-      `readerAnnotations:${bookId}`,
+      preferenceKeys.bookmarks,
+      preferenceKeys.history,
+      preferenceKeys.annotations,
       returnStackPreferenceKey(bookId),
     ]);
     if (destroyed) return;
     const saved = preferences.get('appearance');
     appearance = saved ? parseAppearance(saved) : { ...defaultAppearance, mode: defaultMode };
-    bookmarks = parseBookmarks(preferences.get(`readerBookmarks:${bookId}`) ?? null);
-    locationHistory = parseLocationHistory(preferences.get(`readerHistory:${bookId}`) ?? null);
-    annotations = parseAnnotations(preferences.get(`readerAnnotations:${bookId}`) ?? null);
+    bookmarks = parseBookmarks(preferences.get(preferenceKeys.bookmarks) ?? null);
+    locationHistory = parseLocationHistory(preferences.get(preferenceKeys.history) ?? null);
+    annotations = parseAnnotations(preferences.get(preferenceKeys.annotations) ?? null);
     returnStack = parseReturnStack(preferences.get(returnStackPreferenceKey(bookId)) ?? null);
     await enableNativeReaderChrome();
     try {
@@ -988,7 +994,7 @@
 
   function recordHistoryLocation(next: ReaderLocation): void {
     locationHistory = recordLocation(locationHistory, readerLocation(next));
-    queuePreference(`readerHistory:${bookId}`, JSON.stringify(locationHistory));
+    queuePreference(preferenceKeys.history, serializeLocations(locationHistory));
   }
 
   function commitLocationProgress(next: ReaderLocation): void {
@@ -998,24 +1004,22 @@
   }
 
   function currentBookmark(): StoredReaderLocation | null {
-    if (!location) return null;
-    const id = `${location.cfi}|${location.href}`;
-    return bookmarks.find((bookmark) => bookmark.id === id) ?? null;
+    return location ? findBookmark(bookmarks, location) : null;
   }
 
   function toggleCurrentBookmark(): void {
     if (!location) return;
-    const id = `${location.cfi}|${location.href}`;
-    const wasBookmarked = bookmarks.some((bookmark) => bookmark.id === id);
-    const next = toggleBookmark(bookmarks, readerLocation(location));
-    if (!wasBookmarked && !next.some((bookmark) => bookmark.id === id)) {
+    const target = readerLocation(location);
+    const wasBookmarked = findBookmark(bookmarks, target) !== null;
+    const next = toggleBookmark(bookmarks, target);
+    if (!wasBookmarked && !findBookmark(next, target)) {
       bookmarkLimitMessage = bookmarkLimitText();
       showControls();
       return;
     }
     bookmarks = next;
     bookmarkLimitMessage = '';
-    queuePreference(`readerBookmarks:${bookId}`, JSON.stringify(bookmarks));
+    queuePreference(preferenceKeys.bookmarks, serializeLocations(bookmarks));
     showControls();
   }
 
@@ -1028,7 +1032,7 @@
   function saveBookmarkName(bookmark: StoredReaderLocation): void {
     bookmarks = renameBookmark(bookmarks, bookmark.id, bookmarkDraft);
     editingBookmarkId = null;
-    queuePreference(`readerBookmarks:${bookId}`, JSON.stringify(bookmarks));
+    queuePreference(preferenceKeys.bookmarks, serializeLocations(bookmarks));
     focusReaderTarget(bookmarksPanel, 'bookmark-rename', bookmark.id);
   }
 
@@ -1037,7 +1041,7 @@
     bookmarks = removeBookmark(bookmarks, bookmark.id);
     if (editingBookmarkId === bookmark.id) editingBookmarkId = null;
     if (bookmarks.length < MAX_BOOKMARKS) bookmarkLimitMessage = '';
-    queuePreference(`readerBookmarks:${bookId}`, JSON.stringify(bookmarks));
+    queuePreference(preferenceKeys.bookmarks, serializeLocations(bookmarks));
     const next = bookmarks[Math.min(Math.max(index, 0), bookmarks.length - 1)];
     focusReaderTarget(bookmarksPanel, next ? 'bookmark-location' : 'bookmark-current', next?.id);
   }
@@ -1070,7 +1074,7 @@
     annotationMessage = hadNote
       ? t('reader.annotations.highlightAndNoteSaved')
       : t('reader.annotations.highlightSaved');
-    queuePreference(`readerAnnotations:${bookId}`, JSON.stringify(annotations));
+    queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
     return saved;
   }
 
@@ -1103,7 +1107,7 @@
     annotationDrafts.delete(annotation.id);
     editingAnnotationId = null;
     annotationLimitMessage = '';
-    queuePreference(`readerAnnotations:${bookId}`, JSON.stringify(annotations));
+    queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
     focusReaderTarget(annotationsPanel, 'annotation-edit', annotation.id);
   }
 
@@ -1128,7 +1132,7 @@
     if (editingAnnotationId === annotation.id) editingAnnotationId = null;
     if (annotations.length < MAX_ANNOTATIONS) annotationLimitMessage = '';
     session?.updateHighlights(annotations);
-    queuePreference(`readerAnnotations:${bookId}`, JSON.stringify(annotations));
+    queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
     const next = annotations[Math.min(Math.max(index, 0), annotations.length - 1)];
     focusReaderTarget(annotationsPanel, next ? 'annotation-edit' : 'annotations-heading', next?.id);
   }

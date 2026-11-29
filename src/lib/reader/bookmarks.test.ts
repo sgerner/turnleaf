@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_BOOKMARKS,
   MAX_RETURN_STACK,
+  findBookmark,
   parseBookmarks,
   parseLocationHistory,
   parseReturnStack,
@@ -12,6 +13,7 @@ import {
   removeBookmark,
   renameBookmark,
   returnStackPreferenceKey,
+  serializeLocations,
   toggleBookmark,
 } from './bookmarks';
 
@@ -102,9 +104,28 @@ describe('reader bookmarks and history', () => {
     expect(removeBookmark(second, second[0]!.id)).toHaveLength(1);
   });
 
-  it('ignores malformed persisted values', () => {
+  it('matches saved bookmarks with findBookmark even after renaming', () => {
+    const added = toggleBookmark([], location, '2026-01-01T00:00:00.000Z');
+    const renamed = renameBookmark(added, added[0]!.id, 'Key passage');
+
+    expect(findBookmark(renamed, { cfi: location.cfi, href: location.href })).toEqual(renamed[0]);
+    expect(findBookmark(renamed, { cfi: location.cfi, href: 'other.xhtml' })).toBeNull();
+    expect(findBookmark(renamed, { cfi: 'epubcfi(/6/9)', href: location.href })).toBeNull();
+  });
+
+  it('round-trips locations through serializeLocations and ignores malformed persisted values', () => {
+    const saved = toggleBookmark([], location, '2026-01-01T00:00:00.000Z');
+    const serialized = serializeLocations(saved);
+
+    expect(parseBookmarks(serialized)).toEqual(saved);
+    expect(parseLocationHistory(serialized)).toEqual(saved);
+    expect(parseBookmarks(null)).toEqual([]);
+    expect(parseBookmarks('')).toEqual([]);
+    expect(parseBookmarks('{bad')).toEqual([]);
     expect(parseBookmarks('{"bad":true}')).toEqual([]);
     expect(parseBookmarks(JSON.stringify([{ ...location, id: 'x' }]))).toEqual([]);
+    expect(parseLocationHistory(null)).toEqual([]);
+    expect(parseLocationHistory('')).toEqual([]);
   });
 
   it('maintains a bounded 12-entry LIFO return stack and reconciles restored targets', () => {
