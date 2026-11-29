@@ -108,6 +108,48 @@ function text(
   return '';
 }
 
+function optionalText(
+  value: unknown,
+  endpoint: string,
+  base: CollectionPath,
+  index: number,
+  field: string,
+  onFallback?: () => void,
+): string | undefined {
+  if (value == null) return undefined;
+  if (typeof value === 'string') return value || undefined;
+  onFallback?.();
+  fallback(endpoint, formatPath(base, index, field), value, 'string');
+  return undefined;
+}
+
+function nonNegativeNumber(
+  value: unknown,
+  endpoint: string,
+  base: CollectionPath,
+  index: number,
+  field: string,
+): number | undefined {
+  if (value == null) return undefined;
+  if (typeof value === 'number') {
+    if (Number.isFinite(value)) {
+      if (value < 0) return undefined;
+      return value === 0 ? 0 : value;
+    }
+  } else if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed)) {
+        if (parsed < 0) return undefined;
+        return parsed === 0 ? 0 : parsed;
+      }
+    }
+  }
+  fallback(endpoint, formatPath(base, index, field), value, 'number');
+  return undefined;
+}
+
 function isValidDateString(value: string): boolean {
   return value === EMPTY_DATE || value === EMPTY_DATE_UTC || Number.isFinite(Date.parse(value));
 }
@@ -244,8 +286,12 @@ function isEpubFile(value: unknown): boolean {
 
 function matchesCachedChapter(row: Row, cached: KavitaChapter, parentVolumeId?: number): boolean {
   const volumeId = row.volumeId == null ? parentVolumeId : integer(row.volumeId);
+  if (row.volumeTitle != null && typeof row.volumeTitle !== 'string') return false;
+  const volumeTitle =
+    typeof row.volumeTitle === 'string' && row.volumeTitle ? row.volumeTitle : undefined;
   if (
     volumeId !== cached.volumeId ||
+    volumeTitle !== cached.volumeTitle ||
     row.title !== cached.title ||
     row.titleName !== cached.titleName ||
     row.summary !== cached.summary ||
@@ -403,6 +449,14 @@ function chapters(
     const chapterId = id(row.id, base, index, 'id');
     const title = text(row.title, DETAIL_ENDPOINT, base, index, 'title', onFallback);
     const titleName = text(row.titleName, DETAIL_ENDPOINT, base, index, 'titleName', onFallback);
+    const volumeTitle = optionalText(
+      row.volumeTitle,
+      DETAIL_ENDPOINT,
+      base,
+      index,
+      'volumeTitle',
+      onFallback,
+    );
     const summary = text(row.summary, DETAIL_ENDPOINT, base, index, 'summary', onFallback);
     const pages = count(row.pages, DETAIL_ENDPOINT, base, index, 'pages', onFallback);
     const pagesRead = progress(
@@ -424,33 +478,20 @@ function chapters(
         onFallback,
       ) || null;
 
-    const normalized: KavitaChapter =
-      pagesRead === undefined
-        ? {
-            id: chapterId,
-            volumeId,
-            format: 3,
-            files: epubFiles,
-            writers,
-            title,
-            titleName,
-            summary,
-            pages,
-            lastReadingProgressUtc,
-          }
-        : {
-            id: chapterId,
-            volumeId,
-            format: 3,
-            files: epubFiles,
-            writers,
-            title,
-            titleName,
-            summary,
-            pages,
-            pagesRead,
-            lastReadingProgressUtc,
-          };
+    const normalized: KavitaChapter = {
+      id: chapterId,
+      volumeId,
+      format: 3,
+      files: epubFiles,
+      writers,
+      title,
+      titleName,
+      ...(volumeTitle !== undefined ? { volumeTitle } : {}),
+      summary,
+      pages,
+      ...(pagesRead !== undefined ? { pagesRead } : {}),
+      lastReadingProgressUtc,
+    };
     if (!hadFallback && !cache.has(chapterId)) {
       cache.set(chapterId, normalized);
     }
@@ -511,7 +552,21 @@ export function normalizeSeriesDetail(payload: unknown): KavitaSeriesDetail {
     }
     const items = chapters(volumeChapters, index, markIncomplete, cache, volumeId);
     if (!items.length) continue;
-    volumes.push({ id: id(volume.id, '$.volumes', index, 'id'), chapters: items });
+    const volumeIdValue = id(volume.id, '$.volumes', index, 'id');
+    const name = optionalText(volume.name, DETAIL_ENDPOINT, '$.volumes', index, 'name');
+    const minNumber = nonNegativeNumber(
+      volume.minNumber,
+      DETAIL_ENDPOINT,
+      '$.volumes',
+      index,
+      'minNumber',
+    );
+    volumes.push({
+      id: volumeIdValue,
+      ...(name !== undefined ? { name } : {}),
+      ...(minNumber !== undefined ? { minNumber } : {}),
+      chapters: items,
+    });
   }
 
   const detail: KavitaSeriesDetail = {

@@ -21,16 +21,19 @@ function progressPercent(book: Pick<BookRecord, 'pages' | 'pagesRead'>): number 
   return book.pages > 0 ? Math.min(100, (book.pagesRead / book.pages) * 100) : 0;
 }
 
+export function distinctBookSeries(book: Pick<BookRecord, 'title' | 'series'>): string | null {
+  const series = book.series?.trim();
+  if (!series) return null;
+  return series.toLowerCase() !== book.title.trim().toLowerCase() ? series : null;
+}
+
 function metadataParts(book: BookMetadataTarget): string[] {
   const parts: string[] = [];
   const author = book.author?.trim();
   if (author) parts.push(t('bookLabels.byAuthor', { author }));
 
-  const series = book.series?.trim();
-  const title = book.title.trim();
-  if (series && series.toLowerCase() !== title.toLowerCase()) {
-    parts.push(series);
-  }
+  const series = distinctBookSeries(book);
+  if (series) parts.push(series);
   return parts;
 }
 
