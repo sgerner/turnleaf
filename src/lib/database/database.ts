@@ -8,6 +8,7 @@ import {
   type SQLiteDBConnection,
 } from '@capacitor-community/sqlite';
 import { deleteAndroidDatabaseFiles } from '../native/database-reset';
+import { readerPreferenceKeys } from '../reader/preferences';
 import { toKavitaPageNumber } from '../sync/conflict';
 import type { KavitaProgress } from '../kavita/types';
 import { clearBootThemeCache, mirrorBootThemePreferences } from '../themes/themes';
@@ -264,11 +265,8 @@ async function unlinkNativeDatabaseFiles(database: string): Promise<void> {
 }
 
 function serverScopedPreferencePrefixes(serverId: string): [string, string, string] {
-  return [
-    `readerBookmarks:${serverId}:`,
-    `readerAnnotations:${serverId}:`,
-    `readerHistory:${serverId}:`,
-  ];
+  const keys = readerPreferenceKeys(`${serverId}:`);
+  return [keys.bookmarks, keys.annotations, keys.history];
 }
 
 export async function resetLocalDatabase(): Promise<void> {

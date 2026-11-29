@@ -43,6 +43,7 @@ import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
 import {
   cacheCover,
   clearDownloadedBooks,
+  deleteDownloadedEpub,
   downloadEpub,
   listDownloadedEpubFiles,
   verifyDownloadedEpub,
@@ -372,6 +373,57 @@ describe('native EPUB download boundary', () => {
 
     expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
   });
+
+  it('propagates native storage errors when deleting a downloaded EPUB', async () => {
+    vi.mocked(Filesystem.deleteFile).mockRejectedValueOnce(new Error('Storage write-protected'));
+
+    await expect(deleteDownloadedEpub('books/book.epub')).rejects.toThrow(
+      'Storage write-protected',
+    );
+
+    expect(Filesystem.deleteFile).toHaveBeenCalledExactlyOnceWith({
+      path: 'books/book.epub',
+      directory: 'DATA',
+    });
+  });
+
+  it('lists completed .epub files in Directory.Data/books while ignoring partial transfers and missing directories', async () => {
+    vi.mocked(Filesystem.readdir).mockResolvedValueOnce({
+      files: [
+        { name: 'primary-1-10.epub', type: 'file', size: 1024, mtime: 0, uri: 'file://a' },
+        { name: 'primary-1-11.epub.partial', type: 'file', size: 512, mtime: 0, uri: 'file://b' },
+        { name: 'nested', type: 'directory', size: 0, mtime: 0, uri: 'file://c' },
+        { name: 'PRIMARY-2-20.EPUB', type: 'file', size: 2048, mtime: 0, uri: 'file://d' },
+      ],
+    });
+
+    await expect(listDownloadedEpubFiles()).resolves.toEqual([
+      'books/primary-1-10.epub',
+      'books/PRIMARY-2-20.EPUB',
+    ]);
+    expect(Filesystem.readdir).toHaveBeenCalledWith({ path: 'books', directory: 'DATA' });
+
+    vi.mocked(Filesystem.readdir).mockRejectedValueOnce({ code: 'OS-PLUG-FILE-0008' });
+    await expect(listDownloadedEpubFiles()).resolves.toEqual([]);
+  });
+
+  it('removes Directory.Data/books recursively, ignores missing directories, and propagates real deletion errors', async () => {
+    await expect(clearDownloadedBooks()).resolves.toBeUndefined();
+    expect(Filesystem.rmdir).toHaveBeenCalledWith({
+      path: 'books',
+      directory: 'DATA',
+      recursive: true,
+    });
+
+    vi.mocked(Filesystem.rmdir).mockRejectedValueOnce({ code: 'OS-PLUG-FILE-0008' });
+    await expect(clearDownloadedBooks()).resolves.toBeUndefined();
+
+    vi.mocked(Filesystem.rmdir).mockRejectedValueOnce(new Error('Folder does not exist'));
+    await expect(clearDownloadedBooks()).resolves.toBeUndefined();
+
+    vi.mocked(Filesystem.rmdir).mockRejectedValueOnce(new Error('EACCES: permission denied'));
+    await expect(clearDownloadedBooks()).rejects.toThrow('EACCES: permission denied');
+  });
 });
 
 describe('native cover cache', () => {
@@ -500,41 +552,81 @@ describe('native cover cache', () => {
     },
   );
 
-  it('lists completed .epub files in Directory.Data/books while ignoring partial transfers and missing directories', async () => {
-    vi.mocked(Filesystem.readdir).mockResolvedValueOnce({
-      files: [
-        { name: 'primary-1-10.epub', type: 'file', size: 1024, mtime: 0, uri: 'file://a' },
-        { name: 'primary-1-11.epub.partial', type: 'file', size: 512, mtime: 0, uri: 'file://b' },
-        { name: 'nested', type: 'directory', size: 0, mtime: 0, uri: 'file://c' },
-        { name: 'PRIMARY-2-20.EPUB', type: 'file', size: 2048, mtime: 0, uri: 'file://d' },
-      ],
+  it('deletes the partial file without renaming when Kavita returns an empty cover', async () => {
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === 'covers/server-1' || path === 'covers/server-1/7.img') {
+        throw new Error('missing');
+      }
+      return {
+        type: 'file',
+        size: 0,
+        name: path,
+        mtime: 0,
+        uri: `file://${path}`,
+      };
     });
 
-    await expect(listDownloadedEpubFiles()).resolves.toEqual([
-      'books/primary-1-10.epub',
-      'books/PRIMARY-2-20.EPUB',
-    ]);
-    expect(Filesystem.readdir).toHaveBeenCalledWith({ path: 'books', directory: 'DATA' });
+    await expect(
+      cacheCover(
+        'https://books.example.com/cover',
+        'secret',
+        7,
+        undefined,
+        'server-1',
+        true,
+        'https://books.example.com',
+      ),
+    ).rejects.toThrow('Kavita returned an empty cover.');
 
-    vi.mocked(Filesystem.readdir).mockRejectedValueOnce({ code: 'OS-PLUG-FILE-0008' });
-    await expect(listDownloadedEpubFiles()).resolves.toEqual([]);
+    expect(FileTransfer.downloadFile).toHaveBeenCalledOnce();
+    expect(native.renamed).toBe(false);
+    expect(native.deleted).toEqual([
+      'covers/server-1/7.img.partial',
+      'covers/server-1/7.img.partial',
+    ]);
   });
 
-  it('removes Directory.Data/books recursively, ignores missing directories, and propagates real deletion errors', async () => {
-    await expect(clearDownloadedBooks()).resolves.toBeUndefined();
-    expect(Filesystem.rmdir).toHaveBeenCalledWith({
-      path: 'books',
-      directory: 'DATA',
-      recursive: true,
+  it('resolves the final cover URI via getUri after staging a cache miss', async () => {
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === 'covers/server-1' || path === 'covers/server-1/7.img') {
+        throw new Error('missing');
+      }
+      return {
+        type: 'file',
+        size: 128,
+        name: path,
+        mtime: 0,
+        uri: `file://${path}`,
+      };
     });
+    vi.mocked(Filesystem.getUri).mockImplementation(async ({ path }) => ({
+      uri: `native-data://${path}`,
+    }));
 
-    vi.mocked(Filesystem.rmdir).mockRejectedValueOnce({ code: 'OS-PLUG-FILE-0008' });
-    await expect(clearDownloadedBooks()).resolves.toBeUndefined();
+    await expect(
+      cacheCover(
+        'https://books.example.com/cover',
+        'secret',
+        7,
+        undefined,
+        'server-1',
+        true,
+        'https://books.example.com',
+      ),
+    ).resolves.toBe('web://native-data://covers/server-1/7.img');
 
-    vi.mocked(Filesystem.rmdir).mockRejectedValueOnce(new Error('Folder does not exist'));
-    await expect(clearDownloadedBooks()).resolves.toBeUndefined();
-
-    vi.mocked(Filesystem.rmdir).mockRejectedValueOnce(new Error('EACCES: permission denied'));
-    await expect(clearDownloadedBooks()).rejects.toThrow('EACCES: permission denied');
+    expect(Filesystem.getUri).toHaveBeenNthCalledWith(1, {
+      path: 'covers/server-1/7.img.partial',
+      directory: 'DATA',
+    });
+    expect(Filesystem.getUri).toHaveBeenNthCalledWith(2, {
+      path: 'covers/server-1/7.img',
+      directory: 'DATA',
+    });
+    expect(Filesystem.rename).toHaveBeenCalledExactlyOnceWith({
+      from: 'covers/server-1/7.img.partial',
+      to: 'covers/server-1/7.img',
+      directory: 'DATA',
+    });
   });
 });

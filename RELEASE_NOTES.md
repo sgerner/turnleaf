@@ -4,6 +4,7 @@
 
 - fix: synchronize native and WebView connectivity transitions
 - fix: repair local SQLite reset and purge server-scoped state
+- refactor: consolidate reader preference and bookmark helpers
 - chore(release): v0.4.0
 
 ## 0.4.0
