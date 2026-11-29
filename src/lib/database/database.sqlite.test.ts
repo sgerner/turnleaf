@@ -1,105 +1,29 @@
 // @vitest-environment node
 
 import { DatabaseSync } from 'node:sqlite';
-import type { SQLInputValue } from 'node:sqlite';
-import type { capTask } from '@capacitor-community/sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   migrateDatabase,
   reconcileBooksInTransaction,
   replaceBooksInTransaction,
-  type BookRecord,
 } from './database';
+import {
+  createMemorySqliteDatabase,
+  createSqliteTestAdapter,
+} from './fixtures/sqlite-test-adapter';
+import { createTestBook, testServer } from './fixtures/test-records';
 import { BOOKS_SERVER_FILE_INDEX_NAME, migrations } from './schema';
 
-const baseBook: BookRecord = {
-  id: 'server:1:10',
-  serverId: 'server',
-  libraryId: 1,
-  seriesId: 1,
-  volumeId: 10,
-  chapterId: 10,
-  title: 'Book',
+const baseBook = createTestBook({
   author: 'Author',
   series: 'Series',
   descriptionHtml: '<p>Description</p>',
-  format: 'epub',
-  pages: 100,
   pagesRead: 10,
-  createdAt: '2026-01-01T00:00:00.000Z',
   lastReadAt: '2026-01-02T00:00:00.000Z',
   downloadPath: 'books/book.epub',
   downloadStatus: 'available',
   fileSize: 1234,
-};
-
-function createDatabase(): DatabaseSync {
-  const db = new DatabaseSync(':memory:');
-  db.exec('PRAGMA foreign_keys = ON;');
-  for (const migration of migrations) db.exec(migration.statements);
-  db.prepare(
-    `INSERT INTO server_config
-      (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
-      VALUES (?, ?, ?, ?, ?, ?)`,
-  ).run(
-    'server',
-    'Test server',
-    'https://books.example.com',
-    'credential',
-    null,
-    baseBook.createdAt,
-  );
-  return db;
-}
-
-function executePluginStatements(db: DatabaseSync, sqlBlock: string): void {
-  const statements = sqlBlock
-    .split(';\n')
-    .map((statement) => statement.trim())
-    .filter(Boolean);
-  for (const statement of statements) {
-    db.exec(statement.endsWith(';') ? statement : `${statement};`);
-  }
-}
-
-function createAdapter(
-  db: DatabaseSync,
-  options: { onTransaction?: () => void } = {},
-): Pick<Parameters<typeof migrateDatabase>[0], 'executeTransaction' | 'getVersion' | 'query'> {
-  return {
-    getVersion(): Promise<{ version: number }> {
-      const row = db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined;
-      return Promise.resolve({ version: Number(row?.user_version ?? 0) });
-    },
-    query(
-      statement: string,
-      values: unknown[] = [],
-    ): Promise<{ values: Record<string, unknown>[] }> {
-      const rows = db.prepare(statement).all(...(values as SQLInputValue[])) as
-        Record<string, unknown>[] | undefined;
-      return Promise.resolve({ values: rows ?? [] });
-    },
-    executeTransaction(tasks: capTask[]): Promise<{ changes: { changes: number } }> {
-      options.onTransaction?.();
-      db.exec('BEGIN');
-      try {
-        for (const task of tasks) {
-          if (task.values && task.values.length > 0) {
-            const statement = db.prepare(task.statement);
-            statement.run(...(task.values as SQLInputValue[]));
-          } else {
-            executePluginStatements(db, task.statement);
-          }
-        }
-        db.exec('COMMIT');
-        return Promise.resolve({ changes: { changes: tasks.length } });
-      } catch (error) {
-        db.exec('ROLLBACK');
-        throw error;
-      }
-    },
-  };
-}
+});
 
 function readBook(db: DatabaseSync, id: string): Record<string, unknown> | undefined {
   return db.prepare('SELECT * FROM books WHERE id=?').get(id) as
@@ -107,13 +31,21 @@ function readBook(db: DatabaseSync, id: string): Record<string, unknown> | undef
 }
 
 describe('native metadata transactions against SQLite', () => {
-  let db: DatabaseSync;
+  let activeDb: DatabaseSync | null = null;
 
-  afterEach(() => db.close());
+  afterEach(() => {
+    activeDb?.close();
+    activeDb = null;
+  });
+
+  async function setupDatabase() {
+    const opened = await createMemorySqliteDatabase();
+    activeDb = opened.db;
+    return opened;
+  }
 
   it('commits a refresh while retaining local download columns', async () => {
-    db = createDatabase();
-    const adapter = createAdapter(db);
+    const { db, adapter } = await setupDatabase();
     await replaceBooksInTransaction(adapter, 'server', [baseBook], '2026-09-08T00:00:00.000Z');
     const refreshed = {
       ...baseBook,
@@ -135,8 +67,7 @@ describe('native metadata transactions against SQLite', () => {
   });
 
   it('preserves SQLite progress when a remote snapshot omits it, but applies a known zero', async () => {
-    db = createDatabase();
-    const adapter = createAdapter(db);
+    const { db, adapter } = await setupDatabase();
     await replaceBooksInTransaction(adapter, 'server', [baseBook]);
 
     await replaceBooksInTransaction(adapter, 'server', [
@@ -186,8 +117,7 @@ describe('native metadata transactions against SQLite', () => {
   });
 
   it('rolls back every task when a later metadata row violates SQLite constraints', async () => {
-    db = createDatabase();
-    const adapter = createAdapter(db);
+    const { db, adapter } = await setupDatabase();
     await replaceBooksInTransaction(adapter, 'server', [baseBook], '2026-09-08T00:00:00.000Z');
     const invalid = {
       ...baseBook,
@@ -208,8 +138,7 @@ describe('native metadata transactions against SQLite', () => {
   });
 
   it('marks retained removals unavailable and deletes unretained removals atomically', async () => {
-    db = createDatabase();
-    const adapter = createAdapter(db);
+    const { db, adapter } = await setupDatabase();
     const retained = { ...baseBook, id: 'server:1:10' };
     const removable = {
       ...baseBook,
@@ -257,8 +186,7 @@ describe('native metadata transactions against SQLite', () => {
   });
 
   it('updates incoming SQLite books while preserving unmatched rows from a partial snapshot', async () => {
-    db = createDatabase();
-    const adapter = createAdapter(db);
+    const { db, adapter } = await setupDatabase();
     const unmatched = {
       ...baseBook,
       id: 'server:1:11',
@@ -287,8 +215,7 @@ describe('native metadata transactions against SQLite', () => {
   });
 
   it('reconciles a large snapshot with bounded SQL parameter counts', async () => {
-    db = createDatabase();
-    const adapter = createAdapter(db);
+    const { db, adapter } = await setupDatabase();
     const downloaded = { ...baseBook, remoteAvailable: false };
     await replaceBooksInTransaction(adapter, 'server', [downloaded]);
     const snapshot = Array.from({ length: 1_001 }, (_, index) => ({
@@ -314,8 +241,7 @@ describe('native metadata transactions against SQLite', () => {
   });
 
   it('preserves every SQLite row and availability when a partial snapshot is empty', async () => {
-    db = createDatabase();
-    const adapter = createAdapter(db);
+    const { db, adapter } = await setupDatabase();
     const unmatched = {
       ...baseBook,
       id: 'server:1:11',
@@ -372,6 +298,7 @@ describe('native metadata transactions against SQLite', () => {
 
   function seedDatabaseAtVersion(startVersion: 7 | 8 | 9 | 10): DatabaseSync {
     const seeded = new DatabaseSync(':memory:');
+    activeDb = seeded;
     seeded.exec('PRAGMA foreign_keys = ON;');
     for (const migration of migrations.filter((item) => item.version <= startVersion)) {
       seeded.exec(migration.statements);
@@ -384,11 +311,11 @@ describe('native metadata transactions against SQLite', () => {
           VALUES (?, ?, ?, ?, ?, ?)`,
       )
       .run(
-        'server',
-        'Test server',
-        'https://books.example.com',
-        'credential',
-        null,
+        testServer.id,
+        testServer.displayName,
+        testServer.baseUrl,
+        testServer.credentialRef,
+        testServer.kavitaVersion,
         baseBook.createdAt,
       );
     seeded
@@ -466,8 +393,8 @@ describe('native metadata transactions against SQLite', () => {
   it.each([7, 8, 9, 10] as const)(
     'upgrades a populated v%i database to v10 and asserts the exact final column set and preserved state',
     async (startVersion) => {
-      db = seedDatabaseAtVersion(startVersion);
-      const adapter = createAdapter(db);
+      const db = seedDatabaseAtVersion(startVersion);
+      const adapter = createSqliteTestAdapter(db);
 
       await migrateDatabase(adapter);
 
@@ -534,8 +461,11 @@ describe('native metadata transactions against SQLite', () => {
 
       let repeatTransactions = 0;
       await migrateDatabase(
-        createAdapter(db, {
-          onTransaction: () => {
+        createSqliteTestAdapter({
+          databasePath: ':memory:',
+          database: db,
+          isOpen: true,
+          onTransactionTask: () => {
             repeatTransactions += 1;
           },
         }),
@@ -547,14 +477,15 @@ describe('native metadata transactions against SQLite', () => {
   it.each([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const)(
     'upgrades a v%i schema to v10 with the exact final books column set',
     async (startVersion) => {
-      db = new DatabaseSync(':memory:');
+      const db = new DatabaseSync(':memory:');
+      activeDb = db;
       db.exec('PRAGMA foreign_keys = ON;');
       for (const migration of migrations.filter((item) => item.version <= startVersion)) {
         db.exec(migration.statements);
         db.exec(`PRAGMA user_version = ${migration.version};`);
       }
 
-      await migrateDatabase(createAdapter(db));
+      await migrateDatabase(createSqliteTestAdapter(db));
 
       expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 10 });
       const columns = (
@@ -565,7 +496,7 @@ describe('native metadata transactions against SQLite', () => {
   );
 
   it('skips already-existing columns via PRAGMA table_info when migrations re-run from earlier user_version states', async () => {
-    db = seedDatabaseAtVersion(7);
+    const db = seedDatabaseAtVersion(7);
     db.exec(`
       ALTER TABLE books ADD COLUMN remote_file_size INTEGER;
       ALTER TABLE books ADD COLUMN file_id INTEGER;
@@ -575,7 +506,7 @@ describe('native metadata transactions against SQLite', () => {
       'UPDATE books SET remote_file_size = ?, file_id = ?, sort_order = ? WHERE id = ?',
     ).run(4096, 77, 3.5, baseBook.id);
 
-    const adapter = createAdapter(db);
+    const adapter = createSqliteTestAdapter(db);
     await migrateDatabase(adapter);
 
     expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 10 });
@@ -600,5 +531,69 @@ describe('native metadata transactions against SQLite', () => {
       db.prepare("PRAGMA table_info('books')").all() as Array<{ name: string }>
     ).map((row) => row.name);
     expect(columnsAfterReplay).toEqual(columnsAfterFirstUpgrade);
+  });
+
+  it('adds a server-scoped title index for ordered library reads', async () => {
+    const { db, adapter } = await setupDatabase();
+
+    expect((await adapter.getVersion()).version).toBe(10);
+
+    const indexes = db.prepare("PRAGMA index_list('books')").all() as Array<{
+      name: string;
+    }>;
+    expect(indexes.map((index) => index.name)).toContain('books_server_title_idx');
+
+    const plan = db
+      .prepare('EXPLAIN QUERY PLAN SELECT * FROM books WHERE server_id=? ORDER BY title')
+      .all(testServer.id) as Array<{ detail: string }>;
+    expect(plan.some((row) => row.detail.includes('books_server_title_idx'))).toBe(true);
+  });
+
+  it('defines non-overlapping v8, v9, and v10 book migrations and indexes server file lookups', async () => {
+    expect(migrations.map((migration) => migration.version)).toEqual([
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+    ]);
+
+    const columnsByVersion = new Map(
+      migrations.map((migration) => [
+        migration.version,
+        Array.from(
+          migration.statements.matchAll(/ALTER TABLE books ADD COLUMN (\w+)/g),
+          (match) => match[1]!,
+        ),
+      ]),
+    );
+    expect(columnsByVersion.get(8)).toEqual([
+      'remote_file_size',
+      'downloaded_bytes',
+      'downloaded_pages',
+      'chapter_key',
+    ]);
+    expect(columnsByVersion.get(9)).toEqual([
+      'file_id',
+      'file_name',
+      'chapter_epub_index',
+      'multi_file_chapter',
+      'sync_progress',
+    ]);
+    expect(columnsByVersion.get(10)).toEqual(['sort_order', 'min_number', 'volume_number']);
+
+    const addedBookColumns = [...columnsByVersion.values()].flat();
+    expect(new Set(addedBookColumns).size).toBe(addedBookColumns.length);
+    expect(addedBookColumns.filter((column) => column === 'remote_file_size')).toHaveLength(1);
+
+    const { db } = await setupDatabase();
+
+    const indexes = db.prepare("PRAGMA index_list('books')").all() as Array<{
+      name: string;
+    }>;
+    expect(indexes.map((index) => index.name)).toEqual(
+      expect.arrayContaining(['books_server_title_idx', BOOKS_SERVER_FILE_INDEX_NAME]),
+    );
+
+    const filePlan = db
+      .prepare('EXPLAIN QUERY PLAN SELECT * FROM books WHERE server_id=? AND file_id=?')
+      .all(testServer.id, 42) as Array<{ detail: string }>;
+    expect(filePlan.some((row) => row.detail.includes(BOOKS_SERVER_FILE_INDEX_NAME))).toBe(true);
   });
 });
