@@ -370,6 +370,7 @@ export const pt: PartialMessages = {
   'reader.toolbar.textTitle': 'Aparência de leitura',
   'reader.toolbar.text': 'Texto',
   'reader.toolbar.marksAriaLabel': 'Marcadores e histórico',
+  'reader.toolbar.marksActiveAriaLabel': 'Marcadores, página marcada, marcadores e histórico',
   'reader.toolbar.marksTitle': 'Abrir marcadores e histórico',
   'reader.toolbar.marks': 'Marcas',
   'reader.toolbar.notesAriaLabel': 'Notas: destaques e anotações',
@@ -444,7 +445,7 @@ export const pt: PartialMessages = {
   'reader.bookmarks.limitReached':
     'Você pode salvar até {max} marcadores por livro. Exclua um para adicionar outro.',
   'reader.bookmarks.recentTitle': 'Locais recentes',
-  'reader.bookmarks.recentEmpty': 'As viradas de página recentes aparecerão aqui.',
+  'reader.bookmarks.recentEmpty': 'Os saltos recentes aparecerão aqui.',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Destaques e notas',

@@ -38,12 +38,14 @@
   } from '../reader/annotations';
   import {
     MAX_BOOKMARKS,
+    findBookmarksInRange,
     parseBookmarks,
     parseLocationHistory,
-    recordLocation,
+    recordJump,
     removeBookmark,
     renameBookmark,
     toggleBookmark,
+    type CurrentReaderLocation,
     type StoredReaderLocation,
   } from '../reader/bookmarks';
   import {
@@ -244,20 +246,28 @@
       appearance,
       (next, origin, returnTarget) => {
         if (destroyed) return;
-        if (location?.cfi !== next.cfi && !hasSelectionDraft()) selectedText = null;
+        const previousLocation = location;
+        if (previousLocation?.cfi !== next.cfi && !hasSelectionDraft()) selectedText = null;
         location = next;
         if (annotationsVisible) refreshVisiblePassages();
         updateDocumentTitle();
         if (origin === 'link') {
           linkReturnTarget = returnTarget ?? null;
-        } else if (origin === 'navigation') {
+        } else if (origin === 'navigation' || origin === 'jump') {
           linkReturnTarget = null;
         }
-        if (origin === 'navigation' || origin === 'link') {
+        if (origin === 'navigation' || origin === 'jump' || origin === 'link') {
           localNavigationDuringSession = true;
           onRelocated(next);
-          locationHistory = recordLocation(locationHistory, next);
-          queuePreference(`readerHistory:${bookId}`, JSON.stringify(locationHistory));
+          if (origin === 'jump' || origin === 'link') {
+            const departure = previousLocation
+              ? readerLocation(previousLocation)
+              : returnTarget
+                ? { cfi: returnTarget.cfi, href: returnTarget.href, percentage: next.percentage }
+                : null;
+            locationHistory = recordJump(locationHistory, departure, readerLocation(next));
+            queuePreference(`readerHistory:${bookId}`, JSON.stringify(locationHistory));
+          }
           if (origin === 'link') showControls();
         }
       },
@@ -876,11 +886,10 @@
     showControls();
   }
 
-  function readerLocation(
-    next: ReaderLocation,
-  ): Omit<StoredReaderLocation, 'id' | 'savedAt' | 'label'> {
+  function readerLocation(next: ReaderLocation): CurrentReaderLocation {
     return {
       cfi: next.cfi,
+      ...(next.endCfi !== undefined ? { endCfi: next.endCfi } : {}),
       href: next.href,
       percentage: next.percentage,
     };
@@ -917,26 +926,29 @@
     flushPreferences();
   }
 
-  function currentBookmark(): StoredReaderLocation | null {
-    if (!location) return null;
-    const id = `${location.cfi}|${location.href}`;
-    return bookmarks.find((bookmark) => bookmark.id === id) ?? null;
-  }
+  const visibleBookmarks = $derived(
+    location ? findBookmarksInRange(bookmarks, readerLocation(location)) : [],
+  );
+  const pageBookmarked = $derived(visibleBookmarks.length > 0);
 
   function toggleCurrentBookmark(): void {
     if (!location) return;
-    const id = `${location.cfi}|${location.href}`;
-    const wasBookmarked = bookmarks.some((bookmark) => bookmark.id === id);
-    const next = toggleBookmark(bookmarks, readerLocation(location));
-    if (!wasBookmarked && !next.some((bookmark) => bookmark.id === id)) {
+    const current = readerLocation(location);
+    const wasBookmarked = pageBookmarked;
+    const next = toggleBookmark(bookmarks, current);
+    if (!wasBookmarked && next.length === bookmarks.length) {
       bookmarkLimitMessage = bookmarkLimitText();
-      showControls();
+      controlsVisible = true;
+      if (!bookmarksVisible) openBookmarks();
       return;
     }
     bookmarks = next;
+    if (editingBookmarkId && !next.some((bookmark) => bookmark.id === editingBookmarkId)) {
+      editingBookmarkId = null;
+    }
     bookmarkLimitMessage = '';
     queuePreference(`readerBookmarks:${bookId}`, JSON.stringify(bookmarks));
-    showControls();
+    if (controlsVisible) resumeChromeHide();
   }
 
   function startBookmarkEdit(bookmark: StoredReaderLocation): void {
@@ -1566,6 +1578,41 @@
     ></button>
   {/if}
 
+  <button
+    type="button"
+    class="reader-bookmark-corner"
+    class:controls-open={controlsVisible}
+    class:is-bookmarked={pageBookmarked}
+    data-bookmarked={pageBookmarked ? 'true' : undefined}
+    inert={hasOpenReaderPanel()}
+    disabled={!location}
+    aria-pressed={pageBookmarked}
+    aria-label={t('reader.bookmarks.addCurrent')}
+    title={pageBookmarked ? t('reader.bookmarks.removeCurrent') : t('reader.bookmarks.addCurrent')}
+    onclick={toggleCurrentBookmark}
+  >
+    {#if pageBookmarked}
+      <svg class="reader-bookmark-corner-icon" aria-hidden="true" viewBox="0 0 24 24">
+        <path
+          fill="currentColor"
+          fill-rule="evenodd"
+          clip-rule="evenodd"
+          d="M6 3h12a1 1 0 0 1 1 1v17l-7-3.5L5 21V4a1 1 0 0 1 1-1Zm4.5 10.8L7.7 11l1.4-1.4 1.4 1.4 3.8-3.8 1.4 1.4-5.2 5.2Z"
+        />
+      </svg>
+    {:else}
+      <svg class="reader-bookmark-corner-icon" aria-hidden="true" viewBox="0 0 24 24">
+        <path
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.75"
+          stroke-linejoin="round"
+          d="M6 3.75h12c.41 0 .75.34.75.75v15.65L12 16.75l-6.75 3.4V4.5c0-.41.34-.75.75-.75Z"
+        />
+      </svg>
+    {/if}
+  </button>
+
   {#if controlsVisible}
     <div
       class="reader-overlay"
@@ -1625,20 +1672,39 @@
               <span class="reader-toolbar-label">{t('reader.toolbar.text')}</span>
             </button>
             <button
-              class="btn min-w-[2.75rem] preset-tonal-surface min-h-12"
+              class="btn min-w-[2.75rem] min-h-12 {pageBookmarked
+                ? 'preset-filled-primary-700-300 active-mode reader-toolbar-marks-active'
+                : 'preset-tonal-surface'}"
               type="button"
+              data-bookmarked={pageBookmarked ? 'true' : undefined}
               onclick={() => (bookmarksVisible ? closeBookmarks() : openBookmarks())}
-              aria-label={t('reader.toolbar.marksAriaLabel')}
+              aria-label={pageBookmarked
+                ? t('reader.toolbar.marksActiveAriaLabel')
+                : t('reader.toolbar.marksAriaLabel')}
               aria-expanded={bookmarksVisible}
               aria-controls="reader-bookmarks"
-              title={t('reader.toolbar.marksTitle')}
+              title={pageBookmarked
+                ? t('reader.toolbar.marksActiveAriaLabel')
+                : t('reader.toolbar.marksTitle')}
             >
-              <svg class="reader-toolbar-icon" aria-hidden="true" viewBox="0 0 24 24">
-                <path
-                  fill="currentColor"
-                  d="m12 3 2.78 5.63 6.22.9-4.5 4.38 1.06 6.2L12 17.18l-5.56 2.93 1.06-6.2L3 9.53l6.22-.9L12 3Z"
-                />
-              </svg>
+              {#if pageBookmarked}
+                <svg class="reader-toolbar-icon" aria-hidden="true" viewBox="0 0 24 24">
+                  <path
+                    fill="currentColor"
+                    d="m12 3 2.78 5.63 6.22.9-4.5 4.38 1.06 6.2L12 17.18l-5.56 2.93 1.06-6.2L3 9.53l6.22-.9L12 3Z"
+                  />
+                </svg>
+              {:else}
+                <svg class="reader-toolbar-icon" aria-hidden="true" viewBox="0 0 24 24">
+                  <path
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.75"
+                    stroke-linejoin="round"
+                    d="m12 3.5 2.55 5.17 5.7.83-4.12 4.02.97 5.68L12 16.52 6.9 19.2l.97-5.68L3.75 9.5l5.7-.83L12 3.5Z"
+                  />
+                </svg>
+              {/if}
               <span class="reader-toolbar-label">{t('reader.toolbar.marks')}</span>
             </button>
             <button
@@ -2168,7 +2234,7 @@
               data-reader-focus="bookmark-current"
               onclick={toggleCurrentBookmark}
             >
-              {currentBookmark()
+              {pageBookmarked
                 ? t('reader.bookmarks.removeCurrent')
                 : t('reader.bookmarks.addCurrent')}
             </button>
@@ -2727,6 +2793,59 @@
     -webkit-tap-highlight-color: transparent;
   }
 
+  .reader-bookmark-corner {
+    position: absolute;
+    top: var(--reader-safe-top);
+    right: max(0.75rem, env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
+    z-index: 19;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 3rem;
+    min-height: 3rem;
+    padding: 0.5rem;
+    border-radius: var(--radius-base, 0.5rem);
+    border: 1px solid color-mix(in oklab, var(--reader-text) 26%, transparent);
+    background: color-mix(in oklab, var(--reader-background) 86%, transparent);
+    color: var(--reader-bar-text);
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition:
+      top 140ms ease,
+      background-color 120ms ease,
+      border-color 120ms ease;
+  }
+
+  .reader-bookmark-corner:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .reader-bookmark-corner.controls-open {
+    top: calc(var(--reader-safe-top) + 3.25rem);
+  }
+
+  .reader-bookmark-corner.is-bookmarked {
+    border: 2px solid var(--reader-text);
+    background: var(--reader-text);
+    color: var(--reader-background);
+    box-shadow:
+      inset 0 0 0 2px var(--reader-background),
+      0 2px 6px hsl(0 0% 0% / 0.18);
+  }
+
+  .reader-bookmark-corner-icon {
+    width: 1.375rem;
+    height: 1.375rem;
+    flex: 0 0 auto;
+  }
+
+  .reader-toolbar-marks-active .reader-toolbar-label {
+    font-weight: 700;
+    text-decoration: underline;
+    text-underline-offset: 0.18em;
+  }
+
   .reader-bottom-reveal {
     position: absolute;
     z-index: 11;
@@ -2861,6 +2980,10 @@
   @media (max-width: 22.5rem) {
     .reader-toolbar-actions {
       grid-template-columns: repeat(4, minmax(2.75rem, 1fr));
+    }
+
+    .reader-bookmark-corner.controls-open {
+      top: calc(var(--reader-safe-top) + 6.25rem);
     }
   }
 

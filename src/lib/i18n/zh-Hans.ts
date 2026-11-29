@@ -322,6 +322,7 @@ export const zhHans: PartialMessages = {
   'reader.toolbar.textTitle': '阅读外观',
   'reader.toolbar.text': '排版',
   'reader.toolbar.marksAriaLabel': '书签与历史记录',
+  'reader.toolbar.marksActiveAriaLabel': '书签（当前页已加书签），书签与历史记录',
   'reader.toolbar.marksTitle': '打开书签与历史记录',
   'reader.toolbar.marks': '书签',
   'reader.toolbar.notesAriaLabel': '笔记：高亮与批注',
@@ -393,7 +394,7 @@ export const zhHans: PartialMessages = {
   'reader.bookmarks.deleteAriaLabel': '删除 {label}',
   'reader.bookmarks.limitReached': '每本书最多保存 {max} 个书签。请先删除一个书签再添加。',
   'reader.bookmarks.recentTitle': '最近位置',
-  'reader.bookmarks.recentEmpty': '最近的翻页位置会显示在这里。',
+  'reader.bookmarks.recentEmpty': '最近的跳转位置会显示在这里。',
 
   // Reader highlights & notes panel
   'reader.annotations.title': '高亮与笔记',

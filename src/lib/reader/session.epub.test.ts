@@ -1063,4 +1063,105 @@ describe('ReaderSession', () => {
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/4!/4/2/1:0)');
     session.destroy();
   });
+
+  it('reports both start cfi and endCfi and distinguishes jump navigation from sequential page turns', async () => {
+    const mockNext = vi.fn(async () => {});
+    const mockPrev = vi.fn(async () => {});
+    Object.assign(mockRendition, { next: mockNext, prev: mockPrev });
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+    const relocated = getRenditionListener('relocated');
+
+    relocated({
+      start: {
+        href: 'first.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        displayed: { page: 1, total: 4 },
+      },
+      end: {
+        href: 'first.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/4/1:38)',
+        displayed: { page: 1, total: 4 },
+      },
+    } as Location);
+
+    expect(onLocation).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        endCfi: 'epubcfi(/6/2!/4/4/1:38)',
+      }),
+      'restore',
+    );
+
+    await session.next();
+    relocated({
+      start: {
+        href: 'first.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/6/1:0)',
+        displayed: { page: 2, total: 4 },
+      },
+      end: {
+        href: 'first.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/8/1:24)',
+        displayed: { page: 2, total: 4 },
+      },
+    } as Location);
+    expect(onLocation.mock.calls.at(-1)?.[1]).toBe('navigation');
+
+    await session.display('second.xhtml');
+    relocated({
+      start: {
+        href: 'second.xhtml',
+        index: 1,
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        displayed: { page: 1, total: 3 },
+      },
+      end: {
+        href: 'second.xhtml',
+        index: 1,
+        cfi: 'epubcfi(/6/4!/4/4/1:50)',
+        displayed: { page: 1, total: 3 },
+      },
+    } as Location);
+    expect(onLocation.mock.calls.at(-1)?.[0]).toEqual(
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        endCfi: 'epubcfi(/6/4!/4/4/1:50)',
+      }),
+    );
+    expect(onLocation.mock.calls.at(-1)?.[1]).toBe('jump');
+
+    await session.displayCfi('epubcfi(/6/2!/4/2/1:0)');
+    relocated({
+      start: {
+        href: 'first.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        displayed: { page: 1, total: 4 },
+      },
+      end: {
+        href: 'first.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/4/1:38)',
+        displayed: { page: 1, total: 4 },
+      },
+    } as Location);
+    expect(onLocation.mock.calls.at(-1)?.[1]).toBe('jump');
+
+    session.destroy();
+  });
 });

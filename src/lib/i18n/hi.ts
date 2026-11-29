@@ -350,6 +350,7 @@ export const hi: PartialMessages = {
   'reader.toolbar.textTitle': 'पठन रूप-रंग',
   'reader.toolbar.text': 'टेक्स्ट',
   'reader.toolbar.marksAriaLabel': 'बुकमार्क और इतिहास',
+  'reader.toolbar.marksActiveAriaLabel': 'बुकमार्क, पृष्ठ बुकमार्क किया गया, बुकमार्क और इतिहास',
   'reader.toolbar.marksTitle': 'बुकमार्क और इतिहास खोलें',
   'reader.toolbar.marks': 'बुकमार्क',
   'reader.toolbar.notesAriaLabel': 'नोट्स: हाइलाइट और टिप्पणियां',
@@ -423,7 +424,7 @@ export const hi: PartialMessages = {
   'reader.bookmarks.limitReached':
     'आप प्रति पुस्तक अधिकतम {max} बुकमार्क सहेज सकते हैं। नया जोड़ने के लिए कोई बुकमार्क हटाएं।',
   'reader.bookmarks.recentTitle': 'हाल के स्थान',
-  'reader.bookmarks.recentEmpty': 'हाल के पृष्ठ परिवर्तन यहां दिखाई देंगे।',
+  'reader.bookmarks.recentEmpty': 'हाल के स्थान परिवर्तन यहां दिखाई देंगे।',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'हाइलाइट और नोट्स',

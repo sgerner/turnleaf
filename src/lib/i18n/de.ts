@@ -379,6 +379,7 @@ export const de: PartialMessages = {
   'reader.toolbar.textTitle': 'Leseansicht',
   'reader.toolbar.text': 'Text',
   'reader.toolbar.marksAriaLabel': 'Lesezeichen und Verlauf',
+  'reader.toolbar.marksActiveAriaLabel': 'Lesezeichen aktiv, Lesezeichen und Verlauf',
   'reader.toolbar.marksTitle': 'Lesezeichen und Verlauf öffnen',
   'reader.toolbar.marks': 'Zeichen',
   'reader.toolbar.notesAriaLabel': 'Notizen: Markierungen und Kommentare',
@@ -453,7 +454,7 @@ export const de: PartialMessages = {
   'reader.bookmarks.limitReached':
     'Du kannst bis zu {max} Lesezeichen pro Buch speichern. Lösche eines, um ein weiteres hinzuzufügen.',
   'reader.bookmarks.recentTitle': 'Letzte Positionen',
-  'reader.bookmarks.recentEmpty': 'Kürzlich gelesene Seiten erscheinen hier.',
+  'reader.bookmarks.recentEmpty': 'Letzte Sprünge erscheinen hier.',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Markierungen und Notizen',

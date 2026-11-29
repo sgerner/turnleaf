@@ -18,6 +18,7 @@ export type { TocItem } from './toc';
 
 export interface ReaderLocation {
   cfi: string;
+  endCfi?: string;
   xpath: string | null;
   href: string;
   percentage: number;
@@ -28,7 +29,7 @@ export interface ReaderLocation {
 
 export type ReaderLinkReturnTarget = Pick<ReaderLocation, 'cfi' | 'href'>;
 
-export type ReaderLocationOrigin = 'link' | 'navigation' | 'restore';
+export type ReaderLocationOrigin = 'jump' | 'link' | 'navigation' | 'restore';
 
 export interface ReaderSelection {
   cfi: string;
@@ -552,7 +553,11 @@ export class ReaderSession {
       const returnTarget = origin === 'link' ? this.pendingLinkReturnTarget : null;
       if (startCfi !== location.start.cfi) onSelection?.(null);
       this.current = location;
-      if (isUserNavigation || this.userNavigationOrigin === 'link') {
+      if (
+        isUserNavigation ||
+        this.userNavigationOrigin === 'link' ||
+        (this.userNavigationPending && !this.reflowPending && startCfi === location.start.cfi)
+      ) {
         this.userNavigationPending = false;
         this.userNavigationStartCfi = null;
         this.userNavigationOrigin = 'navigation';
@@ -648,8 +653,10 @@ export class ReaderSession {
     const pageIndex = this.pageIndex(start.displayed.page);
     const sectionProgress = pageIndex / Math.max(1, start.displayed.total);
     const semanticPercentage = (sectionIndex + sectionProgress) / sectionCount;
+    const endCfi = location.end?.cfi ?? start.cfi;
     const reported: ReaderLocation = {
       ...start,
+      endCfi,
       percentage: semanticPercentage,
       spineIndex: start.index,
       pageIndex,
@@ -828,13 +835,13 @@ export class ReaderSession {
   async display(href: string): Promise<void> {
     if (!this.rendition) throw new Error('Reader is not open.');
     const target = this.resolveDisplayTarget(href);
-    await this.navigate(() => this.rendition!.display(target));
+    await this.navigate(() => this.rendition!.display(target), 'jump');
   }
 
   async displayCfi(cfi: string): Promise<boolean> {
     if (!this.rendition) return false;
     try {
-      await this.navigate(() => this.rendition!.display(cfi));
+      await this.navigate(() => this.rendition!.display(cfi), 'jump');
       return true;
     } catch {
       return false;
@@ -1431,23 +1438,30 @@ export class ReaderSession {
     }
   }
 
-  private async navigate(display: () => Promise<unknown>): Promise<void> {
-    const generation = this.beginLocationOperation(true);
+  private async navigate(
+    display: () => Promise<unknown>,
+    origin: 'jump' | 'navigation' = 'navigation',
+  ): Promise<void> {
+    const generation = this.beginLocationOperation(true, origin);
     try {
       await this.runDisplayOperation(display);
     } catch (error) {
       if (this.isCurrentLocationOperation(generation)) {
         this.userNavigationPending = false;
         this.userNavigationStartCfi = null;
+        this.userNavigationOrigin = 'navigation';
       }
       throw error;
     }
   }
 
-  private beginLocationOperation(userNavigation: boolean): number {
+  private beginLocationOperation(
+    userNavigation: boolean,
+    origin: 'jump' | 'navigation' = 'navigation',
+  ): number {
     this.locationGeneration += 1;
     this.userNavigationPending = userNavigation;
-    this.userNavigationOrigin = userNavigation ? 'navigation' : 'restore';
+    this.userNavigationOrigin = userNavigation ? origin : 'restore';
     this.pendingLinkReturnTarget = null;
     this.userNavigationStartCfi = userNavigation
       ? (this.current?.start.cfi ?? this.rendition?.location?.start.cfi ?? null)

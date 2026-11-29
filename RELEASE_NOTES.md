@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat: add one-tap reader corner bookmark toggle, visible CFI range matching across reflows, and jump-only location history
 - chore(release): v0.4.0
 
 ## 0.4.0

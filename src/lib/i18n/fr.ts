@@ -372,6 +372,7 @@ export const fr: PartialMessages = {
   'reader.toolbar.textTitle': 'Apparence de lecture',
   'reader.toolbar.text': 'Texte',
   'reader.toolbar.marksAriaLabel': 'Marque-pages et historique',
+  'reader.toolbar.marksActiveAriaLabel': 'Marque-pages, page marquée, marque-pages et historique',
   'reader.toolbar.marksTitle': 'Ouvrir les marque-pages et l’historique',
   'reader.toolbar.marks': 'Repères',
   'reader.toolbar.notesAriaLabel': 'Notes : surlignages et annotations',
@@ -446,7 +447,7 @@ export const fr: PartialMessages = {
   'reader.bookmarks.limitReached':
     'Vous pouvez enregistrer jusqu’à {max} marque-pages par livre. Supprimez-en un pour en ajouter un autre.',
   'reader.bookmarks.recentTitle': 'Emplacements récents',
-  'reader.bookmarks.recentEmpty': 'Vos pages récentes apparaîtront ici.',
+  'reader.bookmarks.recentEmpty': 'Vos sauts récents apparaîtront ici.',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Surlignages et notes',

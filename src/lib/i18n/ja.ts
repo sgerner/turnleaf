@@ -370,6 +370,7 @@ export const ja: PartialMessages = {
   'reader.toolbar.textTitle': '読書外観',
   'reader.toolbar.text': '文字',
   'reader.toolbar.marksAriaLabel': 'しおりと履歴',
+  'reader.toolbar.marksActiveAriaLabel': 'しおり（このページにしおりあり）、しおりと履歴',
   'reader.toolbar.marksTitle': 'しおりと履歴を開く',
   'reader.toolbar.marks': 'しおり',
   'reader.toolbar.notesAriaLabel': 'メモ：ハイライトと注釈',
@@ -443,7 +444,7 @@ export const ja: PartialMessages = {
   'reader.bookmarks.limitReached':
     '1 冊につき最大 {max} 件のしおりを保存できます。追加するには既存のしおりを削除してください。',
   'reader.bookmarks.recentTitle': '最近の履歴',
-  'reader.bookmarks.recentEmpty': '最近のページ移動がここに表示されます。',
+  'reader.bookmarks.recentEmpty': '最近のジャンプ履歴がここに表示されます。',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'ハイライトとメモ',

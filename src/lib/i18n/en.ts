@@ -358,6 +358,7 @@ export const en = {
   'reader.toolbar.textTitle': 'Reading appearance',
   'reader.toolbar.text': 'Text',
   'reader.toolbar.marksAriaLabel': 'Marks, bookmarks and history',
+  'reader.toolbar.marksActiveAriaLabel': 'Marks, page bookmarked, bookmarks and history',
   'reader.toolbar.marksTitle': 'Open bookmarks and history',
   'reader.toolbar.marks': 'Marks',
   'reader.toolbar.notesAriaLabel': 'Notes: highlights and annotations',
@@ -432,7 +433,7 @@ export const en = {
   'reader.bookmarks.limitReached':
     'You can save up to {max} bookmarks per book. Delete a bookmark to add another.',
   'reader.bookmarks.recentTitle': 'Recent locations',
-  'reader.bookmarks.recentEmpty': 'Recent page turns will appear here.',
+  'reader.bookmarks.recentEmpty': 'Recent jumps will appear here.',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Highlights and notes',
