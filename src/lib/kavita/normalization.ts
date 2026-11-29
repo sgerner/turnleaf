@@ -45,7 +45,7 @@ export class KavitaPayloadError extends Error {
 
 function formatPath(base: CollectionPath, index?: number, field?: string): string {
   const prefix = typeof base === 'number' ? `$.volumes[${base}].chapters` : base;
-  if (index === undefined) return field ? `${prefix}.${field}` : prefix;
+  if (index === undefined) return prefix;
   return field ? `${prefix}[${index}].${field}` : `${prefix}[${index}]`;
 }
 

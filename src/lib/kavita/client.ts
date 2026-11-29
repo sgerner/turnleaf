@@ -244,7 +244,6 @@ export class KavitaClient {
         }
       }
       this.assertStatus(response.status, path);
-      if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       if (typeof response.data === 'string') {
         if (!response.data.trim()) return undefined as T;
         return await this.parseJsonPayload<T>(path, () => JSON.parse(response.data) as T);

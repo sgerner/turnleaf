@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- refactor: remove unreachable guards in Kavita module
 - chore(release): v0.4.0
 
 ## 0.4.0
