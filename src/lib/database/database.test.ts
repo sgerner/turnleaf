@@ -9,6 +9,7 @@ import {
   getPendingSync,
   getPreferences,
   getReadingState,
+  getSeriesSyncState,
   getServer,
   getSyncStatus,
   markBookCompleted,
@@ -24,6 +25,7 @@ import {
   setPreference,
   setPreferences,
   type BookRecord,
+  type SeriesFingerprint,
 } from './database';
 import { BOOT_THEME_STORAGE_KEY, themeTokens } from '../themes/themes';
 
@@ -1211,4 +1213,143 @@ it('saves normalized browser remote progress and guards against concurrent local
   const setItemSpy = vi.spyOn(storage, 'setItem');
   await expect(saveRemoteProgress(existingBook, clampedRemote, saved)).resolves.toBe(false);
   expect(setItemSpy).not.toHaveBeenCalled();
+});
+
+it('persists browser progressive batches and fingerprints atomically, cleans up delta removals, and isolates 404 series cleanup', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+  await saveServer({
+    id: 'server',
+    displayName: 'Kavita',
+    baseUrl: 'https://kavita.example',
+    credentialRef: 'cred',
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-01T00:00:00.000Z',
+  });
+
+  const fp1: SeriesFingerprint = {
+    seriesId: 1,
+    libraryId: 1,
+    name: 'Series One',
+    format: 3,
+    pages: 100,
+    pagesRead: 10,
+    created: '2026-01-01T00:00:00Z',
+    latestReadDate: '2026-01-02T00:00:00Z',
+    lastChapterAddedUtc: '2026-01-01T00:00:00Z',
+  };
+  const fp2: SeriesFingerprint = {
+    ...fp1,
+    seriesId: 2,
+    name: 'Series Two',
+  };
+  const fp3: SeriesFingerprint = {
+    ...fp1,
+    seriesId: 3,
+    name: 'Series Three',
+  };
+
+  const bookS1Downloaded: BookRecord = { ...existingBook, id: 'server:1:10', seriesId: 1 };
+  const bookS1RemovedDownloaded: BookRecord = {
+    ...existingBook,
+    id: 'server:1:99',
+    seriesId: 1,
+    chapterId: 99,
+    remoteAvailable: false,
+  };
+  const bookS2Unretained: BookRecord = {
+    ...existingBook,
+    id: 'server:2:20',
+    seriesId: 2,
+    chapterId: 20,
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: null,
+  };
+  const bookS2Downloaded: BookRecord = {
+    ...existingBook,
+    id: 'server:2:21',
+    seriesId: 2,
+    chapterId: 21,
+  };
+  const bookS3Unretained: BookRecord = {
+    ...existingBook,
+    id: 'server:3:30',
+    seriesId: 3,
+    chapterId: 30,
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: null,
+  };
+
+  // Seed series 1 with two downloaded chapters, then mark chapter 99 unavailable on a prior sync
+  await reconcileBooks('server', [bookS1Downloaded, bookS1RemovedDownloaded], {
+    preserveMissing: false,
+  });
+  await reconcileBooks('server', [bookS1Downloaded], {
+    preserveMissing: false,
+    seriesFingerprints: [fp1],
+  });
+
+  // Progressive batch persistence for series 2 & 3
+  await reconcileBooks('server', [bookS2Unretained, bookS2Downloaded, bookS3Unretained], {
+    preserveMissing: true,
+    seriesFingerprints: [fp2, fp3],
+  });
+
+  // Filtered getBooks({ ids }) returns only requested IDs without descriptions
+  const subset = await getBooks('server', {
+    includeDescription: false,
+    ids: ['server:2:20', 'server:3:30'],
+  });
+  expect(subset.map((item) => item.id)).toEqual(['server:2:20', 'server:3:30']);
+  expect(subset.every((item) => item.descriptionHtml === null)).toBe(true);
+
+  const initialSyncState = await getSeriesSyncState('server');
+  expect(initialSyncState.seriesIdsWithBooks).toEqual(new Set([1, 2, 3]));
+  expect([...initialSyncState.fingerprints.keys()]).toEqual([1, 2, 3]);
+
+  // Targeted 404 cleanup under preserveMissing: true (e.g. series 2 returned 404 while series 3 failed transiently)
+  await reconcileBooks('server', [], {
+    preserveMissing: true,
+    missingSeriesIds: new Set([2]),
+  });
+
+  const after404Books = await getBooks('server');
+  expect(after404Books.find((b) => b.id === bookS2Unretained.id)).toBeUndefined();
+  expect(after404Books.find((b) => b.id === bookS2Downloaded.id)).toMatchObject({
+    remoteAvailable: false,
+  });
+  expect(after404Books.find((b) => b.id === bookS3Unretained.id)).toMatchObject({
+    remoteAvailable: true,
+  });
+  const after404SyncState = await getSeriesSyncState('server');
+  expect(after404SyncState.fingerprints.has(2)).toBe(false);
+  expect(after404SyncState.fingerprints.has(1)).toBe(true);
+  expect(after404SyncState.fingerprints.has(3)).toBe(true);
+  expect(after404SyncState.seriesIdsWithBooks).toEqual(new Set([1, 3]));
+
+  // Complete delta sweep where series 1 is unchanged and series 3 disappeared from /api/Series/v2
+  await reconcileBooks('server', [], {
+    preserveMissing: false,
+    retainedSeriesIds: new Set([1]),
+    retainedBookIds: new Set(),
+    keptFingerprintSeriesIds: new Set([1]),
+  });
+
+  const afterSweepBooks = await getBooks('server');
+  expect(afterSweepBooks.find((b) => b.id === bookS3Unretained.id)).toBeUndefined();
+  expect(afterSweepBooks.find((b) => b.id === bookS1Downloaded.id)).toMatchObject({
+    remoteAvailable: true,
+  });
+  // Previously unavailable downloaded chapter in unchanged series 1 stays remoteAvailable: false
+  expect(afterSweepBooks.find((b) => b.id === bookS1RemovedDownloaded.id)).toMatchObject({
+    remoteAvailable: false,
+  });
+  const finalSyncState = await getSeriesSyncState('server');
+  expect([...finalSyncState.fingerprints.keys()]).toEqual([1]);
+  expect(finalSyncState.seriesIdsWithBooks).toEqual(new Set([1]));
 });

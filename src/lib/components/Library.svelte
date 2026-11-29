@@ -9,6 +9,7 @@
     getBooks,
     getReadingState,
     getPreferences,
+    getSeriesSyncState,
     getSyncStatus,
     acceptRemoteProgress,
     markDownloaded,
@@ -21,6 +22,7 @@
     saveServer,
     setPreference,
     type BookRecord,
+    type SeriesFingerprint,
     type ServerConfig,
     type SyncStatus,
     type StoredReadingState,
@@ -42,7 +44,13 @@
     type CoverLoadItem,
   } from '../downloads/cover-loader';
   import { KavitaClient, KavitaError } from '../kavita/client';
-  import { mapSeriesToBooks } from '../kavita/mapper';
+  import {
+    createCatalogSweepTracker,
+    mapSeriesToBooks,
+    mergeBooksBatch,
+    partitionSeriesDelta,
+    toSeriesFingerprint,
+  } from '../kavita/mapper';
   import type { KavitaProgress } from '../kavita/types';
   import type { ReaderLocation } from '../reader/session';
   import { removeApiKey, saveApiKey } from '../native/credentials';
@@ -729,6 +737,7 @@
     if (destroyed) return;
     books = savedBooks;
     retainCoversFor(books);
+    if (!offline) refreshing = true;
     loading = false;
     void refreshSyncStatus();
     offlineMessage = offline
@@ -736,7 +745,10 @@
         ? t('library.msg.offlineShowingSaved')
         : t('library.msg.offlineConnectToLoad')
       : '';
-    if (destroyed) return;
+    if (destroyed) {
+      if (!refreshWork) refreshing = false;
+      return;
+    }
     cleanups.push(
       await registerListener(
         await Network.addListener('networkStatusChange', ({ connected }) => {
@@ -746,6 +758,7 @@
           if (!connected) {
             refreshController?.abort();
             openProgressProbe?.abort();
+            if (!refreshWork) refreshing = false;
           }
           coverReloadRequest += 1;
           kavitaUnreachable = false;
@@ -790,6 +803,8 @@
       const baselineMessage = activeSyncStartRevision !== null ? '' : message;
       void syncProgress(false);
       await startRefresh(false, baselineRevision, baselineMessage);
+    } else if (!refreshWork) {
+      refreshing = false;
     }
   });
 
@@ -890,7 +905,10 @@
     requestedRevision = messageRevision,
     requestedMessage = message,
   ): Promise<void> {
-    if (destroyed || offline) return Promise.resolve();
+    if (destroyed || offline) {
+      if (!refreshWork) refreshing = false;
+      return Promise.resolve();
+    }
     if (refreshWork && refreshController?.signal.aborted) {
       return refreshWork.then(() =>
         startRefresh(preserveMessage, requestedRevision, requestedMessage),
@@ -911,6 +929,22 @@
     return refreshWork;
   }
 
+  function recordRefreshDiagnostic(endpoint: string, cause: unknown): void {
+    recordDiagnostic({
+      category:
+        cause instanceof KavitaError
+          ? cause.kind === 'invalid-response'
+            ? 'response'
+            : 'request'
+          : 'mapping',
+      endpoint,
+      ...(cause instanceof KavitaError && cause.status ? { status: cause.status } : {}),
+      actualType: cause instanceof Error ? 'object' : typeof cause,
+      detail:
+        cause instanceof KavitaError ? cause.kind.replace('_', '-') : 'library-refresh-failed',
+    });
+  }
+
   async function refreshCatalog(
     preserveMessage: boolean,
     initialRevision: number,
@@ -927,31 +961,140 @@
     try {
       if (!(await networkAvailable()) || controller.signal.aborted) return;
       diagnosticEndpoint = '/api/Series/v2';
-      const series = await client.getBookSeries(controller.signal);
-      const mapped: BookRecord[] = [];
-      let incomplete = false;
-      for (let index = 0; index < series.length; index += SERIES_DETAIL_BATCH_SIZE) {
-        if (controller.signal.aborted) return;
-        const batch = series.slice(index, index + SERIES_DETAIL_BATCH_SIZE);
-        diagnosticEndpoint = '/api/Series/series-detail';
-        mapped.push(
-          ...(
-            await Promise.all(
-              batch.map(async (item) => {
-                const detail = await client.getSeriesDetail(item.id, controller.signal);
-                if (detail.incomplete) incomplete = true;
-                return mapSeriesToBooks(server.id, item, detail);
-              }),
-            )
-          ).flat(),
-        );
-      }
+      const [remoteSeries, syncState] = await Promise.all([
+        client.getBookSeries(controller.signal),
+        getSeriesSyncState(server.id),
+      ]);
       if (controller.signal.aborted) return;
-      // Reconcile only after every series page and detail batch completed.
-      // Errors and lifecycle cancellation leave the last known local library intact.
+
+      const { unchangedSeriesIds, seriesToFetch, allLocalSeriesUnchanged } = partitionSeriesDelta(
+        remoteSeries,
+        syncState,
+      );
+      const sweep = createCatalogSweepTracker();
+      let incomplete = false;
+
+      for (let index = 0; index < seriesToFetch.length; index += SERIES_DETAIL_BATCH_SIZE) {
+        if (!(await networkAvailable()) || controller.signal.aborted) return;
+        const batch = seriesToFetch.slice(index, index + SERIES_DETAIL_BATCH_SIZE);
+        diagnosticEndpoint = '/api/Series/series-detail';
+
+        const batchController = new AbortController();
+        const forwardAbort = () => batchController.abort();
+        if (controller.signal.aborted) {
+          batchController.abort();
+        } else {
+          controller.signal.addEventListener('abort', forwardAbort, { once: true });
+        }
+
+        const batchBooks: BookRecord[] = [];
+        const batchFingerprints: SeriesFingerprint[] = [];
+
+        try {
+          const batchResults = await Promise.all(
+            batch.map(async (item) => {
+              try {
+                const detail = await client.getSeriesDetail(item.id, batchController.signal);
+                const mappedBooks = mapSeriesToBooks(server.id, item, detail);
+                return {
+                  kind: 'ok' as const,
+                  item,
+                  incomplete: Boolean(detail.incomplete),
+                  books: mappedBooks,
+                };
+              } catch (cause) {
+                if (controller.signal.aborted || batchController.signal.aborted) {
+                  return { kind: 'aborted' as const };
+                }
+                if (cause instanceof KavitaError && cause.kind === 'authentication') {
+                  batchController.abort();
+                  throw cause;
+                }
+                if (cause instanceof KavitaError && cause.status === 404) {
+                  recordRefreshDiagnostic('/api/Series/series-detail', cause);
+                  return { kind: 'missing' as const, seriesId: item.id };
+                }
+                if (!(await networkAvailable()) || controller.signal.aborted) {
+                  return { kind: 'aborted' as const };
+                }
+                recordRefreshDiagnostic('/api/Series/series-detail', cause);
+                return { kind: 'failed' as const, seriesId: item.id };
+              }
+            }),
+          );
+
+          if (controller.signal.aborted) return;
+
+          for (const result of batchResults) {
+            if (result.kind === 'aborted') return;
+            if (result.kind === 'missing') {
+              sweep.missingSeriesIds.add(result.seriesId);
+              continue;
+            }
+            if (result.kind === 'failed') {
+              sweep.failedSeriesIds.add(result.seriesId);
+              continue;
+            }
+            if (result.incomplete) {
+              incomplete = true;
+            } else if (result.books.length > 0) {
+              batchFingerprints.push(toSeriesFingerprint(result.item));
+              sweep.keptFingerprintSeriesIds.add(result.item.id);
+            }
+            for (const book of result.books) {
+              batchBooks.push(book);
+              sweep.fetchedBookIds.add(book.id);
+            }
+          }
+        } finally {
+          controller.signal.removeEventListener('abort', forwardAbort);
+        }
+
+        if (controller.signal.aborted) return;
+
+        if (batchBooks.length > 0 || batchFingerprints.length > 0) {
+          diagnosticEndpoint = '/api/unknown';
+          await reconcileBooks(server.id, batchBooks, {
+            preserveMissing: true,
+            snapshotStartedAt,
+            ...(batchFingerprints.length > 0 ? { seriesFingerprints: batchFingerprints } : {}),
+          });
+          if (controller.signal.aborted || destroyed) return;
+          if (batchBooks.length > 0) {
+            const persistedBatch = await getBooks(server.id, {
+              includeDescription: false,
+              ids: batchBooks.map((book) => book.id),
+            });
+            if (controller.signal.aborted || destroyed) return;
+            books = mergeBooksBatch(books, persistedBatch);
+            retainCoversFor(books);
+          }
+        }
+      }
+
+      if (controller.signal.aborted) return;
+
       diagnosticEndpoint = '/api/unknown';
-      await reconcileBooks(server.id, mapped, { preserveMissing: incomplete, snapshotStartedAt });
-      if (destroyed) return;
+      const completeSweep = !incomplete && sweep.failedSeriesIds.size === 0;
+      const unchangedCatalog = completeSweep && allLocalSeriesUnchanged;
+
+      if (completeSweep && !unchangedCatalog) {
+        await reconcileBooks(server.id, [], {
+          preserveMissing: false,
+          snapshotStartedAt,
+          retainedSeriesIds: unchangedSeriesIds,
+          retainedBookIds: sweep.fetchedBookIds,
+          keptFingerprintSeriesIds: sweep.activeFingerprintSeriesIds(unchangedSeriesIds),
+        });
+      } else if (!completeSweep && sweep.missingSeriesIds.size > 0) {
+        await reconcileBooks(server.id, [], {
+          preserveMissing: true,
+          snapshotStartedAt,
+          missingSeriesIds: sweep.missingSeriesIds,
+        });
+      }
+
+      if (destroyed || controller.signal.aborted) return;
       books = await getBooks(server.id, { includeDescription: false });
       retainCoversFor(books);
       coverReloadRequest += 1;
@@ -968,22 +1111,12 @@
       }
       kavitaUnreachable = false;
       offlineMessage = '';
-      if (incomplete) message = t('library.msg.incompleteDetails');
+      if ((incomplete || sweep.failedSeriesIds.size > 0) && !message) {
+        message = t('library.msg.incompleteDetails');
+      }
     } catch (cause) {
       if (controller.signal.aborted) return;
-      recordDiagnostic({
-        category:
-          cause instanceof KavitaError
-            ? cause.kind === 'invalid-response'
-              ? 'response'
-              : 'request'
-            : 'mapping',
-        endpoint: diagnosticEndpoint,
-        ...(cause instanceof KavitaError && cause.status ? { status: cause.status } : {}),
-        actualType: cause instanceof Error ? 'object' : typeof cause,
-        detail:
-          cause instanceof KavitaError ? cause.kind.replace('_', '-') : 'library-refresh-failed',
-      });
+      recordRefreshDiagnostic(diagnosticEndpoint, cause);
       const savedBooks = displayableBooks.length
         ? t('library.msg.showingSaved')
         : t('library.msg.noSavedBooksYet');
@@ -2229,7 +2362,7 @@
       </div>
     {/if}
 
-    {#if loading}
+    {#if loading || (displayableBooks.length === 0 && refreshing)}
       <div
         id="library-results"
         tabindex="-1"
@@ -2243,7 +2376,9 @@
         >
           <path fill="currentColor" d="M12 4V2a10 10 0 0 0-7.07 17.07l1.42-1.42A8 8 0 1 1 12 4Z" />
         </svg>
-        <p class="text-sm">{t('library.openingSavedLibrary')}</p>
+        <p class="text-sm">
+          {loading ? t('library.openingSavedLibrary') : t('library.refreshing')}
+        </p>
       </div>
     {:else if displayableBooks.length === 0}
       <div

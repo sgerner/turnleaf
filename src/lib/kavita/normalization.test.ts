@@ -188,6 +188,32 @@ describe('normalizeSeriesPage', () => {
     );
     expectPayloadError(() => normalizeSeriesPage([series({ id: 1.5 })]), '$[0].id', 'number');
   });
+
+  it('parses lastChapterAddedUtc, short-circuits sentinel dates without Date.parse, and redacts malformed values', () => {
+    const parseSpy = vi.spyOn(Date, 'parse');
+    const [withValidDate, withSentinelDate, withOmittedDate] = normalizeSeriesPage([
+      series({ id: 1, lastChapterAddedUtc: '2026-04-12T08:30:00Z' }),
+      series({ id: 2, lastChapterAddedUtc: '0001-01-01T00:00:00Z' }),
+      series({ id: 3, lastChapterAddedUtc: null }),
+    ]);
+
+    expect(withValidDate?.lastChapterAddedUtc).toBe('2026-04-12T08:30:00Z');
+    expect(withSentinelDate?.lastChapterAddedUtc).toBe('0001-01-01T00:00:00Z');
+    expect(withOmittedDate).not.toHaveProperty('lastChapterAddedUtc');
+    expect(parseSpy.mock.calls.some(([arg]) => String(arg).startsWith('0001-01-01'))).toBe(false);
+    expect(getDiagnosticCount()).toBe(0);
+
+    const secret = 'SECRET-CHAPTER-DATE-TOKEN';
+    const [malformed] = normalizeSeriesPage([
+      series({ id: 4, lastChapterAddedUtc: `not-a-date:${secret}` }),
+    ]);
+    expect(malformed).not.toHaveProperty('lastChapterAddedUtc');
+    const diagnostics = exportDiagnostics({ appVersion: '0.4.0', platform: 'web' });
+    expect(diagnostics).toContain(
+      'validation endpoint=/api/Series/v2 path=$[0].lastChapterAddedUtc expected=string actual=string detail=invalid-field',
+    );
+    expect(diagnostics).not.toContain(secret);
+  });
 });
 
 describe('normalizeLibraries', () => {

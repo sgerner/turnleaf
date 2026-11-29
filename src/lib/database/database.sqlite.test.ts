@@ -8,6 +8,7 @@ import {
   reconcileBooksInTransaction,
   replaceBooksInTransaction,
   type BookRecord,
+  type SeriesFingerprint,
 } from './database';
 import { migrations } from './schema';
 
@@ -303,5 +304,167 @@ describe('native metadata transactions against SQLite', () => {
     await reconcileBooksInTransaction(adapter, 'server', [], '2026-09-10T00:00:00.000Z', true);
 
     expect([readBook(db, baseBook.id), readBook(db, unmatched.id)]).toEqual(before);
+  });
+
+  it('persists progressive batches with series_fingerprints atomically, bounds delta SQL parameters, and cleans up 404 series', async () => {
+    db = createDatabase();
+    const adapter = createAdapter(db);
+
+    const fp1: SeriesFingerprint = {
+      seriesId: 1,
+      libraryId: 1,
+      name: 'Series 1',
+      format: 3,
+      pages: 100,
+      pagesRead: 10,
+      created: '2026-01-01T00:00:00Z',
+      latestReadDate: '2026-01-02T00:00:00Z',
+      lastChapterAddedUtc: '2026-01-03T00:00:00Z',
+    };
+    const fp2: SeriesFingerprint = { ...fp1, seriesId: 2, name: 'Series 2' };
+    const fp3: SeriesFingerprint = { ...fp1, seriesId: 3, name: 'Series 3' };
+
+    const s1Active: BookRecord = { ...baseBook, id: 'server:1:10', seriesId: 1 };
+    const s1OldDownloaded: BookRecord = {
+      ...baseBook,
+      id: 'server:1:99',
+      seriesId: 1,
+      chapterId: 99,
+      remoteAvailable: false,
+    };
+    const s2Unretained: BookRecord = {
+      ...baseBook,
+      id: 'server:2:20',
+      seriesId: 2,
+      chapterId: 20,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: null,
+    };
+    const s2Downloaded: BookRecord = {
+      ...baseBook,
+      id: 'server:2:21',
+      seriesId: 2,
+      chapterId: 21,
+    };
+    const s3Unretained: BookRecord = {
+      ...baseBook,
+      id: 'server:3:30',
+      seriesId: 3,
+      chapterId: 30,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: null,
+    };
+
+    await replaceBooksInTransaction(adapter, 'server', [s1OldDownloaded]);
+    await reconcileBooksInTransaction(
+      adapter,
+      'server',
+      [s1Active, s2Unretained, s2Downloaded, s3Unretained],
+      '2026-09-10T00:00:00.000Z',
+      true,
+      null,
+      {
+        seriesFingerprints: [fp1, fp2, fp3],
+      },
+    );
+
+    expect(db.prepare('SELECT COUNT(*) AS count FROM series_fingerprints').get()).toEqual({
+      count: 3,
+    });
+
+    // Verify atomic rollback when a transaction task fails mid-write
+    await expect(
+      reconcileBooksInTransaction(
+        {
+          executeTransaction(tasks) {
+            db.exec('BEGIN');
+            try {
+              tasks.forEach((task, idx) => {
+                if (idx === tasks.length - 1) throw new Error('simulated disk full');
+                db.prepare(task.statement).run(...((task.values ?? []) as SQLInputValue[]));
+              });
+              db.exec('COMMIT');
+              return Promise.resolve({ changes: { changes: tasks.length } });
+            } catch (err) {
+              db.exec('ROLLBACK');
+              return Promise.reject(err);
+            }
+          },
+        },
+        'server',
+        [{ ...s1Active, title: 'Should Roll Back' }],
+        '2026-09-10T00:00:00.000Z',
+        true,
+        null,
+        {
+          seriesFingerprints: [{ ...fp1, pages: 999 }],
+        },
+      ),
+    ).rejects.toThrow('simulated disk full');
+
+    expect(readBook(db, s1Active.id)).toMatchObject({ title: baseBook.title });
+    expect(db.prepare('SELECT pages FROM series_fingerprints WHERE series_id = 1').get()).toEqual({
+      pages: 100,
+    });
+
+    // Targeted 404 cleanup for series 2 under preserveMissing: true
+    await reconcileBooksInTransaction(
+      adapter,
+      'server',
+      [],
+      '2026-09-10T00:00:00.000Z',
+      true,
+      null,
+      {
+        missingSeriesIds: new Set([2]),
+      },
+    );
+
+    expect(readBook(db, s2Unretained.id)).toBeUndefined();
+    expect(readBook(db, s2Downloaded.id)).toMatchObject({ remote_available: 0 });
+    expect(readBook(db, s3Unretained.id)).toMatchObject({ remote_available: 1 });
+    expect(
+      db.prepare('SELECT series_id FROM series_fingerprints ORDER BY series_id').all(),
+    ).toEqual([{ series_id: 1 }, { series_id: 3 }]);
+
+    // Complete delta sweep with >1,001 retainedSeriesIds and >1,001 keptFingerprintSeriesIds
+    const largeRetainedSeries = new Set<number>(
+      Array.from({ length: 1_200 }, (_, idx) => (idx === 0 ? 1 : idx + 100)),
+    );
+    await reconcileBooksInTransaction(
+      {
+        executeTransaction(tasks) {
+          expect(Math.max(...tasks.map((task) => task.values?.length ?? 0))).toBeLessThan(999);
+          return adapter.executeTransaction(tasks);
+        },
+      },
+      'server',
+      [],
+      '2026-09-10T00:00:00.000Z',
+      false,
+      null,
+      {
+        retainedSeriesIds: largeRetainedSeries,
+        retainedBookIds: new Set<string>(),
+        keptFingerprintSeriesIds: largeRetainedSeries,
+      },
+    );
+
+    // Series 3 was neither retained nor fetched, so its unretained book & fingerprint are deleted
+    expect(readBook(db, s3Unretained.id)).toBeUndefined();
+    expect(
+      db.prepare('SELECT series_id FROM series_fingerprints ORDER BY series_id').all(),
+    ).toEqual([{ series_id: 1 }]);
+    // Series 1 active book stays remote_available=1 while its previously unavailable downloaded chapter stays remote_available=0
+    expect(readBook(db, s1Active.id)).toMatchObject({ remote_available: 1 });
+    expect(readBook(db, s1OldDownloaded.id)).toMatchObject({ remote_available: 0 });
+
+    // Deleting the server cascades to series_fingerprints
+    db.prepare('DELETE FROM server_config WHERE id = ?').run('server');
+    expect(db.prepare('SELECT COUNT(*) AS count FROM series_fingerprints').get()).toEqual({
+      count: 0,
+    });
   });
 });

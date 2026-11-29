@@ -28,6 +28,7 @@ export interface KavitaSeries {
   pagesRead?: number;
   created: string;
   latestReadDate: string;
+  lastChapterAddedUtc?: string;
   coverImage?: string | null;
 }
 

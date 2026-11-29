@@ -2,7 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import type { capSQLiteChanges, capTask } from '@capacitor-community/sqlite';
 
 const mocks = vi.hoisted(() => {
-  let databaseVersion = 7;
+  let databaseVersion = 8;
   const executeTransaction = vi.fn<(tasks: capTask[]) => Promise<capSQLiteChanges>>(async () => ({
     changes: { changes: 0 },
   }));
@@ -28,7 +28,7 @@ const mocks = vi.hoisted(() => {
     db,
     executeTransaction,
     reset() {
-      databaseVersion = 7;
+      databaseVersion = 8;
       vi.clearAllMocks();
     },
     setDatabaseVersion(version: number) {
@@ -381,7 +381,7 @@ it('records each migration and its user version in one transaction', async () =>
 
   await openDatabase();
 
-  expect(mocks.executeTransaction).toHaveBeenCalledTimes(7);
+  expect(mocks.executeTransaction).toHaveBeenCalledTimes(8);
   const migrationTasks = mocks.executeTransaction.mock.calls.map(([tasks]) => tasks);
   expect(migrationTasks.map((tasks) => tasks?.[0]?.statement)).toEqual([
     expect.stringContaining('CREATE TABLE IF NOT EXISTS server_config'),
@@ -391,6 +391,7 @@ it('records each migration and its user version in one transaction', async () =>
     expect.stringContaining('CREATE INDEX IF NOT EXISTS books_server_title_idx'),
     expect.stringContaining('ALTER TABLE sync_queue ADD COLUMN revision'),
     expect.stringContaining('ALTER TABLE reading_state ADD COLUMN sync_revision'),
+    expect.stringContaining('CREATE TABLE IF NOT EXISTS series_fingerprints'),
   ]);
   expect(migrationTasks.map((tasks) => tasks?.[1]?.statement)).toEqual([
     'PRAGMA user_version = 1;',
@@ -400,7 +401,48 @@ it('records each migration and its user version in one transaction', async () =>
     'PRAGMA user_version = 5;',
     'PRAGMA user_version = 6;',
     'PRAGMA user_version = 7;',
+    'PRAGMA user_version = 8;',
   ]);
+});
+
+it('reads native series fingerprints and active series book presence behind the transaction queue', async () => {
+  const { getSeriesSyncState } = await import('./database');
+  await openAndClearMocks();
+  mocks.db.query
+    .mockResolvedValueOnce({
+      values: [
+        {
+          series_id: 42,
+          library_id: 2,
+          name: 'Dune',
+          format: 3,
+          pages: 412,
+          pages_read: 120,
+          created: '2026-01-01T00:00:00Z',
+          latest_read_date: '2026-02-01T00:00:00Z',
+          last_chapter_added_utc: '2026-01-15T00:00:00Z',
+        },
+      ],
+    })
+    .mockResolvedValueOnce({
+      values: [{ series_id: 42 }],
+    });
+
+  const syncState = await getSeriesSyncState('server');
+
+  expect(mocks.db.query).toHaveBeenCalledTimes(2);
+  expect(syncState.seriesIdsWithBooks).toEqual(new Set([42]));
+  expect(syncState.fingerprints.get(42)).toEqual({
+    seriesId: 42,
+    libraryId: 2,
+    name: 'Dune',
+    format: 3,
+    pages: 412,
+    pagesRead: 120,
+    created: '2026-01-01T00:00:00Z',
+    latestReadDate: '2026-02-01T00:00:00Z',
+    lastChapterAddedUtc: '2026-01-15T00:00:00Z',
+  });
 });
 
 it('mirrors native SQLite theme and mode preferences to browser localStorage and clears on reset', async () => {

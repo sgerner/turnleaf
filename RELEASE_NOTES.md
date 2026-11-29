@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat(sync): add incremental delta sync with progressive batch persistence
 - chore(release): v0.4.0
 
 ## 0.4.0

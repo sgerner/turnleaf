@@ -73,6 +73,10 @@ vi.mock('./lib/database/database', () => ({
   setPreferences: setPreferencesMock,
   getBooks: getBooksMock,
   getReadingState: getReadingStateMock,
+  getSeriesSyncState: vi.fn().mockResolvedValue({
+    fingerprints: new Map(),
+    seriesIdsWithBooks: new Set(),
+  }),
   getSyncStatus: getSyncStatusMock,
   removeServer: removeServerMock,
   resetLocalDatabase: resetLocalDatabaseMock,

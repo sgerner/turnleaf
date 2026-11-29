@@ -105,4 +105,26 @@ export const migrations = [
       );
     `,
   },
+  {
+    version: 8,
+    statements: `
+      CREATE TABLE IF NOT EXISTS series_fingerprints (
+        server_id TEXT NOT NULL,
+        series_id INTEGER NOT NULL,
+        library_id INTEGER NOT NULL,
+        name TEXT,
+        format INTEGER NOT NULL,
+        pages INTEGER NOT NULL DEFAULT 0,
+        pages_read INTEGER,
+        created TEXT NOT NULL DEFAULT '',
+        latest_read_date TEXT NOT NULL DEFAULT '',
+        last_chapter_added_utc TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (server_id, series_id),
+        FOREIGN KEY(server_id) REFERENCES server_config(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS books_server_series_idx ON books(server_id, series_id);
+    `,
+  },
 ] as const;

@@ -198,30 +198,26 @@ export function normalizeSeriesPage(payload: unknown): KavitaSeries[] {
       'latestReadDate',
       true,
     );
-    result.push(
-      pagesRead === undefined
-        ? {
-            id: idValue,
-            libraryId,
-            format: normalizedFormat,
-            name,
-            coverImage,
-            pages,
-            created,
-            latestReadDate,
-          }
-        : {
-            id: idValue,
-            libraryId,
-            format: normalizedFormat,
-            name,
-            coverImage,
-            pages,
-            pagesRead,
-            created,
-            latestReadDate,
-          },
+    const lastChapterAddedUtc = date(
+      row.lastChapterAddedUtc,
+      SERIES_ENDPOINT,
+      '$',
+      index,
+      'lastChapterAddedUtc',
+      true,
     );
+    result.push({
+      id: idValue,
+      libraryId,
+      format: normalizedFormat,
+      name,
+      coverImage,
+      pages,
+      ...(pagesRead === undefined ? {} : { pagesRead }),
+      created,
+      latestReadDate,
+      ...(lastChapterAddedUtc ? { lastChapterAddedUtc } : {}),
+    });
   }
   return result;
 }

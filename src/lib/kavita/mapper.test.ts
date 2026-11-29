@@ -1,6 +1,12 @@
 import { expect, it } from 'vitest';
 import { issue51VolumeDetail } from './fixtures/issue-51-volume-detail';
-import { mapSeriesToBooks } from './mapper';
+import {
+  mapSeriesToBooks,
+  matchesSeriesFingerprint,
+  mergeBooksBatch,
+  partitionSeriesDelta,
+  toSeriesFingerprint,
+} from './mapper';
 import { normalizeSeriesPage, normalizeSeriesDetail } from './normalization';
 import type { KavitaSeries, KavitaSeriesDetail } from './types';
 
@@ -360,4 +366,101 @@ it('maps EPUBs when Kavita omits optional names, covers, or file extensions', ()
       fileSize: 1000,
     },
   ]);
+});
+
+it('detects series summary changes across pages, pagesRead, latestReadDate, and lastChapterAddedUtc', () => {
+  const baseline: KavitaSeries = {
+    id: 21,
+    name: 'Foundation',
+    libraryId: 1,
+    format: 3,
+    pages: 320,
+    pagesRead: 40,
+    created: '2026-01-01T00:00:00Z',
+    latestReadDate: '2026-02-01T00:00:00Z',
+    lastChapterAddedUtc: '2026-01-15T00:00:00Z',
+    coverImage: 'cover.png',
+  };
+  const saved = toSeriesFingerprint(baseline);
+  expect(matchesSeriesFingerprint(saved, toSeriesFingerprint({ ...baseline }))).toBe(true);
+  expect(matchesSeriesFingerprint(saved, toSeriesFingerprint({ ...baseline, pages: 321 }))).toBe(
+    false,
+  );
+  expect(matchesSeriesFingerprint(saved, toSeriesFingerprint({ ...baseline, pagesRead: 41 }))).toBe(
+    false,
+  );
+  expect(
+    matchesSeriesFingerprint(
+      saved,
+      toSeriesFingerprint({ ...baseline, latestReadDate: '2026-02-02T00:00:00Z' }),
+    ),
+  ).toBe(false);
+  expect(
+    matchesSeriesFingerprint(
+      saved,
+      toSeriesFingerprint({ ...baseline, lastChapterAddedUtc: '2026-02-10T00:00:00Z' }),
+    ),
+  ).toBe(false);
+
+  const withoutLocalBooks = partitionSeriesDelta([baseline], {
+    fingerprints: new Map([[baseline.id, saved]]),
+    seriesIdsWithBooks: new Set(),
+  });
+  expect(withoutLocalBooks.seriesToFetch).toEqual([baseline]);
+  expect(withoutLocalBooks.unchangedSeriesIds.size).toBe(0);
+
+  const withLocalBooks = partitionSeriesDelta([baseline], {
+    fingerprints: new Map([[baseline.id, saved]]),
+    seriesIdsWithBooks: new Set([baseline.id]),
+  });
+  expect(withLocalBooks.seriesToFetch).toEqual([]);
+  expect(withLocalBooks.unchangedSeriesIds).toEqual(new Set([baseline.id]));
+  expect(withLocalBooks.allLocalSeriesUnchanged).toBe(true);
+});
+
+it('merges progressive book batches by book ID without duplicating entries', () => {
+  const bookA = mapSeriesToBooks(
+    'server',
+    {
+      id: 1,
+      name: 'Alpha',
+      libraryId: 1,
+      format: 3,
+      pages: 50,
+      pagesRead: 0,
+      created: '2026-01-01T00:00:00Z',
+      latestReadDate: '',
+      coverImage: null,
+    },
+    {
+      chapters: [
+        {
+          id: 10,
+          title: 'Alpha',
+          titleName: 'Alpha',
+          volumeId: 1,
+          pages: 50,
+          pagesRead: 0,
+          summary: '',
+          format: 3,
+          files: [{ id: 10, bytes: 500, extension: '.epub', format: 3 }],
+          writers: [],
+        },
+      ],
+      specials: [],
+      volumes: [],
+      storylineChapters: [],
+    },
+  )[0]!;
+  const bookB = { ...bookA, id: 'server:2:20', seriesId: 2, chapterId: 20, title: 'Beta' };
+  const merged = mergeBooksBatch(
+    [bookA],
+    [{ ...bookA, pagesRead: 25, title: 'Alpha Revised' }, bookB],
+  );
+  expect(merged).toHaveLength(2);
+  expect(merged.find((book) => book.id === bookA.id)).toMatchObject({
+    pagesRead: 25,
+    title: 'Alpha Revised',
+  });
+  expect(merged.find((book) => book.id === bookB.id)).toMatchObject({ title: 'Beta' });
 });
