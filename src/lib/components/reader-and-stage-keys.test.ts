@@ -2,6 +2,7 @@
 
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as DatabaseModule from '../database/database';
 import type * as ReaderSessionModule from '../reader/session';
 import type * as ThemesModule from '../themes/themes';
 
@@ -123,41 +124,46 @@ const dbMocks = vi.hoisted(() => ({
   }>,
 }));
 
-vi.mock('../database/database', () => ({
-  getPreferences: vi.fn(async (keys: string[]) => {
-    const out = new Map<string, string>();
-    for (const key of keys) {
-      const val = dbMocks.preferences.get(key);
-      if (val !== undefined) out.set(key, val);
-    }
-    return out;
-  }),
-  setPreferences: vi.fn(async (entries: Map<string, string>) => {
-    for (const [k, v] of entries) dbMocks.preferences.set(k, v);
-  }),
-  setPreference: vi.fn(async (key: string, value: string) => {
-    dbMocks.preferences.set(key, value);
-  }),
-  getServer: vi.fn(async () => dbMocks.server),
-  getBooks: vi.fn(async () => dbMocks.books),
-  getSyncStatus: vi.fn(async () => ({
-    pendingCount: 0,
-    failedCount: 0,
-    lastError: null,
-    lastUpdatedAt: null,
-  })),
-  resetLocalDatabase: vi.fn(async () => undefined),
-  getReadingState: vi.fn(async () => null),
-  acceptRemoteProgress: vi.fn(async () => true),
-  markDownloaded: vi.fn(async () => undefined),
-  markBookCompleted: vi.fn(async () => undefined),
-  removeDownload: vi.fn(async () => undefined),
-  removeServer: vi.fn(async () => undefined),
-  reconcileBooks: vi.fn(async () => undefined),
-  saveLocalProgress: vi.fn(async () => undefined),
-  saveRemoteProgress: vi.fn(async () => true),
-  saveServer: vi.fn(async () => undefined),
-}));
+vi.mock('../database/database', async (importOriginal) => {
+  const actual = await importOriginal<typeof DatabaseModule>();
+  return {
+    ...actual,
+    getPreferences: vi.fn(async (keys: string[]) => {
+      const out = new Map<string, string>();
+      for (const key of keys) {
+        const val = dbMocks.preferences.get(key);
+        if (val !== undefined) out.set(key, val);
+      }
+      return out;
+    }),
+    setPreferences: vi.fn(async (entries: Map<string, string>) => {
+      for (const [k, v] of entries) dbMocks.preferences.set(k, v);
+    }),
+    setPreference: vi.fn(async (key: string, value: string) => {
+      dbMocks.preferences.set(key, value);
+    }),
+    getServer: vi.fn(async () => dbMocks.server),
+    getBooks: vi.fn(async () => dbMocks.books),
+    getBookById: vi.fn(async (id: string) => dbMocks.books.find((book) => book.id === id) ?? null),
+    getSyncStatus: vi.fn(async () => ({
+      pendingCount: 0,
+      failedCount: 0,
+      lastError: null,
+      lastUpdatedAt: null,
+    })),
+    resetLocalDatabase: vi.fn(async () => undefined),
+    getReadingState: vi.fn(async () => null),
+    acceptRemoteProgress: vi.fn(async () => true),
+    markDownloaded: vi.fn(async () => undefined),
+    markBookCompleted: vi.fn(async () => undefined),
+    removeDownload: vi.fn(async () => undefined),
+    removeServer: vi.fn(async () => undefined),
+    reconcileBooks: vi.fn(async () => undefined),
+    saveLocalProgress: vi.fn(async () => undefined),
+    saveRemoteProgress: vi.fn(async () => true),
+    saveServer: vi.fn(async () => undefined),
+  };
+});
 
 vi.mock('../native/credentials', () => ({
   getApiKey: vi.fn(async () => 'test-api-key'),
