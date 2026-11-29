@@ -34,9 +34,10 @@ type TestTocItem = { label: string; href: string; subitems?: TestTocItem[] };
 type TestSpineSection = {
   href: string;
   index: number;
+  document?: Document;
   load?: () => Promise<void>;
   unload?: () => void;
-  search?: (query: string) => Array<{ cfi: string; excerpt: string }>;
+  cfiFromRange?: (range: Range) => string;
 };
 
 const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
@@ -1355,27 +1356,32 @@ describe('Reader return stack and excursion gating integration', () => {
         return anim as unknown as Animation;
       };
     }
+    const makeDoc = (bodyHtml: string): Document =>
+      new DOMParser().parseFromString(`<html><body>${bodyHtml}</body></html>`, 'text/html');
     const sections: TestSpineSection[] = [
       {
         href: 'chapter-1.xhtml',
         index: 0,
+        document: makeDoc('<p>Opening paragraph highlight</p>'),
         load: vi.fn(async () => {}),
         unload: vi.fn(),
-        search: vi.fn(() => []),
+        cfiFromRange: vi.fn(() => 'epubcfi(/6/2!/4/2)'),
       },
       {
         href: 'chapter-2.xhtml',
         index: 1,
+        document: makeDoc('<p>Search match in chapter 2</p>'),
         load: vi.fn(async () => {}),
         unload: vi.fn(),
-        search: vi.fn(() => [{ cfi: 'epubcfi(/6/4!/4/8)', excerpt: 'Search match in chapter 2' }]),
+        cfiFromRange: vi.fn(() => 'epubcfi(/6/4!/4/8)'),
       },
       {
         href: 'endnotes.xhtml',
         index: 2,
+        document: makeDoc('<p>Endnotes text</p>'),
         load: vi.fn(async () => {}),
         unload: vi.fn(),
-        search: vi.fn(() => []),
+        cfiFromRange: vi.fn(() => 'epubcfi(/6/6!/4/2)'),
       },
     ];
     mockBook.packaging = { navPath: '', ncxPath: '' };
