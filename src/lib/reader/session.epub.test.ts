@@ -2067,5 +2067,62 @@ describe('ReaderSession unmocked EPUB layout', () => {
     expect(settled.location.percentage).toBeCloseTo(savedMidChapter.percentage, 5);
 
     reopened.destroy();
+
+    // Also verify the Android immersive resize race where ResizeObserver fires while open()
+    // is still awaiting queued relocation (after view.display settles, before reportLocation RAF).
+    for (const mode of ['cfi', 'xpath'] as const) {
+      activeViewportHeight = 470;
+      const midOpenEvents: Array<{ location: ReaderLocation; origin: ReaderLocationOrigin }> = [];
+      const midOpenViewport = createMountedViewport();
+      const midOpenObserverIndex = resizeCallbacks.length;
+      const midOpenSession = new ReaderSession(`${baseUrl}/books/lorem-ipsum.epub`);
+
+      const realRaf = globalThis.requestAnimationFrame;
+      let resizedBeforeRelocationRaf = false;
+      vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation(
+        (cb: FrameRequestCallback) => {
+          if (!resizedBeforeRelocationRaf && midOpenViewport.querySelector('iframe')) {
+            resizedBeforeRelocationRaf = true;
+            activeViewportHeight = VIEWPORT_HEIGHT;
+            resizeCallbacks[midOpenObserverIndex]?.(
+              [
+                {
+                  contentRect: { width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT },
+                } as ResizeObserverEntry,
+              ],
+              {} as ResizeObserver,
+            );
+          }
+          return realRaf(cb);
+        },
+      );
+
+      try {
+        await midOpenSession.open(
+          midOpenViewport,
+          mode === 'cfi' ? savedMidChapter.cfi : null,
+          savedMidChapter.xpath,
+          savedMidChapter.percentage,
+          defaultAppearance,
+          (loc, origin) => midOpenEvents.push({ location: loc, origin }),
+          vi.fn(),
+        );
+      } finally {
+        vi.mocked(globalThis.requestAnimationFrame).mockRestore();
+      }
+
+      expect(resizedBeforeRelocationRaf).toBe(true);
+      expect(midOpenViewport.querySelector('iframe')).not.toBeNull();
+      expect(midOpenEvents.length).toBeGreaterThan(0);
+      const midOpenSettled = midOpenEvents.at(-1)!;
+      expect(midOpenSettled.origin).toBe('restore');
+      expect(midOpenSettled.location.spineIndex).toBe(1);
+      expect(midOpenSettled.location.pageIndex).toBe(savedMidChapter.pageIndex);
+      expect(midOpenViewport.querySelector<HTMLElement>('.epub-container')!.scrollLeft).toBe(
+        savedScrollLeft,
+      );
+
+      midOpenSession.destroy();
+    }
   });
 });

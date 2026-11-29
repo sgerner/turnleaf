@@ -1944,6 +1944,10 @@ export class ReaderSession {
             } else {
               await rendition.manager.prev!();
             }
+            if (this.destroyed || this.rendition !== rendition) return 'aborted' as const;
+            if (!rendition.manager?.views?.length || this.resizeGeneration !== resizeGenBefore) {
+              return 'retry-after-resize' as const;
+            }
             const cfi = this.captureRenderedLocationCfi();
             if (cfi) {
               this.anchorCfi = cfi;
@@ -2083,17 +2087,34 @@ export class ReaderSession {
         this.initialDisplayTarget = target ?? '';
       }
       const resizeRevisionBefore = this.resizeRevision;
-      this.activeInitialDisplay = true;
       try {
         await this.runDisplayOperation(async () => {
-          if (target === undefined) await rendition.display();
-          else await rendition.display(target);
+          this.activeInitialDisplay = true;
+          try {
+            if (target === undefined) await rendition.display();
+            else await rendition.display(target);
+          } finally {
+            this.activeInitialDisplay = false;
+          }
           await this.awaitQueuedRelocation();
           while (this.activeResizeWork) {
             await this.activeResizeWork;
           }
         });
-        return this.isCurrentLocationOperation(generation);
+        if (!this.isCurrentLocationOperation(generation)) {
+          if (this.anchorCfi === nextAnchor) this.anchorCfi = previousAnchor;
+          if (this.lastDisplayTarget === target) this.lastDisplayTarget = previousTarget;
+          return false;
+        }
+        const expandable = rendition as unknown as EpubQueueRendition;
+        if (
+          this.resizeRevision !== resizeRevisionBefore &&
+          typeof expandable.q?.enqueue === 'function' &&
+          (expandable.manager?.views?.length === 0 || !rendition.location?.start?.cfi)
+        ) {
+          continue;
+        }
+        return true;
       } catch (error) {
         if (!this.isCurrentLocationOperation(generation)) {
           if (this.anchorCfi === nextAnchor) this.anchorCfi = previousAnchor;
@@ -2111,16 +2132,13 @@ export class ReaderSession {
         if (this.anchorCfi === nextAnchor) this.anchorCfi = previousAnchor;
         if (this.lastDisplayTarget === target) this.lastDisplayTarget = previousTarget;
         throw error;
-      } finally {
-        this.activeInitialDisplay = false;
       }
     }
     return false;
   }
 
   private async displayXPath(xpath: string, generation: number): Promise<boolean> {
-    const rendition = this.rendition;
-    if (!rendition || !this.isCurrentLocationOperation(generation)) return false;
+    if (!this.rendition || !this.isCurrentLocationOperation(generation)) return false;
     const target = parseKavitaXPath(xpath);
     if (!target) return false;
     const section = this.getSpine().sections[target.spineIndex];
@@ -2133,62 +2151,109 @@ export class ReaderSession {
       if (this.anchorCfi === attemptedAnchor) this.anchorCfi = previousAnchor;
       if (this.lastDisplayTarget === attemptedTarget) this.lastDisplayTarget = previousTarget;
     };
-    try {
-      this.hasIssuedDisplay = true;
-      this.anchorCfi = attemptedAnchor;
-      this.lastDisplayTarget = attemptedTarget;
-      await this.runDisplayOperation(async () => {
-        await rendition.display(section.href);
+    while (this.isCurrentLocationOperation(generation)) {
+      const rendition = this.rendition;
+      if (!rendition) {
+        restorePreviousTarget();
+        return false;
+      }
+      const resizeRevisionBefore = this.resizeRevision;
+      attemptedAnchor = null;
+      attemptedTarget = section.href;
+      try {
+        this.hasIssuedDisplay = true;
+        this.anchorCfi = attemptedAnchor;
+        this.lastDisplayTarget = attemptedTarget;
+        await this.runDisplayOperation(async () => {
+          this.activeInitialDisplay = true;
+          try {
+            await rendition.display(section.href);
+          } finally {
+            this.activeInitialDisplay = false;
+          }
+          if (target.contentXPath === '/html/body') {
+            await this.awaitQueuedRelocation();
+            while (this.activeResizeWork) {
+              await this.activeResizeWork;
+            }
+          }
+        });
+        if (!this.isCurrentLocationOperation(generation)) {
+          restorePreviousTarget();
+          return false;
+        }
+        const expandable = rendition as unknown as EpubQueueRendition;
         if (target.contentXPath === '/html/body') {
+          if (
+            this.resizeRevision !== resizeRevisionBefore &&
+            typeof expandable.q?.enqueue === 'function' &&
+            (expandable.manager?.views?.length === 0 || !rendition.location?.start?.cfi)
+          ) {
+            continue;
+          }
+          return true;
+        }
+        const contents = (rendition.getContents() as unknown as Contents[]).find(
+          (item) => item.sectionIndex === target.spineIndex,
+        );
+        if (!contents) {
+          if (this.resizeRevision !== resizeRevisionBefore) continue;
+          restorePreviousTarget();
+          return false;
+        }
+        const node = resolveContentXPath(contents.document, target.contentXPath);
+        if (!node) {
+          restorePreviousTarget();
+          return false;
+        }
+        const cfi = this.cfiFromXPathNode(contents, node);
+        if (!(contents.range(cfi) as Range | null)) {
+          restorePreviousTarget();
+          return false;
+        }
+        attemptedAnchor = cfi;
+        attemptedTarget = cfi;
+        this.anchorCfi = cfi;
+        this.lastDisplayTarget = cfi;
+        await this.runDisplayOperation(async () => {
+          this.activeInitialDisplay = true;
+          try {
+            await rendition.display(cfi);
+          } finally {
+            this.activeInitialDisplay = false;
+          }
           await this.awaitQueuedRelocation();
           while (this.activeResizeWork) {
             await this.activeResizeWork;
           }
+        });
+        if (!this.isCurrentLocationOperation(generation)) {
+          restorePreviousTarget();
+          return false;
         }
-      });
-      if (!this.isCurrentLocationOperation(generation)) {
-        restorePreviousTarget();
-        return false;
-      }
-      if (target.contentXPath === '/html/body') return true;
-      const contents = (rendition.getContents() as unknown as Contents[]).find(
-        (item) => item.sectionIndex === target.spineIndex,
-      );
-      if (!contents) {
-        restorePreviousTarget();
-        return false;
-      }
-      const node = resolveContentXPath(contents.document, target.contentXPath);
-      if (!node) {
-        restorePreviousTarget();
-        return false;
-      }
-      const cfi = this.cfiFromXPathNode(contents, node);
-      if (!(contents.range(cfi) as Range | null)) {
-        restorePreviousTarget();
-        return false;
-      }
-      attemptedAnchor = cfi;
-      attemptedTarget = cfi;
-      this.anchorCfi = cfi;
-      this.lastDisplayTarget = cfi;
-      await this.runDisplayOperation(async () => {
-        await rendition.display(cfi);
-        await this.awaitQueuedRelocation();
-        while (this.activeResizeWork) {
-          await this.activeResizeWork;
+        if (
+          this.resizeRevision !== resizeRevisionBefore &&
+          typeof expandable.q?.enqueue === 'function' &&
+          (expandable.manager?.views?.length === 0 || !rendition.location?.start?.cfi)
+        ) {
+          continue;
         }
-      });
-      if (!this.isCurrentLocationOperation(generation)) {
+        return true;
+      } catch (error) {
+        if (
+          this.isCurrentLocationOperation(generation) &&
+          isAbortedViewDisplayError(error) &&
+          this.resizeRevision !== resizeRevisionBefore
+        ) {
+          continue;
+        }
         restorePreviousTarget();
+        // A server XPath from a changed EPUB is not safe to guess around.
         return false;
       }
-      return true;
-    } catch {
-      restorePreviousTarget();
-      // A server XPath from a changed EPUB is not safe to guess around.
-      return false;
     }
+    restorePreviousTarget();
+    return false;
   }
 
   private cfiFromXPathNode(contents: Contents, node: Element): string {
