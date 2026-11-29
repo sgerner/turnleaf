@@ -234,6 +234,8 @@ class SyntheticView {
   pane = { render: vi.fn() };
   displayed = false;
   axis = 'horizontal';
+  onDisplayed?: (view: SyntheticView) => void;
+  onResize?: (view: SyntheticView, size?: { width: number; height: number }) => void;
   private currentWidth = VIEWPORT_WIDTH;
   private currentHeight = VIEWPORT_HEIGHT;
   private listeners = new Map<string, Array<(...args: unknown[]) => void>>();
@@ -303,8 +305,11 @@ class SyntheticView {
       this.layout.format(this.contents, this.section, this.axis);
       this.expand();
     }
-    this.displayed = true;
-    this.emit('displayed', this);
+    if (!this.displayed) {
+      this.emit('displayed', this);
+      this.onDisplayed?.(this);
+      this.displayed = true;
+    }
     return this;
   }
 
