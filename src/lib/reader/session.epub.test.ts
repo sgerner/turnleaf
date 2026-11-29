@@ -1447,4 +1447,101 @@ describe('ReaderSession', () => {
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/4!/4/2/1:0)');
     session.destroy();
   });
+
+  it('defers initial link measurement until styled view expansion completes during view.display', async () => {
+    mockBook.spine.sections = [{ href: 'chapter.xhtml', index: 0 }];
+    const viewport = document.createElement('div');
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    const frame = document.createElement('iframe');
+    container.append(frame);
+    viewport.append(container);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+    let frameWidth = 390;
+    vi.spyOn(frame, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(-container.scrollLeft, 0, frameWidth, 844),
+    );
+
+    const doc = document.implementation.createHTMLDocument('styled-chapter');
+    const page1Link = doc.createElement('a');
+    page1Link.setAttribute('href', '#fn-1');
+    page1Link.textContent = '[1]';
+    const page2Link = doc.createElement('a');
+    page2Link.setAttribute('href', '#fn-2');
+    page2Link.textContent = '[2]';
+    doc.body.append(page1Link, page2Link);
+
+    let expanded = false;
+    let getClientRectsCalls = 0;
+    vi.spyOn(page1Link, 'getClientRects').mockImplementation(() => {
+      getClientRectsCalls += 1;
+      return [new DOMRect(32, 48, 40, 18)] as unknown as DOMRectList;
+    });
+    vi.spyOn(page2Link, 'getClientRects').mockImplementation(() => {
+      getClientRectsCalls += 1;
+      return [new DOMRect(expanded ? 422 : 120, 48, 40, 18)] as unknown as DOMRectList;
+    });
+
+    const contents = {
+      window: { frameElement: frame },
+      document: doc,
+      sectionIndex: 0,
+      cfiFromRange: () => 'cfi',
+    } as unknown as Contents;
+
+    const renditionWithManager = mockRendition as typeof mockRendition & {
+      manager?: {
+        rendered: boolean;
+        createView: () => {
+          contents: Contents;
+          displayed: boolean;
+          display: () => Promise<void>;
+          expand: () => void;
+        };
+      };
+    };
+
+    try {
+      renditionWithManager.manager = {
+        rendered: true,
+        createView: () => {
+          const view = {
+            contents,
+            displayed: true,
+            display: async () => {},
+            expand: () => {
+              expanded = true;
+              frameWidth = 780;
+            },
+          };
+          return view;
+        },
+      };
+
+      mockRendition.display.mockImplementationOnce(async () => {
+        const view = renditionWithManager.manager!.createView();
+        mockRendition.getContents.mockReturnValue([contents]);
+        const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+        const rendered = getRenditionListener('rendered');
+        const displayPromise = view.display();
+        await Promise.resolve();
+        await prepareContents(contents);
+        await displayPromise;
+        rendered();
+      });
+
+      const session = new ReaderSession('book.epub');
+      await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+
+      expect(expanded).toBe(true);
+      expect(getClientRectsCalls).toBe(2);
+      expect(page1Link.getAttribute('tabindex')).toBeNull();
+      expect(page2Link.getAttribute('tabindex')).toBe('-1');
+
+      session.destroy();
+    } finally {
+      delete renditionWithManager.manager;
+    }
+  });
 });
