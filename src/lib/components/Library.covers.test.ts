@@ -257,12 +257,14 @@ describe('Library scroll cover loading and cache clearing', () => {
         seriesId: number,
         _signal?: AbortSignal,
         _namespace?: string,
-        allowDownload?: boolean,
+        allowDownload?: boolean | (() => boolean | Promise<boolean>),
       ) => {
         if (cachedSeries.has(seriesId)) {
           return `web://covers/server/${seriesId}.img`;
         }
-        if (allowDownload === false) {
+        const canDownload =
+          typeof allowDownload === 'function' ? await allowDownload() : allowDownload;
+        if (canDownload === false) {
           throw new Error('Offline');
         }
         await new Promise<void>((resolve) => {

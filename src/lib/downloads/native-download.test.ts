@@ -39,7 +39,13 @@ vi.mock('@capacitor/filesystem', () => ({
 import { FileTransfer } from '@capacitor/file-transfer';
 import { Filesystem } from '@capacitor/filesystem';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
-import { cacheCover, clearCoverCache, downloadEpub, verifyDownloadedEpub } from './native-download';
+import {
+  cacheCover,
+  clearCoverCache,
+  deleteDownloadedEpub,
+  downloadEpub,
+  verifyDownloadedEpub,
+} from './native-download';
 
 function encoded(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes));
@@ -364,6 +370,19 @@ describe('native EPUB download boundary', () => {
 
     expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
   });
+
+  it('propagates native storage errors when deleting a downloaded EPUB', async () => {
+    vi.mocked(Filesystem.deleteFile).mockRejectedValueOnce(new Error('Storage write-protected'));
+
+    await expect(deleteDownloadedEpub('books/book.epub')).rejects.toThrow(
+      'Storage write-protected',
+    );
+
+    expect(Filesystem.deleteFile).toHaveBeenCalledExactlyOnceWith({
+      path: 'books/book.epub',
+      directory: 'DATA',
+    });
+  });
 });
 
 describe('native cover cache', () => {
@@ -377,6 +396,183 @@ describe('native cover cache', () => {
       directory: 'DATA',
     });
     expect(Filesystem.mkdir).not.toHaveBeenCalled();
+    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+  });
+
+  it('skips lazy allowDownload predicates when serving a cached cover', async () => {
+    const allowDownload = vi.fn(async () => false);
+
+    await expect(
+      cacheCover(
+        'https://books.example.com/cover',
+        'secret',
+        7,
+        undefined,
+        'server-1',
+        allowDownload,
+        'https://books.example.com',
+      ),
+    ).resolves.toBe('web://file://covers/server-1/7.img');
+
+    expect(Filesystem.stat).toHaveBeenCalledExactlyOnceWith({
+      path: 'covers/server-1/7.img',
+      directory: 'DATA',
+    });
+    expect(allowDownload).not.toHaveBeenCalled();
+    expect(Filesystem.mkdir).not.toHaveBeenCalled();
+    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing', 'empty'] as const)(
+    'evaluates lazy allowDownload on %s cover misses and downloads when online',
+    async (missKind) => {
+      let downloaded = false;
+      const callOrder: string[] = [];
+      vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+        callOrder.push(`stat:${path}`);
+        if (path === 'covers/server-1') throw new Error('missing directory');
+        if (path === 'covers/server-1/7.img' && !downloaded) {
+          if (missKind === 'missing') throw new Error('uncached');
+          return {
+            type: 'file',
+            size: 0,
+            name: path,
+            mtime: 0,
+            uri: `file://${path}`,
+          };
+        }
+        return {
+          type: 'file',
+          size: 68,
+          name: path,
+          mtime: 0,
+          uri: `file://${path}`,
+        };
+      });
+      const allowDownload = vi.fn(async () => {
+        callOrder.push('allowDownload');
+        return true;
+      });
+      vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async () => {
+        callOrder.push('downloadFile');
+        downloaded = true;
+        return {};
+      });
+
+      await expect(
+        cacheCover(
+          'https://books.example.com/cover',
+          'secret',
+          7,
+          undefined,
+          'server-1',
+          allowDownload,
+          'https://books.example.com',
+        ),
+      ).resolves.toBe('web://file://covers/server-1/7.img');
+
+      expect(allowDownload).toHaveBeenCalledOnce();
+      expect(FileTransfer.downloadFile).toHaveBeenCalledOnce();
+      expect(native.renamed).toBe(true);
+      expect(callOrder.slice(0, 2)).toEqual(['stat:covers/server-1/7.img', 'allowDownload']);
+      expect(callOrder).toContain('downloadFile');
+    },
+  );
+
+  it.each([
+    { label: 'lazy predicate returning false', createAllow: () => vi.fn(async () => false) },
+    { label: 'boolean false', createAllow: () => false },
+  ])(
+    'rejects uncached covers when offline ($label) without starting transfers',
+    async ({ createAllow }) => {
+      vi.mocked(Filesystem.stat).mockRejectedValueOnce(new Error('uncached'));
+      const allowDownload = createAllow();
+
+      await expect(
+        cacheCover(
+          'https://books.example.com/cover',
+          'secret',
+          7,
+          undefined,
+          'server-1',
+          allowDownload,
+          'https://books.example.com',
+        ),
+      ).rejects.toThrow('Offline');
+
+      if (typeof allowDownload === 'function') {
+        expect(allowDownload).toHaveBeenCalledOnce();
+      }
+      expect(Filesystem.mkdir).not.toHaveBeenCalled();
+      expect(Filesystem.deleteFile).not.toHaveBeenCalled();
+      expect(Filesystem.getUri).not.toHaveBeenCalled();
+      expect(Filesystem.rename).not.toHaveBeenCalled();
+      expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([true, false])(
+    'aborts without partial writes when cancelled while awaiting allowDownload (resolving %s)',
+    async (resolvedOnline) => {
+      vi.mocked(Filesystem.stat).mockRejectedValueOnce(new Error('uncached'));
+      const controller = new AbortController();
+      let resolveAllow!: (value: boolean) => void;
+      let predicateStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        predicateStarted = resolve;
+      });
+      const allowDownload = vi.fn(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveAllow = resolve;
+            predicateStarted();
+          }),
+      );
+
+      const pending = cacheCover(
+        'https://books.example.com/cover',
+        'secret',
+        7,
+        controller.signal,
+        'server-1',
+        allowDownload,
+        'https://books.example.com',
+      );
+      await started;
+      controller.abort();
+      resolveAllow(resolvedOnline);
+
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      expect(allowDownload).toHaveBeenCalledOnce();
+      expect(Filesystem.mkdir).not.toHaveBeenCalled();
+      expect(Filesystem.deleteFile).not.toHaveBeenCalled();
+      expect(Filesystem.getUri).not.toHaveBeenCalled();
+      expect(Filesystem.rename).not.toHaveBeenCalled();
+      expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+    },
+  );
+
+  it('skips allowDownload when cancelled while Filesystem.stat is pending on a miss', async () => {
+    const controller = new AbortController();
+    vi.mocked(Filesystem.stat).mockImplementationOnce(async () => {
+      controller.abort();
+      throw new Error('uncached');
+    });
+    const allowDownload = vi.fn(async () => true);
+
+    await expect(
+      cacheCover(
+        'https://books.example.com/cover',
+        'secret',
+        7,
+        controller.signal,
+        'server-1',
+        allowDownload,
+        'https://books.example.com',
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+
+    expect(allowDownload).not.toHaveBeenCalled();
     expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
   });
 
@@ -491,6 +687,84 @@ describe('native cover cache', () => {
       expect(native.deleted).toContain('covers/server-1/7.img.partial');
     },
   );
+
+  it('deletes the partial file without renaming when Kavita returns an empty cover', async () => {
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === 'covers/server-1' || path === 'covers/server-1/7.img') {
+        throw new Error('missing');
+      }
+      return {
+        type: 'file',
+        size: 0,
+        name: path,
+        mtime: 0,
+        uri: `file://${path}`,
+      };
+    });
+
+    await expect(
+      cacheCover(
+        'https://books.example.com/cover',
+        'secret',
+        7,
+        undefined,
+        'server-1',
+        true,
+        'https://books.example.com',
+      ),
+    ).rejects.toThrow('Kavita returned an empty cover.');
+
+    expect(FileTransfer.downloadFile).toHaveBeenCalledOnce();
+    expect(native.renamed).toBe(false);
+    expect(native.deleted).toEqual([
+      'covers/server-1/7.img.partial',
+      'covers/server-1/7.img.partial',
+    ]);
+  });
+
+  it('resolves the final cover URI via getUri after staging a cache miss', async () => {
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === 'covers/server-1' || path === 'covers/server-1/7.img') {
+        throw new Error('missing');
+      }
+      return {
+        type: 'file',
+        size: 128,
+        name: path,
+        mtime: 0,
+        uri: `file://${path}`,
+      };
+    });
+    vi.mocked(Filesystem.getUri).mockImplementation(async ({ path }) => ({
+      uri: `native-data://${path}`,
+    }));
+
+    await expect(
+      cacheCover(
+        'https://books.example.com/cover',
+        'secret',
+        7,
+        undefined,
+        'server-1',
+        true,
+        'https://books.example.com',
+      ),
+    ).resolves.toBe('web://native-data://covers/server-1/7.img');
+
+    expect(Filesystem.getUri).toHaveBeenNthCalledWith(1, {
+      path: 'covers/server-1/7.img.partial',
+      directory: 'DATA',
+    });
+    expect(Filesystem.getUri).toHaveBeenNthCalledWith(2, {
+      path: 'covers/server-1/7.img',
+      directory: 'DATA',
+    });
+    expect(Filesystem.rename).toHaveBeenCalledExactlyOnceWith({
+      from: 'covers/server-1/7.img.partial',
+      to: 'covers/server-1/7.img',
+      directory: 'DATA',
+    });
+  });
 
   it('resolves locally cached covers in under 10 ms while six remote FileTransfer downloads remain active', async () => {
     const releases: Array<() => void> = [];
