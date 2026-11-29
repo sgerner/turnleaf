@@ -3,6 +3,11 @@
 ## Unreleased
 
 - Add reader external link, footnote, and figure inspectors, accessible highlight overlays, pinch-zoom, and iOS Dynamic Type scaling
+- chore(release): v0.4.0
+
+## 0.4.0
+
+- chore: switch Android releases to SemVer tags and add release:cut script
 - feat: add Spanish, French, Hindi, Portuguese, German, and Japanese locales
 - feat: add i18n support and Simplified Chinese (zh-Hans) localization
 - fix: refresh only after reconnecting from offline
