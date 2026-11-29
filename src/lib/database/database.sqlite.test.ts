@@ -3,6 +3,15 @@
 import { SQLiteDBConnection } from '@capacitor-community/sqlite';
 import type * as CapacitorSQLiteModule from '@capacitor-community/sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  openDatabase,
+  reconcileBooksInTransaction,
+  replaceBooksInTransaction,
+  resetLocalDatabase,
+  saveServer,
+} from './database';
+import { createTestBook, testServer } from './fixtures/test-records';
+import { migrations } from './schema';
 import type { SQLiteTestBridge } from './sqlite-test-bridge';
 
 const hoisted = vi.hoisted(() => ({
@@ -26,15 +35,6 @@ vi.mock('@capacitor-community/sqlite', async (importOriginal) => {
   };
 });
 
-import {
-  openDatabase,
-  reconcileBooksInTransaction,
-  replaceBooksInTransaction,
-  resetLocalDatabase,
-  saveServer,
-  type BookRecord,
-} from './database';
-
 function getBridge(): SQLiteTestBridge {
   if (!hoisted.bridge) {
     throw new Error('SQLite test bridge was not initialized');
@@ -42,38 +42,21 @@ function getBridge(): SQLiteTestBridge {
   return hoisted.bridge;
 }
 
-const baseBook: BookRecord = {
-  id: 'server:1:10',
-  serverId: 'server',
-  libraryId: 1,
-  seriesId: 1,
-  volumeId: 10,
-  chapterId: 10,
-  title: 'Book',
+const baseBook = createTestBook({
   author: 'Author',
   series: 'Series',
   descriptionHtml: '<p>Description</p>',
-  format: 'epub',
-  pages: 100,
   pagesRead: 10,
-  createdAt: '2026-01-01T00:00:00.000Z',
   lastReadAt: '2026-01-02T00:00:00.000Z',
   downloadPath: 'books/book.epub',
   downloadStatus: 'available',
   fileSize: 1234,
-};
+});
 
 async function createDatabase(): Promise<SQLiteDBConnection> {
   const db = await openDatabase();
   expect(db).toBeInstanceOf(SQLiteDBConnection);
-  await saveServer({
-    id: 'server',
-    displayName: 'Test server',
-    baseUrl: 'https://books.example.com',
-    credentialRef: 'credential',
-    kavitaVersion: null,
-    lastConnectedAt: baseBook.createdAt,
-  });
+  await saveServer(testServer);
   return db;
 }
 
@@ -307,5 +290,23 @@ describe('native metadata transactions against SQLite', () => {
     await reconcileBooksInTransaction(db, 'server', [], '2026-09-10T00:00:00.000Z', true);
 
     expect([await readBook(db, baseBook.id), await readBook(db, unmatched.id)]).toEqual(before);
+  });
+
+  it('adds a server-scoped title index for ordered library reads', async () => {
+    const db = await createDatabase();
+
+    expect((await db.getVersion()).version).toBe(migrations.at(-1)!.version);
+
+    const indexes = (await db.query("PRAGMA index_list('books')")).values as Array<{
+      name: string;
+    }>;
+    expect(indexes.map((index) => index.name)).toContain('books_server_title_idx');
+
+    const plan = (
+      await db.query('EXPLAIN QUERY PLAN SELECT * FROM books WHERE server_id=? ORDER BY title', [
+        testServer.id,
+      ])
+    ).values as Array<{ detail: string }>;
+    expect(plan.some((row) => row.detail.includes('books_server_title_idx'))).toBe(true);
   });
 });

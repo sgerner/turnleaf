@@ -4,6 +4,7 @@ import { writeFileSync } from 'node:fs';
 import { SQLiteConnection, SQLiteDBConnection } from '@capacitor-community/sqlite';
 import type * as CapacitorSQLiteModule from '@capacitor-community/sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createTestBook, testServer } from './fixtures/test-records';
 import { migrations } from './schema';
 import type { SQLiteTestBridge } from './sqlite-test-bridge';
 
@@ -37,35 +38,8 @@ function getBridge(): SQLiteTestBridge {
   return hoisted.bridge;
 }
 
-const server = {
-  id: 'server',
-  displayName: 'Test server',
-  baseUrl: 'https://books.example.com',
-  credentialRef: 'credential',
-  kavitaVersion: null,
-  lastConnectedAt: '2026-01-01T00:00:00.000Z',
-};
-
-const book = {
-  id: 'server:1:10',
-  serverId: server.id,
-  libraryId: 1,
-  seriesId: 1,
-  volumeId: 10,
-  chapterId: 10,
-  title: 'Book',
-  author: null,
-  series: null,
-  descriptionHtml: null,
-  format: 'epub',
-  pages: 100,
-  pagesRead: 0,
-  createdAt: '2026-01-01T00:00:00.000Z',
-  lastReadAt: null,
-  downloadPath: null,
-  downloadStatus: 'none',
-  fileSize: null,
-};
+const server = testServer;
+const book = createTestBook();
 
 async function reopenDatabase() {
   const conn = await database.openDatabase();

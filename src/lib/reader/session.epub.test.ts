@@ -637,7 +637,7 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
-  it('defers viewport resize until initial open completes and preserves the restored CFI across system-bar inset changes', async () => {
+  it('defers pre-render viewport resize until initial open completes and preserves the restored CFI across system-bar inset changes', async () => {
     const resizeCallbacks: ResizeObserverCallback[] = [];
     class TestResizeObserver {
       constructor(callback: ResizeObserverCallback) {
@@ -652,6 +652,11 @@ describe('ReaderSession', () => {
     let rect = new DOMRect(0, 0, 412, 843);
     vi.spyOn(viewport, 'getBoundingClientRect').mockImplementation(() => rect);
 
+    const runtimeRendition = mockRendition as typeof mockRendition & {
+      manager?: { stage: object; rendered: boolean };
+    };
+    runtimeRendition.manager = { stage: {}, rendered: false };
+
     let resolveInitialDisplay!: () => void;
     mockRendition.display.mockImplementationOnce(
       () =>
@@ -660,58 +665,66 @@ describe('ReaderSession', () => {
         }),
     );
 
-    const session = new ReaderSession('book.epub');
-    const restoredCfi = 'epubcfi(/6/4!/4/14/1:350)';
-    const openPromise = session.open(
-      viewport,
-      restoredCfi,
-      null,
-      null,
-      defaultAppearance,
-      vi.fn(),
-      vi.fn(),
-    );
+    try {
+      const session = new ReaderSession('book.epub');
+      const restoredCfi = 'epubcfi(/6/4!/4/14/1:350)';
+      const openPromise = session.open(
+        viewport,
+        restoredCfi,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
 
-    // ResizeObserver must not be attached before initial display finishes, and epubjs
-    // Stage's uncontrolled window resize listener must be disabled so system-bar inset
-    // changes do not drop the restored CFI.
-    expect(mockBook.renderTo).toHaveBeenCalledWith(
-      viewport,
-      expect.objectContaining({
-        width: '100%',
-        height: '100%',
-        resizeOnOrientationChange: false,
-      }),
-    );
-    await Promise.resolve();
-    expect(resizeCallbacks).toHaveLength(0);
-    rect = new DOMRect(0, 0, 412, 880);
-    expect(mockRendition.resize).not.toHaveBeenCalled();
+      // epubjs Stage's uncontrolled window resize listener must be disabled, and early
+      // ResizeObserver notifications while manager.rendered === false must be deferred
+      // until open finishes so system-bar inset changes do not drop the restored CFI.
+      expect(mockBook.renderTo).toHaveBeenCalledWith(
+        viewport,
+        expect.objectContaining({
+          width: '100%',
+          height: '100%',
+          resizeOnOrientationChange: false,
+        }),
+      );
+      expect(resizeCallbacks).toHaveLength(1);
+      await Promise.resolve();
+      rect = new DOMRect(0, 0, 412, 880);
+      resizeCallbacks[0]?.(
+        [{ contentRect: { width: 412, height: 880 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+      expect(mockRendition.resize).not.toHaveBeenCalled();
 
-    resolveInitialDisplay();
-    await openPromise;
+      runtimeRendition.manager.rendered = true;
+      resolveInitialDisplay();
+      await openPromise;
 
-    expect(mockRendition.resize).toHaveBeenCalledWith(412, 880, restoredCfi);
-    expect(resizeCallbacks).toHaveLength(1);
+      expect(mockRendition.resize).toHaveBeenCalledWith(412, 880, restoredCfi);
 
-    // Even if initial pagination snapped rendition.location to an earlier column,
-    // subsequent system-bar hide resizes before user navigation still target restoredCfi.
-    const relocated = mockRendition.on.mock.calls.find(([name]) => name === 'relocated')?.[1];
-    relocated({
-      start: {
-        href: 'second.xhtml',
-        index: 1,
-        cfi: 'epubcfi(/6/4!/4/12/1:120)',
-        displayed: { page: 2, total: 7 },
-      },
-    });
-    resizeCallbacks[0]?.(
-      [{ contentRect: { width: 412, height: 915 } } as ResizeObserverEntry],
-      {} as ResizeObserver,
-    );
+      // Even if initial pagination snapped rendition.location to an earlier column,
+      // subsequent system-bar hide resizes before user navigation still target restoredCfi.
+      const relocated = mockRendition.on.mock.calls.find(([name]) => name === 'relocated')?.[1];
+      relocated({
+        start: {
+          href: 'second.xhtml',
+          index: 1,
+          cfi: 'epubcfi(/6/4!/4/12/1:120)',
+          displayed: { page: 2, total: 7 },
+        },
+      });
+      resizeCallbacks[0]?.(
+        [{ contentRect: { width: 412, height: 915 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
 
-    expect(mockRendition.resize).toHaveBeenLastCalledWith(412, 915, restoredCfi);
-    session.destroy();
+      expect(mockRendition.resize).toHaveBeenLastCalledWith(412, 915, restoredCfi);
+      session.destroy();
+    } finally {
+      delete runtimeRendition.manager;
+    }
   });
 
   it('detaches epubjs Stage window listeners and realigns restored CFI columns after queued resize', async () => {
@@ -1622,6 +1635,81 @@ describe('ReaderSession', () => {
       expect(view.expand).toHaveBeenCalledOnce();
       expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/4!/4/4/1:0)');
 
+      session.destroy();
+    } finally {
+      delete runtimeRendition.manager;
+    }
+  });
+
+  it('reveals hidden epub-view wrappers on expand and drains restore reflows raised mid-display', async () => {
+    const targetCfi = 'epubcfi(/6/4!/4/14/1:350)';
+    const managerListeners = new Map<string, (...args: unknown[]) => void>();
+    const viewElement = document.createElement('div');
+    viewElement.style.visibility = 'hidden';
+    const contentDoc = document.implementation.createHTMLDocument('chapter-two');
+    contentDoc.body.innerHTML = '<p>Mid-chapter text</p>';
+    const view = {
+      element: viewElement,
+      displayed: false,
+      contents: {
+        document: contentDoc,
+        window,
+        sectionIndex: 1,
+        cfiFromRange: () => targetCfi,
+        resizeCheck: vi.fn(),
+      } as unknown as Contents,
+      expand: vi.fn(),
+      pane: { render: vi.fn() },
+      display: vi.fn(async () => {
+        view.displayed = true;
+        const contentHooks = mockRendition.hooks.content.register.mock.calls.map(([fn]) => fn);
+        for (const hook of contentHooks) {
+          await hook(view.contents);
+        }
+        return view;
+      }),
+    };
+
+    const runtimeRendition = mockRendition as typeof mockRendition & {
+      manager?: {
+        stage: object;
+        container: HTMLElement;
+        on: (event: string, listener: (...args: unknown[]) => void) => void;
+        off: (event: string) => void;
+        createView: () => typeof view;
+        views: { all: () => Array<typeof view> };
+      };
+    };
+    runtimeRendition.manager = {
+      stage: {},
+      container: document.createElement('div'),
+      on: vi.fn((event, listener) => {
+        managerListeners.set(event, listener);
+      }),
+      off: vi.fn((event) => {
+        managerListeners.delete(event);
+      }),
+      createView: vi.fn(() => view),
+      views: { all: () => [view] },
+    };
+
+    let sawVisibleWrapperBeforeMoveTo = false;
+    mockRendition.display.mockImplementationOnce(async () => {
+      const created = runtimeRendition.manager!.createView();
+      await created.display();
+      sawVisibleWrapperBeforeMoveTo = created.element.style.visibility === 'visible';
+      // Simulate fonts.ready RAF expanding the view while displayOperationCount > 0.
+      managerListeners.get('resize')?.();
+    });
+
+    try {
+      const session = new ReaderSession('book.epub');
+      const viewport = document.createElement('div');
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 411, 890));
+      await session.open(viewport, targetCfi, null, null, defaultAppearance, vi.fn(), vi.fn());
+
+      expect(sawVisibleWrapperBeforeMoveTo).toBe(true);
+      expect(mockRendition.display.mock.calls).toEqual([[targetCfi], [targetCfi]]);
       session.destroy();
     } finally {
       delete runtimeRendition.manager;
