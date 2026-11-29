@@ -14,14 +14,18 @@ import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.File;
+import java.io.FileDescriptor;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -464,7 +468,8 @@ public class AppPrivateTransferPluginTest {
             );
             fail("Expected cross-origin redirect to be rejected");
         } catch (AppPrivateTransferPlugin.TransferException error) {
-            assertTrue(error.getMessage().contains("redirected to a different server"));
+            assertNull(error.getMessage());
+            assertTrue(error.userMessage().contains("redirected to a different server"));
         }
 
         assertEquals(0, foreignHits.get());
@@ -480,7 +485,8 @@ public class AppPrivateTransferPluginTest {
             );
             fail("Expected HTTPS downgrade rejection");
         } catch (AppPrivateTransferPlugin.TransferException error) {
-            assertTrue(error.getMessage().contains("HTTPS to insecure HTTP"));
+            assertNull(error.getMessage());
+            assertTrue(error.userMessage().contains("HTTPS to insecure HTTP"));
         }
 
         try {
@@ -492,7 +498,210 @@ public class AppPrivateTransferPluginTest {
             );
             fail("Expected sensitive query parameter rejection");
         } catch (AppPrivateTransferPlugin.TransferException error) {
-            assertTrue(error.getMessage().contains("different server"));
+            assertNull(error.getMessage());
+            assertTrue(error.userMessage().contains("different server"));
+        }
+    }
+
+    @Test
+    public void streamsThroughPosixNoFollowOpsWithShortWritesInterruptsAndSingleClose()
+        throws Exception {
+        StringBuilder repeated = new StringBuilder();
+        for (int index = 0; index < 1500; index += 1) {
+            repeated.append("posix-nofollow-segment-").append(index).append(';');
+        }
+        byte[] payload = repeated.toString().getBytes(StandardCharsets.UTF_8);
+
+        primaryServer = new LocalHttpServer();
+        primaryServer.on(
+            "/api/Image/series-cover",
+            (target, headers) -> new HttpReply(
+                200,
+                Collections.singletonMap("Content-Type", "image/png"),
+                payload,
+                false
+            )
+        );
+        String origin = primaryServer.origin();
+
+        final class TrackedPosixOps implements AppPrivateTransferPlugin.PosixFileOps {
+            final Map<FileDescriptor, RandomAccessFile> openFiles = new ConcurrentHashMap<>();
+            final AtomicInteger openCount = new AtomicInteger(0);
+            final AtomicInteger closeCount = new AtomicInteger(0);
+            final AtomicInteger writeCalls = new AtomicInteger(0);
+            volatile boolean regularFile = true;
+            volatile boolean failAfterFirstWrite = false;
+
+            @Override
+            public boolean isSymbolicLink(String path) {
+                return Files.isSymbolicLink(new File(path).toPath());
+            }
+
+            @Override
+            public FileDescriptor openWriteNoFollow(String path, int mode)
+                throws AppPrivateTransferPlugin.TransferException {
+                assertEquals(AppPrivateTransferPlugin.PRIVATE_FILE_MODE, mode);
+                File target = new File(path);
+                if (Files.isSymbolicLink(target.toPath())) {
+                    throw new AppPrivateTransferPlugin.TransferException(
+                        AppPrivateTransferPlugin.TransferFailure.OPEN_TARGET_FAILED
+                    );
+                }
+                try {
+                    if (Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                        Files.delete(target.toPath());
+                    }
+                    RandomAccessFile raf = new RandomAccessFile(target, "rw");
+                    FileDescriptor fd = new FileDescriptor();
+                    openFiles.put(fd, raf);
+                    openCount.incrementAndGet();
+                    return fd;
+                } catch (IOException error) {
+                    throw new AppPrivateTransferPlugin.TransferException(
+                        AppPrivateTransferPlugin.TransferFailure.OPEN_TARGET_FAILED
+                    );
+                }
+            }
+
+            @Override
+            public boolean isRegularFile(FileDescriptor fd) {
+                assertTrue("Expected open descriptor during fstat check", openFiles.containsKey(fd));
+                return regularFile;
+            }
+
+            @Override
+            public int write(FileDescriptor fd, byte[] buffer, int offset, int byteCount)
+                throws IOException {
+                RandomAccessFile raf = openFiles.get(fd);
+                assertNotNull("Write attempted on closed or unknown FileDescriptor", raf);
+                int callNumber = writeCalls.incrementAndGet();
+                if (failAfterFirstWrite && callNumber > 1) {
+                    throw new IOException("Simulated mid-stream disk full");
+                }
+                int chunk = Math.min(byteCount, 1021);
+                if (callNumber % 3 == 0) {
+                    int partial = Math.max(1, chunk / 2);
+                    raf.write(buffer, offset, partial);
+                    InterruptedIOException interrupted = new InterruptedIOException(
+                        "Simulated EINTR after partial write"
+                    );
+                    interrupted.bytesTransferred = partial;
+                    throw interrupted;
+                }
+                raf.write(buffer, offset, chunk);
+                return chunk;
+            }
+
+            @Override
+            public void close(FileDescriptor fd) throws IOException {
+                RandomAccessFile raf = openFiles.remove(fd);
+                if (raf == null) {
+                    fail("PosixFileOps.close called more than once on the same FileDescriptor (fdsan violation)");
+                }
+                closeCount.incrementAndGet();
+                raf.close();
+            }
+        }
+
+        TrackedPosixOps posixOps = new TrackedPosixOps();
+        File target = new File(filesDir, "covers/primary/1.img.partial");
+        File saved = AppPrivateTransferPlugin.downloadToPrivateFile(
+            filesDir,
+            origin + "/api/Image/series-cover?seriesId=1",
+            target.toURI().toString(),
+            origin,
+            Collections.singletonMap("x-api-key", "secret"),
+            5_000,
+            5_000,
+            true,
+            AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+            posixOps,
+            null
+        );
+
+        assertEquals(1, posixOps.openCount.get());
+        assertEquals(1, posixOps.closeCount.get());
+        assertTrue(posixOps.openFiles.isEmpty());
+        assertTrue(posixOps.writeCalls.get() > 4);
+        assertArrayEquals(payload, Files.readAllBytes(saved.toPath()));
+
+        // Symlink inside parent chain or leaf is rejected via PosixFileOps.isSymbolicLink.
+        File outside = new File(temporaryFolder.newFolder("outside-posix"), "target.bin");
+        writeUtf8(outside, "outside");
+        File symlinkLeaf = new File(filesDir, "covers/primary/symlink.img.partial");
+        Files.createSymbolicLink(symlinkLeaf.toPath(), outside.toPath());
+        try {
+            AppPrivateTransferPlugin.downloadToPrivateFile(
+                filesDir,
+                origin + "/api/Image/series-cover?seriesId=1",
+                symlinkLeaf.toURI().toString(),
+                origin,
+                Collections.singletonMap("x-api-key", "secret"),
+                5_000,
+                5_000,
+                true,
+                AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+                posixOps,
+                null
+            );
+            fail("Expected symlink leaf rejection under PosixFileOps");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertEquals(AppPrivateTransferPlugin.CODE_PERMISSION_DENIED, error.code);
+            assertEquals(1, posixOps.openCount.get());
+        }
+
+        // Non-regular file descriptor closes once and removes partial file.
+        posixOps.regularFile = false;
+        File nonRegularTarget = new File(filesDir, "covers/primary/fifo.img.partial");
+        try {
+            AppPrivateTransferPlugin.downloadToPrivateFile(
+                filesDir,
+                origin + "/api/Image/series-cover?seriesId=1",
+                nonRegularTarget.toURI().toString(),
+                origin,
+                Collections.singletonMap("x-api-key", "secret"),
+                5_000,
+                5_000,
+                true,
+                AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+                posixOps,
+                null
+            );
+            fail("Expected non-regular file rejection");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertEquals(AppPrivateTransferPlugin.CODE_PERMISSION_DENIED, error.code);
+            assertEquals(2, posixOps.openCount.get());
+            assertEquals(2, posixOps.closeCount.get());
+            assertTrue(posixOps.openFiles.isEmpty());
+            assertFalse(nonRegularTarget.exists());
+        }
+
+        // Mid-stream write failure closes descriptor once and deletes incomplete partial file.
+        posixOps.regularFile = true;
+        posixOps.failAfterFirstWrite = true;
+        posixOps.writeCalls.set(0);
+        File failedWriteTarget = new File(filesDir, "covers/primary/interrupted.img.partial");
+        try {
+            AppPrivateTransferPlugin.downloadToPrivateFile(
+                filesDir,
+                origin + "/api/Image/series-cover?seriesId=1",
+                failedWriteTarget.toURI().toString(),
+                origin,
+                Collections.singletonMap("x-api-key", "secret"),
+                5_000,
+                5_000,
+                true,
+                AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+                posixOps,
+                null
+            );
+            fail("Expected mid-stream write failure");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertEquals(AppPrivateTransferPlugin.CODE_CONNECTION_ERROR, error.code);
+            assertEquals(3, posixOps.openCount.get());
+            assertEquals(3, posixOps.closeCount.get());
+            assertTrue(posixOps.openFiles.isEmpty());
+            assertFalse(failedWriteTarget.exists());
         }
     }
 
