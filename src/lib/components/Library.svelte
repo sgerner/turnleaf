@@ -249,6 +249,8 @@
   let failedDownloadCleanupPath = $state<string | null>(null);
   let downloadNeedsRefresh = $state(false);
   let offline = $state(false);
+  let pluginConnected = false;
+  let connectivityRevision = 0;
   let message = $state('');
   let messageRevision = 0;
   let syncStatus = $state<SyncStatus>({
@@ -725,8 +727,12 @@
     authorFilter = preferences.get('libraryAuthor') ?? '';
     seriesFilter = preferences.get('librarySeries') ?? '';
     viewMode = parseViewMode(preferences.get('libraryView') ?? null);
-    offline = !(await Network.getStatus().catch(() => null))?.connected;
+    pluginConnected = (await Network.getStatus().catch(() => null))?.connected === true;
     if (destroyed) return;
+    offline = !pluginConnected || !webViewOnline();
+    const startedOffline = offline;
+    window.addEventListener('online', handleWindowOnline);
+    window.addEventListener('offline', handleWindowOffline);
     books = savedBooks;
     retainCoversFor(books);
     loading = false;
@@ -741,25 +747,8 @@
       await registerListener(
         await Network.addListener('networkStatusChange', ({ connected }) => {
           if (destroyed) return;
-          const wasOffline = offline;
-          offline = !connected;
-          if (!connected) {
-            refreshController?.abort();
-            openProgressProbe?.abort();
-          }
-          coverReloadRequest += 1;
-          kavitaUnreachable = false;
-          offlineMessage = connected
-            ? ''
-            : displayableBooks.length
-              ? t('library.msg.offlineShowingSaved')
-              : t('library.msg.offlineConnectToLoad');
-          if (connected && wasOffline) {
-            const baselineRevision = activeSyncStartRevision ?? messageRevision;
-            const baselineMessage = activeSyncStartRevision !== null ? '' : message;
-            void syncProgress(false);
-            void startRefresh(false, baselineRevision, baselineMessage);
-          }
+          connectivityRevision += 1;
+          applyConnectivity(connected);
         }),
       ),
     );
@@ -785,13 +774,67 @@
         }),
       ),
     );
-    if (!destroyed && !offline) {
+    if (!destroyed && !startedOffline && !offline) {
       const baselineRevision = activeSyncStartRevision ?? messageRevision;
       const baselineMessage = activeSyncStartRevision !== null ? '' : message;
       void syncProgress(false);
       await startRefresh(false, baselineRevision, baselineMessage);
     }
   });
+
+  function webViewOnline(): boolean {
+    return typeof navigator === 'undefined' || navigator.onLine !== false;
+  }
+
+  function applyConnectivity(nextPluginConnected: boolean): void {
+    if (destroyed) return;
+    pluginConnected = nextPluginConnected;
+    const connected = pluginConnected && webViewOnline();
+    const wasOffline = offline;
+    offline = !connected;
+    if (!connected) {
+      refreshController?.abort();
+      openProgressProbe?.abort();
+    }
+    coverReloadRequest += 1;
+    kavitaUnreachable = false;
+    offlineMessage = connected
+      ? ''
+      : displayableBooks.length
+        ? t('library.msg.offlineShowingSaved')
+        : t('library.msg.offlineConnectToLoad');
+    if (connected && wasOffline) {
+      const baselineRevision = activeSyncStartRevision ?? messageRevision;
+      const baselineMessage = activeSyncStartRevision !== null ? '' : message;
+      void syncProgress(false);
+      void startRefresh(false, baselineRevision, baselineMessage);
+    }
+  }
+
+  function handleWindowOnline(): void {
+    if (destroyed || !webViewOnline()) return;
+    if (pluginConnected) {
+      if (!offline) return;
+      connectivityRevision += 1;
+      applyConnectivity(true);
+      return;
+    }
+    const revision = ++connectivityRevision;
+    void Network.getStatus()
+      .catch(() => null)
+      .then((status) => {
+        if (destroyed || revision !== connectivityRevision || !webViewOnline()) return;
+        if (status?.connected === true) {
+          applyConnectivity(true);
+        }
+      });
+  }
+
+  function handleWindowOffline(): void {
+    if (destroyed || offline) return;
+    connectivityRevision += 1;
+    applyConnectivity(pluginConnected);
+  }
 
   async function registerListener(handle: {
     remove: () => Promise<void>;
@@ -804,10 +847,10 @@
   }
 
   async function networkAvailable(): Promise<boolean> {
-    if (offline || destroyed) return false;
+    if (offline || destroyed || !webViewOnline()) return false;
     if (!Capacitor.isNativePlatform()) return true;
     const status = await Network.getStatus().catch(() => null);
-    return !offline && !destroyed && status?.connected === true;
+    return !offline && !destroyed && webViewOnline() && status?.connected === true;
   }
 
   async function refreshSyncStatus(): Promise<void> {
@@ -873,6 +916,8 @@
     if (virtualizationFrame !== null) window.cancelAnimationFrame(virtualizationFrame);
     scrollTarget?.removeEventListener('scroll', scheduleVirtualWindow);
     window.removeEventListener('resize', handleWindowResize);
+    window.removeEventListener('online', handleWindowOnline);
+    window.removeEventListener('offline', handleWindowOffline);
     openProgressProbe?.abort();
     refreshController?.abort();
     cancelCoverLoading();
