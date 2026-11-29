@@ -14,6 +14,12 @@ const config: CapacitorConfig = {
     // Kavita may be hosted on a local HTTP address; onboarding requires explicit confirmation.
     allowMixedContent: true,
   },
+  plugins: {
+    CapacitorSQLite: {
+      androidIsEncryption: false,
+      iosIsEncryption: false,
+    },
+  },
 };
 
 export default config;
