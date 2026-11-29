@@ -8,6 +8,7 @@
   import { Animation, StatusBar } from '@capacitor/status-bar';
   import { getPreferences, setPreferences } from '../database/database';
   import { KeepAwake } from '../native/keep-awake';
+  import { NoteExport } from '../native/note-export';
   import { ReaderChrome } from '../native/reader-chrome';
   import { VolumeButtons } from '../native/volume-buttons';
   import { createReaderNativeFeatures } from '../native/reader-native-features';
@@ -148,7 +149,7 @@
   let bookmarkDraft = $state('');
   let bookmarkLimitMessage = $state('');
   let annotations = $state<StoredAnnotation[]>([]);
-  const androidReader = Capacitor.getPlatform() === 'android';
+  const androidReader = Capacitor.getPlatform?.() === 'android';
   let exportMessage = $state('');
   let exportFallback = $state('');
   let exporting = $state(false);
@@ -1109,6 +1110,17 @@
       if (copy) {
         await navigator.clipboard.writeText(markdown);
         exportMessage = t('reader.annotations.markdownCopied');
+      } else if (Capacitor.isNativePlatform() && Capacitor.getPlatform?.() === 'android') {
+        const filename = `${name}-notes-${Date.now()}.md`;
+        const result = await NoteExport.exportMarkdown({
+          fileName: filename,
+          content: markdown,
+        });
+        if (result.exported) {
+          exportMessage = t('reader.annotations.savedMarkdown', {
+            filename: result.fileName || filename,
+          });
+        }
       } else if (Capacitor.isNativePlatform()) {
         const filename = `${name}-notes-${Date.now()}.md`;
         await Filesystem.writeFile({

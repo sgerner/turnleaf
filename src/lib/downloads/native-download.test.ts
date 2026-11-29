@@ -1131,4 +1131,34 @@ describe('native cover cache', () => {
       directory: 'DATA',
     });
   });
+
+  it('keeps a single permissionless Android streaming plugin alongside independent SAF note export', async () => {
+    const { readFileSync, existsSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+
+    const manifest = readFileSync(
+      resolve(process.cwd(), 'android/app/src/main/AndroidManifest.xml'),
+      'utf8',
+    );
+    expect(manifest).toContain('android.permission.INTERNET');
+    expect(manifest).not.toContain('READ_EXTERNAL_STORAGE');
+    expect(manifest).not.toContain('WRITE_EXTERNAL_STORAGE');
+    expect(manifest).not.toContain('MANAGE_EXTERNAL_STORAGE');
+
+    const mainActivity = readFileSync(
+      resolve(process.cwd(), 'android/app/src/main/java/app/turnleaf/reader/MainActivity.java'),
+      'utf8',
+    );
+    expect(mainActivity).toContain('registerPlugin(TurnleafTransferPlugin.class);');
+    expect(mainActivity).toContain('registerPlugin(NoteExportPlugin.class);');
+    expect(mainActivity).not.toContain('AppPrivateTransferPlugin');
+    expect(
+      existsSync(
+        resolve(
+          process.cwd(),
+          'android/app/src/main/java/app/turnleaf/reader/AppPrivateTransferPlugin.java',
+        ),
+      ),
+    ).toBe(false);
+  });
 });

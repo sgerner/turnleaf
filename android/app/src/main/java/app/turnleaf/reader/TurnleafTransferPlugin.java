@@ -102,26 +102,28 @@ public class TurnleafTransferPlugin extends Plugin {
 
     static final class TransferFailureException extends Exception {
         final String code;
+        final String clientMessage;
         final Integer httpStatus;
         final Map<String, String> headers;
 
-        TransferFailureException(String code, String message) {
-            this(code, message, null, null, null);
+        TransferFailureException(String code, String clientMessage) {
+            this(code, clientMessage, null, null, null);
         }
 
-        TransferFailureException(String code, String message, Throwable cause) {
-            this(code, message, null, null, cause);
+        TransferFailureException(String code, String clientMessage, Throwable cause) {
+            this(code, clientMessage, null, null, cause);
         }
 
         TransferFailureException(
             String code,
-            String message,
+            String clientMessage,
             Integer httpStatus,
             Map<String, String> headers,
             Throwable cause
         ) {
-            super(message, cause);
+            super(clientMessage, cause);
             this.code = code;
+            this.clientMessage = clientMessage;
             this.httpStatus = httpStatus;
             this.headers = headers;
         }
@@ -820,7 +822,7 @@ public class TurnleafTransferPlugin extends Plugin {
     private static void rejectTransfer(PluginCall call, TransferFailureException failure) {
         JSObject data = new JSObject();
         data.put("code", failure.code);
-        data.put("message", failure.getMessage());
+        data.put("message", failure.clientMessage);
         if (failure.httpStatus != null) {
             data.put("httpStatus", failure.httpStatus);
         }
@@ -831,6 +833,6 @@ public class TurnleafTransferPlugin extends Plugin {
             }
             data.put("headers", headersObj);
         }
-        call.reject(failure.getMessage(), failure.code, data);
+        call.reject(failure.clientMessage, failure.code, data);
     }
 }

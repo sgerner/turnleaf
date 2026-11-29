@@ -24,7 +24,7 @@ Use a physical Android device when possible; otherwise use the CI emulator image
 3. In the reader, use the Contents, Text, Marks, Notes, and Sync controls. Confirm that each toggle announces its expanded state and that the panel title is announced once. Verify that the page controls remain available without relying on the three tap zones.
 4. Set text and display size to 200% and rotate between portrait and landscape. Essential labels, progress, dialogs, and close controls must remain reachable without horizontal clipping or overlap.
 5. Test light, dark, and e-ink themes with keyboard focus and TalkBack. Selected modes must have a state cue in addition to color, and all primary controls must remain at least 44 CSS pixels (the app uses 48px compact targets for these controls).
-6. Select a passage in an EPUB, save a local note, navigate to its highlight, edit it, export Markdown, close the reader, and reopen it. TalkBack must be able to reach the note form and saved annotation actions.
+6. Select a passage in an EPUB, save a local note, navigate to its highlight, edit it, export Markdown (confirming on Android that the system document picker opens without storage permission prompts and that both saving and canceling return cleanly to the notes panel), close the reader, and reopen it. TalkBack must be able to reach the note form and saved annotation actions.
 
 Record any failure with a screenshot, the spoken label, the focused element, and the exact reproduction path. A passing automated test suite does not replace this step.
 

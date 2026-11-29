@@ -15,6 +15,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(VolumeButtonsPlugin.class);
         registerPlugin(KeepAwakePlugin.class);
         registerPlugin(TurnleafTransferPlugin.class);
+        registerPlugin(NoteExportPlugin.class);
         super.onCreate(savedInstanceState);
     }
 

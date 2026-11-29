@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import android.annotation.SuppressLint;
+import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FilterOutputStream;
@@ -340,6 +341,37 @@ public class TurnleafTransferPluginTest {
             TurnleafTransferPlugin.ERROR_GENERIC
         );
         assertFalse(validPartial.exists());
+    }
+
+    @Test
+    public void declaresPermissionlessSingleTransferBackend() throws IOException {
+        CapacitorPlugin transferAnnotation = TurnleafTransferPlugin.class.getAnnotation(
+            CapacitorPlugin.class
+        );
+        assertNotNull(transferAnnotation);
+        assertEquals("TurnleafTransfer", transferAnnotation.name());
+        assertEquals(0, transferAnnotation.permissions().length);
+
+        Path manifestPath = new File("src/main/AndroidManifest.xml").toPath();
+        if (Files.exists(manifestPath)) {
+            String manifest = new String(Files.readAllBytes(manifestPath), StandardCharsets.UTF_8);
+            assertTrue(manifest.contains("android.permission.INTERNET"));
+            assertFalse(manifest.contains("READ_EXTERNAL_STORAGE"));
+            assertFalse(manifest.contains("WRITE_EXTERNAL_STORAGE"));
+            assertFalse(manifest.contains("MANAGE_EXTERNAL_STORAGE"));
+        }
+
+        Path activityPath = new File("src/main/java/app/turnleaf/reader/MainActivity.java")
+            .toPath();
+        if (Files.exists(activityPath)) {
+            String mainActivity = new String(
+                Files.readAllBytes(activityPath),
+                StandardCharsets.UTF_8
+            );
+            assertTrue(mainActivity.contains("registerPlugin(TurnleafTransferPlugin.class);"));
+            assertTrue(mainActivity.contains("registerPlugin(NoteExportPlugin.class);"));
+            assertFalse(mainActivity.contains("AppPrivateTransferPlugin"));
+        }
     }
 
     private void assertRejected(

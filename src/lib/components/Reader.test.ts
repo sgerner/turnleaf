@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Capacitor } from '@capacitor/core';
+import type * as FilesystemModule from '@capacitor/filesystem';
 import { flushSync, mount, tick, unmount } from 'svelte';
+import { NoteExport } from '../native/note-export';
 import { parseAnnotations, serializeAnnotations } from '../reader/annotations';
 import { parseBookmarks, parseLocationHistory, serializeLocations } from '../reader/bookmarks';
 import { readerPreferenceKeys } from '../reader/preferences';
@@ -17,6 +20,7 @@ const {
   MockReaderSession,
   getPreferencesMock,
   setPreferencesMock,
+  writeFileMock,
   openSessionMock,
   destroySessionMock,
   updateHighlightsMock,
@@ -84,6 +88,9 @@ const {
     MockReaderSession,
     getPreferencesMock: vi.fn(),
     setPreferencesMock: vi.fn(),
+    writeFileMock: vi.fn<
+      (options: FilesystemModule.WriteFileOptions) => Promise<FilesystemModule.WriteFileResult>
+    >(async () => ({ uri: 'file:///Documents/notes.md' })),
     openSessionMock,
     destroySessionMock,
     updateHighlightsMock,
@@ -99,6 +106,17 @@ vi.mock('../database/database', () => ({
   getPreferences: getPreferencesMock,
   setPreferences: setPreferencesMock,
 }));
+
+vi.mock('@capacitor/filesystem', async (importOriginal) => {
+  const actual = await importOriginal<typeof FilesystemModule>();
+  return {
+    ...actual,
+    Filesystem: {
+      ...actual.Filesystem,
+      writeFile: writeFileMock,
+    },
+  };
+});
 
 vi.mock('../reader/session', async (importOriginal) => {
   const actual = await importOriginal<typeof SessionModule>();
@@ -721,5 +739,135 @@ describe('Reader mount lifecycle', () => {
     expect(document.activeElement).toBe(
       emptyPassagesDialog.querySelector('[aria-label="Close highlights and notes"]'),
     );
+  });
+
+  it('exports Markdown notes via SAF NoteExport on Android (confirm, cancel, and fallback) while keeping Directory.Documents on iOS', async () => {
+    const keys = readerPreferenceKeys('book-1');
+    const savedAnnotations = serializeAnnotations([
+      {
+        id: 'note-1',
+        cfi: 'epubcfi(/6/2!/4/2)',
+        excerpt: 'Android SAF passage',
+        note: 'Exported without external storage permissions',
+        createdAt: '2026-04-01T00:00:00.000Z',
+      },
+    ]);
+    getPreferencesMock.mockResolvedValue(new Map([[keys.annotations, savedAnnotations]]));
+    openSessionMock.mockResolvedValue(undefined);
+
+    const isNativeSpy = vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true);
+    const getPlatformSpy = vi.spyOn(Capacitor, 'getPlatform').mockReturnValue('android');
+    const noteExportSpy = vi.spyOn(NoteExport, 'exportMarkdown');
+
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'https://example.test/book.epub',
+          bookId: 'book-1',
+          title: 'Turnleaf Study Guide',
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+        },
+      });
+      await settle();
+
+      target.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+      await settle();
+      target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')?.click();
+      await settle();
+
+      const dialog = target.querySelector<HTMLElement>('#reader-annotations')!;
+      const findExportBtn = () =>
+        Array.from(dialog.querySelectorAll<HTMLButtonElement>('button')).find(
+          (btn) => btn.textContent?.trim() === 'Export Markdown',
+        )!;
+
+      // 1. Android SAF user saves file -> shows savedMarkdown with provider display name, never calls Filesystem.writeFile
+      noteExportSpy.mockResolvedValueOnce({
+        exported: true,
+        fileName: 'Turnleaf-Study-Guide-notes (1).md',
+      });
+      findExportBtn().click();
+      await settle();
+
+      expect(noteExportSpy).toHaveBeenCalledTimes(1);
+      expect(noteExportSpy.mock.calls[0]?.[0]).toMatchObject({
+        fileName: expect.stringMatching(/^Turnleaf-Study-Guide-notes-\d+\.md$/),
+        content: expect.stringContaining('Exported without external storage permissions'),
+      });
+      expect(writeFileMock).not.toHaveBeenCalled();
+      expect(dialog.textContent).toContain('Saved Markdown as Turnleaf-Study-Guide-notes (1).md.');
+      expect(dialog.querySelector('textarea[readonly]')).toBeNull();
+
+      // 2. Android SAF user dismisses system picker (RESULT_CANCELED) -> clears message, no fallback error shown
+      noteExportSpy.mockResolvedValueOnce({ exported: false });
+      findExportBtn().click();
+      await settle();
+
+      expect(noteExportSpy).toHaveBeenCalledTimes(2);
+      expect(writeFileMock).not.toHaveBeenCalled();
+      expect(dialog.textContent).not.toContain('Saved Markdown as');
+      expect(dialog.textContent).not.toContain('Copy the Markdown from the field below.');
+      expect(dialog.querySelector('textarea[readonly]')).toBeNull();
+
+      // 3. Android SAF picker unavailable or write error -> falls back to readonly Markdown textarea
+      noteExportSpy.mockRejectedValueOnce(
+        new Error('No document picker is available on this device.'),
+      );
+      findExportBtn().click();
+      await settle();
+
+      expect(noteExportSpy).toHaveBeenCalledTimes(3);
+      expect(writeFileMock).not.toHaveBeenCalled();
+      expect(dialog.textContent).toContain('Copy the Markdown from the field below.');
+      expect(dialog.querySelector<HTMLTextAreaElement>('textarea[readonly]')?.value).toContain(
+        'Android SAF passage',
+      );
+
+      // 4. iOS native platform -> preserves Filesystem.writeFile to Directory.Documents
+      unmount(mounted);
+      mounted = null;
+      noteExportSpy.mockClear();
+      writeFileMock.mockClear();
+      getPlatformSpy.mockReturnValue('ios');
+
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'https://example.test/book.epub',
+          bookId: 'book-1',
+          title: 'Turnleaf Study Guide',
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+        },
+      });
+      await settle();
+
+      target.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+      await settle();
+      target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')?.click();
+      await settle();
+
+      const iosDialog = target.querySelector<HTMLElement>('#reader-annotations')!;
+      const iosExportBtn = Array.from(iosDialog.querySelectorAll<HTMLButtonElement>('button')).find(
+        (btn) => btn.textContent?.trim() === 'Export Markdown',
+      )!;
+      iosExportBtn.click();
+      await settle();
+
+      expect(noteExportSpy).not.toHaveBeenCalled();
+      expect(writeFileMock).toHaveBeenCalledTimes(1);
+      expect(writeFileMock.mock.calls[0]?.[0]).toMatchObject({
+        path: expect.stringMatching(/^Turnleaf-Study-Guide-notes-\d+\.md$/),
+        directory: 'DOCUMENTS',
+        encoding: 'utf8',
+      });
+      expect(iosDialog.textContent).toContain('Saved to Documents as Turnleaf-Study-Guide-notes-');
+    } finally {
+      isNativeSpy.mockRestore();
+      getPlatformSpy.mockRestore();
+      noteExportSpy.mockRestore();
+    }
   });
 });
