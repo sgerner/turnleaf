@@ -1,6 +1,6 @@
 # iOS Build on macOS
 
-The iOS Capacitor project is synchronized on Linux (`npm run ios:check`) and compiled for an unsigned iPhone Simulator target on `macos-latest` (`npm run ios:simulator`) in CI, alongside CodeQL Swift analysis.
+The iOS Capacitor project is synchronized and verified unconditionally on Linux (`npm run ios:check` on `ubuntu-latest`) on every CI run, and compiled for an unsigned iPhone Simulator target on `macos-latest` (`npm run ios:simulator` in `ios-simulator-build`) alongside CodeQL Swift analysis (`analyze (swift)`) when `ios/`, `capacitor.config.ts`, iOS scripts, workflows, or Capacitor versions change (and on manual `workflow_dispatch` or weekly scheduled CodeQL runs).
 
 The iOS production release status remains **unverified** until signed archive and physical-device checks below are completed on macOS and at least one real iPhone. Record the date, device/OS, app build, and result for each check before describing an iOS build as ready.
 
@@ -16,7 +16,7 @@ npm run ios:simulator
 npm run ios:open
 ```
 
-`npm run ios:sync` builds the web bundle, runs `cap sync ios`, aligns `MARKETING_VERSION` in `ios/App/App.xcodeproj/project.pbxproj` with `package.json`, and checks `PrivacyInfo.xcprivacy` target resource membership. `npm run ios:check` runs on both Linux and macOS and fails if `Package.swift`, `MARKETING_VERSION`, or `PrivacyInfo.xcprivacy` target membership drifts from `package.json` and `ios/App/App/`. `npm run ios:simulator` compiles an unsigned `App.app` bundle with `xcodebuild` (`generic/platform=iOS Simulator`, `CODE_SIGNING_ALLOWED=NO`) and verifies that the built bundle includes `PrivacyInfo.xcprivacy` and matches `package.json` `CFBundleShortVersionString`.
+`npm run ios:sync` builds the web bundle, runs `cap sync ios`, aligns `MARKETING_VERSION` in `ios/App/App.xcodeproj/project.pbxproj` with `package.json`, and checks `PrivacyInfo.xcprivacy` target resource membership. `npm run ios:check` runs on both Linux and macOS and fails if `Package.swift`, `MARKETING_VERSION`, or `PrivacyInfo.xcprivacy` target membership drifts from `package.json` and `ios/App/App/`. `npm run ios:simulator` removes any stale `App.app` bundle, compiles an unsigned active-architecture `App.app` bundle with `xcodebuild` (`generic/platform=iOS Simulator`, `ARCHS=arm64` on Apple Silicon or `ARCHS=x86_64` on Intel Macs, `ONLY_ACTIVE_ARCH=YES`, `CODE_SIGNING_ALLOWED=NO`; set `TURNLEAF_IOS_SIMULATOR_ARCHS` such as `TURNLEAF_IOS_SIMULATOR_ARCHS="arm64 x86_64"` to override), and verifies that the built bundle includes `PrivacyInfo.xcprivacy` and matches `package.json` `CFBundleShortVersionString`.
 
 Capacitor 8 generated this project with Swift Package Manager, so CocoaPods is installed for plugin/tooling compatibility but `pod install` is not currently required. If the project is intentionally converted to CocoaPods later:
 

@@ -4,9 +4,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { SQLInputValue } from 'node:sqlite';
-import type { capTask } from '@capacitor-community/sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createSqliteTestAdapter } from './fixtures/sqlite-test-adapter';
+import { createTestBook, testServer } from './fixtures/test-records';
 
 const native = vi.hoisted(() => ({
   databasePath: '',
@@ -30,6 +30,8 @@ vi.mock('@capacitor-community/sqlite', () => ({
       native.database = null;
       native.isOpen = false;
       rmSync(native.databasePath, { force: true });
+      rmSync(`${native.databasePath}-wal`, { force: true });
+      rmSync(`${native.databasePath}-shm`, { force: true });
     },
   },
   SQLiteConnection: class {
@@ -51,102 +53,10 @@ vi.mock('@capacitor-community/sqlite', () => ({
   },
 }));
 
-const server = {
-  id: 'server',
-  displayName: 'Test server',
-  baseUrl: 'https://books.example.com',
-  credentialRef: 'credential',
-  kavitaVersion: null,
-  lastConnectedAt: '2026-01-01T00:00:00.000Z',
-};
+const server = testServer;
+const book = createTestBook();
 
-const book = {
-  id: 'server:1:10',
-  serverId: server.id,
-  libraryId: 1,
-  seriesId: 1,
-  volumeId: 10,
-  chapterId: 10,
-  title: 'Book',
-  author: null,
-  series: null,
-  descriptionHtml: null,
-  format: 'epub',
-  pages: 100,
-  pagesRead: 0,
-  createdAt: '2026-01-01T00:00:00.000Z',
-  lastReadAt: null,
-  downloadPath: null,
-  downloadStatus: 'none',
-  fileSize: null,
-};
-
-function createAdapter() {
-  return {
-    async open(): Promise<void> {
-      if (!native.database) native.database = new DatabaseSync(native.databasePath);
-      native.isOpen = true;
-    },
-    async close(): Promise<void> {
-      if (native.database) native.database.close();
-      native.database = null;
-      native.isOpen = false;
-    },
-    async getVersion(): Promise<{ version: number }> {
-      const row = native.database?.prepare('PRAGMA user_version').get() as
-        { user_version?: number } | undefined;
-      return { version: Number(row?.user_version ?? 0) };
-    },
-    async execute(statement: string): Promise<{ changes: { changes: number } }> {
-      native.database?.exec(statement);
-      return { changes: { changes: 0 } };
-    },
-    async run(
-      statement: string,
-      values: unknown[] = [],
-    ): Promise<{ changes: { changes: number } }> {
-      const result = native.database?.prepare(statement).run(...(values as SQLInputValue[]));
-      return { changes: { changes: Number(result?.changes ?? 0) } };
-    },
-    async query(
-      statement: string,
-      values: unknown[] = [],
-    ): Promise<{ values: Record<string, unknown>[] }> {
-      const rows = native.database?.prepare(statement).all(...(values as SQLInputValue[])) as
-        Record<string, unknown>[] | undefined;
-      return { values: rows ?? [] };
-    },
-    async executeTransaction(tasks: capTask[]): Promise<{ changes: { changes: number } }> {
-      const database = native.database;
-      if (!database) throw new Error('database is not open');
-      const failAt = native.failTransactionAt;
-      native.failTransactionAt = null;
-      database.exec('BEGIN');
-      await Promise.resolve();
-      try {
-        for (const [index, task] of tasks.entries()) {
-          if (index === failAt) throw new Error(`injected transaction failure at ${index}`);
-          if (task.values && task.values.length > 0) {
-            database.prepare(task.statement).run(...(task.values as SQLInputValue[]));
-          } else {
-            database.exec(task.statement);
-          }
-          await Promise.resolve();
-          await native.onTransactionTask?.(index);
-        }
-        await Promise.resolve();
-        database.exec('COMMIT');
-        return { changes: { changes: tasks.length } };
-      } catch (error) {
-        await Promise.resolve();
-        database.exec('ROLLBACK');
-        throw error;
-      }
-    },
-  };
-}
-
-native.createAdapter = createAdapter;
+native.createAdapter = () => createSqliteTestAdapter(native);
 
 async function importDatabase() {
   vi.resetModules();
@@ -184,6 +94,38 @@ describe('native progress transactions against SQLite', () => {
     native.failTransactionAt = null;
     native.onTransactionTask = null;
     rmSync(directory, { recursive: true, force: true });
+  });
+
+  it('enables WAL and NORMAL modes on SQLite open and reads single books via getBookById', async () => {
+    const database = await importDatabase();
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [
+      { ...book, descriptionHtml: '<p>Saved summary</p>' },
+      { ...book, id: 'server:1:11', chapterId: 11, title: 'Second Book' },
+    ]);
+
+    expect(native.database?.prepare('PRAGMA journal_mode').get()).toEqual({
+      journal_mode: 'wal',
+    });
+    expect(native.database?.prepare('PRAGMA synchronous').get()).toEqual({
+      synchronous: 1,
+    });
+    expect(native.database?.prepare('PRAGMA foreign_keys').get()).toEqual({
+      foreign_keys: 1,
+    });
+
+    await expect(
+      database.getBookById(book.id, { includeDescription: false }),
+    ).resolves.toMatchObject({
+      id: book.id,
+      title: book.title,
+      descriptionHtml: null,
+    });
+    await expect(database.getBookById(book.id)).resolves.toMatchObject({
+      id: book.id,
+      descriptionHtml: '<p>Saved summary</p>',
+    });
+    await expect(database.getBookById('server:missing')).resolves.toBeNull();
   });
 
   it('persists a remote-only position across reopen without scheduling an upload', async () => {
