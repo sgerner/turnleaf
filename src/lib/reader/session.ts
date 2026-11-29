@@ -454,10 +454,10 @@ export class ReaderSession {
   private appearance: Appearance | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private viewportSize: { width: number; height: number } | null = null;
-  private pendingObservedSize: { width: number; height: number } | null = null;
   private viewportTarget: HTMLElement | null = null;
-  private openingInitialLocation = false;
   private initialDisplayTarget: string | null = null;
+  private awaitingInitialDisplay = false;
+  private initialDisplayRecovery: Promise<unknown> | null = null;
   private epubContainer: HTMLElement | null = null;
   private lockedScrollLeft = 0;
   private displayOperationCount = 0;
@@ -466,7 +466,7 @@ export class ReaderSession {
   private aligningFocusTarget: Element | null = null;
   private displayedListener: (() => void) | null = null;
   private renderedListener: (() => void) | null = null;
-  private resizedListener: (() => void) | null = null;
+  private resizedListener: ((size?: { width?: number; height?: number }) => void) | null = null;
   private unloadedHookRegistered = false;
   private readonly trackedContents = new Set<Contents>();
   private readonly contentCleanups = new Map<Contents, Array<() => void>>();
@@ -663,10 +663,35 @@ export class ReaderSession {
       if (container) this.lockedScrollLeft = container.scrollLeft;
       this.syncVisibleColumnLinks();
     };
-    this.resizedListener = () => {
+    this.resizedListener = (size) => {
+      if (size?.width && size?.height) {
+        this.viewportSize = {
+          width: Math.floor(size.width),
+          height: Math.floor(size.height),
+        };
+      }
+      if (this.inFlightDisplayCount > 0) {
+        this.abortInFlightDisplay();
+      }
       const container = this.bindEpubContainer();
       if (container) this.lockedScrollLeft = container.scrollLeft;
       this.syncVisibleColumnLinks();
+      if (
+        !this.current &&
+        !this.rendition?.location?.start &&
+        this.initialDisplayTarget !== null &&
+        !this.userNavigationPending &&
+        this.isRealEpubRendition()
+      ) {
+        const restoreTarget = this.initialDisplayTarget;
+        const recovery = this.runDisplayOperation(() =>
+          restoreTarget === '' ? this.rendition!.display() : this.rendition!.display(restoreTarget),
+        );
+        void recovery.catch(() => {});
+        if (this.awaitingInitialDisplay) {
+          this.initialDisplayRecovery = recovery;
+        }
+      }
     };
     this.rendition.on('rendered', this.renderedListener);
     this.rendition.on('resized', this.resizedListener);
@@ -705,27 +730,19 @@ export class ReaderSession {
     this.bindEpubContainer();
     if (!this.isCurrentLocationOperation(restoreGeneration)) return;
     this.syncViewportSize(target);
-    this.openingInitialLocation = true;
-    try {
-      if (cfi) {
-        if (await this.displaySavedCfi(cfi, restoreGeneration)) return;
-        if (!this.isCurrentLocationOperation(restoreGeneration)) return;
-      }
-      if (serverXPath) {
-        if (await this.displayXPath(serverXPath, restoreGeneration)) return;
-        if (!this.isCurrentLocationOperation(restoreGeneration)) return;
-      }
-      if (serverPercentage && serverPercentage > 0) {
-        if (await this.displayPercentage(serverPercentage, restoreGeneration)) return;
-        if (!this.isCurrentLocationOperation(restoreGeneration)) return;
-      }
-      await this.displayAtGeneration(undefined, restoreGeneration);
-    } finally {
-      this.openingInitialLocation = false;
-      if (this.isCurrentLocationOperation(restoreGeneration)) {
-        this.syncViewportSize(target);
-      }
+    if (cfi) {
+      if (await this.displaySavedCfi(cfi, restoreGeneration)) return;
+      if (!this.isCurrentLocationOperation(restoreGeneration)) return;
     }
+    if (serverXPath) {
+      if (await this.displayXPath(serverXPath, restoreGeneration)) return;
+      if (!this.isCurrentLocationOperation(restoreGeneration)) return;
+    }
+    if (serverPercentage && serverPercentage > 0) {
+      if (await this.displayPercentage(serverPercentage, restoreGeneration)) return;
+      if (!this.isCurrentLocationOperation(restoreGeneration)) return;
+    }
+    await this.displayAtGeneration(undefined, restoreGeneration);
   }
 
   private reportLocation(
@@ -1213,10 +1230,10 @@ export class ReaderSession {
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     this.viewportSize = null;
-    this.pendingObservedSize = null;
     this.viewportTarget = null;
-    this.openingInitialLocation = false;
     this.initialDisplayTarget = null;
+    this.awaitingInitialDisplay = false;
+    this.initialDisplayRecovery = null;
     this.lockedScrollLeft = 0;
     this.displayOperationCount = 0;
     this.inFlightDisplayCount = 0;
@@ -1595,14 +1612,19 @@ export class ReaderSession {
   private syncViewportSize(target: HTMLElement): void {
     if (!this.rendition || !this.isRenditionStageReady()) return;
     const rect = target.getBoundingClientRect();
-    const rectWidth = Math.floor(rect.width);
-    const rectHeight = Math.floor(rect.height);
-    const pending = this.pendingObservedSize;
-    this.pendingObservedSize = null;
-    const width = pending?.width || rectWidth;
-    const height = pending?.height || rectHeight;
+    const width = Math.floor(rect.width);
+    const height = Math.floor(rect.height);
     if (!width || !height) return;
-    if (this.viewportSize?.width === width && this.viewportSize.height === height) return;
+    const stageSize = (
+      this.rendition as { manager?: { _stageSize?: { width?: number; height?: number } } }
+    ).manager?._stageSize;
+    if (stageSize && stageSize.width === width && stageSize.height === height) {
+      this.viewportSize = { width, height };
+      return;
+    }
+    if (this.viewportSize?.width === width && this.viewportSize.height === height && !stageSize) {
+      return;
+    }
     this.applyViewportResize(width, height);
   }
 
@@ -1621,37 +1643,20 @@ export class ReaderSession {
       this.displayOperationCount = Math.max(0, this.displayOperationCount - 1);
       this.syncVisibleColumnLinks();
     }
-    if (
-      !this.current &&
-      !this.rendition.location?.start &&
-      this.initialDisplayTarget !== null &&
-      this.isRealEpubRendition()
-    ) {
-      const restoreTarget = this.initialDisplayTarget;
-      void this.runDisplayOperation(() =>
-        restoreTarget === '' ? this.rendition!.display() : this.rendition!.display(restoreTarget),
-      ).catch(() => {});
-    }
   }
 
   private observeViewport(target: HTMLElement): void {
     const initial = target.getBoundingClientRect();
     this.viewportSize = { width: Math.floor(initial.width), height: Math.floor(initial.height) };
-    this.pendingObservedSize = null;
     if (typeof ResizeObserver === 'undefined') return;
 
     this.resizeObserver = new ResizeObserver((entries) => {
       const entry = entries[0];
-      if (!entry || !this.rendition) return;
+      if (!entry || !this.rendition || !this.isRenditionStageReady()) return;
       const width = Math.floor(entry.contentRect.width);
       const height = Math.floor(entry.contentRect.height);
       if (!width || !height) return;
       if (this.viewportSize?.width === width && this.viewportSize.height === height) return;
-      if (!this.isRenditionStageReady() || this.openingInitialLocation) {
-        this.pendingObservedSize = { width, height };
-        return;
-      }
-      this.pendingObservedSize = null;
       this.applyViewportResize(width, height);
     });
     this.resizeObserver.observe(target);
@@ -1740,11 +1745,16 @@ export class ReaderSession {
     const canListenForError =
       typeof rendition.on === 'function' && typeof rendition.off === 'function';
     let onError: ((error: unknown) => void) | null = null;
+    const trackingInitialDisplay =
+      !this.current && !this.rendition?.location?.start && !this.userNavigationPending;
+    const normalizedTarget = target ?? '';
+    if (trackingInitialDisplay) {
+      this.initialDisplayTarget = normalizedTarget;
+      this.awaitingInitialDisplay = true;
+      this.initialDisplayRecovery = null;
+    }
     try {
       await this.runDisplayOperation(async () => {
-        if (this.openingInitialLocation && !this.current) {
-          this.initialDisplayTarget = target ?? '';
-        }
         const invoke = () =>
           target === undefined ? rendition.display() : rendition.display(target);
         if (!canListenForError) {
@@ -1761,9 +1771,27 @@ export class ReaderSession {
           const displayPromise = invoke();
           void Promise.resolve(displayPromise).catch(() => {});
           await Promise.race([displayPromise, errorPromise]);
+          while (this.initialDisplayRecovery) {
+            const recovery = this.initialDisplayRecovery;
+            this.initialDisplayRecovery = null;
+            await Promise.race([recovery, errorPromise]);
+          }
         }, signal);
       });
+    } catch (error) {
+      if (
+        trackingInitialDisplay &&
+        this.initialDisplayTarget === normalizedTarget &&
+        !this.current
+      ) {
+        this.initialDisplayTarget = null;
+      }
+      throw error;
     } finally {
+      if (trackingInitialDisplay) {
+        this.awaitingInitialDisplay = false;
+        this.initialDisplayRecovery = null;
+      }
       if (onError && canListenForError) rendition.off('displayError', onError);
     }
   }
@@ -1895,6 +1923,10 @@ export class ReaderSession {
 
   private beginLocationOperation(userNavigation: boolean): number {
     this.locationGeneration += 1;
+    if (userNavigation) {
+      this.initialDisplayTarget = null;
+      this.initialDisplayRecovery = null;
+    }
     this.userNavigationPending = userNavigation;
     this.userNavigationOrigin = userNavigation ? 'navigation' : 'restore';
     this.pendingLinkReturnTarget = null;
@@ -1910,6 +1942,8 @@ export class ReaderSession {
     this.activeDisplayAbort?.abort();
     this.activeDisplayAbort = null;
     this.locationGeneration += 1;
+    this.initialDisplayTarget = null;
+    this.initialDisplayRecovery = null;
     this.userNavigationPending = true;
     this.userNavigationStartCfi = start.cfi;
     this.userNavigationOrigin = 'link';

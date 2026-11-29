@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { mount, unmount } from 'svelte';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { getPreferences, setPreferences } from '../database/database';
+import { setLocalePreference } from '../i18n/index.svelte';
 import { parseAnnotations, type StoredAnnotation } from '../reader/annotations';
 import type { StoredReaderLocation } from '../reader/bookmarks';
 import type { ReaderLocation } from '../reader/session';
@@ -67,6 +68,7 @@ describe('Reader.svelte stale bookmark and highlight recovery (real epubjs + mar
       await unmount(instance);
     }
     mountedComponents = [];
+    setLocalePreference('system');
     restoreDom?.();
     restoreDom = null;
   });
@@ -340,5 +342,82 @@ describe('Reader.svelte stale bookmark and highlight recovery (real epubjs + mar
     expect(host.querySelector('[role="alertdialog"]')).toBeNull();
     expect(relocated.at(-1)?.href).toContain('chapter-3-renamed.xhtml');
     expect(relocated.at(-1)?.cfi).toBe(cfiBeforeAbortedJump);
+  });
+
+  it('localizes unanchored highlight notices, badges, and error styling in Simplified Chinese (zh-Hans)', async () => {
+    setLocalePreference('zh-Hans');
+    books.set(
+      'reader-zh-v2.epub',
+      buildTestEpub([
+        {
+          id: 'ch1',
+          href: 'chapter-1.xhtml',
+          title: '第一章',
+          body: '<p data-page="0">保留的第一章正文。</p>',
+        },
+      ]),
+    );
+
+    const bookId = 'book-zh-403';
+    const initialAnnotations: StoredAnnotation[] = [
+      {
+        id: 'deleted-zh-1',
+        cfi: 'epubcfi(/6/2!/4/10,/1:0,/1:6)',
+        excerpt: '已删除的旧版段落',
+        href: 'chapter-1.xhtml',
+        note: '仍然保留的中文笔记',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    ];
+    await setPreferences(
+      new Map([[`readerAnnotations:${bookId}`, JSON.stringify(initialAnnotations)]]),
+    );
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const instance = mount(Reader, {
+      target: host,
+      props: {
+        bookId,
+        bookUrl: `${baseUrl}/reader-zh-v2.epub`,
+        title: '中文测试书籍',
+        onBack: () => {},
+        onRelocated: () => {},
+      },
+    });
+    mountedComponents.push(instance);
+
+    await waitForCondition(() => {
+      const statusText = [...host.querySelectorAll('[role="status"]')]
+        .map((el) => el.textContent ?? '')
+        .join(' ');
+      return statusText.includes('已有 1 条保存的高亮不再匹配此 EPUB 中的文本');
+    });
+
+    const noticeBanner = [...host.querySelectorAll<HTMLElement>('[role="status"]')].find((el) =>
+      el.textContent?.includes('已有 1 条保存的高亮不再匹配此 EPUB 中的文本'),
+    );
+    expect(noticeBanner?.querySelector('button')?.textContent?.trim()).toBe('关闭');
+
+    host.querySelector<HTMLButtonElement>('button[aria-label="显示阅读控件"]')?.click();
+    await waitForCondition(() =>
+      Boolean(host.querySelector('button[aria-controls="reader-annotations"]')),
+    );
+    host.querySelector<HTMLButtonElement>('button[aria-controls="reader-annotations"]')?.click();
+    await waitForCondition(() => Boolean(host.querySelector('#reader-annotations')));
+
+    const panel = host.querySelector<HTMLElement>('#reader-annotations')!;
+    expect(panel.textContent).toContain('此版本中已不包含该高亮文本。');
+
+    const highlightBtn = panel.querySelector<HTMLButtonElement>('article > button')!;
+    highlightBtn.click();
+
+    await waitForCondition(() =>
+      (panel.textContent ?? '').includes('当前 EPUB 中已无法找到此高亮文本'),
+    );
+    const statusMessage = [...panel.querySelectorAll<HTMLElement>('p[role="status"]')].find((el) =>
+      el.textContent?.includes('当前 EPUB 中已无法找到此高亮文本'),
+    );
+    expect(statusMessage?.className).toContain('text-error-700-300');
   });
 });

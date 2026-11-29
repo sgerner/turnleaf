@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { defaultAppearance } from './appearance';
 import {
@@ -1004,5 +1006,101 @@ describe('ReaderSession stale CFI and highlight recovery (real epubjs + marks-pa
       expect(locations.at(-1)?.location.href).toContain('chapter-2.xhtml');
       expect(locations.at(-1)?.location.cfi).toMatch(/^epubcfi\(\/6\/4/);
     }
+  });
+
+  it('completes the lorem-ipsum.epub open, turn, and offline restore journey across window and ResizeObserver resizes', async () => {
+    const loremEpub = new Uint8Array(
+      readFileSync(resolve(process.cwd(), 'dev/kavita/data/Books/lorem-ipsum.epub')),
+    );
+    books.set('lorem-ipsum.epub', loremEpub);
+
+    const firstLocations: Array<{ location: ReaderLocation; origin: string }> = [];
+    const firstViewport = createViewport();
+    const firstSession = trackSession(`${baseUrl}/lorem-ipsum.epub`);
+
+    const firstOpen = firstSession.open(
+      firstViewport,
+      null,
+      null,
+      null,
+      defaultAppearance,
+      (loc, origin) => firstLocations.push({ location: loc, origin }),
+      () => {},
+    );
+    // Simulate Android ReaderChrome hiding system bars asynchronously via both window resize and ResizeObserver
+    firstViewport.style.width = '411px';
+    firstViewport.style.height = '914px';
+    window.dispatchEvent(new Event('resize'));
+    triggerTestViewportResize(firstViewport, 411, 914);
+    await firstOpen;
+    // Also fire Stage's throttled window resize after open() resolves but before initial rAF settles
+    await new Promise<void>((resolve) => setTimeout(resolve, 60));
+    window.dispatchEvent(new Event('resize'));
+
+    for (let attempt = 0; attempt < 10 && firstLocations.length === 0; attempt += 1) {
+      await flushEpubLocationReport();
+    }
+
+    const chapter1Rendered = Array.from(firstViewport.querySelectorAll('iframe')).some((frame) =>
+      frame.contentDocument?.body?.textContent?.includes('Chapter 1'),
+    );
+    expect(chapter1Rendered).toBe(true);
+    expect(firstLocations.at(-1)?.origin).toBe('restore');
+
+    for (
+      let turnAttempt = 0;
+      turnAttempt < 4 &&
+      !firstLocations.some(
+        (entry) => entry.origin === 'navigation' && entry.location.percentage >= 0.5,
+      );
+      turnAttempt += 1
+    ) {
+      const countBefore = firstLocations.length;
+      await firstSession.next();
+      for (let attempt = 0; attempt < 10 && firstLocations.length === countBefore; attempt += 1) {
+        await flushEpubLocationReport();
+      }
+    }
+
+    const navigated = firstLocations.filter((entry) => entry.origin === 'navigation').at(-1);
+    expect(navigated).toBeDefined();
+    expect(navigated!.location.percentage).toBeGreaterThanOrEqual(0.5);
+    expect(navigated!.location.xpath).toContain('DocFragment[2]');
+    expect(navigated!.location.cfi).toMatch(/^epubcfi\(/);
+    const chapter2AfterTurn = Array.from(firstViewport.querySelectorAll('iframe')).some((frame) =>
+      frame.contentDocument?.body?.textContent?.includes('Chapter 2'),
+    );
+    expect(chapter2AfterTurn).toBe(true);
+
+    // Reopen offline with the saved CFI, XPath, and percentage while Android fullscreen resize fires
+    const restoredLocations: Array<{ location: ReaderLocation; origin: string }> = [];
+    const secondViewport = createViewport();
+    const secondSession = trackSession(`${baseUrl}/lorem-ipsum.epub`);
+    await secondSession.open(
+      secondViewport,
+      navigated!.location.cfi,
+      navigated!.location.xpath,
+      navigated!.location.percentage,
+      defaultAppearance,
+      (loc, origin) => restoredLocations.push({ location: loc, origin }),
+      () => {},
+    );
+    secondViewport.style.width = '411px';
+    secondViewport.style.height = '914px';
+    window.dispatchEvent(new Event('resize'));
+    triggerTestViewportResize(secondViewport, 411, 914);
+    await new Promise<void>((resolve) => setTimeout(resolve, 60));
+
+    for (let attempt = 0; attempt < 10 && restoredLocations.length === 0; attempt += 1) {
+      await flushEpubLocationReport();
+    }
+    await flushEpubLocationReport();
+
+    const chapter2Restored = Array.from(secondViewport.querySelectorAll('iframe')).some((frame) =>
+      frame.contentDocument?.body?.textContent?.includes('Chapter 2'),
+    );
+    expect(chapter2Restored).toBe(true);
+    expect(restoredLocations.at(-1)?.origin).toBe('restore');
+    expect(restoredLocations.at(-1)?.location.percentage).toBeGreaterThanOrEqual(0.5);
   });
 });
