@@ -49,32 +49,42 @@ public class MainActivity extends BridgeActivity {
     }
 
     void applyReaderChrome(boolean enabled) {
+        applyReaderChrome(enabled, null);
+    }
+
+    void applyReaderChrome(boolean enabled, Runnable onComplete) {
         runOnUiThread(
             () -> {
-                Window window = getWindow();
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    WindowManager.LayoutParams attributes = window.getAttributes();
-                    int cutoutMode = resolveDisplayCutoutMode(enabled);
-                    if (attributes.layoutInDisplayCutoutMode != cutoutMode) {
-                        attributes.layoutInDisplayCutoutMode = cutoutMode;
-                        window.setAttributes(attributes);
+                try {
+                    Window window = getWindow();
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        WindowManager.LayoutParams attributes = window.getAttributes();
+                        int cutoutMode = resolveDisplayCutoutMode(enabled);
+                        if (attributes.layoutInDisplayCutoutMode != cutoutMode) {
+                            attributes.layoutInDisplayCutoutMode = cutoutMode;
+                            window.setAttributes(attributes);
+                        }
+                    }
+                    WindowCompat.setDecorFitsSystemWindows(window, !enabled);
+                    View decorView = window.getDecorView();
+                    WindowInsetsControllerCompat controller =
+                        WindowCompat.getInsetsController(window, decorView);
+                    if (controller != null) {
+                        if (enabled) {
+                            controller.hide(WindowInsetsCompat.Type.systemBars());
+                            controller.setSystemBarsBehavior(
+                                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                            );
+                        } else {
+                            controller.show(WindowInsetsCompat.Type.systemBars());
+                        }
+                    }
+                    ViewCompat.requestApplyInsets(decorView);
+                } finally {
+                    if (onComplete != null) {
+                        onComplete.run();
                     }
                 }
-                WindowCompat.setDecorFitsSystemWindows(window, !enabled);
-                View decorView = window.getDecorView();
-                WindowInsetsControllerCompat controller =
-                    WindowCompat.getInsetsController(window, decorView);
-                if (controller != null) {
-                    if (enabled) {
-                        controller.hide(WindowInsetsCompat.Type.systemBars());
-                        controller.setSystemBarsBehavior(
-                            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                        );
-                    } else {
-                        controller.show(WindowInsetsCompat.Type.systemBars());
-                    }
-                }
-                ViewCompat.requestApplyInsets(decorView);
             }
         );
     }

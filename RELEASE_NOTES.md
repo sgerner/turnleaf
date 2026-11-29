@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: guard EPUB open against async safe-area viewport resizes
 - fix: sync EPUB column gap and landscape cutout insets
 - chore(release): v0.4.0
 
