@@ -54,7 +54,7 @@
   <div
     {id}
     bind:this={dialogElement}
-    class="dialog-card card preset-filled-surface-50-950 relative flex w-full {WIDTH_CLASSES[
+    class="dialog-card card preset-filled-surface-50-950 relative flex min-w-0 w-full {WIDTH_CLASSES[
       resolvedWidth
     ]} flex-col overflow-hidden {isReaderSheet ? 'dialog-card-reader-sheet' : 'shadow-2xl'}"
     role="dialog"
@@ -70,7 +70,7 @@
     </div>
     <div
       bind:this={bodyElement}
-      class="dialog-body flex-1 min-h-0 overflow-y-auto overflow-x-hidden {isReaderSheet
+      class="dialog-body min-w-0 flex-1 min-h-0 overflow-x-hidden overflow-y-auto {isReaderSheet
         ? 'px-5 pb-5'
         : 'px-6 pb-6'}"
       onscroll={onBodyScroll}
@@ -176,6 +176,11 @@
 
     .dialog-header {
       padding: 8px 16px;
+    }
+
+    .dialog-header :global(h2) {
+      font-size: 1.25rem;
+      line-height: 1.25;
     }
 
     .dialog-body {
