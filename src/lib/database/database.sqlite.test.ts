@@ -255,7 +255,7 @@ describe('native metadata transactions against SQLite', () => {
   it('adds a server-scoped title index for ordered library reads', async () => {
     const { db, adapter } = await setupDatabase();
 
-    expect((await adapter.getVersion()).version).toBe(7);
+    expect((await adapter.getVersion()).version).toBe(8);
 
     const indexes = db.prepare("PRAGMA index_list('books')").all() as Array<{
       name: string;
