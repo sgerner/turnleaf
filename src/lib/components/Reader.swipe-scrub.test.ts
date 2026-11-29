@@ -260,7 +260,23 @@ describe('Reader.svelte scrubbing, page jumps, empty TOC controls, and one-tap r
     const pageIndicator = host.querySelector<HTMLButtonElement>('[aria-controls="reader-jump"]')!;
     flushSync(() => pageIndicator.click());
 
-    const jumpDialog = host.querySelector('#reader-jump')!;
+    const jumpDialog = host.querySelector<HTMLElement>('#reader-jump')!;
+    const backdrop = host.querySelector<HTMLElement>('.reader-panel-backdrop');
+    expect(backdrop?.tagName).toBe('DIV');
+    expect(backdrop?.getAttribute('role')).toBe('presentation');
+    expect(backdrop?.getAttribute('aria-hidden')).toBe('true');
+    expect(host.querySelector<HTMLElement>('.reader-viewport')?.inert).toBe(true);
+
+    (document.activeElement as HTMLElement | null)?.blur();
+    const externalTab = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(externalTab);
+    expect(externalTab.defaultPrevented).toBe(true);
+    expect(jumpDialog.contains(document.activeElement)).toBe(true);
+
     const pageInput = jumpDialog.querySelector<HTMLInputElement>('#reader-jump-page-input')!;
     pageInput.value = '99';
     flushSync(() => {
