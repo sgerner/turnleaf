@@ -52,9 +52,13 @@
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
   import DialogShell from './DialogShell.svelte';
   import TurnleafLogo from './TurnleafLogo.svelte';
+  import ModalDialog from './ModalDialog.svelte';
   import {
     calculateVirtualWindow,
-    columnsForWidth,
+    columnsForLibraryWidth,
+    GRID_GAP_PX,
+    GRID_ROW_GAP_PX,
+    LIST_ROW_GAP_PX,
     resultsContainerHeight,
     rowHeightFor,
     type LibraryViewMode,
@@ -75,12 +79,14 @@
     openBookLabel,
   } from '../a11y/book-labels';
   import {
-    activeElement,
-    focusModal,
-    restoreFocus,
-    restoreModalFocus,
-    trapModalKeydown,
-  } from '../a11y/modal-focus';
+    getLocalePreference,
+    LOCALE_PREFERENCE_KEY,
+    normalizeLocalePreference,
+    setLocalePreference,
+    SUPPORTED_LOCALES,
+    t,
+  } from '../i18n/index.svelte';
+  import { activeElement, focusModal, restoreModalFocus } from '../a11y/modal-focus';
 
   let {
     server,
@@ -119,7 +125,7 @@
         seriesId,
         signal,
         server.id,
-        await networkAvailable(),
+        networkAvailable,
         serverOrigin,
       );
     }
@@ -270,11 +276,7 @@
   let confirmDeleteServer = $state(false);
   let credentialCleanupComplete = false;
   let actionMenuBook = $state<BookRecord | null>(null);
-  let actionMenuDialog = $state<HTMLElement | null>(null);
-  let conflictDialog = $state<HTMLElement | null>(null);
   let settingsDialog = $state<HTMLElement | null>(null);
-  let actionMenuOpener: HTMLElement | null = null;
-  let conflictOpener: HTMLElement | null = null;
   let settingsOpener: HTMLElement | null = null;
   let libraryMain = $state<HTMLElement | null>(null);
   let virtualGrid = $state<HTMLElement | null>(null);
@@ -282,6 +284,9 @@
   let rowHeight = $state(400);
   let virtualWindow = $state<VirtualWindow>(calculateVirtualWindow(0, 2, 400, 0, 0));
   let focusedRow = $state(-1);
+  let measuredCardHeight = 0;
+  let measuredLayoutKey = '';
+  let cardResizeObserver: ResizeObserver | null = null;
   const renderedRows = $derived.by(() => {
     const { firstRow, lastRow, totalRows } = virtualWindow;
     const rows = Array.from({ length: lastRow - firstRow + 1 }, (_, offset) => firstRow + offset);
@@ -404,6 +409,30 @@
     return (error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008';
   }
 
+  function rowGapPx(): number {
+    return viewMode === 'list' ? LIST_ROW_GAP_PX : GRID_ROW_GAP_PX;
+  }
+
+  function readEntryBorderBoxHeight(entry: ResizeObserverEntry): number {
+    const firstBox = entry.borderBoxSize?.[0];
+    if (firstBox && typeof firstBox.blockSize === 'number' && firstBox.blockSize > 0) {
+      return firstBox.blockSize;
+    }
+    if (entry.target instanceof HTMLElement && entry.target.offsetHeight > 0) {
+      return entry.target.offsetHeight;
+    }
+    return entry.contentRect.height;
+  }
+
+  function observeBookCard(node: HTMLElement): { destroy: () => void } {
+    cardResizeObserver?.observe(node);
+    return {
+      destroy() {
+        cardResizeObserver?.unobserve(node);
+      },
+    };
+  }
+
   function isSameVirtualWindow(a: VirtualWindow, b: VirtualWindow): boolean {
     return (
       a.firstRow === b.firstRow &&
@@ -521,14 +550,33 @@
     if (typographyMetricsDirty) refreshTypographyMetrics();
     if (layoutMetricsDirty) refreshLayoutMetrics();
 
-    const nextColumns = columnsForWidth(cachedGridWidth, viewMode);
-    const nextRowHeight = rowHeightFor(
+    const nextColumns = columnsForLibraryWidth(
+      cachedGridWidth,
+      viewMode,
+      cachedRootFontPx,
+      GRID_GAP_PX,
+    );
+    const layoutKey = `${viewMode}:${nextColumns}:${cachedGridWidth}:${cachedRootFontPx}:${cachedTextScaling}`;
+    if (layoutKey !== measuredLayoutKey) {
+      measuredLayoutKey = layoutKey;
+      measuredCardHeight = 0;
+      if (cardResizeObserver) {
+        for (const card of virtualGrid.querySelectorAll<HTMLElement>('[data-book-index]')) {
+          cardResizeObserver.unobserve(card);
+          cardResizeObserver.observe(card);
+        }
+      }
+    }
+
+    const estimatedRowHeight = rowHeightFor(
       cachedGridWidth,
       nextColumns,
       viewMode,
       cachedRootFontPx,
       cachedTextScaling,
     );
+    const measuredRowHeight = measuredCardHeight > 0 ? measuredCardHeight + rowGapPx() : 0;
+    const nextRowHeight = Math.max(estimatedRowHeight, measuredRowHeight);
     const columnsChanged = gridColumns !== nextColumns;
     if (columnsChanged) gridColumns = nextColumns;
     if (rowHeight !== nextRowHeight) rowHeight = nextRowHeight;
@@ -660,6 +708,34 @@
       if (main) resizeObserver?.observe(main);
       if (scrollContainer) resizeObserver?.observe(scrollContainer);
 
+      const cardsObserver =
+        typeof ResizeObserver !== 'undefined'
+          ? new ResizeObserver((entries) => {
+              const currentKey = `${viewMode}:${gridColumns}:${cachedGridWidth}:${cachedRootFontPx}:${cachedTextScaling}`;
+              if (currentKey !== measuredLayoutKey) {
+                measuredLayoutKey = currentKey;
+                measuredCardHeight = 0;
+              }
+              let updated = false;
+              for (const entry of entries) {
+                const cardHeight = Math.ceil(readEntryBorderBoxHeight(entry));
+                if (cardHeight > measuredCardHeight) {
+                  measuredCardHeight = cardHeight;
+                  updated = true;
+                }
+              }
+              if (updated && measuredCardHeight + rowGapPx() > rowHeight) {
+                scheduleVirtualWindow();
+              }
+            })
+          : null;
+      cardResizeObserver = cardsObserver;
+      if (cardsObserver) {
+        for (const card of grid.querySelectorAll<HTMLElement>('[data-book-index]')) {
+          cardsObserver.observe(card);
+        }
+      }
+
       const mutationObserver =
         typeof MutationObserver !== 'undefined'
           ? new MutationObserver((records) => {
@@ -682,6 +758,8 @@
       if (scrollContainer) mutationObserver?.observe(scrollContainer, { childList: true });
 
       return () => {
+        if (cardResizeObserver === cardsObserver) cardResizeObserver = null;
+        cardsObserver?.disconnect();
         resizeObserver?.disconnect();
         mutationObserver?.disconnect();
       };
@@ -725,14 +803,15 @@
     void refreshSyncStatus();
     offlineMessage = offline
       ? displayableBooks.length
-        ? 'No network connection. Showing your saved library.'
-        : 'No network connection. Connect to Kavita to load your library.'
+        ? t('library.msg.offlineShowingSaved')
+        : t('library.msg.offlineConnectToLoad')
       : '';
     if (destroyed) return;
     cleanups.push(
       await registerListener(
         await Network.addListener('networkStatusChange', ({ connected }) => {
           if (destroyed) return;
+          const wasOffline = offline;
           offline = !connected;
           if (!connected) {
             refreshController?.abort();
@@ -743,9 +822,9 @@
           offlineMessage = connected
             ? ''
             : displayableBooks.length
-              ? 'No network connection. Showing your saved library.'
-              : 'No network connection. Connect to Kavita to load your library.';
-          if (connected) {
+              ? t('library.msg.offlineShowingSaved')
+              : t('library.msg.offlineConnectToLoad');
+          if (connected && wasOffline) {
             const baselineRevision = activeSyncStartRevision ?? messageRevision;
             const baselineMessage = activeSyncStartRevision !== null ? '' : message;
             void syncProgress(false);
@@ -834,12 +913,11 @@
         ? await networkAvailable()
         : !offline && !destroyed;
       if (!available) {
-        if (showFeedback)
-          setMessage('Offline. Reading progress will retry when Kavita is available.');
+        if (showFeedback) setMessage(t('library.msg.syncOffline'));
         return;
       }
       await flushProgress(client, server.id);
-      if (showFeedback) setMessage('Reading progress synced.');
+      if (showFeedback) setMessage(t('library.msg.progressSynced'));
     } catch (error) {
       if (
         error instanceof AggregateError &&
@@ -847,11 +925,9 @@
           (cause) => cause instanceof KavitaError && cause.kind === 'authentication',
         )
       ) {
-        setMessage(
-          'Kavita rejected the saved auth key. Update it in Settings to sync reading progress.',
-        );
+        setMessage(t('library.msg.syncAuthRejected'));
       } else if (showFeedback) {
-        setMessage('Some reading progress is waiting to sync. Retry when Kavita is available.');
+        setMessage(t('library.msg.syncWaiting'));
       }
     } finally {
       await refreshSyncStatus();
@@ -954,17 +1030,15 @@
         downloadNeedsRefresh = false;
         if (refreshedFailure?.downloadPath) {
           downloadFailureBook = null;
-          message = `${refreshedFailure.title} is ready offline.`;
+          message = t('library.msg.bookReadyOffline', { title: refreshedFailure.title });
         } else {
           if (refreshedFailure) downloadFailureBook = refreshedFailure;
-          message = 'Library state refreshed. You can retry the download.';
+          message = t('library.msg.refreshedCanRetry');
         }
       }
       kavitaUnreachable = false;
       offlineMessage = '';
-      if (incomplete)
-        message =
-          'Kavita returned some incomplete details. Available books were updated and previously saved entries were kept. Open Settings to copy diagnostics if books are missing.';
+      if (incomplete) message = t('library.msg.incompleteDetails');
     } catch (cause) {
       if (controller.signal.aborted) return;
       recordDiagnostic({
@@ -981,15 +1055,18 @@
           cause instanceof KavitaError ? cause.kind.replace('_', '-') : 'library-refresh-failed',
       });
       const savedBooks = displayableBooks.length
-        ? 'Showing your saved library.'
-        : 'No saved books are available yet.';
+        ? t('library.msg.showingSaved')
+        : t('library.msg.noSavedBooksYet');
       if (cause instanceof KavitaError) {
         switch (cause.kind) {
           case 'authentication':
-            offlineMessage = `Kavita rejected the saved auth key. Update it in Settings. ${savedBooks}`;
+            offlineMessage = t('library.msg.refreshAuthRejected', { savedBooks });
             break;
           case 'invalid-response':
-            offlineMessage = `${cause.message} Open Settings to copy diagnostics. ${savedBooks}`;
+            offlineMessage = t('library.msg.refreshInvalidResponse', {
+              message: cause.message,
+              savedBooks,
+            });
             break;
           case 'network':
             kavitaUnreachable = true;
@@ -999,7 +1076,7 @@
             break;
         }
       } else {
-        offlineMessage = `The Kavita library could not be refreshed. ${savedBooks}`;
+        offlineMessage = t('library.msg.refreshFailed', { savedBooks });
       }
     }
   }
@@ -1068,7 +1145,7 @@
 
   async function download(book: BookRecord): Promise<BookRecord | null> {
     if (downloadingBookId || cleanupInProgress) {
-      message = 'A book is already downloading or being cleaned up. Try again when it finishes.';
+      message = t('library.msg.downloadBusy');
       return null;
     }
     downloadingBookId = book.id;
@@ -1076,7 +1153,7 @@
     downloadFailureBook = null;
     failedDownloadCleanupPath = null;
     downloadNeedsRefresh = false;
-    message = `Downloading ${book.title}...`;
+    message = t('library.msg.downloadingBook', { title: book.title });
     let downloadedPath: string | null = null;
     try {
       const file = await downloadEpub(
@@ -1098,7 +1175,7 @@
         fileSize: file.size,
       };
       books = books.map((item) => (item.id === book.id ? refreshed : item));
-      message = `${book.title} is ready offline.`;
+      message = t('library.msg.bookReadyOffline', { title: book.title });
       return refreshed;
     } catch (error) {
       let detail = 'download-storage';
@@ -1113,7 +1190,7 @@
           null;
         if (persistedBook && savedBooks) {
           books = savedBooks;
-          message = `${book.title} is ready offline.`;
+          message = t('library.msg.bookReadyOffline', { title: book.title });
           return persistedBook;
         }
         if (savedBooks) {
@@ -1133,15 +1210,15 @@
         status = error.status;
         detail = error.connectionFailed ? 'download-connection' : 'download-transfer';
         if (status === 401) {
-          message = 'Kavita rejected authentication for this download. Check your API key.';
+          message = t('library.msg.downloadAuthRejected');
         } else if (status === 403) {
-          message = 'Kavita denied the download. Check your account’s download permissions.';
+          message = t('library.msg.downloadDenied');
         } else if (status !== undefined) {
-          message = `Kavita returned HTTP ${status} during the download.`;
+          message = t('library.msg.downloadHttpStatus', { status });
         } else if (error.connectionFailed) {
-          message = 'Turnleaf could not connect to Kavita to download this book.';
+          message = t('library.msg.downloadConnectionFailed');
         } else {
-          message = 'The file transfer failed.';
+          message = t('library.msg.downloadTransferFailed');
         }
       } else if (error instanceof KavitaError) {
         status = error.status;
@@ -1151,18 +1228,17 @@
         detail = 'download-validation';
         message = error.message;
       } else {
-        message = 'Turnleaf could not save the book on this device.';
+        message = t('library.msg.downloadSaveFailed');
       }
       if (cleanupFailed) {
         detail = 'download-storage-cleanup';
-        message = 'Turnleaf could not save the book or remove its local file. Retry cleanup.';
+        message = t('library.msg.downloadCleanupFailed');
       } else if (downloadNeedsRefresh) {
         detail = 'download-status-unconfirmed';
-        message =
-          'The download finished, but its saved status could not be checked. Refresh before retrying.';
+        message = t('library.msg.downloadStatusUnconfirmed');
       }
       recordDiagnostic({ category: 'download', endpoint: EPUB_DOWNLOAD_ENDPOINT, status, detail });
-      message += ' Open Settings to copy diagnostics.';
+      message += ` ${t('library.msg.openSettingsForDiagnostics')}`;
       downloadFailureBook = book;
       return null;
     } finally {
@@ -1175,13 +1251,13 @@
     const path = failedDownloadCleanupPath;
     if (!path || downloadingBookId || cleanupInProgress) return;
     cleanupInProgress = true;
-    message = 'Removing the leftover local file…';
+    message = t('library.msg.removingLeftover');
     try {
       await deleteDownloadedEpub(path);
       failedDownloadCleanupPath = null;
-      message = 'The leftover local file was removed. You can retry the download.';
+      message = t('library.msg.leftoverRemoved');
     } catch {
-      message = 'Turnleaf still could not remove the local file. Try cleanup again later.';
+      message = t('library.msg.leftoverRemoveFailed');
     } finally {
       cleanupInProgress = false;
     }
@@ -1189,7 +1265,7 @@
 
   async function remove(book: BookRecord): Promise<boolean> {
     if (downloadingBookId || cleanupInProgress) {
-      message = 'Wait for the current download or cleanup to finish before removing a book.';
+      message = t('library.msg.removeBusy');
       return false;
     }
     let fileCleared = false;
@@ -1204,10 +1280,10 @@
       }
       await removeDownload(book.id);
     } catch (error) {
-      const detail = error instanceof Error ? error.message : 'storage error';
+      const detail = error instanceof Error ? error.message : t('library.msg.storageError');
       message = fileCleared
-        ? `${book.title}'s file was removed, but Turnleaf could not update its saved status. Try removing it again.`
-        : `Could not remove ${book.title}: ${detail}`;
+        ? t('library.msg.removeStatusFailed', { title: book.title })
+        : t('library.msg.removeFailed', { title: book.title, detail });
       return false;
     }
     books = books.map((item) =>
@@ -1277,18 +1353,17 @@
         checkOpenProgress(book, options.preferFurthest),
       ]);
       if (!verification.ok) {
-        message =
-          'Turnleaf could not read the downloaded book. The file was kept. Try opening it again.';
+        message = t('library.msg.openReadFailed');
         return;
       }
       file = verification.verified;
       if (file && !progress.ok) {
-        message = 'Turnleaf could not load the saved reading position. Try opening the book again.';
+        message = t('library.msg.openProgressFailed');
         return;
       }
       if (file && progress.ok) [local, remote] = [progress.local, progress.remote];
     } catch {
-      message = 'Turnleaf could not load the saved reading position. Try opening the book again.';
+      message = t('library.msg.openProgressFailed');
       return;
     } finally {
       resolvingOpenProgress = false;
@@ -1296,7 +1371,7 @@
     if (destroyed) return;
     if (!file) {
       await removeDownload(book.id);
-      message = 'The downloaded file is missing. Download it again.';
+      message = t('library.msg.downloadedFileMissing');
       books = await getBooks(server.id, { includeDescription: false });
       const refreshed = books.find((item) => item.id === book.id) ?? null;
       if (refreshed) await open(refreshed, options);
@@ -1308,12 +1383,12 @@
       resolvingOpenProgress = true;
       try {
         if (!(await saveRemoteProgress(book, remote, local))) {
-          message = 'The saved reading position changed. Open the book again.';
+          message = t('library.msg.savedPositionChangedReopen');
           return;
         }
         updateRemoteBookProgress(book, remote);
       } catch {
-        message = 'Turnleaf could not save the Kavita reading position. Open the book again.';
+        message = t('library.msg.saveRemotePositionFailed');
         return;
       } finally {
         resolvingOpenProgress = false;
@@ -1360,10 +1435,10 @@
   async function retryReaderDownload(): Promise<void> {
     const current = reading;
     if (!current || offline || current.book.remoteAvailable === false) {
-      throw new Error('This book is not available from Kavita right now.');
+      throw new Error(t('library.msg.bookUnavailableFromKavita'));
     }
     const refreshed = await download(current.book);
-    if (!refreshed) throw new Error('Turnleaf could not download this book.');
+    if (!refreshed) throw new Error(t('library.msg.couldNotDownloadBook'));
     if (reading?.book.id === current.book.id) reading = { ...current, book: refreshed };
   }
 
@@ -1406,21 +1481,21 @@
   } | null> {
     if (!manual && !pendingAutoSync) return null;
     if (book.remoteAvailable === false || !(await networkAvailable())) {
-      if (manual) throw new Error('Kavita is unavailable. Your reading position is saved here.');
+      if (manual) throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
       return null;
     }
     if (manual) {
       try {
         await flushProgress(client, server.id);
       } catch {
-        throw new Error('Reading progress is saved here and still waiting to upload.');
+        throw new Error(t('library.msg.progressWaitingToUpload'));
       } finally {
         void refreshSyncStatus();
       }
     }
     const local = await getReadingState(book.id);
     if (local?.pendingSync) {
-      if (manual) throw new Error('A newer position is saved here. Sync again to upload it.');
+      if (manual) throw new Error(t('library.msg.newerPositionSavedHere'));
       return null;
     }
     const remote = await client.getProgress(book.chapterId);
@@ -1434,8 +1509,7 @@
           // An upload cannot race with deletion of the exact revision it is sending.
           await syncWork;
           const accepted = await saveRemoteProgress(book, remote, local);
-          if (!accepted)
-            throw new Error('The saved reading position changed. Sync again to retry.');
+          if (!accepted) throw new Error(t('library.msg.savedPositionChangedResync'));
           updateRemoteBookProgress(book, remote);
           void refreshSyncStatus();
         } finally {
@@ -1461,7 +1535,7 @@
       savedBook.lastReadAt = new Date().toISOString();
     }
     void syncProgress(false);
-    message = `${book.title} marked as read.`;
+    message = t('library.msg.markedAsRead', { title: book.title });
     closeMenu();
   }
 
@@ -1491,29 +1565,23 @@
   }
 
   function openMenu(book: BookRecord): void {
-    actionMenuOpener = activeElement();
     actionMenuBook = book;
-    focusModal(() => actionMenuDialog);
   }
 
   function closeMenu(): void {
     actionMenuBook = null;
-    const opener = actionMenuOpener;
-    actionMenuOpener = null;
-    void tick().then(() => {
-      if (reading || actionMenuBook || !libraryMain) return;
-      restoreFocus(opener);
-      if (!libraryMain.contains(document.activeElement)) {
-        libraryMain.querySelector<HTMLElement>('#library-results')?.focus();
-      }
-    });
+  }
+
+  function ensureLibraryFocusAfterMenuClose(): void {
+    if (reading || actionMenuBook || conflict || settingsVisible || !libraryMain) return;
+    if (!libraryMain.contains(document.activeElement)) {
+      libraryMain.querySelector<HTMLElement>('#library-results')?.focus();
+    }
   }
 
   function openConflict(next: NonNullable<typeof conflict>): void {
-    conflictOpener = activeElement();
     conflictError = '';
     conflict = next;
-    focusModal(() => conflictDialog);
   }
 
   function closeConflict(): void {
@@ -1524,9 +1592,6 @@
   function dismissConflict(): void {
     conflict = null;
     conflictError = '';
-    const opener = conflictOpener;
-    conflictOpener = null;
-    restoreModalFocus(opener);
   }
 
   async function continueFromKavita(): Promise<void> {
@@ -1534,8 +1599,7 @@
     if (!current || acceptingRemoteProgress) return;
     const { local } = current;
     if (!local.pendingSync || local.syncRevision == null) {
-      conflictError =
-        'The local reading position changed. Close and reopen this book to choose again.';
+      conflictError = t('conflict.localChanged');
       return;
     }
 
@@ -1568,8 +1632,7 @@
       dismissConflict();
       void refreshSyncStatus();
     } catch {
-      conflictError =
-        'Turnleaf could not confirm that choice. Reopen the book to check its saved position.';
+      conflictError = t('conflict.confirmFailed');
     } finally {
       acceptingRemoteProgress = false;
     }
@@ -1595,7 +1658,12 @@
       !candidates.length ||
       downloadingBookId ||
       !window.confirm(
-        `Remove ${candidates.length} downloaded book${candidates.length === 1 ? '' : 's'} from this device?`,
+        t(
+          candidates.length === 1
+            ? 'library.msg.removeAllConfirmOne'
+            : 'library.msg.removeAllConfirmOther',
+          { count: candidates.length },
+        ),
       )
     )
       return;
@@ -1605,12 +1673,17 @@
     }
     if (failed.length === 0) {
       message = candidates.length
-        ? `Removed ${candidates.length} downloaded book${candidates.length === 1 ? '' : 's'}. Kavita was not changed.`
-        : 'No downloaded books to remove.';
+        ? t(candidates.length === 1 ? 'library.msg.removedAllOne' : 'library.msg.removedAllOther', {
+            count: candidates.length,
+          })
+        : t('library.msg.noDownloadsToRemove');
     } else {
       const succeeded = candidates.length - failed.length;
-      const names = failed.slice(0, 2).join(', ');
-      message = `${succeeded} download${succeeded === 1 ? '' : 's'} removed; ${failed.length} could not be removed (${names}${failed.length > 2 ? ', …' : ''}). Try again.`;
+      const names = `${failed.slice(0, 2).join(', ')}${failed.length > 2 ? ', …' : ''}`;
+      message = t(
+        succeeded === 1 ? 'library.msg.removedPartialOne' : 'library.msg.removedPartialOther',
+        { succeeded, failed: failed.length, names },
+      );
     }
     closeSettings();
   }
@@ -1624,7 +1697,7 @@
     if (destroyed) return;
     clearCovers();
     coverReloadRequest += 1;
-    message = 'Cover cache cleared.';
+    message = t('library.msg.coverCacheCleared');
     closeSettings();
   }
 
@@ -1635,7 +1708,7 @@
       if (!loaded) throw new Error('Theme unavailable');
     } catch {
       if (requestId === themeSwitchSequence && !destroyed) {
-        appearanceError = 'The theme could not load. Try again.';
+        appearanceError = t('settings.themeLoadError');
       }
       return;
     }
@@ -1650,6 +1723,13 @@
     pendingMode = next;
     onModeChange(next);
     await setPreference('uiMode', next);
+  }
+
+  async function updateLocale(event: Event): Promise<void> {
+    const value = (event.currentTarget as HTMLSelectElement).value;
+    const next = normalizeLocalePreference(value);
+    setLocalePreference(next);
+    await setPreference(LOCALE_PREFERENCE_KEY, next);
   }
 
   async function updateAutoSync(next: boolean): Promise<void> {
@@ -1675,13 +1755,11 @@
     replacingApiKey = true;
     try {
       const nextKey = replacementApiKey.trim();
-      if (!nextKey) throw new Error('Enter a new Kavita auth key.');
+      if (!nextKey) throw new Error(t('settings.error.enterNewKey'));
 
       const result = await new KavitaClient(server.baseUrl, nextKey).testConnection();
       if (result.bookLibraries.length === 0) {
-        throw new Error(
-          'This account has no book or light novel libraries. Only EPUB books are supported.',
-        );
+        throw new Error(t('settings.error.noBookLibraries'));
       }
 
       const updatedServer: ServerConfig = {
@@ -1697,12 +1775,12 @@
       activeApiKey = nextKey;
       onApiKeyChange(nextKey);
       replacementApiKey = '';
-      setMessage('API key updated.');
+      setMessage(t('library.msg.apiKeyUpdated'));
       closeSettings();
       await Promise.all([syncProgress(false), startRefresh(true)]);
     } catch (cause) {
       settingsError =
-        cause instanceof Error ? cause.message : 'Turnleaf could not update the API key.';
+        cause instanceof Error ? cause.message : t('settings.error.updateApiKeyFailed');
     } finally {
       replacingApiKey = false;
     }
@@ -1723,14 +1801,14 @@
       await removeServer(server.id);
       await clearDiagnostics();
       onServerDeleted();
-      message = 'Server removed. Add it again to browse the library.';
+      message = t('library.msg.serverRemoved');
       closeSettings();
     } catch (cause) {
       settingsError = credentialCleanupComplete
-        ? 'The auth key was removed, but the local server configuration could not be cleared. Retry Delete server to finish cleanup.'
+        ? t('settings.error.deleteServerPartial')
         : cause instanceof Error
-          ? `Could not remove the server safely: ${cause.message} The connection was left in place; retry Delete server.`
-          : 'Could not remove the server safely. The connection was left in place; retry Delete server.';
+          ? t('settings.error.deleteServerDetail', { detail: cause.message })
+          : t('settings.error.deleteServerGeneric');
     } finally {
       deletingServer = false;
       confirmDeleteServer = false;
@@ -1740,7 +1818,7 @@
 
 {#if reading}
   {#await import('./Reader.svelte')}
-    <p class="m-8" role="status">Opening reader…</p>
+    <p class="m-8" role="status">{t('library.openingReader')}</p>
   {:then { default: Reader }}
     <Reader
       bookUrl={reading.url}
@@ -1761,9 +1839,9 @@
     />
   {:catch}
     <div class="m-8 grid justify-items-start gap-3">
-      <p role="alert">Turnleaf could not load the reader. Reload the app to try again.</p>
+      <p role="alert">{t('library.readerLoadError')}</p>
       <button class="btn preset-tonal-surface" type="button" onclick={() => void closeReader()}>
-        Back to library
+        {t('library.backToLibrary')}
       </button>
     </div>
   {/await}
@@ -1777,12 +1855,15 @@
       href="#library-results"
       class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:p-3 preset-filled-surface-50-950"
     >
-      Skip to library books
+      {t('library.skipToBooks')}
     </a>
     <p class="sr-only" role="status">
-      {offlineMessage || message || (refreshing ? 'Refreshing library' : '')}
+      {offlineMessage || message || (refreshing ? t('library.refreshing') : '')}
       {#if !loading && !refreshing}
-        {visibleBooks.length} of {displayableBooks.length} books.
+        {t('library.booksCountSentence', {
+          visible: visibleBooks.length,
+          total: displayableBooks.length,
+        })}
       {/if}
     </p>
     <header class="flex items-center justify-between gap-4">
@@ -1797,8 +1878,8 @@
           class="btn btn-sm preset-tonal-surface h-11 w-11 !p-0"
           type="button"
           onclick={openSettings}
-          aria-label="Open settings"
-          title="Settings"
+          aria-label={t('library.openSettingsAriaLabel')}
+          title={t('library.settingsTitle')}
         >
           <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
             <path
@@ -1812,8 +1893,8 @@
           type="button"
           onclick={refresh}
           disabled={refreshing}
-          aria-label="Refresh library"
-          title="Refresh"
+          aria-label={t('library.refreshLibraryAriaLabel')}
+          title={t('library.refreshTitle')}
         >
           <svg
             aria-hidden="true"
@@ -1832,7 +1913,7 @@
 
     {#if continueBook}
       <button
-        class="card preset-tonal-surface mt-6 flex w-full cursor-pointer items-center gap-4 p-3 text-left sm:gap-5 sm:p-4"
+        class="card preset-tonal-surface mt-6 flex w-full cursor-pointer flex-wrap items-center gap-4 p-3 text-left sm:gap-5 sm:p-4"
         type="button"
         onclick={() => void open(continueBook!)}
         transition:fade
@@ -1851,13 +1932,17 @@
             aria-hidden="true"
           ></div>
         {/if}
-        <div class="min-w-0 flex-1">
-          <p class="text-xs uppercase tracking-wider text-surface-700-300">Continue reading</p>
-          <h2 class="mt-0.5 truncate font-serif text-xl leading-tight text-surface-950-50">
+        <div class="min-w-[min(100%,10rem)] flex-1">
+          <p class="text-xs uppercase tracking-wider text-surface-700-300">
+            {t('library.continueReading')}
+          </p>
+          <h2
+            class="mt-0.5 line-clamp-2 break-words font-serif text-xl leading-tight text-surface-950-50"
+          >
             {continueBook.title}
           </h2>
           <p class="mt-0.5 truncate text-sm text-surface-700-300">
-            {continueBook.author ?? 'Unknown author'}
+            {continueBook.author ?? t('library.unknownAuthor')}
           </p>
           <div class="mt-2 flex items-center gap-2">
             <div
@@ -1873,8 +1958,8 @@
               {Math.round(progressOf(continueBook))}%
               <span class="sr-only">
                 {continueBook.remoteAvailable === false
-                  ? 'complete, removed from server'
-                  : 'complete'}
+                  ? t('library.completeRemovedFromServer')
+                  : t('library.complete')}
               </span>
             </span>
           </div>
@@ -1882,9 +1967,9 @@
       </button>
     {/if}
 
-    <div class="mt-5 flex flex-col sm:flex-row sm:items-center">
-      <div class="relative grow">
-        <label class="sr-only" for="library-search">Search your library</label>
+    <div class="mt-5 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+      <div class="relative min-w-[min(100%,14rem)] flex-1">
+        <label class="sr-only" for="library-search">{t('library.searchLabel')}</label>
         <svg
           aria-hidden="true"
           viewBox="0 0 24 24"
@@ -1897,18 +1982,18 @@
         </svg>
         <input
           id="library-search"
-          class="input preset-tonal-surface h-11 pl-10 pr-14 text-sm"
+          class="input preset-tonal-surface min-h-11 pl-10 pr-14 text-sm"
           type="search"
-          placeholder="Search books or authors"
+          placeholder={t('library.searchPlaceholder')}
           bind:value={query}
         />
         {#if query}
           <button
             type="button"
-            class="btn btn-sm absolute right-1 top-1/2 h-11 w-11 -translate-y-1/2 p-0 preset-filled-surface-200-800"
+            class="btn btn-sm absolute right-1 top-1/2 min-h-11 min-w-11 -translate-y-1/2 p-0 preset-filled-surface-200-800"
             onclick={() => (query = '')}
-            aria-label="Clear search"
-            title="Clear search"
+            aria-label={t('library.clearSearch')}
+            title={t('library.clearSearch')}
           >
             <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
               <path
@@ -1920,12 +2005,12 @@
         {/if}
       </div>
       <div
-        class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto]"
+        class="flex flex-wrap items-stretch gap-1.5"
         role="group"
-        aria-label="Library filters"
+        aria-label={t('library.filtersAriaLabel')}
       >
         <button
-          class="h-11 !px-2 !py-0 btn btn-sm !text-xs sm:!text-sm rounded-none {downloadedOnly
+          class="btn btn-sm btn-multiline min-h-11 flex-1 basis-auto px-3 py-1.5 !text-xs sm:flex-initial sm:!text-sm {downloadedOnly
             ? 'preset-filled-primary-700-300'
             : 'preset-filled-tertiary-100-900'}"
           type="button"
@@ -1935,11 +2020,11 @@
           <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
             <path fill="currentColor" d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z" />
           </svg>
-          <span class="sm:hidden">Downloaded</span>
-          <span class="hidden sm:inline">Downloaded Only</span>
+          <span class="sm:hidden">{t('library.downloadedShort')}</span>
+          <span class="hidden sm:inline">{t('library.downloadedOnly')}</span>
         </button>
         <button
-          class="h-11 !px-2 !py-0 btn btn-sm !text-xs sm:!text-sm rounded-none {hideCompleted
+          class="btn btn-sm btn-multiline min-h-11 flex-1 basis-auto px-3 py-1.5 !text-xs sm:flex-initial sm:!text-sm {hideCompleted
             ? 'preset-filled-primary-700-300'
             : 'preset-filled-tertiary-100-900'}"
           type="button"
@@ -1952,18 +2037,18 @@
               d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17a5 5 0 1 1 0-10 5 5 0 0 1 0 10zm0-8a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"
             />
           </svg>
-          <span class="sm:hidden">Hide done</span>
-          <span class="hidden sm:inline">Hide completed</span>
+          <span class="sm:hidden">{t('library.hideDoneShort')}</span>
+          <span class="hidden sm:inline">{t('library.hideCompleted')}</span>
         </button>
         <button
-          class="btn btn-sm h-11 w-11 !p-0 rounded-none {filtersVisible || advancedFiltersActive
+          class="btn btn-sm min-h-11 min-w-11 shrink-0 !p-0 {filtersVisible || advancedFiltersActive
             ? 'preset-filled-primary-700-300'
             : 'preset-filled-tertiary-100-900'}"
           type="button"
           aria-expanded={filtersVisible}
           aria-controls="library-filter-panel"
-          aria-label={filtersVisible ? 'Hide library filters' : 'Show library filters'}
-          title="More filters and sorting"
+          aria-label={filtersVisible ? t('library.hideFilters') : t('library.showFilters')}
+          title={t('library.moreFiltersTooltip')}
           onclick={() => (filtersVisible = !filtersVisible)}
         >
           <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
@@ -1972,11 +2057,11 @@
         </button>
         {#if libraryFiltersActive}
           <button
-            class="btn btn-sm h-11 w-11 !p-0 rounded-none preset-tonal-surface"
+            class="btn btn-sm min-h-11 min-w-11 shrink-0 !p-0 preset-tonal-surface"
             type="button"
             onclick={clearFilters}
-            aria-label="Clear library filters"
-            title="Clear filters"
+            aria-label={t('library.clearFiltersAriaLabel')}
+            title={t('library.clearFiltersTooltip')}
           >
             <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
               <path
@@ -1997,45 +2082,47 @@
         transition:fly={{ y: -8, duration: 160 }}
       >
         <div class="flex items-center justify-between gap-3">
-          <h2 id="library-filter-panel-title" class="text-sm font-medium">More filters</h2>
+          <h2 id="library-filter-panel-title" class="text-sm font-medium">
+            {t('library.moreFiltersTitle')}
+          </h2>
           {#if advancedFiltersActive}
-            <span class="text-xs text-surface-700-300">Filters active</span>
+            <span class="text-xs text-surface-700-300">{t('library.filtersActive')}</span>
           {/if}
         </div>
         <div class="mt-3 grid gap-3 sm:grid-cols-3">
           <label class="label">
-            <span class="label-text">Sort order</span>
+            <span class="label-text">{t('library.sortOrder')}</span>
             <select
               class="select preset-tonal-surface"
               value={sortOrder}
               onchange={handleSortChange}
             >
-              <option value="title">Title</option>
-              <option value="author">Author</option>
-              <option value="recent">Recently read</option>
+              <option value="title">{t('library.sortTitle')}</option>
+              <option value="author">{t('library.sortAuthor')}</option>
+              <option value="recent">{t('library.sortRecent')}</option>
             </select>
           </label>
           <label class="label">
-            <span class="label-text">Author</span>
+            <span class="label-text">{t('library.author')}</span>
             <select
               class="select preset-tonal-surface"
               value={authorFilter}
               onchange={handleAuthorChange}
             >
-              <option value="">All authors</option>
+              <option value="">{t('library.allAuthors')}</option>
               {#each authors as author (author)}
                 <option value={author}>{author}</option>
               {/each}
             </select>
           </label>
           <label class="label">
-            <span class="label-text">Series</span>
+            <span class="label-text">{t('library.series')}</span>
             <select
               class="select preset-tonal-surface"
               value={seriesFilter}
               onchange={handleSeriesChange}
             >
-              <option value="">All series</option>
+              <option value="">{t('library.allSeries')}</option>
               {#each seriesNames as series (series)}
                 <option value={series}>{series}</option>
               {/each}
@@ -2049,27 +2136,36 @@
       <div
         class="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm text-surface-700-300"
       >
-        <p>{visibleBooks.length} of {displayableBooks.length} books</p>
-        <div class="flex items-center gap-1" role="group" aria-label="Library view">
+        <p>
+          {t('library.booksCount', {
+            visible: visibleBooks.length,
+            total: displayableBooks.length,
+          })}
+        </p>
+        <div
+          class="flex flex-wrap items-center gap-1"
+          role="group"
+          aria-label={t('library.viewAriaLabel')}
+        >
           <button
-            class="btn btn-sm h-11 {viewMode === 'grid'
+            class="btn btn-sm btn-multiline min-h-11 {viewMode === 'grid'
               ? 'preset-filled-primary-700-300'
               : 'preset-tonal-surface'}"
             type="button"
             aria-pressed={viewMode === 'grid'}
             onclick={() => handleViewModeChange('grid')}
           >
-            Grid
+            {t('library.viewGrid')}
           </button>
           <button
-            class="btn btn-sm h-11 {viewMode === 'list'
+            class="btn btn-sm btn-multiline min-h-11 {viewMode === 'list'
               ? 'preset-filled-primary-700-300'
               : 'preset-tonal-surface'}"
             type="button"
             aria-pressed={viewMode === 'list'}
             onclick={() => handleViewModeChange('list')}
           >
-            List
+            {t('library.viewList')}
           </button>
         </div>
       </div>
@@ -2082,18 +2178,110 @@
     {/if}
     {#if resolvingOpenProgress}
       <div class="alert preset-tonal-surface mt-4 flex flex-wrap items-center gap-3">
-        <p role="status">Opening downloaded book…</p>
+        <p role="status">{t('library.openingDownloadedBook')}</p>
         {#if openProgressProbe}
           <button
             type="button"
             class="btn preset-tonal-primary"
             onclick={() => openProgressProbe?.abort()}
           >
-            Open offline
+            {t('library.openOffline')}
           </button>
         {/if}
       </div>
     {/if}
+    {#snippet downloadProgressBar(book: BookRecord | undefined, trackClass: string)}
+      <div
+        class={trackClass}
+        role="progressbar"
+        aria-label={book ? downloadProgressLabel(book) : t('library.downloadProgressFallback')}
+        aria-valuemin="0"
+        aria-valuemax="100"
+        aria-valuenow={downloadPercent ?? undefined}
+        aria-valuetext={downloadProgressValueText(downloadPercent)}
+      >
+        <div
+          class="h-full preset-filled-primary-600-400"
+          class:animate-pulse={downloadPercent === null}
+          style:width={`${downloadPercent ?? 35}%`}
+        ></div>
+      </div>
+    {/snippet}
+
+    {#snippet coverBadges(book: BookRecord, badgeClass: string)}
+      {#if book.downloadPath && book.remoteAvailable !== false}
+        <span aria-hidden="true" class="badge-icon preset-filled-primary-600-400 {badgeClass}">
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
+            <path fill="currentColor" d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z" />
+          </svg>
+        </span>
+      {/if}
+      {#if book.remoteAvailable === false && book.downloadPath}
+        <span class="badge-icon preset-filled-warning-500 {badgeClass}">
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
+            <path
+              fill="currentColor"
+              d="M12 2 1 21h22L12 2Zm0 4.2L19.5 19h-15L12 6.2ZM11 10v4h2v-4h-2Zm0 5v2h2v-2h-2Z"
+            />
+          </svg>
+          <span class="sr-only">{t('library.removedFromServer')}</span>
+        </span>
+      {/if}
+    {/snippet}
+
+    {#snippet readingProgressBar(book: BookRecord, trackClass: string)}
+      {@const progress = progressOf(book)}
+      {#if progress > 0}
+        {@const roundedProgress = Math.round(progress)}
+        <div
+          class={trackClass}
+          role="progressbar"
+          aria-label={t('library.readingProgressFor', { title: book.title })}
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-valuenow={roundedProgress}
+          aria-valuetext={t('library.percentComplete', { percent: roundedProgress })}
+        >
+          <div class="h-full preset-filled-primary-600-400" style:width={`${progress}%`}></div>
+        </div>
+      {/if}
+    {/snippet}
+
+    {#snippet cardButtons(book: BookRecord, bookIndex: number, includeProgressInLabel: boolean)}
+      {@const openLabel = openBookLabel(book, {
+        includeProgress: includeProgressInLabel,
+        downloadingBookId,
+        downloadPercent,
+      })}
+      <button
+        class="absolute inset-0 z-0 rounded-lg text-left"
+        type="button"
+        data-book-open
+        onclick={() => void open(book)}
+        onkeydown={(event) => void continueTabbing(event, bookIndex, 'open')}
+        aria-label={openLabel}
+        disabled={downloadingBookId === book.id}
+      >
+        <span class="sr-only">{openLabel}</span>
+      </button>
+      <button
+        class="btn btn-sm preset-tonal-tertiary absolute right-3 top-3 z-10 h-11 w-11 !p-0 shadow-md"
+        type="button"
+        data-book-actions
+        onclick={() => openMenu(book)}
+        onkeydown={(event) => void continueTabbing(event, bookIndex, 'actions')}
+        aria-label={bookActionsLabel(book, { downloadingBookId, downloadPercent })}
+        title={t('library.moreActions')}
+      >
+        <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
+          <path
+            fill="currentColor"
+            d="M12 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm0 6a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm0 6a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"
+          />
+        </svg>
+      </button>
+    {/snippet}
+
     {#if message}
       <div
         class="alert preset-tonal-surface mt-4 flex flex-wrap items-center justify-between gap-3"
@@ -2104,23 +2292,10 @@
         {#if downloadingBookId}
           {@const downloadingBook = books.find((book) => book.id === downloadingBookId)}
           <div class="flex shrink-0 items-center gap-2">
-            <div
-              class="h-2 w-24 overflow-hidden rounded-full bg-surface-300-700"
-              role="progressbar"
-              aria-label={downloadingBook
-                ? downloadProgressLabel(downloadingBook)
-                : 'Download progress for book'}
-              aria-valuemin="0"
-              aria-valuemax="100"
-              aria-valuenow={downloadPercent ?? undefined}
-              aria-valuetext={downloadProgressValueText(downloadPercent)}
-            >
-              <div
-                class="h-full preset-filled-primary-600-400"
-                class:animate-pulse={downloadPercent === null}
-                style:width={`${downloadPercent ?? 35}%`}
-              ></div>
-            </div>
+            {@render downloadProgressBar(
+              downloadingBook,
+              'h-2 w-24 overflow-hidden rounded-full bg-surface-300-700',
+            )}
             <span class="min-w-8 text-right text-xs tabular-nums">
               {downloadPercent === null ? '…' : `${downloadPercent}%`}
             </span>
@@ -2134,7 +2309,7 @@
               onclick={() => void retryDownloadCleanup()}
               disabled={cleanupInProgress}
             >
-              {cleanupInProgress ? 'Cleaning up…' : 'Retry cleanup'}
+              {cleanupInProgress ? t('library.cleaningUp') : t('library.retryCleanup')}
             </button>
           {:else if downloadNeedsRefresh}
             <button
@@ -2143,7 +2318,7 @@
               onclick={() => void refresh()}
               disabled={refreshing}
             >
-              Refresh library
+              {t('library.refreshLibraryButton')}
             </button>
           {:else}
             <button
@@ -2154,7 +2329,7 @@
                 offline ||
                 downloadFailureBook.remoteAvailable === false}
             >
-              Retry download
+              {t('library.retryDownload')}
             </button>
           {/if}
         {/if}
@@ -2168,20 +2343,34 @@
         <div class="min-w-0">
           <p>
             {syncStatus.failedCount > 0
-              ? `${syncStatus.failedCount} reading progress update${syncStatus.failedCount === 1 ? '' : 's'} failed and remain queued.`
-              : `${syncStatus.pendingCount} reading progress update${syncStatus.pendingCount === 1 ? '' : 's'} waiting to sync.`}
+              ? t(
+                  syncStatus.failedCount === 1
+                    ? 'library.syncFailedOne'
+                    : 'library.syncFailedOther',
+                  {
+                    count: syncStatus.failedCount,
+                  },
+                )
+              : t(
+                  syncStatus.pendingCount === 1
+                    ? 'library.syncPendingOne'
+                    : 'library.syncPendingOther',
+                  { count: syncStatus.pendingCount },
+                )}
           </p>
           {#if syncStatus.lastError}
-            <p class="mt-1 truncate text-xs opacity-80">Last error: {syncStatus.lastError}</p>
+            <p class="mt-1 truncate text-xs opacity-80">
+              {t('library.lastError', { error: syncStatus.lastError })}
+            </p>
           {/if}
         </div>
         <button
-          class="btn btn-sm preset-tonal-warning h-10 shrink-0"
+          class="btn btn-sm btn-multiline preset-tonal-warning min-h-11 shrink-0"
           type="button"
           onclick={() => void syncProgress()}
           disabled={syncing || offline}
         >
-          {syncing ? 'Retrying...' : 'Retry sync'}
+          {syncing ? t('library.retrying') : t('library.retrySync')}
         </button>
       </div>
     {/if}
@@ -2200,7 +2389,7 @@
         >
           <path fill="currentColor" d="M12 4V2a10 10 0 0 0-7.07 17.07l1.42-1.42A8 8 0 1 1 12 4Z" />
         </svg>
-        <p class="text-sm">Opening your saved library...</p>
+        <p class="text-sm">{t('library.openingSavedLibrary')}</p>
       </div>
     {:else if displayableBooks.length === 0}
       <div
@@ -2215,14 +2404,14 @@
             d="M18 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm-6 16a4 4 0 1 1 0-8 4 4 0 0 1 0 8z"
           />
         </svg>
-        <p>No EPUB books found.</p>
+        <p>{t('library.noEpubBooks')}</p>
         <button
           class="btn preset-tonal-surface mt-2 h-11"
           type="button"
           onclick={() => void refresh()}
           disabled={refreshing || offline}
         >
-          {refreshing ? 'Refreshing…' : 'Refresh library'}
+          {refreshing ? t('library.refreshingButton') : t('library.refreshLibraryButton')}
         </button>
       </div>
     {:else if visibleBooks.length === 0}
@@ -2238,10 +2427,10 @@
             d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14Z"
           />
         </svg>
-        <p>No books match your search.</p>
+        <p>{t('library.noBooksMatch')}</p>
         {#if libraryFiltersActive}
           <button class="btn preset-tonal-surface mt-2 h-11" type="button" onclick={clearFilters}>
-            Clear search and filters
+            {t('library.clearSearchAndFilters')}
           </button>
         {/if}
       </div>
@@ -2252,7 +2441,7 @@
         class="relative mt-8"
         style={`height: ${resultsContainerHeight(virtualWindow.totalHeight, viewMode)}px; contain: layout style;`}
         tabindex="-1"
-        aria-label="Books"
+        aria-label={t('library.booksSectionAriaLabel')}
         onfocusin={handleResultsFocusIn}
         onfocusout={handleResultsFocusOut}
       >
@@ -2260,13 +2449,14 @@
           {@const rowStart = rowIndex * gridColumns}
           {@const rowEnd = Math.min(visibleBooks.length, rowStart + gridColumns)}
           <div
-            class="absolute inset-x-0 grid gap-x-4"
+            class="absolute inset-x-0 grid items-start gap-x-4"
             style={`height: ${rowHeight}px; top: ${rowIndex * rowHeight}px; grid-template-columns: repeat(${gridColumns}, minmax(0, 1fr)); contain: size layout style;`}
           >
             {#each visibleBooks.slice(rowStart, rowEnd) as book, bookOffset (book.id)}
               {@const bookIndex = rowStart + bookOffset}
               <article
-                class="relative text-left"
+                use:observeBookCard
+                class="relative min-w-0 text-left"
                 data-book-id={book.id}
                 data-book-index={bookIndex}
                 oncontextmenu={(event) => {
@@ -2275,9 +2465,9 @@
                 }}
               >
                 {#if viewMode === 'list'}
-                  <div class="group relative">
+                  <div class="library-list-card group relative">
                     <div
-                      class="preset-tonal-surface relative flex min-h-24 items-center gap-4 rounded-lg p-3 pr-16 text-left shadow-md transition-shadow duration-300 group-hover:shadow-xl"
+                      class="library-list-card-inner preset-tonal-surface relative flex min-h-24 items-center gap-4 rounded-lg p-3 pr-16 text-left shadow-md transition-shadow duration-300 group-hover:shadow-xl"
                     >
                       <div class="relative h-20 w-14 shrink-0 overflow-hidden rounded-md">
                         {#if covers.get(book.seriesId)}
@@ -2289,117 +2479,33 @@
                             alt=""
                           />
                         {/if}
-                        {#if book.downloadPath && book.remoteAvailable !== false}
-                          <span
-                            aria-hidden="true"
-                            class="badge-icon preset-filled-primary-600-400 absolute left-1 top-1 h-6 w-6 p-0"
-                          >
-                            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
-                              <path
-                                fill="currentColor"
-                                d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z"
-                              />
-                            </svg>
-                          </span>
-                        {/if}
-                        {#if book.remoteAvailable === false && book.downloadPath}
-                          <span
-                            class="badge-icon preset-filled-warning-500 absolute left-1 top-1 h-6 w-6 p-0"
-                          >
-                            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
-                              <path
-                                fill="currentColor"
-                                d="M12 2 1 21h22L12 2Zm0 4.2L19.5 19h-15L12 6.2ZM11 10v4h2v-4h-2Zm0 5v2h2v-2h-2Z"
-                              />
-                            </svg>
-                            <span class="sr-only">Removed from server</span>
-                          </span>
-                        {/if}
+                        {@render coverBadges(book, 'absolute left-1 top-1 h-6 w-6 p-0')}
                       </div>
-                      <div class="min-w-0 flex-1">
+                      <div class="library-list-card-body min-w-0 flex-1">
                         <h2
-                          class="line-clamp-2 font-serif text-base leading-snug text-surface-950-50"
+                          class="line-clamp-2 break-words font-serif text-base leading-snug text-surface-950-50"
                         >
                           {book.title}
                         </h2>
                         <p class="mt-1 truncate text-sm text-surface-700-300">
-                          {book.author ?? 'Unknown author'}
+                          {book.author ?? t('library.unknownAuthor')}
                         </p>
                         {#if book.series}
                           <p class="mt-1 truncate text-xs text-surface-700-300">{book.series}</p>
                         {/if}
                         {#if downloadingBookId === book.id}
-                          <div
-                            class="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-300-700"
-                            role="progressbar"
-                            aria-label={downloadProgressLabel(book)}
-                            aria-valuemin="0"
-                            aria-valuemax="100"
-                            aria-valuenow={downloadPercent ?? undefined}
-                            aria-valuetext={downloadProgressValueText(downloadPercent)}
-                          >
-                            <div
-                              class="h-full preset-filled-primary-600-400"
-                              class:animate-pulse={downloadPercent === null}
-                              style:width={`${downloadPercent ?? 35}%`}
-                            ></div>
-                          </div>
+                          {@render downloadProgressBar(
+                            book,
+                            'mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-300-700',
+                          )}
                         {/if}
-                        {#if progressOf(book) > 0}
-                          <div
-                            class="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-300-700"
-                            role="progressbar"
-                            aria-label={`Reading progress for ${book.title}`}
-                            aria-valuemin="0"
-                            aria-valuemax="100"
-                            aria-valuenow={Math.round(progressOf(book))}
-                            aria-valuetext={`${Math.round(progressOf(book))}% complete`}
-                          >
-                            <div
-                              class="h-full preset-filled-primary-600-400"
-                              style:width={`${progressOf(book)}%`}
-                            ></div>
-                          </div>
-                        {/if}
+                        {@render readingProgressBar(
+                          book,
+                          'mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-300-700',
+                        )}
                       </div>
                     </div>
-                    <button
-                      class="absolute inset-0 z-0 rounded-lg text-left"
-                      type="button"
-                      data-book-open
-                      onclick={() => void open(book)}
-                      onkeydown={(event) => void continueTabbing(event, bookIndex, 'open')}
-                      aria-label={openBookLabel(book, {
-                        includeProgress: false,
-                        downloadingBookId,
-                        downloadPercent,
-                      })}
-                      disabled={downloadingBookId === book.id}
-                    >
-                      <span class="sr-only">
-                        {openBookLabel(book, {
-                          includeProgress: false,
-                          downloadingBookId,
-                          downloadPercent,
-                        })}
-                      </span>
-                    </button>
-                    <button
-                      class="btn btn-sm preset-tonal-tertiary absolute right-3 top-3 z-10 h-11 w-11 !p-0 shadow-md"
-                      type="button"
-                      data-book-actions
-                      onclick={() => openMenu(book)}
-                      onkeydown={(event) => void continueTabbing(event, bookIndex, 'actions')}
-                      aria-label={bookActionsLabel(book, { downloadingBookId, downloadPercent })}
-                      title="More actions"
-                    >
-                      <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
-                        <path
-                          fill="currentColor"
-                          d="M12 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm0 6a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm0 6a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"
-                        />
-                      </svg>
-                    </button>
+                    {@render cardButtons(book, bookIndex, false)}
                   </div>
                 {:else}
                   <div class="group relative">
@@ -2415,32 +2521,7 @@
                           alt=""
                         />
                       {/if}
-                      {#if book.downloadPath && book.remoteAvailable !== false}
-                        <span
-                          aria-hidden="true"
-                          class="badge-icon preset-filled-primary-600-400 absolute left-2 top-2 h-7 w-7 p-0 shadow-md"
-                        >
-                          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
-                            <path
-                              fill="currentColor"
-                              d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z"
-                            />
-                          </svg>
-                        </span>
-                      {/if}
-                      {#if book.remoteAvailable === false && book.downloadPath}
-                        <span
-                          class="badge-icon preset-filled-warning-500 absolute left-2 top-2 h-7 w-7 p-0 shadow-md"
-                        >
-                          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
-                            <path
-                              fill="currentColor"
-                              d="M12 2 1 21h22L12 2Zm0 4.2L19.5 19h-15L12 6.2ZM11 10v4h2v-4h-2Zm0 5v2h2v-2h-2Z"
-                            />
-                          </svg>
-                          <span class="sr-only">Removed from server</span>
-                        </span>
-                      {/if}
+                      {@render coverBadges(book, 'absolute left-2 top-2 h-7 w-7 p-0 shadow-md')}
                       {#if downloadingBookId === book.id}
                         <span
                           class="badge-icon preset-filled-primary-600-400 absolute left-2 top-2 h-7 w-7 p-0 shadow-md"
@@ -2459,52 +2540,12 @@
                           </svg>
                         </span>
                       {/if}
-                      {#if progressOf(book) > 0}
-                        <div
-                          class="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-2"
-                          role="progressbar"
-                          aria-label={`Reading progress for ${book.title}`}
-                          aria-valuemin="0"
-                          aria-valuemax="100"
-                          aria-valuenow={Math.round(progressOf(book))}
-                          aria-valuetext={`${Math.round(progressOf(book))}% complete`}
-                        >
-                          <div
-                            class="h-full preset-filled-primary-600-400"
-                            style:width={`${progressOf(book)}%`}
-                          ></div>
-                        </div>
-                      {/if}
+                      {@render readingProgressBar(
+                        book,
+                        'pointer-events-none absolute inset-x-0 bottom-0 z-10 h-2',
+                      )}
                     </div>
-                    <button
-                      class="absolute inset-0 z-0 rounded-lg text-left"
-                      type="button"
-                      data-book-open
-                      onclick={() => void open(book)}
-                      onkeydown={(event) => void continueTabbing(event, bookIndex, 'open')}
-                      aria-label={openBookLabel(book, { downloadingBookId, downloadPercent })}
-                      disabled={downloadingBookId === book.id}
-                    >
-                      <span class="sr-only">
-                        {openBookLabel(book, { downloadingBookId, downloadPercent })}
-                      </span>
-                    </button>
-                    <button
-                      class="btn btn-sm preset-tonal-tertiary absolute right-3 top-3 z-10 h-11 w-11 !p-0 shadow-md"
-                      type="button"
-                      data-book-actions
-                      onclick={() => openMenu(book)}
-                      onkeydown={(event) => void continueTabbing(event, bookIndex, 'actions')}
-                      aria-label={bookActionsLabel(book, { downloadingBookId, downloadPercent })}
-                      title="More actions"
-                    >
-                      <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
-                        <path
-                          fill="currentColor"
-                          d="M12 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm0 6a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm0 6a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"
-                        />
-                      </svg>
-                    </button>
+                    {@render cardButtons(book, bookIndex, true)}
                     <div class="mt-3">
                       <h2
                         class="line-clamp-2 font-serif text-base leading-snug text-surface-950-50"
@@ -2512,7 +2553,7 @@
                         {book.title}
                       </h2>
                       <p class="mt-1 truncate text-sm text-surface-700-300">
-                        {book.author ?? 'Unknown author'}
+                        {book.author ?? t('library.unknownAuthor')}
                       </p>
                     </div>
                   </div>
@@ -2526,42 +2567,149 @@
   </main>
 {/if}
 
-{#if actionMenuBook}
-  <div
-    class="fixed inset-0 z-40 grid place-items-center bg-black/45 p-4"
-    role="presentation"
-    transition:fade
-    onclick={(event) => event.target === event.currentTarget && closeMenu()}
-  >
-    <div
-      bind:this={actionMenuDialog}
-      class="card preset-filled-surface-50-950 w-full max-w-md overflow-hidden p-4 shadow-2xl"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="book-actions-title"
-      aria-describedby={actionMenuBook.remoteAvailable === false
-        ? 'book-actions-removed-warning'
-        : undefined}
-      tabindex="-1"
-      onkeydown={(event) => trapModalKeydown(event, actionMenuDialog!, closeMenu)}
-      transition:fly={{ y: 16, duration: 150 }}
-    >
-      <div class="flex items-start justify-between gap-4">
-        <div class="min-w-0">
-          <p class="text-xs uppercase tracking-wider text-surface-700-300">Book actions</p>
-          <h2 id="book-actions-title" class="mt-1 truncate font-serif text-2xl text-surface-950-50">
-            {actionMenuBook.title}
-          </h2>
-          <p class="truncate text-sm text-surface-700-300">
-            {actionMenuBook.author ?? 'Unknown author'}
-          </p>
-        </div>
+<ModalDialog
+  open={Boolean(actionMenuBook)}
+  labelledBy="book-actions-title"
+  describedBy={actionMenuBook?.remoteAvailable === false
+    ? 'book-actions-removed-warning'
+    : undefined}
+  maxWidthClass="max-w-md"
+  panelClass="p-4"
+  backdropClass="z-40 bg-black/45"
+  onClose={closeMenu}
+  onAfterClose={ensureLibraryFocusAfterMenuClose}
+>
+  {#if actionMenuBook}
+    <div class="flex items-start justify-between gap-3">
+      <div class="min-w-0 flex-1">
+        <p class="text-xs uppercase tracking-wider text-surface-700-300">
+          {t('bookActions.eyebrow')}
+        </p>
+        <h2
+          id="book-actions-title"
+          class="mt-1 line-clamp-2 break-words font-serif text-2xl text-surface-950-50"
+        >
+          {actionMenuBook.title}
+        </h2>
+        <p class="truncate text-sm text-surface-700-300">
+          {actionMenuBook.author ?? t('library.unknownAuthor')}
+        </p>
+      </div>
+      <button
+        class="btn btn-sm h-11 w-11 shrink-0 !p-0"
+        type="button"
+        onclick={closeMenu}
+        aria-label={t('bookActions.closeAriaLabel')}
+        title={t('common.close')}
+      >
+        <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+          <path
+            fill="currentColor"
+            d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+          />
+        </svg>
+      </button>
+    </div>
+
+    {#if actionMenuBook.remoteAvailable === false}
+      <div
+        id="book-actions-removed-warning"
+        class="mt-4 flex items-start gap-2.5 rounded-xl border border-warning-600-400 bg-warning-500/15 p-3 text-sm text-surface-950-50"
+      >
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 24 24"
+          class="mt-0.5 h-5 w-5 shrink-0 text-warning-800-200"
+        >
+          <path
+            fill="currentColor"
+            d="M12 2 1 21h22L12 2Zm0 4.2L19.5 19h-15L12 6.2ZM11 10v4h2v-4h-2Zm0 5v2h2v-2h-2Z"
+          />
+        </svg>
+        <p class="min-w-0 break-words">
+          {t('bookActions.removedWarning')}
+        </p>
+      </div>
+    {/if}
+
+    <div class="mt-4 grid gap-2">
+      <button
+        class="btn btn-multiline min-h-11 preset-filled-primary-700-300 justify-start text-left"
+        type="button"
+        onclick={() => {
+          const book = actionMenuBook;
+          closeMenu();
+          if (book) void open(book);
+        }}
+      >
+        <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+          <path fill="currentColor" d="M8 5v14l11-7z" />
+        </svg>
+        <span>
+          {actionMenuBook.downloadPath
+            ? t('bookActions.openBook')
+            : t('bookActions.downloadAndOpen')}
+        </span>
+      </button>
+      {#if !actionMenuBook.downloadPath}
         <button
-          class="btn btn-sm h-11 w-11 !p-0"
+          class="btn btn-multiline min-h-11 preset-tonal-surface justify-start text-left"
           type="button"
-          onclick={closeMenu}
-          aria-label="Close book actions"
-          title="Close"
+          disabled={Boolean(downloadingBookId) ||
+            offline ||
+            actionMenuBook.remoteAvailable === false}
+          onclick={() => {
+            const book = actionMenuBook;
+            closeMenu();
+            if (book) void download(book);
+          }}
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+            <path fill="currentColor" d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z" />
+          </svg>
+          <span>{t('bookActions.downloadForOffline')}</span>
+        </button>
+      {/if}
+      <button
+        class="btn btn-multiline min-h-11 preset-tonal-primary justify-start text-left"
+        type="button"
+        onclick={() => {
+          const book = actionMenuBook;
+          closeMenu();
+          if (book) void syncFurthest(book);
+        }}
+      >
+        <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+          <path fill="currentColor" d="M12 4V2a10 10 0 0 0-7.07 17.07l1.42-1.42A8 8 0 1 1 12 4Z" />
+        </svg>
+        <span>{t('bookActions.syncFurthestRead')}</span>
+      </button>
+      <button
+        class="btn btn-multiline min-h-11 preset-tonal-tertiary justify-start text-left"
+        type="button"
+        onclick={() => {
+          const book = actionMenuBook;
+          closeMenu();
+          if (book) void markDone(book);
+        }}
+      >
+        <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+          <path fill="currentColor" d="M9 16.17 4.83 12l-1.42 1.41L9 19l12-12-1.41-1.41z" />
+        </svg>
+        <span>{t('bookActions.markAsRead')}</span>
+      </button>
+      {#if actionMenuBook.downloadPath}
+        <button
+          class="btn btn-multiline min-h-11 preset-outlined-error-500 justify-start text-left"
+          type="button"
+          aria-describedby={actionMenuBook.remoteAvailable === false
+            ? 'book-actions-removed-warning'
+            : undefined}
+          onclick={() => {
+            const book = actionMenuBook;
+            closeMenu();
+            if (book) void remove(book);
+          }}
         >
           <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
             <path
@@ -2569,205 +2717,92 @@
               d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
             />
           </svg>
+          <span>{t('bookActions.removeDownload')}</span>
         </button>
-      </div>
-
-      {#if actionMenuBook.remoteAvailable === false}
-        <div
-          id="book-actions-removed-warning"
-          class="mt-4 flex items-start gap-2.5 rounded-xl border border-warning-600-400 bg-warning-500/15 p-3 text-sm text-surface-950-50"
-        >
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 24 24"
-            class="mt-0.5 h-5 w-5 shrink-0 text-warning-800-200"
-          >
-            <path
-              fill="currentColor"
-              d="M12 2 1 21h22L12 2Zm0 4.2L19.5 19h-15L12 6.2ZM11 10v4h2v-4h-2Zm0 5v2h2v-2h-2Z"
-            />
-          </svg>
-          <p>
-            Removed from server. Removing this download deletes your saved copy, and it cannot be
-            downloaded again from Kavita.
-          </p>
-        </div>
       {/if}
-
-      <div class="mt-4 grid gap-2">
-        <button
-          class="btn preset-filled-primary-700-300 justify-start"
-          type="button"
-          onclick={() => {
-            const book = actionMenuBook;
-            closeMenu();
-            if (book) void open(book);
-          }}
-        >
-          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
-            <path fill="currentColor" d="M8 5v14l11-7z" />
-          </svg>
-          <span>{actionMenuBook.downloadPath ? 'Open book' : 'Download and open'}</span>
-        </button>
-        {#if !actionMenuBook.downloadPath}
-          <button
-            class="btn preset-tonal-surface justify-start"
-            type="button"
-            disabled={Boolean(downloadingBookId) ||
-              offline ||
-              actionMenuBook.remoteAvailable === false}
-            onclick={() => {
-              const book = actionMenuBook;
-              closeMenu();
-              if (book) void download(book);
-            }}
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
-              <path fill="currentColor" d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z" />
-            </svg>
-            <span>Download for offline</span>
-          </button>
-        {/if}
-        <button
-          class="btn preset-tonal-primary justify-start"
-          type="button"
-          onclick={() => {
-            const book = actionMenuBook;
-            closeMenu();
-            if (book) void syncFurthest(book);
-          }}
-        >
-          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
-            <path
-              fill="currentColor"
-              d="M12 4V2a10 10 0 0 0-7.07 17.07l1.42-1.42A8 8 0 1 1 12 4Z"
-            />
-          </svg>
-          <span>Sync furthest read</span>
-        </button>
-        <button
-          class="btn preset-tonal-tertiary justify-start"
-          type="button"
-          onclick={() => {
-            const book = actionMenuBook;
-            closeMenu();
-            if (book) void markDone(book);
-          }}
-        >
-          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
-            <path fill="currentColor" d="M9 16.17 4.83 12l-1.42 1.41L9 19l12-12-1.41-1.41z" />
-          </svg>
-          <span>Mark as read</span>
-        </button>
-        {#if actionMenuBook.downloadPath}
-          <button
-            class="btn preset-outlined-error-500 justify-start"
-            type="button"
-            aria-describedby={actionMenuBook.remoteAvailable === false
-              ? 'book-actions-removed-warning'
-              : undefined}
-            onclick={() => {
-              const book = actionMenuBook;
-              closeMenu();
-              if (book) void remove(book);
-            }}
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
-              <path
-                fill="currentColor"
-                d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
-              />
-            </svg>
-            <span>Remove download</span>
-          </button>
-        {/if}
-      </div>
     </div>
-  </div>
-{/if}
+  {/if}
+</ModalDialog>
 
-{#if conflict}
-  <div
-    class="fixed inset-0 z-40 grid place-items-center bg-black/55 p-5"
-    role="presentation"
-    transition:fade
-    onclick={(event) => event.target === event.currentTarget && closeConflict()}
-  >
-    <div
-      bind:this={conflictDialog}
-      class="card preset-filled-surface-50-950 w-full max-w-sm p-6"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="sync-conflict-title"
-      tabindex="-1"
-      onkeydown={(event) => trapModalKeydown(event, conflictDialog!, closeConflict)}
-      transition:fly={{ y: 16, duration: 150 }}
-    >
-      <h2 id="sync-conflict-title" class="font-serif text-2xl">Choose where to continue</h2>
-      <p class="mt-3 text-surface-600-400">
-        This device and Kavita have different reading positions for <strong>
-          {conflict.book.title}
-        </strong>.
-      </p>
-      <dl class="mt-4 grid gap-2 text-sm">
-        <div>
-          <dt class="font-medium">This device</dt>
-          <dd>
-            {Math.round(conflict.local.percentage * 100)}% ·
-            {new Date(conflict.local.localUpdatedAt).toLocaleString()}
-          </dd>
-        </div>
-        <div>
-          <dt class="font-medium">Kavita</dt>
-          <dd>
-            {#if conflict.book.pages > 0}
-              Page {conflict.remote.pageNum} of {conflict.book.pages}
-            {:else}
-              Page {conflict.remote.pageNum}
-            {/if}
-            {#if conflict.remote.lastModifiedUtc}
-              · {new Date(conflict.remote.lastModifiedUtc).toLocaleString()}
-            {/if}
-          </dd>
-        </div>
-      </dl>
-      <div class="mt-6 grid gap-3">
-        {#if conflictError}
-          <p class="text-sm text-error-700-300" role="alert">{conflictError}</p>
-        {/if}
-        <button
-          class="btn preset-filled-primary-700-300"
-          type="button"
-          disabled={acceptingRemoteProgress}
-          onclick={() => {
-            reading = {
-              book: conflict!.book,
-              url: conflict!.url,
-              cfi: conflict!.local.cfi || null,
-              xpath: conflict!.local.xpath,
-              percentage: conflict!.local.percentage,
-            };
-            closeConflict();
-            void syncProgress(false);
-          }}
-        >
-          Continue from this device
-        </button>
-        <button
-          class="btn preset-tonal-primary"
-          type="button"
-          disabled={acceptingRemoteProgress}
-          onclick={() => void continueFromKavita()}
-        >
-          {acceptingRemoteProgress ? 'Saving choice…' : 'Continue from Kavita'}
-        </button>
-        <button class="btn preset-tonal-surface" type="button" onclick={closeConflict}>
-          Cancel
-        </button>
+<ModalDialog
+  open={Boolean(conflict)}
+  labelledBy="sync-conflict-title"
+  maxWidthClass="max-w-sm"
+  panelClass="p-4 sm:p-6"
+  backdropClass="z-40 bg-black/55"
+  onClose={closeConflict}
+>
+  {#if conflict}
+    <h2 id="sync-conflict-title" class="break-words font-serif text-2xl">
+      {t('conflict.title')}
+    </h2>
+    <p class="mt-3 break-words text-surface-600-400">
+      {t('conflict.descriptionPrefix')}<strong class="break-words">{conflict.book.title}</strong>{t(
+        'conflict.descriptionSuffix',
+      )}
+    </p>
+    <dl class="mt-4 grid gap-2 text-sm">
+      <div>
+        <dt class="font-medium">{t('conflict.thisDevice')}</dt>
+        <dd class="break-words">
+          {Math.round(conflict.local.percentage * 100)}% ·
+          {new Date(conflict.local.localUpdatedAt).toLocaleString()}
+        </dd>
       </div>
+      <div>
+        <dt class="font-medium">{t('conflict.kavita')}</dt>
+        <dd class="break-words">
+          {#if conflict.book.pages > 0}
+            {t('conflict.pageOf', { page: conflict.remote.pageNum, total: conflict.book.pages })}
+          {:else}
+            {t('conflict.page', { page: conflict.remote.pageNum })}
+          {/if}
+          {#if conflict.remote.lastModifiedUtc}
+            · {new Date(conflict.remote.lastModifiedUtc).toLocaleString()}
+          {/if}
+        </dd>
+      </div>
+    </dl>
+    <div class="mt-6 grid gap-3">
+      {#if conflictError}
+        <p class="break-words text-sm text-error-700-300" role="alert">{conflictError}</p>
+      {/if}
+      <button
+        class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
+        type="button"
+        disabled={acceptingRemoteProgress}
+        onclick={() => {
+          reading = {
+            book: conflict!.book,
+            url: conflict!.url,
+            cfi: conflict!.local.cfi || null,
+            xpath: conflict!.local.xpath,
+            percentage: conflict!.local.percentage,
+          };
+          closeConflict();
+          void syncProgress(false);
+        }}
+      >
+        {t('conflict.continueLocal')}
+      </button>
+      <button
+        class="btn btn-multiline min-h-11 preset-tonal-primary"
+        type="button"
+        disabled={acceptingRemoteProgress}
+        onclick={() => void continueFromKavita()}
+      >
+        {acceptingRemoteProgress ? t('conflict.savingChoice') : t('conflict.continueKavita')}
+      </button>
+      <button
+        class="btn btn-multiline min-h-11 preset-tonal-surface"
+        type="button"
+        onclick={closeConflict}
+      >
+        {t('common.cancel')}
+      </button>
     </div>
-  </div>
-{/if}
+  {/if}
+</ModalDialog>
 
 {#if settingsVisible}
   <DialogShell
@@ -2777,12 +2812,14 @@
   >
     {#snippet header()}
       <div class="flex items-center justify-between gap-3">
-        <h2 id="library-settings-title" class="font-serif text-3xl">Settings</h2>
+        <h2 id="library-settings-title" class="min-w-0 break-words font-serif text-2xl sm:text-3xl">
+          {t('settings.title')}
+        </h2>
         <button
           class="btn btn-sm preset-tonal-surface h-11 w-11 shrink-0 p-0"
           type="button"
           onclick={closeSettings}
-          aria-label="Close settings"
+          aria-label={t('settings.closeAriaLabel')}
         >
           <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
             <path
@@ -2796,14 +2833,14 @@
 
     <section class="mt-3" aria-labelledby="library-settings-appearance-title">
       <h3 id="library-settings-appearance-title" class="text-lg font-medium">
-        Application appearance
+        {t('settings.appearanceTitle')}
       </h3>
       <p class="mt-1 text-sm text-surface-700-300">
-        Choose the colors and theme that make reading comfortable. Changes apply immediately.
+        {t('settings.appearanceDescription')}
       </p>
-      <div class="mt-3 grid grid-cols-2 gap-2">
+      <div class="mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,6.5rem),1fr))] gap-2">
         <button
-          class="btn {pendingMode === 'light'
+          class="btn btn-multiline min-h-11 {pendingMode === 'light'
             ? 'preset-filled-primary-700-300'
             : 'preset-tonal-surface'}"
           type="button"
@@ -2816,10 +2853,10 @@
               d="M6.76 4.84l-1.8-1.79-1.41 1.41 1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91l-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zm-3.21 13.7l1.79 1.8 1.41-1.41-1.8-1.79-1.4 1.4zM20 10.5v2h3v-2h-3zm-8-5c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm-1 16.95h2V19.5h-2v2.95zm-7.45-3.91l1.41 1.41 1.79-1.8-1.41-1.41-1.79 1.8z"
             />
           </svg>
-          Light
+          {t('common.light')}
         </button>
         <button
-          class="btn {pendingMode === 'dark'
+          class="btn btn-multiline min-h-11 {pendingMode === 'dark'
             ? 'preset-filled-primary-700-300'
             : 'preset-tonal-surface'}"
           type="button"
@@ -2832,12 +2869,14 @@
               d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.39 5.39 0 0 1-4.4 2.26 5.4 5.4 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z"
             />
           </svg>
-          Dark
+          {t('common.dark')}
         </button>
       </div>
 
-      <p class="mt-6 text-xs uppercase tracking-wider text-surface-700-300">Theme palette</p>
-      <div class="mt-3 flex flex-wrap gap-2" role="group" aria-label="Theme palette">
+      <p class="mt-6 text-xs uppercase tracking-wider text-surface-700-300">
+        {t('settings.themePalette')}
+      </p>
+      <div class="mt-3 flex flex-wrap gap-2" role="group" aria-label={t('settings.themePalette')}>
         {#each skeletonThemes as option (option)}
           {@const swatch = themeSwatches[option]}
           <button
@@ -2847,7 +2886,7 @@
               : 'preset-tonal-surface'}"
             type="button"
             aria-pressed={pendingTheme === option}
-            aria-label={`Use ${option} theme`}
+            aria-label={t('settings.useThemeAriaLabel', { theme: option })}
             title={option}
             onclick={() => void updateTheme(option)}
           >
@@ -2872,21 +2911,46 @@
         </div>
       {/if}
 
-      <p class="mt-6 text-xs uppercase tracking-wider text-surface-700-300">Sync</p>
+      <div class="mt-6">
+        <label class="label" for="library-settings-language">
+          <span class="text-xs uppercase tracking-wider text-surface-700-300">
+            {t('settings.languageTitle')}
+          </span>
+          <p class="mt-1 text-sm text-surface-700-300">
+            {t('settings.languageDescription')}
+          </p>
+          <select
+            id="library-settings-language"
+            class="select preset-tonal-surface mt-2"
+            value={getLocalePreference()}
+            onchange={(event) => void updateLocale(event)}
+          >
+            <option value="system">{t('settings.languageSystemDefault')}</option>
+            {#each SUPPORTED_LOCALES as option (option.code)}
+              <option value={option.code}>{option.nativeName}</option>
+            {/each}
+          </select>
+        </label>
+      </div>
+
+      <p class="mt-6 text-xs uppercase tracking-wider text-surface-700-300">
+        {t('settings.syncSectionTitle')}
+      </p>
       <p class="mt-1 text-sm text-surface-700-300">
-        Turnleaf always saves your latest position on this device. Auto-sync furthest read also lets
-        a newer local position replace an older Kavita position when progress is uploaded.
+        {t('settings.syncDescription')}
       </p>
       <div
-        class="mt-2 flex min-h-12 items-center justify-between gap-4 rounded-xl preset-tonal-surface px-3 py-3"
+        class="mt-2 flex min-h-12 flex-wrap items-center justify-between gap-4 rounded-xl preset-tonal-surface px-3 py-3"
       >
-        <span class="min-w-0 flex-1 font-medium text-surface-950-50">Auto-sync furthest read</span>
+        <span class="min-w-0 flex-1 font-medium text-surface-950-50">
+          {t('settings.autoSyncFurthest')}
+        </span>
         <button
           class="switch-button"
           type="button"
           role="switch"
           aria-checked={pendingAutoSync}
-          aria-label="Auto-sync furthest read"
+          aria-label={t('settings.autoSyncFurthest')}
           onclick={() => void updateAutoSync(!pendingAutoSync)}
         >
           <span
@@ -2902,22 +2966,24 @@
     </section>
 
     <section class="mt-7" aria-labelledby="library-settings-connection-title">
-      <h3 id="library-settings-connection-title" class="text-lg font-medium">Connection</h3>
+      <h3 id="library-settings-connection-title" class="text-lg font-medium">
+        {t('settings.connectionTitle')}
+      </h3>
       <p class="mt-1 text-sm text-surface-700-300">
-        Update the server address or replace the key used to access this library.
+        {t('settings.connectionDescription')}
       </p>
       <dl class="mt-3 space-y-2 text-sm">
-        <div class="flex items-center justify-between gap-3">
-          <dt class="text-surface-700-300">Server</dt>
-          <dd class="truncate text-right">{server.displayName}</dd>
+        <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+          <dt class="text-surface-700-300">{t('settings.serverLabel')}</dt>
+          <dd class="break-url sm:text-right">{server.displayName}</dd>
         </div>
-        <div class="flex items-center justify-between gap-3">
-          <dt class="text-surface-700-300">Address</dt>
-          <dd class="truncate text-right">{server.baseUrl}</dd>
+        <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+          <dt class="text-surface-700-300">{t('settings.addressLabel')}</dt>
+          <dd class="break-url sm:text-right">{server.baseUrl}</dd>
         </div>
       </dl>
       <button
-        class="btn preset-tonal-surface mt-3"
+        class="btn btn-multiline min-h-11 preset-tonal-surface mt-3"
         type="button"
         disabled={Boolean(downloadingBookId) ||
           cleanupInProgress ||
@@ -2925,93 +2991,96 @@
           deletingServer}
         onclick={onChangeServerAddress}
       >
-        Change server address
+        {t('settings.changeServerAddress')}
       </button>
       {#if insecureServer()}
         <div class="alert preset-tonal-warning mt-4" role="alert">
-          Plain HTTP is enabled. Anyone on this network may be able to observe your reading traffic
-          and Kavita auth key. HTTPS is strongly recommended.
+          {t('settings.plainHttpWarning')}
         </div>
       {/if}
 
       <form class="mt-4 grid gap-3" onsubmit={updateApiKey}>
         <div class="label">
-          <label for="replacement-api-key" class="label-text">Replace API key</label>
-          <div class="flex flex-wrap gap-2">
+          <label for="replacement-api-key" class="label-text">{t('settings.replaceApiKey')}</label>
+          <div class="responsive-input-row">
             <input
               id="replacement-api-key"
-              class="input min-w-0 flex-1 max-w-96"
+              class="input min-w-0 flex-1"
               type={showReplacementKey ? 'text' : 'password'}
               spellcheck="false"
               autocomplete="off"
               bind:value={replacementApiKey}
-              placeholder="Enter a new Kavita key"
+              placeholder={t('settings.replaceApiKeyPlaceholder')}
               aria-invalid={settingsError ? true : undefined}
               aria-describedby={settingsError ? 'settings-key-error' : undefined}
               required
             />
             <button
-              class="btn preset-tonal-surface"
+              class="btn btn-multiline min-h-11 preset-tonal-surface"
               type="button"
               onclick={() => (showReplacementKey = !showReplacementKey)}
             >
-              {showReplacementKey ? 'Hide key' : 'Show key'}
+              {showReplacementKey ? t('onboarding.hideKey') : t('onboarding.showKey')}
             </button>
             <button
-              class="btn preset-filled-primary-700-300 shrink-0"
+              class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
               type="submit"
               disabled={replacingApiKey}
             >
-              {replacingApiKey ? 'Testing...' : 'Save'}
+              {replacingApiKey ? t('settings.testing') : t('common.save')}
             </button>
           </div>
           <span class="label-text text-xs text-surface-700-300">
-            The new key is tested before it is saved.
+            {t('settings.newKeyHelp')}
           </span>
         </div>
         <div
           id="settings-key-error"
           role="alert"
+          class="break-words"
           class:alert={settingsError}
           class:preset-tonal-error={settingsError}
         >
           {settingsError}
         </div>
         <button
-          class="btn preset-tonal-error"
+          class="btn btn-multiline min-h-11 preset-tonal-error"
           type="button"
           onclick={() => (confirmDeleteServer = true)}
           disabled={deletingServer}
         >
-          Delete server
+          {t('settings.deleteServer')}
         </button>
       </form>
     </section>
 
     <section class="mt-7" aria-labelledby="library-settings-storage-title">
       <h3 id="library-settings-storage-title" class="text-lg font-medium">
-        Storage and maintenance
+        {t('settings.storageTitle')}
       </h3>
       <p class="mt-1 text-sm text-surface-700-300">
-        Downloads and reading progress stay on this device. Clearing covers is safe; removing
-        downloads deletes local EPUB files but does not change Kavita.
+        {t('settings.storageDescription')}
       </p>
       <div class="mt-3 grid gap-2">
-        <button class="btn preset-outlined-error-500" type="button" onclick={clearCache}>
-          Clear cover cache
+        <button
+          class="btn btn-multiline min-h-11 preset-outlined-error-500"
+          type="button"
+          onclick={clearCache}
+        >
+          {t('settings.clearCoverCache')}
         </button>
         <button
-          class="btn preset-tonal-error"
+          class="btn btn-multiline min-h-11 preset-tonal-error"
           type="button"
           disabled={Boolean(downloadingBookId) || !books.some((book) => book.downloadPath)}
           onclick={removeAllDownloads}
         >
-          Remove all downloaded books
+          {t('settings.removeAllDownloads')}
         </button>
       </div>
       <dl class="mt-4 text-sm">
-        <div class="flex items-center justify-between gap-3">
-          <dt class="text-surface-700-300">Downloaded storage</dt>
+        <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <dt class="text-surface-700-300">{t('settings.downloadedStorage')}</dt>
           <dd class="tabular-nums">
             {(
               books.reduce((sum, book) => sum + (book.downloadPath ? (book.fileSize ?? 0) : 0), 0) /
@@ -3024,27 +3093,28 @@
     <DiagnosticsPanel kavitaVersion={server.kavitaVersion} />
     {#if confirmDeleteServer}
       <div class="mt-7 rounded-xl border border-error-500/35 p-4" transition:fade>
-        <p class="text-sm font-medium text-error-700-300">Delete this server?</p>
-        <p class="mt-2 text-sm text-surface-700-300">
-          This removes the server connection, downloaded books, cached covers, and local progress
-          from this device.
+        <p class="text-sm font-medium text-error-700-300">
+          {t('settings.deleteServerConfirmTitle')}
         </p>
-        <div class="mt-4 flex gap-2">
+        <p class="mt-2 text-sm text-surface-700-300">
+          {t('settings.deleteServerConfirmBody')}
+        </p>
+        <div class="mt-4 flex flex-wrap gap-2">
           <button
-            class="btn preset-outlined-error-500"
+            class="btn btn-multiline min-h-11 preset-outlined-error-500"
             type="button"
             onclick={() => void deleteServer()}
             disabled={deletingServer}
           >
-            {deletingServer ? 'Deleting...' : 'Delete now'}
+            {deletingServer ? t('settings.deleting') : t('settings.deleteNow')}
           </button>
           <button
-            class="btn preset-tonal-surface"
+            class="btn btn-multiline min-h-11 preset-tonal-surface"
             type="button"
             onclick={() => (confirmDeleteServer = false)}
             disabled={deletingServer}
           >
-            Cancel
+            {t('common.cancel')}
           </button>
         </div>
       </div>
@@ -3098,5 +3168,21 @@
 
   .switch-checked .switch-thumb {
     transform: translateX(1.2rem);
+  }
+
+  .library-list-card {
+    container-type: inline-size;
+  }
+
+  @container (max-width: 18rem) {
+    .library-list-card-inner {
+      flex-wrap: wrap;
+      align-items: flex-start;
+      padding-right: 0.75rem;
+    }
+
+    .library-list-card-body {
+      flex-basis: 100%;
+    }
   }
 </style>
