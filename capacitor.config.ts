@@ -15,6 +15,10 @@ const config: CapacitorConfig = {
     allowMixedContent: true,
   },
   plugins: {
+    CapacitorSQLite: {
+      androidIsEncryption: false,
+      iosIsEncryption: false,
+    },
     SystemBars: {
       insetsHandling: 'css',
       initialViewportFitValueHint: 'cover',
