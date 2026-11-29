@@ -1170,7 +1170,7 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
-  it('defers viewport resizes until initial display finishes and re-displays the active CFI', async () => {
+  it('ignores ResizeObserver before epub.js attaches its manager and resizes once started', async () => {
     const resizeCallbacks: ResizeObserverCallback[] = [];
     class TestResizeObserver {
       constructor(callback: ResizeObserverCallback) {
@@ -1185,16 +1185,12 @@ describe('ReaderSession', () => {
     mockRendition.started = new Promise<void>((resolve) => {
       resolveStarted = resolve;
     });
-    const chapterOne = {
-      start: {
-        href: 'first.xhtml',
-        index: 0,
-        cfi: 'epubcfi(/6/2!/4/2/1:0)',
-        displayed: { page: 1, total: 1 },
-      },
-      atEnd: false,
+    const expandable = mockRendition as typeof mockRendition & {
+      q?: object;
+      manager?: { rendered: boolean };
     };
-    mockRendition.currentLocation = () => chapterOne;
+    expandable.q = {};
+    delete expandable.manager;
 
     const session = new ReaderSession('book.epub');
     const opening = session.open(
@@ -1213,21 +1209,22 @@ describe('ReaderSession', () => {
     );
     expect(mockRendition.resize).not.toHaveBeenCalled();
 
+    expandable.manager = { rendered: true };
     resolveStarted();
     await opening;
     mockRendition.started = Promise.resolve();
 
-    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(
-      411,
-      914,
-      'epubcfi(/6/2!/4/2/1:0)',
+    resizeCallbacks[0]?.(
+      [{ contentRect: { width: 411, height: 914 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
     );
-    expect(mockRendition.display).toHaveBeenNthCalledWith(1, 'epubcfi(/6/2!/4/2/1:0)');
-    expect(mockRendition.display).toHaveBeenNthCalledWith(2, 'epubcfi(/6/2!/4/2/1:0)');
+    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(411, 914);
+    delete expandable.q;
+    delete expandable.manager;
     session.destroy();
   });
 
-  it('defers viewport resizes during next() until relocation settles on the destination chapter', async () => {
+  it('syncs rendition.location from liveLocation() when a viewport resize fires after next() before relocated settles', async () => {
     const resizeCallbacks: ResizeObserverCallback[] = [];
     class TestResizeObserver {
       constructor(callback: ResizeObserverCallback) {
@@ -1258,6 +1255,7 @@ describe('ReaderSession', () => {
     };
     let live = chapterOne;
     mockRendition.currentLocation = () => live;
+    mockRendition.location = chapterOne;
 
     const session = new ReaderSession('book.epub');
     await session.open(
@@ -1281,14 +1279,80 @@ describe('ReaderSession', () => {
       [{ contentRect: { width: 411, height: 890 } } as ResizeObserverEntry],
       {} as ResizeObserver,
     );
-    expect(mockRendition.resize).not.toHaveBeenCalled();
+    expect(mockRendition.location).toBe(chapterTwo);
+    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(411, 890);
+    session.destroy();
+  });
 
-    relocated(chapterTwo);
-    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(
-      411,
-      890,
-      'epubcfi(/6/4!/4/2/1:0)',
+  it('retries an in-flight next() turn when a viewport resize clears the pending view', async () => {
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
+    const chapterOne = {
+      start: {
+        href: 'first.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        displayed: { page: 1, total: 1 },
+      },
+      atEnd: false,
+    };
+    const chapterTwo = {
+      start: {
+        href: 'second.xhtml',
+        index: 1,
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        displayed: { page: 1, total: 1 },
+      },
+      atEnd: true,
+    };
+    let live: typeof chapterOne | Record<string, never> = chapterOne;
+    mockRendition.currentLocation = () => live;
+    mockRendition.location = chapterOne;
+
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      vi.fn(),
+      vi.fn(),
     );
+    const relocated = getRenditionListener('relocated');
+    relocated(chapterOne);
+
+    let resolveFirstNext!: () => void;
+    mockRendition.next
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveFirstNext = resolve;
+          }),
+      )
+      .mockImplementationOnce(async () => {
+        live = chapterTwo;
+      });
+
+    const turning = session.next();
+    resizeCallbacks[0]?.(
+      [{ contentRect: { width: 411, height: 890 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
+    live = {};
+    resolveFirstNext();
+
+    await expect(turning).resolves.toBe(true);
+    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(411, 890);
+    expect(mockRendition.next).toHaveBeenCalledTimes(2);
     session.destroy();
   });
 });
