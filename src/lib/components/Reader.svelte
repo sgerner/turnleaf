@@ -1,11 +1,15 @@
 <script lang="ts">
   import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
   import { App } from '@capacitor/app';
-  import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
+  import {
+    Capacitor,
+    SystemBars,
+    type PluginListenerHandle,
+    type SystemBarsStyle,
+  } from '@capacitor/core';
   import { tick, onDestroy, onMount } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import { fade, fly } from 'svelte/transition';
-  import { Animation, StatusBar } from '@capacitor/status-bar';
   import { getPreferences, setPreferences } from '../database/database';
   import { KeepAwake } from '../native/keep-awake';
   import { ReaderChrome } from '../native/reader-chrome';
@@ -188,10 +192,15 @@
   let syncingLatest = $state(false);
   let destroyed = false;
   let localNavigationDuringSession = false;
+  function systemBarsStyleForMode(mode: ReadingMode): SystemBarsStyle {
+    return (mode === 'dark' ? 'DARK' : 'LIGHT') as SystemBarsStyle;
+  }
+
   const nativeFeatures = Capacitor.isNativePlatform()
     ? createReaderNativeFeatures({
-        hideStatusBar: () => StatusBar.hide({ animation: Animation.None }),
-        showStatusBar: () => StatusBar.show({ animation: Animation.None }),
+        hideSystemBars: () => SystemBars.hide({ animation: 'NONE' }),
+        showSystemBars: () => SystemBars.show({ animation: 'NONE' }),
+        setSystemBarsStyle: (mode) => SystemBars.setStyle({ style: systemBarsStyleForMode(mode) }),
         setReaderChrome: (enabled) => ReaderChrome.setEnabled({ enabled }),
         setVolumeButtons: (enabled) => VolumeButtons.setEnabled({ enabled }),
         setKeepAwake: (enabled) => KeepAwake.setEnabled({ enabled }),
@@ -292,14 +301,18 @@
   async function enableNativeReaderChrome(): Promise<void> {
     if (!nativeFeatures) return;
     try {
-      await nativeFeatures.enable(appearance.keepAwake, androidReader && appearance.volumeButtons);
+      await nativeFeatures.enable(
+        appearance.keepAwake,
+        androidReader && appearance.volumeButtons,
+        appearance.mode,
+      );
     } catch {
       // Native reader chrome is optional; the reader itself should keep working.
     }
   }
 
   async function restoreNativeReaderChrome(): Promise<void> {
-    await nativeFeatures?.restore();
+    await nativeFeatures?.restore(defaultMode);
   }
 
   async function listenForReaderResume(): Promise<void> {
@@ -383,7 +396,7 @@
     const handle = resumeHandle;
     resumeHandle = null;
     void handle?.remove();
-    void nativeFeatures?.disable();
+    void nativeFeatures?.disable(defaultMode);
     session?.destroy();
   });
 
@@ -868,6 +881,9 @@
   function updateAppearance(patch: Partial<Appearance>): void {
     appearance = { ...appearance, ...patch };
     session?.applyAppearance(appearance);
+    if (patch.mode !== undefined) {
+      void nativeFeatures?.setSystemBarsStyle(appearance.mode);
+    }
     if (patch.keepAwake !== undefined) {
       void nativeFeatures?.setKeepAwake(patch.keepAwake);
     }

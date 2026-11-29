@@ -1,17 +1,25 @@
+export type NativeSystemBarMode = 'light' | 'dark';
+
 export interface ReaderNativeFeatureActions {
-  hideStatusBar: () => Promise<void>;
-  showStatusBar: () => Promise<void>;
+  hideSystemBars: () => Promise<void>;
+  showSystemBars: () => Promise<void>;
+  setSystemBarsStyle: (mode: NativeSystemBarMode) => Promise<void>;
   setReaderChrome: (enabled: boolean) => Promise<void>;
   setVolumeButtons: (enabled: boolean) => Promise<void>;
   setKeepAwake: (enabled: boolean) => Promise<void>;
 }
 
 export interface ReaderNativeFeatures {
-  enable: (keepAwake: boolean, volumeButtons?: boolean) => Promise<void>;
+  enable: (
+    keepAwake: boolean,
+    volumeButtons?: boolean,
+    mode?: NativeSystemBarMode,
+  ) => Promise<void>;
+  setSystemBarsStyle: (mode: NativeSystemBarMode) => Promise<void>;
   setKeepAwake: (enabled: boolean) => Promise<void>;
   setVolumeButtons: (enabled: boolean) => Promise<void>;
-  restore: () => Promise<void>;
-  disable: () => Promise<void>;
+  restore: (mode?: NativeSystemBarMode) => Promise<void>;
+  disable: (mode?: NativeSystemBarMode) => Promise<void>;
 }
 
 // Native controls belong to the app window, so an old reader's teardown must
@@ -41,17 +49,30 @@ export function createReaderNativeFeatures(
     }
   }
 
-  function enable(keepAwake: boolean, volumeButtons = false): Promise<void> {
+  function enable(
+    keepAwake: boolean,
+    volumeButtons = false,
+    mode: NativeSystemBarMode = 'light',
+  ): Promise<void> {
     return enqueue(async () => {
       if (!active) return;
 
-      await attempt(actions.hideStatusBar);
+      await attempt(() => actions.setSystemBarsStyle(mode));
+      if (!active) return;
+      await attempt(actions.hideSystemBars);
       if (!active) return;
       await attempt(() => actions.setReaderChrome(true));
       if (!active) return;
       await attempt(() => actions.setVolumeButtons(volumeButtons));
       if (!active) return;
       await attempt(() => actions.setKeepAwake(keepAwake));
+    });
+  }
+
+  function setSystemBarsStyle(mode: NativeSystemBarMode): Promise<void> {
+    return enqueue(async () => {
+      if (!active) return;
+      await attempt(() => actions.setSystemBarsStyle(mode));
     });
   }
 
@@ -69,20 +90,23 @@ export function createReaderNativeFeatures(
     });
   }
 
-  function restore(): Promise<void> {
+  function restore(mode?: NativeSystemBarMode): Promise<void> {
     return enqueue(async () => {
-      await attempt(actions.showStatusBar);
+      if (mode !== undefined) {
+        await attempt(() => actions.setSystemBarsStyle(mode));
+      }
+      await attempt(actions.showSystemBars);
       await attempt(() => actions.setReaderChrome(false));
       await attempt(() => actions.setVolumeButtons(false));
       await attempt(() => actions.setKeepAwake(false));
     });
   }
 
-  function disable(): Promise<void> {
+  function disable(mode?: NativeSystemBarMode): Promise<void> {
     if (!active) return queue;
     active = false;
-    return restore();
+    return restore(mode);
   }
 
-  return { enable, setKeepAwake, setVolumeButtons, restore, disable };
+  return { enable, setSystemBarsStyle, setKeepAwake, setVolumeButtons, restore, disable };
 }

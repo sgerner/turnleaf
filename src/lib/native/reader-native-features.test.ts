@@ -6,8 +6,9 @@ import {
 
 function actions(overrides: Partial<ReaderNativeFeatureActions> = {}): ReaderNativeFeatureActions {
   return {
-    hideStatusBar: vi.fn(async () => undefined),
-    showStatusBar: vi.fn(async () => undefined),
+    hideSystemBars: vi.fn(async () => undefined),
+    showSystemBars: vi.fn(async () => undefined),
+    setSystemBarsStyle: vi.fn(async () => undefined),
     setReaderChrome: vi.fn(async () => undefined),
     setVolumeButtons: vi.fn(async () => undefined),
     setKeepAwake: vi.fn(async () => undefined),
@@ -26,39 +27,60 @@ describe('reader native features', () => {
     expect(vi.mocked(nativeActions.setVolumeButtons).mock.calls).toEqual([[false], [false]]);
   });
 
-  it('restores native UI after a failed open without blocking a retry', async () => {
+  it('restores native UI and shell icon style after a failed open without blocking a retry', async () => {
     const calls: string[] = [];
     const nativeActions = actions({
-      hideStatusBar: async () => void calls.push('hide'),
-      showStatusBar: async () => void calls.push('show'),
+      hideSystemBars: async () => void calls.push('hide'),
+      showSystemBars: async () => void calls.push('show'),
+      setSystemBarsStyle: async (mode) => void calls.push(`style:${mode}`),
       setReaderChrome: async (enabled) => void calls.push(`chrome:${enabled}`),
       setVolumeButtons: async (enabled) => void calls.push(`volume:${enabled}`),
       setKeepAwake: async (enabled) => void calls.push(`awake:${enabled}`),
     });
     const features = createReaderNativeFeatures(nativeActions);
 
-    await features.enable(true, true);
-    await features.restore();
-    await features.enable(false, true);
-    await features.disable();
+    await features.enable(true, true, 'light');
+    await features.restore('dark');
+    await features.enable(false, true, 'dark');
+    await features.disable('light');
 
     expect(calls).toEqual([
+      'style:light',
       'hide',
       'chrome:true',
       'volume:true',
       'awake:true',
+      'style:dark',
       'show',
       'chrome:false',
       'volume:false',
       'awake:false',
+      'style:dark',
       'hide',
       'chrome:true',
       'volume:true',
       'awake:false',
+      'style:light',
       'show',
       'chrome:false',
       'volume:false',
       'awake:false',
+    ]);
+  });
+
+  it('syncs system bar style updates while reading and ignores updates after teardown', async () => {
+    const nativeActions = actions();
+    const features = createReaderNativeFeatures(nativeActions);
+
+    await features.enable(false, false, 'light');
+    await features.setSystemBarsStyle('dark');
+    await features.disable('light');
+    await features.setSystemBarsStyle('dark');
+
+    expect(vi.mocked(nativeActions.setSystemBarsStyle).mock.calls).toEqual([
+      ['light'],
+      ['dark'],
+      ['light'],
     ]);
   });
 
@@ -109,30 +131,55 @@ describe('reader native features', () => {
 
   it('queues teardown after an in-flight enable and skips stale setup', async () => {
     let releaseHide!: () => void;
-    const hideStatusBar = vi.fn(
+    const hideSystemBars = vi.fn(
       () =>
         new Promise<void>((resolve) => {
           releaseHide = resolve;
         }),
     );
-    const nativeActions = actions({ hideStatusBar });
+    const nativeActions = actions({ hideSystemBars });
     const features = createReaderNativeFeatures(nativeActions);
 
-    const enabling = features.enable(true);
-    await Promise.resolve();
-    const disabling = features.disable();
+    const enabling = features.enable(true, false, 'dark');
+    await vi.waitFor(() => expect(hideSystemBars).toHaveBeenCalledOnce());
+    const disabling = features.disable('light');
     releaseHide();
 
     await Promise.all([enabling, disabling]);
 
-    expect(nativeActions.hideStatusBar).toHaveBeenCalledOnce();
-    expect(nativeActions.showStatusBar).toHaveBeenCalledOnce();
+    expect(nativeActions.hideSystemBars).toHaveBeenCalledOnce();
+    expect(nativeActions.showSystemBars).toHaveBeenCalledOnce();
+    expect(vi.mocked(nativeActions.setSystemBarsStyle).mock.calls).toEqual([['dark'], ['light']]);
     expect(nativeActions.setReaderChrome).toHaveBeenCalledWith(false);
     expect(nativeActions.setVolumeButtons).toHaveBeenCalledWith(false);
     expect(nativeActions.setKeepAwake).toHaveBeenCalledWith(false);
     expect(nativeActions.setReaderChrome).not.toHaveBeenCalledWith(true);
     expect(nativeActions.setVolumeButtons).not.toHaveBeenCalledWith(true);
     expect(nativeActions.setKeepAwake).not.toHaveBeenCalledWith(true);
+  });
+
+  it('ignores errors on web previews without rejecting queued operations', async () => {
+    const nativeActions = actions({
+      setSystemBarsStyle: vi.fn(async () => {
+        throw new Error('unimplemented on web');
+      }),
+      hideSystemBars: vi.fn(async () => {
+        throw new Error('unimplemented on web');
+      }),
+      showSystemBars: vi.fn(async () => {
+        throw new Error('unimplemented on web');
+      }),
+      setReaderChrome: vi.fn(async () => {
+        throw new Error('unimplemented on web');
+      }),
+    });
+    const features = createReaderNativeFeatures(nativeActions);
+
+    await expect(features.enable(true, true, 'dark')).resolves.toBeUndefined();
+    await expect(features.setSystemBarsStyle('light')).resolves.toBeUndefined();
+    await expect(features.disable('dark')).resolves.toBeUndefined();
+    expect(nativeActions.setKeepAwake).toHaveBeenCalledWith(true);
+    expect(nativeActions.setKeepAwake).toHaveBeenCalledWith(false);
   });
 
   it('ignores preference changes after teardown', async () => {

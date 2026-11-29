@@ -18,10 +18,6 @@ final class TurnleafBridgeViewController: CAPBridgeViewController {
         }
     }
 
-    override var prefersStatusBarHidden: Bool {
-        TurnleafReaderChromeController.shared.enabled
-    }
-
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge {
         TurnleafReaderChromeController.shared.enabled ? [.bottom] : []
     }
@@ -211,8 +207,6 @@ final class TurnleafReaderChromeController {
             guard let self, let bridge = self.bridge, let viewController = bridge.viewController else {
                 return
             }
-            viewController.setNeedsStatusBarAppearanceUpdate()
-            viewController.setNeedsUpdateOfHomeIndicatorAutoHidden()
             viewController.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
         }
     }

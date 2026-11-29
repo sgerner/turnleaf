@@ -15,19 +15,22 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(VolumeButtonsPlugin.class);
         registerPlugin(KeepAwakePlugin.class);
         super.onCreate(savedInstanceState);
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
     }
 
     @Override
     public void onResume() {
         super.onResume();
-        applyReaderChrome(ReaderChromePlugin.enabled);
+        if (ReaderChromePlugin.enabled) {
+            applyReaderChrome(true);
+        }
     }
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) {
-            applyReaderChrome(ReaderChromePlugin.enabled);
+        if (hasFocus && ReaderChromePlugin.enabled) {
+            applyReaderChrome(true);
         }
     }
 
@@ -35,7 +38,7 @@ public class MainActivity extends BridgeActivity {
         runOnUiThread(
             () -> {
                 Window window = getWindow();
-                WindowCompat.setDecorFitsSystemWindows(window, !enabled);
+                WindowCompat.setDecorFitsSystemWindows(window, false);
                 WindowInsetsControllerCompat controller =
                     WindowCompat.getInsetsController(window, window.getDecorView());
                 if (controller == null) {
@@ -43,12 +46,12 @@ public class MainActivity extends BridgeActivity {
                 }
 
                 if (enabled) {
-                    controller.hide(WindowInsetsCompat.Type.systemBars());
                     controller.setSystemBarsBehavior(
                         WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                     );
+                    controller.hide(WindowInsetsCompat.Type.systemBars());
                 } else {
-                    controller.show(WindowInsetsCompat.Type.systemBars());
+                    controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_DEFAULT);
                 }
             }
         );

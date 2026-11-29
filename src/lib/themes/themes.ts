@@ -1,5 +1,4 @@
-import { Capacitor } from '@capacitor/core';
-import { StatusBar, Style } from '@capacitor/status-bar';
+import { Capacitor, SystemBars, type SystemBarsStyle } from '@capacitor/core';
 import { enqueueNativeWindowAction } from '../native/reader-native-features';
 
 const themeStyles = {
@@ -623,14 +622,14 @@ export function syncShellAppearanceChrome(
 
   if (!Capacitor.isNativePlatform()) return;
 
-  const hexColor = cssColorToHex(resolvedColor) ?? cssColorToHex(fallbackColor);
-  const style = mode === 'dark' ? Style.Dark : Style.Light;
+  const style = (mode === 'dark' ? 'DARK' : 'LIGHT') as SystemBarsStyle;
 
   void enqueueNativeWindowAction(async () => {
     if (generation !== shellChromeGeneration) return;
-    await StatusBar.setStyle({ style }).catch(() => undefined);
-    if (hexColor && generation === shellChromeGeneration) {
-      await StatusBar.setBackgroundColor({ color: hexColor }).catch(() => undefined);
+    try {
+      await SystemBars.setStyle({ style });
+    } catch {
+      // SystemBars is unavailable on web previews and partial test mocks.
     }
   });
 }

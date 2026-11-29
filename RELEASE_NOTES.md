@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: standardize native system bars on Capacitor SystemBars
 - chore(release): v0.4.0
 
 ## 0.4.0

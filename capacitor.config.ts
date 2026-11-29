@@ -14,6 +14,13 @@ const config: CapacitorConfig = {
     // Kavita may be hosted on a local HTTP address; onboarding requires explicit confirmation.
     allowMixedContent: true,
   },
+  plugins: {
+    SystemBars: {
+      style: 'DARK',
+      animation: 'NONE',
+      initialViewportFitValueHint: 'cover',
+    },
+  },
 };
 
 export default config;

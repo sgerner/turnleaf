@@ -7,24 +7,19 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const nativeMocks = vi.hoisted(() => ({
   isNative: false,
   setStyle: vi.fn<(options: { style: string }) => Promise<void>>(async () => undefined),
-  setBackgroundColor: vi.fn<(options: { color: string }) => Promise<void>>(async () => undefined),
 }));
 
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
     isNativePlatform: () => nativeMocks.isNative,
   },
-}));
-
-vi.mock('@capacitor/status-bar', () => ({
-  Style: {
+  SystemBarsStyle: {
     Dark: 'DARK',
     Light: 'LIGHT',
     Default: 'DEFAULT',
   },
-  StatusBar: {
+  SystemBars: {
     setStyle: nativeMocks.setStyle,
-    setBackgroundColor: nativeMocks.setBackgroundColor,
   },
 }));
 
@@ -64,8 +59,8 @@ function resolveCssVar(
 
 beforeEach(() => {
   nativeMocks.isNative = false;
-  nativeMocks.setStyle.mockClear();
-  nativeMocks.setBackgroundColor.mockClear();
+  nativeMocks.setStyle.mockReset();
+  nativeMocks.setStyle.mockResolvedValue(undefined);
   window.localStorage.clear();
   document.documentElement.className = '';
   document.documentElement.removeAttribute('style');
@@ -213,8 +208,25 @@ describe('boot theme cache and pre-paint script', () => {
   });
 });
 
-describe('reactive browser theme-color and native StatusBar synchronization', () => {
-  it('updates meta[name="theme-color"] from document.body and syncs native StatusBar outside reader mode', async () => {
+describe('reactive browser theme-color and native SystemBars synchronization', () => {
+  function relativeLuminance(hex: string): number {
+    const r = Number.parseInt(hex.slice(1, 3), 16) / 255;
+    const g = Number.parseInt(hex.slice(3, 5), 16) / 255;
+    const b = Number.parseInt(hex.slice(5, 7), 16) / 255;
+    const toLinear = (channel: number) =>
+      channel <= 0.03928 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4);
+    return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+  }
+
+  function contrastRatio(bgHex: string, fgHex: string): number {
+    const l1 = relativeLuminance(bgHex);
+    const l2 = relativeLuminance(fgHex);
+    const lighter = Math.max(l1, l2);
+    const darker = Math.min(l1, l2);
+    return (lighter + 0.05) / (darker + 0.05);
+  }
+
+  it('updates meta[name="theme-color"] from document.body and syncs native SystemBars outside reader mode', async () => {
     nativeMocks.isNative = true;
     document.body.style.backgroundColor = 'rgb(255, 255, 255)';
 
@@ -224,11 +236,9 @@ describe('reactive browser theme-color and native StatusBar synchronization', ()
     expect(meta?.content).toBe('rgb(255, 255, 255)');
     await vi.waitFor(() => {
       expect(nativeMocks.setStyle).toHaveBeenCalledWith({ style: 'LIGHT' });
-      expect(nativeMocks.setBackgroundColor).toHaveBeenCalledWith({ color: '#ffffff' });
     });
 
     nativeMocks.setStyle.mockClear();
-    nativeMocks.setBackgroundColor.mockClear();
     document.body.style.backgroundColor = 'rgb(18, 20, 28)';
 
     syncShellAppearanceChrome('fennec', 'dark');
@@ -236,52 +246,89 @@ describe('reactive browser theme-color and native StatusBar synchronization', ()
     expect(meta?.content).toBe('rgb(18, 20, 28)');
     await vi.waitFor(() => {
       expect(nativeMocks.setStyle).toHaveBeenCalledWith({ style: 'DARK' });
-      expect(nativeMocks.setBackgroundColor).toHaveBeenCalledWith({ color: '#12141c' });
     });
   });
 
-  it('skips status bar mutations during reader mode and serializes after reader teardown', async () => {
+  it('keeps status and navigation bar icon contrast above 3.0:1 across all 23 themes', async () => {
+    nativeMocks.isNative = true;
+
+    for (const theme of skeletonThemes) {
+      const lightBg = cssColorToHex(themeTokens[theme].rootBgLight)!;
+      const lightSurface = cssColorToHex(themeTokens[theme].surfaceLight)!;
+      const darkBg = cssColorToHex(themeTokens[theme].rootBgDark)!;
+      const darkSurface = cssColorToHex(themeTokens[theme].surfaceDark)!;
+
+      nativeMocks.setStyle.mockClear();
+      syncShellAppearanceChrome(theme, 'light');
+      await vi.waitFor(() => {
+        expect(nativeMocks.setStyle).toHaveBeenCalledWith({ style: 'LIGHT' });
+      });
+      expect(contrastRatio(lightBg, '#000000'), `${theme} light rootBg`).toBeGreaterThanOrEqual(
+        3.0,
+      );
+      expect(
+        contrastRatio(lightSurface, '#000000'),
+        `${theme} light surface`,
+      ).toBeGreaterThanOrEqual(3.0);
+
+      nativeMocks.setStyle.mockClear();
+      syncShellAppearanceChrome(theme, 'dark');
+      await vi.waitFor(() => {
+        expect(nativeMocks.setStyle).toHaveBeenCalledWith({ style: 'DARK' });
+      });
+      expect(contrastRatio(darkBg, '#ffffff'), `${theme} dark rootBg`).toBeGreaterThanOrEqual(3.0);
+      expect(contrastRatio(darkSurface, '#ffffff'), `${theme} dark surface`).toBeGreaterThanOrEqual(
+        3.0,
+      );
+    }
+  });
+
+  it('skips stale generations and serializes shell SystemBars updates after reader teardown', async () => {
     nativeMocks.isNative = true;
     const order: string[] = [];
     nativeMocks.setStyle.mockImplementation(async ({ style }: { style: string }) => {
       order.push(`style:${style}`);
     });
-    nativeMocks.setBackgroundColor.mockImplementation(async ({ color }: { color: string }) => {
-      order.push(`bg:${color}`);
-    });
 
     let releaseShow!: () => void;
     const readerFeatures = createReaderNativeFeatures({
-      hideStatusBar: async () => void order.push('reader:hide'),
-      showStatusBar: () =>
+      hideSystemBars: async () => void order.push('reader:hide'),
+      showSystemBars: () =>
         new Promise<void>((resolve) => {
           releaseShow = () => {
             order.push('reader:show');
             resolve();
           };
         }),
+      setSystemBarsStyle: async (mode) => void order.push(`reader:style:${mode}`),
       setReaderChrome: async (enabled) => void order.push(`reader:chrome:${enabled}`),
       setVolumeButtons: async () => undefined,
       setKeepAwake: async () => undefined,
     });
 
-    await readerFeatures.enable(false);
+    await readerFeatures.enable(false, false, 'dark');
     order.length = 0;
 
     syncShellAppearanceChrome('eink', 'light', { readerActive: true });
     await Promise.resolve();
     expect(nativeMocks.setStyle).not.toHaveBeenCalled();
 
-    const disabling = readerFeatures.disable();
+    const disabling = readerFeatures.disable('light');
     document.body.style.backgroundColor = 'rgb(255, 255, 255)';
+    syncShellAppearanceChrome('fennec', 'dark', { readerActive: false });
     syncShellAppearanceChrome('eink', 'light', { readerActive: false });
 
     await vi.waitFor(() => expect(releaseShow).toBeTypeOf('function'));
-    expect(order).toEqual([]);
+    expect(order).toEqual(['reader:style:light']);
     releaseShow();
     await disabling;
     await vi.waitFor(() => {
-      expect(order).toEqual(['reader:show', 'reader:chrome:false', 'style:LIGHT', 'bg:#ffffff']);
+      expect(order).toEqual([
+        'reader:style:light',
+        'reader:show',
+        'reader:chrome:false',
+        'style:LIGHT',
+      ]);
     });
   });
 });
