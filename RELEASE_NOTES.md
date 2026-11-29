@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: override dark-mode CSS cascade and underlay SVG highlights
+- refactor: consolidate reader preference and bookmark helpers
 - chore(release): v0.4.0
 
 ## 0.4.0
