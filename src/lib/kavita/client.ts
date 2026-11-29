@@ -124,13 +124,15 @@ export class KavitaClient {
     const firstPage = await this.fetchSeriesPage(1, signal);
     appendPage(firstPage.page);
     if (
-      firstPage.rawPageLength < SERIES_PAGE_SIZE ||
-      (firstPage.totalPages !== null && firstPage.totalPages <= 1)
+      firstPage.totalPages !== null
+        ? firstPage.totalPages <= 1
+        : firstPage.rawPageLength < SERIES_PAGE_SIZE
     ) {
       return series;
     }
 
     let nextSequentialPage = 2;
+    let advertisedTotalPages = firstPage.totalPages;
     if (firstPage.totalPages !== null && firstPage.totalPages > 1) {
       const initialTotalPages = firstPage.totalPages;
       const pages = new Array<SeriesPageResult>(initialTotalPages);
@@ -199,19 +201,28 @@ export class KavitaClient {
       const lastPage = pages[initialTotalPages - 1];
       if (!lastPage) return series;
       const needsTrailingPages =
-        (lastPage.totalPages !== null && lastPage.totalPages > initialTotalPages) ||
-        (lastPage.rawPageLength === SERIES_PAGE_SIZE &&
-          (lastPage.totalPages === null || maxTotalPages > initialTotalPages));
+        maxTotalPages > initialTotalPages ||
+        (lastPage.totalPages === null && lastPage.rawPageLength === SERIES_PAGE_SIZE);
       if (!needsTrailingPages) return series;
       nextSequentialPage = initialTotalPages + 1;
+      advertisedTotalPages = maxTotalPages;
     }
 
     for (let pageNumber = nextSequentialPage; pageNumber <= MAX_SERIES_PAGES; pageNumber += 1) {
       const trailingPage = await this.fetchSeriesPage(pageNumber, signal);
       appendPage(trailingPage.page);
+      if (trailingPage.totalPages !== null) {
+        advertisedTotalPages = trailingPage.totalPages;
+        if (pageNumber >= trailingPage.totalPages) {
+          return series;
+        }
+        continue;
+      }
       if (
-        trailingPage.rawPageLength < SERIES_PAGE_SIZE ||
-        (trailingPage.totalPages !== null && pageNumber >= trailingPage.totalPages)
+        trailingPage.rawPageLength < SERIES_PAGE_SIZE &&
+        (advertisedTotalPages === null ||
+          pageNumber >= advertisedTotalPages ||
+          trailingPage.rawPageLength === 0)
       ) {
         return series;
       }

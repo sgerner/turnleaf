@@ -1276,3 +1276,147 @@ it('fetches trailing pages sequentially when concurrent server writes increase t
   expect(series).toHaveLength(1005);
   expect(series[1004]?.id).toBe(1005);
 });
+
+it('continues past a short first page when Pagination totalPages advertises additional pages', async () => {
+  const resolvers = new Map<number, () => void>();
+  const fetchMock = vi.fn((input: string | URL | Request) => {
+    const url = new URL(String(input));
+    const pageNumber = Number(url.searchParams.get('PageNumber'));
+    if (pageNumber === 1) {
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: paginationHeaders(3, 1, 240),
+        json: async () => makeSeriesPage(1, 100),
+      });
+    }
+    const count = pageNumber === 3 ? 40 : 100;
+    return new Promise((resolve) => {
+      resolvers.set(pageNumber, () => {
+        resolve({
+          ok: true,
+          status: 200,
+          headers: paginationHeaders(3, pageNumber, 240),
+          json: async () => makeSeriesPage(pageNumber, count),
+        });
+      });
+    });
+  });
+  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+  const promise = new KavitaClient('https://books.example.com', 'abc123').getBookSeries();
+  await vi.waitFor(() => {
+    expect(resolvers.size).toBe(2);
+  });
+
+  resolvers.get(3)?.();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  resolvers.get(2)?.();
+
+  const series = await promise;
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect(series.map((item) => item.id)).toEqual([
+    ...Array.from({ length: 100 }, (_, index) => index + 1),
+    ...Array.from({ length: 100 }, (_, index) => 501 + index),
+    ...Array.from({ length: 40 }, (_, index) => 1001 + index),
+  ]);
+});
+
+it('rejects duplicate IDs across pages after a short first page advertises another page', async () => {
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: paginationHeaders(2, 1, 20),
+      json: async () => makeSeriesPage(1, 10),
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: paginationHeaders(2, 2, 20),
+      json: async () => makeSeriesPage(1, 10),
+    });
+  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+  await expect(
+    new KavitaClient('https://books.example.com', 'abc123').getBookSeries(),
+  ).rejects.toThrow('repeated series page');
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+it('continues sequential fallback past a short page when Pagination advertises another page', async () => {
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => makeSeriesPage(1, 500),
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: paginationHeaders(3, 2, 650),
+      json: async () => makeSeriesPage(2, 100),
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: paginationHeaders(3, 3, 650),
+      json: async () => makeSeriesPage(3, 50),
+    });
+  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+  const series = await new KavitaClient('https://books.example.com', 'abc123').getBookSeries();
+
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect(series).toHaveLength(650);
+  expect(series[0]?.id).toBe(1);
+  expect(series[649]?.id).toBe(1050);
+});
+
+it('continues trailing sequential fetches past short pages until advertised totalPages is reached', async () => {
+  const fetchMock = vi.fn((input: string | URL | Request) => {
+    const url = new URL(String(input));
+    const pageNumber = Number(url.searchParams.get('PageNumber'));
+    if (pageNumber === 1) {
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: paginationHeaders(2, 1, 200),
+        json: async () => makeSeriesPage(1, 100),
+      });
+    }
+    if (pageNumber === 2) {
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: paginationHeaders(4, 2, 330),
+        json: async () => makeSeriesPage(2, 100),
+      });
+    }
+    if (pageNumber === 3) {
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: paginationHeaders(4, 3, 330),
+        json: async () => makeSeriesPage(3, 100),
+      });
+    }
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      headers: paginationHeaders(4, 4, 330),
+      json: async () => makeSeriesPage(4, 30),
+    });
+  });
+  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+  const series = await new KavitaClient('https://books.example.com', 'abc123').getBookSeries();
+
+  expect(fetchMock).toHaveBeenCalledTimes(4);
+  expect(series).toHaveLength(330);
+  expect(series[0]?.id).toBe(1);
+  expect(series[329]?.id).toBe(1530);
+});
