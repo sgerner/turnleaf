@@ -2,6 +2,9 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
+import { parseAnnotations, serializeAnnotations } from '../reader/annotations';
+import { parseBookmarks, parseLocationHistory, serializeLocations } from '../reader/bookmarks';
+import { readerPreferenceKeys } from '../reader/preferences';
 import type * as SessionModule from '../reader/session';
 import type { ReaderLocation, TocItem } from '../reader/session';
 import { tocRowHeightFor } from '../reader/toc';
@@ -19,6 +22,7 @@ const {
   displayMock,
   tocMock,
   sessionConfig,
+  updateHighlightsMock,
 } = vi.hoisted(() => ({
   getPreferencesMock: vi.fn(),
   setPreferencesMock: vi.fn(),
@@ -30,6 +34,7 @@ const {
     spineHrefs: [] as string[] | null,
     onRelocated: null as RelocatedCallback | null,
   },
+  updateHighlightsMock: vi.fn(),
 }));
 
 vi.mock('../database/database', () => ({
@@ -42,23 +47,9 @@ vi.mock('../reader/session', async (importOriginal) => {
   return {
     ...actual,
     ReaderSession: class MockReaderSession {
-      open = (
-        viewport: HTMLElement,
-        initialCfi: string | null,
-        initialXPath: string | null,
-        initialPercentage: number | null,
-        appearance: unknown,
-        onRelocated: RelocatedCallback,
-      ) => {
-        sessionConfig.onRelocated = onRelocated;
-        return openSessionMock(
-          viewport,
-          initialCfi,
-          initialXPath,
-          initialPercentage,
-          appearance,
-          onRelocated,
-        );
+      open = (...args: Parameters<SessionModule.ReaderSession['open']>) => {
+        sessionConfig.onRelocated = args[5] as RelocatedCallback;
+        return openSessionMock(...args);
       };
       display = displayMock;
       tableOfContents = () => tocMock();
@@ -66,7 +57,7 @@ vi.mock('../reader/session', async (importOriginal) => {
         sessionConfig.spineHrefs === null ? undefined : () => sessionConfig.spineHrefs ?? [];
       getVisiblePassages = () => [];
       clearTextSelection = vi.fn();
-      updateHighlights = vi.fn();
+      updateHighlights = updateHighlightsMock;
       destroy = destroySessionMock;
     },
   };
@@ -634,5 +625,146 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     expect(panel.querySelector('[data-toc-index="0"]')?.textContent?.trim()).toBe('Section 1');
     expect(panel.querySelector('[data-toc-index="1"]')?.textContent?.trim()).toBe('Chapter 2');
     expect(panel.querySelector('[data-toc-index="2"]')?.textContent?.trim()).toBe('Section 3');
+  });
+
+  it('loads and persists bookmarks, history, and annotations using readerPreferenceKeys', async () => {
+    const keys = readerPreferenceKeys('book-prefs');
+    const initialBookmark = {
+      id: 'epubcfi(/6/4!/4/2)|chapter-1.xhtml',
+      cfi: 'epubcfi(/6/4!/4/2)',
+      href: 'chapter-1.xhtml',
+      percentage: 0.25,
+      label: 'Opening bookmark',
+      savedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const initialAnnotation = {
+      id: '2026:epubcfi(/6/2!/4/2)',
+      cfi: 'epubcfi(/6/2!/4/2)',
+      excerpt: 'Saved excerpt',
+      note: 'Saved note',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+
+    getPreferencesMock.mockResolvedValueOnce(
+      new Map([
+        [keys.bookmarks, serializeLocations([initialBookmark])],
+        [keys.annotations, serializeAnnotations([initialAnnotation])],
+      ]),
+    );
+
+    let onLocationChange:
+      | ((
+          location: SessionModule.ReaderLocation,
+          origin: 'initial' | 'navigation' | 'link',
+        ) => void)
+      | undefined;
+    let onSelectionChange: ((selection: SessionModule.ReaderSelection | null) => void) | undefined;
+
+    openSessionMock.mockImplementationOnce(
+      async (
+        _viewport: HTMLElement,
+        _initialCfi: string | null,
+        _initialXPath: string | null,
+        _initialPercentage: number | null,
+        _appearance: unknown,
+        relocated: typeof onLocationChange,
+        _tap: unknown,
+        selected: typeof onSelectionChange,
+      ) => {
+        onLocationChange = relocated;
+        onSelectionChange = selected;
+      },
+    );
+
+    const savedPreferences = new Map<string, string>();
+    setPreferencesMock.mockImplementation(async (entries: ReadonlyMap<string, string>) => {
+      for (const [key, value] of entries) {
+        savedPreferences.set(key, value);
+      }
+    });
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:prefs-book',
+        bookId: 'book-prefs',
+        title: 'Preferences Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(openSessionMock).toHaveBeenCalledOnce();
+    });
+
+    expect(getPreferencesMock).toHaveBeenCalledWith([
+      'appearance',
+      keys.bookmarks,
+      keys.history,
+      keys.annotations,
+    ]);
+    expect(updateHighlightsMock).toHaveBeenCalledWith([initialAnnotation]);
+
+    onLocationChange?.(
+      {
+        cfi: initialBookmark.cfi,
+        href: initialBookmark.href,
+        percentage: initialBookmark.percentage,
+        pageIndex: 0,
+        pageCount: 4,
+        spineIndex: 0,
+        xpath: '/body/p[1]',
+      },
+      'navigation',
+    );
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(parseLocationHistory(savedPreferences.get(keys.history) ?? null)).toHaveLength(1);
+    });
+
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    flushSync();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-bookmarks"]')!.click();
+    flushSync();
+
+    const toggleBookmarkButton = target.querySelector<HTMLButtonElement>(
+      '[data-reader-focus="bookmark-current"]',
+    );
+    expect(toggleBookmarkButton?.textContent).toContain('Remove bookmark at this page');
+
+    toggleBookmarkButton!.click();
+    flushSync();
+    expect(toggleBookmarkButton?.textContent).toContain('Bookmark this page');
+
+    await vi.waitFor(() => {
+      expect(parseBookmarks(savedPreferences.get(keys.bookmarks) ?? null)).toEqual([]);
+    });
+
+    target.querySelector<HTMLButtonElement>('[aria-label="Close bookmarks and history"]')!.click();
+    flushSync();
+
+    onSelectionChange?.({
+      cfi: 'epubcfi(/6/4!/4/8)',
+      text: 'Freshly highlighted text',
+    });
+    flushSync();
+
+    const highlightButton = [...target.querySelectorAll('button')].find(
+      (button) => button.textContent?.trim() === 'Highlight',
+    );
+    expect(highlightButton).toBeDefined();
+    highlightButton!.click();
+    flushSync();
+
+    await vi.waitFor(() => {
+      const persistedAnnotations = parseAnnotations(savedPreferences.get(keys.annotations) ?? null);
+      expect(persistedAnnotations).toHaveLength(2);
+      expect(persistedAnnotations[1]?.excerpt).toBe('Freshly highlighted text');
+    });
   });
 });
