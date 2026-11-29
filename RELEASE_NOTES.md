@@ -3,6 +3,7 @@
 ## Unreleased
 
 - feat: add shared language selector and typed localized errors
+- refactor: consolidate reader preference and bookmark helpers
 - chore(release): v0.4.0
 
 ## 0.4.0
