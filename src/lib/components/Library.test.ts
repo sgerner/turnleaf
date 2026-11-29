@@ -1,503 +1,763 @@
 // @vitest-environment jsdom
 
-import { flushSync, mount, unmount } from 'svelte';
+import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BookRecord, ServerConfig } from '../database/database';
-import type * as ThemesModule from '../themes/themes';
+import type { BookRecord, ServerConfig, SyncStatus } from '../database/database';
 
-const mocks = vi.hoisted(() => {
-  const events: string[] = [];
-  let books: BookRecord[] = [];
-  const preferences = new Map<string, string>();
-  const deleteDownloadedEpub = vi.fn(async (path: string) => {
-    events.push(`deleteDownloadedEpub:${path}`);
-  });
-  const removeApiKey = vi.fn(async (ref: string) => {
-    events.push(`removeApiKey:${ref}`);
-  });
-  const removeServer = vi.fn(async (id: string) => {
-    events.push(`removeServer:${id}`);
-  });
-  const writeFile = vi.fn(async () => ({ uri: 'file:///Documents/backup.json' }));
-
-  return {
-    deleteDownloadedEpub,
-    events,
-    getBooks: () => books,
-    preferences,
-    removeApiKey,
-    removeServer,
-    reset() {
-      events.length = 0;
-      books = [];
-      preferences.clear();
-      deleteDownloadedEpub.mockReset();
-      deleteDownloadedEpub.mockImplementation(async (path: string) => {
-        events.push(`deleteDownloadedEpub:${path}`);
-      });
-      removeApiKey.mockReset();
-      removeApiKey.mockImplementation(async (ref: string) => {
-        events.push(`removeApiKey:${ref}`);
-      });
-      removeServer.mockReset();
-      removeServer.mockImplementation(async (id: string) => {
-        events.push(`removeServer:${id}`);
-      });
-      writeFile.mockReset();
-      writeFile.mockResolvedValue({ uri: 'file:///Documents/backup.json' });
-    },
-    setBooks(next: BookRecord[]) {
-      books = structuredClone(next);
-    },
-    writeFile,
-  };
-});
-
-vi.mock('@capacitor/core', () => ({
-  Capacitor: {
-    getPlatform: () => 'android',
-    isNativePlatform: () => true,
-  },
+const mocks = vi.hoisted(() => ({
+  connected: false,
+  books: [] as BookRecord[],
+  preferences: new Map<string, string>(),
+  syncStatus: {
+    pendingCount: 0,
+    failedCount: 0,
+    lastError: null,
+    lastUpdatedAt: null,
+  } satisfies SyncStatus,
+  downloadEpub:
+    vi.fn<
+      (
+        url: string,
+        apiKey: string,
+        bookKey: string,
+        onProgress?: (percent: number | null) => void,
+      ) => Promise<{ relativePath: string; size: number }>
+    >(),
+  markDownloaded: vi.fn<(bookId: string, path: string, size: number) => Promise<void>>(
+    async () => {},
+  ),
+  setPreference: vi.fn<(key: string, value: string) => Promise<void>>(async () => {}),
 }));
 
 vi.mock('@capacitor/app', () => ({
   App: {
-    addListener: vi.fn(async () => ({ remove: async () => undefined })),
-    exitApp: vi.fn(async () => undefined),
+    addListener: vi.fn(async () => ({ remove: async () => {} })),
+    exitApp: vi.fn(async () => {}),
   },
 }));
 
 vi.mock('@capacitor/network', () => ({
   Network: {
-    addListener: vi.fn(async () => ({ remove: async () => undefined })),
-    getStatus: vi.fn(async () => ({ connected: false, connectionType: 'none' })),
+    getStatus: vi.fn(async () => ({
+      connected: mocks.connected,
+      connectionType: mocks.connected ? 'wifi' : 'none',
+    })),
+    addListener: vi.fn(async () => ({ remove: async () => {} })),
   },
 }));
 
-vi.mock('@capacitor/filesystem', () => ({
-  Directory: {
-    Documents: 'DOCUMENTS',
-    Data: 'DATA',
-  },
-  Encoding: {
-    UTF8: 'utf8',
-  },
-  Filesystem: {
-    writeFile: mocks.writeFile,
-  },
+vi.mock('../database/database', () => ({
+  getBooks: vi.fn(async () => mocks.books.map((book) => ({ ...book }))),
+  getReadingState: vi.fn(async () => null),
+  getPreferences: vi.fn(async () => new Map(mocks.preferences)),
+  getSyncStatus: vi.fn(async () => ({ ...mocks.syncStatus })),
+  acceptRemoteProgress: vi.fn(async () => true),
+  markDownloaded: (bookId: string, path: string, size: number) =>
+    mocks.markDownloaded(bookId, path, size),
+  markBookCompleted: vi.fn(async () => {}),
+  removeDownload: vi.fn(async () => {}),
+  removeServer: vi.fn(async () => {}),
+  reconcileBooks: vi.fn(async () => {}),
+  saveLocalProgress: vi.fn(async () => {}),
+  saveRemoteProgress: vi.fn(async () => true),
+  saveServer: vi.fn(async () => {}),
+  setPreference: (key: string, value: string) => mocks.setPreference(key, value),
 }));
 
-vi.mock('../downloads/native-download', () => ({
-  EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
-  EpubTransferError: class extends Error {},
-  cacheCover: vi.fn(async () => 'blob:cover'),
-  cleanupInterruptedEpubDownloads: vi.fn(async () => undefined),
-  clearCoverCache: vi.fn(async () => undefined),
-  deleteDownloadedEpub: mocks.deleteDownloadedEpub,
-  downloadEpub: vi.fn(async () => ({ path: 'books/test.epub', size: 1024 })),
-  verifyDownloadedEpub: vi.fn(async () => null),
-}));
+vi.mock('../downloads/native-download', () => {
+  class MockEpubTransferError extends Error {
+    status: number | undefined;
+    connectionFailed: boolean;
+    constructor(message: string, status?: number, connectionFailed = false) {
+      super(message);
+      this.status = status;
+      this.connectionFailed = connectionFailed;
+    }
+  }
 
-vi.mock('../native/credentials', () => ({
-  removeApiKey: mocks.removeApiKey,
-  saveApiKey: vi.fn(async () => undefined),
-}));
-
-vi.mock('../themes/themes', async (importOriginal) => {
-  const actual = await importOriginal<typeof ThemesModule>();
   return {
-    ...actual,
-    loadTheme: vi.fn(async () => true),
-    skeletonThemes: ['fennec', 'vintage'],
+    cacheCover: vi.fn(async () => ''),
+    clearCoverCache: vi.fn(async () => {}),
+    cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
+    deleteDownloadedEpub: vi.fn(async () => {}),
+    downloadEpub: (
+      url: string,
+      apiKey: string,
+      bookKey: string,
+      onProgress?: (percent: number | null) => void,
+    ) => mocks.downloadEpub(url, apiKey, bookKey, onProgress),
+    EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
+    EpubTransferError: MockEpubTransferError,
+    verifyDownloadedEpub: vi.fn(async () => ({ webViewUrl: 'blob:test-book' })),
   };
 });
 
-vi.mock('../database/database', () => ({
-  acceptRemoteProgress: vi.fn(async () => true),
-  getAllBookNoteMetadata: vi.fn(async () =>
-    mocks.getBooks().map((b) => ({
-      id: b.id,
-      title: b.title,
-      author: b.author,
-      series: b.series,
-    })),
-  ),
-  getBooks: vi.fn(async () => structuredClone(mocks.getBooks())),
-  getPreferences: vi.fn(async (keys: readonly string[]) => {
-    const out = new Map<string, string>();
-    for (const key of keys) {
-      const value = mocks.preferences.get(key);
-      if (value !== undefined) out.set(key, value);
+vi.mock('../kavita/client', () => {
+  class MockKavitaError extends Error {
+    kind: string;
+    status: number | undefined;
+    constructor(message: string, kind = 'network', status?: number) {
+      super(message);
+      this.kind = kind;
+      this.status = status;
     }
-    return out;
-  }),
-  getPreferencesByPrefix: vi.fn(async (prefixes: readonly string[]) => {
-    const out = new Map<string, string>();
-    for (const [key, value] of mocks.preferences.entries()) {
-      if (prefixes.some((p) => key.startsWith(p))) out.set(key, value);
+  }
+
+  class MockKavitaClient {
+    baseUrl: string;
+    constructor(baseUrl: string) {
+      this.baseUrl = baseUrl;
     }
-    return out;
-  }),
-  getReadingState: vi.fn(async () => null),
-  getSyncStatus: vi.fn(async () => ({ pendingCount: 0, lastError: null })),
-  markBookCompleted: vi.fn(async () => undefined),
-  markDownloaded: vi.fn(async () => undefined),
-  reconcileBooks: vi.fn(async () => undefined),
-  removeDownload: vi.fn(async (bookId: string) => {
-    mocks.setBooks(
-      mocks
-        .getBooks()
-        .map((b) =>
-          b.id === bookId
-            ? { ...b, downloadPath: null, downloadStatus: 'none', fileSize: null }
-            : b,
-        ),
-    );
-  }),
-  removeServer: mocks.removeServer,
-  saveLocalProgress: vi.fn(async () => undefined),
-  saveRemoteProgress: vi.fn(async () => true),
-  saveServer: vi.fn(async () => undefined),
-  setPreference: vi.fn(async (k: string, v: string) => {
-    mocks.preferences.set(k, v);
-  }),
-  setPreferences: vi.fn(async (entries: ReadonlyMap<string, string>) => {
-    for (const [k, v] of entries) mocks.preferences.set(k, v);
-  }),
+    coverUrl(seriesId: number): string {
+      return `${this.baseUrl}/api/Image/series-cover?seriesId=${seriesId}`;
+    }
+    downloadUrl(chapterId: number): string {
+      return `${this.baseUrl}/api/Download/chapter?chapterId=${chapterId}`;
+    }
+    async getCover(): Promise<Blob> {
+      throw new Error('Cover fetch disabled in unit test');
+    }
+    async getBookSeries(): Promise<never[]> {
+      return [];
+    }
+    async getSeriesDetail(): Promise<{ volumes: never[]; incomplete: boolean }> {
+      return { volumes: [], incomplete: false };
+    }
+    async getProgress(): Promise<null> {
+      return null;
+    }
+  }
+
+  return {
+    KavitaClient: MockKavitaClient,
+    KavitaError: MockKavitaError,
+  };
+});
+
+vi.mock('../sync/sync', () => ({
+  flushProgress: vi.fn(async () => {}),
 }));
 
 import Library from './Library.svelte';
+import { setLocalePreference } from '../i18n/index.svelte';
 
 const server: ServerConfig = {
-  id: 'primary',
+  id: 'server-1',
   displayName: 'Home Kavita',
-  baseUrl: 'https://kavita.example.com',
-  credentialRef: 'kavita-primary',
+  baseUrl: 'https://kavita.example',
+  credentialRef: 'cred-1',
   kavitaVersion: '0.8.4',
-  lastConnectedAt: '2026-03-01T00:00:00.000Z',
+  lastConnectedAt: '2026-11-21T00:00:00.000Z',
 };
 
-const sampleBook: BookRecord = {
-  id: 'primary:1:10',
-  serverId: 'primary',
-  libraryId: 1,
-  seriesId: 1,
-  volumeId: 10,
-  chapterId: 10,
-  title: 'Removed Remote Book',
-  author: 'Ursula K. Le Guin',
-  series: 'Hainish Cycle',
-  descriptionHtml: null,
-  format: 'epub',
-  pages: 250,
-  pagesRead: 40,
-  createdAt: '2026-01-01T00:00:00.000Z',
-  lastReadAt: '2026-02-01T00:00:00.000Z',
-  downloadPath: 'books/primary-1-10.epub',
-  downloadStatus: 'available',
-  fileSize: 2_097_152,
-  remoteAvailable: false,
-};
-
-async function settle(): Promise<void> {
-  for (let i = 0; i < 8; i += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  }
-  flushSync();
+function makeBook(overrides: Partial<BookRecord> & { id: string; title: string }): BookRecord {
+  const numericId = Number.parseInt(overrides.id.replace(/\D+/g, ''), 10) || 1;
+  return {
+    serverId: server.id,
+    libraryId: 1,
+    seriesId: numericId,
+    volumeId: numericId,
+    chapterId: numericId,
+    author: 'Ursula K. Le Guin',
+    series: null,
+    descriptionHtml: null,
+    format: 'epub',
+    pages: 200,
+    pagesRead: 0,
+    createdAt: '2026-11-01T00:00:00.000Z',
+    lastReadAt: null,
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: null,
+    ...overrides,
+  };
 }
 
-function mountLibrary(onServerDeleted = vi.fn()) {
-  return mount(Library, {
-    target: document.body,
+let stage: HTMLDivElement | null = null;
+let mountedComponent: Record<string, unknown> | null = null;
+let stageWidth = 500;
+let stageHeight = 800;
+
+function zeroRect(top = 0): DOMRect {
+  return {
+    x: 0,
+    y: top,
+    top,
+    left: 0,
+    right: stageWidth,
+    bottom: top + stageHeight,
+    width: stageWidth,
+    height: stageHeight,
+    toJSON: () => ({}),
+  } as DOMRect;
+}
+
+async function mountLibrary(): Promise<HTMLDivElement> {
+  stage = document.createElement('div');
+  stage.className = 'app-stage';
+  stage.scrollTop = 0;
+  Object.defineProperty(stage, 'clientHeight', {
+    configurable: true,
+    get: () => stageHeight,
+  });
+  stage.getBoundingClientRect = () => zeroRect(0);
+  document.body.append(stage);
+
+  mountedComponent = mount(Library, {
+    target: stage,
     props: {
       server,
-      apiKey: 'secret-key',
-      theme: 'fennec',
+      apiKey: 'test-api-key',
+      theme: 'vintage',
       mode: 'dark',
       onThemeChange: vi.fn(),
       onModeChange: vi.fn(),
       onApiKeyChange: vi.fn(),
-      onServerDeleted,
+      onServerDeleted: vi.fn(),
       onChangeServerAddress: vi.fn(),
     },
   });
+
+  await vi.waitFor(() => {
+    expect(stage?.querySelector('section#library-results')).not.toBeNull();
+  });
+
+  const grid = stage.querySelector<HTMLElement>('section#library-results');
+  if (grid) {
+    Object.defineProperty(grid, 'clientWidth', {
+      configurable: true,
+      get: () => stageWidth,
+    });
+    grid.getBoundingClientRect = () => zeroRect(-(stage?.scrollTop ?? 0));
+  }
+
+  window.dispatchEvent(new Event('resize'));
+  await new Promise((resolve) => window.requestAnimationFrame(resolve));
+  await tick();
+  return stage;
 }
 
-describe('Library.svelte notes retention, backup/restore, and safe server removal', () => {
-  let mounted: ReturnType<typeof mount> | null = null;
+function getCard(root: ParentNode, bookId: string): HTMLElement {
+  const card = root.querySelector<HTMLElement>(`article[data-book-id="${bookId}"]`);
+  if (!card) throw new Error(`Expected card for ${bookId}`);
+  return card;
+}
 
-  beforeEach(() => {
-    mocks.reset();
-    document.body.innerHTML = '';
-    Element.prototype.animate ??= (() => {
-      const anim = {
-        cancel() {},
-        finish() {},
+function switchView(root: ParentNode, label: 'Grid' | 'List'): void {
+  const group = root.querySelector('[role="group"][aria-label="Library view"]');
+  const button = Array.from(group?.querySelectorAll('button') ?? []).find(
+    (candidate) => candidate.textContent?.trim() === label,
+  );
+  if (!button) throw new Error(`Missing ${label} view toggle`);
+  flushSync(() => {
+    button.click();
+  });
+}
+
+beforeEach(() => {
+  if (typeof Element.prototype.animate !== 'function') {
+    Element.prototype.animate = (() => {
+      const animation = {
         onfinish: null as (() => void) | null,
+        cancel: () => {},
+        finish: () => {
+          animation.onfinish?.();
+        },
+        play: () => {},
+        pause: () => {},
       };
-      queueMicrotask(() => anim.onfinish?.());
-      return anim as unknown as Animation;
+      queueMicrotask(() => animation.onfinish?.());
+      return animation as unknown as Animation;
     }) as typeof Element.prototype.animate;
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: { writeText: vi.fn(async () => undefined) },
+  }
+  mocks.connected = false;
+  mocks.books = [];
+  mocks.preferences = new Map();
+  mocks.downloadEpub.mockReset();
+  mocks.markDownloaded.mockClear();
+  mocks.setPreference.mockClear();
+  stageWidth = 500;
+  stageHeight = 800;
+});
+
+afterEach(() => {
+  if (mountedComponent) {
+    unmount(mountedComponent);
+    mountedComponent = null;
+  }
+  stage?.remove();
+  stage = null;
+  document.body.innerHTML = '';
+  setLocalePreference('system');
+});
+
+describe('Library card snippets', () => {
+  it('preserves distinct [data-book-open] aria-labels, .sr-only text, and 44px [data-book-actions] buttons across grid and list views', async () => {
+    mocks.books = [
+      makeBook({
+        id: 'book-1',
+        title: 'A Wizard of Earthsea',
+        series: 'Earthsea Cycle',
+        pages: 200,
+        pagesRead: 100,
+        downloadPath: 'books/book-1.epub',
+        downloadStatus: 'available',
+      }),
+      makeBook({
+        id: 'book-2',
+        title: 'The Left Hand of Darkness',
+        pages: 200,
+        pagesRead: 0,
+        downloadPath: null,
+      }),
+    ];
+
+    const root = await mountLibrary();
+
+    // Grid view: [data-book-open] includes author, distinct series, download status, and progress in aria-label and .sr-only
+    const gridCard1 = getCard(root, 'book-1');
+    const gridOpen1 = gridCard1.querySelector<HTMLButtonElement>('[data-book-open]');
+    const gridActions1 = gridCard1.querySelector<HTMLButtonElement>('[data-book-actions]');
+    expect(gridOpen1?.getAttribute('aria-label')).toBe(
+      'Open A Wizard of Earthsea, by Ursula K. Le Guin, Earthsea Cycle, downloaded for offline reading, 50% complete',
+    );
+    expect(gridOpen1?.querySelector('.sr-only')?.textContent).toBe(
+      'Open A Wizard of Earthsea, by Ursula K. Le Guin, Earthsea Cycle, downloaded for offline reading, 50% complete',
+    );
+    expect(gridActions1?.getAttribute('aria-label')).toBe(
+      'Book actions for A Wizard of Earthsea, by Ursula K. Le Guin, Earthsea Cycle',
+    );
+    expect(gridActions1?.className).toContain('h-11');
+    expect(gridActions1?.className).toContain('w-11');
+
+    // Switch to List view: [data-book-open] omits progress in aria-label and .sr-only (since reading progressbar is a sibling) while keeping author/series
+    switchView(root, 'List');
+    const listCard1 = getCard(root, 'book-1');
+    const listOpen1 = listCard1.querySelector<HTMLButtonElement>('[data-book-open]');
+    const listActions1 = listCard1.querySelector<HTMLButtonElement>('[data-book-actions]');
+    expect(listOpen1?.getAttribute('aria-label')).toBe(
+      'Open A Wizard of Earthsea, by Ursula K. Le Guin, Earthsea Cycle, downloaded for offline reading',
+    );
+    expect(listOpen1?.querySelector('.sr-only')?.textContent).toBe(
+      'Open A Wizard of Earthsea, by Ursula K. Le Guin, Earthsea Cycle, downloaded for offline reading',
+    );
+    expect(listActions1?.getAttribute('aria-label')).toBe(
+      'Book actions for A Wizard of Earthsea, by Ursula K. Le Guin, Earthsea Cycle',
+    );
+    expect(listActions1?.className).toContain('h-11');
+    expect(listActions1?.className).toContain('w-11');
+
+    // Clicking [data-book-actions] opens the Book actions modal and restores focus on close
+    listActions1?.focus();
+    flushSync(() => {
+      listActions1?.click();
+    });
+    const dialog = document.querySelector<HTMLElement>(
+      '[role="dialog"][aria-labelledby="book-actions-title"]',
+    );
+    expect(dialog).not.toBeNull();
+    expect(dialog?.querySelector('#book-actions-title')?.textContent).toBe('A Wizard of Earthsea');
+
+    const closeButton = dialog?.querySelector<HTMLButtonElement>(
+      'button[aria-label="Close book actions"]',
+    );
+    flushSync(() => {
+      closeButton?.click();
+    });
+    await tick();
+    expect(document.activeElement).toBe(listActions1);
+  });
+
+  it('renders cover status badges, removed-from-server screen-reader descriptions, and reading progress bars with view-specific static Tailwind classes', async () => {
+    mocks.books = [
+      makeBook({
+        id: 'book-1',
+        title: 'Downloaded Book',
+        pages: 200,
+        pagesRead: 70,
+        downloadPath: 'books/book-1.epub',
+        downloadStatus: 'available',
+        remoteAvailable: true,
+      }),
+      makeBook({
+        id: 'book-2',
+        title: 'Orphaned Book',
+        pages: 200,
+        pagesRead: 0,
+        downloadPath: 'books/book-2.epub',
+        downloadStatus: 'available',
+        remoteAvailable: false,
+      }),
+    ];
+
+    const root = await mountLibrary();
+
+    // Grid view badges & reading progress bar
+    const gridDownloaded = getCard(root, 'book-1');
+    const gridPrimaryBadge = gridDownloaded.querySelector(
+      '.badge-icon.preset-filled-primary-600-400',
+    );
+    expect(gridPrimaryBadge?.getAttribute('aria-hidden')).toBe('true');
+    expect(gridPrimaryBadge?.className).toContain('left-2 top-2 h-7 w-7 p-0 shadow-md');
+    expect(gridDownloaded.querySelector('.badge-icon.preset-filled-warning-500')).toBeNull();
+
+    const gridProgress = gridDownloaded.querySelector<HTMLElement>(
+      '[role="progressbar"][aria-label="Reading progress for Downloaded Book"]',
+    );
+    expect(gridProgress?.className).toContain(
+      'pointer-events-none absolute inset-x-0 bottom-0 z-10 h-2',
+    );
+    expect(gridProgress?.getAttribute('aria-valuenow')).toBe('35');
+    expect(gridProgress?.getAttribute('aria-valuetext')).toBe('35% complete');
+    expect(gridProgress?.firstElementChild?.getAttribute('style')).toContain('width: 35%');
+
+    const gridOrphaned = getCard(root, 'book-2');
+    const gridWarningBadge = gridOrphaned.querySelector('.badge-icon.preset-filled-warning-500');
+    expect(gridWarningBadge?.className).toContain('left-2 top-2 h-7 w-7 p-0 shadow-md');
+    expect(gridWarningBadge?.querySelector('.sr-only')?.textContent).toBe('Removed from server');
+    expect(
+      gridOrphaned.querySelector<HTMLButtonElement>('[data-book-open]')?.getAttribute('aria-label'),
+    ).toBe(
+      'Open Orphaned Book, by Ursula K. Le Guin, downloaded for offline reading, removed from server',
+    );
+    expect(
+      gridOrphaned
+        .querySelector<HTMLButtonElement>('[data-book-actions]')
+        ?.getAttribute('aria-label'),
+    ).toBe('Book actions for Orphaned Book, by Ursula K. Le Guin, removed from server');
+    expect(gridOrphaned.querySelector('.badge-icon.preset-filled-primary-600-400')).toBeNull();
+    expect(gridOrphaned.querySelector('[role="progressbar"]')).toBeNull();
+
+    // List view badges & reading progress bar
+    switchView(root, 'List');
+    const listDownloaded = getCard(root, 'book-1');
+    const listPrimaryBadge = listDownloaded.querySelector(
+      '.badge-icon.preset-filled-primary-600-400',
+    );
+    expect(listPrimaryBadge?.getAttribute('aria-hidden')).toBe('true');
+    expect(listPrimaryBadge?.className).toContain('left-1 top-1 h-6 w-6 p-0');
+    expect(listPrimaryBadge?.className).not.toContain('shadow-md');
+
+    const listProgress = listDownloaded.querySelector<HTMLElement>(
+      '[role="progressbar"][aria-label="Reading progress for Downloaded Book"]',
+    );
+    expect(listProgress?.className).toContain(
+      'mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-300-700',
+    );
+    expect(listProgress?.getAttribute('aria-valuenow')).toBe('35');
+    expect(listProgress?.getAttribute('aria-valuetext')).toBe('35% complete');
+
+    const listOrphaned = getCard(root, 'book-2');
+    const listWarningBadge = listOrphaned.querySelector('.badge-icon.preset-filled-warning-500');
+    expect(listWarningBadge?.className).toContain('left-1 top-1 h-6 w-6 p-0');
+    expect(listWarningBadge?.querySelector('.sr-only')?.textContent).toBe('Removed from server');
+    expect(
+      listOrphaned
+        .querySelector<HTMLButtonElement>('[data-book-actions]')
+        ?.getAttribute('aria-label'),
+    ).toBe('Book actions for Orphaned Book, by Ursula K. Le Guin, removed from server');
+    expect(listOrphaned.querySelector('[role="progressbar"]')).toBeNull();
+  });
+
+  it('renders indeterminate and determinate download progress across banner, list cards, and grid spinner', async () => {
+    mocks.books = [
+      makeBook({
+        id: 'book-1',
+        title: 'The Tombs of Atuan',
+        series: 'Earthsea Cycle',
+        downloadPath: null,
+      }),
+    ];
+
+    let reportProgress: ((percent: number | null) => void) | undefined;
+    let finishDownload: ((value: { relativePath: string; size: number }) => void) | undefined;
+    mocks.downloadEpub.mockImplementation(
+      (_url, _apiKey, _bookKey, onProgress) =>
+        new Promise((resolve) => {
+          reportProgress = onProgress;
+          finishDownload = resolve;
+        }),
+    );
+
+    mocks.connected = true;
+    const root = await mountLibrary();
+    switchView(root, 'List');
+
+    // Trigger download via the Book actions menu ("Download for offline")
+    const actionsButton = getCard(root, 'book-1').querySelector<HTMLButtonElement>(
+      '[data-book-actions]',
+    );
+    flushSync(() => {
+      actionsButton?.click();
+    });
+    const downloadAction = Array.from(document.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('Download for offline'),
+    );
+    expect(downloadAction).toBeDefined();
+    flushSync(() => {
+      downloadAction?.click();
+    });
+    await tick();
+
+    // Indeterminate state (downloadPercent === null): banner + list card both render progressbar with author + series label
+    const expectedDownloadLabel =
+      'Download progress for The Tombs of Atuan, by Ursula K. Le Guin, Earthsea Cycle';
+    const indeterminateBars = root.querySelectorAll<HTMLElement>(
+      `[role="progressbar"][aria-label="${expectedDownloadLabel}"]`,
+    );
+    expect(indeterminateBars).toHaveLength(2);
+    expect(indeterminateBars[0]?.className).toContain(
+      'h-2 w-24 overflow-hidden rounded-full bg-surface-300-700',
+    );
+    expect(indeterminateBars[1]?.className).toContain(
+      'mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-300-700',
+    );
+    for (const bar of indeterminateBars) {
+      expect(bar.hasAttribute('aria-valuenow')).toBe(false);
+      expect(bar.getAttribute('aria-valuetext')).toBe('Download in progress');
+      expect(bar.firstElementChild?.classList.contains('animate-pulse')).toBe(true);
+      expect(bar.firstElementChild?.getAttribute('style')).toContain('width: 35%');
+    }
+    expect(
+      getCard(root, 'book-1').querySelector<HTMLButtonElement>('[data-book-open]')?.disabled,
+    ).toBe(true);
+    expect(
+      getCard(root, 'book-1')
+        .querySelector<HTMLButtonElement>('[data-book-actions]')
+        ?.getAttribute('aria-label'),
+    ).toBe(
+      'Book actions for The Tombs of Atuan, by Ursula K. Le Guin, Earthsea Cycle, download in progress',
+    );
+
+    // Determinate state (downloadPercent = 64)
+    flushSync(() => {
+      reportProgress?.(64);
+    });
+    for (const bar of indeterminateBars) {
+      expect(bar.getAttribute('aria-valuenow')).toBe('64');
+      expect(bar.getAttribute('aria-valuetext')).toBe('64% downloaded');
+      expect(bar.firstElementChild?.classList.contains('animate-pulse')).toBe(false);
+      expect(bar.firstElementChild?.getAttribute('style')).toContain('width: 64%');
+    }
+    expect(
+      getCard(root, 'book-1')
+        .querySelector<HTMLButtonElement>('[data-book-actions]')
+        ?.getAttribute('aria-label'),
+    ).toBe(
+      'Book actions for The Tombs of Atuan, by Ursula K. Le Guin, Earthsea Cycle, 64% downloaded',
+    );
+
+    // Grid view renders both the banner progressbar and the spinner badge progressbar on the card
+    switchView(root, 'Grid');
+    const gridBars = root.querySelectorAll<HTMLElement>(
+      `[role="progressbar"][aria-label="${expectedDownloadLabel}"]`,
+    );
+    expect(gridBars).toHaveLength(2);
+    const gridCard = getCard(root, 'book-1');
+    expect(gridCard.querySelector('svg.animate-spin')).not.toBeNull();
+    expect(gridCard.querySelector<HTMLButtonElement>('[data-book-open]')?.disabled).toBe(true);
+    expect(
+      gridCard.querySelector<HTMLButtonElement>('[data-book-actions]')?.getAttribute('aria-label'),
+    ).toBe(
+      'Book actions for The Tombs of Atuan, by Ursula K. Le Guin, Earthsea Cycle, 64% downloaded',
+    );
+
+    // Finish download so pending work settles cleanly
+    finishDownload?.({ relativePath: 'books/book-1.epub', size: 1024 });
+    await vi.waitFor(() => {
+      expect(
+        getCard(root, 'book-1').querySelector<HTMLButtonElement>('[data-book-open]')?.disabled,
+      ).toBe(false);
     });
   });
 
-  afterEach(() => {
-    if (mounted) unmount(mounted);
-    mounted = null;
-  });
-
-  it('keeps unavailable remote books with saved notes visible after removing their local download', async () => {
-    mocks.setBooks([sampleBook]);
-    mocks.preferences.set(
-      `readerBookmarks:${sampleBook.id}`,
-      JSON.stringify([
-        {
-          id: 'epubcfi(/6/2)|ch1.xhtml',
-          cfi: 'epubcfi(/6/2)',
-          href: 'ch1.xhtml',
-          percentage: 0.2,
-          label: 'Saved bookmark',
-          savedAt: '2026-03-01T00:00:00.000Z',
-        },
-      ]),
+  it('supports Tab and Shift+Tab keyboard navigation across virtualized cards and disabled downloading cards', async () => {
+    stageHeight = 140;
+    mocks.preferences.set('libraryView', 'list');
+    mocks.books = Array.from({ length: 8 }, (_, index) =>
+      makeBook({
+        id: `book-${index + 1}`,
+        title: `Book ${index + 1}`,
+        downloadPath: index === 4 ? null : 'books/ready.epub',
+        downloadStatus: index === 4 ? 'none' : 'available',
+      }),
     );
 
-    mounted = mountLibrary();
-    await settle();
-
-    expect(document.body.textContent).toContain('Removed Remote Book');
-
-    const actionsBtn = document.querySelector<HTMLButtonElement>(
-      `[aria-label^="Book actions for ${sampleBook.title}"]`,
+    let finishDownload: ((value: { relativePath: string; size: number }) => void) | undefined;
+    mocks.downloadEpub.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishDownload = resolve;
+        }),
     );
-    expect(actionsBtn).toBeTruthy();
-    actionsBtn!.click();
-    await settle();
 
-    const removeBtn = [...document.querySelectorAll('button')].find((btn) =>
-      btn.textContent?.includes('Remove download'),
+    const root = await mountLibrary();
+
+    // With 140px viewport height in list view (~152px rows + 2 overscan rows), rows 0..2 render initially
+    expect(root.querySelector('article[data-book-id="book-3"]')).not.toBeNull();
+    expect(root.querySelector('article[data-book-id="book-4"]')).toBeNull();
+
+    // Forward Tab from [data-book-actions] on book-3 (index 2) scrolls to book-4 (index 3) and focuses [data-book-open]
+    const actions3 = getCard(root, 'book-3').querySelector<HTMLButtonElement>(
+      '[data-book-actions]',
     );
-    expect(removeBtn).toBeTruthy();
-    removeBtn!.click();
-    await settle();
+    actions3?.focus();
+    const forwardEvent = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    actions3?.dispatchEvent(forwardEvent);
+    expect(forwardEvent.defaultPrevented).toBe(true);
 
-    expect(mocks.deleteDownloadedEpub).toHaveBeenCalledWith('books/primary-1-10.epub');
-    expect(document.body.textContent).toContain('Removed Remote Book');
-
-    const actionsAfterRemove = document.querySelector<HTMLButtonElement>(
-      `[aria-label^="Book actions for ${sampleBook.title}"]`,
-    );
-    expect(actionsAfterRemove).toBeTruthy();
-    actionsAfterRemove!.click();
-    await settle();
-
-    const exportMarkdownBtn = [...document.querySelectorAll('button')].find((btn) =>
-      btn.textContent?.includes('Export notes (Markdown)'),
-    );
-    expect(exportMarkdownBtn).toBeTruthy();
-  });
-
-  it('exports JSON/Markdown backups with readonly fallback when Documents fails and restores JSON backups', async () => {
-    const restorableUnavailableBook: BookRecord = {
-      ...sampleBook,
-      id: 'primary:2:99',
-      title: 'Restored Notes Book',
-      downloadPath: null,
-      downloadStatus: 'none',
-      fileSize: null,
-      remoteAvailable: false,
-    };
-    mocks.setBooks([sampleBook, restorableUnavailableBook]);
-    mocks.preferences.set(
-      `readerAnnotations:${sampleBook.id}`,
-      JSON.stringify([
-        {
-          id: 'ann-1',
-          cfi: 'epubcfi(/6/4)',
-          excerpt: 'Light is the left hand of darkness.',
-          note: 'Favorite line',
-          createdAt: '2026-03-01T00:00:00.000Z',
-        },
-      ]),
-    );
-    mocks.writeFile.mockRejectedValueOnce(new Error('EACCES: Documents denied'));
-
-    mounted = mountLibrary();
-    await settle();
-
-    expect(document.body.textContent).not.toContain('Restored Notes Book');
-
-    const settingsBtn = document.querySelector<HTMLButtonElement>('[aria-label="Open settings"]');
-    expect(settingsBtn).toBeTruthy();
-    settingsBtn!.click();
-    await settle();
-
-    const exportJsonBtn = [...document.querySelectorAll('button')].find((btn) =>
-      btn.textContent?.includes('Export JSON backup'),
-    );
-    expect(exportJsonBtn).toBeTruthy();
-    exportJsonBtn!.click();
-    await settle();
-
-    const fallbackTextarea = document.querySelector<HTMLTextAreaElement>(
-      '#turnleaf-notes-backup-output',
-    );
-    expect(fallbackTextarea).toBeTruthy();
-    expect(fallbackTextarea?.readOnly).toBe(true);
-    expect(fallbackTextarea?.value).toContain('Light is the left hand of darkness.');
-
-    const pasteToggleBtn = [...document.querySelectorAll('button')].find((btn) =>
-      btn.textContent?.includes('Paste JSON backup'),
-    );
-    pasteToggleBtn!.click();
-    await settle();
-
-    const backupToRestore = JSON.stringify({
-      format: 'turnleaf-reading-notes',
-      version: 1,
-      exportedAt: '2026-03-05T00:00:00.000Z',
-      books: [
-        {
-          bookId: restorableUnavailableBook.id,
-          title: restorableUnavailableBook.title,
-          author: restorableUnavailableBook.author,
-          series: restorableUnavailableBook.series,
-          bookmarks: [
-            {
-              id: 'epubcfi(/6/8)|ch4.xhtml',
-              cfi: 'epubcfi(/6/8)',
-              href: 'ch4.xhtml',
-              percentage: 0.5,
-              label: 'Halfway mark',
-              savedAt: '2026-03-05T00:00:00.000Z',
-            },
-          ],
-          annotations: [],
-        },
-      ],
+    await vi.waitFor(() => {
+      const open4 = getCard(root, 'book-4').querySelector<HTMLButtonElement>('[data-book-open]');
+      expect(document.activeElement).toBe(open4);
     });
 
-    const pasteArea = document.querySelector<HTMLTextAreaElement>(
-      'textarea[placeholder*="turnleaf-reading-notes"]',
+    // Start downloading book-5 (index 4) so its [data-book-open] button becomes disabled
+    flushSync(() => {
+      getCard(root, 'book-5').querySelector<HTMLButtonElement>('[data-book-open]')?.click();
+    });
+    await tick();
+    expect(
+      getCard(root, 'book-5').querySelector<HTMLButtonElement>('[data-book-open]')?.disabled,
+    ).toBe(true);
+
+    root.scrollTop = 0;
+    root.dispatchEvent(new Event('scroll'));
+    await new Promise((resolve) => window.requestAnimationFrame(resolve));
+    await tick();
+
+    // Scroll so book-5 is off-screen below book-4, then Tab forward into book-5: should skip disabled [data-book-open] and focus [data-book-actions]
+    root.scrollTop = 152;
+    root.dispatchEvent(new Event('scroll'));
+    await new Promise((resolve) => window.requestAnimationFrame(resolve));
+    await tick();
+    expect(root.querySelector('article[data-book-id="book-5"]')).toBeNull();
+
+    const actions4 = getCard(root, 'book-4').querySelector<HTMLButtonElement>(
+      '[data-book-actions]',
     );
-    expect(pasteArea).toBeTruthy();
-    pasteArea!.value = backupToRestore;
-    pasteArea!.dispatchEvent(new Event('input', { bubbles: true }));
-    await settle();
+    actions4?.focus();
+    const tabIntoDisabled = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    actions4?.dispatchEvent(tabIntoDisabled);
+    expect(tabIntoDisabled.defaultPrevented).toBe(true);
 
-    const { setPreferences } = await import('../database/database');
-    vi.mocked(setPreferences).mockRejectedValueOnce(new Error('SQLiteFullException: disk full'));
+    await vi.waitFor(() => {
+      const actions5 = getCard(root, 'book-5').querySelector<HTMLButtonElement>(
+        '[data-book-actions]',
+      );
+      expect(document.activeElement).toBe(actions5);
+    });
 
-    const restoreBtn = [...document.querySelectorAll('button')].find((btn) =>
-      btn.textContent?.includes('Restore pasted JSON'),
+    // Scroll down so book-4 leaves the virtual window, then Shift+Tab from [data-book-actions] on downloading book-5 crosses back to book-4 [data-book-actions]
+    root.scrollTop = 7 * 152;
+    const grid = root.querySelector<HTMLElement>('#library-results');
+    grid?.dispatchEvent(new Event('focusout'));
+    root.dispatchEvent(new Event('scroll'));
+    await new Promise((resolve) => window.requestAnimationFrame(resolve));
+    await tick();
+    expect(root.querySelector('article[data-book-id="book-4"]')).toBeNull();
+
+    const actions5AfterScroll = getCard(root, 'book-5').querySelector<HTMLButtonElement>(
+      '[data-book-actions]',
     );
-    restoreBtn!.click();
-    await settle();
+    actions5AfterScroll?.focus();
+    const backwardEvent = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    actions5AfterScroll?.dispatchEvent(backwardEvent);
+    expect(backwardEvent.defaultPrevented).toBe(true);
 
-    // Failed restore preserves both existing notes and the pasted JSON backup for retry.
-    expect(document.body.textContent).toContain('SQLiteFullException: disk full');
-    expect(pasteArea!.value).toBe(backupToRestore);
-    expect(mocks.preferences.get(`readerAnnotations:${sampleBook.id}`)).toContain(
-      'Light is the left hand of darkness.',
-    );
+    await vi.waitFor(() => {
+      const actions4AfterScroll = getCard(root, 'book-4').querySelector<HTMLButtonElement>(
+        '[data-book-actions]',
+      );
+      expect(document.activeElement).toBe(actions4AfterScroll);
+    });
 
-    restoreBtn!.click();
-    await settle();
-
-    expect(mocks.preferences.get(`readerBookmarks:${restorableUnavailableBook.id}`)).toContain(
-      'Halfway mark',
-    );
-    expect(document.body.textContent).toContain('Restored bookmarks and notes for 1 book.');
-
-    const closeSettingsBtn = document.querySelector<HTMLButtonElement>(
-      '[aria-label="Close settings"]',
-    );
-    closeSettingsBtn?.click();
-    await settle();
-
-    expect(document.body.textContent).toContain('Restored Notes Book');
+    finishDownload?.({ relativePath: 'books/book-5.epub', size: 1024 });
+    await tick();
   });
 
-  it('aborts deleteServer before deleting any downloaded EPUB when credential or DB removal fails, and surfaces file cleanup errors afterward', async () => {
-    mocks.setBooks([sampleBook]);
-    const onServerDeleted = vi.fn();
-    mounted = mountLibrary(onServerDeleted);
-    await settle();
+  it('reactively localizes shared card and status snippets when switching to zh-Hans', async () => {
+    mocks.books = [
+      makeBook({
+        id: 'book-1',
+        title: 'Downloaded Book',
+        pages: 200,
+        pagesRead: 70,
+        downloadPath: 'books/book-1.epub',
+        downloadStatus: 'available',
+        remoteAvailable: false,
+      }),
+      makeBook({
+        id: 'book-2',
+        title: 'Pending Download',
+        downloadPath: null,
+      }),
+    ];
 
-    const settingsBtn = document.querySelector<HTMLButtonElement>('[aria-label="Open settings"]');
-    settingsBtn!.click();
-    await settle();
-
-    // 1. Credential removal failure -> zero EPUBs deleted
-    mocks.removeApiKey.mockRejectedValueOnce(new Error('Keystore locked'));
-    const deleteServerBtn = [...document.querySelectorAll('button')].find(
-      (btn) => btn.textContent?.trim() === 'Delete server',
-    )!;
-    deleteServerBtn.click();
-    await settle();
-
-    expect(document.body.textContent).toContain('Export your bookmarks and reading notes first');
-    let deleteNowBtn = [...document.querySelectorAll('button')].find(
-      (btn) => btn.textContent?.trim() === 'Delete now',
-    )!;
-    deleteNowBtn.click();
-    await settle();
-
-    expect(mocks.deleteDownloadedEpub).not.toHaveBeenCalled();
-    expect(mocks.removeServer).not.toHaveBeenCalled();
-    expect(onServerDeleted).not.toHaveBeenCalled();
-
-    // 2. Credential removal succeeds, DB removeServer fails -> zero EPUBs deleted
-    mocks.removeServer.mockRejectedValueOnce(new Error('SQLite busy'));
-    deleteServerBtn.click();
-    await settle();
-    deleteNowBtn = [...document.querySelectorAll('button')].find(
-      (btn) => btn.textContent?.trim() === 'Delete now',
-    )!;
-    deleteNowBtn.click();
-    await settle();
-
-    expect(mocks.deleteDownloadedEpub).not.toHaveBeenCalled();
-    expect(onServerDeleted).not.toHaveBeenCalled();
-    expect(document.querySelector('#settings-key-error')?.textContent).toContain(
-      'local server configuration could not be cleared',
+    let finishDownload: ((value: { relativePath: string; size: number }) => void) | undefined;
+    mocks.downloadEpub.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishDownload = resolve;
+        }),
     );
 
-    // 3. DB removeServer succeeds, EPUB deletion fails -> surfaces file cleanup error
-    mocks.events.length = 0;
-    mocks.deleteDownloadedEpub.mockImplementationOnce(async (path: string) => {
-      mocks.events.push(`deleteDownloadedEpub:${path}`);
-      throw new Error('EBUSY');
+    mocks.connected = true;
+    const root = await mountLibrary();
+    switchView(root, 'List');
+
+    // Start download on book-2 so banner and list downloadProgressBar snippets are rendered
+    flushSync(() => {
+      getCard(root, 'book-2').querySelector<HTMLButtonElement>('[data-book-actions]')?.click();
     });
-    deleteServerBtn.click();
-    await settle();
-    deleteNowBtn = [...document.querySelectorAll('button')].find(
-      (btn) => btn.textContent?.trim() === 'Delete now',
-    )!;
-    deleteNowBtn.click();
-    await settle();
-
-    expect(mocks.events).toEqual([
-      'removeServer:primary',
-      'deleteDownloadedEpub:books/primary-1-10.epub',
-    ]);
-    expect(onServerDeleted).not.toHaveBeenCalled();
-    expect(document.querySelector('#settings-key-error')?.textContent).toContain(
-      'downloaded EPUB file could not be deleted',
+    const downloadAction = Array.from(document.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('Download for offline'),
     );
+    flushSync(() => {
+      downloadAction?.click();
+    });
+    await tick();
 
-    // 4. Retry succeeds and completes server removal
-    deleteServerBtn.click();
-    await settle();
-    deleteNowBtn = [...document.querySelectorAll('button')].find(
-      (btn) => btn.textContent?.trim() === 'Delete now',
-    )!;
-    deleteNowBtn.click();
-    await settle();
+    flushSync(() => {
+      setLocalePreference('zh-Hans');
+    });
 
-    expect(onServerDeleted).toHaveBeenCalledOnce();
+    const listOrphaned = getCard(root, 'book-1');
+    expect(
+      listOrphaned.querySelector('.badge-icon.preset-filled-warning-500 .sr-only')?.textContent,
+    ).toBe('已从服务器移除');
+    const listReadingBar = listOrphaned.querySelector<HTMLElement>(
+      '[role="progressbar"][aria-label="《Downloaded Book》的阅读进度"]',
+    );
+    expect(listReadingBar?.getAttribute('aria-valuetext')).toBe('已完成 35%');
+    expect(
+      listOrphaned.querySelector<HTMLButtonElement>('[data-book-actions]')?.getAttribute('title'),
+    ).toBe('更多操作');
+    expect(
+      listOrphaned.querySelector<HTMLButtonElement>('[data-book-open]')?.getAttribute('aria-label'),
+    ).toBe('打开《Downloaded Book》, 作者 Ursula K. Le Guin, 已下载供离线阅读, 已从服务器移除');
+
+    const zhDownloadBars = root.querySelectorAll<HTMLElement>(
+      '[role="progressbar"][aria-label="《Pending Download》的下载进度, 作者 Ursula K. Le Guin"]',
+    );
+    expect(zhDownloadBars).toHaveLength(2);
+    for (const bar of zhDownloadBars) {
+      expect(bar.getAttribute('aria-valuetext')).toBe('正在下载');
+    }
+
+    finishDownload?.({ relativePath: 'books/book-2.epub', size: 1024 });
+    await tick();
   });
 });

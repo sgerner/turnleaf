@@ -296,7 +296,7 @@
             <p class="text-xs uppercase tracking-[0.3em] text-surface-700-300">
               {t('app.updateAvailable')}
             </p>
-            <p class="mt-1 font-medium text-surface-950-50">
+            <p class="mt-1 break-words font-medium text-surface-950-50">
               Turnleaf {displayVersion(releaseBanner.version)}{releaseBanner.title
                 ? ` · ${releaseBanner.title}`
                 : ''}
@@ -306,7 +306,7 @@
           <div class="flex flex-wrap items-center gap-2">
             {#if releaseBanner.downloadUrl}
               <a
-                class="btn btn-sm preset-filled-success-500 !text-sm"
+                class="btn btn-sm btn-multiline min-h-11 preset-filled-success-500 !text-sm"
                 href={releaseBanner.downloadUrl}
                 target="_blank"
                 rel="noreferrer"
@@ -315,7 +315,7 @@
               </a>
             {/if}
             <a
-              class="btn btn-sm preset-filled-tertiary-500 !text-sm"
+              class="btn btn-sm btn-multiline min-h-11 preset-filled-tertiary-500 !text-sm"
               href={releaseBanner.releaseUrl}
               target="_blank"
               rel="noreferrer"
@@ -323,7 +323,7 @@
               {t('app.releaseNotes')} <span class="sr-only">{t('common.opensInNewTab')}</span>
             </a>
             <button
-              class="btn btn-sm preset-tonal-error !text-sm"
+              class="btn btn-sm btn-multiline min-h-11 preset-tonal-error !text-sm"
               type="button"
               onclick={() => (releaseBanner = null)}
             >
@@ -365,18 +365,21 @@
         onOverlayActiveChange={(active) => (stageOverlayActive = active)}
       />
     {:else if startupError}
-      <div class="alert preset-tonal-error mx-auto mt-6 max-w-lg flex flex-col gap-3" role="alert">
-        <p>{startupError}</p>
+      <div
+        class="alert preset-tonal-error mx-4 mt-6 flex max-w-lg flex-col gap-3 sm:mx-auto"
+        role="alert"
+      >
+        <p class="break-words">{startupError}</p>
         {#if salvagedNotes.length > 0 && !server}
           <div class="rounded-lg preset-tonal-surface p-3">
-            <p class="text-sm text-surface-950-50">
+            <p class="break-words text-sm text-surface-950-50">
               {salvagedRestorePending
                 ? t('app.salvagedHeldInMemory')
                 : t('app.salvagedFoundBeforeReset')}
             </p>
             <div class="mt-2 flex flex-wrap gap-2">
               <button
-                class="btn btn-sm preset-tonal-primary !text-sm"
+                class="btn btn-sm btn-multiline min-h-11 preset-tonal-primary !text-sm"
                 type="button"
                 disabled={repairing || exportingStartupNotes}
                 onclick={() => void exportSalvagedStartupNotes('json')}
@@ -384,7 +387,7 @@
                 {t('notesBackup.exportJsonBackup')}
               </button>
               <button
-                class="btn btn-sm preset-tonal-surface !text-sm"
+                class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
                 type="button"
                 disabled={repairing || exportingStartupNotes}
                 onclick={() => void exportSalvagedStartupNotes('markdown')}
@@ -392,7 +395,7 @@
                 {t('reader.annotations.exportMarkdown')}
               </button>
               <button
-                class="btn btn-sm preset-tonal-surface !text-sm"
+                class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
                 type="button"
                 disabled={repairing || exportingStartupNotes}
                 onclick={() => void exportSalvagedStartupNotes('json', true)}
@@ -401,7 +404,7 @@
               </button>
             </div>
             {#if startupExportMessage}
-              <p class="mt-2 text-sm" role="status">{startupExportMessage}</p>
+              <p class="mt-2 break-words text-sm" role="status">{startupExportMessage}</p>
             {/if}
             {#if startupExportFallback}
               <label class="label mt-2">
@@ -414,7 +417,7 @@
         {/if}
         <div class="flex flex-wrap gap-2">
           <button
-            class="btn btn-sm preset-filled-error-500 !text-sm"
+            class="btn btn-sm btn-multiline min-h-11 preset-filled-error-500 !text-sm"
             type="button"
             onclick={retryStartupAction}
             disabled={repairing}
@@ -423,7 +426,7 @@
           </button>
           {#if server}
             <button
-              class="btn btn-sm preset-tonal-surface !text-sm"
+              class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
               type="button"
               onclick={() => (startupError = '')}
             >
@@ -431,7 +434,7 @@
             </button>
           {:else if !salvagedRestorePending}
             <button
-              class="btn btn-sm preset-tonal-error !text-sm"
+              class="btn btn-sm btn-multiline min-h-11 preset-tonal-error !text-sm"
               type="button"
               disabled={repairing}
               onclick={() => {
