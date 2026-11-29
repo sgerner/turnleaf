@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: bypass download queue for locally cached covers
+- ci: restrict iOS simulator slices and scope Swift caches
 - refactor: consolidate reader preference and bookmark helpers
 - chore(release): v0.4.0
 
