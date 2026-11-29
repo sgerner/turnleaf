@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: reconcile local EPUBs and gate server deletion on file cleanup
+- refactor: consolidate reader preference and bookmark helpers
 - chore(release): v0.4.0
 
 ## 0.4.0
