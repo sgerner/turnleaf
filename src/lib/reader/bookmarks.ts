@@ -1,4 +1,5 @@
 import { EpubCFI } from 'epubjs';
+import { parseStoredArray } from './preferences';
 
 export interface StoredReaderLocation {
   id: string;
@@ -149,7 +150,7 @@ export function isBookmarkInRange(
   bookmark: Pick<StoredReaderLocation, 'id' | 'cfi' | 'href'>,
   current: ReaderPageRange,
 ): boolean {
-  const exactId = `${current.cfi}|${current.href}`;
+  const exactId = locationId(current);
   if (bookmark.id === exactId) return true;
   if (
     bookmark.href === current.href &&
@@ -207,24 +208,20 @@ function validLocation(value: unknown): value is StoredReaderLocation {
   );
 }
 
-function parseLocations(value: string | null, limit?: number): StoredReaderLocation[] {
-  if (!value) return [];
-  try {
-    const parsed: unknown = JSON.parse(value);
-    if (!Array.isArray(parsed)) return [];
-    const locations = parsed.filter(validLocation);
-    return limit === undefined ? locations : locations.slice(0, limit);
-  } catch {
-    return [];
-  }
+export function serializeLocations(locations: readonly StoredReaderLocation[]): string {
+  return JSON.stringify(locations);
 }
 
 export function parseBookmarks(value: string | null): StoredReaderLocation[] {
-  return parseLocations(value);
+  return parseStoredArray(value, validLocation);
 }
 
 export function parseLocationHistory(value: string | null): StoredReaderLocation[] {
-  return parseLocations(value, MAX_HISTORY);
+  return parseStoredArray(value, validLocation, MAX_HISTORY);
+}
+
+function locationId(location: Pick<StoredReaderLocation, 'cfi' | 'href'>): string {
+  return `${location.cfi}|${location.href}`;
 }
 
 function locationLabel(percentage: number, href: string): string {
@@ -241,10 +238,17 @@ function bookmarkLocation(
     cfi: current.cfi,
     href: current.href,
     percentage: current.percentage,
-    id: `${current.cfi}|${current.href}`,
+    id: locationId(current),
     label: locationLabel(current.percentage, current.href),
     savedAt,
   };
+}
+
+export function findBookmark(
+  bookmarks: readonly StoredReaderLocation[],
+  current: ReaderPageRange,
+): StoredReaderLocation | null {
+  return bookmarks.find((bookmark) => isBookmarkInRange(bookmark, current)) ?? null;
 }
 
 export function toggleBookmark(
