@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { capSQLiteChanges, capTask } from '@capacitor-community/sqlite';
+import { createTestBook, testServer } from './fixtures/test-records';
 
 const mocks = vi.hoisted(() => {
   let databaseVersion = 7;
@@ -76,26 +77,7 @@ vi.mock('@capacitor-community/sqlite', () => ({
   },
 }));
 
-const book = {
-  id: 'server:1:10',
-  serverId: 'server',
-  libraryId: 1,
-  seriesId: 1,
-  volumeId: 10,
-  chapterId: 10,
-  title: 'Book',
-  author: null,
-  series: null,
-  descriptionHtml: null,
-  format: 'epub',
-  pages: 100,
-  pagesRead: 0,
-  createdAt: '2026-01-01T00:00:00.000Z',
-  lastReadAt: null,
-  downloadPath: null,
-  downloadStatus: 'none',
-  fileSize: null,
-};
+const book = createTestBook();
 
 const readingState = {
   cfi: 'epubcfi(/6/2)',
@@ -856,12 +838,11 @@ it('drops superseded pre-reset writes and orphan post-clear progress while prese
     });
 
     const staleServer = {
+      ...testServer,
       id: 'stale-server',
       displayName: 'Stale',
       baseUrl: 'https://stale.example.com',
       credentialRef: 'cred-stale',
-      kavitaVersion: null,
-      lastConnectedAt: '2026-01-01T00:00:00.000Z',
     };
     const freshServer = { ...staleServer, id: 'fresh-server', displayName: 'Fresh' };
     const freshBook = { ...book, id: 'fresh-server:1:10', serverId: freshServer.id };
