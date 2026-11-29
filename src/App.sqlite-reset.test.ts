@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => {
   const db = {
     close: vi.fn(async () => undefined),
     execute: vi.fn(async () => ({ changes: { changes: 0 } })),
-    executeTransaction: vi.fn(async () => ({ changes: { changes: 0 } })),
+    executeSet: vi.fn(async () => ({ changes: { changes: 0 } })),
     getVersion: vi.fn(async () => ({ version: 7 })),
     open: vi.fn(async () => {
       if (corrupt) {

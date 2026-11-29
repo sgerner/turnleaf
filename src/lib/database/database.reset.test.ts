@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import type { capTask } from '@capacitor-community/sqlite';
+import type { capSQLiteSet } from '@capacitor-community/sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearDiagnostics, recordDiagnostic } from '../diagnostics/log';
 import { parseReadingNotesBackup, serializeReadingNotesBackup } from '../reader/notes-backup';
@@ -23,8 +23,8 @@ const mocks = vi.hoisted(() => {
     close: vi.fn(async () => {
       events.push('db.close');
     }),
-    execute: vi.fn(async (_sql = '') => ({ changes: { changes: 0 } })),
-    executeTransaction: vi.fn(async () => ({ changes: { changes: 0 } })),
+    execute: vi.fn(async (_sql = '', _transaction = true) => ({ changes: { changes: 0 } })),
+    executeSet: vi.fn(async () => ({ changes: { changes: 0 } })),
     getVersion: vi.fn(async () => ({ version: 7 })),
     open: vi.fn(async () => {
       events.push('db.open');
@@ -269,26 +269,38 @@ describe('native SQLite reset without opening corrupt database files', () => {
           activeSqlite = null;
           sqliteRegistered = false;
         }),
-        execute: vi.fn(async (statement: string) => {
-          activeSqlite?.exec(statement);
-          return { changes: { changes: 0 } };
-        }),
-        executeTransaction: vi.fn(async (tasks: capTask[]) => {
+        execute: vi.fn(async (statement: string, transaction = true) => {
           const database = activeSqlite;
           if (!database) throw new Error('SQLite handle is closed');
+          if (!transaction) {
+            database.exec(statement);
+            return { changes: { changes: 0 } };
+          }
           database.exec('BEGIN');
           try {
-            for (const task of tasks) {
-              if (task.values?.length) {
-                database.prepare(task.statement).run(...(task.values as SQLInputValue[]));
-              } else {
-                database.exec(task.statement);
-              }
-            }
+            database.exec(statement);
             database.exec('COMMIT');
-            return { changes: { changes: tasks.length } };
+            return { changes: { changes: 0 } };
           } catch (error) {
             database.exec('ROLLBACK');
+            throw error;
+          }
+        }),
+        executeSet: vi.fn(async (tasks: capSQLiteSet[], transaction = true) => {
+          const database = activeSqlite;
+          if (!database) throw new Error('SQLite handle is closed');
+          if (transaction) database.exec('BEGIN');
+          try {
+            for (const task of tasks) {
+              if (!task.statement || !Array.isArray(task.values)) {
+                throw new Error('ExecuteSet: Must provide a set as Array of {statement,values}');
+              }
+              database.prepare(task.statement).run(...(task.values as SQLInputValue[]));
+            }
+            if (transaction) database.exec('COMMIT');
+            return { changes: { changes: tasks.length } };
+          } catch (error) {
+            if (transaction) database.exec('ROLLBACK');
             throw error;
           }
         }),

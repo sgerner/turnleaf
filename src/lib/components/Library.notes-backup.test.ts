@@ -127,6 +127,9 @@ vi.mock('../database/database', () => ({
       series: b.series,
     })),
   ),
+  getBookById: vi.fn(async (id: string) =>
+    structuredClone(mocks.getBooks().find((b) => b.id === id) ?? null),
+  ),
   getBooks: vi.fn(async () => structuredClone(mocks.getBooks())),
   getPreferences: vi.fn(async (keys: readonly string[]) => {
     const out = new Map<string, string>();
