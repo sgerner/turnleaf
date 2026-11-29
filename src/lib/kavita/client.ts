@@ -1,7 +1,7 @@
 import { Capacitor, CapacitorHttp, type HttpOptions, type HttpResponse } from '@capacitor/core';
 import { Network } from '@capacitor/network';
 import type { ConnectedServer, KavitaProgress, KavitaSeries, KavitaSeriesDetail } from './types';
-import { isKavitaProgress, readHealthVersion } from './validation';
+import { isInteger, isKavitaProgress, isRecord, readHealthVersion } from './validation';
 import {
   KavitaPayloadError,
   normalizeLibraries,
@@ -67,15 +67,11 @@ function parsePaginationTotalPages(rawHeader: string | null): number | null {
   } catch {
     return null;
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-  const totalPages = (parsed as Record<string, unknown>).totalPages;
-  if (typeof totalPages !== 'number' || !Number.isSafeInteger(totalPages) || totalPages < 0) {
-    return null;
-  }
-  if (totalPages > MAX_SERIES_PAGES) {
+  if (!isRecord(parsed) || !isInteger(parsed.totalPages)) return null;
+  if (parsed.totalPages > MAX_SERIES_PAGES) {
     throw new KavitaError('Kavita returned too many series pages.', 'invalid-response');
   }
-  return totalPages;
+  return parsed.totalPages;
 }
 
 export class KavitaClient {
