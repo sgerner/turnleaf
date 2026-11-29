@@ -53,16 +53,6 @@
     }),
   );
 
-  $effect(() => {
-    if (diagnosticsVisible) {
-      diagnosticsOutput = exportDiagnostics({
-        appVersion: __APP_VERSION__,
-        platform: platformName(),
-        kavitaVersion,
-      });
-    }
-  });
-
   async function copyDiagnostics(): Promise<void> {
     diagnosticsMessage = '';
     diagnosticsOutput = diagnosticsText();
@@ -130,7 +120,6 @@
   }
 
   function showDiagnostics(): void {
-    diagnosticsOutput = diagnosticsText();
     diagnosticsVisible = !diagnosticsVisible;
   }
 
@@ -142,10 +131,76 @@
   async function clearDiagnosticLog(): Promise<void> {
     diagnosticsMessage = '';
     await clearDiagnostics();
-    diagnosticsOutput = diagnosticsText();
+    if (!diagnosticsVisible) {
+      diagnosticsOutput = '';
+    }
     diagnosticsMessage = t('diagnostics.cleared');
   }
+
+  const compactButtonClass = 'btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm';
+  const settingsButtonClass = 'btn btn-multiline min-h-11 preset-tonal-surface';
+  const settingsWideButtonClass = 'btn btn-multiline min-h-11 preset-tonal-surface mt-2 w-full';
 </script>
+
+{#snippet actionButton(label: string, className: string, onclick: () => void, disabled = false)}
+  <button class={className} type="button" {disabled} {onclick}>
+    {label}
+  </button>
+{/snippet}
+
+{#snippet disclosureButton(className: string)}
+  <button
+    class={className}
+    type="button"
+    aria-expanded={diagnosticsVisible}
+    aria-controls={resolvedPanelId}
+    onclick={showDiagnostics}
+  >
+    {diagnosticsVisible ? t('diagnostics.hide') : t('diagnostics.view')}
+  </button>
+{/snippet}
+
+{#snippet fallbackViewer()}
+  {#if diagnosticsVisible}
+    <div id={resolvedPanelId} class="mt-3 grid gap-2">
+      <p class={compact ? 'text-xs text-surface-700-300' : 'text-sm text-surface-700-300'}>
+        {t('diagnostics.manualCopyHint')}
+      </p>
+      <textarea
+        bind:this={diagnosticsField}
+        class={compact
+          ? 'input min-h-36 w-full font-mono text-xs'
+          : 'input min-h-48 w-full font-mono text-xs'}
+        readonly
+        rows={compact ? 7 : 10}
+        bind:value={diagnosticsOutput}
+        aria-label={t('diagnostics.logAriaLabel')}
+        onclick={selectDiagnostics}></textarea>
+      {@render actionButton(
+        t('diagnostics.selectAll'),
+        compact
+          ? 'btn btn-sm btn-multiline min-h-11 preset-tonal-surface justify-self-start !text-sm'
+          : settingsButtonClass,
+        selectDiagnostics,
+      )}
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet statusNotice()}
+  <p
+    class={compact
+      ? diagnosticsMessage
+        ? 'mt-2 break-words text-xs text-surface-800-200'
+        : 'break-words text-xs text-surface-800-200'
+      : diagnosticsMessage
+        ? 'mt-2 break-words text-sm text-surface-700-300'
+        : 'break-words text-sm text-surface-700-300'}
+    role="status"
+  >
+    {diagnosticsMessage}
+  </p>
+{/snippet}
 
 {#if compact}
   <div class="min-w-0 rounded-xl border border-surface-500/25 p-3 text-left">
@@ -158,67 +213,26 @@
       </p>
     </div>
     <div class="mt-2 flex flex-wrap gap-2">
-      <button
-        class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
-        type="button"
-        onclick={() => void copyDiagnostics()}
-      >
-        {t('diagnostics.copy')}
-      </button>
-      <button
-        class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
-        type="button"
-        disabled={exporting}
-        onclick={() => void downloadDiagnostics()}
-      >
-        {t('diagnostics.download')}
-      </button>
-      <button
-        class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
-        type="button"
-        aria-expanded={diagnosticsVisible}
-        aria-controls={resolvedPanelId}
-        onclick={showDiagnostics}
-      >
-        {diagnosticsVisible ? t('diagnostics.hide') : t('diagnostics.view')}
-      </button>
-      <button
-        class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
-        type="button"
-        onclick={() => void clearDiagnosticLog()}
-      >
-        {t('diagnostics.clear')}
-      </button>
+      {@render actionButton(
+        t('diagnostics.copy'),
+        compactButtonClass,
+        () => void copyDiagnostics(),
+      )}
+      {@render actionButton(
+        t('diagnostics.download'),
+        compactButtonClass,
+        () => void downloadDiagnostics(),
+        exporting,
+      )}
+      {@render disclosureButton(compactButtonClass)}
+      {@render actionButton(
+        t('diagnostics.clear'),
+        compactButtonClass,
+        () => void clearDiagnosticLog(),
+      )}
     </div>
-    {#if diagnosticsVisible}
-      <div id={resolvedPanelId} class="mt-3 grid gap-2">
-        <p class="text-xs text-surface-700-300">
-          {t('diagnostics.manualCopyHint')}
-        </p>
-        <textarea
-          bind:this={diagnosticsField}
-          class="input min-h-36 w-full font-mono text-xs"
-          readonly
-          rows="7"
-          bind:value={diagnosticsOutput}
-          aria-label={t('diagnostics.logAriaLabel')}
-          onclick={selectDiagnostics}></textarea>
-        <button
-          class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface justify-self-start !text-sm"
-          type="button"
-          onclick={selectDiagnostics}
-        >
-          {t('diagnostics.selectAll')}
-        </button>
-      </div>
-    {/if}
-    <p
-      class="break-words text-xs text-surface-800-200"
-      class:mt-2={Boolean(diagnosticsMessage)}
-      role="status"
-    >
-      {diagnosticsMessage}
-    </p>
+    {@render fallbackViewer()}
+    {@render statusNotice()}
   </div>
 {:else}
   <section class="mt-7" aria-labelledby="library-settings-diagnostics-title">
@@ -229,66 +243,25 @@
       {t('diagnostics.description')}
     </p>
     <div class="mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-2">
-      <button
-        class="btn btn-multiline min-h-11 preset-tonal-surface"
-        type="button"
-        onclick={() => void copyDiagnostics()}
-      >
-        {t('diagnostics.copy')}
-      </button>
-      <button
-        class="btn btn-multiline min-h-11 preset-tonal-surface"
-        type="button"
-        disabled={exporting}
-        onclick={() => void downloadDiagnostics()}
-      >
-        {t('diagnostics.download')}
-      </button>
+      {@render actionButton(
+        t('diagnostics.copy'),
+        settingsButtonClass,
+        () => void copyDiagnostics(),
+      )}
+      {@render actionButton(
+        t('diagnostics.download'),
+        settingsButtonClass,
+        () => void downloadDiagnostics(),
+        exporting,
+      )}
     </div>
-    <button
-      class="btn btn-multiline min-h-11 preset-tonal-surface mt-2 w-full"
-      type="button"
-      aria-expanded={diagnosticsVisible}
-      aria-controls={resolvedPanelId}
-      onclick={showDiagnostics}
-    >
-      {diagnosticsVisible ? t('diagnostics.hide') : t('diagnostics.view')}
-    </button>
-    {#if diagnosticsVisible}
-      <div id={resolvedPanelId} class="mt-3 grid gap-2">
-        <p class="text-sm text-surface-700-300">
-          {t('diagnostics.manualCopyHint')}
-        </p>
-        <textarea
-          bind:this={diagnosticsField}
-          class="input min-h-48 w-full font-mono text-xs"
-          readonly
-          rows="10"
-          bind:value={diagnosticsOutput}
-          aria-label={t('diagnostics.logAriaLabel')}
-          onclick={selectDiagnostics}></textarea>
-        <button
-          class="btn btn-multiline min-h-11 preset-tonal-surface"
-          type="button"
-          onclick={selectDiagnostics}
-        >
-          {t('diagnostics.selectAll')}
-        </button>
-      </div>
-    {/if}
-    <button
-      class="btn btn-multiline min-h-11 preset-tonal-surface mt-2 w-full"
-      type="button"
-      onclick={() => void clearDiagnosticLog()}
-    >
-      {t('diagnostics.clear')}
-    </button>
-    <p
-      class="break-words text-sm text-surface-700-300"
-      class:mt-2={Boolean(diagnosticsMessage)}
-      role="status"
-    >
-      {diagnosticsMessage}
-    </p>
+    {@render disclosureButton(settingsWideButtonClass)}
+    {@render fallbackViewer()}
+    {@render actionButton(
+      t('diagnostics.clear'),
+      settingsWideButtonClass,
+      () => void clearDiagnosticLog(),
+    )}
+    {@render statusNotice()}
   </section>
 {/if}
