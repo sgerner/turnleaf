@@ -1,15 +1,746 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, posix, resolve } from 'node:path';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runCommand } from './run-command.mjs';
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 export const projectRoot = dirname(scriptDirectory);
+export const PACKAGE_RESOLVED_RELATIVE_PATH =
+  'ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved';
+
+const LOWERCASE_SHA_PATTERN = /^[0-9a-f]{40}$/;
+const SEMVER_PATTERN =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 
 export function canReuseWebBuild(environment = process.env) {
   return environment.TURNLEAF_REUSE_WEB_BUILD === 'true';
+}
+
+export function computeSwiftPackageIdentity(location) {
+  const cleaned = String(location ?? '')
+    .trim()
+    .replace(/[?#].*$/, '')
+    .replace(/\/+$/, '');
+  const slashIndex = Math.max(cleaned.lastIndexOf('/'), cleaned.lastIndexOf(':'));
+  const lastSegment = slashIndex === -1 ? cleaned : cleaned.slice(slashIndex + 1);
+  return lastSegment.replace(/\.git$/i, '').toLowerCase();
+}
+
+export function normalizeSwiftPackageUrl(location) {
+  return String(location ?? '')
+    .trim()
+    .replace(/[?#].*$/, '')
+    .replace(/\/+$/, '')
+    .replace(/\.git$/i, '')
+    .toLowerCase();
+}
+
+function parseSemver(versionString) {
+  const match = SEMVER_PATTERN.exec(String(versionString ?? '').trim());
+  if (!match) {
+    return null;
+  }
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease: match[4] ? match[4].split('.') : null,
+  };
+}
+
+function comparePrereleaseIdentifiers(leftIds, rightIds) {
+  const length = Math.max(leftIds.length, rightIds.length);
+  for (let index = 0; index < length; index += 1) {
+    const left = leftIds[index];
+    const right = rightIds[index];
+    if (left === undefined) return -1;
+    if (right === undefined) return 1;
+    if (left === right) continue;
+
+    const leftNumeric = /^\d+$/.test(left);
+    const rightNumeric = /^\d+$/.test(right);
+    if (leftNumeric && rightNumeric) {
+      const diff = Number(left) - Number(right);
+      if (diff !== 0) return diff;
+    } else if (leftNumeric) {
+      return -1;
+    } else if (rightNumeric) {
+      return 1;
+    } else {
+      return left < right ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
+export function compareSemver(leftVersion, rightVersion) {
+  const left = typeof leftVersion === 'string' ? parseSemver(leftVersion) : leftVersion;
+  const right = typeof rightVersion === 'string' ? parseSemver(rightVersion) : rightVersion;
+  if (!left || !right) {
+    throw new Error(`Invalid SemVer comparison: "${leftVersion}" vs "${rightVersion}".`);
+  }
+
+  if (left.major !== right.major) return left.major - right.major;
+  if (left.minor !== right.minor) return left.minor - right.minor;
+  if (left.patch !== right.patch) return left.patch - right.patch;
+
+  if (!left.prerelease && !right.prerelease) return 0;
+  if (!left.prerelease) return 1;
+  if (!right.prerelease) return -1;
+  return comparePrereleaseIdentifiers(left.prerelease, right.prerelease);
+}
+
+export function versionSatisfiesRequirement(versionString, requirement) {
+  const version = parseSemver(versionString);
+  if (!version || !requirement) {
+    return false;
+  }
+
+  if (requirement.kind === 'exact') {
+    const target = parseSemver(requirement.version);
+    return Boolean(target && compareSemver(version, target) === 0);
+  }
+
+  if (requirement.kind === 'upToNextMajor') {
+    const lower = parseSemver(requirement.lower);
+    if (!lower) return false;
+    if (version.prerelease && !lower.prerelease) return false;
+    const upper = { major: lower.major + 1, minor: 0, patch: 0, prerelease: null };
+    return compareSemver(version, lower) >= 0 && compareSemver(version, upper) < 0;
+  }
+
+  if (requirement.kind === 'upToNextMinor') {
+    const lower = parseSemver(requirement.lower);
+    if (!lower) return false;
+    if (version.prerelease && !lower.prerelease) return false;
+    const upper = { major: lower.major, minor: lower.minor + 1, patch: 0, prerelease: null };
+    return compareSemver(version, lower) >= 0 && compareSemver(version, upper) < 0;
+  }
+
+  if (requirement.kind === 'halfOpenRange' || requirement.kind === 'closedRange') {
+    const lower = parseSemver(requirement.lower);
+    const upper = parseSemver(requirement.upper);
+    if (!lower || !upper) return false;
+    if (version.prerelease && !lower.prerelease && !upper.prerelease) return false;
+    const upperComparison = compareSemver(version, upper);
+    const withinUpper =
+      requirement.kind === 'closedRange' ? upperComparison <= 0 : upperComparison < 0;
+    return compareSemver(version, lower) >= 0 && withinUpper;
+  }
+
+  return false;
+}
+
+function stripSwiftComments(content) {
+  let result = '';
+  let index = 0;
+  let inString = false;
+  let blockCommentDepth = 0;
+
+  while (index < content.length) {
+    const char = content[index];
+    const next = content[index + 1];
+
+    if (blockCommentDepth > 0) {
+      if (char === '/' && next === '*') {
+        blockCommentDepth += 1;
+        result += '  ';
+        index += 2;
+      } else if (char === '*' && next === '/') {
+        blockCommentDepth -= 1;
+        result += '  ';
+        index += 2;
+      } else {
+        result += char === '\n' ? '\n' : ' ';
+        index += 1;
+      }
+      continue;
+    }
+
+    if (inString) {
+      result += char;
+      if (char === '\\' && next !== undefined) {
+        result += next;
+        index += 2;
+        continue;
+      }
+      if (char === '"') {
+        inString = false;
+      }
+      index += 1;
+      continue;
+    }
+
+    if (char === '"') {
+      inString = true;
+      result += char;
+      index += 1;
+      continue;
+    }
+
+    if (char === '/' && next === '/') {
+      while (index < content.length && content[index] !== '\n') {
+        index += 1;
+      }
+      continue;
+    }
+
+    if (char === '/' && next === '*') {
+      blockCommentDepth = 1;
+      result += '  ';
+      index += 2;
+      continue;
+    }
+
+    result += char;
+    index += 1;
+  }
+
+  return result;
+}
+
+function extractSwiftPackageCalls(manifestContent) {
+  const cleaned = stripSwiftComments(manifestContent);
+  const calls = [];
+  const callStartPattern = /\.package\s*\(/g;
+  let match;
+
+  while ((match = callStartPattern.exec(cleaned)) !== null) {
+    const openParenIndex = match.index + match[0].length - 1;
+    let depth = 1;
+    let cursor = openParenIndex + 1;
+    let inString = false;
+
+    while (cursor < cleaned.length && depth > 0) {
+      const char = cleaned[cursor];
+      if (inString) {
+        if (char === '\\') {
+          cursor += 2;
+          continue;
+        }
+        if (char === '"') {
+          inString = false;
+        }
+      } else if (char === '"') {
+        inString = true;
+      } else if (char === '(') {
+        depth += 1;
+      } else if (char === ')') {
+        depth -= 1;
+      }
+      cursor += 1;
+    }
+
+    if (depth === 0) {
+      calls.push(cleaned.slice(openParenIndex + 1, cursor - 1));
+    }
+  }
+
+  return calls;
+}
+
+function parseRemoteRequirement(remainder, sourceLabel) {
+  const exactMatch =
+    /\bexact\s*:\s*"([^"]+)"/.exec(remainder) ?? /\.exact\s*\(\s*"([^"]+)"\s*\)/.exec(remainder);
+  if (exactMatch) {
+    return {
+      kind: 'exact',
+      version: exactMatch[1].trim(),
+      raw: `exact: "${exactMatch[1].trim()}"`,
+      source: sourceLabel,
+    };
+  }
+
+  const upToMinorMatch = /\.upToNextMinor\s*\(\s*from\s*:\s*"([^"]+)"\s*\)/.exec(remainder);
+  if (upToMinorMatch) {
+    return {
+      kind: 'upToNextMinor',
+      lower: upToMinorMatch[1].trim(),
+      raw: `.upToNextMinor(from: "${upToMinorMatch[1].trim()}")`,
+      source: sourceLabel,
+    };
+  }
+
+  const upToMajorMatch =
+    /\.upToNextMajor\s*\(\s*from\s*:\s*"([^"]+)"\s*\)/.exec(remainder) ??
+    /\bfrom\s*:\s*"([^"]+)"/.exec(remainder);
+  if (upToMajorMatch) {
+    return {
+      kind: 'upToNextMajor',
+      lower: upToMajorMatch[1].trim(),
+      raw: `from: "${upToMajorMatch[1].trim()}"`,
+      source: sourceLabel,
+    };
+  }
+
+  const halfOpenMatch = /"([^"]+)"\s*\.\.<\s*"([^"]+)"/.exec(remainder);
+  if (halfOpenMatch) {
+    const lower = halfOpenMatch[1].trim();
+    const upper = halfOpenMatch[2].trim();
+    return {
+      kind: 'halfOpenRange',
+      lower,
+      upper,
+      raw: `"${lower}"..<"${upper}"`,
+      source: sourceLabel,
+    };
+  }
+
+  const closedMatch = /"([^"]+)"\s*\.\.\.\s*"([^"]+)"/.exec(remainder);
+  if (closedMatch) {
+    const lower = closedMatch[1].trim();
+    const upper = closedMatch[2].trim();
+    return {
+      kind: 'closedRange',
+      lower,
+      upper,
+      raw: `"${lower}"..."${upper}"`,
+      source: sourceLabel,
+    };
+  }
+
+  return {
+    kind: 'unsupported',
+    raw: remainder.replace(/^\s*,\s*/, '').trim() || 'unrecognized requirement',
+    source: sourceLabel,
+  };
+}
+
+export function parseSwiftPackageManifest(manifestContent, sourceLabel = 'Package.swift') {
+  const localPackages = [];
+  const remotePackages = [];
+
+  for (const callBody of extractSwiftPackageCalls(manifestContent)) {
+    const pathMatch = /\bpath\s*:\s*"([^"]+)"/.exec(callBody);
+    if (pathMatch) {
+      const nameMatch = /\bname\s*:\s*"([^"]+)"/.exec(callBody);
+      localPackages.push({
+        name: nameMatch?.[1]?.trim() ?? null,
+        path: pathMatch[1].trim(),
+        source: sourceLabel,
+      });
+      continue;
+    }
+
+    const urlMatch = /\burl\s*:\s*"([^"]+)"/.exec(callBody);
+    if (urlMatch) {
+      const url = urlMatch[1].trim();
+      const remainder = callBody.slice(urlMatch.index + urlMatch[0].length);
+      remotePackages.push({
+        identity: computeSwiftPackageIdentity(url),
+        location: url,
+        normalizedUrl: normalizeSwiftPackageUrl(url),
+        requirement: parseRemoteRequirement(remainder, sourceLabel),
+      });
+    }
+  }
+
+  return {
+    localPackages,
+    remotePackages,
+  };
+}
+
+export function collectSwiftPackageRequirements(packageSwiftContent, localPackageManifests = []) {
+  const errors = [];
+  const packages = new Map();
+  const rootLabel = 'ios/App/CapApp-SPM/Package.swift';
+  const rootParsed = parseSwiftPackageManifest(packageSwiftContent, rootLabel);
+
+  const registerRemoteDependencies = (remotePackages) => {
+    for (const remote of remotePackages) {
+      if (!remote.identity) {
+        errors.push(
+          `Invalid remote SwiftPM URL "${remote.location}" in ${remote.requirement.source}.`,
+        );
+        continue;
+      }
+      if (remote.requirement.kind === 'unsupported') {
+        errors.push(
+          `Unsupported SwiftPM version requirement (${remote.requirement.raw}) for "${remote.identity}" in ${remote.requirement.source}.`,
+        );
+        continue;
+      }
+
+      const existing = packages.get(remote.identity);
+      if (!existing) {
+        packages.set(remote.identity, {
+          identity: remote.identity,
+          location: remote.location,
+          normalizedUrl: remote.normalizedUrl,
+          requirements: [remote.requirement],
+        });
+      } else {
+        if (existing.normalizedUrl !== remote.normalizedUrl) {
+          errors.push(
+            `Conflicting SwiftPM URLs for "${remote.identity}": "${existing.location}" vs "${remote.location}".`,
+          );
+        }
+        existing.requirements.push(remote.requirement);
+      }
+    }
+  };
+
+  registerRemoteDependencies(rootParsed.remotePackages);
+
+  const manifestByPath = new Map();
+  for (const manifest of localPackageManifests) {
+    if (manifest.path) {
+      manifestByPath.set(manifest.path, manifest);
+    }
+  }
+
+  for (const localPkg of rootParsed.localPackages) {
+    const matchedManifest = manifestByPath.get(localPkg.path);
+    if (!matchedManifest) {
+      errors.push(
+        `Missing local SwiftPM manifest for "${localPkg.name ?? localPkg.path}" (${localPkg.path}) referenced by ${rootLabel}.`,
+      );
+    }
+  }
+
+  for (const localManifest of localPackageManifests) {
+    const label =
+      localManifest.relativePath ||
+      localManifest.name ||
+      localManifest.path ||
+      'local Package.swift';
+    if (localManifest.exists === false) {
+      errors.push(`Missing local SwiftPM manifest at ${label} referenced by ${rootLabel}.`);
+      continue;
+    }
+    const parsedLocal = parseSwiftPackageManifest(localManifest.content ?? '', label);
+    registerRemoteDependencies(parsedLocal.remotePackages);
+  }
+
+  return {
+    packages,
+    errors,
+  };
+}
+
+export function validatePackageResolved({
+  packageSwiftContent,
+  localPackageManifests = [],
+  packageResolvedExists,
+  packageResolvedContent = '',
+}) {
+  const { packages: requiredPackages, errors } = collectSwiftPackageRequirements(
+    packageSwiftContent,
+    localPackageManifests,
+  );
+
+  if (!packageResolvedExists) {
+    errors.push(`Missing SwiftPM lockfile at ${PACKAGE_RESOLVED_RELATIVE_PATH}.`);
+    return { ok: false, errors };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(packageResolvedContent);
+  } catch {
+    errors.push(`${PACKAGE_RESOLVED_RELATIVE_PATH} is not valid JSON.`);
+    return { ok: false, errors };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    errors.push(`${PACKAGE_RESOLVED_RELATIVE_PATH} root value must be a JSON object.`);
+    return { ok: false, errors };
+  }
+
+  if (parsed.version !== 2 && parsed.version !== 3) {
+    errors.push(
+      `${PACKAGE_RESOLVED_RELATIVE_PATH} has unsupported schema version ${JSON.stringify(parsed.version)}; expected 2 or 3.`,
+    );
+    return { ok: false, errors };
+  }
+
+  if (!Array.isArray(parsed.pins)) {
+    errors.push(`${PACKAGE_RESOLVED_RELATIVE_PATH} is missing a pins array.`);
+    return { ok: false, errors };
+  }
+
+  const pinsByIdentity = new Map();
+  for (const pin of parsed.pins) {
+    if (!pin || typeof pin !== 'object' || Array.isArray(pin)) {
+      errors.push(`${PACKAGE_RESOLVED_RELATIVE_PATH} contains a non-object pin entry.`);
+      continue;
+    }
+
+    const identity = typeof pin.identity === 'string' ? pin.identity.trim() : '';
+    const location = typeof pin.location === 'string' ? pin.location.trim() : '';
+    if (!identity) {
+      errors.push(`${PACKAGE_RESOLVED_RELATIVE_PATH} contains a pin without a valid identity.`);
+      continue;
+    }
+
+    if (pinsByIdentity.has(identity)) {
+      errors.push(
+        `${PACKAGE_RESOLVED_RELATIVE_PATH} contains duplicate SwiftPM pin "${identity}".`,
+      );
+      continue;
+    }
+    pinsByIdentity.set(identity, pin);
+
+    if (pin.kind !== 'remoteSourceControl') {
+      errors.push(
+        `${PACKAGE_RESOLVED_RELATIVE_PATH} pin "${identity}" has unsupported kind ${JSON.stringify(pin.kind)}; expected "remoteSourceControl".`,
+      );
+    }
+
+    if (!location || computeSwiftPackageIdentity(location) !== identity) {
+      errors.push(
+        `${PACKAGE_RESOLVED_RELATIVE_PATH} pin "${identity}" location ${JSON.stringify(pin.location)} does not match identity.`,
+      );
+    }
+
+    const revision = pin.state?.revision;
+    if (typeof revision !== 'string' || !LOWERCASE_SHA_PATTERN.test(revision)) {
+      errors.push(
+        `${PACKAGE_RESOLVED_RELATIVE_PATH} pin "${identity}" has malformed revision ${JSON.stringify(revision)}; expected a 40-character lowercase hex commit SHA.`,
+      );
+    }
+
+    const version = pin.state?.version;
+    if (typeof version !== 'string' || !parseSemver(version)) {
+      errors.push(
+        `${PACKAGE_RESOLVED_RELATIVE_PATH} pin "${identity}" has invalid SemVer version ${JSON.stringify(version)}.`,
+      );
+    }
+
+    if (!requiredPackages.has(identity)) {
+      errors.push(
+        `${PACKAGE_RESOLVED_RELATIVE_PATH} contains orphaned SwiftPM pin "${identity}" (${location || 'unknown location'}).`,
+      );
+    }
+  }
+
+  const sortedRequiredPackages = Array.from(requiredPackages.entries()).sort(([left], [right]) =>
+    left < right ? -1 : left > right ? 1 : 0,
+  );
+
+  for (const [identity, requiredPkg] of sortedRequiredPackages) {
+    const pin = pinsByIdentity.get(identity);
+    if (!pin) {
+      errors.push(
+        `${PACKAGE_RESOLVED_RELATIVE_PATH} is missing required SwiftPM pin "${identity}" (${requiredPkg.location}).`,
+      );
+      continue;
+    }
+
+    if (
+      typeof pin.location === 'string' &&
+      normalizeSwiftPackageUrl(pin.location) !== requiredPkg.normalizedUrl
+    ) {
+      errors.push(
+        `${PACKAGE_RESOLVED_RELATIVE_PATH} pin "${identity}" points to "${pin.location}", expected "${requiredPkg.location}".`,
+      );
+    }
+
+    const pinnedVersion = pin.state?.version;
+    if (typeof pinnedVersion === 'string' && parseSemver(pinnedVersion)) {
+      for (const requirement of requiredPkg.requirements) {
+        if (!versionSatisfiesRequirement(pinnedVersion, requirement)) {
+          errors.push(
+            `${PACKAGE_RESOLVED_RELATIVE_PATH} pins "${identity}" to ${pinnedVersion}, which does not satisfy ${requirement.raw} in ${requirement.source}.`,
+          );
+        }
+      }
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+  };
+}
+
+export function parseGitLsRemoteTags(lsRemoteOutput) {
+  const byRawTag = new Map();
+  for (const rawLine of String(lsRemoteOutput ?? '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const match = /^([0-9a-f]{40})\trefs\/tags\/(.+?)(\^\{\})?$/i.exec(line);
+    if (!match) continue;
+    const sha = match[1].toLowerCase();
+    const rawTag = match[2];
+    const peeled = Boolean(match[3]);
+    const existing = byRawTag.get(rawTag);
+    if (!existing || (!existing.peeled && peeled)) {
+      byRawTag.set(rawTag, { rawTag, sha, peeled });
+    }
+  }
+
+  const byVersion = new Map();
+  for (const entry of byRawTag.values()) {
+    const normalizedVersion = entry.rawTag.replace(/^[vV](?=\d)/, '');
+    if (!parseSemver(normalizedVersion)) continue;
+    const existing = byVersion.get(normalizedVersion);
+    const isExactSemverTag = entry.rawTag === normalizedVersion;
+    if (!existing || (!existing.isExactSemverTag && isExactSemverTag)) {
+      byVersion.set(normalizedVersion, {
+        version: normalizedVersion,
+        revision: entry.sha,
+        rawTag: entry.rawTag,
+        peeled: entry.peeled,
+        isExactSemverTag,
+      });
+    }
+  }
+
+  return Array.from(byVersion.values())
+    .sort((left, right) => compareSemver(left.version, right.version))
+    .map(({ version, revision, rawTag, peeled }) => ({ version, revision, rawTag, peeled }));
+}
+
+function serializeXcodeJson(value, indentLevel = 0) {
+  if (Array.isArray(value)) {
+    if (value.length === 0) return '[]';
+    const childIndent = '  '.repeat(indentLevel + 1);
+    const closingIndent = '  '.repeat(indentLevel);
+    const items = value.map((item) => `${childIndent}${serializeXcodeJson(item, indentLevel + 1)}`);
+    return `[\n${items.join(',\n')}\n${closingIndent}]`;
+  }
+
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value);
+    if (entries.length === 0) return '{}';
+    const childIndent = '  '.repeat(indentLevel + 1);
+    const closingIndent = '  '.repeat(indentLevel);
+    const lines = entries.map(
+      ([key, entryValue]) =>
+        `${childIndent}${JSON.stringify(key)} : ${serializeXcodeJson(entryValue, indentLevel + 1)}`,
+    );
+    return `{\n${lines.join(',\n')}\n${closingIndent}}`;
+  }
+
+  return JSON.stringify(value);
+}
+
+export function formatPackageResolved(pins, schemaVersion = 2) {
+  const sortedPins = [...pins]
+    .sort((left, right) => {
+      const leftLower = left.identity.toLowerCase();
+      const rightLower = right.identity.toLowerCase();
+      if (leftLower !== rightLower) return leftLower < rightLower ? -1 : 1;
+      return left.identity < right.identity ? -1 : left.identity > right.identity ? 1 : 0;
+    })
+    .map((pin) => ({
+      identity: pin.identity,
+      kind: 'remoteSourceControl',
+      location: pin.location,
+      state: {
+        revision: pin.state.revision.toLowerCase(),
+        version: pin.state.version,
+      },
+    }));
+
+  return `${serializeXcodeJson({ pins: sortedPins, version: schemaVersion })}\n`;
+}
+
+export function resolvePackageResolvedPins({
+  packageSwiftContent,
+  localPackageManifests = [],
+  existingPackageResolvedContent = '',
+  execFileSyncImpl = execFileSync,
+}) {
+  const { packages: requiredPackages, errors } = collectSwiftPackageRequirements(
+    packageSwiftContent,
+    localPackageManifests,
+  );
+  if (errors.length > 0) {
+    throw new Error(errors.join('\n'));
+  }
+
+  const existingPinsByIdentity = new Map();
+  if (existingPackageResolvedContent) {
+    try {
+      const parsed = JSON.parse(existingPackageResolvedContent);
+      if (parsed && Array.isArray(parsed.pins)) {
+        for (const pin of parsed.pins) {
+          if (pin && typeof pin.identity === 'string') {
+            existingPinsByIdentity.set(pin.identity.trim(), pin);
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed existing lockfiles when regenerating pins.
+    }
+  }
+
+  const resolvedPins = [];
+  for (const [identity, requiredPkg] of requiredPackages.entries()) {
+    const existingPin = existingPinsByIdentity.get(identity);
+    const existingRevision = existingPin?.state?.revision;
+    const existingVersion = existingPin?.state?.version;
+    const canKeepExistingPin =
+      existingPin?.kind === 'remoteSourceControl' &&
+      typeof existingPin.location === 'string' &&
+      normalizeSwiftPackageUrl(existingPin.location) === requiredPkg.normalizedUrl &&
+      typeof existingRevision === 'string' &&
+      LOWERCASE_SHA_PATTERN.test(existingRevision) &&
+      typeof existingVersion === 'string' &&
+      Boolean(parseSemver(existingVersion)) &&
+      requiredPkg.requirements.every((requirement) =>
+        versionSatisfiesRequirement(existingVersion, requirement),
+      );
+
+    if (canKeepExistingPin) {
+      resolvedPins.push({
+        identity,
+        kind: 'remoteSourceControl',
+        location: requiredPkg.location,
+        state: {
+          revision: existingRevision,
+          version: existingVersion,
+        },
+      });
+      continue;
+    }
+
+    const lsRemoteOutput = execFileSyncImpl('git', ['ls-remote', '--tags', requiredPkg.location], {
+      encoding: 'utf8',
+    });
+    const matchingTags = parseGitLsRemoteTags(lsRemoteOutput).filter((tag) =>
+      requiredPkg.requirements.every((requirement) =>
+        versionSatisfiesRequirement(tag.version, requirement),
+      ),
+    );
+    const bestTag = matchingTags.at(-1);
+    if (!bestTag) {
+      const formattedReqs = requiredPkg.requirements
+        .map((req) => `${req.raw} (${req.source})`)
+        .join(', ');
+      throw new Error(
+        `Unable to resolve a SemVer tag for SwiftPM package "${identity}" (${requiredPkg.location}) matching ${formattedReqs}.`,
+      );
+    }
+
+    resolvedPins.push({
+      identity,
+      kind: 'remoteSourceControl',
+      location: requiredPkg.location,
+      state: {
+        revision: bestTag.revision,
+        version: bestTag.version,
+      },
+    });
+  }
+
+  return {
+    pins: resolvedPins,
+    content: formatPackageResolved(resolvedPins, 2),
+  };
 }
 
 export function extractPbxprojSection(pbxprojContent, sectionName) {
@@ -51,6 +782,9 @@ export function validateIosManifests({
   infoPlistContent,
   privacyManifestExists,
   privacyManifestContent = '',
+  packageResolvedExists,
+  packageResolvedContent,
+  localPackageManifests = [],
 }) {
   const errors = [];
 
@@ -63,6 +797,16 @@ export function validateIosManifests({
     errors.push(
       `ios/App/CapApp-SPM/Package.swift pins capacitor-swift-pm to ${pinnedSpmVersion ?? 'missing'}, expected ${capacitorIosVersion} from @capacitor/ios.`,
     );
+  }
+
+  if (packageResolvedExists !== undefined || packageResolvedContent !== undefined) {
+    const resolvedValidation = validatePackageResolved({
+      packageSwiftContent,
+      localPackageManifests,
+      packageResolvedExists: Boolean(packageResolvedExists),
+      packageResolvedContent: packageResolvedContent ?? '',
+    });
+    errors.push(...resolvedValidation.errors);
   }
 
   const marketingVersions = Array.from(
@@ -139,22 +883,77 @@ export function validateIosManifests({
   };
 }
 
+function readLocalPackageManifests(rootDir, packageSwiftPath, packageSwiftContent) {
+  const localPackageManifests = [];
+  const visitedPaths = new Set([resolve(packageSwiftPath)]);
+
+  const collectFromManifest = (manifestPath, manifestContent, isRoot = false) => {
+    const label = relative(rootDir, manifestPath).replaceAll('\\', '/');
+    const parsed = parseSwiftPackageManifest(manifestContent, label);
+    for (const localPkg of parsed.localPackages) {
+      const resolvedDir = resolve(dirname(manifestPath), localPkg.path);
+      const childManifestPath = join(resolvedDir, 'Package.swift');
+      if (visitedPaths.has(childManifestPath)) {
+        continue;
+      }
+      visitedPaths.add(childManifestPath);
+
+      const exists = existsSync(childManifestPath);
+      const childContent = exists ? readFileSync(childManifestPath, 'utf8') : '';
+      localPackageManifests.push({
+        name: localPkg.name ?? basename(resolvedDir),
+        path: isRoot
+          ? localPkg.path
+          : relative(dirname(packageSwiftPath), resolvedDir).replaceAll('\\', '/'),
+        relativePath: relative(rootDir, childManifestPath).replaceAll('\\', '/'),
+        manifestPath: childManifestPath,
+        exists,
+        content: childContent,
+      });
+
+      if (exists) {
+        collectFromManifest(childManifestPath, childContent, false);
+      }
+    }
+  };
+
+  collectFromManifest(packageSwiftPath, packageSwiftContent, true);
+  return localPackageManifests;
+}
+
 export function readIosManifestState(rootDir = projectRoot) {
   const packageJson = JSON.parse(readFileSync(join(rootDir, 'package.json'), 'utf8'));
   const capacitorIosJson = JSON.parse(
     readFileSync(join(rootDir, 'node_modules', '@capacitor', 'ios', 'package.json'), 'utf8'),
   );
   const packageSwiftPath = join(rootDir, 'ios', 'App', 'CapApp-SPM', 'Package.swift');
+  const packageSwiftContent = readFileSync(packageSwiftPath, 'utf8');
   const pbxprojPath = join(rootDir, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj');
   const infoPlistPath = join(rootDir, 'ios', 'App', 'App', 'Info.plist');
   const privacyManifestPath = join(rootDir, 'ios', 'App', 'App', 'PrivacyInfo.xcprivacy');
   const privacyManifestExists = existsSync(privacyManifestPath);
+  const packageResolvedPath = join(
+    rootDir,
+    'ios',
+    'App',
+    'App.xcodeproj',
+    'project.xcworkspace',
+    'xcshareddata',
+    'swiftpm',
+    'Package.resolved',
+  );
+  const packageResolvedExists = existsSync(packageResolvedPath);
+  const localPackageManifests = readLocalPackageManifests(
+    rootDir,
+    packageSwiftPath,
+    packageSwiftContent,
+  );
 
   return {
     packageVersion: packageJson.version,
     capacitorIosVersion: capacitorIosJson.version,
     packageSwiftPath,
-    packageSwiftContent: readFileSync(packageSwiftPath, 'utf8'),
+    packageSwiftContent,
     pbxprojPath,
     pbxprojContent: readFileSync(pbxprojPath, 'utf8'),
     infoPlistPath,
@@ -162,6 +961,80 @@ export function readIosManifestState(rootDir = projectRoot) {
     privacyManifestPath,
     privacyManifestExists,
     privacyManifestContent: privacyManifestExists ? readFileSync(privacyManifestPath, 'utf8') : '',
+    packageResolvedPath,
+    packageResolvedExists,
+    packageResolvedContent: packageResolvedExists ? readFileSync(packageResolvedPath, 'utf8') : '',
+    localPackageManifests,
+  };
+}
+
+export function syncPackageResolved({
+  rootDir = projectRoot,
+  env = process.env,
+  platform = process.platform,
+  execFileSyncImpl = execFileSync,
+} = {}) {
+  const state = readIosManifestState(rootDir);
+  const currentValidation = validatePackageResolved({
+    packageSwiftContent: state.packageSwiftContent,
+    localPackageManifests: state.localPackageManifests,
+    packageResolvedExists: state.packageResolvedExists,
+    packageResolvedContent: state.packageResolvedContent,
+  });
+  if (currentValidation.ok) {
+    return { updated: false, method: 'kept' };
+  }
+
+  if (platform === 'darwin') {
+    const spmCachePath = env.TURNLEAF_SPM_CACHE_DIR || join(homedir(), '.cache', 'turnleaf-spm');
+    try {
+      execFileSyncImpl(
+        'xcodebuild',
+        [
+          '-resolvePackageDependencies',
+          '-project',
+          join(rootDir, 'ios', 'App', 'App.xcodeproj'),
+          '-scheme',
+          'App',
+          '-clonedSourcePackagesDirPath',
+          spmCachePath,
+        ],
+        {
+          cwd: rootDir,
+          env,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        },
+      );
+      const afterXcodeState = readIosManifestState(rootDir);
+      const afterXcodeValidation = validatePackageResolved({
+        packageSwiftContent: afterXcodeState.packageSwiftContent,
+        localPackageManifests: afterXcodeState.localPackageManifests,
+        packageResolvedExists: afterXcodeState.packageResolvedExists,
+        packageResolvedContent: afterXcodeState.packageResolvedContent,
+      });
+      if (afterXcodeValidation.ok) {
+        return {
+          updated: afterXcodeState.packageResolvedContent !== state.packageResolvedContent,
+          method: 'xcodebuild',
+        };
+      }
+    } catch {
+      // Fall back to git ls-remote tag resolution when xcodebuild is unavailable or cannot resolve.
+    }
+  }
+
+  const resolved = resolvePackageResolvedPins({
+    packageSwiftContent: state.packageSwiftContent,
+    localPackageManifests: state.localPackageManifests,
+    existingPackageResolvedContent: state.packageResolvedContent,
+    execFileSyncImpl,
+  });
+  mkdirSync(dirname(state.packageResolvedPath), { recursive: true });
+  writeFileSync(state.packageResolvedPath, resolved.content);
+  return {
+    updated: resolved.content !== state.packageResolvedContent,
+    method: 'git-ls-remote',
   };
 }
 
@@ -248,11 +1121,16 @@ export function extractIosLockfileEntries(packageLockInput, packageSwiftContent 
   return entries;
 }
 
-export function computeIosSpmCacheKey({ packageSwiftContent, packageLockContent }) {
+export function computeIosSpmCacheKey({
+  packageSwiftContent,
+  packageLockContent,
+  packageResolvedContent = '',
+}) {
   const iosLockEntries = extractIosLockfileEntries(packageLockContent, packageSwiftContent);
   return sha256Hex(
     JSON.stringify({
       packageSwift: normalizeLineEndings(packageSwiftContent),
+      packageResolved: normalizeLineEndings(packageResolvedContent),
       iosPackages: iosLockEntries,
     }),
   );
@@ -349,8 +1227,16 @@ export function computeIosCacheKeys({
     join(rootDir, 'ios', 'App', 'CapApp-SPM', 'Package.swift'),
     'utf8',
   );
+  const packageResolvedPath = join(rootDir, ...PACKAGE_RESOLVED_RELATIVE_PATH.split('/'));
+  const packageResolvedContent = existsSync(packageResolvedPath)
+    ? readFileSync(packageResolvedPath, 'utf8')
+    : '';
   const packageLockContent = readFileSync(join(rootDir, 'package-lock.json'), 'utf8');
-  const spmKey = computeIosSpmCacheKey({ packageSwiftContent, packageLockContent });
+  const spmKey = computeIosSpmCacheKey({
+    packageSwiftContent,
+    packageLockContent,
+    packageResolvedContent,
+  });
 
   if (spmOnly) {
     return { spmKey };
@@ -407,6 +1293,8 @@ export async function syncIosProject({
   manifestsOnly = false,
   env = process.env,
   rootDir = projectRoot,
+  platform = process.platform,
+  execFileSyncImpl = execFileSync,
 } = {}) {
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 
@@ -432,6 +1320,7 @@ export async function syncIosProject({
     if (synced.updated) {
       writeFileSync(state.pbxprojPath, synced.content);
     }
+    syncPackageResolved({ rootDir, env, platform, execFileSyncImpl });
   }
 
   const postSyncValidation = validateIosManifests(readIosManifestState(rootDir));
@@ -440,7 +1329,7 @@ export async function syncIosProject({
   }
 
   if (check) {
-    verifyGitCleanIos({ cwd: rootDir });
+    verifyGitCleanIos({ cwd: rootDir, execFileSyncImpl });
   }
 }
 
