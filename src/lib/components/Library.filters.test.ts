@@ -1,7 +1,38 @@
 // @vitest-environment jsdom
 
+import { types } from 'node:util';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Network } from '@capacitor/network';
+import type * as BookLabelsModule from '../a11y/book-labels';
+import type * as DatabaseModule from '../database/database';
+
+const dbSpies = vi.hoisted(() => ({
+  getBooks: vi.fn<typeof DatabaseModule.getBooks>(),
+  markBookCompleted: vi.fn<typeof DatabaseModule.markBookCompleted>(),
+  openBookLabel: vi.fn<typeof BookLabelsModule.openBookLabel>(),
+}));
+
+vi.mock('../a11y/book-labels', async (importOriginal) => {
+  const actual = await importOriginal<typeof BookLabelsModule>();
+  dbSpies.openBookLabel.mockImplementation(actual.openBookLabel);
+  return {
+    ...actual,
+    openBookLabel: dbSpies.openBookLabel,
+  };
+});
+
+vi.mock('../database/database', async (importOriginal) => {
+  const actual = await importOriginal<typeof DatabaseModule>();
+  dbSpies.getBooks.mockImplementation(actual.getBooks);
+  dbSpies.markBookCompleted.mockImplementation(actual.markBookCompleted);
+  return {
+    ...actual,
+    getBooks: dbSpies.getBooks,
+    markBookCompleted: dbSpies.markBookCompleted,
+  };
+});
+
 import {
   getPreferences,
   reconcileBooks,
@@ -179,6 +210,9 @@ describe('Library filter preference persistence', () => {
     document.body.appendChild(target);
     await saveServer(server);
     await reconcileBooks(server.id, [downloadedInProgress, remoteUnread, downloadedCompleted]);
+    dbSpies.getBooks.mockClear();
+    dbSpies.markBookCompleted.mockClear();
+    dbSpies.openBookLabel.mockClear();
   });
 
   afterEach(async () => {
@@ -345,5 +379,172 @@ describe('Library filter preference persistence', () => {
     expect(buttons.downloadedButton.getAttribute('aria-pressed')).toBe('false');
     expect(buttons.hideCompletedButton.getAttribute('aria-pressed')).toBe('false');
     expect(target.textContent).toContain('3 of 3 books');
+  });
+
+  it('stores catalog BookRecord items unproxied in $state.raw and updates visibleBooks and continueBook immutably on markDone', async () => {
+    await mountLibrary();
+
+    const loadedBooks = (await dbSpies.getBooks.mock.results[0]?.value) as BookRecord[] | undefined;
+    expect(loadedBooks).toBeDefined();
+    const initialAlpha = loadedBooks!.find((book) => book.id === downloadedInProgress.id);
+    expect(initialAlpha).toBeDefined();
+    expect(types.isProxy(initialAlpha)).toBe(false);
+    const renderedAlpha = dbSpies.openBookLabel.mock.calls
+      .map((call) => call[0])
+      .find((book) => book.id === downloadedInProgress.id);
+    expect(renderedAlpha).toBeDefined();
+    expect(types.isProxy(renderedAlpha)).toBe(false);
+    expect(renderedAlpha).toBe(initialAlpha);
+    expect(target.textContent).toContain('2 of 3 books');
+    expect(target.textContent).toContain('Continue reading');
+
+    const alphaActions = target.querySelector<HTMLButtonElement>(
+      `article[data-book-id="${downloadedInProgress.id}"] [data-book-actions]`,
+    );
+    expect(alphaActions).not.toBeNull();
+    flushSync(() => {
+      alphaActions!.click();
+    });
+
+    const markReadButton = [...document.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Mark as read'),
+    );
+    expect(markReadButton).toBeDefined();
+    flushSync(() => {
+      markReadButton!.click();
+    });
+
+    await vi.waitFor(() => {
+      expect(target.textContent).toContain('Alpha Downloaded Reading marked as read.');
+    });
+    flushSync();
+
+    expect(dbSpies.markBookCompleted).toHaveBeenCalledTimes(1);
+
+    // Original BookRecord must not be mutated in place
+    expect(initialAlpha!.pagesRead).toBe(40);
+    expect(initialAlpha!.lastReadAt).toBe('2026-03-01T00:00:00.000Z');
+
+    // Derived collections recomputed from the immutable array update
+    expect(target.textContent).toContain('1 of 3 books');
+    expect(target.querySelector(`article[data-book-id="${downloadedInProgress.id}"]`)).toBeNull();
+    expect(target.textContent).not.toContain('Continue reading');
+
+    dbSpies.openBookLabel.mockClear();
+    const { hideCompletedButton } = getFilterButtons();
+    flushSync(() => {
+      hideCompletedButton.click();
+    });
+
+    expect(target.textContent).toContain('3 of 3 books');
+    const alphaProgress = target.querySelector(
+      `article[data-book-id="${downloadedInProgress.id}"] [role="progressbar"]`,
+    );
+    expect(alphaProgress?.getAttribute('aria-valuenow')).toBe('100');
+
+    const updatedAlpha = dbSpies.openBookLabel.mock.calls
+      .map((call) => call[0])
+      .find((book) => book.id === downloadedInProgress.id);
+    expect(updatedAlpha).toBeDefined();
+    expect(types.isProxy(updatedAlpha)).toBe(false);
+    expect(updatedAlpha).not.toBe(initialAlpha);
+    expect(updatedAlpha?.pagesRead).toBe(100);
+  });
+
+  it('skips catalog reassignment cleanly when markDone runs for a book missing from books', async () => {
+    await mountLibrary();
+
+    const betaActions = target.querySelector<HTMLButtonElement>(
+      `article[data-book-id="${remoteUnread.id}"] [data-book-actions]`,
+    );
+    expect(betaActions).not.toBeNull();
+    flushSync(() => {
+      betaActions!.click();
+    });
+
+    // Simulate an online refresh removing the non-downloaded book while its action menu is open
+    vi.mocked(Network.getStatus).mockResolvedValue({
+      connected: true,
+      connectionType: 'wifi',
+    });
+    const listeners = vi.mocked(Network.addListener).mock.calls;
+    const networkCall = listeners.find((call) => call[0] === 'networkStatusChange');
+    expect(networkCall).toBeDefined();
+    const networkListener = networkCall![1] as (status: {
+      connected: boolean;
+      connectionType: string;
+    }) => void;
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Series/v2') {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 1,
+              libraryId: 1,
+              name: downloadedInProgress.title,
+              format: 3,
+              pages: 100,
+              pagesRead: 40,
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return new Response(
+          JSON.stringify({
+            volumes: [
+              {
+                id: 1,
+                chapters: [
+                  {
+                    id: 1,
+                    volumeId: 1,
+                    title: downloadedInProgress.title,
+                    titleName: downloadedInProgress.title,
+                    pages: 100,
+                    pagesRead: 40,
+                    format: 3,
+                    files: [{ id: 1, format: 3, extension: '.epub', bytes: 2048 }],
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    networkListener({ connected: true, connectionType: 'wifi' });
+    await vi.waitFor(() => {
+      expect(target.textContent).toContain('1 of 2 books');
+    });
+    vi.mocked(Network.getStatus).mockResolvedValue({
+      connected: false,
+      connectionType: 'none',
+    });
+    networkListener({ connected: false, connectionType: 'none' });
+
+    const markReadButton = [...document.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Mark as read'),
+    );
+    expect(markReadButton).toBeDefined();
+    flushSync(() => {
+      markReadButton!.click();
+    });
+
+    await vi.waitFor(() => {
+      expect(target.textContent).toContain('Beta Remote Unread marked as read.');
+    });
+    expect(target.textContent).toContain('1 of 2 books');
+    expect(target.textContent).toContain('Alpha Downloaded Reading');
+    fetchSpy.mockRestore();
   });
 });

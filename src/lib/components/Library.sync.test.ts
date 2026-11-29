@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 
+import { types } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import type * as SessionModule from '../reader/session';
+import type { ReaderLocation } from '../reader/session';
 import type * as ThemesModule from '../themes/themes';
 import {
   getBooks,
@@ -17,7 +20,23 @@ const networkListeners = new Set<
   (status: { connected: boolean; connectionType: string }) => void
 >();
 const appStateListeners = new Set<(state: { isActive: boolean }) => void>();
+const backButtonListeners = new Set<() => void>();
 let networkConnected = true;
+
+type ReaderOpenArgs = {
+  initialCfi: string | null;
+  initialXPath: string | null;
+  initialPercentage: number | null;
+  onRelocated: (
+    location: ReaderLocation,
+    origin?: 'initial' | 'navigation' | 'link' | 'restore',
+  ) => void;
+  onZoneTap: (zone: 'left' | 'center' | 'right') => void;
+};
+
+let latestReaderSession: ReaderOpenArgs | null = null;
+const getLatestReaderSession = (): ReaderOpenArgs | null => latestReaderSession;
+const openReaderSessionImpl = vi.fn<(args: ReaderOpenArgs) => Promise<void>>(async () => undefined);
 
 vi.mock('@capacitor/network', () => ({
   Network: {
@@ -43,17 +62,62 @@ vi.mock('@capacitor/network', () => ({
 
 vi.mock('@capacitor/app', () => ({
   App: {
-    addListener: vi.fn(async (event: string, listener: (state: { isActive: boolean }) => void) => {
-      if (event === 'appStateChange') appStateListeners.add(listener);
-      return {
-        remove: async () => {
-          appStateListeners.delete(listener);
-        },
-      };
-    }),
+    addListener: vi.fn(
+      async (event: string, listener: ((state: { isActive: boolean }) => void) & (() => void)) => {
+        if (event === 'appStateChange') appStateListeners.add(listener);
+        if (event === 'backButton') backButtonListeners.add(listener);
+        return {
+          remove: async () => {
+            appStateListeners.delete(listener);
+            backButtonListeners.delete(listener);
+          },
+        };
+      },
+    ),
     exitApp: vi.fn(async () => {}),
   },
 }));
+
+vi.mock('../reader/session', async (importOriginal) => {
+  const actual = await importOriginal<typeof SessionModule>();
+  return {
+    ...actual,
+    ReaderSession: class MockReaderSession {
+      open = async (
+        _container: HTMLElement,
+        initialCfi: string | null,
+        initialXPath: string | null,
+        initialPercentage: number | null,
+        _appearance: unknown,
+        onRelocated: ReaderOpenArgs['onRelocated'],
+        onZoneTap: ReaderOpenArgs['onZoneTap'],
+      ) => {
+        const args: ReaderOpenArgs = {
+          initialCfi,
+          initialXPath,
+          initialPercentage,
+          onRelocated,
+          onZoneTap,
+        };
+        latestReaderSession = args;
+        await openReaderSessionImpl(args);
+      };
+      destroy = vi.fn();
+      next = vi.fn(async () => undefined);
+      previous = vi.fn(async () => undefined);
+      display = vi.fn(async () => undefined);
+      displayCfi = vi.fn(async () => undefined);
+      displayServerLocation = vi.fn(async () => true);
+      displayServerPercentage = vi.fn(async () => undefined);
+      applyAppearance = vi.fn();
+      updateHighlights = vi.fn();
+      clearTextSelection = vi.fn();
+      getVisiblePassages = vi.fn(() => []);
+      tableOfContents = vi.fn(() => []);
+      search = vi.fn(async () => []);
+    },
+  };
+});
 
 const verifyDownloadedEpubMock = vi.fn(async (path: string) => ({
   relativePath: path,
@@ -67,7 +131,7 @@ vi.mock('../downloads/native-download', () => ({
   clearCoverCache: vi.fn(async () => {}),
   cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
   deleteDownloadedEpub: vi.fn(async () => {}),
-  downloadEpub: vi.fn(async () => ({ relativePath: 'books/book-1.epub', size: 1024 })),
+  downloadEpub: async () => ({ relativePath: 'books/book-1.epub', size: 1024 }),
   verifyDownloadedEpub: (path: string) => verifyDownloadedEpubMock(path),
 }));
 
@@ -238,19 +302,31 @@ beforeEach(async () => {
   networkConnected = true;
   networkListeners.clear();
   appStateListeners.clear();
+  backButtonListeners.clear();
+  latestReaderSession = null;
+  openReaderSessionImpl.mockReset();
+  openReaderSessionImpl.mockResolvedValue(undefined);
   verifyDownloadedEpubMock.mockClear();
   Object.defineProperty(window, 'localStorage', {
     configurable: true,
     value: new MemoryStorage(),
   });
   if (!Element.prototype.animate) {
-    Element.prototype.animate = () =>
-      ({
-        cancel: () => {},
+    Element.prototype.animate = () => {
+      let cancelled = false;
+      const anim = {
+        cancel: () => {
+          cancelled = true;
+        },
         finish: () => {},
-        onfinish: null,
+        onfinish: null as ((event: AnimationPlaybackEvent) => void) | null,
         finished: Promise.resolve(),
-      }) as unknown as Animation;
+      };
+      queueMicrotask(() => {
+        if (!cancelled) anim.onfinish?.(new Event('finish') as AnimationPlaybackEvent);
+      });
+      return anim as unknown as Animation;
+    };
   }
   await saveServer(server);
   await reconcileBooks(server.id, [seededBook]);
@@ -661,5 +737,208 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     for (const listener of networkListeners) listener({ connected: true, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(progressSaveCount).toBe(0);
+  });
+
+  it('recomputes library progress and continueBook on reader close after relocated and preserves progress across retryReaderDownload', async () => {
+    networkConnected = false;
+    const rawSeeded: BookRecord = { ...seededBook };
+    await reconcileBooks(server.id, [rawSeeded]);
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    expect(target.textContent).not.toContain('Continue reading');
+
+    // Open downloaded book offline, turn a page (relocated), then close reader
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+    await waitForCondition(() => latestReaderSession !== null);
+
+    latestReaderSession!.onRelocated(
+      {
+        cfi: 'epubcfi(/6/4!/4/10)',
+        xpath: '//body/p[10]',
+        href: 'ch1.xhtml',
+        percentage: 0.45,
+        spineIndex: 44,
+        pageIndex: 1,
+        pageCount: 4,
+      },
+      'navigation',
+    );
+    await waitForCondition(async () => (await getBooks(server.id))[0]?.pagesRead === 45);
+    expect(types.isProxy(rawSeeded)).toBe(false);
+    expect(rawSeeded.pagesRead).toBe(0);
+
+    // Close reader via hardware back button -> library remounts and reflects 45% progress
+    for (const listener of backButtonListeners) listener();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    flushSync();
+
+    expect(target.textContent).toContain('Continue reading');
+    expect(target.textContent).toContain('45%');
+    const cardProgress = target.querySelector('article [role="progressbar"]');
+    expect(cardProgress?.getAttribute('aria-valuenow')).toBe('45');
+
+    // Reopen online where ReaderSession records navigation to 65% before failing startup, then retry download
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse({
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: 10,
+          pageNum: 45,
+          bookScrollId: '//body/p[10]',
+          lastModifiedUtc: '2026-09-02T00:00:00.000Z',
+        });
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(45)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(45));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+    networkConnected = true;
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+    latestReaderSession = null;
+    openReaderSessionImpl.mockImplementationOnce(async ({ onRelocated }) => {
+      onRelocated(
+        {
+          cfi: 'epubcfi(/6/6!/4/12)',
+          xpath: '//body/p[12]',
+          href: 'ch2.xhtml',
+          percentage: 0.65,
+          spineIndex: 64,
+          pageIndex: 2,
+          pageCount: 5,
+        },
+        'navigation',
+      );
+      await waitForCondition(async () => (await getBooks(server.id))[0]?.pagesRead === 65);
+      throw new Error('Corrupt spine');
+    });
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+    await waitForCondition(() => Boolean(target.textContent?.includes('Retry download')));
+
+    const retryDownloadButton = [...target.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Retry download'),
+    );
+    expect(retryDownloadButton).toBeDefined();
+    latestReaderSession = null;
+    retryDownloadButton!.click();
+    flushSync();
+
+    await waitForCondition(
+      () =>
+        getLatestReaderSession() !== null && target.querySelector('[role="alertdialog"]') === null,
+    );
+    for (const listener of backButtonListeners) listener();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    flushSync();
+
+    // download() spread the latest matching entry in books, keeping 65% instead of stale 45%
+    expect(target.textContent).toContain('65%');
+    expect(
+      target.querySelector('article [role="progressbar"]')?.getAttribute('aria-valuenow'),
+    ).toBe('65');
+  });
+
+  it('updates catalog books immutably and aligns reading.book on remote open and conflict acceptance', async () => {
+    let remotePageNum = 60;
+    let remoteXPath = '//body/p[60]';
+    let remoteModified = '2026-09-10T00:00:00.000Z';
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse({
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: 10,
+          pageNum: remotePageNum,
+          bookScrollId: remoteXPath,
+          lastModifiedUtc: remoteModified,
+        });
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(0)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(0));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    // 1. Automatic remote adoption on open (openProgress === 'remote')
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+    await waitForCondition(() => latestReaderSession !== null);
+
+    expect(latestReaderSession?.initialXPath).toBe('//body/p[60]');
+    expect(latestReaderSession?.initialPercentage).toBeCloseTo(0.6);
+    expect(seededBook.pagesRead).toBe(0);
+
+    for (const listener of backButtonListeners) listener();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    flushSync();
+
+    expect(target.textContent).toContain('Continue reading');
+    expect(target.textContent).toContain('60%');
+    expect(
+      target.querySelector('article [role="progressbar"]')?.getAttribute('aria-valuenow'),
+    ).toBe('60');
+
+    // 2. Conflict resolution via Continue from Kavita (continueFromKavita)
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/4)', '//body/p[25]', 0.25, 1);
+    remotePageNum = 80;
+    remoteXPath = '//body/p[80]';
+    remoteModified = '2026-09-12T00:00:00.000Z';
+    latestReaderSession = null;
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+    await waitForCondition(() => Boolean(target.textContent?.includes('Continue from Kavita')));
+
+    const continueKavitaButton = [...document.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Continue from Kavita'),
+    );
+    expect(continueKavitaButton).toBeDefined();
+    continueKavitaButton!.click();
+    flushSync();
+
+    await waitForCondition(() => getLatestReaderSession() !== null);
+    expect(getLatestReaderSession()?.initialXPath).toBe('//body/p[80]');
+    expect(getLatestReaderSession()?.initialPercentage).toBeCloseTo(0.8);
+
+    for (const listener of backButtonListeners) listener();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    flushSync();
+
+    expect(target.textContent).toContain('80%');
+    expect(
+      target.querySelector('article [role="progressbar"]')?.getAttribute('aria-valuenow'),
+    ).toBe('80');
   });
 });

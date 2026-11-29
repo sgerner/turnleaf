@@ -136,7 +136,7 @@
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
     return blob;
   });
-  let books = $state<BookRecord[]>([]);
+  let books = $state.raw<BookRecord[]>([]);
   let displayableBooks = $derived(
     books.filter((book) => book.remoteAvailable !== false || Boolean(book.downloadPath)),
   );
@@ -1098,13 +1098,17 @@
       downloadedPath = file.relativePath;
       await markDownloaded(book.id, file.relativePath, file.size);
       downloadedPath = null;
-      const refreshed = {
+      const refreshed = replaceBookById(book.id, (savedBook) => ({
+        ...savedBook,
+        downloadPath: file.relativePath,
+        downloadStatus: 'available',
+        fileSize: file.size,
+      })) ?? {
         ...book,
         downloadPath: file.relativePath,
         downloadStatus: 'available',
         fileSize: file.size,
       };
-      books = books.map((item) => (item.id === book.id ? refreshed : item));
       message = t('library.msg.bookReadyOffline', { title: book.title });
       return refreshed;
     } catch (error) {
@@ -1311,12 +1315,13 @@
     const openProgress = chooseOpenProgress(local, remote, book.pages, preferFurthest);
     if (openProgress === 'remote' && remote) {
       resolvingOpenProgress = true;
+      let updatedBook: BookRecord;
       try {
         if (!(await saveRemoteProgress(book, remote, local))) {
           message = t('library.msg.savedPositionChangedReopen');
           return;
         }
-        updateRemoteBookProgress(book, remote);
+        updatedBook = updateRemoteBookProgress(book, remote);
       } catch {
         message = t('library.msg.saveRemotePositionFailed');
         return;
@@ -1325,11 +1330,11 @@
       }
       if (destroyed) return;
       reading = {
-        book,
+        book: updatedBook,
         url: file.webViewUrl,
         cfi: null,
         xpath: remote.bookScrollId ?? null,
-        percentage: remotePercentage(remote, book),
+        percentage: remotePercentage(remote, updatedBook),
       };
       return;
     }
@@ -1382,6 +1387,18 @@
     return Math.max(0, Math.min(0.999, book.pagesRead / book.pages));
   }
 
+  function replaceBookById(
+    bookId: string,
+    update: (savedBook: BookRecord) => BookRecord,
+  ): BookRecord | null {
+    if (!bookId) return null;
+    const savedBook = books.find((item) => item.id === bookId);
+    if (!savedBook) return null;
+    const updatedBook = update(savedBook);
+    books = books.map((item) => (item.id === bookId ? updatedBook : item));
+    return updatedBook;
+  }
+
   async function relocated(book: BookRecord, location: ReaderLocation): Promise<void> {
     await saveLocalProgress(
       book,
@@ -1392,11 +1409,11 @@
     );
     const pagesRead = toKavitaPageNumber(location.percentage, book.pages, location.spineIndex);
     const lastReadAt = new Date().toISOString();
-    const savedBook = books.find((item) => item.id === book.id);
-    if (savedBook) {
-      savedBook.pagesRead = pagesRead;
-      savedBook.lastReadAt = lastReadAt;
-    }
+    replaceBookById(book.id, (savedBook) => ({
+      ...savedBook,
+      pagesRead,
+      lastReadAt,
+    }));
     if (syncTimer !== null) window.clearTimeout(syncTimer);
     syncTimer = window.setTimeout(() => void syncProgress(false), 2_500);
   }
@@ -1440,7 +1457,10 @@
           await syncWork;
           const accepted = await saveRemoteProgress(book, remote, local);
           if (!accepted) throw new Error(t('library.msg.savedPositionChangedResync'));
-          updateRemoteBookProgress(book, remote);
+          const updatedBook = updateRemoteBookProgress(book, remote);
+          if (reading?.book.id === updatedBook.id) {
+            reading = { ...reading, book: updatedBook };
+          }
           void refreshSyncStatus();
         } finally {
           acceptingRemoteProgress = false;
@@ -1449,21 +1469,30 @@
     };
   }
 
-  function updateRemoteBookProgress(book: BookRecord, remote: KavitaProgress): void {
-    const savedBook = books.find((item) => item.id === book.id);
-    if (savedBook) {
-      savedBook.pagesRead = Math.max(0, Math.min(book.pages, remote.pageNum));
-      savedBook.lastReadAt = remote.lastModifiedUtc ?? new Date().toISOString();
-    }
+  function updateRemoteBookProgress(book: BookRecord, remote: KavitaProgress): BookRecord {
+    const pagesRead = Math.max(0, Math.min(book.pages, remote.pageNum));
+    const lastReadAt = remote.lastModifiedUtc ?? new Date().toISOString();
+    return (
+      replaceBookById(book.id, (savedBook) => ({
+        ...savedBook,
+        pagesRead,
+        lastReadAt,
+      })) ?? {
+        ...book,
+        pagesRead,
+        lastReadAt,
+      }
+    );
   }
 
   async function markDone(book: BookRecord): Promise<void> {
     await markBookCompleted(book);
-    const savedBook = books.find((item) => item.id === book.id);
-    if (savedBook) {
-      savedBook.pagesRead = book.pages;
-      savedBook.lastReadAt = new Date().toISOString();
-    }
+    const lastReadAt = new Date().toISOString();
+    replaceBookById(book.id, (savedBook) => ({
+      ...savedBook,
+      pagesRead: book.pages,
+      lastReadAt,
+    }));
     void syncProgress(false);
     message = t('library.msg.markedAsRead', { title: book.title });
     closeMenu();
@@ -1556,17 +1585,13 @@
         return;
       }
 
-      const lastReadAt = current.remote.lastModifiedUtc ?? new Date().toISOString();
-      const pagesRead = Math.max(0, Math.min(current.book.pages, current.remote.pageNum));
-      books = books.map((book) =>
-        book.id === current.book.id ? { ...book, pagesRead, lastReadAt } : book,
-      );
+      const updatedBook = updateRemoteBookProgress(current.book, current.remote);
       reading = {
-        book: current.book,
+        book: updatedBook,
         url: current.url,
         cfi: null,
         xpath: current.remote.bookScrollId ?? null,
-        percentage: remotePercentage(current.remote, current.book),
+        percentage: remotePercentage(current.remote, updatedBook),
       };
       dismissConflict();
       void refreshSyncStatus();
