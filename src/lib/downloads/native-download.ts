@@ -405,13 +405,17 @@ export async function deleteDownloadedEpub(relativePath: string): Promise<void> 
   await deleteDataFile(relativePath);
 }
 
+type CoverDownloadAllowance = boolean | (() => boolean | Promise<boolean>);
+
 async function assertCoverDownloadAllowed(
-  allowDownload: boolean,
+  allowDownload: CoverDownloadAllowance,
   canDownload?: () => boolean | Promise<boolean>,
   signal?: AbortSignal,
 ): Promise<void> {
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-  if (!allowDownload) throw new Error('Offline');
+  const allowed = typeof allowDownload === 'function' ? await allowDownload() : allowDownload;
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  if (!allowed) throw new Error('Offline');
   if (canDownload && !(await canDownload())) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     throw new Error('Offline');
@@ -425,7 +429,7 @@ async function cacheCoverAtKey(
   fileKey: string,
   signal?: AbortSignal,
   cacheNamespace = 'default',
-  allowDownload = true,
+  allowDownload: CoverDownloadAllowance = true,
   serverOrigin?: string,
   canDownload?: () => boolean | Promise<boolean>,
 ): Promise<string> {
@@ -446,7 +450,7 @@ async function cacheCoverAtKey(
       finalPath: path,
       clearExistingPartial: true,
       transfer: async (temporaryUri) => {
-        await assertCoverDownloadAllowed(allowDownload, canDownload, signal);
+        await assertCoverDownloadAllowed(true, canDownload, signal);
         await downloadFileWithRedirects({
           initialUrl: target.url,
           normalizedInitialUrl: target.normalizedUrl,
@@ -478,7 +482,7 @@ export async function cacheCover(
   seriesId: number,
   signal?: AbortSignal,
   cacheNamespace = 'default',
-  allowDownload = true,
+  allowDownload: CoverDownloadAllowance = true,
   serverOrigin?: string,
   canDownload?: () => boolean | Promise<boolean>,
 ): Promise<string> {
@@ -502,7 +506,7 @@ export interface CacheBookCoverOptions {
   seriesId: number;
   signal?: AbortSignal;
   cacheNamespace?: string;
-  allowDownload?: boolean;
+  allowDownload?: CoverDownloadAllowance;
   serverOrigin?: string;
   canDownload?: () => boolean | Promise<boolean>;
 }
