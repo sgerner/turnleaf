@@ -50,7 +50,6 @@
   import { clearDiagnostics, recordDiagnostic } from '../diagnostics/log';
   import { chooseOpenProgress, shouldPreferFurthest, toKavitaPageNumber } from '../sync/conflict';
   import {
-    isNavigatorOnline,
     markKavitaReachable,
     markKavitaUnreachable,
     reachability,
@@ -1187,7 +1186,7 @@
     message = t('library.msg.downloadingBook', { title: book.title });
     let downloadedPath: string | null = null;
     try {
-      if ((Capacitor.isNativePlatform() || !isNavigatorOnline()) && !(await networkAvailable())) {
+      if (Capacitor.isNativePlatform() && !(await networkAvailable())) {
         throw new KavitaError(t('library.msg.downloadConnectionFailed'), 'network');
       }
       const file = await downloadEpub(
