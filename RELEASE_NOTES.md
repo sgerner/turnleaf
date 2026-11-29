@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: align parent CSP and pre-sanitize EPUB chapters
+- refactor: consolidate reader preference and bookmark helpers
 - chore(release): v0.4.0
 
 ## 0.4.0
