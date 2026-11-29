@@ -524,4 +524,141 @@ describe('ReaderSession publisher formatting cascade', () => {
       frame.remove();
     }
   });
+
+  it('synchronizes column gap margins, scales root font-size without !important lockouts, hides .sr-only, and contains wide elements without DOM wrappers', async () => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const originalThemes = mockRendition.themes;
+    const renditionWithManager = mockRendition as typeof mockRendition & {
+      settings?: { gap?: number };
+      manager?: { settings: { gap: number }; updateLayout: () => void };
+    };
+    try {
+      const chapterDoc = frame.contentDocument!;
+      chapterDoc.open();
+      chapterDoc.write(`<!doctype html><html><head><style>
+        .custom-heading { font-size: 1.5rem; }
+        .publisher-tight p { margin-bottom: 0.1em; }
+      </style></head><body>
+        <h1 id="heading" class="custom-heading">Chapter <span id="sr-label" class="sr-only">One: </span>Title</h1>
+        <div class="publisher-tight"><p id="prose">Readable paragraph with https://example.invalid/very/long/unbroken/path/segment</p></div>
+        <pre id="code-block"><code>const veryLongIdentifier = "unbroken_token_sequence";</code></pre>
+        <table id="data-table"><tr><td>Cell A</td><td>Cell B</td></tr></table>
+      </body></html>`);
+      chapterDoc.close();
+
+      const contents = Object.assign(Object.create(Contents.prototype) as Contents, {
+        document: chapterDoc,
+        documentElement: chapterDoc.documentElement,
+        content: chapterDoc.body,
+        window: frame.contentWindow!,
+        sectionIndex: 0,
+        cfiBase: '/6/2[section-1]',
+        locationOf: vi.fn(async () => ({ left: 0, top: 0 })),
+      });
+      testState.activeSectionIndex = 0;
+      testState.sections = [{ href: 'chapter-one.xhtml', index: 0, contents }];
+
+      const realThemes = new Rendition(new Book(), {})
+        .themes as unknown as typeof mockRendition.themes & {
+        rendition: unknown;
+      };
+      realThemes.rendition = mockRendition;
+      mockRendition.themes = realThemes;
+      mockRendition.location = { start: { cfi: 'epubcfi(/6/2!/4/4/2/1:0)' } };
+      renditionWithManager.settings = { gap: defaultAppearance.margin * 2 };
+      const updateLayout = vi.fn(() => {
+        contents.columns(
+          320,
+          568,
+          320 - renditionWithManager.manager!.settings.gap,
+          renditionWithManager.manager!.settings.gap,
+          'ltr',
+        );
+      });
+      renditionWithManager.manager = {
+        settings: { gap: defaultAppearance.margin * 2 },
+        updateLayout,
+      };
+      mockBook.renderTo.mockClear();
+
+      const session = new ReaderSession('book.epub');
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+
+      expect(mockBook.renderTo).toHaveBeenCalledWith(
+        expect.any(HTMLElement),
+        expect.objectContaining({ gap: defaultAppearance.margin * 2 }),
+      );
+
+      updateLayout();
+      expect(chapterDoc.body.style.paddingLeft).toBe(`${defaultAppearance.margin}px`);
+      expect(chapterDoc.body.style.paddingRight).toBe(`${defaultAppearance.margin}px`);
+
+      const styleOf = (id: string) =>
+        frame.contentWindow!.getComputedStyle(chapterDoc.getElementById(id)!);
+
+      session.applyAppearance({
+        ...defaultAppearance,
+        fontSize: 40,
+        publisherStyles: true,
+      });
+      expect(frame.contentWindow!.getComputedStyle(chapterDoc.documentElement).fontSize).toBe(
+        '40px',
+      );
+      expect(styleOf('heading').fontSize).toBe('60px');
+
+      session.applyAppearance({
+        ...defaultAppearance,
+        fontSize: 40,
+        paragraphSpacing: 2.5,
+        letterSpacing: 0.12,
+        wordSpacing: 0.16,
+        margin: 40,
+        publisherStyles: false,
+      });
+
+      expect(renditionWithManager.settings.gap).toBe(80);
+      expect(renditionWithManager.manager.settings.gap).toBe(80);
+      expect(updateLayout).toHaveBeenCalledTimes(2);
+      expect(chapterDoc.body.style.paddingLeft).toBe('40px');
+      expect(chapterDoc.body.style.paddingRight).toBe('40px');
+
+      expect(styleOf('heading').fontSize).toBe('80px');
+      expect(styleOf('prose').marginBottom).toBe('100px');
+      expect(styleOf('prose').overflowWrap).toBe('anywhere');
+      expect(styleOf('sr-label').position).toBe('absolute');
+      expect(styleOf('sr-label').width).toBe('1px');
+      expect(styleOf('sr-label').overflow).toBe('hidden');
+      expect(styleOf('code-block').whiteSpace).toBe('pre-wrap');
+      expect(styleOf('data-table').tableLayout).toBe('fixed');
+      expect(chapterDoc.getElementById('data-table')?.parentElement).toBe(chapterDoc.body);
+
+      const userOverride = chapterDoc.createElement('style');
+      userOverride.textContent = [
+        'body { line-height: 1.8; letter-spacing: 0.15em; word-spacing: 0.2em; }',
+        'p { margin-bottom: 2em; }',
+      ].join('\n');
+      chapterDoc.head.appendChild(userOverride);
+
+      expect(frame.contentWindow!.getComputedStyle(chapterDoc.body).lineHeight).toBe('72px');
+      expect(styleOf('prose').marginBottom).toBe('80px');
+
+      session.destroy();
+    } finally {
+      delete renditionWithManager.settings;
+      delete renditionWithManager.manager;
+      mockRendition.themes = originalThemes;
+      mockRendition.location = undefined;
+      testState.sections = [];
+      frame.remove();
+    }
+  });
 });

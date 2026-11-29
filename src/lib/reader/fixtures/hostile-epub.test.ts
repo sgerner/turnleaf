@@ -78,3 +78,83 @@ it('sanitizes a local stylesheet before restoring its safe rules', async () => {
   );
   vi.unstubAllGlobals();
 });
+
+it('inlines sanitized Archive stylesheets with manifest replacementUrls without calling fetch', async () => {
+  const fetchSpy = vi.fn();
+  vi.stubGlobal('fetch', fetchSpy);
+  try {
+    const archiveTexts: Record<string, string> = {
+      '/OEBPS/styles/reset.css':
+        '.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; }',
+      '/OEBPS/styles/book.css': [
+        '@import "reset.css";',
+        '@import "https://attacker.example/remote.css";',
+        '@font-face { font-family: "BookFont"; src: url("../fonts/literata.woff2") format("woff2"), url("https://attacker.example/font.woff2"); }',
+        '.ornament { background-image: url(../Images/ornament.png); }',
+      ].join('\n'),
+    };
+    const source = {
+      archive: {
+        getText: vi.fn(async (path: string) => archiveTexts[path]),
+        urlCache: {
+          '/OEBPS/styles/book.css': 'blob:https://turnleaf.local/raw-css',
+          '/OEBPS/fonts/literata.woff2': 'blob:https://turnleaf.local/font-literata',
+          '/OEBPS/Images/ornament.png': 'blob:https://turnleaf.local/img-ornament',
+        },
+      },
+      resources: {
+        urls: ['styles/book.css', 'fonts/literata.woff2', 'Images/ornament.png'],
+        cssUrls: ['styles/book.css'],
+        replacementUrls: [
+          'blob:https://turnleaf.local/replaced-css',
+          'blob:https://turnleaf.local/font-literata',
+          'blob:https://turnleaf.local/img-ornament',
+        ],
+      },
+      resolvePath: (href: string) => `/OEBPS/${href.replace(/^\/+/, '')}`,
+      sectionHref: 'text/chapter-1.xhtml',
+      publisherStyles: true,
+    };
+
+    const docWithBlobHref = new DOMParser().parseFromString(
+      '<html><head><meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" /><link rel="stylesheet" href="blob:https://turnleaf.local/replaced-css" /></head><body><p>Chapter</p></body></html>',
+      'application/xhtml+xml',
+    );
+    const stylesheetCache = new Map();
+    await sanitizeEpubDocument(docWithBlobHref, stylesheetCache, source);
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(docWithBlobHref.querySelector('link[rel="stylesheet"]')).toBeNull();
+    const inlinedStyle = docWithBlobHref.querySelector('style[data-turnleaf-author-style]');
+    expect(inlinedStyle).not.toBeNull();
+    expect(inlinedStyle?.getAttribute('media')).toBeNull();
+    expect(inlinedStyle?.textContent).toContain('.sr-only');
+    expect(inlinedStyle?.textContent).toContain('blob:https://turnleaf.local/font-literata');
+    expect(inlinedStyle?.textContent).toContain('blob:https://turnleaf.local/img-ornament');
+    expect(inlinedStyle?.textContent).not.toContain('attacker.example');
+
+    const viewportContent =
+      docWithBlobHref.querySelector('meta[name="viewport"]')?.getAttribute('content') ?? '';
+    expect(viewportContent).toContain('width=device-width');
+    expect(viewportContent).not.toContain('user-scalable=no');
+    expect(viewportContent).not.toContain('maximum-scale=1');
+
+    const docDisabledPublisher = new DOMParser().parseFromString(
+      '<html><head><link rel="stylesheet" href="../styles/book.css" /><style>.lead { font-variant: small-caps; }</style></head><body><p class="lead">Hello</p></body></html>',
+      'application/xhtml+xml',
+    );
+    await sanitizeEpubDocument(docDisabledPublisher, stylesheetCache, {
+      ...source,
+      publisherStyles: false,
+    });
+    const authorStyles = [
+      ...docDisabledPublisher.querySelectorAll('style[data-turnleaf-author-style]'),
+    ];
+    expect(authorStyles).toHaveLength(2);
+    for (const styleNode of authorStyles) {
+      expect(styleNode.getAttribute('media')).toBe('not all');
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

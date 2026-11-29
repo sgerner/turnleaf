@@ -379,6 +379,8 @@ export const hi: PartialMessages = {
   'reader.appearance.pageMargins': 'पृष्ठ हाशिया',
   'reader.appearance.bottomMargin': 'निचला हाशिया',
   'reader.appearance.paragraphSpacing': 'अनुच्छेद अंतराल',
+  'reader.appearance.letterSpacing': 'अक्षर अंतराल',
+  'reader.appearance.wordSpacing': 'शब्द अंतराल',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'संरेखण',
   'reader.appearance.alignmentNatural': 'स्वाभाविक',

@@ -351,6 +351,8 @@ export const zhHans: PartialMessages = {
   'reader.appearance.pageMargins': '页边距',
   'reader.appearance.bottomMargin': '底部边距',
   'reader.appearance.paragraphSpacing': '段间距',
+  'reader.appearance.letterSpacing': '字间距',
+  'reader.appearance.wordSpacing': '词间距',
   'reader.appearance.em': '{value} 倍字宽',
   'reader.appearance.alignment': '对齐方式',
   'reader.appearance.alignmentNatural': '默认对齐',

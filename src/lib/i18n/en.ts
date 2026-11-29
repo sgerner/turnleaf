@@ -387,6 +387,8 @@ export const en = {
   'reader.appearance.pageMargins': 'Page margins',
   'reader.appearance.bottomMargin': 'Bottom margin',
   'reader.appearance.paragraphSpacing': 'Paragraph spacing',
+  'reader.appearance.letterSpacing': 'Letter spacing',
+  'reader.appearance.wordSpacing': 'Word spacing',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Alignment',
   'reader.appearance.alignmentNatural': 'Natural',

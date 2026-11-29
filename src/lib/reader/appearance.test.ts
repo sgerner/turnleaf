@@ -8,10 +8,43 @@ describe('appearance serialization', () => {
   });
 
   it('bounds unsafe numeric values', () => {
-    expect(parseAppearance('{"fontSize":200,"lineHeight":0,"bottomMargin":200}')).toMatchObject({
-      fontSize: 34,
+    expect(
+      parseAppearance(
+        '{"fontSize":200,"lineHeight":0,"paragraphSpacing":9,"letterSpacing":2,"wordSpacing":2,"margin":2,"bottomMargin":200}',
+      ),
+    ).toMatchObject({
+      fontSize: 40,
       lineHeight: 1.2,
+      paragraphSpacing: 2.5,
+      letterSpacing: 0.2,
+      wordSpacing: 0.25,
+      margin: 8,
       bottomMargin: 64,
+    });
+    expect(
+      parseAppearance(
+        '{"fontSize":4,"lineHeight":5,"paragraphSpacing":-1,"letterSpacing":-1,"wordSpacing":-1,"margin":120}',
+      ),
+    ).toMatchObject({
+      fontSize: 14,
+      lineHeight: 2,
+      paragraphSpacing: 0,
+      letterSpacing: 0,
+      wordSpacing: 0,
+      margin: 56,
+    });
+  });
+
+  it('defaults letter and word spacing for older saved appearances', () => {
+    const parsed = parseAppearance('{}');
+    expect(parsed.letterSpacing).toBe(defaultAppearance.letterSpacing);
+    expect(parsed.wordSpacing).toBe(defaultAppearance.wordSpacing);
+    expect(
+      parseAppearance('{"letterSpacing":0.12,"wordSpacing":0.16,"paragraphSpacing":2}'),
+    ).toMatchObject({
+      letterSpacing: 0.12,
+      wordSpacing: 0.16,
+      paragraphSpacing: 2,
     });
   });
 

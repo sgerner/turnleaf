@@ -408,6 +408,8 @@ export const de: PartialMessages = {
   'reader.appearance.pageMargins': 'Seitenränder',
   'reader.appearance.bottomMargin': 'Unterer Rand',
   'reader.appearance.paragraphSpacing': 'Absatzabstand',
+  'reader.appearance.letterSpacing': 'Zeichenabstand',
+  'reader.appearance.wordSpacing': 'Wortabstand',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Ausrichtung',
   'reader.appearance.alignmentNatural': 'Natürlich',

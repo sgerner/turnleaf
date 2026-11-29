@@ -399,6 +399,8 @@ export const ja: PartialMessages = {
   'reader.appearance.pageMargins': 'ページ余白',
   'reader.appearance.bottomMargin': '下余白',
   'reader.appearance.paragraphSpacing': '段落間隔',
+  'reader.appearance.letterSpacing': '字間',
+  'reader.appearance.wordSpacing': '単語間隔',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': '文字揃え',
   'reader.appearance.alignmentNatural': '標準',

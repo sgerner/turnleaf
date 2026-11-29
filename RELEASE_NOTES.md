@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix EPUB stylesheets, spacing, margins, and column reflow
 - chore(release): v0.4.0
 
 ## 0.4.0

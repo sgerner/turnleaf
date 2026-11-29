@@ -102,10 +102,38 @@ const RESOURCE_ATTRIBUTES = new Set([
 
 const SAFE_DATA_IMAGE = /^data:image\/(?:gif|jpe?g|png|webp|avif);base64,[a-z0-9+/=\s]+$/i;
 const SAFE_DATA_STYLESHEET = /^data:text\/css(?:;charset=[^;,]+)?(?:;base64)?,/i;
+const AUTHOR_STYLE_ATTR = 'data-turnleaf-author-style';
+const SAVED_MEDIA_ATTR = 'data-turnleaf-media';
+const TURNLEAF_THEME_STYLE_ID = 'epubjs-inserted-css-turnleaf';
 const PASSAGE_BLOCK_SELECTOR = 'p, li, blockquote, pre, h1, h2, h3, h4, h5, h6, dt, dd, figcaption';
 const FOCUSABLE_LINK_SELECTOR = 'a[href], area[href]';
 const SAVED_TABINDEX_ATTR = 'data-turnleaf-tabindex';
 const VIEWPORT_RECT_EPSILON = 0.5;
+
+export interface EpubArchiveLike {
+  getText?:
+    ((url: string, encoding?: string) => Promise<string | undefined> | undefined) | undefined;
+  urlCache?: Record<string, string> | undefined;
+}
+
+export interface EpubResourcesLike {
+  urls?: string[] | undefined;
+  cssUrls?: string[] | undefined;
+  replacementUrls?: string[] | undefined;
+  settings?:
+    | {
+        resolver?: ((href: string) => string) | undefined;
+      }
+    | undefined;
+}
+
+export interface EpubStylesheetSource {
+  archive?: EpubArchiveLike | null | undefined;
+  resources?: EpubResourcesLike | null | undefined;
+  resolvePath?: ((href: string) => string | undefined) | undefined;
+  sectionHref?: string | null | undefined;
+  publisherStyles?: boolean | undefined;
+}
 
 function normalizePassageText(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
@@ -201,7 +229,7 @@ function sanitizeCss(value: string): string {
   const withoutRemoteImports = value.replace(
     /@import\s+(?:url\(\s*)?(?:'[^']*'|"[^"]*"|[^;\s)]+)\s*\)?\s*;?/gi,
     (statement) => {
-      const match = statement.match(/(?:url\(\s*)?(['"]?)([^'"\s)]+)\1\s*\)?/i);
+      const match = statement.match(/@import\s+(?:url\(\s*)?(['"]?)([^'"\s);]+)\1\s*\)?/i);
       return match?.[2] && isSafeEpubReference(match[2], 'resource') ? statement : '';
     },
   );
@@ -237,6 +265,315 @@ function decodeDataStylesheet(value: string): string | null {
 
 type StylesheetCache = Map<string, Promise<string | null>>;
 
+function isInjectedThemeStyle(style: Element): boolean {
+  return (style.getAttribute('id') ?? '').startsWith('epubjs-inserted-css-');
+}
+
+function markAuthorStyle(style: Element, publisherStyles: boolean): void {
+  if (isInjectedThemeStyle(style)) return;
+  if (!style.hasAttribute(AUTHOR_STYLE_ATTR)) {
+    style.setAttribute(AUTHOR_STYLE_ATTR, '');
+    const initialMedia = style.getAttribute('media');
+    style.setAttribute(SAVED_MEDIA_ATTR, initialMedia === 'not all' ? '' : (initialMedia ?? ''));
+  }
+  if (!publisherStyles) {
+    const currentMedia = style.getAttribute('media');
+    if (currentMedia !== 'not all') {
+      style.setAttribute(SAVED_MEDIA_ATTR, currentMedia ?? '');
+      style.setAttribute('media', 'not all');
+    }
+    return;
+  }
+  if (style.hasAttribute(SAVED_MEDIA_ATTR)) {
+    const saved = style.getAttribute(SAVED_MEDIA_ATTR) ?? '';
+    if (saved) style.setAttribute('media', saved);
+    else style.removeAttribute('media');
+  } else if (style.getAttribute('media') === 'not all') {
+    style.removeAttribute('media');
+  }
+}
+
+function syncAuthorStyles(document: Document, publisherStyles: boolean): void {
+  document.querySelectorAll('style').forEach((style) => {
+    markAuthorStyle(style, publisherStyles);
+  });
+}
+
+function sanitizeViewportMeta(document: Document): void {
+  document.querySelectorAll('meta').forEach((meta) => {
+    if ((meta.getAttribute('name') ?? '').trim().toLowerCase() !== 'viewport') return;
+    const content = meta.getAttribute('content') ?? '';
+    const tokens = content
+      .split(',')
+      .map((token) => token.trim())
+      .filter(Boolean)
+      .filter((token) => {
+        const [rawKey = '', rawValue = ''] = token.split('=');
+        const key = rawKey.trim().toLowerCase();
+        const value = rawValue.trim().toLowerCase();
+        if (key === 'user-scalable' && (value === 'no' || value === '0' || value === 'false')) {
+          return false;
+        }
+        if (key === 'maximum-scale') {
+          const numeric = Number.parseFloat(value);
+          if (!Number.isFinite(numeric) || numeric < 5) return false;
+        }
+        return true;
+      });
+    if (tokens.length > 0) meta.setAttribute('content', tokens.join(', '));
+    else meta.remove();
+  });
+}
+
+function normalizeArchivePath(value: string): string {
+  const withoutFragment = value.split('#')[0]?.split('?')[0]?.trim() ?? '';
+  if (!withoutFragment) return '/';
+  try {
+    return new URL(
+      withoutFragment.startsWith('/') ? withoutFragment : `/${withoutFragment}`,
+      'https://epub.internal/',
+    ).pathname;
+  } catch {
+    return withoutFragment.startsWith('/') ? withoutFragment : `/${withoutFragment}`;
+  }
+}
+
+function resolveRelativeArchivePath(href: string, baseArchivePath: string): string {
+  const normalizedBase = normalizeArchivePath(baseArchivePath);
+  try {
+    return new URL(href, `https://epub.internal${normalizedBase}`).pathname;
+  } catch {
+    return normalizeArchivePath(href);
+  }
+}
+
+function resolveManifestPath(href: string, source?: EpubStylesheetSource): string {
+  const trimmed = href.split('#')[0]?.split('?')[0]?.trim() ?? '';
+  if (!trimmed) return '/';
+  const resolved =
+    source?.resolvePath?.(trimmed) ?? source?.resources?.settings?.resolver?.(trimmed);
+  if (typeof resolved === 'string' && resolved.trim() && !/^[a-z][a-z\d+.-]*:/i.test(resolved)) {
+    return normalizeArchivePath(resolved);
+  }
+  return normalizeArchivePath(trimmed);
+}
+
+function buildAssetReplacementMap(source?: EpubStylesheetSource): Map<string, string> {
+  const replacements = new Map<string, string>();
+  const urlCache = source?.archive?.urlCache;
+  if (urlCache) {
+    for (const [archivePath, replacement] of Object.entries(urlCache)) {
+      if (typeof replacement === 'string' && isSafeEpubReference(replacement, 'resource')) {
+        replacements.set(normalizeArchivePath(archivePath), replacement);
+      }
+    }
+  }
+  const urls = source?.resources?.urls;
+  const replacementUrls = source?.resources?.replacementUrls;
+  if (Array.isArray(urls) && Array.isArray(replacementUrls)) {
+    const count = Math.min(urls.length, replacementUrls.length);
+    for (let index = 0; index < count; index += 1) {
+      const manifestHref = urls[index];
+      const replacement = replacementUrls[index];
+      if (
+        typeof manifestHref === 'string' &&
+        typeof replacement === 'string' &&
+        isSafeEpubReference(replacement, 'resource')
+      ) {
+        replacements.set(resolveManifestPath(manifestHref, source), replacement);
+        replacements.set(normalizeArchivePath(manifestHref), replacement);
+      }
+    }
+  }
+  return replacements;
+}
+
+function resolveStylesheetArchiveCandidates(
+  href: string,
+  document: Document,
+  source?: EpubStylesheetSource,
+): string[] {
+  const trimmed = href.trim();
+  if (!trimmed) return [];
+  const candidates: string[] = [];
+  const pushCandidate = (candidate: string) => {
+    if (candidate && !candidates.includes(candidate)) candidates.push(candidate);
+  };
+
+  const replacementUrls = source?.resources?.replacementUrls;
+  const manifestUrls = source?.resources?.urls;
+  if (Array.isArray(replacementUrls) && Array.isArray(manifestUrls)) {
+    const index = replacementUrls.indexOf(trimmed);
+    const manifestHref = index >= 0 ? manifestUrls[index] : undefined;
+    if (typeof manifestHref === 'string') {
+      pushCandidate(resolveManifestPath(manifestHref, source));
+      pushCandidate(normalizeArchivePath(manifestHref));
+    }
+  }
+
+  const urlCache = source?.archive?.urlCache;
+  if (urlCache) {
+    for (const [archivePath, cachedUrl] of Object.entries(urlCache)) {
+      if (cachedUrl === trimmed) pushCandidate(normalizeArchivePath(archivePath));
+    }
+  }
+
+  if (
+    !/^[a-z][a-z\d+.-]*:/i.test(trimmed) &&
+    !trimmed.startsWith('/') &&
+    !trimmed.startsWith('\\') &&
+    !trimmed.startsWith('#') &&
+    isSafeEpubReference(trimmed, 'stylesheet')
+  ) {
+    const baseHref = document.querySelector('base')?.getAttribute('href')?.trim() ?? '';
+    if (
+      baseHref &&
+      !/^[a-z][a-z\d+.-]*:/i.test(baseHref) &&
+      !baseHref.startsWith('/') &&
+      !baseHref.startsWith('\\')
+    ) {
+      pushCandidate(resolveRelativeArchivePath(trimmed, normalizeArchivePath(baseHref)));
+    }
+    if (source?.sectionHref) {
+      pushCandidate(
+        resolveRelativeArchivePath(trimmed, resolveManifestPath(source.sectionHref, source)),
+      );
+      pushCandidate(resolveRelativeArchivePath(trimmed, normalizeArchivePath(source.sectionHref)));
+    }
+    pushCandidate(resolveManifestPath(trimmed, source));
+    pushCandidate(normalizeArchivePath(trimmed));
+  }
+
+  return candidates;
+}
+
+async function readArchiveText(
+  archive: EpubArchiveLike,
+  archivePath: string,
+): Promise<string | null> {
+  if (typeof archive.getText !== 'function') return null;
+  try {
+    const text = await archive.getText(archivePath);
+    return typeof text === 'string' ? text : null;
+  } catch {
+    return null;
+  }
+}
+
+function substituteArchivedCssUrls(
+  cssText: string,
+  cssArchivePath: string,
+  source: EpubStylesheetSource,
+  assetReplacements: Map<string, string>,
+): string {
+  if (assetReplacements.size === 0) return cssText;
+  return cssText.replace(
+    /url\(\s*(['"]?)(.*?)\1\s*\)/gi,
+    (whole, quote: string, rawUrl: string) => {
+      const trimmed = rawUrl.trim();
+      if (
+        !trimmed ||
+        trimmed.startsWith('#') ||
+        /^[a-z][a-z\d+.-]*:/i.test(trimmed) ||
+        !isSafeEpubReference(trimmed, 'resource')
+      ) {
+        return whole;
+      }
+      const hashIndex = trimmed.indexOf('#');
+      const beforeHash = hashIndex >= 0 ? trimmed.slice(0, hashIndex) : trimmed;
+      const fragment = hashIndex >= 0 ? trimmed.slice(hashIndex) : '';
+      const cleanPath = beforeHash.split('?')[0]?.trim() ?? '';
+      if (!cleanPath) return whole;
+      const resolvedAsset = resolveRelativeArchivePath(cleanPath, cssArchivePath);
+      const replacement =
+        assetReplacements.get(resolvedAsset) ??
+        assetReplacements.get(resolveManifestPath(cleanPath, source));
+      if (!replacement) return whole;
+      const substitutedUrl =
+        replacement.startsWith('blob:') || replacement.startsWith('data:')
+          ? replacement
+          : `${replacement}${fragment}`;
+      const safeQuote = quote || "'";
+      return `url(${safeQuote}${substitutedUrl}${safeQuote})`;
+    },
+  );
+}
+
+async function loadArchivedStylesheetByPath(
+  archivePath: string,
+  cache: StylesheetCache,
+  source: EpubStylesheetSource,
+  assetReplacements: Map<string, string>,
+  visited: Set<string> = new Set(),
+): Promise<string | null> {
+  const archive = source.archive;
+  if (!archive || typeof archive.getText !== 'function') return null;
+  const normalizedPath = normalizeArchivePath(archivePath);
+  if (visited.has(normalizedPath)) return '';
+  const cacheKey = `archive:${normalizedPath}`;
+  if (visited.size === 0) {
+    const cached = cache.get(cacheKey);
+    if (cached) return cached;
+  }
+
+  const buildPromise = (async (): Promise<string | null> => {
+    const rawCss = await readArchiveText(archive, normalizedPath);
+    if (rawCss === null) return null;
+
+    const nextVisited = new Set(visited);
+    nextVisited.add(normalizedPath);
+
+    const importMatches = [
+      ...rawCss.matchAll(/@import\s+(?:url\(\s*)?(['"]?)([^'"\s);]+)\1\s*\)?\s*;?/gi),
+    ];
+    let expandedCss = rawCss;
+    for (const match of importMatches) {
+      const statement = match[0];
+      const importRef = match[2]?.trim() ?? '';
+      if (
+        !importRef ||
+        importRef.startsWith('#') ||
+        /^[a-z][a-z\d+.-]*:/i.test(importRef) ||
+        !isSafeEpubReference(importRef, 'stylesheet')
+      ) {
+        continue;
+      }
+      const importedPath = resolveRelativeArchivePath(importRef, normalizedPath);
+      const importedCss = await loadArchivedStylesheetByPath(
+        importedPath,
+        cache,
+        source,
+        assetReplacements,
+        nextVisited,
+      );
+      if (importedCss !== null) {
+        expandedCss = expandedCss.replace(statement, importedCss);
+      }
+    }
+
+    const withAssets = substituteArchivedCssUrls(
+      expandedCss,
+      normalizedPath,
+      source,
+      assetReplacements,
+    );
+    return sanitizeCss(withAssets);
+  })();
+
+  if (visited.size === 0) {
+    if (cache.size >= 32) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    cache.set(cacheKey, buildPromise);
+    const result = await buildPromise;
+    if (result === null && cache.get(cacheKey) === buildPromise) cache.delete(cacheKey);
+    return result;
+  }
+
+  return buildPromise;
+}
+
 async function loadLocalStylesheet(url: URL, cache: StylesheetCache): Promise<string | null> {
   const key = url.href;
   const existing = cache.get(key);
@@ -254,23 +591,67 @@ async function loadLocalStylesheet(url: URL, cache: StylesheetCache): Promise<st
   return stylesheet;
 }
 
-async function sanitizeStylesheets(document: Document, cache: StylesheetCache): Promise<void> {
+async function resolveStylesheetContent(
+  href: string,
+  document: Document,
+  cache: StylesheetCache,
+  source: EpubStylesheetSource | undefined,
+  assetReplacements: Map<string, string>,
+): Promise<string | null> {
+  const embedded = decodeDataStylesheet(href);
+  if (embedded) return sanitizeCss(embedded);
+
+  if (source?.archive && typeof source.archive.getText === 'function') {
+    const candidates = resolveStylesheetArchiveCandidates(href, document, source);
+    for (const candidate of candidates) {
+      const archived = await loadArchivedStylesheetByPath(
+        candidate,
+        cache,
+        source,
+        assetReplacements,
+      );
+      if (archived !== null) return archived;
+    }
+    if (href.trim().toLowerCase().startsWith('blob:')) {
+      return null;
+    }
+  }
+
+  return isLocalContentUrl(href, document)
+    ? await loadLocalStylesheet(new URL(href, document.baseURI), cache)
+    : null;
+}
+
+async function sanitizeStylesheets(
+  document: Document,
+  cache: StylesheetCache,
+  source?: EpubStylesheetSource,
+): Promise<void> {
+  const publisherStyles = source?.publisherStyles ?? true;
+  const assetReplacements = buildAssetReplacementMap(source);
   const links = [...document.querySelectorAll<HTMLLinkElement>('link[href]')].filter((link) =>
     (link.getAttribute('rel') ?? '').toLowerCase().split(/\s+/).includes('stylesheet'),
   );
   await Promise.all(
     links.map(async (link) => {
       const href = link.getAttribute('href') ?? '';
+      const media = link.getAttribute('media');
       const style = document.createElement('style');
+      if (media) style.setAttribute('media', media);
       link.replaceWith(style);
-      const embedded = decodeDataStylesheet(href);
-      const stylesheet = embedded
-        ? sanitizeCss(embedded)
-        : isLocalContentUrl(href, document)
-          ? await loadLocalStylesheet(new URL(href, document.baseURI), cache)
-          : null;
-      if (stylesheet) style.textContent = stylesheet;
-      else style.remove();
+      const stylesheet = await resolveStylesheetContent(
+        href,
+        document,
+        cache,
+        source,
+        assetReplacements,
+      );
+      if (stylesheet) {
+        style.textContent = stylesheet;
+        markAuthorStyle(style, publisherStyles);
+      } else {
+        style.remove();
+      }
     }),
   );
 }
@@ -316,7 +697,9 @@ function isSafeBaseReference(value: string, document: Document): boolean {
 export async function sanitizeEpubDocument(
   document: Document,
   stylesheetCache: StylesheetCache = new Map(),
+  source?: EpubStylesheetSource,
 ): Promise<void> {
+  const publisherStyles = source?.publisherStyles ?? true;
   document.querySelectorAll('base').forEach((base) => {
     const href = base.getAttribute('href') ?? '';
     if (!isSafeBaseReference(href, document)) base.remove();
@@ -324,6 +707,7 @@ export async function sanitizeEpubDocument(
   document
     .querySelectorAll('script, iframe, object, embed, form, meta[http-equiv]')
     .forEach((node) => node.remove());
+  sanitizeViewportMeta(document);
 
   document.querySelectorAll<HTMLElement>('*').forEach((element) => {
     for (const attribute of [...element.attributes]) {
@@ -361,10 +745,12 @@ export async function sanitizeEpubDocument(
   });
 
   document.querySelectorAll('style').forEach((style) => {
+    if (isInjectedThemeStyle(style)) return;
     const safeStyle = sanitizeCss(style.textContent ?? '');
     style.textContent = safeStyle;
+    markAuthorStyle(style, publisherStyles);
   });
-  await sanitizeStylesheets(document, stylesheetCache);
+  await sanitizeStylesheets(document, stylesheetCache, source);
   installEpubContentPolicy(document);
 }
 
@@ -388,6 +774,8 @@ export class ReaderSession {
   private pendingLinkReturnTarget: ReaderLinkReturnTarget | null = null;
   private reflowPending = false;
   private appearance: Appearance | null = null;
+  private themeCss = '';
+  private readonly viewportPatchedContents = new WeakSet<Contents>();
   private resizeObserver: ResizeObserver | null = null;
   private viewportSize: { width: number; height: number } | null = null;
   private viewportTarget: HTMLElement | null = null;
@@ -441,15 +829,17 @@ export class ReaderSession {
     onKeyboardNavigation?: (event: KeyboardEvent) => void,
   ): Promise<void> {
     this.viewportTarget = target;
-    this.rendition = this.book.renderTo(target, {
+    const renditionOptions: Parameters<typeof this.book.renderTo>[1] & { gap: number } = {
       width: '100%',
       height: '100%',
       manager: 'default',
       flow: 'paginated',
       spread: 'none',
+      gap: appearance.margin * 2,
       resizeOnOrientationChange: true,
       allowScriptedContent: false,
-    });
+    };
+    this.rendition = this.book.renderTo(target, renditionOptions);
     this.observeViewport(target);
     this.bindEpubContainer();
     this.rendition.hooks.content.register((contents: Contents) => this.prepareContents(contents));
@@ -859,6 +1249,8 @@ export class ReaderSession {
       (previous.fontFamily !== value.fontFamily ||
         previous.fontSize !== value.fontSize ||
         previous.lineHeight !== value.lineHeight ||
+        previous.letterSpacing !== value.letterSpacing ||
+        previous.wordSpacing !== value.wordSpacing ||
         previous.margin !== value.margin ||
         previous.bottomMargin !== value.bottomMargin ||
         previous.paragraphSpacing !== value.paragraphSpacing ||
@@ -867,14 +1259,12 @@ export class ReaderSession {
         previous.hyphenation !== value.hyphenation);
     const themeChanged = !previous || previous.mode !== value.mode || layoutChanged;
     if (!themeChanged) return;
-    const loadedContents =
-      typeof (rendition as Partial<Rendition>).getContents === 'function'
-        ? (rendition.getContents() as unknown as Contents | Contents[])
-        : [];
-    for (const content of Array.isArray(loadedContents) ? loadedContents : [loadedContents]) {
-      content?.document?.getElementById('epubjs-inserted-css-turnleaf')?.remove();
-    }
+
     const colors = MODE_COLORS[value.mode];
+    const background = this.resolveToken(colors.background);
+    const text = this.resolveToken(colors.text);
+    const link = this.resolveToken(colors.link);
+    const selection = this.resolveToken(colors.selection);
     const family =
       value.fontFamily === 'book'
         ? 'Iowan Old Style, Georgia, serif'
@@ -882,41 +1272,131 @@ export class ReaderSession {
           ? 'Atkinson Hyperlegible, Verdana, sans-serif'
           : 'Avenir Next, Segoe UI, sans-serif';
     const hyphens = value.hyphenation ? 'auto' : 'none';
-    rendition.themes.register('turnleaf', {
-      html: {
-        background: `${this.resolveToken(colors.background)} !important`,
-        'box-sizing': 'border-box',
-      },
-      body: {
-        color: `${this.resolveToken(colors.text)} !important`,
-        background: `${this.resolveToken(colors.background)} !important`,
-        'font-family': `${family} !important`,
-        'font-size': `${value.fontSize}px !important`,
-        'line-height': `${value.lineHeight} !important`,
-        'text-align': value.publisherStyles ? value.alignment : `${value.alignment} !important`,
-        padding: `0.5rem max(${value.margin}px, env(safe-area-inset-right)) max(${value.bottomMargin}px, env(safe-area-inset-bottom)) max(${value.margin}px, env(safe-area-inset-left)) !important`,
-        'box-sizing': 'border-box',
-      },
-      p: value.publisherStyles
-        ? {
-            'margin-bottom': `${value.paragraphSpacing}em`,
-            hyphens,
-          }
-        : {
-            'margin-bottom': `${value.paragraphSpacing}em !important`,
-            'text-align': `${value.alignment} !important`,
-            hyphens: `${hyphens} !important`,
-          },
-      'img, svg, video, canvas, table, pre, blockquote': {
-        'max-width': '100% !important',
-      },
-      img: {
-        height: 'auto !important',
-      },
-      a: { color: `${this.resolveToken(colors.link)} !important` },
-      '::selection': { background: `${this.resolveToken(colors.selection)} !important` },
-    });
+    const rootFontPercent = Number(((value.fontSize / 16) * 100).toFixed(4));
+    const bottomPadding = `max(${value.bottomMargin}px, env(safe-area-inset-bottom, 0px))`;
+    const paragraphRules = value.publisherStyles
+      ? `margin-bottom: ${value.paragraphSpacing}em; hyphens: ${hyphens}; -webkit-hyphens: ${hyphens};`
+      : `margin-bottom: ${value.paragraphSpacing}em; text-align: ${value.alignment}; hyphens: ${hyphens}; -webkit-hyphens: ${hyphens};`;
+
+    const css = [
+      `html { font-size: ${rootFontPercent}%; background: ${background} !important; box-sizing: border-box; }`,
+      `body { color: ${text} !important; background: ${background} !important; font-family: ${family}; font-size: 1rem; line-height: ${value.lineHeight}; letter-spacing: ${value.letterSpacing}em; word-spacing: ${value.wordSpacing}em; text-align: ${value.alignment}; hyphens: ${hyphens}; -webkit-hyphens: ${hyphens}; padding-top: 0.5rem !important; padding-right: ${value.margin}px; padding-bottom: ${bottomPadding} !important; padding-left: ${value.margin}px; box-sizing: border-box; }`,
+      `p { ${paragraphRules} }`,
+      `body, p, li, blockquote, a, code, th, td { overflow-wrap: anywhere; }`,
+      `pre, pre code { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100% !important; box-sizing: border-box; }`,
+      `table { width: 100%; max-width: 100% !important; table-layout: fixed; box-sizing: border-box; }`,
+      `img, svg, video, canvas, blockquote { max-width: 100% !important; }`,
+      `img { height: auto !important; }`,
+      `a { color: ${link} !important; }`,
+      `::selection { background: ${selection} !important; }`,
+      `.sr-only { position: absolute !important; width: 1px !important; height: 1px !important; padding: 0 !important; margin: -1px !important; overflow: hidden !important; clip: rect(0, 0, 0, 0) !important; clip-path: inset(50%) !important; white-space: nowrap !important; border: 0 !important; }`,
+    ].join('\n');
+    this.themeCss = css;
+
+    const loadedContents =
+      typeof (rendition as Partial<Rendition>).getContents === 'function'
+        ? (rendition.getContents() as unknown as Contents | Contents[])
+        : [];
+    const contentsList = (Array.isArray(loadedContents) ? loadedContents : [loadedContents]).filter(
+      (item): item is Contents => Boolean(item),
+    );
+    for (const content of contentsList) {
+      if (content.document) {
+        syncAuthorStyles(content.document, value.publisherStyles);
+      }
+    }
+
+    const themes = rendition.themes as Rendition['themes'] & {
+      registerCss?: (name: string, serializedCss: string) => void;
+    };
+    if (typeof themes.registerCss === 'function') {
+      themes.registerCss('turnleaf', css);
+    } else {
+      themes.register('turnleaf', {
+        html: {
+          'font-size': `${rootFontPercent}%`,
+          background: `${background} !important`,
+          'box-sizing': 'border-box',
+        },
+        body: {
+          color: `${text} !important`,
+          background: `${background} !important`,
+          'font-family': family,
+          'font-size': '1rem',
+          'line-height': `${value.lineHeight}`,
+          'letter-spacing': `${value.letterSpacing}em`,
+          'word-spacing': `${value.wordSpacing}em`,
+          'text-align': value.alignment,
+          hyphens,
+          'padding-top': '0.5rem !important',
+          'padding-right': `${value.margin}px`,
+          'padding-bottom': `${bottomPadding} !important`,
+          'padding-left': `${value.margin}px`,
+          'box-sizing': 'border-box',
+        },
+        p: value.publisherStyles
+          ? {
+              'margin-bottom': `${value.paragraphSpacing}em`,
+              hyphens,
+            }
+          : {
+              'margin-bottom': `${value.paragraphSpacing}em`,
+              'text-align': value.alignment,
+              hyphens,
+            },
+        'body, p, li, blockquote, a, code, th, td': {
+          'overflow-wrap': 'anywhere',
+        },
+        'pre, pre code': {
+          'white-space': 'pre-wrap',
+          'overflow-wrap': 'anywhere',
+          'max-width': '100% !important',
+        },
+        table: {
+          width: '100%',
+          'max-width': '100% !important',
+          'table-layout': 'fixed',
+        },
+        'img, svg, video, canvas, blockquote': {
+          'max-width': '100% !important',
+        },
+        img: {
+          height: 'auto !important',
+        },
+        a: { color: `${link} !important` },
+        '::selection': { background: `${selection} !important` },
+      });
+    }
     rendition.themes.select('turnleaf');
+
+    const gap = value.margin * 2;
+    const renditionInternals = rendition as Rendition & {
+      settings?: { gap?: number };
+      manager?: {
+        settings?: { gap?: number };
+        updateLayout?: () => void;
+      };
+    };
+    if (renditionInternals.settings) {
+      renditionInternals.settings.gap = gap;
+    }
+    if (renditionInternals.manager) {
+      if (renditionInternals.manager.settings) {
+        renditionInternals.manager.settings.gap = gap;
+      }
+      if (
+        previous !== null &&
+        previous.margin !== value.margin &&
+        renditionInternals.manager.updateLayout
+      ) {
+        renditionInternals.manager.updateLayout();
+      }
+    }
+
+    for (const content of contentsList) {
+      this.applyThemeToContents(content, value);
+    }
+
     if (!layoutChanged) return;
     this.syncVisibleColumnLinks();
     const cfi = this.current?.start.cfi ?? rendition.location?.start.cfi ?? null;
@@ -965,6 +1445,7 @@ export class ReaderSession {
     this.current = null;
     this.userNavigationStartCfi = null;
     this.appearance = null;
+    this.themeCss = '';
     this.highlightCfis.clear();
     this.reflowPending = false;
     this.spine = null;
@@ -985,13 +1466,99 @@ export class ReaderSession {
   }
 
   private async prepareContents(contents: Contents): Promise<void> {
+    this.patchContentsViewport(contents);
     await this.harden(contents);
+    if (this.appearance) {
+      this.applyThemeToContents(contents, this.appearance);
+    }
     this.registerContentFocusAndLinks(contents);
     this.syncVisibleColumnLinks();
   }
 
+  private patchContentsViewport(contents: Contents): void {
+    if (this.viewportPatchedContents.has(contents)) return;
+    const target = contents as unknown as {
+      viewport?: (options?: Record<string, unknown>) => unknown;
+    };
+    if (typeof target.viewport !== 'function') return;
+    this.viewportPatchedContents.add(contents);
+    const originalViewport = target.viewport.bind(contents);
+    target.viewport = (options?: Record<string, unknown>) => {
+      let sanitizedOptions = options;
+      if (options && options.scalable === 'no') {
+        const rest = { ...options };
+        delete rest.scalable;
+        sanitizedOptions = rest;
+      }
+      const result = originalViewport(sanitizedOptions);
+      if (contents.document) sanitizeViewportMeta(contents.document);
+      return result;
+    };
+  }
+
+  private applyThemeToContents(contents: Contents, appearance: Appearance): void {
+    const doc = contents.document;
+    if (!doc) return;
+    syncAuthorStyles(doc, appearance.publisherStyles);
+    sanitizeViewportMeta(doc);
+    if (this.themeCss) {
+      const withCss = contents as Contents & {
+        addStylesheetCss?: (serializedCss: string, key: string) => boolean;
+      };
+      if (doc.head && typeof withCss.addStylesheetCss === 'function') {
+        withCss.addStylesheetCss(this.themeCss, 'turnleaf');
+      } else {
+        const head = doc.head ?? doc.querySelector('head');
+        if (head) {
+          let styleEl = doc.getElementById(TURNLEAF_THEME_STYLE_ID);
+          if (!styleEl) {
+            styleEl = doc.createElement('style');
+            styleEl.setAttribute('id', TURNLEAF_THEME_STYLE_ID);
+            head.appendChild(styleEl);
+          }
+          styleEl.textContent = this.themeCss;
+        }
+      }
+      const themeStyle = doc.getElementById(TURNLEAF_THEME_STYLE_ID);
+      const authorStyles = doc.querySelectorAll(`style[${AUTHOR_STYLE_ATTR}]`);
+      const lastAuthorStyle = authorStyles[authorStyles.length - 1];
+      if (
+        themeStyle &&
+        lastAuthorStyle &&
+        lastAuthorStyle.parentNode === themeStyle.parentNode &&
+        Boolean(
+          themeStyle.compareDocumentPosition(lastAuthorStyle) & Node.DOCUMENT_POSITION_FOLLOWING,
+        )
+      ) {
+        lastAuthorStyle.after(themeStyle);
+      }
+    }
+  }
+
   private harden(contents: Contents): Promise<void> {
-    return sanitizeEpubDocument(contents.document, this.stylesheetCache);
+    const book = this.book as typeof this.book & {
+      archive?: EpubArchiveLike;
+      resources?: EpubResourcesLike;
+      resolve?: (path: string, absolute?: boolean) => string;
+      spine?: {
+        get?: (target?: number | string) => { href?: string } | undefined;
+      };
+    };
+    const sectionHref =
+      (typeof contents.sectionIndex === 'number'
+        ? (book.spine?.get?.(contents.sectionIndex)?.href ??
+          this.spine?.sections[contents.sectionIndex]?.href)
+        : undefined) ?? null;
+    return sanitizeEpubDocument(contents.document, this.stylesheetCache, {
+      archive: book.archive ?? null,
+      resources: book.resources ?? null,
+      resolvePath:
+        typeof book.resolve === 'function'
+          ? (href: string) => book.resolve!(href, true)
+          : undefined,
+      sectionHref,
+      publisherStyles: this.appearance?.publisherStyles ?? true,
+    });
   }
 
   private addContentCleanup(contents: Contents, cleanup: () => void): void {

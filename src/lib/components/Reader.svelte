@@ -1808,7 +1808,7 @@
               aria-label={t('reader.appearance.textSize')}
               aria-valuetext={t('reader.appearance.pixels', { value: appearance.fontSize })}
               min="14"
-              max="34"
+              max="40"
               value={appearance.fontSize}
               oninput={(event) => updateAppearance({ fontSize: Number(event.currentTarget.value) })}
             />
@@ -1882,11 +1882,51 @@
                 value: appearance.paragraphSpacing.toFixed(1),
               })}
               min="0"
-              max="1.5"
+              max="2.5"
               step="0.1"
               value={appearance.paragraphSpacing}
               oninput={(event) =>
                 updateAppearance({ paragraphSpacing: Number(event.currentTarget.value) })}
+            />
+          </label>
+          <label class="label mt-4">
+            <span class="label-text">
+              {t('reader.appearance.letterSpacing')}:
+              <span aria-hidden="true">{appearance.letterSpacing.toFixed(2)}</span>
+            </span>
+            <input
+              class="range"
+              type="range"
+              aria-label={t('reader.appearance.letterSpacing')}
+              aria-valuetext={t('reader.appearance.em', {
+                value: appearance.letterSpacing.toFixed(2),
+              })}
+              min="0"
+              max="0.2"
+              step="0.01"
+              value={appearance.letterSpacing}
+              oninput={(event) =>
+                updateAppearance({ letterSpacing: Number(event.currentTarget.value) })}
+            />
+          </label>
+          <label class="label mt-4">
+            <span class="label-text">
+              {t('reader.appearance.wordSpacing')}:
+              <span aria-hidden="true">{appearance.wordSpacing.toFixed(2)}</span>
+            </span>
+            <input
+              class="range"
+              type="range"
+              aria-label={t('reader.appearance.wordSpacing')}
+              aria-valuetext={t('reader.appearance.em', {
+                value: appearance.wordSpacing.toFixed(2),
+              })}
+              min="0"
+              max="0.25"
+              step="0.01"
+              value={appearance.wordSpacing}
+              oninput={(event) =>
+                updateAppearance({ wordSpacing: Number(event.currentTarget.value) })}
             />
           </label>
           <label class="label mt-4">
@@ -2644,7 +2684,7 @@
     overflow: hidden;
     background: var(--reader-background);
     color: var(--reader-text);
-    touch-action: pan-y;
+    touch-action: pan-y pinch-zoom;
     user-select: none;
     --reader-background: var(--color-surface-50);
     --reader-text: var(--color-surface-950);
@@ -2652,19 +2692,22 @@
     --reader-overlay-bottom: color-mix(in oklab, var(--reader-text) 28%, transparent);
     --reader-bar-text: var(--color-surface-950);
     --reader-safe-top: max(0.5rem, env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+    --reader-safe-right: max(env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
     --reader-safe-bottom: max(
       1rem,
       env(safe-area-inset-bottom, 0px),
       var(--safe-area-inset-bottom, 0px)
     );
+    --reader-safe-left: max(env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
     --reader-progress-height: 0.25rem;
   }
 
   .reader-viewport {
     position: absolute;
-    inset: var(--reader-safe-top) 0 var(--reader-safe-bottom) 0;
+    inset: var(--reader-safe-top) var(--reader-safe-right) var(--reader-safe-bottom)
+      var(--reader-safe-left);
     overflow: hidden;
-    width: 100%;
+    width: auto;
     height: auto;
     min-width: 0;
     max-width: 100%;
