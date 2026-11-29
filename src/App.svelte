@@ -293,6 +293,7 @@
     {:else}
       <Onboarding
         savedServer={server}
+        savedApiKey={changingServerAddress ? apiKey : null}
         editAddress={changingServerAddress}
         onCancel={changingServerAddress ? () => (changingServerAddress = false) : undefined}
         onConnected={(connected, key) => {

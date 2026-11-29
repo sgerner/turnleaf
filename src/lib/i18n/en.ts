@@ -37,6 +37,8 @@ export const en = {
   'onboarding.titleWelcomeLine2': 'quietly at hand.',
   'onboarding.subtitleReconnectNewAddress':
     'Enter a new auth key for the server address below to reopen your saved library.',
+  'onboarding.subtitleReconnectKeepKey':
+    'Update the server address below to reopen your saved library. Leave the auth key blank to keep your saved key.',
   'onboarding.subtitleReconnectSaved':
     'Enter a new auth key for {baseUrl} to reopen your saved library.',
   'onboarding.subtitleWelcome':
@@ -50,10 +52,13 @@ export const en = {
   'onboarding.changeAddressNote':
     'Use this only when the new address reaches the same Kavita server and libraries.',
   'onboarding.authKeyLabel': 'Auth key',
+  'onboarding.newAuthKeyLabel': 'New auth key',
   'onboarding.showKey': 'Show key',
   'onboarding.hideKey': 'Hide key',
   'onboarding.authKeyHelp':
     'Create this in Kavita for a dedicated non-administrator account with access only to the book or light novel libraries you want on this device.',
+  'onboarding.savedAuthKeyHelp':
+    'Leave blank to keep your saved auth key, or enter a new key to replace it.',
   'onboarding.libraryNameLabel': 'Library name',
   'onboarding.optional': 'Optional',
   'onboarding.testingConnection': 'Testing connection…',

@@ -39,6 +39,8 @@ export const pt: PartialMessages = {
   'onboarding.titleWelcomeLine2': 'sempre à mão.',
   'onboarding.subtitleReconnectNewAddress':
     'Insira uma nova chave de autenticação para o endereço do servidor abaixo para reabrir sua biblioteca salva.',
+  'onboarding.subtitleReconnectKeepKey':
+    'Atualize o endereço do servidor abaixo para reabrir sua biblioteca salva. Deixe a chave em branco para manter a chave salva.',
   'onboarding.subtitleReconnectSaved':
     'Insira uma nova chave de autenticação para {baseUrl} para reabrir sua biblioteca salva.',
   'onboarding.subtitleWelcome':
@@ -52,10 +54,13 @@ export const pt: PartialMessages = {
   'onboarding.changeAddressNote':
     'Use isso apenas quando o novo endereço apontar para o mesmo servidor e bibliotecas do Kavita.',
   'onboarding.authKeyLabel': 'Chave de autenticação',
+  'onboarding.newAuthKeyLabel': 'Nova chave de autenticação',
   'onboarding.showKey': 'Mostrar chave',
   'onboarding.hideKey': 'Ocultar chave',
   'onboarding.authKeyHelp':
     'Crie esta chave no Kavita para uma conta dedicada sem privilégios de administrador, com acesso apenas às bibliotecas de livros ou light novels desejadas neste dispositivo.',
+  'onboarding.savedAuthKeyHelp':
+    'Deixe em branco para manter sua chave salva ou insira uma nova chave para substituí-la.',
   'onboarding.libraryNameLabel': 'Nome da biblioteca',
   'onboarding.optional': 'Opcional',
   'onboarding.testingConnection': 'Testando conexão…',

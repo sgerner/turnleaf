@@ -438,4 +438,209 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
     flushSync();
     expect(target.querySelector('.app-ambient')).not.toBeNull();
   });
+
+  it('passes savedApiKey without DOM exposure during URL edits and cancels on Escape or Android Back', async () => {
+    const backListeners = new Set<() => void>();
+    const { App: CapacitorApp } = await import('@capacitor/app');
+    const defaultAddListener = vi.mocked(CapacitorApp.addListener).getMockImplementation();
+    vi.mocked(CapacitorApp.addListener).mockImplementation((async (
+      eventName: string,
+      listener: () => void,
+    ) => {
+      if (eventName === 'backButton') {
+        backListeners.add(listener);
+      }
+      return {
+        remove: async () => {
+          backListeners.delete(listener);
+        },
+      };
+    }) as typeof CapacitorApp.addListener);
+
+    try {
+      mounted = mount(App, { target });
+
+      await vi.waitFor(() => {
+        expect(target.querySelector('button[aria-label="Open settings"]')).not.toBeNull();
+      });
+
+      target.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')?.click();
+      flushSync();
+
+      const changeAddressButton = [...target.querySelectorAll<HTMLButtonElement>('button')].find(
+        (btn) => btn.textContent?.includes('Change server address'),
+      );
+      changeAddressButton?.click();
+      flushSync();
+
+      const authInput = target.querySelector<HTMLInputElement>('#kavita-auth-key');
+      expect(authInput).not.toBeNull();
+      expect(authInput?.required).toBe(false);
+      expect(authInput?.value).toBe('');
+      expect(target.innerHTML).not.toContain('secret-api-key');
+
+      const showKeyButton = [...target.querySelectorAll<HTMLButtonElement>('button')].find((btn) =>
+        btn.textContent?.includes('Show key'),
+      );
+      showKeyButton?.click();
+      flushSync();
+      expect(authInput?.type).toBe('text');
+      expect(authInput?.value).toBe('');
+      expect(target.innerHTML).not.toContain('secret-api-key');
+
+      const cancelButton = [...target.querySelectorAll<HTMLButtonElement>('button')].find((btn) =>
+        btn.textContent?.includes('Cancel'),
+      );
+      expect(cancelButton?.getAttribute('aria-keyshortcuts')).toBe('Escape');
+
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+      await vi.waitFor(() => {
+        expect(target.querySelector('button[aria-label="Open settings"]')).not.toBeNull();
+      });
+
+      target.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')?.click();
+      flushSync();
+      [...target.querySelectorAll<HTMLButtonElement>('button')]
+        .find((btn) => btn.textContent?.includes('Change server address'))
+        ?.click();
+      flushSync();
+      await tick();
+
+      for (const listener of [...backListeners]) {
+        listener();
+      }
+      await vi.waitFor(() => {
+        expect(target.querySelector('button[aria-label="Open settings"]')).not.toBeNull();
+      });
+    } finally {
+      if (defaultAddListener) {
+        vi.mocked(CapacitorApp.addListener).mockImplementation(defaultAddListener);
+      } else {
+        vi.mocked(CapacitorApp.addListener).mockResolvedValue({ remove: async () => {} });
+      }
+    }
+  });
+
+  it('reuses savedApiKey on blank URL edit submit, blocks Escape while busy, and allows overriding after 401', async () => {
+    const { KavitaClient, KavitaError } = await import('./lib/kavita/client');
+    const { saveApiKey } = await import('./lib/native/credentials');
+    const { saveServer } = await import('./lib/database/database');
+
+    let resolvePendingTest!: (value: {
+      version: string;
+      bookLibraries: Array<{ id: number; name: string; type: number }>;
+    }) => void;
+    const testConnectionSpy = vi.spyOn(KavitaClient.prototype, 'testConnection');
+    try {
+      mounted = mount(App, { target });
+
+      await vi.waitFor(() => {
+        expect(target.querySelector('button[aria-label="Open settings"]')).not.toBeNull();
+      });
+
+      target.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')?.click();
+      flushSync();
+      [...target.querySelectorAll<HTMLButtonElement>('button')]
+        .find((btn) => btn.textContent?.includes('Change server address'))
+        ?.click();
+      flushSync();
+
+      const urlInput = target.querySelector<HTMLInputElement>('input[type="url"]')!;
+      urlInput.value = 'https://migrated.example.com';
+      urlInput.dispatchEvent(new Event('input', { bubbles: true }));
+
+      testConnectionSpy.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePendingTest = resolve;
+          }),
+      );
+
+      const form = target.querySelector<HTMLFormElement>('form')!;
+      form.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+      flushSync();
+
+      // Escape is blocked while busy during connection testing
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+      flushSync();
+      expect(target.querySelector('#kavita-auth-key')).not.toBeNull();
+
+      resolvePendingTest({
+        version: '0.8.9',
+        bookLibraries: [{ id: 1, name: 'Books', type: 2 }],
+      });
+
+      await vi.waitFor(() => {
+        expect(saveApiKey).toHaveBeenCalledWith(
+          expect.stringMatching(/^cred-1_/),
+          'secret-api-key',
+        );
+        expect(saveServer).toHaveBeenCalledWith(
+          expect.objectContaining({
+            baseUrl: 'https://migrated.example.com',
+            kavitaVersion: '0.8.9',
+          }),
+        );
+        expect(target.querySelector('button[aria-label="Open settings"]')).not.toBeNull();
+      });
+
+      // Re-open URL edit: 401 marks #kavita-auth-key invalid, then typed key overrides savedApiKey
+      target.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')?.click();
+      flushSync();
+      [...target.querySelectorAll<HTMLButtonElement>('button')]
+        .find((btn) => btn.textContent?.includes('Change server address'))
+        ?.click();
+      flushSync();
+
+      testConnectionSpy.mockRejectedValueOnce(
+        new KavitaError('Kavita rejected the auth key.', 'authentication', 401),
+      );
+      target
+        .querySelector<HTMLFormElement>('form')!
+        .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+
+      await vi.waitFor(() => {
+        expect(target.querySelector('#kavita-auth-key')?.getAttribute('aria-invalid')).toBe('true');
+      });
+
+      vi.mocked(saveApiKey).mockClear();
+      testConnectionSpy.mockResolvedValueOnce({
+        version: '0.8.9',
+        bookLibraries: [{ id: 1, name: 'Books', type: 2 }],
+      });
+
+      const authInput = target.querySelector<HTMLInputElement>('#kavita-auth-key')!;
+      authInput.value = '  replacement-api-key  ';
+      authInput.dispatchEvent(new Event('input', { bubbles: true }));
+      target
+        .querySelector<HTMLFormElement>('form')!
+        .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+
+      await vi.waitFor(() => {
+        expect(saveApiKey).toHaveBeenCalledWith(expect.any(String), 'replacement-api-key');
+        expect(target.querySelector('button[aria-label="Open settings"]')).not.toBeNull();
+      });
+    } finally {
+      testConnectionSpy.mockRestore();
+    }
+  });
+
+  it('continues requiring an auth key during startup recovery when changingServerAddress is false', async () => {
+    getApiKeyMock.mockResolvedValue(null);
+
+    mounted = mount(App, { target });
+
+    await vi.waitFor(() => {
+      expect(target.querySelector('h1')?.textContent).toContain('Reconnect to Kavita');
+    });
+
+    const authInput = target.querySelector<HTMLInputElement>('#kavita-auth-key');
+    expect(authInput).not.toBeNull();
+    expect(authInput?.required).toBe(true);
+    expect(
+      [...target.querySelectorAll<HTMLButtonElement>('button')].find((btn) =>
+        btn.textContent?.includes('Cancel'),
+      ),
+    ).toBeUndefined();
+  });
 });

@@ -39,6 +39,8 @@ export const hi: PartialMessages = {
   'onboarding.titleWelcomeLine2': 'हमेशा आपके पास।',
   'onboarding.subtitleReconnectNewAddress':
     'अपनी सहेजी गई लाइब्रेरी को फिर से खोलने के लिए नीचे दिए गए सर्वर पते के लिए नई ऑथ कुंजी दर्ज करें।',
+  'onboarding.subtitleReconnectKeepKey':
+    'अपनी सहेजी गई लाइब्रेरी को फिर से खोलने के लिए नीचे सर्वर पता अपडेट करें। सहेजी गई कुंजी बनाए रखने के लिए ऑथ कुंजी खाली छोड़ दें।',
   'onboarding.subtitleReconnectSaved':
     'अपनी सहेजी गई लाइब्रेरी को फिर से खोलने के लिए {baseUrl} हेतु नई ऑथ कुंजी दर्ज करें।',
   'onboarding.subtitleWelcome':
@@ -52,10 +54,13 @@ export const hi: PartialMessages = {
   'onboarding.changeAddressNote':
     'इसका उपयोग तभी करें जब नया पता उसी Kavita सर्वर और लाइब्रेरी तक जाता हो।',
   'onboarding.authKeyLabel': 'ऑथ कुंजी',
+  'onboarding.newAuthKeyLabel': 'नई ऑथ कुंजी',
   'onboarding.showKey': 'कुंजी दिखाएं',
   'onboarding.hideKey': 'कुंजी छिपाएं',
   'onboarding.authKeyHelp':
     'इसे Kavita में एक समर्पित गैर-प्रशासक खाते के लिए बनाएं जिसके पास केवल इस डिवाइस पर आवश्यक पुस्तक या लाइट नॉवेल लाइब्रेरी की पहुंच हो।',
+  'onboarding.savedAuthKeyHelp':
+    'अपनी सहेजी गई ऑथ कुंजी रखने के लिए खाली छोड़ दें, या उसे बदलने के लिए नई कुंजी दर्ज करें।',
   'onboarding.libraryNameLabel': 'लाइब्रेरी का नाम',
   'onboarding.optional': 'वैकल्पिक',
   'onboarding.testingConnection': 'कनेक्शन की जांच हो रही है…',

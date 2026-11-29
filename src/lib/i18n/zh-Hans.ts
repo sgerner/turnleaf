@@ -38,6 +38,8 @@ export const zhHans: PartialMessages = {
   'onboarding.titleWelcomeLine2': '静候翻阅。',
   'onboarding.subtitleReconnectNewAddress':
     '请为下方服务器地址输入新的认证密钥，以重新打开已保存的书库。',
+  'onboarding.subtitleReconnectKeepKey':
+    '更新下方服务器地址以重新打开已保存的书库。留空认证密钥可继续使用已保存的密钥。',
   'onboarding.subtitleReconnectSaved': '请为 {baseUrl} 输入新的认证密钥，以重新打开已保存的书库。',
   'onboarding.subtitleWelcome': '直连 Kavita。下载 EPUB 电子书，并在多设备间同步阅读进度。',
   'onboarding.serverAddressLabel': 'Kavita 服务器地址',
@@ -47,10 +49,12 @@ export const zhHans: PartialMessages = {
   'onboarding.changeServerAddress': '更改服务器地址',
   'onboarding.changeAddressNote': '仅当新地址指向同一个 Kavita 服务器和书库时使用此选项。',
   'onboarding.authKeyLabel': '认证密钥',
+  'onboarding.newAuthKeyLabel': '新的认证密钥',
   'onboarding.showKey': '显示密钥',
   'onboarding.hideKey': '隐藏密钥',
   'onboarding.authKeyHelp':
     '请在 Kavita 中为专用非管理员账号创建此密钥，并仅授予此设备所需的书籍或轻小说书库权限。',
+  'onboarding.savedAuthKeyHelp': '留空以保留已保存的认证密钥，或输入新密钥进行替换。',
   'onboarding.libraryNameLabel': '书库名称',
   'onboarding.optional': '可选',
   'onboarding.testingConnection': '正在测试连接…',

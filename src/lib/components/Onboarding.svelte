@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { App } from '@capacitor/app';
   import { untrack } from 'svelte';
   import { fade, fly } from 'svelte/transition';
   import { saveServer, type ServerConfig } from '../database/database';
@@ -8,16 +9,24 @@
   import { getDiagnosticCount, recordDiagnostic, subscribeDiagnostics } from '../diagnostics/log';
   import { t } from '../i18n/index.svelte';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
+  import {
+    handleOnboardingEscapeKeydown,
+    hasSavedOnboardingApiKey,
+    registerOnboardingBackListener,
+    resolveOnboardingApiKey,
+  } from './onboarding';
   import TurnleafLogo from './TurnleafLogo.svelte';
 
   let {
     savedServer = null,
+    savedApiKey = null,
     editAddress = false,
     onCancel,
     onConnected,
   }: {
-    savedServer?: ServerConfig | null;
-    editAddress?: boolean;
+    savedServer?: ServerConfig | null | undefined;
+    savedApiKey?: string | null | undefined;
+    editAddress?: boolean | undefined;
     onCancel?: (() => void) | undefined;
     onConnected: (server: ServerConfig, key: string) => void;
   } = $props();
@@ -32,12 +41,21 @@
   let invalidField = $state<'address' | 'key' | null>(null);
   let showKey = $state(false);
   let diagnosticCount = $state(getDiagnosticCount());
+  const hasSavedKey = $derived(hasSavedOnboardingApiKey(savedApiKey));
 
   $effect(() =>
     subscribeDiagnostics((count) => {
       diagnosticCount = count;
     }),
   );
+
+  $effect(() => {
+    if (!onCancel) return;
+    return registerOnboardingBackListener(App, {
+      isBusy: () => busy,
+      getOnCancel: () => onCancel,
+    });
+  });
 
   async function saveConnection(
     server: ServerConfig,
@@ -99,7 +117,7 @@
         });
         throw new Error(t('onboarding.error.acceptHttp'));
       }
-      const key = apiKey.trim();
+      const key = resolveOnboardingApiKey(apiKey, savedApiKey);
       if (!key) {
         invalidField = 'key';
         recordDiagnostic({
@@ -148,6 +166,7 @@
             throw credentialError;
           }
         }
+        apiKey = '';
         onConnected(connectedServer, key);
         return;
       }
@@ -210,6 +229,8 @@
   }
 </script>
 
+<svelte:window onkeydown={(event) => handleOnboardingEscapeKeydown(event, { busy, onCancel })} />
+
 <main
   class="mx-auto flex min-h-full max-w-5xl flex-col px-6 pb-10 pt-[max(3rem,env(safe-area-inset-top))] sm:px-8 lg:grid lg:min-h-full lg:grid-cols-2 lg:items-center lg:gap-16 lg:py-16 xl:gap-24"
 >
@@ -227,7 +248,9 @@
     <p class="mt-5 max-w-md text-base leading-relaxed text-surface-900-100 sm:text-lg">
       {#if savedServer}
         {#if changeServerAddress}
-          {t('onboarding.subtitleReconnectNewAddress')}
+          {hasSavedKey
+            ? t('onboarding.subtitleReconnectKeepKey')
+            : t('onboarding.subtitleReconnectNewAddress')}
         {:else}
           {t('onboarding.subtitleReconnectSaved', { baseUrl: savedServer.baseUrl })}
         {/if}
@@ -303,7 +326,12 @@
       {/if}
 
       <div class="label">
-        <label class="label-text" for="kavita-auth-key">{t('onboarding.authKeyLabel')}</label>
+        <label class="label-text" for="kavita-auth-key">
+          {hasSavedKey ? t('onboarding.newAuthKeyLabel') : t('onboarding.authKeyLabel')}
+          {#if hasSavedKey}
+            <span class="text-surface-600-400">{t('onboarding.optional')}</span>
+          {/if}
+        </label>
         <div class="flex gap-2">
           <input
             id="kavita-auth-key"
@@ -314,7 +342,7 @@
             bind:value={apiKey}
             aria-invalid={invalidField === 'key' || undefined}
             aria-describedby={error ? 'connection-error' : undefined}
-            required
+            required={!hasSavedKey}
           />
           <button
             class="btn preset-tonal-surface"
@@ -325,7 +353,7 @@
           </button>
         </div>
         <span class="label-text text-xs text-surface-800-200">
-          {t('onboarding.authKeyHelp')}
+          {hasSavedKey ? t('onboarding.savedAuthKeyHelp') : t('onboarding.authKeyHelp')}
         </span>
       </div>
 
@@ -375,6 +403,7 @@
         <button
           class="btn preset-tonal-surface w-full"
           type="button"
+          aria-keyshortcuts="Escape"
           onclick={onCancel}
           disabled={busy}
         >

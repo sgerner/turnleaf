@@ -39,6 +39,8 @@ export const ja: PartialMessages = {
   'onboarding.titleWelcomeLine2': 'いつでも手元に。',
   'onboarding.subtitleReconnectNewAddress':
     '保存されたライブラリを再度開くには、下のサーバーアドレス用の新しい認証キーを入力してください。',
+  'onboarding.subtitleReconnectKeepKey':
+    '保存されたライブラリを再度開くには、下のサーバーアドレスを更新してください。保存済みのキーをそのまま使う場合は認証キーを空欄にしてください。',
   'onboarding.subtitleReconnectSaved':
     '保存されたライブラリを再度開くには、{baseUrl} 用の新しい認証キーを入力してください。',
   'onboarding.subtitleWelcome':
@@ -52,10 +54,13 @@ export const ja: PartialMessages = {
   'onboarding.changeAddressNote':
     '新しいアドレスが同じ Kavita サーバーおよびライブラリを指している場合のみ使用してください。',
   'onboarding.authKeyLabel': '認証キー',
+  'onboarding.newAuthKeyLabel': '新しい認証キー',
   'onboarding.showKey': 'キーを表示',
   'onboarding.hideKey': 'キーを隠す',
   'onboarding.authKeyHelp':
     'この端末で必要な書籍またはライトノベルのライブラリのみにアクセスできる、専用の非管理者アカウント用に Kavita で作成してください。',
+  'onboarding.savedAuthKeyHelp':
+    '空欄のままにすると保存済みの認証キーを引き続き使用します。新しいキーを入力すると置き換えられます。',
   'onboarding.libraryNameLabel': 'ライブラリ名',
   'onboarding.optional': '任意',
   'onboarding.testingConnection': '接続テスト中…',

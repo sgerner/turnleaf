@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: retain saved auth key and support Escape/Back cancel during server URL edits
 - chore(release): v0.4.0
 
 ## 0.4.0
