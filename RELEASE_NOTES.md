@@ -2,14 +2,20 @@
 
 ## Unreleased
 
+- Map each EPUB file in multi-file Kavita chapters and unwrap outer chapter archives during download
+- refactor: consolidate reader preference and bookmark helpers
+- chore(release): v0.4.0
+
+## 0.4.0
+
+- chore: switch Android releases to SemVer tags and add release:cut script
+- feat: add Spanish, French, Hindi, Portuguese, German, and Japanese locales
 - feat: add i18n support and Simplified Chinese (zh-Hans) localization
 - fix: refresh only after reconnecting from offline
 - fix: gate native requests on WebView connectivity
 - fix: block native Kavita requests while offline
 - Block authenticated Kavita requests at the native transport boundary when offline.
-- fix(database): move multi-EPUB books schema to idempotent migration v9
 - chore(deps): bump svelte to 5.59.2
-- fix(database): move multi-EPUB books schema to idempotent migration v9 after #330 v8
 - chore: retrigger required PR checks
 - chore(ci): align CodeQL action pins
 - test: avoid Svelte runtime internals in panel tests
