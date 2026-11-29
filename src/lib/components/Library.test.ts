@@ -18,6 +18,7 @@ const {
   networkAddListenerMock,
   appAddListenerMock,
   appExitMock,
+  getBookByIdMock,
   getBooksMock,
   getReadingStateMock,
   getPreferencesMock,
@@ -57,6 +58,7 @@ const {
   networkAddListenerMock: vi.fn(),
   appAddListenerMock: vi.fn(),
   appExitMock: vi.fn(),
+  getBookByIdMock: vi.fn(),
   getBooksMock: vi.fn(),
   getReadingStateMock: vi.fn(),
   getPreferencesMock: vi.fn(),
@@ -116,6 +118,7 @@ vi.mock('@capacitor/network', () => ({
 }));
 
 vi.mock('../database/database', () => ({
+  getBookById: getBookByIdMock,
   getBooks: getBooksMock,
   getReadingState: getReadingStateMock,
   getPreferences: getPreferencesMock,
@@ -255,6 +258,7 @@ function resetAllMocks(): void {
     networkAddListenerMock,
     appAddListenerMock,
     appExitMock,
+    getBookByIdMock,
     getBooksMock,
     getReadingStateMock,
     getPreferencesMock,
@@ -439,6 +443,10 @@ describe('Library card snippets', () => {
     }));
     networkAddListenerMock.mockResolvedValue({ remove: async () => {} });
 
+    getBookByIdMock.mockImplementation(async (bookId: string) => {
+      const found = mocks.books.find((book) => book.id === bookId);
+      return found ? { ...found } : null;
+    });
     getBooksMock.mockImplementation(async () => mocks.books.map((book) => ({ ...book })));
     getReadingStateMock.mockResolvedValue(null);
     getPreferencesMock.mockImplementation(async () => new Map(mocks.preferences));
@@ -1039,6 +1047,10 @@ describe('Library reading progress helpers and reconciliation flows', () => {
     getPreferencesMock.mockResolvedValue(new Map());
     setPreferenceMock.mockResolvedValue(undefined);
     setPreferencesMock.mockResolvedValue(undefined);
+    getBookByIdMock.mockImplementation(async (bookId: string) => {
+      const found = currentBooks.find((book) => book.id === bookId);
+      return found ? { ...found } : null;
+    });
     getBooksMock.mockImplementation(async () => currentBooks.map((book) => ({ ...book })));
     getReadingStateMock.mockResolvedValue(null);
     getSyncStatusMock.mockResolvedValue({
