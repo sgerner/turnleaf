@@ -1,8 +1,7 @@
 import type { BookRecord } from '../database/database';
 import { sanitizeEpubFileName } from './normalization';
 import type { KavitaChapter, KavitaFile, KavitaSeries, KavitaSeriesDetail } from './types';
-
-const EMPTY_DATE = '0001-01-01T00:00:00';
+import { EMPTY_DATE } from './validation';
 
 export function mapSeriesToBooks(
   serverId: string,

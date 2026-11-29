@@ -1,14 +1,13 @@
 // @vitest-environment node
 
 import { DatabaseSync } from 'node:sqlite';
-import type { capTask } from '@capacitor-community/sqlite';
+import type { capSQLiteSet } from '@capacitor-community/sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   migrateDatabase,
   reconcileBooksInTransaction,
   replaceBooksInTransaction,
   type BookRecord,
-  type MigrationConnection,
 } from './database';
 import {
   createMemorySqliteDatabase,
@@ -237,9 +236,9 @@ describe('native metadata transactions against SQLite', () => {
 
     await reconcileBooksInTransaction(
       {
-        executeTransaction(tasks) {
+        executeSet(tasks) {
           expect(Math.max(...tasks.map((task) => task.values?.length ?? 0))).toBeLessThan(999);
-          return adapter.executeTransaction(tasks);
+          return adapter.executeSet(tasks);
         },
       },
       'server',
@@ -863,22 +862,22 @@ function createPopulatedV7Database(): DatabaseSync {
 }
 
 async function runSimpleMigrations(
-  adapter: MigrationConnection,
+  adapter: ReturnType<typeof createMigrationAdapter>,
   customMigrations: ReadonlyArray<{ version: number; statements: string }>,
 ): Promise<void> {
   const current = await adapter.getVersion();
   const currentVersion = current.version ?? 0;
   for (const migration of customMigrations) {
     if (migration.version <= currentVersion) continue;
-    await adapter.executeTransaction([
-      { statement: migration.statements },
-      { statement: `PRAGMA user_version = ${migration.version};` },
-    ]);
+    await adapter.execute(
+      `${migration.statements.trim()}\nPRAGMA user_version = ${migration.version};`,
+      true,
+    );
   }
 }
 
 async function runDownstreamV10AndV11Upgrade(
-  adapter: MigrationConnection,
+  adapter: ReturnType<typeof createMigrationAdapter>,
   options: { omitPr328V9?: boolean } = {},
 ): Promise<void> {
   const current = await adapter.getVersion();
@@ -888,40 +887,30 @@ async function runDownstreamV10AndV11Upgrade(
 
   if (currentVersion < 8) {
     const missingV8 = V8_BOOK_COLUMNS.filter((column) => !existingColumns.has(column.name));
-    await adapter.executeTransaction([
-      ...(missingV8.length > 0
-        ? [
-            {
-              statement: missingV8
-                .map(
-                  (column) => `ALTER TABLE books ADD COLUMN ${column.name} ${column.definition};`,
-                )
-                .join('\n'),
-            },
-          ]
-        : []),
-      { statement: 'PRAGMA user_version = 8;' },
-    ]);
+    await adapter.execute(
+      [
+        ...missingV8.map(
+          (column) => `ALTER TABLE books ADD COLUMN ${column.name} ${column.definition};`,
+        ),
+        'PRAGMA user_version = 8;',
+      ].join('\n'),
+      true,
+    );
     for (const column of missingV8) existingColumns.add(column.name);
   }
 
   if (currentVersion < 9 && !options.omitPr328V9) {
     const missingV9 = V9_BOOK_COLUMNS.filter((column) => !existingColumns.has(column.name));
-    await adapter.executeTransaction([
-      ...(missingV9.length > 0
-        ? [
-            {
-              statement: missingV9
-                .map(
-                  (column) => `ALTER TABLE books ADD COLUMN ${column.name} ${column.definition};`,
-                )
-                .join('\n'),
-            },
-          ]
-        : []),
-      { statement: BOOKS_SERVER_FILE_INDEX_SQL },
-      { statement: 'PRAGMA user_version = 9;' },
-    ]);
+    await adapter.execute(
+      [
+        ...missingV9.map(
+          (column) => `ALTER TABLE books ADD COLUMN ${column.name} ${column.definition};`,
+        ),
+        BOOKS_SERVER_FILE_INDEX_SQL,
+        'PRAGMA user_version = 9;',
+      ].join('\n'),
+      true,
+    );
     for (const column of missingV9) existingColumns.add(column.name);
   }
 
@@ -931,20 +920,15 @@ async function runDownstreamV10AndV11Upgrade(
       { name: 'min_number', definition: 'REAL' },
       { name: 'volume_number', definition: 'REAL' },
     ].filter((column) => !existingColumns.has(column.name));
-    await adapter.executeTransaction([
-      ...(v10Columns.length > 0
-        ? [
-            {
-              statement: v10Columns
-                .map(
-                  (column) => `ALTER TABLE books ADD COLUMN ${column.name} ${column.definition};`,
-                )
-                .join('\n'),
-            },
-          ]
-        : []),
-      { statement: 'PRAGMA user_version = 10;' },
-    ]);
+    await adapter.execute(
+      [
+        ...v10Columns.map(
+          (column) => `ALTER TABLE books ADD COLUMN ${column.name} ${column.definition};`,
+        ),
+        'PRAGMA user_version = 10;',
+      ].join('\n'),
+      true,
+    );
     for (const column of v10Columns) existingColumns.add(column.name);
   }
 
@@ -975,7 +959,7 @@ async function runDownstreamV10AndV11Upgrade(
       ).values ?? [];
     const activeBookIds = new Set(activeBookRows.map((row) => String(row.id)));
 
-    const copyTasks: capTask[] = [];
+    const copyTasks: capSQLiteSet[] = [];
     for (const row of prefRows) {
       const key = String(row.key);
       const raw = String(row.value);
@@ -1040,24 +1024,23 @@ async function runDownstreamV10AndV11Upgrade(
       }
     }
 
-    await adapter.executeTransaction([
-      ...(missingPreV11.length > 0
-        ? [
-            {
-              statement: missingPreV11
-                .map(
-                  (column) => `ALTER TABLE books ADD COLUMN ${column.name} ${column.definition};`,
-                )
-                .join('\n'),
-            },
-          ]
-        : []),
-      ...(options.omitPr328V9 ? [] : [{ statement: BOOKS_SERVER_FILE_INDEX_SQL }]),
-      { statement: PR345_V11_STATEMENTS },
-      ...copyTasks,
-      { statement: DELETE_LEGACY_STUDY_PREFERENCES_SQL },
-      { statement: `PRAGMA user_version = ${STUDY_STORAGE_MIGRATION_VERSION};` },
-    ]);
+    await adapter.execute(
+      [
+        ...missingPreV11.map(
+          (column) => `ALTER TABLE books ADD COLUMN ${column.name} ${column.definition};`,
+        ),
+        ...(options.omitPr328V9 ? [] : [BOOKS_SERVER_FILE_INDEX_SQL]),
+        PR345_V11_STATEMENTS.trim(),
+      ].join('\n'),
+      true,
+    );
+    if (copyTasks.length > 0) {
+      await adapter.executeSet(copyTasks, true);
+    }
+    await adapter.execute(
+      `${DELETE_LEGACY_STUDY_PREFERENCES_SQL.trim()}\nPRAGMA user_version = ${STUDY_STORAGE_MIGRATION_VERSION};`,
+      true,
+    );
   }
 }
 
