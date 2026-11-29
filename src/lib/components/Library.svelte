@@ -247,6 +247,8 @@
   let failedDownloadCleanupPath = $state<string | null>(null);
   let downloadNeedsRefresh = $state(false);
   let offline = $state(false);
+  let pluginConnected = true;
+  let connectivityRevision = 0;
   let message = $state('');
   let messageRevision = 0;
   let syncStatus = $state<SyncStatus>({
@@ -257,6 +259,8 @@
   });
   let syncing = $state(false);
   let syncWork: Promise<void> | null = null;
+  let syncRetryRequested = false;
+  let syncRetryFeedback = false;
   let activeSyncStartRevision: number | null = null;
   let resolvingOpenProgress = $state(false);
   let openProgressProbe = $state.raw<AbortController | null>(null);
@@ -773,6 +777,10 @@
     scrollTarget = container ?? window;
     scrollTarget.addEventListener('scroll', scheduleVirtualWindow, { passive: true });
     window.addEventListener('resize', handleWindowResize);
+    if (Capacitor.isNativePlatform()) {
+      window.addEventListener('online', handleBrowserConnectivity);
+      window.addEventListener('offline', handleBrowserConnectivity);
+    }
     scheduleVirtualWindow();
 
     const [preferences, savedBooks] = await Promise.all([
@@ -795,8 +803,13 @@
     authorFilter = preferences.get('libraryAuthor') ?? '';
     seriesFilter = preferences.get('librarySeries') ?? '';
     viewMode = parseViewMode(preferences.get('libraryView') ?? null);
-    offline = !(await Network.getStatus().catch(() => null))?.connected;
+    const initialNetworkRevision = ++connectivityRevision;
+    const initialStatus = await Network.getStatus().catch(() => null);
     if (destroyed) return;
+    if (initialNetworkRevision === connectivityRevision) {
+      pluginConnected = Boolean(initialStatus?.connected);
+    }
+    offline = !isEffectivelyConnected(pluginConnected);
     books = savedBooks;
     retainCoversFor(books);
     loading = false;
@@ -811,25 +824,22 @@
       await registerListener(
         await Network.addListener('networkStatusChange', ({ connected }) => {
           if (destroyed) return;
-          const wasOffline = offline;
-          offline = !connected;
-          if (!connected) {
-            refreshController?.abort();
-            openProgressProbe?.abort();
+          const revision = ++connectivityRevision;
+          if (!connected && Capacitor.isNativePlatform() && navigator.onLine !== false) {
+            void Network.getStatus()
+              .then((status) => {
+                if (!destroyed && revision === connectivityRevision) {
+                  updateConnectivity(Boolean(status?.connected));
+                }
+              })
+              .catch(() => {
+                if (!destroyed && revision === connectivityRevision) {
+                  updateConnectivity(false);
+                }
+              });
+            return;
           }
-          coverReloadRequest += 1;
-          kavitaUnreachable = false;
-          offlineMessage = connected
-            ? ''
-            : displayableBooks.length
-              ? t('library.msg.offlineShowingSaved')
-              : t('library.msg.offlineConnectToLoad');
-          if (connected && wasOffline) {
-            const baselineRevision = activeSyncStartRevision ?? messageRevision;
-            const baselineMessage = activeSyncStartRevision !== null ? '' : message;
-            void syncProgress(false);
-            void startRefresh(false, baselineRevision, baselineMessage);
-          }
+          updateConnectivity(connected);
         }),
       ),
     );
@@ -863,6 +873,63 @@
     }
   });
 
+  function isEffectivelyConnected(pluginStatusConnected: boolean): boolean {
+    return pluginStatusConnected && (!Capacitor.isNativePlatform() || navigator.onLine !== false);
+  }
+
+  function updateConnectivity(nextPluginConnected = pluginConnected): void {
+    if (destroyed) return;
+    pluginConnected = nextPluginConnected;
+    const connected = isEffectivelyConnected(pluginConnected);
+    const wasOffline = offline;
+    offline = !connected;
+    if (!connected) {
+      refreshController?.abort();
+      openProgressProbe?.abort();
+    }
+    if (
+      connected !== !wasOffline ||
+      (connected && (kavitaUnreachable || Boolean(offlineMessage)))
+    ) {
+      coverReloadRequest += 1;
+      kavitaUnreachable = false;
+      offlineMessage = connected
+        ? ''
+        : displayableBooks.length
+          ? t('library.msg.offlineShowingSaved')
+          : t('library.msg.offlineConnectToLoad');
+    }
+    if (connected && wasOffline) {
+      const baselineRevision = activeSyncStartRevision ?? messageRevision;
+      const baselineMessage = activeSyncStartRevision !== null ? '' : message;
+      void syncProgress(false);
+      void startRefresh(false, baselineRevision, baselineMessage);
+    } else if (
+      connected &&
+      (syncStatus.pendingCount > 0 ||
+        syncStatus.failedCount > 0 ||
+        syncWork !== null ||
+        syncTimer !== null)
+    ) {
+      void syncProgress(false);
+    }
+  }
+
+  function handleBrowserConnectivity(): void {
+    if (destroyed || !Capacitor.isNativePlatform()) return;
+    const revision = ++connectivityRevision;
+    updateConnectivity(pluginConnected);
+    if (navigator.onLine !== false && !pluginConnected) {
+      void Network.getStatus()
+        .then((status) => {
+          if (!destroyed && revision === connectivityRevision) {
+            updateConnectivity(Boolean(status?.connected));
+          }
+        })
+        .catch(() => {});
+    }
+  }
+
   async function registerListener(handle: {
     remove: () => Promise<void>;
   }): Promise<() => Promise<void>> {
@@ -876,8 +943,16 @@
   async function networkAvailable(): Promise<boolean> {
     if (offline || destroyed) return false;
     if (!Capacitor.isNativePlatform()) return true;
+    if (navigator.onLine === false) {
+      updateConnectivity(pluginConnected);
+      return false;
+    }
+    const revision = connectivityRevision;
     const status = await Network.getStatus().catch(() => null);
-    return !offline && !destroyed && status?.connected === true;
+    if (!destroyed && status && !status.connected && revision === connectivityRevision) {
+      updateConnectivity(false);
+    }
+    return !offline && !destroyed && isEffectivelyConnected(status?.connected === true);
   }
 
   async function refreshSyncStatus(): Promise<void> {
@@ -890,12 +965,33 @@
   }
 
   function syncProgress(showFeedback = true): Promise<void> {
-    if (syncWork) return syncWork;
+    if (syncWork) {
+      if (!replacingApiKey && !conflict && !resolvingOpenProgress && !acceptingRemoteProgress) {
+        syncRetryRequested = true;
+        syncRetryFeedback = syncRetryFeedback || showFeedback;
+      }
+      return syncWork;
+    }
     if (destroyed || conflict || resolvingOpenProgress || acceptingRemoteProgress) {
       return Promise.resolve();
     }
     syncWork = runProgressSync(showFeedback).finally(() => {
       syncWork = null;
+      if (syncRetryRequested) {
+        const retryFeedback = syncRetryFeedback;
+        syncRetryRequested = false;
+        syncRetryFeedback = false;
+        if (
+          !destroyed &&
+          !offline &&
+          !replacingApiKey &&
+          !conflict &&
+          !resolvingOpenProgress &&
+          !acceptingRemoteProgress
+        ) {
+          void syncProgress(retryFeedback);
+        }
+      }
     });
     return syncWork;
   }
@@ -943,6 +1039,8 @@
     if (virtualizationFrame !== null) window.cancelAnimationFrame(virtualizationFrame);
     scrollTarget?.removeEventListener('scroll', scheduleVirtualWindow);
     window.removeEventListener('resize', handleWindowResize);
+    window.removeEventListener('online', handleBrowserConnectivity);
+    window.removeEventListener('offline', handleBrowserConnectivity);
     openProgressProbe?.abort();
     refreshController?.abort();
     cancelCoverLoading();
@@ -1769,6 +1867,8 @@
       };
       await saveApiKey(server.credentialRef, nextKey);
       await saveServer(updatedServer);
+      syncRetryRequested = false;
+      syncRetryFeedback = false;
       // An upload started with the previous key may still be finishing.
       while (syncWork) await syncWork;
       refreshController?.abort();

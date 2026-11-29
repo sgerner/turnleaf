@@ -82,6 +82,8 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
   let coverRedirects = 0;
   let downloadRedirects = 0;
   let foreignAuthHeaders = 0;
+  let requestCount = 0;
+  let inFlightRequests = 0;
   let offline = false;
   let redirectCrossOrigin = crossOriginRedirects;
   const offlineRequests = [];
@@ -102,6 +104,16 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
   const foreignOrigin = `http://127.0.0.1:${foreignPort}`;
 
   const server = createServer(async (request, response) => {
+    requestCount += 1;
+    inFlightRequests += 1;
+    let settled = false;
+    const onDone = () => {
+      if (settled) return;
+      settled = true;
+      inFlightRequests -= 1;
+    };
+    response.once('finish', onDone);
+    response.once('close', onDone);
     if (request.headers['x-api-key'] !== key) {
       response.writeHead(401).end();
       return;
@@ -226,6 +238,12 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
     get foreignAuthHeaders() {
       return foreignAuthHeaders;
     },
+    get requestCount() {
+      return requestCount;
+    },
+    get inFlightRequests() {
+      return inFlightRequests;
+    },
     offlineRequests,
     notFoundPaths,
     foreignRequests,
@@ -323,7 +341,7 @@ async function run() {
       fill('#kavita-auth-key', ${JSON.stringify(key)});
     })()`);
     await waitFor('HTTP consent control', () => web.evaluate(click('input[type=checkbox]')));
-    await web.evaluate(click('button[type=submit]'));
+    await waitFor('submit onboarding', () => web.evaluate(click('button[type=submit]')));
 
     await waitFor('catalog book card', () =>
       web.evaluate("Boolean(document.querySelector('[data-book-open]'))"),
@@ -352,13 +370,21 @@ async function run() {
     if (fixture.downloads !== 1) throw new Error('Expected one EPUB transfer.');
 
     disabledNetwork = true;
-    await adb('shell', 'svc', 'wifi', 'disable');
     await adb('shell', 'svc', 'data', 'disable');
+    await adb('shell', 'svc', 'wifi', 'disable');
+    let previousRequestCount = -1;
     await waitFor('offline state', async () => {
       const connected = await web.evaluate(
         'Capacitor.Plugins.Network.getStatus().then(status => status.connected)',
       );
-      return connected === false;
+      if (connected !== false || fixture.inFlightRequests > 0) {
+        previousRequestCount = -1;
+        return false;
+      }
+      const currentRequestCount = fixture.requestCount;
+      const settled = currentRequestCount === previousRequestCount;
+      previousRequestCount = currentRequestCount;
+      return settled;
     });
     fixture.setOffline(true);
     const uploadCount = fixture.uploads.length;
