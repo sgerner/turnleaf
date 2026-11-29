@@ -74,6 +74,8 @@ export const de: PartialMessages = {
   'onboarding.error.missingAuthKey': 'Gib einen Kavita-Auth-Schlüssel ein.',
   'onboarding.error.noBookLibraries':
     'Dieses Konto hat keine Buch- oder Light-Novel-Bibliotheken. Andere Medientypen werden nicht unterstützt.',
+  'onboarding.error.apiNotFound404':
+    'Unter dieser Adresse wurde keine Kavita-API gefunden (404). Prüfe die Serveradresse oder den Reverse-Proxy-Unterpfad oder füge deine Kavita-OPDS-URL ein.',
   'onboarding.error.reconnectSaveFailed':
     'Die neue Adresse wurde erfolgreich getestet, aber die lokale Einrichtung konnte nicht gespeichert werden. Verbindung und Schlüssel blieben erhalten; versuche es erneut.',
   'onboarding.error.reconnectCleanupFailed':
@@ -271,6 +273,9 @@ export const de: PartialMessages = {
     '{succeeded} Downloads entfernt; {failed} konnten nicht entfernt werden ({names}). Erneut versuchen.',
   'library.msg.coverCacheCleared': 'Cover-Cache geleert.',
   'library.msg.apiKeyUpdated': 'API-Schlüssel aktualisiert.',
+  'library.msg.serverAddressUpdated': 'Serveradresse aktualisiert.',
+  'library.msg.previousAuthKeyRemoved':
+    'Vorheriger Auth-Schlüssel wurde von diesem Gerät entfernt.',
   'library.msg.serverRemoved':
     'Server entfernt. Füge ihn erneut hinzu, um die Bibliothek zu durchsuchen.',
 
@@ -326,6 +331,9 @@ export const de: PartialMessages = {
   'settings.serverLabel': 'Server',
   'settings.addressLabel': 'Adresse',
   'settings.changeServerAddress': 'Serveradresse ändern',
+  'settings.changeAddressHelp':
+    'Nur verwenden, wenn die neue Adresse denselben Kavita-Server und dieselben Bibliotheken erreicht. Lass „API-Schlüssel ersetzen“ leer, um deinen aktuellen Schlüssel zu behalten, oder füge eine Kavita-OPDS-URL ein.',
+  'settings.saveAddress': 'Adresse speichern',
   'settings.plainHttpWarning':
     'Unverschlüsseltes HTTP ist aktiv. Andere in diesem Netzwerk könnten deinen Leseverkehr und deinen Kavita-Auth-Schlüssel mitlesen. HTTPS wird dringend empfohlen.',
   'settings.replaceApiKey': 'API-Schlüssel ersetzen',
@@ -335,7 +343,18 @@ export const de: PartialMessages = {
   'settings.error.enterNewKey': 'Gib einen neuen Kavita-Auth-Schlüssel ein.',
   'settings.error.noBookLibraries':
     'Dieses Konto hat keine Buch- oder Light-Novel-Bibliotheken. Es werden nur EPUB-Bücher unterstützt.',
+  'settings.error.updateAddressFailed': 'Turnleaf konnte die Serveradresse nicht aktualisieren.',
   'settings.error.updateApiKeyFailed': 'Turnleaf konnte den API-Schlüssel nicht aktualisieren.',
+  'settings.warning.staleCredentialCleanup':
+    'Die Serveradresse wurde aktualisiert, aber der vorherige Auth-Schlüssel konnte nicht von diesem Gerät entfernt werden. Wiederhole die Bereinigung, um ihn zu entfernen.',
+  'settings.warning.staleCredentialPersistFailed':
+    'Die Serveradresse wurde aktualisiert, aber der vorherige Auth-Schlüssel konnte weder entfernt noch für eine spätere Bereinigung vorgemerkt werden. Wiederhole die Bereinigung vor dem Schließen von Turnleaf.',
+  'settings.warning.staleCredentialRetryFailed':
+    'Turnleaf konnte den vorherigen Auth-Schlüssel weiterhin nicht von diesem Gerät entfernen. Versuche die Bereinigung später erneut.',
+  'settings.warning.staleCredentialRetryPersistFailed':
+    'Turnleaf konnte weiterhin weder den vorherigen Auth-Schlüssel entfernen noch den lokalen Bereinigungsstatus speichern. Wiederhole die Bereinigung vor dem Schließen von Turnleaf.',
+  'settings.warning.staleCredentialStatusPersistFailed':
+    'Der vorherige Auth-Schlüssel wurde entfernt, aber der lokale Bereinigungsstatus konnte nicht gespeichert werden. Wiederhole die Bereinigung, um diese Warnung auszublenden.',
   'settings.deleteServer': 'Server löschen',
   'settings.storageTitle': 'Speicher und Wartung',
   'settings.storageDescription':

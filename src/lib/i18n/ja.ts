@@ -72,6 +72,8 @@ export const ja: PartialMessages = {
   'onboarding.error.missingAuthKey': 'Kavita の認証キーを入力してください。',
   'onboarding.error.noBookLibraries':
     'このアカウントには書籍またはライトノベルのライブラリがありません。他のメディア形式は非対応です。',
+  'onboarding.error.apiNotFound404':
+    'このアドレスで Kavita API が見つかりませんでした (404)。サーバーアドレスやリバースプロキシのサブパスを確認するか、Kavita の OPDS URL を貼り付けてください。',
   'onboarding.error.reconnectSaveFailed':
     '新しいアドレスの接続テストは成功しましたが、ローカル設定を保存できませんでした。既存の接続とキーは保持されています。再接続を再試行してください。',
   'onboarding.error.reconnectCleanupFailed':
@@ -264,6 +266,8 @@ export const ja: PartialMessages = {
     '{succeeded} 件削除しました。{failed} 件は削除できませんでした（{names}）。再試行してください。',
   'library.msg.coverCacheCleared': '表紙キャッシュを消去しました。',
   'library.msg.apiKeyUpdated': 'API キーを更新しました。',
+  'library.msg.serverAddressUpdated': 'サーバーアドレスを更新しました。',
+  'library.msg.previousAuthKeyRemoved': '以前の認証キーをこの端末から削除しました。',
   'library.msg.serverRemoved': 'サーバーを削除しました。ライブラリを見るには再追加してください。',
 
   // Book actions modal
@@ -317,6 +321,9 @@ export const ja: PartialMessages = {
   'settings.serverLabel': 'サーバー',
   'settings.addressLabel': 'アドレス',
   'settings.changeServerAddress': 'サーバーアドレスを変更',
+  'settings.changeAddressHelp':
+    '新しいアドレスが同じ Kavita サーバーおよびライブラリを指している場合のみ使用してください。現在のキーを維持するには「API キーを置き換え」を空欄のままにするか、Kavita の OPDS URL を貼り付けてください。',
+  'settings.saveAddress': 'アドレスを保存',
   'settings.plainHttpWarning':
     '平文の HTTP が有効です。同じネットワーク上の第三者が読書通信と Kavita 認証キーを閲覧できる可能性があります。HTTPS の使用を強く推奨します。',
   'settings.replaceApiKey': 'API キーを置き換え',
@@ -326,7 +333,18 @@ export const ja: PartialMessages = {
   'settings.error.enterNewKey': '新しい Kavita 認証キーを入力してください。',
   'settings.error.noBookLibraries':
     'このアカウントには書籍またはライトノベルのライブラリがありません。EPUB 書籍のみ対応しています。',
+  'settings.error.updateAddressFailed': 'サーバーアドレスを更新できませんでした。',
   'settings.error.updateApiKeyFailed': 'API キーを更新できませんでした。',
+  'settings.warning.staleCredentialCleanup':
+    'サーバーアドレスは更新されましたが、以前の認証キーをこの端末から削除できませんでした。「クリーンアップを再試行」を実行して削除してください。',
+  'settings.warning.staleCredentialPersistFailed':
+    'サーバーアドレスは更新されましたが、以前の認証キーを削除できず、後でクリーンアップするための記録も保存できませんでした。Turnleaf を閉じる前にクリーンアップを再試行してください。',
+  'settings.warning.staleCredentialRetryFailed':
+    '以前の認証キーをこの端末から削除できませんでした。しばらくしてからクリーンアップを再試行してください。',
+  'settings.warning.staleCredentialRetryPersistFailed':
+    '以前の認証キーの削除およびローカルのクリーンアップ状態の保存ができませんでした。Turnleaf を閉じる前にクリーンアップを再試行してください。',
+  'settings.warning.staleCredentialStatusPersistFailed':
+    '以前の認証キーは削除されましたが、ローカルのクリーンアップ状態を保存できませんでした。この警告を消すにはクリーンアップを再試行してください。',
   'settings.deleteServer': 'サーバーを削除',
   'settings.storageTitle': 'ストレージとメンテナンス',
   'settings.storageDescription':

@@ -73,6 +73,8 @@ export const fr: PartialMessages = {
   'onboarding.error.missingAuthKey': 'Saisissez une clé d’authentification Kavita.',
   'onboarding.error.noBookLibraries':
     'Ce compte ne possède aucune bibliothèque de livres ou de light novels. Les autres types de médias ne sont pas pris en charge.',
+  'onboarding.error.apiNotFound404':
+    'L’API Kavita est introuvable à cette adresse (404). Vérifiez l’adresse du serveur ou le sous-chemin du proxy inverse, ou collez votre URL OPDS Kavita.',
   'onboarding.error.reconnectSaveFailed':
     'La nouvelle adresse a fonctionné, mais la configuration locale n’a pas pu être enregistrée. La connexion et la clé enregistrées ont été conservées ; réessayez.',
   'onboarding.error.reconnectCleanupFailed':
@@ -265,6 +267,9 @@ export const fr: PartialMessages = {
     '{succeeded} téléchargements supprimés ; {failed} n’ont pas pu être supprimés ({names}). Réessayez.',
   'library.msg.coverCacheCleared': 'Cache des couvertures effacé.',
   'library.msg.apiKeyUpdated': 'Clé API mise à jour.',
+  'library.msg.serverAddressUpdated': 'Adresse du serveur mise à jour.',
+  'library.msg.previousAuthKeyRemoved':
+    'L’ancienne clé d’authentification a été supprimée de cet appareil.',
   'library.msg.serverRemoved':
     'Serveur supprimé. Ajoutez-le à nouveau pour parcourir la bibliothèque.',
 
@@ -319,6 +324,9 @@ export const fr: PartialMessages = {
   'settings.serverLabel': 'Serveur',
   'settings.addressLabel': 'Adresse',
   'settings.changeServerAddress': 'Modifier l’adresse du serveur',
+  'settings.changeAddressHelp':
+    'Utilisez cette option uniquement si la nouvelle adresse pointe vers le même serveur et les mêmes bibliothèques Kavita. Laissez « Remplacer la clé API » vide pour conserver votre clé actuelle, ou collez une URL OPDS Kavita.',
+  'settings.saveAddress': 'Enregistrer l’adresse',
   'settings.plainHttpWarning':
     'Le HTTP en clair est activé. Toute personne sur ce réseau pourrait observer votre trafic de lecture et votre clé Kavita. HTTPS est vivement recommandé.',
   'settings.replaceApiKey': 'Remplacer la clé API',
@@ -328,7 +336,18 @@ export const fr: PartialMessages = {
   'settings.error.enterNewKey': 'Saisissez une nouvelle clé d’authentification Kavita.',
   'settings.error.noBookLibraries':
     'Ce compte ne possède aucune bibliothèque de livres ou de light novels. Seuls les livres EPUB sont pris en charge.',
+  'settings.error.updateAddressFailed': 'Turnleaf n’a pas pu mettre à jour l’adresse du serveur.',
   'settings.error.updateApiKeyFailed': 'Turnleaf n’a pas pu mettre à jour la clé API.',
+  'settings.warning.staleCredentialCleanup':
+    'L’adresse du serveur a été mise à jour, mais l’ancienne clé d’authentification n’a pas pu être supprimée de cet appareil. Réessayez le nettoyage pour la supprimer.',
+  'settings.warning.staleCredentialPersistFailed':
+    'L’adresse du serveur a été mise à jour, mais l’ancienne clé d’authentification n’a pu être ni supprimée ni enregistrée pour un nettoyage ultérieur. Réessayez le nettoyage avant de fermer Turnleaf.',
+  'settings.warning.staleCredentialRetryFailed':
+    'Turnleaf n’a toujours pas pu supprimer l’ancienne clé d’authentification de cet appareil. Réessayez le nettoyage plus tard.',
+  'settings.warning.staleCredentialRetryPersistFailed':
+    'Turnleaf n’a toujours pas pu supprimer l’ancienne clé d’authentification ni enregistrer l’état local du nettoyage. Réessayez le nettoyage avant de fermer Turnleaf.',
+  'settings.warning.staleCredentialStatusPersistFailed':
+    'L’ancienne clé d’authentification a été supprimée, mais l’état local du nettoyage n’a pas pu être enregistré. Réessayez le nettoyage pour effacer cet avertissement.',
   'settings.deleteServer': 'Supprimer le serveur',
   'settings.storageTitle': 'Stockage et maintenance',
   'settings.storageDescription':
