@@ -4,7 +4,7 @@ import { Blob as NodeBlob } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import type * as NodeSqlite from 'node:sqlite';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
-import type { capSQLiteChanges, capTask } from '@capacitor-community/sqlite';
+import type { capSQLiteChanges, capSQLiteSet, capTask } from '@capacitor-community/sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import type * as DatabaseModule from '../database/database';
@@ -75,9 +75,21 @@ const harness = vi.hoisted(() => {
       const row = db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined;
       return { version: Number(row?.user_version ?? 0) };
     }),
-    execute: vi.fn(async (statement: string) => {
-      ensureSqlite().exec(statement);
-      return { changes: { changes: 0 } };
+    execute: vi.fn(async (statement: string, transaction = true) => {
+      const db = ensureSqlite();
+      if (!transaction) {
+        db.exec(statement);
+        return { changes: { changes: 0 } };
+      }
+      db.exec('BEGIN');
+      try {
+        db.exec(statement);
+        db.exec('COMMIT');
+        return { changes: { changes: 0 } };
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
     }),
     run: vi.fn(async (statement: string, values: unknown[] = []) => {
       const result = ensureSqlite()
@@ -91,6 +103,29 @@ const harness = vi.hoisted(() => {
         .all(...(values as SQLInputValue[])) as Record<string, unknown>[];
       return { values: rows };
     }),
+    executeSet: vi.fn(
+      async (tasks: capSQLiteSet[], transaction = true): Promise<capSQLiteChanges> => {
+        const db = ensureSqlite();
+        if (transaction) db.exec('BEGIN');
+        try {
+          for (const task of tasks) {
+            if (!task.statement || !Array.isArray(task.values)) {
+              throw new Error('ExecuteSet: Must provide a set as Array of {statement,values}');
+            }
+            if (task.values.length > 0) {
+              db.prepare(task.statement).run(...(task.values as SQLInputValue[]));
+            } else {
+              db.exec(task.statement);
+            }
+          }
+          if (transaction) db.exec('COMMIT');
+          return { changes: { changes: tasks.length } };
+        } catch (error) {
+          if (transaction) db.exec('ROLLBACK');
+          throw error;
+        }
+      },
+    ),
     executeTransaction: vi.fn(async (tasks: capTask[]): Promise<capSQLiteChanges> => {
       const db = ensureSqlite();
       db.exec('BEGIN');
