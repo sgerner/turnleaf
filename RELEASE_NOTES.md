@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Bundle curated reading and accessible WOFF2 fonts
 - chore(release): v0.4.0
 
 ## 0.4.0

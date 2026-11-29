@@ -7,6 +7,21 @@ describe('appearance serialization', () => {
     expect(parseAppearance(serializeAppearance(dark))).toEqual(dark);
   });
 
+  it('round trips dyslexic and publisher fontFamily presets and falls back on unknown values', () => {
+    for (const fontFamily of ['book', 'sans', 'accessible', 'dyslexic', 'publisher'] as const) {
+      const next = { ...defaultAppearance, fontFamily };
+      expect(parseAppearance(serializeAppearance(next)).fontFamily).toBe(fontFamily);
+    }
+
+    expect(parseAppearance('{}').fontFamily).toBe(defaultAppearance.fontFamily);
+    expect(parseAppearance('{"fontFamily":"comic-sans"}').fontFamily).toBe(
+      defaultAppearance.fontFamily,
+    );
+    expect(parseAppearance('{"fontFamily":""}').fontFamily).toBe(defaultAppearance.fontFamily);
+    expect(parseAppearance('{"fontFamily":null}').fontFamily).toBe(defaultAppearance.fontFamily);
+    expect(parseAppearance('{"fontFamily":42}').fontFamily).toBe(defaultAppearance.fontFamily);
+  });
+
   it('bounds unsafe numeric values', () => {
     expect(parseAppearance('{"fontSize":200,"lineHeight":0,"bottomMargin":200}')).toMatchObject({
       fontSize: 34,

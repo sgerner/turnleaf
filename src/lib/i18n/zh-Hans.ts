@@ -345,6 +345,8 @@ export const zhHans: PartialMessages = {
   'reader.appearance.fontBook': '书籍衬线',
   'reader.appearance.fontSans': '现代无衬线',
   'reader.appearance.fontAccessible': '易读字体',
+  'reader.appearance.fontDyslexic': 'OpenDyslexic',
+  'reader.appearance.fontPublisher': '出版商默认',
   'reader.appearance.textSize': '字号',
   'reader.appearance.pixels': '{value} 像素',
   'reader.appearance.lineHeight': '行高',

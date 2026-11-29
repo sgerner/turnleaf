@@ -373,6 +373,8 @@ export const hi: PartialMessages = {
   'reader.appearance.fontBook': 'बुक सेरिफ़',
   'reader.appearance.fontSans': 'आधुनिक सैंस',
   'reader.appearance.fontAccessible': 'सुगम्य',
+  'reader.appearance.fontDyslexic': 'OpenDyslexic',
+  'reader.appearance.fontPublisher': 'प्रकाशक डिफ़ॉल्ट',
   'reader.appearance.textSize': 'टेक्स्ट आकार',
   'reader.appearance.pixels': '{value} पिक्सेल',
   'reader.appearance.lineHeight': 'पंक्ति ऊंचाई',

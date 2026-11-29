@@ -393,6 +393,8 @@ export const pt: PartialMessages = {
   'reader.appearance.fontBook': 'Serifa de livro',
   'reader.appearance.fontSans': 'Sans moderna',
   'reader.appearance.fontAccessible': 'Acessível',
+  'reader.appearance.fontDyslexic': 'OpenDyslexic',
+  'reader.appearance.fontPublisher': 'Padrão da editora',
   'reader.appearance.textSize': 'Tamanho do texto',
   'reader.appearance.pixels': '{value} pixels',
   'reader.appearance.lineHeight': 'Altura da linha',

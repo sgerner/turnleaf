@@ -402,6 +402,8 @@ export const de: PartialMessages = {
   'reader.appearance.fontBook': 'Buch-Serifen',
   'reader.appearance.fontSans': 'Moderne Sans',
   'reader.appearance.fontAccessible': 'Barrierefrei',
+  'reader.appearance.fontDyslexic': 'OpenDyslexic',
+  'reader.appearance.fontPublisher': 'Verlagsstandard',
   'reader.appearance.textSize': 'Textgröße',
   'reader.appearance.pixels': '{value} Pixel',
   'reader.appearance.lineHeight': 'Zeilenhöhe',

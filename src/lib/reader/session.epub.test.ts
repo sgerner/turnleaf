@@ -1063,4 +1063,108 @@ describe('ReaderSession', () => {
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/4!/4/2/1:0)');
     session.destroy();
   });
+
+  it('maps bundled font presets, omits body font-family for publisher, and awaits document.fonts.load before preserveCfi', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(new Uint8Array([0x77, 0x4f, 0x46, 0x32]), { status: 200 })),
+    );
+    let blobId = 0;
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      blobId += 1;
+      return `blob:http://localhost/session-font-${blobId}`;
+    });
+
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      vi.fn(),
+      vi.fn(),
+    );
+
+    const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+    const relocated = getRenditionListener('relocated');
+
+    const doc = document.implementation.createHTMLDocument('chapter');
+    let resolveFontLoad!: () => void;
+    const fontsLoad = vi.fn(() => Promise.resolve([]));
+    Object.defineProperty(doc, 'fonts', {
+      value: { load: fontsLoad },
+      configurable: true,
+    });
+    const contents = {
+      window: { frameElement: document.createElement('iframe') },
+      document: doc,
+      sectionIndex: 0,
+      cfiFromRange: () => 'cfi',
+    } as unknown as Contents;
+
+    mockRendition.getContents.mockReturnValue([contents]);
+    await prepareContents(contents);
+
+    const injectedStyle = doc.querySelector('style[data-turnleaf-fonts]');
+    expect(injectedStyle).not.toBeNull();
+    expect(injectedStyle?.textContent).toContain("font-family: 'Literata Variable';");
+    expect(injectedStyle?.textContent).toContain('blob:http://localhost/');
+    expect(fontsLoad).toHaveBeenCalledWith('18px "Literata Variable"');
+
+    relocated({
+      start: {
+        href: 'first.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        displayed: { page: 1, total: 4 },
+      },
+    });
+    mockRendition.display.mockClear();
+    mockRendition.themes.register.mockClear();
+
+    // Gate document.fonts.load to verify preserveCfi waits until font decoding settles.
+    fontsLoad.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFontLoad = () => resolve([]);
+        }),
+    );
+
+    session.applyAppearance({ ...defaultAppearance, fontFamily: 'dyslexic', fontSize: 20 });
+
+    const dyslexicTheme = mockRendition.themes.register.mock.calls[0]?.[1] as {
+      body: Record<string, string>;
+    };
+    expect(dyslexicTheme.body['font-family']).toContain("'OpenDyslexic'");
+    expect(mockRendition.display).not.toHaveBeenCalled();
+
+    await vi.waitFor(() => {
+      expect(fontsLoad).toHaveBeenCalledWith('20px "OpenDyslexic"');
+    });
+    expect(doc.querySelector('style[data-turnleaf-fonts]')?.textContent).toContain(
+      "font-family: 'OpenDyslexic';",
+    );
+    expect(mockRendition.display).not.toHaveBeenCalled();
+
+    resolveFontLoad();
+    await vi.waitFor(() => {
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/2!/4/2/1:0)');
+    });
+
+    // Selecting publisher omits body font-family override and removes app font @font-face rules.
+    mockRendition.display.mockClear();
+    mockRendition.themes.register.mockClear();
+    session.applyAppearance({ ...defaultAppearance, fontFamily: 'publisher', fontSize: 20 });
+
+    const publisherTheme = mockRendition.themes.register.mock.calls[0]?.[1] as {
+      body: Record<string, string>;
+    };
+    expect(publisherTheme.body['font-family']).toBeUndefined();
+    expect(doc.querySelector('style[data-turnleaf-fonts]')).toBeNull();
+    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/2!/4/2/1:0)');
+
+    createObjectUrlSpy.mockRestore();
+    session.destroy();
+  });
 });

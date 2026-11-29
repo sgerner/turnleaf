@@ -381,6 +381,8 @@ export const en = {
   'reader.appearance.fontBook': 'Book serif',
   'reader.appearance.fontSans': 'Modern sans',
   'reader.appearance.fontAccessible': 'Accessible',
+  'reader.appearance.fontDyslexic': 'OpenDyslexic',
+  'reader.appearance.fontPublisher': 'Publisher default',
   'reader.appearance.textSize': 'Text size',
   'reader.appearance.pixels': '{value} pixels',
   'reader.appearance.lineHeight': 'Line height',

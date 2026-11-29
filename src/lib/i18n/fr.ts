@@ -395,6 +395,8 @@ export const fr: PartialMessages = {
   'reader.appearance.fontBook': 'Sérif livre',
   'reader.appearance.fontSans': 'Sans moderne',
   'reader.appearance.fontAccessible': 'Accessible',
+  'reader.appearance.fontDyslexic': 'OpenDyslexic',
+  'reader.appearance.fontPublisher': 'Par défaut de l’éditeur',
   'reader.appearance.textSize': 'Taille du texte',
   'reader.appearance.pixels': '{value} pixels',
   'reader.appearance.lineHeight': 'Interligne',

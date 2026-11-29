@@ -1793,6 +1793,8 @@
               <option value="book">{t('reader.appearance.fontBook')}</option>
               <option value="sans">{t('reader.appearance.fontSans')}</option>
               <option value="accessible">{t('reader.appearance.fontAccessible')}</option>
+              <option value="dyslexic">{t('reader.appearance.fontDyslexic')}</option>
+              <option value="publisher">{t('reader.appearance.fontPublisher')}</option>
             </select>
           </label>
           <label class="label mt-5">

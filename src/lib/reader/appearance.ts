@@ -1,8 +1,21 @@
 export type ReadingMode = 'light' | 'dark';
+export type ReaderFontFamily = 'book' | 'sans' | 'accessible' | 'dyslexic' | 'publisher';
+
+const READER_FONT_FAMILIES: ReadonlySet<ReaderFontFamily> = new Set([
+  'book',
+  'sans',
+  'accessible',
+  'dyslexic',
+  'publisher',
+]);
+
+export function isReaderFontFamily(value: unknown): value is ReaderFontFamily {
+  return typeof value === 'string' && READER_FONT_FAMILIES.has(value as ReaderFontFamily);
+}
 
 export interface Appearance {
   mode: ReadingMode;
-  fontFamily: 'book' | 'sans' | 'accessible';
+  fontFamily: ReaderFontFamily;
   fontSize: number;
   lineHeight: number;
   paragraphSpacing: number;
@@ -39,10 +52,14 @@ export function serializeAppearance(value: Appearance): string {
 export function parseAppearance(value: string): Appearance {
   const parsed = JSON.parse(value) as Partial<Appearance>;
   const mode = parsed.mode === 'dark' ? 'dark' : 'light';
+  const fontFamily = isReaderFontFamily(parsed.fontFamily)
+    ? parsed.fontFamily
+    : defaultAppearance.fontFamily;
   return {
     ...defaultAppearance,
     ...parsed,
     mode,
+    fontFamily,
     fontSize: Math.min(34, Math.max(14, Number(parsed.fontSize ?? defaultAppearance.fontSize))),
     lineHeight: Math.min(
       2,

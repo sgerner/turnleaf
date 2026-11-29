@@ -1,5 +1,6 @@
 import ePub, { type Contents, type Location, type Rendition } from 'epubjs';
 import type { Appearance } from './appearance';
+import { getReaderFontFamilyName, getReaderFontStack, loadReaderFontCss } from './fonts';
 import {
   clipReaderSearchExcerpt,
   normalizeReaderSearchQuery,
@@ -105,6 +106,7 @@ const SAFE_DATA_STYLESHEET = /^data:text\/css(?:;charset=[^;,]+)?(?:;base64)?,/i
 const PASSAGE_BLOCK_SELECTOR = 'p, li, blockquote, pre, h1, h2, h3, h4, h5, h6, dt, dd, figcaption';
 const FOCUSABLE_LINK_SELECTOR = 'a[href], area[href]';
 const SAVED_TABINDEX_ATTR = 'data-turnleaf-tabindex';
+const FONT_STYLE_ATTR = 'data-turnleaf-fonts';
 const VIEWPORT_RECT_EPSILON = 0.5;
 
 function normalizePassageText(value: string): string {
@@ -322,13 +324,15 @@ export async function sanitizeEpubDocument(
     if (!isSafeBaseReference(href, document)) base.remove();
   });
   document
-    .querySelectorAll('script, iframe, object, embed, form, meta[http-equiv]')
+    .querySelectorAll(
+      `script, iframe, object, embed, form, meta[http-equiv], style[${FONT_STYLE_ATTR}]`,
+    )
     .forEach((node) => node.remove());
 
   document.querySelectorAll<HTMLElement>('*').forEach((element) => {
     for (const attribute of [...element.attributes]) {
       const name = attribute.name.toLowerCase();
-      if (name.startsWith('on') || name === 'ping') {
+      if (name.startsWith('on') || name === 'ping' || name === FONT_STYLE_ATTR) {
         element.removeAttribute(attribute.name);
         continue;
       }
@@ -368,6 +372,47 @@ export async function sanitizeEpubDocument(
   installEpubContentPolicy(document);
 }
 
+export function syncDocumentFontStyles(
+  document: Document,
+  cssText: string,
+): HTMLStyleElement | null {
+  if (!cssText) {
+    document.querySelectorAll(`style[${FONT_STYLE_ATTR}]`).forEach((node) => node.remove());
+    return null;
+  }
+  let style = document.querySelector<HTMLStyleElement>(`style[${FONT_STYLE_ATTR}]`);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute(FONT_STYLE_ATTR, '');
+    const head = document.head ?? document.querySelector('head') ?? document.documentElement;
+    head?.append(style);
+  }
+  if (style.textContent !== cssText) {
+    style.textContent = cssText;
+  }
+  return style;
+}
+
+async function awaitDocumentFonts(
+  document: Document,
+  fontFamily: Appearance['fontFamily'],
+  fontSize: number,
+): Promise<void> {
+  const familyName = getReaderFontFamilyName(fontFamily);
+  if (!familyName) return;
+  const fontSet = (
+    document as Document & {
+      fonts?: { load?: (font: string) => Promise<unknown> };
+    }
+  ).fonts;
+  if (typeof fontSet?.load !== 'function') return;
+  try {
+    await fontSet.load(`${fontSize}px "${familyName}"`);
+  } catch {
+    // Fall back to system font metrics when browser font decoding rejects.
+  }
+}
+
 export class ReaderSession {
   private readonly book;
   private readonly stylesheetCache: StylesheetCache = new Map();
@@ -382,6 +427,7 @@ export class ReaderSession {
     hrefs: Map<string, string>;
   } | null = null;
   private locationGeneration = 0;
+  private fontGeneration = 0;
   private userNavigationPending = false;
   private userNavigationStartCfi: string | null = null;
   private userNavigationOrigin: ReaderLocationOrigin = 'navigation';
@@ -867,6 +913,7 @@ export class ReaderSession {
         previous.hyphenation !== value.hyphenation);
     const themeChanged = !previous || previous.mode !== value.mode || layoutChanged;
     if (!themeChanged) return;
+    const fontChanged = !previous || previous.fontFamily !== value.fontFamily;
     const loadedContents =
       typeof (rendition as Partial<Rendition>).getContents === 'function'
         ? (rendition.getContents() as unknown as Contents | Contents[])
@@ -875,12 +922,7 @@ export class ReaderSession {
       content?.document?.getElementById('epubjs-inserted-css-turnleaf')?.remove();
     }
     const colors = MODE_COLORS[value.mode];
-    const family =
-      value.fontFamily === 'book'
-        ? 'Iowan Old Style, Georgia, serif'
-        : value.fontFamily === 'accessible'
-          ? 'Atkinson Hyperlegible, Verdana, sans-serif'
-          : 'Avenir Next, Segoe UI, sans-serif';
+    const family = getReaderFontStack(value.fontFamily);
     const hyphens = value.hyphenation ? 'auto' : 'none';
     rendition.themes.register('turnleaf', {
       html: {
@@ -890,7 +932,7 @@ export class ReaderSession {
       body: {
         color: `${this.resolveToken(colors.text)} !important`,
         background: `${this.resolveToken(colors.background)} !important`,
-        'font-family': `${family} !important`,
+        ...(family ? { 'font-family': `${family} !important` } : {}),
         'font-size': `${value.fontSize}px !important`,
         'line-height': `${value.lineHeight} !important`,
         'text-align': value.publisherStyles ? value.alignment : `${value.alignment} !important`,
@@ -917,6 +959,29 @@ export class ReaderSession {
       '::selection': { background: `${this.resolveToken(colors.selection)} !important` },
     });
     rendition.themes.select('turnleaf');
+
+    const activeDocs = this.getLoadedContentDocuments();
+    if (fontChanged) {
+      this.fontGeneration += 1;
+      const fontGen = this.fontGeneration;
+      if (value.fontFamily === 'publisher') {
+        for (const doc of activeDocs) {
+          syncDocumentFontStyles(doc, '');
+        }
+      } else if (activeDocs.length > 0) {
+        void this.updateActiveDocumentFonts(
+          activeDocs,
+          value.fontFamily,
+          value.fontSize,
+          fontGen,
+          layoutChanged,
+        );
+        return;
+      } else {
+        void loadReaderFontCss(value.fontFamily);
+      }
+    }
+
     if (!layoutChanged) return;
     this.syncVisibleColumnLinks();
     const cfi = this.current?.start.cfi ?? rendition.location?.start.cfi ?? null;
@@ -930,6 +995,7 @@ export class ReaderSession {
 
   destroy(): void {
     this.locationGeneration += 1;
+    this.fontGeneration += 1;
     for (const contents of [...this.trackedContents]) {
       this.cleanupContents(contents);
     }
@@ -986,12 +1052,74 @@ export class ReaderSession {
 
   private async prepareContents(contents: Contents): Promise<void> {
     await this.harden(contents);
+    await this.applyFontsToDocument(contents.document);
     this.registerContentFocusAndLinks(contents);
     this.syncVisibleColumnLinks();
   }
 
   private harden(contents: Contents): Promise<void> {
     return sanitizeEpubDocument(contents.document, this.stylesheetCache);
+  }
+
+  private getLoadedContentDocuments(): Document[] {
+    const rendition = this.rendition as
+      (Rendition & { getContents?: () => Contents | Contents[] }) | null;
+    const fromRendition =
+      typeof rendition?.getContents === 'function' ? rendition.getContents() : null;
+    const list = Array.isArray(fromRendition)
+      ? fromRendition
+      : fromRendition
+        ? [fromRendition]
+        : [];
+    const docs = new Set<Document>();
+    for (const item of [...list, ...this.trackedContents]) {
+      if (item?.document) docs.add(item.document);
+    }
+    return [...docs];
+  }
+
+  private async applyFontsToDocument(doc: Document | null | undefined): Promise<void> {
+    if (!doc) return;
+    const appearance = this.appearance;
+    if (!appearance || appearance.fontFamily === 'publisher') {
+      syncDocumentFontStyles(doc, '');
+      return;
+    }
+    const { fontFamily, fontSize } = appearance;
+    const fontGen = this.fontGeneration;
+    const css = await loadReaderFontCss(fontFamily);
+    if (!this.rendition || fontGen !== this.fontGeneration) return;
+    syncDocumentFontStyles(doc, css);
+    await awaitDocumentFonts(doc, fontFamily, this.appearance?.fontSize ?? fontSize);
+  }
+
+  private async updateActiveDocumentFonts(
+    docs: Document[],
+    fontFamily: Appearance['fontFamily'],
+    fontSize: number,
+    fontGen: number,
+    shouldReflow: boolean,
+  ): Promise<void> {
+    const css = await loadReaderFontCss(fontFamily);
+    if (!this.rendition || fontGen !== this.fontGeneration) return;
+    const activeDocs = new Set([...docs, ...this.getLoadedContentDocuments()]);
+    for (const doc of activeDocs) {
+      syncDocumentFontStyles(doc, css);
+    }
+    await Promise.all(
+      [...activeDocs].map((doc) =>
+        awaitDocumentFonts(doc, fontFamily, this.appearance?.fontSize ?? fontSize),
+      ),
+    );
+    if (!this.rendition || fontGen !== this.fontGeneration || !shouldReflow) return;
+    this.syncVisibleColumnLinks();
+    const cfi = this.current?.start.cfi ?? this.rendition.location?.start.cfi ?? null;
+    if (!cfi) return;
+    if (this.userNavigationPending || this.displayOperationCount > 0) {
+      this.reflowPending = true;
+      return;
+    }
+    this.preserveCfi(cfi, this.locationGeneration);
   }
 
   private addContentCleanup(contents: Contents, cleanup: () => void): void {

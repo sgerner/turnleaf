@@ -393,6 +393,8 @@ export const ja: PartialMessages = {
   'reader.appearance.fontBook': '書籍明朝・セリフ',
   'reader.appearance.fontSans': 'モダンゴシック・サンセリフ',
   'reader.appearance.fontAccessible': 'ユニバーサルデザイン',
+  'reader.appearance.fontDyslexic': 'OpenDyslexic',
+  'reader.appearance.fontPublisher': '出版社の標準',
   'reader.appearance.textSize': '文字サイズ',
   'reader.appearance.pixels': '{value} ピクセル',
   'reader.appearance.lineHeight': '行間',

@@ -1,0 +1,200 @@
+// @vitest-environment jsdom
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  createReaderFontLoader,
+  getReaderFontFamilyName,
+  getReaderFontStack,
+  loadReaderFontCss,
+  type BundledReaderFont,
+  type FontFaceAsset,
+} from './fonts';
+
+function makeFakeAssets() {
+  const importers = {
+    bookNormal: vi.fn(async () => ({ default: '/assets/literata-normal.woff2' })),
+    bookItalic: vi.fn(async () => ({ default: '/assets/literata-italic.woff2' })),
+    sans: vi.fn(async () => ({ default: '/assets/inter-normal.woff2' })),
+    accessible: vi.fn(async () => ({ default: '/assets/atkinson-400.woff2' })),
+    dyslexic: vi.fn(async () => ({ default: '/assets/opendyslexic-400.woff2' })),
+  };
+
+  const assets: Record<BundledReaderFont, readonly FontFaceAsset[]> = {
+    book: [
+      {
+        family: 'Literata Variable',
+        style: 'normal',
+        weight: '200 900',
+        format: 'woff2-variations',
+        unicodeRange: 'U+0000-00FF',
+        loadAssetUrl: importers.bookNormal,
+      },
+      {
+        family: 'Literata Variable',
+        style: 'italic',
+        weight: '200 900',
+        format: 'woff2-variations',
+        unicodeRange: 'U+0000-00FF',
+        loadAssetUrl: importers.bookItalic,
+      },
+    ],
+    sans: [
+      {
+        family: 'Inter Variable',
+        style: 'normal',
+        weight: '100 900',
+        format: 'woff2-variations',
+        loadAssetUrl: importers.sans,
+      },
+    ],
+    accessible: [
+      {
+        family: 'Atkinson Hyperlegible',
+        style: 'normal',
+        weight: '400',
+        format: 'woff2',
+        loadAssetUrl: importers.accessible,
+      },
+    ],
+    dyslexic: [
+      {
+        family: 'OpenDyslexic',
+        style: 'normal',
+        weight: '400',
+        format: 'woff2',
+        loadAssetUrl: importers.dyslexic,
+      },
+    ],
+  };
+
+  return { assets, importers };
+}
+
+describe('reader bundled fonts', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('maps presets to bundled font families and system fallback stacks while omitting publisher', () => {
+    expect(getReaderFontFamilyName('book')).toBe('Literata Variable');
+    expect(getReaderFontFamilyName('sans')).toBe('Inter Variable');
+    expect(getReaderFontFamilyName('accessible')).toBe('Atkinson Hyperlegible');
+    expect(getReaderFontFamilyName('dyslexic')).toBe('OpenDyslexic');
+    expect(getReaderFontFamilyName('publisher')).toBeNull();
+
+    expect(getReaderFontStack('book')).toContain("'Literata Variable'");
+    expect(getReaderFontStack('book')).toContain('serif');
+    expect(getReaderFontStack('sans')).toContain("'Inter Variable'");
+    expect(getReaderFontStack('sans')).toContain('sans-serif');
+    expect(getReaderFontStack('accessible')).toContain("'Atkinson Hyperlegible'");
+    expect(getReaderFontStack('dyslexic')).toContain("'OpenDyslexic'");
+    expect(getReaderFontStack('publisher')).toBeNull();
+  });
+
+  it('loads only the requested family on demand and caches blob URLs across calls', async () => {
+    const { assets, importers } = makeFakeAssets();
+    const fetchImpl = vi.fn(
+      async (url: string) =>
+        new Response(new Uint8Array([119, 79, 70, 50, url.length]), {
+          status: 200,
+          headers: { 'content-type': 'font/woff2' },
+        }),
+    );
+    let blobCounter = 0;
+    const createdBlobs: Blob[] = [];
+    const createObjectUrl = vi.fn((blob: Blob) => {
+      createdBlobs.push(blob);
+      blobCounter += 1;
+      return `blob:https://turnleaf.local/font-${blobCounter}`;
+    });
+
+    const loader = createReaderFontLoader({ assets, fetchImpl, createObjectUrl });
+
+    expect(await loader.loadFontCss('publisher')).toBe('');
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(importers.bookNormal).not.toHaveBeenCalled();
+
+    const [firstBookCss, secondBookCss] = await Promise.all([
+      loader.loadFontCss('book'),
+      loader.loadFontCss('book'),
+    ]);
+
+    expect(firstBookCss).toBe(secondBookCss);
+    expect(firstBookCss).toContain("font-family: 'Literata Variable';");
+    expect(firstBookCss).toContain(
+      "src: url('blob:https://turnleaf.local/font-1') format('woff2-variations');",
+    );
+    expect(firstBookCss).toContain(
+      "src: url('blob:https://turnleaf.local/font-2') format('woff2-variations');",
+    );
+    expect(firstBookCss).toContain('unicode-range: U+0000-00FF;');
+
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(createObjectUrl).toHaveBeenCalledTimes(2);
+    expect(createdBlobs.every((blob) => blob.type === 'font/woff2')).toBe(true);
+    expect(importers.sans).not.toHaveBeenCalled();
+    expect(importers.accessible).not.toHaveBeenCalled();
+    expect(importers.dyslexic).not.toHaveBeenCalled();
+
+    // Cached repeat call reuses existing blob URLs without re-fetching.
+    const cachedBookCss = await loader.loadFontCss('book');
+    expect(cachedBookCss).toBe(firstBookCss);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(createObjectUrl).toHaveBeenCalledTimes(2);
+  });
+
+  it('evicts failed local fetches so fallbacks work immediately and retries can recover', async () => {
+    const { assets } = makeFakeAssets();
+    let shouldFail = true;
+    const fetchImpl = vi.fn(async () => {
+      if (shouldFail) {
+        return new Response(null, { status: 404 });
+      }
+      return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 });
+    });
+    const createObjectUrl = vi.fn(() => 'blob:https://turnleaf.local/dyslexic-1');
+
+    const loader = createReaderFontLoader({ assets, fetchImpl, createObjectUrl });
+
+    expect(await loader.loadFontCss('dyslexic')).toBe('');
+    expect(createObjectUrl).not.toHaveBeenCalled();
+
+    shouldFail = false;
+    const recoveredCss = await loader.loadFontCss('dyslexic');
+    expect(recoveredCss).toContain("font-family: 'OpenDyslexic';");
+    expect(recoveredCss).toContain(
+      "src: url('blob:https://turnleaf.local/dyslexic-1') format('woff2');",
+    );
+  });
+
+  it('resolves bundled @fontsource WOFF2 package imports for all four presets', async () => {
+    const requestedUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        requestedUrls.push(url);
+        return new Response(new Uint8Array([0x77, 0x4f, 0x46, 0x32]), { status: 200 });
+      }),
+    );
+    let index = 0;
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      index += 1;
+      return `blob:http://localhost/bundled-${index}`;
+    });
+
+    for (const preset of ['book', 'sans', 'accessible', 'dyslexic'] as const) {
+      const css = await loadReaderFontCss(preset);
+      expect(css).toContain('@font-face');
+      expect(css).toContain('blob:http://localhost/bundled-');
+      expect(css).toContain(getReaderFontFamilyName(preset)!);
+    }
+
+    expect(requestedUrls.some((url) => url.includes('literata'))).toBe(true);
+    expect(requestedUrls.some((url) => url.includes('inter'))).toBe(true);
+    expect(requestedUrls.some((url) => url.includes('atkinson-hyperlegible'))).toBe(true);
+    expect(requestedUrls.some((url) => url.includes('opendyslexic'))).toBe(true);
+    expect(requestedUrls.every((url) => url.endsWith('.woff2'))).toBe(true);
+  });
+});

@@ -164,4 +164,48 @@ describe('Reader mount lifecycle', () => {
     mounted = null;
     expect(destroySessionMock).toHaveBeenCalledOnce();
   });
+
+  it('exposes bundled reading, accessible, dyslexic, and publisher font options in the appearance panel', async () => {
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:font-options-book',
+        bookId: 'book-4',
+        title: 'Font Options Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(openSessionMock).toHaveBeenCalledOnce();
+    });
+
+    const revealButton = target.querySelector<HTMLButtonElement>('.reader-top-reveal');
+    expect(revealButton).not.toBeNull();
+    revealButton!.click();
+    flushSync();
+
+    const textButton = target.querySelector<HTMLButtonElement>(
+      '[aria-controls="reader-appearance"]',
+    );
+    expect(textButton).not.toBeNull();
+    textButton!.click();
+    flushSync();
+
+    const fontSelect = target.querySelector<HTMLSelectElement>('#reader-appearance select');
+    expect(fontSelect).not.toBeNull();
+    const options = Array.from(fontSelect!.options).map((option) => ({
+      value: option.value,
+      label: option.textContent?.trim(),
+    }));
+    expect(options).toEqual([
+      { value: 'book', label: 'Book serif' },
+      { value: 'sans', label: 'Modern sans' },
+      { value: 'accessible', label: 'Accessible' },
+      { value: 'dyslexic', label: 'OpenDyslexic' },
+      { value: 'publisher', label: 'Publisher default' },
+    ]);
+  });
 });

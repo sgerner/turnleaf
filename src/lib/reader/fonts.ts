@@ -1,0 +1,315 @@
+import type { ReaderFontFamily } from './appearance';
+
+export type BundledReaderFont = Exclude<ReaderFontFamily, 'publisher'>;
+
+export interface FontFaceAsset {
+  readonly family: string;
+  readonly style: 'normal' | 'italic';
+  readonly weight: string;
+  readonly format: 'woff2' | 'woff2-variations';
+  readonly unicodeRange?: string;
+  readonly loadAssetUrl: () => Promise<{ default: string }>;
+}
+
+export interface ReaderFontLoaderOptions {
+  assets?: Readonly<Record<BundledReaderFont, readonly FontFaceAsset[]>> | undefined;
+  fetchImpl?: ((input: string) => Promise<Response>) | undefined;
+  createObjectUrl?: ((blob: Blob) => string) | undefined;
+}
+
+export interface ReaderFontLoader {
+  loadFontCss(preset: ReaderFontFamily): Promise<string>;
+}
+
+const LATIN_UNICODE_RANGE =
+  'U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD';
+
+const LATIN_EXT_UNICODE_RANGE =
+  'U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF';
+
+const READER_FONT_FAMILIES: Readonly<Record<ReaderFontFamily, string | null>> = {
+  book: 'Literata Variable',
+  sans: 'Inter Variable',
+  accessible: 'Atkinson Hyperlegible',
+  dyslexic: 'OpenDyslexic',
+  publisher: null,
+};
+
+const READER_FONT_STACKS: Readonly<Record<ReaderFontFamily, string | null>> = {
+  book: "'Literata Variable', 'Iowan Old Style', Georgia, serif",
+  sans: "'Inter Variable', 'Avenir Next', 'Segoe UI', sans-serif",
+  accessible: "'Atkinson Hyperlegible', Verdana, sans-serif",
+  dyslexic: "'OpenDyslexic', Verdana, sans-serif",
+  publisher: null,
+};
+
+const defaultFontAssets: Readonly<Record<BundledReaderFont, readonly FontFaceAsset[]>> = {
+  book: [
+    {
+      family: 'Literata Variable',
+      style: 'normal',
+      weight: '200 900',
+      format: 'woff2-variations',
+      unicodeRange: LATIN_EXT_UNICODE_RANGE,
+      loadAssetUrl: () =>
+        import('@fontsource-variable/literata/files/literata-latin-ext-wght-normal.woff2'),
+    },
+    {
+      family: 'Literata Variable',
+      style: 'normal',
+      weight: '200 900',
+      format: 'woff2-variations',
+      unicodeRange: LATIN_UNICODE_RANGE,
+      loadAssetUrl: () =>
+        import('@fontsource-variable/literata/files/literata-latin-wght-normal.woff2'),
+    },
+    {
+      family: 'Literata Variable',
+      style: 'italic',
+      weight: '200 900',
+      format: 'woff2-variations',
+      unicodeRange: LATIN_EXT_UNICODE_RANGE,
+      loadAssetUrl: () =>
+        import('@fontsource-variable/literata/files/literata-latin-ext-wght-italic.woff2'),
+    },
+    {
+      family: 'Literata Variable',
+      style: 'italic',
+      weight: '200 900',
+      format: 'woff2-variations',
+      unicodeRange: LATIN_UNICODE_RANGE,
+      loadAssetUrl: () =>
+        import('@fontsource-variable/literata/files/literata-latin-wght-italic.woff2'),
+    },
+  ],
+  sans: [
+    {
+      family: 'Inter Variable',
+      style: 'normal',
+      weight: '100 900',
+      format: 'woff2-variations',
+      unicodeRange: LATIN_EXT_UNICODE_RANGE,
+      loadAssetUrl: () =>
+        import('@fontsource-variable/inter/files/inter-latin-ext-wght-normal.woff2'),
+    },
+    {
+      family: 'Inter Variable',
+      style: 'normal',
+      weight: '100 900',
+      format: 'woff2-variations',
+      unicodeRange: LATIN_UNICODE_RANGE,
+      loadAssetUrl: () => import('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2'),
+    },
+    {
+      family: 'Inter Variable',
+      style: 'italic',
+      weight: '100 900',
+      format: 'woff2-variations',
+      unicodeRange: LATIN_EXT_UNICODE_RANGE,
+      loadAssetUrl: () =>
+        import('@fontsource-variable/inter/files/inter-latin-ext-wght-italic.woff2'),
+    },
+    {
+      family: 'Inter Variable',
+      style: 'italic',
+      weight: '100 900',
+      format: 'woff2-variations',
+      unicodeRange: LATIN_UNICODE_RANGE,
+      loadAssetUrl: () => import('@fontsource-variable/inter/files/inter-latin-wght-italic.woff2'),
+    },
+  ],
+  accessible: [
+    {
+      family: 'Atkinson Hyperlegible',
+      style: 'normal',
+      weight: '400',
+      format: 'woff2',
+      unicodeRange: LATIN_EXT_UNICODE_RANGE,
+      loadAssetUrl: () =>
+        import('@fontsource/atkinson-hyperlegible/files/atkinson-hyperlegible-latin-ext-400-normal.woff2'),
+    },
+    {
+      family: 'Atkinson Hyperlegible',
+      style: 'normal',
+      weight: '400',
+      format: 'woff2',
+      unicodeRange: LATIN_UNICODE_RANGE,
+      loadAssetUrl: () =>
+        import('@fontsource/atkinson-hyperlegible/files/atkinson-hyperlegible-latin-400-normal.woff2'),
+    },
+    {
+      family: 'Atkinson Hyperlegible',
+      style: 'italic',
+      weight: '400',
+      format: 'woff2',
+      unicodeRange: LATIN_EXT_UNICODE_RANGE,
+      loadAssetUrl: () =>
+        import('@fontsource/atkinson-hyperlegible/files/atkinson-hyperlegible-latin-ext-400-italic.woff2'),
+    },
+    {
+      family: 'Atkinson Hyperlegible',
+      style: 'italic',
+      weight: '400',
+      format: 'woff2',
+      unicodeRange: LATIN_UNICODE_RANGE,
+      loadAssetUrl: () =>
+        import('@fontsource/atkinson-hyperlegible/files/atkinson-hyperlegible-latin-400-italic.woff2'),
+    },
+    {
+      family: 'Atkinson Hyperlegible',
+      style: 'normal',
+      weight: '700',
+      format: 'woff2',
+      unicodeRange: LATIN_EXT_UNICODE_RANGE,
+      loadAssetUrl: () =>
+        import('@fontsource/atkinson-hyperlegible/files/atkinson-hyperlegible-latin-ext-700-normal.woff2'),
+    },
+    {
+      family: 'Atkinson Hyperlegible',
+      style: 'normal',
+      weight: '700',
+      format: 'woff2',
+      unicodeRange: LATIN_UNICODE_RANGE,
+      loadAssetUrl: () =>
+        import('@fontsource/atkinson-hyperlegible/files/atkinson-hyperlegible-latin-700-normal.woff2'),
+    },
+    {
+      family: 'Atkinson Hyperlegible',
+      style: 'italic',
+      weight: '700',
+      format: 'woff2',
+      unicodeRange: LATIN_EXT_UNICODE_RANGE,
+      loadAssetUrl: () =>
+        import('@fontsource/atkinson-hyperlegible/files/atkinson-hyperlegible-latin-ext-700-italic.woff2'),
+    },
+    {
+      family: 'Atkinson Hyperlegible',
+      style: 'italic',
+      weight: '700',
+      format: 'woff2',
+      unicodeRange: LATIN_UNICODE_RANGE,
+      loadAssetUrl: () =>
+        import('@fontsource/atkinson-hyperlegible/files/atkinson-hyperlegible-latin-700-italic.woff2'),
+    },
+  ],
+  dyslexic: [
+    {
+      family: 'OpenDyslexic',
+      style: 'normal',
+      weight: '400',
+      format: 'woff2',
+      loadAssetUrl: () =>
+        import('@fontsource/opendyslexic/files/opendyslexic-latin-400-normal.woff2'),
+    },
+    {
+      family: 'OpenDyslexic',
+      style: 'italic',
+      weight: '400',
+      format: 'woff2',
+      loadAssetUrl: () =>
+        import('@fontsource/opendyslexic/files/opendyslexic-latin-400-italic.woff2'),
+    },
+    {
+      family: 'OpenDyslexic',
+      style: 'normal',
+      weight: '700',
+      format: 'woff2',
+      loadAssetUrl: () =>
+        import('@fontsource/opendyslexic/files/opendyslexic-latin-700-normal.woff2'),
+    },
+    {
+      family: 'OpenDyslexic',
+      style: 'italic',
+      weight: '700',
+      format: 'woff2',
+      loadAssetUrl: () =>
+        import('@fontsource/opendyslexic/files/opendyslexic-latin-700-italic.woff2'),
+    },
+  ],
+};
+
+function buildFontFaceRule(face: FontFaceAsset, blobUrl: string): string {
+  const lines = [
+    '@font-face {',
+    `  font-family: '${face.family}';`,
+    `  font-style: ${face.style};`,
+    '  font-display: swap;',
+    `  font-weight: ${face.weight};`,
+    `  src: url('${blobUrl}') format('${face.format}');`,
+  ];
+  if (face.unicodeRange) {
+    lines.push(`  unicode-range: ${face.unicodeRange};`);
+  }
+  lines.push('}');
+  return lines.join('\n');
+}
+
+export function getReaderFontFamilyName(preset: ReaderFontFamily): string | null {
+  return READER_FONT_FAMILIES[preset];
+}
+
+export function getReaderFontStack(preset: ReaderFontFamily): string | null {
+  return READER_FONT_STACKS[preset];
+}
+
+export function createReaderFontLoader(options: ReaderFontLoaderOptions = {}): ReaderFontLoader {
+  const assetMap = options.assets ?? defaultFontAssets;
+  const blobUrlCache = new Map<string, Promise<string | null>>();
+
+  async function resolveBlobUrl(assetUrl: string): Promise<string | null> {
+    if (!assetUrl) return null;
+    const existing = blobUrlCache.get(assetUrl);
+    if (existing) return existing;
+
+    const doFetch =
+      options.fetchImpl ?? (typeof fetch === 'function' ? (input: string) => fetch(input) : null);
+    const toObjectUrl =
+      options.createObjectUrl ??
+      (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+        ? (blob: Blob) => URL.createObjectURL(blob)
+        : null);
+    if (!doFetch || !toObjectUrl) return null;
+
+    const request = doFetch(assetUrl)
+      .then(async (response) => {
+        if (!response.ok) return null;
+        const bytes = await response.arrayBuffer();
+        if (bytes.byteLength === 0) return null;
+        const url = toObjectUrl(new Blob([bytes], { type: 'font/woff2' }));
+        return url.startsWith('blob:') ? url : null;
+      })
+      .catch(() => null);
+
+    blobUrlCache.set(assetUrl, request);
+    const resolved = await request;
+    if (resolved === null && blobUrlCache.get(assetUrl) === request) {
+      blobUrlCache.delete(assetUrl);
+    }
+    return resolved;
+  }
+
+  return {
+    async loadFontCss(preset: ReaderFontFamily): Promise<string> {
+      if (preset === 'publisher') return '';
+      const faces = assetMap[preset];
+      const rules = await Promise.all(
+        faces.map(async (face) => {
+          try {
+            const mod = await face.loadAssetUrl();
+            const blobUrl = await resolveBlobUrl(mod.default);
+            return blobUrl ? buildFontFaceRule(face, blobUrl) : null;
+          } catch {
+            return null;
+          }
+        }),
+      );
+      return rules.filter((rule): rule is string => rule !== null).join('\n\n');
+    },
+  };
+}
+
+const defaultReaderFontLoader = createReaderFontLoader();
+
+export function loadReaderFontCss(preset: ReaderFontFamily): Promise<string> {
+  return defaultReaderFontLoader.loadFontCss(preset);
+}
