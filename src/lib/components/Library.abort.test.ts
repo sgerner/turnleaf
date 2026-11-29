@@ -63,6 +63,10 @@ vi.mock('@capacitor/app', () => ({
 }));
 
 vi.mock('../database/database', () => ({
+  getBookById: vi.fn(async (id: string) => {
+    const match = runtime.savedBooks.find((item) => item.id === id);
+    return match ? { ...match } : null;
+  }),
   getBooks: vi.fn(async () => [...runtime.savedBooks]),
   getReadingState: vi.fn(async () => (runtime.readingState ? { ...runtime.readingState } : null)),
   getPreferences: vi.fn(async () => new Map<string, string>()),
@@ -388,8 +392,12 @@ it('settles stalled native refresh on disconnect, ignores stale reconnect events
     1,
     expect.any(AbortSignal),
     'primary',
-    true,
+    expect.any(Function),
     'https://books.example.com',
+  );
+  const allowDownload = vi.mocked(cacheCover).mock.calls.at(-1)?.[5];
+  await expect(typeof allowDownload === 'function' ? allowDownload() : allowDownload).resolves.toBe(
+    true,
   );
 
   container.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')?.click();

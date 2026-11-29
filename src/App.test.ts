@@ -72,6 +72,7 @@ vi.mock('./lib/database/database', () => ({
   setPreference: setPreferenceMock,
   setPreferences: setPreferencesMock,
   getBooks: getBooksMock,
+  getBookById: vi.fn(),
   getReadingState: getReadingStateMock,
   getSyncStatus: getSyncStatusMock,
   removeServer: removeServerMock,
@@ -296,7 +297,7 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
     target.remove();
   });
 
-  it('omits .mesh, will-change, translate3d, and infinite drift-* keyframe rules in App.svelte', () => {
+  it('omits .mesh, will-change, translate3d, drift-* keyframes, and dead ambient/background-color rules in App.svelte', () => {
     const source = readFileSync(resolve(process.cwd(), 'src/App.svelte'), 'utf8');
 
     expect(source).not.toContain('.mesh');
@@ -305,6 +306,8 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
     expect(source).not.toContain('translate3d');
     expect(source).not.toMatch(/drift-(primary|secondary|tertiary)/);
     expect(source).not.toContain('@keyframes');
+    expect(source).not.toContain(":global([data-theme='eink']) .app-ambient");
+    expect(source).not.toContain('background-color');
 
     expect(source).toContain('.orb-primary');
     expect(source).toContain('.orb-secondary');
