@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync as DatabaseSyncType, SQLInputValue } from 'node:sqlite';
-import type { capTask } from '@capacitor-community/sqlite';
+import type { capSQLiteSet } from '@capacitor-community/sqlite';
 import type { ConnectionStatus } from '@capacitor/network';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -429,9 +429,29 @@ harness.createAdapter = () => ({
       { user_version?: number } | undefined;
     return { version: Number(row?.user_version ?? 0) };
   },
-  async execute(statement: string): Promise<{ changes: { changes: number } }> {
-    harness.database?.exec(statement);
-    return { changes: { changes: 0 } };
+  async execute(statements: string, transaction = true): Promise<{ changes: { changes: number } }> {
+    const database = harness.database;
+    if (!database) throw new Error('database is not open');
+    if (!transaction) {
+      database.exec(statements);
+      return { changes: { changes: 0 } };
+    }
+    const parts = statements
+      .split(';\n')
+      .map((statement) => statement.trim())
+      .filter(Boolean)
+      .map((statement) => (statement.endsWith(';') ? statement : `${statement};`));
+    database.exec('BEGIN');
+    try {
+      for (const part of parts) {
+        database.exec(part);
+      }
+      database.exec('COMMIT');
+      return { changes: { changes: 0 } };
+    } catch (error) {
+      database.exec('ROLLBACK');
+      throw error;
+    }
   },
   async run(statement: string, values: unknown[] = []): Promise<{ changes: { changes: number } }> {
     const result = harness.database?.prepare(statement).run(...(values as SQLInputValue[]));
@@ -445,22 +465,24 @@ harness.createAdapter = () => ({
       Record<string, unknown>[] | undefined;
     return { values: rows ?? [] };
   },
-  async executeTransaction(tasks: capTask[]): Promise<{ changes: { changes: number } }> {
+  async executeSet(
+    tasks: capSQLiteSet[],
+    transaction = true,
+  ): Promise<{ changes: { changes: number } }> {
     const database = harness.database;
     if (!database) throw new Error('database is not open');
-    database.exec('BEGIN');
+    if (transaction) database.exec('BEGIN');
     try {
       for (const task of tasks) {
-        if (task.values && task.values.length > 0) {
-          database.prepare(task.statement).run(...(task.values as SQLInputValue[]));
-        } else {
-          database.exec(task.statement);
+        if (!task.statement || !Array.isArray(task.values)) {
+          throw new Error('ExecuteSet: Must provide a set as Array of {statement,values}');
         }
+        database.prepare(task.statement).run(...(task.values as SQLInputValue[]));
       }
-      database.exec('COMMIT');
+      if (transaction) database.exec('COMMIT');
       return { changes: { changes: tasks.length } };
     } catch (error) {
-      database.exec('ROLLBACK');
+      if (transaction) database.exec('ROLLBACK');
       throw error;
     }
   },
