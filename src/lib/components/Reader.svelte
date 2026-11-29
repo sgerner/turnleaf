@@ -153,6 +153,7 @@
   let selectedTextGroup = $state<HTMLElement | null>(null);
   let visiblePassages = $state<ReaderSelection[]>([]);
   let selectedPassageIndex = $state(0);
+  let selectedPassage = $state<ReaderSelection | null>(null);
   let annotationMessage = $state('');
   let editingAnnotationId = $state<string | null>(null);
   let annotationDraft = $state('');
@@ -163,7 +164,7 @@
   const annotationLimitText = () => t('reader.annotations.limitReached', { max: MAX_ANNOTATIONS });
 
   function hasSelectionDraft(): boolean {
-    return Boolean(selectedText && annotationDraft.trim());
+    return Boolean((selectedText ?? selectedPassage) && annotationDraft.trim());
   }
   let searchQuery = $state('');
   let searched = $state(false);
@@ -244,7 +245,15 @@
       appearance,
       (next, origin, returnTarget) => {
         if (destroyed) return;
-        if (location?.cfi !== next.cfi && !hasSelectionDraft()) selectedText = null;
+        if (location?.cfi !== next.cfi) {
+          if (!hasSelectionDraft()) {
+            selectedText = null;
+            selectedPassage = null;
+          } else if (!selectedText && selectedPassage) {
+            selectedText = selectedPassage;
+            selectedPassage = null;
+          }
+        }
         location = next;
         if (annotationsVisible) refreshVisiblePassages();
         updateDocumentTitle();
@@ -558,8 +567,40 @@
   }
 
   function refreshVisiblePassages(): void {
-    visiblePassages = session?.getVisiblePassages() ?? [];
-    selectedPassageIndex = 0;
+    const nextPassages = session?.getVisiblePassages() ?? [];
+    visiblePassages = nextPassages;
+    if (nextPassages.length === 0) {
+      selectedPassageIndex = 0;
+      if (!hasSelectionDraft()) {
+        selectedPassage = null;
+      } else if (!selectedText && selectedPassage) {
+        selectedText = selectedPassage;
+        selectedPassage = null;
+      }
+      return;
+    }
+    const target = selectedPassage;
+    const exactIndex = target
+      ? nextPassages.findIndex(
+          (passage) => passage.cfi === target.cfi && passage.text === target.text,
+        )
+      : -1;
+    const resolvedIndex =
+      exactIndex >= 0
+        ? exactIndex
+        : target
+          ? nextPassages.findIndex((passage) => passage.cfi === target.cfi)
+          : -1;
+    if (resolvedIndex >= 0) {
+      selectedPassageIndex = resolvedIndex;
+      selectedPassage = nextPassages[resolvedIndex] ?? null;
+    } else {
+      if (!selectedText && target && annotationDraft.trim()) {
+        selectedText = target;
+      }
+      selectedPassageIndex = 0;
+      selectedPassage = nextPassages[0] ?? null;
+    }
   }
 
   function clipPassageOptionLabel(text: string, index: number): string {
@@ -600,6 +641,7 @@
     annotationsVisible = false;
     if (!hasSelectionDraft()) {
       selectedText = null;
+      selectedPassage = null;
       annotationDraft = '';
     }
     visiblePassages = [];
@@ -886,35 +928,15 @@
     };
   }
 
-  const pendingPreferences = new SvelteMap<string, string>();
-  let preferenceWrite = Promise.resolve();
-
   function queuePreference(key: string, value: string): void {
-    pendingPreferences.set(key, value);
-    flushPreferences();
-  }
-
-  function flushPreferences(): void {
-    preferenceWrite = preferenceWrite.then(async () => {
-      const batch = new Map(pendingPreferences);
-      try {
-        await setPreferences(batch);
-        for (const [key, value] of batch) {
-          if (pendingPreferences.get(key) === value) pendingPreferences.delete(key);
-        }
-      } catch {
-        // Keep pending preferences for the next save or lifecycle flush.
-      }
-    });
+    void setPreferences(new Map([[key, value]])).catch(() => undefined);
   }
 
   function flushPendingPreferences(): void {
-    if (saveTimer !== null) {
-      window.clearTimeout(saveTimer);
-      saveTimer = null;
-      pendingPreferences.set('appearance', serializeAppearance(appearance));
-    }
-    flushPreferences();
+    if (saveTimer === null) return;
+    window.clearTimeout(saveTimer);
+    saveTimer = null;
+    queuePreference('appearance', serializeAppearance(appearance));
   }
 
   function currentBookmark(): StoredReaderLocation | null {
@@ -987,6 +1009,7 @@
     session?.updateHighlights(annotations);
     annotationDraft = '';
     selectedText = null;
+    selectedPassage = visiblePassages[selectedPassageIndex] ?? visiblePassages[0] ?? null;
     annotationMessage = hadNote
       ? t('reader.annotations.highlightAndNoteSaved')
       : t('reader.annotations.highlightSaved');
@@ -2329,6 +2352,8 @@
                   type="button"
                   onclick={() => {
                     selectedText = null;
+                    selectedPassage =
+                      visiblePassages[selectedPassageIndex] ?? visiblePassages[0] ?? null;
                     annotationDraft = '';
                     annotationLimitMessage = '';
                   }}
@@ -2354,7 +2379,9 @@
                   aria-label={t('reader.annotations.passageOnPage')}
                   value={String(selectedPassageIndex)}
                   onchange={(event) => {
-                    selectedPassageIndex = Number(event.currentTarget.value);
+                    const nextIndex = Number(event.currentTarget.value);
+                    selectedPassageIndex = nextIndex;
+                    selectedPassage = visiblePassages[nextIndex] ?? visiblePassages[0] ?? null;
                     annotationMessage = '';
                     annotationLimitMessage = '';
                   }}
@@ -2371,7 +2398,12 @@
               {/if}
               <label class="label mt-3">
                 <span class="label-text">{t('reader.annotations.noteOptional')}</span>
-                <textarea class="textarea min-h-20" bind:value={annotationDraft}></textarea>
+                <textarea
+                  class="textarea min-h-20"
+                  bind:value={annotationDraft}
+                  oninput={() => {
+                    selectedPassage = activePassage;
+                  }}></textarea>
               </label>
               <div class="mt-3 flex gap-2">
                 <button class="btn preset-filled-primary-700-300 flex-1" type="submit">

@@ -58,6 +58,44 @@ let connection: SQLiteDBConnection | null = null;
 let opening: Promise<SQLiteDBConnection> | null = null;
 let nativeTransactionQueue: Promise<void> = Promise.resolve();
 
+interface PendingPreferenceEntry {
+  value: string;
+  revision: number;
+}
+
+interface PreferenceWaiter {
+  generation: number;
+  revision: number;
+  resolve: () => void;
+  reject: (reason: unknown) => void;
+}
+
+const PREFERENCE_RETRY_DELAYS_MS = [5, 15, 30, 60, 120] as const;
+
+let databaseResetGeneration = 0;
+let preferenceWriteRevision = 0;
+let preferenceFlushedRevision = 0;
+let unstartedPreferenceFlushQueued = false;
+let preferenceRetryCount = 0;
+let preferenceRetryTimer: ReturnType<typeof setTimeout> | null = null;
+const pendingNativePreferences = new Map<string, PendingPreferenceEntry>();
+const preferenceWaiters: PreferenceWaiter[] = [];
+
+function clearPendingPreferenceState(): void {
+  databaseResetGeneration += 1;
+  pendingNativePreferences.clear();
+  unstartedPreferenceFlushQueued = false;
+  preferenceRetryCount = 0;
+  if (preferenceRetryTimer !== null) {
+    clearTimeout(preferenceRetryTimer);
+    preferenceRetryTimer = null;
+  }
+  const superseded = preferenceWaiters.splice(0, preferenceWaiters.length);
+  for (const waiter of superseded) {
+    waiter.resolve();
+  }
+}
+
 interface BrowserDatabaseState {
   serverConfig: ServerConfig | null;
   books: BookRecord[];
@@ -212,12 +250,19 @@ export async function openDatabase(): Promise<SQLiteDBConnection> {
   if (connection) return connection;
 
   if (opening) return opening;
-  opening = openNativeDatabase();
+  const openGeneration = databaseResetGeneration;
+  const currentOpening = openNativeDatabase();
+  opening = currentOpening;
   try {
-    connection = await opening;
-    return connection;
+    const db = await currentOpening;
+    if (openGeneration !== databaseResetGeneration) {
+      await db.close().catch(() => undefined);
+      return openDatabase();
+    }
+    connection = db;
+    return db;
   } finally {
-    opening = null;
+    if (opening === currentOpening) opening = null;
   }
 }
 
@@ -236,6 +281,7 @@ async function openNativeDatabase(): Promise<SQLiteDBConnection> {
 }
 
 export async function resetLocalDatabase(): Promise<void> {
+  clearPendingPreferenceState();
   if (!Capacitor.isNativePlatform()) {
     writeBrowserState(createBrowserState());
     clearBootThemeCache();
@@ -243,6 +289,7 @@ export async function resetLocalDatabase(): Promise<void> {
   }
 
   try {
+    await nativeTransactionQueue;
     if (connection) {
       try {
         await connection.close();
@@ -1219,6 +1266,148 @@ export async function removeDownload(bookId: string): Promise<void> {
   await updateBookDownloadState(bookId, null, 'none', null);
 }
 
+function isTransientSqliteLockError(error: unknown): boolean {
+  if (error && typeof error === 'object') {
+    const errcode = (error as { errcode?: unknown }).errcode;
+    if (errcode === 5 || errcode === 6 || errcode === 261 || errcode === 262) return true;
+  }
+  const text = error instanceof Error ? `${error.name} ${error.message}` : String(error);
+  return /sqlite_busy|sqlite_locked|sqlite\s+busy|database(?:\s+table)?\s+is\s+locked/i.test(text);
+}
+
+function resolvePreferenceWaitersThrough(generation: number, maxRevision: number): void {
+  for (let index = preferenceWaiters.length - 1; index >= 0; index -= 1) {
+    const waiter = preferenceWaiters[index]!;
+    if (waiter.generation === generation && waiter.revision <= maxRevision) {
+      preferenceWaiters.splice(index, 1);
+      waiter.resolve();
+    }
+  }
+}
+
+function rejectPreferenceWaitersThrough(
+  generation: number,
+  maxRevision: number,
+  error: unknown,
+): void {
+  for (let index = preferenceWaiters.length - 1; index >= 0; index -= 1) {
+    const waiter = preferenceWaiters[index]!;
+    if (waiter.generation === generation && waiter.revision <= maxRevision) {
+      preferenceWaiters.splice(index, 1);
+      waiter.reject(error);
+    }
+  }
+}
+
+function schedulePreferenceRetry(generation: number): boolean {
+  const delayMs = PREFERENCE_RETRY_DELAYS_MS[preferenceRetryCount];
+  if (delayMs === undefined) return false;
+  preferenceRetryCount += 1;
+  if (preferenceRetryTimer !== null) {
+    clearTimeout(preferenceRetryTimer);
+  }
+  preferenceRetryTimer = setTimeout(() => {
+    preferenceRetryTimer = null;
+    if (generation !== databaseResetGeneration || pendingNativePreferences.size === 0) return;
+    scheduleNativePreferenceFlush(generation);
+  }, delayMs);
+  return true;
+}
+
+function enqueuePreferenceFlushOnConnection(db: SQLiteDBConnection, generation: number): void {
+  void enqueueNativeWrite(async () => {
+    unstartedPreferenceFlushQueued = false;
+    if (generation !== databaseResetGeneration || pendingNativePreferences.size === 0) {
+      return;
+    }
+    const snapshot = new Map(pendingNativePreferences);
+    const batchValues = new Map<string, string>();
+    let batchMaxRevision = preferenceFlushedRevision;
+    for (const [key, entry] of snapshot) {
+      batchValues.set(key, entry.value);
+      if (entry.revision > batchMaxRevision) batchMaxRevision = entry.revision;
+    }
+    const now = new Date().toISOString();
+    try {
+      await db.run(
+        `INSERT INTO preferences (key,value,updated_at)
+        VALUES ${Array.from(batchValues, () => '(?,?,?)').join(', ')}
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,
+        Array.from(batchValues, ([key, value]) => [key, value, now]).flat(),
+      );
+      if (generation !== databaseResetGeneration) return;
+      preferenceRetryCount = 0;
+      for (const [key, entry] of snapshot) {
+        if (pendingNativePreferences.get(key)?.revision === entry.revision) {
+          pendingNativePreferences.delete(key);
+        }
+      }
+      preferenceFlushedRevision = Math.max(preferenceFlushedRevision, batchMaxRevision);
+      mirrorBootThemePreferences(batchValues);
+      resolvePreferenceWaitersThrough(generation, preferenceFlushedRevision);
+    } catch (error) {
+      if (generation !== databaseResetGeneration) return;
+      if (isTransientSqliteLockError(error)) {
+        if (!schedulePreferenceRetry(generation)) {
+          preferenceRetryCount = 0;
+          rejectPreferenceWaitersThrough(generation, batchMaxRevision, error);
+        }
+        return;
+      }
+      preferenceRetryCount = 0;
+      for (const [key, entry] of snapshot) {
+        if (pendingNativePreferences.get(key)?.revision === entry.revision) {
+          pendingNativePreferences.delete(key);
+        }
+      }
+      rejectPreferenceWaitersThrough(generation, batchMaxRevision, error);
+      if (pendingNativePreferences.size > 0 && !unstartedPreferenceFlushQueued) {
+        scheduleNativePreferenceFlush(generation);
+      }
+    }
+  });
+}
+
+function scheduleNativePreferenceFlush(generation: number): void {
+  if (unstartedPreferenceFlushQueued || pendingNativePreferences.size === 0) return;
+  unstartedPreferenceFlushQueued = true;
+  if (connection) {
+    enqueuePreferenceFlushOnConnection(connection, generation);
+    return;
+  }
+  const snapshotRevision = preferenceWriteRevision;
+  void openDatabase().then(
+    (db) => {
+      if (generation !== databaseResetGeneration) {
+        unstartedPreferenceFlushQueued = false;
+        return;
+      }
+      enqueuePreferenceFlushOnConnection(db, generation);
+    },
+    (error: unknown) => {
+      if (generation !== databaseResetGeneration) return;
+      unstartedPreferenceFlushQueued = false;
+      if (isTransientSqliteLockError(error)) {
+        if (!schedulePreferenceRetry(generation)) {
+          preferenceRetryCount = 0;
+          rejectPreferenceWaitersThrough(generation, snapshotRevision, error);
+        }
+        return;
+      }
+      preferenceRetryCount = 0;
+      for (const [key, entry] of pendingNativePreferences) {
+        if (entry.revision <= snapshotRevision) {
+          pendingNativePreferences.delete(key);
+        }
+      }
+      rejectPreferenceWaitersThrough(generation, snapshotRevision, error);
+      if (pendingNativePreferences.size > 0) {
+        scheduleNativePreferenceFlush(generation);
+      }
+    },
+  );
+}
+
 export async function getPreferences(keys: readonly string[]): Promise<Map<string, string>> {
   if (keys.length === 0) return new Map();
   if (!Capacitor.isNativePlatform()) {
@@ -1236,7 +1425,14 @@ export async function getPreferences(keys: readonly string[]): Promise<Map<strin
     `SELECT key, value FROM preferences WHERE key IN (${keys.map(() => '?').join(', ')})`,
     [...keys],
   );
-  return new Map((result.values ?? []).map((row) => [String(row.key), String(row.value)]));
+  const values = new Map((result.values ?? []).map((row) => [String(row.key), String(row.value)]));
+  for (const key of keys) {
+    const pending = pendingNativePreferences.get(key);
+    if (pending !== undefined) {
+      values.set(key, pending.value);
+    }
+  }
+  return values;
 }
 
 export async function setPreference(key: string, value: string): Promise<void> {
@@ -1259,14 +1455,20 @@ export async function setPreferences(preferences: ReadonlyMap<string, string>): 
     });
     return;
   }
-  const db = await openDatabase();
-  const now = new Date().toISOString();
-  await executeNativeRun(
-    db,
-    `INSERT INTO preferences (key,value,updated_at)
-    VALUES ${Array.from(preferences, () => '(?,?,?)').join(', ')}
-    ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,
-    Array.from(preferences, ([key, value]) => [key, value, now]).flat(),
-  );
-  mirrorBootThemePreferences(preferences);
+  const generation = databaseResetGeneration;
+  let targetRevision = preferenceWriteRevision;
+  for (const [key, value] of preferences) {
+    targetRevision = ++preferenceWriteRevision;
+    pendingNativePreferences.set(key, { value, revision: targetRevision });
+  }
+  preferenceRetryCount = 0;
+  if (preferenceRetryTimer !== null) {
+    clearTimeout(preferenceRetryTimer);
+    preferenceRetryTimer = null;
+  }
+  const completion = new Promise<void>((resolve, reject) => {
+    preferenceWaiters.push({ generation, revision: targetRevision, resolve, reject });
+  });
+  scheduleNativePreferenceFlush(generation);
+  await completion;
 }

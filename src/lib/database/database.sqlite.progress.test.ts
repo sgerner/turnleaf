@@ -852,4 +852,153 @@ describe('native progress transactions against SQLite', () => {
       pendingSync: true,
     });
   });
+
+  it('coalesces unawaited preference writes ahead of reopen getPreferences across SQLite', async () => {
+    const database = await importDatabase();
+    await seedDatabase(database);
+
+    let reopenRead: Promise<Map<string, string>> | undefined;
+    native.onTransactionTask = async (index) => {
+      if (index !== 0) return;
+      native.onTransactionTask = null;
+      void database.setPreferences(new Map([['readerHistory:server:1:10', '[{"cfi":"h1"}]']]));
+      void database.setPreferences(new Map([['readerBookmarks:server:1:10', '[{"cfi":"b1"}]']]));
+      void database.setPreferences(
+        new Map([['readerAnnotations:server:1:10', '[{"cfi":"a1","note":"kept"}]']]),
+      );
+      void database.setPreferences(new Map([['appearance', '{"mode":"light","fontSize":22}']]));
+      reopenRead = database.getPreferences([
+        'appearance',
+        'readerBookmarks:server:1:10',
+        'readerHistory:server:1:10',
+        'readerAnnotations:server:1:10',
+      ]);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+
+    await database.saveLocalProgress(book, 'page-2-cfi', '/page-2', 0.5);
+    expect(reopenRead).toBeDefined();
+
+    const expected = new Map([
+      ['appearance', '{"mode":"light","fontSize":22}'],
+      ['readerBookmarks:server:1:10', '[{"cfi":"b1"}]'],
+      ['readerHistory:server:1:10', '[{"cfi":"h1"}]'],
+      ['readerAnnotations:server:1:10', '[{"cfi":"a1","note":"kept"}]'],
+    ]);
+    expect(await reopenRead).toEqual(expected);
+
+    const reopened = await reopenDatabase(database);
+    expect(
+      await reopened.getPreferences([
+        'appearance',
+        'readerBookmarks:server:1:10',
+        'readerHistory:server:1:10',
+        'readerAnnotations:server:1:10',
+      ]),
+    ).toEqual(expected);
+  });
+
+  it('overlays pending preferences and retries SQLITE_BUSY lock errors after unmount', async () => {
+    const database = await importDatabase();
+    await database.openDatabase();
+
+    const lockHolder = new DatabaseSync(native.databasePath);
+    lockHolder.exec('BEGIN IMMEDIATE');
+    try {
+      const unmountWrite = database.setPreferences(
+        new Map([
+          ['appearance', '{"mode":"dark","fontSize":24}'],
+          ['readerBookmarks:server:1:10', '[{"id":"bm-1"}]'],
+          ['readerHistory:server:1:10', '[{"id":"hist-1"}]'],
+          ['readerAnnotations:server:1:10', '[{"id":"ann-1","note":"busy retry"}]'],
+        ]),
+      );
+
+      // Let the first write attempt hit SQLITE_BUSY while lockHolder holds RESERVED lock
+      await new Promise((resolve) => setTimeout(resolve, 2));
+
+      // Reopen read while SQLite is still write-locked receives overlaid pending values
+      const duringLock = await database.getPreferences([
+        'appearance',
+        'readerBookmarks:server:1:10',
+        'readerHistory:server:1:10',
+        'readerAnnotations:server:1:10',
+      ]);
+      expect(duringLock).toEqual(
+        new Map([
+          ['appearance', '{"mode":"dark","fontSize":24}'],
+          ['readerBookmarks:server:1:10', '[{"id":"bm-1"}]'],
+          ['readerHistory:server:1:10', '[{"id":"hist-1"}]'],
+          ['readerAnnotations:server:1:10', '[{"id":"ann-1","note":"busy retry"}]'],
+        ]),
+      );
+
+      // Release external write lock so background retry commits to SQLite
+      lockHolder.exec('ROLLBACK');
+      lockHolder.close();
+
+      await unmountWrite;
+    } finally {
+      if (lockHolder.isOpen) lockHolder.close();
+    }
+
+    const reopened = await reopenDatabase(database);
+    expect(
+      await reopened.getPreferences([
+        'appearance',
+        'readerBookmarks:server:1:10',
+        'readerHistory:server:1:10',
+        'readerAnnotations:server:1:10',
+      ]),
+    ).toEqual(
+      new Map([
+        ['appearance', '{"mode":"dark","fontSize":24}'],
+        ['readerBookmarks:server:1:10', '[{"id":"bm-1"}]'],
+        ['readerHistory:server:1:10', '[{"id":"hist-1"}]'],
+        ['readerAnnotations:server:1:10', '[{"id":"ann-1","note":"busy retry"}]'],
+      ]),
+    );
+  });
+
+  it('advances reset counter and drops queued or retrying preferences when resetLocalDatabase runs', async () => {
+    const database = await importDatabase();
+    await seedDatabase(database);
+
+    let queuedWrite: Promise<void> | undefined;
+    let resetPromise: Promise<void> | undefined;
+    native.onTransactionTask = async (index) => {
+      if (index !== 0) return;
+      native.onTransactionTask = null;
+      queuedWrite = database.setPreferences(
+        new Map([
+          ['uiTheme', 'eink'],
+          ['readerAnnotations:server:1:10', '[{"id":"stale"}]'],
+        ]),
+      );
+      resetPromise = database.resetLocalDatabase();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+
+    await database.saveLocalProgress(book, 'before-reset-cfi', '/before-reset', 0.3);
+    await Promise.all([queuedWrite, resetPromise]);
+
+    expect(await database.getPreferences(['uiTheme', 'readerAnnotations:server:1:10'])).toEqual(
+      new Map(),
+    );
+
+    // Also verify resetLocalDatabase cancels an active SQLITE_BUSY retry timer
+    const lockHolder = new DatabaseSync(native.databasePath);
+    lockHolder.exec('BEGIN IMMEDIATE');
+    const retryingWrite = database.setPreferences(
+      new Map([['readerBookmarks:server:1:10', '[{"id":"dropped-on-reset"}]']]),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    lockHolder.exec('ROLLBACK');
+    lockHolder.close();
+
+    await Promise.all([retryingWrite, database.resetLocalDatabase()]);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    expect(await database.getPreferences(['readerBookmarks:server:1:10'])).toEqual(new Map());
+  });
 });
