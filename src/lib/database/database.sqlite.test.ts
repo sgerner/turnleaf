@@ -219,9 +219,9 @@ describe('native metadata transactions against SQLite', () => {
 
     await reconcileBooksInTransaction(
       {
-        executeTransaction(tasks) {
+        executeSet(tasks) {
           expect(Math.max(...tasks.map((task) => task.values?.length ?? 0))).toBeLessThan(999);
-          return adapter.executeTransaction(tasks);
+          return adapter.executeSet(tasks);
         },
       },
       'server',
@@ -285,7 +285,7 @@ describe('native metadata transactions against SQLite', () => {
     insertPref.run('uiTheme', 'eink', now);
     insertPref.run('appearance', '{"fontSize":110}', now);
 
-    await adapter.executeTransaction([
+    await adapter.executeSet([
       {
         statement: `DELETE FROM preferences
           WHERE (
