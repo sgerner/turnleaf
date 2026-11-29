@@ -1,0 +1,513 @@
+import type { PartialMessages } from './en';
+
+export const ja: PartialMessages = {
+  // Common actions
+  'common.cancel': 'キャンセル',
+  'common.close': '閉じる',
+  'common.save': '保存',
+  'common.delete': '削除',
+  'common.dismiss': '閉じる',
+  'common.retry': '再試行',
+  'common.back': '戻る',
+  'common.light': 'ライト',
+  'common.dark': 'ダーク',
+  'common.opensInNewTab': '（新しいタブで開きます）',
+
+  // App shell, startup & release banner
+  'app.openingAriaLabel': 'Turnleaf を開いています',
+  'app.openingLibrary': 'ライブラリを開いています…',
+  'app.updateAvailable': 'アップデートがあります',
+  'app.updateFoundAtStartup': '起動時に新しい GitHub リリースが見つかりました。',
+  'app.downloadApk': 'APK をダウンロード',
+  'app.releaseNotes': 'リリースノート',
+  'app.enterAuthKey': '認証キーを入力',
+  'app.resetLocalData': 'ローカルデータをリセット',
+  'app.resetting': 'リセット中…',
+  'app.resetLocalDataConfirm':
+    'ローカルデータをリセットしますか？保存された読書進捗、設定、サーバー構成が消去されます。ダウンロード済みの EPUB ファイルは端末に残りますが、再ダウンロードが必要になる場合があります。',
+  'app.error.credentialReadFailed':
+    '保存された Kavita キーを読み取れませんでした。再試行するか、キーを再入力してください。',
+  'app.error.databaseOpenFailed':
+    'ローカルデータを開けませんでした。まず再試行してください。リセットは最終手段であり、保存された読書進捗と設定が消去されます。',
+  'app.error.databaseResetFailed':
+    'ローカルデータをリセットできませんでした。ダウンロード済みの EPUB ファイルは残っています。再試行するか、アプリを再インストールしてください。',
+
+  // Onboarding & reconnect
+  'onboarding.defaultLibraryName': '書籍',
+  'onboarding.titleReconnect': 'Kavita に再接続',
+  'onboarding.titleWelcomeLine1': 'あなたの本を、',
+  'onboarding.titleWelcomeLine2': 'いつでも手元に。',
+  'onboarding.subtitleReconnectNewAddress':
+    '保存されたライブラリを再度開くには、下のサーバーアドレス用の新しい認証キーを入力してください。',
+  'onboarding.subtitleReconnectSaved':
+    '保存されたライブラリを再度開くには、{baseUrl} 用の新しい認証キーを入力してください。',
+  'onboarding.subtitleWelcome':
+    'Kavita に直接接続。EPUB 書籍をダウンロードして、端末間で読書位置を同期できます。',
+  'onboarding.serverAddressLabel': 'Kavita サーバーアドレス',
+  'onboarding.newServerAddressLabel': '新しい Kavita サーバーアドレス',
+  'onboarding.allowHttp':
+    '平文の HTTP を許可する。同じネットワーク上の第三者が読書通信や認証キーを閲覧できる可能性があります。',
+  'onboarding.useSavedAddress': '保存済みアドレスを使用',
+  'onboarding.changeServerAddress': 'サーバーアドレスを変更',
+  'onboarding.changeAddressNote':
+    '新しいアドレスが同じ Kavita サーバーおよびライブラリを指している場合のみ使用してください。',
+  'onboarding.authKeyLabel': '認証キー',
+  'onboarding.showKey': 'キーを表示',
+  'onboarding.hideKey': 'キーを隠す',
+  'onboarding.authKeyHelp':
+    'この端末で必要な書籍またはライトノベルのライブラリのみにアクセスできる、専用の非管理者アカウント用に Kavita で作成してください。',
+  'onboarding.libraryNameLabel': 'ライブラリ名',
+  'onboarding.optional': '任意',
+  'onboarding.testingConnection': '接続テスト中…',
+  'onboarding.connectButton': 'Kavita に接続',
+  'onboarding.reconnectButton': 'Kavita に再接続',
+  'onboarding.gettingStartedTitle': 'はじめに',
+  'onboarding.step1Lead': '1. 接続。',
+  'onboarding.step1Body': 'Turnleaf は保存前にアドレスとキーを確認します。',
+  'onboarding.step2Lead': '2. ダウンロード。',
+  'onboarding.step2Body': '本のダウンロード操作で EPUB をオフライン保存できます。',
+  'onboarding.step3Lead': '3. 続きから読む。',
+  'onboarding.step3Body': '読書位置はローカルに保存され、Kavita に接続できるときに同期されます。',
+  'onboarding.error.acceptHttp': '暗号化されていない HTTP 接続を許可することを確認してください。',
+  'onboarding.error.missingAuthKey': 'Kavita の認証キーを入力してください。',
+  'onboarding.error.noBookLibraries':
+    'このアカウントには書籍またはライトノベルのライブラリがありません。他のメディア形式は非対応です。',
+  'onboarding.error.reconnectSaveFailed':
+    '新しいアドレスの接続テストは成功しましたが、ローカル設定を保存できませんでした。既存の接続とキーは保持されています。再接続を再試行してください。',
+  'onboarding.error.reconnectCleanupFailed':
+    '新しいアドレスの接続テストは成功しましたが、ローカル設定の保存および新しいキーの削除に失敗しました。既存の接続は保持されています。再接続を再試行してください。',
+  'onboarding.error.setupSaveFailed':
+    '接続は成功しましたが、ローカル設定を保存できませんでした。認証キーは保持されていません。再試行してください。',
+  'onboarding.error.setupCleanupFailed':
+    '接続は成功しましたが、ローカル設定の保存および認証キーの削除に失敗しました。設定を再試行するか、設定からサーバーを削除してください。',
+  'onboarding.error.setupFailed': 'Turnleaf のセットアップを完了できませんでした。',
+
+  // Diagnostics panel
+  'diagnostics.title': '診断情報',
+  'diagnostics.compactTitle': '診断情報 ({count})',
+  'diagnostics.compactNote': 'サーバーアドレス、認証キー、書名は含まれません。',
+  'diagnostics.description':
+    '最近の起動、接続、ダウンロードの詳細をコピーまたはダウンロードします。ログには API パス、HTTP ステータス、エラー種別が含まれ、消去するまでアプリのプライベート領域に保存されます。共有前に内容を確認してください。',
+  'diagnostics.copy': '診断情報をコピー',
+  'diagnostics.download': 'ログをダウンロード',
+  'diagnostics.view': '診断情報を表示',
+  'diagnostics.hide': '診断情報を隠す',
+  'diagnostics.clear': '診断情報を消去',
+  'diagnostics.manualCopyHint':
+    'コピーやダウンロードが使えない場合は、下のテキストを全選択して手動でコピーしてください。',
+  'diagnostics.logAriaLabel': 'Turnleaf 診断ログ',
+  'diagnostics.selectAll': 'すべて選択',
+  'diagnostics.copied': '診断情報をコピーしました。共有前に確認してください。',
+  'diagnostics.copyUnavailable':
+    'ここではコピーできません。下のログを開いて選択・コピーするか、ダウンロードしてください。',
+  'diagnostics.savedToDocuments':
+    'ドキュメントに {filename} として保存しました。共有前に確認してください。',
+  'diagnostics.downloadReviewHint':
+    '共有前にログを確認してください。ダウンロードされない場合は下で選択してコピーしてください。',
+  'diagnostics.downloadUnavailable':
+    'ここではダウンロードできません。下のテキストを全選択して手動でコピーしてください。',
+  'diagnostics.cleared': '診断情報を消去しました。',
+
+  // Library header, search, filters & views
+  'library.skipToBooks': 'ライブラリの書籍へスキップ',
+  'library.openingReader': 'リーダーを開いています…',
+  'library.readerLoadError':
+    'リーダーを読み込めませんでした。アプリを再読み込みして再試行してください。',
+  'library.backToLibrary': 'ライブラリに戻る',
+  'library.refreshing': 'ライブラリを更新中',
+  'library.booksCount': '{total} 冊中 {visible} 冊',
+  'library.booksCountSentence': '{total} 冊中 {visible} 冊。',
+  'library.openSettingsAriaLabel': '設定を開く',
+  'library.settingsTitle': '設定',
+  'library.refreshLibraryAriaLabel': 'ライブラリを更新',
+  'library.refreshTitle': '更新',
+  'library.continueReading': '続きを読む',
+  'library.unknownAuthor': '著者不明',
+  'library.complete': '完了',
+  'library.completeRemovedFromServer': '完了、サーバーから削除済み',
+  'library.searchLabel': 'ライブラリを検索',
+  'library.searchPlaceholder': '書名または著者で検索',
+  'library.clearSearch': '検索をクリア',
+  'library.filtersAriaLabel': 'ライブラリフィルター',
+  'library.downloadedShort': 'DL済み',
+  'library.downloadedOnly': 'ダウンロード済みのみ',
+  'library.hideDoneShort': '既読を隠す',
+  'library.hideCompleted': '読了を隠す',
+  'library.showFilters': 'ライブラリフィルターを表示',
+  'library.hideFilters': 'ライブラリフィルターを隠す',
+  'library.moreFiltersTooltip': '詳細フィルターと並び替え',
+  'library.clearFiltersAriaLabel': 'ライブラリフィルターをクリア',
+  'library.clearFiltersTooltip': 'フィルターをクリア',
+  'library.moreFiltersTitle': '詳細フィルター',
+  'library.filtersActive': 'フィルター適用中',
+  'library.sortOrder': '並び順',
+  'library.sortTitle': 'タイトル',
+  'library.sortAuthor': '著者',
+  'library.sortRecent': '最近読んだ順',
+  'library.author': '著者',
+  'library.allAuthors': 'すべての著者',
+  'library.series': 'シリーズ',
+  'library.allSeries': 'すべてのシリーズ',
+  'library.viewAriaLabel': 'ライブラリ表示',
+  'library.viewGrid': 'グリッド',
+  'library.viewList': 'リスト',
+  'library.booksSectionAriaLabel': '書籍',
+  'library.removedFromServer': 'サーバーから削除済み',
+  'library.readingProgressFor': '{title} の読書進捗',
+  'library.percentComplete': '{percent}% 完了',
+  'library.moreActions': 'その他の操作',
+
+  // Library states & banners
+  'library.openingSavedLibrary': '保存されたライブラリを開いています…',
+  'library.noEpubBooks': 'EPUB 書籍が見つかりません。',
+  'library.refreshingButton': '更新中…',
+  'library.refreshLibraryButton': 'ライブラリを更新',
+  'library.noBooksMatch': '検索条件に一致する書籍がありません。',
+  'library.clearSearchAndFilters': '検索とフィルターをクリア',
+  'library.openingDownloadedBook': 'ダウンロード済みの書籍を開いています…',
+  'library.openOffline': 'オフラインで開く',
+  'library.downloadProgressFallback': '書籍のダウンロード進捗',
+  'library.cleaningUp': 'クリーンアップ中…',
+  'library.retryCleanup': 'クリーンアップを再試行',
+  'library.retryDownload': 'ダウンロードを再試行',
+  'library.syncFailedOne': '{count} 件の読書進捗の更新に失敗し、待機中です。',
+  'library.syncFailedOther': '{count} 件の読書進捗の更新に失敗し、待機中です。',
+  'library.syncPendingOne': '{count} 件の読書進捗が同期待ちです。',
+  'library.syncPendingOther': '{count} 件の読書進捗が同期待ちです。',
+  'library.lastError': '最新のエラー: {error}',
+  'library.retrying': '再試行中…',
+  'library.retrySync': '同期を再試行',
+
+  // Library status & error messages
+  'library.msg.offlineShowingSaved':
+    'ネットワーク接続がありません。保存済みのライブラリを表示しています。',
+  'library.msg.offlineConnectToLoad':
+    'ネットワーク接続がありません。ライブラリを読み込むには Kavita に接続してください。',
+  'library.msg.showingSaved': '保存済みのライブラリを表示しています。',
+  'library.msg.noSavedBooksYet': '保存済みの書籍はまだありません。',
+  'library.msg.syncOffline': 'オフラインです。Kavita に接続でき次第、読書進捗を同期します。',
+  'library.msg.progressSynced': '読書進捗を同期しました。',
+  'library.msg.syncAuthRejected':
+    'Kavita が保存済みの認証キーを拒否しました。読書進捗を同期するには設定で更新してください。',
+  'library.msg.syncWaiting':
+    '一部の読書進捗が同期待ちです。Kavita が利用可能なときに再試行してください。',
+  'library.msg.bookReadyOffline': '{title} をオフラインで読めるようになりました。',
+  'library.msg.refreshedCanRetry': 'ライブラリの状態を更新しました。ダウンロードを再試行できます。',
+  'library.msg.incompleteDetails':
+    'Kavita から一部不完全な詳細が返されました。利用可能な書籍を更新し、以前の項目は保持しました。書籍が不足している場合は設定から診断情報をコピーしてください。',
+  'library.msg.refreshAuthRejected':
+    'Kavita が保存済みの認証キーを拒否しました。設定で更新してください。{savedBooks}',
+  'library.msg.refreshInvalidResponse':
+    '{message} 設定を開いて診断情報をコピーしてください。{savedBooks}',
+  'library.msg.refreshFailed': 'Kavita ライブラリを更新できませんでした。{savedBooks}',
+  'library.msg.downloadBusy':
+    '別の書籍をダウンロードまたはクリーンアップ中です。完了してから再試行してください。',
+  'library.msg.downloadOffline':
+    'ネットワーク接続がありません。この書籍をダウンロードするには Kavita に接続してください。',
+  'library.msg.downloadingBook': '{title} をダウンロード中…',
+  'library.msg.downloadAuthRejected':
+    'このダウンロードの認証が Kavita に拒否されました。API キーを確認してください。',
+  'library.msg.downloadDenied':
+    'Kavita によりダウンロードが拒否されました。アカウントのダウンロード権限を確認してください。',
+  'library.msg.downloadHttpStatus': 'ダウンロード中に Kavita が HTTP {status} を返しました。',
+  'library.msg.downloadConnectionFailed':
+    'この書籍をダウンロードするため Kavita に接続できませんでした。',
+  'library.msg.downloadTransferFailed': 'ファイル転送に失敗しました。',
+  'library.msg.downloadSaveFailed': 'この端末に書籍を保存できませんでした。',
+  'library.msg.downloadCleanupFailed':
+    '書籍の保存およびローカルファイルの削除に失敗しました。クリーンアップを再試行してください。',
+  'library.msg.downloadStatusUnconfirmed':
+    'ダウンロードは完了しましたが、保存状態を確認できませんでした。更新してから再試行してください。',
+  'library.msg.openSettingsForDiagnostics': '設定を開いて診断情報をコピーしてください。',
+  'library.msg.removingLeftover': '残ったローカルファイルを削除中…',
+  'library.msg.leftoverRemoved':
+    '残ったローカルファイルを削除しました。ダウンロードを再試行できます。',
+  'library.msg.leftoverRemoveFailed':
+    'ローカルファイルを削除できませんでした。後でクリーンアップを再試行してください。',
+  'library.msg.removeBusy':
+    '書籍を削除する前に、現在のダウンロードまたはクリーンアップの完了を待ってください。',
+  'library.msg.storageError': 'ストレージエラー',
+  'library.msg.removeStatusFailed':
+    '{title} のファイルは削除されましたが、保存状態を更新できませんでした。もう一度削除をお試しください。',
+  'library.msg.removeFailed': '{title} を削除できませんでした: {detail}',
+  'library.msg.openReadFailed':
+    'ダウンロード済みの書籍を読み取れませんでした。ファイルは保持されています。もう一度開いてみてください。',
+  'library.msg.openProgressFailed':
+    '保存された読書位置を読み込めませんでした。もう一度書籍を開いてみてください。',
+  'library.msg.downloadedFileMissing':
+    'ダウンロード済みファイルが見つかりません。再ダウンロードしてください。',
+  'library.msg.savedPositionChangedReopen':
+    '保存された読書位置が変更されました。書籍を開き直してください。',
+  'library.msg.saveRemotePositionFailed':
+    'Kavita の読書位置を保存できませんでした。書籍を開き直してください。',
+  'library.msg.bookUnavailableFromKavita': 'この書籍は現在 Kavita から取得できません。',
+  'library.msg.couldNotDownloadBook': 'この書籍をダウンロードできませんでした。',
+  'library.msg.kavitaUnavailableSavedHere':
+    'Kavita に接続できません。読書位置はこの端末に保存されています。',
+  'library.msg.progressWaitingToUpload':
+    '読書進捗はこの端末に保存されており、アップロード待ちです。',
+  'library.msg.newerPositionSavedHere':
+    'より新しい位置がこの端末に保存されています。アップロードするには再同期してください。',
+  'library.msg.savedPositionChangedResync':
+    '保存された読書位置が変更されました。再同期してやり直してください。',
+  'library.msg.markedAsRead': '{title} を既読にしました。',
+  'library.msg.removeAllConfirmOne':
+    'ダウンロード済みの書籍 {count} 冊をこの端末から削除しますか？',
+  'library.msg.removeAllConfirmOther':
+    'ダウンロード済みの書籍 {count} 冊をこの端末から削除しますか？',
+  'library.msg.removedAllOne':
+    'ダウンロード済みの書籍 {count} 冊を削除しました。Kavita は変更されていません。',
+  'library.msg.removedAllOther':
+    'ダウンロード済みの書籍 {count} 冊を削除しました。Kavita は変更されていません。',
+  'library.msg.noDownloadsToRemove': '削除するダウンロード済み書籍はありません。',
+  'library.msg.removedPartialOne':
+    '{succeeded} 件削除しました。{failed} 件は削除できませんでした（{names}）。再試行してください。',
+  'library.msg.removedPartialOther':
+    '{succeeded} 件削除しました。{failed} 件は削除できませんでした（{names}）。再試行してください。',
+  'library.msg.coverCacheCleared': '表紙キャッシュを消去しました。',
+  'library.msg.apiKeyUpdated': 'API キーを更新しました。',
+  'library.msg.serverRemoved': 'サーバーを削除しました。ライブラリを見るには再追加してください。',
+
+  // Book actions modal
+  'bookActions.eyebrow': '書籍の操作',
+  'bookActions.closeAriaLabel': '書籍の操作を閉じる',
+  'bookActions.removedWarning':
+    'サーバーから削除済みです。このダウンロードを削除するとローカルコピーが消去され、Kavita から再ダウンロードできません。',
+  'bookActions.openBook': '書籍を開く',
+  'bookActions.downloadAndOpen': 'ダウンロードして開く',
+  'bookActions.downloadForOffline': 'オフライン用にダウンロード',
+  'bookActions.syncFurthestRead': '最も進んだ位置に同期',
+  'bookActions.markAsRead': '既読にする',
+  'bookActions.removeDownload': 'ダウンロードを削除',
+
+  // Sync conflict modal
+  'conflict.title': '再開する位置を選択',
+  'conflict.descriptionPrefix': 'この端末と Kavita で「',
+  'conflict.descriptionSuffix': '」の読書位置が異なります。',
+  'conflict.thisDevice': 'この端末',
+  'conflict.kavita': 'Kavita',
+  'conflict.pageOf': '{page} / {total} ページ',
+  'conflict.page': '{page} ページ',
+  'conflict.continueLocal': 'この端末の位置から続ける',
+  'conflict.continueKavita': 'Kavita の位置から続ける',
+  'conflict.savingChoice': '選択を保存中…',
+  'conflict.localChanged':
+    'ローカルの読書位置が変更されました。選び直すには書籍を閉じて開き直してください。',
+  'conflict.confirmFailed':
+    '選択を確定できませんでした。保存位置を確認するには書籍を開き直してください。',
+
+  // Settings modal
+  'settings.title': '設定',
+  'settings.closeAriaLabel': '設定を閉じる',
+  'settings.appearanceTitle': 'アプリの外観',
+  'settings.appearanceDescription':
+    '読みやすい配色とテーマを選択します。変更はすぐに反映されます。',
+  'settings.themePalette': 'テーマパレット',
+  'settings.useThemeAriaLabel': '{theme} テーマを使用',
+  'settings.themeLoadError': 'テーマを読み込めませんでした。再試行してください。',
+  'settings.languageTitle': '言語',
+  'settings.languageDescription':
+    'インターフェースの言語を選択します。未翻訳の項目は英語で表示されます。',
+  'settings.languageSystemDefault': 'システムのデフォルト',
+  'settings.syncSectionTitle': '同期',
+  'settings.syncDescription':
+    'Turnleaf は常に最新の読書位置をこの端末に保存します。「最も進んだ位置を自動同期」を有効にすると、進捗アップロード時に新しいローカル位置で古い Kavita 位置を上書きできます。',
+  'settings.autoSyncFurthest': '最も進んだ位置を自動同期',
+  'settings.connectionTitle': '接続',
+  'settings.connectionDescription':
+    'サーバーアドレスを更新するか、このライブラリ用のキーを置き換えます。',
+  'settings.serverLabel': 'サーバー',
+  'settings.addressLabel': 'アドレス',
+  'settings.changeServerAddress': 'サーバーアドレスを変更',
+  'settings.plainHttpWarning':
+    '平文の HTTP が有効です。同じネットワーク上の第三者が読書通信と Kavita 認証キーを閲覧できる可能性があります。HTTPS の使用を強く推奨します。',
+  'settings.replaceApiKey': 'API キーを置き換え',
+  'settings.replaceApiKeyPlaceholder': '新しい Kavita キーを入力',
+  'settings.testing': 'テスト中…',
+  'settings.newKeyHelp': '新しいキーは保存前に接続テストされます。',
+  'settings.error.enterNewKey': '新しい Kavita 認証キーを入力してください。',
+  'settings.error.updateApiKeyOffline':
+    'ネットワーク接続がありません。API キーを更新するには Kavita に接続してください。',
+  'settings.error.noBookLibraries':
+    'このアカウントには書籍またはライトノベルのライブラリがありません。EPUB 書籍のみ対応しています。',
+  'settings.error.updateApiKeyFailed': 'API キーを更新できませんでした。',
+  'settings.deleteServer': 'サーバーを削除',
+  'settings.storageTitle': 'ストレージとメンテナンス',
+  'settings.storageDescription':
+    'ダウンロードと読書進捗はこの端末に保存されます。表紙の消去は安全です。ダウンロード削除はローカルの EPUB のみ削除し、Kavita は変更しません。',
+  'settings.clearCoverCache': '表紙キャッシュを消去',
+  'settings.removeAllDownloads': 'ダウンロード済みの書籍をすべて削除',
+  'settings.downloadedStorage': 'ダウンロード使用量',
+  'settings.deleteServerConfirmTitle': 'このサーバーを削除しますか？',
+  'settings.deleteServerConfirmBody':
+    'サーバー接続、ダウンロード済みの書籍、表紙キャッシュ、ローカル進捗がこの端末から削除されます。',
+  'settings.deleting': '削除中…',
+  'settings.deleteNow': '今すぐ削除',
+  'settings.error.deleteServerPartial':
+    '認証キーは削除されましたが、ローカルのサーバー設定を消去できませんでした。もう一度「サーバーを削除」を実行してください。',
+  'settings.error.deleteServerDetail':
+    'サーバーを安全に削除できませんでした: {detail} 接続は保持されています。もう一度「サーバーを削除」を実行してください。',
+  'settings.error.deleteServerGeneric':
+    'サーバーを安全に削除できませんでした。接続は保持されています。もう一度「サーバーを削除」を実行してください。',
+
+  // Reader shell, toolbar & navigation
+  'reader.openingBook': '書籍を開いています…',
+  'reader.documentTitlePage': '{page} ページ',
+  'reader.selectedTextAriaLabel': '選択中のテキスト',
+  'reader.highlight': 'ハイライト',
+  'reader.addNote': 'メモを追加',
+  'reader.copyText': 'テキストをコピー',
+  'reader.liveLocation': '{section}、{page} / {total} ページ、{progress} 完了。',
+  'reader.keyboardHelp':
+    '左矢印または Page Up で前のページへ、右矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
+  'reader.pageNavigationAriaLabel': 'ページナビゲーション',
+  'reader.previousPage': '前のページ',
+  'reader.nextPage': '次のページ',
+  'reader.showControls': '読書コントロールを表示',
+  'reader.hideControls': '読書コントロールを隠す',
+  'reader.returnToLinkAriaLabel': 'リンク前の位置に戻る',
+  'reader.returnToLink': 'リンク前に戻る',
+  'reader.bookProgressAriaLabel': '書籍の読書進捗',
+  'reader.toolbar.backAriaLabel': 'ライブラリに戻る',
+  'reader.toolbar.contents': '目次',
+  'reader.toolbar.textAriaLabel': '文字と読書外観',
+  'reader.toolbar.textTitle': '読書外観',
+  'reader.toolbar.text': '文字',
+  'reader.toolbar.marksAriaLabel': 'しおりと履歴',
+  'reader.toolbar.marksTitle': 'しおりと履歴を開く',
+  'reader.toolbar.marks': 'しおり',
+  'reader.toolbar.notesAriaLabel': 'メモ：ハイライトと注釈',
+  'reader.toolbar.notesTitle': 'ハイライトとメモを開く',
+  'reader.toolbar.notes': 'メモ',
+  'reader.toolbar.searchTitle': 'この本を検索',
+  'reader.toolbar.search': '検索',
+  'reader.toolbar.syncTitle': '最新の読書位置を同期',
+  'reader.toolbar.sync': '同期',
+  'reader.closePanelAriaLabel': 'リーダーパネルを閉じる',
+  'reader.showReadingDetails': '読書詳細を表示',
+  'reader.hideReadingDetails': '読書詳細を隠す',
+  'reader.showReadingDetailsAriaLabel': '読書詳細を表示、{progress} 完了',
+  'reader.hideReadingDetailsAriaLabel': '読書詳細を隠す、{progress} 完了',
+
+  // Reader appearance panel
+  'reader.appearance.title': '読書外観',
+  'reader.appearance.closeAriaLabel': '読書外観を閉じる',
+  'reader.appearance.colorModeAriaLabel': '読書カラーモード',
+  'reader.appearance.font': 'フォント',
+  'reader.appearance.fontBook': '書籍明朝・セリフ',
+  'reader.appearance.fontSans': 'モダンゴシック・サンセリフ',
+  'reader.appearance.fontAccessible': 'ユニバーサルデザイン',
+  'reader.appearance.textSize': '文字サイズ',
+  'reader.appearance.pixels': '{value} ピクセル',
+  'reader.appearance.lineHeight': '行間',
+  'reader.appearance.pageMargins': 'ページ余白',
+  'reader.appearance.bottomMargin': '下余白',
+  'reader.appearance.paragraphSpacing': '段落間隔',
+  'reader.appearance.em': '{value} em',
+  'reader.appearance.alignment': '文字揃え',
+  'reader.appearance.alignmentNatural': '標準',
+  'reader.appearance.alignmentJustified': '両端揃え',
+  'reader.appearance.publisherStyles': '出版社の書式を尊重',
+  'reader.appearance.hyphenation': 'ハイフネーション',
+  'reader.appearance.progressBar': '進捗バー',
+  'reader.appearance.keepAwake': '読書中は画面をオンに保つ',
+  'reader.appearance.volumeButtons': '音量ボタンでページをめくる',
+
+  // Reader contents (TOC) panel
+  'reader.toc.title': '目次',
+  'reader.toc.closeAriaLabel': '目次を閉じる',
+  'reader.toc.empty': 'この EPUB には目次がありません。',
+
+  // Reader search panel
+  'reader.search.title': 'この本を検索',
+  'reader.search.closeAriaLabel': '書籍検索を閉じる',
+  'reader.search.placeholder': '語句を検索',
+  'reader.search.searching': '検索中…',
+  'reader.search.submit': '検索',
+  'reader.search.noMatches': '一致する結果が見つかりません。',
+  'reader.search.matchesOne': '{count} 件の一致を表示しています。',
+  'reader.search.matchesOther': '{count} 件の一致を表示しています。',
+  'reader.search.resultsAriaLabel': '検索結果',
+  'reader.search.stillOpening': 'リーダーをまだ開いています。',
+  'reader.search.failed': '検索を完了できませんでした。',
+  'reader.search.resultUnavailable': 'この検索結果は現在の EPUB では利用できません。',
+
+  // Reader bookmarks & history panel
+  'reader.bookmarks.title': 'しおりと履歴',
+  'reader.bookmarks.closeAriaLabel': 'しおりと履歴を閉じる',
+  'reader.bookmarks.description':
+    'EPUB の位置情報とともにこの端末に保存されます。Kavita には送信されません。',
+  'reader.bookmarks.addCurrent': 'このページにしおりを追加',
+  'reader.bookmarks.removeCurrent': 'このページのしおりを削除',
+  'reader.bookmarks.listTitle': 'しおり',
+  'reader.bookmarks.empty': 'しおりはまだありません。',
+  'reader.bookmarks.nameAriaLabel': 'しおり名',
+  'reader.bookmarks.renameAriaLabel': '{label} の名前を変更',
+  'reader.bookmarks.deleteAriaLabel': '{label} を削除',
+  'reader.bookmarks.limitReached':
+    '1 冊につき最大 {max} 件のしおりを保存できます。追加するには既存のしおりを削除してください。',
+  'reader.bookmarks.recentTitle': '最近の履歴',
+  'reader.bookmarks.recentEmpty': '最近のページ移動がここに表示されます。',
+
+  // Reader highlights & notes panel
+  'reader.annotations.title': 'ハイライトとメモ',
+  'reader.annotations.closeAriaLabel': 'ハイライトとメモを閉じる',
+  'reader.annotations.description':
+    'この端末に保存されます。このページの箇所を選ぶか本文を選択して、ハイライトと任意のメモを追加できます。',
+  'reader.annotations.noteOptional': 'メモ（任意）',
+  'reader.annotations.note': 'メモ',
+  'reader.annotations.saveHighlight': 'ハイライトを保存',
+  'reader.annotations.passageOnPage': 'このページの箇所',
+  'reader.annotations.passageOption': '箇所 {index}: {preview}',
+  'reader.annotations.savedTitle': '保存済みのハイライト',
+  'reader.annotations.exportMarkdown': 'Markdown を書き出す',
+  'reader.annotations.copyMarkdown': 'Markdown をコピー',
+  'reader.annotations.exportedMarkdown': '書き出された Markdown',
+  'reader.annotations.empty': 'ハイライトはまだありません。',
+  'reader.annotations.editNote': 'メモを編集',
+  'reader.annotations.editNoteAriaLabel': '「{excerpt}」のメモを編集',
+  'reader.annotations.deleteHighlightAriaLabel': 'ハイライト「{excerpt}」を削除',
+  'reader.annotations.highlightSaved': 'ハイライトを保存しました。',
+  'reader.annotations.highlightAndNoteSaved': 'ハイライトとメモを保存しました。',
+  'reader.annotations.limitReached':
+    '1 冊につき最大 {max} 件のハイライトを保存できます。追加するには既存のハイライトを削除してください。',
+  'reader.annotations.selectionCopied': '選択テキストをコピーしました。',
+  'reader.annotations.selectionCopyFailed': '選択テキストをコピーできませんでした。',
+  'reader.annotations.markdownCopied': 'Markdown をコピーしました。',
+  'reader.annotations.savedToDocuments': 'ドキュメントに {filename} として保存しました。',
+  'reader.annotations.copyFallback': '下の欄から Markdown をコピーしてください。',
+
+  // Reader sync & errors
+  'reader.sync.confirmTitle': 'Kavita の最新位置へ移動しますか？',
+  'reader.sync.confirmDescription':
+    'Kavita に別の読書位置が保存されています。リーダーをそこへ移動しますか？',
+  'reader.sync.stayHere': 'ここにとどまる',
+  'reader.sync.goToLatest': '最新位置へ移動',
+  'reader.sync.synced': '読書進捗を同期しました。',
+  'reader.sync.failed': '読書進捗を同期できませんでした。',
+  'reader.sync.latestOpenFailed': 'Kavita の最新読書位置を開けませんでした。',
+  'reader.error.unableToOpen': '書籍を開けません',
+  'reader.error.readerProblem': 'リーダーのエラー',
+  'reader.error.epubOpenFailed':
+    'この EPUB を開けませんでした。ダウンロードが不完全か、ファイルが破損している可能性があります。',
+  'reader.error.epubRetryFailed': '再ダウンロード後も EPUB を開けませんでした。',
+  'reader.error.retryingDownload': 'ダウンロード再試行中…',
+  'reader.error.retryDownload': 'ダウンロードを再試行',
+  'reader.error.savedLocationUnavailable':
+    'この保存位置は現在の EPUB では利用できなくなっています。',
+  'reader.error.linkLocationUnavailable':
+    'リンク前の位置は現在の EPUB では利用できなくなっています。',
+  'reader.error.pageDisplayFailed':
+    'このページを表示できませんでした。書籍を開き直してみてください。',
+
+  // Book accessibility labels
+  'bookLabels.byAuthor': '著者 {author}',
+  'bookLabels.removedFromServer': 'サーバーから削除済み',
+  'bookLabels.downloadProgressFor': '{title} のダウンロード進捗',
+  'bookLabels.downloadInProgress': 'ダウンロード中',
+  'bookLabels.percentDownloaded': '{percent}% ダウンロード済み',
+  'bookLabels.openBook': '{title} を開く',
+  'bookLabels.downloadedForOffline': 'オフライン読書用にダウンロード済み',
+  'bookLabels.percentComplete': '{percent}% 完了',
+  'bookLabels.bookActionsFor': '{title} の書籍操作',
+};
