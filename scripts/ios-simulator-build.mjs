@@ -39,6 +39,8 @@ export function buildXcodeSimulatorArgs({
     derivedDataPath,
     '-clonedSourcePackagesDirPath',
     spmCachePath,
+    '-onlyUsePackageVersionsFromResolvedFile',
+    '-disableAutomaticPackageResolution',
     'CODE_SIGNING_ALLOWED=NO',
     ...(clean ? ['clean', 'build'] : ['build']),
   ];
