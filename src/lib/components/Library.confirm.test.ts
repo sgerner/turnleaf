@@ -234,7 +234,11 @@ describe('Library destructive action confirmations', () => {
     await flushUi();
 
     const dialog = host.querySelector<HTMLElement>('[role="alertdialog"]');
+    const bookActionsDialog = host.querySelector<HTMLElement>(
+      '[aria-labelledby="book-actions-title"]',
+    )!;
     expect(dialog).not.toBeNull();
+    expect(bookActionsDialog.parentElement?.inert).toBe(true);
     expect(dialog?.closest('[inert]')).toBeNull();
     expect(dialog?.textContent).toContain('Mark “The Left Hand of Darkness” as read?');
     expect(dialog?.textContent).toContain('40% complete');
@@ -251,6 +255,7 @@ describe('Library destructive action confirmations', () => {
     await flushUi();
     expect(host.querySelector('[role="alertdialog"]')).toBeNull();
     expect(host.querySelector('#book-actions-title')).not.toBeNull();
+    expect(bookActionsDialog.parentElement?.inert).toBe(false);
     expect(document.activeElement).toBe(markReadButton);
     expect(onOverlayActiveChange).not.toHaveBeenCalledWith(false);
 
