@@ -494,7 +494,7 @@ export async function cacheCover(
   seriesId: number,
   signal?: AbortSignal,
   cacheNamespace = 'default',
-  allowDownload = true,
+  allowDownload: boolean | (() => boolean | Promise<boolean>) = true,
   serverOrigin?: string,
 ): Promise<string> {
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -507,13 +507,24 @@ export async function cacheCover(
   const directory = `covers/${namespace}`;
   const path = `${directory}/${seriesId}.img`;
   const valid = await statDataPath(path).catch(() => null);
+  let resolvedCanDownload: boolean | undefined;
+  const resolveCanDownload = async (): Promise<boolean> => {
+    if (resolvedCanDownload === undefined) {
+      resolvedCanDownload =
+        typeof allowDownload === 'function' ? await allowDownload() : allowDownload;
+    }
+    return resolvedCanDownload;
+  };
   let cacheValid = false;
   if (valid?.type === 'file' && valid.size > 0) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     try {
       cacheValid = await hasValidCoverHeader(path, valid.size);
     } catch (error) {
-      if (!allowDownload) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      const canDownload = await resolveCanDownload();
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (!canDownload) {
         if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') {
           throw new Error('Offline', { cause: error });
         }
@@ -527,7 +538,9 @@ export async function cacheCover(
   }
   if (!cacheValid) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    if (!allowDownload) throw new Error('Offline');
+    const canDownload = await resolveCanDownload();
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (!canDownload) throw new Error('Offline');
     await stagePartialFile({
       directory,
       finalPath: path,
