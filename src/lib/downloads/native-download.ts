@@ -263,7 +263,7 @@ export async function downloadEpub(
       }
     }
     const stat = await Filesystem.stat({ path: temporaryPath, directory: Directory.Data });
-    if (stat.type !== 'file') throw new EpubValidationError('Kavita did not return an EPUB file.');
+    if (stat.type !== 'file') throw new EpubValidationError('epub.error.notEpubFile');
     const readRange = (offset: number, length: number) =>
       readNativeRange(temporaryPath, offset, length);
     const repaired = await validateEpubArchive(stat.size, readRange, true);

@@ -1,15 +1,22 @@
+import { translate, type MessageDescriptor, type MessageKey } from '../i18n/index.svelte';
+
 export const MAX_REDIRECTS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const SENSITIVE_AUTH_QUERY =
   /^(?:api[_-]?key|x-api-key|authorization|auth|(?:access|refresh)[_-]?token|token|password|secret)$/i;
 
 export class KavitaError extends Error {
+  readonly descriptor: MessageDescriptor;
+
   constructor(
-    message: string,
+    descriptor: MessageDescriptor | MessageKey,
     readonly kind: 'network' | 'authentication' | 'server' | 'invalid-response',
     readonly status?: number | undefined,
   ) {
-    super(message);
+    const resolved = typeof descriptor === 'string' ? { key: descriptor } : descriptor;
+    super(translate('en', resolved.key, resolved.params));
+    this.name = 'KavitaError';
+    this.descriptor = resolved;
   }
 }
 
@@ -63,13 +70,13 @@ export function assertSafeTransferTarget(
     parsed.password ||
     hasSensitiveAuthQuery(parsed)
   ) {
-    const message =
+    const key: MessageKey =
       expected?.protocol === 'https:' && parsed.protocol === 'http:'
-        ? 'Kavita redirected from HTTPS to insecure HTTP. Check the server’s proxy configuration.'
+        ? 'kavita.error.redirectHttpsToHttp'
         : expected?.protocol === 'http:' && parsed.protocol === 'https:'
-          ? 'Kavita redirected from HTTP to HTTPS. Update the saved address to its final HTTPS address.'
-          : 'Kavita redirected to a different server. Update the saved address to its final address.';
-    throw new KavitaError(message, 'server');
+          ? 'kavita.error.redirectHttpToHttps'
+          : 'kavita.error.redirectDifferentServer';
+    throw new KavitaError(key, 'server');
   }
 
   return {
@@ -88,28 +95,21 @@ export function redirectTarget(
   opaqueRedirect = false,
 ): string | null {
   if (opaqueRedirect) {
-    throw new KavitaError(
-      'Kavita redirected, but the browser could not safely verify the destination. Update the saved address to Kavita’s final address.',
-      'server',
-    );
+    throw new KavitaError('kavita.error.redirectOpaque', 'server');
   }
   if (status >= 300 && status < 400 && !REDIRECT_STATUSES.has(status)) {
-    throw new KavitaError(
-      'Kavita returned a redirect type Turnleaf cannot follow. Update the saved address to the final API address.',
-      'server',
-      status,
-    );
+    throw new KavitaError('kavita.error.redirectUnsupportedStatus', 'server', status);
   }
   if (!REDIRECT_STATUSES.has(status)) return null;
   if (!location) {
-    throw new KavitaError('Kavita redirected without a destination address.', 'server', status);
+    throw new KavitaError('kavita.error.redirectMissingLocation', 'server', status);
   }
 
   let destination: URL;
   try {
     destination = new URL(location, currentUrl);
   } catch {
-    throw new KavitaError('Kavita returned an invalid redirect address.', 'server', status);
+    throw new KavitaError('kavita.error.redirectInvalidLocation', 'server', status);
   }
 
   let current: URL | null;
@@ -127,21 +127,17 @@ export function redirectTarget(
     destination.password ||
     hasSensitiveAuthQuery(destination)
   ) {
-    const message =
+    const key: MessageKey =
       current?.protocol === 'http:' && destination.protocol === 'https:'
-        ? 'Kavita redirected from HTTP to HTTPS. Update the saved address to its final HTTPS address.'
+        ? 'kavita.error.redirectHttpToHttps'
         : current?.protocol === 'https:' && destination.protocol === 'http:'
-          ? 'Kavita redirected from HTTPS to insecure HTTP. Check the server’s proxy configuration.'
-          : 'Kavita redirected to a different server. Update the saved address to its final address.';
-    throw new KavitaError(message, 'server', status);
+          ? 'kavita.error.redirectHttpsToHttp'
+          : 'kavita.error.redirectDifferentServer';
+    throw new KavitaError(key, 'server', status);
   }
 
   if (!['GET', 'HEAD'].includes(method.toUpperCase()) && [301, 302, 303].includes(status)) {
-    throw new KavitaError(
-      'Kavita redirected a POST request with a status that changes its method. Update the saved address to the final API address.',
-      'server',
-      status,
-    );
+    throw new KavitaError('kavita.error.redirectPostMethodChanged', 'server', status);
   }
 
   return destination.toString();
@@ -149,11 +145,7 @@ export function redirectTarget(
 
 export function assertRedirectLimit(count: number, status: number): void {
   if (count > MAX_REDIRECTS) {
-    throw new KavitaError(
-      'Kavita redirected too many times. Check the saved server address.',
-      'server',
-      status,
-    );
+    throw new KavitaError('kavita.error.redirectTooMany', 'server', status);
   }
 }
 
@@ -197,11 +189,7 @@ export function advanceRedirect(
   if (!nextUrl) return null;
   assertRedirectLimit(++state.redirectCount, status);
   if (state.visited.has(nextUrl)) {
-    throw new KavitaError(
-      'Kavita redirected in a loop. Check the saved server address.',
-      'server',
-      status,
-    );
+    throw new KavitaError('kavita.error.redirectLoop', 'server', status);
   }
   state.visited.add(nextUrl);
   state.currentUrl = nextUrl;

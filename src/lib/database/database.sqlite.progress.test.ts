@@ -852,4 +852,102 @@ describe('native progress transactions against SQLite', () => {
       pendingSync: true,
     });
   });
+
+  it('migrates version-7 sync_queue to version 8, falls back safely on legacy last_error rows, and persists structured descriptors across reopen', async () => {
+    const updatedAt = '2026-01-01T00:00:00.000Z';
+    native.database = new DatabaseSync(native.databasePath);
+    native.database.exec(`
+      CREATE TABLE books (
+        id TEXT PRIMARY KEY NOT NULL,
+        server_id TEXT NOT NULL,
+        library_id INTEGER NOT NULL DEFAULT 0,
+        series_id INTEGER NOT NULL DEFAULT 0,
+        volume_id INTEGER NOT NULL DEFAULT 0,
+        chapter_id INTEGER NOT NULL DEFAULT 0,
+        pages_read INTEGER NOT NULL DEFAULT 0,
+        last_read_at TEXT,
+        remote_available INTEGER NOT NULL DEFAULT 1
+      );
+      CREATE TABLE reading_state (
+        book_id TEXT PRIMARY KEY NOT NULL,
+        cfi TEXT NOT NULL,
+        kavita_xpath TEXT,
+        percentage REAL NOT NULL,
+        local_updated_at TEXT NOT NULL,
+        synced_local_updated_at TEXT,
+        server_page_num INTEGER,
+        server_xpath TEXT,
+        server_updated_at TEXT,
+        pending_sync INTEGER NOT NULL DEFAULT 0,
+        sync_revision INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE sync_queue (
+        book_id TEXT PRIMARY KEY NOT NULL,
+        payload_json TEXT NOT NULL,
+        attempt_count INTEGER NOT NULL DEFAULT 0,
+        last_attempt_at TEXT,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT INTO books(id,server_id,library_id,series_id,volume_id,chapter_id,pages_read,last_read_at)
+        VALUES ('server:1:10','server',1,1,10,10,25,'${updatedAt}');
+      INSERT INTO reading_state(
+        book_id,cfi,kavita_xpath,percentage,local_updated_at,pending_sync,sync_revision
+      ) VALUES ('server:1:10','legacy-cfi','/legacy',0.25,'${updatedAt}',1,3);
+      INSERT INTO sync_queue(
+        book_id,payload_json,attempt_count,last_error,created_at,updated_at,revision
+      ) VALUES ('server:1:10','{"pageNum":25}',2,'Pre-upgrade English error','${updatedAt}','${updatedAt}',3);
+      PRAGMA user_version = 7;
+    `);
+
+    const database = await importDatabase();
+    // Pre-upgrade v7 row with only last_error resolves to syncFailedFallback descriptor
+    expect(await database.getSyncStatus(server.id)).toEqual({
+      pendingCount: 1,
+      failedCount: 1,
+      lastError: 'Pre-upgrade English error',
+      lastErrorDescriptor: { key: 'kavita.error.syncFailedFallback' },
+      lastUpdatedAt: updatedAt,
+    });
+    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
+
+    // Persist structured descriptor via markSyncFailure and verify across SQLite reopen
+    await database.markSyncFailure(book.id, 'Kavita returned an error (502).', 3, updatedAt, {
+      key: 'kavita.error.httpStatus',
+      params: { status: 502 },
+    });
+
+    const reopened = await reopenDatabase(database);
+    expect(await reopened.getSyncStatus(server.id)).toMatchObject({
+      pendingCount: 1,
+      failedCount: 1,
+      lastError: 'Kavita returned an error (502).',
+      lastErrorDescriptor: {
+        key: 'kavita.error.httpStatus',
+        params: { status: 502 },
+      },
+    });
+
+    // Saving newer local progress clears last_error, last_error_key, and last_error_params
+    await reopened.saveLocalProgress(book, 'fresh-cfi', '/fresh', 0.6);
+    expect(await reopened.getSyncStatus(server.id)).toMatchObject({
+      pendingCount: 1,
+      failedCount: 0,
+      lastError: null,
+      lastErrorDescriptor: null,
+    });
+    expect(
+      native.database
+        ?.prepare(
+          'SELECT last_error, last_error_key, last_error_params FROM sync_queue WHERE book_id=?',
+        )
+        .get(book.id),
+    ).toEqual({
+      last_error: null,
+      last_error_key: null,
+      last_error_params: null,
+    });
+  });
 });

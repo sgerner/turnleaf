@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { saveLocalProgress } from '../database/database';
+import { getSyncStatus, saveLocalProgress } from '../database/database';
+import { KavitaError } from '../kavita/redirects';
 import { flushProgress } from './sync';
 
 const STORAGE_KEY = 'turnleaf_browser_database_v1';
@@ -226,4 +227,55 @@ it('allows a manual retry after an authorization failure', async () => {
   await expect(flushProgress(client, 'server')).resolves.toBeUndefined();
 
   expect(saveProgress).toHaveBeenCalledTimes(2);
+});
+
+it('persists structured KavitaError descriptors in browser syncQueue and falls back safely for legacy lastError rows', async () => {
+  localStorage.setItem(
+    STORAGE_KEY,
+    JSON.stringify(pendingState('2026-09-07T00:00:00.000Z', '{"pageNum":1}')),
+  );
+  const saveProgress = vi
+    .fn()
+    .mockRejectedValueOnce(
+      new KavitaError({ key: 'kavita.error.httpStatus', params: { status: 503 } }, 'server', 503),
+    );
+
+  await expect(flushProgress({ saveProgress } as never, 'server')).rejects.toThrow(
+    '1 reading progress item failed',
+  );
+
+  const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as {
+    syncQueue: Record<
+      string,
+      { lastError: string | null; lastErrorKey?: string | null; lastErrorParams?: string | null }
+    >;
+  };
+  expect(raw.syncQueue['book-1']).toMatchObject({
+    lastError: 'Kavita returned an error (503).',
+    lastErrorKey: 'kavita.error.httpStatus',
+    lastErrorParams: JSON.stringify({ status: 503 }),
+  });
+
+  expect(await getSyncStatus('server')).toMatchObject({
+    pendingCount: 1,
+    failedCount: 1,
+    lastError: 'Kavita returned an error (503).',
+    lastErrorDescriptor: {
+      key: 'kavita.error.httpStatus',
+      params: { status: 503 },
+    },
+  });
+
+  // Simulate a pre-upgrade row that only has raw English lastError without lastErrorKey
+  delete raw.syncQueue['book-1']!.lastErrorKey;
+  delete raw.syncQueue['book-1']!.lastErrorParams;
+  raw.syncQueue['book-1']!.lastError = 'Legacy raw English error';
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(raw));
+
+  expect(await getSyncStatus('server')).toMatchObject({
+    pendingCount: 1,
+    failedCount: 1,
+    lastError: 'Legacy raw English error',
+    lastErrorDescriptor: { key: 'kavita.error.syncFailedFallback' },
+  });
 });

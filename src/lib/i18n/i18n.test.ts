@@ -10,15 +10,21 @@ import { ja } from './ja';
 import { pt } from './pt';
 import { zhHans } from './zh-Hans';
 import {
+  formatLocalizedDateTime,
   formatMessage,
   getLocalePreference,
   getResolvedLocale,
+  hasMessageDescriptor,
   initLocale,
+  isMessageKey,
+  LocalizedUiError,
   normalizeLocalePreference,
   resolveSystemLocale,
   setLocalePreference,
+  SUPPORTED_LOCALES,
   t,
   translate,
+  translateDescriptor,
 } from './index.svelte';
 
 function extractPlaceholders(value: string): string[] {
@@ -30,6 +36,74 @@ afterEach(() => {
 });
 
 describe('i18n locale resolution and fallback', () => {
+  it('reacts to window languagechange events when preference is system without overriding explicit locales', () => {
+    const originalLanguages = navigator.languages;
+    try {
+      Object.defineProperty(navigator, 'languages', {
+        configurable: true,
+        value: ['en-US'],
+      });
+      window.dispatchEvent(new Event('languagechange'));
+      initLocale('system');
+      expect(getResolvedLocale()).toBe('en');
+      expect(document.documentElement.lang).toBe('en');
+
+      Object.defineProperty(navigator, 'languages', {
+        configurable: true,
+        value: ['es-MX', 'en-US'],
+      });
+      window.dispatchEvent(new Event('languagechange'));
+      expect(getResolvedLocale()).toBe('es');
+      expect(document.documentElement.lang).toBe('es');
+      expect(t('settings.title')).toBe(es['settings.title']);
+
+      // Explicit locale preference ignores system languagechange until switched back to system
+      setLocalePreference('fr');
+      Object.defineProperty(navigator, 'languages', {
+        configurable: true,
+        value: ['ja-JP'],
+      });
+      window.dispatchEvent(new Event('languagechange'));
+      expect(getResolvedLocale()).toBe('fr');
+      expect(document.documentElement.lang).toBe('fr');
+
+      setLocalePreference('system');
+      expect(getResolvedLocale()).toBe('ja');
+      expect(document.documentElement.lang).toBe('ja');
+      expect(t('settings.title')).toBe(ja['settings.title']);
+    } finally {
+      Object.defineProperty(navigator, 'languages', {
+        configurable: true,
+        value: originalLanguages,
+      });
+      window.dispatchEvent(new Event('languagechange'));
+    }
+  });
+
+  it('preserves English Error.message on LocalizedUiError while translating descriptors dynamically', () => {
+    setLocalePreference('de');
+    const error = new LocalizedUiError('kavita.error.httpStatus', {
+      status: 503,
+    });
+    expect(error.message).toBe('Kavita returned an error (503).');
+    expect(hasMessageDescriptor(error)).toBe(true);
+    expect(isMessageKey('kavita.error.httpStatus')).toBe(true);
+    expect(isMessageKey('nonexistent.key')).toBe(false);
+    expect(translateDescriptor(error.descriptor)).toBe(
+      translate('de', 'kavita.error.httpStatus', {
+        status: 503,
+      }),
+    );
+  });
+
+  it('formats ISO timestamps in the resolved locale across all eight supported locales', () => {
+    const iso = '2026-09-08T14:30:00.000Z';
+    for (const option of SUPPORTED_LOCALES) {
+      setLocalePreference(option.code);
+      expect(formatLocalizedDateTime(iso)).toBe(new Date(iso).toLocaleString(option.code));
+    }
+    expect(formatLocalizedDateTime('not-a-valid-date')).toBe('not-a-valid-date');
+  });
   it('resolves supported language tags and falls back to en otherwise', () => {
     expect(resolveSystemLocale(['zh-CN'])).toBe('zh-Hans');
     expect(resolveSystemLocale(['zh_CN'])).toBe('zh-Hans');

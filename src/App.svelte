@@ -20,6 +20,8 @@
     LOCALE_PREFERENCE_KEY,
     syncDocumentLang,
     t,
+    translateDescriptor,
+    type MessageDescriptor,
   } from './lib/i18n/index.svelte';
   import { getApiKey } from './lib/native/credentials';
   import {
@@ -64,7 +66,7 @@
 
   let server = $state<ServerConfig | null>(null);
   let booting = $state(Capacitor.isNativePlatform());
-  let startupError = $state('');
+  let startupError = $state<MessageDescriptor | null>(null);
   let repairing = $state(false);
   let changingServerAddress = $state(false);
   let apiKey = $state<string | null>(null);
@@ -76,7 +78,7 @@
 
   async function loadLocalData(): Promise<void> {
     booting = true;
-    startupError = '';
+    startupError = null;
     server = null;
     apiKey = null;
     readerOpen = false;
@@ -109,7 +111,7 @@
             endpoint: 'local/credentials',
             detail: 'credential-read-failed',
           });
-          startupError = t('app.error.credentialReadFailed');
+          startupError = { key: 'app.error.credentialReadFailed' };
         }
       }
     } catch {
@@ -118,7 +120,7 @@
         endpoint: 'local/database',
         detail: 'database-open-failed',
       });
-      startupError = t('app.error.databaseOpenFailed');
+      startupError = { key: 'app.error.databaseOpenFailed' };
     } finally {
       booting = false;
     }
@@ -141,7 +143,7 @@
         endpoint: 'local/database',
         detail: 'database-reset-failed',
       });
-      startupError = t('app.error.databaseResetFailed');
+      startupError = { key: 'app.error.databaseResetFailed' };
       return;
     } finally {
       repairing = false;
@@ -255,7 +257,7 @@
       />
     {:else if startupError}
       <div class="alert preset-tonal-error mx-auto mt-6 max-w-lg flex flex-col gap-3" role="alert">
-        <p>{startupError}</p>
+        <p>{translateDescriptor(startupError)}</p>
         <div class="flex flex-wrap gap-2">
           <button
             class="btn btn-sm preset-filled-error-500 !text-sm"
@@ -269,7 +271,7 @@
             <button
               class="btn btn-sm preset-tonal-surface !text-sm"
               type="button"
-              onclick={() => (startupError = '')}
+              onclick={() => (startupError = null)}
             >
               {t('app.enterAuthKey')}
             </button>

@@ -7,6 +7,7 @@ import {
   type SQLiteDBConnection,
 } from '@capacitor-community/sqlite';
 import { toKavitaPageNumber } from '../sync/conflict';
+import { isMessageKey, type MessageDescriptor, type MessageParams } from '../i18n/index.svelte';
 import type { KavitaProgress } from '../kavita/types';
 import { clearBootThemeCache, mirrorBootThemePreferences } from '../themes/themes';
 import { migrations } from './schema';
@@ -73,6 +74,8 @@ interface BrowserSyncQueueRow {
   attemptCount: number;
   lastAttemptAt: string | null;
   lastError: string | null;
+  lastErrorKey?: string | null;
+  lastErrorParams?: string | null;
   createdAt: string;
   updatedAt: string;
   revision: number;
@@ -176,6 +179,8 @@ function readBrowserState(): BrowserDatabaseState {
           {
             ...row,
             serverId: row.serverId ?? booksById.get(bookId)?.serverId ?? '',
+            lastErrorKey: typeof row.lastErrorKey === 'string' ? row.lastErrorKey : null,
+            lastErrorParams: typeof row.lastErrorParams === 'string' ? row.lastErrorParams : null,
             revision: Number(row.revision ?? 0),
           },
         ]),
@@ -632,7 +637,7 @@ const syncQueueUpsertStatement = `INSERT INTO sync_queue
   (book_id,payload_json,created_at,updated_at,revision)
   VALUES (?,?,?,?,COALESCE((SELECT sync_revision FROM reading_state WHERE book_id=?),1))
   ON CONFLICT(book_id) DO UPDATE SET payload_json=excluded.payload_json,
-  attempt_count=0,last_attempt_at=NULL,last_error=NULL,
+  attempt_count=0,last_attempt_at=NULL,last_error=NULL,last_error_key=NULL,last_error_params=NULL,
   updated_at=excluded.updated_at,revision=excluded.revision`;
 
 function createReadingStateTask(
@@ -730,6 +735,8 @@ export async function saveLocalProgress(
         attemptCount: 0,
         lastAttemptAt: null,
         lastError: null,
+        lastErrorKey: null,
+        lastErrorParams: null,
         createdAt: state.syncQueue[book.id]?.createdAt ?? now,
         updatedAt: now,
         revision: syncRevision,
@@ -792,6 +799,8 @@ export async function markBookCompleted(book: BookRecord): Promise<void> {
         attemptCount: 0,
         lastAttemptAt: null,
         lastError: null,
+        lastErrorKey: null,
+        lastErrorParams: null,
         createdAt: state.syncQueue[book.id]?.createdAt ?? now,
         updatedAt: now,
         revision: syncRevision,
@@ -859,7 +868,59 @@ export interface SyncStatus {
   pendingCount: number;
   failedCount: number;
   lastError: string | null;
+  lastErrorDescriptor: MessageDescriptor | null;
   lastUpdatedAt: string | null;
+}
+
+function serializeErrorParams(params: MessageParams | undefined): string | null {
+  if (!params) return null;
+  const sanitized: Record<string, string | number> = {};
+  for (const [key, value] of Object.entries(params)) {
+    if (!/^\w+$/.test(key)) continue;
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      sanitized[key] = value;
+    } else if (typeof value === 'string') {
+      sanitized[key] = value.slice(0, 160);
+    }
+  }
+  if (Object.keys(sanitized).length === 0) return null;
+  const serialized = JSON.stringify(sanitized);
+  return serialized.length <= 1_000 ? serialized : null;
+}
+
+function parseErrorParams(raw: string | null | undefined): MessageParams | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+    const params: MessageParams = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!/^\w+$/.test(key)) continue;
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        params[key] = value;
+      } else if (typeof value === 'string') {
+        params[key] = value.slice(0, 160);
+      }
+    }
+    return Object.keys(params).length > 0 ? params : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseErrorDescriptor(
+  lastError: string | null,
+  lastErrorKey: string | null | undefined,
+  lastErrorParams: string | null | undefined,
+): MessageDescriptor | null {
+  if (lastErrorKey && isMessageKey(lastErrorKey)) {
+    const params = parseErrorParams(lastErrorParams);
+    return params ? { key: lastErrorKey, params } : { key: lastErrorKey };
+  }
+  if (lastError) {
+    return { key: 'kavita.error.syncFailedFallback' };
+  }
+  return null;
 }
 
 export async function getPendingSync(serverId: string): Promise<PendingSyncItem[]> {
@@ -900,13 +961,27 @@ export async function getPendingSync(serverId: string): Promise<PendingSyncItem[
 }
 
 function summarizeSyncRows(
-  rows: ReadonlyArray<{ updatedAt: string | null; lastError: string | null }>,
+  rows: ReadonlyArray<{
+    updatedAt: string | null;
+    lastError: string | null;
+    lastErrorKey?: string | null;
+    lastErrorParams?: string | null;
+  }>,
 ): SyncStatus {
-  const firstFailed = rows.find((row) => Boolean(row.lastError));
+  const isFailed = (row: { lastError: string | null; lastErrorKey?: string | null }): boolean =>
+    Boolean(row.lastError || (row.lastErrorKey && isMessageKey(row.lastErrorKey)));
+  const firstFailed = rows.find(isFailed);
   return {
     pendingCount: rows.length,
-    failedCount: rows.filter((row) => Boolean(row.lastError)).length,
+    failedCount: rows.filter(isFailed).length,
     lastError: firstFailed?.lastError ?? null,
+    lastErrorDescriptor: firstFailed
+      ? parseErrorDescriptor(
+          firstFailed.lastError,
+          firstFailed.lastErrorKey,
+          firstFailed.lastErrorParams,
+        )
+      : null,
     lastUpdatedAt: rows[0]?.updatedAt ?? null,
   };
 }
@@ -920,13 +995,15 @@ export async function getSyncStatus(serverId: string): Promise<SyncStatus> {
         .map(({ row }) => ({
           updatedAt: row.updatedAt,
           lastError: row.lastError || null,
+          lastErrorKey: row.lastErrorKey || null,
+          lastErrorParams: row.lastErrorParams || null,
         })),
     );
   }
   const db = await openDatabase();
   const result = await executeNativeQuery(
     db,
-    `SELECT sync_queue.updated_at,sync_queue.last_error
+    `SELECT sync_queue.updated_at,sync_queue.last_error,sync_queue.last_error_key,sync_queue.last_error_params
     FROM sync_queue CROSS JOIN books ON books.id=sync_queue.book_id
     WHERE books.server_id=? AND books.remote_available=1 ORDER BY sync_queue.updated_at DESC`,
     [serverId],
@@ -935,6 +1012,8 @@ export async function getSyncStatus(serverId: string): Promise<SyncStatus> {
     (result.values ?? []).map((row) => ({
       updatedAt: row.updated_at ? String(row.updated_at) : null,
       lastError: row.last_error ? String(row.last_error) : null,
+      lastErrorKey: row.last_error_key ? String(row.last_error_key) : null,
+      lastErrorParams: row.last_error_params ? String(row.last_error_params) : null,
     })),
   );
 }
@@ -1195,7 +1274,10 @@ export async function markSyncFailure(
   error: string,
   expectedRevision: number,
   expectedUpdatedAt: string,
+  descriptor?: MessageDescriptor | null,
 ): Promise<void> {
+  const validKey = descriptor && isMessageKey(descriptor.key) ? descriptor.key : null;
+  const serializedParams = validKey ? serializeErrorParams(descriptor?.params) : null;
   if (!Capacitor.isNativePlatform()) {
     updateBrowserState((state) => {
       const row = state.syncQueue[bookId];
@@ -1203,15 +1285,26 @@ export async function markSyncFailure(
       row.attemptCount += 1;
       row.lastAttemptAt = new Date().toISOString();
       row.lastError = error.slice(0, 240);
+      row.lastErrorKey = validKey;
+      row.lastErrorParams = serializedParams;
     });
     return;
   }
   const db = await openDatabase();
   await executeNativeRun(
     db,
-    `UPDATE sync_queue SET attempt_count=attempt_count+1,last_attempt_at=?,last_error=?
+    `UPDATE sync_queue SET attempt_count=attempt_count+1,last_attempt_at=?,last_error=?,
+      last_error_key=?,last_error_params=?
     WHERE book_id=? AND updated_at=? AND revision=?`,
-    [new Date().toISOString(), error.slice(0, 240), bookId, expectedUpdatedAt, expectedRevision],
+    [
+      new Date().toISOString(),
+      error.slice(0, 240),
+      validKey,
+      serializedParams,
+      bookId,
+      expectedUpdatedAt,
+      expectedRevision,
+    ],
   );
 }
 

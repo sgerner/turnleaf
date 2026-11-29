@@ -494,6 +494,90 @@ export const en = {
   'bookLabels.downloadedForOffline': 'downloaded for offline reading',
   'bookLabels.percentComplete': '{percent}% complete',
   'bookLabels.bookActionsFor': 'Book actions for {title}',
+
+  // Server URL validation errors
+  'url.error.empty': 'Enter your Kavita server address.',
+  'url.error.invalid': 'Enter a valid server address, such as https://books.example.com.',
+  'url.error.protocol': 'The server address must use HTTPS or HTTP.',
+  'url.error.unsafeParts': 'Remove credentials, query parameters, and fragments from the address.',
+
+  // Kavita transport, redirect & payload errors
+  'kavita.error.redirectHttpsToHttp':
+    'Kavita redirected from HTTPS to insecure HTTP. Check the server’s proxy configuration.',
+  'kavita.error.redirectHttpToHttps':
+    'Kavita redirected from HTTP to HTTPS. Update the saved address to its final HTTPS address.',
+  'kavita.error.redirectDifferentServer':
+    'Kavita redirected to a different server. Update the saved address to its final address.',
+  'kavita.error.redirectOpaque':
+    'Kavita redirected, but the browser could not safely verify the destination. Update the saved address to Kavita’s final address.',
+  'kavita.error.redirectUnsupportedStatus':
+    'Kavita returned a redirect type Turnleaf cannot follow. Update the saved address to the final API address.',
+  'kavita.error.redirectMissingLocation': 'Kavita redirected without a destination address.',
+  'kavita.error.redirectInvalidLocation': 'Kavita returned an invalid redirect address.',
+  'kavita.error.redirectPostMethodChanged':
+    'Kavita redirected a POST request with a status that changes its method. Update the saved address to the final API address.',
+  'kavita.error.redirectTooMany':
+    'Kavita redirected too many times. Check the saved server address.',
+  'kavita.error.redirectLoop': 'Kavita redirected in a loop. Check the saved server address.',
+  'kavita.error.unreadableResponse':
+    'Kavita response at {endpoint} could not be read: {path}: expected {expected}, received {actualType}.',
+  'kavita.error.unreadableResponseWithContext':
+    'Kavita response at {endpoint} ({context}) could not be read: {path}: expected {expected}, received {actualType}.',
+  'kavita.error.oversizedSeriesPage': 'Kavita returned an oversized series page.',
+  'kavita.error.repeatedSeriesPage': 'Kavita returned a repeated series page.',
+  'kavita.error.tooManySeries': 'Kavita returned too many series.',
+  'kavita.error.tooManySeriesPages': 'Kavita returned too many series pages.',
+  'kavita.error.invalidProgressResponse': 'Kavita returned an invalid reading progress response.',
+  'kavita.error.timeout': 'Kavita did not respond in time.',
+  'kavita.error.unreachable': 'Kavita could not be reached. Check the address and network.',
+  'kavita.error.offline': 'Kavita could not be reached while offline.',
+  'kavita.error.malformedJson': 'Kavita returned malformed JSON at {endpoint}.',
+  'kavita.error.authRejected': 'Kavita rejected this auth key.',
+  'kavita.error.httpStatus': 'Kavita returned an error ({status}).',
+  'kavita.error.syncFailedFallback': 'Reading progress could not be synced with Kavita.',
+
+  // EPUB archive validation errors
+  'epub.error.invalidFilenameEncoding': 'The EPUB contains an invalid filename encoding.',
+  'epub.error.unsafeArchivePath': 'The EPUB contains an unsafe archive path.',
+  'epub.error.malformedArchivePath': 'The EPUB contains a malformed archive path.',
+  'epub.error.pathTraversal': 'The EPUB contains a path traversal entry.',
+  'epub.error.invalidArchivePath': 'The EPUB contains an invalid archive path.',
+  'epub.error.centralDirectoryMalformed': 'The EPUB central directory is malformed.',
+  'epub.error.centralDirectoryTruncated': 'The EPUB central directory is truncated.',
+  'epub.error.centralDirectoryEntryTruncated': 'The EPUB central directory entry is truncated.',
+  'epub.error.unsupportedZipLayout': 'The EPUB uses an unsupported ZIP layout.',
+  'epub.error.unsupportedOrEncryptedEntry': 'The EPUB uses an unsupported or encrypted ZIP entry.',
+  'epub.error.duplicateArchivePaths': 'The EPUB contains duplicate archive paths.',
+  'epub.error.overlappingLocalHeaders': 'The EPUB contains overlapping local file headers.',
+  'epub.error.outOfBoundsLocalHeader': 'The EPUB contains an out-of-bounds local file header.',
+  'epub.error.truncatedFileEntry': 'The EPUB contains a truncated file entry.',
+  'epub.error.centralDirectoryTrailingData': 'The EPUB central directory contains trailing data.',
+  'epub.error.missingUncompressedMimetype':
+    'The EPUB must begin with an uncompressed mimetype entry.',
+  'epub.error.localHeaderMalformed': 'The EPUB local file header is malformed.',
+  'epub.error.mimetypeHeaderMalformed': 'The EPUB mimetype local header is malformed.',
+  'epub.error.mimetypeTruncated': 'The EPUB mimetype entry is truncated.',
+  'epub.error.notEpubContainer': 'The downloaded file is not an EPUB container.',
+  'epub.error.containerXmlInvalidEncoding': 'The EPUB container.xml encoding is invalid.',
+  'epub.error.containerXmlMalformed': 'The EPUB container.xml document is malformed.',
+  'epub.error.containerXmlMissingRootfile':
+    'The EPUB container.xml document is missing its rootfile.',
+  'epub.error.containerEntryTooLarge': 'The EPUB container entry is too large.',
+  'epub.error.containerHeaderTruncated': 'The EPUB container local header is truncated.',
+  'epub.error.containerHeaderMalformed': 'The EPUB container local header is malformed.',
+  'epub.error.containerEntryTruncated': 'The EPUB container entry is truncated.',
+  'epub.error.containerEntryEncrypted': 'The EPUB container entry is encrypted.',
+  'epub.error.containerEntryMalformed': 'The EPUB container entry is malformed.',
+  'epub.error.emptyOrTooSmall': 'The downloaded EPUB is empty or too small.',
+  'epub.error.tooLarge': 'The downloaded EPUB is too large.',
+  'epub.error.truncated': 'The downloaded EPUB is truncated.',
+  'epub.error.zipEndRecordTruncated': 'The EPUB ZIP end record is truncated.',
+  'epub.error.zipEndRecordMissing': 'The EPUB ZIP end record is missing.',
+  'epub.error.zipCentralDirectoryInvalid': 'The EPUB ZIP central directory is invalid.',
+  'epub.error.expandedTooLarge': 'The EPUB expands beyond the supported size.',
+  'epub.error.missingRequiredContainerFiles': 'The EPUB is missing its required container files.',
+  'epub.error.containerXmlEntryInvalid': 'The EPUB container.xml entry is invalid.',
+  'epub.error.notEpubFile': 'Kavita did not return an EPUB file.',
 } as const satisfies Record<string, string>;
 
 export type MessageKey = keyof typeof en;

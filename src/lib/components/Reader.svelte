@@ -65,7 +65,13 @@
     sectionLabelForHref,
   } from '../reader/toc';
   import { calculateVirtualWindow, type VirtualWindow } from './library-virtualization';
-  import { t } from '../i18n/index.svelte';
+  import { KavitaError } from '../kavita/redirects';
+  import {
+    LocalizedUiError,
+    t,
+    translateDescriptor,
+    type MessageDescriptor,
+  } from '../i18n/index.svelte';
 
   type SyncedLocation = {
     xpath: string | null;
@@ -142,25 +148,31 @@
   let locationHistory = $state<StoredReaderLocation[]>([]);
   let editingBookmarkId = $state<string | null>(null);
   let bookmarkDraft = $state('');
-  let bookmarkLimitMessage = $state('');
+  let bookmarkLimitMessage = $state<MessageDescriptor | null>(null);
   let annotations = $state<StoredAnnotation[]>([]);
   const androidReader = Capacitor.getPlatform() === 'android';
-  let exportMessage = $state('');
+  let exportMessage = $state<MessageDescriptor | null>(null);
   let exportFallback = $state('');
   let exporting = $state(false);
-  let selectionMessage = $state('');
+  let selectionMessage = $state<MessageDescriptor | null>(null);
   let selectedText = $state<ReaderSelection | null>(null);
   let selectedTextGroup = $state<HTMLElement | null>(null);
   let visiblePassages = $state<ReaderSelection[]>([]);
   let selectedPassageIndex = $state(0);
-  let annotationMessage = $state('');
+  let annotationMessage = $state<MessageDescriptor | null>(null);
   let editingAnnotationId = $state<string | null>(null);
   let annotationDraft = $state('');
-  let annotationLimitMessage = $state('');
+  let annotationLimitMessage = $state<MessageDescriptor | null>(null);
   const annotationDrafts = new SvelteMap<string, string>();
 
-  const bookmarkLimitText = () => t('reader.bookmarks.limitReached', { max: MAX_BOOKMARKS });
-  const annotationLimitText = () => t('reader.annotations.limitReached', { max: MAX_ANNOTATIONS });
+  const bookmarkLimitDescriptor = (): MessageDescriptor => ({
+    key: 'reader.bookmarks.limitReached',
+    params: { max: MAX_BOOKMARKS },
+  });
+  const annotationLimitDescriptor = (): MessageDescriptor => ({
+    key: 'reader.annotations.limitReached',
+    params: { max: MAX_ANNOTATIONS },
+  });
 
   function hasSelectionDraft(): boolean {
     return Boolean(selectedText && annotationDraft.trim());
@@ -169,14 +181,14 @@
   let searched = $state(false);
   let searchResults = $state<ReaderSearchResult[]>([]);
   let searching = $state(false);
-  let readerSyncMessage = $state('');
-  let searchError = $state('');
+  let readerSyncMessage = $state<MessageDescriptor | null>(null);
+  let searchError = $state<MessageDescriptor | null>(null);
   let searchController: AbortController | null = null;
   let appearance = $state<Appearance>({ ...defaultAppearance });
   let location = $state<ReaderLocation | null>(null);
   let linkReturnTarget = $state<ReaderLinkReturnTarget | null>(null);
   let pendingSyncLocation = $state<SyncedLocation | null>(null);
-  let error = $state('');
+  let error = $state<MessageDescriptor | null>(null);
   let startupOpenFailed = $state(false);
   let retryingReader = $state(false);
   let hideTimer: number | null = null;
@@ -225,7 +237,7 @@
       session?.destroy();
       session = null;
       sessionReady = false;
-      openReaderError(t('reader.error.epubOpenFailed'));
+      openReaderError({ key: 'reader.error.epubOpenFailed' });
       await restoreNativeReaderChrome();
       return;
     }
@@ -271,7 +283,7 @@
       (selection) => {
         if (destroyed) return;
         if (selection) {
-          selectionMessage = '';
+          selectionMessage = null;
           if (!hasSelectionDraft()) {
             selectedText = selection;
           }
@@ -346,7 +358,7 @@
     try {
       await onRetryDownload();
       if (destroyed) return;
-      error = '';
+      error = null;
       await enableNativeReaderChrome();
       await openReaderSession();
       if (destroyed) return;
@@ -360,7 +372,10 @@
       sessionReady = false;
       await restoreNativeReaderChrome();
       startupOpenFailed = true;
-      error = cause instanceof Error ? cause.message : t('reader.error.epubRetryFailed');
+      error =
+        cause instanceof LocalizedUiError || cause instanceof KavitaError
+          ? cause.descriptor
+          : { key: 'reader.error.epubRetryFailed' };
     } finally {
       retryingReader = false;
       if (!destroyed && error) {
@@ -437,7 +452,7 @@
   }
 
   function openReaderError(
-    message: string,
+    message: MessageDescriptor,
     opener: HTMLElement | null = null,
     restoreReturnLink = false,
   ): void {
@@ -450,7 +465,7 @@
 
   function dismissError(): void {
     if (!canDismissError()) return;
-    error = '';
+    error = null;
     const opener = errorOpener;
     errorOpener = null;
     void tick().then(() => {
@@ -550,7 +565,7 @@
   function closeBookmarks(): void {
     bookmarksVisible = false;
     editingBookmarkId = null;
-    bookmarkLimitMessage = '';
+    bookmarkLimitMessage = null;
     const opener = bookmarksOpener;
     bookmarksOpener = null;
     restoreModalFocus(opener);
@@ -576,7 +591,7 @@
     pauseChromeHide();
     annotationsOpener = activeElement();
     refreshVisiblePassages();
-    annotationMessage = '';
+    annotationMessage = null;
     annotationsVisible = true;
     settingsVisible = false;
     tocVisible = false;
@@ -604,10 +619,10 @@
     }
     visiblePassages = [];
     selectedPassageIndex = 0;
-    annotationMessage = '';
-    annotationLimitMessage = '';
+    annotationMessage = null;
+    annotationLimitMessage = null;
     exportFallback = '';
-    exportMessage = '';
+    exportMessage = null;
     const opener = annotationsOpener;
     annotationsOpener = null;
     void tick().then(() => {
@@ -630,7 +645,7 @@
     tocOpener = null;
     bookmarksOpener = null;
     annotationsOpener = null;
-    searchError = '';
+    searchError = null;
     focusModal(() => searchPanel);
   }
 
@@ -662,17 +677,17 @@
     annotationsOpener = null;
     searchOpener = null;
     editingBookmarkId = null;
-    bookmarkLimitMessage = '';
+    bookmarkLimitMessage = null;
     if (!hasSelectionDraft()) {
       selectedText = null;
       annotationDraft = '';
     }
     visiblePassages = [];
     selectedPassageIndex = 0;
-    annotationMessage = '';
-    annotationLimitMessage = '';
+    annotationMessage = null;
+    annotationLimitMessage = null;
     exportFallback = '';
-    exportMessage = '';
+    exportMessage = null;
     searchController?.abort();
     searchController = null;
     searching = false;
@@ -929,12 +944,12 @@
     const wasBookmarked = bookmarks.some((bookmark) => bookmark.id === id);
     const next = toggleBookmark(bookmarks, readerLocation(location));
     if (!wasBookmarked && !next.some((bookmark) => bookmark.id === id)) {
-      bookmarkLimitMessage = bookmarkLimitText();
+      bookmarkLimitMessage = bookmarkLimitDescriptor();
       showControls();
       return;
     }
     bookmarks = next;
-    bookmarkLimitMessage = '';
+    bookmarkLimitMessage = null;
     queuePreference(`readerBookmarks:${bookId}`, JSON.stringify(bookmarks));
     showControls();
   }
@@ -956,7 +971,7 @@
     const index = bookmarks.findIndex((entry) => entry.id === bookmark.id);
     bookmarks = removeBookmark(bookmarks, bookmark.id);
     if (editingBookmarkId === bookmark.id) editingBookmarkId = null;
-    if (bookmarks.length < MAX_BOOKMARKS) bookmarkLimitMessage = '';
+    if (bookmarks.length < MAX_BOOKMARKS) bookmarkLimitMessage = null;
     queuePreference(`readerBookmarks:${bookId}`, JSON.stringify(bookmarks));
     const next = bookmarks[Math.min(Math.max(index, 0), bookmarks.length - 1)];
     focusReaderTarget(bookmarksPanel, next ? 'bookmark-location' : 'bookmark-current', next?.id);
@@ -974,22 +989,24 @@
     const next = addAnnotation(annotations, target.cfi, target.text, annotationDraft);
     const saved = next.find((annotation) => annotation.cfi === trimmedCfi) ?? null;
     if (!saved) {
-      annotationLimitMessage = annotationLimitText();
-      annotationMessage = '';
+      annotationLimitMessage = annotationLimitDescriptor();
+      annotationMessage = null;
       if (openOnLimit && !annotationsVisible) openAnnotations();
       return null;
     }
     annotations = next;
-    annotationLimitMessage = '';
+    annotationLimitMessage = null;
     if (hadNote && annotationDrafts.has(saved.id)) {
       annotationDrafts.set(saved.id, saved.note);
     }
     session?.updateHighlights(annotations);
     annotationDraft = '';
     selectedText = null;
-    annotationMessage = hadNote
-      ? t('reader.annotations.highlightAndNoteSaved')
-      : t('reader.annotations.highlightSaved');
+    annotationMessage = {
+      key: hadNote
+        ? 'reader.annotations.highlightAndNoteSaved'
+        : 'reader.annotations.highlightSaved',
+    };
     queuePreference(`readerAnnotations:${bookId}`, JSON.stringify(annotations));
     return saved;
   }
@@ -1001,7 +1018,7 @@
       selectedTextGroup.contains(document.activeElement),
     );
     if (saveAnnotation(selectedText, true)) {
-      selectionMessage = t('reader.annotations.highlightSaved');
+      selectionMessage = { key: 'reader.annotations.highlightSaved' };
       if (restoreFrameFocus) restoreViewportFrameFocus();
     }
   }
@@ -1009,7 +1026,7 @@
   function startSelectionNote(): void {
     const saved = saveAnnotation(selectedText, true);
     if (!saved) return;
-    selectionMessage = t('reader.annotations.highlightSaved');
+    selectionMessage = { key: 'reader.annotations.highlightSaved' };
     editingAnnotationId = saved.id;
     if (!annotationDrafts.has(saved.id)) {
       annotationDrafts.set(saved.id, saved.note);
@@ -1022,7 +1039,7 @@
     annotations = updateAnnotation(annotations, annotation.id, draft);
     annotationDrafts.delete(annotation.id);
     editingAnnotationId = null;
-    annotationLimitMessage = '';
+    annotationLimitMessage = null;
     queuePreference(`readerAnnotations:${bookId}`, JSON.stringify(annotations));
     focusReaderTarget(annotationsPanel, 'annotation-edit', annotation.id);
   }
@@ -1046,7 +1063,7 @@
     annotations = removeAnnotation(annotations, annotation.id);
     annotationDrafts.delete(annotation.id);
     if (editingAnnotationId === annotation.id) editingAnnotationId = null;
-    if (annotations.length < MAX_ANNOTATIONS) annotationLimitMessage = '';
+    if (annotations.length < MAX_ANNOTATIONS) annotationLimitMessage = null;
     session?.updateHighlights(annotations);
     queuePreference(`readerAnnotations:${bookId}`, JSON.stringify(annotations));
     const next = annotations[Math.min(Math.max(index, 0), annotations.length - 1)];
@@ -1064,16 +1081,16 @@
     try {
       await navigator.clipboard.writeText(selection.text);
       if (!hasSelectionDraft()) selectedText = null;
-      selectionMessage = t('reader.annotations.selectionCopied');
+      selectionMessage = { key: 'reader.annotations.selectionCopied' };
       if (restoreFrameFocus) restoreViewportFrameFocus();
     } catch {
-      selectionMessage = t('reader.annotations.selectionCopyFailed');
+      selectionMessage = { key: 'reader.annotations.selectionCopyFailed' };
     }
   }
 
   async function exportAnnotations(copy = false): Promise<void> {
     if (!annotations.length || exporting) return;
-    exportMessage = '';
+    exportMessage = null;
     exportFallback = '';
     exporting = true;
     const markdown = annotationsMarkdown(title, annotations);
@@ -1081,7 +1098,7 @@
     try {
       if (copy) {
         await navigator.clipboard.writeText(markdown);
-        exportMessage = t('reader.annotations.markdownCopied');
+        exportMessage = { key: 'reader.annotations.markdownCopied' };
       } else if (Capacitor.isNativePlatform()) {
         const filename = `${name}-notes-${Date.now()}.md`;
         await Filesystem.writeFile({
@@ -1090,7 +1107,7 @@
           directory: Directory.Documents,
           encoding: Encoding.UTF8,
         });
-        exportMessage = t('reader.annotations.savedToDocuments', { filename });
+        exportMessage = { key: 'reader.annotations.savedToDocuments', params: { filename } };
       } else {
         const blob = new Blob([markdown], { type: 'text/markdown' });
         const url = URL.createObjectURL(blob);
@@ -1104,7 +1121,7 @@
       }
     } catch {
       exportFallback = markdown;
-      exportMessage = t('reader.annotations.copyFallback');
+      exportMessage = { key: 'reader.annotations.copyFallback' };
     } finally {
       exporting = false;
     }
@@ -1114,14 +1131,14 @@
     if (!session || !searchQuery.trim()) {
       searched = false;
       searchResults = [];
-      searchError = searchQuery.trim() ? t('reader.search.stillOpening') : '';
+      searchError = searchQuery.trim() ? { key: 'reader.search.stillOpening' } : null;
       return;
     }
     searchController?.abort();
     const controller = new AbortController();
     searchController = controller;
     searching = true;
-    searchError = '';
+    searchError = null;
     try {
       const results = await session.search(searchQuery, controller.signal);
       if (searchController === controller) {
@@ -1131,7 +1148,10 @@
     } catch (cause) {
       if (!controller.signal.aborted) {
         searchResults = [];
-        searchError = cause instanceof Error ? cause.message : t('reader.search.failed');
+        searchError =
+          cause instanceof LocalizedUiError || cause instanceof KavitaError
+            ? cause.descriptor
+            : { key: 'reader.search.failed' };
       }
     } finally {
       if (searchController === controller) {
@@ -1148,7 +1168,7 @@
       closeSearch();
       showControls();
     } catch {
-      searchError = t('reader.search.resultUnavailable');
+      searchError = { key: 'reader.search.resultUnavailable' };
     }
   }
 
@@ -1161,7 +1181,7 @@
       closeBookmarks();
       showControls();
     } catch {
-      openReaderError(t('reader.error.savedLocationUnavailable'), opener);
+      openReaderError({ key: 'reader.error.savedLocationUnavailable' }, opener);
     }
   }
 
@@ -1176,7 +1196,7 @@
       linkReturnTarget = null;
       showControls();
     } catch {
-      openReaderError(t('reader.error.linkLocationUnavailable'), opener, restoreLink);
+      openReaderError({ key: 'reader.error.linkLocationUnavailable' }, opener, restoreLink);
     }
   }
 
@@ -1188,7 +1208,9 @@
       else await session.previous();
     } catch (cause) {
       openReaderError(
-        cause instanceof Error ? cause.message : t('reader.error.pageDisplayFailed'),
+        cause instanceof LocalizedUiError || cause instanceof KavitaError
+          ? cause.descriptor
+          : { key: 'reader.error.pageDisplayFailed' },
         opener,
       );
     }
@@ -1266,7 +1288,9 @@
     } catch (cause) {
       if (destroyed || session !== reader) return;
       openReaderError(
-        cause instanceof Error ? cause.message : t('reader.sync.latestOpenFailed'),
+        cause instanceof LocalizedUiError || cause instanceof KavitaError
+          ? cause.descriptor
+          : { key: 'reader.sync.latestOpenFailed' },
         opener,
       );
     }
@@ -1279,7 +1303,7 @@
     const opener = showFeedback ? activeElement() : null;
     if (showFeedback) pauseChromeHide();
     syncingLatest = true;
-    readerSyncMessage = '';
+    readerSyncMessage = null;
     try {
       const progress = await onSyncLatest(showFeedback);
       if (destroyed || session !== reader || (!showFeedback && localNavigationDuringSession))
@@ -1294,12 +1318,15 @@
         await displaySyncedLocation(reader, progress);
       }
       if (showFeedback) {
-        readerSyncMessage = t('reader.sync.synced');
+        readerSyncMessage = { key: 'reader.sync.synced' };
         showControls();
       }
     } catch (cause) {
       if (showFeedback && !destroyed && session === reader) {
-        readerSyncMessage = cause instanceof Error ? cause.message : t('reader.sync.failed');
+        readerSyncMessage =
+          cause instanceof LocalizedUiError || cause instanceof KavitaError
+            ? cause.descriptor
+            : { key: 'reader.sync.failed' };
         showControls();
       }
     } finally {
@@ -1438,7 +1465,9 @@
   <h1 class="sr-only">{title}</h1>
   <div class="reader-viewport" bind:this={viewport} inert={hasOpenReaderPanel()}></div>
 
-  <p class="sr-only" role="status">{selectionMessage}</p>
+  <p class="sr-only" role="status">
+    {selectionMessage ? translateDescriptor(selectionMessage) : ''}
+  </p>
   {#if selectedText && !hasOpenReaderPanel()}
     <div
       bind:this={selectedTextGroup}
@@ -1530,7 +1559,7 @@
       class="absolute inset-x-4 bottom-[max(3rem,env(safe-area-inset-bottom))] z-30 mx-auto w-fit rounded-md preset-filled-surface-50-950 px-3 py-2 text-sm shadow"
       role="status"
     >
-      {readerSyncMessage}
+      {translateDescriptor(readerSyncMessage)}
     </p>
   {/if}
 
@@ -2102,7 +2131,9 @@
             </button>
           </form>
           {#if searchError}
-            <p class="mt-3 text-sm text-error-700-300" role="alert">{searchError}</p>
+            <p class="mt-3 text-sm text-error-700-300" role="alert">
+              {translateDescriptor(searchError)}
+            </p>
           {/if}
           <p class="mt-3 text-sm text-surface-700-300" role="status">
             {#if searched && !searching && !searchError}
@@ -2174,7 +2205,9 @@
             </button>
           {/if}
           {#if bookmarkLimitMessage}
-            <p class="mt-3 text-sm text-error-700-300" role="alert">{bookmarkLimitMessage}</p>
+            <p class="mt-3 text-sm text-error-700-300" role="alert">
+              {translateDescriptor(bookmarkLimitMessage)}
+            </p>
           {/if}
 
           <section class="mt-5" aria-labelledby="reader-bookmark-list-title">
@@ -2302,7 +2335,9 @@
             {t('reader.annotations.description')}
           </p>
           {#if annotationLimitMessage}
-            <p class="mt-3 text-sm text-error-700-300" role="alert">{annotationLimitMessage}</p>
+            <p class="mt-3 text-sm text-error-700-300" role="alert">
+              {translateDescriptor(annotationLimitMessage)}
+            </p>
           {/if}
 
           {#if selectedText}
@@ -2311,7 +2346,7 @@
               onsubmit={(event) => {
                 event.preventDefault();
                 if (saveAnnotation()) {
-                  selectionMessage = t('reader.annotations.highlightSaved');
+                  selectionMessage = { key: 'reader.annotations.highlightSaved' };
                 }
               }}
             >
@@ -2330,7 +2365,7 @@
                   onclick={() => {
                     selectedText = null;
                     annotationDraft = '';
-                    annotationLimitMessage = '';
+                    annotationLimitMessage = null;
                   }}
                 >
                   {t('common.cancel')}
@@ -2355,8 +2390,8 @@
                   value={String(selectedPassageIndex)}
                   onchange={(event) => {
                     selectedPassageIndex = Number(event.currentTarget.value);
-                    annotationMessage = '';
-                    annotationLimitMessage = '';
+                    annotationMessage = null;
+                    annotationLimitMessage = null;
                   }}
                 >
                   {#each visiblePassages as passage, index (`${passage.cfi}-${index}`)}
@@ -2380,7 +2415,9 @@
               </div>
             </form>
           {/if}
-          <p class="mt-2 text-sm text-surface-700-300" role="status">{annotationMessage}</p>
+          <p class="mt-2 text-sm text-surface-700-300" role="status">
+            {annotationMessage ? translateDescriptor(annotationMessage) : ''}
+          </p>
 
           <div class="mt-4 flex flex-wrap items-center gap-2">
             <h3
@@ -2407,7 +2444,9 @@
               {t('reader.annotations.copyMarkdown')}
             </button>
           </div>
-          <p class="text-sm" role="status">{exportMessage}</p>
+          <p class="text-sm" role="status">
+            {exportMessage ? translateDescriptor(exportMessage) : ''}
+          </p>
           {#if exportFallback}
             <label class="label mt-2">
               <span class="label-text">{t('reader.annotations.exportedMarkdown')}</span>
@@ -2604,7 +2643,7 @@
           {startupOpenFailed ? t('reader.error.unableToOpen') : t('reader.error.readerProblem')}
         </h2>
         <p id="reader-error-description" class="mt-3 text-sm" aria-live="polite" aria-atomic="true">
-          {error}
+          {translateDescriptor(error)}
         </p>
         <div class="mt-5 flex flex-wrap justify-center gap-3">
           {#if canDismissError()}

@@ -504,4 +504,101 @@ export const es: PartialMessages = {
   'bookLabels.downloadedForOffline': 'descargado para leer sin conexión',
   'bookLabels.percentComplete': '{percent}% completado',
   'bookLabels.bookActionsFor': 'Acciones del libro {title}',
+
+  // Server URL validation errors
+  'url.error.empty': 'Introduce la dirección de tu servidor Kavita.',
+  'url.error.invalid':
+    'Introduce una dirección de servidor válida, como https://books.example.com.',
+  'url.error.protocol': 'La dirección del servidor debe usar HTTPS o HTTP.',
+  'url.error.unsafeParts':
+    'Elimina las credenciales, los parámetros de consulta y los fragmentos de la dirección.',
+
+  // Kavita transport, redirect & payload errors
+  'kavita.error.redirectHttpsToHttp':
+    'Kavita redirigió de HTTPS a HTTP no seguro. Comprueba la configuración del proxy del servidor.',
+  'kavita.error.redirectHttpToHttps':
+    'Kavita redirigió de HTTP a HTTPS. Actualiza la dirección guardada a su dirección HTTPS final.',
+  'kavita.error.redirectDifferentServer':
+    'Kavita redirigió a un servidor diferente. Actualiza la dirección guardada a su dirección final.',
+  'kavita.error.redirectOpaque':
+    'Kavita redirigió, pero el navegador no pudo verificar el destino de forma segura. Actualiza la dirección guardada a la dirección final de Kavita.',
+  'kavita.error.redirectUnsupportedStatus':
+    'Kavita devolvió un tipo de redirección que Turnleaf no puede seguir. Actualiza la dirección guardada a la dirección final de la API.',
+  'kavita.error.redirectMissingLocation': 'Kavita redirigió sin una dirección de destino.',
+  'kavita.error.redirectInvalidLocation': 'Kavita devolvió una dirección de redirección no válida.',
+  'kavita.error.redirectPostMethodChanged':
+    'Kavita redirigió una solicitud POST con un estado que cambia su método. Actualiza la dirección guardada a la dirección final de la API.',
+  'kavita.error.redirectTooMany':
+    'Kavita redirigió demasiadas veces. Comprueba la dirección del servidor guardada.',
+  'kavita.error.redirectLoop':
+    'Kavita redirigió en bucle. Comprueba la dirección del servidor guardada.',
+  'kavita.error.unreadableResponse':
+    'No se pudo leer la respuesta de Kavita en {endpoint}: {path}: se esperaba {expected}, se recibió {actualType}.',
+  'kavita.error.unreadableResponseWithContext':
+    'No se pudo leer la respuesta de Kavita en {endpoint} ({context}): {path}: se esperaba {expected}, se recibió {actualType}.',
+  'kavita.error.oversizedSeriesPage': 'Kavita devolvió una página de series demasiado grande.',
+  'kavita.error.repeatedSeriesPage': 'Kavita devolvió una página de series repetida.',
+  'kavita.error.tooManySeries': 'Kavita devolvió demasiadas series.',
+  'kavita.error.tooManySeriesPages': 'Kavita devolvió demasiadas páginas de series.',
+  'kavita.error.invalidProgressResponse':
+    'Kavita devolvió una respuesta de progreso de lectura no válida.',
+  'kavita.error.timeout': 'Kavita no respondió a tiempo.',
+  'kavita.error.unreachable': 'No se pudo conectar con Kavita. Comprueba la dirección y la red.',
+  'kavita.error.offline': 'No se pudo conectar con Kavita sin conexión.',
+  'kavita.error.malformedJson': 'Kavita devolvió JSON mal formado en {endpoint}.',
+  'kavita.error.authRejected': 'Kavita rechazó esta clave de autenticación.',
+  'kavita.error.httpStatus': 'Kavita devolvió un error ({status}).',
+  'kavita.error.syncFailedFallback': 'No se pudo sincronizar el progreso de lectura con Kavita.',
+
+  // EPUB archive validation errors
+  'epub.error.invalidFilenameEncoding':
+    'El EPUB contiene una codificación de nombre de archivo no válida.',
+  'epub.error.unsafeArchivePath': 'El EPUB contiene una ruta de archivo no segura.',
+  'epub.error.malformedArchivePath': 'El EPUB contiene una ruta de archivo mal formada.',
+  'epub.error.pathTraversal': 'El EPUB contiene una entrada de recorrido de rutas.',
+  'epub.error.invalidArchivePath': 'El EPUB contiene una ruta de archivo no válida.',
+  'epub.error.centralDirectoryMalformed': 'El directorio central del EPUB está mal formado.',
+  'epub.error.centralDirectoryTruncated': 'El directorio central del EPUB está truncado.',
+  'epub.error.centralDirectoryEntryTruncated':
+    'Una entrada del directorio central del EPUB está truncada.',
+  'epub.error.unsupportedZipLayout': 'El EPUB usa un diseño ZIP no compatible.',
+  'epub.error.unsupportedOrEncryptedEntry': 'El EPUB usa una entrada ZIP no compatible o cifrada.',
+  'epub.error.duplicateArchivePaths': 'El EPUB contiene rutas de archivo duplicadas.',
+  'epub.error.overlappingLocalHeaders':
+    'El EPUB contiene encabezados de archivo locales superpuestos.',
+  'epub.error.outOfBoundsLocalHeader':
+    'El EPUB contiene un encabezado de archivo local fuera de los límites.',
+  'epub.error.truncatedFileEntry': 'El EPUB contiene una entrada de archivo truncada.',
+  'epub.error.centralDirectoryTrailingData':
+    'El directorio central del EPUB contiene datos adicionales al final.',
+  'epub.error.missingUncompressedMimetype':
+    'El EPUB debe comenzar con una entrada mimetype sin comprimir.',
+  'epub.error.localHeaderMalformed': 'El encabezado de archivo local del EPUB está mal formado.',
+  'epub.error.mimetypeHeaderMalformed': 'El encabezado local mimetype del EPUB está mal formado.',
+  'epub.error.mimetypeTruncated': 'La entrada mimetype del EPUB está truncada.',
+  'epub.error.notEpubContainer': 'El archivo descargado no es un contenedor EPUB.',
+  'epub.error.containerXmlInvalidEncoding':
+    'La codificación de container.xml del EPUB no es válida.',
+  'epub.error.containerXmlMalformed': 'El documento container.xml del EPUB está mal formado.',
+  'epub.error.containerXmlMissingRootfile':
+    'Al documento container.xml del EPUB le falta su rootfile.',
+  'epub.error.containerEntryTooLarge': 'La entrada del contenedor del EPUB es demasiado grande.',
+  'epub.error.containerHeaderTruncated':
+    'El encabezado local del contenedor del EPUB está truncado.',
+  'epub.error.containerHeaderMalformed':
+    'El encabezado local del contenedor del EPUB está mal formado.',
+  'epub.error.containerEntryTruncated': 'La entrada del contenedor del EPUB está truncada.',
+  'epub.error.containerEntryEncrypted': 'La entrada del contenedor del EPUB está cifrada.',
+  'epub.error.containerEntryMalformed': 'La entrada del contenedor del EPUB está mal formada.',
+  'epub.error.emptyOrTooSmall': 'El EPUB descargado está vacío o es demasiado pequeño.',
+  'epub.error.tooLarge': 'El EPUB descargado es demasiado grande.',
+  'epub.error.truncated': 'El EPUB descargado está truncado.',
+  'epub.error.zipEndRecordTruncated': 'El registro final ZIP del EPUB está truncado.',
+  'epub.error.zipEndRecordMissing': 'Falta el registro final ZIP del EPUB.',
+  'epub.error.zipCentralDirectoryInvalid': 'El directorio central ZIP del EPUB no es válido.',
+  'epub.error.expandedTooLarge': 'El EPUB supera el tamaño máximo admitido al descomprimirse.',
+  'epub.error.missingRequiredContainerFiles':
+    'Al EPUB le faltan archivos obligatorios del contenedor.',
+  'epub.error.containerXmlEntryInvalid': 'La entrada container.xml del EPUB no es válida.',
+  'epub.error.notEpubFile': 'Kavita no devolvió un archivo EPUB.',
 };

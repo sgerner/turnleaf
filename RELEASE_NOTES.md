@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat(i18n): add typed error descriptors, SQLite v8 sync error columns, and live locale updates
 - chore(release): v0.4.0
 
 ## 0.4.0

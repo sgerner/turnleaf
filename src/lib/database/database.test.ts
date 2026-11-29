@@ -692,6 +692,7 @@ it('reports pending and failed browser sync work for recovery UI', async () => {
     pendingCount: 2,
     failedCount: 1,
     lastError: 'Kavita rejected this auth key.',
+    lastErrorDescriptor: { key: 'kavita.error.syncFailedFallback' },
     lastUpdatedAt: '2026-09-07T00:00:02.000Z',
   });
 });
@@ -763,6 +764,7 @@ it('routes browser progress queues through current books and ignores orphaned ro
     pendingCount: 1,
     failedCount: 0,
     lastError: null,
+    lastErrorDescriptor: null,
     lastUpdatedAt: '2026-09-07T00:00:00.000Z',
   });
 });

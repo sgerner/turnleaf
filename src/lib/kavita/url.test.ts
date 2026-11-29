@@ -16,9 +16,31 @@ describe('normalizeServerUrl', () => {
     });
   });
 
-  it('rejects embedded credentials and query strings', () => {
+  it('rejects embedded credentials and query strings with typed descriptors', () => {
     expect(() => normalizeServerUrl('https://user:pass@example.com?q=secret')).toThrow(
       ServerUrlError,
     );
+    try {
+      normalizeServerUrl('   ');
+      expect.unreachable();
+    } catch (error) {
+      expect(error).toBeInstanceOf(ServerUrlError);
+      expect((error as ServerUrlError).descriptor).toEqual({ key: 'url.error.empty' });
+      expect((error as ServerUrlError).message).toBe('Enter your Kavita server address.');
+    }
+    try {
+      normalizeServerUrl('ftp://books.example.com');
+      expect.unreachable();
+    } catch (error) {
+      expect((error as ServerUrlError).descriptor).toEqual({ key: 'url.error.protocol' });
+    }
+    try {
+      normalizeServerUrl('https://books.example.com?token=secret');
+      expect.unreachable();
+    } catch (error) {
+      expect((error as ServerUrlError).descriptor).toEqual({
+        key: 'url.error.unsafeParts',
+      });
+    }
   });
 });

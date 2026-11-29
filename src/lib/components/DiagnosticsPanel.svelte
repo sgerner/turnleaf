@@ -7,7 +7,7 @@
     getDiagnosticCount,
     subscribeDiagnostics,
   } from '../diagnostics/log';
-  import { t } from '../i18n/index.svelte';
+  import { t, translateDescriptor, type MessageDescriptor } from '../i18n/index.svelte';
 
   const UTF8 = 'utf8' as Encoding;
 
@@ -22,7 +22,7 @@
   let diagnosticCount = $state(getDiagnosticCount());
   let diagnosticsVisible = $state(false);
   let diagnosticsOutput = $state('');
-  let diagnosticsMessage = $state('');
+  let diagnosticsMessage = $state<MessageDescriptor | null>(null);
   let exporting = $state(false);
   let diagnosticsField = $state<HTMLTextAreaElement | null>(null);
 
@@ -58,7 +58,7 @@
   });
 
   async function copyDiagnostics(): Promise<void> {
-    diagnosticsMessage = '';
+    diagnosticsMessage = null;
     diagnosticsOutput = diagnosticsText();
     try {
       const text = diagnosticsOutput;
@@ -80,16 +80,16 @@
         }
         if (!copied) throw new Error('Clipboard unavailable');
       }
-      diagnosticsMessage = t('diagnostics.copied');
+      diagnosticsMessage = { key: 'diagnostics.copied' };
     } catch {
       diagnosticsVisible = true;
-      diagnosticsMessage = t('diagnostics.copyUnavailable');
+      diagnosticsMessage = { key: 'diagnostics.copyUnavailable' };
     }
   }
 
   async function downloadDiagnostics(): Promise<void> {
     if (exporting) return;
-    diagnosticsMessage = '';
+    diagnosticsMessage = null;
     diagnosticsOutput = diagnosticsText();
     exporting = true;
     try {
@@ -101,7 +101,7 @@
           directory: Directory.Documents,
           encoding: UTF8,
         });
-        diagnosticsMessage = t('diagnostics.savedToDocuments', { filename });
+        diagnosticsMessage = { key: 'diagnostics.savedToDocuments', params: { filename } };
       } else {
         const file = new Blob([diagnosticsOutput], { type: 'text/plain;charset=utf-8' });
         const url = URL.createObjectURL(file);
@@ -113,11 +113,11 @@
         link.remove();
         window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
         diagnosticsVisible = true;
-        diagnosticsMessage = t('diagnostics.downloadReviewHint');
+        diagnosticsMessage = { key: 'diagnostics.downloadReviewHint' };
       }
     } catch {
       diagnosticsVisible = true;
-      diagnosticsMessage = t('diagnostics.downloadUnavailable');
+      diagnosticsMessage = { key: 'diagnostics.downloadUnavailable' };
     } finally {
       exporting = false;
     }
@@ -136,7 +136,7 @@
   async function clearDiagnosticLog(): Promise<void> {
     await clearDiagnostics();
     diagnosticsOutput = diagnosticsText();
-    diagnosticsMessage = t('diagnostics.cleared');
+    diagnosticsMessage = { key: 'diagnostics.cleared' };
   }
 </script>
 
@@ -204,7 +204,9 @@
       </div>
     {/if}
     {#if diagnosticsMessage}
-      <p class="mt-2 text-xs text-surface-800-200" role="status">{diagnosticsMessage}</p>
+      <p class="mt-2 text-xs text-surface-800-200" role="status">
+        {translateDescriptor(diagnosticsMessage)}
+      </p>
     {/if}
   </div>
 {:else}
@@ -257,7 +259,9 @@
       {t('diagnostics.clear')}
     </button>
     {#if diagnosticsMessage}
-      <p class="mt-2 text-sm text-surface-700-300" role="status">{diagnosticsMessage}</p>
+      <p class="mt-2 text-sm text-surface-700-300" role="status">
+        {translateDescriptor(diagnosticsMessage)}
+      </p>
     {/if}
   </section>
 {/if}

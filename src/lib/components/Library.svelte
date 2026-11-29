@@ -75,12 +75,17 @@
     openBookLabel,
   } from '../a11y/book-labels';
   import {
+    formatLocalizedDateTime,
     getLocalePreference,
+    hasMessageDescriptor,
     LOCALE_PREFERENCE_KEY,
+    LocalizedUiError,
     normalizeLocalePreference,
     setLocalePreference,
     SUPPORTED_LOCALES,
     t,
+    translateDescriptor,
+    type MessageDescriptor,
   } from '../i18n/index.svelte';
   import {
     activeElement,
@@ -116,6 +121,31 @@
     onOverlayActiveChange?: (active: boolean) => void;
   } = $props();
   type LibrarySortOrder = 'title' | 'author' | 'recent';
+  type OfflineBannerMessage =
+    | { readonly kind: 'simple'; readonly descriptor: MessageDescriptor }
+    | { readonly kind: 'auth'; readonly hasSavedBooks: boolean }
+    | {
+        readonly kind: 'invalid-response';
+        readonly cause: MessageDescriptor;
+        readonly hasSavedBooks: boolean;
+      }
+    | {
+        readonly kind: 'cause-with-saved';
+        readonly cause: MessageDescriptor;
+        readonly hasSavedBooks: boolean;
+      }
+    | { readonly kind: 'failed'; readonly hasSavedBooks: boolean };
+  type LibraryBannerMessage =
+    | {
+        readonly kind: 'descriptor';
+        readonly descriptor: MessageDescriptor;
+        readonly appendDiagnosticsHint?: boolean;
+      }
+    | {
+        readonly kind: 'remove-failed';
+        readonly title: string;
+        readonly detail: MessageDescriptor;
+      };
   let activeApiKey = $derived(apiKey);
   const client = $derived(new KavitaClient(server.baseUrl, activeApiKey));
   const serverOrigin = $derived(new URL(server.baseUrl).origin);
@@ -141,7 +171,7 @@
     books.filter((book) => book.remoteAvailable !== false || Boolean(book.downloadPath)),
   );
   let query = $state('');
-  let offlineMessage = $state('');
+  let offlineMessage = $state<OfflineBannerMessage | null>(null);
   let downloadedOnly = $state(false);
   let hideCompleted = $state(true);
   let queryTerms = $derived(normalizeLibrarySearch(query).split(' ').filter(Boolean));
@@ -235,7 +265,7 @@
     local: StoredReadingState;
     remote: KavitaProgress;
   } | null>(null);
-  let conflictError = $state('');
+  let conflictError = $state<MessageDescriptor | null>(null);
   const covers = new SvelteMap<number, string>();
   let coverReloadRequest = $state(0);
   let loading = $state(true);
@@ -249,12 +279,13 @@
   let failedDownloadCleanupPath = $state<string | null>(null);
   let downloadNeedsRefresh = $state(false);
   let offline = $state(false);
-  let message = $state('');
+  let message = $state<LibraryBannerMessage | null>(null);
   let messageRevision = 0;
   let syncStatus = $state<SyncStatus>({
     pendingCount: 0,
     failedCount: 0,
     lastError: null,
+    lastErrorDescriptor: null,
     lastUpdatedAt: null,
   });
   let syncing = $state(false);
@@ -270,8 +301,8 @@
   let pendingAutoSync = $state(false);
   let replacementApiKey = $state('');
   let showReplacementKey = $state(false);
-  let appearanceError = $state('');
-  let settingsError = $state('');
+  let appearanceError = $state<MessageDescriptor | null>(null);
+  let settingsError = $state<MessageDescriptor | null>(null);
   let themeSwitchSequence = 0;
   let replacingApiKey = $state(false);
   let deletingServer = $state(false);
@@ -329,6 +360,44 @@
   let destroyed = false;
   let coverLoadController: AbortController | null = null;
   let coverLoadGeneration = 0;
+
+  function formatOfflineBannerMessage(banner: OfflineBannerMessage | null): string {
+    if (!banner) return '';
+    if (banner.kind === 'simple') return translateDescriptor(banner.descriptor);
+    const savedBooks = banner.hasSavedBooks
+      ? t('library.msg.showingSaved')
+      : t('library.msg.noSavedBooksYet');
+    switch (banner.kind) {
+      case 'auth':
+        return t('library.msg.refreshAuthRejected', { savedBooks });
+      case 'invalid-response':
+        return t('library.msg.refreshInvalidResponse', {
+          message: translateDescriptor(banner.cause),
+          savedBooks,
+        });
+      case 'cause-with-saved':
+        return `${translateDescriptor(banner.cause)} ${savedBooks}`;
+      case 'failed':
+        return t('library.msg.refreshFailed', { savedBooks });
+    }
+  }
+
+  function formatLibraryBannerMessage(banner: LibraryBannerMessage | null): string {
+    if (!banner) return '';
+    if (banner.kind === 'remove-failed') {
+      return t('library.msg.removeFailed', {
+        title: banner.title,
+        detail: translateDescriptor(banner.detail),
+      });
+    }
+    const base = translateDescriptor(banner.descriptor);
+    return banner.appendDiagnosticsHint
+      ? `${base} ${t('library.msg.openSettingsForDiagnostics')}`
+      : base;
+  }
+
+  let offlineMessageText = $derived(formatOfflineBannerMessage(offlineMessage));
+  let messageText = $derived(formatLibraryBannerMessage(message));
 
   function normalizeLibrarySearch(value: string): string {
     return value
@@ -732,10 +801,15 @@
     loading = false;
     void refreshSyncStatus();
     offlineMessage = offline
-      ? displayableBooks.length
-        ? t('library.msg.offlineShowingSaved')
-        : t('library.msg.offlineConnectToLoad')
-      : '';
+      ? {
+          kind: 'simple',
+          descriptor: {
+            key: displayableBooks.length
+              ? 'library.msg.offlineShowingSaved'
+              : 'library.msg.offlineConnectToLoad',
+          },
+        }
+      : null;
     if (destroyed) return;
     cleanups.push(
       await registerListener(
@@ -750,13 +824,18 @@
           coverReloadRequest += 1;
           kavitaUnreachable = false;
           offlineMessage = connected
-            ? ''
-            : displayableBooks.length
-              ? t('library.msg.offlineShowingSaved')
-              : t('library.msg.offlineConnectToLoad');
+            ? null
+            : {
+                kind: 'simple',
+                descriptor: {
+                  key: displayableBooks.length
+                    ? 'library.msg.offlineShowingSaved'
+                    : 'library.msg.offlineConnectToLoad',
+                },
+              };
           if (connected && wasOffline) {
             const baselineRevision = activeSyncStartRevision ?? messageRevision;
-            const baselineMessage = activeSyncStartRevision !== null ? '' : message;
+            const baselineMessage = activeSyncStartRevision !== null ? null : message;
             void syncProgress(false);
             void startRefresh(false, baselineRevision, baselineMessage);
           }
@@ -787,7 +866,7 @@
     );
     if (!destroyed && !offline) {
       const baselineRevision = activeSyncStartRevision ?? messageRevision;
-      const baselineMessage = activeSyncStartRevision !== null ? '' : message;
+      const baselineMessage = activeSyncStartRevision !== null ? null : message;
       void syncProgress(false);
       await startRefresh(false, baselineRevision, baselineMessage);
     }
@@ -830,7 +909,7 @@
     return syncWork;
   }
 
-  function setMessage(next: string): void {
+  function setMessage(next: LibraryBannerMessage): void {
     messageRevision += 1;
     message = next;
   }
@@ -843,11 +922,15 @@
         ? await networkAvailable()
         : !offline && !destroyed;
       if (!available) {
-        if (showFeedback) setMessage(t('library.msg.syncOffline'));
+        if (showFeedback) {
+          setMessage({ kind: 'descriptor', descriptor: { key: 'library.msg.syncOffline' } });
+        }
         return;
       }
       await flushProgress(client, server.id);
-      if (showFeedback) setMessage(t('library.msg.progressSynced'));
+      if (showFeedback) {
+        setMessage({ kind: 'descriptor', descriptor: { key: 'library.msg.progressSynced' } });
+      }
     } catch (error) {
       if (
         error instanceof AggregateError &&
@@ -855,9 +938,9 @@
           (cause) => cause instanceof KavitaError && cause.kind === 'authentication',
         )
       ) {
-        setMessage(t('library.msg.syncAuthRejected'));
+        setMessage({ kind: 'descriptor', descriptor: { key: 'library.msg.syncAuthRejected' } });
       } else if (showFeedback) {
-        setMessage(t('library.msg.syncWaiting'));
+        setMessage({ kind: 'descriptor', descriptor: { key: 'library.msg.syncWaiting' } });
       }
     } finally {
       await refreshSyncStatus();
@@ -888,7 +971,7 @@
   function startRefresh(
     preserveMessage: boolean,
     requestedRevision = messageRevision,
-    requestedMessage = message,
+    requestedMessage: LibraryBannerMessage | null = message,
   ): Promise<void> {
     if (destroyed || offline) return Promise.resolve();
     if (refreshWork && refreshController?.signal.aborted) {
@@ -914,7 +997,7 @@
   async function refreshCatalog(
     preserveMessage: boolean,
     initialRevision: number,
-    initialMessage: string,
+    initialMessage: LibraryBannerMessage | null,
   ): Promise<void> {
     refreshing = true;
     const controller = new AbortController();
@@ -922,7 +1005,7 @@
     const snapshotStartedAt = new Date().toISOString();
     let diagnosticEndpoint = '/api/unknown';
     if (!preserveMessage && messageRevision === initialRevision && message === initialMessage) {
-      message = '';
+      message = null;
     }
     try {
       if (!(await networkAvailable()) || controller.signal.aborted) return;
@@ -960,15 +1043,29 @@
         downloadNeedsRefresh = false;
         if (refreshedFailure?.downloadPath) {
           downloadFailureBook = null;
-          message = t('library.msg.bookReadyOffline', { title: refreshedFailure.title });
+          message = {
+            kind: 'descriptor',
+            descriptor: {
+              key: 'library.msg.bookReadyOffline',
+              params: { title: refreshedFailure.title },
+            },
+          };
         } else {
           if (refreshedFailure) downloadFailureBook = refreshedFailure;
-          message = t('library.msg.refreshedCanRetry');
+          message = {
+            kind: 'descriptor',
+            descriptor: { key: 'library.msg.refreshedCanRetry' },
+          };
         }
       }
       kavitaUnreachable = false;
-      offlineMessage = '';
-      if (incomplete) message = t('library.msg.incompleteDetails');
+      offlineMessage = null;
+      if (incomplete) {
+        message = {
+          kind: 'descriptor',
+          descriptor: { key: 'library.msg.incompleteDetails' },
+        };
+      }
     } catch (cause) {
       if (controller.signal.aborted) return;
       recordDiagnostic({
@@ -984,29 +1081,32 @@
         detail:
           cause instanceof KavitaError ? cause.kind.replace('_', '-') : 'library-refresh-failed',
       });
-      const savedBooks = displayableBooks.length
-        ? t('library.msg.showingSaved')
-        : t('library.msg.noSavedBooksYet');
+      const hasSavedBooks = displayableBooks.length > 0;
       if (cause instanceof KavitaError) {
         switch (cause.kind) {
           case 'authentication':
-            offlineMessage = t('library.msg.refreshAuthRejected', { savedBooks });
+            offlineMessage = { kind: 'auth', hasSavedBooks };
             break;
           case 'invalid-response':
-            offlineMessage = t('library.msg.refreshInvalidResponse', {
-              message: cause.message,
-              savedBooks,
-            });
+            offlineMessage = {
+              kind: 'invalid-response',
+              cause: cause.descriptor,
+              hasSavedBooks,
+            };
             break;
           case 'network':
             kavitaUnreachable = true;
           // fall through
           case 'server':
-            offlineMessage = `${cause.message} ${savedBooks}`;
+            offlineMessage = {
+              kind: 'cause-with-saved',
+              cause: cause.descriptor,
+              hasSavedBooks,
+            };
             break;
         }
       } else {
-        offlineMessage = t('library.msg.refreshFailed', { savedBooks });
+        offlineMessage = { kind: 'failed', hasSavedBooks };
       }
     }
   }
@@ -1075,7 +1175,7 @@
 
   async function download(book: BookRecord): Promise<BookRecord | null> {
     if (downloadingBookId || cleanupInProgress) {
-      message = t('library.msg.downloadBusy');
+      message = { kind: 'descriptor', descriptor: { key: 'library.msg.downloadBusy' } };
       return null;
     }
     downloadingBookId = book.id;
@@ -1083,7 +1183,10 @@
     downloadFailureBook = null;
     failedDownloadCleanupPath = null;
     downloadNeedsRefresh = false;
-    message = t('library.msg.downloadingBook', { title: book.title });
+    message = {
+      kind: 'descriptor',
+      descriptor: { key: 'library.msg.downloadingBook', params: { title: book.title } },
+    };
     let downloadedPath: string | null = null;
     try {
       const file = await downloadEpub(
@@ -1105,7 +1208,10 @@
         fileSize: file.size,
       };
       books = books.map((item) => (item.id === book.id ? refreshed : item));
-      message = t('library.msg.bookReadyOffline', { title: book.title });
+      message = {
+        kind: 'descriptor',
+        descriptor: { key: 'library.msg.bookReadyOffline', params: { title: book.title } },
+      };
       return refreshed;
     } catch (error) {
       let detail = 'download-storage';
@@ -1120,7 +1226,10 @@
           null;
         if (persistedBook && savedBooks) {
           books = savedBooks;
-          message = t('library.msg.bookReadyOffline', { title: book.title });
+          message = {
+            kind: 'descriptor',
+            descriptor: { key: 'library.msg.bookReadyOffline', params: { title: book.title } },
+          };
           return persistedBook;
         }
         if (savedBooks) {
@@ -1136,39 +1245,44 @@
         }
       }
 
+      let failureDescriptor: MessageDescriptor;
       if (error instanceof EpubTransferError) {
         status = error.status;
         detail = error.connectionFailed ? 'download-connection' : 'download-transfer';
         if (status === 401) {
-          message = t('library.msg.downloadAuthRejected');
+          failureDescriptor = { key: 'library.msg.downloadAuthRejected' };
         } else if (status === 403) {
-          message = t('library.msg.downloadDenied');
+          failureDescriptor = { key: 'library.msg.downloadDenied' };
         } else if (status !== undefined) {
-          message = t('library.msg.downloadHttpStatus', { status });
+          failureDescriptor = { key: 'library.msg.downloadHttpStatus', params: { status } };
         } else if (error.connectionFailed) {
-          message = t('library.msg.downloadConnectionFailed');
+          failureDescriptor = { key: 'library.msg.downloadConnectionFailed' };
         } else {
-          message = t('library.msg.downloadTransferFailed');
+          failureDescriptor = { key: 'library.msg.downloadTransferFailed' };
         }
       } else if (error instanceof KavitaError) {
         status = error.status;
         detail = 'download-transfer';
-        message = error.message;
+        failureDescriptor = error.descriptor;
       } else if (error instanceof EpubValidationError) {
         detail = 'download-validation';
-        message = error.message;
+        failureDescriptor = error.descriptor;
       } else {
-        message = t('library.msg.downloadSaveFailed');
+        failureDescriptor = { key: 'library.msg.downloadSaveFailed' };
       }
       if (cleanupFailed) {
         detail = 'download-storage-cleanup';
-        message = t('library.msg.downloadCleanupFailed');
+        failureDescriptor = { key: 'library.msg.downloadCleanupFailed' };
       } else if (downloadNeedsRefresh) {
         detail = 'download-status-unconfirmed';
-        message = t('library.msg.downloadStatusUnconfirmed');
+        failureDescriptor = { key: 'library.msg.downloadStatusUnconfirmed' };
       }
       recordDiagnostic({ category: 'download', endpoint: EPUB_DOWNLOAD_ENDPOINT, status, detail });
-      message += ` ${t('library.msg.openSettingsForDiagnostics')}`;
+      message = {
+        kind: 'descriptor',
+        descriptor: failureDescriptor,
+        appendDiagnosticsHint: true,
+      };
       downloadFailureBook = book;
       return null;
     } finally {
@@ -1181,13 +1295,13 @@
     const path = failedDownloadCleanupPath;
     if (!path || downloadingBookId || cleanupInProgress) return;
     cleanupInProgress = true;
-    message = t('library.msg.removingLeftover');
+    message = { kind: 'descriptor', descriptor: { key: 'library.msg.removingLeftover' } };
     try {
       await deleteDownloadedEpub(path);
       failedDownloadCleanupPath = null;
-      message = t('library.msg.leftoverRemoved');
+      message = { kind: 'descriptor', descriptor: { key: 'library.msg.leftoverRemoved' } };
     } catch {
-      message = t('library.msg.leftoverRemoveFailed');
+      message = { kind: 'descriptor', descriptor: { key: 'library.msg.leftoverRemoveFailed' } };
     } finally {
       cleanupInProgress = false;
     }
@@ -1195,7 +1309,7 @@
 
   async function remove(book: BookRecord): Promise<boolean> {
     if (downloadingBookId || cleanupInProgress) {
-      message = t('library.msg.removeBusy');
+      message = { kind: 'descriptor', descriptor: { key: 'library.msg.removeBusy' } };
       return false;
     }
     let fileCleared = false;
@@ -1210,10 +1324,19 @@
       }
       await removeDownload(book.id);
     } catch (error) {
-      const detail = error instanceof Error ? error.message : t('library.msg.storageError');
+      const detailDescriptor: MessageDescriptor = hasMessageDescriptor(error)
+        ? error.descriptor
+        : { key: 'library.msg.storageError' };
       message = fileCleared
-        ? t('library.msg.removeStatusFailed', { title: book.title })
-        : t('library.msg.removeFailed', { title: book.title, detail });
+        ? {
+            kind: 'descriptor',
+            descriptor: { key: 'library.msg.removeStatusFailed', params: { title: book.title } },
+          }
+        : {
+            kind: 'remove-failed',
+            title: book.title,
+            detail: detailDescriptor,
+          };
       return false;
     }
     books = books.map((item) =>
@@ -1283,17 +1406,17 @@
         checkOpenProgress(book, options.preferFurthest),
       ]);
       if (!verification.ok) {
-        message = t('library.msg.openReadFailed');
+        message = { kind: 'descriptor', descriptor: { key: 'library.msg.openReadFailed' } };
         return;
       }
       file = verification.verified;
       if (file && !progress.ok) {
-        message = t('library.msg.openProgressFailed');
+        message = { kind: 'descriptor', descriptor: { key: 'library.msg.openProgressFailed' } };
         return;
       }
       if (file && progress.ok) [local, remote] = [progress.local, progress.remote];
     } catch {
-      message = t('library.msg.openProgressFailed');
+      message = { kind: 'descriptor', descriptor: { key: 'library.msg.openProgressFailed' } };
       return;
     } finally {
       resolvingOpenProgress = false;
@@ -1301,7 +1424,7 @@
     if (destroyed) return;
     if (!file) {
       await removeDownload(book.id);
-      message = t('library.msg.downloadedFileMissing');
+      message = { kind: 'descriptor', descriptor: { key: 'library.msg.downloadedFileMissing' } };
       books = await getBooks(server.id, { includeDescription: false });
       const refreshed = books.find((item) => item.id === book.id) ?? null;
       if (refreshed) await open(refreshed, options);
@@ -1313,12 +1436,18 @@
       resolvingOpenProgress = true;
       try {
         if (!(await saveRemoteProgress(book, remote, local))) {
-          message = t('library.msg.savedPositionChangedReopen');
+          message = {
+            kind: 'descriptor',
+            descriptor: { key: 'library.msg.savedPositionChangedReopen' },
+          };
           return;
         }
         updateRemoteBookProgress(book, remote);
       } catch {
-        message = t('library.msg.saveRemotePositionFailed');
+        message = {
+          kind: 'descriptor',
+          descriptor: { key: 'library.msg.saveRemotePositionFailed' },
+        };
         return;
       } finally {
         resolvingOpenProgress = false;
@@ -1365,10 +1494,10 @@
   async function retryReaderDownload(): Promise<void> {
     const current = reading;
     if (!current || offline || current.book.remoteAvailable === false) {
-      throw new Error(t('library.msg.bookUnavailableFromKavita'));
+      throw new LocalizedUiError('library.msg.bookUnavailableFromKavita');
     }
     const refreshed = await download(current.book);
-    if (!refreshed) throw new Error(t('library.msg.couldNotDownloadBook'));
+    if (!refreshed) throw new LocalizedUiError('library.msg.couldNotDownloadBook');
     if (reading?.book.id === current.book.id) reading = { ...current, book: refreshed };
   }
 
@@ -1411,24 +1540,33 @@
   } | null> {
     if (!manual && !pendingAutoSync) return null;
     if (book.remoteAvailable === false || !(await networkAvailable())) {
-      if (manual) throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
+      if (manual) throw new LocalizedUiError('library.msg.kavitaUnavailableSavedHere');
       return null;
     }
     if (manual) {
       try {
         await flushProgress(client, server.id);
       } catch {
-        throw new Error(t('library.msg.progressWaitingToUpload'));
+        throw new LocalizedUiError('library.msg.progressWaitingToUpload');
       } finally {
         void refreshSyncStatus();
       }
     }
     const local = await getReadingState(book.id);
     if (local?.pendingSync) {
-      if (manual) throw new Error(t('library.msg.newerPositionSavedHere'));
+      if (manual) throw new LocalizedUiError('library.msg.newerPositionSavedHere');
       return null;
     }
-    const remote = await client.getProgress(book.chapterId);
+    let remote: KavitaProgress;
+    try {
+      remote = await client.getProgress(book.chapterId);
+    } catch (cause) {
+      if (!manual) return null;
+      if (cause instanceof KavitaError || cause instanceof LocalizedUiError) {
+        throw cause;
+      }
+      throw new LocalizedUiError('reader.sync.failed');
+    }
     if (!manual && chooseOpenProgress(local, remote, book.pages, true) !== 'remote') return null;
     return {
       xpath: remote.bookScrollId ?? null,
@@ -1439,7 +1577,7 @@
           // An upload cannot race with deletion of the exact revision it is sending.
           await syncWork;
           const accepted = await saveRemoteProgress(book, remote, local);
-          if (!accepted) throw new Error(t('library.msg.savedPositionChangedResync'));
+          if (!accepted) throw new LocalizedUiError('library.msg.savedPositionChangedResync');
           updateRemoteBookProgress(book, remote);
           void refreshSyncStatus();
         } finally {
@@ -1465,7 +1603,10 @@
       savedBook.lastReadAt = new Date().toISOString();
     }
     void syncProgress(false);
-    message = t('library.msg.markedAsRead', { title: book.title });
+    message = {
+      kind: 'descriptor',
+      descriptor: { key: 'library.msg.markedAsRead', params: { title: book.title } },
+    };
     closeMenu();
   }
 
@@ -1515,7 +1656,7 @@
 
   function openConflict(next: NonNullable<typeof conflict>): void {
     conflictOpener = activeElement();
-    conflictError = '';
+    conflictError = null;
     conflict = next;
     focusModal(() => conflictDialog);
   }
@@ -1527,7 +1668,7 @@
 
   function dismissConflict(): void {
     conflict = null;
-    conflictError = '';
+    conflictError = null;
     const opener = conflictOpener;
     conflictOpener = null;
     restoreModalFocus(opener);
@@ -1538,7 +1679,7 @@
     if (!current || acceptingRemoteProgress) return;
     const { local } = current;
     if (!local.pendingSync || local.syncRevision == null) {
-      conflictError = t('conflict.localChanged');
+      conflictError = { key: 'conflict.localChanged' };
       return;
     }
 
@@ -1571,7 +1712,7 @@
       dismissConflict();
       void refreshSyncStatus();
     } catch {
-      conflictError = t('conflict.confirmFailed');
+      conflictError = { key: 'conflict.confirmFailed' };
     } finally {
       acceptingRemoteProgress = false;
     }
@@ -1612,17 +1753,28 @@
     }
     if (failed.length === 0) {
       message = candidates.length
-        ? t(candidates.length === 1 ? 'library.msg.removedAllOne' : 'library.msg.removedAllOther', {
-            count: candidates.length,
-          })
-        : t('library.msg.noDownloadsToRemove');
+        ? {
+            kind: 'descriptor',
+            descriptor: {
+              key:
+                candidates.length === 1
+                  ? 'library.msg.removedAllOne'
+                  : 'library.msg.removedAllOther',
+              params: { count: candidates.length },
+            },
+          }
+        : { kind: 'descriptor', descriptor: { key: 'library.msg.noDownloadsToRemove' } };
     } else {
       const succeeded = candidates.length - failed.length;
       const names = `${failed.slice(0, 2).join(', ')}${failed.length > 2 ? ', …' : ''}`;
-      message = t(
-        succeeded === 1 ? 'library.msg.removedPartialOne' : 'library.msg.removedPartialOther',
-        { succeeded, failed: failed.length, names },
-      );
+      message = {
+        kind: 'descriptor',
+        descriptor: {
+          key:
+            succeeded === 1 ? 'library.msg.removedPartialOne' : 'library.msg.removedPartialOther',
+          params: { succeeded, failed: failed.length, names },
+        },
+      };
     }
     closeSettings();
   }
@@ -1636,7 +1788,7 @@
     if (destroyed) return;
     clearCovers();
     coverReloadRequest += 1;
-    message = t('library.msg.coverCacheCleared');
+    message = { kind: 'descriptor', descriptor: { key: 'library.msg.coverCacheCleared' } };
     closeSettings();
   }
 
@@ -1647,12 +1799,12 @@
       if (!loaded) throw new Error('Theme unavailable');
     } catch {
       if (requestId === themeSwitchSequence && !destroyed) {
-        appearanceError = t('settings.themeLoadError');
+        appearanceError = { key: 'settings.themeLoadError' };
       }
       return;
     }
     if (requestId !== themeSwitchSequence || destroyed) return;
-    appearanceError = '';
+    appearanceError = null;
     pendingTheme = next;
     onThemeChange(next);
     await setPreference('uiTheme', next);
@@ -1690,15 +1842,15 @@
 
   async function updateApiKey(event: SubmitEvent): Promise<void> {
     event.preventDefault();
-    settingsError = '';
+    settingsError = null;
     replacingApiKey = true;
     try {
       const nextKey = replacementApiKey.trim();
-      if (!nextKey) throw new Error(t('settings.error.enterNewKey'));
+      if (!nextKey) throw new LocalizedUiError('settings.error.enterNewKey');
 
       const result = await new KavitaClient(server.baseUrl, nextKey).testConnection();
       if (result.bookLibraries.length === 0) {
-        throw new Error(t('settings.error.noBookLibraries'));
+        throw new LocalizedUiError('settings.error.noBookLibraries');
       }
 
       const updatedServer: ServerConfig = {
@@ -1714,19 +1866,21 @@
       activeApiKey = nextKey;
       onApiKeyChange(nextKey);
       replacementApiKey = '';
-      setMessage(t('library.msg.apiKeyUpdated'));
+      setMessage({ kind: 'descriptor', descriptor: { key: 'library.msg.apiKeyUpdated' } });
       closeSettings();
       await Promise.all([syncProgress(false), startRefresh(true)]);
     } catch (cause) {
       settingsError =
-        cause instanceof Error ? cause.message : t('settings.error.updateApiKeyFailed');
+        cause instanceof KavitaError || cause instanceof LocalizedUiError
+          ? cause.descriptor
+          : { key: 'settings.error.updateApiKeyFailed' };
     } finally {
       replacingApiKey = false;
     }
   }
 
   async function deleteServer(): Promise<void> {
-    settingsError = '';
+    settingsError = null;
     deletingServer = true;
     try {
       for (const book of books.filter((item) => item.downloadPath)) await remove(book);
@@ -1740,14 +1894,14 @@
       await removeServer(server.id);
       await clearDiagnostics();
       onServerDeleted();
-      message = t('library.msg.serverRemoved');
+      message = { kind: 'descriptor', descriptor: { key: 'library.msg.serverRemoved' } };
       closeSettings();
     } catch (cause) {
       settingsError = credentialCleanupComplete
-        ? t('settings.error.deleteServerPartial')
-        : cause instanceof Error
-          ? t('settings.error.deleteServerDetail', { detail: cause.message })
-          : t('settings.error.deleteServerGeneric');
+        ? { key: 'settings.error.deleteServerPartial' }
+        : hasMessageDescriptor(cause)
+          ? cause.descriptor
+          : { key: 'settings.error.deleteServerGeneric' };
     } finally {
       deletingServer = false;
       confirmDeleteServer = false;
@@ -1797,7 +1951,7 @@
       {t('library.skipToBooks')}
     </a>
     <p class="sr-only" role="status">
-      {offlineMessage || message || (refreshing ? t('library.refreshing') : '')}
+      {offlineMessageText || messageText || (refreshing ? t('library.refreshing') : '')}
       {#if !loading && !refreshing}
         {t('library.booksCountSentence', {
           visible: visibleBooks.length,
@@ -2104,9 +2258,9 @@
       </div>
     {/if}
 
-    {#if offlineMessage}
+    {#if offlineMessageText}
       <div class="alert preset-tonal-warning mt-5" transition:fade>
-        {offlineMessage}
+        {offlineMessageText}
       </div>
     {/if}
     {#if resolvingOpenProgress}
@@ -2123,13 +2277,13 @@
         {/if}
       </div>
     {/if}
-    {#if message}
+    {#if messageText}
       <div
         class="alert preset-tonal-surface mt-4 flex flex-wrap items-center justify-between gap-3"
         role={downloadFailureBook ? 'alert' : 'status'}
         transition:fade
       >
-        <p class="min-w-0 flex-1">{message}</p>
+        <p class="min-w-0 flex-1">{messageText}</p>
         {#if downloadingBookId}
           {@const downloadingBook = books.find((book) => book.id === downloadingBookId)}
           <div class="flex shrink-0 items-center gap-2">
@@ -2212,9 +2366,13 @@
                   { count: syncStatus.pendingCount },
                 )}
           </p>
-          {#if syncStatus.lastError}
+          {#if syncStatus.lastErrorDescriptor || syncStatus.lastError}
             <p class="mt-1 truncate text-xs opacity-80">
-              {t('library.lastError', { error: syncStatus.lastError })}
+              {t('library.lastError', {
+                error: syncStatus.lastErrorDescriptor
+                  ? translateDescriptor(syncStatus.lastErrorDescriptor)
+                  : t('kavita.error.syncFailedFallback'),
+              })}
             </p>
           {/if}
         </div>
@@ -2764,7 +2922,7 @@
           <dt class="font-medium">{t('conflict.thisDevice')}</dt>
           <dd>
             {Math.round(conflict.local.percentage * 100)}% ·
-            {new Date(conflict.local.localUpdatedAt).toLocaleString()}
+            {formatLocalizedDateTime(conflict.local.localUpdatedAt)}
           </dd>
         </div>
         <div>
@@ -2776,14 +2934,16 @@
               {t('conflict.page', { page: conflict.remote.pageNum })}
             {/if}
             {#if conflict.remote.lastModifiedUtc}
-              · {new Date(conflict.remote.lastModifiedUtc).toLocaleString()}
+              · {formatLocalizedDateTime(conflict.remote.lastModifiedUtc)}
             {/if}
           </dd>
         </div>
       </dl>
       <div class="mt-6 grid gap-3">
         {#if conflictError}
-          <p class="text-sm text-error-700-300" role="alert">{conflictError}</p>
+          <p class="text-sm text-error-700-300" role="alert">
+            {translateDescriptor(conflictError)}
+          </p>
         {/if}
         <button
           class="btn preset-filled-primary-700-300"
@@ -2920,7 +3080,7 @@
       </div>
       {#if appearanceError}
         <div class="alert preset-tonal-error mt-3" role="alert">
-          {appearanceError}
+          {translateDescriptor(appearanceError)}
         </div>
       {/if}
 
@@ -3050,10 +3210,10 @@
         <div
           id="settings-key-error"
           role="alert"
-          class:alert={settingsError}
-          class:preset-tonal-error={settingsError}
+          class:alert={Boolean(settingsError)}
+          class:preset-tonal-error={Boolean(settingsError)}
         >
-          {settingsError}
+          {settingsError ? translateDescriptor(settingsError) : ''}
         </div>
         <button
           class="btn preset-tonal-error"

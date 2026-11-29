@@ -6,12 +6,22 @@ import type * as ThemesModule from '../themes/themes';
 import {
   getBooks,
   getPendingSync,
+  markSyncFailure,
   reconcileBooks,
   saveLocalProgress,
   saveServer,
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
+import {
+  formatLocalizedDateTime,
+  setLocalePreference,
+  SUPPORTED_LOCALES,
+  translate,
+} from '../i18n/index.svelte';
+import { removeApiKey } from '../native/credentials';
+import { downloadEpub } from '../downloads/native-download';
+import { EpubValidationError } from '../downloads/epub-validation';
 
 const networkListeners = new Set<
   (status: { connected: boolean; connectionType: string }) => void
@@ -263,6 +273,7 @@ afterEach(async () => {
   for (const container of containers.splice(0)) {
     container.remove();
   }
+  setLocalePreference('system');
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -661,5 +672,265 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     for (const listener of networkListeners) listener({ connected: true, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(progressSaveCount).toBe(0);
+  });
+
+  it('renders persisted sync error descriptors and legacy sync fallbacks in active locales and updates open alerts live via #library-settings-language', async () => {
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/2)', '//body/p[2]', 0.25, 1);
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        return jsonResponse({}, 503);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse({}, 502);
+      }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse({}, 401);
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    // Wait for initial progress sync (503) and catalog refresh (502) to settle
+    await waitForCondition(() =>
+      Boolean(
+        target.textContent?.includes(translate('en', 'kavita.error.httpStatus', { status: 503 })) &&
+        target.textContent?.includes(translate('en', 'kavita.error.httpStatus', { status: 502 })),
+      ),
+    );
+
+    // Remount to simulate app restart and verify persisted sync_queue descriptor renders in Spanish
+    for (const instance of mountedInstances.splice(0)) {
+      await unmount(instance);
+    }
+    for (const container of containers.splice(0)) {
+      container.remove();
+    }
+    networkConnected = false;
+    setLocalePreference('es');
+
+    const { target: restartedTarget } = await mountLibrary();
+    await waitForCondition(() =>
+      Boolean(
+        restartedTarget.textContent?.includes(
+          translate('es', 'library.lastError', {
+            error: translate('es', 'kavita.error.httpStatus', { status: 503 }),
+          }),
+        ),
+      ),
+    );
+    expect(restartedTarget.textContent).toContain(
+      translate('es', 'library.msg.offlineShowingSaved'),
+    );
+
+    // Open Settings and switch #library-settings-language to Japanese while offline & sync banners are visible
+    restartedTarget
+      .querySelector<HTMLButtonElement>(
+        `[aria-label="${translate('es', 'library.openSettingsAriaLabel')}"]`,
+      )!
+      .click();
+    flushSync();
+
+    const languageSelect = restartedTarget.querySelector<HTMLSelectElement>(
+      '#library-settings-language',
+    )!;
+    expect(languageSelect).not.toBeNull();
+    languageSelect.value = 'ja';
+    languageSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+
+    expect(restartedTarget.textContent).toContain(
+      translate('ja', 'library.msg.offlineShowingSaved'),
+    );
+    expect(restartedTarget.textContent).toContain(
+      translate('ja', 'library.lastError', {
+        error: translate('ja', 'kavita.error.httpStatus', { status: 503 }),
+      }),
+    );
+
+    // Trigger API key error and server delete error with raw internal Error -> zero raw English leak + live locale switch
+    vi.mocked(removeApiKey).mockRejectedValueOnce(new Error('Raw Android Keystore internal fault'));
+    const deleteServerBtn = Array.from(restartedTarget.querySelectorAll('button')).find((btn) =>
+      btn.textContent?.includes(translate('ja', 'settings.deleteServer')),
+    )!;
+    deleteServerBtn.click();
+    flushSync();
+
+    const confirmDeleteBtn = Array.from(restartedTarget.querySelectorAll('button')).find((btn) =>
+      btn.textContent?.includes(translate('ja', 'settings.deleteNow')),
+    )!;
+    confirmDeleteBtn.click();
+    await waitForCondition(() =>
+      Boolean(
+        restartedTarget
+          .querySelector('#settings-key-error')
+          ?.textContent?.includes(translate('ja', 'settings.error.deleteServerGeneric')),
+      ),
+    );
+    expect(restartedTarget.querySelector('#settings-key-error')?.textContent).not.toContain(
+      'Raw Android Keystore internal fault',
+    );
+
+    // Switch #library-settings-language to German while settingsError is displayed
+    languageSelect.value = 'de';
+    languageSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+    expect(restartedTarget.querySelector('#settings-key-error')?.textContent).toContain(
+      translate('de', 'settings.error.deleteServerGeneric'),
+    );
+
+    // Verify legacy lastError-only row renders localized syncFailedFallback instead of raw English prose
+    const pending = await getPendingSync(server.id);
+    await markSyncFailure(
+      seededBook.id,
+      'Raw legacy pre-v8 English error',
+      pending[0]!.revision,
+      pending[0]!.updatedAt,
+    );
+    for (const instance of mountedInstances.splice(0)) {
+      await unmount(instance);
+    }
+    for (const container of containers.splice(0)) {
+      container.remove();
+    }
+
+    const { target: legacyTarget } = await mountLibrary();
+    await waitForCondition(() =>
+      Boolean(
+        legacyTarget.textContent?.includes(
+          translate('de', 'library.lastError', {
+            error: translate('de', 'kavita.error.syncFailedFallback'),
+          }),
+        ),
+      ),
+    );
+    expect(legacyTarget.textContent).not.toContain('Raw legacy pre-v8 English error');
+  });
+
+  it('updates download validation alerts live on locale switch and formats conflict dialog timestamps across all eight locales', async () => {
+    const undownloadedBook: BookRecord = {
+      ...seededBook,
+      id: 'server-1:2:12',
+      seriesId: 2,
+      volumeId: 2,
+      chapterId: 12,
+      title: 'The Lathe of Heaven',
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: null,
+    };
+    await reconcileBooks(server.id, [seededBook, undownloadedBook]);
+    const localUpdatedAt = '2026-09-07T15:45:00.000Z';
+    const remoteUpdatedAt = '2026-09-08T18:20:00.000Z';
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date(localUpdatedAt));
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/2)', '//body/p[2]', 0.25, 1);
+    vi.useRealTimers();
+
+    vi.mocked(downloadEpub).mockRejectedValueOnce(
+      new EpubValidationError('epub.error.emptyOrTooSmall'),
+    );
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        return jsonResponse({}, 503);
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse({
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: 10,
+          pageNum: 75,
+          bookScrollId: '//body/p[75]',
+          lastModifiedUtc: remoteUpdatedAt,
+        });
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([
+          seriesListItem(0),
+          {
+            id: 2,
+            libraryId: 1,
+            name: undownloadedBook.title,
+            format: 3,
+            pages: 100,
+            pagesRead: 0,
+          },
+        ]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        if (seriesId === 2) {
+          return jsonResponse({
+            volumes: [
+              {
+                id: 2,
+                chapters: [
+                  {
+                    id: 12,
+                    volumeId: 2,
+                    title: undownloadedBook.title,
+                    titleName: undownloadedBook.title,
+                    pages: 100,
+                    pagesRead: 0,
+                    format: 3,
+                    files: [{ id: 2, format: 3, extension: '.epub', bytes: 2048 }],
+                  },
+                ],
+              },
+            ],
+          });
+        }
+        return jsonResponse(seriesDetailPayload(0));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    setLocalePreference('en');
+    const { target } = await mountLibrary();
+    await waitForCondition(() => target.querySelectorAll('[data-book-open]').length === 2);
+
+    // Click undownloaded book to trigger EpubValidationError('epub.error.emptyOrTooSmall')
+    const cards = Array.from(target.querySelectorAll<HTMLElement>('[data-book-id]'));
+    const undownloadedCard = cards.find((el) => el.dataset.bookId === undownloadedBook.id)!;
+    undownloadedCard.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+
+    await waitForCondition(() =>
+      Boolean(
+        target.textContent?.includes(translate('en', 'epub.error.emptyOrTooSmall')) &&
+        target.textContent?.includes(translate('en', 'library.msg.openSettingsForDiagnostics')),
+      ),
+    );
+
+    // Switch locale live -> both EPUB validation message and diagnostics hint re-translate immediately
+    setLocalePreference('fr');
+    flushSync();
+    expect(target.textContent).toContain(translate('fr', 'epub.error.emptyOrTooSmall'));
+    expect(target.textContent).toContain(translate('fr', 'library.msg.openSettingsForDiagnostics'));
+
+    // Open downloaded book with divergent progress to mount conflict dialog
+    const downloadedCard = cards.find((el) => el.dataset.bookId === seededBook.id)!;
+    downloadedCard.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+
+    await waitForCondition(() =>
+      Boolean(target.querySelector('[aria-labelledby="sync-conflict-title"]')),
+    );
+    const conflictDialog = target.querySelector<HTMLElement>(
+      '[aria-labelledby="sync-conflict-title"]',
+    )!;
+
+    // Verify conflict dialog timestamps across all 8 supported locales
+    for (const localeOption of SUPPORTED_LOCALES) {
+      setLocalePreference(localeOption.code);
+      flushSync();
+      expect(conflictDialog.textContent).toContain(formatLocalizedDateTime(localUpdatedAt));
+      expect(conflictDialog.textContent).toContain(formatLocalizedDateTime(remoteUpdatedAt));
+    }
   });
 });

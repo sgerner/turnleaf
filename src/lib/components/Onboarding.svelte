@@ -6,7 +6,13 @@
   import { normalizeServerUrl, ServerUrlError } from '../kavita/url';
   import { removeApiKey, saveApiKey } from '../native/credentials';
   import { getDiagnosticCount, recordDiagnostic, subscribeDiagnostics } from '../diagnostics/log';
-  import { t } from '../i18n/index.svelte';
+  import {
+    LocalizedUiError,
+    t,
+    translateDescriptor,
+    type MessageDescriptor,
+    type MessageKey,
+  } from '../i18n/index.svelte';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
   import TurnleafLogo from './TurnleafLogo.svelte';
 
@@ -24,14 +30,22 @@
 
   let serverUrl = $state(untrack(() => (editAddress ? (savedServer?.baseUrl ?? '') : '')));
   let changeServerAddress = $state(untrack(() => editAddress));
+  let displayNameEdited = $state(false);
   let displayName = $state(t('onboarding.defaultLibraryName'));
   let apiKey = $state('');
   let allowHttp = $state(false);
   let busy = $state(false);
-  let error = $state('');
+  let error = $state<MessageDescriptor | null>(null);
   let invalidField = $state<'address' | 'key' | null>(null);
   let showKey = $state(false);
   let diagnosticCount = $state(getDiagnosticCount());
+
+  $effect(() => {
+    const nextDefault = t('onboarding.defaultLibraryName');
+    if (!displayNameEdited) {
+      displayName = nextDefault;
+    }
+  });
 
   $effect(() =>
     subscribeDiagnostics((count) => {
@@ -42,7 +56,7 @@
   async function saveConnection(
     server: ServerConfig,
     key: string,
-    messages: { saveFailed: string; cleanupFailed: string },
+    messages: { saveFailed: MessageKey; cleanupFailed: MessageKey },
   ): Promise<void> {
     try {
       await saveApiKey(server.credentialRef, key);
@@ -65,20 +79,20 @@
           endpoint: 'local/credentials',
           detail: 'credential-cleanup-failed',
         });
-        throw new Error(messages.cleanupFailed, { cause: cleanupError });
+        throw new LocalizedUiError(messages.cleanupFailed, undefined, { cause: cleanupError });
       }
       recordDiagnostic({
         category: 'startup',
         endpoint: 'local/database',
         detail: 'server-save-failed',
       });
-      throw new Error(messages.saveFailed, { cause: storageError });
+      throw new LocalizedUiError(messages.saveFailed, undefined, { cause: storageError });
     }
   }
 
   async function connect(event: SubmitEvent): Promise<void> {
     event.preventDefault();
-    error = '';
+    error = null;
     invalidField = null;
     busy = true;
     const changingServerAddress = Boolean(savedServer && changeServerAddress);
@@ -97,7 +111,7 @@
           endpoint: 'local/setup',
           detail: 'insecure-http-blocked',
         });
-        throw new Error(t('onboarding.error.acceptHttp'));
+        throw new LocalizedUiError('onboarding.error.acceptHttp');
       }
       const key = apiKey.trim();
       if (!key) {
@@ -107,7 +121,7 @@
           endpoint: 'local/setup',
           detail: 'missing-auth-key',
         });
-        throw new Error(t('onboarding.error.missingAuthKey'));
+        throw new LocalizedUiError('onboarding.error.missingAuthKey');
       }
 
       const result = await new KavitaClient(normalized.baseUrl, key).testConnection();
@@ -117,7 +131,7 @@
           endpoint: '/api/Library/libraries',
           detail: 'no-book-libraries',
         });
-        throw new Error(t('onboarding.error.noBookLibraries'));
+        throw new LocalizedUiError('onboarding.error.noBookLibraries');
       }
 
       if (savedServer) {
@@ -132,8 +146,8 @@
             lastConnectedAt: new Date().toISOString(),
           };
           await saveConnection(connectedServer, key, {
-            saveFailed: t('onboarding.error.reconnectSaveFailed'),
-            cleanupFailed: t('onboarding.error.reconnectCleanupFailed'),
+            saveFailed: 'onboarding.error.reconnectSaveFailed',
+            cleanupFailed: 'onboarding.error.reconnectCleanupFailed',
           });
           await removeApiKey(savedServer.credentialRef).catch(() => {});
         } else {
@@ -164,8 +178,8 @@
       };
 
       await saveConnection(server, key, {
-        saveFailed: t('onboarding.error.setupSaveFailed'),
-        cleanupFailed: t('onboarding.error.setupCleanupFailed'),
+        saveFailed: 'onboarding.error.setupSaveFailed',
+        cleanupFailed: 'onboarding.error.setupCleanupFailed',
       });
       apiKey = '';
       onConnected(server, key);
@@ -197,11 +211,11 @@
       if (
         cause instanceof KavitaError ||
         cause instanceof ServerUrlError ||
-        cause instanceof Error
+        cause instanceof LocalizedUiError
       ) {
-        error = cause.message;
+        error = cause.descriptor;
       } else {
-        error = t('onboarding.error.setupFailed');
+        error = { key: 'onboarding.error.setupFailed' };
       }
     } finally {
       unsubscribe();
@@ -286,7 +300,7 @@
           onclick={() => {
             changeServerAddress = !changeServerAddress;
             serverUrl = changeServerAddress ? savedServer.baseUrl : '';
-            error = '';
+            error = null;
             invalidField = null;
           }}
         >
@@ -335,18 +349,23 @@
             {t('onboarding.libraryNameLabel')}
             <span class="text-surface-600-400">{t('onboarding.optional')}</span>
           </span>
-          <input class="input" autocomplete="off" bind:value={displayName} />
+          <input
+            class="input"
+            autocomplete="off"
+            bind:value={displayName}
+            oninput={() => (displayNameEdited = true)}
+          />
         </label>
       {/if}
 
       <div
         id="connection-error"
         role="alert"
-        class:card={error}
-        class:p-4={error}
-        class:preset-tonal-error={error}
+        class:card={Boolean(error)}
+        class:p-4={Boolean(error)}
+        class:preset-tonal-error={Boolean(error)}
       >
-        {error}
+        {error ? translateDescriptor(error) : ''}
       </div>
 
       {#if error || diagnosticCount > 0}

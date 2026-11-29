@@ -482,4 +482,87 @@ export const hi: PartialMessages = {
   'bookLabels.downloadedForOffline': 'ऑफ़लाइन पढ़ने के लिए डाउनलोड किया गया',
   'bookLabels.percentComplete': '{percent}% पूर्ण',
   'bookLabels.bookActionsFor': '{title} की पुस्तक क्रियाएं',
+
+  // Server URL validation errors
+  'url.error.empty': 'अपना Kavita सर्वर पता दर्ज करें।',
+  'url.error.invalid': 'एक मान्य सर्वर पता दर्ज करें, जैसे https://books.example.com।',
+  'url.error.protocol': 'सर्वर पते में HTTPS या HTTP का उपयोग होना चाहिए।',
+  'url.error.unsafeParts': 'पते से क्रेडेंशियल, क्वेरी पैरामीटर और फ़्रैगमेंट हटाएं।',
+
+  // Kavita transport, redirect & payload errors
+  'kavita.error.redirectHttpsToHttp':
+    'Kavita ने HTTPS से असुरक्षित HTTP पर रीडायरेक्ट किया। सर्वर की प्रॉक्सी कॉन्फ़िगरेशन जांचें।',
+  'kavita.error.redirectHttpToHttps':
+    'Kavita ने HTTP से HTTPS पर रीडायरेक्ट किया। सहेजे गए पते को उसके अंतिम HTTPS पते पर अपडेट करें।',
+  'kavita.error.redirectDifferentServer':
+    'Kavita ने किसी अन्य सर्वर पर रीडायरेक्ट किया। सहेजे गए पते को उसके अंतिम पते पर अपडेट करें।',
+  'kavita.error.redirectOpaque':
+    'Kavita ने रीडायरेक्ट किया, लेकिन ब्राउज़र गंतव्य को सुरक्षित रूप से सत्यापित नहीं कर सका। सहेजे गए पते को Kavita के अंतिम पते पर अपडेट करें।',
+  'kavita.error.redirectUnsupportedStatus':
+    'Kavita ने एक ऐसा रीडायरेक्ट प्रकार लौटाया जिसका Turnleaf अनुसरण नहीं कर सकता। सहेजे गए पते को अंतिम API पते पर अपडेट करें।',
+  'kavita.error.redirectMissingLocation': 'Kavita ने बिना गंतव्य पते के रीडायरेक्ट किया।',
+  'kavita.error.redirectInvalidLocation': 'Kavita ने अमान्य रीडायरेक्ट पता लौटाया।',
+  'kavita.error.redirectPostMethodChanged':
+    'Kavita ने POST अनुरोध को ऐसी स्थिति के साथ रीडायरेक्ट किया जो उसकी विधि बदल देती है। सहेजे गए पते को अंतिम API पते पर अपडेट करें।',
+  'kavita.error.redirectTooMany': 'Kavita ने बहुत अधिक बार रीडायरेक्ट किया। सहेजा गया सर्वर पता जांचें।',
+  'kavita.error.redirectLoop': 'Kavita ने लूप में रीडायरेक्ट किया। सहेजा गया सर्वर पता जांचें।',
+  'kavita.error.unreadableResponse':
+    '{endpoint} पर Kavita प्रतिक्रिया नहीं पढ़ी जा सकी: {path}: अपेक्षित {expected}, प्राप्त {actualType}।',
+  'kavita.error.unreadableResponseWithContext':
+    '{endpoint} ({context}) पर Kavita प्रतिक्रिया नहीं पढ़ी जा सकी: {path}: अपेक्षित {expected}, प्राप्त {actualType}।',
+  'kavita.error.oversizedSeriesPage': 'Kavita ने बहुत बड़ा श्रृंखला पृष्ठ लौटाया।',
+  'kavita.error.repeatedSeriesPage': 'Kavita ने दोहराया गया श्रृंखला पृष्ठ लौटाया।',
+  'kavita.error.tooManySeries': 'Kavita ने बहुत अधिक श्रृंखलाएं लौटाईं।',
+  'kavita.error.tooManySeriesPages': 'Kavita ने बहुत अधिक श्रृंखला पृष्ठ लौटाए।',
+  'kavita.error.invalidProgressResponse': 'Kavita ने अमान्य पठन प्रगति प्रतिक्रिया लौटाई।',
+  'kavita.error.timeout': 'Kavita ने समय पर प्रतिक्रिया नहीं दी।',
+  'kavita.error.unreachable': 'Kavita तक नहीं पहुंचा जा सका। पता और नेटवर्क जांचें।',
+  'kavita.error.offline': 'ऑफ़लाइन रहते हुए Kavita तक नहीं पहुंचा जा सका।',
+  'kavita.error.malformedJson': 'Kavita ने {endpoint} पर विकृत JSON लौटाया।',
+  'kavita.error.authRejected': 'Kavita ने इस ऑथ कुंजी को अस्वीकार कर दिया।',
+  'kavita.error.httpStatus': 'Kavita ने त्रुटि लौटाई ({status})।',
+  'kavita.error.syncFailedFallback': 'पठन प्रगति Kavita के साथ सिंक नहीं हो सकी।',
+
+  // EPUB archive validation errors
+  'epub.error.invalidFilenameEncoding': 'EPUB में अमान्य फ़ाइल नाम एन्कोडिंग है।',
+  'epub.error.unsafeArchivePath': 'EPUB में असुरक्षित संग्रह पथ है।',
+  'epub.error.malformedArchivePath': 'EPUB में विकृत संग्रह पथ है।',
+  'epub.error.pathTraversal': 'EPUB में पथ ट्रैवर्सल प्रविष्टि है।',
+  'epub.error.invalidArchivePath': 'EPUB में अमान्य संग्रह पथ है।',
+  'epub.error.centralDirectoryMalformed': 'EPUB केंद्रीय निर्देशिका विकृत है।',
+  'epub.error.centralDirectoryTruncated': 'EPUB केंद्रीय निर्देशिका अधूरी है।',
+  'epub.error.centralDirectoryEntryTruncated': 'EPUB केंद्रीय निर्देशिका प्रविष्टि अधूरी है।',
+  'epub.error.unsupportedZipLayout': 'EPUB एक असमर्थित ZIP लेआउट का उपयोग करता है।',
+  'epub.error.unsupportedOrEncryptedEntry':
+    'EPUB एक असमर्थित या एन्क्रिप्टेड ZIP प्रविष्टि का उपयोग करता है।',
+  'epub.error.duplicateArchivePaths': 'EPUB में डुप्लिकेट संग्रह पथ हैं।',
+  'epub.error.overlappingLocalHeaders': 'EPUB में ओवरलैप होते स्थानीय फ़ाइल हेडर हैं।',
+  'epub.error.outOfBoundsLocalHeader': 'EPUB में सीमा से बाहर स्थानीय फ़ाइल हेडर है।',
+  'epub.error.truncatedFileEntry': 'EPUB में अधूरी फ़ाइल प्रविष्टि है।',
+  'epub.error.centralDirectoryTrailingData': 'EPUB केंद्रीय निर्देशिका में अतिरिक्त अंतिम डेटा है।',
+  'epub.error.missingUncompressedMimetype':
+    'EPUB की शुरुआत बिना संपीड़ित mimetype प्रविष्टि से होनी चाहिए।',
+  'epub.error.localHeaderMalformed': 'EPUB स्थानीय फ़ाइल हेडर विकृत है।',
+  'epub.error.mimetypeHeaderMalformed': 'EPUB mimetype स्थानीय हेडर विकृत है।',
+  'epub.error.mimetypeTruncated': 'EPUB mimetype प्रविष्टि अधूरी है।',
+  'epub.error.notEpubContainer': 'डाउनलोड की गई फ़ाइल EPUB कंटेनर नहीं है।',
+  'epub.error.containerXmlInvalidEncoding': 'EPUB container.xml एन्कोडिंग अमान्य है।',
+  'epub.error.containerXmlMalformed': 'EPUB container.xml दस्तावेज़ विकृत है।',
+  'epub.error.containerXmlMissingRootfile': 'EPUB container.xml दस्तावेज़ में rootfile गायब है।',
+  'epub.error.containerEntryTooLarge': 'EPUB कंटेनर प्रविष्टि बहुत बड़ी है।',
+  'epub.error.containerHeaderTruncated': 'EPUB कंटेनर स्थानीय हेडर अधूरा है।',
+  'epub.error.containerHeaderMalformed': 'EPUB कंटेनर स्थानीय हेडर विकृत है।',
+  'epub.error.containerEntryTruncated': 'EPUB कंटेनर प्रविष्टि अधूरी है।',
+  'epub.error.containerEntryEncrypted': 'EPUB कंटेनर प्रविष्टि एन्क्रिप्टेड है।',
+  'epub.error.containerEntryMalformed': 'EPUB कंटेनर प्रविष्टि विकृत है।',
+  'epub.error.emptyOrTooSmall': 'डाउनलोड किया गया EPUB खाली या बहुत छोटा है।',
+  'epub.error.tooLarge': 'डाउनलोड किया गया EPUB बहुत बड़ा है।',
+  'epub.error.truncated': 'डाउनलोड किया गया EPUB अधूरा है।',
+  'epub.error.zipEndRecordTruncated': 'EPUB ZIP अंतिम रिकॉर्ड अधूरा है।',
+  'epub.error.zipEndRecordMissing': 'EPUB ZIP अंतिम रिकॉर्ड गायब है।',
+  'epub.error.zipCentralDirectoryInvalid': 'EPUB ZIP केंद्रीय निर्देशिका अमान्य है।',
+  'epub.error.expandedTooLarge': 'EPUB समर्थित आकार से अधिक फैलता है।',
+  'epub.error.missingRequiredContainerFiles': 'EPUB में आवश्यक कंटेनर फ़ाइलें गायब हैं।',
+  'epub.error.containerXmlEntryInvalid': 'EPUB container.xml प्रविष्टि अमान्य है।',
+  'epub.error.notEpubFile': 'Kavita ने EPUB फ़ाइल नहीं लौटाई।',
 };

@@ -1,3 +1,4 @@
+import { SvelteDate } from 'svelte/reactivity';
 import { de } from './de';
 import { en, type MessageKey, type PartialMessages } from './en';
 import { es } from './es';
@@ -12,6 +13,11 @@ export const LOCALE_PREFERENCE_KEY = 'uiLocale';
 export type LocaleCode = 'en' | 'zh-Hans' | 'es' | 'fr' | 'hi' | 'pt' | 'de' | 'ja';
 export type LocalePreference = 'system' | LocaleCode;
 export type MessageParams = Record<string, string | number>;
+
+export interface MessageDescriptor {
+  readonly key: MessageKey;
+  readonly params?: MessageParams | undefined;
+}
 
 export interface LocaleOption {
   code: LocaleCode;
@@ -44,21 +50,23 @@ export function isLocaleCode(value: string): value is LocaleCode {
   return value in LOCALE_MESSAGES;
 }
 
+export function isMessageKey(value: unknown): value is MessageKey {
+  return typeof value === 'string' && Object.hasOwn(en, value);
+}
+
 export function normalizeLocalePreference(value: string | null | undefined): LocalePreference {
   if (!value || value === 'system') return 'system';
   return isLocaleCode(value) ? value : 'system';
 }
 
+function readNavigatorLanguages(): readonly string[] {
+  if (typeof navigator === 'undefined') return [];
+  if (navigator.languages?.length) return [...navigator.languages];
+  return navigator.language ? [navigator.language] : [];
+}
+
 export function resolveSystemLocale(languages?: readonly string[] | null): LocaleCode {
-  const candidates =
-    languages ??
-    (typeof navigator !== 'undefined'
-      ? navigator.languages?.length
-        ? navigator.languages
-        : navigator.language
-          ? [navigator.language]
-          : []
-      : []);
+  const candidates = languages ?? readNavigatorLanguages();
 
   for (const raw of candidates) {
     const tag = raw.trim().toLowerCase().replaceAll('_', '-');
@@ -112,13 +120,48 @@ export function translate(
   return formatMessage(template, params);
 }
 
+export class LocalizedUiError extends Error {
+  readonly descriptor: MessageDescriptor;
+
+  constructor(key: MessageKey, params?: MessageParams, options?: ErrorOptions) {
+    super(translate('en', key, params), options);
+    this.name = 'LocalizedUiError';
+    this.descriptor = params ? { key, params } : { key };
+  }
+}
+
+export function hasMessageDescriptor(
+  value: unknown,
+): value is { readonly descriptor: MessageDescriptor } {
+  if (!value || typeof value !== 'object' || !('descriptor' in value)) return false;
+  const candidate = (value as { descriptor?: unknown }).descriptor;
+  if (!candidate || typeof candidate !== 'object') return false;
+  return isMessageKey((candidate as { key?: unknown }).key);
+}
+
 let localePreference = $state<LocalePreference>('system');
-const resolvedLocale = $derived<LocaleCode>(resolveLocale(localePreference));
+let systemLanguages = $state<readonly string[]>(readNavigatorLanguages());
+const resolvedLocale = $derived<LocaleCode>(resolveLocale(localePreference, systemLanguages));
 
 export function syncDocumentLang(locale: LocaleCode = resolvedLocale): void {
   if (typeof document !== 'undefined') {
     document.documentElement.lang = locale;
   }
+}
+
+export function refreshSystemLocale(): LocaleCode {
+  systemLanguages = readNavigatorLanguages();
+  const resolved = resolveLocale(localePreference, systemLanguages);
+  if (localePreference === 'system') {
+    syncDocumentLang(resolved);
+  }
+  return resolved;
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('languagechange', () => {
+    refreshSystemLocale();
+  });
 }
 
 export function getLocalePreference(): LocalePreference {
@@ -130,8 +173,9 @@ export function getResolvedLocale(): LocaleCode {
 }
 
 export function setLocalePreference(next: LocalePreference): LocaleCode {
+  systemLanguages = readNavigatorLanguages();
   localePreference = normalizeLocalePreference(next);
-  const resolved = resolveLocale(localePreference);
+  const resolved = resolveLocale(localePreference, systemLanguages);
   syncDocumentLang(resolved);
   return resolved;
 }
@@ -142,6 +186,18 @@ export function initLocale(savedPreference?: string | null): LocaleCode {
 
 export function t(key: MessageKey, params?: MessageParams): string {
   return translate(resolvedLocale, key, params);
+}
+
+export function translateDescriptor(descriptor: MessageDescriptor): string {
+  return t(descriptor.key, descriptor.params);
+}
+
+export function formatLocalizedDateTime(value: string | number | Date): string {
+  const date = value instanceof Date ? value : new SvelteDate(value);
+  if (Number.isNaN(date.getTime())) {
+    return typeof value === 'string' ? value : String(value);
+  }
+  return date.toLocaleString(getResolvedLocale());
 }
 
 export type { MessageKey, Messages, PartialMessages } from './en';
