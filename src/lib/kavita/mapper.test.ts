@@ -4,9 +4,53 @@ import { mapSeriesToBooks } from './mapper';
 import { normalizeSeriesPage, normalizeSeriesDetail } from './normalization';
 import type { KavitaSeries, KavitaSeriesDetail } from './types';
 
-it.each([null, 0])(
-  'carries unknown progress through normalized mapping while preserving explicit zero (%s)',
-  (pagesRead) => {
+it.each([
+  {
+    label: 'both omitted',
+    pagesRead: null,
+    lastReadingProgressUtc: null,
+    expectedPagesRead: 0,
+    expectedLastReadAt: null,
+    hasProgressFlag: true,
+    hasReadDateFlag: true,
+  },
+  {
+    label: 'explicit zero and unread sentinel',
+    pagesRead: 0,
+    lastReadingProgressUtc: '0001-01-01T00:00:00',
+    expectedPagesRead: 0,
+    expectedLastReadAt: null,
+    hasProgressFlag: false,
+    hasReadDateFlag: false,
+  },
+  {
+    label: 'known progress with omitted read date',
+    pagesRead: 6,
+    lastReadingProgressUtc: null,
+    expectedPagesRead: 6,
+    expectedLastReadAt: null,
+    hasProgressFlag: false,
+    hasReadDateFlag: true,
+  },
+  {
+    label: 'omitted progress with known read date',
+    pagesRead: null,
+    lastReadingProgressUtc: '2026-09-04T10:00:00Z',
+    expectedPagesRead: 0,
+    expectedLastReadAt: '2026-09-04T10:00:00Z',
+    hasProgressFlag: true,
+    hasReadDateFlag: false,
+  },
+])(
+  'carries unknown progress flags and omits known markers ($label)',
+  ({
+    pagesRead,
+    lastReadingProgressUtc,
+    expectedPagesRead,
+    expectedLastReadAt,
+    hasProgressFlag,
+    hasReadDateFlag,
+  }) => {
     const series = normalizeSeriesPage([{ id: 1, libraryId: 1, format: 3 }])[0]!;
     const detail = normalizeSeriesDetail({
       volumes: [
@@ -16,7 +60,7 @@ it.each([null, 0])(
             {
               id: 9,
               pagesRead,
-              lastReadingProgressUtc: pagesRead === 0 ? '0001-01-01T00:00:00' : null,
+              lastReadingProgressUtc,
               files: [{ id: 9, format: 3 }],
             },
           ],
@@ -24,9 +68,12 @@ it.each([null, 0])(
       ],
     });
     const book = mapSeriesToBooks('primary', series, detail)[0]!;
-    expect(book.pagesRead).toBe(0);
-    expect(book.remoteProgressKnown).toBe(pagesRead === null ? false : undefined);
-    expect(book.remoteReadDateKnown).toBe(pagesRead === null ? false : undefined);
+    expect(book.pagesRead).toBe(expectedPagesRead);
+    expect(book.lastReadAt).toBe(expectedLastReadAt);
+    expect('remoteProgressKnown' in book).toBe(hasProgressFlag);
+    expect('remoteReadDateKnown' in book).toBe(hasReadDateFlag);
+    expect(book.remoteProgressKnown).toBe(hasProgressFlag ? false : undefined);
+    expect(book.remoteReadDateKnown).toBe(hasReadDateFlag ? false : undefined);
     expect(book.volumeId).toBe(7);
   },
 );
