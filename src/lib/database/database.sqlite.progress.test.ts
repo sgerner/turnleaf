@@ -1051,4 +1051,69 @@ describe('native progress transactions against SQLite', () => {
       expected,
     );
   });
+
+  it('drops exhausted SQLITE_BUSY revisions during database open before a subsequent read and unrelated write', async () => {
+    const database = await importDatabase();
+    await database.setPreferences(
+      new Map([
+        ['keepKey', 'baseline'],
+        ['overwrittenKey', 'committed-old'],
+      ]),
+    );
+
+    // Close the active connection and import a fresh module instance so setPreferences must openDatabase()
+    const coldDatabase = await reopenDatabase(database);
+    const lockHolder = new DatabaseSync(native.databasePath);
+    lockHolder.exec('BEGIN EXCLUSIVE');
+    try {
+      await expect(
+        coldDatabase.setPreferences(
+          new Map([
+            ['overwrittenKey', 'rejected-during-open'],
+            ['exhaustedOpenKey', 'rejected-open-only'],
+          ]),
+        ),
+      ).rejects.toThrow(/database is locked|sqlite_busy/i);
+    } finally {
+      if (lockHolder.isOpen) {
+        lockHolder.exec('ROLLBACK');
+        lockHolder.close();
+      }
+    }
+
+    expect(
+      await coldDatabase.getPreferences(['keepKey', 'overwrittenKey', 'exhaustedOpenKey']),
+    ).toEqual(
+      new Map([
+        ['keepKey', 'baseline'],
+        ['overwrittenKey', 'committed-old'],
+      ]),
+    );
+
+    await coldDatabase.setPreferences(new Map([['unrelatedKey', 'committed-after-open-recovery']]));
+
+    const expected = new Map([
+      ['keepKey', 'baseline'],
+      ['overwrittenKey', 'committed-old'],
+      ['unrelatedKey', 'committed-after-open-recovery'],
+    ]);
+    expect(
+      await coldDatabase.getPreferences([
+        'keepKey',
+        'overwrittenKey',
+        'exhaustedOpenKey',
+        'unrelatedKey',
+      ]),
+    ).toEqual(expected);
+
+    const verifiedAfterReopen = await reopenDatabase(coldDatabase);
+    expect(
+      await verifiedAfterReopen.getPreferences([
+        'keepKey',
+        'overwrittenKey',
+        'exhaustedOpenKey',
+        'unrelatedKey',
+      ]),
+    ).toEqual(expected);
+  });
 });

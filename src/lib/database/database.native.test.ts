@@ -31,6 +31,13 @@ const mocks = vi.hoisted(() => {
     reset() {
       databaseVersion = 7;
       vi.clearAllMocks();
+      executeTransaction.mockImplementation(async () => ({ changes: { changes: 0 } }));
+      db.close.mockImplementation(async () => undefined);
+      db.execute.mockImplementation(async () => ({ changes: { changes: 0 } }));
+      db.getVersion.mockImplementation(async () => ({ version: databaseVersion }));
+      db.open.mockImplementation(async () => undefined);
+      db.query.mockImplementation(async () => ({ values: [] }));
+      db.run.mockImplementation(async () => ({ changes: { changes: 1 } }));
     },
     setDatabaseVersion(version: number) {
       databaseVersion = version;
@@ -420,11 +427,43 @@ it('mirrors native SQLite theme and mode preferences to browser localStorage and
   }
 });
 
-it('keeps the pending-flush scheduling flag generation-owned when an obsolete open continuation settles after reset', async () => {
-  const { resetLocalDatabase, saveLocalProgress, setPreferences } = await import('./database');
+it('keeps deferred open continuations isolated across reset without mutating the current generation', async () => {
+  const { resetLocalDatabase, setPreferences } = await import('./database');
   await resetLocalDatabase();
   mocks.reset();
 
+  // 1. A pre-reset deferred open that settles when no post-reset open is active closes cleanly
+  //    without mutating current-generation state or running post-open SQL/migrations.
+  let resolveIsolatedPreResetOpen!: () => void;
+  mocks.db.open.mockImplementationOnce(
+    () =>
+      new Promise<undefined>((resolve) => {
+        resolveIsolatedPreResetOpen = () => resolve(undefined);
+      }),
+  );
+
+  const isolatedPreResetWrite = setPreferences(new Map([['isolatedStaleKey', 'stale']]));
+  await vi.waitFor(() => expect(mocks.db.open).toHaveBeenCalledTimes(1));
+  await resetLocalDatabase();
+  await isolatedPreResetWrite;
+  mocks.db.close.mockClear();
+  mocks.sqlite.createConnection.mockClear();
+  mocks.db.execute.mockClear();
+  mocks.executeTransaction.mockClear();
+  mocks.db.run.mockClear();
+
+  resolveIsolatedPreResetOpen();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  expect(mocks.db.close).toHaveBeenCalledOnce();
+  expect(mocks.sqlite.createConnection).not.toHaveBeenCalled();
+  expect(mocks.db.execute).not.toHaveBeenCalled();
+  expect(mocks.executeTransaction).not.toHaveBeenCalled();
+  expect(mocks.db.run).not.toHaveBeenCalled();
+
+  // 2. A pre-reset deferred open that settles while a post-reset deferred open is pending returns
+  //    without clearing the current generation's scheduling flag, preserving coalescing.
+  mocks.reset();
   let resolvePreResetOpen!: () => void;
   let resolvePostResetOpen!: () => void;
   mocks.db.open
@@ -442,46 +481,219 @@ it('keeps the pending-flush scheduling flag generation-owned when an obsolete op
     );
 
   const preResetWrite = setPreferences(new Map([['preResetKey', 'stale']]));
+  await vi.waitFor(() => expect(mocks.db.open).toHaveBeenCalledTimes(1));
   await resetLocalDatabase();
   await preResetWrite;
+  mocks.sqlite.createConnection.mockClear();
 
-  let releaseBlockerTransaction!: () => void;
-  mocks.executeTransaction.mockImplementation(async (tasks: capTask[]) => {
-    const isProgressWrite = tasks.some((task) =>
-      task.statement.includes('INSERT INTO reading_state'),
-    );
-    if (isProgressWrite) {
-      await new Promise<void>((resolve) => {
-        releaseBlockerTransaction = resolve;
-      });
-    }
-    return { changes: { changes: tasks.length } };
-  });
-
-  const blocker = saveLocalProgress(book, readingState.cfi, readingState.xpath, 0.4);
   const postResetWrite1 = setPreferences(new Map([['postResetKey1', 'first']]));
+  await vi.waitFor(() => expect(mocks.db.open).toHaveBeenCalledTimes(2));
+  expect(mocks.sqlite.createConnection).toHaveBeenCalledTimes(1);
 
   resolvePreResetOpen();
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  resolvePostResetOpen();
   await new Promise((resolve) => setTimeout(resolve, 5));
 
-  // Obsolete generation's openDatabase().then(...) has now run while postResetWrite1's flush
-  // is still queued behind blocker; postResetWrite2 must coalesce into that same scheduled flush.
+  // Stale open continuation ran while postResetWrite1's open is still deferred; postResetWrite2
+  // must coalesce into that same scheduled flush without starting a second open or run.
   const postResetWrite2 = setPreferences(new Map([['postResetKey2', 'second']]));
-  releaseBlockerTransaction();
+  expect(mocks.sqlite.createConnection).toHaveBeenCalledTimes(1);
 
-  await Promise.all([blocker, postResetWrite1, postResetWrite2]);
+  resolvePostResetOpen();
+  await Promise.all([postResetWrite1, postResetWrite2]);
 
   expect(mocks.db.run).toHaveBeenCalledTimes(1);
-  const [statement, values] = mocks.db.run.mock.calls[0] ?? [];
-  expect(statement).toContain('INSERT INTO preferences');
-  expect(values).toEqual([
-    'postResetKey1',
-    'first',
-    expect.any(String),
-    'postResetKey2',
-    'second',
-    expect.any(String),
+  expect(mocks.db.run.mock.calls[0]).toEqual([
+    expect.stringContaining('INSERT INTO preferences'),
+    ['postResetKey1', 'first', expect.any(String), 'postResetKey2', 'second', expect.any(String)],
   ]);
+
+  // 3. Even if startOpeningDatabase resolved to a non-null connection right before
+  //    resetLocalDatabase + post-reset writes ran ahead of scheduleNativePreferenceFlush's .then
+  //    continuation, the stale continuation returns without mutating the new generation's flag.
+  await resetLocalDatabase();
+  mocks.reset();
+
+  let resolveGetVersion!: () => void;
+  let resolveSecondPostResetOpen!: () => void;
+  mocks.db.getVersion.mockImplementationOnce(
+    () =>
+      new Promise<{ version: number }>((resolve) => {
+        resolveGetVersion = () => resolve({ version: 7 });
+      }),
+  );
+  mocks.db.open
+    .mockImplementationOnce(async () => undefined)
+    .mockImplementationOnce(
+      () =>
+        new Promise<undefined>((resolve) => {
+          resolveSecondPostResetOpen = () => resolve(undefined);
+        }),
+    );
+
+  const staleQueuedWrite = setPreferences(new Map([['staleSharedKey', 'stale']]));
+  await vi.waitFor(() => expect(mocks.db.getVersion).toHaveBeenCalledTimes(1));
+
+  let postResetAfterSharedOpen1!: Promise<void>;
+  let resetDuringResolution!: Promise<void>;
+  // Queue reset + post-reset write into the microtask slot immediately after startOpeningDatabase
+  // resolves currentOpening (with a non-null db) and right before staleQueuedWrite's .then runs.
+  resolveGetVersion();
+  void Promise.resolve()
+    .then(() => undefined)
+    .then(() => {
+      resetDuringResolution = resetLocalDatabase();
+      postResetAfterSharedOpen1 = setPreferences(new Map([['afterSharedKey1', 'one']]));
+    });
+
+  await staleQueuedWrite;
+  await vi.waitFor(() => expect(mocks.db.open).toHaveBeenCalledTimes(2));
+
+  const postResetAfterSharedOpen2 = setPreferences(new Map([['afterSharedKey2', 'two']]));
+  expect(mocks.sqlite.createConnection).toHaveBeenCalledTimes(2);
+
+  resolveSecondPostResetOpen();
+  await Promise.all([resetDuringResolution, postResetAfterSharedOpen1, postResetAfterSharedOpen2]);
+
+  expect(mocks.db.run).toHaveBeenCalledTimes(1);
+  expect(mocks.db.run.mock.calls[0]).toEqual([
+    expect.stringContaining('INSERT INTO preferences'),
+    ['afterSharedKey1', 'one', expect.any(String), 'afterSharedKey2', 'two', expect.any(String)],
+  ]);
+});
+
+it('drops exhausted open-retry revisions before subsequent reads and unrelated writes', async () => {
+  const { getPreferences, resetLocalDatabase, setPreferences } = await import('./database');
+  await resetLocalDatabase();
+  mocks.reset();
+
+  const stored = new Map<string, string>([
+    ['keepKey', 'baseline'],
+    ['overwrittenKey', 'committed-old'],
+  ]);
+  mocks.db.run.mockImplementation(async (_statement: string, values?: unknown[]) => {
+    if (Array.isArray(values)) {
+      for (let index = 0; index < values.length; index += 3) {
+        stored.set(String(values[index]), String(values[index + 1]));
+      }
+    }
+    return { changes: { changes: 1 } };
+  });
+  mocks.db.query.mockImplementation(async (_statement: string, values?: unknown[]) => ({
+    values: (values ?? [])
+      .map((key) => String(key))
+      .filter((key) => stored.has(key))
+      .map((key) => ({ key, value: stored.get(key)! })),
+  }));
+
+  let openAttempts = 0;
+  mocks.db.open.mockImplementation(async () => {
+    openAttempts += 1;
+    if (openAttempts <= 6) {
+      throw Object.assign(new Error('SQLITE_BUSY: database is locked'), { errcode: 5 });
+    }
+  });
+
+  await expect(
+    setPreferences(
+      new Map([
+        ['overwrittenKey', 'rejected-new'],
+        ['exhaustedOpenKey', 'rejected-only'],
+      ]),
+    ),
+  ).rejects.toThrow(/sqlite_busy|database is locked/i);
+  expect(openAttempts).toBe(6);
+
+  // Subsequent read opens the database and must not see rejected pending revisions
+  expect(await getPreferences(['keepKey', 'overwrittenKey', 'exhaustedOpenKey'])).toEqual(
+    new Map([
+      ['keepKey', 'baseline'],
+      ['overwrittenKey', 'committed-old'],
+    ]),
+  );
+
+  // Unrelated later write must commit only its own key, not rejected entries from open exhaustion
+  await setPreferences(new Map([['unrelatedKey', 'committed-later']]));
+
+  expect(mocks.db.run).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining('INSERT INTO preferences'),
+    ['unrelatedKey', 'committed-later', expect.any(String)],
+  );
+  expect(
+    await getPreferences(['keepKey', 'overwrittenKey', 'exhaustedOpenKey', 'unrelatedKey']),
+  ).toEqual(
+    new Map([
+      ['keepKey', 'baseline'],
+      ['overwrittenKey', 'committed-old'],
+      ['unrelatedKey', 'committed-later'],
+    ]),
+  );
+});
+
+it('removes only failed revisions and reschedules newer entries on open retry exhaustion', async () => {
+  const { getPreferences, resetLocalDatabase, setPreferences } = await import('./database');
+  await resetLocalDatabase();
+  mocks.reset();
+
+  const stored = new Map<string, string>();
+  mocks.db.run.mockImplementation(async (_statement: string, values?: unknown[]) => {
+    if (Array.isArray(values)) {
+      for (let index = 0; index < values.length; index += 3) {
+        stored.set(String(values[index]), String(values[index + 1]));
+      }
+    }
+    return { changes: { changes: 1 } };
+  });
+  mocks.db.query.mockImplementation(async (_statement: string, values?: unknown[]) => ({
+    values: (values ?? [])
+      .map((key) => String(key))
+      .filter((key) => stored.has(key))
+      .map((key) => ({ key, value: stored.get(key)! })),
+  }));
+
+  let openAttempts = 0;
+  let newerWrite: Promise<void> | undefined;
+  mocks.db.open.mockImplementation(async () => {
+    openAttempts += 1;
+    if (openAttempts <= 6) {
+      if (openAttempts === 6) {
+        newerWrite = setPreferences(
+          new Map([
+            ['sharedKey', 'newer-value'],
+            ['newerOnlyKey', 'fresh-value'],
+          ]),
+        );
+      }
+      throw Object.assign(new Error('SQLITE_LOCKED: database table is locked'), { errcode: 6 });
+    }
+  });
+
+  const exhaustedOpenWrite = setPreferences(
+    new Map([
+      ['staleOpenKey', 'dropped-value'],
+      ['sharedKey', 'stale-rejected-value'],
+    ]),
+  );
+
+  await expect(exhaustedOpenWrite).rejects.toThrow(/sqlite_locked|locked/i);
+  expect(newerWrite).toBeDefined();
+  await expect(newerWrite).resolves.toBeUndefined();
+  expect(openAttempts).toBe(7);
+
+  expect(mocks.db.run).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining('INSERT INTO preferences'),
+    [
+      'sharedKey',
+      'newer-value',
+      expect.any(String),
+      'newerOnlyKey',
+      'fresh-value',
+      expect.any(String),
+    ],
+  );
+  expect(await getPreferences(['staleOpenKey', 'sharedKey', 'newerOnlyKey'])).toEqual(
+    new Map([
+      ['sharedKey', 'newer-value'],
+      ['newerOnlyKey', 'fresh-value'],
+    ]),
+  );
 });
