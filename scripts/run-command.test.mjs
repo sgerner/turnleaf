@@ -19,7 +19,7 @@ function evaluateCodeqlEvent({
   const groupSuffix = (eventName === 'pull_request' && !nonBaseEdited && prNumber) || runId;
   const group = `${workflow}-${groupSuffix}`;
   const cancelInProgress = eventName === 'pull_request' && !nonBaseEdited;
-  const shouldAnalyze = eventName !== 'pull_request' || !nonBaseEdited;
+  const shouldAnalyze = action !== 'closed' && (eventName !== 'pull_request' || !nonBaseEdited);
 
   return { group, cancelInProgress, shouldAnalyze };
 }
@@ -203,13 +203,14 @@ describe('workflow concurrency, timeout-minutes, and CodeQL retarget guards', ()
 
     expect(codeqlYaml).not.toMatch(/^\s*-\s*main\s*$/m);
     expect(codeqlYaml).toMatch(
-      /push:\s*\n\s*branches:\s*\n\s*-\s*master\s*\n\s*pull_request:\s*\n\s*branches:\s*\n\s*-\s*master\s*\n\s*types:\s*\n\s*-\s*opened\s*\n\s*-\s*synchronize\s*\n\s*-\s*reopened\s*\n\s*-\s*edited/,
+      /push:\s*\n\s*branches:\s*\n\s*-\s*master\s*\n\s*pull_request:\s*\n\s*branches:\s*\n\s*-\s*master\s*\n\s*types:\s*\n\s*-\s*opened\s*\n\s*-\s*synchronize\s*\n\s*-\s*reopened\s*\n\s*-\s*edited\s*\n\s*-\s*closed/,
     );
     expect(codeqlYaml).toContain('github.event.changes.base.ref.from');
     expect(codeqlYaml).toContain('timeout-minutes: 45');
     expect(codeqlYaml).toContain('language: javascript-typescript');
     expect(codeqlYaml).toContain('language: java-kotlin');
-    expect(codeqlYaml).toContain('language: swift');
+    expect(codeqlYaml).toContain('languages: swift');
+    expect(codeqlYaml).toContain('category: /language:swift');
 
     expect(
       evaluateCodeqlEvent({
@@ -235,6 +236,18 @@ describe('workflow concurrency, timeout-minutes, and CodeQL retarget guards', ()
     ).toEqual({
       group: 'CodeQL-7777',
       cancelInProgress: false,
+      shouldAnalyze: false,
+    });
+
+    expect(
+      evaluateCodeqlEvent({
+        eventName: 'pull_request',
+        action: 'closed',
+        prNumber: 249,
+      }),
+    ).toEqual({
+      group: 'CodeQL-249',
+      cancelInProgress: true,
       shouldAnalyze: false,
     });
 
@@ -281,13 +294,13 @@ describe('workflow concurrency, timeout-minutes, and CodeQL retarget guards', ()
     expect(depReviewYaml).toContain('timeout-minutes: 10');
 
     expect(ciYaml).toMatch(
-      /web-and-android-checks:\s*\n\s*runs-on:\s*ubuntu-latest\s*\n\s*timeout-minutes:\s*25/,
+      /web-and-android-checks:\s*\n\s*if:\s*github\.event\.action\s*!=\s*'closed'\s*\n\s*runs-on:\s*ubuntu-latest\s*\n\s*timeout-minutes:\s*25/,
     );
 
     const expectedJobTimeouts = [
-      [ciYaml, 3, [25, 25, 25]],
+      [ciYaml, 4, [25, 25, 25, 5]],
       [depReviewYaml, 1, [10]],
-      [codeqlYaml, 1, [45]],
+      [codeqlYaml, 3, [5, 45, 45]],
       [releaseYaml, 2, [35, 10]],
     ];
 
