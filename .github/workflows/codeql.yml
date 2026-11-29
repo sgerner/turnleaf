@@ -74,23 +74,25 @@ jobs:
         if: matrix.language == 'java-kotlin'
         run: npx cap sync android
 
+      - name: Compute iOS SwiftPM cache key
+        if: matrix.language == 'swift'
+        id: ios-cache-keys
+        run: node scripts/ios-sync.mjs --cache-keys --spm-only
+
       - name: Cache SwiftPM packages
         if: matrix.language == 'swift'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/turnleaf-spm
-          key: spm-${{ runner.os }}-${{ hashFiles('ios/App/CapApp-SPM/Package.swift', 'package-lock.json') }}
+          key: spm-${{ runner.os }}-${{ runner.arch }}-${{ steps.ios-cache-keys.outputs.spm_key }}
           restore-keys: |
-            spm-${{ runner.os }}-
+            spm-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Prepare iOS project and prebuild SwiftPM dependencies
+      - name: Prepare iOS Capacitor project
         if: matrix.language == 'swift'
         run: |
           npm ci
-          npm run ios:simulator
-          rm -rf ios/App/DerivedData/Build/Intermediates.noindex/App.build \
-            ios/App/DerivedData/Build/Products/Debug-iphonesimulator/App.app
-          find ios/App/App -name '*.swift' -exec touch {} +
+          npm run ios:sync
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5

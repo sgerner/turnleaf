@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- ci: restrict iOS simulator slices and scope Swift caches
 - chore(release): v0.4.0
 
 ## 0.4.0
