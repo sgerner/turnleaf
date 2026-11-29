@@ -9,6 +9,8 @@ const events = vi.hoisted(() => [] as string[]);
 const networkListeners = vi.hoisted(() => [] as Array<(status: { connected: boolean }) => void>);
 
 const mocks = vi.hoisted(() => ({
+  native: false,
+  networkConnected: true,
   books: [] as BookRecord[],
   preferences: new Map<string, string>(),
   flushProgress: vi.fn(async () => {
@@ -51,15 +53,18 @@ vi.mock('@capacitor/core', async (importOriginal) => {
     ...actual,
     Capacitor: {
       ...actual.Capacitor,
-      isNativePlatform: () => false,
-      getPlatform: () => 'web',
+      isNativePlatform: () => mocks.native,
+      getPlatform: () => (mocks.native ? 'android' : 'web'),
     },
   };
 });
 
 vi.mock('@capacitor/network', () => ({
   Network: {
-    getStatus: vi.fn(async () => ({ connected: true, connectionType: 'wifi' })),
+    getStatus: vi.fn(async () => ({
+      connected: mocks.networkConnected,
+      connectionType: mocks.networkConnected ? 'wifi' : 'none',
+    })),
     addListener: vi.fn(
       async (_event: string, listener: (status: { connected: boolean }) => void) => {
         networkListeners.push(listener);
@@ -106,8 +111,13 @@ vi.mock('../downloads/native-download', () => ({
 
 vi.mock('../kavita/client', () => ({
   KavitaError: class extends Error {
-    kind = 'network';
+    kind: string;
     status?: number;
+    constructor(message: string, kind = 'network', status?: number) {
+      super(message);
+      this.kind = kind;
+      if (status !== undefined) this.status = status;
+    }
   },
   KavitaClient: class {
     baseUrl: string;
@@ -260,9 +270,26 @@ describe('Library and Reader lineage UX', () => {
   beforeEach(() => {
     events.length = 0;
     networkListeners.length = 0;
+    mocks.native = false;
+    mocks.networkConnected = true;
+    Object.defineProperty(window.navigator, 'onLine', {
+      configurable: true,
+      value: true,
+    });
     mocks.books = [];
     mocks.preferences.clear();
     vi.clearAllMocks();
+    mocks.flushProgress.mockImplementation(async () => {
+      events.push('flushProgress');
+    });
+    mocks.getBookSeries.mockImplementation(async () => {
+      events.push('getBookSeries');
+      return [];
+    });
+    mocks.reconcileBooks.mockImplementation(async () => {
+      events.push('reconcileBooks');
+      return new Map<string, string>();
+    });
     if (!Element.prototype.animate) {
       Element.prototype.animate = () =>
         ({
@@ -277,6 +304,7 @@ describe('Library and Reader lineage UX', () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     if (instance) await unmount(instance);
     instance = null;
     target.remove();
@@ -488,5 +516,116 @@ describe('Library and Reader lineage UX', () => {
     expect(mocks.deleteDownloadedEpub).toHaveBeenCalledWith('epubs/vanished-only.epub');
     expect(target.textContent).not.toContain('Vanished Download Only Book');
     expect(target.textContent).not.toContain('Unavailable on Kavita · Notes saved');
+  });
+
+  it('waits for native WebView navigator.onLine before syncing on reconnect and ignores duplicate connected events', async () => {
+    mocks.native = true;
+    mocks.networkConnected = false;
+    Object.defineProperty(window.navigator, 'onLine', {
+      configurable: true,
+      value: false,
+    });
+
+    const { default: Library } = await import('./Library.svelte');
+    instance = mount(Library, {
+      target,
+      props: {
+        server,
+        apiKey: 'secret-key',
+        theme: 'vintage',
+        mode: 'dark',
+        onThemeChange: () => undefined,
+        onModeChange: () => undefined,
+        onApiKeyChange: () => undefined,
+        onServerDeleted: () => undefined,
+        onChangeServerAddress: () => undefined,
+      },
+    });
+    await settle();
+    expect(events).toEqual([]);
+
+    // Android ConnectivityManager reports wifi connected before WebView updates navigator.onLine
+    mocks.networkConnected = true;
+    networkListeners[0]?.({ connected: true });
+    await settle();
+    expect(events).toEqual([]);
+
+    // WebView updates navigator.onLine and dispatches window 'online', followed by mobile-data connected event
+    Object.defineProperty(window.navigator, 'onLine', {
+      configurable: true,
+      value: true,
+    });
+    window.dispatchEvent(new Event('online'));
+    networkListeners[0]?.({ connected: true });
+    await settle();
+
+    expect(events).toEqual(['flushProgress', 'getBookSeries', 'reconcileBooks', 'flushProgress']);
+  });
+
+  it('retries native reconnect sync and refresh after a transient network error during interface bring-up', async () => {
+    mocks.native = true;
+    mocks.networkConnected = false;
+    Object.defineProperty(window.navigator, 'onLine', {
+      configurable: true,
+      value: false,
+    });
+
+    const { KavitaError } = await import('../kavita/client');
+    const { default: Library } = await import('./Library.svelte');
+
+    instance = mount(Library, {
+      target,
+      props: {
+        server,
+        apiKey: 'secret-key',
+        theme: 'vintage',
+        mode: 'dark',
+        onThemeChange: () => undefined,
+        onModeChange: () => undefined,
+        onApiKeyChange: () => undefined,
+        onServerDeleted: () => undefined,
+        onChangeServerAddress: () => undefined,
+      },
+    });
+    await settle();
+    expect(events).toEqual([]);
+
+    let failFirstAttempt = true;
+    mocks.flushProgress.mockImplementation(async () => {
+      events.push('flushProgress');
+      if (failFirstAttempt) {
+        throw new AggregateError([new KavitaError('Transient route unreachable', 'network')]);
+      }
+    });
+    mocks.getBookSeries.mockImplementation(async () => {
+      events.push('getBookSeries');
+      if (failFirstAttempt) {
+        throw new KavitaError('Transient route unreachable', 'network');
+      }
+      return [];
+    });
+
+    vi.useFakeTimers();
+    mocks.networkConnected = true;
+    Object.defineProperty(window.navigator, 'onLine', {
+      configurable: true,
+      value: true,
+    });
+    networkListeners[0]?.({ connected: true });
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(events).toEqual(['flushProgress', 'getBookSeries']);
+
+    failFirstAttempt = false;
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(events).toEqual([
+      'flushProgress',
+      'getBookSeries',
+      'flushProgress',
+      'getBookSeries',
+      'reconcileBooks',
+      'flushProgress',
+    ]);
   });
 });
