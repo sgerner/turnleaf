@@ -8,10 +8,11 @@ type MockMatch = { cfi: string; excerpt: string };
 type MockSpineSection = {
   href: string;
   index: number;
-  contents?: unknown;
+  document?: Document | undefined;
+  contents?: Element | undefined;
   load: ReturnType<typeof vi.fn>;
+  cfiFromRange: ReturnType<typeof vi.fn>;
   unload: ReturnType<typeof vi.fn>;
-  search: ReturnType<typeof vi.fn>;
 };
 
 const { mockBook, mockRendition, setSections } = vi.hoisted(() => {
@@ -52,21 +53,47 @@ vi.mock('epubjs', () => ({ default: vi.fn(() => mockBook) }));
 import { DEFAULT_SEARCH_CHAPTER_LIMIT } from './search';
 import { ReaderSession } from './session';
 
+function escapeXml(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 function makeSection(
   index: number,
   matches: MockMatch[],
-  options: { wasLoaded?: boolean; onLoad?: () => void } = {},
+  options: { wasLoaded?: boolean; onLoad?: () => void; onMatch?: () => void } = {},
 ): MockSpineSection {
-  return {
+  const paragraphs =
+    matches.length > 0
+      ? matches.map((match) => `<p>${escapeXml(match.excerpt)}</p>`).join('')
+      : '<p>Quiet chapter with no target term.</p>';
+  const parsedDoc = new DOMParser().parseFromString(
+    `<html xmlns="http://www.w3.org/1999/xhtml"><body>${paragraphs}</body></html>`,
+    'application/xhtml+xml',
+  );
+  let cfiIndex = 0;
+  const section: MockSpineSection = {
     href: `chapter-${index + 1}.xhtml`,
     index,
-    contents: options.wasLoaded ? {} : undefined,
+    document: options.wasLoaded ? parsedDoc : undefined,
+    contents: options.wasLoaded ? parsedDoc.documentElement : undefined,
     load: vi.fn(async () => {
+      cfiIndex = 0;
+      section.document = parsedDoc;
+      section.contents = parsedDoc.documentElement;
       options.onLoad?.();
     }),
-    unload: vi.fn(),
-    search: vi.fn(() => matches),
+    cfiFromRange: vi.fn(() => {
+      options.onMatch?.();
+      const match = matches[cfiIndex];
+      cfiIndex += 1;
+      return match ? match.cfi : `cfi-${index}-${cfiIndex}`;
+    }),
+    unload: vi.fn(() => {
+      section.document = undefined;
+      section.contents = undefined;
+    }),
   };
+  return section;
 }
 
 describe('ReaderSession search batches and transient highlights', () => {
@@ -125,8 +152,8 @@ describe('ReaderSession search batches and transient highlights', () => {
   it('does not report truncation when the batch limit lands on the final match of the final chapter', async () => {
     const ch1 = makeSection(0, [{ cfi: 'cfi-1', excerpt: 'Harbor one' }]);
     const ch2 = makeSection(1, [
+      { cfi: '', excerpt: 'Ignored empty harbor' },
       { cfi: 'cfi-2', excerpt: 'Harbor two' },
-      { cfi: '', excerpt: 'Ignored empty cfi' },
     ]);
     setSections([ch1, ch2]);
 
@@ -364,17 +391,14 @@ describe('ReaderSession search batches and transient highlights', () => {
 
   it('cancels an initial search batch mid-chapter on AbortSignal and unloads the scanned chapter', async () => {
     const controller = new AbortController();
-    const ch1 = makeSection(0, [
-      { cfi: 'cfi-1', excerpt: 'Harbor one' },
-      { cfi: 'cfi-2', excerpt: 'Harbor two' },
-    ]);
-    ch1.search = vi.fn(() => {
-      controller.abort();
-      return [
+    const ch1 = makeSection(
+      0,
+      [
         { cfi: 'cfi-1', excerpt: 'Harbor one' },
         { cfi: 'cfi-2', excerpt: 'Harbor two' },
-      ];
-    });
+      ],
+      { onMatch: () => controller.abort() },
+    );
     const ch2 = makeSection(1, [{ cfi: 'cfi-3', excerpt: 'Harbor three' }]);
     setSections([ch1, ch2]);
 
