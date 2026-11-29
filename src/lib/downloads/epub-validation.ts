@@ -1,8 +1,13 @@
 const ZIP_END_OF_CENTRAL_DIRECTORY = 0x06054b50;
+const ZIP_ZIP64_END_OF_CENTRAL_DIRECTORY = 0x06064b50;
+const ZIP_ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR = 0x07064b50;
 const ZIP_CENTRAL_DIRECTORY_ENTRY = 0x02014b50;
 const ZIP_LOCAL_FILE_HEADER = 0x04034b50;
+const ZIP_ZIP64_EXTRA_FIELD = 0x0001;
 const ZIP_ENCRYPTION_FLAGS = 0x1 | 0x40;
 const ZIP_END_OF_CENTRAL_DIRECTORY_LENGTH = 22;
+const ZIP_ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR_LENGTH = 20;
+const ZIP_ZIP64_END_OF_CENTRAL_DIRECTORY_MIN_LENGTH = 56;
 const ZIP_MAX_COMMENT_LENGTH = 0xffff;
 
 /** Maximum native file size that Turnleaf will make available as an EPUB. */
@@ -14,6 +19,8 @@ export const MAX_EPUB_ENTRIES = 10_000;
 const MAX_EPUB_CENTRAL_DIRECTORY_SIZE = 16 * 1024 * 1024;
 const MAX_REPAIR_FILE_SIZE = 16 * 1024 * 1024;
 const CONTAINER_PATH = 'META-INF/container.xml';
+const OPF_MEDIA_TYPE = 'application/oebps-package+xml';
+const OPF_NAMESPACE = 'http://www.idpf.org/2007/opf';
 const MAX_CONTAINER_XML_SIZE = 1024 * 1024;
 const INITIAL_READ_SIZE = 4096;
 const ZIP_TAIL_READ_SIZE = ZIP_END_OF_CENTRAL_DIRECTORY_LENGTH + ZIP_MAX_COMMENT_LENGTH;
@@ -49,6 +56,15 @@ function readUint32(bytes: Uint8Array, offset: number): number {
       (bytes[offset + 3]! << 24)) >>>
     0
   );
+}
+
+function readUint64(bytes: Uint8Array, offset: number): number {
+  const low = readUint32(bytes, offset);
+  const high = readUint32(bytes, offset + 4);
+  if (high > 0x1fffff) {
+    throw new EpubValidationError('The EPUB ZIP64 value exceeds supported bounds.');
+  }
+  return high * 0x1_0000_0000 + low;
 }
 
 function hasSignature(bytes: Uint8Array, offset: number, signature: number): boolean {
@@ -90,6 +106,121 @@ function requireRange(bytes: Uint8Array, expectedLength: number, message: string
   if (bytes.length !== expectedLength) throw new EpubValidationError(message);
 }
 
+function parseZip64ExtraFields(
+  bytes: Uint8Array,
+  extraStart: number,
+  extraEnd: number,
+  initial: {
+    uncompressedSize: number;
+    compressedSize: number;
+    localHeaderOffset: number;
+    diskNumber: number;
+  },
+): {
+  uncompressedSize: number;
+  compressedSize: number;
+  localHeaderOffset: number;
+  diskNumber: number;
+} {
+  let { uncompressedSize, compressedSize, localHeaderOffset, diskNumber } = initial;
+  const needsUncompressedSize = uncompressedSize === 0xffffffff;
+  const needsCompressedSize = compressedSize === 0xffffffff;
+  const needsLocalHeaderOffset = localHeaderOffset === 0xffffffff;
+  const needsDiskNumber = diskNumber === 0xffff;
+  const needsZip64 =
+    needsUncompressedSize || needsCompressedSize || needsLocalHeaderOffset || needsDiskNumber;
+
+  let foundZip64 = false;
+  let extraOffset = extraStart;
+  while (extraOffset < extraEnd) {
+    if (extraOffset + 4 > extraEnd) {
+      throw new EpubValidationError('The EPUB ZIP64 extra field is truncated.');
+    }
+    const fieldId = readUint16(bytes, extraOffset);
+    const fieldSize = readUint16(bytes, extraOffset + 2);
+    const fieldStart = extraOffset + 4;
+    const fieldEnd = fieldStart + fieldSize;
+    if (fieldEnd > extraEnd) {
+      throw new EpubValidationError('The EPUB ZIP64 extra field is truncated.');
+    }
+    if (fieldId === ZIP_ZIP64_EXTRA_FIELD) {
+      if (foundZip64) {
+        throw new EpubValidationError('The EPUB ZIP64 extra field is malformed.');
+      }
+      foundZip64 = true;
+      let cursor = fieldStart;
+      if (needsUncompressedSize) {
+        if (cursor + 8 > fieldEnd) {
+          throw new EpubValidationError('The EPUB ZIP64 extra field is truncated.');
+        }
+        uncompressedSize = readUint64(bytes, cursor);
+        cursor += 8;
+      }
+      if (needsCompressedSize) {
+        if (cursor + 8 > fieldEnd) {
+          throw new EpubValidationError('The EPUB ZIP64 extra field is truncated.');
+        }
+        compressedSize = readUint64(bytes, cursor);
+        cursor += 8;
+      }
+      if (needsLocalHeaderOffset) {
+        if (cursor + 8 > fieldEnd) {
+          throw new EpubValidationError('The EPUB ZIP64 extra field is truncated.');
+        }
+        localHeaderOffset = readUint64(bytes, cursor);
+        cursor += 8;
+      }
+      if (needsDiskNumber) {
+        if (cursor + 4 > fieldEnd) {
+          throw new EpubValidationError('The EPUB ZIP64 extra field is truncated.');
+        }
+        diskNumber = readUint32(bytes, cursor);
+        cursor += 4;
+      }
+      if (cursor < fieldEnd) {
+        if (
+          !needsUncompressedSize &&
+          cursor + 8 <= fieldEnd &&
+          readUint64(bytes, cursor) === uncompressedSize
+        ) {
+          cursor += 8;
+        }
+        if (
+          !needsCompressedSize &&
+          cursor + 8 <= fieldEnd &&
+          readUint64(bytes, cursor) === compressedSize
+        ) {
+          cursor += 8;
+        }
+        if (
+          !needsLocalHeaderOffset &&
+          cursor + 8 <= fieldEnd &&
+          readUint64(bytes, cursor) === localHeaderOffset
+        ) {
+          cursor += 8;
+        }
+        if (
+          !needsDiskNumber &&
+          cursor + 4 <= fieldEnd &&
+          readUint32(bytes, cursor) === diskNumber
+        ) {
+          cursor += 4;
+        }
+        if (cursor !== fieldEnd) {
+          throw new EpubValidationError('The EPUB ZIP64 extra field is truncated.');
+        }
+      }
+    }
+    extraOffset = fieldEnd;
+  }
+
+  if (needsZip64 && !foundZip64) {
+    throw new EpubValidationError('The EPUB uses an unsupported ZIP layout.');
+  }
+
+  return { uncompressedSize, compressedSize, localHeaderOffset, diskNumber };
+}
+
 function parseCentralDirectory(
   bytes: Uint8Array,
   expectedEntries: number,
@@ -98,6 +229,7 @@ function parseCentralDirectory(
   const entries: EpubArchiveEntry[] = [];
   const names = new Set<string>();
   const localOffsets = new Set<number>();
+  let totalExpandedSize = 0;
   let offset = 0;
 
   for (let index = 0; index < expectedEntries; index += 1) {
@@ -110,22 +242,39 @@ function parseCentralDirectory(
 
     const flags = readUint16(bytes, offset + 8);
     const compressionMethod = readUint16(bytes, offset + 10);
-    const compressedSize = readUint32(bytes, offset + 20);
-    const uncompressedSize = readUint32(bytes, offset + 24);
+    const rawCompressedSize = readUint32(bytes, offset + 20);
+    const rawUncompressedSize = readUint32(bytes, offset + 24);
     const nameLength = readUint16(bytes, offset + 28);
     const extraLength = readUint16(bytes, offset + 30);
     const commentLength = readUint16(bytes, offset + 32);
-    const diskNumber = readUint16(bytes, offset + 34);
-    const localHeaderOffset = readUint32(bytes, offset + 42);
+    const rawDiskNumber = readUint16(bytes, offset + 34);
+    const rawLocalHeaderOffset = readUint32(bytes, offset + 42);
     const recordLength = 46 + nameLength + extraLength + commentLength;
     if (offset + recordLength > bytes.length) {
       throw new EpubValidationError('The EPUB central directory entry is truncated.');
     }
-    if (diskNumber !== 0 || compressedSize === 0xffffffff || uncompressedSize === 0xffffffff) {
-      throw new EpubValidationError('The EPUB uses an unsupported ZIP layout.');
-    }
     if (flags & ZIP_ENCRYPTION_FLAGS || (compressionMethod !== 0 && compressionMethod !== 8)) {
       throw new EpubValidationError('The EPUB uses an unsupported or encrypted ZIP entry.');
+    }
+
+    const extraStart = offset + 46 + nameLength;
+    const { uncompressedSize, compressedSize, localHeaderOffset, diskNumber } =
+      parseZip64ExtraFields(bytes, extraStart, extraStart + extraLength, {
+        uncompressedSize: rawUncompressedSize,
+        compressedSize: rawCompressedSize,
+        localHeaderOffset: rawLocalHeaderOffset,
+        diskNumber: rawDiskNumber,
+      });
+
+    if (diskNumber !== 0) {
+      throw new EpubValidationError('The EPUB uses an unsupported ZIP layout.');
+    }
+    if (uncompressedSize > MAX_EPUB_EXPANDED_SIZE) {
+      throw new EpubValidationError('The EPUB expands beyond the supported size.');
+    }
+    totalExpandedSize += uncompressedSize;
+    if (totalExpandedSize > MAX_EPUB_EXPANDED_SIZE) {
+      throw new EpubValidationError('The EPUB expands beyond the supported size.');
     }
 
     const name = decodeName(
@@ -144,7 +293,7 @@ function parseCentralDirectory(
     if (localHeaderOffset > archiveOffset - 30) {
       throw new EpubValidationError('The EPUB contains an out-of-bounds local file header.');
     }
-    if (localHeaderOffset + 30 + compressedSize > archiveOffset) {
+    if (compressedSize > archiveOffset - localHeaderOffset - 30) {
       throw new EpubValidationError('The EPUB contains a truncated file entry.');
     }
 
@@ -164,47 +313,60 @@ function parseCentralDirectory(
   return entries;
 }
 
-function validateMimetypeEntry(head: Uint8Array, entry: EpubArchiveEntry): void {
+async function validateMimetypeEntry(
+  entry: EpubArchiveEntry,
+  archiveOffset: number,
+  readRange: EpubRangeReader,
+): Promise<void> {
   if (
     entry.name !== 'mimetype' ||
-    entry.localHeaderOffset !== 0 ||
     entry.compressionMethod !== 0 ||
     entry.compressedSize !== 20 ||
     entry.uncompressedSize !== 20
   ) {
-    throw new EpubValidationError('The EPUB must begin with an uncompressed mimetype entry.');
+    throw new EpubValidationError('The downloaded file is not an EPUB container.');
   }
-  if (!hasSignature(head, 0, ZIP_LOCAL_FILE_HEADER) || head.length < 30) {
+  if (entry.localHeaderOffset > archiveOffset - 30) {
     throw new EpubValidationError('The EPUB local file header is malformed.');
   }
 
-  const flags = readUint16(head, 6);
-  const compressionMethod = readUint16(head, 8);
-  const nameLength = readUint16(head, 26);
-  const extraLength = readUint16(head, 28);
+  const localHeader = await readRange(entry.localHeaderOffset, 30);
+  requireRange(localHeader, 30, 'The EPUB local file header is malformed.');
+  if (!hasSignature(localHeader, 0, ZIP_LOCAL_FILE_HEADER)) {
+    throw new EpubValidationError('The EPUB local file header is malformed.');
+  }
+
+  const flags = readUint16(localHeader, 6);
+  const compressionMethod = readUint16(localHeader, 8);
+  const nameLength = readUint16(localHeader, 26);
+  const extraLength = readUint16(localHeader, 28);
   const dataOffset = 30 + nameLength + extraLength;
-  if (
-    flags & ZIP_ENCRYPTION_FLAGS ||
-    compressionMethod !== 0 ||
-    nameLength !== 8 ||
-    extraLength !== 0
-  ) {
+  const recordLength = dataOffset + 20;
+  if (flags & ZIP_ENCRYPTION_FLAGS || compressionMethod !== 0 || nameLength !== 8) {
     throw new EpubValidationError('The EPUB mimetype local header is malformed.');
   }
-  if (dataOffset + 20 > head.length) {
+  if (recordLength > archiveOffset - entry.localHeaderOffset) {
     throw new EpubValidationError('The EPUB mimetype entry is truncated.');
   }
-  const localName = decodeName(head.subarray(30, dataOffset - extraLength), false);
+
+  const record = await readRange(entry.localHeaderOffset, recordLength);
+  requireRange(record, recordLength, 'The EPUB mimetype entry is truncated.');
+  const localName = decodeName(record.subarray(30, 30 + nameLength), false);
   if (localName !== 'mimetype') {
     throw new EpubValidationError('The EPUB mimetype local header is malformed.');
   }
-  const mimetype = new TextDecoder().decode(head.subarray(dataOffset, dataOffset + 20));
+  const mimetype = new TextDecoder().decode(record.subarray(dataOffset, dataOffset + 20));
   if (mimetype !== 'application/epub+zip') {
     throw new EpubValidationError('The downloaded file is not an EPUB container.');
   }
 }
 
-function validateContainerXml(bytes: Uint8Array): void {
+interface ContainerRootfile {
+  fullPath: string;
+  mediaType: string | null;
+}
+
+function validateContainerXml(bytes: Uint8Array): ContainerRootfile {
   let xml: string;
   try {
     xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -212,20 +374,167 @@ function validateContainerXml(bytes: Uint8Array): void {
     throw new EpubValidationError('The EPUB container.xml encoding is invalid.');
   }
   if (typeof DOMParser === 'undefined') {
-    if (!/<container(?:\s|>)/i.test(xml) || !/<rootfile\b[^>]*\bfull-path\s*=/i.test(xml)) {
+    if (!/<container(?:\s|>)/i.test(xml)) {
       throw new EpubValidationError('The EPUB container.xml document is malformed.');
     }
-    return;
+    const rootfileTag = /<rootfile\b[^>]*>/i.exec(xml)?.[0];
+    const fullPathMatch =
+      rootfileTag && /\bfull-path\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(rootfileTag);
+    const fullPath = fullPathMatch?.[1] ?? fullPathMatch?.[2];
+    if (!fullPath) {
+      throw new EpubValidationError('The EPUB container.xml document is malformed.');
+    }
+    const mediaTypeMatch =
+      rootfileTag && /\bmedia-type\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(rootfileTag);
+    const mediaType = mediaTypeMatch ? (mediaTypeMatch[1] ?? mediaTypeMatch[2] ?? null) : null;
+    return { fullPath, mediaType };
   }
   const document = new DOMParser().parseFromString(xml, 'application/xml');
   if (document.querySelector('parsererror') || document.documentElement.localName !== 'container') {
     throw new EpubValidationError('The EPUB container.xml document is malformed.');
   }
-  const rootFile = Array.from(document.getElementsByTagName('*')).find(
+  const rootFiles = Array.from(document.getElementsByTagName('*')).filter(
     (element) => element.localName === 'rootfile',
   );
-  if (!rootFile?.getAttribute('full-path')) {
+  const rootFile =
+    rootFiles.find((element) => {
+      const mediaType = element.getAttribute('media-type');
+      return !mediaType || mediaType === OPF_MEDIA_TYPE;
+    }) ?? rootFiles[0];
+  const fullPath = rootFile?.getAttribute('full-path');
+  if (!fullPath) {
     throw new EpubValidationError('The EPUB container.xml document is missing its rootfile.');
+  }
+  return { fullPath, mediaType: rootFile?.getAttribute('media-type') ?? null };
+}
+
+function resolvePackageHref(packagePath: string, href: string, names: Set<string>): boolean {
+  try {
+    const base = new URL(packagePath, 'https://epub.invalid/');
+    const url = new URL(href, base);
+    if (url.origin !== base.origin || url.pathname.endsWith('/')) return false;
+    const rawPath = url.pathname.slice(1);
+    return names.has(decodeURIComponent(rawPath)) || names.has(rawPath);
+  } catch {
+    return false;
+  }
+}
+
+function isValidPackageXml(
+  bytes: Uint8Array,
+  packagePath: string,
+  entries: EpubArchiveEntry[],
+  requireAllManifestEntries: boolean,
+): boolean {
+  let xml: string;
+  try {
+    xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return false;
+  }
+  if (/<!DOCTYPE/i.test(xml)) return false;
+
+  const names = new Set(entries.map((archiveEntry) => archiveEntry.name));
+  if (typeof DOMParser === 'undefined') {
+    if (requireAllManifestEntries) return false;
+    if (
+      !/<package\b[^>]*\bxmlns\s*=\s*(?:"http:\/\/www\.idpf\.org\/2007\/opf"|'http:\/\/www\.idpf\.org\/2007\/opf')/i.test(
+        xml,
+      ) ||
+      !/<(?:[A-Za-z0-9_.-]+:)?metadata(?:\s|>|\/)/i.test(xml) ||
+      !/<(?:[A-Za-z0-9_.-]+:)?manifest(?:\s|>)/i.test(xml) ||
+      !/<(?:[A-Za-z0-9_.-]+:)?spine(?:\s|>)/i.test(xml)
+    ) {
+      return false;
+    }
+    const items = new Map<string, string>();
+    for (const match of xml.matchAll(/<(?:[A-Za-z0-9_.-]+:)?item\b([^>]*)>/gi)) {
+      const attrs = match[1] ?? '';
+      const idMatch = /\bid\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(attrs);
+      const hrefMatch = /\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(attrs);
+      const id = idMatch?.[1] ?? idMatch?.[2];
+      const href = hrefMatch?.[1] ?? hrefMatch?.[2];
+      if (!id || !href || items.has(id)) return false;
+      items.set(id, href);
+    }
+    const spineRefs = [...xml.matchAll(/<(?:[A-Za-z0-9_.-]+:)?itemref\b([^>]*)>/gi)];
+    if (spineRefs.length === 0) return false;
+    return spineRefs.every((match) => {
+      const attrs = match[1] ?? '';
+      const idrefMatch = /\bidref\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(attrs);
+      const idref = idrefMatch?.[1] ?? idrefMatch?.[2];
+      const href = idref ? items.get(idref) : undefined;
+      return Boolean(href && resolvePackageHref(packagePath, href, names));
+    });
+  }
+
+  const document = new DOMParser().parseFromString(xml, 'application/xml');
+  if (document.querySelector('parsererror')) return false;
+  const root = document.documentElement;
+  if (root.localName !== 'package' || root.namespaceURI !== OPF_NAMESPACE) return false;
+  const children = Array.from(root.children);
+  const metadata = children.find((child) => child.localName === 'metadata');
+  const manifest = children.find((child) => child.localName === 'manifest');
+  const spine = children.find((child) => child.localName === 'spine');
+  if (!metadata || !manifest || !spine) return false;
+
+  const manifestHrefs = new Map<string, string>();
+  for (const item of manifest.children) {
+    const id = item.getAttribute('id');
+    const href = item.getAttribute('href');
+    if (item.localName !== 'item' || !id || !href || manifestHrefs.has(id)) return false;
+    if (requireAllManifestEntries && !resolvePackageHref(packagePath, href, names)) {
+      return false;
+    }
+    manifestHrefs.set(id, href);
+  }
+
+  const chapters = Array.from(spine.children).filter((child) => child.localName === 'itemref');
+  return (
+    chapters.length > 0 &&
+    chapters.every((chapter) => {
+      const href = manifestHrefs.get(chapter.getAttribute('idref') ?? '');
+      return Boolean(href && resolvePackageHref(packagePath, href, names));
+    })
+  );
+}
+
+async function validateRootfilePackage(
+  rootfile: ContainerRootfile,
+  entries: EpubArchiveEntry[],
+  archiveOffset: number,
+  fileSize: number,
+  readRange: EpubRangeReader,
+): Promise<void> {
+  if (rootfile.mediaType && rootfile.mediaType !== OPF_MEDIA_TYPE) {
+    throw new EpubValidationError('The downloaded file is not an EPUB container.');
+  }
+  const { fullPath } = rootfile;
+  if (!fullPath || fullPath.startsWith('/') || fullPath.includes('\\') || fullPath.endsWith('/')) {
+    throw new EpubValidationError('The EPUB package path is invalid.');
+  }
+  let decodedPath: string | undefined;
+  try {
+    decodedPath = decodeURIComponent(fullPath);
+  } catch {
+    decodedPath = undefined;
+  }
+  const packageEntry = entries.find(
+    (entry) => entry.name === fullPath || (decodedPath !== undefined && entry.name === decodedPath),
+  );
+  if (
+    !packageEntry ||
+    !/\.opf$/i.test(packageEntry.name) ||
+    packageEntry.uncompressedSize === 0 ||
+    packageEntry.compressedSize > MAX_CONTAINER_XML_SIZE ||
+    packageEntry.uncompressedSize > MAX_CONTAINER_XML_SIZE
+  ) {
+    throw new EpubValidationError('The downloaded file is not an EPUB container.');
+  }
+
+  const bytes = await readXmlEntry(packageEntry, archiveOffset, fileSize, readRange);
+  if (!bytes || !isValidPackageXml(bytes, packageEntry.name, entries, false)) {
+    throw new EpubValidationError('The downloaded file is not an EPUB container.');
   }
 }
 
@@ -388,49 +697,7 @@ async function findRecoveryPackage(
   }
 
   const bytes = await readXmlEntry(entry, archiveOffset, fileSize, readRange);
-  if (!bytes) return;
-  let xml: string;
-  try {
-    xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  } catch {
-    return;
-  }
-  if (/<!DOCTYPE/i.test(xml)) return;
-  const root = new DOMParser().parseFromString(xml, 'application/xml').documentElement;
-  if (root.localName !== 'package' || root.namespaceURI !== 'http://www.idpf.org/2007/opf') return;
-  const children = Array.from(root.children);
-  const metadata = children.find((child) => child.localName === 'metadata');
-  const manifest = children.find((child) => child.localName === 'manifest');
-  const spine = children.find((child) => child.localName === 'spine');
-  if (!metadata || !manifest || !spine) return;
-
-  const names = new Set(entries.map((archiveEntry) => archiveEntry.name));
-  const base = new URL(entry.name, 'https://epub.invalid/');
-  const itemIds = new Set<string>();
-  for (const item of manifest.children) {
-    const id = item.getAttribute('id');
-    const href = item.getAttribute('href');
-    if (item.localName !== 'item' || !id || !href || itemIds.has(id)) return;
-    try {
-      const url = new URL(href, base);
-      if (
-        url.origin !== base.origin ||
-        url.pathname.endsWith('/') ||
-        !names.has(decodeURIComponent(url.pathname.slice(1)))
-      ) {
-        return;
-      }
-    } catch {
-      return;
-    }
-    itemIds.add(id);
-  }
-
-  const chapters = Array.from(spine.children).filter((child) => child.localName === 'itemref');
-  if (
-    chapters.length > 0 &&
-    chapters.every((chapter) => itemIds.has(chapter.getAttribute('idref') ?? ''))
-  ) {
+  if (bytes && isValidPackageXml(bytes, entry.name, entries, true)) {
     return entry.name;
   }
 }
@@ -488,12 +755,118 @@ export async function validateEpubArchive(
   }
   if (endOffset < 0) throw new EpubValidationError('The EPUB ZIP end record is missing.');
 
-  const entriesOnDisk = readUint16(tail, endOffset + 8);
-  const entries = readUint16(tail, endOffset + 10);
-  const centralDirectorySize = readUint32(tail, endOffset + 12);
-  const centralDirectoryOffset = readUint32(tail, endOffset + 16);
-  const diskNumber = readUint16(tail, endOffset + 4);
-  const centralDirectoryDisk = readUint16(tail, endOffset + 6);
+  const eocdOffset = tailOffset + endOffset;
+  let diskNumber = readUint16(tail, endOffset + 4);
+  let centralDirectoryDisk = readUint16(tail, endOffset + 6);
+  let entriesOnDisk = readUint16(tail, endOffset + 8);
+  let entries = readUint16(tail, endOffset + 10);
+  let centralDirectorySize = readUint32(tail, endOffset + 12);
+  let centralDirectoryOffset = readUint32(tail, endOffset + 16);
+  let centralDirectoryEnd = eocdOffset;
+
+  const needsZip64End =
+    diskNumber === 0xffff ||
+    centralDirectoryDisk === 0xffff ||
+    entriesOnDisk === 0xffff ||
+    entries === 0xffff ||
+    centralDirectorySize === 0xffffffff ||
+    centralDirectoryOffset === 0xffffffff;
+  const minZip64Tail =
+    ZIP_ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR_LENGTH +
+    ZIP_ZIP64_END_OF_CENTRAL_DIRECTORY_MIN_LENGTH;
+
+  let locator: Uint8Array | undefined;
+  if (needsZip64End) {
+    if (eocdOffset < minZip64Tail) {
+      throw new EpubValidationError('The EPUB ZIP64 end record is missing.');
+    }
+    const candidate = await readBufferedRange(
+      eocdOffset - ZIP_ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR_LENGTH,
+      ZIP_ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR_LENGTH,
+    );
+    requireRange(
+      candidate,
+      ZIP_ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR_LENGTH,
+      'The EPUB ZIP64 end record is truncated.',
+    );
+    if (!hasSignature(candidate, 0, ZIP_ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR)) {
+      throw new EpubValidationError('The EPUB ZIP64 end record is missing.');
+    }
+    locator = candidate;
+  } else if (
+    eocdOffset >= minZip64Tail &&
+    (centralDirectoryOffset > eocdOffset ||
+      centralDirectorySize !== eocdOffset - centralDirectoryOffset)
+  ) {
+    const candidate = await readBufferedRange(
+      eocdOffset - ZIP_ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR_LENGTH,
+      ZIP_ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR_LENGTH,
+    );
+    if (
+      candidate.length === ZIP_ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR_LENGTH &&
+      hasSignature(candidate, 0, ZIP_ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR)
+    ) {
+      locator = candidate;
+    }
+  }
+
+  if (locator) {
+    const locatorOffset = eocdOffset - ZIP_ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR_LENGTH;
+    const zip64DiskNumber = readUint32(locator, 4);
+    const zip64EndOffset = readUint64(locator, 8);
+    const totalDisks = readUint32(locator, 16);
+    if (zip64DiskNumber !== 0 || totalDisks > 1) {
+      throw new EpubValidationError('The EPUB uses an unsupported ZIP layout.');
+    }
+    if (zip64EndOffset > locatorOffset - ZIP_ZIP64_END_OF_CENTRAL_DIRECTORY_MIN_LENGTH) {
+      throw new EpubValidationError('The EPUB ZIP64 end record is invalid.');
+    }
+
+    const zip64End = await readBufferedRange(
+      zip64EndOffset,
+      ZIP_ZIP64_END_OF_CENTRAL_DIRECTORY_MIN_LENGTH,
+    );
+    requireRange(
+      zip64End,
+      ZIP_ZIP64_END_OF_CENTRAL_DIRECTORY_MIN_LENGTH,
+      'The EPUB ZIP64 end record is truncated.',
+    );
+    if (!hasSignature(zip64End, 0, ZIP_ZIP64_END_OF_CENTRAL_DIRECTORY)) {
+      throw new EpubValidationError('The EPUB ZIP64 end record is missing.');
+    }
+
+    const zip64EndSize = readUint64(zip64End, 4);
+    if (zip64EndSize < 44 || zip64EndSize !== locatorOffset - zip64EndOffset - 12) {
+      throw new EpubValidationError('The EPUB ZIP64 end record is invalid.');
+    }
+    const zip64Disk = readUint32(zip64End, 16);
+    const zip64CentralDirectoryDisk = readUint32(zip64End, 20);
+    const zip64EntriesOnDisk = readUint64(zip64End, 24);
+    const zip64Entries = readUint64(zip64End, 32);
+    const zip64CentralDirectorySize = readUint64(zip64End, 40);
+    const zip64CentralDirectoryOffset = readUint64(zip64End, 48);
+
+    if (
+      (diskNumber !== 0xffff && diskNumber !== zip64Disk) ||
+      (centralDirectoryDisk !== 0xffff && centralDirectoryDisk !== zip64CentralDirectoryDisk) ||
+      (entriesOnDisk !== 0xffff && entriesOnDisk !== zip64EntriesOnDisk) ||
+      (entries !== 0xffff && entries !== zip64Entries) ||
+      (centralDirectorySize !== 0xffffffff && centralDirectorySize !== zip64CentralDirectorySize) ||
+      (centralDirectoryOffset !== 0xffffffff &&
+        centralDirectoryOffset !== zip64CentralDirectoryOffset)
+    ) {
+      throw new EpubValidationError('The EPUB ZIP64 end record is invalid.');
+    }
+
+    diskNumber = zip64Disk;
+    centralDirectoryDisk = zip64CentralDirectoryDisk;
+    entriesOnDisk = zip64EntriesOnDisk;
+    entries = zip64Entries;
+    centralDirectorySize = zip64CentralDirectorySize;
+    centralDirectoryOffset = zip64CentralDirectoryOffset;
+    centralDirectoryEnd = zip64EndOffset;
+  }
+
   if (
     diskNumber !== 0 ||
     centralDirectoryDisk !== 0 ||
@@ -502,7 +875,8 @@ export async function validateEpubArchive(
     entries > MAX_EPUB_ENTRIES ||
     centralDirectorySize > MAX_EPUB_CENTRAL_DIRECTORY_SIZE ||
     centralDirectorySize < entries * 46 ||
-    centralDirectoryOffset + centralDirectorySize !== tailOffset + endOffset
+    centralDirectoryOffset > centralDirectoryEnd ||
+    centralDirectorySize !== centralDirectoryEnd - centralDirectoryOffset
   ) {
     throw new EpubValidationError('The EPUB ZIP central directory is invalid.');
   }
@@ -510,17 +884,10 @@ export async function validateEpubArchive(
   const centralDirectory = await readBufferedRange(centralDirectoryOffset, centralDirectorySize);
   requireRange(centralDirectory, centralDirectorySize, 'The EPUB central directory is truncated.');
   const archiveEntries = parseCentralDirectory(centralDirectory, entries, centralDirectoryOffset);
-  const totalExpandedSize = archiveEntries.reduce(
-    (total, entry) => total + entry.uncompressedSize,
-    0,
-  );
-  if (totalExpandedSize > MAX_EPUB_EXPANDED_SIZE) {
-    throw new EpubValidationError('The EPUB expands beyond the supported size.');
-  }
 
-  const mimetype = archiveEntries[0];
+  const mimetype = archiveEntries.find((entry) => entry.name === 'mimetype');
   const container = archiveEntries.find((entry) => entry.name === CONTAINER_PATH);
-  if (!mimetype || !container) {
+  if (!container) {
     const error = new EpubValidationError('The EPUB is missing its required container files.');
     if (
       !allowContainerRecovery ||
@@ -530,7 +897,7 @@ export async function validateEpubArchive(
     ) {
       throw error;
     }
-    validateMimetypeEntry(head, mimetype);
+    await validateMimetypeEntry(mimetype, centralDirectoryOffset, readBufferedRange);
     const packagePath = await findRecoveryPackage(
       archiveEntries,
       centralDirectoryOffset,
@@ -552,14 +919,32 @@ export async function validateEpubArchive(
     repaired.set(records, centralDirectoryOffset);
     return repaired;
   }
+
   if (
     container.name.endsWith('/') ||
     container.uncompressedSize === 0 ||
-    container.uncompressedSize > MAX_CONTAINER_XML_SIZE
+    container.uncompressedSize > MAX_CONTAINER_XML_SIZE ||
+    container.compressedSize > MAX_CONTAINER_XML_SIZE + 1024
   ) {
     throw new EpubValidationError('The EPUB container.xml entry is invalid.');
   }
-  validateMimetypeEntry(head, mimetype);
+  if (mimetype) {
+    await validateMimetypeEntry(mimetype, centralDirectoryOffset, readBufferedRange);
+  }
   const xml = await readXmlEntry(container, centralDirectoryOffset, fileSize, readBufferedRange);
+  if (!mimetype) {
+    if (!xml) {
+      throw new EpubValidationError('The EPUB is missing its required container files.');
+    }
+    const rootfile = validateContainerXml(xml);
+    await validateRootfilePackage(
+      rootfile,
+      archiveEntries,
+      centralDirectoryOffset,
+      fileSize,
+      readBufferedRange,
+    );
+    return;
+  }
   if (xml) validateContainerXml(xml);
 }

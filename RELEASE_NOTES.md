@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: accept valid mimetype layouts and ZIP64 in EPUB validation
 - chore(release): v0.4.0
 
 ## 0.4.0
