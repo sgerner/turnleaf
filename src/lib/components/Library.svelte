@@ -251,6 +251,8 @@
   let failedDownloadCleanupPath = $state<string | null>(null);
   let downloadNeedsRefresh = $state(false);
   let offline = $state(false);
+  let nativeConnected = true;
+  let onlineSyncPollTimer: number | null = null;
   let message = $state('');
   let messageRevision = 0;
   let syncStatus = $state<SyncStatus>({
@@ -261,6 +263,8 @@
   });
   let syncing = $state(false);
   let syncWork: Promise<void> | null = null;
+  let syncWorkOfflineSkipped = false;
+  let pendingSyncRetry: { showFeedback: boolean } | null = null;
   let activeSyncStartRevision: number | null = null;
   let resolvingOpenProgress = $state(false);
   let openProgressProbe = $state.raw<AbortController | null>(null);
@@ -727,8 +731,12 @@
     authorFilter = preferences.get('libraryAuthor') ?? '';
     seriesFilter = preferences.get('librarySeries') ?? '';
     viewMode = parseViewMode(preferences.get('libraryView') ?? null);
-    offline = !(await Network.getStatus().catch(() => null))?.connected;
+    nativeConnected = Boolean((await Network.getStatus().catch(() => null))?.connected);
+    offline = !(nativeConnected && browserOnline());
     if (destroyed) return;
+    if (nativeConnected && offline) {
+      scheduleOnlineSyncPoll();
+    }
     books = savedBooks;
     retainCoversFor(books);
     loading = false;
@@ -739,29 +747,12 @@
         : t('library.msg.offlineConnectToLoad')
       : '';
     if (destroyed) return;
+    window.addEventListener('online', handleWindowOnline);
+    window.addEventListener('offline', handleWindowOffline);
     cleanups.push(
       await registerListener(
         await Network.addListener('networkStatusChange', ({ connected }) => {
-          if (destroyed) return;
-          const wasOffline = offline;
-          offline = !connected;
-          if (!connected) {
-            refreshController?.abort();
-            openProgressProbe?.abort();
-          }
-          coverReloadRequest += 1;
-          kavitaUnreachable = false;
-          offlineMessage = connected
-            ? ''
-            : displayableBooks.length
-              ? t('library.msg.offlineShowingSaved')
-              : t('library.msg.offlineConnectToLoad');
-          if (connected && wasOffline) {
-            const baselineRevision = activeSyncStartRevision ?? messageRevision;
-            const baselineMessage = activeSyncStartRevision !== null ? '' : message;
-            void syncProgress(false);
-            void startRefresh(false, baselineRevision, baselineMessage);
-          }
+          applyConnectivity(connected, true);
         }),
       ),
     );
@@ -805,11 +796,87 @@
     return handle.remove;
   }
 
+  function browserOnline(): boolean {
+    return typeof navigator === 'undefined' || navigator.onLine !== false;
+  }
+
+  function clearOnlineSyncPoll(): void {
+    if (onlineSyncPollTimer !== null) {
+      window.clearTimeout(onlineSyncPollTimer);
+      onlineSyncPollTimer = null;
+    }
+  }
+
+  function scheduleOnlineSyncPoll(attemptsLeft = 50): void {
+    if (destroyed || onlineSyncPollTimer !== null || attemptsLeft <= 0) return;
+    onlineSyncPollTimer = window.setTimeout(() => {
+      onlineSyncPollTimer = null;
+      if (destroyed || !nativeConnected) return;
+      if (browserOnline()) {
+        applyConnectivity(nativeConnected, false);
+        return;
+      }
+      scheduleOnlineSyncPoll(attemptsLeft - 1);
+    }, 100);
+  }
+
+  function applyConnectivity(nextNativeConnected: boolean, explicitNetworkEvent: boolean): void {
+    if (destroyed) return;
+    nativeConnected = nextNativeConnected;
+    const effectivelyConnected = nativeConnected && browserOnline();
+    if (nativeConnected && !effectivelyConnected) {
+      scheduleOnlineSyncPoll();
+    } else {
+      clearOnlineSyncPoll();
+    }
+    const wasOffline = offline;
+    offline = !effectivelyConnected;
+    if (!effectivelyConnected) {
+      refreshController?.abort();
+      openProgressProbe?.abort();
+      if (wasOffline) return;
+    } else if (!wasOffline && !explicitNetworkEvent) {
+      return;
+    }
+    coverReloadRequest += 1;
+    kavitaUnreachable = false;
+    offlineMessage = effectivelyConnected
+      ? ''
+      : displayableBooks.length
+        ? t('library.msg.offlineShowingSaved')
+        : t('library.msg.offlineConnectToLoad');
+    if (effectivelyConnected && wasOffline) {
+      const baselineRevision = activeSyncStartRevision ?? messageRevision;
+      const baselineMessage = activeSyncStartRevision !== null ? '' : message;
+      void syncProgress(false);
+      void startRefresh(false, baselineRevision, baselineMessage);
+    }
+  }
+
+  function handleWindowOnline(): void {
+    if (destroyed) return;
+    applyConnectivity(nativeConnected, false);
+    if (offline) {
+      void Network.getStatus()
+        .then((status) => {
+          if (!destroyed && typeof status?.connected === 'boolean') {
+            applyConnectivity(status.connected, false);
+          }
+        })
+        .catch(() => {});
+    }
+  }
+
+  function handleWindowOffline(): void {
+    if (destroyed) return;
+    applyConnectivity(nativeConnected, false);
+  }
+
   async function networkAvailable(): Promise<boolean> {
-    if (offline || destroyed) return false;
+    if (offline || destroyed || !browserOnline()) return false;
     if (!Capacitor.isNativePlatform()) return true;
     const status = await Network.getStatus().catch(() => null);
-    return !offline && !destroyed && status?.connected === true;
+    return !offline && !destroyed && status?.connected === true && browserOnline();
   }
 
   async function refreshSyncStatus(): Promise<void> {
@@ -822,12 +889,26 @@
   }
 
   function syncProgress(showFeedback = true): Promise<void> {
-    if (syncWork) return syncWork;
+    if (syncWork) {
+      if (syncWorkOfflineSkipped) {
+        pendingSyncRetry = {
+          showFeedback: Boolean(pendingSyncRetry?.showFeedback || showFeedback),
+        };
+      }
+      return syncWork;
+    }
     if (destroyed || conflict || resolvingOpenProgress || acceptingRemoteProgress) {
       return Promise.resolve();
     }
+    syncWorkOfflineSkipped = false;
     syncWork = runProgressSync(showFeedback).finally(() => {
       syncWork = null;
+      const retry = pendingSyncRetry;
+      pendingSyncRetry = null;
+      syncWorkOfflineSkipped = false;
+      if (retry && !destroyed && !offline) {
+        void syncProgress(retry.showFeedback);
+      }
     });
     return syncWork;
   }
@@ -843,8 +924,9 @@
     try {
       const available = Capacitor.isNativePlatform()
         ? await networkAvailable()
-        : !offline && !destroyed;
+        : !offline && !destroyed && browserOnline();
       if (!available) {
+        syncWorkOfflineSkipped = true;
         if (showFeedback) setMessage(t('library.msg.syncOffline'));
         return;
       }
@@ -871,10 +953,13 @@
   onDestroy(() => {
     destroyed = true;
     onReaderOpenChange?.(false);
+    clearOnlineSyncPoll();
     if (syncTimer !== null) window.clearTimeout(syncTimer);
     if (virtualizationFrame !== null) window.cancelAnimationFrame(virtualizationFrame);
     scrollTarget?.removeEventListener('scroll', scheduleVirtualWindow);
     window.removeEventListener('resize', handleWindowResize);
+    window.removeEventListener('online', handleWindowOnline);
+    window.removeEventListener('offline', handleWindowOffline);
     openProgressProbe?.abort();
     refreshController?.abort();
     cancelCoverLoading();

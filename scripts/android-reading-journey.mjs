@@ -352,13 +352,17 @@ async function run() {
     if (fixture.downloads !== 1) throw new Error('Expected one EPUB transfer.');
 
     disabledNetwork = true;
-    await adb('shell', 'svc', 'wifi', 'disable');
     await adb('shell', 'svc', 'data', 'disable');
+    await adb('shell', 'svc', 'wifi', 'disable');
     await waitFor('offline state', async () => {
-      const connected = await web.evaluate(
-        'Capacitor.Plugins.Network.getStatus().then(status => status.connected)',
+      const isOffline = await web.evaluate(
+        'Capacitor.Plugins.Network.getStatus().then(status => status.connected === false && navigator.onLine === false)',
       );
-      return connected === false;
+      if (!isOffline) return false;
+      await delay(250);
+      return web.evaluate(
+        'Capacitor.Plugins.Network.getStatus().then(status => status.connected === false && navigator.onLine === false)',
+      );
     });
     fixture.setOffline(true);
     const uploadCount = fixture.uploads.length;
