@@ -3,7 +3,21 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const PNG_COVER = Uint8Array.from(
+  Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+    'base64',
+  ),
+);
+const REDIRECT_HTML_162 = new TextEncoder().encode(
+  '<!doctype html>\n' +
+    '<html><head><title>302 Found</title></head>' +
+    '<body><center><h1>302 Found</h1></center>' +
+    '<hr><center>kavita-reverse-proxy/1.0.0</center></body></html>\n',
+);
+
 const native = vi.hoisted(() => ({
+  platform: 'android' as 'android' | 'ios',
   body: new Uint8Array(),
   deleted: [] as string[],
   renamed: false,
@@ -12,12 +26,24 @@ const native = vi.hoisted(() => ({
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
     isNativePlatform: () => true,
+    getPlatform: () => native.platform,
     convertFileSrc: (value: string) => `web://${value}`,
   },
+  registerPlugin: vi.fn(() => ({
+    downloadFile: vi.fn(),
+    addListener: vi.fn(),
+  })),
 }));
 
 vi.mock('@capacitor/file-transfer', () => ({
   FileTransfer: {
+    downloadFile: vi.fn(),
+    addListener: vi.fn(),
+  },
+}));
+
+vi.mock('../native/turnleaf-transfer', () => ({
+  TurnleafTransfer: {
     downloadFile: vi.fn(),
     addListener: vi.fn(),
   },
@@ -38,7 +64,14 @@ vi.mock('@capacitor/filesystem', () => ({
 import { FileTransfer } from '@capacitor/file-transfer';
 import { Filesystem } from '@capacitor/filesystem';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
-import { cacheCover, downloadEpub, verifyDownloadedEpub } from './native-download';
+import { KavitaError } from '../kavita/redirects';
+import { TurnleafTransfer } from '../native/turnleaf-transfer';
+import {
+  cacheCover,
+  downloadEpub,
+  hasRasterCoverSignature,
+  verifyDownloadedEpub,
+} from './native-download';
 
 function encoded(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes));
@@ -46,9 +79,16 @@ function encoded(bytes: Uint8Array): string {
 
 beforeEach(() => {
   clearDiagnostics();
+  native.platform = 'android';
   native.body = new TextEncoder().encode(`<html>${'server error '.repeat(20)}</html>`);
   native.deleted = [];
   native.renamed = false;
+  vi.mocked(TurnleafTransfer.downloadFile)
+    .mockReset()
+    .mockResolvedValue({} as never);
+  vi.mocked(TurnleafTransfer.addListener)
+    .mockReset()
+    .mockResolvedValue({ remove: vi.fn(async () => {}) });
   vi.mocked(FileTransfer.downloadFile)
     .mockReset()
     .mockResolvedValue({} as never);
@@ -101,7 +141,7 @@ describe('native EPUB download boundary', () => {
     },
   ])('retries a transient transfer failure and validates the replacement', async (error) => {
     vi.useFakeTimers();
-    vi.mocked(FileTransfer.downloadFile)
+    vi.mocked(TurnleafTransfer.downloadFile)
       .mockRejectedValueOnce(error)
       .mockImplementationOnce(async () => {
         expect(native.deleted).toEqual(['books/server-book.epub.partial']);
@@ -114,7 +154,8 @@ describe('native EPUB download boundary', () => {
     ).resolves.toMatchObject({ relativePath: 'books/server-book.epub' });
     await Promise.all([result, vi.runAllTimersAsync()]);
 
-    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(2);
+    expect(TurnleafTransfer.downloadFile).toHaveBeenCalledTimes(2);
+    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
     expect(native.renamed).toBe(true);
     const log = exportDiagnostics({ appVersion: 'test', platform: 'android' });
     expect(log).toContain('endpoint=/api/Download/chapter');
@@ -123,12 +164,38 @@ describe('native EPUB download boundary', () => {
     expect(log).not.toMatch(/private|secret|server-book/);
   });
 
+  it('keeps @capacitor/file-transfer on iOS while routing Android to TurnleafTransfer', async () => {
+    native.platform = 'ios';
+    const removeListener = vi.fn(async () => {});
+    vi.mocked(FileTransfer.addListener).mockResolvedValueOnce({ remove: removeListener });
+    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async () => {
+      native.body = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
+      return {};
+    });
+
+    await expect(
+      downloadEpub(
+        'https://books.example.com/download',
+        'secret',
+        'ios-book',
+        () => {},
+        'https://books.example.com',
+      ),
+    ).resolves.toMatchObject({ relativePath: 'books/ios-book.epub' });
+
+    expect(FileTransfer.downloadFile).toHaveBeenCalledOnce();
+    expect(FileTransfer.addListener).toHaveBeenCalledOnce();
+    expect(TurnleafTransfer.downloadFile).not.toHaveBeenCalled();
+    expect(TurnleafTransfer.addListener).not.toHaveBeenCalled();
+    expect(removeListener).toHaveBeenCalledOnce();
+  });
+
   it.each([
     { status: 403, attempts: 1 },
     { status: 503, attempts: 2 },
   ])('stops after $attempts attempt(s) on HTTP $status', async ({ status, attempts }) => {
     vi.useFakeTimers();
-    vi.mocked(FileTransfer.downloadFile).mockRejectedValue({
+    vi.mocked(TurnleafTransfer.downloadFile).mockRejectedValue({
       code: 'OS-PLUG-FLTR-0010',
       data: { httpStatus: status },
     });
@@ -137,7 +204,7 @@ describe('native EPUB download boundary', () => {
     ).rejects.toMatchObject({ status });
     await Promise.all([result, vi.runAllTimersAsync()]);
 
-    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(attempts);
+    expect(TurnleafTransfer.downloadFile).toHaveBeenCalledTimes(attempts);
     expect(native.deleted).toHaveLength(attempts);
     expect(native.renamed).toBe(false);
   });
@@ -149,7 +216,7 @@ describe('native EPUB download boundary', () => {
 
     expect(native.renamed).toBe(false);
     expect(native.deleted).toContain('books/server-book.epub.partial');
-    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
+    expect(TurnleafTransfer.downloadFile).toHaveBeenCalledTimes(1);
   });
 
   it('does not inspect or delete a path outside the private books directory', async () => {
@@ -193,7 +260,8 @@ describe('native EPUB download boundary', () => {
     expect(native.deleted).toEqual(['books/book.epub']);
   });
 
-  it('disables automatic redirects, follows up to five same-origin 3xx hops, and tracks active hop progress', async () => {
+  it('disables automatic redirects, follows up to five same-origin 3xx hops across 301/302/303/307/308, and tracks active hop progress', async () => {
+    expect(REDIRECT_HTML_162.byteLength).toBe(162);
     let progressHandler:
       | ((event: {
           type: 'download' | 'upload';
@@ -204,25 +272,37 @@ describe('native EPUB download boundary', () => {
         }) => void)
       | undefined;
     const removeListener = vi.fn(async () => {});
-    vi.mocked(FileTransfer.addListener).mockImplementationOnce(async (_event, callback) => {
+    vi.mocked(TurnleafTransfer.addListener).mockImplementationOnce(async (_event, callback) => {
       progressHandler = callback;
       return { remove: removeListener };
     });
 
-    const hops = [
-      '/kavita/download/step-1',
-      '/kavita/download/step-2',
-      'https://books.example.com/kavita/download/step-3',
-      '/kavita/download/step-4',
-      '/kavita/download/final?chapterId=42',
+    const hops: Array<{ status: number; location: string; body?: string }> = [
+      { status: 301, location: '/kavita/download/step-1' },
+      {
+        status: 302,
+        location: '/kavita/download/step-2',
+        body: new TextDecoder().decode(REDIRECT_HTML_162),
+      },
+      { status: 303, location: 'https://books.example.com/kavita/download/step-3' },
+      {
+        status: 307,
+        location: '/kavita/download/step-4',
+        body: new TextDecoder().decode(REDIRECT_HTML_162),
+      },
+      { status: 308, location: '/kavita/download/final?chapterId=42' },
     ];
-    for (const location of hops) {
-      vi.mocked(FileTransfer.downloadFile).mockRejectedValueOnce({
+    for (const hop of hops) {
+      vi.mocked(TurnleafTransfer.downloadFile).mockRejectedValueOnce({
         code: 'OS-PLUG-FLTR-0010',
-        data: { httpStatus: 302, headers: { Location: location } },
+        data: {
+          httpStatus: hop.status,
+          headers: { Location: hop.location },
+          ...(hop.body ? { body: hop.body } : {}),
+        },
       });
     }
-    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async ({ url }) => {
+    vi.mocked(TurnleafTransfer.downloadFile).mockImplementationOnce(async ({ url }) => {
       progressHandler?.({
         type: 'download',
         url: 'https://books.example.com/api/Download/chapter?chapterId=42',
@@ -252,14 +332,14 @@ describe('native EPUB download boundary', () => {
       ),
     ).resolves.toMatchObject({ relativePath: 'books/server-book.epub' });
 
-    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(6);
-    for (const [options] of vi.mocked(FileTransfer.downloadFile).mock.calls) {
+    expect(TurnleafTransfer.downloadFile).toHaveBeenCalledTimes(6);
+    for (const [options] of vi.mocked(TurnleafTransfer.downloadFile).mock.calls) {
       expect(options).toMatchObject({
         disableRedirects: true,
         headers: { 'x-api-key': 'secret' },
       });
     }
-    expect(vi.mocked(FileTransfer.downloadFile).mock.calls[5]?.[0].url).toBe(
+    expect(vi.mocked(TurnleafTransfer.downloadFile).mock.calls[5]?.[0].url).toBe(
       'https://books.example.com/kavita/download/final?chapterId=42',
     );
     expect(progressUpdates).toEqual([64]);
@@ -268,7 +348,7 @@ describe('native EPUB download boundary', () => {
 
   it('rejects more than five same-origin redirect hops during EPUB download', async () => {
     for (let step = 1; step <= 6; step += 1) {
-      vi.mocked(FileTransfer.downloadFile).mockRejectedValueOnce({
+      vi.mocked(TurnleafTransfer.downloadFile).mockRejectedValueOnce({
         code: 'OS-PLUG-FLTR-0010',
         data: { httpStatus: 302, headers: { location: `/download/step-${step}` } },
       });
@@ -284,7 +364,7 @@ describe('native EPUB download boundary', () => {
       ),
     ).rejects.toThrow('redirected too many times');
 
-    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(6);
+    expect(TurnleafTransfer.downloadFile).toHaveBeenCalledTimes(6);
     expect(native.renamed).toBe(false);
     expect(native.deleted).toContain('books/server-book.epub.partial');
   });
@@ -294,6 +374,8 @@ describe('native EPUB download boundary', () => {
       label: 'redirect loop',
       initialUrl: 'https://books.example.com/download',
       serverOrigin: 'https://books.example.com',
+      code: 'OS-PLUG-FLTR-0010',
+      status: 307,
       redirects: ['/download/hop', '/download'],
       expectedMessage: 'redirected in a loop',
     },
@@ -301,20 +383,44 @@ describe('native EPUB download boundary', () => {
       label: 'cross-origin redirect',
       initialUrl: 'https://books.example.com/download',
       serverOrigin: 'https://books.example.com',
+      code: 'OS-PLUG-FLTR-0010',
+      status: 302,
       redirects: ['https://attacker.example/download'],
       expectedMessage: 'redirected to a different server',
+    },
+    {
+      label: 'HTTP-to-HTTPS upgrade redirect',
+      initialUrl: 'http://books.example.com/download',
+      serverOrigin: 'http://books.example.com',
+      code: 'OS-PLUG-FLTR-0010',
+      status: 301,
+      redirects: ['https://books.example.com/download'],
+      expectedMessage: 'redirected from HTTP to HTTPS',
     },
     {
       label: 'HTTPS-to-HTTP downgrade',
       initialUrl: 'https://books.example.com/download',
       serverOrigin: 'https://books.example.com',
+      code: 'OS-PLUG-FLTR-0010',
+      status: 307,
       redirects: ['http://books.example.com/download'],
       expectedMessage: 'redirected from HTTPS to insecure HTTP',
+    },
+    {
+      label: 'HTTP 304 Not Modified response',
+      initialUrl: 'https://books.example.com/download',
+      serverOrigin: 'https://books.example.com',
+      code: 'OS-PLUG-FLTR-0009',
+      status: 304,
+      redirects: [''],
+      expectedMessage: 'redirect type Turnleaf cannot follow',
     },
     {
       label: 'embedded credentials in redirect',
       initialUrl: 'https://books.example.com/download',
       serverOrigin: 'https://books.example.com',
+      code: 'OS-PLUG-FLTR-0010',
+      status: 307,
       redirects: ['https://reader:secret@books.example.com/download'],
       expectedMessage: 'redirected to a different server',
     },
@@ -322,25 +428,34 @@ describe('native EPUB download boundary', () => {
       label: 'sensitive query parameter in redirect',
       initialUrl: 'https://books.example.com/download',
       serverOrigin: 'https://books.example.com',
+      code: 'OS-PLUG-FLTR-0010',
+      status: 307,
       redirects: ['/download?apiKey=leaked'],
       expectedMessage: 'redirected to a different server',
     },
   ])(
-    'rejects $label in EPUB transfer before sending credentials to the unsafe target',
-    async ({ initialUrl, serverOrigin, redirects, expectedMessage }) => {
+    'rejects $label in EPUB transfer with KavitaError before sending credentials to an unsafe target',
+    async ({ initialUrl, serverOrigin, code, status, redirects, expectedMessage }) => {
       for (const location of redirects) {
-        vi.mocked(FileTransfer.downloadFile).mockRejectedValueOnce({
-          code: 'OS-PLUG-FLTR-0010',
-          data: { httpStatus: 307, headers: { Location: location } },
+        vi.mocked(TurnleafTransfer.downloadFile).mockRejectedValueOnce({
+          code,
+          data: {
+            httpStatus: status,
+            headers: location ? { Location: location } : {},
+          },
         });
       }
 
-      await expect(
-        downloadEpub(initialUrl, 'secret', 'server-book', undefined, serverOrigin),
-      ).rejects.toThrow(expectedMessage);
+      const rejection = downloadEpub(initialUrl, 'secret', 'server-book', undefined, serverOrigin);
+      await expect(rejection).rejects.toBeInstanceOf(KavitaError);
+      await expect(rejection).rejects.toMatchObject({
+        kind: 'server',
+        status,
+        message: expect.stringContaining(expectedMessage),
+      });
 
-      expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(redirects.length);
-      for (const [options] of vi.mocked(FileTransfer.downloadFile).mock.calls) {
+      expect(TurnleafTransfer.downloadFile).toHaveBeenCalledTimes(redirects.length);
+      for (const [options] of vi.mocked(TurnleafTransfer.downloadFile).mock.calls) {
         expect(options.disableRedirects).toBe(true);
         expect(new URL(options.url).origin).toBe(serverOrigin);
       }
@@ -360,12 +475,68 @@ describe('native EPUB download boundary', () => {
       ),
     ).rejects.toThrow('redirected to a different server');
 
-    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+    expect(TurnleafTransfer.downloadFile).not.toHaveBeenCalled();
   });
 });
 
 describe('native cover cache', () => {
-  it('serves a cached cover without checking or creating its parent directories', async () => {
+  it('verifies raster image signatures for PNG, JPEG, WebP, GIF, AVIF, and HEIF while rejecting non-raster headers', () => {
+    expect(hasRasterCoverSignature(PNG_COVER.subarray(0, 16))).toBe(true);
+    expect(
+      hasRasterCoverSignature(
+        Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]),
+      ),
+    ).toBe(true);
+    expect(hasRasterCoverSignature(new TextEncoder().encode('RIFF\x24\x00\x00\x00WEBPVP8 '))).toBe(
+      true,
+    );
+    expect(hasRasterCoverSignature(new TextEncoder().encode('GIF87a\x01\x00\x01\x00'))).toBe(true);
+    expect(hasRasterCoverSignature(new TextEncoder().encode('GIF89a\x01\x00\x01\x00'))).toBe(true);
+    expect(
+      hasRasterCoverSignature(
+        Uint8Array.from([
+          0x00, 0x00, 0x00, 0x1c, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66, 0x00, 0x00, 0x00,
+          0x00,
+        ]),
+      ),
+    ).toBe(true);
+    expect(
+      hasRasterCoverSignature(
+        Uint8Array.from([
+          0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63, 0x00, 0x00, 0x00,
+          0x00,
+        ]),
+      ),
+    ).toBe(true);
+    expect(
+      hasRasterCoverSignature(
+        Uint8Array.from([
+          0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x69, 0x66, 0x31, 0x00, 0x00, 0x00,
+          0x00,
+        ]),
+      ),
+    ).toBe(true);
+
+    // Reject HTML, SVG, JSON, EPUB/ZIP, and MP4 ftyp boxes
+    expect(hasRasterCoverSignature(REDIRECT_HTML_162.subarray(0, 16))).toBe(false);
+    expect(hasRasterCoverSignature(new TextEncoder().encode('<svg xmlns="http'))).toBe(false);
+    expect(hasRasterCoverSignature(new TextEncoder().encode('{"error":"302"} '))).toBe(false);
+    expect(
+      hasRasterCoverSignature(Uint8Array.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00])),
+    ).toBe(false);
+    expect(
+      hasRasterCoverSignature(
+        Uint8Array.from([
+          0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x00,
+          0x00,
+        ]),
+      ),
+    ).toBe(false);
+  });
+
+  it('serves a cached cover with a valid raster header without checking or creating parent directories', async () => {
+    native.body = PNG_COVER;
+
     await expect(cacheCover('https://books.example.com/cover', 'secret', 7)).resolves.toBe(
       'web://file://covers/default/7.img',
     );
@@ -374,35 +545,51 @@ describe('native cover cache', () => {
       path: 'covers/default/7.img',
       directory: 'DATA',
     });
+    expect(Filesystem.readFile).toHaveBeenCalledExactlyOnceWith({
+      path: 'covers/default/7.img',
+      directory: 'DATA',
+      offset: 0,
+      length: 16,
+    });
     expect(Filesystem.mkdir).not.toHaveBeenCalled();
-    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+    expect(TurnleafTransfer.downloadFile).not.toHaveBeenCalled();
   });
 
-  it('follows validated same-origin 3xx cover redirects with disableRedirects enabled', async () => {
+  it('follows one to five validated same-origin 3xx cover redirects with 162-byte HTML bodies', async () => {
+    native.body = PNG_COVER;
     let downloaded = false;
     vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
       if (path === 'covers/server-1') throw new Error('missing directory');
       if (path === 'covers/server-1/7.img' && !downloaded) throw new Error('uncached');
       return {
         type: 'file',
-        size: 68,
+        size: PNG_COVER.byteLength,
         name: path,
         mtime: 0,
         uri: `file://${path}`,
       };
     });
-    vi.mocked(FileTransfer.downloadFile)
-      .mockRejectedValueOnce({
+    const coverHops = [
+      { status: 301, location: '/kavita/cover/step-1' },
+      { status: 302, location: '/kavita/cover/step-2' },
+      { status: 303, location: '/kavita/cover/step-3' },
+      { status: 307, location: '/kavita/cover/step-4' },
+      { status: 308, location: '/kavita/api/Image/series-cover?seriesId=7' },
+    ];
+    for (const hop of coverHops) {
+      vi.mocked(TurnleafTransfer.downloadFile).mockRejectedValueOnce({
         code: 'OS-PLUG-FLTR-0010',
         data: {
-          httpStatus: 302,
-          headers: { Location: '/kavita/api/Image/series-cover?seriesId=7' },
+          httpStatus: hop.status,
+          headers: { Location: hop.location },
+          body: new TextDecoder().decode(REDIRECT_HTML_162),
         },
-      })
-      .mockImplementationOnce(async () => {
-        downloaded = true;
-        return {};
       });
+    }
+    vi.mocked(TurnleafTransfer.downloadFile).mockImplementationOnce(async () => {
+      downloaded = true;
+      return {};
+    });
 
     await expect(
       cacheCover(
@@ -416,13 +603,13 @@ describe('native cover cache', () => {
       ),
     ).resolves.toBe('web://file://covers/server-1/7.img');
 
-    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(2);
-    expect(vi.mocked(FileTransfer.downloadFile).mock.calls[0]?.[0]).toMatchObject({
+    expect(TurnleafTransfer.downloadFile).toHaveBeenCalledTimes(6);
+    expect(vi.mocked(TurnleafTransfer.downloadFile).mock.calls[0]?.[0]).toMatchObject({
       url: 'https://books.example.com/api/Image/series-cover?seriesId=7',
       disableRedirects: true,
       headers: { 'x-api-key': 'secret' },
     });
-    expect(vi.mocked(FileTransfer.downloadFile).mock.calls[1]?.[0]).toMatchObject({
+    expect(vi.mocked(TurnleafTransfer.downloadFile).mock.calls[5]?.[0]).toMatchObject({
       url: 'https://books.example.com/kavita/api/Image/series-cover?seriesId=7',
       disableRedirects: true,
       headers: { 'x-api-key': 'secret' },
@@ -430,25 +617,165 @@ describe('native cover cache', () => {
     expect(native.renamed).toBe(true);
   });
 
+  it('rejects a 162-byte HTML redirect or proxy error body before saving a cover file', async () => {
+    native.body = REDIRECT_HTML_162;
+    expect(native.body.byteLength).toBe(162);
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === 'covers/server-1' || path === 'covers/server-1/7.img') {
+        throw new Error('uncached');
+      }
+      return {
+        type: 'file',
+        size: native.body.byteLength,
+        name: path,
+        mtime: 0,
+        uri: `file://${path}`,
+      };
+    });
+
+    await expect(
+      cacheCover(
+        'https://books.example.com/api/Image/series-cover?seriesId=7',
+        'secret',
+        7,
+        undefined,
+        'server-1',
+        true,
+        'https://books.example.com',
+      ),
+    ).rejects.toThrow('supported cover image');
+
+    expect(native.renamed).toBe(false);
+    expect(native.deleted).toContain('covers/server-1/7.img.partial');
+  });
+
+  it('discards a previously poisoned 162-byte HTML .img file offline and replaces it when online', async () => {
+    const files = new Map<string, Uint8Array>([['covers/server-1/7.img', REDIRECT_HTML_162]]);
+
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === 'covers/server-1') {
+        return { type: 'directory', size: 0, name: path, mtime: 0, uri: `file://${path}` };
+      }
+      const bytes = files.get(path);
+      if (!bytes) throw Object.assign(new Error('missing'), { code: 'OS-PLUG-FILE-0008' });
+      return {
+        type: 'file',
+        size: bytes.byteLength,
+        name: path,
+        mtime: 0,
+        uri: `file://${path}`,
+      };
+    });
+    vi.mocked(Filesystem.readFile).mockImplementation(async ({ path, offset = 0, length = -1 }) => {
+      const bytes = files.get(path);
+      if (!bytes) throw Object.assign(new Error('missing'), { code: 'OS-PLUG-FILE-0008' });
+      return {
+        data: encoded(bytes.slice(offset, length > 0 ? offset + length : undefined)),
+      };
+    });
+    vi.mocked(Filesystem.deleteFile).mockImplementation(async ({ path }) => {
+      native.deleted.push(path);
+      files.delete(path);
+    });
+    vi.mocked(Filesystem.rename).mockImplementation(async ({ from, to }) => {
+      const bytes = files.get(from);
+      if (bytes) {
+        files.set(to, bytes);
+        files.delete(from);
+      }
+      native.renamed = true;
+    });
+
+    // Offline: removes poisoned HTML file and refuses to serve it
+    await expect(
+      cacheCover(
+        'https://books.example.com/api/Image/series-cover?seriesId=7',
+        'secret',
+        7,
+        undefined,
+        'server-1',
+        false,
+        'https://books.example.com',
+      ),
+    ).rejects.toThrow('Offline');
+    expect(native.deleted).toContain('covers/server-1/7.img');
+    expect(TurnleafTransfer.downloadFile).not.toHaveBeenCalled();
+
+    // Seed poisoned .img again and recover online with a real PNG
+    files.set('covers/server-1/7.img', REDIRECT_HTML_162);
+    native.deleted = [];
+    vi.mocked(TurnleafTransfer.downloadFile).mockImplementationOnce(async () => {
+      files.set('covers/server-1/7.img.partial', PNG_COVER);
+      return {};
+    });
+
+    await expect(
+      cacheCover(
+        'https://books.example.com/api/Image/series-cover?seriesId=7',
+        'secret',
+        7,
+        undefined,
+        'server-1',
+        true,
+        'https://books.example.com',
+      ),
+    ).resolves.toBe('web://file://covers/server-1/7.img');
+
+    expect(native.deleted).toContain('covers/server-1/7.img');
+    expect(TurnleafTransfer.downloadFile).toHaveBeenCalledOnce();
+    expect(native.renamed).toBe(true);
+    expect(files.get('covers/server-1/7.img')).toEqual(PNG_COVER);
+  });
+
   it.each([
     {
       label: 'loop',
+      initialUrl: 'https://books.example.com/cover',
+      serverOrigin: 'https://books.example.com',
+      code: 'OS-PLUG-FLTR-0010',
+      status: 302,
       redirects: ['/cover/next', '/cover'],
       expectedMessage: 'redirected in a loop',
     },
     {
       label: 'cross-origin',
+      initialUrl: 'https://books.example.com/cover',
+      serverOrigin: 'https://books.example.com',
+      code: 'OS-PLUG-FLTR-0010',
+      status: 302,
       redirects: ['https://cdn.other.example/cover.png'],
       expectedMessage: 'redirected to a different server',
     },
     {
+      label: 'HTTP-to-HTTPS upgrade',
+      initialUrl: 'http://books.example.com/cover',
+      serverOrigin: 'http://books.example.com',
+      code: 'OS-PLUG-FLTR-0010',
+      status: 301,
+      redirects: ['https://books.example.com/cover'],
+      expectedMessage: 'redirected from HTTP to HTTPS',
+    },
+    {
       label: 'HTTPS downgrade',
+      initialUrl: 'https://books.example.com/cover',
+      serverOrigin: 'https://books.example.com',
+      code: 'OS-PLUG-FLTR-0010',
+      status: 302,
       redirects: ['http://books.example.com/cover'],
       expectedMessage: 'redirected from HTTPS to insecure HTTP',
     },
+    {
+      label: 'HTTP 304 Not Modified',
+      initialUrl: 'https://books.example.com/cover',
+      serverOrigin: 'https://books.example.com',
+      code: 'OS-PLUG-FLTR-0009',
+      status: 304,
+      redirects: [''],
+      expectedMessage: 'redirect type Turnleaf cannot follow',
+    },
   ])(
     'rejects $label cover redirects without leaking x-api-key and cleans up partial cover files',
-    async ({ redirects, expectedMessage }) => {
+    async ({ initialUrl, serverOrigin, code, status, redirects, expectedMessage }) => {
       vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
         if (path === 'covers/server-1' || path === 'covers/server-1/7.img') {
           throw new Error('missing');
@@ -462,28 +789,36 @@ describe('native cover cache', () => {
         };
       });
       for (const location of redirects) {
-        vi.mocked(FileTransfer.downloadFile).mockRejectedValueOnce({
-          code: 'OS-PLUG-FLTR-0010',
-          data: { httpStatus: 302, headers: { location } },
+        vi.mocked(TurnleafTransfer.downloadFile).mockRejectedValueOnce({
+          code,
+          data: {
+            httpStatus: status,
+            headers: location ? { location } : {},
+            body: new TextDecoder().decode(REDIRECT_HTML_162),
+          },
         });
       }
 
-      await expect(
-        cacheCover(
-          'https://books.example.com/cover',
-          'secret',
-          7,
-          undefined,
-          'server-1',
-          true,
-          'https://books.example.com',
-        ),
-      ).rejects.toThrow(expectedMessage);
+      const rejection = cacheCover(
+        initialUrl,
+        'secret',
+        7,
+        undefined,
+        'server-1',
+        true,
+        serverOrigin,
+      );
+      await expect(rejection).rejects.toBeInstanceOf(KavitaError);
+      await expect(rejection).rejects.toMatchObject({
+        kind: 'server',
+        status,
+        message: expect.stringContaining(expectedMessage),
+      });
 
-      expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(redirects.length);
-      for (const [options] of vi.mocked(FileTransfer.downloadFile).mock.calls) {
+      expect(TurnleafTransfer.downloadFile).toHaveBeenCalledTimes(redirects.length);
+      for (const [options] of vi.mocked(TurnleafTransfer.downloadFile).mock.calls) {
         expect(options.disableRedirects).toBe(true);
-        expect(new URL(options.url).origin).toBe('https://books.example.com');
+        expect(new URL(options.url).origin).toBe(serverOrigin);
       }
       expect(native.renamed).toBe(false);
       expect(native.deleted).toContain('covers/server-1/7.img.partial');

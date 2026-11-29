@@ -1153,7 +1153,10 @@
       } else if (error instanceof KavitaError) {
         status = error.status;
         detail = 'download-transfer';
-        message = error.message;
+        message =
+          status !== undefined && status >= 300 && status < 400
+            ? `${error.message} ${t('library.msg.downloadHttpStatus', { status })}`
+            : error.message;
       } else if (error instanceof EpubValidationError) {
         detail = 'download-validation';
         message = error.message;
@@ -1168,7 +1171,7 @@
         message = t('library.msg.downloadStatusUnconfirmed');
       }
       recordDiagnostic({ category: 'download', endpoint: EPUB_DOWNLOAD_ENDPOINT, status, detail });
-      message += ` ${t('library.msg.openSettingsForDiagnostics')}`;
+      setMessage(`${message} ${t('library.msg.openSettingsForDiagnostics')}`);
       downloadFailureBook = book;
       return null;
     } finally {

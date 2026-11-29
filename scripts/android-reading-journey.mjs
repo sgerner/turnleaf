@@ -18,6 +18,12 @@ const coverPng = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
   'base64',
 );
+const redirectHtml = Buffer.from(
+  '<!doctype html>\n' +
+    '<html><head><title>302 Found</title></head>' +
+    '<body><center><h1>302 Found</h1></center>' +
+    '<hr><center>kavita-reverse-proxy/1.0.0</center></body></html>\n',
+);
 let deviceSerial;
 const adb = async (...args) =>
   (
@@ -72,7 +78,10 @@ async function connectWebView() {
   }
 }
 
-export async function startFixture({ crossOriginRedirects = false } = {}) {
+export async function startFixture({
+  crossOriginRedirects = false,
+  sameOriginRedirects = false,
+} = {}) {
   const epub = await readFile(
     new URL('../dev/kavita/data/Books/lorem-ipsum.epub', import.meta.url),
   );
@@ -81,13 +90,26 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
   let covers = 0;
   let coverRedirects = 0;
   let downloadRedirects = 0;
+  let sameOriginCoverRedirects = 0;
+  let sameOriginDownloadRedirects = 0;
   let foreignAuthHeaders = 0;
   let offline = false;
   let redirectCrossOrigin = crossOriginRedirects;
+  let redirectSameOrigin = sameOriginRedirects;
   const offlineRequests = [];
   const notFoundPaths = [];
   const foreignRequests = [];
   const emptyProgress = { libraryId: 1, seriesId: 1, volumeId: 1, chapterId: 1, pageNum: 0 };
+
+  const sendHtmlRedirect = (response, location) => {
+    response
+      .writeHead(302, {
+        Location: location,
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Length': redirectHtml.length,
+      })
+      .end(redirectHtml);
+  };
 
   const foreignServer = createServer((request, response) => {
     foreignRequests.push(new URL(request.url, 'http://localhost').pathname);
@@ -149,13 +171,16 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
       case '/api/Image/series-cover':
         if (redirectCrossOrigin) {
           coverRedirects += 1;
-          response
-            .writeHead(302, {
-              Location: `${foreignOrigin}/api/Image/series-cover${requestUrl.search}`,
-            })
-            .end();
+          sendHtmlRedirect(response, `${foreignOrigin}/api/Image/series-cover${requestUrl.search}`);
           return;
         }
+        if (redirectSameOrigin) {
+          sameOriginCoverRedirects += 1;
+          sendHtmlRedirect(response, `/kavita/api/Image/series-cover${requestUrl.search}`);
+          return;
+        }
+      // fall through
+      case '/kavita/api/Image/series-cover':
         covers += 1;
         response
           .writeHead(200, {
@@ -167,13 +192,16 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
       case '/api/Download/chapter':
         if (redirectCrossOrigin) {
           downloadRedirects += 1;
-          response
-            .writeHead(302, {
-              Location: `${foreignOrigin}/api/Download/chapter${requestUrl.search}`,
-            })
-            .end();
+          sendHtmlRedirect(response, `${foreignOrigin}/api/Download/chapter${requestUrl.search}`);
           return;
         }
+        if (redirectSameOrigin) {
+          sameOriginDownloadRedirects += 1;
+          sendHtmlRedirect(response, `/kavita/api/Download/chapter${requestUrl.search}`);
+          return;
+        }
+      // fall through
+      case '/kavita/api/Download/chapter':
         downloads += 1;
         response
           .writeHead(200, {
@@ -223,6 +251,12 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
     get downloadRedirects() {
       return downloadRedirects;
     },
+    get sameOriginCoverRedirects() {
+      return sameOriginCoverRedirects;
+    },
+    get sameOriginDownloadRedirects() {
+      return sameOriginDownloadRedirects;
+    },
     get foreignAuthHeaders() {
       return foreignAuthHeaders;
     },
@@ -234,6 +268,9 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
     },
     setCrossOriginRedirects(value) {
       redirectCrossOrigin = value;
+    },
+    setSameOriginRedirects(value) {
+      redirectSameOrigin = value;
     },
     close() {
       server.close();
@@ -261,6 +298,25 @@ const renderedCover = `(() => {
 const retryDownloadReady = `Array.from(document.querySelectorAll('button')).some(
   button => !button.disabled && button.textContent?.trim() === 'Retry download'
 )`;
+
+const redirectGuidanceShown = `(() => {
+  const text = document.body.textContent ?? '';
+  return (
+    text.includes('Kavita redirected to a different server. Update the saved address to its final address.') &&
+    text.includes('HTTP 302')
+  );
+})()`;
+
+const clickButtonByText = (label) => `(() => {
+  const button = Array.from(document.querySelectorAll('button')).find(
+    candidate => !candidate.disabled && candidate.textContent?.trim() === ${JSON.stringify(label)}
+  );
+  if (!button) return false;
+  button.click();
+  return true;
+})()`;
+
+const diagnosticsLogText = `document.querySelector('[aria-label="Turnleaf diagnostics log"]')?.value ?? ''`;
 
 let receivedSignal;
 
@@ -297,7 +353,7 @@ async function run() {
   try {
     deviceSerial = await resolveDeviceSerial({ emulatorOnly: true });
     throwIfInterrupted();
-    fixture = await startFixture({ crossOriginRedirects: true });
+    fixture = await startFixture({ crossOriginRedirects: true, sameOriginRedirects: true });
     throwIfInterrupted();
     tunnel = `tcp:${fixture.port}`;
     await adb('reverse', tunnel, tunnel);
@@ -333,12 +389,38 @@ async function run() {
       web.evaluate(click('[data-book-open]')),
     );
     await waitFor('blocked cross-origin EPUB redirect', () => web.evaluate(retryDownloadReady));
+    await waitFor('server-address redirect guidance', () => web.evaluate(redirectGuidanceShown));
     if (fixture.downloadRedirects !== 1) {
       throw new Error('Expected one cross-origin EPUB redirect check.');
     }
     if (await web.evaluate(renderedCover)) {
       throw new Error('Expected cross-origin cover redirect to not render.');
     }
+    await waitFor('open settings for redirect diagnostics', () =>
+      web.evaluate(click('[aria-label="Open settings"]')),
+    );
+    await waitFor('view diagnostics control', () =>
+      web.evaluate(clickButtonByText('View diagnostics')),
+    );
+    const diagnostics = await waitFor('recorded 302 download diagnostic', async () => {
+      const log = await web.evaluate(diagnosticsLogText);
+      return log.includes('endpoint=/api/Download/chapter') ? log : '';
+    });
+    if (
+      !diagnostics.includes('status=302') ||
+      !diagnostics.includes('detail=download-transfer') ||
+      diagnostics.includes('detail=download-validation') ||
+      diagnostics.includes('127.0.0.1') ||
+      diagnostics.includes(key)
+    ) {
+      throw new Error(`Unexpected redirect diagnostics log:\n${diagnostics}`);
+    }
+    await waitFor('close settings after diagnostics check', () =>
+      web.evaluate(click('[aria-label="Close settings"]')),
+    );
+    await waitFor('settings closed', () =>
+      web.evaluate('!document.querySelector("#library-settings-title")'),
+    );
     assertRedirectIsolation(fixture);
 
     fixture.setCrossOriginRedirects(false);
@@ -346,10 +428,14 @@ async function run() {
       web.evaluate(click('[aria-label="Refresh library"]')),
     );
     await waitFor('rendered online cover', () => web.evaluate(renderedCover));
-    if (fixture.covers !== 1) throw new Error('Expected one cached cover transfer.');
+    if (fixture.sameOriginCoverRedirects < 1 || fixture.covers !== 1) {
+      throw new Error('Expected one same-origin redirected cover transfer.');
+    }
     await waitFor('catalog book', () => web.evaluate(click('[data-book-open]')));
     await waitFor('downloaded first chapter', () => web.evaluate(chapter(1)));
-    if (fixture.downloads !== 1) throw new Error('Expected one EPUB transfer.');
+    if (fixture.sameOriginDownloadRedirects !== 1 || fixture.downloads !== 1) {
+      throw new Error('Expected one same-origin redirected EPUB transfer.');
+    }
 
     disabledNetwork = true;
     await adb('shell', 'svc', 'wifi', 'disable');

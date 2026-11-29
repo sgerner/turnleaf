@@ -7,11 +7,14 @@ import {
   getBooks,
   getPendingSync,
   reconcileBooks,
+  resetLocalDatabase,
   saveLocalProgress,
   saveServer,
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
+import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
+import { KavitaError } from '../kavita/redirects';
 
 const networkListeners = new Set<
   (status: { connected: boolean; connectionType: string }) => void
@@ -55,6 +58,13 @@ vi.mock('@capacitor/app', () => ({
   },
 }));
 
+const downloadEpubMock = vi.fn(async () => ({
+  relativePath: 'books/book-1.epub',
+  nativeUri: 'file://books/book-1.epub',
+  webViewUrl: 'blob:books/book-1.epub',
+  size: 1024,
+}));
+
 const verifyDownloadedEpubMock = vi.fn(async (path: string) => ({
   relativePath: path,
   webViewUrl: `blob:${path}`,
@@ -67,7 +77,7 @@ vi.mock('../downloads/native-download', () => ({
   clearCoverCache: vi.fn(async () => {}),
   cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
   deleteDownloadedEpub: vi.fn(async () => {}),
-  downloadEpub: vi.fn(async () => ({ relativePath: 'books/book-1.epub', size: 1024 })),
+  downloadEpub: (...args: unknown[]) => downloadEpubMock(...(args as [])),
   verifyDownloadedEpub: (path: string) => verifyDownloadedEpubMock(path),
 }));
 
@@ -238,6 +248,7 @@ beforeEach(async () => {
   networkConnected = true;
   networkListeners.clear();
   appStateListeners.clear();
+  downloadEpubMock.mockClear();
   verifyDownloadedEpubMock.mockClear();
   Object.defineProperty(window, 'localStorage', {
     configurable: true,
@@ -661,5 +672,66 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     for (const listener of networkListeners) listener({ connected: true, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(progressSaveCount).toBe(0);
+  });
+
+  it('records detail=download-transfer with status=302 and displays server-address guidance on blocked download redirects', async () => {
+    await clearDiagnostics();
+    await resetLocalDatabase();
+    await saveServer(server);
+    await reconcileBooks(server.id, [
+      {
+        ...seededBook,
+        downloadPath: null,
+        downloadStatus: 'none',
+        fileSize: null,
+      },
+    ]);
+    downloadEpubMock.mockRejectedValueOnce(
+      new KavitaError(
+        'Kavita redirected to a different server. Update the saved address to its final address.',
+        'server',
+        302,
+      ),
+    );
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(0)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(0));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    const openButton = target.querySelector<HTMLButtonElement>('[data-book-open]');
+    expect(openButton).not.toBeNull();
+    openButton!.click();
+    flushSync();
+
+    await waitForCondition(() =>
+      Array.from(target.querySelectorAll('button')).some(
+        (button) => !button.disabled && button.textContent?.trim() === 'Retry download',
+      ),
+    );
+
+    expect(target.textContent).toContain(
+      'Kavita redirected to a different server. Update the saved address to its final address.',
+    );
+    expect(target.textContent).toContain('HTTP 302');
+    expect(target.textContent).toContain('Open Settings to copy diagnostics.');
+
+    const diagnostics = exportDiagnostics({ appVersion: 'test', platform: 'android' });
+    expect(diagnostics).toContain(
+      'download endpoint=/api/Download/chapter status=302 detail=download-transfer',
+    );
+    expect(diagnostics).not.toContain('detail=download-validation');
   });
 });
