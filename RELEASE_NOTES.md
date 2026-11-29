@@ -4,6 +4,7 @@
 
 - fix: guard EPUB open against async safe-area viewport resizes
 - fix: sync EPUB column gap and landscape cutout insets
+- ci: restrict iOS simulator slices and scope Swift caches
 - refactor: consolidate reader preference and bookmark helpers
 - chore(release): v0.4.0
 
