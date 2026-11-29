@@ -82,8 +82,40 @@ export function focusFirstElement(container: HTMLElement | null, options?: Focus
   applyFocus(first ?? container, options);
 }
 
-export function focusModal(getContainer: () => HTMLElement | null, options?: FocusOptions): void {
-  void tick().then(() => focusFirstElement(getContainer(), options));
+function canFocusModalTarget(
+  container: HTMLElement,
+  target: HTMLElement | null | undefined,
+): target is HTMLElement {
+  if (!canRestoreFocusTarget(target) || !container.contains(target)) return false;
+  return isFocusableElement(target) || target.getAttribute('tabindex')?.trim() === '-1';
+}
+
+export function focusModal(getContainer: () => HTMLElement | null, options?: FocusOptions): void;
+export function focusModal(
+  getContainer: () => HTMLElement | null,
+  resolveTarget?: (container: HTMLElement) => HTMLElement | null | undefined,
+  options?: FocusOptions,
+): void;
+export function focusModal(
+  getContainer: () => HTMLElement | null,
+  resolveTargetOrOptions?:
+    ((container: HTMLElement) => HTMLElement | null | undefined) | FocusOptions,
+  options?: FocusOptions,
+): void {
+  const resolveTarget =
+    typeof resolveTargetOrOptions === 'function' ? resolveTargetOrOptions : undefined;
+  const focusOptions =
+    typeof resolveTargetOrOptions === 'function' ? options : (resolveTargetOrOptions ?? options);
+  void tick().then(() => {
+    const container = getContainer();
+    if (!container || isHiddenOrInert(container)) return;
+    const target = resolveTarget?.(container);
+    if (canFocusModalTarget(container, target)) {
+      applyFocus(target, focusOptions);
+      return;
+    }
+    focusFirstElement(container, focusOptions);
+  });
 }
 
 export function restoreFocus(
