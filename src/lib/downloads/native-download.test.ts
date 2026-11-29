@@ -68,6 +68,7 @@ import { KavitaError } from '../kavita/redirects';
 import { TurnleafTransfer } from '../native/turnleaf-transfer';
 import {
   cacheCover,
+  deleteDownloadedEpub,
   downloadEpub,
   hasRasterCoverSignature,
   verifyDownloadedEpub,
@@ -477,6 +478,19 @@ describe('native EPUB download boundary', () => {
 
     expect(TurnleafTransfer.downloadFile).not.toHaveBeenCalled();
   });
+
+  it('propagates native storage errors when deleting a downloaded EPUB', async () => {
+    vi.mocked(Filesystem.deleteFile).mockRejectedValueOnce(new Error('Storage write-protected'));
+
+    await expect(deleteDownloadedEpub('books/book.epub')).rejects.toThrow(
+      'Storage write-protected',
+    );
+
+    expect(Filesystem.deleteFile).toHaveBeenCalledExactlyOnceWith({
+      path: 'books/book.epub',
+      directory: 'DATA',
+    });
+  });
 });
 
 describe('native cover cache', () => {
@@ -824,4 +838,83 @@ describe('native cover cache', () => {
       expect(native.deleted).toContain('covers/server-1/7.img.partial');
     },
   );
+
+  it('deletes the partial file without renaming when Kavita returns an empty cover', async () => {
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === 'covers/server-1' || path === 'covers/server-1/7.img') {
+        throw new Error('missing');
+      }
+      return {
+        type: 'file',
+        size: 0,
+        name: path,
+        mtime: 0,
+        uri: `file://${path}`,
+      };
+    });
+
+    await expect(
+      cacheCover(
+        'https://books.example.com/cover',
+        'secret',
+        7,
+        undefined,
+        'server-1',
+        true,
+        'https://books.example.com',
+      ),
+    ).rejects.toThrow('Kavita returned an empty cover.');
+
+    expect(TurnleafTransfer.downloadFile).toHaveBeenCalledOnce();
+    expect(native.renamed).toBe(false);
+    expect(native.deleted).toEqual([
+      'covers/server-1/7.img.partial',
+      'covers/server-1/7.img.partial',
+    ]);
+  });
+
+  it('resolves the final cover URI via getUri after staging a cache miss', async () => {
+    native.body = PNG_COVER;
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === 'covers/server-1' || path === 'covers/server-1/7.img') {
+        throw new Error('missing');
+      }
+      return {
+        type: 'file',
+        size: PNG_COVER.byteLength,
+        name: path,
+        mtime: 0,
+        uri: `file://${path}`,
+      };
+    });
+    vi.mocked(Filesystem.getUri).mockImplementation(async ({ path }) => ({
+      uri: `native-data://${path}`,
+    }));
+
+    await expect(
+      cacheCover(
+        'https://books.example.com/cover',
+        'secret',
+        7,
+        undefined,
+        'server-1',
+        true,
+        'https://books.example.com',
+      ),
+    ).resolves.toBe('web://native-data://covers/server-1/7.img');
+
+    expect(Filesystem.getUri).toHaveBeenNthCalledWith(1, {
+      path: 'covers/server-1/7.img.partial',
+      directory: 'DATA',
+    });
+    expect(Filesystem.getUri).toHaveBeenNthCalledWith(2, {
+      path: 'covers/server-1/7.img',
+      directory: 'DATA',
+    });
+    expect(Filesystem.rename).toHaveBeenCalledExactlyOnceWith({
+      from: 'covers/server-1/7.img.partial',
+      to: 'covers/server-1/7.img',
+      directory: 'DATA',
+    });
+  });
 });
