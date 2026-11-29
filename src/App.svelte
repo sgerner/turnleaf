@@ -313,8 +313,7 @@
     flex-direction: column;
     isolation: isolate;
     overflow: hidden;
-    background-color: var(--color-root-bg-light);
-    background-image:
+    background:
       radial-gradient(
         circle at 18% 16%,
         color-mix(in oklab, var(--color-primary-300) 16%, var(--color-root-bg-light) 84%),
@@ -329,12 +328,12 @@
         circle at 52% 80%,
         color-mix(in oklab, var(--color-tertiary-300) 14%, var(--color-root-bg-light) 86%),
         transparent 46%
-      );
+      ),
+      var(--color-root-bg-light);
   }
 
   :global([data-mode='dark']) .app-shell {
-    background-color: var(--color-root-bg-dark);
-    background-image:
+    background:
       radial-gradient(
         circle at 18% 16%,
         color-mix(in oklab, var(--color-primary-700) 16%, var(--color-root-bg-dark) 84%),
@@ -349,7 +348,8 @@
         circle at 52% 80%,
         color-mix(in oklab, var(--color-tertiary-700) 14%, var(--color-root-bg-dark) 86%),
         transparent 40%
-      );
+      ),
+      var(--color-root-bg-dark);
   }
 
   .app-ambient {
@@ -469,9 +469,5 @@
       transparent 38%,
       color-mix(in oklab, var(--color-surface-950) 74%, transparent) 100%
     );
-  }
-
-  :global([data-theme='eink']) .app-ambient {
-    display: none;
   }
 </style>
