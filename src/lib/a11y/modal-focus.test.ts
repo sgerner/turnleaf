@@ -231,6 +231,55 @@ it('defers modal focus placement until after tick and ignores unmounted containe
   focusModal(() => null);
   await tick();
   expect(document.activeElement).toBe(first);
+
+  const inertContainer = document.createElement('div');
+  inertContainer.inert = true;
+  const inertButton = document.createElement('button');
+  inertContainer.append(inertButton);
+  document.body.append(inertContainer);
+  focusModal(() => inertContainer);
+  await tick();
+  expect(document.activeElement).toBe(first);
+});
+
+it('resolves lazy modal targets after tick, supports programmatic tabindex="-1", and falls back to focusFirstElement', async () => {
+  let mountedDialog: HTMLElement | null = null;
+  const editor = document.createElement('textarea');
+  const heading = document.createElement('h3');
+  heading.tabIndex = -1;
+  const plainBlock = document.createElement('div');
+  const disabledTarget = document.createElement('button');
+  disabledTarget.disabled = true;
+  const hiddenTarget = document.createElement('button');
+  hiddenTarget.hidden = true;
+  const externalTarget = document.createElement('button');
+  document.body.append(externalTarget);
+  dialog.append(editor, heading, plainBlock, disabledTarget, hiddenTarget);
+
+  focusModal(
+    () => mountedDialog,
+    (container) => container.querySelector('textarea'),
+  );
+  mountedDialog = dialog;
+  await tick();
+  expect(document.activeElement).toBe(editor);
+
+  focusModal(
+    () => dialog,
+    (container) => container.querySelector('h3'),
+  );
+  await tick();
+  expect(document.activeElement).toBe(heading);
+
+  for (const invalidTarget of [null, plainBlock, disabledTarget, hiddenTarget, externalTarget]) {
+    heading.focus();
+    focusModal(
+      () => dialog,
+      () => invalidTarget,
+    );
+    await tick();
+    expect(document.activeElement).toBe(first);
+  }
 });
 
 it('defers focus restoration to connected enabled openers and skips disconnected or disabled ones', async () => {
