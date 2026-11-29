@@ -170,6 +170,8 @@ export const ja: PartialMessages = {
   'library.cleaningUp': 'クリーンアップ中…',
   'library.retryCleanup': 'クリーンアップを再試行',
   'library.retryDownload': 'ダウンロードを再試行',
+  'library.cancelDownloadAriaLabel': '{title} のダウンロードをキャンセル',
+  'library.dismissDownloadNoticeAriaLabel': 'ダウンロード通知を閉じる',
   'library.syncFailedOne': '{count} 件の読書進捗の更新に失敗し、待機中です。',
   'library.syncFailedOther': '{count} 件の読書進捗の更新に失敗し、待機中です。',
   'library.syncPendingOne': '{count} 件の読書進捗が同期待ちです。',
@@ -203,6 +205,7 @@ export const ja: PartialMessages = {
   'library.msg.downloadBusy':
     '別の書籍をダウンロードまたはクリーンアップ中です。完了してから再試行してください。',
   'library.msg.downloadingBook': '{title} をダウンロード中…',
+  'library.msg.downloadCancelled': '{title} のダウンロードをキャンセルしました。',
   'library.msg.downloadAuthRejected':
     'このダウンロードの認証が Kavita に拒否されました。API キーを確認してください。',
   'library.msg.downloadDenied':
@@ -489,6 +492,7 @@ export const ja: PartialMessages = {
   'reader.error.epubRetryFailed': '再ダウンロード後も EPUB を開けませんでした。',
   'reader.error.retryingDownload': 'ダウンロード再試行中…',
   'reader.error.retryDownload': 'ダウンロードを再試行',
+  'reader.error.cancelDownload': 'ダウンロードをキャンセル',
   'reader.error.savedLocationUnavailable':
     'この保存位置は現在の EPUB では利用できなくなっています。',
   'reader.error.linkLocationUnavailable':
@@ -499,10 +503,12 @@ export const ja: PartialMessages = {
   // Book accessibility labels
   'bookLabels.byAuthor': '著者 {author}',
   'bookLabels.removedFromServer': 'サーバーから削除済み',
+  'bookLabels.unavailableOffline': 'オフラインでは利用不可',
   'bookLabels.downloadProgressFor': '{title} のダウンロード進捗',
   'bookLabels.downloadInProgress': 'ダウンロード中',
   'bookLabels.percentDownloaded': '{percent}% ダウンロード済み',
   'bookLabels.openBook': '{title} を開く',
+  'bookLabels.cancelDownloadFor': '{title} のダウンロードをキャンセル',
   'bookLabels.downloadedForOffline': 'オフライン読書用にダウンロード済み',
   'bookLabels.percentComplete': '{percent}% 完了',
   'bookLabels.bookActionsFor': '{title} の書籍操作',

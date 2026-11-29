@@ -98,7 +98,7 @@
     onBack: () => void;
     onRelocated: (location: ReaderLocation) => void;
     onSyncLatest?: (manual: boolean) => Promise<SyncedLocation | null>;
-    onRetryDownload?: (() => Promise<void>) | undefined;
+    onRetryDownload?: ((signal?: AbortSignal) => Promise<void>) | undefined;
     onMountChange?: ((mounted: boolean) => void) | undefined;
     registerBackHandler?: (handler: () => boolean) => () => void;
   } = $props();
@@ -179,6 +179,7 @@
   let error = $state('');
   let startupOpenFailed = $state(false);
   let retryingReader = $state(false);
+  let retryController = $state.raw<AbortController | null>(null);
   let hideTimer: number | null = null;
   let footerVisible = $state(false);
   let bottomSwipeStart: { id: number; x: number; y: number } | null = null;
@@ -341,11 +342,30 @@
   });
 
   async function retryReaderOpen(): Promise<void> {
-    if (!startupOpenFailed || !onRetryDownload || retryingReader) return;
+    if (!startupOpenFailed || !onRetryDownload) return;
+    if (retryingReader) {
+      retryController?.abort();
+      return;
+    }
+    const controller = new AbortController();
+    retryController = controller;
     retryingReader = true;
+    let detachAbort = null as (() => void) | null;
     try {
-      await onRetryDownload();
-      if (destroyed) return;
+      const abortPromise = new Promise<never>((_resolve, reject) => {
+        if (controller.signal.aborted) {
+          reject(new DOMException('Aborted', 'AbortError'));
+          return;
+        }
+        const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+        controller.signal.addEventListener('abort', onAbort, { once: true });
+        detachAbort = () => controller.signal.removeEventListener('abort', onAbort);
+      });
+      const retryPromise = onRetryDownload(controller.signal);
+      void retryPromise.catch(() => {});
+      await Promise.race([retryPromise, abortPromise]);
+      retryController = null;
+      if (destroyed || controller.signal.aborted) return;
       error = '';
       await enableNativeReaderChrome();
       await openReaderSession();
@@ -355,6 +375,10 @@
       await listenForReaderResume();
     } catch (cause) {
       if (destroyed) return;
+      if (controller.signal.aborted) {
+        startupOpenFailed = true;
+        return;
+      }
       session?.destroy();
       session = null;
       sessionReady = false;
@@ -362,9 +386,19 @@
       startupOpenFailed = true;
       error = cause instanceof Error ? cause.message : t('reader.error.epubRetryFailed');
     } finally {
+      detachAbort?.();
+      if (retryController === controller) retryController = null;
       retryingReader = false;
       if (!destroyed && error) {
-        void tick().then(() => focusFirstElement(errorPanel));
+        void tick().then(() => {
+          if (
+            !destroyed &&
+            error &&
+            (!document.activeElement || !errorPanel?.contains(document.activeElement))
+          ) {
+            focusFirstElement(errorPanel);
+          }
+        });
       }
     }
   }
@@ -379,6 +413,8 @@
     if (hideTimer !== null) window.clearTimeout(hideTimer);
     if (tocVirtualizationFrame !== null) window.cancelAnimationFrame(tocVirtualizationFrame);
     flushPendingPreferences();
+    retryController?.abort();
+    retryController = null;
     searchController?.abort();
     const handle = resumeHandle;
     resumeHandle = null;
@@ -2620,15 +2656,24 @@
             <button
               class="btn min-h-11 preset-filled-primary-700-300"
               type="button"
-              disabled={retryingReader}
+              aria-disabled={retryingReader && !retryController ? 'true' : undefined}
               onclick={() => void retryReaderOpen()}
             >
               {retryingReader
-                ? t('reader.error.retryingDownload')
+                ? retryController
+                  ? t('reader.error.cancelDownload')
+                  : t('reader.error.retryingDownload')
                 : t('reader.error.retryDownload')}
             </button>
           {/if}
-          <button class="btn min-h-11 preset-filled-error-500" type="button" onclick={onBack}>
+          <button
+            class="btn min-h-11 preset-filled-error-500"
+            type="button"
+            onclick={() => {
+              retryController?.abort();
+              onBack();
+            }}
+          >
             {t('common.back')}
           </button>
         </div>

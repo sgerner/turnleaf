@@ -167,6 +167,8 @@ export const en = {
   'library.cleaningUp': 'Cleaning up…',
   'library.retryCleanup': 'Retry cleanup',
   'library.retryDownload': 'Retry download',
+  'library.cancelDownloadAriaLabel': 'Cancel download for {title}',
+  'library.dismissDownloadNoticeAriaLabel': 'Dismiss download notice',
   'library.syncFailedOne': '{count} reading progress update failed and remain queued.',
   'library.syncFailedOther': '{count} reading progress updates failed and remain queued.',
   'library.syncPendingOne': '{count} reading progress update waiting to sync.',
@@ -198,6 +200,7 @@ export const en = {
   'library.msg.downloadBusy':
     'A book is already downloading or being cleaned up. Try again when it finishes.',
   'library.msg.downloadingBook': 'Downloading {title}...',
+  'library.msg.downloadCancelled': 'Download cancelled for {title}.',
   'library.msg.downloadAuthRejected':
     'Kavita rejected authentication for this download. Check your API key.',
   'library.msg.downloadDenied':
@@ -478,6 +481,7 @@ export const en = {
   'reader.error.epubRetryFailed': 'The EPUB could not be opened after retrying the download.',
   'reader.error.retryingDownload': 'Retrying download…',
   'reader.error.retryDownload': 'Retry download',
+  'reader.error.cancelDownload': 'Cancel download',
   'reader.error.savedLocationUnavailable':
     'This saved location is no longer available in the current EPUB.',
   'reader.error.linkLocationUnavailable':
@@ -487,10 +491,12 @@ export const en = {
   // Book accessibility labels
   'bookLabels.byAuthor': 'by {author}',
   'bookLabels.removedFromServer': 'removed from server',
+  'bookLabels.unavailableOffline': 'unavailable offline',
   'bookLabels.downloadProgressFor': 'Download progress for {title}',
   'bookLabels.downloadInProgress': 'Download in progress',
   'bookLabels.percentDownloaded': '{percent}% downloaded',
   'bookLabels.openBook': 'Open {title}',
+  'bookLabels.cancelDownloadFor': 'Cancel download for {title}',
   'bookLabels.downloadedForOffline': 'downloaded for offline reading',
   'bookLabels.percentComplete': '{percent}% complete',
   'bookLabels.bookActionsFor': 'Book actions for {title}',

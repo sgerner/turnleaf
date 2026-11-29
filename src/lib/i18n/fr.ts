@@ -171,6 +171,8 @@ export const fr: PartialMessages = {
   'library.cleaningUp': 'Nettoyage…',
   'library.retryCleanup': 'Réessayer le nettoyage',
   'library.retryDownload': 'Réessayer le téléchargement',
+  'library.cancelDownloadAriaLabel': 'Annuler le téléchargement de {title}',
+  'library.dismissDownloadNoticeAriaLabel': 'Fermer l’avis de téléchargement',
   'library.syncFailedOne': '{count} mise à jour de progression a échoué et reste en file.',
   'library.syncFailedOther': '{count} mises à jour de progression ont échoué et restent en file.',
   'library.syncPendingOne': '{count} mise à jour de progression en attente de synchronisation.',
@@ -206,6 +208,7 @@ export const fr: PartialMessages = {
   'library.msg.downloadBusy':
     'Un livre est déjà en cours de téléchargement ou de nettoyage. Réessayez une fois terminé.',
   'library.msg.downloadingBook': 'Téléchargement de {title}…',
+  'library.msg.downloadCancelled': 'Téléchargement de {title} annulé.',
   'library.msg.downloadAuthRejected':
     'Kavita a rejeté l’authentification pour ce téléchargement. Vérifiez votre clé API.',
   'library.msg.downloadDenied':
@@ -493,6 +496,7 @@ export const fr: PartialMessages = {
     'Impossible d’ouvrir l’EPUB après avoir réessayé le téléchargement.',
   'reader.error.retryingDownload': 'Nouvelle tentative de téléchargement…',
   'reader.error.retryDownload': 'Réessayer le téléchargement',
+  'reader.error.cancelDownload': 'Annuler le téléchargement',
   'reader.error.savedLocationUnavailable':
     'Cet emplacement enregistré n’est plus disponible dans l’EPUB actuel.',
   'reader.error.linkLocationUnavailable':
@@ -503,10 +507,12 @@ export const fr: PartialMessages = {
   // Book accessibility labels
   'bookLabels.byAuthor': 'par {author}',
   'bookLabels.removedFromServer': 'retiré du serveur',
+  'bookLabels.unavailableOffline': 'indisponible hors ligne',
   'bookLabels.downloadProgressFor': 'Progression du téléchargement de {title}',
   'bookLabels.downloadInProgress': 'Téléchargement en cours',
   'bookLabels.percentDownloaded': '{percent}% téléchargé',
   'bookLabels.openBook': 'Ouvrir {title}',
+  'bookLabels.cancelDownloadFor': 'Annuler le téléchargement de {title}',
   'bookLabels.downloadedForOffline': 'téléchargé pour lecture hors ligne',
   'bookLabels.percentComplete': '{percent}% terminé',
   'bookLabels.bookActionsFor': 'Actions du livre {title}',

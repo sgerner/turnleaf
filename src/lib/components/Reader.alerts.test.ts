@@ -448,10 +448,13 @@ describe('Reader alert modals and focus containment', () => {
       'This EPUB could not be opened. The download may be incomplete or corrupted.',
     );
 
-    // Trigger Retry download; Escape/Back do not exit while retryingReader is true
+    // Trigger Retry download; button stays enabled as Cancel download without dropping focus, and Escape/Back do not exit while retryingReader is true
+    buttons[0]!.focus();
     buttons[0]!.click();
     await settle();
-    expect(buttons[0]!.disabled).toBe(true);
+    expect(buttons[0]!.disabled).toBe(false);
+    expect(buttons[0]!.textContent?.trim()).toBe('Cancel download');
+    expect(document.activeElement).toBe(buttons[0]);
 
     dialog!.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
@@ -465,6 +468,7 @@ describe('Reader alert modals and focus containment', () => {
 
     expect(dialog!.textContent).toContain('Kavita offline during retry.');
     expect(buttons[0]!.disabled).toBe(false);
+    expect(buttons[0]!.textContent?.trim()).toBe('Retry download');
     expect(document.activeElement).toBe(buttons[0]);
 
     // Escape on fatal startup error routes to onBack when not retrying
@@ -472,6 +476,55 @@ describe('Reader alert modals and focus containment', () => {
       new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
     );
     expect(onBack).toHaveBeenCalledOnce();
+  });
+
+  it('Allows cancelling an in-flight Reader Retry download by activating the button again while retaining focus', async () => {
+    mocks.openImpl.mockRejectedValueOnce(new Error('Corrupted archive'));
+    let capturedSignal: AbortSignal | undefined;
+    const onRetryDownload = vi.fn(
+      (signal?: AbortSignal) =>
+        new Promise<void>(() => {
+          capturedSignal = signal;
+        }),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:corrupted-cancel',
+        bookId: 'book-corrupted-cancel',
+        title: 'Corrupted Cancel Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+        onRetryDownload,
+      },
+    });
+    await settle();
+
+    const dialog = target.querySelector<HTMLElement>('[role="alertdialog"]');
+    const retryButton = dialog!.querySelectorAll<HTMLButtonElement>('button')[0]!;
+    retryButton.focus();
+    expect(document.activeElement).toBe(retryButton);
+
+    // First activation starts retry and switches label to Cancel download without dropping focus
+    retryButton.click();
+    await settle();
+    expect(onRetryDownload).toHaveBeenCalledOnce();
+    expect(capturedSignal?.aborted).toBe(false);
+    expect(retryButton.disabled).toBe(false);
+    expect(retryButton.textContent?.trim()).toBe('Cancel download');
+    expect(document.activeElement).toBe(retryButton);
+
+    // Second activation aborts the retry immediately while keeping focus and original diagnostic text
+    retryButton.click();
+    await settle();
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(retryButton.disabled).toBe(false);
+    expect(retryButton.textContent?.trim()).toBe('Retry download');
+    expect(document.activeElement).toBe(retryButton);
+    expect(dialog!.textContent).toContain(
+      'This EPUB could not be opened. The download may be incomplete or corrupted.',
+    );
   });
 
   it('Recovers from runtime errors at 320x256 via Dismiss, Escape, and Back while preserving open bookmarks and restoring opener focus', async () => {

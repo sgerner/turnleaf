@@ -172,6 +172,8 @@ export const de: PartialMessages = {
   'library.cleaningUp': 'Wird bereinigt…',
   'library.retryCleanup': 'Bereinigung wiederholen',
   'library.retryDownload': 'Download wiederholen',
+  'library.cancelDownloadAriaLabel': 'Download für {title} abbrechen',
+  'library.dismissDownloadNoticeAriaLabel': 'Download-Hinweis schließen',
   'library.syncFailedOne':
     '{count} Lesefortschritt-Aktualisierung fehlgeschlagen und bleibt in der Warteschlange.',
   'library.syncFailedOther':
@@ -211,6 +213,7 @@ export const de: PartialMessages = {
   'library.msg.downloadBusy':
     'Ein Buch wird bereits heruntergeladen oder bereinigt. Versuche es danach erneut.',
   'library.msg.downloadingBook': '{title} wird heruntergeladen…',
+  'library.msg.downloadCancelled': 'Download für {title} abgebrochen.',
   'library.msg.downloadAuthRejected':
     'Kavita hat die Authentifizierung für diesen Download abgelehnt. Prüfe deinen API-Schlüssel.',
   'library.msg.downloadDenied':
@@ -500,6 +503,7 @@ export const de: PartialMessages = {
     'Das EPUB konnte auch nach erneutem Herunterladen nicht geöffnet werden.',
   'reader.error.retryingDownload': 'Download wird wiederholt…',
   'reader.error.retryDownload': 'Download wiederholen',
+  'reader.error.cancelDownload': 'Download abbrechen',
   'reader.error.savedLocationUnavailable':
     'Diese gespeicherte Position ist im aktuellen EPUB nicht mehr verfügbar.',
   'reader.error.linkLocationUnavailable':
@@ -510,10 +514,12 @@ export const de: PartialMessages = {
   // Book accessibility labels
   'bookLabels.byAuthor': 'von {author}',
   'bookLabels.removedFromServer': 'vom Server entfernt',
+  'bookLabels.unavailableOffline': 'offline nicht verfügbar',
   'bookLabels.downloadProgressFor': 'Download-Fortschritt für {title}',
   'bookLabels.downloadInProgress': 'Download läuft',
   'bookLabels.percentDownloaded': '{percent}% heruntergeladen',
   'bookLabels.openBook': '{title} öffnen',
+  'bookLabels.cancelDownloadFor': 'Download für {title} abbrechen',
   'bookLabels.downloadedForOffline': 'für Offline-Lesen heruntergeladen',
   'bookLabels.percentComplete': '{percent}% abgeschlossen',
   'bookLabels.bookActionsFor': 'Buchaktionen für {title}',

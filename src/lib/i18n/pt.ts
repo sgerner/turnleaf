@@ -173,6 +173,8 @@ export const pt: PartialMessages = {
   'library.cleaningUp': 'Limpando…',
   'library.retryCleanup': 'Tentar limpeza novamente',
   'library.retryDownload': 'Tentar download novamente',
+  'library.cancelDownloadAriaLabel': 'Cancelar download de {title}',
+  'library.dismissDownloadNoticeAriaLabel': 'Fechar aviso de download',
   'library.syncFailedOne': '{count} atualização de progresso falhou e continua na fila.',
   'library.syncFailedOther': '{count} atualizações de progresso falharam e continuam na fila.',
   'library.syncPendingOne': '{count} atualização de progresso aguardando sincronização.',
@@ -207,6 +209,7 @@ export const pt: PartialMessages = {
   'library.msg.downloadBusy':
     'Um livro já está sendo baixado ou limpo. Tente novamente quando terminar.',
   'library.msg.downloadingBook': 'Baixando {title}…',
+  'library.msg.downloadCancelled': 'Download de {title} cancelado.',
   'library.msg.downloadAuthRejected':
     'O Kavita rejeitou a autenticação para este download. Verifique sua chave de API.',
   'library.msg.downloadDenied':
@@ -490,6 +493,7 @@ export const pt: PartialMessages = {
   'reader.error.epubRetryFailed': 'O EPUB não pôde ser aberto após tentar o download novamente.',
   'reader.error.retryingDownload': 'Tentando download novamente…',
   'reader.error.retryDownload': 'Tentar download novamente',
+  'reader.error.cancelDownload': 'Cancelar download',
   'reader.error.savedLocationUnavailable':
     'Este local salvo não está mais disponível no EPUB atual.',
   'reader.error.linkLocationUnavailable':
@@ -499,10 +503,12 @@ export const pt: PartialMessages = {
   // Book accessibility labels
   'bookLabels.byAuthor': 'por {author}',
   'bookLabels.removedFromServer': 'removido do servidor',
+  'bookLabels.unavailableOffline': 'indisponível offline',
   'bookLabels.downloadProgressFor': 'Progresso de download de {title}',
   'bookLabels.downloadInProgress': 'Download em andamento',
   'bookLabels.percentDownloaded': '{percent}% baixado',
   'bookLabels.openBook': 'Abrir {title}',
+  'bookLabels.cancelDownloadFor': 'Cancelar download de {title}',
   'bookLabels.downloadedForOffline': 'baixado para leitura offline',
   'bookLabels.percentComplete': '{percent}% concluído',
   'bookLabels.bookActionsFor': 'Ações do livro {title}',

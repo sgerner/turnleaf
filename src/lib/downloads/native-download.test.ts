@@ -38,7 +38,15 @@ vi.mock('@capacitor/filesystem', () => ({
 import { FileTransfer } from '@capacitor/file-transfer';
 import { Filesystem } from '@capacitor/filesystem';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
-import { cacheCover, downloadEpub, verifyDownloadedEpub } from './native-download';
+import {
+  cacheCover,
+  cleanupInterruptedEpubDownloads,
+  downloadEpub,
+  EPUB_CONNECT_TIMEOUT_MS,
+  EPUB_READ_TIMEOUT_MS,
+  startEpubDownload,
+  verifyDownloadedEpub,
+} from './native-download';
 
 function encoded(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes));
@@ -361,6 +369,152 @@ describe('native EPUB download boundary', () => {
     ).rejects.toThrow('redirected to a different server');
 
     expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+  });
+
+  it('passes 12,000 ms connect and 15,000 ms read timeouts and fails stalled transfers well under 120,750 ms', async () => {
+    vi.useFakeTimers();
+    vi.mocked(FileTransfer.downloadFile).mockImplementation(() => new Promise(() => {}));
+
+    const startedAt = Date.now();
+    let settledAtMs = -1;
+    const promise = downloadEpub(
+      'https://books.example.com/download',
+      'secret',
+      'stalled-book',
+    ).catch((error: unknown) => {
+      settledAtMs = Date.now() - startedAt;
+      throw error;
+    });
+    const assertion = expect(promise).rejects.toMatchObject({
+      status: undefined,
+      connectionFailed: true,
+    });
+
+    // Attempt 1 watchdog (12,000 + 15,000 = 27,000 ms) + 750 ms retry + Attempt 2 (27,000 ms) = 54,750 ms
+    await vi.advanceTimersByTimeAsync(27_000);
+    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(FileTransfer.downloadFile).mock.calls[0]?.[0]).toMatchObject({
+      connectTimeout: EPUB_CONNECT_TIMEOUT_MS,
+      readTimeout: EPUB_READ_TIMEOUT_MS,
+    });
+
+    await vi.advanceTimersByTimeAsync(750);
+    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(27_000);
+    await assertion;
+
+    expect(settledAtMs).toBe(54_750);
+    expect(settledAtMs).toBeLessThan(120_750);
+    expect(native.renamed).toBe(false);
+  });
+
+  it('aborts immediately during an active transfer and during the 750 ms retry wait', async () => {
+    vi.useFakeTimers();
+    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(() => new Promise(() => {}));
+
+    const activeSession = startEpubDownload(
+      'https://books.example.com/download',
+      'secret',
+      'abort-active',
+    );
+    await vi.advanceTimersByTimeAsync(10);
+    activeSession.abort();
+    await expect(activeSession.result).rejects.toMatchObject({ name: 'AbortError' });
+
+    // Now fail attempt 1 with HTTP 503 so it enters the 750 ms retry wait, then abort immediately
+    vi.mocked(FileTransfer.downloadFile)
+      .mockReset()
+      .mockRejectedValueOnce({
+        code: 'OS-PLUG-FLTR-0010',
+        data: { httpStatus: 503 },
+      });
+    const retryWaitSession = startEpubDownload(
+      'https://books.example.com/download',
+      'secret',
+      'abort-retry-wait',
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
+
+    retryWaitSession.abort();
+    await expect(retryWaitSession.result).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects before starting FileTransfer when navigator.onLine is false', async () => {
+    const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { onLine: false },
+    });
+    try {
+      await expect(
+        downloadEpub('https://books.example.com/download', 'secret', 'offline-book'),
+      ).rejects.toThrow(/offline/i);
+      expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+    } finally {
+      if (previousNavigator) {
+        Object.defineProperty(globalThis, 'navigator', previousNavigator);
+      } else {
+        delete (globalThis as { navigator?: unknown }).navigator;
+      }
+    }
+  });
+
+  it('isolates per-run partial files so cancelling run 1 and starting run 2 never collides on late settlement, and sweeps orphans', async () => {
+    let resolveRun1!: () => void;
+    vi.mocked(FileTransfer.downloadFile)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRun1 = () => resolve({} as never);
+          }),
+      )
+      .mockImplementationOnce(async () => {
+        native.body = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
+        return {} as never;
+      });
+
+    const fsRecord = Filesystem as unknown as Record<string, unknown>;
+    fsRecord.readdir = vi.fn(async () => ({
+      files: [
+        { name: 'orphan.epub.partial', type: 'file', size: 0, mtime: 0, uri: 'file://orphan' },
+        { name: 'stale.run0.epub.partial', type: 'file', size: 0, mtime: 0, uri: 'file://stale' },
+        { name: 'saved.epub', type: 'file', size: 100, mtime: 0, uri: 'file://saved' },
+      ],
+    }));
+
+    try {
+      const session1 = startEpubDownload('https://books.example.com/download', 'secret', 'book-1');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      session1.abort();
+      await expect(session1.result).rejects.toMatchObject({ name: 'AbortError' });
+
+      const session2 = startEpubDownload('https://books.example.com/download', 'secret', 'book-1');
+      expect(session2.temporaryPath).not.toBe(session1.temporaryPath);
+      await expect(session2.result).resolves.toMatchObject({ relativePath: 'books/book-1.epub' });
+
+      // Late settlement of session1 cleans up session1's isolated partial file without touching session2's final EPUB
+      resolveRun1();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(native.deleted).toContain(session1.temporaryPath);
+      expect(native.deleted).toContain('books/orphan.epub.partial');
+      expect(native.deleted).toContain('books/stale.run0.epub.partial');
+      expect(native.deleted).not.toContain('books/saved.epub');
+      expect(native.deleted).not.toContain('books/book-1.epub');
+
+      native.deleted = [];
+      await cleanupInterruptedEpubDownloads();
+      expect(native.deleted).toEqual([
+        'books/orphan.epub.partial',
+        'books/stale.run0.epub.partial',
+      ]);
+    } finally {
+      delete fsRecord.readdir;
+    }
   });
 });
 
