@@ -183,7 +183,9 @@
 <DialogShell bind:dialogElement={settingsDialog} labelledBy="library-settings-title" {onClose}>
   {#snippet header()}
     <div class="flex items-center justify-between gap-3">
-      <h2 id="library-settings-title" class="font-serif text-3xl">{t('settings.title')}</h2>
+      <h2 id="library-settings-title" class="min-w-0 break-words font-serif text-2xl sm:text-3xl">
+        {t('settings.title')}
+      </h2>
       <button
         class="btn btn-sm preset-tonal-surface h-11 w-11 shrink-0 p-0"
         type="button"
@@ -207,9 +209,9 @@
     <p class="mt-1 text-sm text-surface-700-300">
       {t('settings.appearanceDescription')}
     </p>
-    <div class="mt-3 grid grid-cols-2 gap-2">
+    <div class="mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,6.5rem),1fr))] gap-2">
       <button
-        class="btn {pendingMode === 'light'
+        class="btn btn-multiline min-h-11 {pendingMode === 'light'
           ? 'preset-filled-primary-700-300'
           : 'preset-tonal-surface'}"
         type="button"
@@ -225,7 +227,7 @@
         {t('common.light')}
       </button>
       <button
-        class="btn {pendingMode === 'dark'
+        class="btn btn-multiline min-h-11 {pendingMode === 'dark'
           ? 'preset-filled-primary-700-300'
           : 'preset-tonal-surface'}"
         type="button"
@@ -309,7 +311,7 @@
       {t('settings.syncDescription')}
     </p>
     <div
-      class="mt-2 flex min-h-12 items-center justify-between gap-4 rounded-xl preset-tonal-surface px-3 py-3"
+      class="mt-2 flex min-h-12 flex-wrap items-center justify-between gap-4 rounded-xl preset-tonal-surface px-3 py-3"
     >
       <span class="min-w-0 flex-1 font-medium text-surface-950-50">
         {t('settings.autoSyncFurthest')}
@@ -342,17 +344,17 @@
       {t('settings.connectionDescription')}
     </p>
     <dl class="mt-3 space-y-2 text-sm">
-      <div class="flex items-center justify-between gap-3">
+      <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <dt class="text-surface-700-300">{t('settings.serverLabel')}</dt>
-        <dd class="truncate text-right">{server.displayName}</dd>
+        <dd class="break-url sm:text-right">{server.displayName}</dd>
       </div>
-      <div class="flex items-center justify-between gap-3">
+      <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <dt class="text-surface-700-300">{t('settings.addressLabel')}</dt>
-        <dd class="truncate text-right">{server.baseUrl}</dd>
+        <dd class="break-url sm:text-right">{server.baseUrl}</dd>
       </div>
     </dl>
     <button
-      class="btn preset-tonal-surface mt-3"
+      class="btn btn-multiline min-h-11 preset-tonal-surface mt-3"
       type="button"
       disabled={Boolean(downloadingBookId) ||
         cleanupInProgress ||
@@ -371,10 +373,10 @@
     <form class="mt-4 grid gap-3" onsubmit={updateApiKey}>
       <div class="label">
         <label for="replacement-api-key" class="label-text">{t('settings.replaceApiKey')}</label>
-        <div class="flex flex-wrap gap-2">
+        <div class="responsive-input-row">
           <input
             id="replacement-api-key"
-            class="input min-w-0 flex-1 max-w-96"
+            class="input min-w-0 flex-1"
             type={showReplacementKey ? 'text' : 'password'}
             spellcheck="false"
             autocomplete="off"
@@ -385,14 +387,14 @@
             required
           />
           <button
-            class="btn preset-tonal-surface"
+            class="btn btn-multiline min-h-11 preset-tonal-surface"
             type="button"
             onclick={() => (showReplacementKey = !showReplacementKey)}
           >
             {showReplacementKey ? t('onboarding.hideKey') : t('onboarding.showKey')}
           </button>
           <button
-            class="btn preset-filled-primary-700-300 shrink-0"
+            class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
             type="submit"
             disabled={replacingApiKey}
           >
@@ -406,13 +408,14 @@
       <div
         id="settings-key-error"
         role="alert"
+        class="break-words"
         class:alert={settingsError}
         class:preset-tonal-error={settingsError}
       >
         {settingsError}
       </div>
       <button
-        class="btn preset-tonal-error"
+        class="btn btn-multiline min-h-11 preset-tonal-error"
         type="button"
         onclick={() => (confirmDeleteServer = true)}
         disabled={deletingServer}
@@ -431,14 +434,14 @@
     </p>
     <div class="mt-3 grid gap-2">
       <button
-        class="btn preset-outlined-error-500"
+        class="btn btn-multiline min-h-11 preset-outlined-error-500"
         type="button"
         onclick={() => void onClearCache()}
       >
         {t('settings.clearCoverCache')}
       </button>
       <button
-        class="btn preset-tonal-error"
+        class="btn btn-multiline min-h-11 preset-tonal-error"
         type="button"
         disabled={Boolean(downloadingBookId) || !books.some((book) => book.downloadPath)}
         onclick={() => void onRemoveAllDownloads()}
@@ -447,7 +450,7 @@
       </button>
     </div>
     <dl class="mt-4 text-sm">
-      <div class="flex items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <dt class="text-surface-700-300">{t('settings.downloadedStorage')}</dt>
         <dd class="tabular-nums">
           {(
@@ -467,9 +470,9 @@
       <p class="mt-2 text-sm text-surface-700-300">
         {t('settings.deleteServerConfirmBody')}
       </p>
-      <div class="mt-4 flex gap-2">
+      <div class="mt-4 flex flex-wrap gap-2">
         <button
-          class="btn preset-outlined-error-500"
+          class="btn btn-multiline min-h-11 preset-outlined-error-500"
           type="button"
           onclick={() => void deleteServer()}
           disabled={deletingServer}
@@ -477,7 +480,7 @@
           {deletingServer ? t('settings.deleting') : t('settings.deleteNow')}
         </button>
         <button
-          class="btn preset-tonal-surface"
+          class="btn btn-multiline min-h-11 preset-tonal-surface"
           type="button"
           onclick={() => (confirmDeleteServer = false)}
           disabled={deletingServer}
