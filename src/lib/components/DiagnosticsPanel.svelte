@@ -152,14 +152,14 @@
     </div>
     <div class="mt-2 flex flex-wrap gap-2">
       <button
-        class="btn btn-sm preset-tonal-surface !text-sm"
+        class="btn btn-sm preset-tonal-surface h-auto min-h-11 whitespace-normal py-2 text-center !text-sm"
         type="button"
         onclick={() => void copyDiagnostics()}
       >
         {t('diagnostics.copy')}
       </button>
       <button
-        class="btn btn-sm preset-tonal-surface !text-sm"
+        class="btn btn-sm preset-tonal-surface h-auto min-h-11 whitespace-normal py-2 text-center !text-sm"
         type="button"
         disabled={exporting}
         onclick={() => void downloadDiagnostics()}
@@ -167,14 +167,14 @@
         {t('diagnostics.download')}
       </button>
       <button
-        class="btn btn-sm preset-tonal-surface !text-sm"
+        class="btn btn-sm preset-tonal-surface h-auto min-h-11 whitespace-normal py-2 text-center !text-sm"
         type="button"
         onclick={showDiagnostics}
       >
         {diagnosticsVisible ? t('diagnostics.hide') : t('diagnostics.view')}
       </button>
       <button
-        class="btn btn-sm preset-tonal-surface !text-sm"
+        class="btn btn-sm preset-tonal-surface h-auto min-h-11 whitespace-normal py-2 text-center !text-sm"
         type="button"
         onclick={() => void clearDiagnosticLog()}
       >
@@ -195,7 +195,7 @@
           aria-label={t('diagnostics.logAriaLabel')}
           onclick={selectDiagnostics}></textarea>
         <button
-          class="btn btn-sm preset-tonal-surface justify-self-start !text-sm"
+          class="btn btn-sm preset-tonal-surface h-auto min-h-11 justify-self-start whitespace-normal py-2 !text-sm"
           type="button"
           onclick={selectDiagnostics}
         >
@@ -215,12 +215,16 @@
     <p class="mt-1 text-sm text-surface-700-300">
       {t('diagnostics.description')}
     </p>
-    <div class="mt-3 grid grid-cols-2 gap-2">
-      <button class="btn preset-tonal-surface" type="button" onclick={() => void copyDiagnostics()}>
+    <div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+      <button
+        class="btn preset-tonal-surface h-auto min-h-11 whitespace-normal py-2 text-center"
+        type="button"
+        onclick={() => void copyDiagnostics()}
+      >
         {t('diagnostics.copy')}
       </button>
       <button
-        class="btn preset-tonal-surface"
+        class="btn preset-tonal-surface h-auto min-h-11 whitespace-normal py-2 text-center"
         type="button"
         disabled={exporting}
         onclick={() => void downloadDiagnostics()}
@@ -228,7 +232,11 @@
         {t('diagnostics.download')}
       </button>
     </div>
-    <button class="btn preset-tonal-surface mt-2 w-full" type="button" onclick={showDiagnostics}>
+    <button
+      class="btn preset-tonal-surface mt-2 h-auto min-h-11 w-full whitespace-normal py-2 text-center"
+      type="button"
+      onclick={showDiagnostics}
+    >
       {diagnosticsVisible ? t('diagnostics.hide') : t('diagnostics.view')}
     </button>
     {#if diagnosticsVisible}
@@ -244,13 +252,17 @@
           bind:value={diagnosticsOutput}
           aria-label={t('diagnostics.logAriaLabel')}
           onclick={selectDiagnostics}></textarea>
-        <button class="btn preset-tonal-surface" type="button" onclick={selectDiagnostics}>
+        <button
+          class="btn preset-tonal-surface h-auto min-h-11 whitespace-normal py-2 text-center"
+          type="button"
+          onclick={selectDiagnostics}
+        >
           {t('diagnostics.selectAll')}
         </button>
       </div>
     {/if}
     <button
-      class="btn preset-tonal-surface mt-2 w-full"
+      class="btn preset-tonal-surface mt-2 h-auto min-h-11 w-full whitespace-normal py-2 text-center"
       type="button"
       onclick={() => void clearDiagnosticLog()}
     >

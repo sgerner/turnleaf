@@ -44,20 +44,25 @@ export function parseLocationHistory(value: string | null): StoredReaderLocation
   return parseLocations(value, MAX_HISTORY);
 }
 
-function locationLabel(percentage: number, href: string): string {
+function locationLabel(
+  percentage: number,
+  href: string,
+  currentPageLabel = 'current page',
+): string {
   const percent = Math.round(Math.max(0, Math.min(1, percentage)) * 100);
-  const chapter = href.split('#', 1)[0]?.split('/').pop() || 'current page';
+  const chapter = href.split('#', 1)[0]?.split('/').pop() || currentPageLabel;
   return `${percent}% · ${chapter}`;
 }
 
 function bookmarkLocation(
   current: Omit<StoredReaderLocation, 'id' | 'savedAt' | 'label'>,
   savedAt = new Date().toISOString(),
+  currentPageLabel = 'current page',
 ): StoredReaderLocation {
   return {
     ...current,
     id: `${current.cfi}|${current.href}`,
-    label: locationLabel(current.percentage, current.href),
+    label: locationLabel(current.percentage, current.href, currentPageLabel),
     savedAt,
   };
 }
@@ -66,12 +71,13 @@ export function toggleBookmark(
   bookmarks: readonly StoredReaderLocation[],
   current: Omit<StoredReaderLocation, 'id' | 'savedAt' | 'label'>,
   savedAt = new Date().toISOString(),
+  currentPageLabel = 'current page',
 ): StoredReaderLocation[] {
   const id = `${current.cfi}|${current.href}`;
   const existing = bookmarks.findIndex((bookmark) => bookmark.id === id);
   if (existing >= 0) return bookmarks.filter((_, index) => index !== existing);
   if (bookmarks.length >= MAX_BOOKMARKS) return [...bookmarks];
-  return [bookmarkLocation(current, savedAt), ...bookmarks];
+  return [bookmarkLocation(current, savedAt, currentPageLabel), ...bookmarks];
 }
 
 export function renameBookmark(
@@ -97,7 +103,8 @@ export function recordLocation(
   history: readonly StoredReaderLocation[],
   current: Omit<StoredReaderLocation, 'id' | 'savedAt' | 'label'>,
   savedAt = new Date().toISOString(),
+  currentPageLabel = 'current page',
 ): StoredReaderLocation[] {
-  const entry = bookmarkLocation(current, savedAt);
+  const entry = bookmarkLocation(current, savedAt, currentPageLabel);
   return [entry, ...history.filter((item) => item.id !== entry.id)].slice(0, MAX_HISTORY);
 }

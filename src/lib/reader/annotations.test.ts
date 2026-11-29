@@ -129,5 +129,11 @@ describe('reader annotations', () => {
     const annotations = addAnnotation([], 'epubcfi(/6/2)', 'A quote', 'A note', '2026');
     expect(annotationsMarkdown('Book', annotations)).toContain('# Notes for Book');
     expect(annotationsMarkdown('Book', annotations)).toContain('> A quote');
+    expect(annotationsMarkdown('Book', annotations, 'Notizen zu Book')).toContain(
+      '# Notizen zu Book',
+    );
+    expect(annotationsMarkdown('Book', annotations, 'Notizen zu Book')).not.toContain(
+      '# Notes for Book',
+    );
   });
 });

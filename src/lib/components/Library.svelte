@@ -44,6 +44,7 @@
   import { KavitaClient, KavitaError } from '../kavita/client';
   import { mapSeriesToBooks } from '../kavita/mapper';
   import type { KavitaProgress } from '../kavita/types';
+  import { ServerUrlError } from '../kavita/url';
   import type { ReaderLocation } from '../reader/session';
   import { removeApiKey, saveApiKey } from '../native/credentials';
   import { clearDiagnostics, recordDiagnostic } from '../diagnostics/log';
@@ -76,11 +77,13 @@
   } from '../a11y/book-labels';
   import {
     getLocalePreference,
+    getResolvedLocale,
     LOCALE_PREFERENCE_KEY,
     normalizeLocalePreference,
     setLocalePreference,
     SUPPORTED_LOCALES,
     t,
+    type MessageKey,
   } from '../i18n/index.svelte';
   import {
     activeElement,
@@ -89,6 +92,54 @@
     restoreModalFocus,
     trapModalKeydown,
   } from '../a11y/modal-focus';
+
+  class SettingsMessageError extends Error {
+    readonly key: MessageKey;
+
+    constructor(key: MessageKey, options?: ErrorOptions) {
+      super(key, options);
+      this.name = 'SettingsMessageError';
+      this.key = key;
+    }
+  }
+
+  function formatKavitaError(cause: KavitaError): string {
+    switch (cause.kind) {
+      case 'authentication':
+        return t('kavita.error.authRejected');
+      case 'network':
+        return t('kavita.error.network');
+      case 'server':
+        return cause.status !== undefined
+          ? t('kavita.error.serverStatus', { status: cause.status })
+          : t('kavita.error.server');
+      case 'invalid-response':
+        return t('kavita.error.invalidResponse');
+    }
+  }
+
+  function formatSyncError(cause: unknown): string {
+    if (cause instanceof ServerUrlError) {
+      return t('onboarding.error.invalidServerUrl');
+    }
+    if (cause instanceof KavitaError) {
+      return formatKavitaError(cause);
+    }
+    return t('kavita.error.network');
+  }
+
+  function formatSettingsError(cause: unknown): string {
+    if (cause instanceof SettingsMessageError) {
+      return t(cause.key);
+    }
+    if (cause instanceof ServerUrlError) {
+      return t('onboarding.error.invalidServerUrl');
+    }
+    if (cause instanceof KavitaError) {
+      return formatKavitaError(cause);
+    }
+    return t('settings.error.updateApiKeyFailed');
+  }
 
   let {
     server,
@@ -156,24 +207,26 @@
   let libraryFiltersActive = $derived(
     Boolean(query.trim()) || downloadedOnly || hideCompleted || advancedFiltersActive,
   );
-  let authors = $derived(
-    [
+  let authors = $derived.by(() => {
+    const locale = getResolvedLocale();
+    return [
       ...new Set(
         displayableBooks
           .map((book) => book.author)
           .filter((author): author is string => Boolean(author)),
       ),
-    ].sort((a, b) => a.localeCompare(b)),
-  );
-  let seriesNames = $derived(
-    [
+    ].sort((a, b) => a.localeCompare(b, locale));
+  });
+  let seriesNames = $derived.by(() => {
+    const locale = getResolvedLocale();
+    return [
       ...new Set(
         displayableBooks
           .map((book) => book.series)
           .filter((series): series is string => Boolean(series)),
       ),
-    ].sort((a, b) => a.localeCompare(b)),
-  );
+    ].sort((a, b) => a.localeCompare(b, locale));
+  });
   const searchableText = $derived(
     new Map(
       displayableBooks.map((book) => [
@@ -182,23 +235,25 @@
       ]),
     ),
   );
-  const sortedBooks = $derived(
-    [...displayableBooks].sort((a, b) => {
+  const sortedBooks = $derived.by(() => {
+    const locale = getResolvedLocale();
+    return [...displayableBooks].sort((a, b) => {
       if (sortOrder === 'recent') {
         return (
-          (b.lastReadAt ?? '').localeCompare(a.lastReadAt ?? '') || a.title.localeCompare(b.title)
+          (b.lastReadAt ?? '').localeCompare(a.lastReadAt ?? '', locale) ||
+          a.title.localeCompare(b.title, locale)
         );
       }
       if (sortOrder === 'author') {
         return (
-          (a.author ?? '').localeCompare(b.author ?? '') ||
-          a.title.localeCompare(b.title) ||
-          a.id.localeCompare(b.id)
+          (a.author ?? '').localeCompare(b.author ?? '', locale) ||
+          a.title.localeCompare(b.title, locale) ||
+          a.id.localeCompare(b.id, locale)
         );
       }
-      return a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
-    }),
-  );
+      return a.title.localeCompare(b.title, locale) || a.id.localeCompare(b.id, locale);
+    });
+  });
   const visibleBooks = $derived(
     sortedBooks.filter((book) => {
       const completed = book.pages > 0 && book.pagesRead >= book.pages;
@@ -257,6 +312,7 @@
     lastError: null,
     lastUpdatedAt: null,
   });
+  let lastSyncError = $state<unknown>(null);
   let syncing = $state(false);
   let syncWork: Promise<void> | null = null;
   let activeSyncStartRevision: number | null = null;
@@ -271,7 +327,14 @@
   let replacementApiKey = $state('');
   let showReplacementKey = $state(false);
   let appearanceError = $state('');
-  let settingsError = $state('');
+  let settingsErrorCause = $state<unknown>(null);
+  let settingsError = $derived(settingsErrorCause ? formatSettingsError(settingsErrorCause) : '');
+  const downloadedMegabytesFormatter = $derived(
+    new Intl.NumberFormat(getResolvedLocale(), {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+    }),
+  );
   let themeSwitchSequence = 0;
   let replacingApiKey = $state(false);
   let deletingServer = $state(false);
@@ -813,7 +876,12 @@
   async function refreshSyncStatus(): Promise<void> {
     try {
       const status = await getSyncStatus(server.id);
-      if (!destroyed) syncStatus = status;
+      if (!destroyed) {
+        syncStatus = status;
+        if (!status.lastError) {
+          lastSyncError = null;
+        }
+      }
     } catch {
       // A status read must not block opening the saved library.
     }
@@ -847,8 +915,11 @@
         return;
       }
       await flushProgress(client, server.id);
+      lastSyncError = null;
       if (showFeedback) setMessage(t('library.msg.progressSynced'));
     } catch (error) {
+      lastSyncError =
+        error instanceof AggregateError && error.errors.length > 0 ? error.errors[0] : error;
       if (
         error instanceof AggregateError &&
         error.errors.some(
@@ -987,22 +1058,25 @@
       const savedBooks = displayableBooks.length
         ? t('library.msg.showingSaved')
         : t('library.msg.noSavedBooksYet');
-      if (cause instanceof KavitaError) {
+      if (cause instanceof ServerUrlError) {
+        offlineMessage = t('library.msg.refreshInvalidUrl', { savedBooks });
+      } else if (cause instanceof KavitaError) {
         switch (cause.kind) {
           case 'authentication':
             offlineMessage = t('library.msg.refreshAuthRejected', { savedBooks });
             break;
           case 'invalid-response':
-            offlineMessage = t('library.msg.refreshInvalidResponse', {
-              message: cause.message,
-              savedBooks,
-            });
+            offlineMessage = t('library.msg.refreshInvalidResponse', { savedBooks });
             break;
           case 'network':
             kavitaUnreachable = true;
-          // fall through
+            offlineMessage = t('library.msg.refreshNetworkFailed', { savedBooks });
+            break;
           case 'server':
-            offlineMessage = `${cause.message} ${savedBooks}`;
+            offlineMessage =
+              cause.status !== undefined
+                ? t('library.msg.refreshHttpStatus', { status: cause.status, savedBooks })
+                : t('library.msg.refreshFailed', { savedBooks });
             break;
         }
       } else {
@@ -1150,13 +1224,35 @@
         } else {
           message = t('library.msg.downloadTransferFailed');
         }
+      } else if (error instanceof ServerUrlError) {
+        detail = 'download-invalid-url';
+        message = t('library.msg.downloadInvalidUrl');
       } else if (error instanceof KavitaError) {
         status = error.status;
-        detail = 'download-transfer';
-        message = error.message;
+        detail = error.kind === 'network' ? 'download-connection' : 'download-transfer';
+        switch (error.kind) {
+          case 'authentication':
+            message =
+              status === 403
+                ? t('library.msg.downloadDenied')
+                : t('library.msg.downloadAuthRejected');
+            break;
+          case 'network':
+            message = t('library.msg.downloadConnectionFailed');
+            break;
+          case 'server':
+            message =
+              status !== undefined
+                ? t('library.msg.downloadHttpStatus', { status })
+                : t('library.msg.downloadTransferFailed');
+            break;
+          case 'invalid-response':
+            message = t('library.msg.downloadInvalidResponse');
+            break;
+        }
       } else if (error instanceof EpubValidationError) {
         detail = 'download-validation';
-        message = error.message;
+        message = t('library.msg.downloadValidationFailed');
       } else {
         message = t('library.msg.downloadSaveFailed');
       }
@@ -1209,8 +1305,8 @@
         fileCleared = true;
       }
       await removeDownload(book.id);
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : t('library.msg.storageError');
+    } catch {
+      const detail = t('library.msg.storageError');
       message = fileCleared
         ? t('library.msg.removeStatusFailed', { title: book.title })
         : t('library.msg.removeFailed', { title: book.title, detail });
@@ -1417,8 +1513,11 @@
     if (manual) {
       try {
         await flushProgress(client, server.id);
-      } catch {
-        throw new Error(t('library.msg.progressWaitingToUpload'));
+        lastSyncError = null;
+      } catch (error) {
+        lastSyncError =
+          error instanceof AggregateError && error.errors.length > 0 ? error.errors[0] : error;
+        throw new Error(t('library.msg.progressWaitingToUpload'), { cause: error });
       } finally {
         void refreshSyncStatus();
       }
@@ -1428,7 +1527,18 @@
       if (manual) throw new Error(t('library.msg.newerPositionSavedHere'));
       return null;
     }
-    const remote = await client.getProgress(book.chapterId);
+    let remote: KavitaProgress;
+    try {
+      remote = await client.getProgress(book.chapterId);
+    } catch (error) {
+      if (error instanceof KavitaError) {
+        throw new Error(formatKavitaError(error), { cause: error });
+      }
+      if (error instanceof ServerUrlError) {
+        throw new Error(t('onboarding.error.invalidServerUrl'), { cause: error });
+      }
+      throw new Error(t('kavita.error.network'), { cause: error });
+    }
     if (!manual && chooseOpenProgress(local, remote, book.pages, true) !== 'remote') return null;
     return {
       xpath: remote.bookScrollId ?? null,
@@ -1586,6 +1696,7 @@
   function closeSettings(): void {
     settingsVisible = false;
     showReplacementKey = false;
+    settingsErrorCause = null;
     const opener = settingsOpener;
     settingsOpener = null;
     restoreModalFocus(opener);
@@ -1690,15 +1801,15 @@
 
   async function updateApiKey(event: SubmitEvent): Promise<void> {
     event.preventDefault();
-    settingsError = '';
+    settingsErrorCause = null;
     replacingApiKey = true;
     try {
       const nextKey = replacementApiKey.trim();
-      if (!nextKey) throw new Error(t('settings.error.enterNewKey'));
+      if (!nextKey) throw new SettingsMessageError('settings.error.enterNewKey');
 
       const result = await new KavitaClient(server.baseUrl, nextKey).testConnection();
       if (result.bookLibraries.length === 0) {
-        throw new Error(t('settings.error.noBookLibraries'));
+        throw new SettingsMessageError('settings.error.noBookLibraries');
       }
 
       const updatedServer: ServerConfig = {
@@ -1706,7 +1817,13 @@
         kavitaVersion: result.version,
         lastConnectedAt: new Date().toISOString(),
       };
-      await saveApiKey(server.credentialRef, nextKey);
+      try {
+        await saveApiKey(server.credentialRef, nextKey);
+      } catch (credentialError) {
+        throw new SettingsMessageError('settings.error.credentialSaveFailed', {
+          cause: credentialError,
+        });
+      }
       await saveServer(updatedServer);
       // An upload started with the previous key may still be finishing.
       while (syncWork) await syncWork;
@@ -1718,15 +1835,14 @@
       closeSettings();
       await Promise.all([syncProgress(false), startRefresh(true)]);
     } catch (cause) {
-      settingsError =
-        cause instanceof Error ? cause.message : t('settings.error.updateApiKeyFailed');
+      settingsErrorCause = cause;
     } finally {
       replacingApiKey = false;
     }
   }
 
   async function deleteServer(): Promise<void> {
-    settingsError = '';
+    settingsErrorCause = null;
     deletingServer = true;
     try {
       for (const book of books.filter((item) => item.downloadPath)) await remove(book);
@@ -1734,7 +1850,13 @@
       await clearCoverCache().catch(() => {});
       clearCovers();
       if (!credentialCleanupComplete) {
-        await removeApiKey(server.credentialRef);
+        try {
+          await removeApiKey(server.credentialRef);
+        } catch (credentialError) {
+          throw new SettingsMessageError('settings.error.deleteServerCredentialFailed', {
+            cause: credentialError,
+          });
+        }
         credentialCleanupComplete = true;
       }
       await removeServer(server.id);
@@ -1743,11 +1865,17 @@
       message = t('library.msg.serverRemoved');
       closeSettings();
     } catch (cause) {
-      settingsError = credentialCleanupComplete
-        ? t('settings.error.deleteServerPartial')
-        : cause instanceof Error
-          ? t('settings.error.deleteServerDetail', { detail: cause.message })
-          : t('settings.error.deleteServerGeneric');
+      if (credentialCleanupComplete) {
+        settingsErrorCause = new SettingsMessageError('settings.error.deleteServerPartial', {
+          cause,
+        });
+      } else if (cause instanceof SettingsMessageError) {
+        settingsErrorCause = cause;
+      } else {
+        settingsErrorCause = new SettingsMessageError('settings.error.deleteServerGeneric', {
+          cause,
+        });
+      }
     } finally {
       deletingServer = false;
       confirmDeleteServer = false;
@@ -1904,7 +2032,7 @@
       </button>
     {/if}
 
-    <div class="mt-5 flex flex-col sm:flex-row sm:items-center">
+    <div class="mt-5 flex flex-col lg:flex-row lg:items-center">
       <div class="relative grow">
         <label class="sr-only" for="library-search">{t('library.searchLabel')}</label>
         <svg
@@ -1942,33 +2070,33 @@
         {/if}
       </div>
       <div
-        class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto]"
+        class="flex flex-wrap items-stretch lg:shrink-0"
         role="group"
         aria-label={t('library.filtersAriaLabel')}
       >
         <button
-          class="h-11 !px-2 !py-0 btn btn-sm !text-xs sm:!text-sm rounded-none {downloadedOnly
+          class="min-h-11 h-auto flex-1 basis-32 !px-2.5 !py-1.5 btn btn-sm !text-xs sm:!text-sm rounded-none whitespace-normal text-left leading-tight {downloadedOnly
             ? 'preset-filled-primary-700-300'
             : 'preset-filled-tertiary-100-900'}"
           type="button"
           aria-pressed={downloadedOnly}
           onclick={toggleDownloadedOnly}
         >
-          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
             <path fill="currentColor" d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z" />
           </svg>
           <span class="sm:hidden">{t('library.downloadedShort')}</span>
           <span class="hidden sm:inline">{t('library.downloadedOnly')}</span>
         </button>
         <button
-          class="h-11 !px-2 !py-0 btn btn-sm !text-xs sm:!text-sm rounded-none {hideCompleted
+          class="min-h-11 h-auto flex-1 basis-32 !px-2.5 !py-1.5 btn btn-sm !text-xs sm:!text-sm rounded-none whitespace-normal text-left leading-tight {hideCompleted
             ? 'preset-filled-primary-700-300'
             : 'preset-filled-tertiary-100-900'}"
           type="button"
           aria-pressed={hideCompleted}
           onclick={toggleHideCompleted}
         >
-          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
             <path
               fill="currentColor"
               d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17a5 5 0 1 1 0-10 5 5 0 0 1 0 10zm0-8a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"
@@ -1978,7 +2106,8 @@
           <span class="hidden sm:inline">{t('library.hideCompleted')}</span>
         </button>
         <button
-          class="btn btn-sm h-11 w-11 !p-0 rounded-none {filtersVisible || advancedFiltersActive
+          class="btn btn-sm min-h-11 min-w-11 h-auto w-11 shrink-0 !p-0 rounded-none {filtersVisible ||
+          advancedFiltersActive
             ? 'preset-filled-primary-700-300'
             : 'preset-filled-tertiary-100-900'}"
           type="button"
@@ -1988,19 +2117,19 @@
           title={t('library.moreFiltersTooltip')}
           onclick={() => (filtersVisible = !filtersVisible)}
         >
-          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 shrink-0">
             <path fill="currentColor" d="M3 5h18v2H3V5zm3 6h12v2H6v-2zm3 6h6v2H9v-2z" />
           </svg>
         </button>
         {#if libraryFiltersActive}
           <button
-            class="btn btn-sm h-11 w-11 !p-0 rounded-none preset-tonal-surface"
+            class="btn btn-sm min-h-11 min-w-11 h-auto w-11 shrink-0 !p-0 rounded-none preset-tonal-surface"
             type="button"
             onclick={clearFilters}
             aria-label={t('library.clearFiltersAriaLabel')}
             title={t('library.clearFiltersTooltip')}
           >
-            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 shrink-0">
               <path
                 fill="currentColor"
                 d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
@@ -2213,13 +2342,15 @@
                 )}
           </p>
           {#if syncStatus.lastError}
-            <p class="mt-1 truncate text-xs opacity-80">
-              {t('library.lastError', { error: syncStatus.lastError })}
+            <p class="mt-1 break-words text-xs opacity-80">
+              {lastSyncError
+                ? t('library.lastError', { error: formatSyncError(lastSyncError) })
+                : t('library.syncErrorHint')}
             </p>
           {/if}
         </div>
         <button
-          class="btn btn-sm preset-tonal-warning h-10 shrink-0"
+          class="btn btn-sm preset-tonal-warning h-auto min-h-11 shrink-0 whitespace-normal py-2"
           type="button"
           onclick={() => void syncProgress()}
           disabled={syncing || offline}
@@ -2764,7 +2895,7 @@
           <dt class="font-medium">{t('conflict.thisDevice')}</dt>
           <dd>
             {Math.round(conflict.local.percentage * 100)}% ·
-            {new Date(conflict.local.localUpdatedAt).toLocaleString()}
+            {new Date(conflict.local.localUpdatedAt).toLocaleString(getResolvedLocale())}
           </dd>
         </div>
         <div>
@@ -2776,7 +2907,7 @@
               {t('conflict.page', { page: conflict.remote.pageNum })}
             {/if}
             {#if conflict.remote.lastModifiedUtc}
-              · {new Date(conflict.remote.lastModifiedUtc).toLocaleString()}
+              · {new Date(conflict.remote.lastModifiedUtc).toLocaleString(getResolvedLocale())}
             {/if}
           </dd>
         </div>
@@ -2851,16 +2982,16 @@
       <p class="mt-1 text-sm text-surface-700-300">
         {t('settings.appearanceDescription')}
       </p>
-      <div class="mt-3 grid grid-cols-2 gap-2">
+      <div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
         <button
-          class="btn {pendingMode === 'light'
+          class="btn h-auto min-h-11 whitespace-normal py-2 text-center {pendingMode === 'light'
             ? 'preset-filled-primary-700-300'
             : 'preset-tonal-surface'}"
           type="button"
           aria-pressed={pendingMode === 'light'}
           onclick={() => void updateMode('light')}
         >
-          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 shrink-0">
             <path
               fill="currentColor"
               d="M6.76 4.84l-1.8-1.79-1.41 1.41 1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91l-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zm-3.21 13.7l1.79 1.8 1.41-1.41-1.8-1.79-1.4 1.4zM20 10.5v2h3v-2h-3zm-8-5c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm-1 16.95h2V19.5h-2v2.95zm-7.45-3.91l1.41 1.41 1.79-1.8-1.41-1.41-1.79 1.8z"
@@ -2869,14 +3000,14 @@
           {t('common.light')}
         </button>
         <button
-          class="btn {pendingMode === 'dark'
+          class="btn h-auto min-h-11 whitespace-normal py-2 text-center {pendingMode === 'dark'
             ? 'preset-filled-primary-700-300'
             : 'preset-tonal-surface'}"
           type="button"
           aria-pressed={pendingMode === 'dark'}
           onclick={() => void updateMode('dark')}
         >
-          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 shrink-0">
             <path
               fill="currentColor"
               d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.39 5.39 0 0 1-4.4 2.26 5.4 5.4 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z"
@@ -2996,7 +3127,7 @@
         </div>
       </dl>
       <button
-        class="btn preset-tonal-surface mt-3"
+        class="btn preset-tonal-surface mt-3 h-auto min-h-11 whitespace-normal py-2 text-center"
         type="button"
         disabled={Boolean(downloadingBookId) ||
           cleanupInProgress ||
@@ -3029,14 +3160,14 @@
               required
             />
             <button
-              class="btn preset-tonal-surface"
+              class="btn preset-tonal-surface h-auto min-h-11 whitespace-normal py-2 text-center"
               type="button"
               onclick={() => (showReplacementKey = !showReplacementKey)}
             >
               {showReplacementKey ? t('onboarding.hideKey') : t('onboarding.showKey')}
             </button>
             <button
-              class="btn preset-filled-primary-700-300 shrink-0"
+              class="btn preset-filled-primary-700-300 h-auto min-h-11 shrink-0 whitespace-normal py-2 text-center"
               type="submit"
               disabled={replacingApiKey}
             >
@@ -3056,7 +3187,7 @@
           {settingsError}
         </div>
         <button
-          class="btn preset-tonal-error"
+          class="btn preset-tonal-error h-auto min-h-11 whitespace-normal py-2 text-center"
           type="button"
           onclick={() => (confirmDeleteServer = true)}
           disabled={deletingServer}
@@ -3073,12 +3204,16 @@
       <p class="mt-1 text-sm text-surface-700-300">
         {t('settings.storageDescription')}
       </p>
-      <div class="mt-3 grid gap-2">
-        <button class="btn preset-outlined-error-500" type="button" onclick={clearCache}>
+      <div class="mt-3 grid grid-cols-1 gap-2">
+        <button
+          class="btn preset-outlined-error-500 h-auto min-h-11 w-full whitespace-normal py-2 text-center"
+          type="button"
+          onclick={clearCache}
+        >
           {t('settings.clearCoverCache')}
         </button>
         <button
-          class="btn preset-tonal-error"
+          class="btn preset-tonal-error h-auto min-h-11 w-full whitespace-normal py-2 text-center"
           type="button"
           disabled={Boolean(downloadingBookId) || !books.some((book) => book.downloadPath)}
           onclick={removeAllDownloads}
@@ -3090,10 +3225,14 @@
         <div class="flex items-center justify-between gap-3">
           <dt class="text-surface-700-300">{t('settings.downloadedStorage')}</dt>
           <dd class="tabular-nums">
-            {(
-              books.reduce((sum, book) => sum + (book.downloadPath ? (book.fileSize ?? 0) : 0), 0) /
-              1_048_576
-            ).toFixed(1)} MB
+            {t('settings.megabytes', {
+              value: downloadedMegabytesFormatter.format(
+                books.reduce(
+                  (sum, book) => sum + (book.downloadPath ? (book.fileSize ?? 0) : 0),
+                  0,
+                ) / 1_048_576,
+              ),
+            })}
           </dd>
         </div>
       </dl>
@@ -3107,9 +3246,9 @@
         <p class="mt-2 text-sm text-surface-700-300">
           {t('settings.deleteServerConfirmBody')}
         </p>
-        <div class="mt-4 flex gap-2">
+        <div class="mt-4 flex flex-wrap gap-2">
           <button
-            class="btn preset-outlined-error-500"
+            class="btn preset-outlined-error-500 h-auto min-h-11 whitespace-normal py-2 text-center"
             type="button"
             onclick={() => void deleteServer()}
             disabled={deletingServer}
@@ -3117,7 +3256,7 @@
             {deletingServer ? t('settings.deleting') : t('settings.deleteNow')}
           </button>
           <button
-            class="btn preset-tonal-surface"
+            class="btn preset-tonal-surface h-auto min-h-11 whitespace-normal py-2 text-center"
             type="button"
             onclick={() => (confirmDeleteServer = false)}
             disabled={deletingServer}

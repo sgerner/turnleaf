@@ -127,4 +127,43 @@ describe('i18n locale resolution and fallback', () => {
       }
     }
   });
+
+  it('uses singular verb agreement for library.syncFailedOne and keeps non-English error keys localized', () => {
+    expect(en['library.syncFailedOne']).toContain('remains queued.');
+    expect(en['library.syncFailedOne']).not.toContain('remain queued.');
+
+    const errorKeys: MessageKey[] = [
+      'onboarding.error.invalidServerUrl',
+      'onboarding.error.credentialSaveFailed',
+      'kavita.error.authRejected',
+      'kavita.error.network',
+      'kavita.error.serverStatus',
+      'kavita.error.server',
+      'kavita.error.invalidResponse',
+      'library.syncErrorHint',
+      'library.msg.refreshInvalidUrl',
+      'library.msg.refreshNetworkFailed',
+      'library.msg.refreshHttpStatus',
+      'library.msg.refreshInvalidResponse',
+      'library.msg.downloadInvalidUrl',
+      'library.msg.downloadInvalidResponse',
+      'library.msg.downloadValidationFailed',
+      'settings.error.credentialSaveFailed',
+      'settings.error.deleteServerCredentialFailed',
+    ];
+    const bundles: Array<[string, PartialMessages]> = [
+      ['zh-Hans', zhHans],
+      ['es', es],
+      ['fr', fr],
+      ['hi', hi],
+      ['pt', pt],
+      ['de', de],
+      ['ja', ja],
+    ];
+    for (const [locale, messages] of bundles) {
+      for (const key of errorKeys) {
+        expect(messages[key], `${locale}:${key} should differ from English`).not.toBe(en[key]);
+      }
+    }
+  });
 });

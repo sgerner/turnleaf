@@ -8,6 +8,7 @@
   import TurnleafLogo from './lib/components/TurnleafLogo.svelte';
   import { clearDiagnostics, hydrateDiagnostics, recordDiagnostic } from './lib/diagnostics/log';
   import { fetchLatestGithubRelease, type ReleaseBanner } from './lib/github/releases';
+  import * as database from './lib/database/database';
   import {
     getPreferences,
     getServer,
@@ -15,11 +16,17 @@
     type ServerConfig,
   } from './lib/database/database';
   import {
+    getLocalePreference,
     getResolvedLocale,
     initLocale,
     LOCALE_PREFERENCE_KEY,
+    normalizeLocalePreference,
+    setLocalePreference,
+    SUPPORTED_LOCALES,
     syncDocumentLang,
     t,
+    translate,
+    type MessageKey,
   } from './lib/i18n/index.svelte';
   import { getApiKey } from './lib/native/credentials';
   import {
@@ -157,6 +164,28 @@
     return version.split('+', 1)[0] ?? version;
   }
 
+  const STARTUP_ERROR_KEYS = [
+    'app.error.credentialReadFailed',
+    'app.error.databaseOpenFailed',
+    'app.error.databaseResetFailed',
+  ] as const satisfies readonly MessageKey[];
+
+  async function updateStartupLocale(event: Event): Promise<void> {
+    const value = (event.currentTarget as HTMLSelectElement).value;
+    const next = normalizeLocalePreference(value);
+    const previousLocale = getResolvedLocale();
+    const matchedErrorKey = STARTUP_ERROR_KEYS.find(
+      (key) => startupError === translate(previousLocale, key),
+    );
+    setLocalePreference(next);
+    if (matchedErrorKey) {
+      startupError = t(matchedErrorKey);
+    }
+    if (server && 'setPreference' in database && typeof database.setPreference === 'function') {
+      await database.setPreference(LOCALE_PREFERENCE_KEY, next).catch(() => {});
+    }
+  }
+
   $effect(() => {
     document.documentElement.dataset.theme = uiTheme;
     document.documentElement.dataset.mode = uiMode;
@@ -255,10 +284,26 @@
       />
     {:else if startupError}
       <div class="alert preset-tonal-error mx-auto mt-6 max-w-lg flex flex-col gap-3" role="alert">
+        <label class="label max-w-xs" for="startup-language">
+          <span class="text-xs uppercase tracking-wider text-surface-800-200">
+            {t('settings.languageTitle')}
+          </span>
+          <select
+            id="startup-language"
+            class="select preset-tonal-surface mt-1"
+            value={getLocalePreference()}
+            onchange={(event) => void updateStartupLocale(event)}
+          >
+            <option value="system">{t('settings.languageSystemDefault')}</option>
+            {#each SUPPORTED_LOCALES as option (option.code)}
+              <option value={option.code}>{option.nativeName}</option>
+            {/each}
+          </select>
+        </label>
         <p>{startupError}</p>
         <div class="flex flex-wrap gap-2">
           <button
-            class="btn btn-sm preset-filled-error-500 !text-sm"
+            class="btn btn-sm preset-filled-error-500 h-auto min-h-11 whitespace-normal py-2 !text-sm"
             type="button"
             onclick={() => void loadLocalData()}
             disabled={repairing}
@@ -267,7 +312,7 @@
           </button>
           {#if server}
             <button
-              class="btn btn-sm preset-tonal-surface !text-sm"
+              class="btn btn-sm preset-tonal-surface h-auto min-h-11 whitespace-normal py-2 !text-sm"
               type="button"
               onclick={() => (startupError = '')}
             >
@@ -275,7 +320,7 @@
             </button>
           {:else}
             <button
-              class="btn btn-sm preset-tonal-error !text-sm"
+              class="btn btn-sm preset-tonal-error h-auto min-h-11 whitespace-normal py-2 !text-sm"
               type="button"
               disabled={repairing}
               onclick={() => {

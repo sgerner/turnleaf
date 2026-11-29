@@ -271,6 +271,7 @@ export function sectionLabelForHref(
   labels: ReadonlyMap<string, string>,
   href: string,
   spineIndex: number,
+  fallbackLabel: (spineIndex: number) => string = (index) => `Section ${index + 1}`,
 ): string {
   const trimmed = href.trim();
   if (trimmed) {
@@ -287,7 +288,7 @@ export function sectionLabelForHref(
       }
     }
   }
-  return `Section ${spineIndex + 1}`;
+  return fallbackLabel(spineIndex);
 }
 
 export function getRenderedTocIndices(

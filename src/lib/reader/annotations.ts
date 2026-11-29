@@ -76,8 +76,12 @@ export function removeAnnotation(annotations: StoredAnnotation[], id: string): S
   return annotations.filter((annotation) => annotation.id !== id);
 }
 
-export function annotationsMarkdown(title: string, annotations: StoredAnnotation[]): string {
-  const lines = [`# Notes for ${title}`, ''];
+export function annotationsMarkdown(
+  title: string,
+  annotations: StoredAnnotation[],
+  heading = `Notes for ${title}`,
+): string {
+  const lines = [`# ${heading}`, ''];
   for (const annotation of annotations) {
     lines.push(
       `## ${annotation.createdAt}`,

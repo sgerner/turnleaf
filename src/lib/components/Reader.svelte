@@ -65,7 +65,7 @@
     sectionLabelForHref,
   } from '../reader/toc';
   import { calculateVirtualWindow, type VirtualWindow } from './library-virtualization';
-  import { t } from '../i18n/index.svelte';
+  import { getResolvedLocale, t } from '../i18n/index.svelte';
 
   type SyncedLocation = {
     xpath: string | null;
@@ -256,7 +256,12 @@
         if (origin === 'navigation' || origin === 'link') {
           localNavigationDuringSession = true;
           onRelocated(next);
-          locationHistory = recordLocation(locationHistory, next);
+          locationHistory = recordLocation(
+            locationHistory,
+            next,
+            undefined,
+            t('reader.bookmarks.currentPage'),
+          );
           queuePreference(`readerHistory:${bookId}`, JSON.stringify(locationHistory));
           if (origin === 'link') showControls();
         }
@@ -716,9 +721,25 @@
     tocVirtualized ? getRenderedTocIndices(tocRows.length, tocVirtualWindow, focusedTocIndex) : [],
   );
   const activeSectionHref = $derived(location ? canonicalSectionHref(location.href) : '');
+  const decimalFormatter = $derived(
+    new Intl.NumberFormat(getResolvedLocale(), {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+    }),
+  );
+
+  function localizedSectionFallback(spineIndex: number): string {
+    return t('reader.sectionFallback', { index: spineIndex + 1 });
+  }
+
   const activeSectionLabel = $derived(
     location
-      ? sectionLabelForHref(tocIndex.labels, location.href, location.spineIndex)
+      ? sectionLabelForHref(
+          tocIndex.labels,
+          location.href,
+          location.spineIndex,
+          localizedSectionFallback,
+        )
       : t('reader.openingBook'),
   );
 
@@ -837,7 +858,12 @@
   }
 
   function searchResultSectionLabel(result: ReaderSearchResult): string {
-    return sectionLabelForHref(tocIndex.labels, result.href, result.spineIndex);
+    return sectionLabelForHref(
+      tocIndex.labels,
+      result.href,
+      result.spineIndex,
+      localizedSectionFallback,
+    );
   }
 
   function updateDocumentTitle(): void {
@@ -927,7 +953,12 @@
     if (!location) return;
     const id = `${location.cfi}|${location.href}`;
     const wasBookmarked = bookmarks.some((bookmark) => bookmark.id === id);
-    const next = toggleBookmark(bookmarks, readerLocation(location));
+    const next = toggleBookmark(
+      bookmarks,
+      readerLocation(location),
+      undefined,
+      t('reader.bookmarks.currentPage'),
+    );
     if (!wasBookmarked && !next.some((bookmark) => bookmark.id === id)) {
       bookmarkLimitMessage = bookmarkLimitText();
       showControls();
@@ -1076,7 +1107,11 @@
     exportMessage = '';
     exportFallback = '';
     exporting = true;
-    const markdown = annotationsMarkdown(title, annotations);
+    const markdown = annotationsMarkdown(
+      title,
+      annotations,
+      t('reader.annotations.markdownHeading', { title }),
+    );
     const name = title.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'book';
     try {
       if (copy) {
@@ -1816,13 +1851,13 @@
           <label class="label mt-4">
             <span class="label-text">
               {t('reader.appearance.lineHeight')}:
-              <span aria-hidden="true">{appearance.lineHeight.toFixed(1)}</span>
+              <span aria-hidden="true">{decimalFormatter.format(appearance.lineHeight)}</span>
             </span>
             <input
               class="range"
               type="range"
               aria-label={t('reader.appearance.lineHeight')}
-              aria-valuetext={appearance.lineHeight.toFixed(1)}
+              aria-valuetext={decimalFormatter.format(appearance.lineHeight)}
               min="1.2"
               max="2"
               step="0.1"
@@ -1872,14 +1907,14 @@
           <label class="label mt-4">
             <span class="label-text">
               {t('reader.appearance.paragraphSpacing')}:
-              <span aria-hidden="true">{appearance.paragraphSpacing.toFixed(1)}</span>
+              <span aria-hidden="true">{decimalFormatter.format(appearance.paragraphSpacing)}</span>
             </span>
             <input
               class="range"
               type="range"
               aria-label={t('reader.appearance.paragraphSpacing')}
               aria-valuetext={t('reader.appearance.em', {
-                value: appearance.paragraphSpacing.toFixed(1),
+                value: decimalFormatter.format(appearance.paragraphSpacing),
               })}
               min="0"
               max="1.5"
@@ -2834,7 +2869,7 @@
     color: var(--color-primary-500);
   }
 
-  @media (max-width: 40rem) {
+  @media (max-width: 64rem) {
     .reader-toolbar {
       display: block;
     }

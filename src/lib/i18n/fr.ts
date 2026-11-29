@@ -82,6 +82,15 @@ export const fr: PartialMessages = {
   'onboarding.error.setupCleanupFailed':
     'La connexion a réussi, mais la configuration locale n’a pas pu être enregistrée et la clé n’a pas pu être nettoyée. Réessayez ou supprimez le serveur dans les paramètres.',
   'onboarding.error.setupFailed': 'Turnleaf n’a pas pu terminer la configuration.',
+  'onboarding.error.invalidServerUrl': 'Saisissez une URL de serveur Kavita HTTP ou HTTPS valide.',
+  'onboarding.error.credentialSaveFailed':
+    'Turnleaf n’a pas pu enregistrer la clé Kavita dans le stockage sécurisé.',
+  'kavita.error.authRejected': 'Kavita a rejeté cette clé d’authentification.',
+  'kavita.error.network':
+    'Impossible de joindre le serveur Kavita. Vérifiez l’adresse et votre connexion réseau.',
+  'kavita.error.serverStatus': 'Kavita a renvoyé HTTP {status}.',
+  'kavita.error.server': 'Kavita a renvoyé une erreur serveur.',
+  'kavita.error.invalidResponse': 'Kavita a renvoyé une réponse inattendue.',
 
   // Diagnostics panel
   'diagnostics.title': 'Diagnostics',
@@ -176,6 +185,8 @@ export const fr: PartialMessages = {
   'library.syncPendingOne': '{count} mise à jour de progression en attente de synchronisation.',
   'library.syncPendingOther': '{count} mises à jour de progression en attente de synchronisation.',
   'library.lastError': 'Dernière erreur : {error}',
+  'library.syncErrorHint':
+    'Vérifiez votre connexion Kavita ou ouvrez Paramètres pour copier les diagnostics.',
   'library.retrying': 'Nouvelle tentative…',
   'library.retrySync': 'Réessayer la synchronisation',
 
@@ -200,8 +211,13 @@ export const fr: PartialMessages = {
     'Kavita a renvoyé des détails incomplets. Les livres disponibles ont été mis à jour et les entrées enregistrées conservées. Ouvrez Paramètres pour copier les diagnostics si des livres manquent.',
   'library.msg.refreshAuthRejected':
     'Kavita a rejeté la clé enregistrée. Mettez-la à jour dans Paramètres. {savedBooks}',
+  'library.msg.refreshInvalidUrl':
+    'L’URL enregistrée du serveur Kavita n’est pas valide. Mettez-la à jour dans Paramètres. {savedBooks}',
+  'library.msg.refreshNetworkFailed': 'Impossible de joindre le serveur Kavita. {savedBooks}',
+  'library.msg.refreshHttpStatus':
+    'Kavita a renvoyé HTTP {status} lors de l’actualisation. {savedBooks}',
   'library.msg.refreshInvalidResponse':
-    '{message} Ouvrez Paramètres pour copier les diagnostics. {savedBooks}',
+    'Kavita a renvoyé une réponse de catalogue inattendue. Ouvrez Paramètres pour copier les diagnostics. {savedBooks}',
   'library.msg.refreshFailed': 'Impossible d’actualiser la bibliothèque Kavita. {savedBooks}',
   'library.msg.downloadBusy':
     'Un livre est déjà en cours de téléchargement ou de nettoyage. Réessayez une fois terminé.',
@@ -210,9 +226,14 @@ export const fr: PartialMessages = {
     'Kavita a rejeté l’authentification pour ce téléchargement. Vérifiez votre clé API.',
   'library.msg.downloadDenied':
     'Kavita a refusé le téléchargement. Vérifiez les permissions de téléchargement de votre compte.',
+  'library.msg.downloadInvalidUrl': 'L’URL de téléchargement Kavita n’est pas valide.',
   'library.msg.downloadHttpStatus': 'Kavita a renvoyé HTTP {status} pendant le téléchargement.',
   'library.msg.downloadConnectionFailed':
     'Turnleaf n’a pas pu se connecter à Kavita pour télécharger ce livre.',
+  'library.msg.downloadInvalidResponse':
+    'Kavita a renvoyé une réponse inattendue pendant le téléchargement.',
+  'library.msg.downloadValidationFailed':
+    'Le fichier téléchargé n’est pas une archive EPUB valide.',
   'library.msg.downloadTransferFailed': 'Le transfert du fichier a échoué.',
   'library.msg.downloadSaveFailed': 'Turnleaf n’a pas pu enregistrer le livre sur cet appareil.',
   'library.msg.downloadCleanupFailed':
@@ -328,6 +349,8 @@ export const fr: PartialMessages = {
   'settings.error.enterNewKey': 'Saisissez une nouvelle clé d’authentification Kavita.',
   'settings.error.noBookLibraries':
     'Ce compte ne possède aucune bibliothèque de livres ou de light novels. Seuls les livres EPUB sont pris en charge.',
+  'settings.error.credentialSaveFailed':
+    'La nouvelle clé a fonctionné, mais Turnleaf n’a pas pu l’enregistrer dans le stockage sécurisé.',
   'settings.error.updateApiKeyFailed': 'Turnleaf n’a pas pu mettre à jour la clé API.',
   'settings.deleteServer': 'Supprimer le serveur',
   'settings.storageTitle': 'Stockage et maintenance',
@@ -336,6 +359,7 @@ export const fr: PartialMessages = {
   'settings.clearCoverCache': 'Effacer le cache des couvertures',
   'settings.removeAllDownloads': 'Supprimer tous les livres téléchargés',
   'settings.downloadedStorage': 'Stockage téléchargé',
+  'settings.megabytes': '{value} Mo',
   'settings.deleteServerConfirmTitle': 'Supprimer ce serveur ?',
   'settings.deleteServerConfirmBody':
     'Cela supprime la connexion au serveur, les livres téléchargés, les couvertures en cache et la progression locale de cet appareil.',
@@ -343,6 +367,8 @@ export const fr: PartialMessages = {
   'settings.deleteNow': 'Supprimer maintenant',
   'settings.error.deleteServerPartial':
     'La clé d’authentification a été supprimée, mais la configuration locale du serveur n’a pas pu être effacée. Réessayez Supprimer le serveur.',
+  'settings.error.deleteServerCredentialFailed':
+    'Impossible de supprimer la clé Kavita du stockage sécurisé. La connexion a été conservée ; réessayez Supprimer le serveur.',
   'settings.error.deleteServerDetail':
     'Impossible de supprimer le serveur en toute sécurité : {detail} La connexion a été conservée ; réessayez Supprimer le serveur.',
   'settings.error.deleteServerGeneric':
@@ -350,6 +376,7 @@ export const fr: PartialMessages = {
 
   // Reader shell, toolbar & navigation
   'reader.openingBook': 'Ouverture du livre…',
+  'reader.sectionFallback': 'Section {index}',
   'reader.documentTitlePage': 'page {page}',
   'reader.selectedTextAriaLabel': 'Texte sélectionné',
   'reader.highlight': 'Surligner',
@@ -447,6 +474,7 @@ export const fr: PartialMessages = {
     'Vous pouvez enregistrer jusqu’à {max} marque-pages par livre. Supprimez-en un pour en ajouter un autre.',
   'reader.bookmarks.recentTitle': 'Emplacements récents',
   'reader.bookmarks.recentEmpty': 'Vos pages récentes apparaîtront ici.',
+  'reader.bookmarks.currentPage': 'page actuelle',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Surlignages et notes',
@@ -475,6 +503,7 @@ export const fr: PartialMessages = {
   'reader.annotations.markdownCopied': 'Markdown copié.',
   'reader.annotations.savedToDocuments': 'Enregistré dans Documents sous {filename}.',
   'reader.annotations.copyFallback': 'Copiez le Markdown depuis le champ ci-dessous.',
+  'reader.annotations.markdownHeading': 'Notes pour {title}',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Aller à la dernière position de Kavita ?',

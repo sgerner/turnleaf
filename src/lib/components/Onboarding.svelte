@@ -1,14 +1,40 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { fade, fly } from 'svelte/transition';
+  import * as database from '../database/database';
   import { saveServer, type ServerConfig } from '../database/database';
   import { KavitaClient, KavitaError } from '../kavita/client';
   import { normalizeServerUrl, ServerUrlError } from '../kavita/url';
   import { removeApiKey, saveApiKey } from '../native/credentials';
   import { getDiagnosticCount, recordDiagnostic, subscribeDiagnostics } from '../diagnostics/log';
-  import { t } from '../i18n/index.svelte';
+  import {
+    getLocalePreference,
+    LOCALE_PREFERENCE_KEY,
+    normalizeLocalePreference,
+    setLocalePreference,
+    SUPPORTED_LOCALES,
+    t,
+    type MessageKey,
+  } from '../i18n/index.svelte';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
   import TurnleafLogo from './TurnleafLogo.svelte';
+
+  class OnboardingMessageError extends Error {
+    readonly key: MessageKey;
+
+    constructor(key: MessageKey, options?: ErrorOptions) {
+      super(key, options);
+      this.name = 'OnboardingMessageError';
+      this.key = key;
+    }
+  }
+
+  class CredentialSaveError extends Error {
+    constructor(cause: unknown) {
+      super('Credential save failed', { cause });
+      this.name = 'CredentialSaveError';
+    }
+  }
 
   let {
     savedServer = null,
@@ -24,14 +50,52 @@
 
   let serverUrl = $state(untrack(() => (editAddress ? (savedServer?.baseUrl ?? '') : '')));
   let changeServerAddress = $state(untrack(() => editAddress));
-  let displayName = $state(t('onboarding.defaultLibraryName'));
+  let customDisplayName = $state<string | null>(null);
+  let displayName = $derived(customDisplayName ?? t('onboarding.defaultLibraryName'));
   let apiKey = $state('');
   let allowHttp = $state(false);
   let busy = $state(false);
-  let error = $state('');
+  let errorCause = $state<unknown>(null);
+  let error = $derived(errorCause ? formatOnboardingError(errorCause) : '');
   let invalidField = $state<'address' | 'key' | null>(null);
   let showKey = $state(false);
   let diagnosticCount = $state(getDiagnosticCount());
+
+  function formatOnboardingError(cause: unknown): string {
+    if (cause instanceof OnboardingMessageError) {
+      return t(cause.key);
+    }
+    if (cause instanceof CredentialSaveError) {
+      return t('onboarding.error.credentialSaveFailed');
+    }
+    if (cause instanceof ServerUrlError) {
+      return t('onboarding.error.invalidServerUrl');
+    }
+    if (cause instanceof KavitaError) {
+      switch (cause.kind) {
+        case 'authentication':
+          return t('kavita.error.authRejected');
+        case 'network':
+          return t('kavita.error.network');
+        case 'server':
+          return cause.status !== undefined
+            ? t('kavita.error.serverStatus', { status: cause.status })
+            : t('kavita.error.server');
+        case 'invalid-response':
+          return t('kavita.error.invalidResponse');
+      }
+    }
+    return t('onboarding.error.setupFailed');
+  }
+
+  async function updateLocale(event: Event): Promise<void> {
+    const value = (event.currentTarget as HTMLSelectElement).value;
+    const next = normalizeLocalePreference(value);
+    setLocalePreference(next);
+    if ('setPreference' in database && typeof database.setPreference === 'function') {
+      await database.setPreference(LOCALE_PREFERENCE_KEY, next).catch(() => {});
+    }
+  }
 
   $effect(() =>
     subscribeDiagnostics((count) => {
@@ -42,7 +106,7 @@
   async function saveConnection(
     server: ServerConfig,
     key: string,
-    messages: { saveFailed: string; cleanupFailed: string },
+    messages: { saveFailed: MessageKey; cleanupFailed: MessageKey },
   ): Promise<void> {
     try {
       await saveApiKey(server.credentialRef, key);
@@ -52,7 +116,7 @@
         endpoint: 'local/credentials',
         detail: 'credential-save-failed',
       });
-      throw credentialError;
+      throw new CredentialSaveError(credentialError);
     }
     try {
       await saveServer(server);
@@ -65,20 +129,20 @@
           endpoint: 'local/credentials',
           detail: 'credential-cleanup-failed',
         });
-        throw new Error(messages.cleanupFailed, { cause: cleanupError });
+        throw new OnboardingMessageError(messages.cleanupFailed, { cause: cleanupError });
       }
       recordDiagnostic({
         category: 'startup',
         endpoint: 'local/database',
         detail: 'server-save-failed',
       });
-      throw new Error(messages.saveFailed, { cause: storageError });
+      throw new OnboardingMessageError(messages.saveFailed, { cause: storageError });
     }
   }
 
   async function connect(event: SubmitEvent): Promise<void> {
     event.preventDefault();
-    error = '';
+    errorCause = null;
     invalidField = null;
     busy = true;
     const changingServerAddress = Boolean(savedServer && changeServerAddress);
@@ -97,7 +161,7 @@
           endpoint: 'local/setup',
           detail: 'insecure-http-blocked',
         });
-        throw new Error(t('onboarding.error.acceptHttp'));
+        throw new OnboardingMessageError('onboarding.error.acceptHttp');
       }
       const key = apiKey.trim();
       if (!key) {
@@ -107,7 +171,7 @@
           endpoint: 'local/setup',
           detail: 'missing-auth-key',
         });
-        throw new Error(t('onboarding.error.missingAuthKey'));
+        throw new OnboardingMessageError('onboarding.error.missingAuthKey');
       }
 
       const result = await new KavitaClient(normalized.baseUrl, key).testConnection();
@@ -117,7 +181,7 @@
           endpoint: '/api/Library/libraries',
           detail: 'no-book-libraries',
         });
-        throw new Error(t('onboarding.error.noBookLibraries'));
+        throw new OnboardingMessageError('onboarding.error.noBookLibraries');
       }
 
       if (savedServer) {
@@ -132,8 +196,8 @@
             lastConnectedAt: new Date().toISOString(),
           };
           await saveConnection(connectedServer, key, {
-            saveFailed: t('onboarding.error.reconnectSaveFailed'),
-            cleanupFailed: t('onboarding.error.reconnectCleanupFailed'),
+            saveFailed: 'onboarding.error.reconnectSaveFailed',
+            cleanupFailed: 'onboarding.error.reconnectCleanupFailed',
           });
           await removeApiKey(savedServer.credentialRef).catch(() => {});
         } else {
@@ -145,7 +209,7 @@
               endpoint: 'local/credentials',
               detail: 'credential-save-failed',
             });
-            throw credentialError;
+            throw new CredentialSaveError(credentialError);
           }
         }
         onConnected(connectedServer, key);
@@ -164,8 +228,8 @@
       };
 
       await saveConnection(server, key, {
-        saveFailed: t('onboarding.error.setupSaveFailed'),
-        cleanupFailed: t('onboarding.error.setupCleanupFailed'),
+        saveFailed: 'onboarding.error.setupSaveFailed',
+        cleanupFailed: 'onboarding.error.setupCleanupFailed',
       });
       apiKey = '';
       onConnected(server, key);
@@ -194,15 +258,7 @@
         }
       }
       if (cause instanceof KavitaError && cause.kind === 'authentication') invalidField = 'key';
-      if (
-        cause instanceof KavitaError ||
-        cause instanceof ServerUrlError ||
-        cause instanceof Error
-      ) {
-        error = cause.message;
-      } else {
-        error = t('onboarding.error.setupFailed');
-      }
+      errorCause = cause;
     } finally {
       unsubscribe();
       busy = false;
@@ -214,7 +270,25 @@
   class="mx-auto flex min-h-full max-w-5xl flex-col px-6 pb-10 pt-[max(3rem,env(safe-area-inset-top))] sm:px-8 lg:grid lg:min-h-full lg:grid-cols-2 lg:items-center lg:gap-16 lg:py-16 xl:gap-24"
 >
   <header class="flex flex-col lg:pr-4" in:fly={{ y: 12, duration: 280 }}>
-    <TurnleafLogo size={80} />
+    <div class="flex flex-wrap items-start justify-between gap-4">
+      <TurnleafLogo size={80} />
+      <label class="label max-w-full sm:w-52" for="onboarding-language">
+        <span class="text-xs uppercase tracking-wider text-surface-700-300">
+          {t('settings.languageTitle')}
+        </span>
+        <select
+          id="onboarding-language"
+          class="select preset-tonal-surface mt-1"
+          value={getLocalePreference()}
+          onchange={(event) => void updateLocale(event)}
+        >
+          <option value="system">{t('settings.languageSystemDefault')}</option>
+          {#each SUPPORTED_LOCALES as option (option.code)}
+            <option value={option.code}>{option.nativeName}</option>
+          {/each}
+        </select>
+      </label>
+    </div>
     <h1
       class="mt-6 font-serif text-4xl leading-[1.05] tracking-tight text-surface-950-50 sm:text-5xl lg:mt-10 lg:text-6xl"
     >
@@ -280,13 +354,13 @@
 
       {#if savedServer && !editAddress}
         <button
-          class="btn btn-sm preset-tonal-surface h-11 self-start"
+          class="btn btn-sm preset-tonal-surface h-auto min-h-11 self-start whitespace-normal py-2 text-left"
           type="button"
           disabled={busy}
           onclick={() => {
             changeServerAddress = !changeServerAddress;
             serverUrl = changeServerAddress ? savedServer.baseUrl : '';
-            error = '';
+            errorCause = null;
             invalidField = null;
           }}
         >
@@ -317,7 +391,7 @@
             required
           />
           <button
-            class="btn preset-tonal-surface"
+            class="btn preset-tonal-surface h-auto min-h-11 shrink-0 whitespace-normal py-2"
             type="button"
             onclick={() => (showKey = !showKey)}
           >
@@ -335,7 +409,14 @@
             {t('onboarding.libraryNameLabel')}
             <span class="text-surface-600-400">{t('onboarding.optional')}</span>
           </span>
-          <input class="input" autocomplete="off" bind:value={displayName} />
+          <input
+            class="input"
+            autocomplete="off"
+            value={displayName}
+            oninput={(event) => {
+              customDisplayName = event.currentTarget.value;
+            }}
+          />
         </label>
       {/if}
 
@@ -353,9 +434,13 @@
         <DiagnosticsPanel compact kavitaVersion={savedServer?.kavitaVersion} />
       {/if}
 
-      <button class="btn btn-lg preset-filled-primary-700-300 w-full" type="submit" disabled={busy}>
+      <button
+        class="btn btn-lg preset-filled-primary-700-300 h-auto min-h-12 w-full whitespace-normal py-2.5 text-center"
+        type="submit"
+        disabled={busy}
+      >
         {#if busy}
-          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 animate-spin">
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 shrink-0 animate-spin">
             <path
               fill="currentColor"
               d="M12 4V2a10 10 0 0 0-7.07 17.07l1.42-1.42A8 8 0 1 1 12 4Z"
@@ -366,14 +451,14 @@
           <span>
             {savedServer ? t('onboarding.reconnectButton') : t('onboarding.connectButton')}
           </span>
-          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 shrink-0">
             <path fill="currentColor" d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z" />
           </svg>
         {/if}
       </button>
       {#if onCancel}
         <button
-          class="btn preset-tonal-surface w-full"
+          class="btn preset-tonal-surface h-auto min-h-11 w-full whitespace-normal py-2 text-center"
           type="button"
           onclick={onCancel}
           disabled={busy}

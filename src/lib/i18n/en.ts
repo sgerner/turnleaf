@@ -80,6 +80,15 @@ export const en = {
   'onboarding.error.setupCleanupFailed':
     'The connection worked, but local setup could not be saved and the auth key could not be cleaned up. Retry setup or remove the server from settings.',
   'onboarding.error.setupFailed': 'Turnleaf could not complete setup.',
+  'onboarding.error.invalidServerUrl': 'Enter a valid HTTP or HTTPS Kavita server URL.',
+  'onboarding.error.credentialSaveFailed':
+    'Turnleaf could not save the Kavita auth key in secure storage.',
+  'kavita.error.authRejected': 'Kavita rejected this auth key.',
+  'kavita.error.network':
+    'Could not reach the Kavita server. Check the address and your network connection.',
+  'kavita.error.serverStatus': 'Kavita returned HTTP {status}.',
+  'kavita.error.server': 'Kavita returned a server error.',
+  'kavita.error.invalidResponse': 'Kavita returned an unexpected response.',
 
   // Diagnostics panel
   'diagnostics.title': 'Diagnostics',
@@ -167,11 +176,12 @@ export const en = {
   'library.cleaningUp': 'Cleaning up…',
   'library.retryCleanup': 'Retry cleanup',
   'library.retryDownload': 'Retry download',
-  'library.syncFailedOne': '{count} reading progress update failed and remain queued.',
+  'library.syncFailedOne': '{count} reading progress update failed and remains queued.',
   'library.syncFailedOther': '{count} reading progress updates failed and remain queued.',
   'library.syncPendingOne': '{count} reading progress update waiting to sync.',
   'library.syncPendingOther': '{count} reading progress updates waiting to sync.',
   'library.lastError': 'Last error: {error}',
+  'library.syncErrorHint': 'Check your Kavita connection or open Settings to copy diagnostics.',
   'library.retrying': 'Retrying...',
   'library.retrySync': 'Retry sync',
 
@@ -193,7 +203,12 @@ export const en = {
     'Kavita returned some incomplete details. Available books were updated and previously saved entries were kept. Open Settings to copy diagnostics if books are missing.',
   'library.msg.refreshAuthRejected':
     'Kavita rejected the saved auth key. Update it in Settings. {savedBooks}',
-  'library.msg.refreshInvalidResponse': '{message} Open Settings to copy diagnostics. {savedBooks}',
+  'library.msg.refreshInvalidUrl':
+    'The saved Kavita server URL is invalid. Update it in Settings. {savedBooks}',
+  'library.msg.refreshNetworkFailed': 'Could not reach the Kavita server. {savedBooks}',
+  'library.msg.refreshHttpStatus': 'Kavita returned HTTP {status} while refreshing. {savedBooks}',
+  'library.msg.refreshInvalidResponse':
+    'Kavita returned an unexpected catalog response. Open Settings to copy diagnostics. {savedBooks}',
   'library.msg.refreshFailed': 'The Kavita library could not be refreshed. {savedBooks}',
   'library.msg.downloadBusy':
     'A book is already downloading or being cleaned up. Try again when it finishes.',
@@ -202,9 +217,13 @@ export const en = {
     'Kavita rejected authentication for this download. Check your API key.',
   'library.msg.downloadDenied':
     'Kavita denied the download. Check your account’s download permissions.',
+  'library.msg.downloadInvalidUrl': 'The Kavita download URL is invalid.',
   'library.msg.downloadHttpStatus': 'Kavita returned HTTP {status} during the download.',
   'library.msg.downloadConnectionFailed':
     'Turnleaf could not connect to Kavita to download this book.',
+  'library.msg.downloadInvalidResponse':
+    'Kavita returned an unexpected response during the download.',
+  'library.msg.downloadValidationFailed': 'The downloaded file is not a valid EPUB archive.',
   'library.msg.downloadTransferFailed': 'The file transfer failed.',
   'library.msg.downloadSaveFailed': 'Turnleaf could not save the book on this device.',
   'library.msg.downloadCleanupFailed':
@@ -314,6 +333,8 @@ export const en = {
   'settings.error.enterNewKey': 'Enter a new Kavita auth key.',
   'settings.error.noBookLibraries':
     'This account has no book or light novel libraries. Only EPUB books are supported.',
+  'settings.error.credentialSaveFailed':
+    'The new key worked, but Turnleaf could not save it in secure storage.',
   'settings.error.updateApiKeyFailed': 'Turnleaf could not update the API key.',
   'settings.deleteServer': 'Delete server',
   'settings.storageTitle': 'Storage and maintenance',
@@ -322,6 +343,7 @@ export const en = {
   'settings.clearCoverCache': 'Clear cover cache',
   'settings.removeAllDownloads': 'Remove all downloaded books',
   'settings.downloadedStorage': 'Downloaded storage',
+  'settings.megabytes': '{value} MB',
   'settings.deleteServerConfirmTitle': 'Delete this server?',
   'settings.deleteServerConfirmBody':
     'This removes the server connection, downloaded books, cached covers, and local progress from this device.',
@@ -329,6 +351,8 @@ export const en = {
   'settings.deleteNow': 'Delete now',
   'settings.error.deleteServerPartial':
     'The auth key was removed, but the local server configuration could not be cleared. Retry Delete server to finish cleanup.',
+  'settings.error.deleteServerCredentialFailed':
+    'Could not remove the saved Kavita auth key from secure storage. The connection was left in place; retry Delete server.',
   'settings.error.deleteServerDetail':
     'Could not remove the server safely: {detail} The connection was left in place; retry Delete server.',
   'settings.error.deleteServerGeneric':
@@ -336,6 +360,7 @@ export const en = {
 
   // Reader shell, toolbar & navigation
   'reader.openingBook': 'Opening book...',
+  'reader.sectionFallback': 'Section {index}',
   'reader.documentTitlePage': 'page {page}',
   'reader.selectedTextAriaLabel': 'Selected text',
   'reader.highlight': 'Highlight',
@@ -433,6 +458,7 @@ export const en = {
     'You can save up to {max} bookmarks per book. Delete a bookmark to add another.',
   'reader.bookmarks.recentTitle': 'Recent locations',
   'reader.bookmarks.recentEmpty': 'Recent page turns will appear here.',
+  'reader.bookmarks.currentPage': 'current page',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Highlights and notes',
@@ -461,6 +487,7 @@ export const en = {
   'reader.annotations.markdownCopied': 'Markdown copied.',
   'reader.annotations.savedToDocuments': 'Saved to Documents as {filename}.',
   'reader.annotations.copyFallback': 'Copy the Markdown from the field below.',
+  'reader.annotations.markdownHeading': 'Notes for {title}',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Move to Kavita’s latest position?',

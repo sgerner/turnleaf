@@ -100,4 +100,26 @@ describe('reader bookmarks and history', () => {
     expect(parseBookmarks('{"bad":true}')).toEqual([]);
     expect(parseBookmarks(JSON.stringify([{ ...location, id: 'x' }]))).toEqual([]);
   });
+
+  it('uses optional localized currentPageLabel when href has no chapter filename', () => {
+    const emptyHref = { cfi: 'epubcfi(/6/2!/4/8)', href: '', percentage: 0.25 };
+    const defaultAdded = toggleBookmark([], emptyHref, '2026-01-01T00:00:00.000Z');
+    expect(defaultAdded[0]?.label).toBe('25% · current page');
+
+    const localizedAdded = toggleBookmark(
+      [],
+      emptyHref,
+      '2026-01-01T00:00:00.000Z',
+      'aktuelle Seite',
+    );
+    expect(localizedAdded[0]?.label).toBe('25% · aktuelle Seite');
+
+    const recorded = recordLocation(
+      [],
+      { cfi: 'epubcfi(/6/2!/4/10)', href: '#top', percentage: 0.5 },
+      '2026-01-01T00:00:00.000Z',
+      'page actuelle',
+    );
+    expect(recorded[0]?.label).toBe('50% · page actuelle');
+  });
 });
