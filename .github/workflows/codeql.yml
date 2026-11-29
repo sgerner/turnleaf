@@ -3,12 +3,15 @@ name: CodeQL
 on:
   push:
     branches:
-      - main
       - master
   pull_request:
     branches:
-      - main
       - master
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - edited
   schedule:
     - cron: 17 3 * * 1
   workflow_dispatch:
@@ -19,11 +22,14 @@ permissions:
   security-events: write
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base.ref.from) && github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base.ref.from) }}
 
 jobs:
   analyze:
+    if: >-
+      github.event_name != 'pull_request' ||
+      !(github.event.action == 'edited' && !github.event.changes.base.ref.from)
     runs-on: ${{ matrix.language == 'swift' && 'macos-latest' || 'ubuntu-latest' }}
     timeout-minutes: 45
 

@@ -11,8 +11,11 @@ import {
   verifyBuiltSimulatorApp,
 } from './ios-simulator-build.mjs';
 import {
+  IOS_CAP_SYNC_TIMEOUT_MS,
+  IOS_WEB_BUILD_TIMEOUT_MS,
   canReuseWebBuild,
   readIosManifestState,
+  syncIosProject,
   syncMarketingVersion,
   validateIosManifests,
 } from './ios-sync.mjs';
@@ -134,6 +137,37 @@ describe('iOS sync and manifest validation', () => {
   it('validates the checked-in repository iOS manifests', () => {
     const validation = validateIosManifests(readIosManifestState());
     expect(validation).toEqual({ ok: true, errors: [] });
+  });
+
+  it('bounds web build and Capacitor iOS sync child commands with timeoutMs', async () => {
+    const runSpy = vi.fn().mockResolvedValue(undefined);
+    await syncIosProject({ check: true, env: {}, run: runSpy });
+
+    expect(runSpy).toHaveBeenCalledTimes(2);
+    expect(runSpy.mock.calls[0][1]).toEqual(['run', 'build']);
+    expect(runSpy.mock.calls[0][2]).toMatchObject({
+      label: 'npm run build',
+      timeoutMs: IOS_WEB_BUILD_TIMEOUT_MS,
+    });
+    expect(runSpy.mock.calls[1][1]).toEqual(['exec', '--', 'cap', 'sync', 'ios']);
+    expect(runSpy.mock.calls[1][2]).toMatchObject({
+      label: 'cap sync ios',
+      timeoutMs: IOS_CAP_SYNC_TIMEOUT_MS,
+    });
+
+    const reuseRunSpy = vi.fn().mockResolvedValue(undefined);
+    await syncIosProject({
+      check: true,
+      env: { TURNLEAF_REUSE_WEB_BUILD: 'true' },
+      run: reuseRunSpy,
+    });
+
+    expect(reuseRunSpy).toHaveBeenCalledTimes(1);
+    expect(reuseRunSpy.mock.calls[0][1]).toEqual(['exec', '--', 'cap', 'sync', 'ios']);
+    expect(reuseRunSpy.mock.calls[0][2]).toMatchObject({
+      label: 'cap sync ios',
+      timeoutMs: IOS_CAP_SYNC_TIMEOUT_MS,
+    });
   });
 });
 

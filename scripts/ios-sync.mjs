@@ -186,11 +186,17 @@ export function verifyGitCleanIos({ cwd = projectRoot, execFileSyncImpl = execFi
   );
 }
 
+export const IOS_WEB_BUILD_TIMEOUT_MS = 300_000;
+export const IOS_CAP_SYNC_TIMEOUT_MS = 180_000;
+
 export async function syncIosProject({
   check = false,
   manifestsOnly = false,
   env = process.env,
   rootDir = projectRoot,
+  run = runCommand,
+  webBuildTimeoutMs = IOS_WEB_BUILD_TIMEOUT_MS,
+  capSyncTimeoutMs = IOS_CAP_SYNC_TIMEOUT_MS,
 } = {}) {
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 
@@ -205,9 +211,19 @@ export async function syncIosProject({
 
   if (!manifestsOnly) {
     if (!canReuseWebBuild(env)) {
-      await runCommand(npm, ['run', 'build'], { cwd: rootDir, env });
+      await run(npm, ['run', 'build'], {
+        cwd: rootDir,
+        env,
+        label: 'npm run build',
+        timeoutMs: webBuildTimeoutMs,
+      });
     }
-    await runCommand(npm, ['exec', '--', 'cap', 'sync', 'ios'], { cwd: rootDir, env });
+    await run(npm, ['exec', '--', 'cap', 'sync', 'ios'], {
+      cwd: rootDir,
+      env,
+      label: 'cap sync ios',
+      timeoutMs: capSyncTimeoutMs,
+    });
   }
 
   if (!check) {

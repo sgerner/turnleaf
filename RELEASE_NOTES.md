@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- ci: add retarget-aware master CodeQL triggers and execution guards
 - chore(release): v0.4.0
 
 ## 0.4.0

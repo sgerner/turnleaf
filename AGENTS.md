@@ -6,9 +6,9 @@
 - Keep the `## Unreleased` section current.
 - A local git hook amends each commit with a `RELEASE_NOTES.md` update from the commit subject when hooks are installed.
 - Use `npm run release:notes` to extract the release body for GitHub releases.
-- For Android Java or CodeQL build changes, run `npm run build`, `npx cap sync android`, and `(cd android && ./gradlew :app:compileDebugJavaWithJavac --no-daemon)` locally.
+- For Android Java or CodeQL build changes, run `npm run build`, `npx cap sync android`, and `(cd android && ./gradlew :app:compileDebugJavaWithJavac --no-daemon)` locally; `CodeQL` triggers on `master` pushes, `master` pull requests (including `edited` events when `github.event.changes.base.ref.from` is set after retargeting to `master`), weekly schedule, and `workflow_dispatch`.
 - Use `npm run android:verify-release` to verify a signed release APK's signature and SHA-256 digest locally.
-- Pin external GitHub Actions in `.github/workflows/` to full 40-character lowercase commit SHAs with `# vX.Y.Z` version comments; run `npm run workflow:check` (included in `npm run verify`) to verify workflow pins and quality gates locally.
+- Pin external GitHub Actions in `.github/workflows/` to full 40-character lowercase commit SHAs with `# vX.Y.Z` version comments, set explicit workflow `concurrency` and job `timeout-minutes` guards, and pass `timeoutMs` to non-interactive `scripts/run-command.mjs` callers (leaving interactive IDE launches in `scripts/capacitor-open.mjs` unbounded); run `npm run workflow:check` and `npx vitest run scripts/run-command.test.mjs` (both included in `npm run verify`) to verify workflow and timeout guards locally.
 - `scripts/github-release.mjs` handles paginated GitHub release preflight deduplication (`preflight`) and staged draft verification/promotion (`publish`), with unit coverage included in `npm run verify` (`scripts/github-release.test.mjs`).
 - Run `npm run ios:sync` after Capacitor, dependency, or version changes to update `ios/App/CapApp-SPM/Package.swift` and `MARKETING_VERSION`, and run `npm run ios:check` to verify zero iOS manifest or git drift.
 - On macOS with Xcode installed, run `npm run ios:simulator` to compile the unsigned iPhone Simulator `App.app` bundle and verify `PrivacyInfo.xcprivacy` and `CFBundleShortVersionString`.

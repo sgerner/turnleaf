@@ -17,6 +17,7 @@ permissions:
 jobs:
   web-and-android-checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
       - name: Check out source
