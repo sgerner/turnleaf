@@ -14,7 +14,7 @@
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true,
     "isolatedModules": true,
-    "types": ["vitest/globals"]
+    "types": []
   },
   "include": ["src/**/*.ts", "src/**/*.svelte"]
 }
