@@ -4,6 +4,7 @@
 
 - Preload reader in parallel, trim bundles, and enable Android R8
 - fix: serialize native SQLite resets and guard clear/reset interleaving
+- refactor: consolidate reader preference and bookmark helpers
 - chore(release): v0.4.0
 
 ## 0.4.0

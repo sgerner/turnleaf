@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createTestBook, testServer } from './fixtures/test-records';
 
 const native = vi.hoisted(() => ({
   databasePath: '',
@@ -112,35 +113,8 @@ vi.mock('@capacitor-community/sqlite', () => {
   };
 });
 
-const server = {
-  id: 'server',
-  displayName: 'Test server',
-  baseUrl: 'https://books.example.com',
-  credentialRef: 'credential',
-  kavitaVersion: null,
-  lastConnectedAt: '2026-01-01T00:00:00.000Z',
-};
-
-const book = {
-  id: 'server:1:10',
-  serverId: server.id,
-  libraryId: 1,
-  seriesId: 1,
-  volumeId: 10,
-  chapterId: 10,
-  title: 'Book',
-  author: null,
-  series: null,
-  descriptionHtml: null,
-  format: 'epub',
-  pages: 100,
-  pagesRead: 0,
-  createdAt: '2026-01-01T00:00:00.000Z',
-  lastReadAt: null,
-  downloadPath: null,
-  downloadStatus: 'none',
-  fileSize: null,
-};
+const server = testServer;
+const book = createTestBook();
 
 async function importDatabase() {
   vi.resetModules();
