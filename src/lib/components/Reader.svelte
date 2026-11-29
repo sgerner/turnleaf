@@ -1398,30 +1398,29 @@
 
   function handleKeyboardNavigation(event: KeyboardEvent): void {
     if (destroyed || event.defaultPrevented || event.isComposing) return;
-    if (hasOpenReaderPanel()) {
-      if (
-        event.key === 'Escape' &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        !event.altKey &&
-        !event.shiftKey
-      ) {
-        event.preventDefault();
-        if (error) {
-          handleErrorDialogClose();
-          return;
-        }
-        if (pendingSyncLocation) {
-          closeSyncConfirmation();
-          return;
-        }
-        if (settingsVisible) closeSettings();
-        else if (tocVisible) closeToc();
-        else if (bookmarksVisible) closeBookmarks();
-        else if (annotationsVisible) closeAnnotations();
-        else if (searchVisible) closeSearch();
-        showControls();
+    if (
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key === 'Escape' &&
+      hasOpenReaderPanel()
+    ) {
+      event.preventDefault();
+      if (error) {
+        handleErrorDialogClose();
+        return;
       }
+      if (pendingSyncLocation) {
+        closeSyncConfirmation();
+        return;
+      }
+      if (settingsVisible) closeSettings();
+      else if (tocVisible) closeToc();
+      else if (bookmarksVisible) closeBookmarks();
+      else if (annotationsVisible) closeAnnotations();
+      else if (searchVisible) closeSearch();
+      showControls();
       return;
     }
     if (
@@ -1438,7 +1437,7 @@
       return;
     }
     const action = resolveReaderKeyboardAction(event, {
-      hasOpenPanel: false,
+      hasOpenPanel: hasOpenReaderPanel(),
       hasSelection: selectedText !== null,
     });
     if (!action) return;
