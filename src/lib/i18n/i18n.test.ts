@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it } from 'vitest';
-import { en, type MessageKey } from './en';
+import { de } from './de';
+import { en, type MessageKey, type PartialMessages } from './en';
+import { es } from './es';
+import { fr } from './fr';
+import { hi } from './hi';
+import { ja } from './ja';
+import { pt } from './pt';
 import { zhHans } from './zh-Hans';
 import {
   formatMessage,
@@ -24,18 +30,24 @@ afterEach(() => {
 });
 
 describe('i18n locale resolution and fallback', () => {
-  it('resolves Simplified Chinese tags to zh-Hans and falls back to en otherwise', () => {
+  it('resolves supported language tags and falls back to en otherwise', () => {
     expect(resolveSystemLocale(['zh-CN'])).toBe('zh-Hans');
     expect(resolveSystemLocale(['zh_CN'])).toBe('zh-Hans');
     expect(resolveSystemLocale(['zh-Hans'])).toBe('zh-Hans');
     expect(resolveSystemLocale(['zh-Hans-CN'])).toBe('zh-Hans');
     expect(resolveSystemLocale(['zh-SG'])).toBe('zh-Hans');
     expect(resolveSystemLocale(['zh'])).toBe('zh-Hans');
+    expect(resolveSystemLocale(['es-MX'])).toBe('es');
+    expect(resolveSystemLocale(['fr-CA'])).toBe('fr');
+    expect(resolveSystemLocale(['hi-IN'])).toBe('hi');
+    expect(resolveSystemLocale(['pt-BR'])).toBe('pt');
+    expect(resolveSystemLocale(['de-DE'])).toBe('de');
+    expect(resolveSystemLocale(['ja-JP'])).toBe('ja');
     expect(resolveSystemLocale(['en-US', 'zh-CN'])).toBe('en');
-    expect(resolveSystemLocale(['fr-FR', 'zh-CN'])).toBe('zh-Hans');
+    expect(resolveSystemLocale(['ko-KR', 'zh-CN'])).toBe('zh-Hans');
     expect(resolveSystemLocale(['zh-TW'])).toBe('en');
     expect(resolveSystemLocale(['zh-Hant-HK'])).toBe('en');
-    expect(resolveSystemLocale(['ja-JP'])).toBe('en');
+    expect(resolveSystemLocale(['ko-KR'])).toBe('en');
     expect(resolveSystemLocale([])).toBe('en');
   });
 
@@ -46,7 +58,13 @@ describe('i18n locale resolution and fallback', () => {
     expect(normalizeLocalePreference('system')).toBe('system');
     expect(normalizeLocalePreference('en')).toBe('en');
     expect(normalizeLocalePreference('zh-Hans')).toBe('zh-Hans');
-    expect(normalizeLocalePreference('fr')).toBe('system');
+    expect(normalizeLocalePreference('es')).toBe('es');
+    expect(normalizeLocalePreference('fr')).toBe('fr');
+    expect(normalizeLocalePreference('hi')).toBe('hi');
+    expect(normalizeLocalePreference('pt')).toBe('pt');
+    expect(normalizeLocalePreference('de')).toBe('de');
+    expect(normalizeLocalePreference('ja')).toBe('ja');
+    expect(normalizeLocalePreference('ko')).toBe('system');
   });
 
   it('interpolates named parameters and leaves missing parameters intact', () => {
@@ -83,18 +101,30 @@ describe('i18n locale resolution and fallback', () => {
     expect(t('settings.title')).toBe('Settings');
   });
 
-  it('translates all English keys in zh-Hans with matching placeholders', () => {
+  it('translates all English keys in every bundled locale with matching placeholders', () => {
     const englishKeys = Object.keys(en) as MessageKey[];
-    const zhKeys = Object.keys(zhHans) as MessageKey[];
+    const bundles: Array<[string, PartialMessages]> = [
+      ['zh-Hans', zhHans],
+      ['es', es],
+      ['fr', fr],
+      ['hi', hi],
+      ['pt', pt],
+      ['de', de],
+      ['ja', ja],
+    ];
 
-    expect(zhKeys.sort()).toEqual([...englishKeys].sort());
+    for (const [locale, messages] of bundles) {
+      const localeKeys = Object.keys(messages) as MessageKey[];
+      expect(localeKeys.sort(), `key set mismatch for ${locale}`).toEqual([...englishKeys].sort());
 
-    for (const key of englishKeys) {
-      const zhValue = zhHans[key];
-      expect(zhValue, `missing zh-Hans translation for ${key}`).toBeTruthy();
-      expect(extractPlaceholders(zhValue!), `placeholder mismatch for ${key}`).toEqual(
-        extractPlaceholders(en[key]),
-      );
+      for (const key of englishKeys) {
+        const translated = messages[key];
+        expect(translated, `missing ${locale} translation for ${key}`).toBeTruthy();
+        expect(
+          extractPlaceholders(translated!),
+          `placeholder mismatch for ${locale}:${key}`,
+        ).toEqual(extractPlaceholders(en[key]));
+      }
     }
   });
 });
