@@ -1032,11 +1032,14 @@ export class ReaderSession {
     rendition.themes.select('turnleaf');
     if (!layoutChanged) return;
     this.layoutGeneration += 1;
-    this.syncVisibleColumnLinks();
     const cfi = this.current?.start.cfi ?? rendition.location?.start.cfi ?? null;
-    if (!cfi) return;
+    if (!cfi) {
+      this.syncVisibleColumnLinks();
+      return;
+    }
     if (this.userNavigationPending) {
       this.reflowPending = true;
+      this.syncVisibleColumnLinks();
       return;
     }
     this.preserveCfi(cfi, this.locationGeneration);
@@ -1248,6 +1251,11 @@ export class ReaderSession {
     (view.contents as unknown as ExpandableContents).resizeCheck?.();
     view.expand?.();
     view.pane?.render?.();
+    const state = this.contentLinkStates.get(view.contents);
+    if (state) {
+      state.hasSynced = false;
+      state.indexedLayoutGeneration = -1;
+    }
   }
 
   private expandActiveViews(rendition: Rendition): void {
@@ -2021,6 +2029,7 @@ export class ReaderSession {
       return;
     }
     this.expandActiveViews(rendition);
+    this.syncVisibleColumnLinks();
     void this.runDisplayOperation(() => rendition.display(cfi)).catch(() => {
       // The current passage may disappear while a reflow is being applied.
     });

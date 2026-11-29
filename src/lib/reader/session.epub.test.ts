@@ -1539,9 +1539,61 @@ describe('ReaderSession', () => {
       expect(page1Link.getAttribute('tabindex')).toBeNull();
       expect(page2Link.getAttribute('tabindex')).toBe('-1');
 
+      const activeView = {
+        contents,
+        displayed: true,
+        expand: () => {
+          // Reflows page2Link onto column 0 while total frameWidth stays 780px (2 columns).
+          expanded = false;
+        },
+      };
+      (
+        renditionWithManager as typeof renditionWithManager & {
+          views?: () => (typeof activeView)[];
+        }
+      ).views = () => [activeView];
+
+      const relocated = getRenditionListener('relocated');
+      relocated(location('page-1-cfi'));
+
+      getClientRectsCalls = 0;
+      session.applyAppearance({ ...defaultAppearance, fontSize: 22 });
+      await Promise.resolve();
+
+      // Measured once after expandActiveViews (not wasted before expansion) even with unchanged frameWidth.
+      expect(getClientRectsCalls).toBe(2);
+      expect(page1Link.getAttribute('tabindex')).toBeNull();
+      expect(page2Link.getAttribute('tabindex')).toBeNull();
+
+      // Deferred reflowPending during in-flight navigation also re-indexes after expandActiveViews.
+      let resolveNext!: () => void;
+      mockRendition.next.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveNext = resolve;
+          }),
+      );
+      const nextPromise = session.next();
+      session.applyAppearance({ ...defaultAppearance, fontSize: 26 });
+
+      activeView.expand = () => {
+        // Reflows page2Link back onto column 1 while frameWidth remains 780px.
+        expanded = true;
+      };
+      getClientRectsCalls = 0;
+      resolveNext();
+      await nextPromise;
+      relocated(location('page-2-cfi'));
+      await Promise.resolve();
+
+      expect(getClientRectsCalls).toBe(2);
+      expect(page1Link.getAttribute('tabindex')).toBeNull();
+      expect(page2Link.getAttribute('tabindex')).toBe('-1');
+
       session.destroy();
     } finally {
       delete renditionWithManager.manager;
+      delete (renditionWithManager as { views?: unknown }).views;
     }
   });
 });
