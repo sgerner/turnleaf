@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- refactor: prune dead code in Android SDK preflight
 - chore(release): v0.4.0
 
 ## 0.4.0
