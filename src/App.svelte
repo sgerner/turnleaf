@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Capacitor } from '@capacitor/core';
-  import { onMount, untrack } from 'svelte';
+  import { Network } from '@capacitor/network';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
   import Onboarding from './lib/components/Onboarding.svelte';
   import Library from './lib/components/Library.svelte';
@@ -12,6 +13,7 @@
     getPreferences,
     getServer,
     resetLocalDatabase,
+    setPreference,
     type ServerConfig,
   } from './lib/database/database';
   import {
@@ -37,6 +39,7 @@
 
   const themePreferenceKey = 'uiTheme';
   const modePreferenceKey = 'uiMode';
+  const dismissedReleasePreferenceKey = 'dismissedReleaseVersion';
 
   let {
     initialTheme,
@@ -72,7 +75,10 @@
   let uiMode = $state<UiMode>(untrack(() => initialMode ?? bootAppearance.mode));
   let readerOpen = $state(false);
   let releaseBanner = $state<ReleaseBanner | null>(null);
+  let releaseBannerManual = $state(false);
+  let dismissedReleaseVersion = $state<string | null>(null);
   let stageOverlayActive = $state(false);
+  let releaseCheckSequence = 0;
 
   async function loadLocalData(): Promise<void> {
     booting = true;
@@ -80,12 +86,21 @@
     server = null;
     apiKey = null;
     readerOpen = false;
-    void checkForRelease();
     try {
       const [saved, preferences] = await Promise.all([
         getServer(),
-        getPreferences([themePreferenceKey, modePreferenceKey, LOCALE_PREFERENCE_KEY]),
+        getPreferences([
+          themePreferenceKey,
+          modePreferenceKey,
+          LOCALE_PREFERENCE_KEY,
+          dismissedReleasePreferenceKey,
+        ]),
       ]);
+      dismissedReleaseVersion = preferences.get(dismissedReleasePreferenceKey) ?? null;
+      if (releaseBanner && isDismissedRelease(releaseBanner.version, dismissedReleaseVersion)) {
+        releaseBanner = null;
+      }
+      void checkForRelease();
       initLocale(preferences.get(LOCALE_PREFERENCE_KEY));
       const savedTheme = preferences.get(themePreferenceKey);
       const savedMode = preferences.get(modePreferenceKey);
@@ -113,6 +128,8 @@
         }
       }
     } catch {
+      dismissedReleaseVersion = null;
+      void checkForRelease();
       recordDiagnostic({
         category: 'startup',
         endpoint: 'local/database',
@@ -127,6 +144,10 @@
   onMount(() => {
     void hydrateDiagnostics();
     void loadLocalData();
+  });
+
+  onDestroy(() => {
+    releaseCheckSequence += 1;
   });
 
   async function repairLocalData(): Promise<void> {
@@ -148,13 +169,74 @@
     }
   }
 
-  async function checkForRelease(): Promise<void> {
-    const latest = await fetchLatestGithubRelease(__APP_VERSION__);
-    if (latest) releaseBanner = latest;
+  async function canCheckForAndroidRelease(): Promise<boolean> {
+    if (Capacitor.getPlatform() !== 'android') return false;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+    try {
+      const status = await Network.getStatus();
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+      return status?.connected === true;
+    } catch {
+      return false;
+    }
   }
 
   function displayVersion(version: string): string {
     return version.split('+', 1)[0] ?? version;
+  }
+
+  function normalizeReleaseIdentity(version: string): string {
+    return displayVersion(version.trim().replace(/^v/i, '')).trim();
+  }
+
+  function isDismissedRelease(version: string, dismissed: string | null): boolean {
+    if (!dismissed) return false;
+    const normalizedDismissed = normalizeReleaseIdentity(dismissed);
+    if (!normalizedDismissed) return false;
+    return normalizeReleaseIdentity(version) === normalizedDismissed;
+  }
+
+  async function checkForRelease(): Promise<void> {
+    const checkId = ++releaseCheckSequence;
+    if (!(await canCheckForAndroidRelease())) return;
+    if (checkId !== releaseCheckSequence) return;
+    const latest = await fetchLatestGithubRelease(__APP_VERSION__);
+    if (checkId !== releaseCheckSequence) return;
+    if (!(await canCheckForAndroidRelease())) return;
+    if (checkId !== releaseCheckSequence) return;
+    if (!latest || isDismissedRelease(latest.version, dismissedReleaseVersion)) {
+      releaseBanner = null;
+      return;
+    }
+    releaseBannerManual = false;
+    releaseBanner = latest;
+  }
+
+  async function checkForReleaseManual(): Promise<ReleaseBanner | null> {
+    const checkId = ++releaseCheckSequence;
+    dismissedReleaseVersion = null;
+    if (!(await canCheckForAndroidRelease())) return null;
+    if (checkId !== releaseCheckSequence) return null;
+    const latest = await fetchLatestGithubRelease(__APP_VERSION__);
+    if (checkId !== releaseCheckSequence) return null;
+    if (!(await canCheckForAndroidRelease())) return null;
+    if (checkId !== releaseCheckSequence) return null;
+    releaseBannerManual = Boolean(latest);
+    releaseBanner = latest;
+    return latest;
+  }
+
+  async function dismissReleaseBanner(): Promise<void> {
+    const version = releaseBanner?.version;
+    if (!version) return;
+    releaseCheckSequence += 1;
+    dismissedReleaseVersion = version;
+    releaseBanner = null;
+    try {
+      await setPreference(dismissedReleasePreferenceKey, version);
+    } catch {
+      // Keep the banner dismissed in memory even if preference persistence fails.
+    }
   }
 
   $effect(() => {
@@ -190,7 +272,9 @@
                 ? ` · ${releaseBanner.title}`
                 : ''}
             </p>
-            <p class="text-sm text-surface-700-300">{t('app.updateFoundAtStartup')}</p>
+            <p class="text-sm text-surface-700-300">
+              {releaseBannerManual ? t('app.updateFoundManual') : t('app.updateFoundAtStartup')}
+            </p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             {#if releaseBanner.downloadUrl}
@@ -214,7 +298,7 @@
             <button
               class="btn btn-sm preset-tonal-error !text-sm"
               type="button"
-              onclick={() => (releaseBanner = null)}
+              onclick={() => void dismissReleaseBanner()}
             >
               {t('common.dismiss')}
             </button>
@@ -252,6 +336,7 @@
           apiKey = null;
         }}
         onOverlayActiveChange={(active) => (stageOverlayActive = active)}
+        onCheckForUpdates={checkForReleaseManual}
       />
     {:else if startupError}
       <div class="alert preset-tonal-error mx-auto mt-6 max-w-lg flex flex-col gap-3" role="alert">

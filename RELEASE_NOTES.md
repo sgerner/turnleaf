@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: gate Android release checks on connectivity and SemVer
 - chore(release): v0.4.0
 
 ## 0.4.0

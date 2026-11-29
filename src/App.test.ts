@@ -4,10 +4,14 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
+import type * as CapacitorCoreModule from '@capacitor/core';
 import type { BookRecord, ServerConfig } from './lib/database/database';
 import type * as ThemesModule from './lib/themes/themes';
 
 const {
+  platformState,
+  networkGetStatusMock,
+  networkAddListenerMock,
   fetchLatestGithubReleaseMock,
   getServerMock,
   getPreferencesMock,
@@ -27,6 +31,11 @@ const {
   openSessionMock,
   destroySessionMock,
 } = vi.hoisted(() => ({
+  platformState: { current: 'web' as 'android' | 'ios' | 'web' },
+  networkGetStatusMock: vi
+    .fn()
+    .mockResolvedValue({ connected: false, connectionType: 'none' as string }),
+  networkAddListenerMock: vi.fn().mockResolvedValue({ remove: async () => {} }),
   fetchLatestGithubReleaseMock: vi.fn(),
   getServerMock: vi.fn(),
   getPreferencesMock: vi.fn(),
@@ -46,6 +55,18 @@ const {
   openSessionMock: vi.fn(),
   destroySessionMock: vi.fn(),
 }));
+
+vi.mock('@capacitor/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof CapacitorCoreModule>();
+  return {
+    ...actual,
+    Capacitor: {
+      ...actual.Capacitor,
+      isNativePlatform: () => platformState.current !== 'web',
+      getPlatform: () => platformState.current,
+    },
+  };
+});
 
 vi.mock('./lib/github/releases', () => ({
   fetchLatestGithubRelease: fetchLatestGithubReleaseMock,
@@ -99,8 +120,8 @@ vi.mock('./lib/downloads/native-download', () => ({
 
 vi.mock('@capacitor/network', () => ({
   Network: {
-    getStatus: vi.fn().mockResolvedValue({ connected: false, connectionType: 'none' }),
-    addListener: vi.fn().mockResolvedValue({ remove: async () => {} }),
+    getStatus: networkGetStatusMock,
+    addListener: networkAddListenerMock,
   },
 }));
 
@@ -158,17 +179,37 @@ describe('App shell releaseBanner layout', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     ensureElementAnimate();
+    platformState.current = 'android';
+    networkGetStatusMock.mockReset();
+    networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
+    networkAddListenerMock.mockReset();
+    networkAddListenerMock.mockResolvedValue({ remove: async () => {} });
+    fetchLatestGithubReleaseMock.mockReset();
     fetchLatestGithubReleaseMock.mockResolvedValue({
-      version: '0.4.0',
+      version: '0.5.0',
       title: 'Accessibility Update',
-      releaseUrl: 'https://github.com/sgerner/turnleaf/releases/tag/v0.4.0',
-      downloadUrl: 'https://github.com/sgerner/turnleaf/releases/download/v0.4.0/turnleaf.apk',
+      releaseUrl: 'https://github.com/sgerner/turnleaf/releases/tag/v0.5.0',
+      downloadUrl: 'https://github.com/sgerner/turnleaf/releases/download/v0.5.0/turnleaf.apk',
     });
+    getServerMock.mockReset();
     getServerMock.mockResolvedValue(null);
+    getPreferencesMock.mockReset();
     getPreferencesMock.mockResolvedValue(new Map());
+    setPreferenceMock.mockReset();
+    setPreferenceMock.mockResolvedValue(undefined);
+    getBooksMock.mockReset();
+    getBooksMock.mockResolvedValue([]);
+    getSyncStatusMock.mockReset();
+    getSyncStatusMock.mockResolvedValue({ pendingCount: 0, failedCount: 0 });
+    cleanupInterruptedEpubDownloadsMock.mockReset();
+    cleanupInterruptedEpubDownloadsMock.mockResolvedValue(undefined);
+    resetLocalDatabaseMock.mockReset();
     resetLocalDatabaseMock.mockResolvedValue(undefined);
+    getApiKeyMock.mockReset();
     getApiKeyMock.mockResolvedValue(null);
+    removeApiKeyMock.mockReset();
     removeApiKeyMock.mockResolvedValue(undefined);
+    loadThemeMock.mockReset();
     loadThemeMock.mockResolvedValue(true);
 
     host = document.createElement('div');
@@ -183,7 +224,7 @@ describe('App shell releaseBanner layout', () => {
     host.remove();
   });
 
-  it('renders releaseBanner as a non-sticky sibling above .app-stage and allows dismissal', async () => {
+  it('renders releaseBanner as a non-sticky sibling above .app-stage on online Android and persists dismissedReleaseVersion', async () => {
     instance = mount(App, { target: host });
     await vi.waitFor(() => {
       expect(host.querySelector('.release-banner')).not.toBeNull();
@@ -212,7 +253,191 @@ describe('App shell releaseBanner layout', () => {
 
     await vi.waitFor(() => {
       expect(host.querySelector('.release-banner')).toBeNull();
+      expect(setPreferenceMock).toHaveBeenCalledWith('dismissedReleaseVersion', '0.5.0');
     });
+  });
+
+  it('never calls fetchLatestGithubRelease on offline Android or online web and iOS mounts', async () => {
+    // 1. Offline Android
+    platformState.current = 'android';
+    networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'none' });
+
+    instance = mount(App, { target: host });
+    await vi.waitFor(() => {
+      expect(host.querySelector('input[type="url"]')).not.toBeNull();
+    });
+    await tick();
+    expect(fetchLatestGithubReleaseMock).not.toHaveBeenCalled();
+    expect(host.querySelector('.release-banner')).toBeNull();
+    await unmount(instance);
+    instance = null;
+
+    // 2. Online Web
+    platformState.current = 'web';
+    networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
+    instance = mount(App, { target: host });
+    await vi.waitFor(() => {
+      expect(host.querySelector('input[type="url"]')).not.toBeNull();
+    });
+    await tick();
+    expect(fetchLatestGithubReleaseMock).not.toHaveBeenCalled();
+    expect(host.querySelector('.release-banner')).toBeNull();
+    expect(host.textContent).not.toContain('Download APK');
+    await unmount(instance);
+    instance = null;
+
+    // 3. Online iOS
+    platformState.current = 'ios';
+    networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
+    instance = mount(App, { target: host });
+    await vi.waitFor(() => {
+      expect(host.querySelector('input[type="url"]')).not.toBeNull();
+    });
+    await tick();
+    expect(fetchLatestGithubReleaseMock).not.toHaveBeenCalled();
+    expect(host.querySelector('.release-banner')).toBeNull();
+    expect(host.textContent).not.toContain('Download APK');
+  });
+
+  it('hides dismissed versions across restarts, marks .release-banner inert during overlays, and supports manual Check for updates in Android Settings', async () => {
+    getServerMock.mockResolvedValue(savedServer);
+    getApiKeyMock.mockResolvedValue('secret-api-key');
+    // Simulate offline Kavita or empty book list while online on Android so Library mounts cleanly
+    networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
+    getPreferencesMock.mockImplementation(async (keys: string[]) => {
+      const map = new Map<string, string>();
+      if (keys.includes('dismissedReleaseVersion')) {
+        map.set('dismissedReleaseVersion', '0.5.0');
+      }
+      return map;
+    });
+    fetchLatestGithubReleaseMock.mockResolvedValue({
+      version: '0.5.0+12',
+      title: null,
+      releaseUrl: 'https://github.com/sgerner/turnleaf/releases/tag/v0.5.0%2B12',
+      downloadUrl:
+        'https://github.com/sgerner/turnleaf/releases/download/v0.5.0%2B12/app-release.apk',
+    });
+
+    // Capture networkStatusChange listener before mounting so we can toggle offline live
+    let networkListener: ((status: { connected: boolean }) => void) | undefined;
+    networkAddListenerMock.mockImplementation(async (event: string, cb: typeof networkListener) => {
+      if (event === 'networkStatusChange') networkListener = cb;
+      return { remove: async () => {} };
+    });
+
+    instance = mount(App, { target: host });
+    await vi.waitFor(() => {
+      expect(host.querySelector('button[aria-label="Open settings"]')).not.toBeNull();
+    });
+    await vi.waitFor(() => {
+      expect(fetchLatestGithubReleaseMock).toHaveBeenCalledTimes(1);
+    });
+    await tick();
+
+    // Dismissed 0.5.0 suppresses 0.5.0+12 at startup
+    expect(host.querySelector('.release-banner')).toBeNull();
+
+    // Open Android Settings and click Check for updates online
+    host.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')!.click();
+    flushSync();
+
+    const findCheckButton = () =>
+      Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find((button) =>
+        button.textContent?.includes('Check for updates'),
+      ) ?? null;
+
+    const checkButton = findCheckButton();
+    expect(checkButton).not.toBeNull();
+    expect(checkButton?.disabled).toBe(false);
+
+    checkButton!.click();
+
+    await vi.waitFor(() => {
+      expect(setPreferenceMock).toHaveBeenCalledWith('dismissedReleaseVersion', '');
+      expect(fetchLatestGithubReleaseMock).toHaveBeenCalledTimes(2);
+      expect(host.querySelector('.release-banner')).not.toBeNull();
+    });
+    await tick();
+
+    const banner = host.querySelector<HTMLElement>('.release-banner')!;
+    expect(banner.textContent).toContain('Turnleaf 0.5.0');
+    expect(banner.textContent).not.toContain('Turnleaf 0.5.0 · Turnleaf 0.5.0');
+    expect(banner.inert).toBe(false);
+
+    // Opening Settings overlay marks .release-banner inert; dropping offline disables Check for updates
+    host.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')!.click();
+    flushSync();
+    await tick();
+    expect(banner.inert).toBe(true);
+
+    expect(networkListener).toBeDefined();
+    networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'none' });
+    flushSync(() => {
+      networkListener!({ connected: false });
+    });
+    expect(findCheckButton()?.disabled).toBe(true);
+
+    // Reconnect and verify focus stays inside Settings when no newer release is found
+    networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
+    fetchLatestGithubReleaseMock.mockResolvedValueOnce(null);
+    flushSync(() => {
+      networkListener!({ connected: true });
+    });
+    const reenabledButton = findCheckButton()!;
+    expect(reenabledButton.disabled).toBe(false);
+    reenabledButton.focus();
+    reenabledButton.click();
+
+    await vi.waitFor(() => {
+      expect(host.querySelector('[role="dialog"]')?.textContent).toContain(
+        'No newer release was found',
+      );
+    });
+    await tick();
+    expect(host.querySelector('[role="dialog"]')?.contains(document.activeElement)).toBe(true);
+
+    // Non-Android Settings (web and iOS) omit Check for updates
+    for (const nonAndroidPlatform of ['web', 'ios'] as const) {
+      await unmount(instance!);
+      instance = null;
+      platformState.current = nonAndroidPlatform;
+      instance = mount(App, { target: host });
+      await vi.waitFor(() => {
+        expect(host.querySelector('button[aria-label="Open settings"]')).not.toBeNull();
+      });
+      host.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')!.click();
+      flushSync();
+      expect(findCheckButton()).toBeNull();
+    }
+  });
+
+  it('drops an in-flight Android startup release check if connectivity is lost before resolution', async () => {
+    let resolveRelease!: (value: unknown) => void;
+    fetchLatestGithubReleaseMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRelease = resolve;
+        }),
+    );
+
+    instance = mount(App, { target: host });
+    await vi.waitFor(() => {
+      expect(fetchLatestGithubReleaseMock).toHaveBeenCalledTimes(1);
+    });
+
+    networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'none' });
+    resolveRelease({
+      version: '0.6.0',
+      title: null,
+      releaseUrl: 'https://github.com/sgerner/turnleaf/releases/tag/v0.6.0',
+      downloadUrl: 'https://github.com/sgerner/turnleaf/releases/download/v0.6.0/app-release.apk',
+    });
+    await tick();
+    await Promise.resolve();
+    await tick();
+
+    expect(host.querySelector('.release-banner')).toBeNull();
   });
 });
 
@@ -254,6 +479,11 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     ensureElementAnimate();
+    platformState.current = 'web';
+    networkGetStatusMock.mockReset();
+    networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'none' });
+    networkAddListenerMock.mockReset();
+    networkAddListenerMock.mockResolvedValue({ remove: async () => {} });
     window.localStorage.clear();
     document.documentElement.removeAttribute('data-theme');
     document.documentElement.removeAttribute('data-mode');

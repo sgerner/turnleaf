@@ -47,6 +47,7 @@
   import type { ReaderLocation } from '../reader/session';
   import { removeApiKey, saveApiKey } from '../native/credentials';
   import { clearDiagnostics, recordDiagnostic } from '../diagnostics/log';
+  import { fetchLatestGithubRelease, type ReleaseBanner } from '../github/releases';
   import { chooseOpenProgress, shouldPreferFurthest, toKavitaPageNumber } from '../sync/conflict';
   import { flushProgress } from '../sync/sync';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
@@ -102,6 +103,7 @@
     onChangeServerAddress,
     onReaderOpenChange,
     onOverlayActiveChange,
+    onCheckForUpdates,
   }: {
     server: ServerConfig;
     apiKey: string;
@@ -114,6 +116,7 @@
     onChangeServerAddress: () => void;
     onReaderOpenChange?: ((open: boolean) => void) | undefined;
     onOverlayActiveChange?: (active: boolean) => void;
+    onCheckForUpdates?: (() => Promise<ReleaseBanner | null>) | undefined;
   } = $props();
   type LibrarySortOrder = 'title' | 'author' | 'recent';
   let activeApiKey = $derived(apiKey);
@@ -264,7 +267,13 @@
   let openProgressProbe = $state.raw<AbortController | null>(null);
   let kavitaUnreachable = false;
   let acceptingRemoteProgress = $state(false);
+  const DISMISSED_RELEASE_PREFERENCE_KEY = 'dismissedReleaseVersion';
+  const isAndroid = Capacitor.getPlatform() === 'android';
+  const displayAppVersion = __APP_VERSION__.split('+', 1)[0] ?? __APP_VERSION__;
   let settingsVisible = $state(false);
+  let checkingForUpdates = $state(false);
+  let updateCheckStatus = $state('');
+  let checkForUpdatesButton = $state<HTMLButtonElement | null>(null);
   let pendingTheme = $derived<SkeletonTheme>(isSkeletonTheme(theme) ? theme : DEFAULT_THEME);
   let pendingMode = $derived<'light' | 'dark'>(mode);
   let pendingAutoSync = $state(false);
@@ -1586,9 +1595,52 @@
   function closeSettings(): void {
     settingsVisible = false;
     showReplacementKey = false;
+    updateCheckStatus = '';
     const opener = settingsOpener;
     settingsOpener = null;
     restoreModalFocus(opener);
+  }
+
+  async function checkForUpdates(): Promise<void> {
+    if (!isAndroid || checkingForUpdates || destroyed) return;
+    const hadButtonFocus =
+      typeof document !== 'undefined' && document.activeElement === checkForUpdatesButton;
+    checkingForUpdates = true;
+    updateCheckStatus = '';
+    if (hadButtonFocus) settingsDialog?.focus();
+    try {
+      const online =
+        (await networkAvailable()) &&
+        (typeof navigator === 'undefined' || navigator.onLine !== false);
+      if (!online) {
+        if (!destroyed) updateCheckStatus = t('settings.updatesOffline');
+        return;
+      }
+      await setPreference(DISMISSED_RELEASE_PREFERENCE_KEY, '');
+      if (destroyed || offline) return;
+      const latest = onCheckForUpdates
+        ? await onCheckForUpdates()
+        : await fetchLatestGithubRelease(__APP_VERSION__);
+      if (destroyed || offline) return;
+      if (latest) {
+        closeSettings();
+        return;
+      }
+      updateCheckStatus = t('settings.noUpdatesFound', { version: displayAppVersion });
+    } catch {
+      if (!destroyed) {
+        updateCheckStatus = t('settings.noUpdatesFound', { version: displayAppVersion });
+      }
+    } finally {
+      checkingForUpdates = false;
+      if (hadButtonFocus && settingsVisible && !offline && !destroyed) {
+        void tick().then(() => {
+          if (settingsVisible && !offline && !destroyed) {
+            checkForUpdatesButton?.focus();
+          }
+        });
+      }
+    }
   }
 
   async function removeAllDownloads(): Promise<void> {
@@ -3098,6 +3150,32 @@
         </div>
       </dl>
     </section>
+    {#if isAndroid}
+      <section class="mt-7" aria-labelledby="library-settings-updates-title">
+        <h3 id="library-settings-updates-title" class="text-lg font-medium">
+          {t('settings.updatesTitle')}
+        </h3>
+        <p class="mt-1 text-sm text-surface-700-300">
+          {t('settings.updatesDescription', { version: displayAppVersion })}
+        </p>
+        <div class="mt-3 grid gap-2">
+          <button
+            bind:this={checkForUpdatesButton}
+            class="btn preset-tonal-surface min-h-11 w-full whitespace-normal text-center"
+            type="button"
+            disabled={offline || checkingForUpdates}
+            onclick={() => void checkForUpdates()}
+          >
+            {checkingForUpdates ? t('settings.checkingForUpdates') : t('settings.checkForUpdates')}
+          </button>
+        </div>
+        {#if updateCheckStatus}
+          <p class="mt-3 text-sm text-surface-700-300" role="status">
+            {updateCheckStatus}
+          </p>
+        {/if}
+      </section>
+    {/if}
     <DiagnosticsPanel kavitaVersion={server.kavitaVersion} />
     {#if confirmDeleteServer}
       <div class="mt-7 rounded-xl border border-error-500/35 p-4" transition:fade>

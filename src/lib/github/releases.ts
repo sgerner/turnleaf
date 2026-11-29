@@ -29,7 +29,6 @@ type ParsedVersion = {
   minor: number;
   patch: number;
   prerelease: string[];
-  build: string[];
 };
 
 function parseVersion(raw: string): ParsedVersion | null {
@@ -43,7 +42,6 @@ function parseVersion(raw: string): ParsedVersion | null {
     minor: Number(match[2]),
     patch: Number(match[3]),
     prerelease: match[4] ? match[4].split('.') : [],
-    build: match[5] ? match[5].split('.') : [],
   };
 }
 
@@ -80,14 +78,11 @@ export function compareVersions(left: string, right: string): number {
 
   const aPre = a.prerelease;
   const bPre = b.prerelease;
-  if (!aPre.length && !bPre.length) return compareSegments(a.build, b.build);
+  if (!aPre.length && !bPre.length) return 0;
   if (!aPre.length) return 1;
   if (!bPre.length) return -1;
 
-  const prerelease = compareSegments(aPre, bPre);
-  if (prerelease !== 0) return prerelease;
-  // Turnleaf APK releases use build metadata to distinguish successive GitHub builds.
-  return compareSegments(a.build, b.build);
+  return compareSegments(aPre, bPre);
 }
 
 function isTrustedGithubUrl(rawUrl: string, expectedPath: string): boolean {
@@ -136,6 +131,31 @@ function pickDownloadUrl(release: GithubRelease, tagName: string): string | null
   return apkAsset?.browser_download_url ?? null;
 }
 
+function normalizeReleaseTitle(rawTitle: string | null, latestVersion: string): string | null {
+  if (typeof rawTitle !== 'string') return null;
+  const trimmed = rawTitle.trim();
+  if (!trimmed) return null;
+
+  const baseVersion = latestVersion.split('+', 1)[0] ?? latestVersion;
+  const normalized = trimmed.replace(/\s+/g, ' ').toLowerCase();
+  const fullLower = latestVersion.toLowerCase();
+  const baseLower = baseVersion.toLowerCase();
+  if (
+    normalized === baseLower ||
+    normalized === `v${baseLower}` ||
+    normalized === fullLower ||
+    normalized === `v${fullLower}` ||
+    normalized === `turnleaf ${baseLower}` ||
+    normalized === `turnleaf v${baseLower}` ||
+    normalized === `turnleaf ${fullLower}` ||
+    normalized === `turnleaf v${fullLower}`
+  ) {
+    return null;
+  }
+
+  return trimmed;
+}
+
 function buildBanner(release: GithubRelease, currentVersion: string): ReleaseBanner | null {
   if (typeof release.tag_name !== 'string' || typeof release.html_url !== 'string') return null;
 
@@ -152,7 +172,7 @@ function buildBanner(release: GithubRelease, currentVersion: string): ReleaseBan
     releaseUrl: release.html_url,
     downloadUrl: pickDownloadUrl(release, tagName),
     publishedAt: release.published_at,
-    title: release.name,
+    title: normalizeReleaseTitle(release.name, latestVersion),
   };
 }
 

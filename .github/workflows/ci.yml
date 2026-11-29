@@ -42,6 +42,18 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Derive build version
+        run: |
+          set -eu
+          BASE_VERSION="$(node -p "require('./package.json').version")"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSION_NAME="${BASE_VERSION}"
+          else
+            VERSION_NAME="${BASE_VERSION}+${GITHUB_RUN_NUMBER}"
+          fi
+          echo "TURNLEAF_VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
+          echo "TURNLEAF_VERSION_CODE=${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+
       - name: Run web quality gates
         run: npm run verify
 
