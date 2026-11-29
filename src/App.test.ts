@@ -85,6 +85,7 @@ vi.mock('./lib/database/database', async (importOriginal) => {
     setPreference: setPreferenceMock,
     setPreferences: setPreferencesMock,
     getBooks: getBooksMock,
+    getBookById: vi.fn(),
     getBookAnnotationCounts: getBookAnnotationCountsMock,
     getBookBookmarkCounts: getBookBookmarkCountsMock,
     getServerAnnotations: getServerAnnotationsMock,

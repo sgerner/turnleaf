@@ -268,9 +268,9 @@ describe('native metadata transactions against SQLite', () => {
 
     await reconcileBooksInTransaction(
       {
-        executeTransaction(tasks) {
+        executeSet(tasks) {
           expect(Math.max(...tasks.map((task) => task.values?.length ?? 0))).toBeLessThan(999);
-          return adapter.executeTransaction(tasks);
+          return adapter.executeSet(tasks);
         },
       },
       'server',
@@ -434,10 +434,10 @@ async function runSimpleMigrations(
   const currentVersion = current.version ?? 0;
   for (const migration of customMigrations) {
     if (migration.version <= currentVersion) continue;
-    await adapter.executeTransaction([
-      { statement: migration.statements },
-      { statement: `PRAGMA user_version = ${migration.version};` },
-    ]);
+    await adapter.execute(
+      `${migration.statements.trim()}\nPRAGMA user_version = ${migration.version};`,
+      true,
+    );
   }
 }
 
@@ -1034,9 +1034,18 @@ describe('coordinated schema v8-v11 migrations and legacy study-data rollback ag
   ): Parameters<typeof migrateDatabase>[0] {
     return {
       ...baseAdapter,
-      executeTransaction(tasks) {
-        for (const task of tasks) executedStatements.push(task.statement.trim());
-        return baseAdapter.executeTransaction(tasks);
+      execute(statements, transaction) {
+        for (const stmt of statements
+          .split(';')
+          .map((item) => item.trim())
+          .filter(Boolean)) {
+          executedStatements.push(`${stmt};`);
+        }
+        return baseAdapter.execute(statements, transaction);
+      },
+      executeSet(tasks, transaction) {
+        for (const task of tasks) executedStatements.push((task.statement ?? '').trim());
+        return baseAdapter.executeSet(tasks, transaction);
       },
     };
   }
@@ -1646,10 +1655,10 @@ describe('coordinated schema v8-v11 migrations and legacy study-data rollback ag
         ]) {
           const failingInsertAdapter: Parameters<typeof migrateDatabase>[0] = {
             ...adapter,
-            executeTransaction(tasks) {
+            executeSet(tasks, transaction) {
               let injected = false;
               const injectedTasks = tasks.map((task) => {
-                if (!injected && task.statement.includes(targetInsert)) {
+                if (!injected && task.statement?.includes(targetInsert)) {
                   injected = true;
                   const values = [...(task.values ?? [])];
                   values[values.length - 1] =
@@ -1665,7 +1674,7 @@ describe('coordinated schema v8-v11 migrations and legacy study-data rollback ag
                 }
                 return task;
               });
-              return adapter.executeTransaction(injectedTasks);
+              return adapter.executeSet(injectedTasks, transaction);
             },
           };
 
@@ -1684,19 +1693,19 @@ describe('coordinated schema v8-v11 migrations and legacy study-data rollback ag
         // 3. Inject a FOREIGN KEY violation on the final reading_history insert.
         const failingFinalFkAdapter: Parameters<typeof migrateDatabase>[0] = {
           ...adapter,
-          executeTransaction(tasks) {
+          executeSet(tasks, transaction) {
             const lastHistoryIndex = tasks.reduce(
               (found, task, index) =>
-                task.statement.includes('INSERT INTO reading_history') ? index : found,
+                task.statement?.includes('INSERT INTO reading_history') ? index : found,
               -1,
             );
             const injectedTasks = tasks.map((task, index) => {
               if (index !== lastHistoryIndex) return task;
               const values = [...(task.values ?? [])];
               values[0] = 'srv_missing:999:999';
-              return { statement: task.statement, values };
+              return { ...task, values };
             });
-            return adapter.executeTransaction(injectedTasks);
+            return adapter.executeSet(injectedTasks, transaction);
           },
         };
         await expect(migrateDatabase(failingFinalFkAdapter)).rejects.toThrow(/FOREIGN KEY/i);
