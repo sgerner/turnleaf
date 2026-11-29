@@ -48,7 +48,13 @@
   import { removeApiKey, saveApiKey } from '../native/credentials';
   import { clearDiagnostics, recordDiagnostic } from '../diagnostics/log';
   import { chooseOpenProgress, shouldPreferFurthest, toKavitaPageNumber } from '../sync/conflict';
-  import { flushProgress } from '../sync/sync';
+  import {
+    cancelSyncEpoch,
+    flushProgress,
+    pauseSync,
+    resumeSync,
+    rotateCredentialRef,
+  } from '../sync/sync';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
   import DialogShell from './DialogShell.svelte';
   import TurnleafLogo from './TurnleafLogo.svelte';
@@ -98,6 +104,7 @@
     onThemeChange,
     onModeChange,
     onApiKeyChange,
+    onServerChange,
     onServerDeleted,
     onChangeServerAddress,
     onReaderOpenChange,
@@ -110,13 +117,20 @@
     onThemeChange: (theme: SkeletonTheme) => void;
     onModeChange: (mode: 'light' | 'dark') => void;
     onApiKeyChange: (apiKey: string) => void;
+    onServerChange?: ((server: ServerConfig) => void) | undefined;
     onServerDeleted: () => void;
     onChangeServerAddress: () => void;
     onReaderOpenChange?: ((open: boolean) => void) | undefined;
     onOverlayActiveChange?: (active: boolean) => void;
   } = $props();
   type LibrarySortOrder = 'title' | 'author' | 'recent';
+  type SyncRunOutcome =
+    | { status: 'synced' }
+    | { status: 'paused' }
+    | { status: 'canceled' }
+    | { status: 'failed'; error: unknown };
   let activeApiKey = $derived(apiKey);
+  let activeCredentialRef = $derived(server.credentialRef);
   const client = $derived(new KavitaClient(server.baseUrl, activeApiKey));
   const serverOrigin = $derived(new URL(server.baseUrl).origin);
   const sharedCoverLoader = createSharedCoverLoader<string | Blob>(async (seriesId, signal) => {
@@ -259,6 +273,8 @@
   });
   let syncing = $state(false);
   let syncWork: Promise<void> | null = null;
+  let syncOutcomeWork: Promise<SyncRunOutcome> | null = null;
+  let syncResumePending = false;
   let activeSyncStartRevision: number | null = null;
   let resolvingOpenProgress = $state(false);
   let openProgressProbe = $state.raw<AbortController | null>(null);
@@ -725,7 +741,8 @@
     authorFilter = preferences.get('libraryAuthor') ?? '';
     seriesFilter = preferences.get('librarySeries') ?? '';
     viewMode = parseViewMode(preferences.get('libraryView') ?? null);
-    offline = !(await Network.getStatus().catch(() => null))?.connected;
+    offline =
+      !(await Network.getStatus().catch(() => null))?.connected || navigator.onLine === false;
     if (destroyed) return;
     books = savedBooks;
     retainCoversFor(books);
@@ -744,6 +761,12 @@
           const wasOffline = offline;
           offline = !connected;
           if (!connected) {
+            if (syncTimer !== null) {
+              window.clearTimeout(syncTimer);
+              syncTimer = null;
+            }
+            syncResumePending = false;
+            pauseSync(server.id);
             refreshController?.abort();
             openProgressProbe?.abort();
           }
@@ -803,11 +826,15 @@
     return handle.remove;
   }
 
+  function isNavigatorOnline(): boolean {
+    return navigator.onLine !== false;
+  }
+
   async function networkAvailable(): Promise<boolean> {
-    if (offline || destroyed) return false;
+    if (offline || destroyed || !isNavigatorOnline()) return false;
     if (!Capacitor.isNativePlatform()) return true;
     const status = await Network.getStatus().catch(() => null);
-    return !offline && !destroyed && status?.connected === true;
+    return !offline && !destroyed && isNavigatorOnline() && status?.connected === true;
   }
 
   async function refreshSyncStatus(): Promise<void> {
@@ -819,15 +846,114 @@
     }
   }
 
+  function isAuthenticationSyncFailure(error: unknown): boolean {
+    return (
+      error instanceof AggregateError &&
+      error.errors.some((cause) => cause instanceof KavitaError && cause.kind === 'authentication')
+    );
+  }
+
+  function applySyncFeedback(result: SyncRunOutcome): void {
+    if (result.status === 'synced') {
+      setMessage(t('library.msg.progressSynced'));
+    } else if (result.status === 'paused') {
+      setMessage(t('library.msg.syncOffline'));
+    } else if (result.status === 'failed' && !isAuthenticationSyncFailure(result.error)) {
+      setMessage(t('library.msg.syncWaiting'));
+    }
+  }
+
+  function startSharedSync(): Promise<SyncRunOutcome> {
+    if (syncOutcomeWork) return syncOutcomeWork;
+    syncing = true;
+    activeSyncStartRevision = messageRevision;
+    const epochCredentialRef = activeCredentialRef;
+    const outcomePromise = (async (): Promise<SyncRunOutcome> => {
+      const available = Capacitor.isNativePlatform()
+        ? await networkAvailable()
+        : !offline && !destroyed && navigator.onLine !== false;
+      if (!available) {
+        return destroyed ? { status: 'canceled' } : { status: 'paused' };
+      }
+      let stopReason: 'paused' | 'canceled' | null = null;
+      try {
+        await flushProgress(client, server.id, {
+          credentialRef: epochCredentialRef,
+          onStop: (reason) => {
+            stopReason = reason;
+          },
+        });
+        return stopReason ? { status: stopReason } : { status: 'synced' };
+      } catch (error) {
+        if (
+          !destroyed &&
+          activeCredentialRef === epochCredentialRef &&
+          isAuthenticationSyncFailure(error)
+        ) {
+          setMessage(t('library.msg.syncAuthRejected'));
+        }
+        return { status: 'failed', error };
+      }
+    })();
+
+    syncOutcomeWork = outcomePromise;
+    const work = outcomePromise
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .finally(async () => {
+        await refreshSyncStatus();
+        if (syncOutcomeWork === outcomePromise) {
+          syncOutcomeWork = null;
+        }
+        if (syncWork === work) {
+          activeSyncStartRevision = null;
+          syncing = false;
+          syncWork = null;
+        }
+        if (syncResumePending) {
+          syncResumePending = false;
+          if (
+            !destroyed &&
+            !offline &&
+            !conflict &&
+            !resolvingOpenProgress &&
+            !acceptingRemoteProgress
+          ) {
+            void syncProgress(false);
+          }
+        }
+      });
+    syncWork = work;
+    return outcomePromise;
+  }
+
   function syncProgress(showFeedback = true): Promise<void> {
-    if (syncWork) return syncWork;
+    if (syncWork) {
+      if (!offline && !destroyed && !resumeSync(server.id)) {
+        syncResumePending = true;
+      }
+      if (!showFeedback) return syncWork;
+      const outcome = syncOutcomeWork;
+      const work = syncWork;
+      return (async () => {
+        const result = outcome ? await outcome : ({ status: 'synced' } as const);
+        await work;
+        applySyncFeedback(result);
+      })();
+    }
     if (destroyed || conflict || resolvingOpenProgress || acceptingRemoteProgress) {
       return Promise.resolve();
     }
-    syncWork = runProgressSync(showFeedback).finally(() => {
-      syncWork = null;
-    });
-    return syncWork;
+    const outcome = startSharedSync();
+    const work = syncWork!;
+    if (!showFeedback) return work;
+    return (async () => {
+      const result = await outcome;
+      await work;
+      applySyncFeedback(result);
+    })();
   }
 
   function setMessage(next: string): void {
@@ -835,39 +961,10 @@
     message = next;
   }
 
-  async function runProgressSync(showFeedback: boolean): Promise<void> {
-    syncing = true;
-    activeSyncStartRevision = messageRevision;
-    try {
-      const available = Capacitor.isNativePlatform()
-        ? await networkAvailable()
-        : !offline && !destroyed;
-      if (!available) {
-        if (showFeedback) setMessage(t('library.msg.syncOffline'));
-        return;
-      }
-      await flushProgress(client, server.id);
-      if (showFeedback) setMessage(t('library.msg.progressSynced'));
-    } catch (error) {
-      if (
-        error instanceof AggregateError &&
-        error.errors.some(
-          (cause) => cause instanceof KavitaError && cause.kind === 'authentication',
-        )
-      ) {
-        setMessage(t('library.msg.syncAuthRejected'));
-      } else if (showFeedback) {
-        setMessage(t('library.msg.syncWaiting'));
-      }
-    } finally {
-      await refreshSyncStatus();
-      activeSyncStartRevision = null;
-      syncing = false;
-    }
-  }
-
   onDestroy(() => {
     destroyed = true;
+    syncResumePending = false;
+    cancelSyncEpoch(server.id);
     onReaderOpenChange?.(false);
     if (syncTimer !== null) window.clearTimeout(syncTimer);
     if (virtualizationFrame !== null) window.cancelAnimationFrame(virtualizationFrame);
@@ -1415,13 +1512,26 @@
       return null;
     }
     if (manual) {
-      try {
-        await flushProgress(client, server.id);
-      } catch {
-        throw new Error(t('library.msg.progressWaitingToUpload'));
-      } finally {
-        void refreshSyncStatus();
+      if (syncTimer !== null) {
+        window.clearTimeout(syncTimer);
+        syncTimer = null;
       }
+      if (syncWork && !resumeSync(server.id)) {
+        await syncWork;
+        if (destroyed || !(await networkAvailable())) {
+          throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
+        }
+      }
+      const outcome = syncOutcomeWork ?? startSharedSync();
+      const work = syncWork;
+      const result = await outcome;
+      await work;
+      if (result.status !== 'synced') {
+        throw new Error(t('library.msg.progressWaitingToUpload'));
+      }
+    } else if (syncWork) {
+      await syncWork;
+      if (destroyed || !(await networkAvailable())) return null;
     }
     const local = await getReadingState(book.id);
     if (local?.pendingSync) {
@@ -1701,17 +1811,34 @@
         throw new Error(t('settings.error.noBookLibraries'));
       }
 
+      if (syncTimer !== null) {
+        window.clearTimeout(syncTimer);
+        syncTimer = null;
+      }
+      syncResumePending = false;
+      cancelSyncEpoch(server.id);
+      // An upload started with the previous key may still be finishing.
+      while (syncWork) await syncWork;
+      const previousCredentialRef = activeCredentialRef;
+      const nextCredentialRef = rotateCredentialRef(previousCredentialRef);
       const updatedServer: ServerConfig = {
         ...server,
+        credentialRef: nextCredentialRef,
         kavitaVersion: result.version,
         lastConnectedAt: new Date().toISOString(),
       };
-      await saveApiKey(server.credentialRef, nextKey);
-      await saveServer(updatedServer);
-      // An upload started with the previous key may still be finishing.
-      while (syncWork) await syncWork;
+      await saveApiKey(nextCredentialRef, nextKey);
+      try {
+        await saveServer(updatedServer);
+      } catch (storageError) {
+        await removeApiKey(nextCredentialRef).catch(() => {});
+        throw storageError;
+      }
+      await removeApiKey(previousCredentialRef).catch(() => {});
       refreshController?.abort();
+      activeCredentialRef = nextCredentialRef;
       activeApiKey = nextKey;
+      onServerChange?.(updatedServer);
       onApiKeyChange(nextKey);
       replacementApiKey = '';
       setMessage(t('library.msg.apiKeyUpdated'));
@@ -1729,12 +1856,20 @@
     settingsError = '';
     deletingServer = true;
     try {
+      if (syncTimer !== null) {
+        window.clearTimeout(syncTimer);
+        syncTimer = null;
+      }
+      syncResumePending = false;
+      cancelSyncEpoch(server.id);
+      refreshController?.abort();
+      openProgressProbe?.abort();
       for (const book of books.filter((item) => item.downloadPath)) await remove(book);
       cancelCoverLoading();
       await clearCoverCache().catch(() => {});
       clearCovers();
       if (!credentialCleanupComplete) {
-        await removeApiKey(server.credentialRef);
+        await removeApiKey(activeCredentialRef);
         credentialCleanupComplete = true;
       }
       await removeServer(server.id);

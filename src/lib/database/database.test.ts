@@ -13,6 +13,7 @@ import {
   getSyncStatus,
   markBookCompleted,
   markDownloaded,
+  markSyncFailure,
   reconcileBooks,
   removeDownload,
   removeServer,
@@ -1211,4 +1212,67 @@ it('saves normalized browser remote progress and guards against concurrent local
   const setItemSpy = vi.spyOn(storage, 'setItem');
   await expect(saveRemoteProgress(existingBook, clampedRemote, saved)).resolves.toBe(false);
   expect(setItemSpy).not.toHaveBeenCalled();
+});
+
+it('rejects late confirmSync and markSyncFailure calls from a superseded credentialRef', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+  const serverConfig = {
+    id: 'server',
+    displayName: 'Test server',
+    baseUrl: 'https://books.example.com',
+    credentialRef: 'cred-old',
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  };
+  await saveServer(serverConfig);
+  await reconcileBooks('server', [existingBook]);
+  await saveLocalProgress(existingBook, 'local-cfi', '/local', 0.45);
+  const pending = (await getPendingSync('server'))[0]!;
+  const baselineReading = await getReadingState(existingBook.id);
+
+  await saveServer({
+    ...serverConfig,
+    credentialRef: 'cred-new',
+    lastConnectedAt: '2026-09-07T00:01:00.000Z',
+  });
+
+  await markSyncFailure(
+    existingBook.id,
+    'Kavita rejected this auth key.',
+    pending.revision,
+    pending.updatedAt,
+    'cred-old',
+  );
+  await confirmSync(
+    existingBook.id,
+    '2026-09-07T00:01:05.000Z',
+    pending.revision,
+    pending.updatedAt,
+    'cred-old',
+  );
+
+  await expect(getSyncStatus('server')).resolves.toMatchObject({
+    pendingCount: 1,
+    failedCount: 0,
+    lastError: null,
+  });
+  await expect(getReadingState(existingBook.id)).resolves.toEqual(baselineReading);
+
+  await confirmSync(
+    existingBook.id,
+    '2026-09-07T00:01:10.000Z',
+    pending.revision,
+    pending.updatedAt,
+    'cred-new',
+  );
+  await expect(getPendingSync('server')).resolves.toEqual([]);
+  await expect(getReadingState(existingBook.id)).resolves.toMatchObject({
+    pendingSync: false,
+    syncedLocalUpdatedAt: pending.updatedAt,
+    serverUpdatedAt: '2026-09-07T00:01:10.000Z',
+  });
 });

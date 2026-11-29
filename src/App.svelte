@@ -241,6 +241,7 @@
         onThemeChange={(value) => (uiTheme = value)}
         onModeChange={(value) => (uiMode = value)}
         onApiKeyChange={(value) => (apiKey = value)}
+        onServerChange={(value) => (server = value)}
         onReaderOpenChange={(open) => (readerOpen = open)}
         onChangeServerAddress={() => {
           readerOpen = false;

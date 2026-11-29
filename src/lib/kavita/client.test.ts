@@ -314,6 +314,38 @@ it('blocks native requests when WebView is offline despite a stale connected plu
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it('blocks browser requests, progress checks, and redirect hops when navigator.onLine is false', async () => {
+  capacitorRuntime.native = false;
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+
+  await expect(client.getBookSeries()).rejects.toMatchObject({ kind: 'network' });
+  await expect(client.getProgress(12)).rejects.toMatchObject({ kind: 'network' });
+  await expect(
+    client.saveProgress({
+      libraryId: 1,
+      seriesId: 2,
+      volumeId: 3,
+      chapterId: 4,
+      pageNum: 1,
+      bookScrollId: null,
+    }),
+  ).rejects.toMatchObject({ kind: 'network' });
+  expect(fetch).not.toHaveBeenCalled();
+
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+  vi.mocked(fetch).mockImplementationOnce(async () => {
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    return new Response(null, {
+      status: 302,
+      headers: { location: 'https://books.example.com/kavita/api/Series/series-detail?seriesId=1' },
+    });
+  });
+
+  await expect(client.getSeriesDetail(1)).rejects.toMatchObject({ kind: 'network' });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
 it('preserves a Kavita base path in URLs used for covers and downloads', () => {
   const client = new KavitaClient('https://books.example.com/kavita/', 'abc123');
 

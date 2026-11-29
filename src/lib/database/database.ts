@@ -1140,15 +1140,38 @@ export async function acceptRemoteProgress(
   });
 }
 
+function matchesBrowserCredentialRef(
+  state: BrowserDatabaseState,
+  bookId: string,
+  expectedCredentialRef: string | undefined,
+): boolean {
+  if (expectedCredentialRef === undefined) return true;
+  const serverId =
+    state.books.find((book) => book.id === bookId)?.serverId ?? state.syncQueue[bookId]?.serverId;
+  return (
+    Boolean(serverId) &&
+    state.serverConfig !== null &&
+    state.serverConfig.id === serverId &&
+    state.serverConfig.credentialRef === expectedCredentialRef
+  );
+}
+
+const matchingServerCredentialClause = `AND EXISTS (
+  SELECT 1 FROM books JOIN server_config ON server_config.id=books.server_id
+  WHERE books.id=? AND server_config.credential_ref=?
+)`;
+
 export async function confirmSync(
   bookId: string,
   serverUpdatedAt: string,
   expectedRevision: number,
   expectedUpdatedAt: string,
+  expectedCredentialRef?: string,
 ): Promise<void> {
   if (!Capacitor.isNativePlatform()) {
     updateBrowserState((state) => {
       if (
+        !matchesBrowserCredentialRef(state, bookId, expectedCredentialRef) ||
         state.syncQueue[bookId]?.revision !== expectedRevision ||
         state.syncQueue[bookId]?.updatedAt !== expectedUpdatedAt
       ) {
@@ -1168,11 +1191,15 @@ export async function confirmSync(
     return;
   }
   const db = await openDatabase();
+  const credentialGuard =
+    expectedCredentialRef === undefined ? '' : ` ${matchingServerCredentialClause}`;
+  const credentialValues =
+    expectedCredentialRef === undefined ? [] : [bookId, expectedCredentialRef];
   await executeNativeTransaction(db, [
     {
       statement: `UPDATE reading_state SET pending_sync=0,synced_local_updated_at=?,
         server_updated_at=? WHERE book_id=? AND local_updated_at=?
-        AND EXISTS (SELECT 1 FROM sync_queue WHERE book_id=? AND updated_at=? AND revision=?)`,
+        AND EXISTS (SELECT 1 FROM sync_queue WHERE book_id=? AND updated_at=? AND revision=?)${credentialGuard}`,
       values: [
         expectedUpdatedAt,
         serverUpdatedAt,
@@ -1181,11 +1208,12 @@ export async function confirmSync(
         bookId,
         expectedUpdatedAt,
         expectedRevision,
+        ...credentialValues,
       ],
     },
     {
-      statement: 'DELETE FROM sync_queue WHERE book_id=? AND updated_at=? AND revision=?',
-      values: [bookId, expectedUpdatedAt, expectedRevision],
+      statement: `DELETE FROM sync_queue WHERE book_id=? AND updated_at=? AND revision=?${credentialGuard}`,
+      values: [bookId, expectedUpdatedAt, expectedRevision, ...credentialValues],
     },
   ]);
 }
@@ -1195,9 +1223,11 @@ export async function markSyncFailure(
   error: string,
   expectedRevision: number,
   expectedUpdatedAt: string,
+  expectedCredentialRef?: string,
 ): Promise<void> {
   if (!Capacitor.isNativePlatform()) {
     updateBrowserState((state) => {
+      if (!matchesBrowserCredentialRef(state, bookId, expectedCredentialRef)) return false;
       const row = state.syncQueue[bookId];
       if (row?.revision !== expectedRevision || row.updatedAt !== expectedUpdatedAt) return false;
       row.attemptCount += 1;
@@ -1207,11 +1237,22 @@ export async function markSyncFailure(
     return;
   }
   const db = await openDatabase();
+  const credentialGuard =
+    expectedCredentialRef === undefined ? '' : ` ${matchingServerCredentialClause}`;
+  const credentialValues =
+    expectedCredentialRef === undefined ? [] : [bookId, expectedCredentialRef];
   await executeNativeRun(
     db,
     `UPDATE sync_queue SET attempt_count=attempt_count+1,last_attempt_at=?,last_error=?
-    WHERE book_id=? AND updated_at=? AND revision=?`,
-    [new Date().toISOString(), error.slice(0, 240), bookId, expectedUpdatedAt, expectedRevision],
+    WHERE book_id=? AND updated_at=? AND revision=?${credentialGuard}`,
+    [
+      new Date().toISOString(),
+      error.slice(0, 240),
+      bookId,
+      expectedUpdatedAt,
+      expectedRevision,
+      ...credentialValues,
+    ],
   );
 }
 

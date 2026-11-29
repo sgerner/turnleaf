@@ -1,8 +1,17 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { saveLocalProgress } from '../database/database';
-import { flushProgress } from './sync';
+import {
+  acceptRemoteProgress,
+  getPendingSync,
+  getReadingState,
+  getSyncStatus,
+  reconcileBooks,
+  saveLocalProgress,
+  saveServer,
+  type ServerConfig,
+} from '../database/database';
+import { cancelSyncEpoch, flushProgress, pauseSync } from './sync';
 
 const STORAGE_KEY = 'turnleaf_browser_database_v1';
 
@@ -65,6 +74,7 @@ const pendingState = (updatedAt: string, payloadJson: string, revision = 1) => (
 });
 
 beforeEach(() => {
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
   Object.defineProperty(window, 'localStorage', {
     configurable: true,
     value: new MemoryStorage(),
@@ -73,6 +83,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cancelSyncEpoch('server');
+  cancelSyncEpoch('other');
+  cancelSyncEpoch('primary');
   vi.useRealTimers();
 });
 
@@ -226,4 +239,228 @@ it('allows a manual retry after an authorization failure', async () => {
   await expect(flushProgress(client, 'server')).resolves.toBeUndefined();
 
   expect(saveProgress).toHaveBeenCalledTimes(2);
+});
+
+it('pauses mid-flush on disconnect without offline requests or marking remaining books failed', async () => {
+  const primaryServer: ServerConfig = {
+    id: 'primary',
+    displayName: 'Books',
+    baseUrl: 'https://books.example.com',
+    credentialRef: 'cred-primary',
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  };
+  const book1 = { ...book, id: 'primary:1:1', serverId: 'primary', chapterId: 1 };
+  const book2 = { ...book, id: 'primary:1:2', serverId: 'primary', chapterId: 2 };
+  const book3 = { ...book, id: 'primary:1:3', serverId: 'primary', chapterId: 3 };
+  await saveServer(primaryServer);
+  await reconcileBooks('primary', [book1, book2, book3]);
+  await saveLocalProgress(book1, 'cfi-1', '/p[1]', 0.1);
+  await saveLocalProgress(book2, 'cfi-2', '/p[2]', 0.2);
+  await saveLocalProgress(book3, 'cfi-3', '/p[3]', 0.3);
+
+  let releaseSecond!: (error?: Error) => void;
+  const saveProgress = vi.fn();
+  const secondUploadStarted = new Promise<void>((resolve) => {
+    const secondGate = new Promise<void>((res, rej) => {
+      releaseSecond = (error?: Error) => (error ? rej(error) : res());
+    });
+    saveProgress
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(async () => {
+        resolve();
+        return secondGate;
+      })
+      .mockResolvedValue(undefined);
+  });
+
+  let stopReason: string | null = null;
+  const flush = flushProgress({ saveProgress } as never, 'primary', {
+    credentialRef: primaryServer.credentialRef,
+    onStop: (reason) => {
+      stopReason = reason;
+    },
+  });
+
+  await secondUploadStarted;
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+  pauseSync('primary');
+  releaseSecond(new Error('network dropped'));
+
+  await expect(flush).resolves.toBeUndefined();
+  expect(stopReason).toBe('paused');
+  expect(saveProgress).toHaveBeenCalledTimes(2);
+  await expect(getPendingSync('primary')).resolves.toMatchObject([
+    { bookId: book2.id },
+    { bookId: book3.id },
+  ]);
+  await expect(getSyncStatus('primary')).resolves.toMatchObject({
+    pendingCount: 2,
+    failedCount: 0,
+    lastError: null,
+  });
+});
+
+it('retires an in-flight primary epoch when replaced by a new client and credentialRef', async () => {
+  const oldServer: ServerConfig = {
+    id: 'primary',
+    displayName: 'Books',
+    baseUrl: 'https://old.example.com',
+    credentialRef: 'cred-old',
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  };
+  const primaryBook = { ...book, id: 'primary:1:10', serverId: 'primary', chapterId: 10 };
+  await saveServer(oldServer);
+  await reconcileBooks('primary', [primaryBook]);
+  await saveLocalProgress(primaryBook, 'cfi-primary', '/p[10]', 0.5);
+
+  let oldStartedResolve!: () => void;
+  const oldStarted = new Promise<void>((resolve) => {
+    oldStartedResolve = resolve;
+  });
+  let finishOld!: (error?: Error) => void;
+  const oldBlocked = new Promise<void>((resolve, reject) => {
+    finishOld = (error?: Error) => (error ? reject(error) : resolve());
+  });
+
+  const oldSaveProgress = vi.fn(async () => {
+    oldStartedResolve();
+    return oldBlocked;
+  });
+  const newSaveProgress = vi.fn().mockResolvedValue(undefined);
+
+  let oldStoppedReason: string | null = null;
+  const oldFlush = flushProgress({ saveProgress: oldSaveProgress } as never, 'primary', {
+    credentialRef: oldServer.credentialRef,
+    onStop: (reason) => {
+      oldStoppedReason = reason;
+    },
+  });
+  await oldStarted;
+
+  const newServer: ServerConfig = {
+    ...oldServer,
+    baseUrl: 'https://new.example.com',
+    credentialRef: 'cred-new',
+    lastConnectedAt: '2026-09-07T00:01:00.000Z',
+  };
+  await saveServer(newServer);
+
+  const newFlush = flushProgress({ saveProgress: newSaveProgress } as never, 'primary', {
+    credentialRef: newServer.credentialRef,
+  });
+  await expect(newFlush).resolves.toBeUndefined();
+  expect(newSaveProgress).toHaveBeenCalledOnce();
+  await expect(getPendingSync('primary')).resolves.toEqual([]);
+
+  finishOld(new Error('Kavita rejected this auth key.'));
+  await expect(oldFlush).resolves.toBeUndefined();
+  expect(oldStoppedReason).toBe('canceled');
+  await expect(getSyncStatus('primary')).resolves.toMatchObject({
+    pendingCount: 0,
+    failedCount: 0,
+    lastError: null,
+  });
+  await expect(getReadingState(primaryBook.id)).resolves.toMatchObject({
+    pendingSync: false,
+  });
+});
+
+it('clears prior book failures when a newer revision confirms or leaves the queue', async () => {
+  const serverConfig: ServerConfig = {
+    id: 'server',
+    displayName: 'Books',
+    baseUrl: 'https://books.example.com',
+    credentialRef: 'cred-1',
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  };
+  const secondBook = { ...book, id: 'book-2', chapterId: 2 };
+  await saveServer(serverConfig);
+  await reconcileBooks('server', [book, secondBook]);
+  await saveLocalProgress(book, 'cfi-1', '/p[1]', 0.1);
+  await saveLocalProgress(secondBook, 'cfi-2', '/p[2]', 0.2);
+
+  let secondStartedResolve!: () => void;
+  const secondStarted = new Promise<void>((resolve) => {
+    secondStartedResolve = resolve;
+  });
+  let finishSecond!: () => void;
+  const secondGate = new Promise<void>((resolve) => {
+    finishSecond = resolve;
+  });
+
+  const saveProgress = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('temporary server error'))
+    .mockImplementationOnce(async () => {
+      secondStartedResolve();
+      return secondGate;
+    })
+    .mockResolvedValueOnce(undefined);
+
+  const flush = flushProgress({ saveProgress } as never, 'server', {
+    credentialRef: serverConfig.credentialRef,
+  });
+  await secondStarted;
+
+  // Reader turns to a newer page on book-1 while book-2 is finishing
+  await saveLocalProgress(book, 'cfi-1-newer', '/p[3]', 0.3);
+  finishSecond();
+
+  await expect(flush).resolves.toBeUndefined();
+  expect(saveProgress).toHaveBeenCalledTimes(3);
+  await expect(getPendingSync('server')).resolves.toEqual([]);
+  await expect(getSyncStatus('server')).resolves.toMatchObject({
+    pendingCount: 0,
+    failedCount: 0,
+    lastError: null,
+  });
+
+  // Also verify clearing when a failed revision leaves the queue via acceptRemoteProgress
+  await saveLocalProgress(book, 'cfi-conflict', '/p[4]', 0.4);
+  await saveLocalProgress(secondBook, 'cfi-second-2', '/p[5]', 0.5);
+  const failedState = (await getReadingState(book.id))!;
+
+  let secondRunStartedResolve!: () => void;
+  const secondRunStarted = new Promise<void>((resolve) => {
+    secondRunStartedResolve = resolve;
+  });
+  let finishSecondRun!: () => void;
+  const secondRunGate = new Promise<void>((resolve) => {
+    finishSecondRun = resolve;
+  });
+
+  saveProgress.mockReset();
+  saveProgress
+    .mockRejectedValueOnce(new Error('temporary server error'))
+    .mockImplementationOnce(async () => {
+      secondRunStartedResolve();
+      return secondRunGate;
+    });
+
+  const secondFlush = flushProgress({ saveProgress } as never, 'server', {
+    credentialRef: serverConfig.credentialRef,
+  });
+  await secondRunStarted;
+
+  await acceptRemoteProgress(
+    book,
+    {
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 1,
+      chapterId: 1,
+      pageNum: 60,
+      bookScrollId: '/p[60]',
+      lastModifiedUtc: '2026-09-07T00:05:00.000Z',
+    },
+    failedState.syncRevision!,
+    failedState.localUpdatedAt,
+  );
+  finishSecondRun();
+
+  await expect(secondFlush).resolves.toBeUndefined();
+  await expect(getPendingSync('server')).resolves.toEqual([]);
 });

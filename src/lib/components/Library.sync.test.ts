@@ -6,12 +6,16 @@ import type * as ThemesModule from '../themes/themes';
 import {
   getBooks,
   getPendingSync,
+  getReadingState,
+  getServer,
+  getSyncStatus,
   reconcileBooks,
   saveLocalProgress,
   saveServer,
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
+import { removeApiKey, saveApiKey } from '../native/credentials';
 
 const networkListeners = new Set<
   (status: { connected: boolean; connectionType: string }) => void
@@ -84,6 +88,20 @@ vi.mock('../themes/themes', async (importOriginal) => {
     loadTheme: vi.fn(async () => true),
   };
 });
+
+vi.mock('../reader/session', () => ({
+  resolveReaderKeyboardAction: vi.fn(() => null),
+  ReaderSession: class MockReaderSession {
+    open = vi.fn(async () => {});
+    tableOfContents = () => [];
+    getVisiblePassages = () => [];
+    clearTextSelection = vi.fn();
+    updateHighlights = vi.fn();
+    displayKavitaXPath = vi.fn(async () => true);
+    displayServerPercentage = vi.fn(async () => {});
+    destroy = vi.fn();
+  },
+}));
 
 class MemoryStorage implements Storage {
   private readonly values = new Map<string, string>();
@@ -207,8 +225,12 @@ const containers: HTMLElement[] = [];
 
 async function mountLibrary(
   options: {
+    server?: ServerConfig;
     apiKey?: string;
     onApiKeyChange?: (next: string) => void;
+    onServerChange?: (next: ServerConfig) => void;
+    onServerDeleted?: () => void;
+    onChangeServerAddress?: () => void;
   } = {},
 ) {
   const Library = (await import('./Library.svelte')).default;
@@ -219,15 +241,16 @@ async function mountLibrary(
   const instance = mount(Library, {
     target,
     props: {
-      server,
+      server: options.server ?? server,
       apiKey: options.apiKey ?? 'initial-key',
       theme: 'fennec',
       mode: 'dark',
       onThemeChange: vi.fn(),
       onModeChange: vi.fn(),
       onApiKeyChange: options.onApiKeyChange ?? vi.fn(),
-      onServerDeleted: vi.fn(),
-      onChangeServerAddress: vi.fn(),
+      ...(options.onServerChange ? { onServerChange: options.onServerChange } : {}),
+      onServerDeleted: options.onServerDeleted ?? vi.fn(),
+      onChangeServerAddress: options.onChangeServerAddress ?? vi.fn(),
     },
   });
   mountedInstances.push(instance);
@@ -236,9 +259,14 @@ async function mountLibrary(
 
 beforeEach(async () => {
   networkConnected = true;
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
   networkListeners.clear();
   appStateListeners.clear();
   verifyDownloadedEpubMock.mockClear();
+  vi.mocked(saveApiKey).mockReset();
+  vi.mocked(saveApiKey).mockResolvedValue(undefined);
+  vi.mocked(removeApiKey).mockReset();
+  vi.mocked(removeApiKey).mockResolvedValue(undefined);
   Object.defineProperty(window, 'localStorage', {
     configurable: true,
     value: new MemoryStorage(),
@@ -661,5 +689,403 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     for (const listener of networkListeners) listener({ connected: true, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(progressSaveCount).toBe(0);
+  });
+
+  it('pauses remaining queued uploads on mid-flush disconnect with zero offline requests and failedCount at 0, then resumes on reconnect', async () => {
+    const secondBook: BookRecord = {
+      ...seededBook,
+      id: 'server-1:1:11',
+      chapterId: 11,
+      title: 'The Dispossessed',
+    };
+    const thirdBook: BookRecord = {
+      ...seededBook,
+      id: 'server-1:1:12',
+      chapterId: 12,
+      title: 'Always Coming Home',
+    };
+    await reconcileBooks(server.id, [seededBook, secondBook, thirdBook]);
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/2)', '//body/p[2]', 0.2, 1);
+    await saveLocalProgress(secondBook, 'epubcfi(/6/4!/4/4)', '//body/p[4]', 0.4, 1);
+    await saveLocalProgress(thirdBook, 'epubcfi(/6/4!/4/6)', '//body/p[6]', 0.6, 1);
+
+    const firstUploadStarted = deferred<void>();
+    const finishFirstUpload = deferred<Response>();
+    const offlineRequests: string[] = [];
+    const uploadedChapters: number[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (!networkConnected) {
+        offlineRequests.push(url.pathname);
+        throw new TypeError('Failed to fetch while offline');
+      }
+      if (url.pathname === '/api/Reader/progress') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { chapterId: number };
+        uploadedChapters.push(body.chapterId);
+        if (uploadedChapters.length === 1) {
+          firstUploadStarted.resolve();
+          return finishFirstUpload.promise;
+        }
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(0)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(0));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await firstUploadStarted.promise;
+
+    // Connectivity drops mid-flush while book 1 is in flight and books 2 & 3 remain queued
+    networkConnected = false;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    finishFirstUpload.reject(new TypeError('network connection lost'));
+
+    await waitForCondition(async () => {
+      const status = await getSyncStatus(server.id);
+      return (
+        status.pendingCount === 3 &&
+        status.failedCount === 0 &&
+        Boolean(target.textContent?.includes('3 reading progress updates waiting to sync.'))
+      );
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(offlineRequests).toEqual([]);
+    expect(uploadedChapters).toEqual([10]);
+    expect(await getSyncStatus(server.id)).toMatchObject({
+      pendingCount: 3,
+      failedCount: 0,
+      lastError: null,
+    });
+    expect(target.textContent).toContain('3 reading progress updates waiting to sync.');
+    expect(target.textContent).not.toContain('failed and remain queued');
+
+    // Reconnect resumes and uploads all 3 queued books
+    networkConnected = true;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+    expect(offlineRequests).toEqual([]);
+    expect(uploadedChapters).toEqual([10, 10, 11, 12]);
+    expect(await getSyncStatus(server.id)).toMatchObject({
+      pendingCount: 0,
+      failedCount: 0,
+      lastError: null,
+    });
+  });
+
+  it('cancels the active primary epoch on unmount or server deletion and flushes primary rows to the new server after Onboarding reconnect', async () => {
+    const primaryServer: ServerConfig = {
+      id: 'primary',
+      displayName: 'Books',
+      baseUrl: 'https://old-kavita.example',
+      credentialRef: 'server_primary_api_key',
+      kavitaVersion: '0.8.4',
+      lastConnectedAt: '2026-09-01T00:00:00.000Z',
+    };
+    const primaryBook: BookRecord = {
+      ...seededBook,
+      id: 'primary:1:10',
+      serverId: 'primary',
+    };
+    await saveServer(primaryServer);
+    await reconcileBooks('primary', [primaryBook]);
+    await saveLocalProgress(primaryBook, 'epubcfi(/6/4!/4/8)', '//body/p[8]', 0.55, 2);
+
+    const oldUploadStarted = deferred<void>();
+    const finishOldUpload = deferred<Response>();
+    const newServerUploads: Array<{ origin: string; apiKey: string | null }> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      const key = new Headers(init?.headers).get('x-api-key');
+
+      if (url.origin === 'https://old-kavita.example') {
+        if (url.pathname === '/api/Reader/progress') {
+          oldUploadStarted.resolve();
+          return finishOldUpload.promise;
+        }
+        if (url.pathname === '/api/Series/v2') return jsonResponse([seriesListItem(0)]);
+        if (url.pathname === '/api/Series/series-detail')
+          return jsonResponse(seriesDetailPayload(0));
+        if (url.pathname === '/api/Image/series-cover') {
+          return new Response(new Blob(['cover']), { status: 200 });
+        }
+      }
+
+      if (url.origin === 'https://new-kavita.example') {
+        if (url.pathname === '/api/Library/libraries') {
+          return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+        }
+        if (url.pathname === '/api/Health') {
+          return jsonResponse({ version: '0.8.8' });
+        }
+        if (url.pathname === '/api/Reader/progress') {
+          newServerUploads.push({ origin: url.origin, apiKey: key });
+          return new Response(null, { status: 204 });
+        }
+        if (url.pathname === '/api/Series/v2') return jsonResponse([seriesListItem(55)]);
+        if (url.pathname === '/api/Series/series-detail')
+          return jsonResponse(seriesDetailPayload(55));
+        if (url.pathname === '/api/Image/series-cover') {
+          return new Response(new Blob(['cover']), { status: 200 });
+        }
+      }
+
+      return jsonResponse({});
+    });
+
+    // Mount Library on 'primary'; old upload stalls in flight
+    const firstMount = await mountLibrary({
+      server: primaryServer,
+      apiKey: 'old-key',
+    });
+    await oldUploadStarted.promise;
+
+    // Unmount Library (simulating App.svelte 'Change server address')
+    const idx = mountedInstances.indexOf(firstMount.instance);
+    if (idx >= 0) mountedInstances.splice(idx, 1);
+    await unmount(firstMount.instance);
+    firstMount.target.remove();
+
+    // Run Onboarding to migrate 'primary' to https://new-kavita.example
+    const Onboarding = (await import('./Onboarding.svelte')).default;
+    const onboardingTarget = document.createElement('div');
+    document.body.appendChild(onboardingTarget);
+    containers.push(onboardingTarget);
+    let reconnectedServer: ServerConfig | null = null;
+    let reconnectedKey: string | null = null;
+    const onboardingInstance = mount(Onboarding, {
+      target: onboardingTarget,
+      props: {
+        savedServer: primaryServer,
+        editAddress: true,
+        onConnected: (nextServer: ServerConfig, nextKey: string) => {
+          reconnectedServer = nextServer;
+          reconnectedKey = nextKey;
+        },
+      },
+    });
+    mountedInstances.push(onboardingInstance);
+
+    const urlInput = onboardingTarget.querySelector<HTMLInputElement>('input[type="url"]')!;
+    const keyInput = onboardingTarget.querySelector<HTMLInputElement>('#kavita-auth-key')!;
+    urlInput.value = 'https://new-kavita.example';
+    urlInput.dispatchEvent(new Event('input', { bubbles: true }));
+    keyInput.value = 'migrated-key';
+    keyInput.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    onboardingTarget
+      .querySelector('form')!
+      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+
+    await waitForCondition(() => reconnectedServer !== null && reconnectedKey === 'migrated-key');
+    expect(reconnectedServer!.id).toBe('primary');
+    expect(reconnectedServer!.credentialRef).not.toBe(primaryServer.credentialRef);
+    expect((await getServer())?.credentialRef).toBe(reconnectedServer!.credentialRef);
+
+    const onboardingIdx = mountedInstances.indexOf(onboardingInstance);
+    if (onboardingIdx >= 0) mountedInstances.splice(onboardingIdx, 1);
+    await unmount(onboardingInstance);
+    onboardingTarget.remove();
+
+    // Remount Library on 'primary' with the new server & key while old upload is still stalled
+    const onServerDeleted = vi.fn();
+    const { target: secondTarget } = await mountLibrary({
+      server: reconnectedServer!,
+      apiKey: reconnectedKey!,
+      onServerDeleted,
+    });
+
+    await waitForCondition(() => newServerUploads.length === 1);
+    await waitForCondition(async () => (await getPendingSync('primary')).length === 0);
+    expect(newServerUploads).toEqual([
+      { origin: 'https://new-kavita.example', apiKey: 'migrated-key' },
+    ]);
+
+    // Late 401 from the retired old-server upload causes zero auth alerts or DB mutations
+    finishOldUpload.resolve(jsonResponse({}, 401));
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(secondTarget.textContent).not.toContain('Kavita rejected the saved auth key');
+    expect(await getReadingState(primaryBook.id)).toMatchObject({ pendingSync: false });
+
+    // Deleting the server cancels any active epoch and removes the rotated credentialRef
+    await saveLocalProgress(primaryBook, 'epubcfi(/6/4!/4/10)', '//body/p[10]', 0.7, 2);
+    secondTarget.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
+    flushSync();
+    const deleteBtn = [...secondTarget.querySelectorAll<HTMLButtonElement>('button')].find(
+      (btn) => btn.textContent?.trim() === 'Delete server',
+    )!;
+    deleteBtn.click();
+    flushSync();
+    const confirmDeleteBtn = [...secondTarget.querySelectorAll<HTMLButtonElement>('button')].find(
+      (btn) => btn.textContent?.trim() === 'Delete now',
+    )!;
+    confirmDeleteBtn.click();
+
+    await waitForCondition(() => onServerDeleted.mock.calls.length === 1);
+    expect(removeApiKey).toHaveBeenCalledWith(reconnectedServer!.credentialRef);
+    expect(await getServer()).toBeNull();
+  });
+
+  it('joins syncWork during manual syncLatestForReader so updateApiKey awaits settlement, rotates credentialRef, and preserves API key updated notice', async () => {
+    const readerUploadStarted = deferred<void>();
+    const finishReaderUpload = deferred<Response>();
+    const stalledNewKeyCatalogDetail = deferred<void>();
+    const newKeyUploadCompleted = deferred<void>();
+    const observedCalls: Array<{ path: string; apiKey: string | null }> = [];
+    let allowStartupRefresh = true;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      const key = new Headers(init?.headers).get('x-api-key');
+      observedCalls.push({ path: url.pathname, apiKey: key });
+
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse({
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: 10,
+          pageNum: 0,
+          bookScrollId: null,
+        });
+      }
+      if (url.pathname === '/api/Reader/progress') {
+        if (key === 'expired-key') {
+          readerUploadStarted.resolve();
+          return finishReaderUpload.promise;
+        }
+        if (key === 'rotated-valid-key') {
+          newKeyUploadCompleted.resolve();
+          return new Response(null, { status: 204 });
+        }
+      }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Health') {
+        return jsonResponse({ version: '0.8.9' });
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(0)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        if (!allowStartupRefresh && key === 'rotated-valid-key') {
+          await stalledNewKeyCatalogDetail.promise;
+        }
+        return jsonResponse(seriesDetailPayload(50));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const onApiKeyChange = vi.fn();
+    const onServerChange = vi.fn();
+    const { target } = await mountLibrary({
+      apiKey: 'expired-key',
+      onApiKeyChange,
+      onServerChange,
+    });
+
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    allowStartupRefresh = false;
+
+    // Open book in Reader
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(() => Boolean(target.querySelector('.reader-shell')));
+
+    // Save local progress and trigger manual reader sync
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/9)', '//body/p[9]', 0.5, 1);
+    target.querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')!.click();
+    flushSync();
+
+    const readerSyncBtn = target.querySelector<HTMLButtonElement>(
+      'button[aria-label="Sync latest reading position"]',
+    );
+    expect(readerSyncBtn).not.toBeNull();
+    readerSyncBtn!.click();
+
+    await readerUploadStarted.promise;
+
+    // Return to Library while manual reader upload is still in flight
+    const backBtn = target.querySelector<HTMLButtonElement>('button[aria-label="Back to library"]');
+    expect(backBtn).not.toBeNull();
+    backBtn!.click();
+    await waitForCondition(() => Boolean(target.querySelector('[aria-label="Open settings"]')));
+
+    // Submit updateApiKey while syncLatestForReader's upload is still pending in syncWork
+    target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
+    flushSync();
+    const keyInput = target.querySelector<HTMLInputElement>('#replacement-api-key')!;
+    keyInput.value = 'rotated-valid-key';
+    keyInput.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    keyInput
+      .closest('form')!
+      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+
+    await waitForCondition(() =>
+      observedCalls.some(
+        (call) => call.path === '/api/Library/libraries' && call.apiKey === 'rotated-valid-key',
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // updateApiKey must await the reader-initiated upload before switching keys or rotating credentialRef
+    expect(onApiKeyChange).not.toHaveBeenCalled();
+    expect(saveApiKey).not.toHaveBeenCalled();
+    expect(
+      observedCalls.some(
+        (call) => call.path === '/api/Reader/progress' && call.apiKey === 'rotated-valid-key',
+      ),
+    ).toBe(false);
+
+    // Let the old reader-initiated upload settle with 401
+    finishReaderUpload.resolve(jsonResponse({}, 401));
+
+    await newKeyUploadCompleted.promise;
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+
+    const savedServerAfterRotation = await getServer();
+    expect(savedServerAfterRotation?.credentialRef).not.toBe(server.credentialRef);
+    expect(saveApiKey).toHaveBeenCalledWith(
+      savedServerAfterRotation!.credentialRef,
+      'rotated-valid-key',
+    );
+    expect(removeApiKey).toHaveBeenCalledWith(server.credentialRef);
+    expect(onServerChange).toHaveBeenCalledWith(
+      expect.objectContaining({ credentialRef: savedServerAfterRotation!.credentialRef }),
+    );
+    expect(onApiKeyChange).toHaveBeenCalledWith('rotated-valid-key');
+    expect(target.textContent).toContain('API key updated.');
+
+    stalledNewKeyCatalogDetail.resolve();
+    await waitForCondition(() =>
+      observedCalls.some(
+        (call) => call.path === '/api/Series/series-detail' && call.apiKey === 'rotated-valid-key',
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(target.textContent).toContain('API key updated.');
   });
 });

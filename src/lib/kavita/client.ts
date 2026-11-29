@@ -158,7 +158,7 @@ export class KavitaClient {
             error.status !== undefined &&
             error.status >= 500 &&
             error.status < 600));
-      if (signal?.aborted || !retryable) throw error;
+      if (signal?.aborted || navigator.onLine === false || !retryable) throw error;
       const progress = await this.request<unknown>(path, options);
       if (!isKavitaProgress(progress)) {
         throw new KavitaError(
@@ -181,6 +181,9 @@ export class KavitaClient {
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
     if (Capacitor.isNativePlatform()) return this.nativeRequest<T>(path, init);
+    if (!init.signal?.aborted && navigator.onLine === false) {
+      throw new KavitaError('Kavita could not be reached while offline.', 'network');
+    }
     return this.withBrowserTimeout(init.signal, async (signal, timeoutSignal) => {
       try {
         const response = await this.browserFetchWithRedirects(this.resolveUrl(path), {
@@ -263,6 +266,10 @@ export class KavitaClient {
   private async browserFetchWithRedirects(url: string, init: RequestInit): Promise<Response> {
     const redirects = createRedirectState(url, new URL(this.baseUrl).origin, init.method ?? 'GET');
     while (true) {
+      if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (navigator.onLine === false) {
+        throw new KavitaError('Kavita could not be reached while offline.', 'network');
+      }
       const response = await fetch(redirects.currentUrl, { ...init, redirect: 'manual' });
       if (
         !advanceRedirect(

@@ -5,6 +5,7 @@
   import { KavitaClient, KavitaError } from '../kavita/client';
   import { normalizeServerUrl, ServerUrlError } from '../kavita/url';
   import { removeApiKey, saveApiKey } from '../native/credentials';
+  import { cancelSyncEpoch, rotateCredentialRef } from '../sync/sync';
   import { getDiagnosticCount, recordDiagnostic, subscribeDiagnostics } from '../diagnostics/log';
   import { t } from '../i18n/index.svelte';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
@@ -121,33 +122,21 @@
       }
 
       if (savedServer) {
-        let connectedServer = savedServer;
-        if (changingServerAddress) {
-          const credentialRef = `${savedServer.credentialRef}_${Date.now().toString(36)}`;
-          connectedServer = {
-            ...savedServer,
-            baseUrl: normalized.baseUrl,
-            credentialRef,
-            kavitaVersion: result.version,
-            lastConnectedAt: new Date().toISOString(),
-          };
-          await saveConnection(connectedServer, key, {
-            saveFailed: t('onboarding.error.reconnectSaveFailed'),
-            cleanupFailed: t('onboarding.error.reconnectCleanupFailed'),
-          });
-          await removeApiKey(savedServer.credentialRef).catch(() => {});
-        } else {
-          try {
-            await saveApiKey(savedServer.credentialRef, key);
-          } catch (credentialError) {
-            recordDiagnostic({
-              category: 'startup',
-              endpoint: 'local/credentials',
-              detail: 'credential-save-failed',
-            });
-            throw credentialError;
-          }
-        }
+        const credentialRef = rotateCredentialRef(savedServer.credentialRef);
+        const connectedServer: ServerConfig = {
+          ...savedServer,
+          baseUrl: changingServerAddress ? normalized.baseUrl : savedServer.baseUrl,
+          credentialRef,
+          kavitaVersion: result.version,
+          lastConnectedAt: new Date().toISOString(),
+        };
+        await saveConnection(connectedServer, key, {
+          saveFailed: t('onboarding.error.reconnectSaveFailed'),
+          cleanupFailed: t('onboarding.error.reconnectCleanupFailed'),
+        });
+        cancelSyncEpoch(connectedServer.id);
+        await removeApiKey(savedServer.credentialRef).catch(() => {});
+        apiKey = '';
         onConnected(connectedServer, key);
         return;
       }

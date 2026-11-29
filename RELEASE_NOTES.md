@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: coordinate reading progress sync flushes with client epochs
 - chore(release): v0.4.0
 
 ## 0.4.0

@@ -852,4 +852,56 @@ describe('native progress transactions against SQLite', () => {
       pendingSync: true,
     });
   });
+
+  it('ignores late confirmSync and markSyncFailure writes on nativeTransactionQueue after credential_ref rotates', async () => {
+    const database = await importDatabase();
+    await seedDatabase(database);
+    const pending = (await database.getPendingSync(server.id))[0]!;
+    const baselineReading = await database.getReadingState(book.id);
+
+    const rotatedServer = {
+      ...server,
+      credentialRef: 'credential_rotated_v2',
+      lastConnectedAt: '2026-01-02T00:00:00.000Z',
+    };
+    await Promise.all([
+      database.saveServer(rotatedServer),
+      database.markSyncFailure(
+        book.id,
+        'Kavita rejected this auth key.',
+        pending.revision,
+        pending.updatedAt,
+        server.credentialRef,
+      ),
+      database.confirmSync(
+        book.id,
+        '2026-01-02T00:00:05.000Z',
+        pending.revision,
+        pending.updatedAt,
+        server.credentialRef,
+      ),
+    ]);
+
+    expect(await database.getPendingSync(server.id)).toEqual([pending]);
+    expect(await database.getSyncStatus(server.id)).toMatchObject({
+      pendingCount: 1,
+      failedCount: 0,
+      lastError: null,
+    });
+    expect(await database.getReadingState(book.id)).toEqual(baselineReading);
+
+    await database.confirmSync(
+      book.id,
+      '2026-01-02T00:00:10.000Z',
+      pending.revision,
+      pending.updatedAt,
+      rotatedServer.credentialRef,
+    );
+    expect(await database.getPendingSync(server.id)).toEqual([]);
+    expect(await database.getReadingState(book.id)).toMatchObject({
+      pendingSync: false,
+      syncedLocalUpdatedAt: pending.updatedAt,
+      serverUpdatedAt: '2026-01-02T00:00:10.000Z',
+    });
+  });
 });
