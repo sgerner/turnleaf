@@ -29,6 +29,7 @@ export interface BookRecord {
   chapterId: number;
   title: string;
   author: string | null;
+  authors?: string[];
   series: string | null;
   descriptionHtml: string | null;
   format: string;
@@ -47,10 +48,44 @@ export interface BookRecord {
   remoteReadDateKnown?: boolean;
 }
 
+function normalizeAuthors(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<string>();
+  const authors: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    authors.push(trimmed);
+  }
+  return authors;
+}
+
+function parseAuthorsJson(raw: unknown): string[] | undefined {
+  if (typeof raw !== 'string' || !raw) return undefined;
+  try {
+    return normalizeAuthors(JSON.parse(raw));
+  } catch {
+    return undefined;
+  }
+}
+
+function serializeAuthors(authors: readonly string[] | undefined): string | null {
+  const normalized = normalizeAuthors(authors);
+  return normalized ? JSON.stringify(normalized) : null;
+}
+
 function withoutRemoteProgressMarkers(book: BookRecord): BookRecord {
   const record = { ...book };
   delete record.remoteProgressKnown;
   delete record.remoteReadDateKnown;
+  const authors = normalizeAuthors(record.authors);
+  if (authors !== undefined) {
+    record.authors = authors;
+  } else {
+    delete record.authors;
+  }
   return record;
 }
 
@@ -160,10 +195,15 @@ function readBrowserState(): BrowserDatabaseState {
   try {
     const parsed = JSON.parse(raw) as Partial<BrowserDatabaseState>;
     const books = Array.isArray(parsed.books)
-      ? (parsed.books as BookRecord[]).map((book) => ({
-          ...book,
-          remoteAvailable: book.remoteAvailable !== false,
-        }))
+      ? (parsed.books as BookRecord[]).map((book) => {
+          const { authors: rawAuthors, ...rest } = book;
+          const authors = normalizeAuthors(rawAuthors);
+          return {
+            ...rest,
+            ...(authors !== undefined ? { authors } : {}),
+            remoteAvailable: book.remoteAvailable !== false,
+          };
+        })
       : [];
     const booksById = new Map(books.map((book) => [book.id, book]));
     return {
@@ -386,8 +426,10 @@ export async function reconcileBooks(
             Date.parse(reading.serverUpdatedAt ?? '') >= began);
         const preserveProgress = pending || changedDuringRefresh || unknownProgress.has(book.id);
         const preserveReadDate = preserveProgress || unknownReadDate.has(book.id);
+        const previousWithoutAuthors = withoutRemoteProgressMarkers(previous);
+        delete previousWithoutAuthors.authors;
         return {
-          ...withoutRemoteProgressMarkers(previous),
+          ...previousWithoutAuthors,
           ...book,
           serverId,
           remoteAvailable: true,
@@ -427,12 +469,12 @@ const preserveReadingProgress = `EXISTS (
 const replaceBookStatement = `INSERT INTO books
   (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
    description_html, format, metadata_refreshed_at, download_path, download_status, file_size,
-   pages, pages_read, created_at, last_read_at, remote_available)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+   pages, pages_read, created_at, last_read_at, remote_available, authors_json)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(id) DO UPDATE SET
    library_id=excluded.library_id, series_id=excluded.series_id,
    volume_id=excluded.volume_id, chapter_id=excluded.chapter_id,
-   title=excluded.title, author=excluded.author, series=excluded.series,
+   title=excluded.title, author=excluded.author, authors_json=excluded.authors_json, series=excluded.series,
    description_html=excluded.description_html, format=excluded.format,
    metadata_refreshed_at=excluded.metadata_refreshed_at, pages=excluded.pages,
    pages_read=CASE WHEN ?=0 OR ${preserveReadingProgress} THEN books.pages_read ELSE excluded.pages_read END,
@@ -469,6 +511,7 @@ function replaceBookTask(
       book.createdAt,
       book.lastReadAt,
       book.remoteAvailable !== false ? 1 : 0,
+      serializeAuthors(book.authors),
       book.remoteProgressKnown === false ? 0 : 1,
       snapshotStartedAt,
       snapshotStartedAt,
@@ -545,33 +588,37 @@ export async function getBooks(
   const db = await openDatabase();
   const result = await executeNativeQuery(
     db,
-    `SELECT id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
-      format, pages, pages_read, created_at, last_read_at, download_path, download_status,
-      file_size, remote_available${includeDescription ? ', description_html' : ''}
+    `SELECT id, server_id, library_id, series_id, volume_id, chapter_id, title, author,
+      authors_json, series, format, pages, pages_read, created_at, last_read_at, download_path,
+      download_status, file_size, remote_available${includeDescription ? ', description_html' : ''}
       FROM books WHERE server_id = ? ORDER BY title`,
     [serverId],
   );
-  return (result.values ?? []).map((row) => ({
-    id: String(row.id),
-    serverId: String(row.server_id),
-    libraryId: Number(row.library_id),
-    seriesId: Number(row.series_id),
-    volumeId: Number(row.volume_id),
-    chapterId: Number(row.chapter_id),
-    title: String(row.title),
-    author: row.author ? String(row.author) : null,
-    series: row.series ? String(row.series) : null,
-    descriptionHtml: row.description_html ? String(row.description_html) : null,
-    format: String(row.format),
-    pages: Number(row.pages ?? 0),
-    pagesRead: Number(row.pages_read ?? 0),
-    createdAt: String(row.created_at ?? ''),
-    lastReadAt: row.last_read_at ? String(row.last_read_at) : null,
-    downloadPath: row.download_path ? String(row.download_path) : null,
-    downloadStatus: String(row.download_status),
-    fileSize: row.file_size == null ? null : Number(row.file_size),
-    remoteAvailable: Number(row.remote_available ?? 1) !== 0,
-  }));
+  return (result.values ?? []).map((row) => {
+    const authors = parseAuthorsJson(row.authors_json);
+    return {
+      id: String(row.id),
+      serverId: String(row.server_id),
+      libraryId: Number(row.library_id),
+      seriesId: Number(row.series_id),
+      volumeId: Number(row.volume_id),
+      chapterId: Number(row.chapter_id),
+      title: String(row.title),
+      author: row.author ? String(row.author) : null,
+      ...(authors !== undefined ? { authors } : {}),
+      series: row.series ? String(row.series) : null,
+      descriptionHtml: row.description_html ? String(row.description_html) : null,
+      format: String(row.format),
+      pages: Number(row.pages ?? 0),
+      pagesRead: Number(row.pages_read ?? 0),
+      createdAt: String(row.created_at ?? ''),
+      lastReadAt: row.last_read_at ? String(row.last_read_at) : null,
+      downloadPath: row.download_path ? String(row.download_path) : null,
+      downloadStatus: String(row.download_status),
+      fileSize: row.file_size == null ? null : Number(row.file_size),
+      remoteAvailable: Number(row.remote_available ?? 1) !== 0,
+    };
+  });
 }
 
 async function updateBookDownloadState(

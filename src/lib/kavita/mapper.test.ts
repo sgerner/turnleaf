@@ -211,13 +211,107 @@ it('prefers flat collections in order and keeps non-EPUB chapter IDs out of seen
   } satisfies KavitaSeriesDetail;
 
   const books = mapSeriesToBooks('primary', series, detail);
-  expect(books.map((book) => [book.chapterId, book.title, book.lastReadAt, book.author])).toEqual([
-    [90, 'From Chapters', null, 'Author One, Author Two'],
-    [91, 'From Specials', null, 'Author One, Author Two'],
-    [92, 'EPUB After Non-EPUB Format', null, 'Author One, Author Two'],
-    [93, 'EPUB After Non-EPUB File', null, 'Author One, Author Two'],
+  expect(
+    books.map((book) => [book.chapterId, book.title, book.lastReadAt, book.author, book.authors]),
+  ).toEqual([
+    [90, 'From Chapters', null, 'Author One, Author Two', ['Author One', 'Author Two']],
+    [91, 'From Specials', null, 'Author One, Author Two', ['Author One', 'Author Two']],
+    [
+      92,
+      'EPUB After Non-EPUB Format',
+      null,
+      'Author One, Author Two',
+      ['Author One', 'Author Two'],
+    ],
+    [93, 'EPUB After Non-EPUB File', null, 'Author One, Author Two', ['Author One', 'Author Two']],
   ]);
   expect(books.every((book) => book.remoteReadDateKnown === undefined)).toBe(true);
+});
+
+it('trims, deduplicates, and preserves inverted writer names in discrete authors', () => {
+  const series = {
+    id: 15,
+    name: 'Collaborations',
+    libraryId: 1,
+    format: 3,
+    pages: 30,
+    pagesRead: 0,
+    created: '2026-09-05',
+    latestReadDate: '0001-01-01T00:00:00',
+    coverImage: 'cover.png',
+  } satisfies KavitaSeries;
+  const detail = {
+    chapters: [
+      {
+        id: 150,
+        title: 'Good Omens',
+        titleName: 'Good Omens',
+        volumeId: 15,
+        pages: 30,
+        pagesRead: 5,
+        summary: '',
+        format: 3,
+        files: [{ id: 150, bytes: 1000, extension: '.epub', format: 3 }],
+        writers: [
+          { name: '  Terry Pratchett ' },
+          { name: 'Neil Gaiman' },
+          { name: 'Terry Pratchett' },
+          { name: '   ' },
+        ],
+        lastReadingProgressUtc: '2026-09-06T10:00:00Z',
+      },
+      {
+        id: 151,
+        title: 'Earthsea',
+        titleName: 'Earthsea',
+        volumeId: 15,
+        pages: 20,
+        pagesRead: 0,
+        summary: '',
+        format: 3,
+        files: [{ id: 151, bytes: 900, extension: '.epub', format: 3 }],
+        writers: [{ name: 'Le Guin, Ursula K.' }],
+        lastReadingProgressUtc: '0001-01-01T00:00:00',
+      },
+      {
+        id: 152,
+        title: 'Anonymous',
+        titleName: 'Anonymous',
+        volumeId: 15,
+        pages: 10,
+        pagesRead: 0,
+        summary: '',
+        format: 3,
+        files: [{ id: 152, bytes: 800, extension: '.epub', format: 3 }],
+        writers: [{ name: '   ' }],
+        lastReadingProgressUtc: '0001-01-01T00:00:00',
+      },
+    ],
+    specials: [],
+    volumes: [],
+    storylineChapters: [],
+  } satisfies KavitaSeriesDetail;
+
+  const books = mapSeriesToBooks('primary', series, detail);
+  expect(
+    books.map((book) => ({ id: book.chapterId, author: book.author, authors: book.authors })),
+  ).toEqual([
+    {
+      id: 150,
+      author: 'Terry Pratchett, Neil Gaiman',
+      authors: ['Terry Pratchett', 'Neil Gaiman'],
+    },
+    {
+      id: 151,
+      author: 'Le Guin, Ursula K.',
+      authors: ['Le Guin, Ursula K.'],
+    },
+    {
+      id: 152,
+      author: null,
+      authors: [],
+    },
+  ]);
 });
 
 it('maps the minimized volume-only payload reported in issue #51', () => {

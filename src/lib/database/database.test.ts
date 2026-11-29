@@ -1212,3 +1212,35 @@ it('saves normalized browser remote progress and guards against concurrent local
   await expect(saveRemoteProgress(existingBook, clampedRemote, saved)).resolves.toBe(false);
   expect(setItemSpy).not.toHaveBeenCalled();
 });
+
+it('persists normalized discrete authors in browser storage and replaces stale authors on refresh', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+
+  await reconcileBooks('server', [
+    {
+      ...existingBook,
+      author: 'Neil Gaiman, Terry Pratchett',
+      authors: ['  Neil Gaiman ', 'Terry Pratchett', 'Neil Gaiman', ''],
+    },
+  ]);
+
+  expect(await getBooks('server')).toMatchObject([
+    {
+      id: existingBook.id,
+      author: 'Neil Gaiman, Terry Pratchett',
+      authors: ['Neil Gaiman', 'Terry Pratchett'],
+    },
+  ]);
+
+  await reconcileBooks('server', [{ ...refreshedBook, author: 'Solo Legacy Author' }]);
+  const refreshed = await getBooks('server');
+  expect(refreshed[0]).toMatchObject({
+    id: existingBook.id,
+    author: 'Solo Legacy Author',
+  });
+  expect(refreshed[0]).not.toHaveProperty('authors');
+});

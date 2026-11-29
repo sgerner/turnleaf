@@ -105,4 +105,10 @@ export const migrations = [
       );
     `,
   },
+  {
+    version: 8,
+    statements: `
+      ALTER TABLE books ADD COLUMN authors_json TEXT;
+    `,
+  },
 ] as const;

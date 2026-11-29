@@ -156,32 +156,38 @@
   let libraryFiltersActive = $derived(
     Boolean(query.trim()) || downloadedOnly || hideCompleted || advancedFiltersActive,
   );
-  let authors = $derived(
-    [
-      ...new Set(
-        displayableBooks
-          .map((book) => book.author)
-          .filter((author): author is string => Boolean(author)),
-      ),
-    ].sort((a, b) => a.localeCompare(b)),
-  );
-  let seriesNames = $derived(
-    [
-      ...new Set(
-        displayableBooks
-          .map((book) => book.series)
-          .filter((series): series is string => Boolean(series)),
-      ),
-    ].sort((a, b) => a.localeCompare(b)),
-  );
   const searchableText = $derived(
     new Map(
       displayableBooks.map((book) => [
         book.id,
-        normalizeLibrarySearch(`${book.title} ${book.author ?? ''} ${book.series ?? ''}`),
+        normalizeLibrarySearch(
+          `${book.title} ${book.author ?? ''} ${book.authors?.join(' ') ?? ''} ${book.series ?? ''}`,
+        ),
       ]),
     ),
   );
+  let authors = $derived.by(() => {
+    const matching = displayableBooks
+      .filter((book) => matchesBaseFilters(book) && (!seriesFilter || book.series === seriesFilter))
+      .flatMap((book) => bookAuthors(book));
+    if (authorFilter && displayableBooks.some((book) => bookAuthors(book).includes(authorFilter))) {
+      matching.push(authorFilter);
+    }
+    return [...new Set(matching)].sort((a, b) => a.localeCompare(b));
+  });
+  let seriesNames = $derived.by(() => {
+    const matching = displayableBooks
+      .filter(
+        (book) =>
+          matchesBaseFilters(book) && (!authorFilter || bookAuthors(book).includes(authorFilter)),
+      )
+      .map((book) => book.series)
+      .filter((series): series is string => Boolean(series));
+    if (seriesFilter && displayableBooks.some((book) => book.series === seriesFilter)) {
+      matching.push(seriesFilter);
+    }
+    return [...new Set(matching)].sort((a, b) => a.localeCompare(b));
+  });
   const sortedBooks = $derived(
     [...displayableBooks].sort((a, b) => {
       if (sortOrder === 'recent') {
@@ -200,16 +206,12 @@
     }),
   );
   const visibleBooks = $derived(
-    sortedBooks.filter((book) => {
-      const completed = book.pages > 0 && book.pagesRead >= book.pages;
-      return (
-        queryTerms.every((term) => searchableText.get(book.id)?.includes(term)) &&
-        (!downloadedOnly || Boolean(book.downloadPath)) &&
-        (!hideCompleted || !completed) &&
-        (!authorFilter || book.author === authorFilter) &&
-        (!seriesFilter || book.series === seriesFilter)
-      );
-    }),
+    sortedBooks.filter(
+      (book) =>
+        matchesBaseFilters(book) &&
+        (!authorFilter || bookAuthors(book).includes(authorFilter)) &&
+        (!seriesFilter || book.series === seriesFilter),
+    ),
   );
   // Surface the most recently read, downloaded, in-progress book as a one-tap resume.
   let continueBook = $derived.by(() => {
@@ -329,6 +331,32 @@
   let destroyed = false;
   let coverLoadController: AbortController | null = null;
   let coverLoadGeneration = 0;
+
+  function bookAuthors(book: BookRecord): readonly string[] {
+    if (book.authors && book.authors.length > 0) return book.authors;
+    const fallback = book.author?.trim();
+    return fallback ? [fallback] : [];
+  }
+
+  function matchesBaseFilters(book: BookRecord): boolean {
+    const completed = book.pages > 0 && book.pagesRead >= book.pages;
+    return (
+      queryTerms.every((term) => searchableText.get(book.id)?.includes(term)) &&
+      (!downloadedOnly || Boolean(book.downloadPath)) &&
+      (!hideCompleted || !completed)
+    );
+  }
+
+  function reconcileFilterPreferences(items: readonly BookRecord[] = displayableBooks): void {
+    if (authorFilter && !items.some((book) => bookAuthors(book).includes(authorFilter))) {
+      authorFilter = '';
+      void setPreference('libraryAuthor', '');
+    }
+    if (seriesFilter && !items.some((book) => book.series === seriesFilter)) {
+      seriesFilter = '';
+      void setPreference('librarySeries', '');
+    }
+  }
 
   function normalizeLibrarySearch(value: string): string {
     return value
@@ -728,6 +756,9 @@
     offline = !(await Network.getStatus().catch(() => null))?.connected;
     if (destroyed) return;
     books = savedBooks;
+    if (displayableBooks.length > 0 || offline) {
+      reconcileFilterPreferences();
+    }
     retainCoversFor(books);
     loading = false;
     void refreshSyncStatus();
@@ -953,6 +984,9 @@
       await reconcileBooks(server.id, mapped, { preserveMissing: incomplete, snapshotStartedAt });
       if (destroyed) return;
       books = await getBooks(server.id, { includeDescription: false });
+      if (!incomplete || displayableBooks.length > 0) {
+        reconcileFilterPreferences();
+      }
       retainCoversFor(books);
       coverReloadRequest += 1;
       if (downloadNeedsRefresh && downloadFailureBook) {
@@ -1226,6 +1260,7 @@
           }
         : item,
     );
+    reconcileFilterPreferences();
     return true;
   }
 
@@ -1303,6 +1338,7 @@
       await removeDownload(book.id);
       message = t('library.msg.downloadedFileMissing');
       books = await getBooks(server.id, { includeDescription: false });
+      reconcileFilterPreferences();
       const refreshed = books.find((item) => item.id === book.id) ?? null;
       if (refreshed) await open(refreshed, options);
       return;

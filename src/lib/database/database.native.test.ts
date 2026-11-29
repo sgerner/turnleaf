@@ -2,7 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import type { capSQLiteChanges, capTask } from '@capacitor-community/sqlite';
 
 const mocks = vi.hoisted(() => {
-  let databaseVersion = 7;
+  let databaseVersion = 8;
   const executeTransaction = vi.fn<(tasks: capTask[]) => Promise<capSQLiteChanges>>(async () => ({
     changes: { changes: 0 },
   }));
@@ -28,7 +28,7 @@ const mocks = vi.hoisted(() => {
     db,
     executeTransaction,
     reset() {
-      databaseVersion = 7;
+      databaseVersion = 8;
       vi.clearAllMocks();
     },
     setDatabaseVersion(version: number) {
@@ -381,7 +381,7 @@ it('records each migration and its user version in one transaction', async () =>
 
   await openDatabase();
 
-  expect(mocks.executeTransaction).toHaveBeenCalledTimes(7);
+  expect(mocks.executeTransaction).toHaveBeenCalledTimes(8);
   const migrationTasks = mocks.executeTransaction.mock.calls.map(([tasks]) => tasks);
   expect(migrationTasks.map((tasks) => tasks?.[0]?.statement)).toEqual([
     expect.stringContaining('CREATE TABLE IF NOT EXISTS server_config'),
@@ -391,6 +391,7 @@ it('records each migration and its user version in one transaction', async () =>
     expect.stringContaining('CREATE INDEX IF NOT EXISTS books_server_title_idx'),
     expect.stringContaining('ALTER TABLE sync_queue ADD COLUMN revision'),
     expect.stringContaining('ALTER TABLE reading_state ADD COLUMN sync_revision'),
+    expect.stringContaining('ALTER TABLE books ADD COLUMN authors_json'),
   ]);
   expect(migrationTasks.map((tasks) => tasks?.[1]?.statement)).toEqual([
     'PRAGMA user_version = 1;',
@@ -400,7 +401,71 @@ it('records each migration and its user version in one transaction', async () =>
     'PRAGMA user_version = 5;',
     'PRAGMA user_version = 6;',
     'PRAGMA user_version = 7;',
+    'PRAGMA user_version = 8;',
   ]);
+});
+
+it('reads discrete authors_json arrays and omits null legacy authors_json on native SQLite', async () => {
+  const { getBooks } = await import('./database');
+  await openAndClearMocks();
+  mocks.db.query.mockResolvedValueOnce({
+    values: [
+      {
+        id: 'server:1:10',
+        server_id: 'server',
+        library_id: 1,
+        series_id: 1,
+        volume_id: 10,
+        chapter_id: 10,
+        title: 'Co-authored',
+        author: 'Le Guin, Ursula K., Terry Pratchett',
+        authors_json: '["Le Guin, Ursula K.","Terry Pratchett"]',
+        series: null,
+        format: 'epub',
+        pages: 100,
+        pages_read: 0,
+        created_at: '2026-01-01T00:00:00.000Z',
+        last_read_at: null,
+        download_path: null,
+        download_status: 'none',
+        file_size: null,
+        remote_available: 1,
+      },
+      {
+        id: 'server:1:11',
+        server_id: 'server',
+        library_id: 1,
+        series_id: 1,
+        volume_id: 11,
+        chapter_id: 11,
+        title: 'Legacy',
+        author: 'Ada Lovelace',
+        authors_json: null,
+        series: null,
+        format: 'epub',
+        pages: 80,
+        pages_read: 0,
+        created_at: '2026-01-01T00:00:00.000Z',
+        last_read_at: null,
+        download_path: null,
+        download_status: 'none',
+        file_size: null,
+        remote_available: 1,
+      },
+    ],
+  });
+
+  const loaded = await getBooks('server', { includeDescription: false });
+  expect(loaded[0]).toMatchObject({
+    id: 'server:1:10',
+    author: 'Le Guin, Ursula K., Terry Pratchett',
+    authors: ['Le Guin, Ursula K.', 'Terry Pratchett'],
+  });
+  expect(loaded[1]).toMatchObject({
+    id: 'server:1:11',
+    author: 'Ada Lovelace',
+  });
+  expect(loaded[1]).not.toHaveProperty('authors');
 });
 
 it('mirrors native SQLite theme and mode preferences to browser localStorage and clears on reset', async () => {

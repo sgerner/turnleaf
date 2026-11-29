@@ -85,10 +85,17 @@ describe('native metadata transactions against SQLite', () => {
   it('commits a refresh while retaining local download columns', async () => {
     db = createDatabase();
     const adapter = createAdapter(db);
-    await replaceBooksInTransaction(adapter, 'server', [baseBook], '2026-09-08T00:00:00.000Z');
+    await replaceBooksInTransaction(
+      adapter,
+      'server',
+      [{ ...baseBook, authors: ['Author'] }],
+      '2026-09-08T00:00:00.000Z',
+    );
     const refreshed = {
       ...baseBook,
       title: 'Updated title',
+      author: 'Le Guin, Ursula K., Terry Pratchett',
+      authors: ['Le Guin, Ursula K.', 'Terry Pratchett'],
       downloadPath: null,
       downloadStatus: 'none',
       fileSize: null,
@@ -98,10 +105,79 @@ describe('native metadata transactions against SQLite', () => {
 
     expect(readBook(db, baseBook.id)).toMatchObject({
       title: 'Updated title',
+      author: 'Le Guin, Ursula K., Terry Pratchett',
+      authors_json: '["Le Guin, Ursula K.","Terry Pratchett"]',
       download_path: baseBook.downloadPath,
       download_status: baseBook.downloadStatus,
       file_size: baseBook.fileSize,
       metadata_refreshed_at: '2026-09-09T00:00:00.000Z',
+    });
+  });
+
+  it('upgrades a v7 SQLite database to v8 with nullable authors_json and populates it on refresh', async () => {
+    db = new DatabaseSync(':memory:');
+    db.exec('PRAGMA foreign_keys = ON;');
+    for (const migration of migrations.slice(0, 7)) {
+      db.exec(migration.statements);
+    }
+    db.prepare(
+      `INSERT INTO server_config
+        (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+        VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(
+      'server',
+      'Test server',
+      'https://books.example.com',
+      'credential',
+      null,
+      baseBook.createdAt,
+    );
+    db.prepare(
+      `INSERT INTO books
+        (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+         description_html, format, metadata_refreshed_at, download_path, download_status, file_size,
+         pages, pages_read, created_at, last_read_at, remote_available)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      baseBook.id,
+      baseBook.serverId,
+      baseBook.libraryId,
+      baseBook.seriesId,
+      baseBook.volumeId,
+      baseBook.chapterId,
+      baseBook.title,
+      'Neil Gaiman, Terry Pratchett',
+      baseBook.series,
+      baseBook.descriptionHtml,
+      baseBook.format,
+      baseBook.createdAt,
+      baseBook.downloadPath,
+      baseBook.downloadStatus,
+      baseBook.fileSize,
+      baseBook.pages,
+      baseBook.pagesRead,
+      baseBook.createdAt,
+      baseBook.lastReadAt,
+      1,
+    );
+
+    db.exec(migrations[7]!.statements);
+    expect(readBook(db, baseBook.id)).toMatchObject({
+      author: 'Neil Gaiman, Terry Pratchett',
+      authors_json: null,
+    });
+
+    const adapter = createAdapter(db);
+    await reconcileBooksInTransaction(adapter, 'server', [
+      {
+        ...baseBook,
+        author: 'Neil Gaiman, Terry Pratchett',
+        authors: ['Neil Gaiman', 'Terry Pratchett'],
+      },
+    ]);
+    expect(readBook(db, baseBook.id)).toMatchObject({
+      author: 'Neil Gaiman, Terry Pratchett',
+      authors_json: '["Neil Gaiman","Terry Pratchett"]',
     });
   });
 
