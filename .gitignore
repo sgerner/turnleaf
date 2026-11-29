@@ -21,3 +21,4 @@ dev/kavita/data/*
 !dev/kavita/data/Books/
 dev/kavita/data/Books/*
 !dev/kavita/data/Books/lorem-ipsum.epub
+!dev/kavita/data/Books/multilingual-utf8.epub

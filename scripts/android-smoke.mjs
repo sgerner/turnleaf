@@ -19,17 +19,32 @@ export async function main({
   apkPath = defaultApkPath,
   packageName = defaultPackageName,
   resetData = false,
+  installApk = true,
+  appLocales,
   serial = process.env.ANDROID_SERIAL,
 } = {}) {
-  const targetApkPath = resolve(apkPath);
   const activity = `${packageName}/app.turnleaf.reader.MainActivity`;
   const targetSerial = await resolveDeviceSerial({ requestedSerial: serial });
   const adb = (...args) => run('adb', ['-s', targetSerial, ...args], { timeout: 90_000 });
 
-  await access(targetApkPath);
   await adb('wait-for-device');
-  await adb('install', '-r', targetApkPath);
-  if (resetData) await adb('shell', 'pm', 'clear', packageName);
+  if (installApk) {
+    const targetApkPath = resolve(apkPath);
+    await access(targetApkPath);
+    await adb('install', '-r', targetApkPath);
+  }
+  if (resetData) {
+    await adb('shell', 'pm', 'clear', packageName);
+    if (appLocales !== undefined) {
+      await adb('shell', 'cmd', 'locale', 'set-app-locales', packageName, '--locales', appLocales);
+    } else {
+      await adb('shell', 'cmd', 'locale', 'set-app-locales', packageName, '--locales', '').catch(
+        () => {},
+      );
+    }
+  } else if (appLocales !== undefined) {
+    await adb('shell', 'cmd', 'locale', 'set-app-locales', packageName, '--locales', appLocales);
+  }
   const launch = await adb('shell', 'am', 'start', '-S', '-W', '-n', activity);
   if (!/^Status: ok\s*$/m.test(launch.stdout) || /^(Error|Exception):/m.test(launch.stdout)) {
     throw new Error(`Android failed to launch ${activity}: ${launch.stdout.trim()}`);

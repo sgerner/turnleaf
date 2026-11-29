@@ -69,6 +69,7 @@
     sectionLabelForHref,
   } from '../reader/toc';
   import { calculateVirtualWindow, type VirtualWindow } from './library-virtualization';
+  import { formatTurnleafError } from '../i18n/errors';
   import { t } from '../i18n/index.svelte';
 
   type SyncedLocation = {
@@ -173,14 +174,17 @@
   let searched = $state(false);
   let searchResults = $state<ReaderSearchResult[]>([]);
   let searching = $state(false);
-  let readerSyncMessage = $state('');
-  let searchError = $state('');
+  let readerSyncMessageBuilder = $state<(() => string) | null>(null);
+  const readerSyncMessage = $derived(readerSyncMessageBuilder ? readerSyncMessageBuilder() : '');
+  let searchErrorBuilder = $state<(() => string) | null>(null);
+  const searchError = $derived(searchErrorBuilder ? searchErrorBuilder() : '');
   let searchController: AbortController | null = null;
   let appearance = $state<Appearance>({ ...defaultAppearance });
   let location = $state<ReaderLocation | null>(null);
   let linkReturnTarget = $state<ReaderLinkReturnTarget | null>(null);
   let pendingSyncLocation = $state<SyncedLocation | null>(null);
-  let error = $state('');
+  let errorBuilder = $state<(() => string) | null>(null);
+  const error = $derived(errorBuilder ? errorBuilder() : '');
   let startupOpenFailed = $state(false);
   let retryingReader = $state(false);
   let hideTimer: number | null = null;
@@ -231,7 +235,7 @@
       session?.destroy();
       session = null;
       sessionReady = false;
-      openReaderError(t('reader.error.epubOpenFailed'));
+      openReaderError(() => t('reader.error.epubOpenFailed'));
       await restoreNativeReaderChrome();
       return;
     }
@@ -352,7 +356,7 @@
     try {
       await onRetryDownload();
       if (destroyed) return;
-      error = '';
+      errorBuilder = null;
       await enableNativeReaderChrome();
       await openReaderSession();
       if (destroyed) return;
@@ -366,7 +370,7 @@
       sessionReady = false;
       await restoreNativeReaderChrome();
       startupOpenFailed = true;
-      error = cause instanceof Error ? cause.message : t('reader.error.epubRetryFailed');
+      errorBuilder = () => formatTurnleafError(cause, 'reader.error.epubRetryFailed');
     } finally {
       retryingReader = false;
       if (!destroyed && error) {
@@ -443,20 +447,20 @@
   }
 
   function openReaderError(
-    message: string,
+    message: string | (() => string),
     opener: HTMLElement | null = null,
     restoreReturnLink = false,
   ): void {
     pauseChromeHide();
     errorOpener = opener;
     errorRestoreReturnLink = restoreReturnLink;
-    error = message;
+    errorBuilder = typeof message === 'function' ? message : () => message;
     focusModal(() => errorPanel);
   }
 
   function dismissError(): void {
     if (!canDismissError()) return;
-    error = '';
+    errorBuilder = null;
     const opener = errorOpener;
     errorOpener = null;
     void tick().then(() => {
@@ -636,7 +640,7 @@
     tocOpener = null;
     bookmarksOpener = null;
     annotationsOpener = null;
-    searchError = '';
+    searchErrorBuilder = null;
     focusModal(() => searchPanel);
   }
 
@@ -1118,14 +1122,14 @@
     if (!session || !searchQuery.trim()) {
       searched = false;
       searchResults = [];
-      searchError = searchQuery.trim() ? t('reader.search.stillOpening') : '';
+      searchErrorBuilder = searchQuery.trim() ? () => t('reader.search.stillOpening') : null;
       return;
     }
     searchController?.abort();
     const controller = new AbortController();
     searchController = controller;
     searching = true;
-    searchError = '';
+    searchErrorBuilder = null;
     try {
       const results = await session.search(searchQuery, controller.signal);
       if (searchController === controller) {
@@ -1135,7 +1139,7 @@
     } catch (cause) {
       if (!controller.signal.aborted) {
         searchResults = [];
-        searchError = cause instanceof Error ? cause.message : t('reader.search.failed');
+        searchErrorBuilder = () => formatTurnleafError(cause, 'reader.search.failed');
       }
     } finally {
       if (searchController === controller) {
@@ -1161,7 +1165,7 @@
       closeSearch();
       showControls();
     } catch {
-      searchError = t('reader.search.resultUnavailable');
+      searchErrorBuilder = () => t('reader.search.resultUnavailable');
     }
   }
 
@@ -1174,7 +1178,7 @@
       closeBookmarks();
       showControls();
     } catch {
-      openReaderError(t('reader.error.savedLocationUnavailable'), opener);
+      openReaderError(() => t('reader.error.savedLocationUnavailable'), opener);
     }
   }
 
@@ -1189,7 +1193,7 @@
       linkReturnTarget = null;
       showControls();
     } catch {
-      openReaderError(t('reader.error.linkLocationUnavailable'), opener, restoreLink);
+      openReaderError(() => t('reader.error.linkLocationUnavailable'), opener, restoreLink);
     }
   }
 
@@ -1200,10 +1204,7 @@
       if (direction === 'next') await session.next();
       else await session.previous();
     } catch (cause) {
-      openReaderError(
-        cause instanceof Error ? cause.message : t('reader.error.pageDisplayFailed'),
-        opener,
-      );
+      openReaderError(() => formatTurnleafError(cause, 'reader.error.pageDisplayFailed'), opener);
     }
   }
 
@@ -1278,10 +1279,7 @@
       restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
     } catch (cause) {
       if (destroyed || session !== reader) return;
-      openReaderError(
-        cause instanceof Error ? cause.message : t('reader.sync.latestOpenFailed'),
-        opener,
-      );
+      openReaderError(() => formatTurnleafError(cause, 'reader.sync.latestOpenFailed'), opener);
     }
   }
 
@@ -1292,7 +1290,7 @@
     const opener = showFeedback ? activeElement() : null;
     if (showFeedback) pauseChromeHide();
     syncingLatest = true;
-    readerSyncMessage = '';
+    readerSyncMessageBuilder = null;
     try {
       const progress = await onSyncLatest(showFeedback);
       if (destroyed || session !== reader || (!showFeedback && localNavigationDuringSession))
@@ -1307,12 +1305,12 @@
         await displaySyncedLocation(reader, progress);
       }
       if (showFeedback) {
-        readerSyncMessage = t('reader.sync.synced');
+        readerSyncMessageBuilder = () => t('reader.sync.synced');
         showControls();
       }
     } catch (cause) {
       if (showFeedback && !destroyed && session === reader) {
-        readerSyncMessage = cause instanceof Error ? cause.message : t('reader.sync.failed');
+        readerSyncMessageBuilder = () => formatTurnleafError(cause, 'reader.sync.failed');
         showControls();
       }
     } finally {
@@ -1508,18 +1506,21 @@
   >
     <button
       type="button"
+      data-reader-prev
       aria-label={t('reader.previousPage')}
       aria-keyshortcuts="ArrowLeft PageUp"
       onclick={() => turn('previous')}
     ></button>
     <button
       type="button"
+      data-reader-toggle-controls
       aria-label={controlsVisible ? t('reader.hideControls') : t('reader.showControls')}
       aria-keyshortcuts="Escape"
       onclick={() => (controlsVisible ? (controlsVisible = false) : showControls())}
     ></button>
     <button
       type="button"
+      data-reader-next
       aria-label={t('reader.nextPage')}
       aria-keyshortcuts="ArrowRight PageDown Space"
       onclick={() => turn('next')}
@@ -1550,6 +1551,7 @@
   {#if appearance.progressBar}
     <div
       class="reader-progress"
+      data-reader-progress
       role="progressbar"
       aria-label={t('reader.bookProgressAriaLabel')}
       aria-valuemin="0"
@@ -1572,6 +1574,7 @@
     <button
       type="button"
       class="reader-top-reveal"
+      data-reader-top-reveal
       bind:this={topRevealButton}
       inert={hasOpenReaderPanel()}
       aria-label={t('reader.showControls')}
@@ -1597,6 +1600,7 @@
             <button
               class="btn preset-tonal-surface min-h-12"
               type="button"
+              data-reader-back
               onclick={onBack}
               aria-label={t('reader.toolbar.backAriaLabel')}
               title={t('reader.toolbar.backAriaLabel')}
@@ -1612,6 +1616,7 @@
             <button
               class="btn preset-tonal-surface min-h-12"
               type="button"
+              data-reader-toc
               onclick={() => (tocVisible ? closeToc() : openToc())}
               aria-label={t('reader.toolbar.contents')}
               aria-expanded={tocVisible}
@@ -1626,6 +1631,7 @@
             <button
               class="btn preset-tonal-surface min-h-12"
               type="button"
+              data-reader-appearance
               onclick={() => (settingsVisible ? closeSettings() : openSettings())}
               aria-label={t('reader.toolbar.textAriaLabel')}
               aria-expanded={settingsVisible}
@@ -1640,6 +1646,7 @@
             <button
               class="btn preset-tonal-surface min-h-12"
               type="button"
+              data-reader-bookmarks
               onclick={() => (bookmarksVisible ? closeBookmarks() : openBookmarks())}
               aria-label={t('reader.toolbar.marksAriaLabel')}
               aria-expanded={bookmarksVisible}
@@ -1657,6 +1664,7 @@
             <button
               class="btn preset-tonal-surface min-h-12"
               type="button"
+              data-reader-annotations
               onclick={() => (annotationsVisible ? closeAnnotations() : openAnnotations())}
               aria-label={t('reader.toolbar.notesAriaLabel')}
               aria-expanded={annotationsVisible}
@@ -1674,6 +1682,7 @@
             <button
               class="btn preset-tonal-surface min-h-12"
               type="button"
+              data-reader-search
               onclick={() => (searchVisible ? closeSearch() : openSearch())}
               aria-label={t('reader.toolbar.searchTitle')}
               aria-expanded={searchVisible}
@@ -1691,6 +1700,7 @@
             <button
               class="btn preset-tonal-surface min-h-12"
               type="button"
+              data-reader-sync
               onclick={() => syncLatestLocation()}
               aria-label={t('reader.toolbar.syncTitle')}
               title={t('reader.toolbar.syncTitle')}

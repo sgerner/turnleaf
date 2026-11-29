@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 
 import { Blob as NodeBlob } from 'node:buffer';
-import { deflateRawSync } from 'node:zlib';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   EpubValidationError,
@@ -312,5 +314,40 @@ describe('EPUB container validation', () => {
       EpubValidationError,
     );
     expect(readRange).not.toHaveBeenCalled();
+  });
+
+  it('validates the bundled multilingual UTF-8 EPUB fixture and preserves non-ASCII chapter text', async () => {
+    vi.stubGlobal('Blob', NodeBlob);
+    const epubBytes = new Uint8Array(
+      readFileSync(join(process.cwd(), 'dev/kavita/data/Books/multilingual-utf8.epub')),
+    );
+    await expect(
+      validateEpubArchive(epubBytes.length, async (offset, length) =>
+        epubBytes.slice(offset, offset + length),
+      ),
+    ).resolves.toBeUndefined();
+
+    // Extract and inflate local ZIP entries to verify UTF-8 chapter payloads.
+    const view = new DataView(epubBytes.buffer, epubBytes.byteOffset, epubBytes.byteLength);
+    let offset = 0;
+    const decodedEntries = new Map<string, string>();
+    while (offset + 30 <= epubBytes.length && view.getUint32(offset, true) === 0x04034b50) {
+      const method = view.getUint16(offset + 8, true);
+      const compressedSize = view.getUint32(offset + 18, true);
+      const nameLength = view.getUint16(offset + 26, true);
+      const extraLength = view.getUint16(offset + 28, true);
+      const name = new TextDecoder().decode(epubBytes.slice(offset + 30, offset + 30 + nameLength));
+      const dataStart = offset + 30 + nameLength + extraLength;
+      const rawData = epubBytes.slice(dataStart, dataStart + compressedSize);
+      const inflated = method === 8 ? new Uint8Array(inflateRawSync(rawData)) : rawData;
+      decodedEntries.set(name, new TextDecoder().decode(inflated));
+      offset = dataStart + compressedSize;
+    }
+
+    expect(decodedEntries.get('mimetype')).toBe('application/epub+zip');
+    expect(decodedEntries.get('OEBPS/text/chapter1.xhtml')).toContain('अध्याय १');
+    expect(decodedEntries.get('OEBPS/text/chapter1.xhtml')).toContain('ぎんこう');
+    expect(decodedEntries.get('OEBPS/text/chapter1.xhtml')).toContain('Café');
+    expect(decodedEntries.get('OEBPS/text/chapter2.xhtml')).toContain('अध्याय २');
   });
 });

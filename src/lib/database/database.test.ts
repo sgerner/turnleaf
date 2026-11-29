@@ -26,6 +26,12 @@ import {
   type BookRecord,
 } from './database';
 import { BOOT_THEME_STORAGE_KEY, themeTokens } from '../themes/themes';
+import {
+  BOOT_LOCALE_STORAGE_KEY,
+  getLocalePreference,
+  setLocalePreference,
+} from '../i18n/index.svelte';
+import { migrations } from './schema';
 import { createTestBook, testServer } from './fixtures/test-records';
 
 const BROWSER_STORAGE_KEY = 'turnleaf_browser_database_v1';
@@ -1200,4 +1206,121 @@ it('saves normalized browser remote progress and guards against concurrent local
   const setItemSpy = vi.spyOn(storage, 'setItem');
   await expect(saveRemoteProgress(existingBook, clampedRemote, saved)).resolves.toBe(false);
   expect(setItemSpy).not.toHaveBeenCalled();
+});
+
+it('keeps PRAGMA user_version at 7, retains uiLocale across removeServer, and resets boot locale on resetLocalDatabase', async () => {
+  expect(migrations).toHaveLength(7);
+  expect(migrations.at(-1)?.version).toBe(7);
+
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+
+  await saveServer({
+    ...testServer,
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  });
+  setLocalePreference('hi');
+  await setPreference('uiLocale', 'hi');
+  await setPreference('uiTheme', 'eink');
+  expect(storage.getItem(BOOT_LOCALE_STORAGE_KEY)).toBe('hi');
+
+  await removeServer('server');
+  await expect(getServer()).resolves.toBeNull();
+  await expect(getPreferences(['uiLocale', 'uiTheme'])).resolves.toEqual(
+    new Map([
+      ['uiLocale', 'hi'],
+      ['uiTheme', 'eink'],
+    ]),
+  );
+  expect(storage.getItem(BOOT_LOCALE_STORAGE_KEY)).toBe('hi');
+
+  await resetLocalDatabase();
+  expect(storage.getItem(BOOT_LOCALE_STORAGE_KEY)).toBeNull();
+  expect(storage.getItem(BOOT_THEME_STORAGE_KEY)).toBeNull();
+  expect(getLocalePreference()).toBe('system');
+});
+
+it('decodes structured sync_queue descriptors dynamically by locale while preserving legacy plain-text last_error rows', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+
+  storage.setItem(
+    BROWSER_STORAGE_KEY,
+    JSON.stringify({
+      serverConfig: { id: 'server' },
+      books: [existingBook],
+      readingState: {},
+      syncQueue: {
+        [existingBook.id]: {
+          bookId: existingBook.id,
+          serverId: 'server',
+          payloadJson: '{"pageNum":10}',
+          attemptCount: 2,
+          lastAttemptAt: '2026-09-07T00:00:01.000Z',
+          lastError: JSON.stringify({
+            v: 1,
+            kind: 'kavita',
+            code: 'http_status',
+            params: { status: 502 },
+          }),
+          createdAt: '2026-09-07T00:00:00.000Z',
+          updatedAt: '2026-09-07T00:00:01.000Z',
+          revision: 1,
+        },
+      },
+      preferences: {},
+    }),
+  );
+
+  setLocalePreference('en');
+  await expect(getSyncStatus('server')).resolves.toMatchObject({
+    pendingCount: 1,
+    lastError: 'Kavita returned an error (502).',
+  });
+
+  setLocalePreference('ja');
+  await expect(getSyncStatus('server')).resolves.toMatchObject({
+    pendingCount: 1,
+    lastError: 'Kavita がエラーを返しました（502）。',
+  });
+
+  setLocalePreference('hi');
+  const hindiStatus = await getSyncStatus('server');
+  expect(hindiStatus.lastError).toContain('502');
+  expect(hindiStatus.lastError).not.toBe('Kavita returned an error (502).');
+
+  storage.setItem(
+    BROWSER_STORAGE_KEY,
+    JSON.stringify({
+      serverConfig: { id: 'server' },
+      books: [existingBook],
+      readingState: {},
+      syncQueue: {
+        [existingBook.id]: {
+          bookId: existingBook.id,
+          serverId: 'server',
+          payloadJson: '{"pageNum":10}',
+          attemptCount: 1,
+          lastAttemptAt: '2026-09-07T00:00:01.000Z',
+          lastError: 'legacy plain text sync failure',
+          createdAt: '2026-09-07T00:00:00.000Z',
+          updatedAt: '2026-09-07T00:00:01.000Z',
+          revision: 1,
+        },
+      },
+      preferences: {},
+    }),
+  );
+  await expect(getSyncStatus('server')).resolves.toMatchObject({
+    pendingCount: 1,
+    lastError: 'legacy plain text sync failure',
+  });
+  setLocalePreference('system');
 });

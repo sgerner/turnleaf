@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { saveLocalProgress } from '../database/database';
+import { getSyncStatus, saveLocalProgress } from '../database/database';
+import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
+import { setLocalePreference } from '../i18n/index.svelte';
+import { KavitaClient } from '../kavita/client';
 import { flushProgress } from './sync';
 
 const STORAGE_KEY = 'turnleaf_browser_database_v1';
@@ -73,6 +76,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setLocalePreference('system');
   vi.useRealTimers();
 });
 
@@ -226,4 +230,62 @@ it('allows a manual retry after an authorization failure', async () => {
   await expect(flushProgress(client, 'server')).resolves.toBeUndefined();
 
   expect(saveProgress).toHaveBeenCalledTimes(2);
+});
+
+it('stores structured KavitaError descriptors in sync_queue.last_error while keeping English diagnostic tokens and localizing getSyncStatus dynamically', async () => {
+  await clearDiagnostics();
+  localStorage.setItem(
+    STORAGE_KEY,
+    JSON.stringify(
+      pendingState(
+        '2026-09-07T00:00:00.000Z',
+        JSON.stringify({
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: 1,
+          pageNum: 1,
+          bookScrollId: null,
+        }),
+      ),
+    ),
+  );
+  const fetchSpy = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response('Service Unavailable', { status: 503 }));
+
+  try {
+    setLocalePreference('hi');
+    const client = new KavitaClient('https://kavita.example.com', 'test-key');
+    await expect(flushProgress(client, 'server')).rejects.toThrow('1');
+  } finally {
+    fetchSpy.mockRestore();
+  }
+
+  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ReturnType<
+    typeof pendingState
+  >;
+  const rawLastError = saved.syncQueue['book-1']?.lastError;
+  expect(rawLastError).toBe(
+    JSON.stringify({ v: 1, kind: 'kavita', code: 'http_status', params: { status: 503 } }),
+  );
+
+  const diagnosticExport = exportDiagnostics({
+    appVersion: '0.3.2',
+    platform: 'android',
+    kavitaVersion: '0.8.8',
+  });
+  expect(diagnosticExport).toContain('response endpoint=/api/Reader/progress status=503');
+
+  setLocalePreference('en');
+  await expect(getSyncStatus('server')).resolves.toMatchObject({
+    pendingCount: 1,
+    lastError: 'Kavita returned an error (503).',
+  });
+
+  setLocalePreference('ja');
+  await expect(getSyncStatus('server')).resolves.toMatchObject({
+    pendingCount: 1,
+    lastError: 'Kavita がエラーを返しました（503）。',
+  });
 });

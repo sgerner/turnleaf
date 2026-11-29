@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat(i18n): add reactive locales, script search, localized errors, and data selectors
 - refactor: consolidate reader preference and bookmark helpers
 - chore(release): v0.4.0
 

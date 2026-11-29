@@ -57,6 +57,7 @@ vi.mock('./lib/database/database', async (importOriginal) => {
 });
 
 import App from './App.svelte';
+import { setLocalePreference, writeBootLocaleCache } from './lib/i18n/index.svelte';
 import { writeBootThemeCache } from './lib/themes/themes';
 
 let target: HTMLDivElement;
@@ -81,6 +82,7 @@ beforeEach(() => {
   mocks.setStyle.mockClear();
   mocks.setBackgroundColor.mockClear();
   window.localStorage.clear();
+  setLocalePreference('system');
   document.documentElement.dataset.theme = 'fennec';
   document.documentElement.dataset.mode = 'dark';
   document.head.innerHTML = '<meta name="theme-color" content="" />';
@@ -153,6 +155,30 @@ describe('App cold boot appearance and reconciliation', () => {
     await vi.waitFor(() => {
       expect(document.documentElement.dataset.theme).toBe('fennec');
       expect(document.documentElement.dataset.mode).toBe('light');
+    });
+  });
+
+  it('renders cached boot locale during startup splash before SQLite opens and reconciles uiLocale', async () => {
+    writeBootLocaleCache('ja');
+    let resolvePreferences!: (value: Map<string, string>) => void;
+    mocks.getPreferences.mockImplementationOnce(
+      () =>
+        new Promise<Map<string, string>>((resolve) => {
+          resolvePreferences = resolve;
+        }),
+    );
+
+    instance = mount(App, { target });
+    flushSync();
+
+    expect(document.documentElement.lang).toBe('ja');
+    expect(target.textContent).toContain('ライブラリを開いています…');
+
+    resolvePreferences(new Map([['uiLocale', 'hi']]));
+
+    await vi.waitFor(() => {
+      expect(document.documentElement.lang).toBe('hi');
+      expect(window.localStorage.getItem('turnleaf_boot_locale_v1')).toBe('hi');
     });
   });
 });

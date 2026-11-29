@@ -1,9 +1,19 @@
+import { inflateRawSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
-import { startFixture } from './android-reading-journey.mjs';
+import { openBookLabel } from '../src/lib/a11y/book-labels.ts';
+import { validateEpubArchive } from '../src/lib/downloads/epub-validation.ts';
+import { setLocalePreference } from '../src/lib/i18n/index.svelte.ts';
+import {
+  JOURNEY_BOOK_AUTHOR,
+  JOURNEY_BOOK_TITLE,
+  JOURNEY_LOCALE_PASSES,
+  startFixture,
+} from './android-reading-journey.mjs';
 
 const fixtures = [];
 
 afterEach(() => {
+  setLocalePreference('system');
   while (fixtures.length > 0) {
     fixtures.pop()?.close();
   }
@@ -74,5 +84,86 @@ describe('Android reading journey fixture', () => {
     });
     expect(fixture.foreignRequests).toEqual(['/probe', '/probe-auth']);
     expect(fixture.foreignAuthHeaders).toBe(1);
+  });
+
+  it('serves the valid UTF-8 multilingual EPUB, preserves UTF-8 metadata, and matches openBookLabel across en/hi/ja passes', async () => {
+    const fixture = await startFixture();
+    fixtures.push(fixture);
+
+    const headers = { 'x-api-key': 'turnleaf-ci-only', 'content-type': 'application/json' };
+    const seriesResponse = await fetch(
+      `http://127.0.0.1:${fixture.port}/api/Series/v2?libraryId=1&pageNumber=1&pageSize=100`,
+      { method: 'POST', headers, body: '{}' },
+    );
+    expect(seriesResponse.status).toBe(200);
+    const seriesList = await seriesResponse.json();
+    expect(seriesList[0]?.name).toBe(JOURNEY_BOOK_TITLE);
+
+    const detailResponse = await fetch(
+      `http://127.0.0.1:${fixture.port}/api/Series/series-detail?seriesId=1`,
+      { headers: { 'x-api-key': 'turnleaf-ci-only' } },
+    );
+    expect(detailResponse.status).toBe(200);
+    const detail = await detailResponse.json();
+    expect(detail.volumes[0]?.chapters[0]?.title).toBe(JOURNEY_BOOK_TITLE);
+    expect(detail.volumes[0]?.chapters[0]?.writers[0]?.name).toBe(JOURNEY_BOOK_AUTHOR);
+
+    const downloadResponse = await fetch(
+      `http://127.0.0.1:${fixture.port}/api/Download/chapter?chapterId=1`,
+      { headers: { 'x-api-key': 'turnleaf-ci-only' } },
+    );
+    expect(downloadResponse.status).toBe(200);
+    const epubBytes = new Uint8Array(await downloadResponse.arrayBuffer());
+    await expect(
+      validateEpubArchive(epubBytes.length, async (offset, length) =>
+        epubBytes.slice(offset, offset + length),
+      ),
+    ).resolves.toBeUndefined();
+
+    const view = new DataView(epubBytes.buffer, epubBytes.byteOffset, epubBytes.byteLength);
+    let offset = 0;
+    let chapter1 = '';
+    while (offset + 30 <= epubBytes.length && view.getUint32(offset, true) === 0x04034b50) {
+      const method = view.getUint16(offset + 8, true);
+      const compressedSize = view.getUint32(offset + 18, true);
+      const nameLength = view.getUint16(offset + 26, true);
+      const extraLength = view.getUint16(offset + 28, true);
+      const name = new TextDecoder().decode(epubBytes.slice(offset + 30, offset + 30 + nameLength));
+      const dataStart = offset + 30 + nameLength + extraLength;
+      if (name === 'OEBPS/text/chapter1.xhtml') {
+        const rawData = epubBytes.slice(dataStart, dataStart + compressedSize);
+        const inflated = method === 8 ? new Uint8Array(inflateRawSync(rawData)) : rawData;
+        chapter1 = new TextDecoder().decode(inflated);
+        break;
+      }
+      offset = dataStart + compressedSize;
+    }
+    expect(chapter1).toContain('अध्याय १');
+    expect(chapter1).toContain('ぎんこう');
+
+    await fetch(`http://127.0.0.1:${fixture.port}/api/Reader/progress`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ pageNum: 1, bookScrollId: '/body/div/p[1]' }),
+    });
+    expect(fixture.uploads).toHaveLength(1);
+    fixture.resetForLocalePass();
+    expect(fixture.uploads).toHaveLength(0);
+    expect(fixture.downloads).toBe(0);
+
+    for (const pass of JOURNEY_LOCALE_PASSES) {
+      setLocalePreference(pass.lang);
+      expect(
+        openBookLabel({
+          id: 'primary:1:1',
+          title: JOURNEY_BOOK_TITLE,
+          author: JOURNEY_BOOK_AUTHOR,
+          series: JOURNEY_BOOK_TITLE,
+          downloadPath: 'books/primary-1-1.epub',
+          pages: 2,
+          pagesRead: 1,
+        }),
+      ).toBe(pass.expectedOpenLabel);
+    }
   });
 });

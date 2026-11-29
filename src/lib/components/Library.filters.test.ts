@@ -10,6 +10,7 @@ import {
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
+import { setLocalePreference } from '../i18n/index.svelte';
 import Library from './Library.svelte';
 
 vi.mock('@capacitor/network', () => ({
@@ -186,6 +187,7 @@ describe('Library filter preference persistence', () => {
       await unmount(instance);
       instance = null;
     }
+    setLocalePreference('system');
     target.remove();
   });
 
@@ -345,5 +347,132 @@ describe('Library filter preference persistence', () => {
     expect(buttons.downloadedButton.getAttribute('aria-pressed')).toBe('false');
     expect(buttons.hideCompletedButton.getAttribute('aria-pressed')).toBe('false');
     expect(target.textContent).toContain('3 of 3 books');
+  });
+
+  it('filters multilingual titles and authors in Library without stripping Indic matras or Japanese kana voicing', async () => {
+    const hindiBook: BookRecord = {
+      ...downloadedInProgress,
+      id: 'server:1:101',
+      chapterId: 101,
+      title: 'किताब और कहानियाँ',
+      author: 'प्रेमचंद',
+      series: 'हिन्दी संग्रह',
+    };
+    const japaneseBook: BookRecord = {
+      ...remoteUnread,
+      id: 'server:1:102',
+      chapterId: 102,
+      title: 'ぎんこう物語',
+      author: '夏目漱石',
+      series: '文学',
+    };
+    const frenchBook: BookRecord = {
+      ...remoteUnread,
+      id: 'server:1:103',
+      chapterId: 103,
+      title: 'Café des Rêves',
+      author: 'Émile Zola',
+      series: 'Classiques',
+    };
+    await reconcileBooks(server.id, [hindiBook, japaneseBook, frenchBook]);
+    await mountLibrary();
+
+    const searchInput = target.querySelector<HTMLInputElement>('[data-library-search]');
+    expect(searchInput).not.toBeNull();
+
+    searchInput!.value = 'कुतुब';
+    flushSync(() => {
+      searchInput!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(target.querySelectorAll('article[data-book-id]')).toHaveLength(0);
+
+    searchInput!.value = 'किताब';
+    flushSync(() => {
+      searchInput!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(
+      [...target.querySelectorAll('article[data-book-id]')].map((node) =>
+        node.getAttribute('data-book-id'),
+      ),
+    ).toEqual(['server:1:101']);
+
+    searchInput!.value = 'きんこう';
+    flushSync(() => {
+      searchInput!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(target.querySelectorAll('article[data-book-id]')).toHaveLength(0);
+
+    searchInput!.value = 'ぎんこう';
+    flushSync(() => {
+      searchInput!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(
+      [...target.querySelectorAll('article[data-book-id]')].map((node) =>
+        node.getAttribute('data-book-id'),
+      ),
+    ).toEqual(['server:1:102']);
+
+    searchInput!.value = 'cafe';
+    flushSync(() => {
+      searchInput!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(
+      [...target.querySelectorAll('article[data-book-id]')].map((node) =>
+        node.getAttribute('data-book-id'),
+      ),
+    ).toEqual(['server:1:103']);
+  });
+
+  it('re-translates the sync error banner live when switching uiLocale in Settings', async () => {
+    const rawState = JSON.parse(
+      window.localStorage.getItem('turnleaf_browser_database_v1') ?? '{}',
+    ) as Record<string, unknown>;
+    rawState.syncQueue = {
+      [downloadedInProgress.id]: {
+        bookId: downloadedInProgress.id,
+        serverId: server.id,
+        payloadJson: '{"pageNum":40}',
+        attemptCount: 1,
+        lastAttemptAt: '2026-09-07T00:00:01.000Z',
+        lastError: JSON.stringify({
+          v: 1,
+          kind: 'kavita',
+          code: 'http_status',
+          params: { status: 503 },
+        }),
+        createdAt: '2026-09-07T00:00:00.000Z',
+        updatedAt: '2026-09-07T00:00:01.000Z',
+        revision: 1,
+      },
+    };
+    window.localStorage.setItem('turnleaf_browser_database_v1', JSON.stringify(rawState));
+
+    setLocalePreference('en');
+    await mountLibrary();
+
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-sync-last-error]')?.textContent).toContain(
+        'Kavita returned an error (503).',
+      );
+    });
+
+    const settingsButton = target.querySelector<HTMLButtonElement>('[data-library-settings]');
+    expect(settingsButton).not.toBeNull();
+    flushSync(() => {
+      settingsButton!.click();
+    });
+
+    const languageSelect = document.querySelector<HTMLSelectElement>('[data-language-select]');
+    expect(languageSelect).not.toBeNull();
+    languageSelect!.value = 'ja';
+    flushSync(() => {
+      languageSelect!.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-sync-last-error]')?.textContent).toContain(
+        'Kavita がエラーを返しました（503）。',
+      );
+    });
   });
 });

@@ -15,11 +15,14 @@
     type ServerConfig,
   } from './lib/database/database';
   import {
+    applyCachedBootLocale,
+    clearBootLocaleCache,
     getResolvedLocale,
     initLocale,
     LOCALE_PREFERENCE_KEY,
     syncDocumentLang,
     t,
+    writeBootLocaleCache,
   } from './lib/i18n/index.svelte';
   import { getApiKey } from './lib/native/credentials';
   import {
@@ -61,10 +64,17 @@
   }
 
   const bootAppearance = resolveInitialAppearance();
+  untrack(() => applyCachedBootLocale());
+
+  type StartupErrorKey =
+    | 'app.error.credentialReadFailed'
+    | 'app.error.databaseOpenFailed'
+    | 'app.error.databaseResetFailed';
 
   let server = $state<ServerConfig | null>(null);
   let booting = $state(Capacitor.isNativePlatform());
-  let startupError = $state('');
+  let startupErrorKey = $state<StartupErrorKey | null>(null);
+  const startupError = $derived(startupErrorKey ? t(startupErrorKey) : '');
   let repairing = $state(false);
   let changingServerAddress = $state(false);
   let apiKey = $state<string | null>(null);
@@ -76,7 +86,7 @@
 
   async function loadLocalData(): Promise<void> {
     booting = true;
-    startupError = '';
+    startupErrorKey = null;
     server = null;
     apiKey = null;
     readerOpen = false;
@@ -86,7 +96,13 @@
         getServer(),
         getPreferences([themePreferenceKey, modePreferenceKey, LOCALE_PREFERENCE_KEY]),
       ]);
-      initLocale(preferences.get(LOCALE_PREFERENCE_KEY));
+      const savedLocale = preferences.get(LOCALE_PREFERENCE_KEY);
+      initLocale(savedLocale);
+      if (savedLocale !== undefined) {
+        writeBootLocaleCache(savedLocale);
+      } else {
+        clearBootLocaleCache();
+      }
       const savedTheme = preferences.get(themePreferenceKey);
       const savedMode = preferences.get(modePreferenceKey);
       const requestedTheme = savedTheme && isSkeletonTheme(savedTheme) ? savedTheme : DEFAULT_THEME;
@@ -109,7 +125,7 @@
             endpoint: 'local/credentials',
             detail: 'credential-read-failed',
           });
-          startupError = t('app.error.credentialReadFailed');
+          startupErrorKey = 'app.error.credentialReadFailed';
         }
       }
     } catch {
@@ -118,7 +134,7 @@
         endpoint: 'local/database',
         detail: 'database-open-failed',
       });
-      startupError = t('app.error.databaseOpenFailed');
+      startupErrorKey = 'app.error.databaseOpenFailed';
     } finally {
       booting = false;
     }
@@ -141,7 +157,7 @@
         endpoint: 'local/database',
         detail: 'database-reset-failed',
       });
-      startupError = t('app.error.databaseResetFailed');
+      startupErrorKey = 'app.error.databaseResetFailed';
       return;
     } finally {
       repairing = false;
@@ -272,7 +288,7 @@
             <button
               class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
               type="button"
-              onclick={() => (startupError = '')}
+              onclick={() => (startupErrorKey = null)}
             >
               {t('app.enterAuthKey')}
             </button>

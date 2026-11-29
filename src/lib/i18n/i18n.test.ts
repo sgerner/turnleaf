@@ -1,8 +1,14 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { EpubValidationError } from '../downloads/epub-validation';
+import { KavitaError } from '../kavita/redirects';
+import { ServerUrlError } from '../kavita/url';
 import { de } from './de';
 import { en, type MessageKey, type PartialMessages } from './en';
+import { LocalizedError, formatSyncError, formatTurnleafError, serializeSyncError } from './errors';
 import { es } from './es';
 import { fr } from './fr';
 import { hi } from './hi';
@@ -10,22 +16,43 @@ import { ja } from './ja';
 import { pt } from './pt';
 import { zhHans } from './zh-Hans';
 import {
+  BOOT_LOCALE_STORAGE_KEY,
+  SUPPORTED_LOCALES,
+  applyCachedBootLocale,
+  clearBootLocaleCache,
   formatMessage,
   getLocalePreference,
   getResolvedLocale,
   initLocale,
+  mirrorBootLocalePreferences,
   normalizeLocalePreference,
+  readBootLocaleCache,
+  refreshSystemLocale,
   resolveSystemLocale,
   setLocalePreference,
   t,
   translate,
+  writeBootLocaleCache,
 } from './index.svelte';
+
+const originalLanguagesDescriptor = Object.getOwnPropertyDescriptor(window.navigator, 'languages');
+
+function mockNavigatorLanguages(languages: readonly string[]): void {
+  Object.defineProperty(window.navigator, 'languages', {
+    configurable: true,
+    get: () => languages,
+  });
+}
 
 function extractPlaceholders(value: string): string[] {
   return [...value.matchAll(/\{(\w+)\}/g)].map((match) => match[1]!).sort();
 }
 
 afterEach(() => {
+  if (originalLanguagesDescriptor) {
+    Object.defineProperty(window.navigator, 'languages', originalLanguagesDescriptor);
+  }
+  window.localStorage.clear();
   setLocalePreference('system');
 });
 
@@ -126,5 +153,135 @@ describe('i18n locale resolution and fallback', () => {
         ).toEqual(extractPlaceholders(en[key]));
       }
     }
+  });
+
+  it('refreshes system locale on languagechange, focus, and visibilitychange while preserving explicit overrides', () => {
+    mockNavigatorLanguages(['en-US']);
+    setLocalePreference('system');
+    expect(getResolvedLocale()).toBe('en');
+    expect(document.documentElement.lang).toBe('en');
+
+    mockNavigatorLanguages(['hi-IN', 'en-US']);
+    window.dispatchEvent(new Event('languagechange'));
+    expect(getResolvedLocale()).toBe('hi');
+    expect(document.documentElement.lang).toBe('hi');
+    expect(t('settings.title')).toBe('सेटिंग्स');
+
+    mockNavigatorLanguages(['ja-JP']);
+    window.dispatchEvent(new Event('focus'));
+    expect(getResolvedLocale()).toBe('ja');
+    expect(document.documentElement.lang).toBe('ja');
+    expect(t('settings.title')).toBe('設定');
+
+    mockNavigatorLanguages(['es-ES']);
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'visible',
+    });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(getResolvedLocale()).toBe('es');
+    expect(document.documentElement.lang).toBe('es');
+
+    setLocalePreference('fr');
+    mockNavigatorLanguages(['de-DE']);
+    window.dispatchEvent(new Event('languagechange'));
+    refreshSystemLocale();
+    expect(getLocalePreference()).toBe('fr');
+    expect(getResolvedLocale()).toBe('fr');
+    expect(document.documentElement.lang).toBe('fr');
+  });
+
+  it('persists, mirrors, and clears the cold-boot locale cache', () => {
+    expect(readBootLocaleCache()).toBeNull();
+    writeBootLocaleCache('hi');
+    expect(window.localStorage.getItem(BOOT_LOCALE_STORAGE_KEY)).toBe('hi');
+    expect(readBootLocaleCache()).toBe('hi');
+
+    setLocalePreference('en');
+    expect(applyCachedBootLocale()).toBe('hi');
+    expect(document.documentElement.lang).toBe('hi');
+
+    mirrorBootLocalePreferences(new Map([['uiTheme', 'eink']]));
+    expect(readBootLocaleCache()).toBe('hi');
+
+    mirrorBootLocalePreferences(new Map([['uiLocale', 'ja']]));
+    expect(readBootLocaleCache()).toBe('ja');
+
+    clearBootLocaleCache();
+    expect(readBootLocaleCache()).toBeNull();
+  });
+
+  it('formats coded errors and sync descriptors dynamically across locale switches', () => {
+    const serverUrlError = new ServerUrlError(
+      'The server address must use HTTPS or HTTP.',
+      'protocol',
+    );
+    const kavitaError = new KavitaError(
+      'Kavita returned an error (503).',
+      'server',
+      503,
+      'http_status',
+      { status: 503 },
+    );
+    const epubError = new EpubValidationError(
+      'The downloaded file is not an EPUB container.',
+      'not_epub_container',
+    );
+    const localizedError = new LocalizedError('library.booksCount', { visible: 2, total: 5 });
+
+    setLocalePreference('en');
+    expect(formatTurnleafError(serverUrlError)).toBe(en['errors.serverUrl.protocol']);
+    expect(formatTurnleafError(kavitaError)).toBe('Kavita returned an error (503).');
+    expect(formatTurnleafError(epubError)).toBe(en['errors.epub.notEpubContainer']);
+    expect(formatTurnleafError(localizedError)).toBe('2 of 5 books');
+
+    setLocalePreference('hi');
+    expect(formatTurnleafError(serverUrlError)).toBe(hi['errors.serverUrl.protocol']);
+    expect(formatTurnleafError(kavitaError)).toBe(
+      formatMessage(hi['errors.kavita.httpStatus']!, { status: 503 }),
+    );
+    expect(formatTurnleafError(epubError)).toBe(hi['errors.epub.notEpubContainer']);
+    expect(formatTurnleafError(localizedError)).toBe(
+      formatMessage(hi['library.booksCount']!, { visible: 2, total: 5 }),
+    );
+
+    const storedKavita = serializeSyncError(kavitaError);
+    expect(storedKavita).toBe(
+      JSON.stringify({ v: 1, kind: 'kavita', code: 'http_status', params: { status: 503 } }),
+    );
+    expect(storedKavita.length).toBeLessThanOrEqual(240);
+
+    setLocalePreference('ja');
+    expect(formatSyncError(storedKavita)).toBe('Kavita がエラーを返しました（503）。');
+    setLocalePreference('es');
+    expect(formatSyncError(storedKavita)).toBe(
+      formatMessage(es['errors.kavita.httpStatus']!, { status: 503 }),
+    );
+
+    expect(formatSyncError('legacy plain text error')).toBe('legacy plain text error');
+    expect(formatSyncError(null)).toBeNull();
+  });
+
+  it('declares all 8 bundled locales in Android locales_config.xml and keeps MainActivity configChanges intact', () => {
+    const repoRoot = process.cwd();
+    const localesXml = readFileSync(
+      join(repoRoot, 'android/app/src/main/res/xml/locales_config.xml'),
+      'utf8',
+    );
+    const declaredLocales = [...localesXml.matchAll(/android:name="([^"]+)"/g)].map(
+      (match) => match[1]!,
+    );
+    expect(declaredLocales).toEqual(SUPPORTED_LOCALES.map((option) => option.code));
+
+    const manifestXml = readFileSync(
+      join(repoRoot, 'android/app/src/main/AndroidManifest.xml'),
+      'utf8',
+    );
+    expect(manifestXml).toContain('android:localeConfig="@xml/locales_config"');
+    const configChangesMatch = manifestXml.match(/android:configChanges="([^"]+)"/);
+    expect(configChangesMatch).not.toBeNull();
+    const configFlags = configChangesMatch![1]!.split('|');
+    expect(configFlags).toContain('locale');
+    expect(configFlags).toContain('layoutDirection');
   });
 });

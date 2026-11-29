@@ -4,6 +4,7 @@ import {
   markSyncFailure,
   type PendingSyncItem,
 } from '../database/database';
+import { serializeSyncError } from '../i18n/errors';
 import type { KavitaClient } from '../kavita/client';
 import type { KavitaProgress } from '../kavita/types';
 
@@ -36,7 +37,7 @@ async function run(client: KavitaClient, serverId: string): Promise<void> {
       } catch (error) {
         await markSyncFailure(
           item.bookId,
-          error instanceof Error ? error.message : 'Sync failed',
+          serializeSyncError(error),
           item.revision,
           item.updatedAt,
         );

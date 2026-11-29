@@ -506,4 +506,91 @@ export const ja: PartialMessages = {
   'bookLabels.downloadedForOffline': 'オフライン読書用にダウンロード済み',
   'bookLabels.percentComplete': '{percent}% 完了',
   'bookLabels.bookActionsFor': '{title} の書籍操作',
+
+  // Structured server URL, Kavita, EPUB validation & sync errors
+  'errors.serverUrl.empty': 'Kavita サーバーのアドレスを入力してください。',
+  'errors.serverUrl.invalid':
+    '有効なサーバーアドレスを入力してください（例: https://books.example.com）。',
+  'errors.serverUrl.protocol': 'サーバーアドレスには HTTPS または HTTP を使用してください。',
+  'errors.serverUrl.extras':
+    'アドレスから認証情報、クエリパラメータ、フラグメントを削除してください。',
+  'errors.kavita.redirectHttpsToHttp':
+    'Kavita が HTTPS から保護されていない HTTP へリダイレクトしました。サーバーのプロキシ設定を確認してください。',
+  'errors.kavita.redirectHttpToHttps':
+    'Kavita が HTTP から HTTPS へリダイレクトしました。保存済みアドレスを最終的な HTTPS アドレスに更新してください。',
+  'errors.kavita.redirectCrossOrigin':
+    'Kavita が別のサーバーへリダイレクトしました。保存済みアドレスを最終的なアドレスに更新してください。',
+  'errors.kavita.redirectOpaque':
+    'Kavita がリダイレクトしましたが、ブラウザーがリダイレクト先を安全に検証できませんでした。保存済みアドレスを Kavita の最終アドレスに更新してください。',
+  'errors.kavita.redirectUnsupportedStatus':
+    'Kavita が Turnleaf で追跡できない形式のリダイレクトを返しました。保存済みアドレスを最終的な API アドレスに更新してください。',
+  'errors.kavita.redirectMissingLocation': 'Kavita が転送先アドレスなしでリダイレクトしました。',
+  'errors.kavita.redirectInvalidLocation': 'Kavita が無効なリダイレクト先アドレスを返しました。',
+  'errors.kavita.redirectPostMethodChange':
+    'Kavita がメソッドを変更するステータスで POST リクエストをリダイレクトしました。保存済みアドレスを最終的な API アドレスに更新してください。',
+  'errors.kavita.redirectTooMany':
+    'Kavita のリダイレクト回数が上限を超えました。保存済みサーバーアドレスを確認してください。',
+  'errors.kavita.redirectLoop':
+    'Kavita のリダイレクトがループしています。保存済みサーバーアドレスを確認してください。',
+  'errors.kavita.payloadInvalid': '{endpoint} の Kavita 応答を読み取れませんでした。',
+  'errors.kavita.invalidResponseGeneric': 'Kavita が予期しない応答を返しました。',
+  'errors.kavita.seriesPageOversized': 'Kavita が上限を超えるシリーズページを返しました。',
+  'errors.kavita.seriesPageRepeated': 'Kavita が重複したシリーズページを返しました。',
+  'errors.kavita.tooManySeries': 'Kavita が返すシリーズ数が多すぎます。',
+  'errors.kavita.tooManySeriesPages': 'Kavita が返すシリーズページ数が多すぎます。',
+  'errors.kavita.progressInvalid': 'Kavita が無効な読書進捗応答を返しました。',
+  'errors.kavita.timeout': 'Kavita が時間内に応答しませんでした。',
+  'errors.kavita.offline': 'オフラインのため Kavita に接続できませんでした。',
+  'errors.kavita.unreachable':
+    'Kavita に接続できませんでした。アドレスとネットワークを確認してください。',
+  'errors.kavita.malformedJson': 'Kavita が {endpoint} で不正な JSON を返しました。',
+  'errors.kavita.authRejected': 'Kavita がこの認証キーを拒否しました。',
+  'errors.kavita.httpStatus': 'Kavita がエラーを返しました（{status}）。',
+  'errors.kavita.serverGeneric': 'Kavita がサーバーエラーを返しました。',
+  'errors.epub.invalidFilenameEncoding':
+    'EPUB に無効なファイル名エンコーディングが含まれています。',
+  'errors.epub.unsafeArchivePath': 'EPUB に安全でないアーカイブパスが含まれています。',
+  'errors.epub.malformedArchivePath': 'EPUB に不正な形式のアーカイブパスが含まれています。',
+  'errors.epub.pathTraversal': 'EPUB にパストラバーサル項目が含まれています。',
+  'errors.epub.invalidArchivePath': 'EPUB に無効なアーカイブパスが含まれています。',
+  'errors.epub.centralDirectoryMalformed': 'EPUB のセントラルディレクトリが破損しています。',
+  'errors.epub.centralDirectoryTruncated': 'EPUB のセントラルディレクトリが途中で切れています。',
+  'errors.epub.centralDirectoryEntryTruncated':
+    'EPUB のセントラルディレクトリ項目が途中で切れています。',
+  'errors.epub.unsupportedZipLayout': 'EPUB が未対応の ZIP 構造を使用しています。',
+  'errors.epub.unsupportedOrEncryptedEntry':
+    'EPUB が未対応または暗号化された ZIP 項目を使用しています。',
+  'errors.epub.duplicateArchivePaths': 'EPUB に重複するアーカイブパスが含まれています。',
+  'errors.epub.overlappingLocalHeaders':
+    'EPUB に重複するローカルファイルヘッダーが含まれています。',
+  'errors.epub.outOfBoundsLocalHeader': 'EPUB に範囲外のローカルファイルヘッダーが含まれています。',
+  'errors.epub.truncatedFileEntry': 'EPUB に途中で切れたファイル項目が含まれています。',
+  'errors.epub.centralDirectoryTrailingData':
+    'EPUB のセントラルディレクトリ末尾に余分なデータがあります。',
+  'errors.epub.missingUncompressedMimetype':
+    'EPUB の先頭は非圧縮の mimetype 項目である必要があります。',
+  'errors.epub.localHeaderMalformed': 'EPUB のローカルファイルヘッダーが破損しています。',
+  'errors.epub.mimetypeHeaderMalformed': 'EPUB の mimetype ローカルヘッダーが破損しています。',
+  'errors.epub.mimetypeTruncated': 'EPUB の mimetype 項目が途中で切れています。',
+  'errors.epub.notEpubContainer': 'ダウンロードしたファイルは EPUB コンテナではありません。',
+  'errors.epub.containerXmlEncodingInvalid': 'EPUB の container.xml の文字コードが無効です。',
+  'errors.epub.containerXmlMalformed': 'EPUB の container.xml 文書が破損しています。',
+  'errors.epub.containerXmlMissingRootfile': 'EPUB の container.xml 文書に rootfile がありません。',
+  'errors.epub.containerEntryTooLarge': 'EPUB のコンテナ項目が大きすぎます。',
+  'errors.epub.containerHeaderTruncated': 'EPUB コンテナのローカルヘッダーが途中で切れています。',
+  'errors.epub.containerHeaderMalformed': 'EPUB コンテナのローカルヘッダーが破損しています。',
+  'errors.epub.containerEntryTruncated': 'EPUB のコンテナ項目が途中で切れています。',
+  'errors.epub.containerEntryEncrypted': 'EPUB のコンテナ項目が暗号化されています。',
+  'errors.epub.containerEntryMalformed': 'EPUB のコンテナ項目が破損しています。',
+  'errors.epub.emptyOrTooSmall': 'ダウンロードした EPUB が空か小さすぎます。',
+  'errors.epub.tooLarge': 'ダウンロードした EPUB が大きすぎます。',
+  'errors.epub.epubTruncated': 'ダウンロードした EPUB が途中で切れています。',
+  'errors.epub.zipEndTruncated': 'EPUB の ZIP 終端レコードが途中で切れています。',
+  'errors.epub.zipEndMissing': 'EPUB の ZIP 終端レコードが見つかりません。',
+  'errors.epub.centralDirectoryInvalid': 'EPUB の ZIP セントラルディレクトリが無効です。',
+  'errors.epub.expandedSizeExceeded': 'EPUB の展開後サイズが対応上限を超えています。',
+  'errors.epub.missingContainerFiles': 'EPUB に必須のコンテナファイルがありません。',
+  'errors.epub.containerEntryInvalid': 'EPUB の container.xml 項目が無効です。',
+  'errors.epub.notEpubFile': 'Kavita から EPUB ファイルが返されませんでした。',
+  'errors.sync.failed': '同期に失敗しました',
 };

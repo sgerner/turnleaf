@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { issue51VolumeDetail } from './fixtures/issue-51-volume-detail';
+import { multilingualVolumeDetail } from './fixtures/multilingual-volume-detail';
 import { mapSeriesToBooks } from './mapper';
 import { normalizeSeriesPage, normalizeSeriesDetail } from './normalization';
 import type { KavitaSeries, KavitaSeriesDetail } from './types';
@@ -360,4 +361,28 @@ it('maps EPUBs when Kavita omits optional names, covers, or file extensions', ()
       fileSize: 1000,
     },
   ]);
+});
+
+it('maps multilingual UTF-8 volume details without corrupting Indic, Japanese, or accented Latin strings', () => {
+  const series = {
+    id: 300,
+    name: 'बहुभाषी संग्रह · 多言語コレクション · Collection Multilingue',
+    libraryId: 1,
+    format: 3,
+    pages: 45,
+    pagesRead: 0,
+    created: '2026-09-05',
+    latestReadDate: '0001-01-01T00:00:00',
+    coverImage: 'cover.png',
+  } satisfies KavitaSeries;
+
+  const books = mapSeriesToBooks('primary', series, multilingualVolumeDetail);
+  expect(books.map((book) => [book.chapterId, book.title, book.author])).toEqual([
+    [3101, 'किताब और कहानियाँ', 'प्रेमचंद'],
+    [3102, 'ぎんこう物語', '夏目漱石'],
+    [3103, 'Café des Rêves', 'Émile Zola'],
+  ]);
+  expect(books[0]?.descriptionHtml).toContain('देवनागरी मात्राओं');
+  expect(books[1]?.descriptionHtml).toContain('濁点を含む日本語かな');
+  expect(books[2]?.descriptionHtml).toContain('Édition française');
 });

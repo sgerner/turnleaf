@@ -108,6 +108,8 @@ vi.mock('../database/database', () => ({
 }));
 
 import Reader from './Reader.svelte';
+import { setLocalePreference } from '../i18n/index.svelte';
+import { KavitaError } from '../kavita/redirects';
 
 if (typeof Element.prototype.animate !== 'function') {
   Element.prototype.animate = function animateStub() {
@@ -185,6 +187,7 @@ describe('Reader alert modals and focus containment', () => {
       unmount(mounted);
       mounted = null;
     }
+    setLocalePreference('system');
     vi.useRealTimers();
   });
 
@@ -653,5 +656,84 @@ describe('Reader alert modals and focus containment', () => {
     expect(target.querySelector('[role="alertdialog"]')).toBeNull();
     expect(target.querySelector('.reader-overlay')).toBeNull();
     expect(document.activeElement).toBe(target.querySelector('.reader-top-reveal'));
+  });
+
+  it('exposes stable data-reader-* selectors and re-translates active Reader error dialogs when uiLocale changes', async () => {
+    setLocalePreference('en');
+    const onRetryDownload = vi.fn(() =>
+      Promise.reject(
+        new KavitaError(
+          'Kavita could not be reached while offline.',
+          'network',
+          undefined,
+          'offline',
+        ),
+      ),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-selectors',
+        title: 'Selector Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+        onSyncLatest: vi.fn(() => Promise.resolve(null)),
+        onRetryDownload,
+      },
+    });
+    await settle();
+
+    expect(target.querySelector('[data-reader-prev]')).not.toBeNull();
+    expect(target.querySelector('[data-reader-toggle-controls]')).not.toBeNull();
+    expect(target.querySelector('[data-reader-next]')).not.toBeNull();
+    expect(target.querySelector('[data-reader-progress]')).not.toBeNull();
+    expect(target.querySelector('[data-reader-top-reveal]')).not.toBeNull();
+
+    target.querySelector<HTMLButtonElement>('[data-reader-top-reveal]')!.click();
+    await settle();
+
+    expect(target.querySelector('[data-reader-back]')).not.toBeNull();
+    expect(target.querySelector('[data-reader-toc]')).not.toBeNull();
+    expect(target.querySelector('[data-reader-appearance]')).not.toBeNull();
+    expect(target.querySelector('[data-reader-bookmarks]')).not.toBeNull();
+    expect(target.querySelector('[data-reader-annotations]')).not.toBeNull();
+    expect(target.querySelector('[data-reader-search]')).not.toBeNull();
+    expect(target.querySelector('[data-reader-sync]')).not.toBeNull();
+
+    unmount(mounted);
+    mounted = null;
+    mocks.openImpl.mockRejectedValueOnce(new Error('corrupt epub'));
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:corrupt-book',
+        bookId: 'book-corrupt-locale',
+        title: 'Corrupt Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+        onRetryDownload,
+      },
+    });
+    await settle();
+
+    const dialog = target.querySelector<HTMLElement>('[role="alertdialog"]');
+    expect(dialog?.textContent).toContain(
+      'This EPUB could not be opened. The download may be incomplete or corrupted.',
+    );
+
+    setLocalePreference('ja');
+    await settle();
+    expect(dialog?.textContent).toContain('この EPUB を開けませんでした');
+
+    const retryBtn = dialog!.querySelector<HTMLButtonElement>('button')!;
+    retryBtn.click();
+    await settle();
+
+    expect(dialog?.textContent).toContain('オフラインのため Kavita に接続できませんでした。');
+    setLocalePreference('en');
+    await settle();
+    expect(dialog?.textContent).toContain('Kavita could not be reached while offline.');
   });
 });

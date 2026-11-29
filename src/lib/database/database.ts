@@ -8,6 +8,12 @@ import {
 } from '@capacitor-community/sqlite';
 import { toKavitaPageNumber } from '../sync/conflict';
 import type { KavitaProgress } from '../kavita/types';
+import { formatSyncError } from '../i18n/errors';
+import {
+  clearBootLocaleCache,
+  mirrorBootLocalePreferences,
+  setLocalePreference,
+} from '../i18n/index.svelte';
 import { clearBootThemeCache, mirrorBootThemePreferences } from '../themes/themes';
 import { migrations } from './schema';
 
@@ -239,6 +245,8 @@ export async function resetLocalDatabase(): Promise<void> {
   if (!Capacitor.isNativePlatform()) {
     writeBrowserState(createBrowserState());
     clearBootThemeCache();
+    clearBootLocaleCache();
+    setLocalePreference('system');
     return;
   }
 
@@ -254,6 +262,8 @@ export async function resetLocalDatabase(): Promise<void> {
     opening = null;
     await CapacitorSQLite.deleteDatabase({ database: 'turnleaf', readonly: false });
     clearBootThemeCache();
+    clearBootLocaleCache();
+    setLocalePreference('system');
   } catch (error) {
     throw new Error(`Could not reset local storage: ${String(error)}`, { cause: error });
   }
@@ -906,7 +916,7 @@ function summarizeSyncRows(
   return {
     pendingCount: rows.length,
     failedCount: rows.filter((row) => Boolean(row.lastError)).length,
-    lastError: firstFailed?.lastError ?? null,
+    lastError: formatSyncError(firstFailed?.lastError) ?? null,
     lastUpdatedAt: rows[0]?.updatedAt ?? null,
   };
 }
@@ -1257,6 +1267,7 @@ export async function setPreferences(preferences: ReadonlyMap<string, string>): 
       theme: nextTheme,
       mode: nextMode,
     });
+    mirrorBootLocalePreferences(preferences);
     return;
   }
   const db = await openDatabase();
@@ -1269,4 +1280,5 @@ export async function setPreferences(preferences: ReadonlyMap<string, string>): 
     Array.from(preferences, ([key, value]) => [key, value, now]).flat(),
   );
   mirrorBootThemePreferences(preferences);
+  mirrorBootLocalePreferences(preferences);
 }

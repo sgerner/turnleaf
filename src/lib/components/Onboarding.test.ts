@@ -1,4 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { join } from 'node:path';
 import { render } from 'svelte/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { ServerConfig } from '../database/database';
@@ -101,5 +103,18 @@ describe('Onboarding autocomplete attributes', () => {
     expect(editAddressDoc.getElementById('kavita-auth-key')?.getAttribute('autocomplete')).toBe(
       'off',
     );
+  });
+
+  it('renders the shared language selector without importing Reader.svelte or themes.ts into Onboarding.svelte', () => {
+    const onboardingSource = readFileSync(
+      join(process.cwd(), 'src/lib/components/Onboarding.svelte'),
+      'utf8',
+    );
+    expect(onboardingSource).not.toMatch(/Reader\.svelte/);
+    expect(onboardingSource).not.toMatch(/themes/);
+
+    const { document: doc } = renderOnboarding();
+    const languageSelect = doc.querySelector('[data-language-select]');
+    expect(languageSelect).not.toBeNull();
   });
 });
