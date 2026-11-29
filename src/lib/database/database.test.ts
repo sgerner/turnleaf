@@ -1212,3 +1212,49 @@ it('saves normalized browser remote progress and guards against concurrent local
   await expect(saveRemoteProgress(existingBook, clampedRemote, saved)).resolves.toBe(false);
   expect(setItemSpy).not.toHaveBeenCalled();
 });
+
+it('persists volumeNumber and chapterSortOrder in browser storage without altering composite book IDs', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+
+  const bookOne: BookRecord = {
+    ...existingBook,
+    id: 'server:42:101',
+    seriesId: 42,
+    volumeId: 501,
+    chapterId: 101,
+    volumeNumber: 1.5,
+    chapterSortOrder: 2,
+    title: 'The Fellowship of the Ring',
+    series: 'The Lord of the Rings',
+  };
+  const bookTwo: BookRecord = {
+    ...existingBook,
+    id: 'server:42:102',
+    seriesId: 42,
+    volumeId: 502,
+    chapterId: 102,
+    volumeNumber: null,
+    chapterSortOrder: null,
+    title: 'Appendix',
+    series: 'The Lord of the Rings',
+  };
+
+  await reconcileBooks('server', [bookOne, bookTwo]);
+  const loaded = await getBooks('server');
+  expect(loaded).toMatchObject([
+    {
+      id: 'server:42:101',
+      volumeNumber: 1.5,
+      chapterSortOrder: 2,
+    },
+    {
+      id: 'server:42:102',
+      volumeNumber: null,
+      chapterSortOrder: null,
+    },
+  ]);
+});

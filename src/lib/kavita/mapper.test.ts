@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { KavitaClient } from './client';
 import { issue51VolumeDetail } from './fixtures/issue-51-volume-detail';
 import { mapSeriesToBooks } from './mapper';
 import { normalizeSeriesPage, normalizeSeriesDetail } from './normalization';
@@ -359,5 +360,168 @@ it('maps EPUBs when Kavita omits optional names, covers, or file extensions', ()
       series: null,
       fileSize: 1000,
     },
+  ]);
+});
+
+it('replaces "Book -100000" and "-100000" placeholders across standalone and multi-volume series while mapping volumeNumber and chapterSortOrder', () => {
+  const standaloneSeries: KavitaSeries = {
+    id: 21,
+    name: 'Piranesi',
+    libraryId: 1,
+    format: 3,
+    pages: 272,
+    pagesRead: 0,
+    created: '2026-09-05',
+    latestReadDate: '0001-01-01T00:00:00',
+  };
+  const standaloneDetail = normalizeSeriesDetail({
+    volumes: [
+      {
+        id: 210,
+        name: '-100000',
+        minNumber: -100000,
+        chapters: [
+          {
+            id: 2100,
+            volumeId: 210,
+            title: 'Book -100000',
+            titleName: '-100000',
+            volumeTitle: 'Volume -100000',
+            sortOrder: -100000,
+            pages: 272,
+            pagesRead: 0,
+            format: 3,
+            files: [{ id: 2100, bytes: 2048, extension: '.epub', format: 3 }],
+          },
+        ],
+      },
+    ],
+  });
+
+  expect(mapSeriesToBooks('primary', standaloneSeries, standaloneDetail)).toMatchObject([
+    {
+      id: 'primary:21:2100',
+      title: 'Piranesi',
+      volumeNumber: null,
+      chapterSortOrder: null,
+    },
+  ]);
+
+  const multiVolumeSeries: KavitaSeries = {
+    id: 22,
+    name: 'Earthsea Cycle',
+    libraryId: 1,
+    format: 3,
+    pages: 900,
+    pagesRead: 0,
+    created: '2026-09-05',
+    latestReadDate: '0001-01-01T00:00:00',
+  };
+  const multiVolumeDetail = normalizeSeriesDetail({
+    chapters: [
+      {
+        id: 2201,
+        volumeId: 221,
+        title: 'Book -100000',
+        titleName: '-100000',
+        volumeTitle: 'A Wizard of Earthsea',
+        sortOrder: 1,
+        pages: 200,
+        pagesRead: 0,
+        format: 3,
+        files: [{ id: 2201, bytes: 1000, extension: '.epub', format: 3 }],
+      },
+      {
+        id: 2202,
+        volumeId: 222,
+        title: 'Book -100000',
+        titleName: '-100000',
+        sortOrder: 1,
+        pages: 210,
+        pagesRead: 0,
+        format: 3,
+        files: [{ id: 2202, bytes: 1000, extension: '.epub', format: 3 }],
+      },
+      {
+        id: 2203,
+        volumeId: 223,
+        title: 'Book -100000',
+        titleName: '',
+        sortOrder: 1,
+        pages: 240,
+        pagesRead: 0,
+        format: 3,
+        files: [{ id: 2203, bytes: 1000, extension: '.epub', format: 3 }],
+      },
+      {
+        id: 2204,
+        volumeId: 224,
+        title: '-100000',
+        titleName: '',
+        sortOrder: 2.5,
+        pages: 250,
+        pagesRead: 0,
+        format: 3,
+        files: [{ id: 2204, bytes: 1000, extension: '.epub', format: 3 }],
+      },
+    ],
+    volumes: [
+      { id: 221, name: '1', minNumber: 1, chapters: [] },
+      { id: 222, name: 'The Tombs of Atuan', minNumber: 2, chapters: [] },
+      { id: 223, name: '3', minNumber: 3, chapters: [] },
+      { id: 224, name: '-100000', minNumber: 4, chapters: [] },
+    ],
+  });
+
+  expect(mapSeriesToBooks('primary', multiVolumeSeries, multiVolumeDetail)).toMatchObject([
+    {
+      id: 'primary:22:2201',
+      title: 'A Wizard of Earthsea',
+      volumeNumber: 1,
+      chapterSortOrder: 1,
+    },
+    {
+      id: 'primary:22:2202',
+      title: 'The Tombs of Atuan',
+      volumeNumber: 2,
+      chapterSortOrder: 1,
+    },
+    {
+      id: 'primary:22:2203',
+      title: 'Earthsea Cycle, Vol 3',
+      volumeNumber: 3,
+      chapterSortOrder: 1,
+    },
+    {
+      id: 'primary:22:2204',
+      title: 'Earthsea Cycle, Vol 4',
+      volumeNumber: 4,
+      chapterSortOrder: 2.5,
+    },
+  ]);
+});
+
+it('builds four distinct /api/Image/chapter-cover URLs for the issue #51 multi-volume series', () => {
+  const series = {
+    id: 82,
+    name: 'The Seven Great Monarchies Of The Ancient Eastern World',
+    libraryId: 1,
+    format: 3,
+    pages: 44,
+    pagesRead: 0,
+    created: '2026-09-05',
+    latestReadDate: '0001-01-01T00:00:00',
+    coverImage: 'cover.png',
+  } satisfies KavitaSeries;
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+  const books = mapSeriesToBooks('primary', series, issue51VolumeDetail);
+  const urls = new Set(books.map((book) => client.coverUrl(book.chapterId)));
+
+  expect(urls.size).toBe(4);
+  expect([...urls].sort()).toEqual([
+    'https://books.example.com/api/Image/chapter-cover?chapterId=1406',
+    'https://books.example.com/api/Image/chapter-cover?chapterId=1407',
+    'https://books.example.com/api/Image/chapter-cover?chapterId=1408',
+    'https://books.example.com/api/Image/chapter-cover?chapterId=1409',
   ]);
 });

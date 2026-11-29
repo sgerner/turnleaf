@@ -1,21 +1,24 @@
-export interface CoverLoadItem {
-  seriesId: number;
-}
+export type CoverLoadItem =
+  { chapterId: number; seriesId?: number } | { seriesId: number; chapterId?: undefined };
 
 export interface SharedCoverLoader<T> {
-  load: (seriesId: number) => Promise<T>;
+  load: (coverId: number) => Promise<T>;
   waitForIdle: () => Promise<void>;
   cancel: () => void;
-  retain: (seriesIds: ReadonlySet<number>) => void;
+  retain: (coverIds: ReadonlySet<number>) => void;
 }
 
 export interface CoverLoaderOptions<T> {
   signal: AbortSignal;
   concurrency?: number;
-  hasCover?: (seriesId: number) => boolean;
-  load: (seriesId: number, signal: AbortSignal) => Promise<T>;
-  onLoaded: (seriesId: number, cover: T) => void;
+  hasCover?: (coverId: number) => boolean;
+  load: (coverId: number, signal: AbortSignal) => Promise<T>;
+  onLoaded: (coverId: number, cover: T) => void;
   dispose?: (cover: T) => void;
+}
+
+function resolveCoverId(item: CoverLoadItem): number {
+  return item.chapterId ?? item.seriesId;
 }
 
 /**
@@ -122,23 +125,23 @@ export async function loadCoversWithConcurrency<T>(
   items: readonly CoverLoadItem[],
   { signal, concurrency = 6, hasCover, load, onLoaded, dispose }: CoverLoaderOptions<T>,
 ): Promise<void> {
-  const seriesIds = [
-    ...new Set(items.map((item) => item.seriesId).filter((seriesId) => !hasCover?.(seriesId))),
+  const coverIds = [
+    ...new Set(items.map(resolveCoverId).filter((coverId) => !hasCover?.(coverId))),
   ];
-  if (signal.aborted || seriesIds.length === 0) return;
+  if (signal.aborted || coverIds.length === 0) return;
 
   const requestedConcurrency = Number.isFinite(concurrency) ? Math.floor(concurrency) : 1;
-  const workerCount = Math.min(Math.max(1, requestedConcurrency), seriesIds.length);
+  const workerCount = Math.min(Math.max(1, requestedConcurrency), coverIds.length);
   let nextIndex = 0;
 
   async function worker(): Promise<void> {
     while (!signal.aborted) {
-      if (nextIndex >= seriesIds.length) return;
-      const seriesId = seriesIds[nextIndex++]!;
+      if (nextIndex >= coverIds.length) return;
+      const coverId = coverIds[nextIndex++]!;
 
       try {
-        const cover = await load(seriesId, signal);
-        if (!signal.aborted) onLoaded(seriesId, cover);
+        const cover = await load(coverId, signal);
+        if (!signal.aborted) onLoaded(coverId, cover);
         else dispose?.(cover);
       } catch {
         if (signal.aborted) return;

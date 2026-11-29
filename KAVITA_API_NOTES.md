@@ -9,13 +9,13 @@ Kavita supports user-created auth keys through the `x-api-key` header. Turnleaf 
 ## Initial endpoints
 
 - `GET /api/Health`: reachability.
-- `GET /api/Library/libraries`: user-visible libraries; retain only book libraries.
-- `POST /api/Series/v2`: paginated filtered series retrieval.
+- `GET /api/Library/libraries`: user-visible libraries; retain only Book (`2`) and Light Novel (`4`) libraries.
+- `POST /api/Series/v2`: paginated filtered series retrieval (`combination: 1` `And` over `Libraries` `19`, `Formats` `21` `'3'`, and `CollapseSeriesRelationships` `34` `'false'`).
 - `GET /api/Series/series-detail`: volume, special, chapter, and file metadata.
 - `GET /api/Download/chapter`: EPUB download by `chapterId`.
 - `GET /api/Reader/get-progress`: current `ProgressDto` by `chapterId`.
 - `POST /api/Reader/progress`: save `ProgressDto`.
-- `GET /api/Image/series-cover`: cover retrieval.
+- `GET /api/Image/chapter-cover`: per-chapter cover retrieval by `chapterId`.
 - `GET /api/Search/search`: server search.
 
 ## Progress caveat

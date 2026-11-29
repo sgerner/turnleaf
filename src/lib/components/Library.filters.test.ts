@@ -346,4 +346,138 @@ describe('Library filter preference persistence', () => {
     expect(buttons.hideCompletedButton.getAttribute('aria-pressed')).toBe('false');
     expect(target.textContent).toContain('3 of 3 books');
   });
+
+  it('sorts Vol 2 before Vol 10 and orders unnumbered trilogies via persisted volumeNumber and chapterSortOrder', async () => {
+    window.localStorage.clear();
+    await saveServer(server);
+    const numberedVolumes: BookRecord[] = [10, 2, 1].map((num) => ({
+      id: `server:50:${500 + num}`,
+      serverId: server.id,
+      libraryId: 1,
+      seriesId: 50,
+      volumeId: 500 + num,
+      chapterId: 500 + num,
+      volumeNumber: null,
+      chapterSortOrder: null,
+      title: `Vol ${num}`,
+      author: 'George Rawlinson',
+      series: 'Ancient Monarchies',
+      descriptionHtml: null,
+      format: 'epub',
+      pages: 100,
+      pagesRead: 0,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastReadAt: null,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: null,
+    }));
+
+    const unnumberedTrilogy: BookRecord[] = [
+      {
+        id: 'server:60:603',
+        serverId: server.id,
+        libraryId: 1,
+        seriesId: 60,
+        volumeId: 603,
+        chapterId: 603,
+        volumeNumber: 3,
+        chapterSortOrder: 1,
+        title: 'The Return of the King',
+        author: 'J. R. R. Tolkien',
+        series: 'The Lord of the Rings',
+        descriptionHtml: null,
+        format: 'epub',
+        pages: 416,
+        pagesRead: 0,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        lastReadAt: null,
+        downloadPath: null,
+        downloadStatus: 'none',
+        fileSize: null,
+      },
+      {
+        id: 'server:60:601',
+        serverId: server.id,
+        libraryId: 1,
+        seriesId: 60,
+        volumeId: 601,
+        chapterId: 601,
+        volumeNumber: 1,
+        chapterSortOrder: 1,
+        title: 'The Fellowship of the Ring',
+        author: 'J. R. R. Tolkien',
+        series: 'The Lord of the Rings',
+        descriptionHtml: null,
+        format: 'epub',
+        pages: 423,
+        pagesRead: 0,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        lastReadAt: null,
+        downloadPath: null,
+        downloadStatus: 'none',
+        fileSize: null,
+      },
+      {
+        id: 'server:60:602',
+        serverId: server.id,
+        libraryId: 1,
+        seriesId: 60,
+        volumeId: 602,
+        chapterId: 602,
+        volumeNumber: 2,
+        chapterSortOrder: 2,
+        title: 'The Two Towers (Part II)',
+        author: 'J. R. R. Tolkien',
+        series: 'The Lord of the Rings',
+        descriptionHtml: null,
+        format: 'epub',
+        pages: 180,
+        pagesRead: 0,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        lastReadAt: null,
+        downloadPath: null,
+        downloadStatus: 'none',
+        fileSize: null,
+      },
+      {
+        id: 'server:60:604',
+        serverId: server.id,
+        libraryId: 1,
+        seriesId: 60,
+        volumeId: 602,
+        chapterId: 604,
+        volumeNumber: 2,
+        chapterSortOrder: 1,
+        title: 'The Two Towers (Part I)',
+        author: 'J. R. R. Tolkien',
+        series: 'The Lord of the Rings',
+        descriptionHtml: null,
+        format: 'epub',
+        pages: 180,
+        pagesRead: 0,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        lastReadAt: null,
+        downloadPath: null,
+        downloadStatus: 'none',
+        fileSize: null,
+      },
+    ];
+
+    await reconcileBooks(server.id, [...unnumberedTrilogy, ...numberedVolumes]);
+    await mountLibrary();
+
+    const renderedTitles = [...target.querySelectorAll('article[data-book-id] h2')].map((heading) =>
+      heading.textContent?.trim(),
+    );
+    expect(renderedTitles).toEqual([
+      'Vol 1',
+      'Vol 2',
+      'Vol 10',
+      'The Fellowship of the Ring',
+      'The Two Towers (Part I)',
+      'The Two Towers (Part II)',
+      'The Return of the King',
+    ]);
+  });
 });

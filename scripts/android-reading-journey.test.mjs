@@ -10,17 +10,17 @@ afterEach(() => {
 });
 
 describe('Android reading journey fixture', () => {
-  it('serves series covers as PNG with zero 404 responses and enforces the API key', async () => {
+  it('serves chapter covers as PNG with zero 404 responses and enforces the API key', async () => {
     const fixture = await startFixture();
     fixtures.push(fixture);
 
     const unauthorized = await fetch(
-      `http://127.0.0.1:${fixture.port}/api/Image/series-cover?seriesId=1`,
+      `http://127.0.0.1:${fixture.port}/api/Image/chapter-cover?chapterId=1`,
     );
     expect(unauthorized.status).toBe(401);
 
     const response = await fetch(
-      `http://127.0.0.1:${fixture.port}/api/Image/series-cover?seriesId=1`,
+      `http://127.0.0.1:${fixture.port}/api/Image/chapter-cover?chapterId=1`,
       {
         headers: { 'x-api-key': 'turnleaf-ci-only' },
       },
@@ -30,7 +30,58 @@ describe('Android reading journey fixture', () => {
     const bytes = new Uint8Array(await response.arrayBuffer());
     expect(Array.from(bytes.slice(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
     expect(fixture.covers).toBe(1);
+    expect(fixture.requestedCoverChapterIds).toEqual([1]);
     expect(fixture.notFoundPaths).toEqual([]);
+  });
+
+  it('enforces And filter statements on Series/v2 and exposes multi-volume default chapters', async () => {
+    const fixture = await startFixture();
+    fixtures.push(fixture);
+    const headers = { 'x-api-key': 'turnleaf-ci-only', 'Content-Type': 'application/json' };
+
+    const libraries = await (
+      await fetch(`http://127.0.0.1:${fixture.port}/api/Library/libraries`, { headers })
+    ).json();
+    expect(libraries).toEqual([
+      { id: 1, name: 'Books', type: 2 },
+      { id: 2, name: 'Light Novels', type: 4 },
+      { id: 9, name: 'Manga', type: 0 },
+    ]);
+
+    const rejected = await fetch(`http://127.0.0.1:${fixture.port}/api/Series/v2`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        statements: [{ field: 21, comparison: 5, value: '3' }],
+        combination: 0,
+      }),
+    });
+    expect(rejected.status).toBe(400);
+    expect(fixture.invalidSeriesQueries).toHaveLength(1);
+
+    const accepted = await fetch(`http://127.0.0.1:${fixture.port}/api/Series/v2`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        statements: [
+          { field: 19, comparison: 5, value: '1,2' },
+          { field: 21, comparison: 5, value: '3' },
+          { field: 34, comparison: 0, value: 'false' },
+        ],
+        combination: 1,
+      }),
+    });
+    expect(accepted.status).toBe(200);
+    const detail = await (
+      await fetch(`http://127.0.0.1:${fixture.port}/api/Series/series-detail?seriesId=1`, {
+        headers,
+      })
+    ).json();
+    expect(detail.volumes).toHaveLength(2);
+    expect(detail.volumes.map((volume) => volume.chapters[0].title)).toEqual([
+      'Book -100000',
+      'Book -100000',
+    ]);
   });
 
   it('tracks cross-origin redirect isolation for cover and EPUB endpoints', async () => {
@@ -38,7 +89,7 @@ describe('Android reading journey fixture', () => {
     fixtures.push(fixture);
 
     const coverRedirect = await fetch(
-      `http://127.0.0.1:${fixture.port}/api/Image/series-cover?seriesId=1`,
+      `http://127.0.0.1:${fixture.port}/api/Image/chapter-cover?chapterId=1`,
       {
         headers: { 'x-api-key': 'turnleaf-ci-only' },
         redirect: 'manual',
@@ -46,7 +97,7 @@ describe('Android reading journey fixture', () => {
     );
     expect(coverRedirect.status).toBe(302);
     expect(coverRedirect.headers.get('location')).toBe(
-      `http://127.0.0.1:${fixture.foreignPort}/api/Image/series-cover?seriesId=1`,
+      `http://127.0.0.1:${fixture.foreignPort}/api/Image/chapter-cover?chapterId=1`,
     );
 
     const downloadRedirect = await fetch(

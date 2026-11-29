@@ -12,7 +12,9 @@ import { resolveDeviceSerial } from './android-device.mjs';
 import { main as smoke } from './android-smoke.mjs';
 
 const packageName = process.env.ANDROID_PACKAGE_NAME || 'app.turnleaf.reader.debug';
-const title = 'Turnleaf CI EPUB';
+const seriesTitle = 'Turnleaf CI Series';
+const title = 'Turnleaf CI Volume 1';
+const secondVolumeTitle = `${seriesTitle}, Vol 2`;
 const key = 'turnleaf-ci-only';
 const coverPng = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
@@ -77,6 +79,9 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
     new URL('../dev/kavita/data/Books/lorem-ipsum.epub', import.meta.url),
   );
   const uploads = [];
+  const seriesQueries = [];
+  const invalidSeriesQueries = [];
+  const requestedCoverChapterIds = [];
   let downloads = 0;
   let covers = 0;
   let coverRedirects = 0;
@@ -88,6 +93,27 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
   const notFoundPaths = [];
   const foreignRequests = [];
   const emptyProgress = { libraryId: 1, seriesId: 1, volumeId: 1, chapterId: 1, pageNum: 0 };
+
+  function hasExpectedSeriesFilters(filterBody) {
+    if (!filterBody || typeof filterBody !== 'object' || filterBody.combination !== 1) {
+      return false;
+    }
+    if (!Array.isArray(filterBody.statements) || filterBody.statements.length !== 3) {
+      return false;
+    }
+    const byField = new Map(filterBody.statements.map((stmt) => [stmt?.field, stmt]));
+    const librariesStmt = byField.get(19);
+    const formatsStmt = byField.get(21);
+    const collapseStmt = byField.get(34);
+    return (
+      librariesStmt?.comparison === 5 &&
+      librariesStmt?.value === '1,2' &&
+      formatsStmt?.comparison === 5 &&
+      formatsStmt?.value === '3' &&
+      collapseStmt?.comparison === 0 &&
+      collapseStmt?.value === 'false'
+    );
+  }
 
   const foreignServer = createServer((request, response) => {
     foreignRequests.push(new URL(request.url, 'http://localhost').pathname);
@@ -120,22 +146,69 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
         body = { version: '0.0.0-ci' };
         break;
       case '/api/Library/libraries':
-        body = [{ id: 1, name: 'Books', type: 2 }];
+        body = [
+          { id: 1, name: 'Books', type: 2 },
+          { id: 2, name: 'Light Novels', type: 4 },
+          { id: 9, name: 'Manga', type: 0 },
+        ];
         break;
-      case '/api/Series/v2':
-        body = [{ id: 1, libraryId: 1, name: title, format: 3, pages: 2, pagesRead }];
+      case '/api/Series/v2': {
+        let rawFilter = '';
+        for await (const chunk of request) rawFilter += chunk;
+        let parsedFilter;
+        try {
+          parsedFilter = JSON.parse(rawFilter);
+        } catch {
+          invalidSeriesQueries.push(rawFilter);
+          response.writeHead(400).end();
+          return;
+        }
+        seriesQueries.push(parsedFilter);
+        if (request.method !== 'POST' || !hasExpectedSeriesFilters(parsedFilter)) {
+          invalidSeriesQueries.push(parsedFilter);
+          response.writeHead(400).end();
+          return;
+        }
+        body = [
+          { id: 1, libraryId: 1, name: seriesTitle, format: 3, pages: 4, pagesRead },
+          { id: 99, libraryId: 9, name: 'Ignored Manga EPUB', format: 3, pages: 10, pagesRead: 0 },
+        ];
         break;
+      }
       case '/api/Series/series-detail':
         body = {
           volumes: [
             {
+              id: 2,
+              name: '2',
+              minNumber: 2,
+              chapters: [
+                {
+                  id: 2,
+                  volumeId: 2,
+                  title: 'Book -100000',
+                  titleName: '',
+                  volumeTitle: '',
+                  sortOrder: 2,
+                  pages: 2,
+                  pagesRead: 0,
+                  format: 3,
+                  files: [{ id: 2, format: 3, extension: '.epub', bytes: epub.length }],
+                },
+              ],
+            },
+            {
               id: 1,
+              name: '1',
+              minNumber: 1,
               chapters: [
                 {
                   id: 1,
                   volumeId: 1,
-                  title,
-                  titleName,
+                  title: 'Book -100000',
+                  titleName: '',
+                  volumeTitle: title,
+                  sortOrder: 1,
                   pages: 2,
                   pagesRead,
                   format: 3,
@@ -146,17 +219,23 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
           ],
         };
         break;
-      case '/api/Image/series-cover':
+      case '/api/Image/chapter-cover': {
+        const chapterId = Number(requestUrl.searchParams.get('chapterId'));
+        if (!Number.isSafeInteger(chapterId) || chapterId <= 0) {
+          response.writeHead(400).end();
+          return;
+        }
         if (redirectCrossOrigin) {
           coverRedirects += 1;
           response
             .writeHead(302, {
-              Location: `${foreignOrigin}/api/Image/series-cover${requestUrl.search}`,
+              Location: `${foreignOrigin}/api/Image/chapter-cover${requestUrl.search}`,
             })
             .end();
           return;
         }
         covers += 1;
+        requestedCoverChapterIds.push(chapterId);
         response
           .writeHead(200, {
             'Content-Type': 'image/png',
@@ -164,6 +243,7 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
           })
           .end(coverPng);
         return;
+      }
       case '/api/Download/chapter':
         if (redirectCrossOrigin) {
           downloadRedirects += 1;
@@ -204,13 +284,15 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
     }
     response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
   });
-  const titleName = title;
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   return {
     port: server.address().port,
     foreignPort,
     uploads,
+    seriesQueries,
+    invalidSeriesQueries,
+    requestedCoverChapterIds,
     get downloads() {
       return downloads;
     },
@@ -253,9 +335,23 @@ const chapter = (number) => `Array.from(document.querySelectorAll('iframe')).som
   frame => frame.contentDocument?.querySelector('h1')?.textContent === 'Chapter ${number}'
 )`;
 
-const renderedCover = `(() => {
-  const image = document.querySelector('[data-book-open]')?.parentElement?.querySelector('img');
-  return Boolean(image && image.complete && image.naturalWidth > 0);
+const renderedCoversCount = `Array.from(document.querySelectorAll('#library-results article img')).filter(
+  image => image.complete && image.naturalWidth > 0
+).length`;
+
+const renderedBookTitles = `Array.from(document.querySelectorAll('#library-results article h2')).map(
+  heading => heading.textContent?.trim() ?? ''
+)`;
+
+const cachedNativeChapterCovers = `(async () => {
+  const root = await Capacitor.Plugins.Filesystem.readdir({ path: 'covers', directory: 'DATA' });
+  const namespaces = root.files.filter((entry) => entry.type === 'directory').map((entry) => entry.name);
+  if (namespaces.length !== 1) return [];
+  const files = await Capacitor.Plugins.Filesystem.readdir({
+    path: 'covers/' + namespaces[0],
+    directory: 'DATA',
+  });
+  return files.files.map((entry) => entry.name).sort();
 })()`;
 
 const retryDownloadReady = `Array.from(document.querySelectorAll('button')).some(
@@ -325,29 +421,54 @@ async function run() {
     await waitFor('HTTP consent control', () => web.evaluate(click('input[type=checkbox]')));
     await web.evaluate(click('button[type=submit]'));
 
-    await waitFor('catalog book card', () =>
-      web.evaluate("Boolean(document.querySelector('[data-book-open]'))"),
-    );
-    await waitFor('blocked cross-origin cover redirect', () => fixture.coverRedirects >= 1);
+    await waitFor('catalog book cards in volume order', async () => {
+      const titles = await web.evaluate(renderedBookTitles);
+      return (
+        titles.length === 2 &&
+        titles[0] === title &&
+        titles[1] === secondVolumeTitle &&
+        !titles.some((item) => item.includes('-100000') || item.includes('Manga'))
+      );
+    });
+    if (fixture.seriesQueries.length === 0 || fixture.invalidSeriesQueries.length > 0) {
+      throw new Error('Expected valid Series/v2 filter statements during catalog load.');
+    }
+    await waitFor('blocked cross-origin cover redirects', () => fixture.coverRedirects >= 2);
     await waitFor('attempt redirected EPUB download', () =>
-      web.evaluate(click('[data-book-open]')),
+      web.evaluate(click('[data-book-index="0"] [data-book-open]')),
     );
     await waitFor('blocked cross-origin EPUB redirect', () => web.evaluate(retryDownloadReady));
     if (fixture.downloadRedirects !== 1) {
       throw new Error('Expected one cross-origin EPUB redirect check.');
     }
-    if (await web.evaluate(renderedCover)) {
+    if ((await web.evaluate(renderedCoversCount)) > 0) {
       throw new Error('Expected cross-origin cover redirect to not render.');
     }
     assertRedirectIsolation(fixture);
 
     fixture.setCrossOriginRedirects(false);
-    await waitFor('refresh library for online cover', () =>
+    await waitFor('refresh library for online covers', () =>
       web.evaluate(click('[aria-label="Refresh library"]')),
     );
-    await waitFor('rendered online cover', () => web.evaluate(renderedCover));
-    if (fixture.covers !== 1) throw new Error('Expected one cached cover transfer.');
-    await waitFor('catalog book', () => web.evaluate(click('[data-book-open]')));
+    await waitFor('rendered online chapter covers', async () => {
+      const count = await web.evaluate(renderedCoversCount);
+      return count === 2;
+    });
+    if (
+      fixture.covers !== 2 ||
+      ![1, 2].every((id) => fixture.requestedCoverChapterIds.includes(id))
+    ) {
+      throw new Error('Expected two distinct chapter cover transfers.');
+    }
+    const cachedFiles = await web.evaluate(cachedNativeChapterCovers);
+    if (!Array.isArray(cachedFiles) || cachedFiles.join(',') !== 'chapter-1.img,chapter-2.img') {
+      throw new Error(
+        `Expected cached chapter covers chapter-1.img and chapter-2.img, received ${JSON.stringify(cachedFiles)}.`,
+      );
+    }
+    await waitFor('catalog book', () =>
+      web.evaluate(click('[data-book-index="0"] [data-book-open]')),
+    );
     await waitFor('downloaded first chapter', () => web.evaluate(chapter(1)));
     if (fixture.downloads !== 1) throw new Error('Expected one EPUB transfer.');
 
@@ -374,12 +495,16 @@ async function run() {
       await web.evaluate(click('[aria-label="Show reading controls"]'));
       return false;
     });
+    const expectedProgressAriaLabel = `Open ${title}, ${seriesTitle}, downloaded for offline reading, 50% complete`;
     await waitFor('saved offline progress', () =>
       web.evaluate(
-        `Boolean(document.querySelector('[aria-label="Open ${title}, downloaded for offline reading, 50% complete"]'))`,
+        `Boolean(document.querySelector(${JSON.stringify(`[aria-label="${expectedProgressAriaLabel}"]`)}))`,
       ),
     );
-    await waitFor('rendered offline cover before restart', () => web.evaluate(renderedCover));
+    await waitFor(
+      'rendered offline covers before restart',
+      async () => (await web.evaluate(renderedCoversCount)) === 2,
+    );
 
     const offlineRequestsBeforeRestart = fixture.offlineRequests.length;
     await web.close();
@@ -394,8 +519,17 @@ async function run() {
       `${packageName}/app.turnleaf.reader.MainActivity`,
     );
     web = await connectWebView();
-    await waitFor('rendered offline cover after restart', () => web.evaluate(renderedCover));
-    await waitFor('offline catalog book', () => web.evaluate(click('[data-book-open]')));
+    await waitFor('offline volume order after restart', async () => {
+      const titles = await web.evaluate(renderedBookTitles);
+      return titles.length === 2 && titles[0] === title && titles[1] === secondVolumeTitle;
+    });
+    await waitFor(
+      'rendered offline covers after restart',
+      async () => (await web.evaluate(renderedCoversCount)) === 2,
+    );
+    await waitFor('offline catalog book', () =>
+      web.evaluate(click('[data-book-index="0"] [data-book-open]')),
+    );
     await waitFor('offline passage restored after restart', () => web.evaluate(chapter(2)));
     if (fixture.offlineRequests.length > 0) {
       throw new Error(
@@ -422,10 +556,16 @@ async function run() {
     });
     await waitFor('saved passage after reconnect', () =>
       web.evaluate(
-        `Boolean(document.querySelector('[aria-label="Open ${title}, downloaded for offline reading, 50% complete"]'))`,
+        `Boolean(document.querySelector(${JSON.stringify(`[aria-label="${expectedProgressAriaLabel}"]`)}))`,
       ),
     );
-    await waitFor('rendered cover after reconnect', () => web.evaluate(renderedCover));
+    await waitFor(
+      'rendered covers after reconnect',
+      async () => (await web.evaluate(renderedCoversCount)) === 2,
+    );
+    if (fixture.invalidSeriesQueries.length > 0) {
+      throw new Error('Unexpected invalid Series/v2 filter query after reconnect.');
+    }
     assertRedirectIsolation(fixture);
     if (fixture.notFoundPaths.length > 0) {
       throw new Error(

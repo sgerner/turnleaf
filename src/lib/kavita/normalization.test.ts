@@ -188,6 +188,27 @@ describe('normalizeSeriesPage', () => {
     );
     expectPayloadError(() => normalizeSeriesPage([series({ id: 1.5 })]), '$[0].id', 'number');
   });
+
+  it('filters series against allowedLibraryIds without emitting diagnostics while still rejecting invalid libraryId types', () => {
+    clearDiagnostics();
+    const normalized = normalizeSeriesPage(
+      [
+        series({ id: 1, libraryId: 2 }),
+        series({ id: 2, libraryId: 9, name: { ignoredInDisallowedLibrary: true } }),
+        series({ id: 3, libraryId: '4' }),
+      ],
+      new Set([2, 4]),
+    );
+
+    expect(normalized.map((item) => item.id)).toEqual([1, 3]);
+    expect(getDiagnosticCount()).toBe(0);
+
+    expectPayloadError(
+      () => normalizeSeriesPage([series({ libraryId: 'bad-id' })], new Set([2])),
+      '$[0].libraryId',
+      'string',
+    );
+  });
 });
 
 describe('normalizeLibraries', () => {
@@ -569,5 +590,68 @@ describe('normalizeSeriesDetail', () => {
     );
     expect(normalizedDetail.specials[0]!.lastReadingProgressUtc).toBe('0001-01-01T00:00:00Z');
     expect(normalizedSeries[0]!.latestReadDate).toBe('0001-01-01T00:00:00Z');
+  });
+
+  it('preserves volume.name, volume.minNumber, chapter.volumeTitle, and chapter.sortOrder and invalidates cached chapter reuse when they differ', () => {
+    clearDiagnostics();
+    const normalized = normalizeSeriesDetail({
+      chapters: [chapter({ id: 20, volumeTitle: 'Volume 1', sortOrder: 1 })],
+      volumes: [
+        {
+          id: 10,
+          name: 'The Fellowship of the Ring',
+          minNumber: '1.5',
+          chapters: [chapter({ id: 20, volumeTitle: 'Volume 1.5', sortOrder: '2.5' })],
+        },
+        {
+          id: 11,
+          name: '-100000',
+          minNumber: -100000,
+          chapters: [chapter({ id: 21, volumeId: 11 })],
+        },
+      ],
+    });
+
+    expect(normalized.chapters[0]).toMatchObject({
+      volumeTitle: 'Volume 1',
+      sortOrder: 1,
+    });
+    expect(normalized.volumes![0]).toMatchObject({
+      id: 10,
+      name: 'The Fellowship of the Ring',
+      minNumber: 1.5,
+    });
+    expect(normalized.volumes![0]!.chapters[0]).toMatchObject({
+      volumeTitle: 'Volume 1.5',
+      sortOrder: 2.5,
+    });
+    expect(normalized.volumes![1]).toMatchObject({
+      id: 11,
+      name: '-100000',
+      minNumber: -100000,
+    });
+    expect(getDiagnosticCount()).toBe(0);
+
+    const secret = 'PRIVATE-METADATA-9912';
+    const malformedOptional = normalizeSeriesDetail({
+      volumes: [
+        {
+          id: 10,
+          name: { secret },
+          minNumber: secret,
+          chapters: [chapter({ volumeTitle: [secret], sortOrder: secret })],
+        },
+      ],
+    });
+    expect(malformedOptional.volumes![0]!.name).toBeUndefined();
+    expect(malformedOptional.volumes![0]!.minNumber).toBeUndefined();
+    expect(malformedOptional.volumes![0]!.chapters[0]!.volumeTitle).toBeUndefined();
+    expect(malformedOptional.volumes![0]!.chapters[0]!.sortOrder).toBeUndefined();
+    const log = exportDiagnostics({ appVersion: 'test', platform: 'web' });
+    expect(log).not.toContain(secret);
+    expect(log).toContain('path=$.volumes[0].name');
+    expect(log).toContain('path=$.volumes[0].minNumber');
+    expect(log).toContain('path=$.volumes[0].chapters[0].volumeTitle');
+    expect(log).toContain('path=$.volumes[0].chapters[0].sortOrder');
   });
 });

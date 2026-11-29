@@ -27,6 +27,8 @@ export interface BookRecord {
   seriesId: number;
   volumeId: number;
   chapterId: number;
+  volumeNumber?: number | null;
+  chapterSortOrder?: number | null;
   title: string;
   author: string | null;
   series: string | null;
@@ -52,6 +54,17 @@ function withoutRemoteProgressMarkers(book: BookRecord): BookRecord {
   delete record.remoteProgressKnown;
   delete record.remoteReadDateKnown;
   return record;
+}
+
+function parseNullableSortNumber(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
 }
 
 let connection: SQLiteDBConnection | null = null;
@@ -162,6 +175,12 @@ function readBrowserState(): BrowserDatabaseState {
     const books = Array.isArray(parsed.books)
       ? (parsed.books as BookRecord[]).map((book) => ({
           ...book,
+          ...(book.volumeNumber !== undefined
+            ? { volumeNumber: parseNullableSortNumber(book.volumeNumber) }
+            : {}),
+          ...(book.chapterSortOrder !== undefined
+            ? { chapterSortOrder: parseNullableSortNumber(book.chapterSortOrder) }
+            : {}),
           remoteAvailable: book.remoteAvailable !== false,
         }))
       : [];
@@ -358,7 +377,15 @@ export async function reconcileBooks(
         books.filter((book) => book.remoteReadDateKnown === false).map((book) => book.id),
       );
       const incoming = new Map(
-        books.map((book) => [book.id, { ...withoutRemoteProgressMarkers(book), serverId }]),
+        books.map((book) => [
+          book.id,
+          {
+            ...withoutRemoteProgressMarkers(book),
+            serverId,
+            volumeNumber: parseNullableSortNumber(book.volumeNumber),
+            chapterSortOrder: parseNullableSortNumber(book.chapterSortOrder),
+          },
+        ]),
       );
       const existing = state.books.filter((book) => book.serverId === serverId);
       const existingById = new Map(existing.map((book) => [book.id, book]));
@@ -425,13 +452,15 @@ const preserveReadingProgress = `EXISTS (
 ) OR EXISTS (SELECT 1 FROM sync_queue WHERE book_id=excluded.id)`;
 
 const replaceBookStatement = `INSERT INTO books
-  (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
-   description_html, format, metadata_refreshed_at, download_path, download_status, file_size,
-   pages, pages_read, created_at, last_read_at, remote_available)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  (id, server_id, library_id, series_id, volume_id, chapter_id,
+   title, author, series, description_html, format,
+   metadata_refreshed_at, download_path, download_status, file_size, pages, pages_read,
+   created_at, last_read_at, remote_available, volume_number, chapter_sort_order)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(id) DO UPDATE SET
    library_id=excluded.library_id, series_id=excluded.series_id,
    volume_id=excluded.volume_id, chapter_id=excluded.chapter_id,
+   volume_number=excluded.volume_number, chapter_sort_order=excluded.chapter_sort_order,
    title=excluded.title, author=excluded.author, series=excluded.series,
    description_html=excluded.description_html, format=excluded.format,
    metadata_refreshed_at=excluded.metadata_refreshed_at, pages=excluded.pages,
@@ -469,6 +498,8 @@ function replaceBookTask(
       book.createdAt,
       book.lastReadAt,
       book.remoteAvailable !== false ? 1 : 0,
+      parseNullableSortNumber(book.volumeNumber),
+      parseNullableSortNumber(book.chapterSortOrder),
       book.remoteProgressKnown === false ? 0 : 1,
       snapshotStartedAt,
       snapshotStartedAt,
@@ -545,7 +576,8 @@ export async function getBooks(
   const db = await openDatabase();
   const result = await executeNativeQuery(
     db,
-    `SELECT id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+    `SELECT id, server_id, library_id, series_id, volume_id, chapter_id, volume_number,
+      chapter_sort_order, title, author, series,
       format, pages, pages_read, created_at, last_read_at, download_path, download_status,
       file_size, remote_available${includeDescription ? ', description_html' : ''}
       FROM books WHERE server_id = ? ORDER BY title`,
@@ -558,6 +590,8 @@ export async function getBooks(
     seriesId: Number(row.series_id),
     volumeId: Number(row.volume_id),
     chapterId: Number(row.chapter_id),
+    volumeNumber: parseNullableSortNumber(row.volume_number),
+    chapterSortOrder: parseNullableSortNumber(row.chapter_sort_order),
     title: String(row.title),
     author: row.author ? String(row.author) : null,
     series: row.series ? String(row.series) : null,

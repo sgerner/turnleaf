@@ -76,6 +76,17 @@ function integer(value: unknown): number | undefined {
   return undefined;
 }
 
+function finiteNumber(value: unknown): number | undefined {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : undefined;
+  }
+  if (typeof value === 'string' && value.trim() !== '') {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : undefined;
+  }
+  return undefined;
+}
+
 function id(value: unknown, base: CollectionPath, index: number, field: string): number {
   const n = integer(value);
   if (n === undefined)
@@ -106,6 +117,37 @@ function text(
   onFallback?.();
   fallback(endpoint, formatPath(base, index, field), value, 'string');
   return '';
+}
+
+function optionalText(
+  value: unknown,
+  endpoint: string,
+  base: CollectionPath,
+  index: number,
+  field: string,
+  onFallback?: () => void,
+): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === 'string') return value;
+  onFallback?.();
+  fallback(endpoint, formatPath(base, index, field), value, 'string');
+  return undefined;
+}
+
+function optionalNumber(
+  value: unknown,
+  endpoint: string,
+  base: CollectionPath,
+  index: number,
+  field: string,
+  onFallback?: () => void,
+): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  const n = finiteNumber(value);
+  if (n !== undefined) return n;
+  onFallback?.();
+  fallback(endpoint, formatPath(base, index, field), value, 'number');
+  return undefined;
 }
 
 function isValidDateString(value: string): boolean {
@@ -171,7 +213,10 @@ export function normalizeLibraries(payload: unknown): KavitaLibrary[] {
   });
 }
 
-export function normalizeSeriesPage(payload: unknown): KavitaSeries[] {
+export function normalizeSeriesPage(
+  payload: unknown,
+  allowedLibraryIds?: ReadonlySet<number>,
+): KavitaSeries[] {
   if (!Array.isArray(payload)) throw new KavitaPayloadError('$', 'array', payload);
   const result: KavitaSeries[] = [];
   for (let index = 0; index < payload.length; index += 1) {
@@ -179,11 +224,12 @@ export function normalizeSeriesPage(payload: unknown): KavitaSeries[] {
     const format = integer(row.format);
     // Other Kavita media are irrelevant to an EPUB reader; their metadata must not block it.
     if (format !== undefined && NON_EPUB_FORMATS.has(format)) continue;
+    const idValue = id(row.id, '$', index, 'id');
+    const libraryId = id(row.libraryId, '$', index, 'libraryId');
+    if (allowedLibraryIds && !allowedLibraryIds.has(libraryId)) continue;
     if (format !== 3) {
       fallback(SERIES_ENDPOINT, formatPath('$', index, 'format'), row.format, 'known format');
     }
-    const idValue = id(row.id, '$', index, 'id');
-    const libraryId = id(row.libraryId, '$', index, 'libraryId');
     const normalizedFormat = format === 3 ? 3 : -1;
     const name = typeof row.name === 'string' ? row.name : null;
     const coverImage = typeof row.coverImage === 'string' ? row.coverImage : null;
@@ -244,10 +290,16 @@ function isEpubFile(value: unknown): boolean {
 
 function matchesCachedChapter(row: Row, cached: KavitaChapter, parentVolumeId?: number): boolean {
   const volumeId = row.volumeId == null ? parentVolumeId : integer(row.volumeId);
+  const volumeTitle = typeof row.volumeTitle === 'string' ? row.volumeTitle : undefined;
+  const sortOrder = row.sortOrder == null ? undefined : finiteNumber(row.sortOrder);
   if (
     volumeId !== cached.volumeId ||
     row.title !== cached.title ||
     row.titleName !== cached.titleName ||
+    (row.volumeTitle != null && typeof row.volumeTitle !== 'string') ||
+    (row.sortOrder != null && sortOrder === undefined) ||
+    volumeTitle !== cached.volumeTitle ||
+    sortOrder !== cached.sortOrder ||
     row.summary !== cached.summary ||
     integer(row.pages) !== cached.pages ||
     integer(row.pagesRead) !== cached.pagesRead
@@ -403,6 +455,22 @@ function chapters(
     const chapterId = id(row.id, base, index, 'id');
     const title = text(row.title, DETAIL_ENDPOINT, base, index, 'title', onFallback);
     const titleName = text(row.titleName, DETAIL_ENDPOINT, base, index, 'titleName', onFallback);
+    const volumeTitle = optionalText(
+      row.volumeTitle,
+      DETAIL_ENDPOINT,
+      base,
+      index,
+      'volumeTitle',
+      onFallback,
+    );
+    const sortOrder = optionalNumber(
+      row.sortOrder,
+      DETAIL_ENDPOINT,
+      base,
+      index,
+      'sortOrder',
+      onFallback,
+    );
     const summary = text(row.summary, DETAIL_ENDPOINT, base, index, 'summary', onFallback);
     const pages = count(row.pages, DETAIL_ENDPOINT, base, index, 'pages', onFallback);
     const pagesRead = progress(
@@ -424,33 +492,21 @@ function chapters(
         onFallback,
       ) || null;
 
-    const normalized: KavitaChapter =
-      pagesRead === undefined
-        ? {
-            id: chapterId,
-            volumeId,
-            format: 3,
-            files: epubFiles,
-            writers,
-            title,
-            titleName,
-            summary,
-            pages,
-            lastReadingProgressUtc,
-          }
-        : {
-            id: chapterId,
-            volumeId,
-            format: 3,
-            files: epubFiles,
-            writers,
-            title,
-            titleName,
-            summary,
-            pages,
-            pagesRead,
-            lastReadingProgressUtc,
-          };
+    const normalized: KavitaChapter = {
+      id: chapterId,
+      volumeId,
+      format: 3,
+      files: epubFiles,
+      writers,
+      title,
+      titleName,
+      ...(volumeTitle !== undefined ? { volumeTitle } : {}),
+      ...(sortOrder !== undefined ? { sortOrder } : {}),
+      summary,
+      pages,
+      ...(pagesRead !== undefined ? { pagesRead } : {}),
+      lastReadingProgressUtc,
+    };
     if (!hadFallback && !cache.has(chapterId)) {
       cache.set(chapterId, normalized);
     }
@@ -491,6 +547,10 @@ export function normalizeSeriesDetail(payload: unknown): KavitaSeriesDetail {
     markIncomplete,
     cache,
   );
+  const flatVolumeIds = new Set<number>();
+  for (const chapter of normalizedChapters) flatVolumeIds.add(chapter.volumeId);
+  for (const chapter of normalizedSpecials) flatVolumeIds.add(chapter.volumeId);
+  for (const chapter of normalizedStorylineChapters) flatVolumeIds.add(chapter.volumeId);
   const volumes: KavitaVolume[] = [];
   for (let index = 0; index < rawVolumes.length; index += 1) {
     const volume = object(rawVolumes[index], '$.volumes', index);
@@ -510,8 +570,23 @@ export function normalizeSeriesDetail(payload: unknown): KavitaSeriesDetail {
       );
     }
     const items = chapters(volumeChapters, index, markIncomplete, cache, volumeId);
-    if (!items.length) continue;
-    volumes.push({ id: id(volume.id, '$.volumes', index, 'id'), chapters: items });
+    const referencedByFlatChapter =
+      rawVolumeChapters != null && volumeId !== undefined && flatVolumeIds.has(volumeId);
+    if (!items.length && !referencedByFlatChapter) continue;
+    const volumeName = optionalText(volume.name, DETAIL_ENDPOINT, '$.volumes', index, 'name');
+    const volumeMinNumber = optionalNumber(
+      volume.minNumber,
+      DETAIL_ENDPOINT,
+      '$.volumes',
+      index,
+      'minNumber',
+    );
+    volumes.push({
+      id: id(volume.id, '$.volumes', index, 'id'),
+      ...(volumeName !== undefined ? { name: volumeName } : {}),
+      ...(volumeMinNumber !== undefined ? { minNumber: volumeMinNumber } : {}),
+      chapters: items,
+    });
   }
 
   const detail: KavitaSeriesDetail = {

@@ -105,4 +105,11 @@ export const migrations = [
       );
     `,
   },
+  {
+    version: 8,
+    statements: `
+      ALTER TABLE books ADD COLUMN volume_number REAL;
+      ALTER TABLE books ADD COLUMN chapter_sort_order REAL;
+    `,
+  },
 ] as const;

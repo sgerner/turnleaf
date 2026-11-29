@@ -65,14 +65,32 @@ export class KavitaClient {
   }
 
   async getBookSeries(signal?: AbortSignal): Promise<KavitaSeries[]> {
+    const libraryOptions = signal ? { signal } : {};
+    const librariesPayload = await this.request<unknown>('/api/Library/libraries', libraryOptions);
+    const libraries = normalizePayload('/api/Library/libraries', () =>
+      normalizeLibraries(librariesPayload),
+    );
+    const bookLibraryIds = libraries
+      .filter(
+        (library) =>
+          library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
+      )
+      .map((library) => library.id);
+    if (bookLibraryIds.length === 0) return [];
+    const allowedLibraryIds = new Set(bookLibraryIds);
+
     const series: KavitaSeries[] = [];
     const seenSeriesIds = new Set<number>();
     for (let pageNumber = 1; pageNumber <= MAX_SERIES_PAGES; pageNumber += 1) {
       const options: RequestInit = {
         method: 'POST',
         body: JSON.stringify({
-          statements: [{ field: 21, comparison: 5, value: '3' }],
-          combination: 0,
+          statements: [
+            { field: 19, comparison: 5, value: bookLibraryIds.join(',') },
+            { field: 21, comparison: 5, value: '3' },
+            { field: 34, comparison: 0, value: 'false' },
+          ],
+          combination: 1,
           sortOptions: { sortField: 1, isAscending: true },
           limitTo: 0,
         }),
@@ -82,7 +100,9 @@ export class KavitaClient {
         `/api/Series/v2?PageNumber=${pageNumber}&PageSize=${SERIES_PAGE_SIZE}`,
         options,
       );
-      const page = normalizePayload('/api/Series/v2', () => normalizeSeriesPage(payload));
+      const page = normalizePayload('/api/Series/v2', () =>
+        normalizeSeriesPage(payload, allowedLibraryIds),
+      );
       const rawPageLength = (payload as unknown[]).length;
       if (rawPageLength > SERIES_PAGE_SIZE)
         throw new KavitaError('Kavita returned an oversized series page.', 'invalid-response');
@@ -119,15 +139,15 @@ export class KavitaClient {
     return this.resolveUrl(`/api/Download/chapter?chapterId=${chapterId}`);
   }
 
-  coverUrl(seriesId: number): string {
-    return this.resolveUrl(`/api/Image/series-cover?seriesId=${seriesId}`);
+  coverUrl(chapterId: number): string {
+    return this.resolveUrl(`/api/Image/chapter-cover?chapterId=${chapterId}`);
   }
 
-  async getCover(seriesId: number, signal?: AbortSignal): Promise<Blob> {
+  async getCover(chapterId: number, signal?: AbortSignal): Promise<Blob> {
     if (Capacitor.isNativePlatform()) {
       throw new Error('Covers on native platforms must use cacheCover.');
     }
-    const url = this.coverUrl(seriesId);
+    const url = this.coverUrl(chapterId);
     return this.withBrowserTimeout(signal, async (combined) => {
       const response = await this.browserFetchWithRedirects(url, {
         signal: combined,

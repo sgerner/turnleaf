@@ -1,6 +1,7 @@
 import { Capacitor } from '@capacitor/core';
 import { FileTransfer } from '@capacitor/file-transfer';
 import { Directory, Filesystem } from '@capacitor/filesystem';
+import { Network } from '@capacitor/network';
 import { recordDiagnostic } from '../diagnostics/log';
 import {
   advanceRedirect,
@@ -145,6 +146,23 @@ function readTransferFailure(error: unknown): {
   return { code, status, headers };
 }
 
+async function assertNativeTransferOnline(): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('Offline');
+  }
+  try {
+    const status = await Network.getStatus();
+    if (status.connected !== true) {
+      throw new Error('Offline');
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message === 'Offline') throw error;
+    if (typeof window !== 'undefined') {
+      throw new Error('Offline', { cause: error });
+    }
+  }
+}
+
 async function downloadFileWithRedirects(options: {
   initialUrl: string;
   normalizedInitialUrl: string;
@@ -154,6 +172,7 @@ async function downloadFileWithRedirects(options: {
   progress?: boolean;
   connectTimeout?: number;
   readTimeout?: number;
+  requireOnline?: boolean;
   signal?: AbortSignal | undefined;
   onHop?: ((url: string) => void) | undefined;
 }): Promise<void> {
@@ -165,6 +184,10 @@ async function downloadFileWithRedirects(options: {
   );
   while (true) {
     if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (options.requireOnline) {
+      await assertNativeTransferOnline();
+      if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    }
     options.onHop?.(redirects.currentUrl);
     try {
       await FileTransfer.downloadFile({
@@ -342,13 +365,16 @@ export async function deleteDownloadedEpub(relativePath: string): Promise<void> 
 export async function cacheCover(
   downloadUrl: string,
   apiKey: string,
-  seriesId: number,
+  chapterId: number,
   signal?: AbortSignal,
   cacheNamespace = 'default',
   allowDownload = true,
   serverOrigin?: string,
 ): Promise<string> {
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  if (!Number.isSafeInteger(chapterId) || chapterId < 0) {
+    throw new Error('Invalid Kavita chapter cover ID.');
+  }
   const target = assertSafeTransferTarget(
     downloadUrl,
     serverOrigin,
@@ -356,12 +382,14 @@ export async function cacheCover(
   );
   const namespace = safeCoverNamespace(cacheNamespace);
   const directory = `covers/${namespace}`;
-  const path = `${directory}/${seriesId}.img`;
+  const path = `${directory}/chapter-${chapterId}.img`;
   const temporaryPath = `${path}.partial`;
   const valid = await Filesystem.stat({ path, directory: Directory.Data }).catch(() => null);
   if (!valid || valid.type !== 'file' || valid.size === 0) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     if (!allowDownload) throw new Error('Offline');
+    await assertNativeTransferOnline();
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     await ensureDataDirectory(directory);
     await Filesystem.deleteFile({ path: temporaryPath, directory: Directory.Data }).catch(() => {});
     const temporary = await Filesystem.getUri({ path: temporaryPath, directory: Directory.Data });
@@ -374,6 +402,7 @@ export async function cacheCover(
         apiKey,
         connectTimeout: 5_000,
         readTimeout: 5_000,
+        requireOnline: true,
         signal,
       });
       const downloaded = await Filesystem.stat({ path: temporaryPath, directory: Directory.Data });

@@ -852,4 +852,95 @@ describe('native progress transactions against SQLite', () => {
       pendingSync: true,
     });
   });
+
+  it('migrates version-7 books to version-8 and round-trips volumeNumber and chapterSortOrder without changing book IDs', async () => {
+    native.database = new DatabaseSync(native.databasePath);
+    native.database.exec(`
+      CREATE TABLE server_config (
+        id TEXT PRIMARY KEY NOT NULL,
+        display_name TEXT NOT NULL,
+        base_url TEXT NOT NULL,
+        credential_ref TEXT NOT NULL,
+        kavita_version TEXT,
+        last_connected_at TEXT NOT NULL
+      );
+      CREATE TABLE books (
+        id TEXT PRIMARY KEY NOT NULL,
+        server_id TEXT NOT NULL,
+        library_id INTEGER NOT NULL DEFAULT 0,
+        series_id INTEGER NOT NULL DEFAULT 0,
+        volume_id INTEGER NOT NULL DEFAULT 0,
+        chapter_id INTEGER NOT NULL DEFAULT 0,
+        title TEXT NOT NULL,
+        author TEXT,
+        series TEXT,
+        description_html TEXT,
+        format TEXT NOT NULL,
+        cover_cached_path TEXT,
+        metadata_refreshed_at TEXT NOT NULL,
+        download_path TEXT,
+        download_status TEXT NOT NULL DEFAULT 'none',
+        file_size INTEGER,
+        pages INTEGER NOT NULL DEFAULT 0,
+        pages_read INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT '',
+        last_read_at TEXT,
+        remote_available INTEGER NOT NULL DEFAULT 1
+      );
+      CREATE TABLE reading_state (
+        book_id TEXT PRIMARY KEY NOT NULL,
+        cfi TEXT NOT NULL,
+        kavita_xpath TEXT,
+        percentage REAL NOT NULL,
+        local_updated_at TEXT NOT NULL,
+        synced_local_updated_at TEXT,
+        server_page_num INTEGER,
+        server_xpath TEXT,
+        server_updated_at TEXT,
+        pending_sync INTEGER NOT NULL DEFAULT 0,
+        sync_revision INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE sync_queue (
+        book_id TEXT PRIMARY KEY NOT NULL,
+        payload_json TEXT NOT NULL,
+        attempt_count INTEGER NOT NULL DEFAULT 0,
+        last_attempt_at TEXT,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT INTO server_config VALUES ('server', 'Kavita', 'https://books.example.com', 'cred', null, '2026-01-01T00:00:00.000Z');
+      INSERT INTO books (id, server_id, library_id, series_id, volume_id, chapter_id, title, format, metadata_refreshed_at, created_at)
+        VALUES ('server:1:10', 'server', 1, 1, 10, 10, 'Legacy Book', 'epub', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+      PRAGMA user_version = 7;
+    `);
+
+    const database = await importDatabase();
+    const migratedBooks = await database.getBooks(server.id);
+    expect(migratedBooks).toMatchObject([
+      {
+        id: 'server:1:10',
+        volumeNumber: null,
+        chapterSortOrder: null,
+      },
+    ]);
+
+    await database.reconcileBooks(server.id, [
+      {
+        ...book,
+        volumeNumber: 2,
+        chapterSortOrder: 1.5,
+      },
+    ]);
+
+    const reopened = await reopenDatabase(database);
+    expect(await reopened.getBooks(server.id)).toMatchObject([
+      {
+        id: 'server:1:10',
+        volumeNumber: 2,
+        chapterSortOrder: 1.5,
+      },
+    ]);
+  });
 });

@@ -119,12 +119,12 @@
   let activeApiKey = $derived(apiKey);
   const client = $derived(new KavitaClient(server.baseUrl, activeApiKey));
   const serverOrigin = $derived(new URL(server.baseUrl).origin);
-  const sharedCoverLoader = createSharedCoverLoader<string | Blob>(async (seriesId, signal) => {
+  const sharedCoverLoader = createSharedCoverLoader<string | Blob>(async (chapterId, signal) => {
     if (Capacitor.isNativePlatform()) {
       return cacheCover(
-        client.coverUrl(seriesId),
+        client.coverUrl(chapterId),
         activeApiKey,
-        seriesId,
+        chapterId,
         signal,
         server.id,
         await networkAvailable(),
@@ -132,7 +132,7 @@
       );
     }
     if (offline) throw new Error('Offline');
-    const blob = await client.getCover(seriesId, signal);
+    const blob = await client.getCover(chapterId, signal);
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
     return blob;
   });
@@ -182,23 +182,86 @@
       ]),
     ),
   );
-  const sortedBooks = $derived(
-    [...displayableBooks].sort((a, b) => {
+  const naturalTextCollator = new Intl.Collator(undefined, {
+    numeric: true,
+    sensitivity: 'base',
+  });
+  function compareNaturalText(left: string, right: string): number {
+    return naturalTextCollator.compare(left, right) || left.localeCompare(right);
+  }
+  function compareNullableOrder(
+    left: number | null | undefined,
+    right: number | null | undefined,
+  ): number {
+    const leftValid = typeof left === 'number' && Number.isFinite(left);
+    const rightValid = typeof right === 'number' && Number.isFinite(right);
+    if (leftValid && rightValid) return left - right;
+    if (leftValid) return -1;
+    if (rightValid) return 1;
+    return 0;
+  }
+  function compareSeriesOrder(a: BookRecord, b: BookRecord): number {
+    return (
+      compareNullableOrder(a.volumeNumber, b.volumeNumber) ||
+      compareNullableOrder(a.chapterSortOrder, b.chapterSortOrder) ||
+      compareNaturalText(a.title, b.title) ||
+      a.id.localeCompare(b.id)
+    );
+  }
+  function seriesGroupKey(book: BookRecord): string {
+    const named = book.series?.trim();
+    return named
+      ? `name:${book.serverId}:${named.toLowerCase()}`
+      : `id:${book.serverId}:${book.seriesId}`;
+  }
+  const sortedBooks = $derived.by(() => {
+    const groupCounts: Record<string, number> = Object.create(null);
+    const groupLeadBook: Record<string, BookRecord> = Object.create(null);
+    const groupSeriesLabel: Record<string, string> = Object.create(null);
+    for (const book of displayableBooks) {
+      const key = seriesGroupKey(book);
+      groupCounts[key] = (groupCounts[key] ?? 0) + 1;
+      const named = book.series?.trim();
+      if (named && !(key in groupSeriesLabel)) {
+        groupSeriesLabel[key] = named;
+      }
+      const currentLead = groupLeadBook[key];
+      if (!currentLead || compareSeriesOrder(book, currentLead) < 0) {
+        groupLeadBook[key] = book;
+      }
+    }
+    const groupSortLabel = (book: BookRecord): { key: string; label: string } => {
+      const key = seriesGroupKey(book);
+      if ((groupCounts[key] ?? 0) < 2) {
+        return { key: `book:${book.id}`, label: book.title };
+      }
+      return {
+        key,
+        label: groupSeriesLabel[key] ?? groupLeadBook[key]?.title ?? book.title,
+      };
+    };
+    const compareBySeriesAndTitle = (a: BookRecord, b: BookRecord): number => {
+      const groupA = groupSortLabel(a);
+      const groupB = groupSortLabel(b);
+      if (groupA.key !== groupB.key) {
+        return (
+          compareNaturalText(groupA.label, groupB.label) || groupA.key.localeCompare(groupB.key)
+        );
+      }
+      return compareSeriesOrder(a, b);
+    };
+    return [...displayableBooks].sort((a, b) => {
       if (sortOrder === 'recent') {
         return (
-          (b.lastReadAt ?? '').localeCompare(a.lastReadAt ?? '') || a.title.localeCompare(b.title)
+          (b.lastReadAt ?? '').localeCompare(a.lastReadAt ?? '') || compareBySeriesAndTitle(a, b)
         );
       }
       if (sortOrder === 'author') {
-        return (
-          (a.author ?? '').localeCompare(b.author ?? '') ||
-          a.title.localeCompare(b.title) ||
-          a.id.localeCompare(b.id)
-        );
+        return compareNaturalText(a.author ?? '', b.author ?? '') || compareBySeriesAndTitle(a, b);
       }
-      return a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
-    }),
-  );
+      return compareBySeriesAndTitle(a, b);
+    });
+  });
   const visibleBooks = $derived(
     sortedBooks.filter((book) => {
       const completed = book.pages > 0 && book.pagesRead >= book.pages;
@@ -307,7 +370,7 @@
         ? visibleBooks.slice(firstIndex, endIndex)
         : visibleBooks.slice(0, Math.min(visibleBooks.length, gridColumns * 3));
     const booksToCover = continueBook ? [continueBook, ...viewportBooks] : viewportBooks;
-    return `${coverReloadRequest}:${[...new Set(booksToCover.map((book) => book.seriesId))].join(',')}`;
+    return `${coverReloadRequest}:${[...new Set(booksToCover.map((book) => book.chapterId))].join(',')}`;
   });
   let scrollContainer: HTMLElement | null = null;
   let scrollTarget: HTMLElement | Window | null = null;
@@ -627,7 +690,7 @@
   $effect(() => {
     const [, ids] = visibleCoverKey.split(':');
     if (loading) return;
-    const items = ids ? ids.split(',').map((id) => ({ seriesId: Number(id) })) : [];
+    const items = ids ? ids.split(',').map((id) => ({ chapterId: Number(id) })) : [];
     untrack(() => void loadCovers(items));
   });
 
@@ -1027,28 +1090,28 @@
   }
 
   function retainCoversFor(items: BookRecord[]): void {
-    const seriesIds = new Set(items.map((item) => item.seriesId));
-    for (const [seriesId, cover] of covers) {
-      if (seriesIds.has(seriesId)) continue;
+    const chapterIds = new Set(items.map((item) => item.chapterId));
+    for (const [chapterId, cover] of covers) {
+      if (chapterIds.has(chapterId)) continue;
       revokeBrowserCover(cover);
-      covers.delete(seriesId);
+      covers.delete(chapterId);
     }
   }
 
   async function loadCovers(items: CoverLoadItem[]): Promise<void> {
     if (destroyed) return;
-    const visibleSeriesIds = new Set(items.map((item) => item.seriesId));
-    const offscreen = [...covers.keys()].filter((seriesId) => !visibleSeriesIds.has(seriesId));
-    for (const seriesId of offscreen.slice(
+    const visibleChapterIds = new Set(items.map((item) => item.chapterId ?? item.seriesId));
+    const offscreen = [...covers.keys()].filter((chapterId) => !visibleChapterIds.has(chapterId));
+    for (const chapterId of offscreen.slice(
       0,
       Math.max(0, offscreen.length - OFFSCREEN_COVER_LIMIT),
     )) {
-      const cover = covers.get(seriesId);
+      const cover = covers.get(chapterId);
       if (cover) revokeBrowserCover(cover);
-      covers.delete(seriesId);
+      covers.delete(chapterId);
     }
     cancelCoverLoading();
-    sharedCoverLoader.retain(visibleSeriesIds);
+    sharedCoverLoader.retain(visibleChapterIds);
     const controller = new AbortController();
     const generation = coverLoadGeneration;
     coverLoadController = controller;
@@ -1056,16 +1119,16 @@
       await loadCoversWithConcurrency(items, {
         signal: controller.signal,
         concurrency: COVER_LOAD_CONCURRENCY,
-        hasCover: (seriesId) => Boolean(covers.get(seriesId)),
-        load: (seriesId) => sharedCoverLoader.load(seriesId),
-        onLoaded: (seriesId, cover) => {
+        hasCover: (chapterId) => Boolean(covers.get(chapterId)),
+        load: (chapterId) => sharedCoverLoader.load(chapterId),
+        onLoaded: (chapterId, cover) => {
           if (destroyed || controller.signal.aborted || generation !== coverLoadGeneration) {
             return;
           }
           const displayCover = typeof cover === 'string' ? cover : URL.createObjectURL(cover);
-          const previous = covers.get(seriesId);
+          const previous = covers.get(chapterId);
           if (previous && previous !== displayCover) revokeBrowserCover(previous);
-          covers.set(seriesId, displayCover);
+          covers.set(chapterId, displayCover);
         },
       });
     } finally {
@@ -1857,10 +1920,10 @@
         onclick={() => void open(continueBook!)}
         transition:fade
       >
-        {#if covers.get(continueBook.seriesId)}
+        {#if covers.get(continueBook.chapterId)}
           <img
             class="h-24 w-16 shrink-0 rounded-lg object-cover shadow-md sm:h-28 sm:w-20"
-            src={covers.get(continueBook.seriesId)}
+            src={covers.get(continueBook.chapterId)}
             loading="lazy"
             decoding="async"
             alt=""
@@ -2323,10 +2386,10 @@
                       class="preset-tonal-surface relative flex min-h-24 items-center gap-4 rounded-lg p-3 pr-16 text-left shadow-md transition-shadow duration-300 group-hover:shadow-xl"
                     >
                       <div class="relative h-20 w-14 shrink-0 overflow-hidden rounded-md">
-                        {#if covers.get(book.seriesId)}
+                        {#if covers.get(book.chapterId)}
                           <img
                             class="h-full w-full object-cover"
-                            src={covers.get(book.seriesId)}
+                            src={covers.get(book.chapterId)}
                             loading="lazy"
                             decoding="async"
                             alt=""
@@ -2451,10 +2514,10 @@
                     <div
                       class="preset-tonal-surface relative aspect-[2/3] overflow-hidden rounded-lg shadow-md transition-shadow duration-300 group-hover:shadow-xl"
                     >
-                      {#if covers.get(book.seriesId)}
+                      {#if covers.get(book.chapterId)}
                         <img
                           class="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
-                          src={covers.get(book.seriesId)}
+                          src={covers.get(book.chapterId)}
                           loading="lazy"
                           decoding="async"
                           alt=""

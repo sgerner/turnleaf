@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const native = vi.hoisted(() => ({
   body: new Uint8Array(),
+  connected: true,
   deleted: [] as string[],
   renamed: false,
 }));
@@ -13,6 +14,15 @@ vi.mock('@capacitor/core', () => ({
   Capacitor: {
     isNativePlatform: () => true,
     convertFileSrc: (value: string) => `web://${value}`,
+  },
+}));
+
+vi.mock('@capacitor/network', () => ({
+  Network: {
+    getStatus: vi.fn(async () => ({
+      connected: native.connected,
+      connectionType: native.connected ? 'wifi' : 'none',
+    })),
   },
 }));
 
@@ -37,6 +47,7 @@ vi.mock('@capacitor/filesystem', () => ({
 
 import { FileTransfer } from '@capacitor/file-transfer';
 import { Filesystem } from '@capacitor/filesystem';
+import { Network } from '@capacitor/network';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
 import { cacheCover, downloadEpub, verifyDownloadedEpub } from './native-download';
 
@@ -47,8 +58,16 @@ function encoded(bytes: Uint8Array): string {
 beforeEach(() => {
   clearDiagnostics();
   native.body = new TextEncoder().encode(`<html>${'server error '.repeat(20)}</html>`);
+  native.connected = true;
   native.deleted = [];
   native.renamed = false;
+  Object.defineProperty(globalThis.navigator, 'onLine', { configurable: true, value: true });
+  vi.mocked(Network.getStatus)
+    .mockReset()
+    .mockImplementation(async () => ({
+      connected: native.connected,
+      connectionType: native.connected ? 'wifi' : 'none',
+    }));
   vi.mocked(FileTransfer.downloadFile)
     .mockReset()
     .mockResolvedValue({} as never);
@@ -365,24 +384,105 @@ describe('native EPUB download boundary', () => {
 });
 
 describe('native cover cache', () => {
-  it('serves a cached cover without checking or creating its parent directories', async () => {
+  it('serves a cached chapter cover without checking or creating its parent directories, even offline', async () => {
+    native.connected = false;
+    Object.defineProperty(globalThis.navigator, 'onLine', { configurable: true, value: false });
+
     await expect(cacheCover('https://books.example.com/cover', 'secret', 7)).resolves.toBe(
-      'web://file://covers/default/7.img',
+      'web://file://covers/default/chapter-7.img',
     );
 
     expect(Filesystem.stat).toHaveBeenCalledExactlyOnceWith({
-      path: 'covers/default/7.img',
+      path: 'covers/default/chapter-7.img',
       directory: 'DATA',
     });
+    expect(Network.getStatus).not.toHaveBeenCalled();
     expect(Filesystem.mkdir).not.toHaveBeenCalled();
     expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+  });
+
+  it('blocks uncached native cover downloads when Network.getStatus or navigator.onLine is offline', async () => {
+    vi.mocked(Filesystem.stat).mockRejectedValue(new Error('uncached'));
+    native.connected = false;
+
+    await expect(
+      cacheCover(
+        'https://books.example.com/api/Image/chapter-cover?chapterId=7',
+        'secret',
+        7,
+        undefined,
+        'server-1',
+        true,
+        'https://books.example.com',
+      ),
+    ).rejects.toThrow('Offline');
+    expect(Filesystem.mkdir).not.toHaveBeenCalled();
+    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+
+    native.connected = true;
+    Object.defineProperty(globalThis.navigator, 'onLine', { configurable: true, value: false });
+
+    await expect(
+      cacheCover(
+        'https://books.example.com/api/Image/chapter-cover?chapterId=7',
+        'secret',
+        7,
+        undefined,
+        'server-1',
+        true,
+        'https://books.example.com',
+      ),
+    ).rejects.toThrow('Offline');
+    expect(Filesystem.mkdir).not.toHaveBeenCalled();
+    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+  });
+
+  it('blocks subsequent cover redirect hops when connectivity drops mid-redirect', async () => {
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === 'covers/server-1' || path === 'covers/server-1/chapter-7.img') {
+        throw new Error('missing');
+      }
+      return {
+        type: 'file',
+        size: 0,
+        name: path,
+        mtime: 0,
+        uri: `file://${path}`,
+      };
+    });
+    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async () => {
+      native.connected = false;
+      throw {
+        code: 'OS-PLUG-FLTR-0010',
+        data: {
+          httpStatus: 302,
+          headers: { Location: '/kavita/api/Image/chapter-cover?chapterId=7' },
+        },
+      };
+    });
+
+    await expect(
+      cacheCover(
+        'https://books.example.com/api/Image/chapter-cover?chapterId=7',
+        'secret',
+        7,
+        undefined,
+        'server-1',
+        true,
+        'https://books.example.com',
+      ),
+    ).rejects.toThrow('Offline');
+
+    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
+    expect(native.renamed).toBe(false);
+    expect(native.deleted).toContain('covers/server-1/chapter-7.img.partial');
   });
 
   it('follows validated same-origin 3xx cover redirects with disableRedirects enabled', async () => {
     let downloaded = false;
     vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
       if (path === 'covers/server-1') throw new Error('missing directory');
-      if (path === 'covers/server-1/7.img' && !downloaded) throw new Error('uncached');
+      if (path === 'covers/server-1/chapter-7.img' && !downloaded) throw new Error('uncached');
       return {
         type: 'file',
         size: 68,
@@ -396,7 +496,7 @@ describe('native cover cache', () => {
         code: 'OS-PLUG-FLTR-0010',
         data: {
           httpStatus: 302,
-          headers: { Location: '/kavita/api/Image/series-cover?seriesId=7' },
+          headers: { Location: '/kavita/api/Image/chapter-cover?chapterId=7' },
         },
       })
       .mockImplementationOnce(async () => {
@@ -406,7 +506,7 @@ describe('native cover cache', () => {
 
     await expect(
       cacheCover(
-        'https://books.example.com/api/Image/series-cover?seriesId=7',
+        'https://books.example.com/api/Image/chapter-cover?chapterId=7',
         'secret',
         7,
         undefined,
@@ -414,16 +514,16 @@ describe('native cover cache', () => {
         true,
         'https://books.example.com',
       ),
-    ).resolves.toBe('web://file://covers/server-1/7.img');
+    ).resolves.toBe('web://file://covers/server-1/chapter-7.img');
 
     expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(2);
     expect(vi.mocked(FileTransfer.downloadFile).mock.calls[0]?.[0]).toMatchObject({
-      url: 'https://books.example.com/api/Image/series-cover?seriesId=7',
+      url: 'https://books.example.com/api/Image/chapter-cover?chapterId=7',
       disableRedirects: true,
       headers: { 'x-api-key': 'secret' },
     });
     expect(vi.mocked(FileTransfer.downloadFile).mock.calls[1]?.[0]).toMatchObject({
-      url: 'https://books.example.com/kavita/api/Image/series-cover?seriesId=7',
+      url: 'https://books.example.com/kavita/api/Image/chapter-cover?chapterId=7',
       disableRedirects: true,
       headers: { 'x-api-key': 'secret' },
     });
@@ -450,7 +550,7 @@ describe('native cover cache', () => {
     'rejects $label cover redirects without leaking x-api-key and cleans up partial cover files',
     async ({ redirects, expectedMessage }) => {
       vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
-        if (path === 'covers/server-1' || path === 'covers/server-1/7.img') {
+        if (path === 'covers/server-1' || path === 'covers/server-1/chapter-7.img') {
           throw new Error('missing');
         }
         return {
@@ -486,7 +586,7 @@ describe('native cover cache', () => {
         expect(new URL(options.url).origin).toBe('https://books.example.com');
       }
       expect(native.renamed).toBe(false);
-      expect(native.deleted).toContain('covers/server-1/7.img.partial');
+      expect(native.deleted).toContain('covers/server-1/chapter-7.img.partial');
     },
   );
 });

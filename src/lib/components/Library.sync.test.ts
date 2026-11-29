@@ -12,6 +12,7 @@ import {
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
+import { issue51VolumeDetail } from '../kavita/fixtures/issue-51-volume-detail';
 
 const networkListeners = new Set<
   (status: { connected: boolean; connectionType: string }) => void
@@ -272,6 +273,9 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     let seriesRequests = 0;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         seriesRequests += 1;
         return jsonResponse([seriesListItem(0)]);
@@ -279,7 +283,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       if (url.pathname === '/api/Series/series-detail') {
         return jsonResponse(seriesDetailPayload(0));
       }
-      if (url.pathname === '/api/Image/series-cover') {
+      if (url.pathname === '/api/Image/chapter-cover') {
         return new Response(new Blob(['cover']), { status: 200 });
       }
       return jsonResponse({});
@@ -314,6 +318,9 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
         progressUploaded.resolve();
         return new Response(null, { status: 204 });
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([seriesListItem(0)]);
       }
@@ -321,7 +328,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
         await releaseDetail.promise;
         return jsonResponse(seriesDetailPayload(0));
       }
-      if (url.pathname === '/api/Image/series-cover') {
+      if (url.pathname === '/api/Image/chapter-cover') {
         return new Response(new Blob(['cover']), { status: 200 });
       }
       return jsonResponse({});
@@ -372,6 +379,9 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
         }
         return new Response(null, { status: 204 });
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         if (init?.signal) catalogSignals.push(init.signal);
         return new Promise<Response>((_resolve, reject) => {
@@ -382,7 +392,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
           );
         });
       }
-      if (url.pathname === '/api/Image/series-cover') {
+      if (url.pathname === '/api/Image/chapter-cover') {
         return new Response(new Blob(['cover']), { status: 200 });
       }
       return jsonResponse({});
@@ -456,7 +466,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
         await stalledNewKeyCatalogDetail.promise;
         return jsonResponse(seriesDetailPayload(60));
       }
-      if (url.pathname === '/api/Image/series-cover') {
+      if (url.pathname === '/api/Image/chapter-cover') {
         return new Response(new Blob(['cover']), { status: 200 });
       }
       return jsonResponse({});
@@ -536,6 +546,9 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       if (url.pathname === '/api/Reader/progress') {
         return jsonResponse({}, 401);
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         seriesAttempt += 1;
         if (seriesAttempt === 1) {
@@ -556,7 +569,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       if (url.pathname === '/api/Series/series-detail') {
         return jsonResponse(seriesDetailPayload(0));
       }
-      if (url.pathname === '/api/Image/series-cover') {
+      if (url.pathname === '/api/Image/chapter-cover') {
         return new Response(new Blob(['cover']), { status: 200 });
       }
       return jsonResponse({});
@@ -621,13 +634,16 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
           lastModifiedUtc: '2026-09-08T00:00:00.000Z',
         });
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([seriesListItem(0)]);
       }
       if (url.pathname === '/api/Series/series-detail') {
         return jsonResponse(seriesDetailPayload(0));
       }
-      if (url.pathname === '/api/Image/series-cover') {
+      if (url.pathname === '/api/Image/chapter-cover') {
         return new Response(new Blob(['cover']), { status: 200 });
       }
       return jsonResponse({});
@@ -661,5 +677,66 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     for (const listener of networkListeners) listener({ connected: true, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(progressSaveCount).toBe(0);
+  });
+
+  it('loads four distinct /api/Image/chapter-cover URLs for issue51VolumeDetail without requesting series-cover', async () => {
+    window.localStorage.clear();
+    await saveServer(server);
+    const chapterCoverUrls = new Set<string>();
+    let seriesCoverRequests = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([
+          {
+            id: 82,
+            libraryId: 1,
+            name: 'The Seven Great Monarchies Of The Ancient Eastern World',
+            format: 3,
+            pages: 44,
+            pagesRead: 0,
+          },
+        ]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(issue51VolumeDetail);
+      }
+      if (url.pathname === '/api/Image/chapter-cover') {
+        chapterCoverUrls.add(url.toString());
+        return new Response(new Blob([`cover-${url.searchParams.get('chapterId')}`]), {
+          status: 200,
+        });
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        seriesCoverRequests += 1;
+      }
+      return jsonResponse({});
+    });
+
+    if (!URL.createObjectURL) {
+      URL.createObjectURL = () => 'blob:mock-cover';
+    }
+    if (!URL.revokeObjectURL) {
+      URL.revokeObjectURL = () => {};
+    }
+
+    const { target } = await mountLibrary();
+    Object.defineProperty(target, 'clientWidth', { configurable: true, value: 1280 });
+    Object.defineProperty(target, 'clientHeight', { configurable: true, value: 1024 });
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    window.dispatchEvent(new Event('resize'));
+    await waitForCondition(() => chapterCoverUrls.size === 4);
+
+    expect([...chapterCoverUrls].sort()).toEqual([
+      'https://kavita.example/api/Image/chapter-cover?chapterId=1406',
+      'https://kavita.example/api/Image/chapter-cover?chapterId=1407',
+      'https://kavita.example/api/Image/chapter-cover?chapterId=1408',
+      'https://kavita.example/api/Image/chapter-cover?chapterId=1409',
+    ]);
+    expect(seriesCoverRequests).toBe(0);
   });
 });
