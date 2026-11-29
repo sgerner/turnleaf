@@ -1,20 +1,11 @@
+// @vitest-environment jsdom
+
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { render } from 'svelte/server';
-import { describe, expect, it, vi } from 'vitest';
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ServerConfig } from '../database/database';
 import Onboarding from './Onboarding.svelte';
-
-const require = createRequire(import.meta.url);
-const { JSDOM } = require('jsdom') as {
-  JSDOM: new (html: string) => {
-    window: {
-      document: Document;
-      HTMLInputElement: typeof HTMLInputElement;
-    };
-  };
-};
 
 const savedServer: ServerConfig = {
   id: 'primary',
@@ -25,27 +16,34 @@ const savedServer: ServerConfig = {
   lastConnectedAt: '2026-01-01T00:00:00.000Z',
 };
 
+let mounted: Record<string, unknown> | null = null;
+
 function renderOnboarding(
   props: {
     savedServer?: ServerConfig | null;
     editAddress?: boolean;
   } = {},
-): { document: Document; InputElement: typeof HTMLInputElement } {
-  const { body } = render(Onboarding, {
+): Document {
+  if (mounted) {
+    void unmount(mounted);
+    mounted = null;
+  }
+  document.body.innerHTML = '';
+  const target = document.createElement('div');
+  document.body.append(target);
+  mounted = mount(Onboarding, {
+    target,
+    intro: false,
     props: {
       ...props,
       onConnected: vi.fn(),
     },
   });
-  const { window } = new JSDOM(body);
-  return { document: window.document, InputElement: window.HTMLInputElement };
+  flushSync();
+  return document;
 }
 
-function findLabeledInput(
-  doc: Document,
-  InputElement: typeof HTMLInputElement,
-  labelPrefix: string,
-): HTMLInputElement | null {
+function findLabeledInput(doc: Document, labelPrefix: string): HTMLInputElement | null {
   for (const label of doc.querySelectorAll('label')) {
     const text = (label.textContent ?? '').replace(/\s+/g, ' ').trim();
     if (!text.startsWith(labelPrefix)) {
@@ -54,7 +52,7 @@ function findLabeledInput(
     const htmlFor = label.getAttribute('for');
     if (htmlFor) {
       const target = doc.getElementById(htmlFor);
-      return target instanceof InputElement ? target : null;
+      return target instanceof HTMLInputElement ? target : null;
     }
     return label.querySelector('input');
   }
@@ -62,18 +60,26 @@ function findLabeledInput(
 }
 
 describe('Onboarding autocomplete attributes', () => {
-  it('sets autocomplete attributes and defaults library name to Books during initial setup', () => {
-    const { document: doc, InputElement } = renderOnboarding();
+  afterEach(async () => {
+    if (mounted) {
+      await unmount(mounted);
+      mounted = null;
+    }
+    document.body.innerHTML = '';
+  });
 
-    const serverAddressInput = findLabeledInput(doc, InputElement, 'Kavita server address');
+  it('sets autocomplete attributes and defaults library name to Books during initial setup', () => {
+    const doc = renderOnboarding();
+
+    const serverAddressInput = findLabeledInput(doc, 'Kavita server address');
     expect(serverAddressInput).not.toBeNull();
     expect(serverAddressInput?.getAttribute('autocomplete')).toBe('url');
 
     const authKeyInput = doc.getElementById('kavita-auth-key');
-    expect(authKeyInput).toBeInstanceOf(InputElement);
+    expect(authKeyInput).toBeInstanceOf(HTMLInputElement);
     expect(authKeyInput?.getAttribute('autocomplete')).toBe('off');
 
-    const libraryNameInput = findLabeledInput(doc, InputElement, 'Library name Optional');
+    const libraryNameInput = findLabeledInput(doc, 'Library name Optional');
     expect(libraryNameInput).not.toBeNull();
     expect(libraryNameInput?.getAttribute('class')).toBe('input');
     expect(libraryNameInput?.getAttribute('autocomplete')).toBe('off');
@@ -82,23 +88,21 @@ describe('Onboarding autocomplete attributes', () => {
   });
 
   it('hides the library name input during reconnect while preserving autocomplete attributes', () => {
-    const { document: reconnectDoc, InputElement: ReconnectInput } = renderOnboarding({
+    const reconnectDoc = renderOnboarding({
       savedServer,
     });
-    expect(findLabeledInput(reconnectDoc, ReconnectInput, 'Library name')).toBeNull();
+    expect(findLabeledInput(reconnectDoc, 'Library name')).toBeNull();
     expect(reconnectDoc.getElementById('kavita-auth-key')?.getAttribute('autocomplete')).toBe(
       'off',
     );
 
-    const { document: editAddressDoc, InputElement: EditInput } = renderOnboarding({
+    const editAddressDoc = renderOnboarding({
       savedServer,
       editAddress: true,
     });
-    expect(findLabeledInput(editAddressDoc, EditInput, 'Library name')).toBeNull();
+    expect(findLabeledInput(editAddressDoc, 'Library name')).toBeNull();
     expect(
-      findLabeledInput(editAddressDoc, EditInput, 'New Kavita server address')?.getAttribute(
-        'autocomplete',
-      ),
+      findLabeledInput(editAddressDoc, 'New Kavita server address')?.getAttribute('autocomplete'),
     ).toBe('url');
     expect(editAddressDoc.getElementById('kavita-auth-key')?.getAttribute('autocomplete')).toBe(
       'off',
@@ -113,7 +117,7 @@ describe('Onboarding autocomplete attributes', () => {
     expect(onboardingSource).not.toMatch(/Reader\.svelte/);
     expect(onboardingSource).not.toMatch(/themes/);
 
-    const { document: doc } = renderOnboarding();
+    const doc = renderOnboarding();
     const languageSelect = doc.querySelector('[data-language-select]');
     expect(languageSelect).not.toBeNull();
   });
