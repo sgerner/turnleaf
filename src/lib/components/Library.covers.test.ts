@@ -92,7 +92,7 @@ const cacheCoverMock = vi.fn<
     seriesId: number,
     signal?: AbortSignal,
     serverId?: string,
-    allowNetwork?: boolean,
+    allowNetwork?: boolean | (() => boolean | Promise<boolean>),
     serverOrigin?: string,
   ) => Promise<string>
 >(async (_url, _apiKey, seriesId) => `native-cover:${seriesId}`);
@@ -117,7 +117,7 @@ vi.mock('../downloads/native-download', () => ({
     seriesId: number,
     signal?: AbortSignal,
     serverId?: string,
-    allowNetwork?: boolean,
+    allowNetwork?: boolean | (() => boolean | Promise<boolean>),
     serverOrigin?: string,
   ) => cacheCoverMock(url, apiKey, seriesId, signal, serverId, allowNetwork, serverOrigin),
   clearCoverCache: () => clearCoverCacheMock(),
