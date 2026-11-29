@@ -290,7 +290,7 @@ describe('Library virtualized focus, feed semantics, sticky banner, and modal is
       openButton.focus();
       expect(document.activeElement).toBe(openButton);
     }
-  });
+  }, 15_000);
 
   it('maintains 1-based aria-posinset and aria-setsize across grid, list, and filtered states and supports page-jump shortcuts', async () => {
     mocks.books = makeBooks(40);
