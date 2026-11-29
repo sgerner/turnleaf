@@ -352,7 +352,7 @@ export const es: PartialMessages = {
   'reader.copyText': 'Copiar texto',
   'reader.liveLocation': '{section}, página {page} de {total}, {progress} completado.',
   'reader.keyboardHelp':
-    'Usa Izquierda o Re Pág para la página anterior. Usa Derecha, Av Pág o Espacio para la página siguiente. Pulsa Escape para cerrar un panel del lector o quitar la selección.',
+    'Usa Izquierda, Arriba, Re Pág o Mayús+Espacio para la página anterior. Usa Derecha, Abajo, Av Pág o Espacio para la página siguiente. Pulsa Escape para cerrar un panel del lector o quitar la selección.',
   'reader.pageNavigationAriaLabel': 'Navegación de páginas',
   'reader.previousPage': 'Página anterior',
   'reader.nextPage': 'Página siguiente',

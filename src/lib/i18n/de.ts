@@ -364,7 +364,7 @@ export const de: PartialMessages = {
   'reader.copyText': 'Text kopieren',
   'reader.liveLocation': '{section}, Seite {page} von {total}, {progress} abgeschlossen.',
   'reader.keyboardHelp':
-    'Links oder Bild auf für die vorherige Seite. Rechts, Bild ab oder Leertaste für die nächste Seite. Escape schließt ein offenes Panel oder hebt die Textauswahl auf.',
+    'Links, Oben, Bild auf oder Umschalt+Leertaste für die vorherige Seite. Rechts, Unten, Bild ab oder Leertaste für die nächste Seite. Escape schließt ein offenes Panel oder hebt die Textauswahl auf.',
   'reader.pageNavigationAriaLabel': 'Seitennavigation',
   'reader.previousPage': 'Vorherige Seite',
   'reader.nextPage': 'Nächste Seite',

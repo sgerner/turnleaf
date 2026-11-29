@@ -355,7 +355,7 @@ export const pt: PartialMessages = {
   'reader.copyText': 'Copiar texto',
   'reader.liveLocation': '{section}, página {page} de {total}, {progress} concluído.',
   'reader.keyboardHelp':
-    'Use Seta esquerda ou Page Up para a página anterior. Use Seta direita, Page Down ou Espaço para a próxima página. Pressione Escape para fechar um painel ou limpar a seleção.',
+    'Use Seta esquerda, Seta para cima, Page Up ou Shift+Espaço para a página anterior. Use Seta direita, Seta para baixo, Page Down ou Espaço para a próxima página. Pressione Escape para fechar um painel ou limpar a seleção.',
   'reader.pageNavigationAriaLabel': 'Navegação de páginas',
   'reader.previousPage': 'Página anterior',
   'reader.nextPage': 'Próxima página',
