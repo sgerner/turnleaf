@@ -2652,19 +2652,24 @@
     --reader-overlay-bottom: color-mix(in oklab, var(--reader-text) 28%, transparent);
     --reader-bar-text: var(--color-surface-950);
     --reader-safe-top: max(0.5rem, env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+    --reader-safe-right: max(env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
     --reader-safe-bottom: max(
       1rem,
       env(safe-area-inset-bottom, 0px),
       var(--safe-area-inset-bottom, 0px)
     );
+    --reader-safe-left: max(env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
     --reader-progress-height: 0.25rem;
   }
 
   .reader-viewport {
     position: absolute;
-    inset: var(--reader-safe-top) 0 var(--reader-safe-bottom) 0;
+    inset: var(--reader-safe-top) var(--reader-safe-right) var(--reader-safe-bottom)
+      var(--reader-safe-left);
+    display: flex;
+    justify-content: center;
     overflow: hidden;
-    width: 100%;
+    width: auto;
     height: auto;
     min-width: 0;
     max-width: 100%;
@@ -2672,9 +2677,9 @@
   }
 
   .reader-viewport :global(.epub-container) {
-    position: absolute !important;
-    inset: 0 !important;
-    width: 100% !important;
+    position: relative !important;
+    flex: 0 0 auto;
+    margin-inline: auto;
     height: 100% !important;
     max-width: 100% !important;
     overflow: hidden !important;

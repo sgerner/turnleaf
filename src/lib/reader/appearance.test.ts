@@ -8,11 +8,51 @@ describe('appearance serialization', () => {
   });
 
   it('bounds unsafe numeric values', () => {
-    expect(parseAppearance('{"fontSize":200,"lineHeight":0,"bottomMargin":200}')).toMatchObject({
+    expect(
+      parseAppearance(
+        '{"fontSize":200,"lineHeight":0,"paragraphSpacing":9,"margin":2,"bottomMargin":200}',
+      ),
+    ).toMatchObject({
       fontSize: 34,
       lineHeight: 1.2,
+      paragraphSpacing: 1.5,
+      margin: 8,
       bottomMargin: 64,
     });
+    expect(parseAppearance('{"paragraphSpacing":-0.5,"margin":120}')).toMatchObject({
+      paragraphSpacing: 0,
+      margin: 56,
+    });
+  });
+
+  it('replaces null, NaN, and non-finite fields with safe defaults', () => {
+    expect(
+      parseAppearance(
+        JSON.stringify({
+          mode: 'sepia',
+          fontFamily: 'cursive',
+          fontSize: null,
+          lineHeight: 'invalid',
+          paragraphSpacing: null,
+          margin: 'NaN',
+          bottomMargin: '',
+          alignment: 'center',
+          publisherStyles: 'no',
+          hyphenation: 'yes',
+          progressBar: null,
+          keepAwake: 1,
+          volumeButtons: 'true',
+        }),
+      ),
+    ).toEqual(defaultAppearance);
+
+    const parsedWithRawNaN = parseAppearance('{"margin":null,"paragraphSpacing":null}');
+    expect(parsedWithRawNaN.margin).toBe(defaultAppearance.margin);
+    expect(parsedWithRawNaN.paragraphSpacing).toBe(defaultAppearance.paragraphSpacing);
+    expect(() => parsedWithRawNaN.paragraphSpacing.toFixed(1)).not.toThrow();
+
+    expect(parseAppearance('null')).toEqual(defaultAppearance);
+    expect(parseAppearance('{corrupt')).toEqual(defaultAppearance);
   });
 
   it('defaults the bottom margin for older saved appearances', () => {

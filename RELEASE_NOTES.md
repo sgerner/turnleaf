@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat: enable automatic spreads, bounded measure, and live margins
 - chore(release): v0.4.0
 
 ## 0.4.0

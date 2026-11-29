@@ -53,7 +53,11 @@ const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
 
 vi.mock('epubjs', () => ({ default: vi.fn(() => mockBook) }));
 
-import { ReaderSession, resolveReaderKeyboardAction } from './session';
+import {
+  ReaderSession,
+  resolveReaderKeyboardAction,
+  resolveReaderPaginationLayout,
+} from './session';
 
 function getRenditionListener(
   event: 'click' | 'keydown' | 'relocated',
@@ -1061,6 +1065,249 @@ describe('ReaderSession', () => {
       },
     });
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/4!/4/2/1:0)');
+    session.destroy();
+  });
+
+  it('switches between two-column spreads and bounded one-column pages across viewports and text sizes', () => {
+    // 768x1024 portrait tablet at 18px: 1 centered column with capped prose measure (540 + 48 = 588)
+    expect(resolveReaderPaginationLayout(768, 1024, { fontSize: 18, margin: 24 })).toEqual({
+      columns: 1,
+      gap: 48,
+      minSpreadWidth: 816,
+      stageWidth: 588,
+      stageHeight: 1024,
+    });
+
+    // 844x390 landscape phone at 18px: 2 facing columns
+    expect(resolveReaderPaginationLayout(844, 390, { fontSize: 18, margin: 24 })).toEqual({
+      columns: 2,
+      gap: 48,
+      minSpreadWidth: 816,
+      stageWidth: 844,
+      stageHeight: 390,
+    });
+
+    // 844x390 at 24px..34px: falls back to 1 column when two columns would be cramped
+    for (const fontSize of [24, 28, 34]) {
+      const layout = resolveReaderPaginationLayout(844, 390, { fontSize, margin: 24 });
+      expect(layout.columns).toBe(1);
+      expect(layout.minSpreadWidth).toBeGreaterThan(844);
+      expect(layout.stageWidth).toBeLessThanOrEqual(844);
+    }
+
+    // 1024x768, 1032x1376, and 1280x800 at 18px: 2-column spreads with per-column measure cap
+    expect(resolveReaderPaginationLayout(1024, 768, { fontSize: 18, margin: 24 })).toMatchObject({
+      columns: 2,
+      stageWidth: 1024,
+      stageHeight: 768,
+    });
+    expect(resolveReaderPaginationLayout(1032, 1376, { fontSize: 18, margin: 24 })).toMatchObject({
+      columns: 2,
+      stageWidth: 1032,
+      stageHeight: 1376,
+    });
+    expect(resolveReaderPaginationLayout(1280, 800, { fontSize: 18, margin: 24 })).toMatchObject({
+      columns: 2,
+      stageWidth: 1176,
+      stageHeight: 800,
+    });
+
+    // 14px on wide viewport caps 2-column stage width so neither column exceeds 80 CPL
+    expect(resolveReaderPaginationLayout(1280, 800, { fontSize: 14, margin: 24 })).toEqual({
+      columns: 2,
+      gap: 48,
+      minSpreadWidth: 800,
+      stageWidth: 936,
+      stageHeight: 800,
+    });
+  });
+
+  it('configures spread: auto, syncs live margin gaps, and preserves CFI on margin changes', async () => {
+    const spreadSpy = vi.fn();
+    const renditionExtras = mockRendition as typeof mockRendition & {
+      settings?: Record<string, unknown>;
+      manager?: { settings: Record<string, unknown> };
+      spread?: (...args: unknown[]) => void;
+    };
+    renditionExtras.settings = {};
+    renditionExtras.manager = { settings: {} };
+    renditionExtras.spread = spreadSpy;
+
+    try {
+      const viewport = document.createElement('div');
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1024, 768));
+      const session = new ReaderSession('book.epub');
+      await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+
+      expect(mockBook.renderTo).toHaveBeenCalledWith(
+        viewport,
+        expect.objectContaining({
+          width: 1024,
+          height: 768,
+          gap: 48,
+          minSpreadWidth: 816,
+          flow: 'paginated',
+          spread: 'auto',
+          allowScriptedContent: false,
+        }),
+      );
+
+      const relocated = getRenditionListener('relocated');
+      relocated({
+        start: {
+          href: 'first.xhtml',
+          index: 0,
+          cfi: 'epubcfi(/6/2!/4/6/1:0)',
+          displayed: { page: 3, total: 6 },
+        },
+        end: {
+          href: 'first.xhtml',
+          index: 0,
+          cfi: 'epubcfi(/6/2!/4/8/1:42)',
+          displayed: { page: 4, total: 6 },
+        },
+      } as Location);
+
+      for (const margin of [8, 24, 56]) {
+        spreadSpy.mockClear();
+        mockRendition.display.mockClear();
+        session.applyAppearance({ ...defaultAppearance, margin });
+        expect(renditionExtras.settings.gap).toBe(margin * 2);
+        expect(renditionExtras.manager.settings.gap).toBe(margin * 2);
+        expect(spreadSpy).toHaveBeenCalledWith(
+          'auto',
+          720 + margin * 4 >= 800 ? 720 + margin * 4 : 800,
+        );
+        expect(mockRendition.display).toHaveBeenCalledWith('epubcfi(/6/2!/4/6/1:0)');
+      }
+
+      session.destroy();
+    } finally {
+      delete renditionExtras.settings;
+      delete renditionExtras.manager;
+      delete renditionExtras.spread;
+    }
+  });
+
+  it('preserves full-width tap zones across side whitespace and safe-area cutouts unless inert', async () => {
+    const shell = document.createElement('main');
+    shell.className = 'reader-shell';
+    const viewport = document.createElement('div');
+    viewport.className = 'reader-viewport';
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    const frame = document.createElement('iframe');
+    container.append(frame);
+    viewport.append(container);
+    const toolbarButton = document.createElement('button');
+    shell.append(viewport, toolbarButton);
+    document.body.append(shell);
+
+    // 844px full screen with 44px horizontal safe-area insets and centered 588px container
+    vi.spyOn(shell, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 844, 390));
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(44, 16, 756, 358));
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(128, 16, 588, 358));
+
+    const onTap = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), onTap);
+    const contentClick = getRenditionListener('click');
+    const contents = {
+      window: { frameElement: frame, getSelection: () => ({ isCollapsed: true }) },
+    } as unknown as Contents;
+
+    // Left safe-area cutout click on .reader-shell
+    shell.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 20 }));
+    // Left side whitespace click inside .reader-viewport outside .epub-container
+    viewport.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 90 }));
+    // Center click inside iframe (screenX = 128 + 294 = 422 -> 0.5)
+    contentClick(new MouseEvent('click', { clientX: 294 }), contents);
+    // Right side whitespace click inside .reader-viewport
+    viewport.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 760 }));
+    // Right safe-area cutout click on .reader-shell
+    shell.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 830 }));
+    // Sibling button click should be ignored
+    toolbarButton.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 50 }));
+
+    // Inert viewport (open reader modal/panel) ignores background clicks
+    viewport.setAttribute('inert', '');
+    viewport.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 90 }));
+
+    expect(onTap.mock.calls).toEqual([['previous'], ['previous'], ['center'], ['next'], ['next']]);
+
+    session.destroy();
+    shell.remove();
+  });
+
+  it('reports accurate page positions across single-column and two-column spread navigation', async () => {
+    mockBook.spine.sections = [{ href: 'chapter.xhtml', index: 0 }];
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+    const relocated = getRenditionListener('relocated');
+
+    // Two-column spread across 6 columns (3 spreads)
+    for (const [startPage, endPage, expectedIndex] of [
+      [1, 2, 0],
+      [3, 4, 1],
+      [5, 6, 2],
+    ] as const) {
+      relocated({
+        start: {
+          href: 'chapter.xhtml',
+          index: 0,
+          cfi: `epubcfi(/6/2!/4/${startPage * 2}/1:0)`,
+          displayed: { page: startPage, total: 6 },
+        },
+        end: {
+          href: 'chapter.xhtml',
+          index: 0,
+          cfi: `epubcfi(/6/2!/4/${endPage * 2}/1:20)`,
+          displayed: { page: endPage, total: 6 },
+        },
+      } as Location);
+
+      expect(onLocation).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          pageIndex: expectedIndex,
+          pageCount: 3,
+        }),
+        'restore',
+      );
+    }
+
+    // Single-column navigation across 6 pages
+    relocated({
+      start: {
+        href: 'chapter.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/8/1:0)',
+        displayed: { page: 4, total: 6 },
+      },
+      end: {
+        href: 'chapter.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/8/1:40)',
+        displayed: { page: 4, total: 6 },
+      },
+    } as Location);
+
+    expect(onLocation).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        pageIndex: 3,
+        pageCount: 6,
+      }),
+      'restore',
+    );
+
     session.destroy();
   });
 });
