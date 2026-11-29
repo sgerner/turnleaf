@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat: cap single-column reader viewport width on wide screens
 - chore(release): v0.4.0
 
 ## 0.4.0

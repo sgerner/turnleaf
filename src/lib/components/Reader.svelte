@@ -21,9 +21,11 @@
   import {
     ReaderSession,
     resolveReaderKeyboardAction,
+    resolveReaderTapZone,
     type ReaderLocation,
     type ReaderLinkReturnTarget,
     type ReaderSelection,
+    type ReaderTapZone,
     type TocItem,
   } from '../reader/session';
   import type { ReaderSearchResult } from '../reader/search';
@@ -103,6 +105,7 @@
     registerBackHandler?: (handler: () => boolean) => () => void;
   } = $props();
 
+  let readerShell: HTMLElement;
   let viewport: HTMLDivElement;
   let readerToolbar = $state<HTMLElement | null>(null);
   let topRevealButton = $state<HTMLButtonElement | null>(null);
@@ -182,6 +185,7 @@
   let hideTimer: number | null = null;
   let footerVisible = $state(false);
   let bottomSwipeStart: { id: number; x: number; y: number } | null = null;
+  let bottomSwipeTriggered = false;
   let saveTimer: number | null = null;
   let resumeHandle: PluginListenerHandle | null = null;
   let removeBackHandler: (() => void) | null = null;
@@ -204,6 +208,7 @@
     document.title = `${title} · Turnleaf`;
     if (registerBackHandler) removeBackHandler = registerBackHandler(handleBackButton);
     window.addEventListener('keydown', handleKeyboardNavigation);
+    readerShell?.addEventListener('click', handleShellClick);
     const preferences = await getPreferences([
       'appearance',
       `readerBookmarks:${bookId}`,
@@ -261,13 +266,7 @@
           if (origin === 'link') showControls();
         }
       },
-      (zone) => {
-        if (destroyed) return;
-        if (zone === 'center') {
-          if (controlsVisible) controlsVisible = false;
-          else showControls();
-        } else void turn(zone);
-      },
+      handleTapZone,
       (selection) => {
         if (destroyed) return;
         if (selection) {
@@ -375,6 +374,7 @@
     removeBackHandler?.();
     removeBackHandler = null;
     window.removeEventListener('keydown', handleKeyboardNavigation);
+    readerShell?.removeEventListener('click', handleShellClick);
     document.title = previousDocumentTitle;
     if (hideTimer !== null) window.clearTimeout(hideTimer);
     if (tocVirtualizationFrame !== null) window.cancelAnimationFrame(tocVirtualizationFrame);
@@ -1403,9 +1403,44 @@
     return true;
   }
 
+  function handleTapZone(zone: ReaderTapZone): void {
+    if (destroyed) return;
+    if (zone === 'center') {
+      if (controlsVisible) controlsVisible = false;
+      else showControls();
+    } else {
+      void turn(zone);
+    }
+  }
+
+  function handleShellClick(event: MouseEvent): void {
+    if (destroyed || event.defaultPrevented || event.button !== 0 || hasOpenReaderPanel()) return;
+    if (bottomSwipeTriggered) {
+      bottomSwipeTriggered = false;
+      return;
+    }
+    const target = event.target as Element | null;
+    if (
+      target?.closest?.(
+        'button, a, input, select, textarea, label, [contenteditable="true"], [role="group"], [role="dialog"], [role="alertdialog"], .reader-bar, .reader-settings',
+      )
+    ) {
+      return;
+    }
+    if (selectedText !== null) {
+      session?.clearTextSelection();
+      if (!hasSelectionDraft()) selectedText = null;
+      return;
+    }
+    if (!readerShell) return;
+    const zone = resolveReaderTapZone(event.clientX, readerShell.getBoundingClientRect());
+    if (zone) handleTapZone(zone);
+  }
+
   function handleBottomSwipeStart(event: PointerEvent): void {
     if (hasOpenReaderPanel()) return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
+    bottomSwipeTriggered = false;
     bottomSwipeStart = { id: event.pointerId, x: event.clientX, y: event.clientY };
   }
 
@@ -1415,6 +1450,7 @@
     const deltaY = event.clientY - bottomSwipeStart.y;
     if (deltaY < -24 && Math.abs(deltaY) > Math.abs(deltaX)) {
       bottomSwipeStart = null;
+      bottomSwipeTriggered = true;
       showFooter();
     }
   }
@@ -1434,7 +1470,14 @@
   });
 </script>
 
-<main class="reader-shell" data-mode={appearance.mode} aria-describedby="reader-keyboard-help">
+<main
+  bind:this={readerShell}
+  class="reader-shell"
+  data-mode={appearance.mode}
+  style:--reader-font-size={`${appearance.fontSize}px`}
+  style:--reader-margin={`${appearance.margin}px`}
+  aria-describedby="reader-keyboard-help"
+>
   <h1 class="sr-only">{title}</h1>
   <div class="reader-viewport" bind:this={viewport} inert={hasOpenReaderPanel()}></div>
 
@@ -2663,11 +2706,14 @@
   .reader-viewport {
     position: absolute;
     inset: var(--reader-safe-top) 0 var(--reader-safe-bottom) 0;
+    margin-inline: auto;
     overflow: hidden;
     width: 100%;
     height: auto;
     min-width: 0;
-    max-width: 100%;
+    max-width: min(100%, calc(28 * var(--reader-font-size, 18px) + 2 * var(--reader-margin, 24px)));
+    border: 0;
+    background: var(--reader-background);
     contain: layout paint;
   }
 

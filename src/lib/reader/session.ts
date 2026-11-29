@@ -35,6 +35,23 @@ export interface ReaderSelection {
   text: string;
 }
 
+export type ReaderTapZone = 'previous' | 'center' | 'next';
+
+export const SINGLE_COLUMN_PROSE_EM = 28;
+
+export function getReaderColumnCapPx(appearance: Pick<Appearance, 'fontSize' | 'margin'>): number {
+  return SINGLE_COLUMN_PROSE_EM * appearance.fontSize + 2 * appearance.margin;
+}
+
+export function resolveReaderTapZone(
+  clientX: number,
+  bounds: Pick<DOMRectReadOnly, 'left' | 'width'>,
+): ReaderTapZone | null {
+  if (bounds.width <= 0) return null;
+  const position = (clientX - bounds.left) / bounds.width;
+  return position < 0.33 ? 'previous' : position > 0.67 ? 'next' : 'center';
+}
+
 export type ReaderKeyboardAction = 'next' | 'previous' | 'clear-selection' | null;
 
 export function resolveReaderKeyboardAction(
@@ -436,11 +453,12 @@ export class ReaderSession {
       origin: ReaderLocationOrigin,
       returnTarget?: ReaderLinkReturnTarget,
     ) => void,
-    onTap: (zone: 'previous' | 'center' | 'next') => void,
+    onTap: (zone: ReaderTapZone) => void,
     onSelection?: (selection: ReaderSelection | null) => void,
     onKeyboardNavigation?: (event: KeyboardEvent) => void,
   ): Promise<void> {
     this.viewportTarget = target;
+    this.applyViewportVariables(target, appearance);
     this.rendition = this.book.renderTo(target, {
       width: '100%',
       height: '100%',
@@ -597,12 +615,14 @@ export class ReaderSession {
         return;
       }
       const frame = contents.window.frameElement;
-      const viewport = target.getBoundingClientRect();
-      if (!frame || viewport.width === 0) return;
+      if (!frame) return;
+      const tapBoundsTarget = target.closest<HTMLElement>('.reader-shell') ?? target;
       // EPUB.js lays out multiple pages in one iframe and scrolls it past the viewport.
-      const position =
-        (frame.getBoundingClientRect().left + event.clientX - viewport.left) / viewport.width;
-      onTap(position < 0.33 ? 'previous' : position > 0.67 ? 'next' : 'center');
+      const zone = resolveReaderTapZone(
+        frame.getBoundingClientRect().left + event.clientX,
+        tapBoundsTarget.getBoundingClientRect(),
+      );
+      if (zone) onTap(zone);
     };
     this.rendition.on('click', this.contentClick);
     if (onKeyboardNavigation) {
@@ -852,8 +872,17 @@ export class ReaderSession {
   applyAppearance(value: Appearance): void {
     const previous = this.appearance;
     this.appearance = { ...value };
+    if (this.viewportTarget) {
+      this.applyViewportVariables(this.viewportTarget, value);
+    }
     const rendition = this.rendition;
     if (!rendition) return;
+    const gapChanged = this.syncRenditionGap(this.viewportSize?.width ?? 0);
+    if (gapChanged && previous !== null) {
+      (
+        rendition as Rendition & { manager?: { updateLayout?: () => void } }
+      ).manager?.updateLayout?.();
+    }
     const layoutChanged =
       previous !== null &&
       (previous.fontFamily !== value.fontFamily ||
@@ -1307,9 +1336,55 @@ export class ReaderSession {
     return cfi && text ? [{ cfi, text }] : [];
   }
 
+  private applyViewportVariables(
+    target: HTMLElement,
+    appearance: Pick<Appearance, 'fontSize' | 'margin'>,
+  ): void {
+    target.style.setProperty('--reader-font-size', `${appearance.fontSize}px`);
+    target.style.setProperty('--reader-margin', `${appearance.margin}px`);
+  }
+
+  private isViewportCapped(viewportWidth: number, capWidth: number): boolean {
+    if (viewportWidth <= 0) return false;
+    const shell = this.viewportTarget?.closest<HTMLElement>('.reader-shell');
+    if (shell) {
+      const shellWidth = shell.getBoundingClientRect().width || shell.clientWidth;
+      if (shellWidth > 0) {
+        return shellWidth > capWidth;
+      }
+    }
+    return viewportWidth >= capWidth - 1;
+  }
+
+  private syncRenditionGap(viewportWidth: number): boolean {
+    const rendition = this.rendition as
+      | (Rendition & {
+          settings?: { gap?: number | undefined };
+          manager?: { settings?: { gap?: number | undefined }; updateLayout?: () => void };
+        })
+      | null;
+    if (!rendition || !this.appearance) return false;
+    const capWidth = getReaderColumnCapPx(this.appearance);
+    const nextGap = this.isViewportCapped(viewportWidth, capWidth)
+      ? 2 * Math.max(0, Math.round(this.appearance.margin))
+      : undefined;
+    let changed = false;
+    for (const settings of [rendition.settings, rendition.manager?.settings]) {
+      if (!settings || settings.gap === nextGap) continue;
+      if (nextGap === undefined) {
+        delete settings.gap;
+      } else {
+        settings.gap = nextGap;
+      }
+      changed = true;
+    }
+    return changed;
+  }
+
   private observeViewport(target: HTMLElement): void {
     const initial = target.getBoundingClientRect();
     this.viewportSize = { width: Math.floor(initial.width), height: Math.floor(initial.height) };
+    this.syncRenditionGap(this.viewportSize.width);
     if (typeof ResizeObserver === 'undefined') return;
 
     this.resizeObserver = new ResizeObserver((entries) => {
@@ -1318,8 +1393,16 @@ export class ReaderSession {
       const width = Math.floor(entry.contentRect.width);
       const height = Math.floor(entry.contentRect.height);
       if (!width || !height) return;
-      if (this.viewportSize?.width === width && this.viewportSize.height === height) return;
+      const gapChanged = this.syncRenditionGap(width);
+      if (
+        this.viewportSize?.width === width &&
+        this.viewportSize.height === height &&
+        !gapChanged
+      ) {
+        return;
+      }
       this.viewportSize = { width, height };
+      const cfi = this.current?.start.cfi ?? this.rendition.location?.start.cfi ?? null;
       this.displayOperationCount += 1;
       try {
         this.rendition.resize(width, height);
@@ -1329,6 +1412,12 @@ export class ReaderSession {
         this.displayOperationCount = Math.max(0, this.displayOperationCount - 1);
         this.syncVisibleColumnLinks();
       }
+      if (!cfi) return;
+      if (this.userNavigationPending) {
+        this.reflowPending = true;
+        return;
+      }
+      this.preserveCfi(cfi, this.locationGeneration);
     });
     this.resizeObserver.observe(target);
   }

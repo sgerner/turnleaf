@@ -637,6 +637,91 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
+  it('preserves the active CFI and pairs gap with capped vs full-bleed viewport width on resize', async () => {
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
+    const renditionWithSettings = mockRendition as typeof mockRendition & {
+      settings?: { gap?: number };
+      manager?: { settings?: { gap?: number } };
+    };
+    renditionWithSettings.settings = {};
+    renditionWithSettings.manager = { settings: {} };
+
+    const shell = document.createElement('main');
+    shell.className = 'reader-shell';
+    const viewport = document.createElement('div');
+    shell.append(viewport);
+    document.body.append(shell);
+
+    const shellRect = vi
+      .spyOn(shell, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(0, 0, 375, 812));
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 8, 375, 788));
+
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+    expect(viewport.style.getPropertyValue('--reader-font-size')).toBe('18px');
+    expect(viewport.style.getPropertyValue('--reader-margin')).toBe('24px');
+    expect(renditionWithSettings.settings.gap).toBeUndefined();
+    expect(renditionWithSettings.manager.settings?.gap).toBeUndefined();
+
+    const relocated = getRenditionListener('relocated');
+    relocated(location('epubcfi(/6/2!/4/8/1:0)'));
+    mockRendition.display.mockClear();
+    mockRendition.resize.mockClear();
+
+    // Rotate to wide landscape (915x412): .reader-viewport caps at 28*18 + 2*24 = 552px and preserves active CFI.
+    shellRect.mockReturnValue(new DOMRect(0, 0, 915, 412));
+    resizeCallbacks[0]?.(
+      [{ contentRect: { width: 552, height: 388 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
+
+    expect(renditionWithSettings.settings.gap).toBe(48);
+    expect(renditionWithSettings.manager.settings?.gap).toBe(48);
+    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(552, 388);
+    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/2!/4/8/1:0)');
+
+    // Increase font size to 22px -> ResizeObserver resizes to 28*22 + 48 = 664px and preserves active CFI.
+    session.applyAppearance({ ...defaultAppearance, fontSize: 22 });
+    expect(viewport.style.getPropertyValue('--reader-font-size')).toBe('22px');
+    mockRendition.display.mockClear();
+    mockRendition.resize.mockClear();
+
+    resizeCallbacks[0]?.(
+      [{ contentRect: { width: 664, height: 388 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
+    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(664, 388);
+    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/2!/4/8/1:0)');
+
+    // Rotate back to narrow portrait (375x812): gap resets to undefined for native 345px prose box.
+    mockRendition.display.mockClear();
+    mockRendition.resize.mockClear();
+    shellRect.mockReturnValue(new DOMRect(0, 0, 375, 812));
+    resizeCallbacks[0]?.(
+      [{ contentRect: { width: 375, height: 788 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
+    expect(renditionWithSettings.settings.gap).toBeUndefined();
+    expect(renditionWithSettings.manager.settings?.gap).toBeUndefined();
+    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(375, 788);
+    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/2!/4/8/1:0)');
+
+    session.destroy();
+    delete renditionWithSettings.settings;
+    delete renditionWithSettings.manager;
+    shell.remove();
+  });
+
   it('reports link jumps with a one-tap return location and does not retain stale origins', async () => {
     mockBook.spine.sections = [{ href: 'chapter.xhtml', index: 0 }];
     const onLocation = vi.fn();
