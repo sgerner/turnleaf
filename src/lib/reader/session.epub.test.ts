@@ -6,10 +6,10 @@ import { calculateVirtualWindow } from '../components/library-virtualization';
 import { defaultAppearance, type Appearance } from './appearance';
 import {
   TOC_OVERSCAN_ROWS,
-  TOC_ROW_HEIGHT_PX,
   getRenderedTocIndices,
   indexToc,
   sectionLabelForHref,
+  tocRowHeightFor,
 } from './toc';
 
 type TestTocItem = { label: string; href: string; subitems?: TestTocItem[] };
@@ -548,31 +548,40 @@ describe('ReaderSession', () => {
     }));
     mockBook.packaging = { navPath: 'Text/nav.xhtml', ncxPath: 'toc.ncx' };
     mockBook.navigation.toc = Array.from({ length: chapterCount }, (_, idx) => ({
-      label: `Chapter ${idx + 1}`,
+      label: idx === 14 ? '   ' : `Chapter ${idx + 1}`,
       href: `ch-${idx + 1}.xhtml#start`,
     }));
 
     const session = new ReaderSession('book.epub');
-    const indexed = indexToc(session.tableOfContents());
+    const spineHrefs = session.spineHrefs();
+    expect(spineHrefs).toHaveLength(chapterCount);
+    expect(spineHrefs[0]).toBe('Text/ch-1.xhtml');
+    expect(spineHrefs[14]).toBe('Text/ch-15.xhtml');
+
+    const indexed = indexToc(session.tableOfContents(), spineHrefs);
     expect(indexed.items).toHaveLength(chapterCount);
+    expect(indexed.items[14]?.displayLabel).toBe('Section 15');
     expect(sectionLabelForHref(indexed.labels, 'Text/ch-1200.xhtml', 1_199)).toBe('Chapter 1200');
     expect(sectionLabelForHref(indexed.labels, 'Text/missing.xhtml', 1_499)).toBe('Section 1500');
 
     const activeRow = indexed.firstRowBySectionHref.get('Text/ch-900.xhtml')!;
     expect(activeRow).toBe(899);
 
+    const rowHeight = tocRowHeightFor(32, 1.067);
     const window = calculateVirtualWindow(
       indexed.items.length,
       1,
-      TOC_ROW_HEIGHT_PX,
-      activeRow * TOC_ROW_HEIGHT_PX,
+      rowHeight,
+      activeRow * rowHeight,
       384,
       TOC_OVERSCAN_ROWS,
     );
     const rendered = getRenderedTocIndices(indexed.items.length, window, -1);
 
-    expect(rendered[0]).toBe(0);
-    expect(rendered.at(-1)).toBe(1_499);
+    expect(rendered).not.toContain(0);
+    expect(rendered).not.toContain(1_499);
+    expect(rendered[0]).toBe(window.startIndex);
+    expect(rendered.at(-1)).toBe(window.endIndex - 1);
     expect(rendered).toContain(activeRow);
     expect(rendered.length).toBeLessThan(25);
     session.destroy();

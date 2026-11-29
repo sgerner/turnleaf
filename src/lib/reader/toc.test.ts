@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { calculateVirtualWindow } from '../components/library-virtualization';
 import {
+  MAX_TOC_VISUAL_DEPTH,
   TOC_OVERSCAN_ROWS,
   TOC_ROW_HEIGHT_PX,
   TOC_VIRTUALIZATION_THRESHOLD,
@@ -10,10 +11,22 @@ import {
   resolveDisplayHref,
   resolveTocHref,
   sectionLabelForHref,
+  tocRowHeightFor,
   type TocItem,
 } from './toc';
 
 describe('TOC path resolution and indexing', () => {
+  it('scales TOC row stride with rootFontPx and --text-scaling without shrinking below 3rem', () => {
+    expect(tocRowHeightFor()).toBe(TOC_ROW_HEIGHT_PX);
+    expect(tocRowHeightFor(16, 1)).toBe(48);
+    expect(tocRowHeightFor(16, 0.85)).toBe(48);
+    expect(tocRowHeightFor(16, 1.067)).toBe(52);
+    expect(tocRowHeightFor(16, 2)).toBe(96);
+    expect(tocRowHeightFor(32, 1)).toBe(96);
+    expect(tocRowHeightFor(32, 1.067)).toBe(103);
+    expect(tocRowHeightFor(0, Number.NaN)).toBe(48);
+  });
+
   it('resolves subdirectory nav.xhtml links to OPF-relative spine keys while keeping fragments', () => {
     const spine = createSpineHrefLookup([
       'Text/prologue.xhtml',
@@ -66,7 +79,8 @@ describe('TOC path resolution and indexing', () => {
     );
   });
 
-  it('flattens nested TOC items with depth and indexes first-match section labels with Section N fallback', () => {
+  it('indexes ARIA tree hierarchy metadata and resolves blank displayLabels via spineHrefs or row index', () => {
+    expect(MAX_TOC_VISUAL_DEPTH).toBe(4);
     const toc: TocItem[] = [
       { label: 'Jump to notes', href: '#notes', children: [] },
       {
@@ -92,18 +106,89 @@ describe('TOC path resolution and indexing', () => {
         ],
       },
       { label: '   ', href: 'Text/blank.xhtml', children: [] },
+      { label: '', href: 'Text/unlisted.xhtml', children: [] },
     ];
 
-    const indexed = indexToc(toc);
+    const spineHrefs = [
+      'Text/part-1.xhtml',
+      'Text/Chapter%202.xhtml',
+      'Text/interlude-1.xhtml',
+      'Text/interlude-2.xhtml',
+      'Text/interlude-3.xhtml',
+      'Text/blank.xhtml',
+    ];
 
-    expect(indexed.items.map((item) => ({ label: item.label, depth: item.depth }))).toEqual([
-      { label: 'Jump to notes', depth: 0 },
-      { label: 'Part I', depth: 0 },
-      { label: 'Chapter 1', depth: 1 },
-      { label: 'Scene 1.1', depth: 2 },
-      { label: 'Chapter 2', depth: 1 },
-      { label: '   ', depth: 0 },
+    const indexed = indexToc(toc, spineHrefs);
+
+    expect(
+      indexed.items.map((item) => ({
+        label: item.label,
+        displayLabel: item.displayLabel,
+        depth: item.depth,
+        level: item.level,
+        posInSet: item.posInSet,
+        setSize: item.setSize,
+      })),
+    ).toEqual([
+      {
+        label: 'Jump to notes',
+        displayLabel: 'Jump to notes',
+        depth: 0,
+        level: 1,
+        posInSet: 1,
+        setSize: 4,
+      },
+      {
+        label: 'Part I',
+        displayLabel: 'Part I',
+        depth: 0,
+        level: 1,
+        posInSet: 2,
+        setSize: 4,
+      },
+      {
+        label: 'Chapter 1',
+        displayLabel: 'Chapter 1',
+        depth: 1,
+        level: 2,
+        posInSet: 1,
+        setSize: 2,
+      },
+      {
+        label: 'Scene 1.1',
+        displayLabel: 'Scene 1.1',
+        depth: 2,
+        level: 3,
+        posInSet: 1,
+        setSize: 1,
+      },
+      {
+        label: 'Chapter 2',
+        displayLabel: 'Chapter 2',
+        depth: 1,
+        level: 2,
+        posInSet: 2,
+        setSize: 2,
+      },
+      {
+        label: '   ',
+        displayLabel: 'Section 6',
+        depth: 0,
+        level: 1,
+        posInSet: 3,
+        setSize: 4,
+      },
+      {
+        label: '',
+        displayLabel: 'Section 7',
+        depth: 0,
+        level: 1,
+        posInSet: 4,
+        setSize: 4,
+      },
     ]);
+    expect(indexed.tree[2]?.displayLabel).toBe('Section 6');
+    expect(indexed.tree[3]?.displayLabel).toBe('Section 7');
     expect(indexed.firstRowBySectionHref.get('Text/part-1.xhtml')).toBe(1);
     expect(sectionLabelForHref(indexed.labels, 'Text/part-1.xhtml', 0)).toBe('Part I');
     expect(sectionLabelForHref(indexed.labels, 'Text/part-1.xhtml#chapter-1', 0)).toBe('Chapter 1');
@@ -115,25 +200,36 @@ describe('TOC path resolution and indexing', () => {
     expect(sectionLabelForHref(indexed.labels, '', 0)).toBe('Section 1');
   });
 
-  it('keeps boundary, focused, and visible rows sorted and deduplicated across 1,500 chapters', () => {
+  it('renders only the visible window and focused row without off-screen sentinels across 1,500 chapters', () => {
     const count = 1_500;
     expect(count).toBeGreaterThan(TOC_VIRTUALIZATION_THRESHOLD);
 
+    const rowHeight = tocRowHeightFor(32, 1.067);
     const midWindow = calculateVirtualWindow(
       count,
       1,
-      TOC_ROW_HEIGHT_PX,
-      800 * TOC_ROW_HEIGHT_PX,
+      rowHeight,
+      800 * rowHeight,
       384,
       TOC_OVERSCAN_ROWS,
     );
-    const midIndices = getRenderedTocIndices(count, midWindow, 42);
+    const unfocusedIndices = getRenderedTocIndices(count, midWindow, -1);
+    expect(unfocusedIndices).not.toContain(0);
+    expect(unfocusedIndices).not.toContain(1_499);
+    expect(unfocusedIndices[0]).toBe(midWindow.startIndex);
+    expect(unfocusedIndices.at(-1)).toBe(midWindow.endIndex - 1);
+    expect(unfocusedIndices).toContain(800);
 
-    expect(midIndices[0]).toBe(0);
-    expect(midIndices[1]).toBe(42);
-    expect(midIndices.at(-1)).toBe(1_499);
+    const midIndices = getRenderedTocIndices(count, midWindow, 42);
+    expect(midIndices[0]).toBe(42);
+    expect(midIndices).not.toContain(0);
+    expect(midIndices).not.toContain(1_499);
     expect(midIndices).toContain(800);
     expect(midIndices.length).toBeLessThan(25);
     expect(midIndices).toEqual([...new Set(midIndices)].sort((a, b) => a - b));
+
+    const trailingFocused = getRenderedTocIndices(count, midWindow, 1_450);
+    expect(trailingFocused.at(-1)).toBe(1_450);
+    expect(trailingFocused).toEqual([...new Set(trailingFocused)].sort((a, b) => a - b));
   });
 });

@@ -55,6 +55,7 @@
     trapModalKeydown,
   } from '../a11y/modal-focus';
   import {
+    MAX_TOC_VISUAL_DEPTH,
     TOC_FALLBACK_VIEWPORT_HEIGHT_PX,
     TOC_OVERSCAN_ROWS,
     TOC_ROW_HEIGHT_PX,
@@ -63,8 +64,14 @@
     getRenderedTocIndices,
     indexToc,
     sectionLabelForHref,
+    tocRowHeightFor,
+    type IndexedTocNode,
   } from '../reader/toc';
-  import { calculateVirtualWindow, type VirtualWindow } from './library-virtualization';
+  import {
+    calculateVirtualWindow,
+    readTypographyMetrics,
+    type VirtualWindow,
+  } from './library-virtualization';
   import { t } from '../i18n/index.svelte';
 
   type SyncedLocation = {
@@ -132,6 +139,9 @@
   let errorOpener: HTMLElement | null = null;
   let errorRestoreReturnLink = false;
   let toc = $state<TocItem[]>([]);
+  let spineHrefs = $state<string[]>([]);
+  let tocRowHeight = $state(TOC_ROW_HEIGHT_PX);
+  let tocTypographyDirty = true;
   let tocVirtualWindow = $state<VirtualWindow>(
     calculateVirtualWindow(0, 1, TOC_ROW_HEIGHT_PX, 0, 0, TOC_OVERSCAN_ROWS),
   );
@@ -284,6 +294,7 @@
     if (!destroyed) {
       sessionReady = true;
       toc = nextSession.tableOfContents();
+      spineHrefs = nextSession.spineHrefs?.() ?? [];
       nextSession.updateHighlights(annotations);
       updateDocumentTitle();
     }
@@ -327,17 +338,44 @@
   });
 
   $effect(() => {
-    if (
-      !tocVisible ||
-      !tocVirtualized ||
-      !tocScrollContainer ||
-      typeof ResizeObserver === 'undefined'
-    ) {
+    if (!tocVisible || !tocVirtualized || !tocScrollContainer) {
       return;
     }
-    const observer = new ResizeObserver(() => scheduleTocVirtualWindow());
-    observer.observe(tocScrollContainer);
-    return () => observer.disconnect();
+    const container = tocScrollContainer;
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            tocTypographyDirty = true;
+            scheduleTocVirtualWindow();
+          })
+        : null;
+    resizeObserver?.observe(container);
+
+    const mutationObserver =
+      typeof MutationObserver !== 'undefined' && typeof document !== 'undefined'
+        ? new MutationObserver(() => {
+            tocTypographyDirty = true;
+            updateTocVirtualWindow();
+          })
+        : null;
+    if (typeof document !== 'undefined') {
+      mutationObserver?.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['style', 'class', 'data-theme'],
+      });
+    }
+
+    const handleResize = () => {
+      tocTypographyDirty = true;
+      scheduleTocVirtualWindow();
+    };
+    window.addEventListener('resize', handleResize);
+
+    return () => {
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+      window.removeEventListener('resize', handleResize);
+    };
   });
 
   async function retryReaderOpen(): Promise<void> {
@@ -516,6 +554,7 @@
     annotationsOpener = null;
     searchOpener = null;
     focusedTocIndex = -1;
+    tocTypographyDirty = true;
     void initializeTocDialog();
   }
 
@@ -709,7 +748,7 @@
     else showFooter();
   }
 
-  const tocIndex = $derived(indexToc(toc));
+  const tocIndex = $derived(indexToc(toc, spineHrefs));
   const tocRows = $derived(tocIndex.items);
   const tocVirtualized = $derived(tocRows.length > TOC_VIRTUALIZATION_THRESHOLD);
   const renderedTocIndices = $derived(
@@ -722,17 +761,44 @@
       : t('reader.openingBook'),
   );
 
-  function tocViewportHeight(container: HTMLElement): number {
-    return container.clientHeight > 0 ? container.clientHeight : TOC_FALLBACK_VIEWPORT_HEIGHT_PX;
+  function tocViewportHeight(container: HTMLElement, rowHeight = tocRowHeight): number {
+    return container.clientHeight > 0
+      ? container.clientHeight
+      : Math.max(TOC_FALLBACK_VIEWPORT_HEIGHT_PX, rowHeight * 8);
   }
 
-  function clampTocScrollTop(scrollTop: number, viewportHeight: number): number {
-    const maxScrollTop = Math.max(0, tocRows.length * TOC_ROW_HEIGHT_PX - viewportHeight);
+  function clampTocScrollTop(
+    scrollTop: number,
+    viewportHeight: number,
+    rowHeight = tocRowHeight,
+  ): number {
+    const maxScrollTop = Math.max(0, tocRows.length * rowHeight - viewportHeight);
     return Math.min(maxScrollTop, Math.max(0, scrollTop));
+  }
+
+  function refreshTocRowHeight(scaleExistingScroll = false): void {
+    const { rootFontPx, textScaling } = readTypographyMetrics();
+    const prevHeight = tocRowHeight;
+    const nextHeight = tocRowHeightFor(rootFontPx, textScaling);
+    tocTypographyDirty = false;
+    if (nextHeight !== prevHeight) {
+      tocRowHeight = nextHeight;
+      if (
+        scaleExistingScroll &&
+        tocScrollContainer &&
+        prevHeight > 0 &&
+        tocScrollContainer.scrollTop > 0
+      ) {
+        const viewportHeight = tocViewportHeight(tocScrollContainer, nextHeight);
+        const scaledTop = Math.round((tocScrollContainer.scrollTop / prevHeight) * nextHeight);
+        tocScrollContainer.scrollTop = clampTocScrollTop(scaledTop, viewportHeight, nextHeight);
+      }
+    }
   }
 
   function updateTocVirtualWindow(): void {
     if (destroyed || !tocVirtualized || !tocScrollContainer) return;
+    if (tocTypographyDirty) refreshTocRowHeight(true);
     const activeControl = document.activeElement?.closest<HTMLElement>('[data-toc-index]');
     const activeIdx = activeControl ? Number(activeControl.dataset.tocIndex) : -1;
     focusedTocIndex =
@@ -740,7 +806,7 @@
     tocVirtualWindow = calculateVirtualWindow(
       tocRows.length,
       1,
-      TOC_ROW_HEIGHT_PX,
+      tocRowHeight,
       tocScrollContainer.scrollTop,
       tocViewportHeight(tocScrollContainer),
       TOC_OVERSCAN_ROWS,
@@ -769,14 +835,15 @@
     const container = tocScrollContainer;
     if (container) {
       if (tocVirtualized) {
+        refreshTocRowHeight(false);
         const activeIndex = activeSectionHref
           ? (tocIndex.firstRowBySectionHref.get(activeSectionHref) ?? -1)
           : -1;
         const viewportHeight = tocViewportHeight(container);
-        const centerOffset = Math.max(0, Math.floor((viewportHeight - TOC_ROW_HEIGHT_PX) / 2));
+        const centerOffset = Math.max(0, Math.floor((viewportHeight - tocRowHeight) / 2));
         container.scrollTop =
           activeIndex >= 0
-            ? clampTocScrollTop(activeIndex * TOC_ROW_HEIGHT_PX - centerOffset, viewportHeight)
+            ? clampTocScrollTop(activeIndex * tocRowHeight - centerOffset, viewportHeight)
             : 0;
         updateTocVirtualWindow();
         await tick();
@@ -796,8 +863,8 @@
     if (!Number.isInteger(index) || index < 0 || index >= tocRows.length) return;
     focusedTocIndex = index;
     const viewportHeight = tocViewportHeight(tocScrollContainer);
-    const rowTop = index * TOC_ROW_HEIGHT_PX;
-    const rowBottom = rowTop + TOC_ROW_HEIGHT_PX;
+    const rowTop = index * tocRowHeight;
+    const rowBottom = rowTop + tocRowHeight;
     if (rowTop < tocScrollContainer.scrollTop) {
       tocScrollContainer.scrollTop = clampTocScrollTop(rowTop, viewportHeight);
     } else if (rowBottom > tocScrollContainer.scrollTop + viewportHeight) {
@@ -810,8 +877,8 @@
     const container = tocScrollContainer;
     if (!container) return null;
     const viewportHeight = tocViewportHeight(container);
-    const rowTop = index * TOC_ROW_HEIGHT_PX;
-    const rowBottom = rowTop + TOC_ROW_HEIGHT_PX;
+    const rowTop = index * tocRowHeight;
+    const rowBottom = rowTop + tocRowHeight;
     if (rowTop < container.scrollTop) {
       container.scrollTop = clampTocScrollTop(rowTop, viewportHeight);
     } else if (rowBottom > container.scrollTop + viewportHeight) {
@@ -823,17 +890,104 @@
     return container.querySelector<HTMLButtonElement>(`[data-toc-index="${index}"]`);
   }
 
+  function firstTargetTocIndex(container: HTMLElement): number {
+    if (tocRows.length === 0) return -1;
+    const viewportHeight = tocViewportHeight(container);
+    const scrollTop = container.scrollTop;
+    const activeIndex = activeSectionHref
+      ? (tocIndex.firstRowBySectionHref.get(activeSectionHref) ?? -1)
+      : -1;
+    if (activeIndex >= 0) {
+      const activeTop = activeIndex * tocRowHeight;
+      const activeBottom = activeTop + tocRowHeight;
+      const fullyVisible = activeTop >= scrollTop && activeBottom <= scrollTop + viewportHeight;
+      const intersectsCompactViewport =
+        viewportHeight < tocRowHeight &&
+        activeBottom > scrollTop &&
+        activeTop < scrollTop + viewportHeight;
+      if (fullyVisible || intersectsCompactViewport) {
+        return activeIndex;
+      }
+    }
+    const firstFullyVisible = Math.min(
+      tocRows.length - 1,
+      Math.max(0, Math.ceil(scrollTop / tocRowHeight)),
+    );
+    if ((firstFullyVisible + 1) * tocRowHeight <= scrollTop + viewportHeight) {
+      return firstFullyVisible;
+    }
+    return Math.min(tocRows.length - 1, Math.max(0, Math.floor(scrollTop / tocRowHeight)));
+  }
+
+  function handleTocDialogKeydown(event: KeyboardEvent): void {
+    if (
+      event.defaultPrevented ||
+      event.key !== 'Tab' ||
+      !tocVirtualized ||
+      tocRows.length === 0 ||
+      !tocPanel ||
+      !tocScrollContainer
+    ) {
+      return;
+    }
+    const active = document.activeElement;
+    const isCloseButton =
+      active instanceof HTMLButtonElement &&
+      tocPanel.contains(active) &&
+      !tocScrollContainer.contains(active);
+    if (!isCloseButton) return;
+
+    event.preventDefault();
+    const targetIndex = event.shiftKey
+      ? tocRows.length - 1
+      : firstTargetTocIndex(tocScrollContainer);
+    if (targetIndex < 0) return;
+    void scrollToTocRow(targetIndex).then((button) => button?.focus());
+  }
+
   async function continueTocTabbing(event: KeyboardEvent, index: number): Promise<void> {
     if (event.key !== 'Tab' || event.defaultPrevented || !tocVirtualized || !tocScrollContainer) {
       return;
     }
     const nextIndex = index + (event.shiftKey ? -1 : 1);
-    if (nextIndex < 0 || nextIndex >= tocRows.length) return;
-    if (renderedTocIndices.includes(nextIndex)) return;
+    if (nextIndex < 0) {
+      event.preventDefault();
+      focusFirstElement(tocPanel);
+      return;
+    }
+    if (nextIndex >= tocRows.length) return;
+    if (tocScrollContainer.querySelector(`[data-toc-index="${nextIndex}"]`)) return;
 
     event.preventDefault();
     const nextButton = await scrollToTocRow(nextIndex);
     nextButton?.focus();
+  }
+
+  async function handleTocItemKeydown(event: KeyboardEvent, index: number): Promise<void> {
+    if (event.defaultPrevented) return;
+    if (event.key === 'Tab') {
+      await continueTocTabbing(event, index);
+      return;
+    }
+    if (!tocVirtualized || !tocScrollContainer || event.altKey || event.ctrlKey || event.metaKey) {
+      return;
+    }
+    let targetIndex: number;
+    if (event.key === 'ArrowDown') {
+      targetIndex = Math.min(tocRows.length - 1, index + 1);
+    } else if (event.key === 'ArrowUp') {
+      targetIndex = Math.max(0, index - 1);
+    } else if (event.key === 'Home') {
+      targetIndex = 0;
+    } else if (event.key === 'End') {
+      targetIndex = tocRows.length - 1;
+    } else {
+      return;
+    }
+    event.preventDefault();
+    if (targetIndex === index) return;
+    const targetButton = await scrollToTocRow(targetIndex);
+    targetButton?.focus();
   }
 
   function searchResultSectionLabel(result: ReaderSearchResult): string {
@@ -1964,7 +2118,10 @@
           aria-modal="true"
           aria-labelledby="reader-contents-title"
           tabindex="-1"
-          onkeydown={(event) => trapModalKeydown(event, tocPanel!, closeToc)}
+          onkeydown={(event) => {
+            handleTocDialogKeydown(event);
+            trapModalKeydown(event, tocPanel!, closeToc);
+          }}
           transition:fly={{ y: 12, duration: 150 }}
         >
           {@render readerPanelHeader(
@@ -1973,12 +2130,11 @@
             t('reader.toc.closeAriaLabel'),
             closeToc,
           )}
-          {#snippet contentsList(items: TocItem[])}
+          {#snippet contentsList(items: readonly IndexedTocNode[])}
             <ul class="mt-2 grid list-none gap-1 p-0">
-              {#each items as item, index (`${item.href}-${index}`)}
-                {@const itemSectionHref = canonicalSectionHref(item.href)}
+              {#each items as item (item.index)}
                 {@const isCurrent =
-                  activeSectionHref !== '' && itemSectionHref === activeSectionHref}
+                  activeSectionHref !== '' && item.sectionHref === activeSectionHref}
                 <li>
                   <button
                     class="btn w-full justify-start text-left {isCurrent
@@ -1991,7 +2147,7 @@
                       closeToc();
                     }}
                   >
-                    {item.label}
+                    {item.displayLabel}
                   </button>
                   {#if item.children.length > 0}
                     <div class="ml-4 border-l border-surface-300/50 pl-2">
@@ -2007,10 +2163,12 @@
             class="mt-3 max-h-[55dvh] overflow-auto"
             onscroll={scheduleTocVirtualWindow}
           >
-            {#if toc.length > 0}
+            {#if tocRows.length > 0}
               {#if tocVirtualized}
                 <ul
                   class="relative mt-2 list-none p-0"
+                  role="tree"
+                  aria-labelledby="reader-contents-title"
                   style:height={`${tocVirtualWindow.totalHeight}px`}
                   onfocusin={handleTocFocusIn}
                   onfocusout={scheduleTocVirtualWindow}
@@ -2019,40 +2177,48 @@
                     {@const row = tocRows[rowIndex]!}
                     {@const isCurrent =
                       activeSectionHref !== '' && row.sectionHref === activeSectionHref}
+                    {@const visualDepth = Math.min(row.depth, MAX_TOC_VISUAL_DEPTH)}
                     <li
                       class="absolute inset-x-0 flex items-center"
-                      style:top={`${row.index * TOC_ROW_HEIGHT_PX}px`}
-                      style:height={`${TOC_ROW_HEIGHT_PX}px`}
-                      aria-setsize={tocRows.length}
-                      aria-posinset={row.index + 1}
+                      role="none"
+                      style:top={`${row.index * tocRowHeight}px`}
+                      style:height={`${tocRowHeight}px`}
                     >
                       <div
-                        class="min-w-0 flex-1 {row.depth > 0
+                        class="min-w-0 flex-1 {visualDepth > 0
                           ? 'border-l border-surface-300/50 pl-2'
                           : ''}"
-                        style:margin-left={row.depth > 0 ? `${row.depth}rem` : undefined}
+                        role="none"
+                        style:margin-left={visualDepth > 0
+                          ? `min(${visualDepth}rem, 30%)`
+                          : undefined}
                       >
                         <button
                           class="btn w-full justify-start text-left {isCurrent
                             ? 'preset-filled-primary-700-300'
                             : ''}"
+                          role="treeitem"
+                          aria-level={row.level}
+                          aria-setsize={row.setSize}
+                          aria-posinset={row.posInSet}
+                          aria-selected={isCurrent}
                           aria-current={isCurrent ? 'location' : undefined}
                           data-toc-index={row.index}
                           type="button"
-                          onkeydown={(event) => void continueTocTabbing(event, row.index)}
+                          onkeydown={(event) => void handleTocItemKeydown(event, row.index)}
                           onclick={() => {
                             void session?.display(row.href);
                             closeToc();
                           }}
                         >
-                          <span class="truncate">{row.label}</span>
+                          <span class="truncate">{row.displayLabel}</span>
                         </button>
                       </div>
                     </li>
                   {/each}
                 </ul>
               {:else}
-                {@render contentsList(toc)}
+                {@render contentsList(tocIndex.tree)}
               {/if}
             {:else}
               <p class="py-3 text-sm text-surface-700-300">

@@ -686,6 +686,10 @@ export class ReaderSession {
     return mapItems(this.book.navigation?.toc ?? []);
   }
 
+  spineHrefs(): string[] {
+    return this.getSpine().sections.map((section) => section.href);
+  }
+
   updateHighlights(annotations: Array<{ cfi: string }>): void {
     const rendition = this.rendition;
     if (!rendition) return;

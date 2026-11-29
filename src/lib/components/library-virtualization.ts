@@ -23,6 +23,23 @@ export interface VirtualWindow {
   totalHeight: number;
 }
 
+export interface TypographyMetrics {
+  rootFontPx: number;
+  textScaling: number;
+}
+
+export function readTypographyMetrics(): TypographyMetrics {
+  if (typeof document !== 'undefined' && typeof getComputedStyle === 'function') {
+    const rootStyle = getComputedStyle(document.documentElement);
+    const parsedFontPx = Number.parseFloat(rootStyle.fontSize);
+    const rootFontPx = Number.isFinite(parsedFontPx) && parsedFontPx > 0 ? parsedFontPx : 16;
+    const parsedScaling = Number.parseFloat(rootStyle.getPropertyValue('--text-scaling'));
+    const textScaling = Number.isFinite(parsedScaling) && parsedScaling > 0 ? parsedScaling : 1;
+    return { rootFontPx, textScaling };
+  }
+  return { rootFontPx: 16, textScaling: 1 };
+}
+
 export function columnsForWidth(width: number, viewMode: LibraryViewMode = 'grid'): number {
   if (viewMode === 'list') return 1;
   if (width >= 1024) return 5;

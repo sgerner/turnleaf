@@ -7,6 +7,7 @@ import {
   calculateVirtualWindow,
   columnsForWidth,
   GRID_ROW_GAP_PX,
+  readTypographyMetrics,
   resultsContainerHeight,
   rowHeightFor,
 } from './library-virtualization';
@@ -186,6 +187,16 @@ describe('columnsForWidth, rowHeightFor, and resultsContainerHeight', () => {
   it('normalizes non-finite or non-positive font sizes and text scaling', () => {
     expect(rowHeightFor(1024, 5, 'grid', 0, Number.NaN)).toBe(420);
     expect(rowHeightFor(1024, 1, 'list', -16, 0)).toBe(152);
+  });
+
+  it('reads root font size and --text-scaling from documentElement with safe defaults', () => {
+    document.documentElement.style.fontSize = '32px';
+    document.documentElement.style.setProperty('--text-scaling', '1.067');
+    expect(readTypographyMetrics()).toEqual({ rootFontPx: 32, textScaling: 1.067 });
+
+    document.documentElement.style.fontSize = '0px';
+    document.documentElement.style.setProperty('--text-scaling', '-2');
+    expect(readTypographyMetrics()).toEqual({ rootFontPx: 16, textScaling: 1 });
   });
 
   it('subtracts GRID_ROW_GAP_PX only in grid mode for resultsContainerHeight', () => {
