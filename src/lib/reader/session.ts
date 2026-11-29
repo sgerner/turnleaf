@@ -470,6 +470,25 @@ function settleRenditionDisplaying(rendition: Rendition): void {
   displaying.resolve?.();
 }
 
+function syncRenditionLocation(rendition: Rendition): void {
+  try {
+    const current = (
+      rendition as unknown as { currentLocation?: () => unknown }
+    ).currentLocation?.();
+    if (
+      current &&
+      typeof current === 'object' &&
+      !('then' in current) &&
+      typeof (current as Partial<Location>).start?.cfi === 'string' &&
+      (current as Partial<Location>).start?.cfi
+    ) {
+      rendition.location = current as Location;
+    }
+  } catch {
+    // Ignore detached or mocked renditions without synchronous location state.
+  }
+}
+
 export class ReaderSession {
   private readonly book;
   private readonly openTimeoutMs: number;
@@ -842,20 +861,32 @@ export class ReaderSession {
   }
 
   async next(): Promise<void> {
-    if (!this.rendition) throw new Error('Reader is not open.');
-    try {
-      await this.navigate(() => this.rendition!.next(), false);
-    } catch (error) {
-      if (!isAbortedViewDisplayError(error)) throw error;
-    }
+    await this.stepPage('next');
   }
 
   async previous(): Promise<void> {
+    await this.stepPage('prev');
+  }
+
+  private async stepPage(direction: 'next' | 'prev'): Promise<void> {
     if (!this.rendition) throw new Error('Reader is not open.');
-    try {
-      await this.navigate(() => this.rendition!.prev(), false);
-    } catch (error) {
-      if (!isAbortedViewDisplayError(error)) throw error;
+    const initialStartCfi = this.current?.start.cfi ?? this.rendition.location?.start.cfi ?? null;
+    for (let attempt = 0; attempt < 4 && this.rendition && !this.destroyed; attempt += 1) {
+      const resizeRevisionBefore = this.resizeRevision;
+      try {
+        await this.navigate(
+          () => (direction === 'next' ? this.rendition!.next() : this.rendition!.prev()),
+          false,
+          initialStartCfi,
+        );
+      } catch (error) {
+        if (!isAbortedViewDisplayError(error)) throw error;
+      }
+      if (this.resizeRevision === resizeRevisionBefore) return;
+      const landedCfi = this.rendition?.location?.start?.cfi ?? null;
+      if (landedCfi !== null && landedCfi !== initialStartCfi) {
+        return;
+      }
     }
   }
 
@@ -1796,6 +1827,9 @@ export class ReaderSession {
             if (settled) return;
             settled = true;
             cleanup();
+            if (!this.destroyed && this.rendition === rendition) {
+              syncRenditionLocation(rendition);
+            }
             resolve();
           };
           const finishReject = (error: Error, unblockQueue: boolean) => {
@@ -1935,10 +1969,15 @@ export class ReaderSession {
     }
   }
 
-  private async navigate(display: () => Promise<unknown>, preemptsDisplay = true): Promise<void> {
+  private async navigate(
+    display: () => Promise<unknown>,
+    preemptsDisplay = true,
+    startCfiOverride: string | null = null,
+  ): Promise<void> {
     const rendition = this.rendition;
     if (!rendition) throw new Error('Reader is not open.');
     const generation = this.beginLocationOperation(true);
+    if (startCfiOverride) this.userNavigationStartCfi = startCfiOverride;
     try {
       await this.runDisplay(rendition, display, preemptsDisplay);
     } catch (error) {

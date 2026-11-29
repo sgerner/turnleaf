@@ -710,4 +710,125 @@ describe('ReaderSession error events, timeouts, and retry URLs', () => {
       viewport.remove();
     }
   });
+
+  it('preserves chapter navigation and navigation origin when resize races with open/next RAF or mid-turn load', async () => {
+    const { default: realEpub } = await vi.importActual<{ default: typeof ePub }>('epubjs');
+    const epubBuffer = await buildTestEpub();
+
+    let viewportWidth = 360;
+    let viewportHeight = 640;
+    const { resizeCallbacks } = setupJsdomEpubEnvironment(() => ({
+      width: viewportWidth,
+      height: viewportHeight,
+    }));
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => viewportWidth);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => viewportHeight);
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(() => viewportWidth);
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(() => viewportHeight);
+    vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(() => viewportWidth);
+    const viewport = document.createElement('div');
+    document.body.appendChild(viewport);
+
+    // Part 1: next() invoked immediately after open() resolves (before open's reportLocation RAF)
+    // followed by a viewport resize before chapter 2's reportLocation RAF runs.
+    vi.mocked(ePub).mockImplementationOnce(() => realEpub(epubBuffer));
+    const onLocation = vi.fn();
+    const session = new ReaderSession('lorem-ipsum.epub', { displayTimeoutMs: 500 });
+
+    try {
+      await session.open(viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
+      expect(onLocation).not.toHaveBeenCalled();
+
+      await session.next();
+      viewportWidth = 412;
+      viewportHeight = 700;
+      resizeCallbacks[0]?.(
+        [{ contentRect: { width: 412, height: 700 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+
+      await vi.waitFor(() => {
+        expect(onLocation).toHaveBeenCalledWith(
+          expect.objectContaining({ href: 'text/chapter2.xhtml' }),
+          'navigation',
+        );
+      });
+      for (const [reported, origin] of onLocation.mock.calls as [{ href: string }, string][]) {
+        if (reported.href.includes('chapter1.xhtml')) {
+          expect(origin).toBe('restore');
+        }
+      }
+    } finally {
+      session.destroy();
+    }
+
+    // Part 2: next() interrupted mid-flight by a viewport resize while chapter 2 is loading.
+    let pauseChapter2 = false;
+    let chapter2EnteredLoad: (() => void) | null = null;
+    const pausedChapter2: { reject: ((reason?: unknown) => void) | null } = { reject: null };
+    vi.mocked(ePub).mockImplementationOnce(() => {
+      const realBook = realEpub(epubBuffer);
+      const originalLoad = realBook.load.bind(realBook);
+      realBook.load = ((path: string) => {
+        if (pauseChapter2 && path.includes('chapter2.xhtml')) {
+          return new Promise<unknown>((_resolve, reject) => {
+            pausedChapter2.reject = reject;
+            chapter2EnteredLoad?.();
+          });
+        }
+        return originalLoad(path);
+      }) as typeof realBook.load;
+      return realBook;
+    });
+
+    const onMidTurnLocation = vi.fn();
+    const midTurnObserverIndex = resizeCallbacks.length;
+    const midTurnSession = new ReaderSession('lorem-ipsum.epub', { displayTimeoutMs: 500 });
+
+    try {
+      await midTurnSession.open(
+        viewport,
+        null,
+        null,
+        null,
+        defaultAppearance,
+        onMidTurnLocation,
+        vi.fn(),
+      );
+      await vi.waitFor(() => {
+        expect(onMidTurnLocation).toHaveBeenCalledWith(
+          expect.objectContaining({ href: 'text/chapter1.xhtml' }),
+          'restore',
+        );
+      });
+      onMidTurnLocation.mockClear();
+
+      pauseChapter2 = true;
+      const chapter2Loading = new Promise<void>((resolveLoad) => {
+        chapter2EnteredLoad = resolveLoad;
+      });
+      const turningNext = midTurnSession.next();
+      await chapter2Loading;
+
+      pauseChapter2 = false;
+      viewportWidth = 412;
+      viewportHeight = 760;
+      resizeCallbacks[midTurnObserverIndex]?.(
+        [{ contentRect: { width: 412, height: 760 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+      pausedChapter2.reject?.(new DOMException('Aborted in-flight chapter load', 'AbortError'));
+
+      await expect(turningNext).resolves.toBeUndefined();
+      await vi.waitFor(() => {
+        expect(onMidTurnLocation).toHaveBeenCalledWith(
+          expect.objectContaining({ href: 'text/chapter2.xhtml' }),
+          'navigation',
+        );
+      });
+    } finally {
+      midTurnSession.destroy();
+      viewport.remove();
+    }
+  });
 });
