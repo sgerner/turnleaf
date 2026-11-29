@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Stream EPUB downloads and cover caches directly into app-private storage without external storage permissions and export Markdown notes via system file and share sheets.
+- refactor: consolidate reader preference and bookmark helpers
 - chore(release): v0.4.0
 
 ## 0.4.0
