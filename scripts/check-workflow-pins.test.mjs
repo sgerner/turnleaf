@@ -16,11 +16,11 @@ const scriptPath = resolve(scriptDir, 'check-workflow-pins.mjs');
 const workflowsDir = resolve(scriptDir, '..', '.github', 'workflows');
 
 describe('workflow SHA pin verification', () => {
-  it('passes on all repository workflows with 46 pinned uses steps and failure diagnostic uploads', async () => {
+  it('passes on all repository workflows with 47 pinned uses steps and failure diagnostic uploads', async () => {
     const result = await checkWorkflowPins();
     expect(result.ok).toBe(true);
     expect(result.workflowCount).toBe(4);
-    expect(result.checkedCount).toBe(46);
+    expect(result.checkedCount).toBe(47);
     expect(result.violations).toEqual([]);
 
     const [ciWorkflow, releaseWorkflow] = await Promise.all([
