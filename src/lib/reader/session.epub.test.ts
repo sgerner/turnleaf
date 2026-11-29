@@ -578,7 +578,163 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
-  it('adds and removes persistent CFI highlights in the EPUB rendition', async () => {
+  it('renders semantic <mark> elements, inline note roles, and note trigger buttons and unwraps cleanly', async () => {
+    const onTap = vi.fn();
+    const onOpenAnnotation = vi.fn();
+    const onLocation = vi.fn();
+    const onSelection = vi.fn();
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    const frame = document.createElement('iframe');
+    container.append(frame);
+    viewport.append(container);
+    document.body.append(viewport);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+
+    await session.open(
+      viewport,
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      onTap,
+      onSelection,
+      undefined,
+      onOpenAnnotation,
+    );
+
+    expect(mockBook.renderTo).toHaveBeenCalledWith(
+      viewport,
+      expect.objectContaining({
+        ignoreClass: 'turnleaf-dom-mark',
+        allowScriptedContent: false,
+      }),
+    );
+
+    const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+    const registerSelection = mockRendition.hooks.content.register.mock.calls[1]?.[0];
+    const click = getRenditionListener('click');
+
+    const doc = document.implementation.createHTMLDocument('chapter');
+    doc.body.innerHTML =
+      '<p id="p1">First paragraph highlighted.</p><p id="p2">Second paragraph note target.</p>';
+    const cfiFromRangeSpy = vi.fn(
+      (_range: Range, ignoreClass?: string) => `canonical:${ignoreClass ?? 'none'}`,
+    );
+    const contents = {
+      window: {
+        frameElement: frame,
+        innerWidth: 300,
+        getSelection: () => ({ isCollapsed: true, rangeCount: 0, toString: () => '' }),
+      },
+      document: doc,
+      sectionIndex: 0,
+      cfiFromRange: cfiFromRangeSpy,
+    } as unknown as Contents;
+    mockRendition.getContents.mockReturnValue([contents]);
+    await prepareContents(contents);
+    registerSelection(contents);
+
+    // Multi-paragraph highlight + single-paragraph note highlight
+    session.updateHighlights([
+      {
+        id: 'hl-multi',
+        cfi: 'epubcfi(/6/2!/4,/2/1:6,/4/1:6)',
+        excerpt: 'paragraph highlighted. Second',
+        note: '',
+        createdAt: '2026-11-28T00:00:00.000Z',
+      },
+      {
+        id: 'hl-note',
+        cfi: 'epubcfi(/6/2!/4/4,/1:7,/1:28)',
+        excerpt: 'paragraph note target',
+        note: 'Check symbolism here',
+        createdAt: '2026-11-28T00:01:00.000Z',
+      },
+    ]);
+
+    expect(mockRendition.annotations.highlight).not.toHaveBeenCalled();
+
+    const marks = Array.from(doc.querySelectorAll('mark.turnleaf-dom-mark'));
+    expect(marks.length).toBeGreaterThanOrEqual(3);
+    expect(doc.getElementById('p1')?.textContent).toBe('First paragraph highlighted.');
+    expect(doc.getElementById('p2')?.textContent).toBe('Second paragraph note target.');
+
+    const noteMarks = doc.querySelectorAll('mark.turnleaf-dom-mark[data-has-note="true"]');
+    expect(noteMarks).toHaveLength(1);
+    expect(noteMarks[0]?.textContent).toBe('paragraph note target');
+
+    const inlineNote = doc.querySelector<HTMLElement>('.turnleaf-inline-note[role="note"]');
+    const triggerBtn = doc.querySelector<HTMLButtonElement>('button.turnleaf-note-trigger');
+    expect(inlineNote).not.toBeNull();
+    expect(triggerBtn).not.toBeNull();
+    expect(inlineNote?.textContent).toBe('');
+    expect(triggerBtn?.textContent).toBe('');
+    expect(inlineNote?.getAttribute('aria-label')).toBe('Note: Check symbolism here');
+    expect(triggerBtn?.getAttribute('aria-details')).toBe(inlineNote?.id);
+    expect(noteMarks[0]?.getAttribute('aria-details')).toBe(inlineNote?.id);
+    expect(triggerBtn?.getAttribute('aria-label')).toContain('paragraph note target');
+
+    // Outer-third clicks (< 0.33 and > 0.67) on note mark and note trigger open annotation instead of turning pages
+    const leftClickOnNoteMark = new MouseEvent('click', { clientX: 20, bubbles: true });
+    Object.defineProperty(leftClickOnNoteMark, 'target', { value: noteMarks[0] });
+    click(leftClickOnNoteMark, contents);
+    expect(onOpenAnnotation).toHaveBeenCalledExactlyOnceWith('hl-note');
+    expect(onTap).not.toHaveBeenCalled();
+
+    onOpenAnnotation.mockClear();
+    const rightClickOnTrigger = new MouseEvent('click', { clientX: 285, bubbles: true });
+    triggerBtn!.dispatchEvent(rightClickOnTrigger);
+    click(rightClickOnTrigger, contents);
+    expect(onOpenAnnotation).toHaveBeenCalledExactlyOnceWith('hl-note');
+    expect(onTap).not.toHaveBeenCalled();
+
+    // Keyboard activation on .turnleaf-note-trigger does not trigger page turn
+    const spaceOnTrigger = new KeyboardEvent('keydown', { key: ' ', bubbles: true });
+    Object.defineProperty(spaceOnTrigger, 'target', { value: triggerBtn });
+    expect(resolveReaderKeyboardAction(spaceOnTrigger)).toBeNull();
+
+    // Editing the note updates aria-label in place; clearing highlights unwraps marks and normalizes text nodes
+    session.updateHighlights([
+      {
+        id: 'hl-note',
+        cfi: 'epubcfi(/6/2!/4/4,/1:7,/1:28)',
+        excerpt: 'paragraph note target',
+        note: 'Updated note text',
+        createdAt: '2026-11-28T00:01:00.000Z',
+      },
+    ]);
+    expect(
+      doc.querySelector('.turnleaf-inline-note[role="note"]')?.getAttribute('aria-label'),
+    ).toBe('Note: Updated note text');
+
+    session.updateHighlights([]);
+    expect(doc.querySelectorAll('.turnleaf-dom-mark')).toHaveLength(0);
+    expect(doc.getElementById('p1')?.childNodes).toHaveLength(1);
+    expect(doc.getElementById('p2')?.childNodes).toHaveLength(1);
+
+    session.destroy();
+    viewport.remove();
+  });
+
+  it('expands rendered views and refreshes panes before preserving CFI on appearance reflow', async () => {
+    const expandSpy = vi.fn();
+    const paneRenderSpy = vi.fn();
+    const callOrder: string[] = [];
+    expandSpy.mockImplementation(() => callOrder.push('expand'));
+    paneRenderSpy.mockImplementation(() => callOrder.push('pane.render'));
+    mockRendition.display.mockImplementation(async () => {
+      callOrder.push('display');
+    });
+    (mockRendition as Record<string, unknown>).views = vi.fn(() => [
+      { expand: expandSpy, pane: { render: paneRenderSpy } },
+    ]);
+
     const session = new ReaderSession('book.epub');
     await session.open(
       document.createElement('div'),
@@ -590,20 +746,27 @@ describe('ReaderSession', () => {
       vi.fn(),
     );
 
-    session.updateHighlights([{ cfi: 'epubcfi(/6/2!/4/2/1:0,/1:0,/1:8)' }]);
-    expect(mockRendition.annotations.highlight).toHaveBeenCalledWith(
-      'epubcfi(/6/2!/4/2/1:0,/1:0,/1:8)',
-      {},
-      undefined,
-      'turnleaf-highlight',
-      { fill: '#facc15', 'fill-opacity': '0.38' },
+    const registeredTheme = mockRendition.themes.register.mock.calls[0]?.[1] as Record<
+      string,
+      Record<string, string>
+    >;
+    expect(registeredTheme['mark.turnleaf-dom-mark']).toBeDefined();
+    expect(registeredTheme['mark.turnleaf-dom-mark[data-has-note="true"]']).toEqual(
+      expect.objectContaining({ 'text-decoration-style': 'dashed !important' }),
     );
+    expect(registeredTheme['.turnleaf-note-trigger::before']?.content).toBe(
+      '"✎"; content: "✎" / ""',
+    );
+    expect(registeredTheme['[data-turnleaf-target]']).toBeDefined();
 
-    session.updateHighlights([]);
-    expect(mockRendition.annotations.remove).toHaveBeenCalledWith(
-      'epubcfi(/6/2!/4/2/1:0,/1:0,/1:8)',
-      'highlight',
-    );
+    const relocated = getRenditionListener('relocated');
+    relocated(location('epubcfi(/6/2!/4/2/1:0)'));
+    callOrder.length = 0;
+
+    session.applyAppearance({ ...defaultAppearance, fontSize: 24, lineHeight: 1.8 });
+    expect(callOrder).toEqual(['expand', 'pane.render', 'display']);
+
+    Reflect.deleteProperty(mockRendition, 'views');
     session.destroy();
   });
 

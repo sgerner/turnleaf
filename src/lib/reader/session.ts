@@ -1,11 +1,19 @@
 import ePub, { type Contents, type Location, type Rendition } from 'epubjs';
+import { t } from '../i18n/index.svelte';
+import type { StoredAnnotation } from './annotations';
 import type { Appearance } from './appearance';
 import {
   clipReaderSearchExcerpt,
   normalizeReaderSearchQuery,
+  searchSectionDocument,
   type ReaderSearchResult,
 } from './search';
-import { parseKavitaXPath, resolveContentXPath, toKavitaXPath } from './kavita-xpath';
+import {
+  TURNLEAF_DOM_MARK_CLASS,
+  parseKavitaXPath,
+  resolveContentXPath,
+  toKavitaXPath,
+} from './kavita-xpath';
 import {
   createSpineHrefLookup,
   matchSpineHref,
@@ -34,6 +42,9 @@ export interface ReaderSelection {
   cfi: string;
   text: string;
 }
+
+export type ReaderHighlight = Pick<StoredAnnotation, 'cfi'> &
+  Partial<Pick<StoredAnnotation, 'id' | 'excerpt' | 'note' | 'createdAt'>>;
 
 export type ReaderKeyboardAction = 'next' | 'previous' | 'clear-selection' | null;
 
@@ -103,9 +114,407 @@ const RESOURCE_ATTRIBUTES = new Set([
 const SAFE_DATA_IMAGE = /^data:image\/(?:gif|jpe?g|png|webp|avif);base64,[a-z0-9+/=\s]+$/i;
 const SAFE_DATA_STYLESHEET = /^data:text\/css(?:;charset=[^;,]+)?(?:;base64)?,/i;
 const PASSAGE_BLOCK_SELECTOR = 'p, li, blockquote, pre, h1, h2, h3, h4, h5, h6, dt, dd, figcaption';
-const FOCUSABLE_LINK_SELECTOR = 'a[href], area[href]';
+const FOCUSABLE_LINK_SELECTOR = 'a[href], area[href], button.turnleaf-note-trigger';
 const SAVED_TABINDEX_ATTR = 'data-turnleaf-tabindex';
 const VIEWPORT_RECT_EPSILON = 0.5;
+const INLINE_NOTE_CLASS = 'turnleaf-inline-note';
+const NOTE_TRIGGER_CLASS = 'turnleaf-note-trigger';
+const JUMP_TARGET_ATTR = 'data-turnleaf-target';
+const IGNORED_TEXT_ANCESTOR_SELECTOR = `script, style, noscript, template, .${INLINE_NOTE_CLASS}, .${NOTE_TRIGGER_CLASS}`;
+const BLOCK_CONTAINERS = new Set([
+  'address',
+  'article',
+  'aside',
+  'blockquote',
+  'body',
+  'dd',
+  'div',
+  'dl',
+  'dt',
+  'figcaption',
+  'figure',
+  'footer',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'header',
+  'li',
+  'main',
+  'nav',
+  'ol',
+  'p',
+  'pre',
+  'section',
+  'table',
+  'tbody',
+  'td',
+  'tfoot',
+  'th',
+  'thead',
+  'tr',
+  'ul',
+]);
+
+function createHtmlElement<K extends keyof HTMLElementTagNameMap>(
+  doc: Document,
+  tag: K,
+): HTMLElementTagNameMap[K] {
+  const ns = doc.documentElement?.namespaceURI;
+  return (ns ? doc.createElementNS(ns, tag) : doc.createElement(tag)) as HTMLElementTagNameMap[K];
+}
+
+function findDocumentBody(doc: Document | null | undefined): Element | null {
+  if (!doc) return null;
+  if (doc.body) return doc.body;
+  const root = doc.documentElement;
+  if (!root) return null;
+  return [...root.children].find((child) => child.localName.toLowerCase() === 'body') ?? null;
+}
+
+function parseCfiParts(cfi: string): {
+  spineIndex: number | null;
+  startPath: string;
+  endPath: string | null;
+} | null {
+  const trimmed = cfi.trim();
+  if (!trimmed.startsWith('epubcfi(') || !trimmed.endsWith(')')) return null;
+  const inner = trimmed.slice(8, -1);
+  const bangIndex = inner.indexOf('!');
+  if (bangIndex <= 0 || bangIndex >= inner.length - 1) return null;
+  const base = inner.slice(0, bangIndex);
+  const local = inner.slice(bangIndex + 1);
+  const spineMatch = base.match(/^\/6\/(\d+)/);
+  if (!spineMatch?.[1]) return null;
+  const rawSpineStep = Number(spineMatch[1]);
+  if (!Number.isInteger(rawSpineStep) || rawSpineStep < 2 || rawSpineStep % 2 !== 0) {
+    return null;
+  }
+  const spineIndex = rawSpineStep / 2 - 1;
+
+  const rangeParts = splitTopLevelCfiRange(local);
+  if (rangeParts) {
+    return {
+      spineIndex,
+      startPath: `${rangeParts.common}${rangeParts.start}`,
+      endPath: `${rangeParts.common}${rangeParts.end}`,
+    };
+  }
+  return { spineIndex, startPath: local, endPath: null };
+}
+
+function splitTopLevelCfiRange(
+  local: string,
+): { common: string; start: string; end: string } | null {
+  const commas: number[] = [];
+  let bracketDepth = 0;
+  for (let i = 0; i < local.length; i += 1) {
+    const ch = local[i];
+    if (ch === '^') {
+      i += 1;
+      continue;
+    }
+    if (ch === '[') bracketDepth += 1;
+    else if (ch === ']' && bracketDepth > 0) bracketDepth -= 1;
+    else if (ch === ',' && bracketDepth === 0) commas.push(i);
+  }
+  if (commas.length !== 2) return null;
+  const [first, second] = commas as [number, number];
+  const common = local.slice(0, first);
+  const start = local.slice(first + 1, second);
+  const end = local.slice(second + 1);
+  if (!start || !end) return null;
+  return { common, start, end };
+}
+
+function collectTextNodesInSubtree(node: Node): Text[] {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return [node as Text];
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return [];
+  const el = node as Element;
+  if (el.classList.contains(INLINE_NOTE_CLASS) || el.classList.contains(NOTE_TRIGGER_CLASS)) {
+    return [];
+  }
+  const texts: Text[] = [];
+  for (const child of el.childNodes) {
+    texts.push(...collectTextNodesInSubtree(child));
+  }
+  return texts;
+}
+
+function resolveCfiEndpoint(
+  doc: Document,
+  path: string,
+  ignoreDomMarks: boolean,
+): { container: Node; offset: number | null } | null {
+  if (!doc.documentElement || !path.startsWith('/')) return null;
+  const stepPattern = /\/(\d+)(?:\[([^\]]*)\])?(?::(\d+))?(?:\[[^\]]*\])?/g;
+  let current: Node = doc.documentElement;
+  let matchedLength = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = stepPattern.exec(path)) !== null) {
+    if (match.index !== matchedLength) return null;
+    matchedLength = stepPattern.lastIndex;
+    const stepNum = Number(match[1]);
+    if (!Number.isInteger(stepNum) || stepNum < 1) return null;
+    const assertion = match[2] ?? '';
+    const offsetStr = match[3];
+    const hasOffset = offsetStr !== undefined;
+    const offset = hasOffset ? Number(offsetStr) : null;
+
+    if (stepNum % 2 === 0) {
+      if (current.nodeType !== Node.ELEMENT_NODE) return null;
+      const rawId = assertion.split(';')[0]?.split(',')[0] ?? '';
+      let targetElement: Element | null;
+      if (rawId) {
+        const byId =
+          (typeof doc.getElementById === 'function' ? doc.getElementById(rawId) : null) ??
+          [...(current as Element).children].find((child) => child.getAttribute('id') === rawId) ??
+          null;
+        if (!byId || (ignoreDomMarks && byId.classList.contains(TURNLEAF_DOM_MARK_CLASS))) {
+          return null;
+        }
+        targetElement = byId;
+      } else {
+        const index = stepNum / 2 - 1;
+        const children = [...(current as Element).children].filter(
+          (child) => !ignoreDomMarks || !child.classList.contains(TURNLEAF_DOM_MARK_CLASS),
+        );
+        targetElement = children[index] ?? null;
+      }
+      if (!targetElement) return null;
+      current = targetElement;
+      if (hasOffset) {
+        if (offset === null || offset < 0) return null;
+        if (matchedLength !== path.length) return null;
+        const firstGroup = collectLogicalTextGroups(targetElement, ignoreDomMarks)[0];
+        if (!firstGroup) {
+          if (offset === 0) return { container: targetElement, offset: 0 };
+          return null;
+        }
+        return resolveOffsetInTextGroup(firstGroup, offset);
+      }
+    } else {
+      if (current.nodeType !== Node.ELEMENT_NODE) return null;
+      const groupIndex = (stepNum - 1) / 2;
+      const groups = collectLogicalTextGroups(current as Element, ignoreDomMarks);
+      const group = groups[groupIndex];
+      if (!group) return null;
+      const resolvedOffset = offset ?? 0;
+      if (resolvedOffset < 0) return null;
+      return resolveOffsetInTextGroup(group, resolvedOffset);
+    }
+  }
+
+  if (matchedLength === 0 || matchedLength !== path.length) return null;
+  return { container: current, offset: null };
+}
+
+function collectLogicalTextGroups(parent: Element, ignoreDomMarks: boolean): Text[][] {
+  if (!ignoreDomMarks) {
+    return [...parent.childNodes]
+      .filter((node): node is Text => node.nodeType === Node.TEXT_NODE)
+      .map((node) => [node]);
+  }
+  const groups: Text[][] = [];
+  let activeGroup: Text[] | null = null;
+  for (const child of parent.childNodes) {
+    if (child.nodeType === Node.TEXT_NODE) {
+      if (!activeGroup) {
+        activeGroup = [];
+        groups.push(activeGroup);
+      }
+      activeGroup.push(child as Text);
+    } else if (
+      child.nodeType === Node.ELEMENT_NODE &&
+      (child as Element).classList.contains(TURNLEAF_DOM_MARK_CLASS)
+    ) {
+      if (!activeGroup) {
+        activeGroup = [];
+        groups.push(activeGroup);
+      }
+      activeGroup.push(...collectTextNodesInSubtree(child));
+    } else if (child.nodeType === Node.ELEMENT_NODE) {
+      activeGroup = null;
+    }
+  }
+  return groups.filter((group) => group.length > 0);
+}
+
+function resolveOffsetInTextGroup(
+  group: Text[],
+  offset: number,
+): { container: Text; offset: number } | null {
+  let remaining = offset;
+  for (let i = 0; i < group.length; i += 1) {
+    const node = group[i]!;
+    const len = node.data.length;
+    if (remaining < len || (remaining === len && i === group.length - 1)) {
+      return { container: node, offset: remaining };
+    }
+    remaining -= len;
+  }
+  return null;
+}
+
+function resolveEpubCfiInDocument(
+  doc: Document,
+  cfi: string,
+  ignoreDomMarks: boolean,
+): Range | null {
+  const parsed = parseCfiParts(cfi);
+  if (!parsed || typeof doc.createRange !== 'function') return null;
+  const start = resolveCfiEndpoint(doc, parsed.startPath, ignoreDomMarks);
+  if (!start) return null;
+  try {
+    const range = doc.createRange();
+    if (start.offset === null) {
+      range.setStart(start.container, 0);
+    } else {
+      range.setStart(start.container, start.offset);
+    }
+    if (parsed.endPath !== null) {
+      const end = resolveCfiEndpoint(doc, parsed.endPath, ignoreDomMarks);
+      if (!end) return null;
+      if (end.offset === null) {
+        range.setEnd(end.container, 0);
+      } else {
+        range.setEnd(end.container, end.offset);
+      }
+    } else {
+      range.collapse(true);
+    }
+    return range;
+  } catch {
+    return null;
+  }
+}
+
+interface TextSliceSpec {
+  node: Text;
+  start: number;
+  end: number;
+  highlightIndex: number | null;
+  isLastHighlightSegment: boolean;
+  isJumpTarget: boolean;
+}
+
+function collectRangeTextSlices(
+  doc: Document,
+  range: Range,
+): Array<{ node: Text; start: number; end: number }> {
+  if (range.collapsed) return [];
+  if (
+    range.startContainer === range.endContainer &&
+    range.startContainer.nodeType === Node.TEXT_NODE
+  ) {
+    const node = range.startContainer as Text;
+    if (
+      range.endOffset > range.startOffset &&
+      !node.parentElement?.closest(IGNORED_TEXT_ANCESTOR_SELECTOR)
+    ) {
+      return [{ node, start: range.startOffset, end: range.endOffset }];
+    }
+    return [];
+  }
+
+  const root =
+    range.commonAncestorContainer.nodeType === Node.TEXT_NODE
+      ? (range.commonAncestorContainer.parentNode ?? findDocumentBody(doc))
+      : range.commonAncestorContainer;
+  if (!root) return [];
+
+  const slices: Array<{ node: Text; start: number; end: number }> = [];
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let current = walker.nextNode(); current; current = walker.nextNode()) {
+    const textNode = current as Text;
+    const len = textNode.data.length;
+    if (len === 0) continue;
+    if (textNode.parentElement?.closest(IGNORED_TEXT_ANCESTOR_SELECTOR)) continue;
+    try {
+      if (typeof range.intersectsNode === 'function' && !range.intersectsNode(textNode)) continue;
+    } catch {
+      continue;
+    }
+    const start = textNode === range.startContainer ? range.startOffset : 0;
+    const end = textNode === range.endContainer ? range.endOffset : len;
+    if (end <= start) continue;
+    const sliceText = textNode.data.slice(start, end);
+    if (
+      !/\S/.test(sliceText) &&
+      start === 0 &&
+      end === len &&
+      textNode.parentElement &&
+      BLOCK_CONTAINERS.has(textNode.parentElement.localName.toLowerCase())
+    ) {
+      continue;
+    }
+    slices.push({ node: textNode, start, end });
+  }
+  return slices;
+}
+
+function expandCollapsedTargetSlice(
+  doc: Document,
+  range: Range,
+): { node: Text; start: number; end: number } | null {
+  if (range.startContainer.nodeType === Node.TEXT_NODE) {
+    const textNode = range.startContainer as Text;
+    const text = textNode.data;
+    if (text.length > 0 && !textNode.parentElement?.closest(IGNORED_TEXT_ANCESTOR_SELECTOR)) {
+      let start = Math.min(Math.max(0, range.startOffset), text.length);
+      while (start < text.length && /\s/.test(text[start]!)) start += 1;
+      if (start < text.length) {
+        let end = start + 1;
+        while (end < text.length && !/\s/.test(text[end]!)) end += 1;
+        return { node: textNode, start, end };
+      }
+      let end = Math.min(range.startOffset, text.length);
+      while (end > 0 && /\s/.test(text[end - 1]!)) end -= 1;
+      if (end > 0) {
+        let wordStart = end - 1;
+        while (wordStart > 0 && !/\s/.test(text[wordStart - 1]!)) wordStart -= 1;
+        return { node: textNode, start: wordStart, end };
+      }
+    }
+  }
+  const container =
+    range.startContainer.nodeType === Node.ELEMENT_NODE
+      ? (range.startContainer as Element)
+      : range.startContainer.parentElement;
+  if (!container) return null;
+  const walker = doc.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  for (let current = walker.nextNode(); current; current = walker.nextNode()) {
+    const textNode = current as Text;
+    if (textNode.parentElement?.closest(IGNORED_TEXT_ANCESTOR_SELECTOR)) continue;
+    const nonSpace = textNode.data.search(/\S/);
+    if (nonSpace >= 0) {
+      let end = nonSpace + 1;
+      while (end < textNode.data.length && !/\s/.test(textNode.data[end]!)) end += 1;
+      return { node: textNode, start: nonSpace, end };
+    }
+  }
+  return null;
+}
+
+function unwrapTurnleafMarks(body: Element): void {
+  for (const uiNode of body.querySelectorAll(`.${INLINE_NOTE_CLASS}, .${NOTE_TRIGGER_CLASS}`)) {
+    uiNode.remove();
+  }
+  for (const mark of body.querySelectorAll(`.${TURNLEAF_DOM_MARK_CLASS}`)) {
+    const parent = mark.parentNode;
+    if (!parent) continue;
+    while (mark.firstChild) {
+      parent.insertBefore(mark.firstChild, mark);
+    }
+    mark.remove();
+  }
+  body.normalize();
+}
 
 function normalizePassageText(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
@@ -400,7 +809,10 @@ export class ReaderSession {
   private unloadedHookRegistered = false;
   private readonly trackedContents = new Set<Contents>();
   private readonly contentCleanups = new Map<Contents, Array<() => void>>();
-  private highlightCfis = new Set<string>();
+  private readonly handledNoteEvents = new WeakSet<Event>();
+  private highlights: ReaderHighlight[] = [];
+  private activeTargetCfi: string | null = null;
+  private onOpenAnnotation: ((annotationId: string) => void) | null = null;
   private onLocation:
     | ((
         location: ReaderLocation,
@@ -439,14 +851,17 @@ export class ReaderSession {
     onTap: (zone: 'previous' | 'center' | 'next') => void,
     onSelection?: (selection: ReaderSelection | null) => void,
     onKeyboardNavigation?: (event: KeyboardEvent) => void,
+    onOpenAnnotation?: (annotationId: string) => void,
   ): Promise<void> {
     this.viewportTarget = target;
+    this.onOpenAnnotation = onOpenAnnotation ?? null;
     this.rendition = this.book.renderTo(target, {
       width: '100%',
       height: '100%',
       manager: 'default',
       flow: 'paginated',
       spread: 'none',
+      ignoreClass: TURNLEAF_DOM_MARK_CLASS,
       resizeOnOrientationChange: true,
       allowScriptedContent: false,
     });
@@ -516,7 +931,10 @@ export class ReaderSession {
           }
           blurredByTab = false;
           try {
-            onSelection({ cfi: contents.cfiFromRange(selection!.getRangeAt(0)), text });
+            onSelection({
+              cfi: this.canonicalCfiFromRange(contents, selection!.getRangeAt(0)),
+              text,
+            });
           } catch {
             // Selection can change while a section is being replaced.
           }
@@ -543,7 +961,8 @@ export class ReaderSession {
       });
     }
     this.onLocation = onLocation;
-    this.relocated = (location) => {
+    this.relocated = (rawLocation) => {
+      const location = this.normalizeLocation(rawLocation);
       const startCfi = this.userNavigationStartCfi ?? this.current?.start.cfi ?? null;
       const isUserNavigation =
         this.userNavigationPending &&
@@ -581,6 +1000,7 @@ export class ReaderSession {
     this.rendition.on('rendered', this.renderedListener);
     this.rendition.on('resized', this.resizedListener);
     this.contentClick = (event, contents) => {
+      if (this.handleNoteActivation(event, contents)) return;
       const eventTarget = event.target as Element | null;
       const selection = contents.window.getSelection();
       if (selection && !selection.isCollapsed) return;
@@ -592,7 +1012,9 @@ export class ReaderSession {
       }
       if (
         event.defaultPrevented ||
-        eventTarget?.closest?.('button, input, select, textarea, [contenteditable="true"]')
+        eventTarget?.closest?.(
+          'button, input, select, textarea, [contenteditable="true"], mark.turnleaf-dom-mark[data-has-note="true"]',
+        )
       ) {
         return;
       }
@@ -638,7 +1060,8 @@ export class ReaderSession {
     returnTarget: ReaderLinkReturnTarget | null = null,
   ): void {
     if (!this.onLocation) return;
-    const start = location.start;
+    const normalized = this.normalizeLocation(location);
+    const start = normalized.start;
     const { sections, indexes, hrefs } = this.getSpine();
     const sectionCount = Math.max(1, sections.length);
     const matchedHref = indexes.has(start.href)
@@ -686,32 +1109,33 @@ export class ReaderSession {
     return mapItems(this.book.navigation?.toc ?? []);
   }
 
-  updateHighlights(annotations: Array<{ cfi: string }>): void {
-    const rendition = this.rendition;
-    if (!rendition) return;
-
-    const next = new Set(annotations.map((annotation) => annotation.cfi));
-    for (const cfi of this.highlightCfis) {
-      if (!next.has(cfi)) rendition.annotations.remove(cfi, 'highlight');
+  updateHighlights(annotations: ReadonlyArray<ReaderHighlight>): void {
+    const previousCfis = new Set(this.highlights.map((entry) => entry.cfi));
+    const nextHighlights: ReaderHighlight[] = [];
+    const seenCfis = new Set<string>();
+    for (const annotation of annotations) {
+      const cfi = annotation.cfi.trim();
+      if (!cfi || seenCfis.has(cfi)) continue;
+      seenCfis.add(cfi);
+      nextHighlights.push({
+        cfi,
+        ...(annotation.id !== undefined ? { id: annotation.id } : {}),
+        ...(annotation.excerpt !== undefined ? { excerpt: annotation.excerpt } : {}),
+        ...(annotation.note !== undefined ? { note: annotation.note } : {}),
+        ...(annotation.createdAt !== undefined ? { createdAt: annotation.createdAt } : {}),
+      });
     }
-
-    const applied = new Set<string>();
-    for (const cfi of next) {
-      if (this.highlightCfis.has(cfi)) {
-        applied.add(cfi);
-        continue;
-      }
-      try {
-        rendition.annotations.highlight(cfi, {}, undefined, 'turnleaf-highlight', {
-          fill: '#facc15',
-          'fill-opacity': '0.38',
-        });
-        applied.add(cfi);
-      } catch {
-        // A saved CFI can stop matching after an EPUB is replaced or changed.
-      }
+    if (
+      this.activeTargetCfi &&
+      previousCfis.has(this.activeTargetCfi) &&
+      !seenCfis.has(this.activeTargetCfi)
+    ) {
+      this.activeTargetCfi = null;
     }
-    this.highlightCfis = applied;
+    this.highlights = nextHighlights;
+    if (!this.rendition) return;
+    this.renderAllLoadedMarks();
+    this.syncVisibleColumnLinks();
   }
 
   getVisiblePassages(): ReaderSelection[] {
@@ -744,7 +1168,7 @@ export class ReaderSession {
         try {
           const range = doc.createRange();
           range.selectNodeContents(block);
-          const cfi = contents.cfiFromRange(range);
+          const cfi = this.canonicalCfiFromRange(contents, range);
           if (cfi && !seenCfis.has(cfi)) {
             seenCfis.add(cfi);
             passages.push({ cfi, text });
@@ -802,11 +1226,20 @@ export class ReaderSession {
       const wasLoaded = Boolean((section as unknown as { contents?: unknown }).contents);
       try {
         await section.load(request);
-        const matches = (
-          section as unknown as {
-            search: (value: string) => Array<{ cfi: string; excerpt: string }>;
-          }
-        ).search(normalizedQuery);
+        const sectionRecord = section as unknown as {
+          document?: Document;
+          cfiFromRange?: (range: Range) => string;
+          search?: (value: string) => Array<{ cfi: string; excerpt: string }>;
+        };
+        const matches =
+          sectionRecord.document && typeof sectionRecord.cfiFromRange === 'function'
+            ? searchSectionDocument(
+                sectionRecord.document,
+                normalizedQuery,
+                (range) => sectionRecord.cfiFromRange!(range),
+                limit - results.length,
+              )
+            : (sectionRecord.search?.(normalizedQuery) ?? []);
         for (const match of matches) {
           if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
           if (!match.cfi) continue;
@@ -827,18 +1260,102 @@ export class ReaderSession {
 
   async display(href: string): Promise<void> {
     if (!this.rendition) throw new Error('Reader is not open.');
+    if (this.activeTargetCfi !== null) {
+      this.activeTargetCfi = null;
+      this.renderAllLoadedMarks();
+    }
     const target = this.resolveDisplayTarget(href);
     await this.navigate(() => this.rendition!.display(target));
   }
 
   async displayCfi(cfi: string): Promise<boolean> {
-    if (!this.rendition) return false;
+    const rendition = this.rendition;
+    const trimmed = cfi.trim();
+    if (!rendition || !trimmed) return false;
+    const parsed = parseCfiParts(trimmed);
+    if (!parsed) return false;
+
+    const { sections } = this.getSpine();
+    if (
+      parsed.spineIndex !== null &&
+      sections.length > 0 &&
+      (parsed.spineIndex < 0 || parsed.spineIndex >= sections.length)
+    ) {
+      return false;
+    }
+
+    const preloadedContents = this.findContentsForSpineIndex(parsed.spineIndex);
+    if (preloadedContents?.document) {
+      if (!this.resolveCleanCfiRange(trimmed, preloadedContents)) {
+        return false;
+      }
+    } else if (parsed.spineIndex !== null) {
+      const targetSection = sections[parsed.spineIndex] as
+        (SpineSection & { contents?: unknown; document?: Document }) | undefined;
+      const bookLoader = (this.book as { load?: (url: string) => Promise<Document> }).load;
+      if (
+        targetSection &&
+        typeof targetSection.load === 'function' &&
+        typeof bookLoader === 'function'
+      ) {
+        const wasLoaded = Boolean(targetSection.contents);
+        try {
+          await targetSection.load(bookLoader.bind(this.book));
+          if (
+            targetSection.document &&
+            !resolveEpubCfiInDocument(targetSection.document, trimmed, true)
+          ) {
+            return false;
+          }
+        } catch {
+          return false;
+        } finally {
+          if (!wasLoaded) targetSection.unload?.();
+        }
+      }
+    }
+
     try {
-      await this.navigate(() => this.rendition!.display(cfi));
+      await this.navigate(() => rendition.display(trimmed));
+      const activeContents =
+        this.findContentsForSpineIndex(parsed.spineIndex) ?? this.getActiveContents()[0];
+      if (activeContents?.document) {
+        if (!this.resolveCleanCfiRange(trimmed, activeContents)) {
+          return false;
+        }
+        this.activeTargetCfi = trimmed;
+        this.clearTextSelection();
+        this.renderAllLoadedMarks();
+        this.syncVisibleColumnLinks();
+        this.focusJumpTarget();
+      } else {
+        this.clearTextSelection();
+      }
       return true;
     } catch {
       return false;
     }
+  }
+
+  focusJumpTarget(): boolean {
+    if (!this.rendition) return false;
+    for (const contents of this.getActiveContents()) {
+      const doc = contents.document;
+      const targetMark = doc?.querySelector<HTMLElement>(`[${JUMP_TARGET_ATTR}]`) ?? null;
+      if (!targetMark) continue;
+      this.clearTextSelection();
+      this.aligningFocusTarget = targetMark;
+      try {
+        const frame = contents.window?.frameElement as HTMLElement | null | undefined;
+        frame?.focus?.({ preventScroll: true });
+        targetMark.focus({ preventScroll: true });
+        this.clearTextSelection();
+      } finally {
+        this.aligningFocusTarget = null;
+      }
+      return true;
+    }
+    return false;
   }
 
   displayServerLocation(xpath: string): Promise<boolean> {
@@ -914,10 +1431,81 @@ export class ReaderSession {
         height: 'auto !important',
       },
       a: { color: `${this.resolveToken(colors.link)} !important` },
+      'mark.turnleaf-dom-mark': {
+        background:
+          value.mode === 'dark'
+            ? 'rgba(250, 204, 21, 0.28) !important'
+            : 'rgba(250, 204, 21, 0.38) !important',
+        color: 'inherit !important',
+        'border-radius': '0.125em',
+        padding: '0',
+      },
+      'mark.turnleaf-dom-mark[data-has-note="true"]': {
+        'text-decoration-line': 'underline !important',
+        'text-decoration-style': 'dashed !important',
+        'text-decoration-thickness': '2px !important',
+        'text-underline-offset': '0.16em !important',
+      },
+      '.turnleaf-inline-note': {
+        display: 'inline-block !important',
+        width: '0 !important',
+        height: '0 !important',
+        overflow: 'hidden !important',
+        padding: '0 !important',
+        margin: '0 !important',
+        border: '0 !important',
+        background: 'transparent !important',
+      },
+      '.turnleaf-note-trigger': {
+        appearance: 'none',
+        display: 'inline-flex',
+        'align-items': 'center',
+        'justify-content': 'center',
+        'vertical-align': 'middle',
+        'min-width': '1.5rem',
+        'min-height': '1.5rem',
+        padding: '0 0.2em',
+        'margin-inline-start': '0.15em',
+        border: '1px solid currentColor',
+        'border-radius': '9999px',
+        background: 'transparent !important',
+        color: 'inherit !important',
+        font: 'inherit',
+        'font-size': '0.75em',
+        'line-height': '1',
+        cursor: 'pointer',
+      },
+      '.turnleaf-note-trigger::before': {
+        content: '"✎"; content: "✎" / ""',
+      },
+      '.turnleaf-note-trigger:focus-visible': {
+        'outline-width': '2px !important',
+        'outline-style': 'solid !important',
+        'outline-color': `${this.resolveToken(colors.link)} !important`,
+        'outline-offset': '2px',
+      },
+      '[data-turnleaf-target]': {
+        'outline-width': '2px !important',
+        'outline-style': 'solid !important',
+        'outline-color': `${this.resolveToken(colors.link)} !important`,
+        'outline-offset': '2px',
+        'border-radius': '0.125em',
+      },
       '::selection': { background: `${this.resolveToken(colors.selection)} !important` },
     });
     rendition.themes.select('turnleaf');
     if (!layoutChanged) return;
+    const views =
+      typeof (rendition as Partial<Rendition>).views === 'function'
+        ? (rendition.views() as unknown as Array<{
+            expand?: () => void;
+            pane?: { render?: () => void };
+          }>)
+        : [];
+    for (const view of Array.isArray(views) ? views : []) {
+      view?.expand?.();
+      view?.pane?.render?.();
+    }
     this.syncVisibleColumnLinks();
     const cfi = this.current?.start.cfi ?? rendition.location?.start.cfi ?? null;
     if (!cfi) return;
@@ -962,10 +1550,12 @@ export class ReaderSession {
     this.contentClick = null;
     this.keyboardNavigation = null;
     this.onLocation = null;
+    this.onOpenAnnotation = null;
     this.current = null;
     this.userNavigationStartCfi = null;
     this.appearance = null;
-    this.highlightCfis.clear();
+    this.highlights = [];
+    this.activeTargetCfi = null;
     this.reflowPending = false;
     this.spine = null;
     this.stylesheetCache.clear();
@@ -987,6 +1577,7 @@ export class ReaderSession {
   private async prepareContents(contents: Contents): Promise<void> {
     await this.harden(contents);
     this.registerContentFocusAndLinks(contents);
+    this.renderContentsMarks(contents);
     this.syncVisibleColumnLinks();
   }
 
@@ -1044,15 +1635,426 @@ export class ReaderSession {
       void this.alignOffscreenFocus(cfi, focusTarget, contents);
     };
 
+    const handleClick = (event: MouseEvent) => {
+      this.handleNoteActivation(event, contents);
+    };
+
     doc.addEventListener('focusin', handleFocusIn);
+    doc.addEventListener('click', handleClick);
     this.addContentCleanup(contents, () => {
       doc.removeEventListener('focusin', handleFocusIn);
+      doc.removeEventListener('click', handleClick);
       if (doc.querySelectorAll) {
         for (const link of doc.querySelectorAll<HTMLElement>(`[${SAVED_TABINDEX_ATTR}]`)) {
           this.restoreSavedTabIndex(link);
         }
       }
     });
+  }
+
+  private handleNoteActivation(event: Event, contents?: Contents): boolean {
+    const target = event.target as Element | null;
+    const noteControl = target?.closest?.(
+      `.${NOTE_TRIGGER_CLASS}, mark.${TURNLEAF_DOM_MARK_CLASS}[data-has-note="true"]`,
+    );
+    if (!noteControl) return false;
+    if (!noteControl.classList.contains(NOTE_TRIGGER_CLASS)) {
+      const selection = contents?.window?.getSelection?.();
+      if (selection && !selection.isCollapsed) return true;
+    }
+    if (!this.handledNoteEvents.has(event)) {
+      this.handledNoteEvents.add(event);
+      const annotationId = noteControl.getAttribute('data-annotation-id') ?? '';
+      if (annotationId) this.onOpenAnnotation?.(annotationId);
+    }
+    return true;
+  }
+
+  private getAllLoadedContents(): Contents[] {
+    const seen = new Set<Contents>();
+    const list: Contents[] = [];
+    for (const item of [...this.getActiveContents(), ...this.trackedContents]) {
+      if (item && !seen.has(item)) {
+        seen.add(item);
+        list.push(item);
+      }
+    }
+    return list;
+  }
+
+  private findContentsForSpineIndex(spineIndex: number | null): Contents | null {
+    const all = this.getAllLoadedContents();
+    if (spineIndex !== null) {
+      const exact = all.find((item) => item.sectionIndex === spineIndex);
+      if (exact) return exact;
+    }
+    return this.getActiveContents()[0] ?? all[0] ?? null;
+  }
+
+  private renderAllLoadedMarks(): void {
+    for (const contents of this.getAllLoadedContents()) {
+      this.renderContentsMarks(contents);
+    }
+  }
+
+  private renderContentsMarks(contents: Contents): void {
+    const doc = contents.document;
+    const body = findDocumentBody(doc);
+    if (!doc || !body) return;
+
+    const hadExistingMarks =
+      typeof body.querySelector === 'function' &&
+      body.querySelector(`.${TURNLEAF_DOM_MARK_CLASS}`) !== null;
+    if (!hadExistingMarks && this.highlights.length === 0 && !this.activeTargetCfi) {
+      return;
+    }
+
+    const activeEl = doc.activeElement as Element | null;
+    const focusedTriggerId = activeEl?.classList?.contains(NOTE_TRIGGER_CLASS)
+      ? (activeEl.getAttribute('data-annotation-id') ?? null)
+      : null;
+    const hadTargetFocus = Boolean(activeEl?.hasAttribute?.(JUMP_TARGET_ATTR));
+
+    unwrapTurnleafMarks(body);
+
+    const sectionIndex = typeof contents.sectionIndex === 'number' ? contents.sectionIndex : null;
+    const sliceSpecsByNode = new Map<Text, TextSliceSpec[]>();
+    const noteIdsByHighlight = new Map<number, string>();
+    let matchedJumpHighlightIndex: number | null = null;
+    let noteCounter = 0;
+
+    const addSlice = (spec: TextSliceSpec): void => {
+      const list = sliceSpecsByNode.get(spec.node);
+      if (list) list.push(spec);
+      else sliceSpecsByNode.set(spec.node, [spec]);
+    };
+
+    const nextUniqueNoteId = (): string => {
+      let candidate = `turnleaf-note-${noteCounter}`;
+      noteCounter += 1;
+      while (typeof doc.getElementById === 'function' && doc.getElementById(candidate)) {
+        candidate = `turnleaf-note-${noteCounter}`;
+        noteCounter += 1;
+      }
+      return candidate;
+    };
+
+    for (let index = 0; index < this.highlights.length; index += 1) {
+      const highlight = this.highlights[index]!;
+      const parsed = parseCfiParts(highlight.cfi);
+      if (
+        sectionIndex !== null &&
+        parsed?.spineIndex !== null &&
+        parsed !== null &&
+        parsed.spineIndex !== sectionIndex
+      ) {
+        continue;
+      }
+      const range = this.resolveCleanCfiRange(highlight.cfi, contents);
+      if (!range || range.collapsed) continue;
+      const slices = collectRangeTextSlices(doc, range);
+      if (slices.length === 0) continue;
+
+      if (highlight.note?.trim()) {
+        noteIdsByHighlight.set(index, nextUniqueNoteId());
+      }
+      const isJumpTargetHighlight = this.activeTargetCfi === highlight.cfi;
+      if (isJumpTargetHighlight) matchedJumpHighlightIndex = index;
+
+      for (let s = 0; s < slices.length; s += 1) {
+        const slice = slices[s]!;
+        addSlice({
+          node: slice.node,
+          start: slice.start,
+          end: slice.end,
+          highlightIndex: index,
+          isLastHighlightSegment: s === slices.length - 1,
+          isJumpTarget: isJumpTargetHighlight && s === 0,
+        });
+      }
+    }
+
+    let standaloneEmptyTargetContainer: Element | null = null;
+    if (this.activeTargetCfi && matchedJumpHighlightIndex === null) {
+      const parsedTarget = parseCfiParts(this.activeTargetCfi);
+      const inThisSection =
+        sectionIndex === null ||
+        parsedTarget === null ||
+        parsedTarget.spineIndex === null ||
+        parsedTarget.spineIndex === sectionIndex;
+      if (inThisSection) {
+        const targetRange = this.resolveCleanCfiRange(this.activeTargetCfi, contents);
+        if (targetRange) {
+          const targetSlices = targetRange.collapsed
+            ? (() => {
+                const single = expandCollapsedTargetSlice(doc, targetRange);
+                return single ? [single] : [];
+              })()
+            : collectRangeTextSlices(doc, targetRange);
+          if (targetSlices.length > 0) {
+            for (let s = 0; s < targetSlices.length; s += 1) {
+              const slice = targetSlices[s]!;
+              addSlice({
+                node: slice.node,
+                start: slice.start,
+                end: slice.end,
+                highlightIndex: null,
+                isLastHighlightSegment: false,
+                isJumpTarget: s === 0,
+              });
+            }
+          } else {
+            standaloneEmptyTargetContainer =
+              targetRange.startContainer.nodeType === Node.ELEMENT_NODE
+                ? (targetRange.startContainer as Element)
+                : targetRange.startContainer.parentElement;
+          }
+        }
+      }
+    }
+
+    const sortedNodes = [...sliceSpecsByNode.keys()].sort((a, b) =>
+      a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? 1 : -1,
+    );
+
+    let jumpTargetApplied = false;
+    for (const textNode of sortedNodes) {
+      const specs = sliceSpecsByNode.get(textNode);
+      if (!specs?.length || !textNode.parentNode) continue;
+
+      const boundaries = [...new Set(specs.flatMap((spec) => [spec.start, spec.end]))].sort(
+        (a, b) => a - b,
+      );
+      const atomicSegments: Array<{
+        start: number;
+        end: number;
+        highlightIndex: number | null;
+        endingHighlights: number[];
+        isJumpTarget: boolean;
+      }> = [];
+
+      for (let b = 0; b < boundaries.length - 1; b += 1) {
+        const segStart = boundaries[b]!;
+        const segEnd = boundaries[b + 1]!;
+        if (segEnd <= segStart) continue;
+        const covering = specs.filter((spec) => spec.start <= segStart && spec.end >= segEnd);
+        if (covering.length === 0) continue;
+        let primaryHighlight: number | null = null;
+        const endingHighlights: number[] = [];
+        let segIsJump = false;
+        for (const spec of covering) {
+          if (spec.highlightIndex !== null) {
+            primaryHighlight = spec.highlightIndex;
+            if (spec.isLastHighlightSegment && spec.end === segEnd) {
+              endingHighlights.push(spec.highlightIndex);
+            }
+          }
+          if (spec.isJumpTarget && spec.start === segStart) {
+            segIsJump = true;
+          }
+        }
+        atomicSegments.push({
+          start: segStart,
+          end: segEnd,
+          highlightIndex: primaryHighlight,
+          endingHighlights,
+          isJumpTarget: segIsJump,
+        });
+      }
+
+      for (let i = atomicSegments.length - 1; i >= 0; i -= 1) {
+        const seg = atomicSegments[i]!;
+        if (seg.end < textNode.data.length) {
+          textNode.splitText(seg.end);
+        }
+        const targetSlice = seg.start > 0 ? textNode.splitText(seg.start) : textNode;
+        const parent = targetSlice.parentNode;
+        if (!parent) continue;
+
+        const mark = createHtmlElement(doc, 'mark');
+        mark.className = TURNLEAF_DOM_MARK_CLASS;
+
+        if (seg.highlightIndex !== null) {
+          const highlight = this.highlights[seg.highlightIndex]!;
+          mark.setAttribute('data-annotation-cfi', highlight.cfi);
+          if (highlight.id) mark.setAttribute('data-annotation-id', highlight.id);
+          const noteId = noteIdsByHighlight.get(seg.highlightIndex);
+          if (noteId) {
+            mark.setAttribute('data-has-note', 'true');
+            mark.setAttribute('aria-details', noteId);
+          }
+        }
+
+        if (seg.isJumpTarget && !jumpTargetApplied) {
+          jumpTargetApplied = true;
+          mark.setAttribute('tabindex', '-1');
+          mark.setAttribute(JUMP_TARGET_ATTR, '');
+          if (this.activeTargetCfi && !mark.hasAttribute('data-annotation-cfi')) {
+            mark.setAttribute('data-annotation-cfi', this.activeTargetCfi);
+          }
+        }
+
+        parent.insertBefore(mark, targetSlice);
+        mark.appendChild(targetSlice);
+
+        let insertAfter: Node = mark;
+        for (const endingIdx of seg.endingHighlights) {
+          const highlight = this.highlights[endingIdx]!;
+          const noteText = highlight.note?.trim() ?? '';
+          const noteId = noteIdsByHighlight.get(endingIdx);
+          if (!noteText || !noteId) continue;
+
+          const noteSpan = createHtmlElement(doc, 'span');
+          noteSpan.id = noteId;
+          noteSpan.className = `${TURNLEAF_DOM_MARK_CLASS} ${INLINE_NOTE_CLASS}`;
+          noteSpan.setAttribute('role', 'note');
+          noteSpan.setAttribute('aria-label', `${t('reader.annotations.note')}: ${noteText}`);
+          if (highlight.id) noteSpan.setAttribute('data-annotation-id', highlight.id);
+
+          const triggerBtn = createHtmlElement(doc, 'button');
+          triggerBtn.type = 'button';
+          triggerBtn.className = `${TURNLEAF_DOM_MARK_CLASS} ${NOTE_TRIGGER_CLASS}`;
+          triggerBtn.setAttribute('aria-details', noteId);
+          const excerptText = highlight.excerpt?.trim() ?? '';
+          triggerBtn.setAttribute(
+            'aria-label',
+            excerptText
+              ? t('reader.annotations.editNoteAriaLabel', { excerpt: excerptText })
+              : `${t('reader.annotations.editNote')}: ${noteText}`,
+          );
+          triggerBtn.setAttribute('data-annotation-cfi', highlight.cfi);
+          if (highlight.id) triggerBtn.setAttribute('data-annotation-id', highlight.id);
+
+          parent.insertBefore(noteSpan, insertAfter.nextSibling);
+          parent.insertBefore(triggerBtn, noteSpan.nextSibling);
+          insertAfter = triggerBtn;
+        }
+      }
+    }
+
+    if (!jumpTargetApplied && standaloneEmptyTargetContainer && this.activeTargetCfi) {
+      const mark = createHtmlElement(doc, 'mark');
+      mark.className = TURNLEAF_DOM_MARK_CLASS;
+      mark.setAttribute('tabindex', '-1');
+      mark.setAttribute(JUMP_TARGET_ATTR, '');
+      mark.setAttribute('data-annotation-cfi', this.activeTargetCfi);
+      standaloneEmptyTargetContainer.insertBefore(mark, standaloneEmptyTargetContainer.firstChild);
+    }
+
+    if (focusedTriggerId) {
+      const restoredTrigger = [
+        ...body.querySelectorAll<HTMLElement>(`.${NOTE_TRIGGER_CLASS}`),
+      ].find((btn) => btn.getAttribute('data-annotation-id') === focusedTriggerId);
+      restoredTrigger?.focus({ preventScroll: true });
+    } else if (hadTargetFocus) {
+      body.querySelector<HTMLElement>(`[${JUMP_TARGET_ATTR}]`)?.focus({ preventScroll: true });
+    }
+  }
+
+  private normalizeLocation(location: Location): Location {
+    if (!location?.start?.cfi) return location;
+    const normalizedStartCfi = this.normalizeLocationCfi(location.start.cfi, location.start.index);
+    const normalizedEndCfi = location.end?.cfi
+      ? this.normalizeLocationCfi(location.end.cfi, location.end.index)
+      : undefined;
+    if (
+      normalizedStartCfi === location.start.cfi &&
+      (normalizedEndCfi === undefined || normalizedEndCfi === location.end.cfi)
+    ) {
+      return location;
+    }
+    return {
+      ...location,
+      start: {
+        ...location.start,
+        cfi: normalizedStartCfi,
+      },
+      ...(location.end
+        ? {
+            end: {
+              ...location.end,
+              ...(normalizedEndCfi !== undefined ? { cfi: normalizedEndCfi } : {}),
+            },
+          }
+        : {}),
+    };
+  }
+
+  private normalizeLocationCfi(cfi: string, spineIndex: number): string {
+    if (!cfi || !cfi.startsWith('epubcfi(')) return cfi;
+    const contents = this.findContentsForSpineIndex(spineIndex);
+    const doc = contents?.document;
+    if (!contents || !doc?.querySelector?.(`.${TURNLEAF_DOM_MARK_CLASS}`)) {
+      return cfi;
+    }
+    const rawRange =
+      resolveEpubCfiInDocument(doc, cfi, false) ??
+      (() => {
+        try {
+          return contents.range?.(cfi) ?? null;
+        } catch {
+          return null;
+        }
+      })();
+    if (!rawRange) return cfi;
+    try {
+      return this.canonicalCfiFromRange(contents, rawRange) || cfi;
+    } catch {
+      return cfi;
+    }
+  }
+
+  private canonicalCfiFromRange(contents: Contents, range: Range): string {
+    const doc = contents.document;
+    if (!doc) return contents.cfiFromRange(range, TURNLEAF_DOM_MARK_CLASS);
+    const hasDomMarks =
+      typeof doc.querySelector === 'function' &&
+      doc.querySelector(`.${TURNLEAF_DOM_MARK_CLASS}`) !== null;
+    if (
+      !hasDomMarks ||
+      (range.startContainer.nodeType === Node.TEXT_NODE &&
+        range.endContainer.nodeType === Node.TEXT_NODE)
+    ) {
+      return contents.cfiFromRange(range, TURNLEAF_DOM_MARK_CLASS);
+    }
+
+    if (range.collapsed) {
+      const container =
+        range.startContainer.nodeType === Node.ELEMENT_NODE
+          ? (range.startContainer as Element)
+          : range.startContainer.parentElement;
+      if (container) {
+        const walker = doc.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if ((node as Text).parentElement?.closest(IGNORED_TEXT_ANCESTOR_SELECTOR)) continue;
+          const textRange = doc.createRange();
+          textRange.setStart(node, 0);
+          textRange.collapse(true);
+          return contents.cfiFromRange(textRange, TURNLEAF_DOM_MARK_CLASS);
+        }
+        if (typeof contents.cfiFromNode === 'function') {
+          return contents.cfiFromNode(container, TURNLEAF_DOM_MARK_CLASS);
+        }
+      }
+      return contents.cfiFromRange(range, TURNLEAF_DOM_MARK_CLASS);
+    }
+
+    const slices = collectRangeTextSlices(doc, range);
+    if (slices.length > 0) {
+      const first = slices[0]!;
+      const last = slices[slices.length - 1]!;
+      const textRange = doc.createRange();
+      textRange.setStart(first.node, first.start);
+      textRange.setEnd(last.node, last.end);
+      return contents.cfiFromRange(textRange, TURNLEAF_DOM_MARK_CLASS);
+    }
+    if (
+      range.startContainer.nodeType === Node.ELEMENT_NODE &&
+      typeof contents.cfiFromNode === 'function'
+    ) {
+      return contents.cfiFromNode(range.startContainer, TURNLEAF_DOM_MARK_CLASS);
+    }
+    return contents.cfiFromRange(range, TURNLEAF_DOM_MARK_CLASS);
   }
 
   private cleanupContents(contents: Contents): void {
@@ -1073,16 +2075,18 @@ export class ReaderSession {
   }
 
   private cfiForElement(element: Element, contents: Contents): string | null {
+    const annotationCfi = element.getAttribute('data-annotation-cfi');
+    if (annotationCfi) return annotationCfi;
     try {
       const range = contents.document.createRange();
       range.selectNodeContents(element);
-      const cfi = contents.cfiFromRange(range);
+      const cfi = this.canonicalCfiFromRange(contents, range);
       if (cfi) return cfi;
     } catch {
       // Fall back to node CFI when element contents cannot form a range.
     }
     try {
-      return contents.cfiFromNode?.(element) ?? null;
+      return contents.cfiFromNode?.(element, TURNLEAF_DOM_MARK_CLASS) ?? null;
     } catch {
       return null;
     }
@@ -1248,19 +2252,42 @@ export class ReaderSession {
     });
   }
 
+  private resolveCleanCfiRange(cfi: string, contents?: Contents): Range | null {
+    const doc = contents?.document;
+    if (doc && typeof doc.createRange === 'function' && cfi.startsWith('epubcfi(')) {
+      return resolveEpubCfiInDocument(doc, cfi, true);
+    }
+    return this.resolveSingleCfiRange(cfi, contents);
+  }
+
   private resolveSingleCfiRange(cfi: string, contents?: Contents): Range | null {
     if (!cfi) return null;
+    const doc = contents?.document;
+    if (
+      doc &&
+      cfi.startsWith('epubcfi(') &&
+      typeof doc.querySelector === 'function' &&
+      doc.querySelector(`.${TURNLEAF_DOM_MARK_CLASS}`) !== null
+    ) {
+      const resolved = resolveEpubCfiInDocument(doc, cfi, true);
+      if (resolved) return resolved;
+    }
     try {
-      const fromContents = contents?.range?.(cfi);
+      const fromContents = contents?.range?.(cfi, TURNLEAF_DOM_MARK_CLASS);
       if (fromContents) return fromContents;
     } catch {
       // Try rendition range lookup next.
     }
     try {
-      return this.rendition?.getRange?.(cfi) ?? null;
+      const fromRendition = this.rendition?.getRange?.(cfi, TURNLEAF_DOM_MARK_CLASS) ?? null;
+      if (fromRendition) return fromRendition;
     } catch {
-      return null;
+      // Fall back to document CFI step resolution below.
     }
+    if (doc && cfi.startsWith('epubcfi(')) {
+      return resolveEpubCfiInDocument(doc, cfi, true);
+    }
+    return null;
   }
 
   private resolveLocationRange(contents?: Contents): Range | null {
@@ -1298,7 +2325,7 @@ export class ReaderSession {
       text = normalizePassageText(pageRange.toString());
       if (primaryContents?.cfiFromRange) {
         try {
-          cfi = primaryContents.cfiFromRange(pageRange) || cfi;
+          cfi = this.canonicalCfiFromRange(primaryContents, pageRange) || cfi;
         } catch {
           // Keep merged start..end CFI range fallback.
         }
@@ -1336,24 +2363,35 @@ export class ReaderSession {
   private cfiToXPath(cfi: string, spineIndex: number): string | null {
     try {
       if (!this.rendition) return null;
-      const range = this.rendition.getRange(cfi);
+      const contents = this.findContentsForSpineIndex(spineIndex) ?? undefined;
+      const range =
+        this.resolveSingleCfiRange(cfi, contents) ??
+        this.rendition.getRange?.(cfi, TURNLEAF_DOM_MARK_CLASS) ??
+        null;
+      if (!range) return null;
       let element =
         range.startContainer.nodeType === Node.ELEMENT_NODE
           ? (range.startContainer as Element)
           : range.startContainer.parentElement;
+      while (element?.classList?.contains(TURNLEAF_DOM_MARK_CLASS)) {
+        element = element.parentElement;
+      }
       if (!element) return null;
       const parts: string[] = [];
       while (element && element.localName !== 'body' && element.localName !== 'html') {
-        const tag = element.localName;
-        let index = 1;
-        for (
-          let sibling = element.previousElementSibling;
-          sibling;
-          sibling = sibling.previousElementSibling
-        ) {
-          if (sibling.localName === tag) index += 1;
+        if (!element.classList?.contains(TURNLEAF_DOM_MARK_CLASS)) {
+          const tag = element.localName;
+          let index = 1;
+          for (
+            let sibling = element.previousElementSibling;
+            sibling;
+            sibling = sibling.previousElementSibling
+          ) {
+            if (sibling.classList?.contains(TURNLEAF_DOM_MARK_CLASS)) continue;
+            if (sibling.localName === tag) index += 1;
+          }
+          parts.push(`${tag}[${index}]`);
         }
-        parts.push(`${tag}[${index}]`);
         element = element.parentElement;
       }
       return toKavitaXPath(`/${parts.reverse().join('/')}`, spineIndex);
@@ -1393,7 +2431,12 @@ export class ReaderSession {
       const node = resolveContentXPath(contents.document, target.contentXPath);
       if (!node) return false;
       const cfi = this.cfiFromXPathNode(contents, node);
-      if (!(contents.range(cfi) as Range | null)) return false;
+      const resolvedRange =
+        (contents.range(cfi, TURNLEAF_DOM_MARK_CLASS) as Range | null) ??
+        (contents.document.querySelector?.(`.${TURNLEAF_DOM_MARK_CLASS}`)
+          ? resolveEpubCfiInDocument(contents.document, cfi, true)
+          : null);
+      if (!resolvedRange) return false;
       await this.runDisplayOperation(() => rendition.display(cfi));
       return this.isCurrentLocationOperation(generation);
     } catch {
@@ -1405,16 +2448,16 @@ export class ReaderSession {
   private cfiFromXPathNode(contents: Contents, node: Element): string {
     const walker = contents.document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
     for (let current = walker.nextNode(); current; current = walker.nextNode()) {
-      if (current.parentElement?.localName === 'style') continue;
+      if ((current as Text).parentElement?.closest(IGNORED_TEXT_ANCESTOR_SELECTOR)) continue;
       const offset = current.textContent?.search(/\S/) ?? -1;
       if (offset >= 0) {
         const range = contents.document.createRange();
         range.setStart(current, offset);
         range.collapse(true);
-        return contents.cfiFromRange(range);
+        return contents.cfiFromRange(range, TURNLEAF_DOM_MARK_CLASS);
       }
     }
-    return contents.cfiFromNode(node);
+    return contents.cfiFromNode(node, TURNLEAF_DOM_MARK_CLASS);
   }
 
   private async displayPercentage(percentage: number, generation: number): Promise<boolean> {

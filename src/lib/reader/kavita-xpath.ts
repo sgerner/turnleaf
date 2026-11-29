@@ -47,6 +47,8 @@ export function toKavitaXPath(contentXPath: string, spineIndex: number): string 
   return `//body/DocFragment[${spineIndex + 1}]/body${content.startsWith('/') ? content : `/${content}`}`;
 }
 
+export const TURNLEAF_DOM_MARK_CLASS = 'turnleaf-dom-mark';
+
 export function resolveContentXPath(document: Document, xpath: string): Element | null {
   const parts = xpath
     .replace(/^\/html(?:\[1])?\/body(?:\[1])?/i, '')
@@ -62,7 +64,9 @@ export function resolveContentXPath(document: Document, xpath: string): Element 
     const name = match[1].toLowerCase();
     const index = Number(match[2]) - 1;
     const matches: Element[] = [...current.children].filter(
-      (element) => element.localName.toLowerCase() === name,
+      (element) =>
+        !element.classList.contains(TURNLEAF_DOM_MARK_CLASS) &&
+        element.localName.toLowerCase() === name,
     );
     current = matches[index] ?? null;
     if (!current) return null;

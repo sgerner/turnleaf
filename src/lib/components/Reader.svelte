@@ -154,6 +154,7 @@
   let visiblePassages = $state<ReaderSelection[]>([]);
   let selectedPassageIndex = $state(0);
   let annotationMessage = $state('');
+  let annotationError = $state('');
   let editingAnnotationId = $state<string | null>(null);
   let annotationDraft = $state('');
   let annotationLimitMessage = $state('');
@@ -280,6 +281,10 @@
         }
       },
       handleKeyboardNavigation,
+      (annotationId) => {
+        if (destroyed) return;
+        openAnnotations(annotationId);
+      },
     );
     if (!destroyed) {
       sessionReady = true;
@@ -394,15 +399,20 @@
     if (restoreToolbarFocus) void tick().then(() => focusFirstElement(readerToolbar));
   }
 
-  function focusReaderTarget(panel: HTMLElement | null, target: string, id?: string): void {
+  function focusReaderTarget(
+    panel: HTMLElement | null | (() => HTMLElement | null),
+    target: string,
+    id?: string,
+  ): void {
     void tick().then(() => {
-      const controls = panel?.querySelectorAll<HTMLElement>('[data-reader-focus]') ?? [];
+      const resolvedPanel = typeof panel === 'function' ? panel() : panel;
+      const controls = resolvedPanel?.querySelectorAll<HTMLElement>('[data-reader-focus]') ?? [];
       const element = [...controls].find(
         (control) =>
           control.dataset.readerFocus === target &&
           (id === undefined || control.dataset.readerFocusId === id),
       );
-      (element ?? panel)?.focus();
+      (element ?? resolvedPanel)?.focus();
     });
   }
 
@@ -577,6 +587,7 @@
     annotationsOpener = activeElement();
     refreshVisiblePassages();
     annotationMessage = '';
+    annotationError = '';
     annotationsVisible = true;
     settingsVisible = false;
     tocVisible = false;
@@ -590,13 +601,17 @@
     searchController = null;
     searching = false;
     if (focusAnnotationId) {
-      focusReaderTarget(annotationsPanel, 'annotation-editor', focusAnnotationId);
+      focusReaderTarget(
+        () => annotationsPanel,
+        editingAnnotationId === focusAnnotationId ? 'annotation-editor' : 'annotation-edit',
+        focusAnnotationId,
+      );
     } else {
       focusModal(() => annotationsPanel);
     }
   }
 
-  function closeAnnotations(): void {
+  function hideAnnotations(restoreOpenerFocus: boolean): void {
     annotationsVisible = false;
     if (!hasSelectionDraft()) {
       selectedText = null;
@@ -605,17 +620,26 @@
     visiblePassages = [];
     selectedPassageIndex = 0;
     annotationMessage = '';
+    annotationError = '';
     annotationLimitMessage = '';
     exportFallback = '';
     exportMessage = '';
     const opener = annotationsOpener;
     annotationsOpener = null;
-    void tick().then(() => {
-      if (opener?.isConnected && opener !== document.body) restoreFocus(opener);
-      else
-        readerToolbar?.querySelector<HTMLElement>('[aria-controls="reader-annotations"]')?.focus();
-    });
+    if (restoreOpenerFocus) {
+      void tick().then(() => {
+        if (opener?.isConnected && opener !== document.body) restoreFocus(opener);
+        else
+          readerToolbar
+            ?.querySelector<HTMLElement>('[aria-controls="reader-annotations"]')
+            ?.focus();
+      });
+    }
     resumeChromeHide();
+  }
+
+  function closeAnnotations(): void {
+    hideAnnotations(true);
   }
 
   function openSearch(): void {
@@ -634,15 +658,21 @@
     focusModal(() => searchPanel);
   }
 
-  function closeSearch(): void {
+  function hideSearch(restoreOpenerFocus: boolean): void {
     searchVisible = false;
     searchController?.abort();
     searchController = null;
     searching = false;
     const opener = searchOpener;
     searchOpener = null;
-    restoreModalFocus(opener);
+    if (restoreOpenerFocus) {
+      restoreModalFocus(opener);
+    }
     resumeChromeHide();
+  }
+
+  function closeSearch(): void {
+    hideSearch(true);
   }
 
   function closeOpenSubpanels(): void {
@@ -671,6 +701,7 @@
     selectedPassageIndex = 0;
     annotationMessage = '';
     annotationLimitMessage = '';
+    annotationError = '';
     exportFallback = '';
     exportMessage = '';
     searchController?.abort();
@@ -980,6 +1011,7 @@
       return null;
     }
     annotations = next;
+    annotationError = '';
     annotationLimitMessage = '';
     if (hadNote && annotationDrafts.has(saved.id)) {
       annotationDrafts.set(saved.id, saved.note);
@@ -1022,7 +1054,9 @@
     annotations = updateAnnotation(annotations, annotation.id, draft);
     annotationDrafts.delete(annotation.id);
     editingAnnotationId = null;
+    annotationError = '';
     annotationLimitMessage = '';
+    session?.updateHighlights(annotations);
     queuePreference(`readerAnnotations:${bookId}`, JSON.stringify(annotations));
     focusReaderTarget(annotationsPanel, 'annotation-edit', annotation.id);
   }
@@ -1046,6 +1080,7 @@
     annotations = removeAnnotation(annotations, annotation.id);
     annotationDrafts.delete(annotation.id);
     if (editingAnnotationId === annotation.id) editingAnnotationId = null;
+    annotationError = '';
     if (annotations.length < MAX_ANNOTATIONS) annotationLimitMessage = '';
     session?.updateHighlights(annotations);
     queuePreference(`readerAnnotations:${bookId}`, JSON.stringify(annotations));
@@ -1143,12 +1178,37 @@
 
   async function openSearchResult(result: ReaderSearchResult): Promise<void> {
     if (!session) return;
+    searchError = '';
     try {
-      await session.displayCfi(result.cfi);
-      closeSearch();
+      const jumped = await session.displayCfi(result.cfi);
+      if (!jumped) {
+        searchError = t('reader.search.resultUnavailable');
+        return;
+      }
+      hideSearch(false);
       showControls();
+      await tick();
+      session?.focusJumpTarget?.();
     } catch {
       searchError = t('reader.search.resultUnavailable');
+    }
+  }
+
+  async function openAnnotationLocation(annotation: StoredAnnotation): Promise<void> {
+    if (!session) return;
+    annotationError = '';
+    try {
+      const jumped = await session.displayCfi(annotation.cfi);
+      if (!jumped) {
+        annotationError = t('reader.error.savedLocationUnavailable');
+        return;
+      }
+      hideAnnotations(false);
+      showControls();
+      await tick();
+      session?.focusJumpTarget?.();
+    } catch {
+      annotationError = t('reader.error.savedLocationUnavailable');
     }
   }
 
@@ -2414,6 +2474,9 @@
               <textarea class="textarea min-h-24" readonly value={exportFallback}></textarea>
             </label>
           {/if}
+          {#if annotationError}
+            <p class="mt-2 text-sm text-error-700-300" role="alert">{annotationError}</p>
+          {/if}
           {#if annotations.length === 0}
             <p class="mt-2 text-sm text-surface-700-300">{t('reader.annotations.empty')}</p>
           {:else}
@@ -2423,10 +2486,7 @@
                   <button
                     class="w-full text-left text-sm italic"
                     type="button"
-                    onclick={() => {
-                      void session?.displayCfi(annotation.cfi);
-                      closeAnnotations();
-                    }}
+                    onclick={() => void openAnnotationLocation(annotation)}
                   >
                     “{annotation.excerpt}”
                   </button>

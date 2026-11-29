@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add semantic EPUB marks, full-chapter search, and jump targets
 - chore(release): v0.4.0
 
 ## 0.4.0

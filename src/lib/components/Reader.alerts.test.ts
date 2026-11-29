@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => {
     onZoneTap: (zone: 'previous' | 'center' | 'next') => void;
     onSelection: (selection: ReaderSelection | null) => void;
     onKeydown: (event: KeyboardEvent) => void;
+    onOpenAnnotation?: (annotationId: string) => void;
   };
 
   let latestHandlers: OpenHandlers | null = null;
@@ -29,6 +30,13 @@ const mocks = vi.hoisted(() => {
   const previousImpl = vi.fn<() => Promise<void>>(() => Promise.resolve());
   const displayImpl = vi.fn<(target?: string) => Promise<void>>(() => Promise.resolve());
   const displayCfiImpl = vi.fn<(cfi: string) => Promise<boolean>>(() => Promise.resolve(true));
+  const focusJumpTargetImpl = vi.fn<() => boolean>(() => true);
+  const updateHighlightsImpl = vi.fn<(annotations: unknown) => void>();
+  const searchImpl = vi.fn(() =>
+    Promise.resolve(
+      [] as Array<{ cfi: string; excerpt: string; href: string; spineIndex: number }>,
+    ),
+  );
   const displayServerLocationImpl = vi.fn<(xpath: string) => Promise<boolean>>(() =>
     Promise.resolve(true),
   );
@@ -54,8 +62,15 @@ const mocks = vi.hoisted(() => {
         onZoneTap: OpenHandlers['onZoneTap'],
         onSelection: OpenHandlers['onSelection'],
         onKeydown: OpenHandlers['onKeydown'],
+        onOpenAnnotation?: OpenHandlers['onOpenAnnotation'],
       ) => {
-        latestHandlers = { onRelocated, onZoneTap, onSelection, onKeydown };
+        latestHandlers = {
+          onRelocated,
+          onZoneTap,
+          onSelection,
+          onKeydown,
+          ...(onOpenAnnotation ? { onOpenAnnotation } : {}),
+        };
         await openImpl();
       },
     );
@@ -64,16 +79,17 @@ const mocks = vi.hoisted(() => {
     previous = () => previousImpl();
     display = (target?: string) => displayImpl(target);
     displayCfi = (cfi: string) => displayCfiImpl(cfi);
+    focusJumpTarget = () => focusJumpTargetImpl();
     displayServerLocation = (xpath: string) => displayServerLocationImpl(xpath);
     displayServerPercentage = (pct: number) => displayServerPercentageImpl(pct);
     applyAppearance = vi.fn();
-    updateHighlights = vi.fn();
+    updateHighlights = (annotations: unknown) => updateHighlightsImpl(annotations);
     clearTextSelection = vi.fn();
     getVisiblePassages = vi.fn<() => ReaderSelection[]>(() => []);
     tableOfContents = vi.fn<() => TocItem[]>(() => [
       { label: 'Chapter 1', href: 'ch1.xhtml', children: [] },
     ]);
-    search = vi.fn(() => Promise.resolve([]));
+    search = () => searchImpl();
   }
 
   return {
@@ -83,6 +99,9 @@ const mocks = vi.hoisted(() => {
     previousImpl,
     displayImpl,
     displayCfiImpl,
+    focusJumpTargetImpl,
+    updateHighlightsImpl,
+    searchImpl,
     displayServerLocationImpl,
     displayServerPercentageImpl,
     getPreferencesMock,
@@ -164,6 +183,9 @@ describe('Reader alert modals and focus containment', () => {
     mocks.previousImpl.mockReset().mockResolvedValue(undefined);
     mocks.displayImpl.mockReset().mockResolvedValue(undefined);
     mocks.displayCfiImpl.mockReset().mockResolvedValue(true);
+    mocks.focusJumpTargetImpl.mockReset().mockReturnValue(true);
+    mocks.updateHighlightsImpl.mockReset();
+    mocks.searchImpl.mockReset().mockResolvedValue([]);
     mocks.displayServerLocationImpl.mockReset().mockResolvedValue(true);
     mocks.displayServerPercentageImpl.mockReset().mockResolvedValue(undefined);
     mocks.getPreferencesMock.mockReset().mockResolvedValue(new Map());
@@ -653,5 +675,162 @@ describe('Reader alert modals and focus containment', () => {
     expect(target.querySelector('[role="alertdialog"]')).toBeNull();
     expect(target.querySelector('.reader-overlay')).toBeNull();
     expect(document.activeElement).toBe(target.querySelector('.reader-top-reveal'));
+  });
+
+  it('syncs edited notes to session.updateHighlights, opens annotations on inline note activation, focuses jump targets without restoring toolbar focus, and alerts on stale CFIs', async () => {
+    const savedAnnotations = JSON.stringify([
+      {
+        id: 'ann-1',
+        cfi: 'epubcfi(/6/2!/4/2,/1:0,/1:14)',
+        excerpt: 'Silver compass',
+        note: 'Original note',
+        createdAt: '2026-11-28T00:00:00.000Z',
+      },
+    ]);
+    mocks.getPreferencesMock.mockResolvedValue(
+      new Map([['readerAnnotations:book-jumps', savedAnnotations]]),
+    );
+    mocks.searchImpl.mockResolvedValue([
+      {
+        cfi: 'epubcfi(/6/2!/4/12,/1:0,/1:14)',
+        excerpt: 'Trailing silver compass match',
+        href: 'ch1.xhtml',
+        spineIndex: 0,
+      },
+    ]);
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-jumps',
+        title: 'Jump Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    // Activate inline note trigger from ReaderSession -> opens #reader-annotations and focuses annotation-edit button
+    mocks.getHandlers()?.onOpenAnnotation?.('ann-1');
+    await settle();
+
+    const annotationsDialog = target.querySelector<HTMLElement>('#reader-annotations');
+    expect(annotationsDialog).not.toBeNull();
+    const editNoteBtn = annotationsDialog!.querySelector<HTMLButtonElement>(
+      '[data-reader-focus="annotation-edit"][data-reader-focus-id="ann-1"]',
+    );
+    expect(editNoteBtn).not.toBeNull();
+    expect(document.activeElement).toBe(editNoteBtn);
+
+    // Editing the note calls session.updateHighlights with the updated StoredAnnotation array
+    editNoteBtn!.click();
+    await settle();
+    const editor = annotationsDialog!.querySelector<HTMLTextAreaElement>(
+      '[data-reader-focus="annotation-editor"][data-reader-focus-id="ann-1"]',
+    );
+    expect(editor).not.toBeNull();
+    editor!.value = 'Edited note text';
+    editor!.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+
+    mocks.updateHighlightsImpl.mockClear();
+    editor!
+      .closest('form')!
+      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+    await settle();
+
+    expect(mocks.updateHighlightsImpl).toHaveBeenCalledWith([
+      expect.objectContaining({
+        id: 'ann-1',
+        cfi: 'epubcfi(/6/2!/4/2,/1:0,/1:14)',
+        note: 'Edited note text',
+      }),
+    ]);
+
+    // Stale highlight CFI (displayCfi -> false) keeps #reader-annotations open and renders role="alert"
+    const highlightJumpBtn = Array.from(
+      annotationsDialog!.querySelectorAll<HTMLButtonElement>('article > button'),
+    )[0]!;
+    mocks.displayCfiImpl.mockResolvedValueOnce(false);
+    highlightJumpBtn.click();
+    await settle();
+
+    expect(target.querySelector('#reader-annotations')).not.toBeNull();
+    const annotationAlert = target.querySelector<HTMLElement>('#reader-annotations [role="alert"]');
+    expect(annotationAlert?.textContent).toContain(
+      'This saved location is no longer available in the current EPUB.',
+    );
+    expect(mocks.focusJumpTargetImpl).not.toHaveBeenCalled();
+
+    // Close via Escape restores opener; reopen from toolbar button so annotationsOpener is the toolbar button
+    target.querySelector<HTMLButtonElement>('[aria-label="Close highlights and notes"]')!.click();
+    await settle();
+    const notesToolbarBtn = target.querySelector<HTMLButtonElement>(
+      '[aria-controls="reader-annotations"]',
+    )!;
+    notesToolbarBtn.focus();
+    notesToolbarBtn.click();
+    await settle();
+
+    // Valid highlight jump closes #reader-annotations, skips toolbar restoreFocus, unmarks inert, and focuses jump target
+    const validHighlightJumpBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('#reader-annotations article > button'),
+    )[0]!;
+    mocks.displayCfiImpl.mockResolvedValueOnce(true);
+    validHighlightJumpBtn.click();
+    await settle();
+
+    expect(target.querySelector('#reader-annotations')).toBeNull();
+    expect(isMarkedInert(target.querySelector('.reader-viewport'))).toBe(false);
+    expect(document.activeElement).not.toBe(notesToolbarBtn);
+    expect(mocks.focusJumpTargetImpl).toHaveBeenCalledOnce();
+
+    // Open Search from toolbar button, run search, test stale search CFI alert then valid jump focus
+    const searchToolbarBtn = target.querySelector<HTMLButtonElement>(
+      '[aria-controls="reader-search"]',
+    )!;
+    searchToolbarBtn.focus();
+    searchToolbarBtn.click();
+    await settle();
+
+    const searchInput = target.querySelector<HTMLInputElement>(
+      '#reader-search input[type="search"]',
+    )!;
+    searchInput.value = 'silver compass';
+    searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+    searchInput
+      .closest('form')!
+      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+    await settle();
+
+    const resultBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('#reader-search button'),
+    ).find((btn) => btn.textContent?.includes('Trailing silver compass match'))!;
+    expect(resultBtn).toBeDefined();
+
+    // Stale search CFI keeps #reader-search open and shows role="alert"
+    mocks.focusJumpTargetImpl.mockClear();
+    mocks.displayCfiImpl.mockResolvedValueOnce(false);
+    resultBtn.click();
+    await settle();
+
+    expect(target.querySelector('#reader-search')).not.toBeNull();
+    const searchAlert = target.querySelector<HTMLElement>('#reader-search [role="alert"]');
+    expect(searchAlert?.textContent).toContain(
+      'This search result is no longer available in the current EPUB.',
+    );
+    expect(mocks.focusJumpTargetImpl).not.toHaveBeenCalled();
+
+    // Valid search jump closes #reader-search, skips toolbar restoreFocus, and calls focusJumpTarget
+    mocks.displayCfiImpl.mockResolvedValueOnce(true);
+    resultBtn.click();
+    await settle();
+
+    expect(target.querySelector('#reader-search')).toBeNull();
+    expect(isMarkedInert(target.querySelector('.reader-viewport'))).toBe(false);
+    expect(document.activeElement).not.toBe(searchToolbarBtn);
+    expect(mocks.focusJumpTargetImpl).toHaveBeenCalledOnce();
   });
 });

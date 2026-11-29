@@ -524,4 +524,142 @@ describe('ReaderSession publisher formatting cascade', () => {
       frame.remove();
     }
   });
+
+  it('preserves canonical CFIs, Kavita XPaths, and non-color note styles when semantic marks are injected', async () => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const originalThemes = mockRendition.themes;
+    try {
+      const chapterDoc = frame.contentDocument!;
+      chapterDoc.open();
+      chapterDoc.write(`<!doctype html><html><head></head><body>
+        <section id="sec">
+          <p id="p1">Opening paragraph with a notable phrase.</p>
+          <p id="p2">Second paragraph after highlighted note.</p>
+        </section>
+      </body></html>`);
+      chapterDoc.close();
+
+      const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(0);
+      let contents: Contents;
+      try {
+        contents = new Contents(chapterDoc, chapterDoc.body, '/6/2[section-1]', 0);
+      } finally {
+        rafSpy.mockRestore();
+      }
+      Object.defineProperty(contents, 'window', {
+        value: frame.contentWindow!,
+        configurable: true,
+      });
+      testState.activeSectionIndex = 0;
+      testState.sections = [{ href: 'chapter-one.xhtml', index: 0, contents }];
+
+      const realThemes = new Rendition(new Book(), {})
+        .themes as unknown as typeof mockRendition.themes & {
+        rendition: unknown;
+      };
+      realThemes.rendition = mockRendition;
+      mockRendition.themes = realThemes;
+
+      // Compute clean canonical CFI for "notable phrase" in #p1 and start of #p2 before any marks exist
+      const p1Text = chapterDoc.getElementById('p1')!.firstChild as Text;
+      const highlightRange = chapterDoc.createRange();
+      highlightRange.setStart(p1Text, 25);
+      highlightRange.setEnd(p1Text, 39);
+      const cleanHighlightCfi = contents.cfiFromRange(highlightRange, 'turnleaf-dom-mark');
+
+      const p2Text = chapterDoc.getElementById('p2')!.firstChild as Text;
+      const p2StartRange = chapterDoc.createRange();
+      p2StartRange.setStart(p2Text, 0);
+      p2StartRange.collapse(true);
+      const cleanP2Cfi = contents.cfiFromRange(p2StartRange, 'turnleaf-dom-mark');
+
+      const onLocation = vi.fn();
+      const session = new ReaderSession('book.epub');
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        onLocation,
+        vi.fn(),
+      );
+      const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+      await prepareContents(contents);
+
+      // Inject note highlight + standalone sibling mark to verify XPath and CFI normalization skip .turnleaf-dom-mark
+      session.updateHighlights([
+        {
+          id: 'note-1',
+          cfi: cleanHighlightCfi,
+          excerpt: 'notable phrase',
+          note: 'Important motif',
+          createdAt: '2026-11-28T00:00:00.000Z',
+        },
+      ]);
+      const standaloneSiblingMark = chapterDoc.createElement('mark');
+      standaloneSiblingMark.className = 'turnleaf-dom-mark';
+      chapterDoc
+        .getElementById('sec')!
+        .insertBefore(standaloneSiblingMark, chapterDoc.getElementById('p1'));
+
+      expect(resolveContentXPath(chapterDoc, '/html/body/section[1]/p[1]')?.id).toBe('p1');
+      expect(resolveContentXPath(chapterDoc, '/html/body/section[1]/p[2]')?.id).toBe('p2');
+
+      // Raw non-canonical CFI pointing inside the injected <mark> child of #p1 is normalized on relocated
+      const markElement = chapterDoc.querySelector('mark.turnleaf-dom-mark[data-has-note="true"]')!;
+      const rawMarkRange = chapterDoc.createRange();
+      rawMarkRange.setStart(markElement.firstChild!, 0);
+      rawMarkRange.collapse(true);
+      const rawUnfilteredCfi = contents.cfiFromRange(rawMarkRange);
+      const expectedCleanMarkStartRange = chapterDoc.createRange();
+      expectedCleanMarkStartRange.setStart(markElement.firstChild!, 0);
+      expectedCleanMarkStartRange.collapse(true);
+      const expectedCanonicalStartCfi = contents.cfiFromRange(
+        expectedCleanMarkStartRange,
+        'turnleaf-dom-mark',
+      );
+      expect(rawUnfilteredCfi).not.toBe(expectedCanonicalStartCfi);
+
+      const relocated = mockRendition.on.mock.calls.find(([name]) => name === 'relocated')?.[1];
+      relocated({
+        start: {
+          cfi: rawUnfilteredCfi,
+          href: 'chapter-one.xhtml',
+          index: 0,
+          percentage: 0.1,
+          displayed: { page: 1, total: 2 },
+        },
+      });
+
+      expect(onLocation).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          cfi: expectedCanonicalStartCfi,
+          xpath: '//body/DocFragment[1]/body/section[1]/p[1]',
+        }),
+        'restore',
+      );
+
+      // Computed style on note highlight includes dashed non-color underline cue
+      const markStyle = frame.contentWindow!.getComputedStyle(markElement);
+      expect(markStyle.textDecorationLine).toContain('underline');
+      expect(markStyle.textDecorationStyle).toBe('dashed');
+
+      // Jumping to cleanP2Cfi focuses [data-turnleaf-target] with visible outline style
+      await expect(session.displayCfi(cleanP2Cfi)).resolves.toBe(true);
+      const targetMark = chapterDoc.querySelector<HTMLElement>('[data-turnleaf-target]');
+      expect(targetMark).not.toBeNull();
+      expect(chapterDoc.activeElement).toBe(targetMark);
+      expect(frame.contentWindow!.getComputedStyle(targetMark!).outlineStyle).toBe('solid');
+
+      session.destroy();
+      contents.destroy();
+    } finally {
+      mockRendition.themes = originalThemes;
+      mockRendition.location = undefined;
+      testState.sections = [];
+      frame.remove();
+    }
+  });
 });
