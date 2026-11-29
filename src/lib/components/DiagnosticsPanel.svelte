@@ -141,7 +141,7 @@
 </script>
 
 {#if compact}
-  <div class="rounded-xl border border-surface-500/25 p-3 text-left">
+  <div class="min-w-0 rounded-xl border border-surface-500/25 p-3 text-left">
     <div class="flex flex-wrap items-baseline justify-between gap-2">
       <p class="text-xs font-medium uppercase tracking-wider text-surface-800-200">
         {t('diagnostics.compactTitle', { count: diagnosticCount })}
@@ -152,14 +152,14 @@
     </div>
     <div class="mt-2 flex flex-wrap gap-2">
       <button
-        class="btn btn-sm preset-tonal-surface h-auto min-h-11 whitespace-normal py-2 text-center !text-sm"
+        class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
         type="button"
         onclick={() => void copyDiagnostics()}
       >
         {t('diagnostics.copy')}
       </button>
       <button
-        class="btn btn-sm preset-tonal-surface h-auto min-h-11 whitespace-normal py-2 text-center !text-sm"
+        class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
         type="button"
         disabled={exporting}
         onclick={() => void downloadDiagnostics()}
@@ -167,14 +167,14 @@
         {t('diagnostics.download')}
       </button>
       <button
-        class="btn btn-sm preset-tonal-surface h-auto min-h-11 whitespace-normal py-2 text-center !text-sm"
+        class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
         type="button"
         onclick={showDiagnostics}
       >
         {diagnosticsVisible ? t('diagnostics.hide') : t('diagnostics.view')}
       </button>
       <button
-        class="btn btn-sm preset-tonal-surface h-auto min-h-11 whitespace-normal py-2 text-center !text-sm"
+        class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
         type="button"
         onclick={() => void clearDiagnosticLog()}
       >
@@ -195,7 +195,7 @@
           aria-label={t('diagnostics.logAriaLabel')}
           onclick={selectDiagnostics}></textarea>
         <button
-          class="btn btn-sm preset-tonal-surface h-auto min-h-11 justify-self-start whitespace-normal py-2 !text-sm"
+          class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface justify-self-start !text-sm"
           type="button"
           onclick={selectDiagnostics}
         >
@@ -204,7 +204,9 @@
       </div>
     {/if}
     {#if diagnosticsMessage}
-      <p class="mt-2 text-xs text-surface-800-200" role="status">{diagnosticsMessage}</p>
+      <p class="mt-2 break-words text-xs text-surface-800-200" role="status">
+        {diagnosticsMessage}
+      </p>
     {/if}
   </div>
 {:else}
@@ -217,14 +219,14 @@
     </p>
     <div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
       <button
-        class="btn preset-tonal-surface h-auto min-h-11 whitespace-normal py-2 text-center"
+        class="btn btn-multiline min-h-11 preset-tonal-surface"
         type="button"
         onclick={() => void copyDiagnostics()}
       >
         {t('diagnostics.copy')}
       </button>
       <button
-        class="btn preset-tonal-surface h-auto min-h-11 whitespace-normal py-2 text-center"
+        class="btn btn-multiline min-h-11 preset-tonal-surface"
         type="button"
         disabled={exporting}
         onclick={() => void downloadDiagnostics()}
@@ -233,7 +235,7 @@
       </button>
     </div>
     <button
-      class="btn preset-tonal-surface mt-2 h-auto min-h-11 w-full whitespace-normal py-2 text-center"
+      class="btn btn-multiline min-h-11 preset-tonal-surface mt-2 w-full"
       type="button"
       onclick={showDiagnostics}
     >
@@ -253,7 +255,7 @@
           aria-label={t('diagnostics.logAriaLabel')}
           onclick={selectDiagnostics}></textarea>
         <button
-          class="btn preset-tonal-surface h-auto min-h-11 whitespace-normal py-2 text-center"
+          class="btn btn-multiline min-h-11 preset-tonal-surface"
           type="button"
           onclick={selectDiagnostics}
         >
@@ -262,14 +264,16 @@
       </div>
     {/if}
     <button
-      class="btn preset-tonal-surface mt-2 h-auto min-h-11 w-full whitespace-normal py-2 text-center"
+      class="btn btn-multiline min-h-11 preset-tonal-surface mt-2 w-full"
       type="button"
       onclick={() => void clearDiagnosticLog()}
     >
       {t('diagnostics.clear')}
     </button>
     {#if diagnosticsMessage}
-      <p class="mt-2 text-sm text-surface-700-300" role="status">{diagnosticsMessage}</p>
+      <p class="mt-2 break-words text-sm text-surface-700-300" role="status">
+        {diagnosticsMessage}
+      </p>
     {/if}
   </section>
 {/if}

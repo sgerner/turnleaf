@@ -719,7 +719,8 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
       resolve(process.cwd(), 'src/lib/components/Reader.svelte'),
       'utf8',
     );
-    expect(readerSource).toContain('@media (max-width: 64rem)');
+    expect(readerSource).toContain('@container (min-width: 64rem)');
+    expect(readerSource).not.toContain('@container (min-width: 44rem)');
     expect(readerSource).not.toContain('@media (max-width: 40rem)');
 
     setLocalePreference('de');

@@ -267,9 +267,9 @@
 </script>
 
 <main
-  class="mx-auto flex min-h-full max-w-5xl flex-col px-6 pb-10 pt-[max(3rem,env(safe-area-inset-top))] sm:px-8 lg:grid lg:min-h-full lg:grid-cols-2 lg:items-center lg:gap-16 lg:py-16 xl:gap-24"
+  class="mx-auto flex min-h-full max-w-5xl flex-col px-4 pb-10 pt-[max(3rem,env(safe-area-inset-top))] sm:px-8 lg:grid lg:min-h-full lg:grid-cols-2 lg:items-center lg:gap-16 lg:py-16 xl:gap-24"
 >
-  <header class="flex flex-col lg:pr-4" in:fly={{ y: 12, duration: 280 }}>
+  <header class="flex min-w-0 flex-col lg:pr-4" in:fly={{ y: 12, duration: 280 }}>
     <div class="flex flex-wrap items-start justify-between gap-4">
       <TurnleafLogo size={80} />
       <label class="label max-w-full sm:w-52" for="onboarding-language">
@@ -290,7 +290,7 @@
       </label>
     </div>
     <h1
-      class="mt-6 font-serif text-4xl leading-[1.05] tracking-tight text-surface-950-50 sm:text-5xl lg:mt-10 lg:text-6xl"
+      class="mt-6 break-words font-serif text-[clamp(1.75rem,8vw,2.25rem)] leading-[1.08] tracking-tight text-surface-950-50 sm:text-5xl lg:mt-10 lg:text-6xl"
     >
       {#if savedServer}
         {t('onboarding.titleReconnect')}
@@ -303,7 +303,9 @@
         {#if changeServerAddress}
           {t('onboarding.subtitleReconnectNewAddress')}
         {:else}
-          {t('onboarding.subtitleReconnectSaved', { baseUrl: savedServer.baseUrl })}
+          <span class="break-url">
+            {t('onboarding.subtitleReconnectSaved', { baseUrl: savedServer.baseUrl })}
+          </span>
         {/if}
       {:else}
         {t('onboarding.subtitleWelcome')}
@@ -311,9 +313,12 @@
     </p>
   </header>
 
-  <div class="mt-10 flex flex-col gap-5 lg:mt-0" in:fly={{ y: 12, duration: 280, delay: 80 }}>
+  <div
+    class="mt-10 flex min-w-0 flex-col gap-5 lg:mt-0"
+    in:fly={{ y: 12, duration: 280, delay: 80 }}
+  >
     <form
-      class="card preset-filled-surface-50-950 space-y-5 p-6 shadow-2xl sm:p-8"
+      class="card preset-filled-surface-50-950 space-y-5 p-4 shadow-2xl sm:p-8"
       onsubmit={connect}
     >
       {#if !savedServer || changeServerAddress}
@@ -346,15 +351,15 @@
           </label>
         {/if}
       {:else}
-        <div class="label">
+        <div class="label min-w-0">
           <span class="label-text">{t('onboarding.serverAddressLabel')}</span>
-          <span class="text-sm text-surface-700-300">{savedServer.baseUrl}</span>
+          <span class="break-url text-sm text-surface-700-300">{savedServer.baseUrl}</span>
         </div>
       {/if}
 
       {#if savedServer && !editAddress}
         <button
-          class="btn btn-sm preset-tonal-surface h-auto min-h-11 self-start whitespace-normal py-2 text-left"
+          class="btn btn-sm btn-multiline preset-tonal-surface min-h-11 self-start text-left"
           type="button"
           disabled={busy}
           onclick={() => {
@@ -378,7 +383,7 @@
 
       <div class="label">
         <label class="label-text" for="kavita-auth-key">{t('onboarding.authKeyLabel')}</label>
-        <div class="flex gap-2">
+        <div class="responsive-input-row">
           <input
             id="kavita-auth-key"
             class="input min-w-0 flex-1"
@@ -391,7 +396,7 @@
             required
           />
           <button
-            class="btn preset-tonal-surface h-auto min-h-11 shrink-0 whitespace-normal py-2"
+            class="btn btn-multiline min-h-11 preset-tonal-surface"
             type="button"
             onclick={() => (showKey = !showKey)}
           >
@@ -423,6 +428,7 @@
       <div
         id="connection-error"
         role="alert"
+        class="break-words"
         class:card={error}
         class:p-4={error}
         class:preset-tonal-error={error}
@@ -435,7 +441,7 @@
       {/if}
 
       <button
-        class="btn btn-lg preset-filled-primary-700-300 h-auto min-h-12 w-full whitespace-normal py-2.5 text-center"
+        class="btn btn-lg btn-multiline min-h-12 preset-filled-primary-700-300 w-full"
         type="submit"
         disabled={busy}
       >
@@ -458,7 +464,7 @@
       </button>
       {#if onCancel}
         <button
-          class="btn preset-tonal-surface h-auto min-h-11 w-full whitespace-normal py-2 text-center"
+          class="btn btn-multiline min-h-11 preset-tonal-surface w-full"
           type="button"
           onclick={onCancel}
           disabled={busy}
