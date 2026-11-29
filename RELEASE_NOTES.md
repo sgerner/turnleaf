@@ -3,6 +3,7 @@
 ## Unreleased
 
 - perf: cache reader link bounds, scope passages, and free views
+- refactor: consolidate reader preference and bookmark helpers
 - chore(release): v0.4.0
 
 ## 0.4.0
