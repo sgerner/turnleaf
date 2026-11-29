@@ -82,14 +82,29 @@ export function directorySegments(filePath: string): string[] {
   return parts;
 }
 
-export function canonicalSectionHref(href: string): string {
-  const path = stripHrefFragment(href);
-  if (!path) return '';
-  return safeDecodeEpubPath(normalizeEpubPath(path));
+function canonicalizeEpubPath(path: string): string {
+  return path ? safeDecodeEpubPath(normalizeEpubPath(path)) : '';
 }
 
-function registerSpineLookupKey(lookup: Map<string, string>, key: string, target: string): void {
-  if (key && !lookup.has(key)) lookup.set(key, target);
+export function canonicalSectionHref(href: string): string {
+  return canonicalizeEpubPath(stripHrefFragment(href));
+}
+
+function* spineLookupKeys(rawPath: string): Generator<string> {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return;
+  yield trimmed;
+  const normalized = normalizeEpubPath(trimmed);
+  if (!normalized) return;
+  yield normalized;
+  const decoded = safeDecodeEpubPath(normalized);
+  if (decoded) yield decoded;
+  try {
+    const encoded = encodeURI(decoded);
+    if (encoded) yield encoded;
+  } catch {
+    // Malformed surrogate sequences keep their raw and normalized keys.
+  }
 }
 
 export function createSpineHrefLookup(spineHrefs: Iterable<string>): Map<string, string> {
@@ -97,15 +112,8 @@ export function createSpineHrefLookup(spineHrefs: Iterable<string>): Map<string,
   for (const rawHref of spineHrefs) {
     const href = rawHref.trim();
     if (!href) continue;
-    registerSpineLookupKey(lookup, href, href);
-    const normalized = normalizeEpubPath(href);
-    registerSpineLookupKey(lookup, normalized, href);
-    const decoded = safeDecodeEpubPath(normalized || href);
-    registerSpineLookupKey(lookup, decoded, href);
-    try {
-      registerSpineLookupKey(lookup, encodeURI(decoded), href);
-    } catch {
-      // Malformed surrogate sequences keep their raw and normalized keys.
+    for (const key of spineLookupKeys(href)) {
+      if (!lookup.has(key)) lookup.set(key, href);
     }
   }
   return lookup;
@@ -115,76 +123,34 @@ export function matchSpineHref(
   candidatePath: string,
   spineLookup: ReadonlyMap<string, string>,
 ): string | null {
-  const trimmed = candidatePath.trim();
-  if (!trimmed) return null;
-  const direct = spineLookup.get(trimmed);
-  if (direct !== undefined) return direct;
-  const normalized = normalizeEpubPath(trimmed);
-  if (normalized) {
-    const byNormalized = spineLookup.get(normalized);
-    if (byNormalized !== undefined) return byNormalized;
-    const decoded = safeDecodeEpubPath(normalized);
-    const byDecoded = spineLookup.get(decoded);
-    if (byDecoded !== undefined) return byDecoded;
-    try {
-      const byEncoded = spineLookup.get(encodeURI(decoded));
-      if (byEncoded !== undefined) return byEncoded;
-    } catch {
-      // Ignore malformed URI sequences.
-    }
+  for (const key of spineLookupKeys(candidatePath)) {
+    const matched = spineLookup.get(key);
+    if (matched !== undefined) return matched;
   }
   return null;
 }
 
-export function resolveTocHref(
+interface ResolveHrefOptions {
+  blankFallback: string;
+  currentHref?: string | null | undefined;
+  preferDirectMatch: boolean;
+  fallbackToNavBase: boolean;
+}
+
+function resolveHref(
   rawHref: string,
   navBasePath: string,
   spineLookup: ReadonlyMap<string, string>,
+  options: ResolveHrefOptions,
 ): string {
   const trimmed = rawHref.trim();
-  if (!trimmed) return '';
+  if (!trimmed) return options.blankFallback;
   if (trimmed.startsWith('epubcfi(') || SCHEME_PATTERN.test(trimmed)) return trimmed;
 
   const { path, fragment } = splitEpubHref(trimmed);
   if (!path) {
-    if (navBasePath) {
-      const navSpineHref = matchSpineHref(navBasePath, spineLookup);
-      if (navSpineHref !== null) return `${navSpineHref}${fragment}`;
-    }
-    return fragment;
-  }
-
-  const baseDir = navBasePath ? directorySegments(navBasePath) : [];
-  if (baseDir.length > 0) {
-    const resolvedFromNav = normalizeEpubPath(path, baseDir);
-    const matchedFromNav = matchSpineHref(resolvedFromNav, spineLookup);
-    if (matchedFromNav !== null) return `${matchedFromNav}${fragment}`;
-  }
-
-  const normalizedRaw = normalizeEpubPath(path);
-  const matchedRaw = matchSpineHref(normalizedRaw || path, spineLookup);
-  if (matchedRaw !== null) return `${matchedRaw}${fragment}`;
-
-  if (baseDir.length > 0) {
-    return `${normalizeEpubPath(path, baseDir)}${fragment}`;
-  }
-  return `${normalizedRaw || path}${fragment}`;
-}
-
-export function resolveDisplayHref(
-  targetHref: string,
-  navBasePath: string,
-  spineLookup: ReadonlyMap<string, string>,
-  currentHref?: string | null,
-): string {
-  const trimmed = targetHref.trim();
-  if (!trimmed) return targetHref;
-  if (trimmed.startsWith('epubcfi(') || SCHEME_PATTERN.test(trimmed)) return trimmed;
-
-  const { path, fragment } = splitEpubHref(trimmed);
-  if (!path) {
-    if (currentHref) {
-      const currentSection = stripHrefFragment(currentHref);
+    if (options.currentHref) {
+      const currentSection = stripHrefFragment(options.currentHref);
       if (currentSection) {
         const matchedCurrent = matchSpineHref(currentSection, spineLookup) ?? currentSection;
         return `${matchedCurrent}${fragment}`;
@@ -194,30 +160,78 @@ export function resolveDisplayHref(
       const navSpineHref = matchSpineHref(navBasePath, spineLookup);
       if (navSpineHref !== null) return `${navSpineHref}${fragment}`;
     }
-    return trimmed;
+    return fragment;
   }
 
-  const matchedDirect = matchSpineHref(path, spineLookup);
-  if (matchedDirect !== null) return `${matchedDirect}${fragment}`;
-
-  if (navBasePath) {
-    const baseDir = directorySegments(navBasePath);
-    if (baseDir.length > 0) {
-      const resolvedFromNav = normalizeEpubPath(path, baseDir);
-      const matchedFromNav = matchSpineHref(resolvedFromNav, spineLookup);
-      if (matchedFromNav !== null) return `${matchedFromNav}${fragment}`;
-    }
+  if (options.preferDirectMatch) {
+    const matchedDirect = matchSpineHref(path, spineLookup);
+    if (matchedDirect !== null) return `${matchedDirect}${fragment}`;
   }
 
-  const normalized = normalizeEpubPath(path);
-  return `${normalized || path}${fragment}`;
+  const baseDir = navBasePath ? directorySegments(navBasePath) : [];
+  const resolvedFromNav = baseDir.length > 0 ? normalizeEpubPath(path, baseDir) : null;
+  if (resolvedFromNav !== null) {
+    const matchedFromNav = matchSpineHref(resolvedFromNav, spineLookup);
+    if (matchedFromNav !== null) return `${matchedFromNav}${fragment}`;
+  }
+
+  const normalizedRaw = normalizeEpubPath(path);
+  if (!options.preferDirectMatch) {
+    const matchedRaw = matchSpineHref(normalizedRaw || path, spineLookup);
+    if (matchedRaw !== null) return `${matchedRaw}${fragment}`;
+  }
+
+  if (options.fallbackToNavBase && resolvedFromNav !== null) {
+    return `${resolvedFromNav}${fragment}`;
+  }
+  return `${normalizedRaw || path}${fragment}`;
 }
 
-function canonicalLookupKey(href: string): string {
+export function resolveTocHref(
+  rawHref: string,
+  navBasePath: string,
+  spineLookup: ReadonlyMap<string, string>,
+): string {
+  return resolveHref(rawHref, navBasePath, spineLookup, {
+    blankFallback: '',
+    preferDirectMatch: false,
+    fallbackToNavBase: true,
+  });
+}
+
+export function resolveDisplayHref(
+  targetHref: string,
+  navBasePath: string,
+  spineLookup: ReadonlyMap<string, string>,
+  currentHref?: string | null,
+): string {
+  return resolveHref(targetHref, navBasePath, spineLookup, {
+    blankFallback: targetHref,
+    currentHref,
+    preferDirectMatch: true,
+    fallbackToNavBase: false,
+  });
+}
+
+function canonicalLookupKey(href: string, canonicalPath?: string): string {
   const { path, fragment } = splitEpubHref(href);
   if (!path) return fragment;
-  const canonicalPath = safeDecodeEpubPath(normalizeEpubPath(path));
-  return `${canonicalPath}${fragment}`;
+  return `${canonicalPath ?? canonicalizeEpubPath(path)}${fragment}`;
+}
+
+function* labelLookupKeys(
+  href: string,
+  precomputed?: { rawSectionHref: string; sectionHref: string },
+): Generator<string> {
+  const trimmed = href.trim();
+  if (!trimmed) return;
+  yield trimmed;
+  const rawSectionHref = precomputed?.rawSectionHref ?? stripHrefFragment(trimmed);
+  const sectionHref = precomputed?.sectionHref ?? canonicalizeEpubPath(rawSectionHref);
+  const canonicalKey = canonicalLookupKey(trimmed, sectionHref);
+  if (canonicalKey) yield canonicalKey;
+  if (rawSectionHref) yield rawSectionHref;
+  if (sectionHref) yield sectionHref;
 }
 
 export function indexToc(toc: readonly TocItem[]): IndexedToc {
@@ -225,14 +239,10 @@ export function indexToc(toc: readonly TocItem[]): IndexedToc {
   const labels = new Map<string, string>();
   const firstRowBySectionHref = new Map<string, number>();
 
-  const registerLabel = (key: string, label: string) => {
-    if (key && !labels.has(key)) labels.set(key, label);
-  };
-
   const visit = (nodes: readonly TocItem[], depth: number) => {
     for (const node of nodes) {
-      const sectionHref = canonicalSectionHref(node.href);
       const rawSectionHref = stripHrefFragment(node.href);
+      const sectionHref = canonicalizeEpubPath(rawSectionHref);
       const index = items.length;
       items.push({
         index,
@@ -250,11 +260,9 @@ export function indexToc(toc: readonly TocItem[]): IndexedToc {
       }
 
       if (node.label.trim()) {
-        const trimmedHref = node.href.trim();
-        registerLabel(trimmedHref, node.label);
-        registerLabel(canonicalLookupKey(trimmedHref), node.label);
-        registerLabel(rawSectionHref, node.label);
-        registerLabel(sectionHref, node.label);
+        for (const key of labelLookupKeys(node.href, { rawSectionHref, sectionHref })) {
+          if (!labels.has(key)) labels.set(key, node.label);
+        }
       }
 
       if (node.children.length > 0) {
@@ -272,20 +280,9 @@ export function sectionLabelForHref(
   href: string,
   spineIndex: number,
 ): string {
-  const trimmed = href.trim();
-  if (trimmed) {
-    const direct = labels.get(trimmed) ?? labels.get(canonicalLookupKey(trimmed));
-    if (direct) return direct;
-    const rawSection = stripHrefFragment(trimmed);
-    if (rawSection) {
-      const byRawSection = labels.get(rawSection);
-      if (byRawSection) return byRawSection;
-      const canonicalSection = canonicalSectionHref(rawSection);
-      if (canonicalSection) {
-        const byCanonicalSection = labels.get(canonicalSection);
-        if (byCanonicalSection) return byCanonicalSection;
-      }
-    }
+  for (const key of labelLookupKeys(href)) {
+    const label = labels.get(key);
+    if (label) return label;
   }
   return `Section ${spineIndex + 1}`;
 }
