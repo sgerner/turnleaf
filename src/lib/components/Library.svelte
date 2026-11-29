@@ -51,7 +51,13 @@
   import { flushProgress } from '../sync/sync';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
   import DialogShell from './DialogShell.svelte';
+  import FilterCombobox from './FilterCombobox.svelte';
   import TurnleafLogo from './TurnleafLogo.svelte';
+  import {
+    collectUniqueSortedValues,
+    MAX_FILTER_OPTIONS,
+    normalizeLibrarySearch,
+  } from './library-search';
   import {
     calculateVirtualWindow,
     columnsForWidth,
@@ -116,6 +122,32 @@
     onOverlayActiveChange?: (active: boolean) => void;
   } = $props();
   type LibrarySortOrder = 'title' | 'author' | 'recent';
+  interface SavedBrowseState {
+    bookId: string;
+    scrollTop: number;
+    bookIndex: number;
+    listTop: number;
+    cardOffsetFromViewportTop: number | null;
+  }
+  interface WindowInputs {
+    itemCount: number;
+    columns: number;
+    rowHeight: number;
+    scrollOffset: number;
+    viewportHeight: number;
+  }
+  const EMPTY_BOOKS: BookRecord[] = [];
+  const EMPTY_STRINGS: string[] = [];
+  const EMPTY_SEARCHABLE_TEXT = new Map<string, string>();
+  const EMPTY_VIRTUAL_WINDOW: VirtualWindow = {
+    firstRow: 0,
+    lastRow: -1,
+    startIndex: 0,
+    endIndex: 0,
+    totalRows: 0,
+    totalHeight: 0,
+  };
+  const textCollator = new Intl.Collator();
   let activeApiKey = $derived(apiKey);
   const client = $derived(new KavitaClient(server.baseUrl, activeApiKey));
   const serverOrigin = $derived(new URL(server.baseUrl).origin);
@@ -136,9 +168,22 @@
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
     return blob;
   });
+  let reading = $state<{
+    book: BookRecord;
+    url: string;
+    cfi: string | null;
+    xpath: string | null;
+    percentage: number | null;
+  } | null>(null);
+  const readerActive = $derived(reading !== null);
   let books = $state<BookRecord[]>([]);
-  let displayableBooks = $derived(
-    books.filter((book) => book.remoteAvailable !== false || Boolean(book.downloadPath)),
+  let hasDisplayableBooks = $derived(
+    books.some((book) => book.remoteAvailable !== false || Boolean(book.downloadPath)),
+  );
+  let displayableBooks = $derived<BookRecord[]>(
+    readerActive
+      ? EMPTY_BOOKS
+      : books.filter((book) => book.remoteAvailable !== false || Boolean(book.downloadPath)),
   );
   let query = $state('');
   let offlineMessage = $state('');
@@ -156,63 +201,70 @@
   let libraryFiltersActive = $derived(
     Boolean(query.trim()) || downloadedOnly || hideCompleted || advancedFiltersActive,
   );
-  let authors = $derived(
-    [
-      ...new Set(
-        displayableBooks
-          .map((book) => book.author)
-          .filter((author): author is string => Boolean(author)),
-      ),
-    ].sort((a, b) => a.localeCompare(b)),
+  let authors = $derived.by<string[]>(() => {
+    if (readerActive || !filtersVisible) return EMPTY_STRINGS;
+    const items = displayableBooks;
+    return untrack(() =>
+      collectUniqueSortedValues(items, (book) => book.author, textCollator.compare),
+    );
+  });
+  let seriesNames = $derived.by<string[]>(() => {
+    if (readerActive || !filtersVisible) return EMPTY_STRINGS;
+    const items = displayableBooks;
+    return untrack(() =>
+      collectUniqueSortedValues(items, (book) => book.series, textCollator.compare),
+    );
+  });
+  const searchableText = $derived.by<Map<string, string>>(() => {
+    if (readerActive) return EMPTY_SEARCHABLE_TEXT;
+    const items = displayableBooks;
+    return untrack(
+      () =>
+        new Map(
+          items.map((book) => [
+            book.id,
+            normalizeLibrarySearch(`${book.title} ${book.author ?? ''} ${book.series ?? ''}`),
+          ]),
+        ),
+    );
+  });
+  const sortedBooks = $derived<BookRecord[]>(
+    readerActive
+      ? EMPTY_BOOKS
+      : [...displayableBooks].sort((a, b) => {
+          if (sortOrder === 'recent') {
+            return (
+              (b.lastReadAt ?? '').localeCompare(a.lastReadAt ?? '') ||
+              textCollator.compare(a.title, b.title)
+            );
+          }
+          if (sortOrder === 'author') {
+            return (
+              textCollator.compare(a.author ?? '', b.author ?? '') ||
+              textCollator.compare(a.title, b.title) ||
+              a.id.localeCompare(b.id)
+            );
+          }
+          return textCollator.compare(a.title, b.title) || a.id.localeCompare(b.id);
+        }),
   );
-  let seriesNames = $derived(
-    [
-      ...new Set(
-        displayableBooks
-          .map((book) => book.series)
-          .filter((series): series is string => Boolean(series)),
-      ),
-    ].sort((a, b) => a.localeCompare(b)),
-  );
-  const searchableText = $derived(
-    new Map(
-      displayableBooks.map((book) => [
-        book.id,
-        normalizeLibrarySearch(`${book.title} ${book.author ?? ''} ${book.series ?? ''}`),
-      ]),
-    ),
-  );
-  const sortedBooks = $derived(
-    [...displayableBooks].sort((a, b) => {
-      if (sortOrder === 'recent') {
-        return (
-          (b.lastReadAt ?? '').localeCompare(a.lastReadAt ?? '') || a.title.localeCompare(b.title)
-        );
-      }
-      if (sortOrder === 'author') {
-        return (
-          (a.author ?? '').localeCompare(b.author ?? '') ||
-          a.title.localeCompare(b.title) ||
-          a.id.localeCompare(b.id)
-        );
-      }
-      return a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
-    }),
-  );
-  const visibleBooks = $derived(
-    sortedBooks.filter((book) => {
-      const completed = book.pages > 0 && book.pagesRead >= book.pages;
-      return (
-        queryTerms.every((term) => searchableText.get(book.id)?.includes(term)) &&
-        (!downloadedOnly || Boolean(book.downloadPath)) &&
-        (!hideCompleted || !completed) &&
-        (!authorFilter || book.author === authorFilter) &&
-        (!seriesFilter || book.series === seriesFilter)
-      );
-    }),
+  const visibleBooks = $derived<BookRecord[]>(
+    readerActive
+      ? EMPTY_BOOKS
+      : sortedBooks.filter((book) => {
+          const completed = book.pages > 0 && book.pagesRead >= book.pages;
+          return (
+            queryTerms.every((term) => searchableText.get(book.id)?.includes(term)) &&
+            (!downloadedOnly || Boolean(book.downloadPath)) &&
+            (!hideCompleted || !completed) &&
+            (!authorFilter || book.author === authorFilter) &&
+            (!seriesFilter || book.series === seriesFilter)
+          );
+        }),
   );
   // Surface the most recently read, downloaded, in-progress book as a one-tap resume.
   let continueBook = $derived.by(() => {
+    if (readerActive) return null;
     let latest: BookRecord | null = null;
     for (const book of displayableBooks) {
       if (!book.downloadPath || book.pages <= 0 || book.pagesRead >= book.pages || !book.lastReadAt)
@@ -221,13 +273,6 @@
     }
     return latest;
   });
-  let reading = $state<{
-    book: BookRecord;
-    url: string;
-    cfi: string | null;
-    xpath: string | null;
-    percentage: number | null;
-  } | null>(null);
   let readerBackHandler: (() => boolean) | null = null;
   let conflict = $state<{
     book: BookRecord;
@@ -284,11 +329,12 @@
   let actionMenuOpener: HTMLElement | null = null;
   let conflictOpener: HTMLElement | null = null;
   let settingsOpener: HTMLElement | null = null;
+  let filterToggleButton = $state<HTMLButtonElement | null>(null);
   let libraryMain = $state<HTMLElement | null>(null);
   let virtualGrid = $state<HTMLElement | null>(null);
   let gridColumns = $state(2);
   let rowHeight = $state(400);
-  let virtualWindow = $state<VirtualWindow>(calculateVirtualWindow(0, 2, 400, 0, 0));
+  let virtualWindow = $state<VirtualWindow>(EMPTY_VIRTUAL_WINDOW);
   let focusedRow = $state(-1);
   const renderedRows = $derived.by(() => {
     const { firstRow, lastRow, totalRows } = virtualWindow;
@@ -299,18 +345,25 @@
     return rows;
   });
   let visibleCoverKey = $derived.by(() => {
-    if (reading) return `${coverReloadRequest}:`;
+    if (readerActive) return `${coverReloadRequest}:`;
     const firstIndex = virtualWindow.startIndex;
     const endIndex = virtualWindow.endIndex;
     const viewportBooks =
       endIndex > firstIndex
         ? visibleBooks.slice(firstIndex, endIndex)
         : visibleBooks.slice(0, Math.min(visibleBooks.length, gridColumns * 3));
-    const booksToCover = continueBook ? [continueBook, ...viewportBooks] : viewportBooks;
+    const booksToCover =
+      continueBook && virtualWindow.firstRow === 0
+        ? [continueBook, ...viewportBooks]
+        : viewportBooks;
     return `${coverReloadRequest}:${[...new Set(booksToCover.map((book) => book.seriesId))].join(',')}`;
   });
   let scrollContainer: HTMLElement | null = null;
   let scrollTarget: HTMLElement | Window | null = null;
+  let pendingBrowseRestore: SavedBrowseState | null = null;
+  let restoringBrowseState: SavedBrowseState | null = null;
+  let lastWindowInputs: WindowInputs | null = null;
+  let pendingReaderProgress: Record<string, { pagesRead: number; lastReadAt: string }> = {};
   let cachedGridWidth = 400;
   let cachedListTop = 0;
   let cachedViewportHeight = 0;
@@ -329,16 +382,6 @@
   let destroyed = false;
   let coverLoadController: AbortController | null = null;
   let coverLoadGeneration = 0;
-
-  function normalizeLibrarySearch(value: string): string {
-    return value
-      .normalize('NFKD')
-      .toLowerCase()
-      .replace(/\p{M}/gu, '')
-      .replace(/['’]/g, '')
-      .replace(/[^\p{L}\p{N}]+/gu, ' ')
-      .trim();
-  }
 
   function progressOf(book: BookRecord): number {
     return book.pages ? Math.min(100, (book.pagesRead / book.pages) * 100) : 0;
@@ -374,14 +417,21 @@
     void setPreference('librarySort', sortOrder);
   }
 
-  function handleAuthorChange(event: Event): void {
-    authorFilter = (event.currentTarget as HTMLSelectElement).value;
+  function handleAuthorSelect(next: string): void {
+    authorFilter = next;
     void setPreference('libraryAuthor', authorFilter);
   }
 
-  function handleSeriesChange(event: Event): void {
-    seriesFilter = (event.currentTarget as HTMLSelectElement).value;
+  function handleSeriesSelect(next: string): void {
+    seriesFilter = next;
     void setPreference('librarySeries', seriesFilter);
+  }
+
+  function handleFilterPanelKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    event.preventDefault();
+    filtersVisible = false;
+    restoreModalFocus(filterToggleButton, undefined, { preventScroll: true });
   }
 
   function handleViewModeChange(next: LibraryViewMode): void {
@@ -526,6 +576,10 @@
 
   function updateVirtualWindow(): void {
     if (destroyed || !virtualGrid) return;
+    if (virtualizationFrame !== null && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(virtualizationFrame);
+      virtualizationFrame = null;
+    }
     if (typographyMetricsDirty) refreshTypographyMetrics();
     if (layoutMetricsDirty) refreshLayoutMetrics();
 
@@ -551,8 +605,27 @@
       return;
     }
 
+    const itemCount = visibleBooks.length;
+    if (
+      lastWindowInputs &&
+      lastWindowInputs.itemCount === itemCount &&
+      lastWindowInputs.columns === nextColumns &&
+      lastWindowInputs.rowHeight === nextRowHeight &&
+      lastWindowInputs.scrollOffset === scrollOffset &&
+      lastWindowInputs.viewportHeight === cachedViewportHeight
+    ) {
+      return;
+    }
+    lastWindowInputs = {
+      itemCount,
+      columns: nextColumns,
+      rowHeight: nextRowHeight,
+      scrollOffset,
+      viewportHeight: cachedViewportHeight,
+    };
+
     const nextWindow = calculateVirtualWindow(
-      visibleBooks.length,
+      itemCount,
       nextColumns,
       nextRowHeight,
       scrollOffset,
@@ -562,6 +635,122 @@
     if (!isSameVirtualWindow(virtualWindow, nextWindow)) {
       virtualWindow = nextWindow;
     }
+  }
+
+  function captureBrowseState(bookId: string): SavedBrowseState {
+    const container = resolveScrollContainer();
+    const scrollTop = container
+      ? container.scrollTop
+      : typeof window !== 'undefined'
+        ? window.scrollY
+        : 0;
+    const bookIndex = visibleBooks.findIndex((item) => item.id === bookId);
+    const card =
+      bookIndex >= 0
+        ? (virtualGrid?.querySelector<HTMLElement>(`[data-book-index="${bookIndex}"]`) ?? null)
+        : null;
+    let cardOffsetFromViewportTop: number | null = null;
+    if (card) {
+      const cardTopInScroll = cachedListTop + Math.floor(bookIndex / gridColumns) * rowHeight;
+      const offset = cardTopInScroll - scrollTop;
+      if (cachedViewportHeight <= 0 || (offset > -rowHeight && offset < cachedViewportHeight)) {
+        cardOffsetFromViewportTop = offset;
+      }
+    }
+    return {
+      bookId,
+      scrollTop,
+      bookIndex,
+      listTop: cachedListTop,
+      cardOffsetFromViewportTop,
+    };
+  }
+
+  function suspendLibraryForReading(): void {
+    if (virtualizationFrame !== null && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(virtualizationFrame);
+      virtualizationFrame = null;
+    }
+    lastWindowInputs = null;
+    virtualWindow = EMPTY_VIRTUAL_WINDOW;
+    focusedRow = -1;
+    cancelCoverLoading();
+    sharedCoverLoader.retain(new Set());
+    clearCovers();
+  }
+
+  function enterReader(nextReading: NonNullable<typeof reading>): void {
+    if (!reading) {
+      pendingBrowseRestore = captureBrowseState(nextReading.book.id);
+      restoringBrowseState = null;
+      suspendLibraryForReading();
+    }
+    reading = nextReading;
+  }
+
+  function applySavedBrowseScroll(grid: HTMLElement, state: SavedBrowseState): void {
+    const nextColumns = columnsForWidth(cachedGridWidth, viewMode);
+    const nextRowHeight = rowHeightFor(
+      cachedGridWidth,
+      nextColumns,
+      viewMode,
+      cachedRootFontPx,
+      cachedTextScaling,
+    );
+    const totalRows = Math.ceil(visibleBooks.length / nextColumns);
+    const resultsHeight = resultsContainerHeight(totalRows * nextRowHeight, viewMode);
+    grid.style.height = `${resultsHeight}px`;
+
+    const reopenedIndex = visibleBooks.findIndex((item) => item.id === state.bookId);
+    let desiredScrollTop: number;
+    if (reopenedIndex >= 0 && state.cardOffsetFromViewportTop !== null) {
+      const newCardTop = cachedListTop + Math.floor(reopenedIndex / nextColumns) * nextRowHeight;
+      const minOffset = -(nextRowHeight - 1);
+      const maxOffset =
+        cachedViewportHeight > 0
+          ? Math.max(0, cachedViewportHeight - 1)
+          : state.cardOffsetFromViewportTop;
+      const clampedOffset = Math.max(
+        minOffset,
+        Math.min(maxOffset, state.cardOffsetFromViewportTop),
+      );
+      desiredScrollTop = newCardTop - clampedOffset;
+    } else {
+      desiredScrollTop = state.scrollTop + (cachedListTop - state.listTop);
+    }
+
+    const container = resolveScrollContainer();
+    if (container) {
+      const maxScrollTop =
+        container.scrollHeight > container.clientHeight
+          ? container.scrollHeight - container.clientHeight
+          : cachedViewportHeight > 0
+            ? Math.max(0, cachedListTop + resultsHeight - cachedViewportHeight)
+            : Math.max(0, cachedListTop + resultsHeight);
+      container.scrollTop = Math.max(0, Math.min(desiredScrollTop, maxScrollTop));
+    } else if (typeof window !== 'undefined') {
+      const maxScrollTop =
+        cachedViewportHeight > 0
+          ? Math.max(0, cachedListTop + resultsHeight - cachedViewportHeight)
+          : Math.max(0, cachedListTop + resultsHeight);
+      const clamped = Math.max(0, Math.min(desiredScrollTop, maxScrollTop));
+      const delta = clamped - window.scrollY;
+      if (delta !== 0) {
+        window.scrollBy({ top: delta, behavior: 'instant' });
+      }
+    }
+  }
+
+  function flushPendingReaderProgress(): void {
+    const ids = Object.keys(pendingReaderProgress);
+    if (ids.length === 0) return;
+    for (const book of books) {
+      const pending = pendingReaderProgress[book.id];
+      if (!pending) continue;
+      book.pagesRead = pending.pagesRead;
+      book.lastReadAt = pending.lastReadAt;
+    }
+    pendingReaderProgress = {};
   }
 
   async function scrollToBook(index: number): Promise<HTMLElement | null> {
@@ -608,52 +797,17 @@
   }
 
   $effect(() => {
-    if (!reading && visibleBooks.length > 0) {
-      untrack(() => {
-        if (focusedRow >= 0) syncFocusedRow();
-        scheduleVirtualWindow();
-      });
-    } else if (untrack(() => focusedRow) !== -1) {
-      focusedRow = -1;
-    }
-  });
-
-  $effect(() => {
-    const overlayActive = Boolean(reading || actionMenuBook || conflict || settingsVisible);
-    onOverlayActiveChange?.(overlayActive);
-    return () => onOverlayActiveChange?.(false);
-  });
-
-  $effect(() => {
-    const [, ids] = visibleCoverKey.split(':');
-    if (loading) return;
-    const items = ids ? ids.split(',').map((id) => ({ seriesId: Number(id) })) : [];
-    untrack(() => void loadCovers(items));
-  });
-
-  $effect(() => {
-    if (viewMode === 'grid' || viewMode === 'list') {
-      untrack(() => scheduleVirtualWindow());
-    }
-  });
-
-  $effect(() => {
-    if (theme === observedTheme) return;
-    observedTheme = theme;
-    untrack(() => {
-      typographyMetricsDirty = true;
-      layoutMetricsDirty = true;
-      scheduleVirtualWindow();
-    });
-  });
-
-  $effect(() => {
     const grid = virtualGrid;
     const main = libraryMain;
     if (!grid) return;
 
     return untrack(() => {
       refreshVirtualMetrics();
+      if (restoringBrowseState) {
+        const state = restoringBrowseState;
+        restoringBrowseState = null;
+        applySavedBrowseScroll(grid, state);
+      }
       updateVirtualWindow();
 
       const resizeObserver =
@@ -690,9 +844,102 @@
       if (scrollContainer) mutationObserver?.observe(scrollContainer, { childList: true });
 
       return () => {
+        if (virtualizationFrame !== null && typeof window !== 'undefined') {
+          window.cancelAnimationFrame(virtualizationFrame);
+          virtualizationFrame = null;
+        }
+        lastWindowInputs = null;
         resizeObserver?.disconnect();
         mutationObserver?.disconnect();
       };
+    });
+  });
+
+  $effect(() => {
+    const itemCount = visibleBooks.length;
+    if (!readerActive && itemCount > 0) {
+      untrack(() => {
+        if (focusedRow >= 0) syncFocusedRow();
+        if (virtualGrid && lastWindowInputs?.itemCount !== itemCount) {
+          scheduleVirtualWindow();
+        }
+      });
+    } else if (untrack(() => focusedRow) !== -1) {
+      focusedRow = -1;
+    }
+  });
+
+  $effect(() => {
+    const overlayActive = Boolean(reading || actionMenuBook || conflict || settingsVisible);
+    onOverlayActiveChange?.(overlayActive);
+    return () => onOverlayActiveChange?.(false);
+  });
+
+  let hadOpenFilterPanel = false;
+  $effect(() => {
+    if (filtersVisible && !readerActive) {
+      hadOpenFilterPanel = true;
+      return;
+    }
+    if (hadOpenFilterPanel) {
+      hadOpenFilterPanel = false;
+      untrack(() => {
+        void authors;
+        void seriesNames;
+      });
+    }
+  });
+
+  $effect(() => {
+    if (readerActive) {
+      untrack(() => {
+        void displayableBooks;
+        void searchableText;
+        void sortedBooks;
+        void visibleBooks;
+        void authors;
+        void seriesNames;
+        void continueBook;
+        cancelCoverLoading();
+        sharedCoverLoader.retain(new Set());
+        clearCovers();
+      });
+      return;
+    }
+    const [, ids] = visibleCoverKey.split(':');
+    if (loading) return;
+    const items = ids ? ids.split(',').map((id) => ({ seriesId: Number(id) })) : [];
+    untrack(() => void loadCovers(items));
+  });
+
+  $effect(() => {
+    const currentMode = viewMode;
+    untrack(() => {
+      if (!virtualGrid) return;
+      const expectedColumns = columnsForWidth(cachedGridWidth, currentMode);
+      const expectedRowHeight = rowHeightFor(
+        cachedGridWidth,
+        expectedColumns,
+        currentMode,
+        cachedRootFontPx,
+        cachedTextScaling,
+      );
+      if (
+        lastWindowInputs?.columns !== expectedColumns ||
+        lastWindowInputs?.rowHeight !== expectedRowHeight
+      ) {
+        scheduleVirtualWindow();
+      }
+    });
+  });
+
+  $effect(() => {
+    if (theme === observedTheme) return;
+    observedTheme = theme;
+    untrack(() => {
+      typographyMetricsDirty = true;
+      layoutMetricsDirty = true;
+      scheduleVirtualWindow();
     });
   });
 
@@ -732,7 +979,7 @@
     loading = false;
     void refreshSyncStatus();
     offlineMessage = offline
-      ? displayableBooks.length
+      ? hasDisplayableBooks
         ? t('library.msg.offlineShowingSaved')
         : t('library.msg.offlineConnectToLoad')
       : '';
@@ -751,7 +998,7 @@
           kavitaUnreachable = false;
           offlineMessage = connected
             ? ''
-            : displayableBooks.length
+            : hasDisplayableBooks
               ? t('library.msg.offlineShowingSaved')
               : t('library.msg.offlineConnectToLoad');
           if (connected && wasOffline) {
@@ -868,6 +1115,9 @@
 
   onDestroy(() => {
     destroyed = true;
+    pendingReaderProgress = {};
+    pendingBrowseRestore = null;
+    restoringBrowseState = null;
     onReaderOpenChange?.(false);
     if (syncTimer !== null) window.clearTimeout(syncTimer);
     if (virtualizationFrame !== null) window.cancelAnimationFrame(virtualizationFrame);
@@ -984,7 +1234,7 @@
         detail:
           cause instanceof KavitaError ? cause.kind.replace('_', '-') : 'library-refresh-failed',
       });
-      const savedBooks = displayableBooks.length
+      const savedBooks = hasDisplayableBooks
         ? t('library.msg.showingSaved')
         : t('library.msg.noSavedBooksYet');
       if (cause instanceof KavitaError) {
@@ -1324,23 +1574,23 @@
         resolvingOpenProgress = false;
       }
       if (destroyed) return;
-      reading = {
+      enterReader({
         book,
         url: file.webViewUrl,
         cfi: null,
         xpath: remote.bookScrollId ?? null,
         percentage: remotePercentage(remote, book),
-      };
+      });
       return;
     }
     if (openProgress === 'local') {
-      reading = {
+      enterReader({
         book,
         url: file.webViewUrl,
         cfi: local?.cfi || null,
         xpath: local?.xpath ?? null,
         percentage: local?.percentage ?? null,
-      };
+      });
       if (preferFurthest) void syncProgress(false);
       return;
     }
@@ -1348,7 +1598,7 @@
       openConflict({ book, url: file.webViewUrl, local, remote });
       return;
     }
-    reading = {
+    enterReader({
       book,
       url: file.webViewUrl,
       cfi: local?.cfi ?? null,
@@ -1359,7 +1609,7 @@
           : !local
             ? metadataPercentage(book)
             : null,
-    };
+    });
   }
 
   async function retryReaderDownload(): Promise<void> {
@@ -1383,19 +1633,37 @@
   }
 
   async function relocated(book: BookRecord, location: ReaderLocation): Promise<void> {
-    await saveLocalProgress(
-      book,
-      location.cfi,
-      location.xpath,
-      location.percentage,
-      location.spineIndex,
-    );
     const pagesRead = toKavitaPageNumber(location.percentage, book.pages, location.spineIndex);
     const lastReadAt = new Date().toISOString();
-    const savedBook = books.find((item) => item.id === book.id);
-    if (savedBook) {
-      savedBook.pagesRead = pagesRead;
-      savedBook.lastReadAt = lastReadAt;
+    const previousPending = pendingReaderProgress[book.id];
+    if (reading) {
+      pendingReaderProgress[book.id] = { pagesRead, lastReadAt };
+    }
+    try {
+      await saveLocalProgress(
+        book,
+        location.cfi,
+        location.xpath,
+        location.percentage,
+        location.spineIndex,
+      );
+    } catch (error) {
+      if (previousPending) {
+        pendingReaderProgress[book.id] = previousPending;
+      } else {
+        delete pendingReaderProgress[book.id];
+      }
+      throw error;
+    }
+    if (!reading) {
+      delete pendingReaderProgress[book.id];
+      const savedBook = books.find((item) => item.id === book.id);
+      if (savedBook) {
+        savedBook.pagesRead = pagesRead;
+        savedBook.lastReadAt = lastReadAt;
+      }
+    } else {
+      pendingReaderProgress[book.id] = { pagesRead, lastReadAt };
     }
     if (syncTimer !== null) window.clearTimeout(syncTimer);
     syncTimer = window.setTimeout(() => void syncProgress(false), 2_500);
@@ -1450,10 +1718,16 @@
   }
 
   function updateRemoteBookProgress(book: BookRecord, remote: KavitaProgress): void {
+    const pagesRead = Math.max(0, Math.min(book.pages, remote.pageNum));
+    const lastReadAt = remote.lastModifiedUtc ?? new Date().toISOString();
+    if (reading) {
+      pendingReaderProgress[book.id] = { pagesRead, lastReadAt };
+      return;
+    }
     const savedBook = books.find((item) => item.id === book.id);
     if (savedBook) {
-      savedBook.pagesRead = Math.max(0, Math.min(book.pages, remote.pageNum));
-      savedBook.lastReadAt = remote.lastModifiedUtc ?? new Date().toISOString();
+      savedBook.pagesRead = pagesRead;
+      savedBook.lastReadAt = lastReadAt;
     }
   }
 
@@ -1474,24 +1748,104 @@
     await open(book, { preferFurthest: true });
   }
 
-  async function closeReader(): Promise<void> {
-    const bookId = reading?.book.id;
-    reading = null;
-    await tick();
-    if (reading || !libraryMain) return;
+  function cardPrimaryControl(card: HTMLElement | null): HTMLElement | null {
+    if (!card) return null;
+    return (
+      card.querySelector<HTMLElement>('[data-book-open]:not(:disabled)') ??
+      card.querySelector<HTMLElement>('[data-book-actions]')
+    );
+  }
 
-    const index = visibleBooks.findIndex((book) => book.id === bookId);
-    if (index >= 0 && virtualGrid) {
-      const card = await scrollToBook(index);
-      const control =
-        card?.querySelector<HTMLElement>('[data-book-open]:not(:disabled)') ??
-        card?.querySelector<HTMLElement>('[data-book-actions]');
-      if (control) {
-        control.focus();
-        return;
+  function findRestoredCardControl(state: SavedBrowseState): HTMLElement | null {
+    const grid = virtualGrid;
+    if (!grid) return null;
+    const cards = [...grid.querySelectorAll<HTMLElement>('article[data-book-index]')];
+    if (cards.length === 0) return null;
+
+    const exactCard = cards.find((card) => card.dataset.bookId === state.bookId) ?? null;
+    const exactControl = cardPrimaryControl(exactCard);
+    if (exactControl) return exactControl;
+
+    const container = resolveScrollContainer();
+    const currentScrollTop = container
+      ? container.scrollTop
+      : typeof window !== 'undefined'
+        ? window.scrollY
+        : 0;
+    const scrollOffset = Math.max(0, currentScrollTop - cachedListTop);
+    const firstVisibleRow =
+      virtualWindow.totalRows > 0
+        ? Math.min(virtualWindow.totalRows - 1, Math.floor(scrollOffset / rowHeight))
+        : 0;
+    const lastVisibleRow =
+      virtualWindow.totalRows > 0
+        ? Math.min(
+            virtualWindow.totalRows - 1,
+            Math.floor(Math.max(scrollOffset, scrollOffset + cachedViewportHeight - 1) / rowHeight),
+          )
+        : 0;
+
+    const targetIndex = state.bookIndex >= 0 ? state.bookIndex : firstVisibleRow * gridColumns;
+    const parsedCards = cards
+      .map((card) => ({
+        card,
+        index: Number(card.dataset.bookIndex),
+      }))
+      .filter((entry) => Number.isInteger(entry.index) && entry.index >= 0);
+
+    const visibleViewportCards = parsedCards.filter(({ index }) => {
+      const row = Math.floor(index / gridColumns);
+      return row >= firstVisibleRow && row <= lastVisibleRow;
+    });
+
+    const pool = visibleViewportCards.length > 0 ? visibleViewportCards : parsedCards;
+    let nearest: HTMLElement | null = null;
+    let bestDistance = Number.POSITIVE_INFINITY;
+    for (const { card, index } of pool) {
+      const distance = Math.abs(index - targetIndex);
+      if (distance < bestDistance) {
+        const control = cardPrimaryControl(card);
+        if (control) {
+          bestDistance = distance;
+          nearest = control;
+        }
       }
     }
-    libraryMain.querySelector<HTMLElement>('#library-results')?.focus();
+    return nearest;
+  }
+
+  async function closeReader(): Promise<void> {
+    if (!reading) return;
+    const restoreState = pendingBrowseRestore ?? {
+      bookId: reading.book.id,
+      scrollTop: 0,
+      bookIndex: -1,
+      listTop: cachedListTop,
+      cardOffsetFromViewportTop: null,
+    };
+    pendingBrowseRestore = null;
+    flushPendingReaderProgress();
+    restoringBrowseState = restoreState;
+    reading = null;
+    await tick();
+    if (reading || !libraryMain) {
+      restoringBrowseState = null;
+      return;
+    }
+    if (!virtualGrid) {
+      restoringBrowseState = null;
+      const container = resolveScrollContainer();
+      if (container) container.scrollTop = 0;
+    } else if (renderedRows.length > 0 && !virtualGrid.querySelector('article[data-book-index]')) {
+      await tick();
+      if (reading || !libraryMain) return;
+    }
+
+    const control = findRestoredCardControl(restoreState);
+    restoreFocus(control, undefined, { preventScroll: true });
+    if (!libraryMain.contains(document.activeElement)) {
+      libraryMain.querySelector<HTMLElement>('#library-results')?.focus({ preventScroll: true });
+    }
   }
 
   function openMenu(book: BookRecord): void {
@@ -1506,9 +1860,9 @@
     actionMenuOpener = null;
     void tick().then(() => {
       if (reading || actionMenuBook || !libraryMain) return;
-      restoreFocus(opener);
+      restoreFocus(opener, undefined, { preventScroll: true });
       if (!libraryMain.contains(document.activeElement)) {
-        libraryMain.querySelector<HTMLElement>('#library-results')?.focus();
+        libraryMain.querySelector<HTMLElement>('#library-results')?.focus({ preventScroll: true });
       }
     });
   }
@@ -1530,7 +1884,7 @@
     conflictError = '';
     const opener = conflictOpener;
     conflictOpener = null;
-    restoreModalFocus(opener);
+    restoreModalFocus(opener, undefined, { preventScroll: true });
   }
 
   async function continueFromKavita(): Promise<void> {
@@ -1561,13 +1915,13 @@
       books = books.map((book) =>
         book.id === current.book.id ? { ...book, pagesRead, lastReadAt } : book,
       );
-      reading = {
+      enterReader({
         book: current.book,
         url: current.url,
         cfi: null,
         xpath: current.remote.bookScrollId ?? null,
         percentage: remotePercentage(current.remote, current.book),
-      };
+      });
       dismissConflict();
       void refreshSyncStatus();
     } catch {
@@ -1588,7 +1942,7 @@
     showReplacementKey = false;
     const opener = settingsOpener;
     settingsOpener = null;
-    restoreModalFocus(opener);
+    restoreModalFocus(opener, undefined, { preventScroll: true });
   }
 
   async function removeAllDownloads(): Promise<void> {
@@ -1978,6 +2332,7 @@
           <span class="hidden sm:inline">{t('library.hideCompleted')}</span>
         </button>
         <button
+          bind:this={filterToggleButton}
           class="btn btn-sm h-11 w-11 !p-0 rounded-none {filtersVisible || advancedFiltersActive
             ? 'preset-filled-primary-700-300'
             : 'preset-filled-tertiary-100-900'}"
@@ -2011,11 +2366,13 @@
       </div>
     </div>
     {#if filtersVisible}
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
       <div
         id="library-filter-panel"
         class="preset-tonal-surface mt-3 rounded-xl border border-surface-300/40 p-4"
         role="region"
         aria-labelledby="library-filter-panel-title"
+        onkeydown={handleFilterPanelKeydown}
         transition:fly={{ y: -8, duration: 160 }}
       >
         <div class="flex items-center justify-between gap-3">
@@ -2030,7 +2387,7 @@
           <label class="label">
             <span class="label-text">{t('library.sortOrder')}</span>
             <select
-              class="select preset-tonal-surface"
+              class="select preset-tonal-surface mt-1 min-h-11"
               value={sortOrder}
               onchange={handleSortChange}
             >
@@ -2039,32 +2396,24 @@
               <option value="recent">{t('library.sortRecent')}</option>
             </select>
           </label>
-          <label class="label">
-            <span class="label-text">{t('library.author')}</span>
-            <select
-              class="select preset-tonal-surface"
-              value={authorFilter}
-              onchange={handleAuthorChange}
-            >
-              <option value="">{t('library.allAuthors')}</option>
-              {#each authors as author (author)}
-                <option value={author}>{author}</option>
-              {/each}
-            </select>
-          </label>
-          <label class="label">
-            <span class="label-text">{t('library.series')}</span>
-            <select
-              class="select preset-tonal-surface"
-              value={seriesFilter}
-              onchange={handleSeriesChange}
-            >
-              <option value="">{t('library.allSeries')}</option>
-              {#each seriesNames as series (series)}
-                <option value={series}>{series}</option>
-              {/each}
-            </select>
-          </label>
+          <FilterCombobox
+            id="library-author-filter"
+            label={t('library.author')}
+            allLabel={t('library.allAuthors')}
+            options={authors}
+            value={authorFilter}
+            maxOptions={MAX_FILTER_OPTIONS}
+            onChange={handleAuthorSelect}
+          />
+          <FilterCombobox
+            id="library-series-filter"
+            label={t('library.series')}
+            allLabel={t('library.allSeries')}
+            options={seriesNames}
+            value={seriesFilter}
+            maxOptions={MAX_FILTER_OPTIONS}
+            onChange={handleSeriesSelect}
+          />
         </div>
       </div>
     {/if}
@@ -2790,13 +3139,13 @@
           type="button"
           disabled={acceptingRemoteProgress}
           onclick={() => {
-            reading = {
+            enterReader({
               book: conflict!.book,
               url: conflict!.url,
               cfi: conflict!.local.cfi || null,
               xpath: conflict!.local.xpath,
               percentage: conflict!.local.percentage,
-            };
+            });
             closeConflict();
             void syncProgress(false);
           }}

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- perf(library): suspend reader catalog state, restore scroll offset, and bound filter comboboxes
 - chore(release): v0.4.0
 
 ## 0.4.0

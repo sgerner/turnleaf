@@ -258,3 +258,36 @@ it('defers focus restoration to connected enabled openers and skips disconnected
   await tick();
   expect(document.activeElement).toBe(fallback);
 });
+
+it('forwards FocusOptions such as preventScroll: true across focus helpers', async () => {
+  const opener = document.createElement('button');
+  const fallbackButton = document.createElement('button');
+  const fallbackContainer = document.createElement('section');
+  fallbackContainer.tabIndex = -1;
+  const nestedButton = document.createElement('button');
+  fallbackContainer.append(nestedButton);
+  document.body.append(opener, fallbackButton, fallbackContainer);
+
+  const firstSpy = vi.spyOn(first, 'focus');
+  focusFirstElement(dialog, { preventScroll: true });
+  expect(firstSpy).toHaveBeenCalledWith({ preventScroll: true });
+
+  const openerSpy = vi.spyOn(opener, 'focus');
+  restoreFocus(opener, fallbackButton, { preventScroll: true });
+  expect(openerSpy).toHaveBeenCalledWith({ preventScroll: true });
+
+  opener.disabled = true;
+  const fallbackButtonSpy = vi.spyOn(fallbackButton, 'focus');
+  restoreFocus(opener, fallbackButton, { preventScroll: true });
+  expect(fallbackButtonSpy).toHaveBeenCalledWith({ preventScroll: true });
+
+  const nestedSpy = vi.spyOn(nestedButton, 'focus');
+  restoreModalFocus(opener, () => fallbackContainer, { preventScroll: true });
+  await tick();
+  expect(nestedSpy).toHaveBeenCalledWith({ preventScroll: true });
+
+  firstSpy.mockClear();
+  focusModal(() => dialog, { preventScroll: true });
+  await tick();
+  expect(firstSpy).toHaveBeenCalledWith({ preventScroll: true });
+});

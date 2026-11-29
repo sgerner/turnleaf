@@ -3,6 +3,10 @@
 import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BookRecord, ServerConfig } from '../database/database';
+import * as DatabaseModule from '../database/database';
+import type { ReaderLocation } from '../reader/session';
+import * as LibrarySearchModule from './library-search';
+import * as VirtualizationModule from './library-virtualization';
 import {
   calculateVirtualWindow,
   columnsForWidth,
@@ -21,7 +25,33 @@ vi.mock('svelte', async () => {
 const mockState = vi.hoisted(() => ({
   books: [] as BookRecord[],
   preferences: new Map<string, string>(),
+  readerProps: null as {
+    onBack: () => void;
+    onRelocated?: (location: ReaderLocation) => void;
+    onSyncLatest?: (manual: boolean) => Promise<{
+      xpath: string | null;
+      percentage: number | null;
+      accept?: () => Promise<void>;
+    } | null>;
+  } | null,
 }));
+
+vi.mock('./library-search', async (importOriginal) => {
+  const actual = await importOriginal<typeof LibrarySearchModule>();
+  return {
+    ...actual,
+    collectUniqueSortedValues: vi.fn(actual.collectUniqueSortedValues),
+    normalizeLibrarySearch: vi.fn(actual.normalizeLibrarySearch),
+  };
+});
+
+vi.mock('./library-virtualization', async (importOriginal) => {
+  const actual = await importOriginal<typeof VirtualizationModule>();
+  return {
+    ...actual,
+    calculateVirtualWindow: vi.fn(actual.calculateVirtualWindow),
+  };
+});
 
 vi.mock('@capacitor/app', () => ({
   App: {
@@ -59,12 +89,26 @@ vi.mock('../database/database', async (importOriginal) => {
       lastError: null,
       lastUpdatedAt: null,
     })),
+    saveLocalProgress: vi.fn(async () => {}),
+    saveRemoteProgress: vi.fn(async () => true),
     setPreference: vi.fn(async () => {}),
   };
 });
 
 vi.mock('./Reader.svelte', () => ({
-  default: function MockReader(anchor: Comment, props: { onBack: () => void }) {
+  default: function MockReader(
+    anchor: Comment,
+    props: {
+      onBack: () => void;
+      onRelocated?: (location: ReaderLocation) => void;
+      onSyncLatest?: (manual: boolean) => Promise<{
+        xpath: string | null;
+        percentage: number | null;
+        accept?: () => Promise<void>;
+      } | null>;
+    },
+  ) {
+    mockState.readerProps = props;
     const button = document.createElement('button');
     button.type = 'button';
     button.dataset.readerBack = 'true';
@@ -73,6 +117,7 @@ vi.mock('./Reader.svelte', () => ({
     anchor.before(button);
     return {
       $destroy() {
+        if (mockState.readerProps === props) mockState.readerProps = null;
         button.remove();
       },
     };
@@ -290,6 +335,7 @@ describe('Library virtual DOM caching and containment', () => {
       await unmount(mountedInstance);
       mountedInstance = null;
     }
+    delete (document as { activeElement?: unknown }).activeElement;
     vi.restoreAllMocks();
   });
 
@@ -589,5 +635,510 @@ describe('Library virtual DOM caching and containment', () => {
     expect((remountedResults.firstElementChild as HTMLElement).style.height).toBe(
       `${rowHeightFor(1024, 5, 'grid', 32, 1.067)}px`,
     );
+  });
+
+  it('evicts all cover blob URLs and suspends catalog collections on reader open, then restores intra-card scrollTop and runs calculateVirtualWindow once on close', async () => {
+    const allDownloaded = buildBooks(200).map((book, i) => ({
+      ...book,
+      downloadStatus: 'available' as const,
+      downloadPath: `books/book-${String(i).padStart(4, '0')}.epub`,
+      fileSize: 2048,
+    }));
+    mockState.books = allDownloaded;
+
+    let blobSeq = 0;
+    const activeBlobs = new Set<string>();
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      const url = `blob:https://kavita.example.com/cover-${++blobSeq}`;
+      activeBlobs.add(url);
+      return url;
+    });
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url: string) => {
+      activeBlobs.delete(url);
+    });
+
+    const requestedCoverSeries: number[] = [];
+    let stallQueuedCovers = false;
+    const stalledResolvers: Array<() => void> = [];
+    const parseFetchUrl = (input: RequestInfo | URL): URL => {
+      const raw = String(input);
+      const unwrapped = raw.startsWith('/__kavita__/')
+        ? decodeURIComponent(raw.slice('/__kavita__/'.length))
+        : raw;
+      return new URL(unwrapped, 'https://kavita.example.com');
+    };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = parseFetchUrl(input);
+      if (url.pathname === '/api/Image/series-cover') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        requestedCoverSeries.push(seriesId);
+        if (stallQueuedCovers) {
+          await new Promise<void>((resolve) => {
+            stalledResolvers.push(resolve);
+          });
+        }
+        return {
+          ok: true,
+          status: 200,
+          type: 'basic',
+          headers: new Headers({ 'Content-Type': 'image/png' }),
+          blob: async () => new Blob([`cover-${seriesId}`], { type: 'image/png' }),
+          json: async () => ({}),
+        } as unknown as Response;
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return {
+          ok: false,
+          status: 500,
+          type: 'basic',
+          headers: new Headers(),
+          json: async () => [],
+          blob: async () => new Blob(),
+        } as unknown as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        type: 'basic',
+        headers: new Headers(),
+        json: async () => ({}),
+        blob: async () => new Blob(),
+      } as unknown as Response;
+    });
+
+    // Enable online cover fetching while still keeping initial offline mount deterministic
+    const { Network } = await import('@capacitor/network');
+    const networkListeners: Array<(s: { connected: boolean; connectionType: string }) => void> = [];
+    vi.mocked(Network.addListener).mockImplementation((async (
+      event: string,
+      cb: (s: { connected: boolean; connectionType: string }) => void,
+    ) => {
+      if (event === 'networkStatusChange') networkListeners.push(cb);
+      return { remove: async () => {} };
+    }) as typeof Network.addListener);
+
+    const stage = document.createElement('div');
+    stage.className = 'app-stage';
+    Object.defineProperty(stage, 'clientWidth', { configurable: true, get: () => 1024 });
+    Object.defineProperty(stage, 'clientHeight', { configurable: true, get: () => 800 });
+    let stageScrollTop = 0;
+    let stageScrollHeight = 0;
+    Object.defineProperty(stage, 'scrollHeight', {
+      configurable: true,
+      get: () => {
+        if (!stage.querySelector('main')) return 0;
+        const grid = stage.querySelector<HTMLElement>('#library-results');
+        const parsed = grid ? Number.parseFloat(grid.style.height) || 0 : 0;
+        stageScrollHeight = 220 + parsed + 64;
+        return stageScrollHeight;
+      },
+    });
+    Object.defineProperty(stage, 'scrollTop', {
+      configurable: true,
+      get: () => stageScrollTop,
+      set: (value: number) => {
+        const max = Math.max(0, stage.scrollHeight - 800);
+        stageScrollTop = Math.max(0, Math.min(value, max));
+      },
+    });
+
+    const origGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this === stage) {
+        return {
+          top: 0,
+          left: 0,
+          right: 1024,
+          bottom: 800,
+          width: 1024,
+          height: 800,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      if (this.id === 'library-results') {
+        const top = 220 - stageScrollTop;
+        return {
+          top,
+          left: 0,
+          right: 1024,
+          bottom: top + 16000,
+          width: 1024,
+          height: 16000,
+          x: 0,
+          y: top,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      return origGetBoundingClientRect.call(this);
+    });
+    document.body.append(stage);
+
+    mountedInstance = mount(Library, {
+      target: stage,
+      props: {
+        server,
+        apiKey: 'test-key',
+        theme: 'fennec',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onChangeServerAddress: vi.fn(),
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(stage.querySelector('#library-results article')).not.toBeNull();
+      expect(networkListeners.length).toBeGreaterThan(0);
+    });
+    await flushFrames();
+
+    for (const cb of networkListeners) cb({ connected: true, connectionType: 'wifi' });
+    await vi.waitFor(() => {
+      expect(activeBlobs.size).toBeGreaterThan(0);
+    });
+
+    // Scroll deep into the library: row 12 (books 60..64) + 132px intra-card offset
+    const rowHeight = rowHeightFor(1024, 5, 'grid', 16, 1.067); // 428px
+    const savedScrollTop = 220 + 12 * rowHeight + 132;
+    stageScrollTop = savedScrollTop;
+    stage.dispatchEvent(new Event('scroll'));
+    await flushFrames();
+    await vi.waitFor(() => {
+      expect(activeBlobs.size).toBeGreaterThan(20);
+    });
+
+    // Open filter panel, then stall new cover loads and scroll slightly to queue cover requests before opening reader
+    const filterToggle = stage.querySelector<HTMLButtonElement>(
+      'button[aria-controls="library-filter-panel"]',
+    )!;
+    filterToggle.click();
+    await tick();
+
+    stallQueuedCovers = true;
+    requestedCoverSeries.length = 0;
+    stageScrollTop = 220 + 18 * rowHeight + 132;
+    stage.dispatchEvent(new Event('scroll'));
+    await flushFrames();
+    await vi.waitFor(() => {
+      expect(requestedCoverSeries.length).toBe(6);
+    });
+
+    const blobsBeforeReader = activeBlobs.size;
+    expect(blobsBeforeReader).toBeGreaterThan(20);
+    revokeSpy.mockClear();
+
+    const targetScrollBeforeOpen = stageScrollTop;
+    const card92Button = stage.querySelector<HTMLButtonElement>(
+      '[data-book-index="92"] [data-book-open]',
+    )!;
+    expect(card92Button).not.toBeNull();
+
+    const normalizeSpy = vi.spyOn(LibrarySearchModule, 'normalizeLibrarySearch');
+    const uniqueValuesSpy = vi.spyOn(LibrarySearchModule, 'collectUniqueSortedValues');
+    normalizeSpy.mockClear();
+    uniqueValuesSpy.mockClear();
+
+    card92Button.click();
+    await vi.waitFor(() => {
+      expect(stage.querySelector('[data-reader-back]')).not.toBeNull();
+    });
+
+    // Simulate .app-stage collapsing its scrollHeight when <main> unmounts
+    stage.scrollTop = 0;
+    expect(stage.scrollTop).toBe(0);
+
+    // Every populated cover blob URL must be revoked during reading (0 retained blobs),
+    // and queued cover requests beyond concurrency=6 must have been cancelled via retain(new Set())
+    expect(activeBlobs.size).toBe(0);
+    expect(revokeSpy).toHaveBeenCalledTimes(blobsBeforeReader);
+    while (stalledResolvers.length > 0) stalledResolvers.shift()?.();
+    await tick();
+    await Promise.resolve();
+    expect(requestedCoverSeries.length).toBe(6);
+    expect(activeBlobs.size).toBe(0);
+    expect(normalizeSpy).not.toHaveBeenCalled();
+    expect(uniqueValuesSpy).not.toHaveBeenCalled();
+
+    // Resume normal cover fetches and spy on calculateVirtualWindow + focus before closing reader
+    stallQueuedCovers = false;
+    requestedCoverSeries.length = 0;
+    const calcWindowSpy = vi.spyOn(VirtualizationModule, 'calculateVirtualWindow');
+    calcWindowSpy.mockClear();
+    const focusSpy = vi.spyOn(HTMLElement.prototype, 'focus');
+    focusSpy.mockClear();
+
+    stage.querySelector<HTMLButtonElement>('[data-reader-back]')!.click();
+    await vi.waitFor(() => {
+      expect(stage.querySelector('#library-results article')).not.toBeNull();
+    });
+    await flushFrames();
+
+    // Exact intra-card scrollTop restored, calculateVirtualWindow called once at saved offset
+    expect(stage.scrollTop).toBe(targetScrollBeforeOpen);
+    expect(calcWindowSpy).toHaveBeenCalledTimes(1);
+    expect(calcWindowSpy.mock.calls[0]?.[3]).toBe(targetScrollBeforeOpen - 220);
+
+    // Reopened card focused with preventScroll: true
+    const reopenedCardBtn = stage.querySelector<HTMLButtonElement>(
+      '[data-book-index="92"] [data-book-open]',
+    )!;
+    expect(document.activeElement).toBe(reopenedCardBtn);
+    expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+
+    // Covers reloaded strictly for the visible window rows (rows 16..22 -> series 81..115), never row 0
+    await vi.waitFor(() => {
+      expect(requestedCoverSeries.length).toBeGreaterThan(0);
+    });
+    expect(requestedCoverSeries.every((id) => id >= 81 && id <= 115)).toBe(true);
+    expect(requestedCoverSeries.includes(1)).toBe(false);
+  });
+
+  it('defers reactive books mutations during page turns and keeps clamped scrollTop + focuses nearest neighbor when hideCompleted hides a finished book', async () => {
+    const catalog = buildBooks(21).map((book, i) => ({
+      ...book,
+      pages: 100,
+      pagesRead: 20,
+      downloadStatus: 'available' as const,
+      downloadPath: `books/book-${String(i).padStart(4, '0')}.epub`,
+      fileSize: 2048,
+    }));
+    mockState.books = catalog;
+    mockState.preferences = new Map([['libraryHideCompleted', 'true']]);
+
+    const { Network } = await import('@capacitor/network');
+    const networkListeners: Array<(s: { connected: boolean; connectionType: string }) => void> = [];
+    vi.mocked(Network.addListener).mockImplementation((async (
+      event: string,
+      cb: (s: { connected: boolean; connectionType: string }) => void,
+    ) => {
+      if (event === 'networkStatusChange') networkListeners.push(cb);
+      return { remove: async () => {} };
+    }) as typeof Network.addListener);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const raw = String(input);
+      const unwrapped = raw.startsWith('/__kavita__/')
+        ? decodeURIComponent(raw.slice('/__kavita__/'.length))
+        : raw;
+      const url = new URL(unwrapped, 'https://kavita.example.com');
+      if (url.pathname === '/api/Reader/get-progress') {
+        return new Response(
+          JSON.stringify({
+            volumeId: 21,
+            chapterId: 21,
+            pageNum: 100,
+            seriesId: 21,
+            libraryId: 1,
+            bookScrollId: '//body/p[99]',
+            lastModifiedUtc: '2026-06-01T00:00:00.000Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return new Response('[]', { status: 500 });
+      }
+      return new Response('{}', { status: 500 });
+    });
+
+    const stage = document.createElement('div');
+    stage.className = 'app-stage';
+    Object.defineProperty(stage, 'clientWidth', { configurable: true, get: () => 360 }); // 2 columns -> 11 rows
+    Object.defineProperty(stage, 'clientHeight', { configurable: true, get: () => 600 });
+    let stageScrollTop = 0;
+    Object.defineProperty(stage, 'scrollHeight', {
+      configurable: true,
+      get: () => {
+        if (!stage.querySelector('main')) return 0;
+        const grid = stage.querySelector<HTMLElement>('#library-results');
+        const parsed = grid ? Number.parseFloat(grid.style.height) || 0 : 0;
+        return 200 + parsed;
+      },
+    });
+    Object.defineProperty(stage, 'scrollTop', {
+      configurable: true,
+      get: () => stageScrollTop,
+      set: (value: number) => {
+        const max = Math.max(0, stage.scrollHeight - 600);
+        stageScrollTop = Math.max(0, Math.min(value, max));
+      },
+    });
+
+    const origGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this === stage) {
+        return {
+          top: 0,
+          left: 0,
+          right: 360,
+          bottom: 600,
+          width: 360,
+          height: 600,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      if (this.id === 'library-results') {
+        const top = 200 - stageScrollTop;
+        return {
+          top,
+          left: 0,
+          right: 360,
+          bottom: top + 5000,
+          width: 360,
+          height: 5000,
+          x: 0,
+          y: top,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      return origGetBoundingClientRect.call(this);
+    });
+    document.body.append(stage);
+
+    mountedInstance = mount(Library, {
+      target: stage,
+      props: {
+        server,
+        apiKey: 'test-key',
+        theme: 'fennec',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onChangeServerAddress: vi.fn(),
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(stage.querySelector('#library-results article')).not.toBeNull();
+      expect(networkListeners.length).toBeGreaterThan(0);
+    });
+    await flushFrames();
+
+    // Scroll all the way to bottom (11 rows for 21 books in 2 columns)
+    const rowHeight = rowHeightFor(360, 2, 'grid', 16, 1.067);
+    const initialResultsHeight = resultsContainerHeight(11 * rowHeight, 'grid');
+    const bottomScrollTop = 200 + initialResultsHeight - 600;
+    stage.scrollTop = bottomScrollTop;
+    stage.dispatchEvent(new Event('scroll'));
+    await flushFrames();
+
+    // First verify deferred page-turn progress applies on exit: open book-0019 (20%), read to 75%, close
+    const card19Btn = stage.querySelector<HTMLButtonElement>(
+      '[data-book-index="19"] [data-book-open]',
+    )!;
+    expect(card19Btn).not.toBeNull();
+    card19Btn.click();
+    await vi.waitFor(() => {
+      expect(stage.querySelector('[data-reader-back]')).not.toBeNull();
+    });
+    stage.scrollTop = 0;
+
+    mockState.readerProps!.onRelocated!({
+      cfi: 'epubcfi(/6/4!/4/75)',
+      xpath: '//body/p[75]',
+      href: 'chapter-4.xhtml',
+      percentage: 0.75,
+      spineIndex: 74,
+      pageIndex: 74,
+      pageCount: 100,
+    });
+    await vi.waitFor(() => {
+      expect(DatabaseModule.saveLocalProgress).toHaveBeenCalledTimes(1);
+    });
+
+    stage.querySelector<HTMLButtonElement>('[data-reader-back]')!.click();
+    await vi.waitFor(() => {
+      expect(stage.querySelector('#library-results article')).not.toBeNull();
+    });
+    await flushFrames();
+
+    const updatedCard19Progress = stage.querySelector<HTMLElement>(
+      '[data-book-index="19"] [role="progressbar"]',
+    );
+    expect(updatedCard19Progress?.getAttribute('aria-valuenow')).toBe('75');
+
+    // Now open the final book (book-0020 at index 20), turn pages without mutating reactive catalog,
+    // finish via sync (100/100), and verify hideCompleted clamps scrollTop and focuses neighbor
+    const finalCardBtn = stage.querySelector<HTMLButtonElement>(
+      '[data-book-index="20"] [data-book-open]',
+    )!;
+    expect(finalCardBtn).not.toBeNull();
+    finalCardBtn.click();
+
+    await vi.waitFor(() => {
+      expect(stage.querySelector('[data-reader-back]')).not.toBeNull();
+    });
+    stage.scrollTop = 0;
+
+    const normalizeSpy = vi.spyOn(LibrarySearchModule, 'normalizeLibrarySearch');
+    normalizeSpy.mockClear();
+
+    mockState.readerProps!.onRelocated!({
+      cfi: 'epubcfi(/6/2!/4/2)',
+      xpath: '//body/p[2]',
+      href: 'chapter-2.xhtml',
+      percentage: 0.5,
+      spineIndex: 49,
+      pageIndex: 49,
+      pageCount: 100,
+    });
+    mockState.readerProps!.onRelocated!({
+      cfi: 'epubcfi(/6/8!/4/80)',
+      xpath: '//body/p[80]',
+      href: 'chapter-5.xhtml',
+      percentage: 0.8,
+      spineIndex: 79,
+      pageIndex: 79,
+      pageCount: 100,
+    });
+    await vi.waitFor(() => {
+      expect(DatabaseModule.saveLocalProgress).toHaveBeenCalledTimes(3);
+    });
+    expect(normalizeSpy).not.toHaveBeenCalled();
+
+    // Syncing a completed book state (100/100) while inside the reader also defers reactive recomputation until exit
+    for (const cb of networkListeners) cb({ connected: true, connectionType: 'wifi' });
+    const synced = await mockState.readerProps!.onSyncLatest!(true);
+    expect(synced?.accept).toBeTypeOf('function');
+    await synced!.accept!();
+    expect(normalizeSpy).not.toHaveBeenCalled();
+
+    const calcWindowSpy = vi.spyOn(VirtualizationModule, 'calculateVirtualWindow');
+    calcWindowSpy.mockClear();
+    const focusSpy = vi.spyOn(HTMLElement.prototype, 'focus');
+    focusSpy.mockClear();
+
+    // Exit reader: book-0020 is now 100/100 completed and hidden by hideCompleted (20 books = 10 rows)
+    stage.querySelector<HTMLButtonElement>('[data-reader-back]')!.click();
+    await vi.waitFor(() => {
+      expect(stage.querySelector('#library-results article')).not.toBeNull();
+    });
+    await flushFrames();
+
+    expect(stage.textContent).toContain('20 of 21 books');
+    expect(stage.querySelector('[data-book-id="book-0020"]')).toBeNull();
+
+    const clampedExpectedScrollTop = 200 + resultsContainerHeight(10 * rowHeight, 'grid') - 600;
+    expect(stage.scrollTop).toBe(clampedExpectedScrollTop);
+    expect(stage.scrollTop).toBeGreaterThan(0);
+    expect(calcWindowSpy).toHaveBeenCalledTimes(1);
+
+    // Nearest rendered neighbor (book-0019 at index 19) receives focus with preventScroll: true
+    const neighborBtn = stage.querySelector<HTMLButtonElement>(
+      '[data-book-index="19"] [data-book-open]',
+    )!;
+    expect(document.activeElement).toBe(neighborBtn);
+    expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
   });
 });

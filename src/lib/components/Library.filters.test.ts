@@ -2,6 +2,7 @@
 
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as DatabaseModule from '../database/database';
 import {
   getPreferences,
   reconcileBooks,
@@ -10,7 +11,17 @@ import {
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
+import * as LibrarySearchModule from './library-search';
 import Library from './Library.svelte';
+
+vi.mock('./library-search', async (importOriginal) => {
+  const actual = await importOriginal<typeof LibrarySearchModule>();
+  return {
+    ...actual,
+    collectUniqueSortedValues: vi.fn(actual.collectUniqueSortedValues),
+    normalizeLibrarySearch: vi.fn(actual.normalizeLibrarySearch),
+  };
+});
 
 vi.mock('@capacitor/network', () => ({
   Network: {
@@ -345,5 +356,195 @@ describe('Library filter preference persistence', () => {
     expect(buttons.downloadedButton.getAttribute('aria-pressed')).toBe('false');
     expect(buttons.hideCompletedButton.getAttribute('aria-pressed')).toBe('false');
     expect(target.textContent).toContain('3 of 3 books');
+  });
+
+  it('computes unique authors and series only when the filter panel opens and supports ARIA combobox search, keyboard navigation, Escape dismissal, and persistence', async () => {
+    const collectSpy = vi.spyOn(LibrarySearchModule, 'collectUniqueSortedValues');
+    collectSpy.mockClear();
+
+    await mountLibrary();
+
+    // Authors and series lists must not be computed while #library-filter-panel is closed
+    expect(collectSpy).not.toHaveBeenCalled();
+
+    const filterToggle = target.querySelector<HTMLButtonElement>(
+      'button[aria-controls="library-filter-panel"]',
+    );
+    expect(filterToggle).not.toBeNull();
+    flushSync(() => {
+      filterToggle!.click();
+    });
+
+    expect(collectSpy).toHaveBeenCalledTimes(2);
+
+    const panel = target.querySelector<HTMLElement>('#library-filter-panel');
+    expect(panel).not.toBeNull();
+    const authorCombobox = panel!.querySelector<HTMLInputElement>(
+      '#library-author-filter[role="combobox"]',
+    );
+    const seriesCombobox = panel!.querySelector<HTMLInputElement>(
+      '#library-series-filter[role="combobox"]',
+    );
+    expect(authorCombobox).not.toBeNull();
+    expect(seriesCombobox).not.toBeNull();
+    expect(authorCombobox!.getAttribute('aria-expanded')).toBe('false');
+
+    // Focus/open Author combobox, narrow by typing, navigate with ArrowDown, select with Enter
+    flushSync(() => {
+      authorCombobox!.focus();
+    });
+    expect(authorCombobox!.getAttribute('aria-expanded')).toBe('true');
+
+    authorCombobox!.value = 'hopp';
+    flushSync(() => {
+      authorCombobox!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    const authorListbox = panel!.querySelector<HTMLElement>('#library-author-filter-listbox')!;
+    const matchingOptions = [...authorListbox.querySelectorAll<HTMLElement>('[role="option"]')];
+    expect(matchingOptions).toHaveLength(1);
+    expect(matchingOptions[0]?.textContent).toContain('Grace Hopper');
+
+    flushSync(() => {
+      authorCombobox!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      );
+    });
+
+    expect(authorCombobox!.getAttribute('aria-expanded')).toBe('false');
+    expect(authorCombobox!.value).toBe('Grace Hopper');
+    expect(target.textContent).toContain('Author: Grace Hopper');
+    expect(target.textContent).toContain('1 of 3 books');
+
+    const stored = await getPreferences(['libraryAuthor']);
+    expect(stored.get('libraryAuthor')).toBe('Grace Hopper');
+
+    // Escape when combobox popup is open closes only the popup and keeps focus on the combobox
+    flushSync(() => {
+      seriesCombobox!.click();
+    });
+    expect(seriesCombobox!.getAttribute('aria-expanded')).toBe('true');
+
+    flushSync(() => {
+      seriesCombobox!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+    });
+    expect(seriesCombobox!.getAttribute('aria-expanded')).toBe('false');
+    expect(target.querySelector('#library-filter-panel')).not.toBeNull();
+
+    // Escape when combobox popups are closed dismisses #library-filter-panel and restores focus to opener
+    const toggleFocusSpy = vi.spyOn(filterToggle!, 'focus');
+    flushSync(() => {
+      seriesCombobox!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+    });
+    expect(filterToggle!.getAttribute('aria-expanded')).toBe('false');
+    await vi.waitFor(() => {
+      expect(target.querySelector('#library-filter-panel')).toBeNull();
+      expect(document.activeElement).toBe(filterToggle);
+    });
+    expect(toggleFocusSpy).toHaveBeenCalledWith({ preventScroll: true });
+
+    // Clear Author filter via the clear button after reopening panel
+    flushSync(() => {
+      filterToggle!.click();
+    });
+    const clearAuthorBtn = target.querySelector<HTMLButtonElement>(
+      'button[aria-label="Clear Author filter"]',
+    );
+    expect(clearAuthorBtn).not.toBeNull();
+    flushSync(() => {
+      clearAuthorBtn!.click();
+    });
+    expect(target.textContent).toContain('2 of 3 books');
+  });
+
+  it('caps Author and Series combobox options at 50 each (<= 105 option nodes total) and opens within 50 ms at 10,000 books', async () => {
+    const tenThousandBooks: BookRecord[] = Array.from({ length: 10_000 }, (_, i) => ({
+      id: `server:1:${i + 1}`,
+      serverId: server.id,
+      libraryId: 1,
+      seriesId: (i % 3_500) + 1,
+      volumeId: i + 1,
+      chapterId: i + 1,
+      title: `Book ${String(i).padStart(5, '0')}`,
+      author: `Author ${String(i % 3_500).padStart(4, '0')}`,
+      series: `Series ${String(i % 3_500).padStart(4, '0')}`,
+      descriptionHtml: null,
+      format: 'epub',
+      pages: 200,
+      pagesRead: 10,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastReadAt: null,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: null,
+    }));
+
+    const getBooksSpy = vi.spyOn(DatabaseModule, 'getBooks').mockResolvedValue(tenThousandBooks);
+
+    try {
+      await mountLibrary();
+
+      const filterToggle = target.querySelector<HTMLButtonElement>(
+        'button[aria-controls="library-filter-panel"]',
+      )!;
+      expect(filterToggle).not.toBeNull();
+
+      // Warm one pass for V8 JIT, then measure fresh open samples (closing resets authors/series to EMPTY_STRINGS)
+      flushSync(() => {
+        filterToggle.click();
+      });
+      flushSync(() => {
+        filterToggle.click();
+      });
+
+      let bestElapsedMs = Number.POSITIVE_INFINITY;
+      for (let sample = 0; sample < 3; sample += 1) {
+        const start = performance.now();
+        flushSync(() => {
+          filterToggle.click();
+        });
+        bestElapsedMs = Math.min(bestElapsedMs, performance.now() - start);
+        if (sample < 2) {
+          flushSync(() => {
+            filterToggle.click();
+          });
+        }
+      }
+
+      const panel = target.querySelector<HTMLElement>('#library-filter-panel')!;
+      expect(panel).not.toBeNull();
+      expect(bestElapsedMs).toBeLessThan(50);
+
+      const initialOptionNodes = panel.querySelectorAll('option, [role="option"]');
+      expect(initialOptionNodes.length).toBeLessThanOrEqual(105);
+
+      // Expand Author combobox -> capped at 50 visible options
+      const authorCombobox = panel.querySelector<HTMLInputElement>('#library-author-filter')!;
+      flushSync(() => {
+        authorCombobox.click();
+      });
+      const authorOptions = panel.querySelectorAll(
+        '#library-author-filter-listbox [role="option"]',
+      );
+      expect(authorOptions.length).toBe(50);
+      expect(panel.querySelectorAll('option, [role="option"]').length).toBeLessThanOrEqual(105);
+
+      // Expand Series combobox -> capped at 50 visible options
+      const seriesCombobox = panel.querySelector<HTMLInputElement>('#library-series-filter')!;
+      flushSync(() => {
+        seriesCombobox.click();
+      });
+      const seriesOptions = panel.querySelectorAll(
+        '#library-series-filter-listbox [role="option"]',
+      );
+      expect(seriesOptions.length).toBe(50);
+      expect(panel.querySelectorAll('option, [role="option"]').length).toBeLessThanOrEqual(105);
+    } finally {
+      getBooksSpy.mockRestore();
+    }
   });
 });
