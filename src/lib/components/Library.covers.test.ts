@@ -46,9 +46,11 @@ vi.mock('../database/database', async (importOriginal) => {
     saveServer: wrap(actual.saveServer),
     removeServer: wrap(actual.removeServer),
     getBooks: wrap(actual.getBooks),
+    getBookById: wrap(actual.getBookById),
     reconcileBooks: wrap(actual.reconcileBooks),
     getPreferences: wrap(actual.getPreferences),
     setPreference: wrap(actual.setPreference),
+    setPreferences: wrap(actual.setPreferences),
     getSyncStatus: wrap(actual.getSyncStatus),
     getPendingSync: wrap(actual.getPendingSync),
   };

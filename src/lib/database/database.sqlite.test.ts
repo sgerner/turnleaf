@@ -223,9 +223,9 @@ describe('native metadata transactions against SQLite', () => {
 
     await reconcileBooksInTransaction(
       {
-        executeTransaction(tasks) {
+        executeSet(tasks) {
           expect(Math.max(...tasks.map((task) => task.values?.length ?? 0))).toBeLessThan(999);
-          return adapter.executeTransaction(tasks);
+          return adapter.executeSet(tasks);
         },
       },
       'server',
@@ -314,10 +314,7 @@ describe('native metadata transactions against SQLite', () => {
 
     const adapter = createSqliteTestAdapter(db);
     expect((await adapter.getVersion()).version).toBe(7);
-    await adapter.executeTransaction([
-      { statement: migrationV8.statements },
-      { statement: 'PRAGMA user_version = 8;' },
-    ]);
+    await adapter.execute(`${migrationV8.statements.trim()}\nPRAGMA user_version = 8;`, true);
     expect((await adapter.getVersion()).version).toBe(8);
 
     expect(readBook(db, baseBook.id)).toMatchObject({
