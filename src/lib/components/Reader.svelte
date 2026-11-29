@@ -49,7 +49,7 @@
   } from '../reader/annotations';
   import {
     MAX_BOOKMARKS,
-    findMatchingBookmark,
+    findBookmark,
     recordLocation,
     type StoredReaderLocation,
   } from '../reader/bookmarks';
@@ -269,7 +269,7 @@
         if (origin === 'navigation' || origin === 'link') {
           localNavigationDuringSession = true;
           onRelocated(next);
-          locationHistory = recordLocation(locationHistory, next);
+          locationHistory = recordLocation(locationHistory, readerLocation(next));
           void recordBookHistory(bookId, next).then((persisted) => {
             if (!destroyed && persisted.length > 0) locationHistory = persisted;
           });
@@ -1004,8 +1004,7 @@
   }
 
   function currentBookmark(): StoredReaderLocation | null {
-    if (!location) return null;
-    return findMatchingBookmark(bookmarks, readerLocation(location));
+    return location ? findBookmark(bookmarks, readerLocation(location)) : null;
   }
 
   async function toggleCurrentBookmark(): Promise<void> {

@@ -1,3 +1,5 @@
+import { parseStoredArray } from './preferences';
+
 export interface StoredReaderLocation {
   id: string;
   cfi: string;
@@ -32,24 +34,20 @@ function validLocation(value: unknown): value is StoredReaderLocation {
   );
 }
 
-function parseLocations(value: string | null, limit?: number): StoredReaderLocation[] {
-  if (!value) return [];
-  try {
-    const parsed: unknown = JSON.parse(value);
-    if (!Array.isArray(parsed)) return [];
-    const locations = parsed.filter(validLocation);
-    return limit === undefined ? locations : locations.slice(0, limit);
-  } catch {
-    return [];
-  }
+export function serializeLocations(locations: readonly StoredReaderLocation[]): string {
+  return JSON.stringify(locations);
 }
 
 export function parseBookmarks(value: string | null): StoredReaderLocation[] {
-  return parseLocations(value);
+  return parseStoredArray(value, validLocation);
 }
 
 export function parseLocationHistory(value: string | null): StoredReaderLocation[] {
-  return parseLocations(value, MAX_HISTORY);
+  return parseStoredArray(value, validLocation, MAX_HISTORY);
+}
+
+function locationId(location: Pick<StoredReaderLocation, 'cfi' | 'href'>): string {
+  return `${location.cfi}|${location.href}`;
 }
 
 function locationLabel(percentage: number, href: string): string {
@@ -65,22 +63,26 @@ function bookmarkLocation(
   const label = current.label?.trim() || locationLabel(current.percentage, current.href);
   return {
     ...current,
-    id: `${current.cfi}|${current.href}`,
+    id: locationId(current),
     label,
     savedAt,
   };
 }
 
-export function findMatchingBookmark(
+export function findBookmark(
   bookmarks: readonly StoredReaderLocation[],
-  current: { cfi: string; href: string; xpath?: string | null | undefined },
+  current: Pick<StoredReaderLocation, 'cfi' | 'href'> & {
+    xpath?: string | null | undefined;
+  },
 ): StoredReaderLocation | null {
-  const id = `${current.cfi}|${current.href}`;
+  const id = locationId(current);
   return (
     bookmarks.find(
       (bookmark) =>
         bookmark.id === id ||
-        (Boolean(current.cfi) && bookmark.cfi === current.cfi) ||
+        (Boolean(current.cfi) &&
+          bookmark.cfi === current.cfi &&
+          (!bookmark.href || !current.href || bookmark.href === current.href)) ||
         (Boolean(current.xpath) && bookmark.xpath === current.xpath),
     ) ?? null
   );
@@ -91,7 +93,7 @@ export function toggleBookmark(
   current: Omit<StoredReaderLocation, 'id' | 'savedAt' | 'label'> & { label?: string },
   savedAt = new Date().toISOString(),
 ): StoredReaderLocation[] {
-  const match = findMatchingBookmark(bookmarks, current);
+  const match = findBookmark(bookmarks, current);
   if (match) return bookmarks.filter((bookmark) => bookmark.id !== match.id);
   if (bookmarks.length >= MAX_BOOKMARKS) return [...bookmarks];
   return [bookmarkLocation(current, savedAt), ...bookmarks];
