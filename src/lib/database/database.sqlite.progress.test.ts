@@ -4,9 +4,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { SQLInputValue } from 'node:sqlite';
-import type { capSQLiteSet } from '@capacitor-community/sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createSqliteTestAdapter } from './fixtures/sqlite-test-adapter';
+import { createTestBook, testServer } from './fixtures/test-records';
 
 const native = vi.hoisted(() => ({
   databasePath: '',
@@ -53,139 +53,10 @@ vi.mock('@capacitor-community/sqlite', () => ({
   },
 }));
 
-const server = {
-  id: 'server',
-  displayName: 'Test server',
-  baseUrl: 'https://books.example.com',
-  credentialRef: 'credential',
-  kavitaVersion: null,
-  lastConnectedAt: '2026-01-01T00:00:00.000Z',
-};
+const server = testServer;
+const book = createTestBook();
 
-const book = {
-  id: 'server:1:10',
-  serverId: server.id,
-  libraryId: 1,
-  seriesId: 1,
-  volumeId: 10,
-  chapterId: 10,
-  title: 'Book',
-  author: null,
-  series: null,
-  descriptionHtml: null,
-  format: 'epub',
-  pages: 100,
-  pagesRead: 0,
-  createdAt: '2026-01-01T00:00:00.000Z',
-  lastReadAt: null,
-  downloadPath: null,
-  downloadStatus: 'none',
-  fileSize: null,
-};
-
-function splitStatements(statements: string): string[] {
-  return statements
-    .split(';\n')
-    .map((statement) => statement.trim())
-    .filter(Boolean)
-    .map((statement) => (statement.endsWith(';') ? statement : `${statement};`));
-}
-
-function createAdapter() {
-  return {
-    async open(): Promise<void> {
-      if (!native.database) native.database = new DatabaseSync(native.databasePath);
-      native.isOpen = true;
-    },
-    async close(): Promise<void> {
-      if (native.database) native.database.close();
-      native.database = null;
-      native.isOpen = false;
-    },
-    async getVersion(): Promise<{ version: number }> {
-      const row = native.database?.prepare('PRAGMA user_version').get() as
-        { user_version?: number } | undefined;
-      return { version: Number(row?.user_version ?? 0) };
-    },
-    async execute(
-      statements: string,
-      transaction = true,
-    ): Promise<{ changes: { changes: number } }> {
-      const database = native.database;
-      if (!database) throw new Error('database is not open');
-      if (!transaction) {
-        database.exec(statements);
-        return { changes: { changes: 0 } };
-      }
-      const failAt = native.failTransactionAt;
-      native.failTransactionAt = null;
-      const parts = splitStatements(statements);
-      database.exec('BEGIN');
-      await Promise.resolve();
-      try {
-        for (const [index, part] of parts.entries()) {
-          if (index === failAt) throw new Error(`injected transaction failure at ${index}`);
-          database.exec(part);
-          await Promise.resolve();
-          await native.onTransactionTask?.(index);
-        }
-        await Promise.resolve();
-        database.exec('COMMIT');
-        return { changes: { changes: 0 } };
-      } catch (error) {
-        await Promise.resolve();
-        database.exec('ROLLBACK');
-        throw error;
-      }
-    },
-    async run(
-      statement: string,
-      values: unknown[] = [],
-    ): Promise<{ changes: { changes: number } }> {
-      const result = native.database?.prepare(statement).run(...(values as SQLInputValue[]));
-      return { changes: { changes: Number(result?.changes ?? 0) } };
-    },
-    async query(
-      statement: string,
-      values: unknown[] = [],
-    ): Promise<{ values: Record<string, unknown>[] }> {
-      const rows = native.database?.prepare(statement).all(...(values as SQLInputValue[])) as
-        Record<string, unknown>[] | undefined;
-      return { values: rows ?? [] };
-    },
-    async executeSet(
-      tasks: capSQLiteSet[],
-      transaction = true,
-    ): Promise<{ changes: { changes: number } }> {
-      const database = native.database;
-      if (!database) throw new Error('database is not open');
-      const failAt = native.failTransactionAt;
-      native.failTransactionAt = null;
-      if (transaction) database.exec('BEGIN');
-      await Promise.resolve();
-      try {
-        for (const [index, task] of tasks.entries()) {
-          if (!task.statement || !Array.isArray(task.values)) {
-            throw new Error('ExecuteSet: Must provide a set as Array of {statement,values}');
-          }
-          if (index === failAt) throw new Error(`injected transaction failure at ${index}`);
-          database.prepare(task.statement).run(...(task.values as SQLInputValue[]));
-          await Promise.resolve();
-          await native.onTransactionTask?.(index);
-        }
-        await Promise.resolve();
-        if (transaction) database.exec('COMMIT');
-        return { changes: { changes: tasks.length } };
-      } catch (error) {
-        await Promise.resolve();
-        if (transaction) database.exec('ROLLBACK');
-        throw error;
-      }
-    },
-  };
-}
-
-native.createAdapter = createAdapter;
+native.createAdapter = () => createSqliteTestAdapter(native);
 
 async function importDatabase() {
   vi.resetModules();

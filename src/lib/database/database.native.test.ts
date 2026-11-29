@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { capSQLiteChanges, capSQLiteSet } from '@capacitor-community/sqlite';
 import capacitorConfig from '../../../capacitor.config';
+import { createTestBook } from './fixtures/test-records';
 
 const mocks = vi.hoisted(() => {
   let databaseVersion = 7;
@@ -59,26 +60,7 @@ vi.mock('@capacitor-community/sqlite', () => ({
   },
 }));
 
-const book = {
-  id: 'server:1:10',
-  serverId: 'server',
-  libraryId: 1,
-  seriesId: 1,
-  volumeId: 10,
-  chapterId: 10,
-  title: 'Book',
-  author: null,
-  series: null,
-  descriptionHtml: null,
-  format: 'epub',
-  pages: 100,
-  pagesRead: 0,
-  createdAt: '2026-01-01T00:00:00.000Z',
-  lastReadAt: null,
-  downloadPath: null,
-  downloadStatus: 'none',
-  fileSize: null,
-};
+const book = createTestBook();
 
 const readingState = {
   cfi: 'epubcfi(/6/2)',
