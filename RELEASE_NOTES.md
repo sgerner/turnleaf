@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: gate APK update banner to online Android and persist dismissals
+- refactor: consolidate reader preference and bookmark helpers
 - chore(release): v0.4.0
 
 ## 0.4.0
