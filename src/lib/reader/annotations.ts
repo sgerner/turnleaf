@@ -1,3 +1,5 @@
+import { parseStoredArray } from './preferences';
+
 export interface StoredAnnotation {
   id: string;
   cfi: string;
@@ -20,14 +22,12 @@ function isAnnotation(value: unknown): value is StoredAnnotation {
   );
 }
 
+export function serializeAnnotations(annotations: readonly StoredAnnotation[]): string {
+  return JSON.stringify(annotations);
+}
+
 export function parseAnnotations(raw: string | null): StoredAnnotation[] {
-  if (!raw) return [];
-  try {
-    const value: unknown = JSON.parse(raw);
-    return Array.isArray(value) ? value.filter(isAnnotation) : [];
-  } catch {
-    return [];
-  }
+  return parseStoredArray(raw, isAnnotation);
 }
 
 export function addAnnotation(
