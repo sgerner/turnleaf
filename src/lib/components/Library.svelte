@@ -6,6 +6,7 @@
   import { SvelteMap } from 'svelte/reactivity';
   import { fade, fly } from 'svelte/transition';
   import {
+    getBookById,
     getBooks,
     getReadingState,
     getPreferences,
@@ -125,7 +126,7 @@
         seriesId,
         signal,
         server.id,
-        await networkAvailable(),
+        networkAvailable,
         serverOrigin,
       );
     }
@@ -1378,8 +1379,9 @@
       let failureText: string;
       let alreadyRecorded = false;
       if (downloadedPath) {
-        const savedBooks = await getBooks(server.id, { includeDescription: false }).catch(
-          () => null,
+        const lookup = await getBookById(book.id, { includeDescription: false }).then(
+          (savedBook) => ({ ok: true as const, savedBook }),
+          () => ({ ok: false as const, savedBook: null }),
         );
         if (controller.signal.aborted || activeDownloadToken !== token || destroyed) {
           if (!hadDownloadBefore) {
@@ -1392,17 +1394,18 @@
           return null;
         }
         const persistedBook =
-          savedBooks?.find((item) => item.id === book.id && item.downloadPath === downloadedPath) ??
-          null;
-        if (persistedBook && savedBooks) {
-          books = savedBooks;
+          lookup.ok && lookup.savedBook?.downloadPath === downloadedPath ? lookup.savedBook : null;
+        if (persistedBook) {
+          books = books.some((item) => item.id === persistedBook.id)
+            ? books.map((item) => (item.id === persistedBook.id ? persistedBook : item))
+            : [...books, persistedBook];
           if (downloadFailureBook?.id === book.id) {
             clearDownloadFailure();
           }
           setMessage(t('library.msg.bookReadyOffline', { title: book.title }));
           return persistedBook;
         }
-        if (savedBooks) {
+        if (lookup.ok) {
           try {
             if (!hadDownloadBefore) {
               await deleteAttemptFile(downloadedPath, downloadedOwnerToken);
@@ -1613,9 +1616,14 @@
     if (destroyed) return;
     if (!file) {
       await removeDownload(book.id);
-      books = await getBooks(server.id, { includeDescription: false });
-      if (destroyed || reading || conflict || resolvingOpenProgress) return;
-      const refreshed = books.find((item) => item.id === book.id) ?? null;
+      const refreshed = await getBookById(book.id, { includeDescription: false });
+      if (destroyed) return;
+      books = refreshed
+        ? books.some((item) => item.id === book.id)
+          ? books.map((item) => (item.id === book.id ? refreshed : item))
+          : [...books, refreshed]
+        : books.filter((item) => item.id !== book.id);
+      if (reading || conflict || resolvingOpenProgress) return;
       if (!refreshed || refreshed.remoteAvailable === false) {
         setDownloadFailure(t('library.msg.downloadedFileMissingUnavailable'), null);
         return;
