@@ -2,10 +2,19 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { JSDOM } from 'jsdom';
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 export const projectRoot = dirname(scriptDirectory);
+
+let cachedJsdomConstructor = null;
+
+function getJsdomConstructor() {
+  if (!cachedJsdomConstructor) {
+    const req = createRequire(import.meta.url);
+    cachedJsdomConstructor = req('jsdom').JSDOM;
+  }
+  return cachedJsdomConstructor;
+}
 
 const INCOMPATIBLE_CORDOVA_PLUGINS = new Set([
   'cordova-plugin-statusbar',
@@ -257,6 +266,7 @@ export function parseXmlPlist(xmlContent, label = 'plist') {
 
   let dom;
   try {
+    const JSDOM = getJsdomConstructor();
     dom = new JSDOM(xmlContent, { contentType: 'application/xml' });
     const { document } = dom.window;
     const root = document.documentElement;
@@ -313,6 +323,7 @@ function inspectCordovaPluginXml(pluginXmlContent, pluginId) {
 
   let dom;
   try {
+    const JSDOM = getJsdomConstructor();
     dom = new JSDOM(pluginXmlContent, { contentType: 'application/xml' });
     const { document } = dom.window;
     const platforms = Array.from(document.getElementsByTagName('platform'));
