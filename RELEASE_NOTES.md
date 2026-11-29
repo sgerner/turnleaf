@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat: add reader swipe turns, drag cancellation, and reachable tap zones
 - chore(release): v0.4.0
 
 ## 0.4.0

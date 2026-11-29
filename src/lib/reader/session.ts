@@ -36,6 +36,47 @@ export interface ReaderSelection {
 }
 
 export type ReaderKeyboardAction = 'next' | 'previous' | 'clear-selection' | null;
+export type ReaderReadingDirection = 'ltr' | 'rtl';
+export type ReaderTapZone = 'previous' | 'center' | 'next';
+
+const POINTER_DRAG_SLOP_PX = 10;
+const SWIPE_MIN_DISTANCE_PX = 16;
+const SWIPE_DIRECTION_RATIO = 1.5;
+const SWIPE_MAX_DURATION_MS = 600;
+const TOUCH_CLICK_SUPPRESS_MS = 400;
+
+export function resolveReaderSwipeAction(
+  deltaX: number,
+  deltaY: number,
+  elapsedMs: number,
+  direction: ReaderReadingDirection = 'ltr',
+): 'previous' | 'next' | null {
+  const absX = Math.abs(deltaX);
+  const absY = Math.abs(deltaY);
+  if (
+    absX < SWIPE_MIN_DISTANCE_PX ||
+    absX <= SWIPE_DIRECTION_RATIO * absY ||
+    elapsedMs < 0 ||
+    elapsedMs > SWIPE_MAX_DURATION_MS
+  ) {
+    return null;
+  }
+  if (direction === 'rtl') {
+    return deltaX > 0 ? 'next' : 'previous';
+  }
+  return deltaX < 0 ? 'next' : 'previous';
+}
+
+export function resolveReaderTapZone(
+  xRatio: number,
+  yRatio: number,
+  direction: ReaderReadingDirection = 'ltr',
+): ReaderTapZone {
+  const inlineRatio = direction === 'rtl' ? 1 - xRatio : xRatio;
+  if (inlineRatio < 0.25) return 'previous';
+  if (inlineRatio <= 0.58 && yRatio <= 0.65) return 'center';
+  return 'next';
+}
 
 export function resolveReaderKeyboardAction(
   event: KeyboardEvent,
@@ -374,7 +415,31 @@ export class ReaderSession {
   private rendition: Rendition | null = null;
   private relocated: ((location: Location) => void) | null = null;
   private contentClick: ((event: MouseEvent, contents: Contents) => void) | null = null;
+  private contentTouchStart: ((event: TouchEvent, contents: Contents) => void) | null = null;
+  private contentTouchMove: ((event: TouchEvent, contents: Contents) => void) | null = null;
+  private contentTouchEnd: ((event: TouchEvent, contents: Contents) => void) | null = null;
+  private contentMouseDown: ((event: MouseEvent, contents: Contents) => void) | null = null;
+  private contentMouseMove: ((event: MouseEvent, contents: Contents) => void) | null = null;
+  private contentMouseUp: ((event: MouseEvent, contents: Contents) => void) | null = null;
   private keyboardNavigation: ((event: KeyboardEvent) => void) | null = null;
+  private touchGesture: {
+    identifier: number | null;
+    startX: number;
+    startY: number;
+    maxTravel: number;
+    startWallTime: number;
+    startEventTime: number | null;
+    aborted: boolean;
+  } | null = null;
+  private mouseGesture: {
+    startX: number;
+    startY: number;
+    maxTravel: number;
+    aborted: boolean;
+  } | null = null;
+  private selectionActive = false;
+  private suppressClickUntil = 0;
+  private cancelMouseClickUntil = 0;
   private current: Location | null = null;
   private spine: {
     sections: SpineSection[];
@@ -580,10 +645,177 @@ export class ReaderSession {
     };
     this.rendition.on('rendered', this.renderedListener);
     this.rendition.on('resized', this.resizedListener);
-    this.contentClick = (event, contents) => {
+    this.contentTouchStart = (event, contents) => {
+      const touches = event.touches;
+      if (!touches || touches.length !== 1) {
+        if (this.touchGesture) this.touchGesture.aborted = true;
+        else {
+          this.touchGesture = {
+            identifier: null,
+            startX: 0,
+            startY: 0,
+            maxTravel: 0,
+            startWallTime: Date.now(),
+            startEventTime: null,
+            aborted: true,
+          };
+        }
+        this.suppressClickUntil = Date.now() + TOUCH_CLICK_SUPPRESS_MS;
+        return;
+      }
+      const touch = touches[0]!;
+      const point = this.getEventViewportPoint(touch, contents);
       const eventTarget = event.target as Element | null;
-      const selection = contents.window.getSelection();
-      if (selection && !selection.isCollapsed) return;
+      const interactiveControl = Boolean(
+        eventTarget?.closest?.('input, select, textarea, [contenteditable="true"]'),
+      );
+      const nonCollapsed = this.hasNonCollapsedSelection(contents);
+      this.selectionActive = nonCollapsed;
+      if (!point) {
+        this.touchGesture = null;
+        return;
+      }
+      this.touchGesture = {
+        identifier: typeof touch.identifier === 'number' ? touch.identifier : null,
+        startX: point.x,
+        startY: point.y,
+        maxTravel: 0,
+        startWallTime: Date.now(),
+        startEventTime:
+          typeof event.timeStamp === 'number' && Number.isFinite(event.timeStamp)
+            ? event.timeStamp
+            : null,
+        aborted: Boolean(event.defaultPrevented) || interactiveControl || nonCollapsed,
+      };
+    };
+    this.contentTouchMove = (event, contents) => {
+      const gesture = this.touchGesture;
+      if (!gesture) return;
+      const touches = event.touches;
+      if (!touches || touches.length !== 1) {
+        gesture.aborted = true;
+        this.suppressClickUntil = Date.now() + TOUCH_CLICK_SUPPRESS_MS;
+        return;
+      }
+      const touch = touches[0]!;
+      if (
+        gesture.identifier !== null &&
+        typeof touch.identifier === 'number' &&
+        touch.identifier !== gesture.identifier
+      ) {
+        gesture.aborted = true;
+        this.suppressClickUntil = Date.now() + TOUCH_CLICK_SUPPRESS_MS;
+        return;
+      }
+      if (this.hasNonCollapsedSelection(contents)) {
+        gesture.aborted = true;
+      }
+      const point = this.getEventViewportPoint(touch, contents);
+      if (!point) return;
+      const travel = Math.hypot(point.x - gesture.startX, point.y - gesture.startY);
+      if (travel > gesture.maxTravel) gesture.maxTravel = travel;
+    };
+    this.contentTouchEnd = (event, contents) => {
+      const gesture = this.touchGesture;
+      if (!gesture) return;
+      const remainingTouches = event.touches?.length ?? 0;
+      if (remainingTouches > 0) {
+        gesture.aborted = true;
+        this.suppressClickUntil = Date.now() + TOUCH_CLICK_SUPPRESS_MS;
+        return;
+      }
+      this.touchGesture = null;
+      const now = Date.now();
+      const changed = event.changedTouches?.[0];
+      if (
+        !changed ||
+        (gesture.identifier !== null &&
+          typeof changed.identifier === 'number' &&
+          changed.identifier !== gesture.identifier)
+      ) {
+        this.suppressClickUntil = now + TOUCH_CLICK_SUPPRESS_MS;
+        return;
+      }
+      const point = this.getEventViewportPoint(changed, contents);
+      const deltaX = point ? point.x - gesture.startX : 0;
+      const deltaY = point ? point.y - gesture.startY : 0;
+      const maxTravel = Math.max(gesture.maxTravel, Math.hypot(deltaX, deltaY));
+      const nonCollapsed = this.hasNonCollapsedSelection(contents);
+      if (maxTravel > POINTER_DRAG_SLOP_PX || gesture.aborted || nonCollapsed) {
+        this.suppressClickUntil = now + TOUCH_CLICK_SUPPRESS_MS;
+      }
+      if (!point || gesture.aborted || nonCollapsed || event.defaultPrevented) {
+        return;
+      }
+      const wallElapsed = Math.max(0, now - gesture.startWallTime);
+      const eventElapsed =
+        gesture.startEventTime !== null &&
+        typeof event.timeStamp === 'number' &&
+        Number.isFinite(event.timeStamp) &&
+        event.timeStamp >= gesture.startEventTime
+          ? event.timeStamp - gesture.startEventTime
+          : 0;
+      const action = resolveReaderSwipeAction(
+        deltaX,
+        deltaY,
+        Math.max(wallElapsed, eventElapsed),
+        this.readingDirection(contents),
+      );
+      if (action) onTap(action);
+    };
+    this.contentMouseDown = (event, contents) => {
+      if (typeof event.button === 'number' && event.button !== 0) return;
+      this.cancelMouseClickUntil = 0;
+      const point = this.getEventViewportPoint(event, contents);
+      const nonCollapsed = this.hasNonCollapsedSelection(contents);
+      this.selectionActive = nonCollapsed;
+      this.mouseGesture = {
+        startX: point?.x ?? 0,
+        startY: point?.y ?? 0,
+        maxTravel: 0,
+        aborted: nonCollapsed,
+      };
+    };
+    this.contentMouseMove = (event, contents) => {
+      const gesture = this.mouseGesture;
+      if (!gesture) return;
+      if (this.hasNonCollapsedSelection(contents)) {
+        gesture.aborted = true;
+      }
+      const point = this.getEventViewportPoint(event, contents);
+      if (!point) return;
+      const travel = Math.hypot(point.x - gesture.startX, point.y - gesture.startY);
+      if (travel > gesture.maxTravel) gesture.maxTravel = travel;
+      if (gesture.maxTravel > POINTER_DRAG_SLOP_PX) gesture.aborted = true;
+    };
+    this.contentMouseUp = (event, contents) => {
+      const gesture = this.mouseGesture;
+      if (!gesture) return;
+      this.mouseGesture = null;
+      const point = this.getEventViewportPoint(event, contents);
+      if (point) {
+        const travel = Math.hypot(point.x - gesture.startX, point.y - gesture.startY);
+        if (travel > gesture.maxTravel) gesture.maxTravel = travel;
+      }
+      if (
+        gesture.aborted ||
+        gesture.maxTravel > POINTER_DRAG_SLOP_PX ||
+        this.hasNonCollapsedSelection(contents)
+      ) {
+        this.cancelMouseClickUntil = Date.now() + TOUCH_CLICK_SUPPRESS_MS;
+      }
+    };
+    this.contentClick = (event, contents) => {
+      const now = Date.now();
+      const draggedMouse =
+        now < this.cancelMouseClickUntil ||
+        Boolean(this.mouseGesture?.aborted) ||
+        (this.mouseGesture?.maxTravel ?? 0) > POINTER_DRAG_SLOP_PX;
+      this.cancelMouseClickUntil = 0;
+      this.mouseGesture = null;
+      if (now < this.suppressClickUntil || draggedMouse) return;
+      const eventTarget = event.target as Element | null;
+      if (this.hasNonCollapsedSelection(contents)) return;
       const link = eventTarget?.closest?.('a') as HTMLAnchorElement | null;
       if (link) {
         const href = link.getAttribute('href') ?? '';
@@ -600,10 +832,20 @@ export class ReaderSession {
       const viewport = target.getBoundingClientRect();
       if (!frame || viewport.width === 0) return;
       // EPUB.js lays out multiple pages in one iframe and scrolls it past the viewport.
-      const position =
-        (frame.getBoundingClientRect().left + event.clientX - viewport.left) / viewport.width;
-      onTap(position < 0.33 ? 'previous' : position > 0.67 ? 'next' : 'center');
+      const frameRect = frame.getBoundingClientRect();
+      const xRatio = (frameRect.left + event.clientX - viewport.left) / viewport.width;
+      const yRatio =
+        viewport.height > 0
+          ? (frameRect.top + (event.clientY ?? 0) - viewport.top) / viewport.height
+          : 0;
+      onTap(resolveReaderTapZone(xRatio, yRatio, this.readingDirection(contents)));
     };
+    this.rendition.on('touchstart', this.contentTouchStart);
+    this.rendition.on('touchmove', this.contentTouchMove);
+    this.rendition.on('touchend', this.contentTouchEnd);
+    this.rendition.on('mousedown', this.contentMouseDown);
+    this.rendition.on('mousemove', this.contentMouseMove);
+    this.rendition.on('mouseup', this.contentMouseUp);
     this.rendition.on('click', this.contentClick);
     if (onKeyboardNavigation) {
       this.keyboardNavigation = onKeyboardNavigation;
@@ -671,6 +913,34 @@ export class ReaderSession {
   async previous(): Promise<void> {
     if (!this.rendition) throw new Error('Reader is not open.');
     await this.navigate(() => this.rendition!.prev());
+  }
+
+  readingDirection(contents?: Contents): ReaderReadingDirection {
+    const candidateContents = contents ?? this.getActiveContents()[0];
+    const doc = candidateContents?.document;
+    const explicitDirs = [
+      doc?.documentElement?.getAttribute?.('dir'),
+      doc?.body?.getAttribute?.('dir'),
+      doc?.dir,
+      (this.rendition as { settings?: { direction?: string } } | null)?.settings?.direction,
+      (
+        this.book as typeof this.book & {
+          packaging?: { metadata?: { direction?: string | null } };
+          package?: { metadata?: { direction?: string | null } };
+        }
+      ).packaging?.metadata?.direction,
+      (
+        this.book as typeof this.book & {
+          package?: { metadata?: { direction?: string | null } };
+        }
+      ).package?.metadata?.direction,
+    ];
+    for (const candidate of explicitDirs) {
+      const normalized = typeof candidate === 'string' ? candidate.trim().toLowerCase() : '';
+      if (normalized === 'rtl') return 'rtl';
+      if (normalized === 'ltr') return 'ltr';
+    }
+    return 'ltr';
   }
 
   tableOfContents(): TocItem[] {
@@ -886,6 +1156,7 @@ export class ReaderSession {
       html: {
         background: `${this.resolveToken(colors.background)} !important`,
         'box-sizing': 'border-box',
+        'touch-action': 'pan-y',
       },
       body: {
         color: `${this.resolveToken(colors.text)} !important`,
@@ -896,6 +1167,7 @@ export class ReaderSession {
         'text-align': value.publisherStyles ? value.alignment : `${value.alignment} !important`,
         padding: `0.5rem max(${value.margin}px, env(safe-area-inset-right)) max(${value.bottomMargin}px, env(safe-area-inset-bottom)) max(${value.margin}px, env(safe-area-inset-left)) !important`,
         'box-sizing': 'border-box',
+        'touch-action': 'pan-y',
       },
       p: value.publisherStyles
         ? {
@@ -943,6 +1215,17 @@ export class ReaderSession {
     if (this.rendition && this.renderedListener)
       this.rendition.off('rendered', this.renderedListener);
     if (this.rendition && this.resizedListener) this.rendition.off('resized', this.resizedListener);
+    if (this.rendition && this.contentTouchStart)
+      this.rendition.off('touchstart', this.contentTouchStart);
+    if (this.rendition && this.contentTouchMove)
+      this.rendition.off('touchmove', this.contentTouchMove);
+    if (this.rendition && this.contentTouchEnd)
+      this.rendition.off('touchend', this.contentTouchEnd);
+    if (this.rendition && this.contentMouseDown)
+      this.rendition.off('mousedown', this.contentMouseDown);
+    if (this.rendition && this.contentMouseMove)
+      this.rendition.off('mousemove', this.contentMouseMove);
+    if (this.rendition && this.contentMouseUp) this.rendition.off('mouseup', this.contentMouseUp);
     if (this.rendition && this.contentClick) this.rendition.off('click', this.contentClick);
     if (this.rendition && this.keyboardNavigation)
       this.rendition.off('keydown', this.keyboardNavigation);
@@ -959,8 +1242,19 @@ export class ReaderSession {
     this.relocated = null;
     this.renderedListener = null;
     this.resizedListener = null;
+    this.contentTouchStart = null;
+    this.contentTouchMove = null;
+    this.contentTouchEnd = null;
+    this.contentMouseDown = null;
+    this.contentMouseMove = null;
+    this.contentMouseUp = null;
     this.contentClick = null;
     this.keyboardNavigation = null;
+    this.touchGesture = null;
+    this.mouseGesture = null;
+    this.selectionActive = false;
+    this.suppressClickUntil = 0;
+    this.cancelMouseClickUntil = 0;
     this.onLocation = null;
     this.current = null;
     this.userNavigationStartCfi = null;
@@ -1044,15 +1338,55 @@ export class ReaderSession {
       void this.alignOffscreenFocus(cfi, focusTarget, contents);
     };
 
+    const handleSelectionGuard = () => {
+      const nonCollapsed = this.hasNonCollapsedSelection(contents);
+      if (nonCollapsed || this.selectionActive) {
+        if (this.touchGesture) this.touchGesture.aborted = true;
+        if (this.mouseGesture) this.mouseGesture.aborted = true;
+      }
+      this.selectionActive = nonCollapsed;
+    };
+
+    const handleTouchCancel = () => {
+      this.touchGesture = null;
+      this.suppressClickUntil = Date.now() + TOUCH_CLICK_SUPPRESS_MS;
+    };
+
     doc.addEventListener('focusin', handleFocusIn);
+    doc.addEventListener('selectionchange', handleSelectionGuard);
+    doc.addEventListener('touchcancel', handleTouchCancel);
     this.addContentCleanup(contents, () => {
       doc.removeEventListener('focusin', handleFocusIn);
+      doc.removeEventListener('selectionchange', handleSelectionGuard);
+      doc.removeEventListener('touchcancel', handleTouchCancel);
       if (doc.querySelectorAll) {
         for (const link of doc.querySelectorAll<HTMLElement>(`[${SAVED_TABINDEX_ATTR}]`)) {
           this.restoreSavedTabIndex(link);
         }
       }
     });
+  }
+
+  private hasNonCollapsedSelection(contents?: Contents): boolean {
+    const selection = contents?.window?.getSelection?.();
+    return Boolean(selection && !selection.isCollapsed);
+  }
+
+  private getEventViewportPoint(
+    point: { clientX?: number; clientY?: number; screenX?: number; screenY?: number },
+    contents?: Contents,
+  ): { x: number; y: number } | null {
+    const rawX = point.clientX ?? point.screenX;
+    const rawY = point.clientY ?? point.screenY ?? 0;
+    if (typeof rawX !== 'number' || !Number.isFinite(rawX) || !Number.isFinite(rawY)) {
+      return null;
+    }
+    const frame = contents?.window?.frameElement as HTMLElement | null | undefined;
+    if (frame && typeof frame.getBoundingClientRect === 'function') {
+      const rect = frame.getBoundingClientRect();
+      return { x: rect.left + rawX, y: rect.top + rawY };
+    }
+    return { x: rawX, y: rawY };
   }
 
   private cleanupContents(contents: Contents): void {

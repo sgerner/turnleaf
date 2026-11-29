@@ -53,10 +53,24 @@ const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
 
 vi.mock('epubjs', () => ({ default: vi.fn(() => mockBook) }));
 
-import { ReaderSession, resolveReaderKeyboardAction } from './session';
+import {
+  ReaderSession,
+  resolveReaderKeyboardAction,
+  resolveReaderSwipeAction,
+  resolveReaderTapZone,
+} from './session';
 
 function getRenditionListener(
-  event: 'click' | 'keydown' | 'relocated',
+  event:
+    | 'click'
+    | 'keydown'
+    | 'mousedown'
+    | 'mousemove'
+    | 'mouseup'
+    | 'relocated'
+    | 'touchend'
+    | 'touchmove'
+    | 'touchstart',
 ): (...args: unknown[]) => void {
   const listener = mockRendition.on.mock.calls.find(([name]) => name === event)?.[1];
   if (typeof listener !== 'function') {
@@ -886,6 +900,324 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
+  it('widens forward tap reach across scrolled columns and mirrors inline zones in RTL', async () => {
+    expect(resolveReaderTapZone(0.24, 0.5, 'ltr')).toBe('previous');
+    expect(resolveReaderTapZone(0.25, 0.5, 'ltr')).toBe('center');
+    expect(resolveReaderTapZone(0.58, 0.65, 'ltr')).toBe('center');
+    expect(resolveReaderTapZone(0.59, 0.4, 'ltr')).toBe('next');
+    expect(resolveReaderTapZone(0.4, 0.7, 'ltr')).toBe('next');
+    expect(resolveReaderTapZone(0.8, 0.5, 'rtl')).toBe('previous');
+    expect(resolveReaderTapZone(0.5, 0.5, 'rtl')).toBe('center');
+    expect(resolveReaderTapZone(0.5, 0.7, 'rtl')).toBe('next');
+    expect(resolveReaderTapZone(0.35, 0.4, 'rtl')).toBe('next');
+
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 20, 400, 600));
+    const frame = document.createElement('iframe');
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(-390, 20, 1600, 600));
+    const doc = document.implementation.createHTMLDocument('chapter');
+    const contents = {
+      document: doc,
+      window: {
+        frameElement: frame,
+        innerWidth: 1600,
+        getSelection: () => ({ isCollapsed: true }),
+      },
+    } as unknown as Contents;
+    const onTap = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), onTap);
+    const click = getRenditionListener('click');
+
+    // Column offset = 400px: x=240 -> 0.60 ('next'), x=160,y=450 -> 0.40,0.75 ('next'), x=160,y=300 -> 0.40,0.50 ('center'), x=80 -> 0.20 ('previous')
+    click(new MouseEvent('click', { clientX: 400 + 240, clientY: 200 }), contents);
+    click(new MouseEvent('click', { clientX: 400 + 160, clientY: 450 }), contents);
+    click(new MouseEvent('click', { clientX: 400 + 160, clientY: 300 }), contents);
+    click(new MouseEvent('click', { clientX: 400 + 80, clientY: 300 }), contents);
+
+    expect(onTap.mock.calls).toEqual([['next'], ['next'], ['center'], ['previous']]);
+
+    onTap.mockClear();
+    doc.documentElement.setAttribute('dir', 'rtl');
+    click(new MouseEvent('click', { clientX: 400 + 80, clientY: 200 }), contents);
+    click(new MouseEvent('click', { clientX: 400 + 200, clientY: 200 }), contents);
+    click(new MouseEvent('click', { clientX: 400 + 200, clientY: 450 }), contents);
+    click(new MouseEvent('click', { clientX: 400 + 340, clientY: 200 }), contents);
+
+    expect(onTap.mock.calls).toEqual([['next'], ['center'], ['next'], ['previous']]);
+    session.destroy();
+  });
+
+  it('turns pages on horizontal touch swipes, inverts RTL, and detaches listeners on destroy', async () => {
+    expect(resolveReaderSwipeAction(-20, 4, 180, 'ltr')).toBe('next');
+    expect(resolveReaderSwipeAction(20, -4, 180, 'ltr')).toBe('previous');
+    expect(resolveReaderSwipeAction(-20, 4, 180, 'rtl')).toBe('previous');
+    expect(resolveReaderSwipeAction(20, -4, 180, 'rtl')).toBe('next');
+    expect(resolveReaderSwipeAction(-15, 0, 120, 'ltr')).toBeNull();
+    expect(resolveReaderSwipeAction(-24, 16, 120, 'ltr')).toBeNull();
+    expect(resolveReaderSwipeAction(-80, 0, 601, 'ltr')).toBeNull();
+
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
+    const frame = document.createElement('iframe');
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
+    const doc = document.implementation.createHTMLDocument('chapter');
+    const contents = {
+      document: doc,
+      window: { frameElement: frame, getSelection: () => ({ isCollapsed: true }) },
+    } as unknown as Contents;
+    const onTap = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), onTap);
+
+    const touchstart = getRenditionListener('touchstart');
+    const touchmove = getRenditionListener('touchmove');
+    const touchend = getRenditionListener('touchend');
+
+    // Left swipe (-20px) advances next in LTR
+    touchstart(
+      { touches: [{ identifier: 1, clientX: 200, clientY: 300 }], timeStamp: 10 },
+      contents,
+    );
+    touchmove(
+      { touches: [{ identifier: 1, clientX: 185, clientY: 302 }], timeStamp: 60 },
+      contents,
+    );
+    touchend(
+      {
+        touches: [],
+        changedTouches: [{ identifier: 1, clientX: 180, clientY: 302 }],
+        timeStamp: 120,
+      },
+      contents,
+    );
+    expect(onTap).toHaveBeenLastCalledWith('next');
+
+    // Right swipe (+40px) goes previous in LTR
+    touchstart(
+      { touches: [{ identifier: 2, clientX: 100, clientY: 300 }], timeStamp: 200 },
+      contents,
+    );
+    touchend(
+      {
+        touches: [],
+        changedTouches: [{ identifier: 2, clientX: 140, clientY: 305 }],
+        timeStamp: 320,
+      },
+      contents,
+    );
+    expect(onTap).toHaveBeenLastCalledWith('previous');
+
+    // Diagonal / vertical scroll and slow swipes are ignored
+    onTap.mockClear();
+    touchstart(
+      { touches: [{ identifier: 3, clientX: 200, clientY: 200 }], timeStamp: 100 },
+      contents,
+    );
+    touchend(
+      {
+        touches: [],
+        changedTouches: [{ identifier: 3, clientX: 170, clientY: 225 }],
+        timeStamp: 220,
+      },
+      contents,
+    );
+    touchstart(
+      { touches: [{ identifier: 4, clientX: 200, clientY: 200 }], timeStamp: 100 },
+      contents,
+    );
+    touchend(
+      {
+        touches: [],
+        changedTouches: [{ identifier: 4, clientX: 120, clientY: 200 }],
+        timeStamp: 750,
+      },
+      contents,
+    );
+    expect(onTap).not.toHaveBeenCalled();
+
+    // RTL packaging metadata inverts horizontal swipe directions
+    (mockBook.packaging as Record<string, unknown>).metadata = { direction: 'rtl' };
+    touchstart(
+      { touches: [{ identifier: 5, clientX: 100, clientY: 300 }], timeStamp: 100 },
+      contents,
+    );
+    touchend(
+      {
+        touches: [],
+        changedTouches: [{ identifier: 5, clientX: 160, clientY: 300 }],
+        timeStamp: 220,
+      },
+      contents,
+    );
+    expect(onTap).toHaveBeenLastCalledWith('next');
+
+    touchstart(
+      { touches: [{ identifier: 6, clientX: 220, clientY: 300 }], timeStamp: 300 },
+      contents,
+    );
+    touchend(
+      {
+        touches: [],
+        changedTouches: [{ identifier: 6, clientX: 160, clientY: 300 }],
+        timeStamp: 420,
+      },
+      contents,
+    );
+    expect(onTap).toHaveBeenLastCalledWith('previous');
+
+    session.destroy();
+    expect(mockRendition.off).toHaveBeenCalledWith('touchstart', touchstart);
+    expect(mockRendition.off).toHaveBeenCalledWith('touchmove', touchmove);
+    expect(mockRendition.off).toHaveBeenCalledWith('touchend', touchend);
+    expect(mockRendition.off).toHaveBeenCalledWith('mousedown', expect.any(Function));
+    expect(mockRendition.off).toHaveBeenCalledWith('mousemove', expect.any(Function));
+    expect(mockRendition.off).toHaveBeenCalledWith('mouseup', expect.any(Function));
+  });
+
+  it('aborts swipes and suppresses synthetic clicks on selectionchange, multi-touch, touchcancel, and touch drags', async () => {
+    vi.useFakeTimers();
+    try {
+      const viewport = document.createElement('div');
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
+      const frame = document.createElement('iframe');
+      vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
+      const doc = document.implementation.createHTMLDocument('chapter');
+      let selectionCollapsed = true;
+      const contents = {
+        document: doc,
+        sectionIndex: 0,
+        window: {
+          frameElement: frame,
+          getSelection: () => ({ isCollapsed: selectionCollapsed }),
+        },
+        cfiFromRange: () => 'cfi',
+      } as unknown as Contents;
+
+      const onTap = vi.fn();
+      const session = new ReaderSession('book.epub');
+      await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), onTap);
+      const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+      await prepareContents(contents);
+
+      const touchstart = getRenditionListener('touchstart');
+      const touchmove = getRenditionListener('touchmove');
+      const touchend = getRenditionListener('touchend');
+      const click = getRenditionListener('click');
+
+      // 1. Swipe triggers once and suppresses WebView synthetic click within 400ms
+      touchstart({ touches: [{ identifier: 1, clientX: 260, clientY: 300 }] }, contents);
+      touchmove({ touches: [{ identifier: 1, clientX: 160, clientY: 300 }] }, contents);
+      touchend(
+        { touches: [], changedTouches: [{ identifier: 1, clientX: 160, clientY: 300 }] },
+        contents,
+      );
+      expect(onTap).toHaveBeenCalledExactlyOnceWith('next');
+
+      onTap.mockClear();
+      vi.advanceTimersByTime(250);
+      click(new MouseEvent('click', { clientX: 160, clientY: 300 }), contents);
+      expect(onTap).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(200);
+      click(new MouseEvent('click', { clientX: 300, clientY: 300 }), contents);
+      expect(onTap).toHaveBeenCalledExactlyOnceWith('next');
+
+      // 2. Non-collapsed selection reported via selectionchange aborts swipe & synthetic click
+      onTap.mockClear();
+      touchstart({ touches: [{ identifier: 2, clientX: 260, clientY: 300 }] }, contents);
+      selectionCollapsed = false;
+      doc.dispatchEvent(new Event('selectionchange'));
+      selectionCollapsed = true;
+      touchend(
+        { touches: [], changedTouches: [{ identifier: 2, clientX: 120, clientY: 300 }] },
+        contents,
+      );
+      click(new MouseEvent('click', { clientX: 180, clientY: 200 }), contents);
+      expect(onTap).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(450);
+
+      // 3. Multi-touch gesture aborts swipe & synthetic click
+      touchstart(
+        {
+          touches: [
+            { identifier: 3, clientX: 260, clientY: 300 },
+            { identifier: 4, clientX: 140, clientY: 300 },
+          ],
+        },
+        contents,
+      );
+      touchend(
+        { touches: [], changedTouches: [{ identifier: 3, clientX: 100, clientY: 300 }] },
+        contents,
+      );
+      click(new MouseEvent('click', { clientX: 300, clientY: 300 }), contents);
+      expect(onTap).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(450);
+
+      // 4. touchcancel on contents.document aborts active touch & synthetic click
+      touchstart({ touches: [{ identifier: 5, clientX: 260, clientY: 300 }] }, contents);
+      doc.dispatchEvent(new Event('touchcancel'));
+      touchend(
+        { touches: [], changedTouches: [{ identifier: 5, clientX: 100, clientY: 300 }] },
+        contents,
+      );
+      click(new MouseEvent('click', { clientX: 300, clientY: 300 }), contents);
+      expect(onTap).not.toHaveBeenCalled();
+
+      session.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels pointer drags past 10px slop while keeping stationary and direct clicks active', async () => {
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
+    const frame = document.createElement('iframe');
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
+    const paragraph = document.createElement('p');
+    const contents = {
+      window: { frameElement: frame, getSelection: () => ({ isCollapsed: true }) },
+    } as unknown as Contents;
+    const onTap = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), onTap);
+
+    const mousedown = getRenditionListener('mousedown');
+    const mousemove = getRenditionListener('mousemove');
+    const mouseup = getRenditionListener('mouseup');
+    const click = getRenditionListener('click');
+
+    // Dragging from right to left (280 -> 40) cancels instead of turning backward
+    mousedown(new MouseEvent('mousedown', { clientX: 280, clientY: 300, button: 0 }), contents);
+    mousemove(new MouseEvent('mousemove', { clientX: 160, clientY: 300 }), contents);
+    mouseup(new MouseEvent('mouseup', { clientX: 40, clientY: 300, button: 0 }), contents);
+    click({ target: paragraph, clientX: 40, clientY: 300 }, contents);
+    expect(onTap).not.toHaveBeenCalled();
+
+    // Out-and-back drag (> 10px excursion returning to start) also cancels instead of opening chrome
+    mousedown(new MouseEvent('mousedown', { clientX: 160, clientY: 200, button: 0 }), contents);
+    mousemove(new MouseEvent('mousemove', { clientX: 185, clientY: 200 }), contents);
+    mouseup(new MouseEvent('mouseup', { clientX: 162, clientY: 200, button: 0 }), contents);
+    click({ target: paragraph, clientX: 162, clientY: 200 }, contents);
+    expect(onTap).not.toHaveBeenCalled();
+
+    // Minor jitter within 10px slop still activates tap zone
+    mousedown(new MouseEvent('mousedown', { clientX: 260, clientY: 300, button: 0 }), contents);
+    mousemove(new MouseEvent('mousemove', { clientX: 266, clientY: 304 }), contents);
+    mouseup(new MouseEvent('mouseup', { clientX: 266, clientY: 304, button: 0 }), contents);
+    click({ target: paragraph, clientX: 266, clientY: 304 }, contents);
+    expect(onTap).toHaveBeenCalledExactlyOnceWith('next');
+
+    // Direct click without prior mousedown still works (keyboard / synthetic activation)
+    onTap.mockClear();
+    click({ target: paragraph, clientX: 160, clientY: 200 }, contents);
+    expect(onTap).toHaveBeenCalledExactlyOnceWith('center');
+
+    session.destroy();
+  });
+
   it('registers themes on initial mount and mode updates without reflowing the CFI', async () => {
     const unopened = new ReaderSession('book.epub');
     unopened.applyAppearance(defaultAppearance);
@@ -910,6 +1242,8 @@ describe('ReaderSession', () => {
     expect(mockRendition.themes.register).toHaveBeenCalledExactlyOnceWith(
       'turnleaf',
       expect.objectContaining({
+        html: expect.objectContaining({ 'touch-action': 'pan-y' }),
+        body: expect.objectContaining({ 'touch-action': 'pan-y' }),
         a: { color: '--color-primary-700 !important' },
       }),
     );

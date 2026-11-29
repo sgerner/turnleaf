@@ -4,14 +4,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import type * as SessionModule from '../reader/session';
 
-const { getPreferencesMock, setPreferencesMock, openSessionMock, destroySessionMock } = vi.hoisted(
-  () => ({
-    getPreferencesMock: vi.fn(),
-    setPreferencesMock: vi.fn(),
-    openSessionMock: vi.fn(),
-    destroySessionMock: vi.fn(),
-  }),
-);
+const {
+  getPreferencesMock,
+  setPreferencesMock,
+  openSessionMock,
+  destroySessionMock,
+  nextSessionMock,
+  previousSessionMock,
+  readingDirectionMock,
+} = vi.hoisted(() => ({
+  getPreferencesMock: vi.fn(),
+  setPreferencesMock: vi.fn(),
+  openSessionMock: vi.fn(),
+  destroySessionMock: vi.fn(),
+  nextSessionMock: vi.fn(),
+  previousSessionMock: vi.fn(),
+  readingDirectionMock: vi.fn<() => 'ltr' | 'rtl'>(() => 'ltr'),
+}));
 
 vi.mock('../database/database', () => ({
   getPreferences: getPreferencesMock,
@@ -24,6 +33,9 @@ vi.mock('../reader/session', async (importOriginal) => {
     ...actual,
     ReaderSession: class MockReaderSession {
       open = openSessionMock;
+      next = nextSessionMock;
+      previous = previousSessionMock;
+      readingDirection = readingDirectionMock;
       tableOfContents = () => [];
       getVisiblePassages = () => [];
       clearTextSelection = vi.fn();
@@ -67,6 +79,9 @@ describe('Reader mount lifecycle', () => {
     getPreferencesMock.mockResolvedValue(new Map());
     setPreferencesMock.mockResolvedValue(undefined);
     openSessionMock.mockResolvedValue(undefined);
+    nextSessionMock.mockResolvedValue(undefined);
+    previousSessionMock.mockResolvedValue(undefined);
+    readingDirectionMock.mockReturnValue('ltr');
     target = document.createElement('div');
     document.body.append(target);
   });
@@ -163,5 +178,156 @@ describe('Reader mount lifecycle', () => {
     await unmount(mounted);
     mounted = null;
     expect(destroySessionMock).toHaveBeenCalledOnce();
+  });
+
+  it('forwards horizontal swipes on top and bottom reveal strips without opening chrome, preserves upward footer swipes, and guards open panels', async () => {
+    let capturedOnTap: ((zone: 'previous' | 'center' | 'next') => void) | undefined;
+    openSessionMock.mockImplementationOnce(
+      async (
+        _viewport: HTMLElement,
+        _cfi: string | null,
+        _xpath: string | null,
+        _pct: number | null,
+        _appearance: unknown,
+        _onLocation: unknown,
+        onTap: (zone: 'previous' | 'center' | 'next') => void,
+      ) => {
+        capturedOnTap = onTap;
+      },
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:swipe-book',
+        bookId: 'book-4',
+        title: 'Swipe Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(openSessionMock).toHaveBeenCalledOnce();
+    });
+
+    const dispatchPointer = (
+      element: Element,
+      type: string,
+      props: { pointerId: number; pointerType: string; clientX: number; clientY: number },
+    ) => {
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        clientX: props.clientX,
+        clientY: props.clientY,
+      });
+      Object.assign(event, { pointerId: props.pointerId, pointerType: props.pointerType });
+      element.dispatchEvent(event);
+    };
+
+    // Horizontal touch swipe on .reader-top-reveal turns page and suppresses trailing click
+    const topReveal = target.querySelector<HTMLButtonElement>('.reader-top-reveal')!;
+    expect(topReveal).not.toBeNull();
+    dispatchPointer(topReveal, 'pointerdown', {
+      pointerId: 1,
+      pointerType: 'touch',
+      clientX: 240,
+      clientY: 20,
+    });
+    dispatchPointer(topReveal, 'pointermove', {
+      pointerId: 1,
+      pointerType: 'touch',
+      clientX: 180,
+      clientY: 24,
+    });
+    dispatchPointer(topReveal, 'pointerup', {
+      pointerId: 1,
+      pointerType: 'touch',
+      clientX: 180,
+      clientY: 24,
+    });
+    topReveal.click();
+    flushSync();
+
+    expect(nextSessionMock).toHaveBeenCalledOnce();
+    expect(target.querySelector('[data-controls]')).toBeNull();
+
+    // Horizontal touch swipe on .reader-bottom-reveal turns page, and upward swipe reveals footer
+    const bottomReveal = target.querySelector<HTMLElement>('.reader-bottom-reveal')!;
+    dispatchPointer(bottomReveal, 'pointerdown', {
+      pointerId: 2,
+      pointerType: 'touch',
+      clientX: 80,
+      clientY: 820,
+    });
+    dispatchPointer(bottomReveal, 'pointerup', {
+      pointerId: 2,
+      pointerType: 'touch',
+      clientX: 140,
+      clientY: 818,
+    });
+    expect(previousSessionMock).toHaveBeenCalledOnce();
+
+    expect(target.querySelector('footer.reader-bottom')).toBeNull();
+    dispatchPointer(bottomReveal, 'pointerdown', {
+      pointerId: 3,
+      pointerType: 'touch',
+      clientX: 180,
+      clientY: 830,
+    });
+    dispatchPointer(bottomReveal, 'pointermove', {
+      pointerId: 3,
+      pointerType: 'touch',
+      clientX: 182,
+      clientY: 790,
+    });
+    dispatchPointer(bottomReveal, 'pointerup', {
+      pointerId: 3,
+      pointerType: 'touch',
+      clientX: 182,
+      clientY: 790,
+    });
+    flushSync();
+    expect(target.querySelector('footer.reader-bottom')).not.toBeNull();
+
+    //RTL inversion on reveal strip and .tap-zones dir attribute
+    readingDirectionMock.mockReturnValue('rtl');
+    nextSessionMock.mockClear();
+    dispatchPointer(bottomReveal, 'pointerdown', {
+      pointerId: 4,
+      pointerType: 'touch',
+      clientX: 80,
+      clientY: 820,
+    });
+    dispatchPointer(bottomReveal, 'pointerup', {
+      pointerId: 4,
+      pointerType: 'touch',
+      clientX: 140,
+      clientY: 820,
+    });
+    expect(nextSessionMock).toHaveBeenCalledOnce();
+
+    // Ordinary click on .reader-top-reveal opens controls; opening a modal panel blocks onTap
+    topReveal.click();
+    flushSync();
+    expect(target.querySelector('[data-controls]')).not.toBeNull();
+
+    const textSettingsBtn = target.querySelector<HTMLButtonElement>(
+      '[aria-controls="reader-appearance"]',
+    )!;
+    textSettingsBtn.click();
+    flushSync();
+    expect(target.querySelector('#reader-appearance')).not.toBeNull();
+
+    nextSessionMock.mockClear();
+    previousSessionMock.mockClear();
+    capturedOnTap?.('next');
+    capturedOnTap?.('previous');
+    capturedOnTap?.('center');
+    flushSync();
+    expect(nextSessionMock).not.toHaveBeenCalled();
+    expect(previousSessionMock).not.toHaveBeenCalled();
+    expect(target.querySelector('[data-controls]')).not.toBeNull();
   });
 });

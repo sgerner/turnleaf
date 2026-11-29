@@ -21,8 +21,10 @@
   import {
     ReaderSession,
     resolveReaderKeyboardAction,
+    resolveReaderSwipeAction,
     type ReaderLocation,
     type ReaderLinkReturnTarget,
+    type ReaderReadingDirection,
     type ReaderSelection,
     type TocItem,
   } from '../reader/session';
@@ -181,7 +183,24 @@
   let retryingReader = $state(false);
   let hideTimer: number | null = null;
   let footerVisible = $state(false);
-  let bottomSwipeStart: { id: number; x: number; y: number } | null = null;
+  let readingDirection = $state<ReaderReadingDirection>('ltr');
+  type RevealSwipeState = {
+    id: number | null;
+    pointerType: string;
+    x: number;
+    y: number;
+    maxTravel: number;
+    startWallTime: number;
+    startEventTime: number | null;
+    aborted: boolean;
+  };
+  let bottomPointerSwipe: RevealSwipeState | null = null;
+  let bottomTouchSwipe: RevealSwipeState | null = null;
+  let topPointerSwipe: RevealSwipeState | null = null;
+  let topTouchSwipe: RevealSwipeState | null = null;
+  let handledBottomTouchViaPointer = false;
+  let handledTopTouchViaPointer = false;
+  let suppressTopRevealClickUntil = 0;
   let saveTimer: number | null = null;
   let resumeHandle: PluginListenerHandle | null = null;
   let removeBackHandler: (() => void) | null = null;
@@ -246,6 +265,7 @@
         if (destroyed) return;
         if (location?.cfi !== next.cfi && !hasSelectionDraft()) selectedText = null;
         location = next;
+        readingDirection = nextSession.readingDirection?.() ?? 'ltr';
         if (annotationsVisible) refreshVisiblePassages();
         updateDocumentTitle();
         if (origin === 'link') {
@@ -262,7 +282,7 @@
         }
       },
       (zone) => {
-        if (destroyed) return;
+        if (destroyed || hasOpenReaderPanel()) return;
         if (zone === 'center') {
           if (controlsVisible) controlsVisible = false;
           else showControls();
@@ -283,6 +303,7 @@
     );
     if (!destroyed) {
       sessionReady = true;
+      readingDirection = nextSession.readingDirection?.() ?? 'ltr';
       toc = nextSession.tableOfContents();
       nextSession.updateHighlights(annotations);
       updateDocumentTitle();
@@ -1403,24 +1424,278 @@
     return true;
   }
 
+  function currentReadingDirection(): ReaderReadingDirection {
+    return session?.readingDirection?.() ?? readingDirection;
+  }
+
+  function revealSwipeElapsed(state: RevealSwipeState, endTimeStamp?: number): number {
+    const wallElapsed = Math.max(0, Date.now() - state.startWallTime);
+    const eventElapsed =
+      state.startEventTime !== null &&
+      typeof endTimeStamp === 'number' &&
+      Number.isFinite(endTimeStamp) &&
+      endTimeStamp >= state.startEventTime
+        ? endTimeStamp - state.startEventTime
+        : 0;
+    return Math.max(wallElapsed, eventElapsed);
+  }
+
+  function createRevealSwipeState(
+    id: number | null,
+    pointerType: string,
+    x: number,
+    y: number,
+    timeStamp?: number,
+  ): RevealSwipeState {
+    return {
+      id,
+      pointerType,
+      x,
+      y,
+      maxTravel: 0,
+      startWallTime: Date.now(),
+      startEventTime:
+        typeof timeStamp === 'number' && Number.isFinite(timeStamp) ? timeStamp : null,
+      aborted: false,
+    };
+  }
+
   function handleBottomSwipeStart(event: PointerEvent): void {
     if (hasOpenReaderPanel()) return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
-    bottomSwipeStart = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    handledBottomTouchViaPointer = false;
+    bottomPointerSwipe = createRevealSwipeState(
+      event.pointerId,
+      event.pointerType ?? '',
+      event.clientX,
+      event.clientY,
+      event.timeStamp,
+    );
   }
 
   function handleBottomSwipeMove(event: PointerEvent): void {
-    if (!bottomSwipeStart || bottomSwipeStart.id !== event.pointerId) return;
-    const deltaX = event.clientX - bottomSwipeStart.x;
-    const deltaY = event.clientY - bottomSwipeStart.y;
+    if (!bottomPointerSwipe || bottomPointerSwipe.id !== event.pointerId) return;
+    const deltaX = event.clientX - bottomPointerSwipe.x;
+    const deltaY = event.clientY - bottomPointerSwipe.y;
+    const travel = Math.hypot(deltaX, deltaY);
+    if (travel > bottomPointerSwipe.maxTravel) bottomPointerSwipe.maxTravel = travel;
     if (deltaY < -24 && Math.abs(deltaY) > Math.abs(deltaX)) {
-      bottomSwipeStart = null;
+      bottomPointerSwipe = null;
+      bottomTouchSwipe = null;
       showFooter();
     }
   }
 
   function handleBottomSwipeEnd(event: PointerEvent): void {
-    if (bottomSwipeStart?.id === event.pointerId) bottomSwipeStart = null;
+    if (!bottomPointerSwipe || bottomPointerSwipe.id !== event.pointerId) return;
+    const state = bottomPointerSwipe;
+    bottomPointerSwipe = null;
+    if (event.type === 'pointercancel' || state.aborted || hasOpenReaderPanel()) return;
+    if (state.pointerType === 'mouse' || selectedText !== null) return;
+    const deltaX = event.clientX - state.x;
+    const deltaY = event.clientY - state.y;
+    const action = resolveReaderSwipeAction(
+      deltaX,
+      deltaY,
+      revealSwipeElapsed(state, event.timeStamp),
+      currentReadingDirection(),
+    );
+    if (action) {
+      if (state.pointerType === 'touch') handledBottomTouchViaPointer = true;
+      void turn(action);
+    }
+  }
+
+  function handleBottomTouchStart(event: TouchEvent): void {
+    handledBottomTouchViaPointer = false;
+    if (hasOpenReaderPanel() || event.touches.length !== 1) {
+      bottomTouchSwipe = null;
+      return;
+    }
+    const touch = event.touches[0]!;
+    bottomTouchSwipe = createRevealSwipeState(
+      typeof touch.identifier === 'number' ? touch.identifier : null,
+      'touch',
+      touch.clientX,
+      touch.clientY,
+      event.timeStamp,
+    );
+  }
+
+  function handleBottomTouchMove(event: TouchEvent): void {
+    if (!bottomTouchSwipe) return;
+    if (event.touches.length !== 1) {
+      bottomTouchSwipe.aborted = true;
+      return;
+    }
+    const touch = event.touches[0]!;
+    const deltaX = touch.clientX - bottomTouchSwipe.x;
+    const deltaY = touch.clientY - bottomTouchSwipe.y;
+    const travel = Math.hypot(deltaX, deltaY);
+    if (travel > bottomTouchSwipe.maxTravel) bottomTouchSwipe.maxTravel = travel;
+    if (deltaY < -24 && Math.abs(deltaY) > Math.abs(deltaX)) {
+      bottomTouchSwipe = null;
+      bottomPointerSwipe = null;
+      showFooter();
+    }
+  }
+
+  function handleBottomTouchEnd(event: TouchEvent): void {
+    if (handledBottomTouchViaPointer) {
+      handledBottomTouchViaPointer = false;
+      bottomTouchSwipe = null;
+      return;
+    }
+    const state = bottomTouchSwipe;
+    if (!state) return;
+    if ((event.touches?.length ?? 0) > 0) {
+      state.aborted = true;
+      return;
+    }
+    bottomTouchSwipe = null;
+    if (
+      event.type === 'touchcancel' ||
+      state.aborted ||
+      hasOpenReaderPanel() ||
+      selectedText !== null
+    ) {
+      return;
+    }
+    const touch = event.changedTouches?.[0];
+    if (!touch) return;
+    const action = resolveReaderSwipeAction(
+      touch.clientX - state.x,
+      touch.clientY - state.y,
+      revealSwipeElapsed(state, event.timeStamp),
+      currentReadingDirection(),
+    );
+    if (action) void turn(action);
+  }
+
+  function handleTopSwipeStart(event: PointerEvent): void {
+    if (hasOpenReaderPanel()) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    suppressTopRevealClickUntil = 0;
+    handledTopTouchViaPointer = false;
+    topPointerSwipe = createRevealSwipeState(
+      event.pointerId,
+      event.pointerType ?? '',
+      event.clientX,
+      event.clientY,
+      event.timeStamp,
+    );
+  }
+
+  function handleTopSwipeMove(event: PointerEvent): void {
+    if (!topPointerSwipe || topPointerSwipe.id !== event.pointerId) return;
+    const travel = Math.hypot(event.clientX - topPointerSwipe.x, event.clientY - topPointerSwipe.y);
+    if (travel > topPointerSwipe.maxTravel) topPointerSwipe.maxTravel = travel;
+  }
+
+  function handleTopSwipeEnd(event: PointerEvent): void {
+    if (!topPointerSwipe || topPointerSwipe.id !== event.pointerId) return;
+    const state = topPointerSwipe;
+    topPointerSwipe = null;
+    const deltaX = event.clientX - state.x;
+    const deltaY = event.clientY - state.y;
+    const maxTravel = Math.max(state.maxTravel, Math.hypot(deltaX, deltaY));
+    if (event.type === 'pointercancel' || maxTravel > 10 || state.aborted) {
+      suppressTopRevealClickUntil = Date.now() + 400;
+    }
+    if (event.type === 'pointercancel' || state.aborted || hasOpenReaderPanel()) return;
+    if (state.pointerType === 'mouse' || selectedText !== null) return;
+    const action = resolveReaderSwipeAction(
+      deltaX,
+      deltaY,
+      revealSwipeElapsed(state, event.timeStamp),
+      currentReadingDirection(),
+    );
+    if (action) {
+      suppressTopRevealClickUntil = Date.now() + 400;
+      if (state.pointerType === 'touch') handledTopTouchViaPointer = true;
+      void turn(action);
+    }
+  }
+
+  function handleTopTouchStart(event: TouchEvent): void {
+    handledTopTouchViaPointer = false;
+    suppressTopRevealClickUntil = 0;
+    if (hasOpenReaderPanel() || event.touches.length !== 1) {
+      topTouchSwipe = null;
+      if ((event.touches?.length ?? 0) > 1) suppressTopRevealClickUntil = Date.now() + 400;
+      return;
+    }
+    const touch = event.touches[0]!;
+    topTouchSwipe = createRevealSwipeState(
+      typeof touch.identifier === 'number' ? touch.identifier : null,
+      'touch',
+      touch.clientX,
+      touch.clientY,
+      event.timeStamp,
+    );
+  }
+
+  function handleTopTouchMove(event: TouchEvent): void {
+    if (!topTouchSwipe) return;
+    if (event.touches.length !== 1) {
+      topTouchSwipe.aborted = true;
+      suppressTopRevealClickUntil = Date.now() + 400;
+      return;
+    }
+    const touch = event.touches[0]!;
+    const travel = Math.hypot(touch.clientX - topTouchSwipe.x, touch.clientY - topTouchSwipe.y);
+    if (travel > topTouchSwipe.maxTravel) topTouchSwipe.maxTravel = travel;
+  }
+
+  function handleTopTouchEnd(event: TouchEvent): void {
+    if (handledTopTouchViaPointer) {
+      handledTopTouchViaPointer = false;
+      topTouchSwipe = null;
+      return;
+    }
+    const state = topTouchSwipe;
+    if (!state) return;
+    if ((event.touches?.length ?? 0) > 0) {
+      state.aborted = true;
+      suppressTopRevealClickUntil = Date.now() + 400;
+      return;
+    }
+    topTouchSwipe = null;
+    const touch = event.changedTouches?.[0];
+    const deltaX = touch ? touch.clientX - state.x : 0;
+    const deltaY = touch ? touch.clientY - state.y : 0;
+    const maxTravel = Math.max(state.maxTravel, Math.hypot(deltaX, deltaY));
+    if (event.type === 'touchcancel' || maxTravel > 10 || state.aborted) {
+      suppressTopRevealClickUntil = Date.now() + 400;
+    }
+    if (
+      !touch ||
+      event.type === 'touchcancel' ||
+      state.aborted ||
+      hasOpenReaderPanel() ||
+      selectedText !== null
+    ) {
+      return;
+    }
+    const action = resolveReaderSwipeAction(
+      deltaX,
+      deltaY,
+      revealSwipeElapsed(state, event.timeStamp),
+      currentReadingDirection(),
+    );
+    if (action) {
+      suppressTopRevealClickUntil = Date.now() + 400;
+      void turn(action);
+    }
+  }
+
+  function handleTopRevealClick(): void {
+    if (Date.now() < suppressTopRevealClickUntil) {
+      suppressTopRevealClickUntil = 0;
+      return;
+    }
+    if (hasOpenReaderPanel()) return;
+    showControls();
   }
 
   if (Capacitor.isNativePlatform()) {
@@ -1490,6 +1765,7 @@
 
   <nav
     class="tap-zones"
+    dir={readingDirection}
     aria-label={t('reader.pageNavigationAriaLabel')}
     inert={hasOpenReaderPanel()}
   >
@@ -1562,7 +1838,15 @@
       bind:this={topRevealButton}
       inert={hasOpenReaderPanel()}
       aria-label={t('reader.showControls')}
-      onclick={showControls}
+      onpointerdown={handleTopSwipeStart}
+      onpointermove={handleTopSwipeMove}
+      onpointerup={handleTopSwipeEnd}
+      onpointercancel={handleTopSwipeEnd}
+      ontouchstart={handleTopTouchStart}
+      ontouchmove={handleTopTouchMove}
+      ontouchend={handleTopTouchEnd}
+      ontouchcancel={handleTopTouchEnd}
+      onclick={handleTopRevealClick}
     ></button>
   {/if}
 
@@ -2533,6 +2817,10 @@
     onpointermove={handleBottomSwipeMove}
     onpointerup={handleBottomSwipeEnd}
     onpointercancel={handleBottomSwipeEnd}
+    ontouchstart={handleBottomTouchStart}
+    ontouchmove={handleBottomTouchMove}
+    ontouchend={handleBottomTouchEnd}
+    ontouchcancel={handleBottomTouchEnd}
   ></div>
 
   {#if pendingSyncLocation}
@@ -2709,10 +2997,15 @@
   .tap-zones {
     position: absolute;
     z-index: 10;
-    inset: 0;
+    inset: var(--reader-safe-top) 0 var(--reader-safe-bottom) 0;
     display: grid;
-    grid-template-columns: 1fr 1fr 1fr;
+    grid-template-columns: 25fr 33fr 42fr;
     pointer-events: none;
+  }
+
+  .tap-zones button:nth-child(2) {
+    height: 65%;
+    align-self: start;
   }
 
   .reader-top-reveal {
@@ -2725,6 +3018,7 @@
     border: 0;
     background: transparent;
     -webkit-tap-highlight-color: transparent;
+    touch-action: pan-y;
   }
 
   .reader-bottom-reveal {
