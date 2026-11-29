@@ -52,7 +52,7 @@
     "svelte": "^5.59.2"
   },
   "devDependencies": {
-    "@capacitor/android": "^8.6.2",
+    "@capacitor/android": "^8.6.3",
     "@capacitor/cli": "^8.6.0",
     "@capacitor/ios": "^8.6.2",
     "@eslint/js": "^10.0.1",
