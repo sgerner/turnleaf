@@ -66,11 +66,12 @@
   } from '../reader/toc';
   import { calculateVirtualWindow, type VirtualWindow } from './library-virtualization';
   import { t } from '../i18n/index.svelte';
+  import { compareKavitaLocations } from '../sync/conflict';
 
   type SyncedLocation = {
     xpath: string | null;
     percentage: number | null;
-    accept?: () => Promise<void>;
+    accept?: ((location?: ReaderLocation | undefined) => Promise<void>) | undefined;
   };
 
   let {
@@ -79,10 +80,12 @@
     title,
     defaultMode = defaultAppearance.mode,
     initialCfi = null,
+    initialFallbackCfi = null,
     initialXPath = null,
     initialPercentage = null,
     onBack,
     onRelocated,
+    onRestoreLocation,
     onSyncLatest,
     onRetryDownload,
     onMountChange,
@@ -93,10 +96,12 @@
     title: string;
     defaultMode?: Appearance['mode'];
     initialCfi?: string | null;
+    initialFallbackCfi?: string | null | undefined;
     initialXPath?: string | null;
     initialPercentage?: number | null;
     onBack: () => void;
     onRelocated: (location: ReaderLocation) => void;
+    onRestoreLocation?: ((location: ReaderLocation, usedFallback: boolean) => void) | undefined;
     onSyncLatest?: (manual: boolean) => Promise<SyncedLocation | null>;
     onRetryDownload?: (() => Promise<void>) | undefined;
     onMountChange?: ((mounted: boolean) => void) | undefined;
@@ -188,6 +193,10 @@
   let syncingLatest = $state(false);
   let destroyed = false;
   let localNavigationDuringSession = false;
+  let pendingInitialRemoteRestore = false;
+  let pendingSyncRestoreSave = false;
+  let lastSavedRestoreCfi: string | null = null;
+  let captureSyncRestoreLocation: ((next: ReaderLocation) => void) | null = null;
   const nativeFeatures = Capacitor.isNativePlatform()
     ? createReaderNativeFeatures({
         hideStatusBar: () => StatusBar.hide({ animation: Animation.None }),
@@ -236,6 +245,18 @@
   async function openReaderSession(): Promise<void> {
     const nextSession = new ReaderSession(bookUrl);
     session = nextSession;
+    pendingInitialRemoteRestore =
+      !initialCfi &&
+      Boolean(
+        initialXPath ||
+        (typeof initialPercentage === 'number' &&
+          Number.isFinite(initialPercentage) &&
+          initialPercentage > 0) ||
+        initialFallbackCfi,
+      );
+    pendingSyncRestoreSave = false;
+    lastSavedRestoreCfi = null;
+    captureSyncRestoreLocation = null;
     await nextSession.open(
       viewport,
       initialCfi,
@@ -255,10 +276,21 @@
         }
         if (origin === 'navigation' || origin === 'link') {
           localNavigationDuringSession = true;
+          pendingInitialRemoteRestore = false;
+          pendingSyncRestoreSave = false;
           onRelocated(next);
           locationHistory = recordLocation(locationHistory, next);
           queuePreference(`readerHistory:${bookId}`, JSON.stringify(locationHistory));
           if (origin === 'link') showControls();
+        } else if (origin === 'restore') {
+          captureSyncRestoreLocation?.(next);
+          if (pendingSyncRestoreSave && next.cfi && next.cfi !== lastSavedRestoreCfi) {
+            lastSavedRestoreCfi = next.cfi;
+            onRestoreLocation?.(next, false);
+          } else if (pendingInitialRemoteRestore && next.cfi && next.cfi !== lastSavedRestoreCfi) {
+            lastSavedRestoreCfi = next.cfi;
+            onRestoreLocation?.(next, nextSession.didRestoreFallbackCfi?.() ?? false);
+          }
         }
       },
       (zone) => {
@@ -280,6 +312,7 @@
         }
       },
       handleKeyboardNavigation,
+      initialFallbackCfi,
     );
     if (!destroyed) {
       sessionReady = true;
@@ -1223,6 +1256,7 @@
     const serverXPath = progress.xpath?.trim();
     const localXPath = location.xpath?.trim();
     if (serverXPath && localXPath) {
+      if (compareKavitaLocations(localXPath, serverXPath) === 'same') return false;
       return normalizeReaderXPath(serverXPath) !== normalizeReaderXPath(localXPath);
     }
     if (typeof progress.percentage === 'number' && Number.isFinite(progress.percentage)) {
@@ -1234,18 +1268,22 @@
   async function displaySyncedLocation(
     reader: ReaderSession,
     progress: { xpath: string | null; percentage: number | null },
-  ): Promise<void> {
-    if (progress.xpath) {
-      const restored = await reader.displayServerLocation(progress.xpath);
-      if (restored) return;
+  ): Promise<boolean> {
+    const xpath = progress.xpath?.trim();
+    if (xpath) {
+      const restored = await reader.displayServerLocation(xpath);
+      if (restored) return true;
     }
     if (
       typeof progress.percentage === 'number' &&
       Number.isFinite(progress.percentage) &&
       progress.percentage > 0
     ) {
-      await reader.displayServerPercentage(progress.percentage);
+      const restored = (await reader.displayServerPercentage(progress.percentage)) as
+        boolean | undefined;
+      return restored !== false;
     }
+    return false;
   }
 
   async function confirmSyncLocation(): Promise<void> {
@@ -1257,13 +1295,31 @@
       return;
     }
     closeSyncConfirmation(false);
+    pendingInitialRemoteRestore = false;
+    pendingSyncRestoreSave = false;
+    let resolvedLocation = null as ReaderLocation | null;
+    captureSyncRestoreLocation = (next) => {
+      resolvedLocation = next;
+    };
     try {
-      await progress.accept?.();
+      const restored = await displaySyncedLocation(reader, progress);
+      captureSyncRestoreLocation = null;
+      if (!restored) {
+        throw new Error(t('reader.sync.latestOpenFailed'));
+      }
       if (destroyed || session !== reader) return;
-      await displaySyncedLocation(reader, progress);
+      await progress.accept?.(resolvedLocation ?? undefined);
+      if (destroyed || session !== reader) return;
+      pendingSyncRestoreSave = true;
+      if (resolvedLocation?.cfi) {
+        lastSavedRestoreCfi = resolvedLocation.cfi;
+        onRestoreLocation?.(resolvedLocation, false);
+      }
       showControls();
       restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
     } catch (cause) {
+      captureSyncRestoreLocation = null;
+      pendingSyncRestoreSave = false;
       if (destroyed || session !== reader) return;
       openReaderError(
         cause instanceof Error ? cause.message : t('reader.sync.latestOpenFailed'),
@@ -1289,9 +1345,25 @@
         return;
       }
       if (progress && !showFeedback && hasDivergentSyncLocation(progress)) {
-        await progress.accept?.();
-        if (destroyed || session !== reader || localNavigationDuringSession) return;
-        await displaySyncedLocation(reader, progress);
+        pendingInitialRemoteRestore = false;
+        pendingSyncRestoreSave = false;
+        let resolvedLocation = null as ReaderLocation | null;
+        captureSyncRestoreLocation = (next) => {
+          resolvedLocation = next;
+        };
+        const restored = await displaySyncedLocation(reader, progress);
+        captureSyncRestoreLocation = null;
+        if (!restored || destroyed || session !== reader || localNavigationDuringSession) return;
+        await progress.accept?.(resolvedLocation ?? undefined);
+        if (destroyed || session !== reader || localNavigationDuringSession) {
+          pendingSyncRestoreSave = false;
+          return;
+        }
+        pendingSyncRestoreSave = true;
+        if (resolvedLocation?.cfi) {
+          lastSavedRestoreCfi = resolvedLocation.cfi;
+          onRestoreLocation?.(resolvedLocation, false);
+        }
       }
       if (showFeedback) {
         readerSyncMessage = t('reader.sync.synced');

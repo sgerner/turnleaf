@@ -952,6 +952,7 @@ function normalizeRemoteProgress(
   book: BookRecord,
   remote: KavitaProgress,
   syncRevision: number,
+  cfi = '',
 ): NormalizedRemoteProgress {
   const now = new Date().toISOString();
   const serverUpdatedAt = remote.lastModifiedUtc ?? now;
@@ -965,7 +966,7 @@ function normalizeRemoteProgress(
     percentage,
     xpath,
     readingState: {
-      cfi: '',
+      cfi,
       xpath,
       percentage,
       localUpdatedAt: now,
@@ -990,8 +991,9 @@ export async function saveRemoteProgress(
   book: BookRecord,
   remote: KavitaProgress,
   expected: StoredReadingState | null,
+  cfi = '',
 ): Promise<boolean> {
-  const normalized = normalizeRemoteProgress(book, remote, (expected?.syncRevision ?? 0) + 1);
+  const normalized = normalizeRemoteProgress(book, remote, (expected?.syncRevision ?? 0) + 1, cfi);
   const matches = (current: StoredReadingState | null) =>
     !expected?.pendingSync &&
     !current?.pendingSync &&
@@ -1020,13 +1022,14 @@ export async function saveRemoteProgress(
         statement: `INSERT INTO reading_state
           (book_id,cfi,kavita_xpath,percentage,local_updated_at,synced_local_updated_at,
           server_page_num,server_xpath,server_updated_at,pending_sync,sync_revision)
-          VALUES (?,'',?,?,?,?,?,?,?,0,?) ON CONFLICT(book_id) DO UPDATE SET cfi='',
+          VALUES (?,?,?,?,?,?,?,?,?,0,?) ON CONFLICT(book_id) DO UPDATE SET cfi=excluded.cfi,
           kavita_xpath=excluded.kavita_xpath,percentage=excluded.percentage,
           local_updated_at=excluded.local_updated_at,synced_local_updated_at=excluded.synced_local_updated_at,
           server_page_num=excluded.server_page_num,server_xpath=excluded.server_xpath,
           server_updated_at=excluded.server_updated_at,pending_sync=0,sync_revision=excluded.sync_revision`,
         values: [
           book.id,
+          normalized.readingState.cfi,
           normalized.xpath,
           normalized.percentage,
           normalized.now,
@@ -1055,8 +1058,9 @@ export async function acceptRemoteProgress(
   remote: KavitaProgress,
   expectedRevision: number,
   expectedUpdatedAt: string,
+  cfi = '',
 ): Promise<boolean> {
-  const normalized = normalizeRemoteProgress(book, remote, expectedRevision);
+  const normalized = normalizeRemoteProgress(book, remote, expectedRevision, cfi);
 
   if (!Capacitor.isNativePlatform()) {
     return updateBrowserState((state) => {
@@ -1082,11 +1086,12 @@ export async function acceptRemoteProgress(
   return enqueueNativeWrite(async () => {
     await db.executeTransaction([
       {
-        statement: `UPDATE reading_state SET cfi='',kavita_xpath=?,percentage=?,local_updated_at=?,
+        statement: `UPDATE reading_state SET cfi=?,kavita_xpath=?,percentage=?,local_updated_at=?,
           synced_local_updated_at=?,server_page_num=?,server_xpath=?,server_updated_at=?,pending_sync=0
           WHERE book_id=? AND pending_sync=1 AND local_updated_at=? AND sync_revision=?
           AND EXISTS (SELECT 1 FROM sync_queue WHERE book_id=? AND revision=? AND updated_at=?)`,
         values: [
+          normalized.readingState.cfi,
           normalized.xpath,
           normalized.percentage,
           normalized.now,
@@ -1105,13 +1110,20 @@ export async function acceptRemoteProgress(
       {
         statement: `DELETE FROM sync_queue WHERE book_id=? AND revision=? AND updated_at=?
           AND EXISTS (SELECT 1 FROM reading_state WHERE book_id=? AND pending_sync=0
-            AND cfi='' AND local_updated_at=?)`,
-        values: [book.id, expectedRevision, expectedUpdatedAt, book.id, normalized.now],
+            AND cfi=? AND local_updated_at=?)`,
+        values: [
+          book.id,
+          expectedRevision,
+          expectedUpdatedAt,
+          book.id,
+          normalized.readingState.cfi,
+          normalized.now,
+        ],
       },
       {
         statement: `UPDATE books SET pages_read=?,last_read_at=?
           WHERE id=? AND EXISTS (
-            SELECT 1 FROM reading_state WHERE book_id=? AND cfi=''
+            SELECT 1 FROM reading_state WHERE book_id=? AND cfi=?
             AND local_updated_at=? AND pending_sync=0
           )`,
         values: [
@@ -1119,6 +1131,7 @@ export async function acceptRemoteProgress(
           normalized.serverUpdatedAt,
           book.id,
           book.id,
+          normalized.readingState.cfi,
           normalized.now,
         ],
       },
@@ -1132,7 +1145,7 @@ export async function acceptRemoteProgress(
     ).values?.[0];
     return Boolean(
       adopted &&
-      String(adopted.cfi) === '' &&
+      String(adopted.cfi) === normalized.readingState.cfi &&
       String(adopted.local_updated_at) === normalized.now &&
       Number(adopted.pending_sync) === 0 &&
       String(adopted.server_updated_at) === normalized.serverUpdatedAt,

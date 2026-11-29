@@ -852,4 +852,54 @@ describe('native progress transactions against SQLite', () => {
       pendingSync: true,
     });
   });
+
+  it('retains fallback CFIs and persists resolved CFIs in saveRemoteProgress and acceptRemoteProgress without scheduling uploads', async () => {
+    const database = await importDatabase();
+    await seedDatabase(database);
+    const pendingLocal = (await database.getReadingState(book.id))!;
+
+    const chapterOneRemote = {
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 10,
+      chapterId: 10,
+      pageNum: 0,
+      bookScrollId: '//body/DocFragment[1]/body/section[1]/p[99]',
+      lastModifiedUtc: '2026-01-03T00:00:00.000Z',
+    };
+
+    expect(
+      await database.acceptRemoteProgress(
+        book,
+        chapterOneRemote,
+        pendingLocal.syncRevision!,
+        pendingLocal.localUpdatedAt,
+        pendingLocal.cfi,
+      ),
+    ).toBe(true);
+
+    const afterAdopt = await database.getReadingState(book.id);
+    expect(afterAdopt).toMatchObject({
+      cfi: pendingLocal.cfi,
+      xpath: chapterOneRemote.bookScrollId,
+      percentage: 0,
+      pendingSync: false,
+    });
+    expect(await database.getPendingSync(server.id)).toEqual([]);
+
+    expect(
+      await database.saveRemoteProgress(
+        book,
+        chapterOneRemote,
+        afterAdopt,
+        'epubcfi(/6/2!/4/2/10)',
+      ),
+    ).toBe(true);
+    expect(await database.getReadingState(book.id)).toMatchObject({
+      cfi: 'epubcfi(/6/2!/4/2/10)',
+      xpath: chapterOneRemote.bookScrollId,
+      pendingSync: false,
+    });
+    expect(await database.getPendingSync(server.id)).toEqual([]);
+  });
 });

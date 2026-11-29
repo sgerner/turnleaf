@@ -654,4 +654,117 @@ describe('Reader alert modals and focus containment', () => {
     expect(target.querySelector('.reader-overlay')).toBeNull();
     expect(document.activeElement).toBe(target.querySelector('.reader-top-reveal'));
   });
+
+  it('verifies mid-session sync navigation before calling accept, keeps the active page on failure, and reports resolved CFIs', async () => {
+    const callOrder: string[] = [];
+    const acceptSpy = vi.fn(async (_resolved?: ReaderLocation) => {
+      callOrder.push('accept');
+    });
+    const onRestoreLocation = vi.fn<(loc: ReaderLocation, usedFallback: boolean) => void>();
+    let remoteProgress: {
+      xpath: string | null;
+      percentage: number | null;
+      accept: (resolved?: ReaderLocation) => Promise<void>;
+    } = {
+      xpath: '//body/DocFragment[1]/body/section[1]/p[99]',
+      percentage: null,
+      accept: acceptSpy,
+    };
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-sync-guard',
+        title: 'Test Book',
+        initialXPath: '//body/DocFragment[2]/body/p[1]',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+        onRestoreLocation,
+        onSyncLatest: vi.fn(async () => remoteProgress),
+      },
+    });
+    await settle();
+
+    // Initial remote restore reports its resolved CFI
+    const activeChapterTwoLocation: ReaderLocation = {
+      cfi: 'epubcfi(/6/4!/4/2/1:0)',
+      xpath: '//body/DocFragment[2]/body/p[1]',
+      href: 'ch2.xhtml',
+      percentage: 0.35,
+      spineIndex: 1,
+      pageIndex: 1,
+      pageCount: 4,
+    };
+    mocks.getHandlers()?.onRelocated(activeChapterTwoLocation, 'restore');
+    await settle();
+    expect(onRestoreLocation).toHaveBeenCalledExactlyOnceWith(activeChapterTwoLocation, false);
+    onRestoreLocation.mockClear();
+
+    // 1. Failed mid-session sync: displayServerLocation returns false and percentage is null
+    mocks.displayServerLocationImpl.mockImplementationOnce(async () => {
+      callOrder.push('displayServerLocation:fail');
+      return false;
+    });
+
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!.click();
+    await settle();
+
+    const confirmBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ).find((btn) => btn.textContent?.includes('Go to latest position'))!;
+    confirmBtn.click();
+    await settle();
+
+    expect(callOrder).toEqual(['displayServerLocation:fail']);
+    expect(acceptSpy).not.toHaveBeenCalled();
+    expect(onRestoreLocation).not.toHaveBeenCalled();
+    expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      'Kavita’s latest reading position could not be opened.',
+    );
+
+    // Dismiss error dialog
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+      .find((btn) => btn.textContent?.trim() === 'Dismiss')!
+      .click();
+    await settle();
+
+    // 2. Successful mid-session sync: displayServerLocation resolves before accept() and forwards resolved CFI
+    callOrder.length = 0;
+    const syncedLocation: ReaderLocation = {
+      cfi: 'epubcfi(/6/2!/4/2/10)',
+      xpath: '//body/DocFragment[1]/body/section[1]/figure[1]',
+      href: 'ch1.xhtml',
+      percentage: 0.125,
+      spineIndex: 0,
+      pageIndex: 4,
+      pageCount: 8,
+    };
+    remoteProgress = {
+      xpath: '//body/DocFragment[1]/body/section[1]/figure[1]',
+      percentage: 0.125,
+      accept: acceptSpy,
+    };
+    mocks.displayServerLocationImpl.mockImplementationOnce(async () => {
+      callOrder.push('displayServerLocation:ok');
+      mocks.getHandlers()?.onRelocated(syncedLocation, 'restore');
+      return true;
+    });
+
+    target.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!.click();
+    await settle();
+
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+      .find((btn) => btn.textContent?.includes('Go to latest position'))!
+      .click();
+    await settle();
+
+    expect(callOrder).toEqual(['displayServerLocation:ok', 'accept']);
+    expect(acceptSpy).toHaveBeenCalledExactlyOnceWith(syncedLocation);
+    expect(onRestoreLocation).toHaveBeenCalledExactlyOnceWith(syncedLocation, false);
+  });
 });

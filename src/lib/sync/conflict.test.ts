@@ -41,6 +41,45 @@ describe('furthest progress selection', () => {
       ),
     ).toBe('local');
   });
+
+  it('normalizes singleton element steps and direct text()[k] steps while keeping mixed tags unknown', () => {
+    expect(
+      compareKavitaLocations(
+        '//body/DocFragment[1]/body/div/p[2]',
+        '//body/DocFragment[1]/body/div[1]/p[2]',
+      ),
+    ).toBe('same');
+    expect(
+      compareKavitaLocations(
+        '//body/DocFragment[1]/body/div/p[2]',
+        '//body/DocFragment[1]/body/div[1]/p[1]',
+      ),
+    ).toBe('local');
+    expect(
+      compareKavitaLocations(
+        '//body/DocFragment[1]/body/text()[3]',
+        '//body/DocFragment[1]/body/text()[1]',
+      ),
+    ).toBe('local');
+    expect(
+      compareKavitaLocations(
+        '//body/DocFragment[1]/body/text()',
+        '//body/DocFragment[1]/body/text()[1]',
+      ),
+    ).toBe('same');
+    expect(
+      compareKavitaLocations(
+        '//body/DocFragment[1]/body/text()[2]',
+        '//body/DocFragment[1]/body/br[2]',
+      ),
+    ).toBe('unknown');
+    expect(
+      compareKavitaLocations(
+        '//body/DocFragment[1]/body/div/p[2]',
+        '//body/DocFragment[1]/body/div[1]/blockquote[1]',
+      ),
+    ).toBe('unknown');
+  });
 });
 
 describe('reader open progress selection', () => {
@@ -118,6 +157,21 @@ describe('reader open progress selection', () => {
     expect(chooseOpenProgress({ ...local, pendingSync: true }, remote, 100, false)).toBe(
       'conflict',
     );
+    expect(
+      chooseOpenProgress(
+        {
+          ...local,
+          pendingSync: true,
+          xpath: '//body/DocFragment[1]/body/div[1]/p[2]',
+        },
+        {
+          pageNum: 0,
+          bookScrollId: '//body/DocFragment[1]/body/div/p[2]',
+        },
+        100,
+        true,
+      ),
+    ).toBe('local');
   });
 });
 

@@ -3,15 +3,78 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import type * as ThemesModule from '../themes/themes';
+import type * as SessionModule from '../reader/session';
+import type { ReaderLocation, ReaderLocationOrigin } from '../reader/session';
 import {
+  confirmSync,
   getBooks,
   getPendingSync,
+  getReadingState,
   reconcileBooks,
   saveLocalProgress,
   saveServer,
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
+
+let readerSessionOpenHandler:
+  | ((args: {
+      initialCfi: string | null;
+      initialXPath: string | null;
+      initialPercentage: number | null;
+      fallbackCfi: string | null;
+      onLocation: (location: ReaderLocation, origin: ReaderLocationOrigin) => void;
+    }) => { usedFallback?: boolean } | void)
+  | null = null;
+
+vi.mock('../reader/session', async (importOriginal) => {
+  const actual = await importOriginal<typeof SessionModule>();
+  return {
+    ...actual,
+    ReaderSession: class TestReaderSession {
+      private usedFallback = false;
+      open = vi.fn(
+        async (
+          _target: HTMLElement,
+          initialCfi: string | null,
+          initialXPath: string | null,
+          initialPercentage: number | null,
+          _appearance: unknown,
+          onLocation: (location: ReaderLocation, origin: ReaderLocationOrigin) => void,
+          _onTap: unknown,
+          _onSelection?: unknown,
+          _onKeydown?: unknown,
+          fallbackCfi: string | null = null,
+        ) => {
+          const recordedLocations: Array<{
+            loc: ReaderLocation;
+            origin: ReaderLocationOrigin;
+          }> = [];
+          const result = readerSessionOpenHandler?.({
+            initialCfi,
+            initialXPath,
+            initialPercentage,
+            fallbackCfi,
+            onLocation: (loc, origin) => {
+              recordedLocations.push({ loc, origin });
+            },
+          });
+          this.usedFallback = Boolean(result?.usedFallback);
+          for (const entry of recordedLocations) {
+            onLocation(entry.loc, entry.origin);
+          }
+        },
+      );
+      didRestoreFallbackCfi = () => this.usedFallback;
+      tableOfContents = () => [];
+      getVisiblePassages = () => [];
+      clearTextSelection = vi.fn();
+      updateHighlights = vi.fn();
+      applyAppearance = vi.fn();
+      destroy = vi.fn();
+    },
+  };
+});
 
 const networkListeners = new Set<
   (status: { connected: boolean; connectionType: string }) => void
@@ -236,6 +299,7 @@ async function mountLibrary(
 
 beforeEach(async () => {
   networkConnected = true;
+  readerSessionOpenHandler = null;
   networkListeners.clear();
   appStateListeners.clear();
   verifyDownloadedEpubMock.mockClear();
@@ -661,5 +725,147 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     for (const listener of networkListeners) listener({ connected: true, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(progressSaveCount).toBe(0);
+  });
+
+  it('retains fallback local CFIs when chapter-1 remote targets fail to resolve in continueFromKavita and saves resolved CFIs when remote open succeeds', async () => {
+    let remotePayload = {
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 1,
+      chapterId: 10,
+      pageNum: 0,
+      bookScrollId: '//body/DocFragment[1]/body/section[1]/p[99]',
+      lastModifiedUtc: '2026-09-09T00:00:00.000Z',
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse(remotePayload);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(0)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(0));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    // 1. Conflict adoption (continueFromKavita) with broken chapter-1 remote target (pageNum: 0)
+    await saveLocalProgress(
+      seededBook,
+      'epubcfi(/6/4!/4/2/1:0)',
+      '//body/DocFragment[2]/body/p[1]',
+      0.35,
+      1,
+    );
+
+    let capturedFallbackCfi: string | null = null;
+    readerSessionOpenHandler = ({ fallbackCfi, onLocation }) => {
+      capturedFallbackCfi = fallbackCfi;
+      onLocation(
+        {
+          cfi: fallbackCfi ?? '',
+          xpath: '//body/DocFragment[2]/body/p[1]',
+          href: 'chapter-two.xhtml',
+          percentage: 0.35,
+          spineIndex: 1,
+          pageIndex: 0,
+          pageCount: 2,
+        },
+        'restore',
+      );
+      return { usedFallback: true };
+    };
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(() => Boolean(target.textContent?.includes('Continue from Kavita')));
+
+    const continueKavitaBtn = Array.from(target.querySelectorAll<HTMLButtonElement>('button')).find(
+      (btn) => btn.textContent?.includes('Continue from Kavita'),
+    )!;
+    continueKavitaBtn.click();
+
+    await waitForCondition(() => Boolean(target.querySelector('.reader-shell')));
+    await waitForCondition(async () => {
+      const state = await getReadingState(seededBook.id);
+      return (
+        state?.cfi === 'epubcfi(/6/4!/4/2/1:0)' &&
+        state.xpath === '//body/DocFragment[2]/body/p[1]' &&
+        !state.pendingSync
+      );
+    });
+    expect(capturedFallbackCfi).toBe('epubcfi(/6/4!/4/2/1:0)');
+    expect(await getPendingSync(server.id)).toEqual([]);
+
+    // Close reader
+    target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+    flushSync();
+    target.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    // 2. Remote open (openProgress === 'remote') saves newly resolved CFI once confirmed
+    await saveLocalProgress(
+      seededBook,
+      'epubcfi(/6/2!/4/2/1:0)',
+      '//body/DocFragment[1]/body/section[1]/p[1]',
+      0.05,
+      0,
+    );
+    const pending = (await getPendingSync(server.id))[0]!;
+    await confirmSync(
+      seededBook.id,
+      '2026-09-09T00:00:00.000Z',
+      pending.revision,
+      pending.updatedAt,
+    );
+
+    remotePayload = {
+      ...remotePayload,
+      pageNum: 0,
+      bookScrollId: '//body/DocFragment[1]/body/section[2]/figure[1]',
+      lastModifiedUtc: '2026-09-10T00:00:00.000Z',
+    };
+    readerSessionOpenHandler = ({ fallbackCfi, onLocation }) => {
+      capturedFallbackCfi = fallbackCfi;
+      onLocation(
+        {
+          cfi: 'epubcfi(/6/2!/4/4/2)',
+          xpath: '//body/DocFragment[1]/body/section[2]/figure[1]',
+          href: 'chapter-one.xhtml',
+          percentage: 0.125,
+          spineIndex: 0,
+          pageIndex: 4,
+          pageCount: 8,
+        },
+        'restore',
+      );
+      return { usedFallback: false };
+    };
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(() => Boolean(target.querySelector('.reader-shell')));
+    await waitForCondition(async () => {
+      const state = await getReadingState(seededBook.id);
+      return state?.cfi === 'epubcfi(/6/2!/4/4/2)' && !state.pendingSync;
+    });
+
+    expect(capturedFallbackCfi).toBe('epubcfi(/6/2!/4/2/1:0)');
+    expect(await getReadingState(seededBook.id)).toMatchObject({
+      cfi: 'epubcfi(/6/2!/4/4/2)',
+      xpath: '//body/DocFragment[1]/body/section[2]/figure[1]',
+      pendingSync: false,
+    });
+    expect(await getPendingSync(server.id)).toEqual([]);
   });
 });

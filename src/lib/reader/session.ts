@@ -368,6 +368,47 @@ export async function sanitizeEpubDocument(
   installEpubContentPolicy(document);
 }
 
+const NON_RENDERED_XPATH_TAGS = new Set([
+  'title',
+  'desc',
+  'metadata',
+  'defs',
+  'symbol',
+  'style',
+  'script',
+  'template',
+]);
+
+function isHiddenOrNonRenderedElement(element: Element, view: Window | null | undefined): boolean {
+  const tag = (element.localName || element.tagName).toLowerCase();
+  if (NON_RENDERED_XPATH_TAGS.has(tag)) return true;
+  if (element.hasAttribute('hidden')) return true;
+  const inlineStyle = element.getAttribute('style') ?? '';
+  if (/\bdisplay\s*:\s*none\b/i.test(inlineStyle)) return true;
+  if (typeof view?.getComputedStyle === 'function') {
+    try {
+      if (view.getComputedStyle(element).display === 'none') return true;
+    } catch {
+      // Detached XML documents in preflight may not support getComputedStyle.
+    }
+  }
+  return false;
+}
+
+function hasNonRenderedXPathAncestor(
+  node: Node,
+  boundary: Element | null,
+  view: Window | null | undefined,
+): boolean {
+  let current: Element | null =
+    node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
+  while (current && current !== boundary) {
+    if (isHiddenOrNonRenderedElement(current, view)) return true;
+    current = current.parentElement;
+  }
+  return false;
+}
+
 export class ReaderSession {
   private readonly book;
   private readonly stylesheetCache: StylesheetCache = new Map();
@@ -401,6 +442,14 @@ export class ReaderSession {
   private readonly trackedContents = new Set<Contents>();
   private readonly contentCleanups = new Map<Contents, Array<() => void>>();
   private highlightCfis = new Set<string>();
+  private restoredFromFallbackCfi = false;
+  private restoredXPathAnchor: {
+    generation: number;
+    spineIndex: number;
+    cfi: string;
+    xpath: string;
+    ready: boolean;
+  } | null = null;
   private onLocation:
     | ((
         location: ReaderLocation,
@@ -439,6 +488,7 @@ export class ReaderSession {
     onTap: (zone: 'previous' | 'center' | 'next') => void,
     onSelection?: (selection: ReaderSelection | null) => void,
     onKeyboardNavigation?: (event: KeyboardEvent) => void,
+    fallbackCfi: string | null = null,
   ): Promise<void> {
     this.viewportTarget = target;
     this.rendition = this.book.renderTo(target, {
@@ -561,10 +611,24 @@ export class ReaderSession {
       const container = this.bindEpubContainer();
       if (container) this.lockedScrollLeft = container.scrollLeft;
       this.syncVisibleColumnLinks();
+      if (
+        origin === 'restore' &&
+        this.restoredXPathAnchor?.generation === this.locationGeneration &&
+        !this.restoredXPathAnchor.ready
+      ) {
+        return;
+      }
+      const preservedCfi =
+        origin === 'restore' &&
+        this.restoredXPathAnchor?.generation === this.locationGeneration &&
+        this.restoredXPathAnchor.ready &&
+        this.restoredXPathAnchor.spineIndex === location.start.index
+          ? this.restoredXPathAnchor.cfi
+          : location.start.cfi;
       this.reportLocation(location, origin, returnTarget);
       if (this.reflowPending) {
         this.reflowPending = false;
-        this.preserveCfi(location.start.cfi, this.locationGeneration);
+        this.preserveCfi(preservedCfi, this.locationGeneration);
       }
     };
     this.rendition.on('relocated', this.relocated);
@@ -610,6 +674,7 @@ export class ReaderSession {
       this.rendition.on('keydown', this.keyboardNavigation);
     }
     this.applyAppearance(appearance);
+    this.restoredFromFallbackCfi = false;
     const restoreGeneration = this.beginLocationOperation(false);
     await this.rendition.started;
     this.bindEpubContainer();
@@ -629,7 +694,22 @@ export class ReaderSession {
     ) {
       return;
     }
+    if (fallbackCfi) {
+      this.restoredFromFallbackCfi = true;
+      try {
+        if (await this.displayAtGeneration(fallbackCfi, restoreGeneration)) {
+          return;
+        }
+      } catch {
+        // Ignore an invalid fallback CFI and open the start of the book.
+      }
+      this.restoredFromFallbackCfi = false;
+    }
     await this.displayAtGeneration(undefined, restoreGeneration);
+  }
+
+  didRestoreFallbackCfi(): boolean {
+    return this.restoredFromFallbackCfi;
   }
 
   private reportLocation(
@@ -648,13 +728,22 @@ export class ReaderSession {
     const pageIndex = this.pageIndex(start.displayed.page);
     const sectionProgress = pageIndex / Math.max(1, start.displayed.total);
     const semanticPercentage = (sectionIndex + sectionProgress) / sectionCount;
+    const restoredAnchor =
+      origin === 'restore' &&
+      this.restoredXPathAnchor?.generation === this.locationGeneration &&
+      this.restoredXPathAnchor.ready &&
+      this.restoredXPathAnchor.spineIndex === start.index
+        ? this.restoredXPathAnchor
+        : null;
+    const effectiveCfi = restoredAnchor ? restoredAnchor.cfi : start.cfi;
     const reported: ReaderLocation = {
       ...start,
+      cfi: effectiveCfi,
       percentage: semanticPercentage,
       spineIndex: start.index,
       pageIndex,
       pageCount: start.displayed.total,
-      xpath: this.cfiToXPath(start.cfi, start.index),
+      xpath: this.cfiToXPath(effectiveCfi, start.index) ?? restoredAnchor?.xpath ?? null,
     };
     if (returnTarget) {
       this.onLocation(reported, origin, returnTarget);
@@ -966,6 +1055,7 @@ export class ReaderSession {
     this.userNavigationStartCfi = null;
     this.appearance = null;
     this.highlightCfis.clear();
+    this.restoredFromFallbackCfi = false;
     this.reflowPending = false;
     this.spine = null;
     this.stylesheetCache.clear();
@@ -1333,30 +1423,86 @@ export class ReaderSession {
     this.resizeObserver.observe(target);
   }
 
+  private directBodyTextStep(body: Element, target: Text): string {
+    let index = 1;
+    for (const child of body.childNodes) {
+      if (child === target) break;
+      if (child.nodeType === Node.TEXT_NODE) index += 1;
+    }
+    return `text()[${index}]`;
+  }
+
+  private indexedElementStep(element: Element): string {
+    const tag = element.localName;
+    let index = 1;
+    for (
+      let sibling = element.previousElementSibling;
+      sibling;
+      sibling = sibling.previousElementSibling
+    ) {
+      if (sibling.localName === tag) index += 1;
+    }
+    return `${tag}[${index}]`;
+  }
+
+  private directBodyChildStep(body: Element, textNode: Text): string {
+    if (/\S/.test(textNode.textContent ?? '')) {
+      return this.directBodyTextStep(body, textNode);
+    }
+    const view = body.ownerDocument?.defaultView;
+    for (const direction of ['nextSibling', 'previousSibling'] as const) {
+      for (let sibling = textNode[direction]; sibling; sibling = sibling[direction]) {
+        if (sibling.nodeType === Node.TEXT_NODE && /\S/.test(sibling.textContent ?? '')) {
+          return this.directBodyTextStep(body, sibling as Text);
+        }
+        if (
+          sibling.nodeType === Node.ELEMENT_NODE &&
+          !isHiddenOrNonRenderedElement(sibling as Element, view)
+        ) {
+          return this.indexedElementStep(sibling as Element);
+        }
+      }
+    }
+    return this.directBodyTextStep(body, textNode);
+  }
+
   private cfiToXPath(cfi: string, spineIndex: number): string | null {
     try {
       if (!this.rendition) return null;
       const range = this.rendition.getRange(cfi);
+      let startNode: Node = range.startContainer;
+      if (
+        startNode.nodeType === Node.ELEMENT_NODE &&
+        (startNode as Element).localName.toLowerCase() === 'body'
+      ) {
+        const body = startNode as Element;
+        startNode =
+          body.childNodes[range.startOffset] ??
+          body.childNodes[Math.max(0, range.startOffset - 1)] ??
+          body;
+      }
+
+      if (
+        startNode.nodeType === Node.TEXT_NODE &&
+        startNode.parentElement?.localName.toLowerCase() === 'body'
+      ) {
+        const step = this.directBodyChildStep(startNode.parentElement, startNode as Text);
+        return toKavitaXPath(`/${step}`, spineIndex);
+      }
+
       let element =
-        range.startContainer.nodeType === Node.ELEMENT_NODE
-          ? (range.startContainer as Element)
-          : range.startContainer.parentElement;
+        startNode.nodeType === Node.ELEMENT_NODE ? (startNode as Element) : startNode.parentElement;
       if (!element) return null;
       const parts: string[] = [];
-      while (element && element.localName !== 'body' && element.localName !== 'html') {
-        const tag = element.localName;
-        let index = 1;
-        for (
-          let sibling = element.previousElementSibling;
-          sibling;
-          sibling = sibling.previousElementSibling
-        ) {
-          if (sibling.localName === tag) index += 1;
-        }
-        parts.push(`${tag}[${index}]`);
+      while (
+        element &&
+        element.localName.toLowerCase() !== 'body' &&
+        element.localName.toLowerCase() !== 'html'
+      ) {
+        parts.push(this.indexedElementStep(element));
         element = element.parentElement;
       }
-      return toKavitaXPath(`/${parts.reverse().join('/')}`, spineIndex);
+      return toKavitaXPath(parts.length ? `/${parts.reverse().join('/')}` : '', spineIndex);
     } catch {
       return null;
     }
@@ -1375,6 +1521,74 @@ export class ReaderSession {
     return this.isCurrentLocationOperation(generation);
   }
 
+  private findRenderedContentsForSection(
+    rendition: Rendition,
+    spineIndex: number,
+  ): Contents | undefined {
+    const raw =
+      typeof (rendition as Partial<Rendition>).getContents === 'function'
+        ? (rendition.getContents() as unknown as Contents | Contents[])
+        : [];
+    const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+    return list.find((item) => item.sectionIndex === spineIndex);
+  }
+
+  private async preflightSectionXPath(
+    rendition: Rendition,
+    section: SpineSection,
+    spineIndex: number,
+    contentXPath: string,
+  ): Promise<boolean> {
+    if (contentXPath === '/html/body') return true;
+
+    const renderedContents = this.findRenderedContentsForSection(rendition, spineIndex);
+    if (renderedContents?.document) {
+      const node = resolveContentXPath(renderedContents.document, contentXPath);
+      if (!node) return false;
+      return !hasNonRenderedXPathAncestor(
+        node,
+        renderedContents.document.body ?? null,
+        renderedContents.window,
+      );
+    }
+
+    const bookWithLoad = this.book as typeof this.book & {
+      load?: (url: string) => Promise<Document>;
+    };
+    const sectionWithLoad = section as SpineSection & {
+      contents?: unknown;
+      document?: Document;
+      load?: (request: (url: string) => Promise<Document>) => Promise<unknown>;
+      unload?: () => void;
+    };
+    if (typeof sectionWithLoad.load !== 'function' || typeof bookWithLoad.load !== 'function') {
+      return true;
+    }
+
+    const request = bookWithLoad.load.bind(this.book);
+    const wasLoaded = Boolean(sectionWithLoad.contents);
+    try {
+      const loaded = await sectionWithLoad.load(request);
+      const doc =
+        sectionWithLoad.document ??
+        (loaded && typeof loaded === 'object' && 'ownerDocument' in loaded
+          ? ((loaded as Node).ownerDocument ?? (loaded as unknown as Document))
+          : null);
+      if (!doc) return false;
+      const body =
+        [...doc.documentElement.children].find(
+          (element) => element.localName.toLowerCase() === 'body',
+        ) ?? null;
+      const node = resolveContentXPath(doc, contentXPath);
+      if (!node) return false;
+      return !hasNonRenderedXPathAncestor(node, body, doc.defaultView);
+    } catch {
+      return false;
+    } finally {
+      if (!wasLoaded) sectionWithLoad.unload?.();
+    }
+  }
+
   private async displayXPath(xpath: string, generation: number): Promise<boolean> {
     const rendition = this.rendition;
     if (!rendition || !this.isCurrentLocationOperation(generation)) return false;
@@ -1382,30 +1596,96 @@ export class ReaderSession {
     if (!target) return false;
     const section = this.getSpine().sections[target.spineIndex];
     if (!section) return false;
+    const needsElementAnchor = target.contentXPath !== '/html/body';
     try {
-      await this.runDisplayOperation(() => rendition.display(section.href));
+      if (
+        !(await this.preflightSectionXPath(
+          rendition,
+          section,
+          target.spineIndex,
+          target.contentXPath,
+        ))
+      ) {
+        return false;
+      }
       if (!this.isCurrentLocationOperation(generation)) return false;
-      if (target.contentXPath === '/html/body') return true;
-      const contents = (rendition.getContents() as unknown as Contents[]).find(
-        (item) => item.sectionIndex === target.spineIndex,
-      );
-      if (!contents) return false;
+      if (needsElementAnchor) {
+        this.restoredXPathAnchor = {
+          generation,
+          spineIndex: target.spineIndex,
+          cfi: '',
+          xpath,
+          ready: false,
+        };
+      }
+      await this.runDisplayOperation(() => rendition.display(section.href));
+      if (!this.isCurrentLocationOperation(generation)) {
+        if (this.restoredXPathAnchor?.generation === generation) this.restoredXPathAnchor = null;
+        return false;
+      }
+      if (!needsElementAnchor) return true;
+      const contents = this.findRenderedContentsForSection(rendition, target.spineIndex);
+      if (!contents) {
+        if (this.restoredXPathAnchor?.generation === generation) this.restoredXPathAnchor = null;
+        return false;
+      }
       const node = resolveContentXPath(contents.document, target.contentXPath);
-      if (!node) return false;
+      if (!node) {
+        if (this.restoredXPathAnchor?.generation === generation) this.restoredXPathAnchor = null;
+        return false;
+      }
       const cfi = this.cfiFromXPathNode(contents, node);
-      if (!(contents.range(cfi) as Range | null)) return false;
+      if (!cfi || !(contents.range(cfi) as Range | null)) {
+        if (this.restoredXPathAnchor?.generation === generation) this.restoredXPathAnchor = null;
+        return false;
+      }
+      this.restoredXPathAnchor = {
+        generation,
+        spineIndex: target.spineIndex,
+        cfi,
+        xpath,
+        ready: true,
+      };
       await this.runDisplayOperation(() => rendition.display(cfi));
-      return this.isCurrentLocationOperation(generation);
+      if (!this.isCurrentLocationOperation(generation)) {
+        if (this.restoredXPathAnchor?.generation === generation) this.restoredXPathAnchor = null;
+        return false;
+      }
+      return true;
     } catch {
+      if (this.restoredXPathAnchor?.generation === generation) this.restoredXPathAnchor = null;
       // A server XPath from a changed EPUB is not safe to guess around.
       return false;
     }
   }
 
-  private cfiFromXPathNode(contents: Contents, node: Element): string {
+  private cfiFromXPathNode(contents: Contents, node: Element | Text): string | null {
+    const body = contents.document.body ?? null;
+    const view = contents.window;
+    if (hasNonRenderedXPathAncestor(node, body, view)) return null;
+
+    if (node.nodeType === Node.TEXT_NODE) {
+      const offset = node.textContent?.search(/\S/) ?? -1;
+      if (offset >= 0) {
+        const range = contents.document.createRange();
+        range.setStart(node, offset);
+        range.collapse(true);
+        return contents.cfiFromRange(range);
+      }
+      const adjacentElement = [node.nextElementSibling, node.previousElementSibling].find(
+        (candidate): candidate is Element =>
+          Boolean(candidate && !hasNonRenderedXPathAncestor(candidate, body, view)),
+      );
+      if (adjacentElement) return contents.cfiFromNode(adjacentElement);
+      const range = contents.document.createRange();
+      range.setStart(node, 0);
+      range.collapse(true);
+      return contents.cfiFromRange(range);
+    }
+
     const walker = contents.document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
     for (let current = walker.nextNode(); current; current = walker.nextNode()) {
-      if (current.parentElement?.localName === 'style') continue;
+      if (hasNonRenderedXPathAncestor(current, body, view)) continue;
       const offset = current.textContent?.search(/\S/) ?? -1;
       if (offset >= 0) {
         const range = contents.document.createRange();
@@ -1417,15 +1697,66 @@ export class ReaderSession {
     return contents.cfiFromNode(node);
   }
 
+  private getDisplayedPageState(
+    rendition: Rendition,
+    sectionIndex: number,
+  ): { page: number; total: number } | null {
+    const renditionWithCurrent = rendition as unknown as {
+      currentLocation?: () => Location | Promise<Location> | undefined;
+    };
+    const syncLocation =
+      typeof renditionWithCurrent.currentLocation === 'function'
+        ? renditionWithCurrent.currentLocation()
+        : undefined;
+    const candidate: Location | undefined =
+      syncLocation && !(syncLocation instanceof Promise)
+        ? syncLocation
+        : (this.current ?? rendition.location);
+    const start = candidate?.start;
+    if (!start || start.index !== sectionIndex) return null;
+    const page = start.displayed?.page ?? 1;
+    const total = start.displayed?.total ?? 1;
+    if (!Number.isFinite(page) || !Number.isFinite(total) || total < 1) return null;
+    return { page: Math.max(1, Math.floor(page)), total: Math.max(1, Math.floor(total)) };
+  }
+
   private async displayPercentage(percentage: number, generation: number): Promise<boolean> {
-    if (!Number.isFinite(percentage) || !this.isCurrentLocationOperation(generation)) return false;
+    const rendition = this.rendition;
+    if (!rendition || !Number.isFinite(percentage) || !this.isCurrentLocationOperation(generation))
+      return false;
     const { sections } = this.getSpine();
     if (!sections.length) return false;
     const position = Math.max(0, Math.min(0.999, percentage));
-    const section = sections[Math.floor(position * sections.length)];
+    const scaled = position * sections.length;
+    const sectionIndex = Math.min(sections.length - 1, Math.floor(scaled + 1e-9));
+    const intraSectionProgress = Math.max(0, scaled - sectionIndex);
+    const section = sections[sectionIndex];
     if (!section) return false;
     try {
-      return await this.displayAtGeneration(section.href, generation);
+      const displayed = await this.displayAtGeneration(section.href, generation);
+      if (!displayed || intraSectionProgress <= 0) return displayed;
+
+      const initialState = this.getDisplayedPageState(rendition, section.index);
+      if (!initialState || initialState.total <= 1) return true;
+
+      const targetPage = Math.min(
+        initialState.total,
+        Math.floor(intraSectionProgress * initialState.total + 1e-6) + 1,
+      );
+      if (targetPage <= initialState.page) return true;
+      if (typeof (rendition as Partial<Rendition>).next !== 'function') return true;
+
+      let currentPage = initialState.page;
+      while (currentPage < targetPage) {
+        if (!this.isCurrentLocationOperation(generation)) return false;
+        const previousPage = currentPage;
+        await this.runDisplayOperation(() => rendition.next());
+        if (!this.isCurrentLocationOperation(generation)) return false;
+        const nextState = this.getDisplayedPageState(rendition, section.index);
+        if (!nextState || nextState.page <= previousPage) break;
+        currentPage = nextState.page;
+      }
+      return this.isCurrentLocationOperation(generation);
     } catch {
       return false;
     }
@@ -1446,6 +1777,7 @@ export class ReaderSession {
 
   private beginLocationOperation(userNavigation: boolean): number {
     this.locationGeneration += 1;
+    this.restoredXPathAnchor = null;
     this.userNavigationPending = userNavigation;
     this.userNavigationOrigin = userNavigation ? 'navigation' : 'restore';
     this.pendingLinkReturnTarget = null;

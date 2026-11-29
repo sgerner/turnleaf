@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Preflight XPath targets and anchor on rendered nodes
 - chore(release): v0.4.0
 
 ## 0.4.0

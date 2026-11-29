@@ -225,6 +225,9 @@
     book: BookRecord;
     url: string;
     cfi: string | null;
+    fallbackCfi: string | null;
+    remote: KavitaProgress | null;
+    fallbackLocal: StoredReadingState | null;
     xpath: string | null;
     percentage: number | null;
   } | null>(null);
@@ -1310,9 +1313,12 @@
     const preferFurthest = shouldPreferFurthest(pendingAutoSync, options.preferFurthest);
     const openProgress = chooseOpenProgress(local, remote, book.pages, preferFurthest);
     if (openProgress === 'remote' && remote) {
+      const percentage = remotePercentage(remote, book);
+      const fallbackCfi = local?.cfi || null;
+      const initialSavedCfi = percentage === null && fallbackCfi ? fallbackCfi : '';
       resolvingOpenProgress = true;
       try {
-        if (!(await saveRemoteProgress(book, remote, local))) {
+        if (!(await saveRemoteProgress(book, remote, local, initialSavedCfi))) {
           message = t('library.msg.savedPositionChangedReopen');
           return;
         }
@@ -1328,8 +1334,11 @@
         book,
         url: file.webViewUrl,
         cfi: null,
+        fallbackCfi,
+        remote,
+        fallbackLocal: local,
         xpath: remote.bookScrollId ?? null,
-        percentage: remotePercentage(remote, book),
+        percentage,
       };
       return;
     }
@@ -1338,6 +1347,9 @@
         book,
         url: file.webViewUrl,
         cfi: local?.cfi || null,
+        fallbackCfi: null,
+        remote: null,
+        fallbackLocal: local,
         xpath: local?.xpath ?? null,
         percentage: local?.percentage ?? null,
       };
@@ -1352,6 +1364,9 @@
       book,
       url: file.webViewUrl,
       cfi: local?.cfi ?? null,
+      fallbackCfi: null,
+      remote: !local && remote ? remote : null,
+      fallbackLocal: local,
       xpath: local ? null : (remote?.bookScrollId ?? null),
       percentage:
         !local && remote
@@ -1407,7 +1422,7 @@
   ): Promise<{
     xpath: string | null;
     percentage: number | null;
-    accept?: () => Promise<void>;
+    accept?: (resolvedLocation?: ReaderLocation) => Promise<void>;
   } | null> {
     if (!manual && !pendingAutoSync) return null;
     if (book.remoteAvailable === false || !(await networkAvailable())) {
@@ -1433,13 +1448,21 @@
     return {
       xpath: remote.bookScrollId ?? null,
       percentage: remotePercentage(remote, book),
-      accept: async () => {
+      accept: async (resolvedLocation?: ReaderLocation) => {
         acceptingRemoteProgress = true;
         try {
           // An upload cannot race with deletion of the exact revision it is sending.
           await syncWork;
-          const accepted = await saveRemoteProgress(book, remote, local);
+          const accepted = await saveRemoteProgress(
+            book,
+            remote,
+            local,
+            resolvedLocation?.cfi ?? '',
+          );
           if (!accepted) throw new Error(t('library.msg.savedPositionChangedResync'));
+          if (reading?.book.id === book.id) {
+            reading.remote = remote;
+          }
           updateRemoteBookProgress(book, remote);
           void refreshSyncStatus();
         } finally {
@@ -1542,6 +1565,9 @@
       return;
     }
 
+    const percentage = remotePercentage(current.remote, current.book);
+    const fallbackCfi = local.cfi || null;
+    const initialSavedCfi = percentage === null && fallbackCfi ? fallbackCfi : '';
     acceptingRemoteProgress = true;
     try {
       const accepted = await acceptRemoteProgress(
@@ -1549,6 +1575,7 @@
         current.remote,
         local.syncRevision,
         local.localUpdatedAt,
+        initialSavedCfi,
       );
       if (!accepted) {
         dismissConflict();
@@ -1565,8 +1592,11 @@
         book: current.book,
         url: current.url,
         cfi: null,
+        fallbackCfi,
+        remote: current.remote,
+        fallbackLocal: local,
         xpath: current.remote.bookScrollId ?? null,
-        percentage: remotePercentage(current.remote, current.book),
+        percentage,
       };
       dismissConflict();
       void refreshSyncStatus();
@@ -1681,6 +1711,71 @@
     void relocated(reading.book, location);
   }
 
+  async function persistRestoredLocation(
+    activeReading: NonNullable<typeof reading>,
+    location: ReaderLocation,
+    usedFallback: boolean,
+  ): Promise<void> {
+    if (!location.cfi) return;
+    const current = await getReadingState(activeReading.book.id);
+    if (!current || current.pendingSync) return;
+
+    if (usedFallback && activeReading.fallbackLocal) {
+      const fallbackPercentage = activeReading.fallbackLocal.percentage || location.percentage;
+      const fallbackPagesRead = toKavitaPageNumber(
+        fallbackPercentage,
+        activeReading.book.pages,
+        location.spineIndex,
+      );
+      const fallbackSnapshot: KavitaProgress = {
+        libraryId: activeReading.book.libraryId,
+        seriesId: activeReading.book.seriesId,
+        volumeId: activeReading.book.volumeId,
+        chapterId: activeReading.book.chapterId,
+        pageNum: fallbackPagesRead,
+        bookScrollId: activeReading.fallbackLocal.xpath ?? location.xpath,
+        lastModifiedUtc:
+          activeReading.remote?.lastModifiedUtc ??
+          current.serverUpdatedAt ??
+          activeReading.fallbackLocal.localUpdatedAt,
+      };
+      const saved = await saveRemoteProgress(
+        activeReading.book,
+        fallbackSnapshot,
+        current,
+        location.cfi,
+      );
+      if (saved) updateRemoteBookProgress(activeReading.book, fallbackSnapshot);
+      return;
+    }
+
+    if (current.cfi === location.cfi) return;
+    const baseRemote = activeReading.remote;
+    const resolvedPagesRead = baseRemote
+      ? Math.max(0, Math.min(activeReading.book.pages, baseRemote.pageNum))
+      : toKavitaPageNumber(
+          current.percentage || location.percentage,
+          activeReading.book.pages,
+          location.spineIndex,
+        );
+    const resolvedLastModified = baseRemote?.lastModifiedUtc ?? current.serverUpdatedAt;
+    const resolvedSnapshot: KavitaProgress = {
+      libraryId: activeReading.book.libraryId,
+      seriesId: activeReading.book.seriesId,
+      volumeId: activeReading.book.volumeId,
+      chapterId: activeReading.book.chapterId,
+      pageNum: resolvedPagesRead,
+      bookScrollId: baseRemote?.bookScrollId ?? current.xpath ?? location.xpath,
+      ...(resolvedLastModified ? { lastModifiedUtc: resolvedLastModified } : {}),
+    };
+    await saveRemoteProgress(activeReading.book, resolvedSnapshot, current, location.cfi);
+  }
+
+  function handleRestoreLocation(location: ReaderLocation, usedFallback: boolean): void {
+    if (!reading) return;
+    void persistRestoredLocation(reading, location, usedFallback);
+  }
+
   function registerReaderBackHandler(handler: () => boolean): () => void {
     readerBackHandler = handler;
     return () => {
@@ -1765,10 +1860,12 @@
       title={reading.book.title}
       defaultMode={mode}
       initialCfi={reading.cfi}
+      initialFallbackCfi={reading.fallbackCfi}
       initialXPath={reading.xpath}
       initialPercentage={reading.percentage}
       onBack={() => void closeReader()}
       onRelocated={handleRelocated}
+      onRestoreLocation={handleRestoreLocation}
       onSyncLatest={(manual) => syncLatestForReader(reading!.book, manual)}
       onRetryDownload={offline || reading.book.remoteAvailable === false
         ? undefined
@@ -2794,6 +2891,9 @@
               book: conflict!.book,
               url: conflict!.url,
               cfi: conflict!.local.cfi || null,
+              fallbackCfi: null,
+              remote: null,
+              fallbackLocal: conflict!.local,
               xpath: conflict!.local.xpath,
               percentage: conflict!.local.percentage,
             };
