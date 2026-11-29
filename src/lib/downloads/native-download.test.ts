@@ -30,6 +30,7 @@ vi.mock('@capacitor/filesystem', () => ({
     mkdir: vi.fn(),
     getUri: vi.fn(),
     readFile: vi.fn(),
+    readdir: vi.fn(),
     rename: vi.fn(),
     deleteFile: vi.fn(),
   },
@@ -38,6 +39,10 @@ vi.mock('@capacitor/filesystem', () => ({
 import { FileTransfer } from '@capacitor/file-transfer';
 import { Filesystem } from '@capacitor/filesystem';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
+import { KavitaClient } from '../kavita/client';
+import { issue51VolumeDetail } from '../kavita/fixtures/issue-51-volume-detail';
+import { bookCoverKey, mapSeriesToBooks } from '../kavita/mapper';
+import type { KavitaSeries } from '../kavita/types';
 import { cacheCover, downloadEpub, verifyDownloadedEpub } from './native-download';
 
 function encoded(bytes: Uint8Array): string {
@@ -56,6 +61,7 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ remove: vi.fn(async () => {}) });
   vi.mocked(Filesystem.mkdir).mockReset().mockResolvedValue(undefined);
+  vi.mocked(Filesystem.readdir).mockReset().mockResolvedValue({ files: [] });
   vi.mocked(Filesystem.rename)
     .mockReset()
     .mockImplementation(async () => {
@@ -489,4 +495,236 @@ describe('native cover cache', () => {
       expect(native.deleted).toContain('covers/server-1/7.img.partial');
     },
   );
+
+  it('caches distinct versioned .img files per book for multi-volume series and falls back on 404', async () => {
+    const storedFiles = new Map<string, number>();
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === 'covers/server-1') {
+        return {
+          type: 'directory',
+          size: 0,
+          name: path,
+          mtime: 0,
+          uri: `file://${path}`,
+        };
+      }
+      const size = storedFiles.get(path);
+      if (size === undefined) throw new Error('missing');
+      return {
+        type: 'file',
+        size,
+        name: path,
+        mtime: 1,
+        uri: `file://${path}`,
+      };
+    });
+    vi.mocked(Filesystem.rename).mockImplementation(async ({ from, to }) => {
+      native.renamed = true;
+      const bytes = storedFiles.get(from) ?? 0;
+      storedFiles.delete(from);
+      storedFiles.set(to, bytes);
+    });
+    vi.mocked(FileTransfer.downloadFile).mockImplementation(async ({ url, path }) => {
+      if (url.includes('/api/Image/chapter-cover')) {
+        throw { code: 'OS-PLUG-FLTR-0010', data: { httpStatus: 404 } };
+      }
+      storedFiles.set(path.replace(/^file:\/\//, ''), 128);
+      return {};
+    });
+
+    const series: KavitaSeries = {
+      id: 82,
+      name: 'The Seven Great Monarchies Of The Ancient Eastern World',
+      libraryId: 1,
+      format: 3,
+      pages: 44,
+      pagesRead: 0,
+      created: '2026-09-05',
+      latestReadDate: '0001-01-01T00:00:00',
+      coverImage: 'series.webp',
+    };
+    const client = new KavitaClient('https://books.example.com', 'secret');
+    const books = mapSeriesToBooks('server-1', series, issue51VolumeDetail);
+    const urls = await Promise.all(
+      books.map((book) => {
+        const key = bookCoverKey(book)!;
+        return cacheCover(
+          client.coverUrls(key),
+          'secret',
+          key,
+          undefined,
+          'server-1',
+          true,
+          'https://books.example.com',
+        );
+      }),
+    );
+
+    expect(new Set(urls).size).toBe(4);
+    expect([...storedFiles.keys()].sort()).toEqual([
+      expect.stringMatching(/^covers\/server-1\/s82-v188-c1406--[a-z0-9]+\.img$/),
+      expect.stringMatching(/^covers\/server-1\/s82-v189-c1407--[a-z0-9]+\.img$/),
+      expect.stringMatching(/^covers\/server-1\/s82-v190-c1408--[a-z0-9]+\.img$/),
+      expect.stringMatching(/^covers\/server-1\/s82-v191-c1409--[a-z0-9]+\.img$/),
+    ]);
+    const requestedUrls = vi.mocked(FileTransfer.downloadFile).mock.calls.map(([arg]) => arg.url);
+    expect(requestedUrls.filter((url) => url.includes('/api/Image/chapter-cover'))).toHaveLength(4);
+    expect(requestedUrls.filter((url) => url.includes('/api/Image/volume-cover'))).toHaveLength(4);
+    expect(requestedUrls.filter((url) => url.includes('/api/Image/series-cover'))).toHaveLength(0);
+  });
+
+  it('stops native cover fallback immediately on HTTP 401 without trying volume or series URLs', async () => {
+    vi.mocked(Filesystem.stat).mockRejectedValue(new Error('missing'));
+    vi.mocked(FileTransfer.downloadFile).mockRejectedValueOnce({
+      code: 'OS-PLUG-FLTR-0010',
+      data: { httpStatus: 401 },
+    });
+    const client = new KavitaClient('https://books.example.com', 'bad-key');
+    const key = 's82-v188-c1406.cvs--rev1';
+
+    await expect(
+      cacheCover(
+        client.coverUrls(key),
+        'bad-key',
+        key,
+        undefined,
+        'server-1',
+        true,
+        'https://books.example.com',
+      ),
+    ).rejects.toMatchObject({ data: { httpStatus: 401 } });
+    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('deletes superseded versioned .img files after atomic rename while keeping sibling book covers', async () => {
+    const filesOnDisk = new Map<string, { size: number; mtime: number }>([
+      ['covers/server-1/s82-v188-c1406--oldrev.img', { size: 90, mtime: 10 }],
+      ['covers/server-1/s82-v188-c1406.img', { size: 80, mtime: 5 }],
+      ['covers/server-1/s82-v189-c1407--sibling.img', { size: 95, mtime: 10 }],
+    ]);
+    const events: string[] = [];
+
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === 'covers/server-1') {
+        return { type: 'directory', size: 0, name: path, mtime: 0, uri: `file://${path}` };
+      }
+      const entry = filesOnDisk.get(path);
+      if (!entry) throw new Error('missing');
+      return {
+        type: 'file',
+        size: entry.size,
+        name: path.split('/').pop() ?? path,
+        mtime: entry.mtime,
+        uri: `file://${path}`,
+      };
+    });
+    vi.mocked(Filesystem.readdir).mockImplementation(async ({ path }) => ({
+      files: [...filesOnDisk.entries()]
+        .filter(([fullPath]) => fullPath.startsWith(`${path}/`))
+        .map(([fullPath, entry]) => ({
+          type: 'file' as const,
+          name: fullPath.slice(path.length + 1),
+          size: entry.size,
+          mtime: entry.mtime,
+          uri: `file://${fullPath}`,
+        })),
+    }));
+    vi.mocked(FileTransfer.downloadFile).mockImplementation(async ({ path }) => {
+      filesOnDisk.set(path.replace(/^file:\/\//, ''), { size: 140, mtime: 20 });
+      return {};
+    });
+    vi.mocked(Filesystem.rename).mockImplementation(async ({ from, to }) => {
+      native.renamed = true;
+      events.push(`rename:${from}->${to}`);
+      const entry = filesOnDisk.get(from);
+      filesOnDisk.delete(from);
+      if (entry) filesOnDisk.set(to, entry);
+    });
+    vi.mocked(Filesystem.deleteFile).mockImplementation(async ({ path }) => {
+      native.deleted.push(path);
+      if (!path.endsWith('.partial')) events.push(`delete:${path}`);
+      filesOnDisk.delete(path);
+    });
+
+    const client = new KavitaClient('https://books.example.com', 'secret');
+    const updatedKey = 's82-v188-c1406.cvs--newrev';
+    await expect(
+      cacheCover(
+        client.coverUrls(updatedKey),
+        'secret',
+        updatedKey,
+        undefined,
+        'server-1',
+        true,
+        'https://books.example.com',
+      ),
+    ).resolves.toBe('web://file://covers/server-1/s82-v188-c1406--newrev.img');
+
+    expect(events).toEqual([
+      'rename:covers/server-1/s82-v188-c1406--newrev.img.partial->covers/server-1/s82-v188-c1406--newrev.img',
+      'delete:covers/server-1/s82-v188-c1406--oldrev.img',
+      'delete:covers/server-1/s82-v188-c1406.img',
+    ]);
+    expect([...filesOnDisk.keys()].sort()).toEqual([
+      'covers/server-1/s82-v188-c1406--newrev.img',
+      'covers/server-1/s82-v189-c1407--sibling.img',
+    ]);
+  });
+
+  it('serves an existing prior versioned or legacy {seriesId}.img file offline with zero network requests', async () => {
+    const client = new KavitaClient('https://books.example.com', 'secret');
+    const refreshedKey = 's82-v188-c1406.cvs--rev2';
+
+    vi.mocked(Filesystem.stat).mockRejectedValue(new Error('uncached'));
+    vi.mocked(Filesystem.readdir).mockResolvedValueOnce({
+      files: [
+        {
+          type: 'file',
+          name: 's82-v188-c1406--rev1.img',
+          size: 112,
+          mtime: 50,
+          uri: 'file://covers/server-1/s82-v188-c1406--rev1.img',
+        },
+      ],
+    });
+
+    await expect(
+      cacheCover(
+        client.coverUrls(refreshedKey),
+        'secret',
+        refreshedKey,
+        undefined,
+        'server-1',
+        false,
+        'https://books.example.com',
+      ),
+    ).resolves.toBe('web://file://covers/server-1/s82-v188-c1406--rev1.img');
+
+    vi.mocked(Filesystem.readdir).mockResolvedValueOnce({ files: [] });
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === 'covers/server-1/82.img') {
+        return {
+          type: 'file',
+          size: 96,
+          name: '82.img',
+          mtime: 10,
+          uri: 'file://covers/server-1/82.img',
+        };
+      }
+      throw new Error('uncached');
+    });
+
+    await expect(
+      cacheCover(
+        client.coverUrls(refreshedKey),
+        'secret',
+        refreshedKey,
+        undefined,
+        'server-1',
+        false,
+        'https://books.example.com',
+      ),
+    ).resolves.toBe('web://file://covers/server-1/82.img');
+    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+  });
 });

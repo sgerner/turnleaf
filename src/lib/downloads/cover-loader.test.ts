@@ -1,72 +1,121 @@
 import { describe, expect, it } from 'vitest';
+import { issue51VolumeDetail } from '../kavita/fixtures/issue-51-volume-detail';
+import { bookCoverKey, mapSeriesToBooks } from '../kavita/mapper';
+import type { KavitaSeries } from '../kavita/types';
 import { createSharedCoverLoader, loadCoversWithConcurrency } from './cover-loader';
 
 describe('loadCoversWithConcurrency', () => {
-  it('deduplicates series and limits active loads', async () => {
+  it('deduplicates cover keys and limits active loads', async () => {
     const controller = new AbortController();
-    const loaded: number[] = [];
+    const loaded: string[] = [];
     let active = 0;
     let maximumActive = 0;
 
     await loadCoversWithConcurrency(
-      [{ seriesId: 1 }, { seriesId: 1 }, { seriesId: 2 }, { seriesId: 3 }],
+      [
+        { coverKey: 's1-v1-c1.cvs' },
+        { coverKey: 's1-v1-c1.cvs' },
+        { coverKey: 's1-v2-c2.cvs' },
+        { coverKey: 's2-v3-c3.cvs' },
+      ],
       {
         signal: controller.signal,
         concurrency: 2,
-        load: async (seriesId) => {
+        load: async (coverKey) => {
           active += 1;
           maximumActive = Math.max(maximumActive, active);
           await new Promise((resolve) => setTimeout(resolve, 0));
           active -= 1;
-          return seriesId;
+          return coverKey;
         },
-        onLoaded: (seriesId) => loaded.push(seriesId),
+        onLoaded: (coverKey) => loaded.push(coverKey),
       },
     );
 
     expect(maximumActive).toBe(2);
-    expect(loaded.sort()).toEqual([1, 2, 3]);
+    expect(loaded.sort()).toEqual(['s1-v1-c1.cvs', 's1-v2-c2.cvs', 's2-v3-c3.cvs']);
+  });
+
+  it('loads distinct per-book cover keys for multi-volume series without series deduplication', async () => {
+    const controller = new AbortController();
+    const series: KavitaSeries = {
+      id: 82,
+      name: 'The Seven Great Monarchies Of The Ancient Eastern World',
+      libraryId: 1,
+      format: 3,
+      pages: 44,
+      pagesRead: 0,
+      created: '2026-09-05',
+      latestReadDate: '0001-01-01T00:00:00',
+      coverImage: 'series.webp',
+    };
+    const books = mapSeriesToBooks('primary', series, issue51VolumeDetail);
+    const items = books
+      .map((book) => bookCoverKey(book))
+      .filter((coverKey): coverKey is string => Boolean(coverKey))
+      .map((coverKey) => ({ coverKey }));
+    const loaded = new Map<string, string>();
+
+    await loadCoversWithConcurrency(items, {
+      signal: controller.signal,
+      concurrency: 6,
+      load: async (coverKey) => `blob:${coverKey}`,
+      onLoaded: (coverKey, value) => {
+        loaded.set(coverKey, value);
+      },
+    });
+
+    expect(items).toHaveLength(4);
+    expect(new Set(items.map((item) => item.coverKey)).size).toBe(4);
+    expect(loaded.size).toBe(4);
   });
 
   it('does not publish a cover that completes after cancellation', async () => {
     const controller = new AbortController();
-    const loaded: number[] = [];
-    const disposed: number[] = [];
-    let resolveCover: ((seriesId: number) => void) | undefined;
-    const pendingCover = new Promise<number>((resolve) => {
+    const loaded: string[] = [];
+    const disposed: string[] = [];
+    let resolveCover: ((coverKey: string) => void) | undefined;
+    const pendingCover = new Promise<string>((resolve) => {
       resolveCover = resolve;
     });
 
-    const loading = loadCoversWithConcurrency([{ seriesId: 7 }], {
+    const loading = loadCoversWithConcurrency([{ coverKey: 's7-v7-c7.cvs' }], {
       signal: controller.signal,
       load: async () => pendingCover,
-      onLoaded: (seriesId) => loaded.push(seriesId),
-      dispose: (seriesId) => disposed.push(seriesId),
+      onLoaded: (coverKey) => loaded.push(coverKey),
+      dispose: (coverKey) => disposed.push(coverKey),
     });
 
     controller.abort();
-    resolveCover?.(7);
+    resolveCover?.('s7-v7-c7.cvs');
     await loading;
 
     expect(loaded).toEqual([]);
-    expect(disposed).toEqual([7]);
+    expect(disposed).toEqual(['s7-v7-c7.cvs']);
   });
 
-  it('skips series that already have a cover', async () => {
+  it('skips books that already have a cover for the active versioned key', async () => {
     const controller = new AbortController();
-    const requested: number[] = [];
+    const requested: string[] = [];
 
-    await loadCoversWithConcurrency([{ seriesId: 1 }, { seriesId: 2 }], {
-      signal: controller.signal,
-      hasCover: (seriesId) => seriesId === 1,
-      load: async (seriesId) => {
-        requested.push(seriesId);
-        return seriesId;
+    await loadCoversWithConcurrency(
+      [
+        { coverKey: 's1-v1-c1.cvs--v1' },
+        { coverKey: 's1-v1-c1.cvs--v2' },
+        { coverKey: 's2-v2-c2.cvs' },
+      ],
+      {
+        signal: controller.signal,
+        hasCover: (coverKey) => coverKey === 's1-v1-c1.cvs--v1',
+        load: async (coverKey) => {
+          requested.push(coverKey);
+          return coverKey;
+        },
+        onLoaded: () => {},
       },
-      onLoaded: () => {},
-    });
+    );
 
-    expect(requested).toEqual([2]);
+    expect(requested).toEqual(['s1-v1-c1.cvs--v2', 's2-v2-c2.cvs']);
   });
 });
 
@@ -76,19 +125,19 @@ describe('createSharedCoverLoader', () => {
     let active = 0;
     let maximumActive = 0;
     let calls = 0;
-    const shared = createSharedCoverLoader<number>(async (seriesId) => {
+    const shared = createSharedCoverLoader<string>(async (coverKey) => {
       calls += 1;
       active += 1;
       maximumActive = Math.max(maximumActive, active);
       await new Promise<void>((resolve) => pending.push(resolve));
       active -= 1;
-      return seriesId;
+      return coverKey;
     }, 2);
 
-    const first = shared.load(1);
-    const replacement = shared.load(1);
-    const second = shared.load(2);
-    const queued = shared.load(3);
+    const first = shared.load('s1-v1-c1.cvs--rev1');
+    const replacement = shared.load('s1-v1-c1.cvs--rev1');
+    const second = shared.load('s1-v2-c2.cvs--rev1');
+    const queued = shared.load('s2-v3-c3.cvs--rev1');
 
     expect(replacement).toBe(first);
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -101,13 +150,18 @@ describe('createSharedCoverLoader', () => {
     expect(calls).toBe(3);
     pending.shift()?.();
 
-    await expect(Promise.all([first, replacement, second, queued])).resolves.toEqual([1, 1, 2, 3]);
+    await expect(Promise.all([first, replacement, second, queued])).resolves.toEqual([
+      's1-v1-c1.cvs--rev1',
+      's1-v1-c1.cvs--rev1',
+      's1-v2-c2.cvs--rev1',
+      's2-v3-c3.cvs--rev1',
+    ]);
     expect(maximumActive).toBe(2);
   });
 
   it('cancels active and queued requests', async () => {
     let aborted = false;
-    const shared = createSharedCoverLoader<number>(async (_seriesId, signal) => {
+    const shared = createSharedCoverLoader<string>(async (_coverKey, signal) => {
       await new Promise<void>((resolve) => {
         signal.addEventListener('abort', () => {
           aborted = true;
@@ -116,8 +170,8 @@ describe('createSharedCoverLoader', () => {
       });
       throw new DOMException('Aborted', 'AbortError');
     }, 1);
-    const active = shared.load(1);
-    const queued = shared.load(2);
+    const active = shared.load('s1-v1-c1.cvs');
+    const queued = shared.load('s1-v2-c2.cvs');
     await new Promise((resolve) => setTimeout(resolve, 0));
     shared.cancel();
 
@@ -127,31 +181,31 @@ describe('createSharedCoverLoader', () => {
   });
 
   it('drops queued requests outside the latest viewport and keeps active work', async () => {
-    const started: number[] = [];
-    const releases = new Map<number, () => void>();
+    const started: string[] = [];
+    const releases = new Map<string, () => void>();
     let activeSignal: AbortSignal | undefined;
-    const shared = createSharedCoverLoader<number>(async (seriesId, signal) => {
-      started.push(seriesId);
-      if (seriesId === 1) activeSignal = signal;
-      await new Promise<void>((resolve) => releases.set(seriesId, resolve));
-      return seriesId;
+    const shared = createSharedCoverLoader<string>(async (coverKey, signal) => {
+      started.push(coverKey);
+      if (coverKey === 's1-v1-c1.cvs') activeSignal = signal;
+      await new Promise<void>((resolve) => releases.set(coverKey, resolve));
+      return coverKey;
     }, 1);
 
-    const active = shared.load(1);
-    const obsolete = shared.load(2);
-    const retained = shared.load(3);
+    const active = shared.load('s1-v1-c1.cvs');
+    const obsolete = shared.load('s1-v2-c2.cvs');
+    const retained = shared.load('s1-v3-c3.cvs');
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    shared.retain(new Set([1, 3]));
+    shared.retain(new Set(['s1-v1-c1.cvs', 's1-v3-c3.cvs']));
     await expect(obsolete).rejects.toMatchObject({ name: 'AbortError' });
     expect(activeSignal?.aborted).toBe(false);
 
-    releases.get(1)?.();
-    await expect(active).resolves.toBe(1);
+    releases.get('s1-v1-c1.cvs')?.();
+    await expect(active).resolves.toBe('s1-v1-c1.cvs');
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(started).toEqual([1, 3]);
+    expect(started).toEqual(['s1-v1-c1.cvs', 's1-v3-c3.cvs']);
 
-    releases.get(3)?.();
-    await expect(retained).resolves.toBe(3);
+    releases.get('s1-v3-c3.cvs')?.();
+    await expect(retained).resolves.toBe('s1-v3-c3.cvs');
   });
 });

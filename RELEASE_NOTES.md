@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat: load per-book Kavita covers with versioned caching
 - chore(release): v0.4.0
 
 ## 0.4.0

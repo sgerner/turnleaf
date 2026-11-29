@@ -108,8 +108,28 @@ function text(
   return '';
 }
 
+const ISO_DATE_PREFIX = /^\d{4}-\d{2}-\d{2}/;
+
 function isValidDateString(value: string): boolean {
-  return value === EMPTY_DATE || value === EMPTY_DATE_UTC || Number.isFinite(Date.parse(value));
+  return (
+    value === EMPTY_DATE ||
+    value === EMPTY_DATE_UTC ||
+    (ISO_DATE_PREFIX.test(value) && Number.isFinite(Date.parse(value)))
+  );
+}
+
+function optionalBoolean(value: unknown): boolean | undefined {
+  return typeof value === 'boolean' ? value : undefined;
+}
+
+function optionalCoverImage(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}
+
+function optionalDate(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 && isValidDateString(value)
+    ? value
+    : undefined;
 }
 
 function date(
@@ -187,6 +207,10 @@ export function normalizeSeriesPage(payload: unknown): KavitaSeries[] {
     const normalizedFormat = format === 3 ? 3 : -1;
     const name = typeof row.name === 'string' ? row.name : null;
     const coverImage = typeof row.coverImage === 'string' ? row.coverImage : null;
+    const hasCoverImage = optionalBoolean(row.hasCoverImage);
+    const coverImageLocked = optionalBoolean(row.coverImageLocked);
+    const lastModifiedUtc = optionalDate(row.lastModifiedUtc);
+    const lastFolderScanned = optionalDate(row.lastFolderScanned);
     const pages = count(row.pages, SERIES_ENDPOINT, '$', index, 'pages');
     const pagesRead = progress(row.pagesRead, SERIES_ENDPOINT, '$', index, 'pagesRead');
     const created = date(row.created, SERIES_ENDPOINT, '$', index, 'created');
@@ -198,30 +222,21 @@ export function normalizeSeriesPage(payload: unknown): KavitaSeries[] {
       'latestReadDate',
       true,
     );
-    result.push(
-      pagesRead === undefined
-        ? {
-            id: idValue,
-            libraryId,
-            format: normalizedFormat,
-            name,
-            coverImage,
-            pages,
-            created,
-            latestReadDate,
-          }
-        : {
-            id: idValue,
-            libraryId,
-            format: normalizedFormat,
-            name,
-            coverImage,
-            pages,
-            pagesRead,
-            created,
-            latestReadDate,
-          },
-    );
+    result.push({
+      id: idValue,
+      libraryId,
+      format: normalizedFormat,
+      name,
+      coverImage,
+      pages,
+      ...(pagesRead === undefined ? {} : { pagesRead }),
+      created,
+      latestReadDate,
+      ...(hasCoverImage === undefined ? {} : { hasCoverImage }),
+      ...(coverImageLocked === undefined ? {} : { coverImageLocked }),
+      ...(lastModifiedUtc === undefined ? {} : { lastModifiedUtc }),
+      ...(lastFolderScanned === undefined ? {} : { lastFolderScanned }),
+    });
   }
   return result;
 }
@@ -257,6 +272,14 @@ function matchesCachedChapter(row: Row, cached: KavitaChapter, parentVolumeId?: 
     cached.lastReadingProgressUtc === null
       ? row.lastReadingProgressUtc != null
       : row.lastReadingProgressUtc !== cached.lastReadingProgressUtc
+  )
+    return false;
+  if (
+    optionalCoverImage(row.coverImage) !== cached.coverImage ||
+    optionalBoolean(row.hasCoverImage) !== cached.hasCoverImage ||
+    optionalBoolean(row.coverImageLocked) !== cached.coverImageLocked ||
+    optionalDate(row.lastModifiedUtc) !== cached.lastModifiedUtc ||
+    optionalDate(row.lastFolderScanned) !== cached.lastFolderScanned
   )
     return false;
 
@@ -423,34 +446,30 @@ function chapters(
         true,
         onFallback,
       ) || null;
+    const coverImage = optionalCoverImage(row.coverImage);
+    const hasCoverImage = optionalBoolean(row.hasCoverImage);
+    const coverImageLocked = optionalBoolean(row.coverImageLocked);
+    const lastModifiedUtc = optionalDate(row.lastModifiedUtc);
+    const lastFolderScanned = optionalDate(row.lastFolderScanned);
 
-    const normalized: KavitaChapter =
-      pagesRead === undefined
-        ? {
-            id: chapterId,
-            volumeId,
-            format: 3,
-            files: epubFiles,
-            writers,
-            title,
-            titleName,
-            summary,
-            pages,
-            lastReadingProgressUtc,
-          }
-        : {
-            id: chapterId,
-            volumeId,
-            format: 3,
-            files: epubFiles,
-            writers,
-            title,
-            titleName,
-            summary,
-            pages,
-            pagesRead,
-            lastReadingProgressUtc,
-          };
+    const normalized: KavitaChapter = {
+      id: chapterId,
+      volumeId,
+      format: 3,
+      files: epubFiles,
+      writers,
+      title,
+      titleName,
+      summary,
+      pages,
+      ...(pagesRead === undefined ? {} : { pagesRead }),
+      lastReadingProgressUtc,
+      ...(coverImage === undefined ? {} : { coverImage }),
+      ...(hasCoverImage === undefined ? {} : { hasCoverImage }),
+      ...(coverImageLocked === undefined ? {} : { coverImageLocked }),
+      ...(lastModifiedUtc === undefined ? {} : { lastModifiedUtc }),
+      ...(lastFolderScanned === undefined ? {} : { lastFolderScanned }),
+    };
     if (!hadFallback && !cache.has(chapterId)) {
       cache.set(chapterId, normalized);
     }
@@ -511,7 +530,20 @@ export function normalizeSeriesDetail(payload: unknown): KavitaSeriesDetail {
     }
     const items = chapters(volumeChapters, index, markIncomplete, cache, volumeId);
     if (!items.length) continue;
-    volumes.push({ id: id(volume.id, '$.volumes', index, 'id'), chapters: items });
+    const coverImage = optionalCoverImage(volume.coverImage);
+    const hasCoverImage = optionalBoolean(volume.hasCoverImage);
+    const coverImageLocked = optionalBoolean(volume.coverImageLocked);
+    const lastModifiedUtc = optionalDate(volume.lastModifiedUtc);
+    const lastFolderScanned = optionalDate(volume.lastFolderScanned);
+    volumes.push({
+      id: id(volume.id, '$.volumes', index, 'id'),
+      chapters: items,
+      ...(coverImage === undefined ? {} : { coverImage }),
+      ...(hasCoverImage === undefined ? {} : { hasCoverImage }),
+      ...(coverImageLocked === undefined ? {} : { coverImageLocked }),
+      ...(lastModifiedUtc === undefined ? {} : { lastModifiedUtc }),
+      ...(lastFolderScanned === undefined ? {} : { lastFolderScanned }),
+    });
   }
 
   const detail: KavitaSeriesDetail = {

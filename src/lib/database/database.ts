@@ -31,6 +31,7 @@ export interface BookRecord {
   author: string | null;
   series: string | null;
   descriptionHtml: string | null;
+  coverKey?: string | null;
   format: string;
   pages: number;
   pagesRead: number;
@@ -162,6 +163,9 @@ function readBrowserState(): BrowserDatabaseState {
     const books = Array.isArray(parsed.books)
       ? (parsed.books as BookRecord[]).map((book) => ({
           ...book,
+          ...(typeof book.coverKey === 'string' || book.coverKey === null
+            ? { coverKey: book.coverKey }
+            : {}),
           remoteAvailable: book.remoteAvailable !== false,
         }))
       : [];
@@ -358,7 +362,14 @@ export async function reconcileBooks(
         books.filter((book) => book.remoteReadDateKnown === false).map((book) => book.id),
       );
       const incoming = new Map(
-        books.map((book) => [book.id, { ...withoutRemoteProgressMarkers(book), serverId }]),
+        books.map((book) => [
+          book.id,
+          {
+            ...withoutRemoteProgressMarkers(book),
+            ...(book.coverKey !== undefined ? { coverKey: book.coverKey } : {}),
+            serverId,
+          },
+        ]),
       );
       const existing = state.books.filter((book) => book.serverId === serverId);
       const existingById = new Map(existing.map((book) => [book.id, book]));
@@ -427,8 +438,8 @@ const preserveReadingProgress = `EXISTS (
 const replaceBookStatement = `INSERT INTO books
   (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
    description_html, format, metadata_refreshed_at, download_path, download_status, file_size,
-   pages, pages_read, created_at, last_read_at, remote_available)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+   pages, pages_read, created_at, last_read_at, remote_available, cover_path)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(id) DO UPDATE SET
    library_id=excluded.library_id, series_id=excluded.series_id,
    volume_id=excluded.volume_id, chapter_id=excluded.chapter_id,
@@ -438,7 +449,8 @@ const replaceBookStatement = `INSERT INTO books
    pages_read=CASE WHEN ?=0 OR ${preserveReadingProgress} THEN books.pages_read ELSE excluded.pages_read END,
    created_at=excluded.created_at,
    last_read_at=CASE WHEN ?=0 OR ?=0 OR ${preserveReadingProgress} THEN books.last_read_at ELSE excluded.last_read_at END,
-   remote_available=excluded.remote_available`;
+   remote_available=excluded.remote_available,
+   cover_path=excluded.cover_path`;
 
 function replaceBookTask(
   serverId: string,
@@ -469,6 +481,7 @@ function replaceBookTask(
       book.createdAt,
       book.lastReadAt,
       book.remoteAvailable !== false ? 1 : 0,
+      book.coverKey ?? null,
       book.remoteProgressKnown === false ? 0 : 1,
       snapshotStartedAt,
       snapshotStartedAt,
@@ -546,8 +559,8 @@ export async function getBooks(
   const result = await executeNativeQuery(
     db,
     `SELECT id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
-      format, pages, pages_read, created_at, last_read_at, download_path, download_status,
-      file_size, remote_available${includeDescription ? ', description_html' : ''}
+      cover_path, format, pages, pages_read, created_at, last_read_at, download_path,
+      download_status, file_size, remote_available${includeDescription ? ', description_html' : ''}
       FROM books WHERE server_id = ? ORDER BY title`,
     [serverId],
   );
@@ -562,6 +575,7 @@ export async function getBooks(
     author: row.author ? String(row.author) : null,
     series: row.series ? String(row.series) : null,
     descriptionHtml: row.description_html ? String(row.description_html) : null,
+    coverKey: row.cover_path ? String(row.cover_path) : null,
     format: String(row.format),
     pages: Number(row.pages ?? 0),
     pagesRead: Number(row.pages_read ?? 0),

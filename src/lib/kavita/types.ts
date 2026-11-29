@@ -29,6 +29,10 @@ export interface KavitaSeries {
   created: string;
   latestReadDate: string;
   coverImage?: string | null;
+  hasCoverImage?: boolean | null;
+  coverImageLocked?: boolean | null;
+  lastModifiedUtc?: string | null;
+  lastFolderScanned?: string | null;
 }
 
 export interface KavitaPerson {
@@ -54,11 +58,21 @@ export interface KavitaChapter {
   files: KavitaFile[];
   writers: KavitaPerson[];
   lastReadingProgressUtc?: string | null;
+  coverImage?: string | null;
+  hasCoverImage?: boolean | null;
+  coverImageLocked?: boolean | null;
+  lastModifiedUtc?: string | null;
+  lastFolderScanned?: string | null;
 }
 
 export interface KavitaVolume {
   id: number;
   chapters: KavitaChapter[];
+  coverImage?: string | null;
+  hasCoverImage?: boolean | null;
+  coverImageLocked?: boolean | null;
+  lastModifiedUtc?: string | null;
+  lastFolderScanned?: string | null;
 }
 
 export interface KavitaSeriesDetail {

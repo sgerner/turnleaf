@@ -53,6 +53,127 @@ beforeEach(() => {
 it('builds cover URLs without putting the api key in the query string', () => {
   const client = new KavitaClient('https://books.example.com', 'abc123');
   expect(client.coverUrl(4)).toBe('https://books.example.com/api/Image/series-cover?seriesId=4');
+  expect(client.coverUrl(4, 'r1')).toBe(
+    'https://books.example.com/api/Image/series-cover?seriesId=4&rev=r1',
+  );
+  expect(client.volumeCoverUrl(188, 'r1')).toBe(
+    'https://books.example.com/api/Image/volume-cover?volumeId=188&rev=r1',
+  );
+  expect(client.chapterCoverUrl(1406, 'r1')).toBe(
+    'https://books.example.com/api/Image/chapter-cover?chapterId=1406&rev=r1',
+  );
+});
+
+it('builds ordered per-book cover candidates and skips zero volumeId or hasCoverImage === false', () => {
+  const client = new KavitaClient('https://books.example.com/kavita', 'abc123');
+
+  expect(client.coverUrls('s82-v188-c1406.cvs--rev9')).toEqual([
+    'https://books.example.com/kavita/api/Image/chapter-cover?chapterId=1406&rev=rev9',
+    'https://books.example.com/kavita/api/Image/volume-cover?volumeId=188&rev=rev9',
+    'https://books.example.com/kavita/api/Image/series-cover?seriesId=82&rev=rev9',
+  ]);
+  expect(
+    client.coverUrls({
+      seriesId: 82,
+      volumeId: 0,
+      chapterId: 1406,
+      chapterHasCoverImage: false,
+      rev: 'rev2',
+    }),
+  ).toEqual(['https://books.example.com/kavita/api/Image/series-cover?seriesId=82&rev=rev2']);
+  expect(client.coverUrls('s82-v188-c1406.none--rev3')).toEqual([]);
+});
+
+it('falls back across chapter, volume, and series cover routes on HTTP 404', async () => {
+  const expectedBlob = new Blob(['series-cover-bytes'], { type: 'image/png' });
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      headers: { get: () => null },
+    })
+    .mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      headers: { get: () => null },
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      blob: async () => expectedBlob,
+    });
+  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+  const cover = await client.getCover('s82-v188-c1406.cvs--rev4');
+
+  expect(cover).toBe(expectedBlob);
+  expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
+    'https://books.example.com/api/Image/chapter-cover?chapterId=1406&rev=rev4',
+    'https://books.example.com/api/Image/volume-cover?volumeId=188&rev=rev4',
+    'https://books.example.com/api/Image/series-cover?seriesId=82&rev=rev4',
+  ]);
+});
+
+it.each([401, 403])(
+  'stops cover fallback immediately on HTTP %s authentication failure',
+  async (status) => {
+    const fetchMock = vi.fn().mockResolvedValueOnce({
+      ok: false,
+      status,
+      headers: { get: () => null },
+    });
+    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+    const client = new KavitaClient('https://books.example.com', 'abc123');
+    await expect(client.getCover('s82-v188-c1406.cvs--rev4')).rejects.toMatchObject({
+      kind: 'authentication',
+      status,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  },
+);
+
+it('follows same-origin cover redirects that preserve the rev cache-buster query', async () => {
+  const expectedBlob = new Blob(['volume-cover'], { type: 'image/webp' });
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      headers: { get: () => null },
+    })
+    .mockResolvedValueOnce({
+      ok: false,
+      status: 302,
+      type: 'basic',
+      headers: {
+        get: (name: string) =>
+          name.toLowerCase() === 'location'
+            ? '/api/Image/volume-cover/?volumeId=188&rev=rev5'
+            : null,
+      },
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      type: 'basic',
+      headers: { get: () => null },
+      blob: async () => expectedBlob,
+    });
+  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+  const cover = await new KavitaClient('https://books.example.com', 'abc123').getCover(
+    's82-v188-c1406.cvs--rev5',
+  );
+  expect(cover).toBe(expectedBlob);
+  expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
+    'https://books.example.com/api/Image/chapter-cover?chapterId=1406&rev=rev5',
+    'https://books.example.com/api/Image/volume-cover?volumeId=188&rev=rev5',
+    'https://books.example.com/api/Image/volume-cover/?volumeId=188&rev=rev5',
+  ]);
 });
 
 it('builds download URLs without putting the api key in the query string', () => {

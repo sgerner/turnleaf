@@ -2,6 +2,7 @@ import { Capacitor } from '@capacitor/core';
 import { FileTransfer } from '@capacitor/file-transfer';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { recordDiagnostic } from '../diagnostics/log';
+import { parseCoverKey } from '../kavita/mapper';
 import {
   advanceRedirect,
   assertSafeTransferTarget,
@@ -69,6 +70,162 @@ function assertSafeBookPath(path: string): void {
 function safeCoverNamespace(value: string): string {
   const normalized = value.replace(/[^a-z0-9_-]+/gi, '_').replace(/^\.+|\.+$/g, '');
   return normalized.slice(0, 80) || 'default';
+}
+
+export interface ResolvedCoverCacheKey {
+  fileName: string;
+  slotPrefix: string | null;
+  seriesId: number | null;
+}
+
+function safeCoverToken(value: string): string {
+  const normalized = value.replace(/[^a-z0-9_-]+/gi, '_').replace(/^\.+|\.+$/g, '');
+  if (!normalized) throw new Error('Invalid cover cache key.');
+  return normalized.slice(0, 96);
+}
+
+export function resolveCoverCacheKey(coverKey: number | string): ResolvedCoverCacheKey {
+  if (typeof coverKey === 'number') {
+    if (!Number.isSafeInteger(coverKey) || coverKey < 0) {
+      throw new Error('Invalid cover cache key.');
+    }
+    return {
+      fileName: `${coverKey}.img`,
+      slotPrefix: null,
+      seriesId: coverKey,
+    };
+  }
+  const trimmed = coverKey.trim();
+  if (!trimmed) throw new Error('Invalid cover cache key.');
+  const parsed = parseCoverKey(trimmed);
+  if (parsed) {
+    const slotPrefix = `s${parsed.seriesId}-v${parsed.volumeId}-c${parsed.chapterId}`;
+    const fileName = parsed.rev ? `${slotPrefix}--${parsed.rev}.img` : `${slotPrefix}.img`;
+    return {
+      fileName,
+      slotPrefix,
+      seriesId: parsed.seriesId > 0 ? parsed.seriesId : null,
+    };
+  }
+  if (/^\d+$/.test(trimmed)) {
+    const numeric = Number(trimmed);
+    if (Number.isSafeInteger(numeric) && numeric >= 0) {
+      return {
+        fileName: `${numeric}.img`,
+        slotPrefix: null,
+        seriesId: numeric,
+      };
+    }
+  }
+  const seriesMatch = /^s(\d+)-/i.exec(trimmed);
+  const seriesId =
+    seriesMatch && Number.isSafeInteger(Number(seriesMatch[1])) && Number(seriesMatch[1]) > 0
+      ? Number(seriesMatch[1])
+      : null;
+  const separatorMatch = /^(.*?)(?:--|:|@)(.+)$/.exec(trimmed);
+  if (separatorMatch && separatorMatch[1] && separatorMatch[2]) {
+    const slotPrefix = safeCoverToken(separatorMatch[1]);
+    const rev = safeCoverToken(separatorMatch[2]);
+    return {
+      fileName: `${slotPrefix}--${rev}.img`,
+      slotPrefix,
+      seriesId,
+    };
+  }
+  const slotPrefix = safeCoverToken(trimmed);
+  return {
+    fileName: `${slotPrefix}.img`,
+    slotPrefix,
+    seriesId,
+  };
+}
+
+function isSameCoverSlotFile(entryName: string, slotPrefix: string): boolean {
+  return (
+    entryName === `${slotPrefix}.img` ||
+    (entryName.startsWith(`${slotPrefix}--`) &&
+      entryName.endsWith('.img') &&
+      !entryName.endsWith(`.img${PARTIAL_SUFFIX}`))
+  );
+}
+
+async function deleteSupersededCovers(
+  directory: string,
+  activeFileName: string,
+  slotPrefix: string,
+): Promise<void> {
+  if (typeof Filesystem.readdir !== 'function') return;
+  const listing = await Filesystem.readdir({
+    path: directory,
+    directory: Directory.Data,
+  }).catch(() => null);
+  if (!listing?.files) return;
+  for (const file of listing.files) {
+    if (
+      file.type !== 'file' ||
+      file.name === activeFileName ||
+      !isSameCoverSlotFile(file.name, slotPrefix)
+    ) {
+      continue;
+    }
+    await Filesystem.deleteFile({
+      path: `${directory}/${file.name}`,
+      directory: Directory.Data,
+    }).catch(() => {});
+  }
+}
+
+async function findOfflineCachedCover(
+  directory: string,
+  requestedFileName: string,
+  slotPrefix: string | null,
+  seriesId: number | null,
+): Promise<string | null> {
+  if (slotPrefix && typeof Filesystem.readdir === 'function') {
+    const listing = await Filesystem.readdir({
+      path: directory,
+      directory: Directory.Data,
+    }).catch(() => null);
+    if (listing?.files) {
+      const matches = listing.files
+        .filter(
+          (file) =>
+            file.type === 'file' &&
+            file.size > 0 &&
+            file.name !== requestedFileName &&
+            isSameCoverSlotFile(file.name, slotPrefix),
+        )
+        .sort((a, b) => (b.mtime ?? 0) - (a.mtime ?? 0) || b.name.localeCompare(a.name));
+      const best = matches[0];
+      if (best) {
+        if (best.uri) return Capacitor.convertFileSrc(best.uri);
+        const fallbackUri = await Filesystem.getUri({
+          path: `${directory}/${best.name}`,
+          directory: Directory.Data,
+        }).catch(() => null);
+        if (fallbackUri?.uri) return Capacitor.convertFileSrc(fallbackUri.uri);
+      }
+    }
+  }
+  if (seriesId !== null) {
+    const legacyName = `${seriesId}.img`;
+    if (legacyName !== requestedFileName) {
+      const legacyPath = `${directory}/${legacyName}`;
+      const legacy = await Filesystem.stat({
+        path: legacyPath,
+        directory: Directory.Data,
+      }).catch(() => null);
+      if (legacy?.type === 'file' && legacy.size > 0) {
+        if (legacy.uri) return Capacitor.convertFileSrc(legacy.uri);
+        const legacyUri = await Filesystem.getUri({
+          path: legacyPath,
+          directory: Directory.Data,
+        }).catch(() => null);
+        if (legacyUri?.uri) return Capacitor.convertFileSrc(legacyUri.uri);
+      }
+    }
+  }
+  return null;
 }
 
 export interface DownloadedBookFile {
@@ -340,42 +497,65 @@ export async function deleteDownloadedEpub(relativePath: string): Promise<void> 
 }
 
 export async function cacheCover(
-  downloadUrl: string,
+  downloadUrl: string | readonly string[],
   apiKey: string,
-  seriesId: number,
+  coverKey: number | string,
   signal?: AbortSignal,
   cacheNamespace = 'default',
   allowDownload = true,
   serverOrigin?: string,
 ): Promise<string> {
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-  const target = assertSafeTransferTarget(
-    downloadUrl,
-    serverOrigin,
-    'Invalid Kavita cover address.',
+  const candidateUrls = typeof downloadUrl === 'string' ? [downloadUrl] : [...downloadUrl];
+  if (candidateUrls.length === 0) {
+    throw new Error('Invalid Kavita cover address.');
+  }
+  const targets = candidateUrls.map((url) =>
+    assertSafeTransferTarget(url, serverOrigin, 'Invalid Kavita cover address.'),
   );
+  const { fileName, slotPrefix, seriesId } = resolveCoverCacheKey(coverKey);
   const namespace = safeCoverNamespace(cacheNamespace);
   const directory = `covers/${namespace}`;
-  const path = `${directory}/${seriesId}.img`;
-  const temporaryPath = `${path}.partial`;
+  const path = `${directory}/${fileName}`;
+  const temporaryPath = `${path}${PARTIAL_SUFFIX}`;
   const valid = await Filesystem.stat({ path, directory: Directory.Data }).catch(() => null);
   if (!valid || valid.type !== 'file' || valid.size === 0) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    if (!allowDownload) throw new Error('Offline');
+    if (!allowDownload) {
+      const fallback = await findOfflineCachedCover(directory, fileName, slotPrefix, seriesId);
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (fallback) return fallback;
+      throw new Error('Offline');
+    }
     await ensureDataDirectory(directory);
     await Filesystem.deleteFile({ path: temporaryPath, directory: Directory.Data }).catch(() => {});
     const temporary = await Filesystem.getUri({ path: temporaryPath, directory: Directory.Data });
     try {
-      await downloadFileWithRedirects({
-        initialUrl: target.url,
-        normalizedInitialUrl: target.normalizedUrl,
-        serverOrigin: target.serverOrigin,
-        path: temporary.uri,
-        apiKey,
-        connectTimeout: 5_000,
-        readTimeout: 5_000,
-        signal,
-      });
+      for (let index = 0; index < targets.length; index += 1) {
+        const target = targets[index]!;
+        try {
+          await downloadFileWithRedirects({
+            initialUrl: target.url,
+            normalizedInitialUrl: target.normalizedUrl,
+            serverOrigin: target.serverOrigin,
+            path: temporary.uri,
+            apiKey,
+            connectTimeout: 5_000,
+            readTimeout: 5_000,
+            signal,
+          });
+          break;
+        } catch (error) {
+          const { status } = readTransferFailure(error);
+          if (status === 404 && index + 1 < targets.length) {
+            await Filesystem.deleteFile({ path: temporaryPath, directory: Directory.Data }).catch(
+              () => {},
+            );
+            continue;
+          }
+          throw error;
+        }
+      }
       const downloaded = await Filesystem.stat({ path: temporaryPath, directory: Directory.Data });
       if (downloaded.type !== 'file' || downloaded.size === 0)
         throw new Error('Kavita returned an empty cover.');
@@ -384,6 +564,9 @@ export async function cacheCover(
         to: path,
         directory: Directory.Data,
       });
+      if (slotPrefix) {
+        await deleteSupersededCovers(directory, fileName, slotPrefix);
+      }
     } catch (error) {
       await Filesystem.deleteFile({ path: temporaryPath, directory: Directory.Data }).catch(
         () => {},
