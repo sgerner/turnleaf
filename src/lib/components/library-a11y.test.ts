@@ -54,6 +54,7 @@ vi.mock('../database/database', () => ({
     lastConnectedAt: '2026-01-01T00:00:00.000Z',
   })),
   getBooks: vi.fn(async () => mocks.books),
+  getBookById: vi.fn(async (id: string) => mocks.books.find((book) => book.id === id) ?? null),
   getPreferences: vi.fn(async () => new Map(mocks.preferences)),
   setPreference: vi.fn(async (key: string, value: string) => {
     mocks.preferences.set(key, value);

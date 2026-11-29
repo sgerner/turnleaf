@@ -129,8 +129,28 @@ export function focusFirstElement(container: HTMLElement | null): void {
   (first ?? container).focus();
 }
 
-export function focusModal(getContainer: () => HTMLElement | null): void {
-  void tick().then(() => focusFirstElement(getContainer()));
+function canFocusModalTarget(
+  container: HTMLElement,
+  target: HTMLElement | null | undefined,
+): target is HTMLElement {
+  if (!canRestoreFocusTarget(target) || !container.contains(target)) return false;
+  return isFocusableElement(target) || target.getAttribute('tabindex')?.trim() === '-1';
+}
+
+export function focusModal(
+  getContainer: () => HTMLElement | null,
+  resolveTarget?: (container: HTMLElement) => HTMLElement | null | undefined,
+): void {
+  void tick().then(() => {
+    const container = getContainer();
+    if (!container || isHiddenOrInert(container)) return;
+    const target = resolveTarget?.(container);
+    if (canFocusModalTarget(container, target)) {
+      target.focus();
+      return;
+    }
+    focusFirstElement(container);
+  });
 }
 
 export function restoreFocus(element: HTMLElement | null, fallback?: HTMLElement | null): void {
