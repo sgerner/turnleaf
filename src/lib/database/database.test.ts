@@ -26,6 +26,7 @@ import {
   type BookRecord,
 } from './database';
 import { BOOT_THEME_STORAGE_KEY, themeTokens } from '../themes/themes';
+import { createTestBook, testServer } from './fixtures/test-records';
 
 const BROWSER_STORAGE_KEY = 'turnleaf_browser_database_v1';
 
@@ -59,26 +60,17 @@ class MemoryStorage implements Storage {
   }
 }
 
-const existingBook: BookRecord = {
-  id: 'server:1:10',
-  serverId: 'server',
-  libraryId: 1,
-  seriesId: 1,
-  volumeId: 10,
-  chapterId: 10,
+const existingBook = createTestBook({
   title: 'Old title',
   author: 'Old author',
   series: 'Old series',
   descriptionHtml: '<p>Old description</p>',
-  format: 'epub',
-  pages: 100,
   pagesRead: 25,
-  createdAt: '2026-01-01T00:00:00.000Z',
   lastReadAt: '2026-01-02T00:00:00.000Z',
   downloadPath: 'books/server-1-10.epub',
   downloadStatus: 'available',
   fileSize: 1234,
-};
+});
 
 const refreshedBook: BookRecord = {
   ...existingBook,
@@ -1125,10 +1117,7 @@ it('skips browser storage writes when removing an unmatched server or empty pref
     value: storage,
   });
   const serverConfig = {
-    id: 'server',
-    displayName: 'Test server',
-    baseUrl: 'https://books.example.com',
-    credentialRef: 'credential',
+    ...testServer,
     kavitaVersion: '0.8.4',
     lastConnectedAt: '2026-09-07T00:00:00.000Z',
   };
