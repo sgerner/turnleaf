@@ -16,6 +16,7 @@ const {
   setPreferenceMock,
   setPreferencesMock,
   getBooksMock,
+  getBookByIdMock,
   getReadingStateMock,
   getSyncStatusMock,
   saveServerMock,
@@ -36,6 +37,7 @@ const {
   setPreferenceMock: vi.fn(),
   setPreferencesMock: vi.fn(),
   getBooksMock: vi.fn(),
+  getBookByIdMock: vi.fn(),
   getReadingStateMock: vi.fn(),
   getSyncStatusMock: vi.fn(),
   saveServerMock: vi.fn(),
@@ -87,6 +89,7 @@ vi.mock('../database/database', async (importOriginal) => {
     setPreference: setPreferenceMock,
     setPreferences: setPreferencesMock,
     getBooks: getBooksMock,
+    getBookById: getBookByIdMock,
     getReadingState: getReadingStateMock,
     getSyncStatus: getSyncStatusMock,
     saveServer: saveServerMock,
@@ -273,6 +276,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     setPreferenceMock.mockResolvedValue(undefined);
     setPreferencesMock.mockResolvedValue(undefined);
     getBooksMock.mockResolvedValue([sampleBook]);
+    getBookByIdMock.mockResolvedValue(sampleBook);
     getReadingStateMock.mockResolvedValue(null);
     getSyncStatusMock.mockResolvedValue({
       pendingCount: 0,
