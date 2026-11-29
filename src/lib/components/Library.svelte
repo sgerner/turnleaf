@@ -132,7 +132,7 @@
         seriesId,
         signal,
         server.id,
-        () => networkAvailable(),
+        networkAvailable,
         serverOrigin,
       );
     }
