@@ -280,6 +280,10 @@ async function mountLibrary(
 
 beforeEach(async () => {
   networkConnected = true;
+  Object.defineProperty(window.navigator, 'onLine', {
+    configurable: true,
+    value: true,
+  });
   saveLocalProgressInterceptor = null;
   latestMockReaderProps = null;
   networkListeners.clear();
@@ -779,5 +783,75 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(savedState?.cfi).toBe('epubcfi(/6/4!/4/18[ch2-p8]/1:0)');
     expect(savedState?.xpath).toBe('//body/DocFragment[2]/body/p[8]');
     expect(savedState?.percentage).toBeCloseTo(0.6428, 4);
+  });
+
+  it('waits for navigator.onLine before syncing when Capacitor Network reports connected early on reconnect', async () => {
+    networkConnected = false;
+    Object.defineProperty(window.navigator, 'onLine', {
+      configurable: true,
+      value: false,
+    });
+    await saveLocalProgress(
+      seededBook,
+      'epubcfi(/6/4!/4/22[ch2-p10]/1:0)',
+      '//body/DocFragment[2]/body/p[10]',
+      0.71,
+      1,
+    );
+
+    const requestsWhileNavigatorOffline: string[] = [];
+    let progressUploads = 0;
+    let seriesRequests = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (!window.navigator.onLine) {
+        requestsWhileNavigatorOffline.push(url.pathname);
+        throw new TypeError('Failed to fetch');
+      }
+      if (url.pathname === '/api/Reader/progress') {
+        progressUploads += 1;
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Series/v2') {
+        seriesRequests += 1;
+        return jsonResponse([seriesListItem(71)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(71));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    // Native ConnectivityManager fires connected=true before Chromium WebView flips navigator.onLine.
+    networkConnected = true;
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(requestsWhileNavigatorOffline).toEqual([]);
+    expect(progressUploads).toBe(0);
+    expect((await getPendingSync(server.id)).length).toBe(1);
+
+    // WebView subsequently flips navigator.onLine=true and dispatches window 'online'.
+    Object.defineProperty(window.navigator, 'onLine', {
+      configurable: true,
+      value: true,
+    });
+    window.dispatchEvent(new Event('online'));
+
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+    await waitForCondition(() => seriesRequests === 1);
+
+    expect(requestsWhileNavigatorOffline).toEqual([]);
+    expect(progressUploads).toBe(1);
+    expect(seriesRequests).toBe(1);
   });
 });

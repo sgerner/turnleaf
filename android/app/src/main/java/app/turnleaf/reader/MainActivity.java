@@ -9,9 +9,14 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
+import java.util.ArrayList;
+import java.util.List;
 
 public class MainActivity extends BridgeActivity {
     private int chromeTransitionId = 0;
+    private boolean hasPendingChromeTarget = false;
+    private boolean pendingChromeEnabled = false;
+    private final List<Runnable> pendingChromeCallbacks = new ArrayList<>();
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -42,10 +47,11 @@ public class MainActivity extends BridgeActivity {
     void applyReaderChrome(boolean enabled, Runnable onComplete) {
         runOnUiThread(
             () -> {
-                final int transitionId = ++chromeTransitionId;
                 Window window = getWindow();
                 View decorView = window != null ? window.getDecorView() : null;
                 if (window == null || decorView == null) {
+                    chromeTransitionId++;
+                    flushPendingChromeCallbacks();
                     if (onComplete != null) {
                         onComplete.run();
                     }
@@ -67,9 +73,31 @@ public class MainActivity extends BridgeActivity {
                 }
                 decorView.requestApplyInsets();
 
-                if (onComplete == null) {
+                if (
+                    hasPendingChromeTarget
+                        && pendingChromeEnabled == enabled
+                        && !pendingChromeCallbacks.isEmpty()
+                ) {
+                    if (onComplete != null) {
+                        pendingChromeCallbacks.add(onComplete);
+                    }
                     return;
                 }
+
+                if (hasPendingChromeTarget && pendingChromeEnabled != enabled) {
+                    chromeTransitionId++;
+                    flushPendingChromeCallbacks();
+                }
+
+                if (onComplete == null) {
+                    chromeTransitionId++;
+                    return;
+                }
+
+                final int transitionId = ++chromeTransitionId;
+                hasPendingChromeTarget = true;
+                pendingChromeEnabled = enabled;
+                pendingChromeCallbacks.add(onComplete);
 
                 View targetView = getBridge() != null && getBridge().getWebView() != null
                     ? getBridge().getWebView()
@@ -79,11 +107,29 @@ public class MainActivity extends BridgeActivity {
                     targetView,
                     enabled,
                     transitionId,
-                    0,
-                    onComplete
+                    0
                 );
             }
         );
+    }
+
+    private void flushPendingChromeCallbacks() {
+        hasPendingChromeTarget = false;
+        if (pendingChromeCallbacks.isEmpty()) {
+            return;
+        }
+        List<Runnable> callbacks = new ArrayList<>(pendingChromeCallbacks);
+        pendingChromeCallbacks.clear();
+        for (Runnable callback : callbacks) {
+            callback.run();
+        }
+    }
+
+    private void completeChromeTransition(int transitionId) {
+        if (transitionId != chromeTransitionId) {
+            return;
+        }
+        flushPendingChromeCallbacks();
     }
 
     private void waitForReaderChromeLayout(
@@ -91,21 +137,32 @@ public class MainActivity extends BridgeActivity {
         View targetView,
         boolean enabled,
         int transitionId,
-        int attempt,
-        Runnable onComplete
+        int attempt
     ) {
-        if (transitionId != chromeTransitionId || isFinishing() || isDestroyed()) {
-            onComplete.run();
+        if (transitionId != chromeTransitionId) {
+            return;
+        }
+        if (isFinishing() || isDestroyed()) {
+            completeChromeTransition(transitionId);
             return;
         }
         WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(decorView);
-        boolean barsVisible = insets == null
-            || insets.isVisible(WindowInsetsCompat.Type.statusBars())
-            || insets.isVisible(WindowInsetsCompat.Type.navigationBars());
-        boolean settled = enabled ? !barsVisible : barsVisible;
+        boolean settled = enabled
+            ? (insets != null
+                && !insets.isVisible(WindowInsetsCompat.Type.statusBars())
+                && !insets.isVisible(WindowInsetsCompat.Type.navigationBars()))
+            : (insets == null || insets.isVisible(WindowInsetsCompat.Type.statusBars()));
         if (settled || attempt >= 16) {
-            if (!targetView.post(onComplete)) {
-                onComplete.run();
+            if (
+                !targetView.post(
+                    () -> {
+                        if (!targetView.post(() -> completeChromeTransition(transitionId))) {
+                            completeChromeTransition(transitionId);
+                        }
+                    }
+                )
+            ) {
+                completeChromeTransition(transitionId);
             }
             return;
         }
@@ -117,13 +174,12 @@ public class MainActivity extends BridgeActivity {
                         targetView,
                         enabled,
                         transitionId,
-                        attempt + 1,
-                        onComplete
+                        attempt + 1
                     ),
                 16L
             )
         ) {
-            onComplete.run();
+            completeChromeTransition(transitionId);
         }
     }
 

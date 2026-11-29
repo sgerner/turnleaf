@@ -249,6 +249,9 @@
   let failedDownloadCleanupPath = $state<string | null>(null);
   let downloadNeedsRefresh = $state(false);
   let offline = $state(false);
+  let transportConnected = true;
+  let connectivityCheckId = 0;
+  let connectivityPollTimer: number | null = null;
   let message = $state('');
   let messageRevision = 0;
   let syncStatus = $state<SyncStatus>({
@@ -705,6 +708,8 @@
     scrollTarget = container ?? window;
     scrollTarget.addEventListener('scroll', scheduleVirtualWindow, { passive: true });
     window.addEventListener('resize', handleWindowResize);
+    window.addEventListener('online', handleWindowConnectivity);
+    window.addEventListener('offline', handleWindowConnectivity);
     scheduleVirtualWindow();
 
     const [preferences, savedBooks] = await Promise.all([
@@ -727,7 +732,8 @@
     authorFilter = preferences.get('libraryAuthor') ?? '';
     seriesFilter = preferences.get('librarySeries') ?? '';
     viewMode = parseViewMode(preferences.get('libraryView') ?? null);
-    offline = !(await Network.getStatus().catch(() => null))?.connected;
+    transportConnected = Boolean((await Network.getStatus().catch(() => null))?.connected);
+    offline = !(transportConnected && browserOnline());
     if (destroyed) return;
     books = savedBooks;
     retainCoversFor(books);
@@ -739,29 +745,14 @@
         : t('library.msg.offlineConnectToLoad')
       : '';
     if (destroyed) return;
+    if (transportConnected && !browserOnline()) {
+      scheduleBrowserOnlineCheck();
+    }
     cleanups.push(
       await registerListener(
         await Network.addListener('networkStatusChange', ({ connected }) => {
-          if (destroyed) return;
-          const wasOffline = offline;
-          offline = !connected;
-          if (!connected) {
-            refreshController?.abort();
-            openProgressProbe?.abort();
-          }
-          coverReloadRequest += 1;
-          kavitaUnreachable = false;
-          offlineMessage = connected
-            ? ''
-            : displayableBooks.length
-              ? t('library.msg.offlineShowingSaved')
-              : t('library.msg.offlineConnectToLoad');
-          if (connected && wasOffline) {
-            const baselineRevision = activeSyncStartRevision ?? messageRevision;
-            const baselineMessage = activeSyncStartRevision !== null ? '' : message;
-            void syncProgress(false);
-            void startRefresh(false, baselineRevision, baselineMessage);
-          }
+          connectivityCheckId += 1;
+          applyConnectivityState(connected);
         }),
       ),
     );
@@ -805,11 +796,90 @@
     return handle.remove;
   }
 
+  function browserOnline(): boolean {
+    return typeof navigator === 'undefined' || navigator.onLine !== false;
+  }
+
+  function clearConnectivityPoll(): void {
+    if (connectivityPollTimer !== null) {
+      window.clearTimeout(connectivityPollTimer);
+      connectivityPollTimer = null;
+    }
+  }
+
+  function scheduleBrowserOnlineCheck(attempt = 0): void {
+    clearConnectivityPoll();
+    if (destroyed || !transportConnected || browserOnline() || attempt >= 30) return;
+    connectivityPollTimer = window.setTimeout(() => {
+      connectivityPollTimer = null;
+      if (destroyed || !transportConnected) return;
+      if (browserOnline()) {
+        applyConnectivityState(transportConnected);
+      } else {
+        scheduleBrowserOnlineCheck(attempt + 1);
+      }
+    }, 100);
+  }
+
+  function applyConnectivityState(nextTransportConnected: boolean): void {
+    if (destroyed) return;
+    transportConnected = nextTransportConnected;
+    const online = browserOnline();
+    if (nextTransportConnected && !online) {
+      scheduleBrowserOnlineCheck();
+    } else {
+      clearConnectivityPoll();
+    }
+    const connected = nextTransportConnected && online;
+    const wasOffline = offline;
+    if (connected === !wasOffline) return;
+    offline = !connected;
+    if (!connected) {
+      refreshController?.abort();
+      openProgressProbe?.abort();
+    }
+    coverReloadRequest += 1;
+    kavitaUnreachable = false;
+    offlineMessage = connected
+      ? ''
+      : displayableBooks.length
+        ? t('library.msg.offlineShowingSaved')
+        : t('library.msg.offlineConnectToLoad');
+    if (connected && wasOffline) {
+      const baselineRevision = activeSyncStartRevision ?? messageRevision;
+      const baselineMessage = activeSyncStartRevision !== null ? '' : message;
+      void syncProgress(false);
+      void startRefresh(false, baselineRevision, baselineMessage);
+    }
+  }
+
+  function handleWindowConnectivity(): void {
+    if (destroyed) return;
+    clearConnectivityPoll();
+    if (!browserOnline()) {
+      connectivityCheckId += 1;
+      applyConnectivityState(transportConnected);
+      return;
+    }
+    const checkId = ++connectivityCheckId;
+    void Network.getStatus()
+      .then((status) => {
+        if (checkId === connectivityCheckId) {
+          applyConnectivityState(Boolean(status?.connected));
+        }
+      })
+      .catch(() => {
+        if (checkId === connectivityCheckId) {
+          applyConnectivityState(false);
+        }
+      });
+  }
+
   async function networkAvailable(): Promise<boolean> {
-    if (offline || destroyed) return false;
+    if (offline || destroyed || !browserOnline()) return false;
     if (!Capacitor.isNativePlatform()) return true;
     const status = await Network.getStatus().catch(() => null);
-    return !offline && !destroyed && status?.connected === true;
+    return !offline && !destroyed && browserOnline() && status?.connected === true;
   }
 
   async function refreshSyncStatus(): Promise<void> {
@@ -875,9 +945,12 @@
     destroyed = true;
     onReaderOpenChange?.(false);
     if (syncTimer !== null) window.clearTimeout(syncTimer);
+    clearConnectivityPoll();
     if (virtualizationFrame !== null) window.cancelAnimationFrame(virtualizationFrame);
     scrollTarget?.removeEventListener('scroll', scheduleVirtualWindow);
     window.removeEventListener('resize', handleWindowResize);
+    window.removeEventListener('online', handleWindowConnectivity);
+    window.removeEventListener('offline', handleWindowConnectivity);
     openProgressProbe?.abort();
     refreshController?.abort();
     cancelCoverLoading();

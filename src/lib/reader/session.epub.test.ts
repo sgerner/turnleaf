@@ -2015,9 +2015,7 @@ describe('ReaderSession unmocked EPUB layout', () => {
     // Fire three consecutive page turns without awaiting intermediate relocated events.
     const beforeRapidTurns = events.length;
     await Promise.all([session.next(), session.next(), session.next()]);
-    await vi.waitFor(() => {
-      expect(events.at(-1)!.location.pageIndex).toBe(3);
-    });
+    expect(events.at(-1)!.location.pageIndex).toBe(3);
     const rapidEvents = events.slice(beforeRapidTurns);
     expect(rapidEvents.length).toBeGreaterThan(0);
     for (const rapidEvent of rapidEvents) {

@@ -285,7 +285,7 @@ export const readerChapterSnapshot = (number) => `(() => {
   );
   return {
     scrollLeft: Math.round(container.scrollLeft),
-    viewportWidth: Math.round(viewportRect.width),
+    viewportWidth: Math.floor(viewportRect.width),
     scrollWidth: Math.round(container.scrollWidth),
     progressValue,
     headingVisible,
@@ -405,14 +405,16 @@ async function run() {
     if (fixture.downloads !== 1) throw new Error('Expected one EPUB transfer.');
 
     disabledNetwork = true;
-    await adb('shell', 'svc', 'wifi', 'disable');
     await adb('shell', 'svc', 'data', 'disable');
-    await waitFor('offline state', async () => {
-      const connected = await web.evaluate(
-        'Capacitor.Plugins.Network.getStatus().then(status => status.connected)',
-      );
-      return connected === false;
-    });
+    await waitFor('mobile data disabled', async () =>
+      ['0', 'null'].includes(await adb('shell', 'settings', 'get', 'global', 'mobile_data')),
+    );
+    await adb('shell', 'svc', 'wifi', 'disable');
+    await waitFor('offline state', () =>
+      web.evaluate(
+        'Capacitor.Plugins.Network.getStatus().then(status => status.connected === false && navigator.onLine === false)',
+      ),
+    );
     fixture.setOffline(true);
     const uploadCount = fixture.uploads.length;
     const turnNextPage = async (label) => {
@@ -519,6 +521,7 @@ async function run() {
       const snapshot = await web.evaluate(readerChapterSnapshot(2));
       return snapshot &&
         snapshot.scrollLeft === restoredMidChapter.scrollLeft + restoredMidChapter.viewportWidth &&
+        snapshot.progressValue === chapter2Progress(snapshot) &&
         snapshot.progressValue >= restoredMidChapter.progressValue
         ? snapshot
         : false;

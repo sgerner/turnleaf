@@ -1682,6 +1682,7 @@ export class ReaderSession {
       return this.queuedPageSteps;
     };
 
+    let pendingRelocation: Promise<void> | null = null;
     try {
       await this.navigate(async () => {
         for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -1711,11 +1712,15 @@ export class ReaderSession {
           });
           if (stepOutcome === 'aborted' || stepOutcome === 'coalesced') return;
           if (stepOutcome === 'report') {
+            pendingRelocation = this.awaitQueuedRelocation();
             await rendition.reportLocation!();
             return;
           }
         }
       }, false);
+      if (pendingRelocation) {
+        await pendingRelocation;
+      }
     } finally {
       releaseQueuedStep();
     }
