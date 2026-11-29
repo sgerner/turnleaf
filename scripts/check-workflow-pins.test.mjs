@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,15 +11,42 @@ import {
   validateUsesReference,
 } from './check-workflow-pins.mjs';
 
-const scriptPath = resolve(dirname(fileURLToPath(import.meta.url)), 'check-workflow-pins.mjs');
+const scriptDir = dirname(fileURLToPath(import.meta.url));
+const scriptPath = resolve(scriptDir, 'check-workflow-pins.mjs');
+const workflowsDir = resolve(scriptDir, '..', '.github', 'workflows');
 
 describe('workflow SHA pin verification', () => {
-  it('passes on all repository workflows with 40 pinned uses steps', async () => {
+  it('passes on all repository workflows with 45 pinned uses steps', async () => {
     const result = await checkWorkflowPins();
     expect(result.ok).toBe(true);
     expect(result.workflowCount).toBe(4);
-    expect(result.checkedCount).toBe(40);
+    expect(result.checkedCount).toBe(45);
     expect(result.violations).toEqual([]);
+  });
+
+  it('gates macos-latest jobs on iOS changes and skips closed pull_request runs without path filters', async () => {
+    const [ciWorkflow, codeqlWorkflow] = await Promise.all([
+      readFile(join(workflowsDir, 'ci.yml'), 'utf8'),
+      readFile(join(workflowsDir, 'codeql.yml'), 'utf8'),
+    ]);
+
+    expect(ciWorkflow).not.toMatch(/^\s+paths\s*:/m);
+    expect(codeqlWorkflow).not.toMatch(/^\s+paths\s*:/m);
+
+    expect(ciWorkflow).toContain('- closed');
+    expect(ciWorkflow).toContain(
+      "if: github.event.action != 'closed' && needs.web-and-android-checks.outputs.ios_changed == 'true'",
+    );
+    expect(ciWorkflow).toContain('run: npm run ios:check');
+    expect(ciWorkflow).toContain('ci-gate:');
+    expect(ciWorkflow).toContain("if: always() && github.event.action != 'closed'");
+
+    expect(codeqlWorkflow).toContain('- closed');
+    expect(codeqlWorkflow).toContain('name: analyze (swift)');
+    expect(codeqlWorkflow).toContain(
+      "if: github.event.action != 'closed' && needs.detect-ios-changes.outputs.ios_changed == 'true'",
+    );
+    expect(codeqlWorkflow).toContain('category: /language:swift');
   });
 
   it('accepts lowercase 40-hex commit SHAs with # vX.Y.Z comments and sub-actions', () => {
