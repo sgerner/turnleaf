@@ -293,12 +293,17 @@ export const readerChapterSnapshot = (number) => `(() => {
   };
 })()`;
 
-const readerPositionKey = `(() => {
+const readerPositionState = `(() => {
   const container = document.querySelector('.epub-container');
   const heading = Array.from(document.querySelectorAll('iframe'))
     .map(frame => frame.contentDocument?.querySelector('h1')?.textContent ?? '')
     .find(Boolean) ?? '';
-  return container && heading ? \`\${heading}:\${Math.round(container.scrollLeft)}\` : null;
+  if (!container || !heading) return null;
+  const rect = container.getBoundingClientRect();
+  return {
+    key: \`\${heading}:\${Math.round(container.scrollLeft)}\`,
+    height: Math.round(rect.height),
+  };
 })()`;
 
 const renderedCover = `(() => {
@@ -411,11 +416,24 @@ async function run() {
     fixture.setOffline(true);
     const uploadCount = fixture.uploads.length;
     const turnNextPage = async (label) => {
-      const before = await waitFor(`${label} (before)`, () => web.evaluate(readerPositionKey));
+      let before = await waitFor(`${label} (before)`, () => web.evaluate(readerPositionState));
       await waitFor(`${label} (click)`, () => web.evaluate(click('[aria-label="Next page"]')));
+      let heightChangedAt = 0;
+      let retriedAfterResize = false;
       return waitFor(`${label} (relocated)`, async () => {
-        const after = await web.evaluate(readerPositionKey);
-        return after && after !== before ? after : false;
+        const after = await web.evaluate(readerPositionState);
+        if (!after) return false;
+        if (after.key !== before.key) return after.key;
+        if (!retriedAfterResize && after.height !== before.height) {
+          if (!heightChangedAt) {
+            heightChangedAt = Date.now();
+          } else if (Date.now() - heightChangedAt >= 300) {
+            retriedAfterResize = true;
+            before = after;
+            await web.evaluate(click('[aria-label="Next page"]'));
+          }
+        }
+        return false;
       });
     };
     for (let step = 0; step < 36 && !(await web.evaluate(chapter(2))); step += 1) {
@@ -471,25 +489,31 @@ async function run() {
     web = await connectWebView();
     await waitFor('rendered offline cover after restart', () => web.evaluate(renderedCover));
     await waitFor('offline catalog book', () => web.evaluate(click('[data-book-open]')));
+    let lastRestoredSnapshot = null;
     const restoredMidChapter = await waitFor(
       'mid-chapter offline passage restored after restart',
       async () => {
         const snapshot = await web.evaluate(readerChapterSnapshot(2));
-        return snapshot && snapshot.visibleParagraphIds.length > 0 && snapshot.progressValue > 0
+        if (!snapshot || snapshot.visibleParagraphIds.length === 0 || snapshot.progressValue <= 0) {
+          return false;
+        }
+        lastRestoredSnapshot = snapshot;
+        return snapshot.scrollLeft === savedMidChapter.scrollLeft &&
+          snapshot.progressValue === savedMidChapter.progressValue &&
+          !snapshot.headingVisible &&
+          snapshot.visibleParagraphIds.join(',') === savedMidChapter.visibleParagraphIds.join(',')
           ? snapshot
           : false;
       },
-    );
-    if (
-      restoredMidChapter.scrollLeft !== savedMidChapter.scrollLeft ||
-      restoredMidChapter.progressValue !== savedMidChapter.progressValue ||
-      restoredMidChapter.headingVisible ||
-      restoredMidChapter.visibleParagraphIds[0] !== savedMidChapter.visibleParagraphIds[0]
-    ) {
-      throw new Error(
-        `Offline reopen rewound mid-chapter position: expected ${JSON.stringify(savedMidChapter)}, got ${JSON.stringify(restoredMidChapter)}.`,
-      );
-    }
+    ).catch((error) => {
+      if (lastRestoredSnapshot) {
+        throw new Error(
+          `Offline reopen rewound mid-chapter position: expected ${JSON.stringify(savedMidChapter)}, got ${JSON.stringify(lastRestoredSnapshot)}.`,
+          { cause: error },
+        );
+      }
+      throw error;
+    });
     await turnNextPage('advance one page after offline restore');
     const advancedAfterRestore = await waitFor('next column after offline restore', async () => {
       const snapshot = await web.evaluate(readerChapterSnapshot(2));

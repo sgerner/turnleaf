@@ -3,15 +3,59 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import type * as ThemesModule from '../themes/themes';
+import type * as DatabaseModule from '../database/database';
+import type { ReaderLocation } from '../reader/session';
 import {
   getBooks,
   getPendingSync,
+  getReadingState,
   reconcileBooks,
   saveLocalProgress,
   saveServer,
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
+
+let saveLocalProgressInterceptor:
+  | ((
+      original: typeof DatabaseModule.saveLocalProgress,
+      ...args: Parameters<typeof DatabaseModule.saveLocalProgress>
+    ) => Promise<void>)
+  | null = null;
+
+vi.mock('../database/database', async (importOriginal) => {
+  const actual = await importOriginal<typeof DatabaseModule>();
+  return {
+    ...actual,
+    saveLocalProgress: (...args: Parameters<typeof DatabaseModule.saveLocalProgress>) =>
+      saveLocalProgressInterceptor
+        ? saveLocalProgressInterceptor(actual.saveLocalProgress, ...args)
+        : actual.saveLocalProgress(...args),
+  };
+});
+
+let latestMockReaderProps: {
+  onBack: () => void;
+  onRelocated: (location: ReaderLocation) => void;
+} | null = null;
+
+vi.mock('./Reader.svelte', () => ({
+  default: function MockReader(
+    anchor: Comment,
+    props: { onBack: () => void; onRelocated: (location: ReaderLocation) => void },
+  ) {
+    latestMockReaderProps = props;
+    const marker = document.createElement('div');
+    marker.dataset.mockReader = 'true';
+    anchor.before(marker);
+    return {
+      $destroy() {
+        marker.remove();
+        if (latestMockReaderProps === props) latestMockReaderProps = null;
+      },
+    };
+  },
+}));
 
 const networkListeners = new Set<
   (status: { connected: boolean; connectionType: string }) => void
@@ -236,6 +280,8 @@ async function mountLibrary(
 
 beforeEach(async () => {
   networkConnected = true;
+  saveLocalProgressInterceptor = null;
+  latestMockReaderProps = null;
   networkListeners.clear();
   appStateListeners.clear();
   verifyDownloadedEpubMock.mockClear();
@@ -661,5 +707,77 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     for (const listener of networkListeners) listener({ connected: true, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(progressSaveCount).toBe(0);
+  });
+
+  it('coalesces rapid reader relocations and awaits in-flight local progress writes before closing the reader', async () => {
+    networkConnected = false;
+    const firstWriteStarted = deferred<void>();
+    const releaseFirstWrite = deferred<void>();
+    const persistedCfis: string[] = [];
+
+    saveLocalProgressInterceptor = async (original, book, cfi, xpath, percentage, spineIndex) => {
+      persistedCfis.push(cfi);
+      if (persistedCfis.length === 1) {
+        firstWriteStarted.resolve();
+        await releaseFirstWrite.promise;
+      }
+      await original(book, cfi, xpath, percentage, spineIndex);
+    };
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(() => Boolean(target.querySelector('[data-mock-reader="true"]')));
+    expect(latestMockReaderProps).not.toBeNull();
+
+    // Emit rapid page turns while the first SQLite write is still in flight.
+    latestMockReaderProps!.onRelocated({
+      cfi: 'epubcfi(/6/4!/4/4[ch2-p1]/1:0)',
+      xpath: '//body/DocFragment[2]/body/p[1]',
+      href: 'OEBPS/text/chapter2.xhtml',
+      percentage: 0.5,
+      spineIndex: 1,
+      pageIndex: 0,
+      pageCount: 7,
+    });
+    await firstWriteStarted.promise;
+
+    latestMockReaderProps!.onRelocated({
+      cfi: 'epubcfi(/6/4!/4/10[ch2-p4]/1:0)',
+      xpath: '//body/DocFragment[2]/body/p[4]',
+      href: 'OEBPS/text/chapter2.xhtml',
+      percentage: 0.5714,
+      spineIndex: 1,
+      pageIndex: 1,
+      pageCount: 7,
+    });
+    latestMockReaderProps!.onRelocated({
+      cfi: 'epubcfi(/6/4!/4/18[ch2-p8]/1:0)',
+      xpath: '//body/DocFragment[2]/body/p[8]',
+      href: 'OEBPS/text/chapter2.xhtml',
+      percentage: 0.6428,
+      spineIndex: 1,
+      pageIndex: 2,
+      pageCount: 7,
+    });
+
+    // Closing the reader waits for the pending local progress write queue to commit before unmounting.
+    latestMockReaderProps!.onBack();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(target.querySelector('[data-mock-reader="true"]')).not.toBeNull();
+
+    releaseFirstWrite.resolve();
+    await waitForCondition(() => target.querySelector('[data-mock-reader="true"]') === null);
+
+    // Intermediate ch2-p4 write was coalesced into the final ch2-p8 write, which is already committed.
+    expect(persistedCfis).toEqual([
+      'epubcfi(/6/4!/4/4[ch2-p1]/1:0)',
+      'epubcfi(/6/4!/4/18[ch2-p8]/1:0)',
+    ]);
+    const savedState = await getReadingState(seededBook.id);
+    expect(savedState?.cfi).toBe('epubcfi(/6/4!/4/18[ch2-p8]/1:0)');
+    expect(savedState?.xpath).toBe('//body/DocFragment[2]/body/p[8]');
+    expect(savedState?.percentage).toBeCloseTo(0.6428, 4);
   });
 });

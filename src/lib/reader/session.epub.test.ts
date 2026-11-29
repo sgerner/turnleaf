@@ -1285,6 +1285,7 @@ interface ColumnLayoutResult {
 
 const VIEWPORT_WIDTH = 366;
 const VIEWPORT_HEIGHT = 600;
+let activeViewportHeight = VIEWPORT_HEIGHT;
 
 function parseHorizontalPadding(paddingValue: string): number {
   const maxMatches = [...paddingValue.matchAll(/max\(\s*(\d+(?:\.\d+)?)px/g)];
@@ -1318,7 +1319,7 @@ function computeIframeColumnLayout(doc: Document): ColumnLayoutResult {
   const paddingX = parseHorizontalPadding(bodyStyle.padding || '');
   const paddingBottom = parseBottomPadding(bodyStyle.padding || '');
   const columnWidth = Math.max(120, VIEWPORT_WIDTH - paddingX * 2);
-  const usableHeight = Math.max(180, VIEWPORT_HEIGHT - 16 - paddingBottom);
+  const usableHeight = Math.max(180, activeViewportHeight - 16 - paddingBottom);
 
   let column = 0;
   let cursorY = 0;
@@ -1392,7 +1393,7 @@ function installIframeGeometry(iframe: HTMLIFrameElement): void {
     if (element === doc.body || element === doc.documentElement) {
       const totalWidth =
         (layout.totalColumns - 1) * VIEWPORT_WIDTH + layout.paddingX + layout.columnWidth;
-      return [new DOMRect(0, 0, totalWidth, VIEWPORT_HEIGHT)];
+      return [new DOMRect(0, 0, totalWidth, activeViewportHeight)];
     }
     let block: Element | null = element;
     while (block && block.parentElement && block.parentElement !== doc.body) {
@@ -1411,7 +1412,7 @@ function installIframeGeometry(iframe: HTMLIFrameElement): void {
     ) {
       const totalWidth =
         (layout.totalColumns - 1) * VIEWPORT_WIDTH + layout.paddingX + layout.columnWidth;
-      return [new DOMRect(0, 0, totalWidth, VIEWPORT_HEIGHT)];
+      return [new DOMRect(0, 0, totalWidth, activeViewportHeight)];
     }
 
     const startNode =
@@ -1502,6 +1503,7 @@ describe('ReaderSession unmocked EPUB layout', () => {
 
   beforeEach(() => {
     epubTestMode.useRealEpub = true;
+    activeViewportHeight = VIEWPORT_HEIGHT;
 
     const originalCreateObjectUrl = window.URL.createObjectURL;
     const originalRevokeObjectUrl = window.URL.revokeObjectURL;
@@ -1574,13 +1576,13 @@ describe('ReaderSession unmocked EPUB layout', () => {
 
     HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement): DOMRect {
       if (this.dataset.readerViewport === 'true' || this.classList.contains('epub-container')) {
-        return new DOMRect(0, 0, VIEWPORT_WIDTH, VIEWPORT_HEIGHT);
+        return new DOMRect(0, 0, VIEWPORT_WIDTH, activeViewportHeight);
       }
       if (this.classList.contains('epub-view') || this instanceof HTMLIFrameElement) {
         const container = this.closest('.epub-container') as HTMLElement | null;
         const scrollLeft = container?.scrollLeft ?? 0;
         const width = parseFloat(this.style.width) || VIEWPORT_WIDTH;
-        const height = parseFloat(this.style.height) || VIEWPORT_HEIGHT;
+        const height = parseFloat(this.style.height) || activeViewportHeight;
         return new DOMRect(-scrollLeft, 0, width, height);
       }
       return originalGetBoundingClientRect.call(this);
@@ -1603,10 +1605,10 @@ describe('ReaderSession unmocked EPUB layout', () => {
       configurable: true,
       get(this: HTMLElement) {
         if (this.dataset.readerViewport === 'true' || this.classList.contains('epub-container')) {
-          return VIEWPORT_HEIGHT;
+          return activeViewportHeight;
         }
         if (this.classList.contains('epub-view') || this instanceof HTMLIFrameElement) {
-          return parseFloat(this.style.height) || VIEWPORT_HEIGHT;
+          return parseFloat(this.style.height) || activeViewportHeight;
         }
         return originalOffsetHeight?.get?.call(this) ?? 0;
       },
@@ -1632,7 +1634,7 @@ describe('ReaderSession unmocked EPUB layout', () => {
           (this instanceof HTMLElement && this.dataset.readerViewport === 'true') ||
           this.classList.contains('epub-container')
         ) {
-          return VIEWPORT_HEIGHT;
+          return activeViewportHeight;
         }
         return originalClientHeight?.get?.call(this) ?? 0;
       },
@@ -1665,7 +1667,7 @@ describe('ReaderSession unmocked EPUB layout', () => {
           this.classList.contains('epub-container') ||
           (this instanceof HTMLElement && this.ownerDocument !== document)
         ) {
-          return VIEWPORT_HEIGHT;
+          return activeViewportHeight;
         }
         return originalScrollHeight?.get?.call(this) ?? 0;
       },
@@ -1982,5 +1984,90 @@ describe('ReaderSession unmocked EPUB layout', () => {
     ).toBe(true);
 
     session.destroy();
+  });
+
+  it('preserves navigation origin across rapid overlapping page turns and keeps restored mid-chapter CFI across immersive viewport resize', async () => {
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
+    const events: Array<{ location: ReaderLocation; origin: ReaderLocationOrigin }> = [];
+    const viewport = createMountedViewport();
+    const session = new ReaderSession(`${baseUrl}/books/lorem-ipsum.epub`);
+
+    await session.open(
+      viewport,
+      null,
+      '//body/DocFragment[2]/body/h1[1]',
+      null,
+      defaultAppearance,
+      (loc, origin) => events.push({ location: loc, origin }),
+      vi.fn(),
+    );
+    await waitForRelocated(events, 0);
+
+    // Fire three consecutive page turns without awaiting intermediate relocated events.
+    const beforeRapidTurns = events.length;
+    await Promise.all([session.next(), session.next(), session.next()]);
+    await vi.waitFor(() => {
+      expect(events.at(-1)!.location.pageIndex).toBe(3);
+    });
+    const rapidEvents = events.slice(beforeRapidTurns);
+    expect(rapidEvents.length).toBeGreaterThan(0);
+    for (const rapidEvent of rapidEvents) {
+      expect(rapidEvent.origin).toBe('navigation');
+    }
+
+    const savedMidChapter = events.at(-1)!.location;
+    const savedScrollLeft = viewport.querySelector<HTMLElement>('.epub-container')!.scrollLeft;
+    expect(savedMidChapter.spineIndex).toBe(1);
+    expect(savedMidChapter.pageIndex).toBe(3);
+    expect(savedScrollLeft).toBe(3 * VIEWPORT_WIDTH);
+    session.destroy();
+
+    // Reopen on a shorter pre-immersive viewport (where earlier paragraphs shift column boundaries),
+    // then expand to the full immersive height via ResizeObserver.
+    activeViewportHeight = 470;
+    const reopenEvents: Array<{ location: ReaderLocation; origin: ReaderLocationOrigin }> = [];
+    const reopenViewport = createMountedViewport();
+    const reopenObserverIndex = resizeCallbacks.length;
+    const reopened = new ReaderSession(`${baseUrl}/books/lorem-ipsum.epub`);
+
+    await reopened.open(
+      reopenViewport,
+      savedMidChapter.cfi,
+      savedMidChapter.xpath,
+      savedMidChapter.percentage,
+      defaultAppearance,
+      (loc, origin) => reopenEvents.push({ location: loc, origin }),
+      vi.fn(),
+    );
+
+    const beforeResizeCount = reopenEvents.length;
+    activeViewportHeight = VIEWPORT_HEIGHT;
+    resizeCallbacks[reopenObserverIndex]?.(
+      [{ contentRect: { width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
+
+    await vi.waitFor(() => {
+      expect(reopenEvents.length).toBeGreaterThan(beforeResizeCount);
+      const container = reopenViewport.querySelector<HTMLElement>('.epub-container')!;
+      expect(container.scrollLeft).toBe(savedScrollLeft);
+    });
+
+    const settled = reopenEvents.at(-1)!;
+    expect(settled.origin).toBe('restore');
+    expect(settled.location.spineIndex).toBe(1);
+    expect(settled.location.pageIndex).toBe(savedMidChapter.pageIndex);
+    expect(settled.location.percentage).toBeCloseTo(savedMidChapter.percentage, 5);
+
+    reopened.destroy();
   });
 });

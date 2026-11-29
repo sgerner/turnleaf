@@ -259,6 +259,8 @@
   });
   let syncing = $state(false);
   let syncWork: Promise<void> | null = null;
+  const pendingLocalProgress: Record<string, { book: BookRecord; location: ReaderLocation }> = {};
+  let localProgressWork: Promise<void> | null = null;
   let activeSyncStartRevision: number | null = null;
   let resolvingOpenProgress = $state(false);
   let openProgressProbe = $state.raw<AbortController | null>(null);
@@ -839,6 +841,9 @@
     syncing = true;
     activeSyncStartRevision = messageRevision;
     try {
+      if (localProgressWork) {
+        await flushLocalProgress();
+      }
       const available = Capacitor.isNativePlatform()
         ? await networkAvailable()
         : !offline && !destroyed;
@@ -1231,6 +1236,9 @@
 
   async function checkOpenProgress(book: BookRecord, force?: boolean) {
     try {
+      if (localProgressWork) {
+        await flushLocalProgress();
+      }
       let remote: KavitaProgress | null = null;
       if (!offline && (!kavitaUnreachable || force) && book.remoteAvailable !== false) {
         const probe = new AbortController();
@@ -1382,6 +1390,38 @@
     return Math.max(0, Math.min(0.999, book.pagesRead / book.pages));
   }
 
+  function queueRelocated(book: BookRecord, location: ReaderLocation): Promise<void> {
+    pendingLocalProgress[book.id] = { book, location };
+    if (!localProgressWork) {
+      localProgressWork = drainLocalProgress();
+    }
+    return localProgressWork;
+  }
+
+  async function drainLocalProgress(): Promise<void> {
+    try {
+      while (true) {
+        const next = Object.entries(pendingLocalProgress)[0];
+        if (!next) break;
+        const [bookId, { book, location }] = next;
+        delete pendingLocalProgress[bookId];
+        try {
+          await relocated(book, location);
+        } catch {
+          // Keep draining any newer queued progress updates.
+        }
+      }
+    } finally {
+      localProgressWork = null;
+    }
+  }
+
+  async function flushLocalProgress(): Promise<void> {
+    while (localProgressWork) {
+      await localProgressWork;
+    }
+  }
+
   async function relocated(book: BookRecord, location: ReaderLocation): Promise<void> {
     await saveLocalProgress(
       book,
@@ -1410,6 +1450,9 @@
     accept?: () => Promise<void>;
   } | null> {
     if (!manual && !pendingAutoSync) return null;
+    if (localProgressWork) {
+      await flushLocalProgress();
+    }
     if (book.remoteAvailable === false || !(await networkAvailable())) {
       if (manual) throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
       return null;
@@ -1458,6 +1501,10 @@
   }
 
   async function markDone(book: BookRecord): Promise<void> {
+    delete pendingLocalProgress[book.id];
+    if (localProgressWork) {
+      await flushLocalProgress();
+    }
     await markBookCompleted(book);
     const savedBook = books.find((item) => item.id === book.id);
     if (savedBook) {
@@ -1475,7 +1522,13 @@
   }
 
   async function closeReader(): Promise<void> {
-    const bookId = reading?.book.id;
+    const closing = reading;
+    if (!closing) return;
+    const bookId = closing.book.id;
+    if (localProgressWork) {
+      await flushLocalProgress();
+      if (reading !== closing) return;
+    }
     reading = null;
     await tick();
     if (reading || !libraryMain) return;
@@ -1678,7 +1731,7 @@
 
   function handleRelocated(location: ReaderLocation): void {
     if (!reading) return;
-    void relocated(reading.book, location);
+    void queueRelocated(reading.book, location);
   }
 
   function registerReaderBackHandler(handler: () => boolean): () => void {
