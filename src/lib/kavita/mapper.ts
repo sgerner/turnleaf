@@ -7,8 +7,7 @@ import type {
   KavitaSeriesDetail,
   KavitaVolume,
 } from './types';
-
-const EMPTY_DATE = '0001-01-01T00:00:00';
+import { EMPTY_DATE } from './validation';
 
 export function mapSeriesToBooks(
   serverId: string,
@@ -79,19 +78,13 @@ function mapChapterToBook(
   const volumeNumber = isSpecial ? null : rawVolumeNumber;
   const sortOrder = isSpecial ? null : usableSequenceNumber(chapter.sortOrder);
   const minNumber = isSpecial ? null : usableSequenceNumber(chapter.minNumber);
-  const id = `${serverId}:${series.id}:${chapter.id}`;
   const title = chapter.titleName || chapter.title || series.name || `Book ${chapter.id}`;
   const hasDistinctSeries =
     Boolean(series.name) &&
     ((Boolean(chapter.titleName) && chapter.titleName !== series.name) ||
       (title !== series.name && volumeNumber !== null && volumeNumber > 0));
-  const bookSeries = hasDistinctSeries && series.name ? series.name : null;
-  const descriptionHtml = chapter.summary || null;
-  const pages = chapter.pages || series.pages;
-  const pagesRead = chapter.pagesRead ?? 0;
-  const readAt = lastReadAt(chapter);
   const book: BookRecord = {
-    id,
+    id: `${serverId}:${series.id}:${chapter.id}`,
     serverId,
     libraryId: series.libraryId,
     seriesId: series.id,
@@ -99,13 +92,13 @@ function mapChapterToBook(
     chapterId: chapter.id,
     title,
     author,
-    series: bookSeries,
-    descriptionHtml,
+    series: hasDistinctSeries && series.name ? series.name : null,
+    descriptionHtml: chapter.summary || null,
     format: 'epub',
-    pages,
-    pagesRead,
+    pages: chapter.pages || series.pages,
+    pagesRead: chapter.pagesRead ?? 0,
     createdAt: series.created,
-    lastReadAt: readAt,
+    lastReadAt: lastReadAt(chapter),
     downloadPath: null,
     downloadStatus: 'none',
     fileSize: file.bytes,
