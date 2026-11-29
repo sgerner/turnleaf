@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add reader external link, footnote, and figure inspectors, accessible highlight overlays, pinch-zoom, and iOS Dynamic Type scaling
+- ci: restrict iOS simulator slices and scope Swift caches
 - refactor: consolidate reader preference and bookmark helpers
 - chore(release): v0.4.0
 

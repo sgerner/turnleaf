@@ -19,6 +19,12 @@ const config: CapacitorConfig = {
   ios: {
     zoomEnabled: true,
   },
+  plugins: {
+    CapacitorSQLite: {
+      androidIsEncryption: false,
+      iosIsEncryption: false,
+    },
+  },
 };
 
 export default config;

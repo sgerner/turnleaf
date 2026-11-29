@@ -457,7 +457,6 @@ export const fr: PartialMessages = {
   'reader.annotations.note': 'Note',
   'reader.annotations.saveHighlight': 'Enregistrer le surlignage',
   'reader.annotations.passageOnPage': 'Passage sur cette page',
-  'reader.annotations.passagesOnPage': 'Passages sur cette page',
   'reader.annotations.passageOption': 'Passage {index} : {preview}',
   'reader.annotations.savedTitle': 'Surlignages enregistrés',
   'reader.annotations.exportMarkdown': 'Exporter en Markdown',

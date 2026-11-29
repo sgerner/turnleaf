@@ -202,17 +202,13 @@ describe('Reader inspectors, keyboard selection, and Dynamic Type', () => {
 
     const annotationsDialog = host.querySelector<HTMLElement>('#reader-annotations');
     expect(annotationsDialog).not.toBeNull();
-    const passageButton = Array.from(
-      annotationsDialog!.querySelectorAll<HTMLButtonElement>('button'),
-    ).find((btn) => btn.textContent?.includes('First visible passage on this page.'));
-    expect(passageButton).toBeDefined();
+    const passageSelect = annotationsDialog!.querySelector<HTMLSelectElement>(
+      '[data-reader-focus="passage-select"]',
+    );
+    expect(passageSelect).not.toBeNull();
+    expect(passageSelect!.options[0]?.textContent).toContain('First visible passage on this page.');
 
-    passageButton!.click();
-    await flushAsync();
-
-    const textarea = annotationsDialog!.querySelector<HTMLTextAreaElement>(
-      '[data-reader-focus="new-annotation-note"]',
-    )!;
+    const textarea = annotationsDialog!.querySelector<HTMLTextAreaElement>('form textarea')!;
     textarea.value = 'Important orbital assumption';
     textarea.dispatchEvent(new Event('input', { bubbles: true }));
     const form = textarea.closest('form')!;

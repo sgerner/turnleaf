@@ -454,7 +454,6 @@ export const ja: PartialMessages = {
   'reader.annotations.note': 'メモ',
   'reader.annotations.saveHighlight': 'ハイライトを保存',
   'reader.annotations.passageOnPage': 'このページの箇所',
-  'reader.annotations.passagesOnPage': 'このページの箇所一覧',
   'reader.annotations.passageOption': '箇所 {index}: {preview}',
   'reader.annotations.savedTitle': '保存済みのハイライト',
   'reader.annotations.exportMarkdown': 'Markdown を書き出す',

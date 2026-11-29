@@ -452,7 +452,6 @@ export const es: PartialMessages = {
   'reader.annotations.note': 'Nota',
   'reader.annotations.saveHighlight': 'Guardar resaltado',
   'reader.annotations.passageOnPage': 'Pasaje en esta página',
-  'reader.annotations.passagesOnPage': 'Pasajes en esta página',
   'reader.annotations.passageOption': 'Pasaje {index}: {preview}',
   'reader.annotations.savedTitle': 'Resaltados guardados',
   'reader.annotations.exportMarkdown': 'Exportar Markdown',

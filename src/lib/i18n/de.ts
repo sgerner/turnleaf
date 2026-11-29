@@ -464,7 +464,6 @@ export const de: PartialMessages = {
   'reader.annotations.note': 'Notiz',
   'reader.annotations.saveHighlight': 'Markierung speichern',
   'reader.annotations.passageOnPage': 'Passage auf dieser Seite',
-  'reader.annotations.passagesOnPage': 'Passagen auf dieser Seite',
   'reader.annotations.passageOption': 'Passage {index}: {preview}',
   'reader.annotations.savedTitle': 'Gespeicherte Markierungen',
   'reader.annotations.exportMarkdown': 'Markdown exportieren',

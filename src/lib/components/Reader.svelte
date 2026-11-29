@@ -163,6 +163,7 @@
     startY: number;
   } | null = null;
   let visiblePassages = $state<ReaderSelection[]>([]);
+  let selectedPassageIndex = $state(0);
   let activeAnnotationId = $state<string | null>(null);
   let hasCustomAppearance = false;
   let toc = $state<TocItem[]>([]);
@@ -451,16 +452,20 @@
     if (restoreToolbarFocus) void tick().then(() => focusFirstElement(readerToolbar));
   }
 
-  function focusReaderTarget(panel: HTMLElement | null, target: string, id?: string): void {
-    void tick().then(() => {
-      if (!panel || hasTopLevelAlert()) return;
-      const controls = panel.querySelectorAll<HTMLElement>('[data-reader-focus]');
-      const element = [...controls].find(
-        (control) =>
-          control.dataset.readerFocus === target &&
-          (id === undefined || control.dataset.readerFocusId === id),
+  function focusReaderTarget(
+    panel: HTMLElement | null | (() => HTMLElement | null),
+    target: string,
+    id?: string,
+  ): void {
+    focusModal(typeof panel === 'function' ? panel : () => panel, (container) => {
+      const controls = container.querySelectorAll<HTMLElement>('[data-reader-focus]');
+      return (
+        [...controls].find(
+          (control) =>
+            control.dataset.readerFocus === target &&
+            (id === undefined || control.dataset.readerFocusId === id),
+        ) ?? null
       );
-      (element ?? panel).focus();
     });
   }
 
@@ -500,7 +505,7 @@
     figurePointers.clear();
   }
 
-  function clearToolbarPanels(): void {
+  function clearToolbarPanels(preserveAnnotationsInput = false): void {
     settingsVisible = false;
     tocVisible = false;
     focusedTocIndex = -1;
@@ -519,13 +524,16 @@
     editingBookmarkId = null;
     bookmarkLimitMessage = '';
     activeAnnotationId = null;
-    if (!hasSelectionDraft()) {
-      selectedText = null;
-      annotationDraft = '';
+    if (!preserveAnnotationsInput) {
+      if (!hasSelectionDraft()) {
+        selectedText = null;
+        annotationDraft = '';
+      }
+      annotationLimitMessage = '';
     }
     visiblePassages = [];
+    selectedPassageIndex = 0;
     annotationMessage = '';
-    annotationLimitMessage = '';
     exportFallback = '';
     exportMessage = '';
     searchController?.abort();
@@ -565,19 +573,21 @@
 
   function restoreOverlayFocus(
     opener: HTMLElement | null,
-    preferredFallback: HTMLElement | null = null,
+    preferredFallback: HTMLElement | null | (() => HTMLElement | null) = null,
   ): void {
+    const resolvePreferred = () =>
+      typeof preferredFallback === 'function' ? preferredFallback() : preferredFallback;
     if (hasTopLevelAlert()) {
       void tick().then(() => {
         const alertPanel = topLevelAlertPanel();
         if (alertPanel && document.activeElement && alertPanel.contains(document.activeElement)) {
           return;
         }
-        restoreFocus(null, readerFocusFallback(preferredFallback));
+        restoreFocus(null, readerFocusFallback(resolvePreferred()));
       });
       return;
     }
-    restoreModalFocus(opener, () => readerFocusFallback(preferredFallback));
+    restoreModalFocus(opener, () => readerFocusFallback(resolvePreferred()));
   }
 
   function errorFallbackTarget(): HTMLElement | null {
@@ -646,7 +656,8 @@
     settingsOpener = null;
     restoreOverlayFocus(
       opener,
-      readerToolbar?.querySelector<HTMLElement>('[aria-controls="reader-appearance"]') ?? null,
+      () =>
+        readerToolbar?.querySelector<HTMLElement>('[aria-controls="reader-appearance"]') ?? null,
     );
     resumeChromeHide();
   }
@@ -673,7 +684,7 @@
     tocOpener = null;
     restoreOverlayFocus(
       opener,
-      readerToolbar?.querySelector<HTMLElement>('[aria-controls="reader-contents"]') ?? null,
+      () => readerToolbar?.querySelector<HTMLElement>('[aria-controls="reader-contents"]') ?? null,
     );
     resumeChromeHide();
   }
@@ -696,13 +707,19 @@
     bookmarksOpener = null;
     restoreOverlayFocus(
       opener,
-      readerToolbar?.querySelector<HTMLElement>('[aria-controls="reader-bookmarks"]') ?? null,
+      () => readerToolbar?.querySelector<HTMLElement>('[aria-controls="reader-bookmarks"]') ?? null,
     );
     resumeChromeHide();
   }
 
   function refreshVisiblePassages(): void {
     visiblePassages = session?.getVisiblePassages() ?? [];
+    selectedPassageIndex = 0;
+  }
+
+  function clipPassageOptionLabel(text: string, index: number): string {
+    const preview = text.length > 88 ? `${text.slice(0, 87).trimEnd()}…` : text;
+    return t('reader.annotations.passageOption', { index: index + 1, preview });
   }
 
   function restoreViewportFrameFocus(): void {
@@ -714,13 +731,13 @@
     pauseChromeHide();
     clearInspectorModals();
     const opener = captureOverlayOpener();
-    clearToolbarPanels();
+    clearToolbarPanels(true);
     annotationsOpener = opener;
     refreshVisiblePassages();
     annotationMessage = '';
     annotationsVisible = true;
     if (focusAnnotationId) {
-      focusReaderTarget(annotationsPanel, 'annotation-editor', focusAnnotationId);
+      focusReaderTarget(() => annotationsPanel, 'annotation-editor', focusAnnotationId);
     } else {
       focusModal(() => annotationsPanel);
     }
@@ -738,17 +755,17 @@
     annotationMessage = '';
     annotationsVisible = true;
     if (matched) {
+      focusReaderTarget(
+        () => annotationsPanel,
+        editingAnnotationId === matched.id ? 'annotation-editor' : 'annotation-edit',
+        matched.id,
+      );
       void tick().then(() => {
         if (hasTopLevelAlert()) return;
         const cards =
           annotationsPanel?.querySelectorAll<HTMLElement>('[data-annotation-card]') ?? [];
         const card = [...cards].find((node) => node.dataset.annotationCard === matched.id);
         card?.scrollIntoView?.({ block: 'nearest' });
-        focusReaderTarget(
-          annotationsPanel,
-          editingAnnotationId === matched.id ? 'annotation-editor' : 'annotation-edit',
-          matched.id,
-        );
       });
     } else {
       focusModal(() => annotationsPanel);
@@ -763,6 +780,7 @@
       annotationDraft = '';
     }
     visiblePassages = [];
+    selectedPassageIndex = 0;
     annotationMessage = '';
     annotationLimitMessage = '';
     exportFallback = '';
@@ -771,17 +789,10 @@
     annotationsOpener = null;
     restoreOverlayFocus(
       opener,
-      readerToolbar?.querySelector<HTMLElement>('[aria-controls="reader-annotations"]') ?? null,
+      () =>
+        readerToolbar?.querySelector<HTMLElement>('[aria-controls="reader-annotations"]') ?? null,
     );
     resumeChromeHide();
-  }
-
-  function selectVisiblePassage(passage: ReaderSelection): void {
-    selectedText = passage;
-    annotationDraft = '';
-    annotationMessage = '';
-    annotationLimitMessage = '';
-    focusReaderTarget(annotationsPanel, 'new-annotation-note');
   }
 
   function openSearch(): void {
@@ -804,7 +815,7 @@
     searchOpener = null;
     restoreOverlayFocus(
       opener,
-      readerToolbar?.querySelector<HTMLElement>('[aria-controls="reader-search"]') ?? null,
+      () => readerToolbar?.querySelector<HTMLElement>('[aria-controls="reader-search"]') ?? null,
     );
     resumeChromeHide();
   }
@@ -1268,14 +1279,14 @@
   function startBookmarkEdit(bookmark: StoredReaderLocation): void {
     editingBookmarkId = bookmark.id;
     bookmarkDraft = bookmark.label;
-    focusReaderTarget(bookmarksPanel, 'bookmark-editor', bookmark.id);
+    focusReaderTarget(() => bookmarksPanel, 'bookmark-editor', bookmark.id);
   }
 
   function saveBookmarkName(bookmark: StoredReaderLocation): void {
     bookmarks = renameBookmark(bookmarks, bookmark.id, bookmarkDraft);
     editingBookmarkId = null;
     queuePreference(preferenceKeys.bookmarks, serializeLocations(bookmarks));
-    focusReaderTarget(bookmarksPanel, 'bookmark-rename', bookmark.id);
+    focusReaderTarget(() => bookmarksPanel, 'bookmark-rename', bookmark.id);
   }
 
   function deleteBookmark(bookmark: StoredReaderLocation): void {
@@ -1285,7 +1296,11 @@
     if (bookmarks.length < MAX_BOOKMARKS) bookmarkLimitMessage = '';
     queuePreference(preferenceKeys.bookmarks, serializeLocations(bookmarks));
     const next = bookmarks[Math.min(Math.max(index, 0), bookmarks.length - 1)];
-    focusReaderTarget(bookmarksPanel, next ? 'bookmark-location' : 'bookmark-current', next?.id);
+    focusReaderTarget(
+      () => bookmarksPanel,
+      next ? 'bookmark-location' : 'bookmark-current',
+      next?.id,
+    );
   }
 
   function saveAnnotation(
@@ -1311,6 +1326,7 @@
       annotationDrafts.set(saved.id, saved.note);
     }
     session?.updateHighlights(annotations);
+    const unmountedSelection = annotationsVisible && selectedText !== null;
     annotationDraft = '';
     selectedText = null;
     refreshVisiblePassages();
@@ -1318,6 +1334,13 @@
       ? t('reader.annotations.highlightAndNoteSaved')
       : t('reader.annotations.highlightSaved');
     queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
+    if (unmountedSelection) {
+      focusReaderTarget(
+        () => annotationsPanel,
+        editingAnnotationId === saved.id ? 'annotation-editor' : 'annotation-edit',
+        saved.id,
+      );
+    }
     return saved;
   }
 
@@ -1352,7 +1375,7 @@
     editingAnnotationId = null;
     annotationLimitMessage = '';
     queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
-    focusReaderTarget(annotationsPanel, 'annotation-edit', annotation.id);
+    focusReaderTarget(() => annotationsPanel, 'annotation-edit', annotation.id);
   }
 
   function startAnnotationEdit(annotation: StoredAnnotation): void {
@@ -1360,13 +1383,13 @@
     if (!annotationDrafts.has(annotation.id)) {
       annotationDrafts.set(annotation.id, annotation.note);
     }
-    focusReaderTarget(annotationsPanel, 'annotation-editor', annotation.id);
+    focusReaderTarget(() => annotationsPanel, 'annotation-editor', annotation.id);
   }
 
   function cancelAnnotationEdit(annotation: StoredAnnotation): void {
     annotationDrafts.delete(annotation.id);
     editingAnnotationId = null;
-    focusReaderTarget(annotationsPanel, 'annotation-edit', annotation.id);
+    focusReaderTarget(() => annotationsPanel, 'annotation-edit', annotation.id);
   }
 
   function deleteAnnotation(annotation: StoredAnnotation): void {
@@ -1378,7 +1401,11 @@
     session?.updateHighlights(annotations);
     queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
     const next = annotations[Math.min(Math.max(index, 0), annotations.length - 1)];
-    focusReaderTarget(annotationsPanel, next ? 'annotation-edit' : 'annotations-heading', next?.id);
+    focusReaderTarget(
+      () => annotationsPanel,
+      next ? 'annotation-edit' : 'annotations-heading',
+      next?.id,
+    );
   }
 
   async function copySelection(): Promise<void> {
@@ -1688,6 +1715,28 @@
     return true;
   }
 
+  function activeReaderModal(): { panel: HTMLElement | null; close: () => void } | null {
+    if (error) return { panel: errorPanel, close: handleErrorDialogClose };
+    if (pendingSyncLocation) {
+      return { panel: syncConfirmationPanel, close: () => closeSyncConfirmation() };
+    }
+    if (pendingExternalLink) {
+      return { panel: externalLinkPanel, close: closeExternalLinkDialog };
+    }
+    if (activeFootnote) {
+      return { panel: footnotePanel, close: closeFootnoteDialog };
+    }
+    if (activeFigure) {
+      return { panel: figurePanel, close: closeFigureDialog };
+    }
+    if (settingsVisible) return { panel: settingsPanel, close: closeSettings };
+    if (tocVisible) return { panel: tocPanel, close: closeToc };
+    if (bookmarksVisible) return { panel: bookmarksPanel, close: closeBookmarks };
+    if (annotationsVisible) return { panel: annotationsPanel, close: closeAnnotations };
+    if (searchVisible) return { panel: searchPanel, close: closeSearch };
+    return null;
+  }
+
   function handleKeyboardNavigation(event: KeyboardEvent): void {
     if (destroyed || event.defaultPrevented) return;
     if (
@@ -1708,6 +1757,19 @@
         return;
       }
       closeActiveOverlayModal(false);
+      return;
+    }
+    if (
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      event.key === 'Tab' &&
+      hasOpenReaderPanel()
+    ) {
+      const modal = activeReaderModal();
+      if (modal?.panel && !modal.panel.contains(document.activeElement)) {
+        trapModalKeydown(event, modal.panel, modal.close);
+      }
       return;
     }
     const action = resolveReaderKeyboardAction(event, {
@@ -1786,11 +1848,15 @@
   });
 </script>
 
-<main class="reader-shell" data-mode={appearance.mode} aria-describedby="reader-keyboard-help">
-  <h1 class="sr-only">{title}</h1>
+<main
+  class="reader-shell"
+  data-mode={appearance.mode}
+  aria-describedby={hasOpenReaderPanel() ? undefined : 'reader-keyboard-help'}
+>
+  <h1 class="sr-only" inert={hasOpenReaderPanel()}>{title}</h1>
   <div class="reader-viewport" bind:this={viewport} inert={hasOpenReaderPanel()}></div>
 
-  <p class="sr-only" role="status">{selectionMessage}</p>
+  <p class="sr-only" role="status" inert={hasOpenReaderPanel()}>{selectionMessage}</p>
   {#if selectedText && !hasOpenReaderPanel()}
     <div
       bind:this={selectedTextGroup}
@@ -1825,7 +1891,7 @@
     </div>
   {/if}
 
-  <p class="sr-only" aria-live="polite" aria-atomic="true">
+  <p class="sr-only" aria-live="polite" aria-atomic="true" inert={hasOpenReaderPanel()}>
     {#if location}
       {t('reader.liveLocation', {
         section: activeSectionLabel,
@@ -1836,7 +1902,7 @@
     {/if}
   </p>
 
-  <p id="reader-keyboard-help" class="sr-only">
+  <p id="reader-keyboard-help" class="sr-only" inert={hasOpenReaderPanel()}>
     {t('reader.keyboardHelp')}
   </p>
 
@@ -1881,6 +1947,7 @@
     <p
       class="absolute inset-x-4 bottom-[max(3rem,env(safe-area-inset-bottom))] z-30 mx-auto w-fit rounded-md preset-filled-surface-50-950 px-3 py-2 text-sm shadow"
       role="status"
+      inert={hasOpenReaderPanel()}
     >
       {readerSyncMessage}
     </p>
@@ -1890,6 +1957,7 @@
     <div
       class="reader-progress"
       role="progressbar"
+      inert={hasOpenReaderPanel()}
       aria-label={t('reader.bookProgressAriaLabel')}
       aria-valuemin="0"
       aria-valuemax="100"
@@ -2058,13 +2126,12 @@
       {/if}
 
       {#if hasOpenOverlayModal()}
-        <button
+        <div
           class="reader-panel-backdrop"
-          type="button"
-          tabindex="-1"
-          aria-label={t('reader.closePanelAriaLabel')}
+          role="presentation"
+          aria-hidden="true"
           onclick={() => closeActiveOverlayModal(false)}
-        ></button>
+        ></div>
       {/if}
 
       {#if pendingExternalLink}
@@ -2833,10 +2900,7 @@
               <p class="break-words text-sm italic">“{selectedText.text}”</p>
               <label class="label mt-3">
                 <span class="label-text">{t('reader.annotations.noteOptional')}</span>
-                <textarea
-                  class="textarea min-h-20"
-                  data-reader-focus="new-annotation-note"
-                  bind:value={annotationDraft}></textarea>
+                <textarea class="textarea min-h-20" bind:value={annotationDraft}></textarea>
               </label>
               <div class="mt-3 flex flex-wrap gap-2">
                 <button
@@ -2852,6 +2916,7 @@
                     selectedText = null;
                     annotationDraft = '';
                     annotationLimitMessage = '';
+                    focusReaderTarget(() => annotationsPanel, 'passage-select');
                   }}
                 >
                   {t('common.cancel')}
@@ -2859,27 +2924,51 @@
               </div>
             </form>
           {:else if visiblePassages.length > 0}
-            <section class="mt-4 min-w-0" aria-labelledby="reader-visible-passages-title">
-              <h3
-                id="reader-visible-passages-title"
-                class="text-sm font-semibold uppercase tracking-wide"
-              >
-                {t('reader.annotations.passagesOnPage')}
-              </h3>
-              <ul class="mt-2 grid max-h-40 min-w-0 list-none gap-1 overflow-auto p-0">
-                {#each visiblePassages as passage (passage.cfi)}
-                  <li class="min-w-0">
-                    <button
-                      class="btn btn-multiline min-w-0 w-full justify-start whitespace-normal text-left text-sm"
-                      type="button"
-                      onclick={() => selectVisiblePassage(passage)}
-                    >
-                      <span class="line-clamp-2 whitespace-normal break-words">{passage.text}</span>
-                    </button>
-                  </li>
-                {/each}
-              </ul>
-            </section>
+            {@const activePassage =
+              visiblePassages[selectedPassageIndex] ?? visiblePassages[0] ?? null}
+            <form
+              class="mt-4 rounded-lg preset-tonal-primary p-3"
+              onsubmit={(event) => {
+                event.preventDefault();
+                saveAnnotation(activePassage);
+              }}
+            >
+              <label class="label">
+                <span class="label-text">{t('reader.annotations.passageOnPage')}</span>
+                <select
+                  class="select"
+                  aria-label={t('reader.annotations.passageOnPage')}
+                  data-reader-focus="passage-select"
+                  value={String(selectedPassageIndex)}
+                  onchange={(event) => {
+                    selectedPassageIndex = Number(event.currentTarget.value);
+                    annotationMessage = '';
+                    annotationLimitMessage = '';
+                  }}
+                >
+                  {#each visiblePassages as passage, index (`${passage.cfi}-${index}`)}
+                    <option value={String(index)}>
+                      {clipPassageOptionLabel(passage.text, index)}
+                    </option>
+                  {/each}
+                </select>
+              </label>
+              {#if activePassage}
+                <p class="mt-2 line-clamp-4 break-words text-sm italic">“{activePassage.text}”</p>
+              {/if}
+              <label class="label mt-3">
+                <span class="label-text">{t('reader.annotations.noteOptional')}</span>
+                <textarea class="textarea min-h-20" bind:value={annotationDraft}></textarea>
+              </label>
+              <div class="mt-3 flex flex-wrap gap-2">
+                <button
+                  class="btn btn-multiline preset-filled-primary-700-300 flex-1"
+                  type="submit"
+                >
+                  {t('reader.annotations.saveHighlight')}
+                </button>
+              </div>
+            </form>
           {/if}
           <p class="mt-2 text-sm text-surface-700-300" role="status">{annotationMessage}</p>
 
@@ -3047,6 +3136,7 @@
     <div
       class="fixed inset-0 z-40 grid place-items-center bg-black/55 p-4"
       role="presentation"
+      inert={Boolean(error)}
       transition:fade={{ duration: 120 }}
       onclick={(event) => event.target === event.currentTarget && closeSyncConfirmation()}
     >

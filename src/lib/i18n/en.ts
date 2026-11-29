@@ -443,7 +443,6 @@ export const en = {
   'reader.annotations.note': 'Note',
   'reader.annotations.saveHighlight': 'Save highlight',
   'reader.annotations.passageOnPage': 'Passage on this page',
-  'reader.annotations.passagesOnPage': 'Passages on this page',
   'reader.annotations.passageOption': 'Passage {index}: {preview}',
   'reader.annotations.savedTitle': 'Saved highlights',
   'reader.annotations.exportMarkdown': 'Export Markdown',

@@ -404,7 +404,6 @@ export const zhHans: PartialMessages = {
   'reader.annotations.note': '笔记',
   'reader.annotations.saveHighlight': '保存高亮',
   'reader.annotations.passageOnPage': '当前页段落',
-  'reader.annotations.passagesOnPage': '当前页段落',
   'reader.annotations.passageOption': '段落 {index}：{preview}',
   'reader.annotations.savedTitle': '已保存的高亮',
   'reader.annotations.exportMarkdown': '导出 Markdown',

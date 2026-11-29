@@ -434,7 +434,6 @@ export const hi: PartialMessages = {
   'reader.annotations.note': 'नोट',
   'reader.annotations.saveHighlight': 'हाइलाइट सहेजें',
   'reader.annotations.passageOnPage': 'इस पृष्ठ का अंश',
-  'reader.annotations.passagesOnPage': 'इस पृष्ठ के अंश',
   'reader.annotations.passageOption': 'अंश {index}: {preview}',
   'reader.annotations.savedTitle': 'सहेजे गए हाइलाइट',
   'reader.annotations.exportMarkdown': 'Markdown निर्यात करें',
