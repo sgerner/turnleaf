@@ -1254,7 +1254,7 @@ it('throws from registerEpubSpineSanitizer when the epub.js pre-serialization co
           hooks: {
             content: {
               register: () => {},
-              trigger: 'invalid' as unknown as () => Promise<unknown>,
+              list: () => [],
             },
           },
         },
@@ -1269,9 +1269,61 @@ it('throws from registerEpubSpineSanitizer when the epub.js pre-serialization co
         spine: {
           hooks: {
             content: {
+              register: () => {},
+              trigger: 'invalid' as unknown as () => Promise<unknown>,
+              list: () => [],
+            },
+          },
+        },
+      },
+      new Map(),
+      { onError: recordError },
+    ),
+  ).toThrow(/trigger hook is invalid/i);
+  expect(() =>
+    registerEpubSpineSanitizer(
+      {
+        spine: {
+          hooks: {
+            content: {
+              register: () => {},
+              trigger: async () => [],
+            },
+          },
+        },
+      },
+      new Map(),
+      { onError: recordError },
+    ),
+  ).toThrow(/hook list is unavailable/i);
+  expect(() =>
+    registerEpubSpineSanitizer(
+      {
+        spine: {
+          hooks: {
+            content: {
+              register: () => {},
+              trigger: async () => [],
+              list: () => null,
+            },
+          },
+        },
+      },
+      new Map(),
+      { onError: recordError },
+    ),
+  ).toThrow(/hook list is invalid/i);
+  expect(() =>
+    registerEpubSpineSanitizer(
+      {
+        spine: {
+          hooks: {
+            content: {
               register: () => {
                 throw new Error('direct register failure');
               },
+              trigger: async () => [],
+              list: () => [],
             },
           },
         },
@@ -1287,6 +1339,7 @@ it('throws from registerEpubSpineSanitizer when the epub.js pre-serialization co
           hooks: {
             content: {
               register: () => {},
+              trigger: async () => [],
               list: () => [],
             },
           },
@@ -1296,7 +1349,7 @@ it('throws from registerEpubSpineSanitizer when the epub.js pre-serialization co
       { onError: recordError },
     ),
   ).toThrow(/failed to register/i);
-  expect(reportedErrors).toHaveLength(7);
+  expect(reportedErrors).toHaveLength(10);
 });
 
 it('aborts EPUB open before chapter serialization when the pre-serialization spine content hook is missing or throws', async () => {
@@ -1437,6 +1490,35 @@ it('aborts EPUB open before chapter serialization when the pre-serialization spi
     expect(assignedSrcdocs).toEqual([]);
     expect(outboundRequests).toEqual([]);
     clearedHookSession.destroy();
+
+    // Case 3b: Spine content hook trigger or list removed after construction before open() renders any chapter.
+    const missingTriggerSession = new ReaderSession(archive);
+    (
+      missingTriggerSession as unknown as {
+        book: { spine: { hooks: { content: { trigger?: unknown } } } };
+      }
+    ).book.spine.hooks.content.trigger = undefined;
+    await expect(
+      missingTriggerSession.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn()),
+    ).rejects.toThrow(/spine content sanitizer hook is unavailable/i);
+    expect(serializeSpy).not.toHaveBeenCalled();
+    expect(assignedSrcdocs).toEqual([]);
+    expect(outboundRequests).toEqual([]);
+    missingTriggerSession.destroy();
+
+    const missingListSession = new ReaderSession(archive);
+    (
+      missingListSession as unknown as {
+        book: { spine: { hooks: { content: { list?: unknown } } } };
+      }
+    ).book.spine.hooks.content.list = undefined;
+    await expect(
+      missingListSession.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn()),
+    ).rejects.toThrow(/spine content sanitizer hook is unavailable/i);
+    expect(serializeSpy).not.toHaveBeenCalled();
+    expect(assignedSrcdocs).toEqual([]);
+    expect(outboundRequests).toEqual([]);
+    missingListSession.destroy();
 
     // Case 4: Spine content hook throws synchronously during chapter load (not swallowed by epub.js Hook.trigger).
     const syncThrowSession = new ReaderSession(archive);

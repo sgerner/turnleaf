@@ -1725,8 +1725,11 @@ export function registerEpubSpineSanitizer(
   ) {
     throw toRegistrationError(null, 'EPUB spine content sanitizer hook is unavailable.');
   }
-  if (contentHook.trigger !== undefined && typeof contentHook.trigger !== 'function') {
+  if (typeof contentHook.trigger !== 'function') {
     throw toRegistrationError(null, 'EPUB spine content trigger hook is invalid.');
+  }
+  if (typeof contentHook.list !== 'function') {
+    throw toRegistrationError(null, 'EPUB spine content hook list is unavailable.');
   }
 
   const sanitizedDocuments = options?.sanitizedDocuments ?? new WeakSet<Document>();
@@ -1770,26 +1773,23 @@ export function registerEpubSpineSanitizer(
   const originalRegister = contentHook.register;
 
   try {
-    if (typeof contentHook.list === 'function') {
-      const existingHooks = contentHook.list();
-      if (Array.isArray(existingHooks)) {
-        for (let index = 0; index < existingHooks.length; index += 1) {
-          const entry = existingHooks[index];
-          if (typeof entry === 'function') {
-            existingHooks[index] = toAsyncSafeSpineHookFn(entry as AnySpineHookFn);
-          }
-        }
+    const existingHooks = contentHook.list();
+    if (!Array.isArray(existingHooks)) {
+      throw new Error('EPUB spine content hook list is invalid.');
+    }
+    for (let index = 0; index < existingHooks.length; index += 1) {
+      const entry = existingHooks[index];
+      if (typeof entry === 'function') {
+        existingHooks[index] = toAsyncSafeSpineHookFn(entry as AnySpineHookFn);
       }
     }
     originalRegister.call(
       contentHook,
       wrappedSanitize as (document: Document, section: SpineSection) => Promise<void>,
     );
-    if (typeof contentHook.list === 'function') {
-      const registered = contentHook.list();
-      if (!Array.isArray(registered) || !registered.includes(wrappedSanitize)) {
-        throw new Error('EPUB spine content sanitizer hook failed to register.');
-      }
+    const registered = contentHook.list();
+    if (!Array.isArray(registered) || !registered.includes(wrappedSanitize)) {
+      throw new Error('EPUB spine content sanitizer hook failed to register.');
     }
   } catch (error) {
     throw toRegistrationError(error, 'EPUB spine content sanitizer hook registration failed.');
@@ -1820,34 +1820,33 @@ export function registerEpubSpineSanitizer(
     };
   }
 
-  if (typeof contentHook.trigger === 'function') {
-    const originalTrigger = contentHook.trigger;
-    contentHook.trigger = async function (this: unknown, ...args: unknown[]): Promise<unknown> {
-      try {
-        if (typeof contentHook.list === 'function') {
-          const registered = contentHook.list();
-          if (!Array.isArray(registered) || !registered.includes(wrappedSanitize)) {
-            throw new Error('EPUB spine content sanitizer hook was removed before render.');
-          }
-        }
-        const result = await originalTrigger.apply(this, args);
-        const doc = args[0];
-        if (
-          doc &&
-          typeof doc === 'object' &&
-          !options?.isAborted?.() &&
-          !sanitizedDocuments.has(doc as Document)
-        ) {
-          throw new Error('EPUB spine content sanitizer did not complete before serialization.');
-        }
-        return result;
-      } catch (error) {
-        const normalized = normalizeError(error, 'EPUB spine content sanitizer failed.');
-        options?.onError?.(normalized);
-        throw normalized;
+  const originalTrigger = contentHook.trigger;
+  contentHook.trigger = async function (this: unknown, ...args: unknown[]): Promise<unknown> {
+    try {
+      if (typeof contentHook.list !== 'function') {
+        throw new Error('EPUB spine content hook list is unavailable.');
       }
-    };
-  }
+      const registered = contentHook.list();
+      if (!Array.isArray(registered) || !registered.includes(wrappedSanitize)) {
+        throw new Error('EPUB spine content sanitizer hook was removed before render.');
+      }
+      const result = await originalTrigger.apply(this, args);
+      const doc = args[0];
+      if (
+        doc &&
+        typeof doc === 'object' &&
+        !options?.isAborted?.() &&
+        !sanitizedDocuments.has(doc as Document)
+      ) {
+        throw new Error('EPUB spine content sanitizer did not complete before serialization.');
+      }
+      return result;
+    } catch (error) {
+      const normalized = normalizeError(error, 'EPUB spine content sanitizer failed.');
+      options?.onError?.(normalized);
+      throw normalized;
+    }
+  };
 
   return { contentHook, hookTask: wrappedSanitize };
 }
@@ -2066,7 +2065,18 @@ export class ReaderSession {
     if (contentHook && typeof contentHook === 'object') {
       const existingTask = this.patchedSpineHooks.get(contentHook);
       if (existingTask) {
-        if (typeof contentHook.list === 'function') {
+        if (
+          typeof contentHook.register !== 'function' ||
+          typeof contentHook.trigger !== 'function' ||
+          typeof contentHook.list !== 'function'
+        ) {
+          this.recordSpineSanitizerFailure(
+            new Error('EPUB spine content sanitizer hook is unavailable.'),
+            true,
+          );
+          return null;
+        }
+        try {
           const registered = contentHook.list();
           if (!Array.isArray(registered) || !registered.includes(existingTask)) {
             this.recordSpineSanitizerFailure(
@@ -2075,6 +2085,9 @@ export class ReaderSession {
             );
             return null;
           }
+        } catch (error) {
+          this.recordSpineSanitizerFailure(error, true);
+          return null;
         }
         return { contentHook, hookTask: existingTask };
       }
@@ -2120,7 +2133,8 @@ export class ReaderSession {
           !sectionHook ||
           typeof sectionHook !== 'object' ||
           typeof sectionHook.register !== 'function' ||
-          typeof sectionHook.trigger !== 'function'
+          typeof sectionHook.trigger !== 'function' ||
+          typeof sectionHook.list !== 'function'
         ) {
           throw this.recordSpineSanitizerFailure(
             new Error('EPUB section content sanitizer hook is unavailable.'),
@@ -2180,26 +2194,27 @@ export class ReaderSession {
       !contentHook ||
       typeof contentHook !== 'object' ||
       contentHook !== this.installedSpineContentHook ||
+      !this.installedSpineHookTask ||
       typeof contentHook.register !== 'function' ||
-      (contentHook.trigger !== undefined && typeof contentHook.trigger !== 'function')
+      typeof contentHook.trigger !== 'function' ||
+      typeof contentHook.list !== 'function'
     ) {
       throw this.recordSpineSanitizerFailure(
         new Error('EPUB spine content sanitizer hook is unavailable.'),
         false,
       );
     }
-    if (typeof contentHook.list === 'function') {
-      const registered = contentHook.list();
-      if (
-        !Array.isArray(registered) ||
-        !this.installedSpineHookTask ||
-        !registered.includes(this.installedSpineHookTask)
-      ) {
-        throw this.recordSpineSanitizerFailure(
-          new Error('EPUB spine content sanitizer hook was removed before render.'),
-          false,
-        );
-      }
+    let registered: unknown;
+    try {
+      registered = contentHook.list();
+    } catch (error) {
+      throw this.recordSpineSanitizerFailure(error, false);
+    }
+    if (!Array.isArray(registered) || !registered.includes(this.installedSpineHookTask)) {
+      throw this.recordSpineSanitizerFailure(
+        new Error('EPUB spine content sanitizer hook was removed before render.'),
+        false,
+      );
     }
     this.guardSpineSections(book);
   }
