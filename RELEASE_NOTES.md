@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- perf: cache reader link bounds, scope passages, and free views
 - chore(release): v0.4.0
 
 ## 0.4.0

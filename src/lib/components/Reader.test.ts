@@ -1,17 +1,39 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { flushSync, mount, unmount } from 'svelte';
+import { flushSync, mount, tick, unmount } from 'svelte';
 import type * as SessionModule from '../reader/session';
+import type {
+  ReaderLinkReturnTarget,
+  ReaderLocation,
+  ReaderLocationOrigin,
+  ReaderSelection,
+} from '../reader/session';
 
-const { getPreferencesMock, setPreferencesMock, openSessionMock, destroySessionMock } = vi.hoisted(
-  () => ({
-    getPreferencesMock: vi.fn(),
-    setPreferencesMock: vi.fn(),
-    openSessionMock: vi.fn(),
-    destroySessionMock: vi.fn(),
-  }),
-);
+const {
+  getPreferencesMock,
+  setPreferencesMock,
+  openSessionMock,
+  destroySessionMock,
+  getVisiblePassagesMock,
+  sessionCallbacks,
+} = vi.hoisted(() => ({
+  getPreferencesMock: vi.fn(),
+  setPreferencesMock: vi.fn(),
+  openSessionMock: vi.fn(),
+  destroySessionMock: vi.fn(),
+  getVisiblePassagesMock: vi.fn((): ReaderSelection[] => []),
+  sessionCallbacks: {
+    onLocation: null as
+      | ((
+          location: ReaderLocation,
+          origin: ReaderLocationOrigin,
+          returnTarget?: ReaderLinkReturnTarget,
+        ) => void)
+      | null,
+    onSelection: null as ((selection: ReaderSelection | null) => void) | null,
+  },
+}));
 
 vi.mock('../database/database', () => ({
   getPreferences: getPreferencesMock,
@@ -23,9 +45,35 @@ vi.mock('../reader/session', async (importOriginal) => {
   return {
     ...actual,
     ReaderSession: class MockReaderSession {
-      open = openSessionMock;
+      open = vi.fn(
+        async (
+          target: HTMLElement,
+          cfi: string | null,
+          serverXPath: string | null,
+          serverPercentage: number | null,
+          appearance: unknown,
+          onLocation: NonNullable<typeof sessionCallbacks.onLocation>,
+          onTap: (zone: 'previous' | 'center' | 'next') => void,
+          onSelection?: (selection: ReaderSelection | null) => void,
+          onKeyboardNavigation?: (event: KeyboardEvent) => void,
+        ) => {
+          sessionCallbacks.onLocation = onLocation;
+          sessionCallbacks.onSelection = onSelection ?? null;
+          return openSessionMock(
+            target,
+            cfi,
+            serverXPath,
+            serverPercentage,
+            appearance,
+            onLocation,
+            onTap,
+            onSelection,
+            onKeyboardNavigation,
+          );
+        },
+      );
       tableOfContents = () => [];
-      getVisiblePassages = () => [];
+      getVisiblePassages = getVisiblePassagesMock;
       clearTextSelection = vi.fn();
       updateHighlights = vi.fn();
       destroy = destroySessionMock;
@@ -67,6 +115,9 @@ describe('Reader mount lifecycle', () => {
     getPreferencesMock.mockResolvedValue(new Map());
     setPreferencesMock.mockResolvedValue(undefined);
     openSessionMock.mockResolvedValue(undefined);
+    getVisiblePassagesMock.mockReset().mockReturnValue([]);
+    sessionCallbacks.onLocation = null;
+    sessionCallbacks.onSelection = null;
     target = document.createElement('div');
     document.body.append(target);
   });
@@ -163,5 +214,124 @@ describe('Reader mount lifecycle', () => {
     await unmount(mounted);
     mounted = null;
     expect(destroySessionMock).toHaveBeenCalledOnce();
+  });
+
+  it('skips getVisiblePassages while selectedText hides the passage picker and refreshes on cancel or save', async () => {
+    getVisiblePassagesMock.mockReturnValue([
+      { cfi: 'epubcfi(/6/2!/4/2/1:0)', text: 'Current page passage' },
+    ]);
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:notes-book',
+        bookId: 'book-4',
+        title: 'Notes Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(openSessionMock).toHaveBeenCalledOnce();
+    });
+
+    sessionCallbacks.onLocation?.(
+      {
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        xpath: '//body/DocFragment[1]/body/p[1]',
+        href: 'chapter-1.xhtml',
+        percentage: 0.1,
+        spineIndex: 0,
+        pageIndex: 0,
+        pageCount: 5,
+      },
+      'restore',
+    );
+    sessionCallbacks.onSelection?.({
+      cfi: 'epubcfi(/6/2!/4/4/1:0,/1:0,/1:16)',
+      text: 'Selected passage',
+    });
+    await tick();
+    flushSync();
+
+    target.querySelector<HTMLButtonElement>('.reader-top-reveal')?.click();
+    await tick();
+    flushSync();
+
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')?.click();
+    await tick();
+    flushSync();
+
+    const annotationsDialog = target.querySelector<HTMLElement>('#reader-annotations');
+    expect(annotationsDialog).not.toBeNull();
+    expect(annotationsDialog?.textContent).toContain('Selected passage');
+    expect(annotationsDialog?.querySelector('select')).toBeNull();
+    expect(getVisiblePassagesMock).not.toHaveBeenCalled();
+
+    // Relocating while a selection draft keeps selectedText active also skips getVisiblePassages.
+    const noteTextarea = annotationsDialog?.querySelector<HTMLTextAreaElement>('textarea');
+    expect(noteTextarea).not.toBeNull();
+    noteTextarea!.value = 'Draft note';
+    noteTextarea!.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    sessionCallbacks.onLocation?.(
+      {
+        cfi: 'epubcfi(/6/2!/4/6/1:0)',
+        xpath: '//body/DocFragment[1]/body/p[3]',
+        href: 'chapter-1.xhtml',
+        percentage: 0.3,
+        spineIndex: 0,
+        pageIndex: 1,
+        pageCount: 5,
+      },
+      'navigation',
+    );
+    await tick();
+    flushSync();
+    expect(getVisiblePassagesMock).not.toHaveBeenCalled();
+
+    // Canceling selectedText while Notes remains open refreshes visiblePassages and reveals the passage select.
+    const cancelButton = [...(annotationsDialog?.querySelectorAll('button') ?? [])].find(
+      (button) => button.textContent?.trim() === 'Cancel',
+    );
+    expect(cancelButton).not.toBeUndefined();
+    cancelButton!.click();
+    await tick();
+    flushSync();
+
+    expect(getVisiblePassagesMock).toHaveBeenCalledTimes(1);
+    expect(annotationsDialog?.querySelector('select')?.textContent).toContain(
+      'Current page passage',
+    );
+
+    // Selecting again, reopening Notes, and saving selectedText while Notes stays open also refreshes passages.
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')?.click();
+    await vi.waitFor(() => {
+      expect(target.querySelector('#reader-annotations')).toBeNull();
+    });
+
+    sessionCallbacks.onSelection?.({
+      cfi: 'epubcfi(/6/2!/4/8/1:0,/1:0,/1:14)',
+      text: 'Second excerpt',
+    });
+    await tick();
+    flushSync();
+
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')?.click();
+    await tick();
+    flushSync();
+    expect(getVisiblePassagesMock).toHaveBeenCalledTimes(1);
+
+    const reopenedDialog = target.querySelector<HTMLElement>('#reader-annotations');
+    expect(reopenedDialog?.textContent).toContain('Second excerpt');
+    reopenedDialog?.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
+    await tick();
+    flushSync();
+
+    expect(getVisiblePassagesMock).toHaveBeenCalledTimes(2);
+    expect(reopenedDialog?.querySelector('select')?.textContent).toContain('Current page passage');
   });
 });

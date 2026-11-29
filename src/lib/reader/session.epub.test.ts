@@ -388,6 +388,216 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
+  it('scopes getVisiblePassages to resolveLocationRange blocks without measuring earlier or later blocks', async () => {
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    const frame = document.createElement('iframe');
+    container.append(frame);
+    viewport.append(container);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1200, 400));
+
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+    const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+    const relocated = getRenditionListener('relocated');
+
+    const doc = document.implementation.createHTMLDocument('chapter');
+    const beforeBlock = doc.createElement('p');
+    beforeBlock.textContent = 'Earlier page paragraph';
+    const beforeRects = vi
+      .spyOn(beforeBlock, 'getClientRects')
+      .mockReturnValue([new DOMRect(-280, 20, 240, 40)] as unknown as DOMRectList);
+
+    const quote = doc.createElement('blockquote');
+    const quoteParagraph = doc.createElement('p');
+    quoteParagraph.textContent = 'Page two opening quote';
+    const quoteRects = vi
+      .spyOn(quoteParagraph, 'getClientRects')
+      .mockReturnValue([new DOMRect(24, 20, 240, 40)] as unknown as DOMRectList);
+    quote.append(quoteParagraph);
+
+    const secondVisible = doc.createElement('p');
+    secondVisible.textContent = 'Page two closing paragraph';
+    const secondRects = vi
+      .spyOn(secondVisible, 'getClientRects')
+      .mockReturnValue([new DOMRect(24, 90, 240, 40)] as unknown as DOMRectList);
+
+    const afterBlockOne = doc.createElement('p');
+    afterBlockOne.textContent = 'Page three paragraph';
+    const afterOneRects = vi
+      .spyOn(afterBlockOne, 'getClientRects')
+      .mockReturnValue([new DOMRect(340, 20, 240, 40)] as unknown as DOMRectList);
+
+    const afterBlockTwo = doc.createElement('p');
+    afterBlockTwo.textContent = 'Page four paragraph';
+    const afterTwoRects = vi
+      .spyOn(afterBlockTwo, 'getClientRects')
+      .mockReturnValue([new DOMRect(640, 20, 240, 40)] as unknown as DOMRectList);
+
+    doc.body.append(beforeBlock, quote, secondVisible, afterBlockOne, afterBlockTwo);
+
+    const rangeSpy = vi.fn((cfi: string) => {
+      const range = doc.createRange();
+      if (cfi.includes('start')) {
+        range.setStart(quoteParagraph.firstChild!, 0);
+        range.collapse(true);
+      } else {
+        range.setStart(secondVisible.firstChild!, secondVisible.textContent!.length);
+        range.collapse(true);
+      }
+      return range;
+    });
+
+    await prepareContents({
+      window: { frameElement: frame },
+      document: doc,
+      sectionIndex: 0,
+      range: rangeSpy,
+      cfiFromRange: (range: Range) => `cfi:${range.toString().trim()}`,
+    });
+
+    relocated({
+      start: {
+        href: 'first.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/2/start)',
+        displayed: { page: 2, total: 4 },
+      },
+      end: {
+        href: 'first.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/2/end)',
+        displayed: { page: 2, total: 4 },
+      },
+    });
+    rangeSpy.mockClear();
+
+    expect(session.getVisiblePassages()).toEqual([
+      { cfi: 'cfi:Page two opening quote', text: 'Page two opening quote' },
+      { cfi: 'cfi:Page two closing paragraph', text: 'Page two closing paragraph' },
+    ]);
+    expect(beforeRects).not.toHaveBeenCalled();
+    expect(quoteRects).toHaveBeenCalledOnce();
+    expect(secondRects).toHaveBeenCalledOnce();
+    expect(afterOneRects).not.toHaveBeenCalled();
+    expect(afterTwoRects).not.toHaveBeenCalled();
+    expect(rangeSpy).toHaveBeenCalledTimes(2);
+
+    session.destroy();
+  });
+
+  it('clears trackedContents on contents.destroy and sweeps omitted or detached views', async () => {
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    const firstFrame = document.createElement('iframe');
+    const detachedFrame = document.createElement('iframe');
+    container.append(firstFrame, detachedFrame);
+    viewport.append(container);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+    vi.spyOn(firstFrame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 900, 400));
+    vi.spyOn(detachedFrame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 900, 400));
+
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+    const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+    const rendered = mockRendition.on.mock.calls.find(([name]) => name === 'rendered')?.[1];
+    const relocated = getRenditionListener('relocated');
+
+    const firstDoc = document.implementation.createHTMLDocument('first');
+    const offscreenLink = firstDoc.createElement('a');
+    offscreenLink.setAttribute('href', '#note');
+    offscreenLink.textContent = 'Offscreen note';
+    vi.spyOn(offscreenLink, 'getClientRects').mockReturnValue([
+      new DOMRect(640, 20, 80, 18),
+    ] as unknown as DOMRectList);
+    firstDoc.body.append(offscreenLink);
+
+    const firstRemoveRanges = vi.fn();
+    const originalDestroy = vi.fn();
+    const offSpy = vi.fn();
+    const firstContents = {
+      window: {
+        frameElement: firstFrame,
+        getSelection: () => ({ removeAllRanges: firstRemoveRanges }),
+      },
+      document: firstDoc,
+      sectionIndex: 0,
+      destroy: originalDestroy,
+      on: vi.fn(),
+      off: offSpy,
+    };
+    await prepareContents(firstContents);
+    expect(offscreenLink.getAttribute('tabindex')).toBe('-1');
+    expect(firstContents.destroy).not.toBe(originalDestroy);
+
+    // Calling contents.destroy() (as IframeView.destroy does in DefaultViewManager.clear) cleans up immediately.
+    firstContents.destroy();
+    expect(originalDestroy).toHaveBeenCalledOnce();
+    expect(firstContents.destroy).toBe(originalDestroy);
+    expect(offscreenLink.getAttribute('tabindex')).toBeNull();
+    expect(offscreenLink.hasAttribute('data-turnleaf-tabindex')).toBe(false);
+    expect(offSpy).toHaveBeenCalledWith('expand', expect.any(Function));
+    expect(offSpy).toHaveBeenCalledWith('resize', expect.any(Function));
+
+    session.clearTextSelection();
+    expect(firstRemoveRanges).not.toHaveBeenCalled();
+
+    // Sweeping rendered/relocated cleans up detached iframes while keeping unconnected mocks when getContents() is [].
+    const detachedDoc = document.implementation.createHTMLDocument('detached');
+    const detachedRemoveRanges = vi.fn();
+    const detachedContents = {
+      window: {
+        frameElement: detachedFrame,
+        getSelection: () => ({ removeAllRanges: detachedRemoveRanges }),
+      },
+      document: detachedDoc,
+      sectionIndex: 0,
+    };
+    const unconnectedRemoveRanges = vi.fn();
+    const unconnectedContents = {
+      window: {
+        frameElement: document.createElement('iframe'),
+        getSelection: () => ({ removeAllRanges: unconnectedRemoveRanges }),
+      },
+      document: document.implementation.createHTMLDocument('unconnected'),
+      sectionIndex: 0,
+    };
+    await prepareContents(detachedContents);
+    await prepareContents(unconnectedContents);
+
+    detachedFrame.remove();
+    rendered?.();
+    session.clearTextSelection();
+    expect(detachedRemoveRanges).not.toHaveBeenCalled();
+    expect(unconnectedRemoveRanges).toHaveBeenCalledOnce();
+
+    // When rendition.getContents() reports active views, omitted views are swept on relocated.
+    const activeDoc = document.implementation.createHTMLDocument('active');
+    const activeContents = {
+      window: {
+        frameElement: document.createElement('iframe'),
+        getSelection: () => ({ removeAllRanges: vi.fn() }),
+      },
+      document: activeDoc,
+      sectionIndex: 0,
+    } as unknown as Contents;
+    await prepareContents(activeContents);
+    mockRendition.getContents.mockReturnValue([activeContents]);
+    relocated(location('page-1-cfi'));
+
+    mockRendition.getContents.mockReturnValue([]);
+    unconnectedRemoveRanges.mockClear();
+    session.clearTextSelection();
+    expect(unconnectedRemoveRanges).not.toHaveBeenCalled();
+
+    session.destroy();
+  });
+
   it('clears the active EPUB text selection', async () => {
     const session = new ReaderSession('book.epub');
     const paragraph = document.createElement('p');
@@ -765,6 +975,169 @@ describe('ReaderSession', () => {
     expect(firstPageLink.hasAttribute('data-turnleaf-tabindex')).toBe(false);
     expect(wrappingLink.getAttribute('tabindex')).toBe('0');
     expect(wrappingLink.hasAttribute('data-turnleaf-tabindex')).toBe(false);
+  });
+
+  it('caches link bounds before mutating tabindex, diffs intra-chapter turns, and invalidates on resize or expand', async () => {
+    mockBook.spine.sections = [{ href: 'chapter.xhtml', index: 0 }];
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    const frame = document.createElement('iframe');
+    container.append(frame);
+    viewport.append(container);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+    const frameRect = vi
+      .spyOn(frame, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(0, 0, 1200, 400));
+
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+    const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+    const relocated = getRenditionListener('relocated');
+
+    const doc = document.implementation.createHTMLDocument('chapter');
+    const firstPageLink = doc.createElement('a');
+    firstPageLink.setAttribute('href', '#p1');
+    firstPageLink.textContent = 'Page 1 link';
+
+    const wrappingLink = doc.createElement('a');
+    wrappingLink.setAttribute('href', '#wrap');
+    wrappingLink.setAttribute('tabindex', '0');
+    wrappingLink.textContent = 'Wrapping link';
+
+    const thirdPageLink = doc.createElement('a');
+    thirdPageLink.setAttribute('href', '#p3');
+    thirdPageLink.textContent = 'Page 3 link';
+
+    const fourthPageLink = doc.createElement('a');
+    fourthPageLink.setAttribute('href', '#p4');
+    fourthPageLink.textContent = 'Page 4 link';
+
+    const authorNegativeTabLink = doc.createElement('a');
+    authorNegativeTabLink.setAttribute('href', '#neg');
+    authorNegativeTabLink.setAttribute('tabindex', '-1');
+    authorNegativeTabLink.textContent = 'Already negative tabindex';
+
+    const firstRects = vi
+      .spyOn(firstPageLink, 'getClientRects')
+      .mockReturnValue([new DOMRect(40, 30, 80, 18)] as unknown as DOMRectList);
+    const wrapRects = vi
+      .spyOn(wrappingLink, 'getClientRects')
+      .mockReturnValue([
+        new DOMRect(240, 360, 56, 18),
+        new DOMRect(312, 20, 64, 18),
+      ] as unknown as DOMRectList);
+    const thirdRects = vi
+      .spyOn(thirdPageLink, 'getClientRects')
+      .mockReturnValue([new DOMRect(640, 50, 90, 18)] as unknown as DOMRectList);
+
+    let thirdMutatedDuringBoundsRead = false;
+    const fourthRects = vi.spyOn(fourthPageLink, 'getClientRects').mockImplementation(() => {
+      thirdMutatedDuringBoundsRead = thirdPageLink.hasAttribute('tabindex');
+      return [new DOMRect(960, 50, 90, 18)] as unknown as DOMRectList;
+    });
+    const authorNegativeRects = vi
+      .spyOn(authorNegativeTabLink, 'getClientRects')
+      .mockReturnValue([new DOMRect(980, 90, 90, 18)] as unknown as DOMRectList);
+
+    doc.body.append(
+      firstPageLink,
+      wrappingLink,
+      thirdPageLink,
+      fourthPageLink,
+      authorNegativeTabLink,
+    );
+
+    const contentListeners = new Map<string, Array<() => void>>();
+    const firstSetAttr = vi.spyOn(firstPageLink, 'setAttribute');
+    const wrapSetAttr = vi.spyOn(wrappingLink, 'setAttribute');
+    const thirdSetAttr = vi.spyOn(thirdPageLink, 'setAttribute');
+    const fourthSetAttr = vi.spyOn(fourthPageLink, 'setAttribute');
+    const authorNegativeSetAttr = vi.spyOn(authorNegativeTabLink, 'setAttribute');
+
+    await prepareContents({
+      window: { frameElement: frame },
+      document: doc,
+      sectionIndex: 0,
+      on: (type: string, listener: () => void) => {
+        const list = contentListeners.get(type) ?? [];
+        list.push(listener);
+        contentListeners.set(type, list);
+      },
+      off: vi.fn(),
+      cfiFromRange: () => 'cfi',
+    });
+
+    // All bounds were read before any offscreen tabindex mutation ran.
+    expect(thirdMutatedDuringBoundsRead).toBe(false);
+    expect(firstRects).toHaveBeenCalledOnce();
+    expect(wrapRects).toHaveBeenCalledOnce();
+    expect(thirdRects).toHaveBeenCalledOnce();
+    expect(fourthRects).toHaveBeenCalledOnce();
+    expect(authorNegativeRects).toHaveBeenCalledOnce();
+    // Link with existing tabindex="-1" only saves data-turnleaf-tabindex="-1" without writing tabindex="-1" again.
+    expect(authorNegativeSetAttr.mock.calls.filter(([name]) => name === 'tabindex')).toHaveLength(
+      0,
+    );
+
+    firstSetAttr.mockClear();
+    wrapSetAttr.mockClear();
+    thirdSetAttr.mockClear();
+    fourthSetAttr.mockClear();
+    authorNegativeSetAttr.mockClear();
+
+    // Duplicate sync at the same layout and scroll offset exits early with zero reads or writes.
+    session.syncVisibleColumnLinks();
+    expect(firstRects).toHaveBeenCalledOnce();
+    expect(firstSetAttr).not.toHaveBeenCalled();
+    expect(thirdSetAttr).not.toHaveBeenCalled();
+    expect(fourthSetAttr).not.toHaveBeenCalled();
+
+    // Intra-chapter turn to Page 2 (300..600): zero getClientRects reads, only firstPageLink updates.
+    frameRect.mockReturnValue(new DOMRect(-300, 0, 1200, 400));
+    container.scrollLeft = 300;
+    relocated(location('page-2-cfi'));
+    session.syncVisibleColumnLinks();
+
+    expect(firstRects).toHaveBeenCalledOnce();
+    expect(wrapRects).toHaveBeenCalledOnce();
+    expect(thirdRects).toHaveBeenCalledOnce();
+    expect(fourthRects).toHaveBeenCalledOnce();
+    expect(authorNegativeRects).toHaveBeenCalledOnce();
+
+    expect(firstPageLink.getAttribute('tabindex')).toBe('-1');
+    expect(wrapSetAttr).not.toHaveBeenCalled();
+    expect(thirdSetAttr).not.toHaveBeenCalled();
+    expect(fourthSetAttr).not.toHaveBeenCalled();
+    expect(authorNegativeSetAttr).not.toHaveBeenCalled();
+
+    firstSetAttr.mockClear();
+
+    // Intra-chapter turn to Page 3 (600..900): zero getClientRects reads, firstPageLink/fourthPageLink untouched.
+    frameRect.mockReturnValue(new DOMRect(-600, 0, 1200, 400));
+    container.scrollLeft = 600;
+    relocated(location('page-3-cfi'));
+
+    expect(firstRects).toHaveBeenCalledOnce();
+    expect(wrapRects).toHaveBeenCalledOnce();
+    expect(thirdRects).toHaveBeenCalledOnce();
+    expect(fourthRects).toHaveBeenCalledOnce();
+    expect(firstSetAttr).not.toHaveBeenCalled();
+    expect(fourthSetAttr).not.toHaveBeenCalled();
+    expect(authorNegativeSetAttr).not.toHaveBeenCalled();
+    expect(wrappingLink.getAttribute('tabindex')).toBe('-1');
+    expect(thirdPageLink.getAttribute('tabindex')).toBeNull();
+
+    // Emitting 'expand' on Contents invalidates cached link geometry for the next sync.
+    for (const listener of contentListeners.get('expand') ?? []) listener();
+    session.syncVisibleColumnLinks();
+    expect(firstRects).toHaveBeenCalledTimes(2);
+    expect(wrapRects).toHaveBeenCalledTimes(2);
+    expect(thirdRects).toHaveBeenCalledTimes(2);
+    expect(fourthRects).toHaveBeenCalledTimes(2);
+
+    session.destroy();
   });
 
   it('locks scrollLeft to the active stride and navigates on off-screen link focus', async () => {

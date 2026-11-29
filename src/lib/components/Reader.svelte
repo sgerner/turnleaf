@@ -246,7 +246,7 @@
         if (destroyed) return;
         if (location?.cfi !== next.cfi && !hasSelectionDraft()) selectedText = null;
         location = next;
-        if (annotationsVisible) refreshVisiblePassages();
+        if (annotationsVisible && !selectedText) refreshVisiblePassages();
         updateDocumentTitle();
         if (origin === 'link') {
           linkReturnTarget = returnTarget ?? null;
@@ -575,7 +575,7 @@
     controlsVisible = true;
     pauseChromeHide();
     annotationsOpener = activeElement();
-    refreshVisiblePassages();
+    if (!selectedText) refreshVisiblePassages();
     annotationMessage = '';
     annotationsVisible = true;
     settingsVisible = false;
@@ -984,9 +984,13 @@
     if (hadNote && annotationDrafts.has(saved.id)) {
       annotationDrafts.set(saved.id, saved.note);
     }
+    const hadSelectedText = selectedText !== null;
     session?.updateHighlights(annotations);
     annotationDraft = '';
     selectedText = null;
+    if (annotationsVisible && hadSelectedText) {
+      refreshVisiblePassages();
+    }
     annotationMessage = hadNote
       ? t('reader.annotations.highlightAndNoteSaved')
       : t('reader.annotations.highlightSaved');
@@ -2331,6 +2335,7 @@
                     selectedText = null;
                     annotationDraft = '';
                     annotationLimitMessage = '';
+                    if (annotationsVisible) refreshVisiblePassages();
                   }}
                 >
                   {t('common.cancel')}
