@@ -69,3 +69,25 @@ export interface KavitaSeriesDetail {
   volumes?: KavitaVolume[];
   storylineChapters: KavitaChapter[];
 }
+
+export interface KavitaReadingList {
+  id: number;
+  title: string;
+  promoted: boolean;
+  itemCount: number;
+}
+
+export interface KavitaReadingListItem {
+  id: number;
+  order: number;
+  seriesId: number;
+  chapterId: number;
+  seriesFormat?: number;
+}
+
+export interface KavitaCollection {
+  id: number;
+  title: string;
+  promoted: boolean;
+  itemCount: number;
+}

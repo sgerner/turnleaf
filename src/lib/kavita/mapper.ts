@@ -43,13 +43,10 @@ function mapChapterToBook(
   chapter: KavitaChapter,
   file: KavitaFile,
 ): BookRecord {
-  const writers = chapter.writers;
-  const author =
-    writers.length === 0
-      ? null
-      : writers.length === 1
-        ? writers[0]!.name || null
-        : writers.map((writer) => writer.name).join(', ') || null;
+  const writerNames = [
+    ...new Set(chapter.writers.map((writer) => writer.name.trim()).filter(Boolean)),
+  ];
+  const author = writerNames.length === 0 ? null : writerNames.join(', ');
   const id = `${serverId}:${series.id}:${chapter.id}`;
   const title = chapter.titleName || chapter.title || series.name || `Book ${chapter.id}`;
   const bookSeries =
@@ -68,6 +65,7 @@ function mapChapterToBook(
       chapterId: chapter.id,
       title,
       author,
+      ...(writerNames.length > 0 ? { writers: writerNames } : {}),
       series: bookSeries,
       descriptionHtml,
       format: 'epub',
@@ -90,6 +88,7 @@ function mapChapterToBook(
     chapterId: chapter.id,
     title,
     author,
+    ...(writerNames.length > 0 ? { writers: writerNames } : {}),
     series: bookSeries,
     descriptionHtml,
     format: 'epub',

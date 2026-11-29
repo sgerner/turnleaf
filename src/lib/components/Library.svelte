@@ -26,6 +26,19 @@
     type StoredReadingState,
   } from '../database/database';
   import {
+    computeReadingListBookOrder,
+    emptyServerShelves,
+    getServerShelves,
+    saveCollectionShelves,
+    saveReadingListShelves,
+    saveServerLibraries,
+    saveWantToReadShelf,
+    writersOfBook,
+    type ServerShelvesSnapshot,
+    type StoredCollectionShelf,
+    type StoredReadingListShelf,
+  } from '../database/shelves';
+  import {
     cacheCover,
     clearCoverCache,
     cleanupInterruptedEpubDownloads,
@@ -51,6 +64,7 @@
   import { flushProgress } from '../sync/sync';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
   import DialogShell from './DialogShell.svelte';
+  import FilterCombobox from './FilterCombobox.svelte';
   import TurnleafLogo from './TurnleafLogo.svelte';
   import {
     calculateVirtualWindow,
@@ -115,7 +129,7 @@
     onReaderOpenChange?: ((open: boolean) => void) | undefined;
     onOverlayActiveChange?: (active: boolean) => void;
   } = $props();
-  type LibrarySortOrder = 'title' | 'author' | 'recent';
+  type LibrarySortOrder = 'title' | 'author' | 'recent' | 'added' | 'sequence';
   let activeApiKey = $derived(apiKey);
   const client = $derived(new KavitaClient(server.baseUrl, activeApiKey));
   const serverOrigin = $derived(new URL(server.baseUrl).origin);
@@ -137,6 +151,7 @@
     return blob;
   });
   let books = $state<BookRecord[]>([]);
+  let shelvesSnapshot = $state<ServerShelvesSnapshot>(emptyServerShelves());
   let displayableBooks = $derived(
     books.filter((book) => book.remoteAvailable !== false || Boolean(book.downloadPath)),
   );
@@ -144,59 +159,167 @@
   let offlineMessage = $state('');
   let downloadedOnly = $state(false);
   let hideCompleted = $state(true);
+  let activeShelf = $state('all');
   let queryTerms = $derived(normalizeLibrarySearch(query).split(' ').filter(Boolean));
   let sortOrder = $state<LibrarySortOrder>('title');
   let authorFilter = $state('');
   let seriesFilter = $state('');
   let filtersVisible = $state(false);
+  let openCombobox = $state<'author' | 'series' | null>(null);
   let viewMode = $state<LibraryViewMode>('grid');
+  let isReadingListShelf = $derived(activeShelf.startsWith('reading-list:'));
+  let defaultSort = $derived<LibrarySortOrder>(isReadingListShelf ? 'sequence' : 'title');
   let advancedFiltersActive = $derived(
-    sortOrder !== 'title' || Boolean(authorFilter) || Boolean(seriesFilter),
+    sortOrder !== defaultSort || Boolean(authorFilter) || Boolean(seriesFilter),
   );
   let libraryFiltersActive = $derived(
-    Boolean(query.trim()) || downloadedOnly || hideCompleted || advancedFiltersActive,
+    Boolean(query.trim()) ||
+      activeShelf !== 'all' ||
+      downloadedOnly ||
+      hideCompleted ||
+      advancedFiltersActive,
   );
-  let authors = $derived(
-    [
-      ...new Set(
-        displayableBooks
-          .map((book) => book.author)
-          .filter((author): author is string => Boolean(author)),
+  const shelfOptions = $derived.by(() => {
+    const options: Array<{ key: string; label: string }> = [
+      { key: 'all', label: t('library.shelfAll') },
+      { key: 'want-to-read', label: t('library.shelfWantToRead') },
+    ];
+    const knownLibraryIds = new Set(shelvesSnapshot.libraries.map((library) => library.id));
+    for (const library of shelvesSnapshot.libraries) {
+      options.push({ key: `library:${library.id}`, label: library.name });
+    }
+    const distinctBookLibraryIds = [
+      ...new Set(displayableBooks.map((book) => book.libraryId)),
+    ].sort((a, b) => a - b);
+    if (distinctBookLibraryIds.length > 1) {
+      for (const libraryId of distinctBookLibraryIds) {
+        if (knownLibraryIds.has(libraryId)) continue;
+        options.push({
+          key: `library:${libraryId}`,
+          label: t('library.fallbackLibraryName', { id: libraryId }),
+        });
+      }
+    }
+    for (const list of shelvesSnapshot.readingLists) {
+      options.push({
+        key: `reading-list:${list.id}`,
+        label: t('library.shelfReadingListLabel', { title: list.title }),
+      });
+    }
+    for (const collection of shelvesSnapshot.collections) {
+      options.push({
+        key: `collection:${collection.id}`,
+        label: t('library.shelfCollectionLabel', { title: collection.title }),
+      });
+    }
+    if (activeShelf !== 'all' && !options.some((option) => option.key === activeShelf)) {
+      options.push({ key: activeShelf, label: fallbackShelfLabel(activeShelf) });
+    }
+    return options;
+  });
+  const activeShelfLabel = $derived(
+    shelfOptions.find((option) => option.key === activeShelf)?.label ??
+      fallbackShelfLabel(activeShelf),
+  );
+  const readingListMembership = $derived.by(() => {
+    if (!activeShelf.startsWith('reading-list:')) return null;
+    const listId = Number(activeShelf.slice('reading-list:'.length));
+    const list = shelvesSnapshot.readingLists.find((entry) => entry.id === listId);
+    return computeReadingListBookOrder(list, displayableBooks);
+  });
+  const shelfBooks = $derived.by(() => {
+    if (activeShelf === 'all') return displayableBooks;
+    if (activeShelf === 'want-to-read') {
+      const seriesSet = new Set(shelvesSnapshot.wantToReadSeriesIds);
+      return displayableBooks.filter((book) => seriesSet.has(book.seriesId));
+    }
+    if (activeShelf.startsWith('library:')) {
+      const libraryId = Number(activeShelf.slice('library:'.length));
+      return displayableBooks.filter((book) => book.libraryId === libraryId);
+    }
+    if (activeShelf.startsWith('reading-list:') && readingListMembership) {
+      return displayableBooks.filter((book) => readingListMembership.has(book.id));
+    }
+    if (activeShelf.startsWith('collection:')) {
+      const collectionId = Number(activeShelf.slice('collection:'.length));
+      const collection = shelvesSnapshot.collections.find((entry) => entry.id === collectionId);
+      if (!collection) return [];
+      const seriesSet = new Set(collection.seriesIds);
+      return displayableBooks.filter((book) => seriesSet.has(book.seriesId));
+    }
+    return displayableBooks;
+  });
+  const libraryCollator = new Intl.Collator();
+  const bookWriters = $derived.by(() => {
+    const items = displayableBooks;
+    return untrack(() => new Map(items.map((book) => [book.id, writersOfBook(book)])));
+  });
+  let authors = $derived.by(() => {
+    const items = displayableBooks;
+    const writersMap = bookWriters;
+    return untrack(() =>
+      [...new Set(items.flatMap((book) => writersMap.get(book.id) ?? []))].sort(
+        libraryCollator.compare,
       ),
-    ].sort((a, b) => a.localeCompare(b)),
-  );
-  let seriesNames = $derived(
-    [
-      ...new Set(
-        displayableBooks
-          .map((book) => book.series)
-          .filter((series): series is string => Boolean(series)),
-      ),
-    ].sort((a, b) => a.localeCompare(b)),
-  );
-  const searchableText = $derived(
-    new Map(
-      displayableBooks.map((book) => [
-        book.id,
-        normalizeLibrarySearch(`${book.title} ${book.author ?? ''} ${book.series ?? ''}`),
-      ]),
-    ),
-  );
+    );
+  });
+  let seriesNames = $derived.by(() => {
+    const items = displayableBooks;
+    return untrack(() =>
+      [
+        ...new Set(
+          items.map((book) => book.series).filter((series): series is string => Boolean(series)),
+        ),
+      ].sort(libraryCollator.compare),
+    );
+  });
+  const searchableText = $derived.by(() => {
+    const items = displayableBooks;
+    const writersMap = bookWriters;
+    return untrack(
+      () =>
+        new Map(
+          items.map((book) => [
+            book.id,
+            normalizeLibrarySearch(
+              `${book.title} ${book.author ?? ''} ${(writersMap.get(book.id) ?? []).join(' ')} ${book.series ?? ''}`,
+            ),
+          ]),
+        ),
+    );
+  });
   const sortedBooks = $derived(
-    [...displayableBooks].sort((a, b) => {
+    [...shelfBooks].sort((a, b) => {
+      if (sortOrder === 'sequence' && readingListMembership) {
+        const orderA = readingListMembership.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+        const orderB = readingListMembership.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+        return (
+          orderA - orderB ||
+          libraryCollator.compare(a.title, b.title) ||
+          libraryCollator.compare(a.id, b.id)
+        );
+      }
+      if (sortOrder === 'added') {
+        return (
+          libraryCollator.compare(b.createdAt ?? '', a.createdAt ?? '') ||
+          libraryCollator.compare(a.title, b.title) ||
+          libraryCollator.compare(a.id, b.id)
+        );
+      }
       if (sortOrder === 'recent') {
         return (
-          (b.lastReadAt ?? '').localeCompare(a.lastReadAt ?? '') || a.title.localeCompare(b.title)
+          libraryCollator.compare(b.lastReadAt ?? '', a.lastReadAt ?? '') ||
+          libraryCollator.compare(a.title, b.title)
         );
       }
       if (sortOrder === 'author') {
         return (
-          (a.author ?? '').localeCompare(b.author ?? '') ||
-          a.title.localeCompare(b.title) ||
-          a.id.localeCompare(b.id)
+          libraryCollator.compare(a.author ?? '', b.author ?? '') ||
+          libraryCollator.compare(a.title, b.title) ||
+          libraryCollator.compare(a.id, b.id)
         );
       }
-      return a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
+      return libraryCollator.compare(a.title, b.title) || libraryCollator.compare(a.id, b.id);
     }),
   );
   const visibleBooks = $derived(
@@ -206,11 +329,72 @@
         queryTerms.every((term) => searchableText.get(book.id)?.includes(term)) &&
         (!downloadedOnly || Boolean(book.downloadPath)) &&
         (!hideCompleted || !completed) &&
-        (!authorFilter || book.author === authorFilter) &&
+        (!authorFilter || (bookWriters.get(book.id) ?? []).includes(authorFilter)) &&
         (!seriesFilter || book.series === seriesFilter)
       );
     }),
   );
+  const activeChips = $derived.by(() => {
+    const chips: Array<{
+      id: string;
+      label: string;
+      removeLabel: string;
+      onRemove: () => void;
+    }> = [];
+    if (activeShelf !== 'all') {
+      chips.push({
+        id: 'shelf',
+        label: t('library.chipShelf', { shelf: activeShelfLabel }),
+        removeLabel: t('library.removeShelfFilter', { shelf: activeShelfLabel }),
+        onRemove: () => selectShelf('all'),
+      });
+    }
+    if (sortOrder !== defaultSort) {
+      const label = sortLabelFor(sortOrder);
+      chips.push({
+        id: 'sort',
+        label: t('library.chipSort', { sort: label }),
+        removeLabel: t('library.removeSortFilter', { sort: label }),
+        onRemove: () => setSortOrder(defaultSort),
+      });
+    }
+    if (authorFilter) {
+      chips.push({
+        id: 'author',
+        label: t('library.chipAuthor', { author: authorFilter }),
+        removeLabel: t('library.removeAuthorFilter', { author: authorFilter }),
+        onRemove: () => selectAuthorFilter(''),
+      });
+    }
+    if (seriesFilter) {
+      chips.push({
+        id: 'series',
+        label: t('library.chipSeries', { series: seriesFilter }),
+        removeLabel: t('library.removeSeriesFilter', { series: seriesFilter }),
+        onRemove: () => selectSeriesFilter(''),
+      });
+    }
+    return chips;
+  });
+  const activeFilterSummaryNames = $derived.by(() => {
+    const names: string[] = [];
+    if (activeShelf !== 'all') {
+      names.push(t('library.chipShelf', { shelf: activeShelfLabel }));
+    }
+    if (authorFilter) {
+      names.push(t('library.chipAuthor', { author: authorFilter }));
+    }
+    if (seriesFilter) {
+      names.push(t('library.chipSeries', { series: seriesFilter }));
+    }
+    if (downloadedOnly) {
+      names.push(t('library.downloadedOnly'));
+    }
+    if (hideCompleted) {
+      names.push(t('library.hideCompleted'));
+    }
+    return names;
+  });
   // Surface the most recently read, downloaded, in-progress book as a one-tap resume.
   let continueBook = $derived.by(() => {
     let latest: BookRecord | null = null;
@@ -344,8 +528,54 @@
     return book.pages ? Math.min(100, (book.pagesRead / book.pages) * 100) : 0;
   }
 
-  function parseSortOrder(value: string | null): LibrarySortOrder {
-    return value === 'author' || value === 'recent' ? value : 'title';
+  function fallbackShelfLabel(shelfKey: string): string {
+    if (shelfKey === 'want-to-read') return t('library.shelfWantToRead');
+    if (shelfKey.startsWith('library:')) {
+      return t('library.fallbackLibraryName', { id: shelfKey.slice('library:'.length) });
+    }
+    if (shelfKey.startsWith('reading-list:')) {
+      return t('library.shelfReadingListLabel', {
+        title: `#${shelfKey.slice('reading-list:'.length)}`,
+      });
+    }
+    if (shelfKey.startsWith('collection:')) {
+      return t('library.shelfCollectionLabel', {
+        title: `#${shelfKey.slice('collection:'.length)}`,
+      });
+    }
+    return t('library.shelfAll');
+  }
+
+  function sortLabelFor(order: LibrarySortOrder): string {
+    switch (order) {
+      case 'author':
+        return t('library.sortAuthor');
+      case 'recent':
+        return t('library.sortRecent');
+      case 'added':
+        return t('library.sortAdded');
+      case 'sequence':
+        return t('library.sortSequence');
+      case 'title':
+      default:
+        return t('library.sortTitle');
+    }
+  }
+
+  function parseShelfPreference(value: string | null | undefined): string {
+    if (!value || value === 'all') return 'all';
+    if (value === 'want-to-read') return 'want-to-read';
+    if (/^(library|reading-list|collection):[1-9]\d*$/.test(value)) return value;
+    return 'all';
+  }
+
+  function parseSortOrder(value: string | null, shelf = 'all'): LibrarySortOrder {
+    const isList = shelf.startsWith('reading-list:');
+    if (value === 'sequence' && isList) return 'sequence';
+    if (value === 'author' || value === 'recent' || value === 'added' || value === 'title') {
+      return value;
+    }
+    return isList ? 'sequence' : 'title';
   }
 
   function parseViewMode(value: string | null): LibraryViewMode {
@@ -358,30 +588,80 @@
     return fallback;
   }
 
+  function resetResultsScroll(): void {
+    focusedRow = -1;
+    const container = resolveScrollContainer();
+    if (container) {
+      container.scrollTop = 0;
+    } else if (typeof window !== 'undefined' && window.scrollY > 0) {
+      try {
+        window.scrollTo({ top: 0, behavior: 'instant' });
+      } catch {
+        // Ignore unimplemented window.scrollTo in non-browser environments.
+      }
+    }
+    layoutMetricsDirty = true;
+    updateVirtualWindow();
+    scheduleVirtualWindow();
+  }
+
+  function handleSearchInput(event: Event): void {
+    query = (event.currentTarget as HTMLInputElement).value;
+    resetResultsScroll();
+  }
+
+  function clearSearch(): void {
+    query = '';
+    resetResultsScroll();
+  }
+
+  function selectShelf(nextShelf: string): void {
+    const parsed = parseShelfPreference(nextShelf);
+    activeShelf = parsed;
+    void setPreference('libraryShelf', parsed);
+    if (parsed.startsWith('reading-list:')) {
+      sortOrder = 'sequence';
+      void setPreference('librarySort', 'sequence');
+    } else if (sortOrder === 'sequence') {
+      sortOrder = 'title';
+      void setPreference('librarySort', 'title');
+    }
+    resetResultsScroll();
+  }
+
   function toggleDownloadedOnly(): void {
     downloadedOnly = !downloadedOnly;
     void setPreference('libraryDownloadedOnly', String(downloadedOnly));
+    resetResultsScroll();
   }
 
   function toggleHideCompleted(): void {
     hideCompleted = !hideCompleted;
     void setPreference('libraryHideCompleted', String(hideCompleted));
+    resetResultsScroll();
+  }
+
+  function setSortOrder(next: LibrarySortOrder): void {
+    sortOrder = next;
+    void setPreference('librarySort', sortOrder);
+    resetResultsScroll();
   }
 
   function handleSortChange(event: Event): void {
     const value = (event.currentTarget as HTMLSelectElement).value;
-    sortOrder = parseSortOrder(value);
-    void setPreference('librarySort', sortOrder);
+    setSortOrder(parseSortOrder(value, activeShelf));
   }
 
-  function handleAuthorChange(event: Event): void {
-    authorFilter = (event.currentTarget as HTMLSelectElement).value;
+  function selectAuthorFilter(next: string): void {
+    authorFilter = next;
     void setPreference('libraryAuthor', authorFilter);
+    resetResultsScroll();
   }
 
-  function handleSeriesChange(event: Event): void {
-    seriesFilter = (event.currentTarget as HTMLSelectElement).value;
+  function selectSeriesFilter(next: string): void {
+    seriesFilter = next;
     void setPreference('librarySeries', seriesFilter);
+    resetResultsScroll();
   }
 
   function handleViewModeChange(next: LibraryViewMode): void {
@@ -390,18 +670,35 @@
     scheduleVirtualWindow();
   }
 
+  function clearNarrowingFilters(): void {
+    downloadedOnly = false;
+    hideCompleted = false;
+    authorFilter = '';
+    seriesFilter = '';
+    openCombobox = null;
+    void setPreference('libraryDownloadedOnly', 'false');
+    void setPreference('libraryHideCompleted', 'false');
+    void setPreference('libraryAuthor', '');
+    void setPreference('librarySeries', '');
+    resetResultsScroll();
+  }
+
   function clearFilters(): void {
     query = '';
+    activeShelf = 'all';
     downloadedOnly = false;
     hideCompleted = false;
     authorFilter = '';
     seriesFilter = '';
     sortOrder = 'title';
+    openCombobox = null;
+    void setPreference('libraryShelf', 'all');
     void setPreference('libraryDownloadedOnly', 'false');
     void setPreference('libraryHideCompleted', 'false');
     void setPreference('librarySort', sortOrder);
     void setPreference('libraryAuthor', authorFilter);
     void setPreference('librarySeries', seriesFilter);
+    resetResultsScroll();
   }
 
   function insecureServer(): boolean {
@@ -705,9 +1002,10 @@
     window.addEventListener('resize', handleWindowResize);
     scheduleVirtualWindow();
 
-    const [preferences, savedBooks] = await Promise.all([
+    const [preferences, savedBooks, savedShelves] = await Promise.all([
       getPreferences([
         'syncFurthest',
+        'libraryShelf',
         'librarySort',
         'libraryAuthor',
         'librarySeries',
@@ -716,12 +1014,15 @@
         'libraryHideCompleted',
       ]),
       getBooks(server.id, { includeDescription: false }),
+      getServerShelves(server.id),
     ]);
     if (destroyed) return;
+    shelvesSnapshot = savedShelves;
     pendingAutoSync = (preferences.get('syncFurthest') ?? 'true') === 'true';
     downloadedOnly = parseBooleanPreference(preferences.get('libraryDownloadedOnly'), false);
     hideCompleted = parseBooleanPreference(preferences.get('libraryHideCompleted'), true);
-    sortOrder = parseSortOrder(preferences.get('librarySort') ?? null);
+    activeShelf = parseShelfPreference(preferences.get('libraryShelf'));
+    sortOrder = parseSortOrder(preferences.get('librarySort') ?? null, activeShelf);
     authorFilter = preferences.get('libraryAuthor') ?? '';
     seriesFilter = preferences.get('librarySeries') ?? '';
     viewMode = parseViewMode(preferences.get('libraryView') ?? null);
@@ -780,6 +1081,7 @@
             if (readerBackHandler?.()) return;
             void closeReader();
           } else if (settingsVisible) closeSettings();
+          else if (openCombobox !== null) openCombobox = null;
           else if (filtersVisible) filtersVisible = false;
           else void App.exitApp();
         }),
@@ -969,6 +1271,7 @@
       kavitaUnreachable = false;
       offlineMessage = '';
       if (incomplete) message = t('library.msg.incompleteDetails');
+      await syncOptionalShelves(controller.signal);
     } catch (cause) {
       if (controller.signal.aborted) return;
       recordDiagnostic({
@@ -1009,6 +1312,86 @@
         offlineMessage = t('library.msg.refreshFailed', { savedBooks });
       }
     }
+  }
+
+  function recordOptionalShelfFailure(endpoint: string, cause: unknown, signal: AbortSignal): void {
+    if (signal.aborted || destroyed) return;
+    if (cause instanceof Error && cause.name === 'AbortError') return;
+    if (cause instanceof KavitaError) return;
+    recordDiagnostic({
+      category: 'mapping',
+      endpoint,
+      actualType: cause instanceof Error ? 'object' : typeof cause,
+      detail: 'shelf-sync-failed',
+    });
+  }
+
+  async function syncOptionalShelves(signal: AbortSignal): Promise<void> {
+    if (destroyed || signal.aborted || !(await networkAvailable())) return;
+
+    await Promise.all([
+      (async () => {
+        if (typeof client.getBookLibraries !== 'function') return;
+        const libraries = await client.getBookLibraries(signal);
+        if (signal.aborted || destroyed) return;
+        await saveServerLibraries(server.id, libraries);
+      })().catch((cause) => recordOptionalShelfFailure('/api/Library/libraries', cause, signal)),
+      (async () => {
+        if (typeof client.getWantToReadSeriesIds !== 'function') return;
+        const seriesIds = await client.getWantToReadSeriesIds(signal);
+        if (signal.aborted || destroyed) return;
+        await saveWantToReadShelf(server.id, seriesIds);
+      })().catch((cause) => recordOptionalShelfFailure('/api/want-to-read/v2', cause, signal)),
+      (async () => {
+        if (typeof client.getReadingLists !== 'function') return;
+        const lists = await client.getReadingLists(signal);
+        if (signal.aborted || destroyed) return;
+        const populated: StoredReadingListShelf[] = [];
+        for (let index = 0; index < lists.length; index += SERIES_DETAIL_BATCH_SIZE) {
+          if (signal.aborted || destroyed) return;
+          const batch = lists.slice(index, index + SERIES_DETAIL_BATCH_SIZE);
+          const batchItems = await Promise.all(
+            batch.map(async (list): Promise<StoredReadingListShelf> => ({
+              id: list.id,
+              title: list.title,
+              promoted: list.promoted,
+              items: (await client.getReadingListItems(list.id, signal)).map((item) => ({
+                order: item.order,
+                seriesId: item.seriesId,
+                chapterId: item.chapterId,
+              })),
+            })),
+          );
+          populated.push(...batchItems);
+        }
+        if (signal.aborted || destroyed) return;
+        await saveReadingListShelves(server.id, populated);
+      })().catch((cause) => recordOptionalShelfFailure('/api/ReadingList/lists', cause, signal)),
+      (async () => {
+        if (typeof client.getCollections !== 'function') return;
+        const collections = await client.getCollections(signal);
+        if (signal.aborted || destroyed) return;
+        const populated: StoredCollectionShelf[] = [];
+        for (let index = 0; index < collections.length; index += SERIES_DETAIL_BATCH_SIZE) {
+          if (signal.aborted || destroyed) return;
+          const batch = collections.slice(index, index + SERIES_DETAIL_BATCH_SIZE);
+          const batchSeries = await Promise.all(
+            batch.map(async (collection): Promise<StoredCollectionShelf> => ({
+              id: collection.id,
+              title: collection.title,
+              promoted: collection.promoted,
+              seriesIds: await client.getCollectionSeriesIds(collection.id, signal),
+            })),
+          );
+          populated.push(...batchSeries);
+        }
+        if (signal.aborted || destroyed) return;
+        await saveCollectionShelves(server.id, populated);
+      })().catch((cause) => recordOptionalShelfFailure('/api/Collection', cause, signal)),
+    ]);
+
+    if (destroyed || signal.aborted) return;
+    shelvesSnapshot = await getServerShelves(server.id);
   }
 
   function cancelCoverLoading(): void {
@@ -1708,6 +2091,8 @@
       };
       await saveApiKey(server.credentialRef, nextKey);
       await saveServer(updatedServer);
+      await saveServerLibraries(server.id, result.bookLibraries).catch(() => {});
+      if (!destroyed) shelvesSnapshot = await getServerShelves(server.id);
       // An upload started with the previous key may still be finishing.
       while (syncWork) await syncWork;
       refreshController?.abort();
@@ -1804,6 +2189,16 @@
           total: displayableBooks.length,
         })}
       {/if}
+    </p>
+    <p class="sr-only" data-active-filters-status role="status" aria-live="polite">
+      {activeChips.length === 0
+        ? t('library.activeFiltersCountNone')
+        : t(
+            activeChips.length === 1
+              ? 'library.activeFiltersCountOne'
+              : 'library.activeFiltersCountOther',
+            { count: activeChips.length },
+          )}
     </p>
     <header class="flex items-center justify-between gap-4">
       <div class="flex min-w-0 items-center gap-3">
@@ -1904,7 +2299,29 @@
       </button>
     {/if}
 
-    <div class="mt-5 flex flex-col sm:flex-row sm:items-center">
+    {#if !loading && displayableBooks.length > 0}
+      <div
+        class="mt-5 flex flex-wrap gap-2"
+        role="group"
+        aria-label={t('library.shelvesAriaLabel')}
+      >
+        {#each shelfOptions as shelf (shelf.key)}
+          <button
+            class="btn btn-sm min-h-11 h-auto max-w-full !whitespace-normal break-words px-3 py-2 text-left text-xs sm:text-sm {activeShelf ===
+            shelf.key
+              ? 'preset-filled-primary-700-300'
+              : 'preset-tonal-surface'}"
+            type="button"
+            aria-pressed={activeShelf === shelf.key}
+            onclick={() => selectShelf(shelf.key)}
+          >
+            {shelf.label}
+          </button>
+        {/each}
+      </div>
+    {/if}
+
+    <div class="mt-4 flex flex-col sm:flex-row sm:items-center">
       <div class="relative grow">
         <label class="sr-only" for="library-search">{t('library.searchLabel')}</label>
         <svg
@@ -1922,13 +2339,14 @@
           class="input preset-tonal-surface h-11 pl-10 pr-14 text-sm"
           type="search"
           placeholder={t('library.searchPlaceholder')}
-          bind:value={query}
+          value={query}
+          oninput={handleSearchInput}
         />
         {#if query}
           <button
             type="button"
             class="btn btn-sm absolute right-1 top-1/2 h-11 w-11 -translate-y-1/2 p-0 preset-filled-surface-200-800"
-            onclick={() => (query = '')}
+            onclick={clearSearch}
             aria-label={t('library.clearSearch')}
             title={t('library.clearSearch')}
           >
@@ -1947,35 +2365,35 @@
         aria-label={t('library.filtersAriaLabel')}
       >
         <button
-          class="h-11 !px-2 !py-0 btn btn-sm !text-xs sm:!text-sm rounded-none {downloadedOnly
+          class="h-11 min-w-0 overflow-hidden !px-2 !py-0 btn btn-sm !text-xs sm:!text-sm rounded-none {downloadedOnly
             ? 'preset-filled-primary-700-300'
             : 'preset-filled-tertiary-100-900'}"
           type="button"
           aria-pressed={downloadedOnly}
           onclick={toggleDownloadedOnly}
         >
-          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
             <path fill="currentColor" d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z" />
           </svg>
-          <span class="sm:hidden">{t('library.downloadedShort')}</span>
-          <span class="hidden sm:inline">{t('library.downloadedOnly')}</span>
+          <span class="truncate sm:hidden">{t('library.downloadedShort')}</span>
+          <span class="hidden truncate sm:inline">{t('library.downloadedOnly')}</span>
         </button>
         <button
-          class="h-11 !px-2 !py-0 btn btn-sm !text-xs sm:!text-sm rounded-none {hideCompleted
+          class="h-11 min-w-0 overflow-hidden !px-2 !py-0 btn btn-sm !text-xs sm:!text-sm rounded-none {hideCompleted
             ? 'preset-filled-primary-700-300'
             : 'preset-filled-tertiary-100-900'}"
           type="button"
           aria-pressed={hideCompleted}
           onclick={toggleHideCompleted}
         >
-          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
             <path
               fill="currentColor"
               d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17a5 5 0 1 1 0-10 5 5 0 0 1 0 10zm0-8a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"
             />
           </svg>
-          <span class="sm:hidden">{t('library.hideDoneShort')}</span>
-          <span class="hidden sm:inline">{t('library.hideCompleted')}</span>
+          <span class="truncate sm:hidden">{t('library.hideDoneShort')}</span>
+          <span class="hidden truncate sm:inline">{t('library.hideCompleted')}</span>
         </button>
         <button
           class="btn btn-sm h-11 w-11 !p-0 rounded-none {filtersVisible || advancedFiltersActive
@@ -1986,7 +2404,10 @@
           aria-controls="library-filter-panel"
           aria-label={filtersVisible ? t('library.hideFilters') : t('library.showFilters')}
           title={t('library.moreFiltersTooltip')}
-          onclick={() => (filtersVisible = !filtersVisible)}
+          onclick={() => {
+            openCombobox = null;
+            filtersVisible = !filtersVisible;
+          }}
         >
           <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
             <path fill="currentColor" d="M3 5h18v2H3V5zm3 6h12v2H6v-2zm3 6h6v2H9v-2z" />
@@ -2010,6 +2431,31 @@
         {/if}
       </div>
     </div>
+    {#if !filtersVisible && activeChips.length > 0}
+      <div
+        class="mt-3 flex flex-wrap items-center gap-2"
+        role="region"
+        aria-label={t('library.activeFiltersAriaLabel')}
+      >
+        {#each activeChips as chip (chip.id)}
+          <button
+            class="btn btn-sm preset-tonal-primary min-h-11 h-auto max-w-full gap-1.5 !whitespace-normal break-words px-3 py-2 text-left text-xs sm:text-sm"
+            type="button"
+            aria-label={chip.removeLabel}
+            title={chip.removeLabel}
+            onclick={chip.onRemove}
+          >
+            <span class="min-w-0 flex-1 break-words">{chip.label}</span>
+            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
+              <path
+                fill="currentColor"
+                d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+              />
+            </svg>
+          </button>
+        {/each}
+      </div>
+    {/if}
     {#if filtersVisible}
       <div
         id="library-filter-panel"
@@ -2030,41 +2476,48 @@
           <label class="label">
             <span class="label-text">{t('library.sortOrder')}</span>
             <select
-              class="select preset-tonal-surface"
+              id="library-sort-select"
+              class="select preset-tonal-surface min-h-11 h-11"
               value={sortOrder}
               onchange={handleSortChange}
             >
+              {#if isReadingListShelf}
+                <option value="sequence">{t('library.sortSequence')}</option>
+              {/if}
               <option value="title">{t('library.sortTitle')}</option>
               <option value="author">{t('library.sortAuthor')}</option>
               <option value="recent">{t('library.sortRecent')}</option>
+              <option value="added">{t('library.sortAdded')}</option>
             </select>
           </label>
-          <label class="label">
-            <span class="label-text">{t('library.author')}</span>
-            <select
-              class="select preset-tonal-surface"
-              value={authorFilter}
-              onchange={handleAuthorChange}
-            >
-              <option value="">{t('library.allAuthors')}</option>
-              {#each authors as author (author)}
-                <option value={author}>{author}</option>
-              {/each}
-            </select>
-          </label>
-          <label class="label">
-            <span class="label-text">{t('library.series')}</span>
-            <select
-              class="select preset-tonal-surface"
-              value={seriesFilter}
-              onchange={handleSeriesChange}
-            >
-              <option value="">{t('library.allSeries')}</option>
-              {#each seriesNames as series (series)}
-                <option value={series}>{series}</option>
-              {/each}
-            </select>
-          </label>
+          <FilterCombobox
+            id="library-author-combobox"
+            label={t('library.author')}
+            value={authorFilter}
+            allLabel={t('library.allAuthors')}
+            placeholder={t('library.authorSearchPlaceholder')}
+            clearLabel={t('library.clearAuthorFilter')}
+            options={authors}
+            open={openCombobox === 'author'}
+            onOpenChange={(nextOpen) => {
+              openCombobox = nextOpen ? 'author' : openCombobox === 'author' ? null : openCombobox;
+            }}
+            onSelect={selectAuthorFilter}
+          />
+          <FilterCombobox
+            id="library-series-combobox"
+            label={t('library.series')}
+            value={seriesFilter}
+            allLabel={t('library.allSeries')}
+            placeholder={t('library.seriesSearchPlaceholder')}
+            clearLabel={t('library.clearSeriesFilter')}
+            options={seriesNames}
+            open={openCombobox === 'series'}
+            onOpenChange={(nextOpen) => {
+              openCombobox = nextOpen ? 'series' : openCombobox === 'series' ? null : openCombobox;
+            }}
+            onSelect={selectSeriesFilter}
+          />
         </div>
       </div>
     {/if}
@@ -2281,11 +2734,54 @@
             d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14Z"
           />
         </svg>
-        <p>{t('library.noBooksMatch')}</p>
-        {#if libraryFiltersActive}
-          <button class="btn preset-tonal-surface mt-2 h-11" type="button" onclick={clearFilters}>
-            {t('library.clearSearchAndFilters')}
+        {#if query.trim()}
+          <p>{t('library.noBooksMatch')}</p>
+          {#if libraryFiltersActive}
+            <button
+              class="btn preset-tonal-surface mt-2 min-h-11 h-auto !whitespace-normal"
+              type="button"
+              onclick={clearFilters}
+            >
+              {t('library.clearSearchAndFilters')}
+            </button>
+          {/if}
+        {:else if activeShelf !== 'all' && shelfBooks.length === 0 && !downloadedOnly && !authorFilter && !seriesFilter}
+          <p>{t('library.noBooksInShelf', { shelf: activeShelfLabel })}</p>
+          <button
+            class="btn preset-tonal-surface mt-2 min-h-11 h-auto !whitespace-normal"
+            type="button"
+            onclick={() => selectShelf('all')}
+          >
+            {t('library.showAllBooks')}
           </button>
+        {:else}
+          <p>
+            {t('library.noBooksMatchFilters', {
+              filters: activeFilterSummaryNames.join(', '),
+            })}
+          </p>
+          <div class="mt-2 flex flex-wrap justify-center gap-2">
+            {#if activeShelf !== 'all'}
+              <button
+                class="btn preset-tonal-surface min-h-11 h-auto !whitespace-normal"
+                type="button"
+                onclick={() => selectShelf('all')}
+              >
+                {t('library.showAllBooks')}
+              </button>
+            {/if}
+            {#if downloadedOnly || hideCompleted || authorFilter || seriesFilter}
+              <button
+                class="btn preset-tonal-surface min-h-11 h-auto !whitespace-normal"
+                type="button"
+                onclick={activeShelf !== 'all' && shelfBooks.length > 0
+                  ? clearNarrowingFilters
+                  : clearFilters}
+              >
+                {t('library.clearActiveFilters')}
+              </button>
+            {/if}
+          </div>
         {/if}
       </div>
     {:else}
@@ -2709,6 +3205,47 @@
           </svg>
           <span>{t('bookActions.markAsRead')}</span>
         </button>
+        {#each writersOfBook(actionMenuBook) as writer (writer)}
+          <button
+            class="btn preset-tonal-surface min-h-11 h-auto justify-start !whitespace-normal text-left"
+            type="button"
+            onclick={() => {
+              closeMenu();
+              selectAuthorFilter(writer);
+            }}
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 shrink-0">
+              <path
+                fill="currentColor"
+                d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"
+              />
+            </svg>
+            <span class="min-w-0 flex-1 break-words">
+              {t('bookActions.filterByAuthor', { author: writer })}
+            </span>
+          </button>
+        {/each}
+        {#if actionMenuBook.series}
+          <button
+            class="btn preset-tonal-surface min-h-11 h-auto justify-start !whitespace-normal text-left"
+            type="button"
+            onclick={() => {
+              const series = actionMenuBook?.series ?? '';
+              closeMenu();
+              if (series) selectSeriesFilter(series);
+            }}
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 shrink-0">
+              <path
+                fill="currentColor"
+                d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H8V4h12v12z"
+              />
+            </svg>
+            <span class="min-w-0 flex-1 break-words">
+              {t('bookActions.filterBySeries', { series: actionMenuBook.series })}
+            </span>
+          </button>
+        {/if}
         {#if actionMenuBook.downloadPath}
           <button
             class="btn preset-outlined-error-500 justify-start"

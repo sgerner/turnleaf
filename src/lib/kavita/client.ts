@@ -1,10 +1,22 @@
 import { Capacitor, CapacitorHttp, type HttpOptions, type HttpResponse } from '@capacitor/core';
 import { Network } from '@capacitor/network';
-import type { ConnectedServer, KavitaProgress, KavitaSeries, KavitaSeriesDetail } from './types';
+import type {
+  ConnectedServer,
+  KavitaCollection,
+  KavitaLibrary,
+  KavitaProgress,
+  KavitaReadingList,
+  KavitaReadingListItem,
+  KavitaSeries,
+  KavitaSeriesDetail,
+} from './types';
 import { isKavitaProgress, readHealthVersion } from './validation';
 import {
   KavitaPayloadError,
+  normalizeCollections,
   normalizeLibraries,
+  normalizeReadingListItems,
+  normalizeReadingLists,
   normalizeSeriesPage,
   normalizeSeriesDetail,
 } from './normalization';
@@ -20,6 +32,12 @@ const BROWSER_PROXY_PREFIX = '/__kavita__/';
 const SERIES_PAGE_SIZE = 500;
 const MAX_SERIES_RESULTS = 100_000;
 const MAX_SERIES_PAGES = MAX_SERIES_RESULTS / SERIES_PAGE_SIZE + 1;
+const EPUB_SERIES_FILTER_BODY = JSON.stringify({
+  statements: [{ field: 21, comparison: 5, value: '3' }],
+  combination: 0,
+  sortOptions: { sortField: 1, isAscending: true },
+  limitTo: 0,
+});
 
 function normalizePayload<T>(endpoint: string, read: () => T, context = ''): T {
   try {
@@ -47,42 +65,140 @@ export class KavitaClient {
     private readonly apiKey: string,
   ) {}
 
+  async getBookLibraries(signal?: AbortSignal): Promise<KavitaLibrary[]> {
+    const options = signal ? { signal } : {};
+    const payload = await this.request<unknown>('/api/Library/libraries', options);
+    const libraries = normalizePayload('/api/Library/libraries', () => normalizeLibraries(payload));
+    return libraries.filter(
+      (library) => library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
+    );
+  }
+
   async testConnection(signal?: AbortSignal): Promise<ConnectedServer> {
     const options = signal ? { signal } : {};
-    const [libraries, health] = await Promise.all([
-      this.request<unknown>('/api/Library/libraries', options).then((payload) =>
-        normalizePayload('/api/Library/libraries', () => normalizeLibraries(payload)),
-      ),
+    const [bookLibraries, health] = await Promise.all([
+      this.getBookLibraries(signal),
       this.request<unknown>('/api/Health', options).catch(() => null),
     ]);
     return {
       version: readHealthVersion(health),
-      bookLibraries: libraries.filter(
-        (library) =>
-          library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
-      ),
+      bookLibraries,
     };
   }
 
   async getBookSeries(signal?: AbortSignal): Promise<KavitaSeries[]> {
-    const series: KavitaSeries[] = [];
-    const seenSeriesIds = new Set<number>();
+    return this.fetchPaginatedSeries(
+      '/api/Series/v2',
+      (pageNumber) => `/api/Series/v2?PageNumber=${pageNumber}&PageSize=${SERIES_PAGE_SIZE}`,
+      {
+        method: 'POST',
+        body: EPUB_SERIES_FILTER_BODY,
+      },
+      signal,
+    );
+  }
+
+  async getWantToReadSeriesIds(signal?: AbortSignal): Promise<number[]> {
+    const series = await this.fetchPaginatedSeries(
+      '/api/want-to-read/v2',
+      (pageNumber) => `/api/want-to-read/v2?PageNumber=${pageNumber}&PageSize=${SERIES_PAGE_SIZE}`,
+      {
+        method: 'POST',
+        body: EPUB_SERIES_FILTER_BODY,
+      },
+      signal,
+    );
+    return series.map((item) => item.id);
+  }
+
+  async getReadingLists(signal?: AbortSignal): Promise<KavitaReadingList[]> {
+    const lists: KavitaReadingList[] = [];
+    const seenIds = new Set<number>();
     for (let pageNumber = 1; pageNumber <= MAX_SERIES_PAGES; pageNumber += 1) {
       const options: RequestInit = {
         method: 'POST',
-        body: JSON.stringify({
-          statements: [{ field: 21, comparison: 5, value: '3' }],
-          combination: 0,
-          sortOptions: { sortField: 1, isAscending: true },
-          limitTo: 0,
-        }),
+        body: '{}',
       };
       if (signal) options.signal = signal;
       const payload = await this.request<unknown>(
-        `/api/Series/v2?PageNumber=${pageNumber}&PageSize=${SERIES_PAGE_SIZE}`,
+        `/api/ReadingList/lists?includePromoted=true&sortByLastModified=false&PageNumber=${pageNumber}&PageSize=${SERIES_PAGE_SIZE}`,
         options,
       );
-      const page = normalizePayload('/api/Series/v2', () => normalizeSeriesPage(payload));
+      const page = normalizePayload('/api/ReadingList/lists', () => normalizeReadingLists(payload));
+      const rawPageLength = (payload as unknown[]).length;
+      if (rawPageLength > SERIES_PAGE_SIZE) {
+        throw new KavitaError(
+          'Kavita returned an oversized reading list page.',
+          'invalid-response',
+        );
+      }
+      const pageIds = new Set<number>();
+      for (const item of page) {
+        if (pageIds.has(item.id) || seenIds.has(item.id)) {
+          throw new KavitaError(
+            'Kavita returned a repeated reading list page.',
+            'invalid-response',
+          );
+        }
+        pageIds.add(item.id);
+        seenIds.add(item.id);
+      }
+      lists.push(...page);
+      if (lists.length > MAX_SERIES_RESULTS) {
+        throw new KavitaError('Kavita returned too many reading lists.', 'invalid-response');
+      }
+      if (rawPageLength < SERIES_PAGE_SIZE) return lists;
+    }
+    throw new KavitaError('Kavita returned too many reading list pages.', 'invalid-response');
+  }
+
+  async getReadingListItems(
+    readingListId: number,
+    signal?: AbortSignal,
+  ): Promise<KavitaReadingListItem[]> {
+    const payload = await this.request<unknown>(
+      `/api/ReadingList/items?readingListId=${readingListId}`,
+      signal ? { signal } : {},
+    );
+    return normalizePayload(
+      '/api/ReadingList/items',
+      () => normalizeReadingListItems(payload),
+      `readingList[${readingListId}]`,
+    );
+  }
+
+  async getCollections(signal?: AbortSignal): Promise<KavitaCollection[]> {
+    const payload = await this.request<unknown>(
+      '/api/Collection?ownedOnly=false',
+      signal ? { signal } : {},
+    );
+    return normalizePayload('/api/Collection', () => normalizeCollections(payload));
+  }
+
+  async getCollectionSeriesIds(collectionId: number, signal?: AbortSignal): Promise<number[]> {
+    const series = await this.fetchPaginatedSeries(
+      '/api/Series/series-by-collection',
+      (pageNumber) =>
+        `/api/Series/series-by-collection?collectionId=${collectionId}&PageNumber=${pageNumber}&PageSize=${SERIES_PAGE_SIZE}`,
+      {},
+      signal,
+    );
+    return series.map((item) => item.id);
+  }
+
+  private async fetchPaginatedSeries(
+    endpoint: string,
+    buildPath: (pageNumber: number) => string,
+    baseOptions: RequestInit,
+    signal?: AbortSignal,
+  ): Promise<KavitaSeries[]> {
+    const series: KavitaSeries[] = [];
+    const seenSeriesIds = new Set<number>();
+    for (let pageNumber = 1; pageNumber <= MAX_SERIES_PAGES; pageNumber += 1) {
+      const options: RequestInit = { ...baseOptions };
+      if (signal) options.signal = signal;
+      const payload = await this.request<unknown>(buildPath(pageNumber), options);
+      const page = normalizePayload(endpoint, () => normalizeSeriesPage(payload, endpoint));
       const rawPageLength = (payload as unknown[]).length;
       if (rawPageLength > SERIES_PAGE_SIZE)
         throw new KavitaError('Kavita returned an oversized series page.', 'invalid-response');

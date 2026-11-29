@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import { fade, fly } from 'svelte/transition';
   import { saveServer, type ServerConfig } from '../database/database';
+  import { saveServerLibraries } from '../database/shelves';
   import { KavitaClient, KavitaError } from '../kavita/client';
   import { normalizeServerUrl, ServerUrlError } from '../kavita/url';
   import { removeApiKey, saveApiKey } from '../native/credentials';
@@ -148,6 +149,7 @@
             throw credentialError;
           }
         }
+        await saveServerLibraries(connectedServer.id, result.bookLibraries).catch(() => {});
         onConnected(connectedServer, key);
         return;
       }
@@ -167,6 +169,7 @@
         saveFailed: t('onboarding.error.setupSaveFailed'),
         cleanupFailed: t('onboarding.error.setupCleanupFailed'),
       });
+      await saveServerLibraries(server.id, result.bookLibraries).catch(() => {});
       apiKey = '';
       onConnected(server, key);
     } catch (cause) {

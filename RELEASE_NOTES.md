@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat: sync Kavita shelves offline and add filter chips
 - chore(release): v0.4.0
 
 ## 0.4.0

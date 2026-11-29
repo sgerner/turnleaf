@@ -304,4 +304,63 @@ describe('native metadata transactions against SQLite', () => {
 
     expect([readBook(db, baseBook.id), readBook(db, unmatched.id)]).toEqual(before);
   });
+
+  it('upgrades a v7 SQLite database to v8, persists writers_json, and cascades shelf deletions', async () => {
+    db = new DatabaseSync(':memory:');
+    db.exec('PRAGMA foreign_keys = ON;');
+    for (const migration of migrations.filter((item) => item.version <= 7)) {
+      db.exec(migration.statements);
+    }
+    db.prepare(
+      `INSERT INTO server_config
+        (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+        VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run('server', 'Test server', 'https://books.example.com', 'cred', null, baseBook.createdAt);
+
+    const v8 = migrations.find((item) => item.version === 8)!;
+    db.exec(v8.statements);
+
+    const adapter = createAdapter(db);
+    await replaceBooksInTransaction(adapter, 'server', [
+      {
+        ...baseBook,
+        author: 'Daniel Abraham, Ty Franck',
+        writers: ['Daniel Abraham', 'Ty Franck'],
+      },
+    ]);
+
+    expect(readBook(db, baseBook.id)).toMatchObject({
+      author: 'Daniel Abraham, Ty Franck',
+      writers_json: '["Daniel Abraham","Ty Franck"]',
+    });
+
+    db.prepare(
+      `INSERT INTO server_libraries (server_id, library_id, name, library_type)
+       VALUES (?, ?, ?, ?)`,
+    ).run('server', 2, 'Sci-Fi', 2);
+    db.prepare(
+      `INSERT INTO shelves (id, server_id, kind, remote_id, title, promoted, sort_order, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      'server:reading-list:5',
+      'server',
+      'reading-list',
+      5,
+      'Favorites',
+      0,
+      0,
+      '2026-09-10T00:00:00.000Z',
+    );
+    db.prepare(
+      `INSERT INTO shelf_items (shelf_id, item_order, series_id, chapter_id)
+       VALUES (?, ?, ?, ?)`,
+    ).run('server:reading-list:5', 0, 1, 10);
+
+    db.prepare('DELETE FROM server_config WHERE id=?').run('server');
+    expect(db.prepare('SELECT COUNT(*) AS count FROM server_libraries').get()).toEqual({
+      count: 0,
+    });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM shelves').get()).toEqual({ count: 0 });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM shelf_items').get()).toEqual({ count: 0 });
+  });
 });

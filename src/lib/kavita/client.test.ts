@@ -895,3 +895,92 @@ it('rejects duplicate EPUB IDs within a single page before reconciliation', asyn
     'repeated series page',
   );
 });
+
+it('filters accessible Kavita libraries to Book and Light Novel types', async () => {
+  vi.mocked(fetch).mockResolvedValueOnce({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    json: async () => [
+      { id: 1, name: 'Manga', type: 0 },
+      { id: 2, name: 'Fiction', type: 2 },
+      { id: 3, name: 'Comics', type: 1 },
+      { id: 4, name: 'Light Novels', type: 4 },
+    ],
+  } as unknown as Response);
+
+  const libraries = await new KavitaClient('https://books.example.com', 'key').getBookLibraries();
+  expect(libraries).toEqual([
+    { id: 2, name: 'Fiction', type: 2 },
+    { id: 4, name: 'Light Novels', type: 4 },
+  ]);
+});
+
+it('fetches Want to Read, Reading Lists, and Collections for offline shelf syncing', async () => {
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [
+        { id: 11, libraryId: 2, format: 3 },
+        { id: 12, libraryId: 2, format: 1 },
+        { id: 13, libraryId: 4, format: 3 },
+      ],
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [{ id: 5, title: 'Weekend Reads' }],
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [
+        { order: 1, seriesId: 13, chapterId: 130, seriesFormat: 3 },
+        { order: 0, seriesId: 11, chapterId: 110, seriesFormat: 3 },
+      ],
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [{ id: 8, title: 'Award Winners' }],
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [
+        { id: 13, libraryId: 4, format: 3 },
+        { id: 99, libraryId: 1, format: 0 },
+      ],
+    });
+  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+  await expect(client.getWantToReadSeriesIds()).resolves.toEqual([11, 13]);
+  expect(fetchMock.mock.calls[0]?.[0]).toBe(
+    'https://books.example.com/api/want-to-read/v2?PageNumber=1&PageSize=500',
+  );
+  expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ method: 'POST' });
+
+  await expect(client.getReadingLists()).resolves.toEqual([
+    { id: 5, title: 'Weekend Reads', promoted: false, itemCount: 0 },
+  ]);
+  await expect(client.getReadingListItems(5)).resolves.toEqual([
+    { id: 2, order: 0, seriesId: 11, chapterId: 110, seriesFormat: 3 },
+    { id: 1, order: 1, seriesId: 13, chapterId: 130, seriesFormat: 3 },
+  ]);
+
+  await expect(client.getCollections()).resolves.toEqual([
+    { id: 8, title: 'Award Winners', promoted: false, itemCount: 0 },
+  ]);
+  await expect(client.getCollectionSeriesIds(8)).resolves.toEqual([13]);
+  expect(fetchMock.mock.calls[4]?.[0]).toBe(
+    'https://books.example.com/api/Series/series-by-collection?collectionId=8&PageNumber=1&PageSize=500',
+  );
+});

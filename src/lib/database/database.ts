@@ -29,6 +29,7 @@ export interface BookRecord {
   chapterId: number;
   title: string;
   author: string | null;
+  writers?: string[];
   series: string | null;
   descriptionHtml: string | null;
   format: string;
@@ -45,6 +46,51 @@ export interface BookRecord {
   remoteProgressKnown?: boolean;
   /** False means Kavita omitted a usable last-read date from this metadata snapshot. */
   remoteReadDateKnown?: boolean;
+}
+
+export interface BrowserStoredLibraryRow {
+  libraryId: number;
+  name: string;
+  type: number;
+}
+
+export interface BrowserStoredShelfItemRow {
+  order: number;
+  seriesId: number;
+  chapterId: number;
+}
+
+export interface BrowserStoredShelfRow {
+  id: string;
+  serverId: string;
+  kind: 'want-to-read' | 'reading-list' | 'collection';
+  remoteId: number;
+  title: string;
+  promoted: boolean;
+  sortOrder: number;
+  updatedAt: string;
+  items: BrowserStoredShelfItemRow[];
+}
+
+function serializeWritersJson(writers: string[] | undefined): string | null {
+  if (!writers || writers.length === 0) return null;
+  const normalized = writers.map((writer) => writer.trim()).filter(Boolean);
+  return normalized.length > 0 ? JSON.stringify(normalized) : null;
+}
+
+function parseWritersJson(raw: unknown): string[] | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return undefined;
+    const writers = parsed
+      .filter((item): item is string => typeof item === 'string')
+      .map((item) => item.trim())
+      .filter(Boolean);
+    return writers.length > 0 ? writers : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function withoutRemoteProgressMarkers(book: BookRecord): BookRecord {
@@ -64,6 +110,8 @@ interface BrowserDatabaseState {
   readingState: Record<string, StoredReadingState>;
   syncQueue: Record<string, BrowserSyncQueueRow>;
   preferences: Record<string, string>;
+  serverLibraries: Record<string, BrowserStoredLibraryRow[]>;
+  shelves: Record<string, BrowserStoredShelfRow[]>;
 }
 
 interface BrowserSyncQueueRow {
@@ -150,6 +198,8 @@ function createBrowserState(): BrowserDatabaseState {
     readingState: {},
     syncQueue: {},
     preferences: {},
+    serverLibraries: {},
+    shelves: {},
   };
 }
 
@@ -181,6 +231,8 @@ function readBrowserState(): BrowserDatabaseState {
         ]),
       ),
       preferences: parsed.preferences ?? {},
+      serverLibraries: parsed.serverLibraries ?? {},
+      shelves: parsed.shelves ?? {},
     };
   } catch {
     return createBrowserState();
@@ -308,6 +360,8 @@ export async function removeServer(serverId: string): Promise<void> {
       state.books = [];
       state.readingState = {};
       state.syncQueue = {};
+      delete state.serverLibraries[serverId];
+      delete state.shelves[serverId];
     });
     return;
   }
@@ -427,8 +481,8 @@ const preserveReadingProgress = `EXISTS (
 const replaceBookStatement = `INSERT INTO books
   (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
    description_html, format, metadata_refreshed_at, download_path, download_status, file_size,
-   pages, pages_read, created_at, last_read_at, remote_available)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+   pages, pages_read, created_at, last_read_at, remote_available, writers_json)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(id) DO UPDATE SET
    library_id=excluded.library_id, series_id=excluded.series_id,
    volume_id=excluded.volume_id, chapter_id=excluded.chapter_id,
@@ -438,7 +492,8 @@ const replaceBookStatement = `INSERT INTO books
    pages_read=CASE WHEN ?=0 OR ${preserveReadingProgress} THEN books.pages_read ELSE excluded.pages_read END,
    created_at=excluded.created_at,
    last_read_at=CASE WHEN ?=0 OR ?=0 OR ${preserveReadingProgress} THEN books.last_read_at ELSE excluded.last_read_at END,
-   remote_available=excluded.remote_available`;
+   remote_available=excluded.remote_available,
+   writers_json=excluded.writers_json`;
 
 function replaceBookTask(
   serverId: string,
@@ -469,6 +524,7 @@ function replaceBookTask(
       book.createdAt,
       book.lastReadAt,
       book.remoteAvailable !== false ? 1 : 0,
+      serializeWritersJson(book.writers),
       book.remoteProgressKnown === false ? 0 : 1,
       snapshotStartedAt,
       snapshotStartedAt,
@@ -545,33 +601,37 @@ export async function getBooks(
   const db = await openDatabase();
   const result = await executeNativeQuery(
     db,
-    `SELECT id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
-      format, pages, pages_read, created_at, last_read_at, download_path, download_status,
-      file_size, remote_available${includeDescription ? ', description_html' : ''}
+    `SELECT id, server_id, library_id, series_id, volume_id, chapter_id, title, author,
+      writers_json, series, format, pages, pages_read, created_at, last_read_at, download_path,
+      download_status, file_size, remote_available${includeDescription ? ', description_html' : ''}
       FROM books WHERE server_id = ? ORDER BY title`,
     [serverId],
   );
-  return (result.values ?? []).map((row) => ({
-    id: String(row.id),
-    serverId: String(row.server_id),
-    libraryId: Number(row.library_id),
-    seriesId: Number(row.series_id),
-    volumeId: Number(row.volume_id),
-    chapterId: Number(row.chapter_id),
-    title: String(row.title),
-    author: row.author ? String(row.author) : null,
-    series: row.series ? String(row.series) : null,
-    descriptionHtml: row.description_html ? String(row.description_html) : null,
-    format: String(row.format),
-    pages: Number(row.pages ?? 0),
-    pagesRead: Number(row.pages_read ?? 0),
-    createdAt: String(row.created_at ?? ''),
-    lastReadAt: row.last_read_at ? String(row.last_read_at) : null,
-    downloadPath: row.download_path ? String(row.download_path) : null,
-    downloadStatus: String(row.download_status),
-    fileSize: row.file_size == null ? null : Number(row.file_size),
-    remoteAvailable: Number(row.remote_available ?? 1) !== 0,
-  }));
+  return (result.values ?? []).map((row) => {
+    const writers = parseWritersJson(row.writers_json);
+    return {
+      id: String(row.id),
+      serverId: String(row.server_id),
+      libraryId: Number(row.library_id),
+      seriesId: Number(row.series_id),
+      volumeId: Number(row.volume_id),
+      chapterId: Number(row.chapter_id),
+      title: String(row.title),
+      author: row.author ? String(row.author) : null,
+      ...(writers ? { writers } : {}),
+      series: row.series ? String(row.series) : null,
+      descriptionHtml: row.description_html ? String(row.description_html) : null,
+      format: String(row.format),
+      pages: Number(row.pages ?? 0),
+      pagesRead: Number(row.pages_read ?? 0),
+      createdAt: String(row.created_at ?? ''),
+      lastReadAt: row.last_read_at ? String(row.last_read_at) : null,
+      downloadPath: row.download_path ? String(row.download_path) : null,
+      downloadStatus: String(row.download_status),
+      fileSize: row.file_size == null ? null : Number(row.file_size),
+      remoteAvailable: Number(row.remote_available ?? 1) !== 0,
+    };
+  });
 }
 
 async function updateBookDownloadState(
@@ -1269,4 +1329,53 @@ export async function setPreferences(preferences: ReadonlyMap<string, string>): 
     Array.from(preferences, ([key, value]) => [key, value, now]).flat(),
   );
   mirrorBootThemePreferences(preferences);
+}
+
+export function readBrowserShelfData(serverId: string): {
+  libraries: BrowserStoredLibraryRow[];
+  shelves: BrowserStoredShelfRow[];
+} {
+  const state = readBrowserState();
+  return {
+    libraries: state.serverLibraries[serverId] ?? [],
+    shelves: state.shelves[serverId] ?? [],
+  };
+}
+
+export function updateBrowserShelfData(
+  serverId: string,
+  mutate: (current: { libraries: BrowserStoredLibraryRow[]; shelves: BrowserStoredShelfRow[] }) => {
+    libraries?: BrowserStoredLibraryRow[];
+    shelves?: BrowserStoredShelfRow[];
+  } | void,
+): void {
+  updateBrowserState((state) => {
+    if (state.serverConfig?.id !== serverId) return false;
+    const current = {
+      libraries: state.serverLibraries[serverId] ?? [],
+      shelves: state.shelves[serverId] ?? [],
+    };
+    const next = mutate(current);
+    if (next?.libraries !== undefined) {
+      state.serverLibraries[serverId] = next.libraries;
+    }
+    if (next?.shelves !== undefined) {
+      state.shelves[serverId] = next.shelves;
+    }
+  });
+}
+
+export async function runNativeShelfTransaction(tasks: capTask[]): Promise<void> {
+  if (tasks.length === 0) return;
+  const db = await openDatabase();
+  await executeNativeTransaction(db, tasks);
+}
+
+export async function runNativeShelfQuery(
+  statement: string,
+  values?: unknown[],
+): Promise<Record<string, unknown>[]> {
+  const db = await openDatabase();
+  const result = await executeNativeQuery(db, statement, values);
+  return (result.values ?? []) as Record<string, unknown>[];
 }

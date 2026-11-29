@@ -360,4 +360,47 @@ it('maps EPUBs when Kavita omits optional names, covers, or file extensions', ()
       fileSize: 1000,
     },
   ]);
+  expect(mapSeriesToBooks('primary', series, detail)[0]?.writers).toBeUndefined();
+});
+
+it('populates deduplicated credited writers while preserving joined author display text', () => {
+  const series = {
+    id: 21,
+    name: 'Expanse',
+    libraryId: 1,
+    format: 3,
+    pages: 500,
+    pagesRead: 0,
+    created: '2026-09-05',
+    latestReadDate: '0001-01-01T00:00:00',
+    coverImage: 'cover.png',
+  } satisfies KavitaSeries;
+  const detail = {
+    chapters: [
+      {
+        id: 210,
+        title: 'Leviathan Wakes',
+        titleName: 'Leviathan Wakes',
+        volumeId: 21,
+        pages: 500,
+        pagesRead: 0,
+        summary: '',
+        format: 3,
+        files: [{ id: 210, bytes: 2048, extension: '.epub', format: 3 }],
+        writers: [
+          { name: '  Daniel Abraham  ' },
+          { name: 'Ty Franck' },
+          { name: 'Daniel Abraham' },
+          { name: '   ' },
+        ],
+      },
+    ],
+    specials: [],
+    volumes: [],
+    storylineChapters: [],
+  } satisfies KavitaSeriesDetail;
+
+  const [book] = mapSeriesToBooks('primary', series, detail);
+  expect(book?.author).toBe('Daniel Abraham, Ty Franck');
+  expect(book?.writers).toEqual(['Daniel Abraham', 'Ty Franck']);
 });
