@@ -589,7 +589,8 @@ export class ReaderSession {
     }
     this.onLocation = onLocation;
     this.relocated = (location) => {
-      const startCfi = this.userNavigationStartCfi ?? this.current?.start.cfi ?? null;
+      const previousLocation = this.current;
+      const startCfi = this.userNavigationStartCfi ?? previousLocation?.start.cfi ?? null;
       const isUserNavigation =
         this.userNavigationPending &&
         (startCfi ? startCfi !== location.start.cfi : !this.reflowPending);
@@ -608,7 +609,18 @@ export class ReaderSession {
       const container = this.bindEpubContainer();
       if (container) this.lockedScrollLeft = container.scrollLeft;
       this.syncVisibleColumnLinks();
-      this.reportLocation(location, origin, returnTarget);
+      const isDuplicateRestore =
+        origin === 'restore' &&
+        previousLocation !== null &&
+        previousLocation.start.cfi === location.start.cfi &&
+        previousLocation.end?.cfi === location.end?.cfi &&
+        previousLocation.start.href === location.start.href &&
+        previousLocation.start.index === location.start.index &&
+        previousLocation.start.displayed?.page === location.start.displayed?.page &&
+        previousLocation.start.displayed?.total === location.start.displayed?.total;
+      if (!isDuplicateRestore) {
+        this.reportLocation(location, origin, returnTarget);
+      }
       if (this.reflowPending) {
         this.reflowPending = false;
         this.reflowAnchorCfi = location.start.cfi;

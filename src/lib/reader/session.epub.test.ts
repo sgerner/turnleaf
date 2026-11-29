@@ -848,6 +848,24 @@ describe('ReaderSession', () => {
       href: 'chapter.xhtml',
     });
 
+    // A second reportLocation RAF queued by epub.js onResized for the identical displayed range does not emit a duplicate restore.
+    const callsAfterLink = onLocation.mock.calls.length;
+    relocated(location('epubcfi(/6/4!/4/10/1:0)'));
+    expect(onLocation).toHaveBeenCalledTimes(callsAfterLink);
+
+    // When a subsequent resize or reflow changes page totals at the same start CFI, restore is reported.
+    relocated({
+      start: {
+        cfi: 'epubcfi(/6/4!/4/10/1:0)',
+        href: 'chapter.xhtml',
+        index: 0,
+        percentage: 0.25,
+        displayed: { page: 1, total: 5 },
+      },
+    });
+    expect(onLocation).toHaveBeenCalledTimes(callsAfterLink + 1);
+    expect(onLocation.mock.calls.at(-1)?.[1]).toBe('restore');
+
     session.destroy();
   });
 

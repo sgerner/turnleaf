@@ -882,6 +882,16 @@ describe('ReaderSession unmocked epubjs reflow and resize anchoring', () => {
       );
 
       triggerViewportResize(430, 820);
+
+      // Deterministically wait for onResized's display() to queue its second reportLocation RAF so both RAFs flush in one frame.
+      await vi.waitFor(
+        () => {
+          const resizedView = viewport.querySelector<HTMLElement>('.epub-view');
+          expect(resizedView?.style.height).toBe('820px');
+          expect(heldRafCallbacks.length).toBeGreaterThanOrEqual(2);
+        },
+        { interval: 1 },
+      );
     } finally {
       globalThis.requestAnimationFrame = realRaf;
       for (const callback of heldRafCallbacks) {
