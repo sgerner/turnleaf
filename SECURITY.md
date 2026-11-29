@@ -21,7 +21,7 @@ Use a dedicated non-administrator Kavita user for Turnleaf. Grant that user acce
 
 Pull requests run formatting, linting, type checking, unit tests, production build, iOS Capacitor sync and manifest verification, Android debug build, Android lint (`npm run android:lint`), Android emulator reading journey, unsigned macOS iOS Simulator build, production and build dependency audits, dependency review, and CodeQL analysis for JavaScript/TypeScript, Java/Kotlin, and Swift. Dependabot monitors npm, GitHub Actions, Android Gradle, and iOS Swift Package Manager manifests.
 
-Android release APKs are verified in CI with `apksigner` against `minSdkVersion` 24, bound to immutable SHA-256 workflow outputs, and signed with OIDC-backed GitHub Artifact Attestations before publication. Verify a downloaded `app-release.apk` before installing:
+Android release APKs are verified in CI with `scripts/verify-release-apk.mjs` (`apksigner` against `minSdkVersion` 24 pinned to Turnleaf's production signing certificate SHA-256 `062acb01b22c972bdfe81f224131eb0ea186c1493d046f6dff1ae64f77903e6c`, plus `aapt2 dump badging` checks for `package: name='app.turnleaf.reader'`, non-debuggable manifest flags, and release `versionCode`/`versionName`), bound to immutable SHA-256 and version workflow outputs, and signed with OIDC-backed GitHub Artifact Attestations before publication. Verify a downloaded `app-release.apk` before installing and confirm `Signer #1 certificate SHA-256 digest` matches `062acb01b22c972bdfe81f224131eb0ea186c1493d046f6dff1ae64f77903e6c`:
 
 ```bash
 sha256sum --check app-release.apk.sha256
@@ -31,5 +31,7 @@ gh attestation verify app-release.apk \
   --deny-self-hosted-runners
 apksigner verify --min-sdk-version 24 --print-certs app-release.apk
 ```
+
+From a local checkout, `npm run android:verify-release -- app-release.apk` runs the same pinned certificate and manifest badging checks (pass `--version-name <X.Y.Z>` when verifying a clean SemVer tag release; `--cert-sha256` / `ANDROID_EXPECTED_CERT_SHA256` and `--allow-any-cert` / `ANDROID_ALLOW_ANY_CERT=true` are for local test keystores only).
 
 EPUB.js's transitive `@xmldom/xmldom` dependency is overridden to patched release 0.9.12. Run `npm run security:audit` for both reports. Production advisories fail verification at any severity. The full lockfile audit reports every advisory and fails verification on high or critical findings.

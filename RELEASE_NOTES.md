@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- ci(android): pin release signing certificate and verify APK manifest
 - chore(release): v0.4.0
 
 ## 0.4.0
