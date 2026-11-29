@@ -2,7 +2,7 @@
 
 import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
-import type { capTask } from '@capacitor-community/sqlite';
+import type { capSQLiteSet } from '@capacitor-community/sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   reconcileBooksInTransaction,
@@ -53,14 +53,17 @@ function createDatabase(): DatabaseSync {
 
 function createAdapter(
   db: DatabaseSync,
-): Pick<Parameters<typeof replaceBooksInTransaction>[0], 'executeTransaction'> {
+): Pick<Parameters<typeof replaceBooksInTransaction>[0], 'executeSet'> {
   return {
-    executeTransaction(tasks: capTask[]): Promise<{ changes: { changes: number } }> {
+    executeSet(tasks: capSQLiteSet[]): Promise<{ changes: { changes: number } }> {
       db.exec('BEGIN');
       try {
         for (const task of tasks) {
+          if (!task.statement || !Array.isArray(task.values)) {
+            throw new Error('ExecuteSet: Must provide a set as Array of {statement,values}');
+          }
           const statement = db.prepare(task.statement);
-          statement.run(...((task.values ?? []) as SQLInputValue[]));
+          statement.run(...(task.values as SQLInputValue[]));
         }
         db.exec('COMMIT');
         return Promise.resolve({ changes: { changes: tasks.length } });
@@ -271,9 +274,9 @@ describe('native metadata transactions against SQLite', () => {
 
     await reconcileBooksInTransaction(
       {
-        executeTransaction(tasks) {
+        executeSet(tasks) {
           expect(Math.max(...tasks.map((task) => task.values?.length ?? 0))).toBeLessThan(999);
-          return adapter.executeTransaction(tasks);
+          return adapter.executeSet(tasks);
         },
       },
       'server',
