@@ -50,7 +50,7 @@ const { testState, mockBook, mockRendition } = vi.hoisted(() => {
     destroy: vi.fn(),
   };
   const book = {
-    renderTo: vi.fn(() => rendition),
+    renderTo: vi.fn((_target?: unknown, _options?: Record<string, unknown>) => rendition),
     destroy: vi.fn(),
     spine: {
       each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
@@ -520,6 +520,86 @@ describe('ReaderSession publisher formatting cascade', () => {
     } finally {
       mockRendition.themes = originalThemes;
       mockRendition.location = undefined;
+      testState.sections = [];
+      frame.remove();
+    }
+  });
+
+  it('updates real epubjs Contents.columns inline padding and column-gap when margins change', async () => {
+    const frame = document.createElement('iframe');
+    document.body.append(frame);
+    const originalThemes = mockRendition.themes;
+    const renditionWithManager = mockRendition as typeof mockRendition & {
+      settings?: { gap?: number };
+      manager?: { settings: { gap?: number }; updateLayout: () => void };
+    };
+    try {
+      const chapterDoc = frame.contentDocument!;
+      chapterDoc.open();
+      chapterDoc.write('<!doctype html><html><head></head><body><p>Column text</p></body></html>');
+      chapterDoc.close();
+
+      const contents = Object.assign(Object.create(Contents.prototype) as Contents, {
+        document: chapterDoc,
+        documentElement: chapterDoc.documentElement,
+        window: frame.contentWindow,
+        content: chapterDoc.body,
+        locationOf: vi.fn(async () => ({ left: 0, top: 0 })),
+      });
+      testState.activeSectionIndex = 0;
+      testState.sections = [{ href: 'chapter-one.xhtml', index: 0, contents }];
+
+      const realThemes = new Rendition(new Book(), {})
+        .themes as unknown as typeof mockRendition.themes & {
+        rendition: unknown;
+      };
+      realThemes.rendition = mockRendition;
+      mockRendition.themes = realThemes;
+      mockRendition.location = { start: { cfi: 'epubcfi(/6/2!/4/2/1:0)' } };
+
+      const viewport = document.createElement('div');
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+      mockBook.renderTo.mockImplementationOnce(
+        (_target: unknown, options?: Record<string, unknown>) => {
+          const initialGap = typeof options?.gap === 'number' ? options.gap : 0;
+          renditionWithManager.settings = { ...options, gap: initialGap };
+          renditionWithManager.manager = {
+            settings: { gap: initialGap },
+            updateLayout: () => {
+              const gap = renditionWithManager.manager?.settings.gap ?? 0;
+              contents.columns(390, 844, 390, gap, 'ltr');
+            },
+          };
+          contents.columns(390, 844, 390, initialGap, 'ltr');
+          return mockRendition;
+        },
+      );
+
+      const session = new ReaderSession('book.epub');
+      await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+
+      const bodyStyle = () => frame.contentWindow!.getComputedStyle(chapterDoc.body);
+      expect(bodyStyle().paddingLeft).toBe('24px');
+      expect(bodyStyle().paddingRight).toBe('24px');
+      expect(chapterDoc.body.style.getPropertyPriority('padding-left')).toBe('important');
+      expect(chapterDoc.body.style.columnGap).toBe('48px');
+
+      session.applyAppearance({ ...defaultAppearance, margin: 8 });
+      expect(bodyStyle().paddingLeft).toBe('8px');
+      expect(bodyStyle().paddingRight).toBe('8px');
+      expect(chapterDoc.body.style.columnGap).toBe('16px');
+
+      session.applyAppearance({ ...defaultAppearance, margin: 56 });
+      expect(bodyStyle().paddingLeft).toBe('56px');
+      expect(bodyStyle().paddingRight).toBe('56px');
+      expect(chapterDoc.body.style.columnGap).toBe('112px');
+
+      session.destroy();
+    } finally {
+      mockRendition.themes = originalThemes;
+      mockRendition.location = undefined;
+      delete renditionWithManager.settings;
+      delete renditionWithManager.manager;
       testState.sections = [];
       frame.remove();
     }

@@ -12,6 +12,9 @@
   import { VolumeButtons } from '../native/volume-buttons';
   import { createReaderNativeFeatures } from '../native/reader-native-features';
   import {
+    MAX_PAGE_MARGIN,
+    MIN_PAGE_MARGIN,
+    clampPageMargin,
     defaultAppearance,
     parseAppearance,
     serializeAppearance,
@@ -866,7 +869,9 @@
   }
 
   function updateAppearance(patch: Partial<Appearance>): void {
-    appearance = { ...appearance, ...patch };
+    const nextPatch =
+      patch.margin === undefined ? patch : { ...patch, margin: clampPageMargin(patch.margin) };
+    appearance = { ...appearance, ...nextPatch };
     session?.applyAppearance(appearance);
     if (patch.keepAwake !== undefined) {
       void nativeFeatures?.setKeepAwake(patch.keepAwake);
@@ -1442,7 +1447,7 @@
   {#if selectedText && !hasOpenReaderPanel()}
     <div
       bind:this={selectedTextGroup}
-      class="absolute inset-x-0 bottom-[max(2rem,env(safe-area-inset-bottom))] z-30 mx-auto flex w-fit max-w-full flex-wrap justify-center gap-1 preset-filled-surface-50-950 p-2 shadow-lg"
+      class="absolute left-[var(--reader-safe-left)] right-[var(--reader-safe-right)] bottom-[max(2rem,env(safe-area-inset-bottom))] z-30 mx-auto flex w-fit max-w-full flex-wrap justify-center gap-1 preset-filled-surface-50-950 p-2 shadow-lg"
       role="group"
       aria-label={t('reader.selectedTextAriaLabel')}
     >
@@ -1516,7 +1521,7 @@
   {#if linkReturnTarget && !hasOpenReaderPanel()}
     <button
       bind:this={returnToLinkButton}
-      class="absolute right-[max(1rem,env(safe-area-inset-right))] bottom-[calc(var(--reader-safe-bottom)+0.75rem)] z-30 btn min-h-11 preset-filled-primary-700-300 shadow"
+      class="absolute right-[max(1rem,var(--reader-safe-right))] bottom-[calc(var(--reader-safe-bottom)+0.75rem)] z-30 btn min-h-11 preset-filled-primary-700-300 shadow"
       type="button"
       aria-label={t('reader.returnToLinkAriaLabel')}
       onclick={() => void returnToLink()}
@@ -1527,7 +1532,7 @@
 
   {#if readerSyncMessage && controlsVisible}
     <p
-      class="absolute inset-x-4 bottom-[max(3rem,env(safe-area-inset-bottom))] z-30 mx-auto w-fit rounded-md preset-filled-surface-50-950 px-3 py-2 text-sm shadow"
+      class="absolute left-[max(1rem,var(--reader-safe-left))] right-[max(1rem,var(--reader-safe-right))] bottom-[max(3rem,env(safe-area-inset-bottom))] z-30 mx-auto w-fit rounded-md preset-filled-surface-50-950 px-3 py-2 text-sm shadow"
       role="status"
     >
       {readerSyncMessage}
@@ -1843,8 +1848,8 @@
               type="range"
               aria-label={t('reader.appearance.pageMargins')}
               aria-valuetext={t('reader.appearance.pixels', { value: appearance.margin })}
-              min="8"
-              max="56"
+              min={MIN_PAGE_MARGIN}
+              max={MAX_PAGE_MARGIN}
               value={appearance.margin}
               oninput={(event) => updateAppearance({ margin: Number(event.currentTarget.value) })}
             />
@@ -2652,19 +2657,22 @@
     --reader-overlay-bottom: color-mix(in oklab, var(--reader-text) 28%, transparent);
     --reader-bar-text: var(--color-surface-950);
     --reader-safe-top: max(0.5rem, env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+    --reader-safe-right: max(env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
     --reader-safe-bottom: max(
       1rem,
       env(safe-area-inset-bottom, 0px),
       var(--safe-area-inset-bottom, 0px)
     );
+    --reader-safe-left: max(env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
     --reader-progress-height: 0.25rem;
   }
 
   .reader-viewport {
     position: absolute;
-    inset: var(--reader-safe-top) 0 var(--reader-safe-bottom) 0;
+    inset: var(--reader-safe-top) var(--reader-safe-right) var(--reader-safe-bottom)
+      var(--reader-safe-left);
     overflow: hidden;
-    width: 100%;
+    width: auto;
     height: auto;
     min-width: 0;
     max-width: 100%;
@@ -2772,7 +2780,8 @@
     display: flex;
     align-items: center;
     gap: 0.75rem;
-    padding-inline: max(1rem, env(safe-area-inset-left));
+    padding-left: max(1rem, var(--reader-safe-left));
+    padding-right: max(1rem, var(--reader-safe-right));
     color: var(--reader-bar-text);
   }
 
@@ -2872,8 +2881,8 @@
 
   .reader-progress {
     position: absolute;
-    left: 0;
-    right: 0;
+    left: var(--reader-safe-left);
+    right: var(--reader-safe-right);
     bottom: 0;
     z-index: 18;
     pointer-events: none;
@@ -2895,7 +2904,7 @@
 
   .reader-progress-reveal {
     position: absolute;
-    right: max(1rem, env(safe-area-inset-right));
+    right: max(1rem, var(--reader-safe-right));
     bottom: max(0.25rem, env(safe-area-inset-bottom));
     z-index: 19;
     min-width: 3rem;
@@ -2905,8 +2914,8 @@
 
   .reader-settings {
     position: absolute;
-    left: 1rem;
-    right: 1rem;
+    left: max(1rem, var(--reader-safe-left));
+    right: max(1rem, var(--reader-safe-right));
     bottom: max(4rem, calc(env(safe-area-inset-bottom) + 3rem));
     margin-inline: auto;
     max-width: 30rem;

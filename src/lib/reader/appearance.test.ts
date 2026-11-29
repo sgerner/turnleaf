@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { defaultAppearance, parseAppearance, serializeAppearance } from './appearance';
+import {
+  MAX_PAGE_MARGIN,
+  MIN_PAGE_MARGIN,
+  clampPageMargin,
+  defaultAppearance,
+  parseAppearance,
+  serializeAppearance,
+} from './appearance';
 
 describe('appearance serialization', () => {
   it('round trips supported preferences', () => {
@@ -8,11 +15,39 @@ describe('appearance serialization', () => {
   });
 
   it('bounds unsafe numeric values', () => {
-    expect(parseAppearance('{"fontSize":200,"lineHeight":0,"bottomMargin":200}')).toMatchObject({
+    expect(
+      parseAppearance('{"fontSize":200,"lineHeight":0,"margin":200,"bottomMargin":200}'),
+    ).toMatchObject({
       fontSize: 34,
       lineHeight: 1.2,
+      margin: MAX_PAGE_MARGIN,
       bottomMargin: 64,
     });
+  });
+
+  it('clamps page margins and falls back to the default margin', () => {
+    expect(MIN_PAGE_MARGIN).toBe(8);
+    expect(MAX_PAGE_MARGIN).toBe(56);
+    expect(clampPageMargin(0)).toBe(MIN_PAGE_MARGIN);
+    expect(clampPageMargin(-12)).toBe(MIN_PAGE_MARGIN);
+    expect(clampPageMargin(32)).toBe(32);
+    expect(clampPageMargin(24.6)).toBe(25);
+    expect(clampPageMargin(120)).toBe(MAX_PAGE_MARGIN);
+    expect(clampPageMargin(undefined)).toBe(defaultAppearance.margin);
+    expect(clampPageMargin(null)).toBe(defaultAppearance.margin);
+    expect(clampPageMargin('')).toBe(defaultAppearance.margin);
+    expect(clampPageMargin(false)).toBe(defaultAppearance.margin);
+    expect(clampPageMargin(Number.NaN)).toBe(defaultAppearance.margin);
+    expect(clampPageMargin(Number.POSITIVE_INFINITY)).toBe(defaultAppearance.margin);
+    expect(clampPageMargin('invalid')).toBe(defaultAppearance.margin);
+
+    expect(parseAppearance('{}').margin).toBe(defaultAppearance.margin);
+    expect(parseAppearance('{"margin":-4}').margin).toBe(MIN_PAGE_MARGIN);
+    expect(parseAppearance('{"margin":0}').margin).toBe(MIN_PAGE_MARGIN);
+    expect(parseAppearance('{"margin":40}').margin).toBe(40);
+    expect(parseAppearance('{"margin":99}').margin).toBe(MAX_PAGE_MARGIN);
+    expect(parseAppearance('{"margin":null}').margin).toBe(defaultAppearance.margin);
+    expect(parseAppearance('{"margin":"wide"}').margin).toBe(defaultAppearance.margin);
   });
 
   it('defaults the bottom margin for older saved appearances', () => {

@@ -21,6 +21,11 @@ const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
     { href: 'second.xhtml', index: 1 },
   ];
   const rendition = {
+    settings: {} as { gap?: number; [key: string]: unknown },
+    manager: {
+      settings: {} as { gap?: number; [key: string]: unknown },
+      updateLayout: vi.fn(),
+    },
     hooks: { content: { register: vi.fn() } },
     on: vi.fn(),
     off: vi.fn(),
@@ -42,7 +47,11 @@ const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
     }),
   };
   const book = {
-    renderTo: vi.fn(() => rendition),
+    renderTo: vi.fn((_target: unknown, options?: Record<string, unknown>) => {
+      rendition.settings = { ...options };
+      rendition.manager.settings = { ...options };
+      return rendition;
+    }),
     destroy: vi.fn(),
     packaging: { navPath: '' as string | false, ncxPath: '' as string | false },
     spine,
@@ -80,6 +89,8 @@ function location(cfi: string): Location {
 describe('ReaderSession', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockRendition.settings = {};
+    mockRendition.manager.settings = {};
     mockRendition.getContents.mockReturnValue([]);
     mockBook.packaging = { navPath: '', ncxPath: '' };
     mockBook.navigation.toc = [];
@@ -1062,5 +1073,163 @@ describe('ReaderSession', () => {
     });
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/4!/4/2/1:0)');
     session.destroy();
+  });
+
+  it('syncs epubjs column gap across live margin sweeps while preserving CFI and bottomMargin rules', async () => {
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+
+    expect(mockBook.renderTo).toHaveBeenCalledWith(
+      viewport,
+      expect.objectContaining({
+        flow: 'paginated',
+        spread: 'none',
+        gap: 48,
+      }),
+    );
+    expect(mockRendition.settings.gap).toBe(48);
+    expect(mockRendition.manager.settings.gap).toBe(48);
+    const initialRules = mockRendition.themes.register.mock.calls.at(-1)?.[1] as {
+      body: Record<string, string>;
+    };
+    expect(initialRules.body.padding).toBeUndefined();
+    expect(initialRules.body['padding-top']).toBe('0.5rem !important');
+    expect(initialRules.body['padding-left']).toBe('24px !important');
+    expect(initialRules.body['padding-right']).toBe('24px !important');
+    expect(initialRules.body['padding-bottom']).toBe(
+      'max(0px, env(safe-area-inset-bottom)) !important',
+    );
+
+    const relocated = getRenditionListener('relocated');
+    relocated({
+      start: {
+        href: 'first.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/2/8/1:12)',
+        displayed: { page: 3, total: 9 },
+      },
+    });
+
+    for (const [inputMargin, expectedMargin] of [
+      [8, 8],
+      [16, 16],
+      [36, 36],
+      [56, 56],
+      [2, 8],
+      [120, 56],
+    ] as const) {
+      vi.clearAllMocks();
+      const previousEffective = mockRendition.settings.gap;
+      session.applyAppearance({
+        ...defaultAppearance,
+        margin: inputMargin,
+        bottomMargin: 20,
+      });
+      const expectedGap = expectedMargin * 2;
+      expect(mockRendition.settings.gap).toBe(expectedGap);
+      expect(mockRendition.manager.settings.gap).toBe(expectedGap);
+      if (previousEffective !== expectedGap) {
+        expect(mockRendition.manager.updateLayout).toHaveBeenCalledOnce();
+        expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/2!/4/2/8/1:12)');
+        const rules = mockRendition.themes.register.mock.calls.at(-1)?.[1] as {
+          body: Record<string, string>;
+        };
+        expect(rules.body['padding-left']).toBe(`${expectedMargin}px !important`);
+        expect(rules.body['padding-right']).toBe(`${expectedMargin}px !important`);
+        expect(rules.body['padding-bottom']).toBe(
+          'max(20px, env(safe-area-inset-bottom)) !important',
+        );
+      }
+    }
+
+    // Non-margin layout changes do not redundantly invoke manager.updateLayout().
+    vi.clearAllMocks();
+    session.applyAppearance({
+      ...defaultAppearance,
+      margin: 56,
+      bottomMargin: 20,
+      fontSize: 22,
+    });
+    expect(mockRendition.manager.updateLayout).not.toHaveBeenCalled();
+    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/2!/4/2/8/1:12)');
+
+    session.destroy();
+  });
+
+  it('caps column gap to an even half-viewport width on narrow split-screen viewports and resizes', async () => {
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
+    // Compact 320px phone viewport keeps full 56px margin (gap 112 <= 160).
+    const phoneViewport = document.createElement('div');
+    vi.spyOn(phoneViewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 320, 568));
+    const phoneSession = new ReaderSession('book.epub');
+    await phoneSession.open(
+      phoneViewport,
+      null,
+      null,
+      null,
+      { ...defaultAppearance, margin: 56 },
+      vi.fn(),
+      vi.fn(),
+    );
+    expect(mockBook.renderTo).toHaveBeenLastCalledWith(
+      phoneViewport,
+      expect.objectContaining({ gap: 112 }),
+    );
+    phoneSession.destroy();
+
+    // Narrow 178px split-screen pane caps gap to even 88px (44px per side, <= 89px half-width).
+    vi.clearAllMocks();
+    const splitViewport = document.createElement('div');
+    vi.spyOn(splitViewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 178, 640));
+    const splitSession = new ReaderSession('book.epub');
+    await splitSession.open(
+      splitViewport,
+      null,
+      null,
+      null,
+      { ...defaultAppearance, margin: 56 },
+      vi.fn(),
+      vi.fn(),
+    );
+    expect(mockBook.renderTo).toHaveBeenLastCalledWith(
+      splitViewport,
+      expect.objectContaining({ gap: 88 }),
+    );
+    expect(mockRendition.settings.gap).toBe(88);
+    expect(mockRendition.manager.settings.gap).toBe(88);
+    const narrowRules = mockRendition.themes.register.mock.calls.at(-1)?.[1] as {
+      body: Record<string, string>;
+    };
+    expect(narrowRules.body['padding-left']).toBe('44px !important');
+    expect(narrowRules.body['padding-right']).toBe('44px !important');
+
+    // Expanding the split-screen pane back to 480px lifts the cap back to 112px (56px per side).
+    vi.clearAllMocks();
+    resizeCallbacks.at(-1)?.(
+      [{ contentRect: { width: 480, height: 640 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
+    expect(mockRendition.settings.gap).toBe(112);
+    expect(mockRendition.manager.settings.gap).toBe(112);
+    expect(mockRendition.themes.register).toHaveBeenCalledOnce();
+    const wideRules = mockRendition.themes.register.mock.calls.at(-1)?.[1] as {
+      body: Record<string, string>;
+    };
+    expect(wideRules.body['padding-left']).toBe('56px !important');
+    expect(wideRules.body['padding-right']).toBe('56px !important');
+    expect(mockRendition.resize).toHaveBeenCalledWith(480, 640);
+
+    splitSession.destroy();
   });
 });

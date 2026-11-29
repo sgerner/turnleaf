@@ -1,9 +1,14 @@
 package app.turnleaf.reader;
 
 import com.getcapacitor.BridgeActivity;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.KeyEvent;
+import android.view.View;
 import android.view.Window;
+import android.view.WindowManager;
+import androidx.annotation.RequiresApi;
+import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -31,25 +36,45 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    @RequiresApi(Build.VERSION_CODES.P)
+    @SuppressWarnings("deprecation")
+    private static int resolveDisplayCutoutMode(boolean enabled) {
+        if (!enabled) {
+            return WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        }
+        return WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+    }
+
     void applyReaderChrome(boolean enabled) {
         runOnUiThread(
             () -> {
                 Window window = getWindow();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    WindowManager.LayoutParams attributes = window.getAttributes();
+                    int cutoutMode = resolveDisplayCutoutMode(enabled);
+                    if (attributes.layoutInDisplayCutoutMode != cutoutMode) {
+                        attributes.layoutInDisplayCutoutMode = cutoutMode;
+                        window.setAttributes(attributes);
+                    }
+                }
                 WindowCompat.setDecorFitsSystemWindows(window, !enabled);
+                View decorView = window.getDecorView();
                 WindowInsetsControllerCompat controller =
-                    WindowCompat.getInsetsController(window, window.getDecorView());
-                if (controller == null) {
-                    return;
+                    WindowCompat.getInsetsController(window, decorView);
+                if (controller != null) {
+                    if (enabled) {
+                        controller.hide(WindowInsetsCompat.Type.systemBars());
+                        controller.setSystemBarsBehavior(
+                            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                        );
+                    } else {
+                        controller.show(WindowInsetsCompat.Type.systemBars());
+                    }
                 }
-
-                if (enabled) {
-                    controller.hide(WindowInsetsCompat.Type.systemBars());
-                    controller.setSystemBarsBehavior(
-                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                    );
-                } else {
-                    controller.show(WindowInsetsCompat.Type.systemBars());
-                }
+                ViewCompat.requestApplyInsets(decorView);
             }
         );
     }

@@ -16,6 +16,9 @@ export interface Appearance {
   volumeButtons: boolean;
 }
 
+export const MIN_PAGE_MARGIN = 8;
+export const MAX_PAGE_MARGIN = 56;
+
 export const defaultAppearance: Appearance = {
   mode: 'light',
   fontFamily: 'book',
@@ -31,6 +34,17 @@ export const defaultAppearance: Appearance = {
   keepAwake: false,
   volumeButtons: false,
 };
+
+export function clampPageMargin(value: unknown): number {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
+    return defaultAppearance.margin;
+  }
+  const numeric = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(numeric)) {
+    return defaultAppearance.margin;
+  }
+  return Math.min(MAX_PAGE_MARGIN, Math.max(MIN_PAGE_MARGIN, Math.round(numeric)));
+}
 
 export function serializeAppearance(value: Appearance): string {
   return JSON.stringify(value);
@@ -48,6 +62,7 @@ export function parseAppearance(value: string): Appearance {
       2,
       Math.max(1.2, Number(parsed.lineHeight ?? defaultAppearance.lineHeight)),
     ),
+    margin: clampPageMargin(parsed.margin),
     bottomMargin: Math.min(
       64,
       Math.max(0, Number(parsed.bottomMargin ?? defaultAppearance.bottomMargin)),
