@@ -4,6 +4,7 @@
 
 - ci(android): support Build-Tools 37+ apksigner certificate output formats
 - ci(android): pin release signing certificate and verify APK manifest
+- refactor: consolidate reader preference and bookmark helpers
 - chore(release): v0.4.0
 
 ## 0.4.0
