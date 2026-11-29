@@ -1,6 +1,14 @@
 import { Capacitor } from '@capacitor/core';
 import { FileTransfer } from '@capacitor/file-transfer';
-import { Directory, Filesystem } from '@capacitor/filesystem';
+import {
+  Directory,
+  Filesystem,
+  type GetUriResult,
+  type ReadFileResult,
+  type ReaddirResult,
+  type StatResult,
+  type WriteFileResult,
+} from '@capacitor/filesystem';
 import { recordDiagnostic } from '../diagnostics/log';
 import {
   advanceRedirect,
@@ -64,7 +72,7 @@ async function disposeAttempt(attempt: AttemptState | null): Promise<void> {
   attempt.disposed = true;
   const deletePartial = () => {
     if (attempt.committed) return Promise.resolve();
-    return Filesystem.deleteFile({ path: attempt.path, directory: Directory.Data }).catch(() => {});
+    return deleteDataFileQuietly(attempt.path);
   };
   if (attempt.pendingOp) {
     void attempt.pendingOp.then(deletePartial, deletePartial);
@@ -146,6 +154,56 @@ function isTimeoutFailure(error: unknown): boolean {
   return /timed?\s*out|timeout/i.test(text);
 }
 
+function statDataPath(path: string): Promise<StatResult> {
+  return Filesystem.stat({ path, directory: Directory.Data });
+}
+
+function getDataUri(path: string): Promise<GetUriResult> {
+  return Filesystem.getUri({ path, directory: Directory.Data });
+}
+
+function readDataFile(path: string, offset: number, length: number): Promise<ReadFileResult> {
+  return Filesystem.readFile({ path, directory: Directory.Data, offset, length });
+}
+
+function writeDataFile(path: string, data: string): Promise<WriteFileResult> {
+  return Filesystem.writeFile({ path, directory: Directory.Data, data });
+}
+
+function renameDataPath(from: string, to: string): Promise<void> {
+  return Filesystem.rename({ from, to, directory: Directory.Data });
+}
+
+function deleteDataFile(path: string): Promise<void> {
+  return Filesystem.deleteFile({ path, directory: Directory.Data });
+}
+
+function deleteDataFileQuietly(path: string): Promise<void> {
+  return deleteDataFile(path).catch(() => {});
+}
+
+function mkdirDataDirectory(path: string): Promise<void> {
+  return Filesystem.mkdir({ path, directory: Directory.Data, recursive: true });
+}
+
+function readdirDataDirectory(path: string): Promise<ReaddirResult> {
+  return Filesystem.readdir({ path, directory: Directory.Data });
+}
+
+function rmdirDataDirectory(path: string): Promise<void> {
+  return Filesystem.rmdir({ path, directory: Directory.Data, recursive: true });
+}
+
+async function resolveDataFileUrls(
+  path: string,
+): Promise<{ nativeUri: string; webViewUrl: string }> {
+  const { uri } = await getDataUri(path);
+  return {
+    nativeUri: uri,
+    webViewUrl: Capacitor.convertFileSrc(uri),
+  };
+}
+
 function decodeNativeBytes(data: string | Blob): Uint8Array {
   if (typeof data !== 'string') throw new Error('The native EPUB could not be inspected.');
   const binary = atob(data);
@@ -157,12 +215,7 @@ function decodeNativeBytes(data: string | Blob): Uint8Array {
 }
 
 async function readNativeRange(path: string, offset: number, length: number): Promise<Uint8Array> {
-  const result = await Filesystem.readFile({
-    path,
-    directory: Directory.Data,
-    offset,
-    length,
-  });
+  const result = await readDataFile(path, offset, length);
   const bytes = decodeNativeBytes(result.data);
   if (bytes.length !== length) throw new Error('The native EPUB read was incomplete.');
   return bytes;
@@ -205,12 +258,37 @@ export interface DownloadEpubOptions {
 }
 
 async function ensureDataDirectory(path: string): Promise<void> {
-  const existing = await Filesystem.stat({ path, directory: Directory.Data }).catch(() => null);
+  const existing = await statDataPath(path).catch(() => null);
   if (existing?.type === 'directory') return;
   try {
-    await Filesystem.mkdir({ path, directory: Directory.Data, recursive: true });
+    await mkdirDataDirectory(path);
   } catch (error) {
     if ((error as { code?: unknown } | null)?.code !== 'OS-PLUG-FILE-0010') throw error;
+  }
+}
+
+async function stagePartialFile<T = void>(options: {
+  directory: string;
+  finalPath: string;
+  clearExistingPartial?: boolean;
+  transfer: (temporaryUri: string, temporaryPath: string) => Promise<void>;
+  verify: (stat: StatResult, temporaryPath: string) => Promise<T> | T;
+}): Promise<T> {
+  const temporaryPath = `${options.finalPath}${PARTIAL_SUFFIX}`;
+  await ensureDataDirectory(options.directory);
+  if (options.clearExistingPartial) {
+    await deleteDataFileQuietly(temporaryPath);
+  }
+  const destination = await getDataUri(temporaryPath);
+  try {
+    await options.transfer(destination.uri, temporaryPath);
+    const stat = await statDataPath(temporaryPath);
+    const verified = await options.verify(stat, temporaryPath);
+    await renameDataPath(temporaryPath, options.finalPath);
+    return verified;
+  } catch (error) {
+    await deleteDataFileQuietly(temporaryPath);
+    throw error;
   }
 }
 
@@ -219,14 +297,11 @@ export function cleanupInterruptedEpubDownloads(): Promise<void> {
   // Each native transfer waits for the same startup pass before writing a partial file.
   interruptedDownloadCleanup ??= (async () => {
     try {
-      const { files } = await Filesystem.readdir({
-        path: BOOK_DIRECTORY,
-        directory: Directory.Data,
-      });
+      const { files } = await readdirDataDirectory(BOOK_DIRECTORY);
       for (const file of files) {
         if (file.type !== 'file' || !file.name.endsWith(`.epub${PARTIAL_SUFFIX}`)) continue;
         const path = `${BOOK_DIRECTORY}/${file.name}`;
-        await Filesystem.deleteFile({ path, directory: Directory.Data }).catch(() => {});
+        await deleteDataFileQuietly(path);
       }
     } catch {
       // The books directory may not exist yet. Cleanup must never block a new transfer.
@@ -394,10 +469,7 @@ export async function downloadEpub(
       currentAttempt = attemptState;
 
       try {
-        const destination = await raceWithAbort(
-          Filesystem.getUri({ path: attemptPath, directory: Directory.Data }),
-          signal,
-        );
+        const destination = await raceWithAbort(getDataUri(attemptPath), signal);
         throwIfCancelled();
         await runAttemptOp(
           attemptState,
@@ -457,11 +529,7 @@ export async function downloadEpub(
     const verifiedAttempt = currentAttempt;
     const verifiedPath = verifiedAttempt.path;
     throwIfCancelled();
-    const stat = await runAttemptOp(
-      verifiedAttempt,
-      Filesystem.stat({ path: verifiedPath, directory: Directory.Data }),
-      signal,
-    );
+    const stat = await runAttemptOp(verifiedAttempt, statDataPath(verifiedPath), signal);
     if (stat.type !== 'file') throw new EpubValidationError('Kavita did not return an EPUB file.');
     const readRange = (offset: number, length: number) =>
       readNativeRange(verifiedPath, offset, length);
@@ -476,20 +544,8 @@ export async function downloadEpub(
       for (let offset = 0; offset < repaired.length; offset += 8192) {
         binary += String.fromCharCode(...repaired.subarray(offset, offset + 8192));
       }
-      await runAttemptOp(
-        verifiedAttempt,
-        Filesystem.writeFile({
-          path: verifiedPath,
-          directory: Directory.Data,
-          data: btoa(binary),
-        }),
-        signal,
-      );
-      const written = await runAttemptOp(
-        verifiedAttempt,
-        Filesystem.stat({ path: verifiedPath, directory: Directory.Data }),
-        signal,
-      );
+      await runAttemptOp(verifiedAttempt, writeDataFile(verifiedPath, btoa(binary)), signal);
+      const written = await runAttemptOp(verifiedAttempt, statDataPath(verifiedPath), signal);
       if (written.type !== 'file' || written.size !== repaired.length) {
         throw new Error('The repaired EPUB could not be saved.');
       }
@@ -498,21 +554,14 @@ export async function downloadEpub(
     throwIfCancelled();
     const commitOp = withBookFileLock(finalPath, async () => {
       throwIfCancelled();
-      const final = await Filesystem.getUri({ path: finalPath, directory: Directory.Data });
+      const { nativeUri, webViewUrl } = await resolveDataFileUrls(finalPath);
       throwIfCancelled();
-      const webViewUrl = Capacitor.convertFileSrc(final.uri);
-      await Filesystem.rename({
-        from: verifiedPath,
-        to: finalPath,
-        directory: Directory.Data,
-      });
+      await renameDataPath(verifiedPath, finalPath);
       verifiedAttempt.committed = true;
       committedOwnerByPath.set(finalPath, ownerToken);
       if (signal?.aborted || !isCurrentIntent()) {
         if (!options?.preserveExistingOnAbort) {
-          await Filesystem.deleteFile({ path: finalPath, directory: Directory.Data }).catch(
-            () => {},
-          );
+          await deleteDataFileQuietly(finalPath);
           if (committedOwnerByPath.get(finalPath) === ownerToken) {
             committedOwnerByPath.delete(finalPath);
           }
@@ -521,7 +570,7 @@ export async function downloadEpub(
       }
       return {
         relativePath: finalPath,
-        nativeUri: final.uri,
+        nativeUri,
         webViewUrl,
         size: repaired?.length ?? stat.size,
         ownerToken,
@@ -553,24 +602,22 @@ export async function verifyDownloadedEpub(
   }
   return withBookFileLock(relativePath, async () => {
     try {
-      const stat = await Filesystem.stat({ path: relativePath, directory: Directory.Data });
+      const stat = await statDataPath(relativePath);
       if (stat.type !== 'file') return null;
       await validateEpubArchive(stat.size, (offset, length) =>
         readNativeRange(relativePath, offset, length),
       );
-      const uri = await Filesystem.getUri({ path: relativePath, directory: Directory.Data });
+      const { nativeUri, webViewUrl } = await resolveDataFileUrls(relativePath);
       return {
         relativePath,
-        nativeUri: uri.uri,
-        webViewUrl: Capacitor.convertFileSrc(uri.uri),
+        nativeUri,
+        webViewUrl,
         size: stat.size,
       };
     } catch (error) {
       if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return null;
       if (!(error instanceof EpubValidationError)) throw error;
-      await Filesystem.deleteFile({ path: relativePath, directory: Directory.Data }).catch(
-        () => {},
-      );
+      await deleteDataFileQuietly(relativePath);
       committedOwnerByPath.delete(relativePath);
       return null;
     }
@@ -595,7 +642,7 @@ export async function deleteDownloadedEpub(
       return;
     }
     try {
-      await Filesystem.deleteFile({ path: relativePath, directory: Directory.Data });
+      await deleteDataFile(relativePath);
       committedOwnerByPath.delete(relativePath);
     } catch (error) {
       if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') {
@@ -624,51 +671,41 @@ export async function cacheCover(
   const namespace = safeCoverNamespace(cacheNamespace);
   const directory = `covers/${namespace}`;
   const path = `${directory}/${seriesId}.img`;
-  const temporaryPath = `${path}.partial`;
-  const valid = await Filesystem.stat({ path, directory: Directory.Data }).catch(() => null);
+  const valid = await statDataPath(path).catch(() => null);
   if (!valid || valid.type !== 'file' || valid.size === 0) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     if (!allowDownload) throw new Error('Offline');
-    await ensureDataDirectory(directory);
-    await Filesystem.deleteFile({ path: temporaryPath, directory: Directory.Data }).catch(() => {});
-    const temporary = await Filesystem.getUri({ path: temporaryPath, directory: Directory.Data });
-    try {
-      await downloadFileWithRedirects({
-        initialUrl: target.url,
-        normalizedInitialUrl: target.normalizedUrl,
-        serverOrigin: target.serverOrigin,
-        path: temporary.uri,
-        apiKey,
-        connectTimeout: 5_000,
-        readTimeout: 5_000,
-        signal,
-      });
-      const downloaded = await Filesystem.stat({ path: temporaryPath, directory: Directory.Data });
-      if (downloaded.type !== 'file' || downloaded.size === 0)
-        throw new Error('Kavita returned an empty cover.');
-      await Filesystem.rename({
-        from: temporaryPath,
-        to: path,
-        directory: Directory.Data,
-      });
-    } catch (error) {
-      await Filesystem.deleteFile({ path: temporaryPath, directory: Directory.Data }).catch(
-        () => {},
-      );
-      throw error;
-    }
+    await stagePartialFile({
+      directory,
+      finalPath: path,
+      clearExistingPartial: true,
+      transfer: async (temporaryUri) => {
+        await downloadFileWithRedirects({
+          initialUrl: target.url,
+          normalizedInitialUrl: target.normalizedUrl,
+          serverOrigin: target.serverOrigin,
+          path: temporaryUri,
+          apiKey,
+          connectTimeout: 5_000,
+          readTimeout: 5_000,
+          signal,
+        });
+      },
+      verify: (downloaded) => {
+        if (downloaded.type !== 'file' || downloaded.size === 0)
+          throw new Error('Kavita returned an empty cover.');
+      },
+    });
   }
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   if (valid?.type === 'file' && valid.size > 0 && valid.uri) {
     return Capacitor.convertFileSrc(valid.uri);
   }
-  const existing = await Filesystem.getUri({ path, directory: Directory.Data });
-  return Capacitor.convertFileSrc(existing.uri);
+  const { webViewUrl } = await resolveDataFileUrls(path);
+  return webViewUrl;
 }
 
 export async function clearCoverCache(): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
-  await Filesystem.rmdir({ path: 'covers', directory: Directory.Data, recursive: true }).catch(
-    () => {},
-  );
+  await rmdirDataDirectory('covers').catch(() => {});
 }
