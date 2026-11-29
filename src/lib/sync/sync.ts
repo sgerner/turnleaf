@@ -20,12 +20,16 @@ export function flushProgress(client: KavitaClient, serverId: string): Promise<v
 }
 
 async function run(client: KavitaClient, serverId: string): Promise<void> {
-  const failures: unknown[] = [];
+  const failures = new Map<string, unknown>();
   const attempted = new Map<string, PendingSyncItem>();
   while (true) {
     const pending = (await getPendingSync(serverId)).filter((item) => {
       const previous = attempted.get(item.bookId);
-      return previous?.revision !== item.revision || previous.updatedAt !== item.updatedAt;
+      return (
+        previous?.revision !== item.revision ||
+        previous.updatedAt !== item.updatedAt ||
+        previous.payload !== item.payload
+      );
     });
     if (pending.length === 0) break;
     for (const item of pending) {
@@ -33,6 +37,7 @@ async function run(client: KavitaClient, serverId: string): Promise<void> {
       try {
         await client.saveProgress(JSON.parse(item.payload) as KavitaProgress);
         await confirmSync(item.bookId, new Date().toISOString(), item.revision, item.updatedAt);
+        failures.delete(item.bookId);
       } catch (error) {
         await markSyncFailure(
           item.bookId,
@@ -40,14 +45,15 @@ async function run(client: KavitaClient, serverId: string): Promise<void> {
           item.revision,
           item.updatedAt,
         );
-        failures.push(error);
+        failures.set(item.bookId, error);
       }
     }
   }
-  if (failures.length > 0) {
+  if (failures.size > 0) {
+    const errors = [...failures.values()];
     throw new AggregateError(
-      failures,
-      `${failures.length} reading progress item${failures.length === 1 ? '' : 's'} failed to sync.`,
+      errors,
+      `${errors.length} reading progress item${errors.length === 1 ? '' : 's'} failed to sync.`,
     );
   }
 }

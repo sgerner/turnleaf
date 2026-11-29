@@ -852,4 +852,209 @@ describe('native progress transactions against SQLite', () => {
       pendingSync: true,
     });
   });
+
+  it('upgrades version-7 reading_state with local_synced_at backfilled from synced_local_updated_at instead of skewed server_updated_at', async () => {
+    const clientSyncedAt = '2026-01-01T12:00:00.000Z';
+    const skewedServerAt = '2026-01-01T12:05:00.000Z';
+    native.database = new DatabaseSync(native.databasePath);
+    native.database.exec(`
+      CREATE TABLE server_config (
+        id TEXT PRIMARY KEY NOT NULL,
+        display_name TEXT NOT NULL,
+        base_url TEXT NOT NULL,
+        credential_ref TEXT NOT NULL,
+        kavita_version TEXT,
+        last_connected_at TEXT NOT NULL
+      );
+      CREATE TABLE books (
+        id TEXT PRIMARY KEY NOT NULL,
+        server_id TEXT NOT NULL,
+        library_id INTEGER NOT NULL,
+        series_id INTEGER NOT NULL,
+        volume_id INTEGER NOT NULL,
+        chapter_id INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        author TEXT,
+        series TEXT,
+        description_html TEXT,
+        cover_path TEXT,
+        format TEXT NOT NULL,
+        metadata_refreshed_at TEXT NOT NULL,
+        download_path TEXT,
+        download_status TEXT NOT NULL DEFAULT 'none',
+        file_size INTEGER,
+        pages INTEGER NOT NULL DEFAULT 100,
+        pages_read INTEGER NOT NULL DEFAULT 30,
+        created_at TEXT NOT NULL DEFAULT '',
+        last_read_at TEXT,
+        remote_available INTEGER NOT NULL DEFAULT 1
+      );
+      CREATE TABLE reading_state (
+        book_id TEXT PRIMARY KEY NOT NULL,
+        cfi TEXT NOT NULL,
+        kavita_xpath TEXT,
+        percentage REAL NOT NULL,
+        chapter_label TEXT,
+        spine_href TEXT,
+        local_updated_at TEXT NOT NULL,
+        synced_local_updated_at TEXT,
+        server_page_num INTEGER,
+        server_xpath TEXT,
+        server_updated_at TEXT,
+        pending_sync INTEGER NOT NULL DEFAULT 0,
+        sync_revision INTEGER NOT NULL DEFAULT 1
+      );
+      CREATE TABLE sync_queue (
+        book_id TEXT PRIMARY KEY NOT NULL,
+        payload_json TEXT NOT NULL,
+        attempt_count INTEGER NOT NULL DEFAULT 0,
+        last_attempt_at TEXT,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT INTO server_config VALUES ('server','Test','https://books.example.com','cred',NULL,'${clientSyncedAt}');
+      INSERT INTO books (
+        id,server_id,library_id,series_id,volume_id,chapter_id,title,format,
+        metadata_refreshed_at,pages,pages_read,last_read_at,remote_available
+      ) VALUES ('server:1:10','server',1,1,10,10,'Book','epub','${clientSyncedAt}',100,30,'${skewedServerAt}',1);
+      INSERT INTO reading_state (
+        book_id,cfi,kavita_xpath,percentage,local_updated_at,synced_local_updated_at,
+        server_page_num,server_xpath,server_updated_at,pending_sync,sync_revision
+      ) VALUES ('server:1:10','','/remote',0.3,'${clientSyncedAt}','${clientSyncedAt}',30,'/remote','${skewedServerAt}',0,1);
+      PRAGMA user_version = 7;
+    `);
+
+    const database = await importDatabase();
+    const upgraded = await database.getReadingState(book.id);
+    expect(upgraded).toMatchObject({
+      localSyncedAt: clientSyncedAt,
+      serverUpdatedAt: skewedServerAt,
+      pendingSync: false,
+    });
+    const versionRow = native.database.prepare('PRAGMA user_version').get() as {
+      user_version?: number;
+    };
+    expect(versionRow.user_version).toBe(8);
+
+    await database.reconcileBooks(server.id, [{ ...book, pagesRead: 75 }], {
+      snapshotStartedAt: '2026-01-01T12:00:10.000Z',
+    });
+    expect((await database.getBooks(server.id))[0]?.pagesRead).toBe(75);
+  });
+
+  it('applies newer SQLite catalog progress when Kavita lastModifiedUtc leads device clock', async () => {
+    const database = await importDatabase();
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [book]);
+
+    const fastServerUtc = new Date(Date.now() + 5 * 60_000).toISOString();
+    const remote = {
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 10,
+      chapterId: 10,
+      pageNum: 35,
+      bookScrollId: '/remote/35',
+      lastModifiedUtc: fastServerUtc,
+    };
+
+    expect(await database.saveRemoteProgress(book, remote, null)).toBe(true);
+    const savedState = (await database.getReadingState(book.id))!;
+    expect(savedState.serverUpdatedAt).toBe(fastServerUtc);
+    expect(Date.parse(savedState.localSyncedAt!)).toBeLessThan(Date.parse(fastServerUtc));
+    expect((await database.getBooks(server.id))[0]).toMatchObject({
+      pagesRead: 35,
+      lastReadAt: fastServerUtc,
+    });
+
+    // Refresh started after localSyncedAt (but still ~5m behind fastServerUtc) applies newer pagesRead
+    const refreshAfterSave = new Date(Date.parse(savedState.localSyncedAt!) + 1000).toISOString();
+    await database.reconcileBooks(server.id, [{ ...book, pagesRead: 68 }], {
+      snapshotStartedAt: refreshAfterSave,
+    });
+    expect((await database.getBooks(server.id))[0]?.pagesRead).toBe(68);
+
+    // Same skew protection after conflict resolution via acceptRemoteProgress
+    await database.saveLocalProgress(book, 'local-conflict', '/local/40', 0.4);
+    const pendingState = (await database.getReadingState(book.id))!;
+    const laterFastServerUtc = new Date(Date.now() + 6 * 60_000).toISOString();
+    expect(
+      await database.acceptRemoteProgress(
+        book,
+        { ...remote, pageNum: 82, lastModifiedUtc: laterFastServerUtc },
+        pendingState.syncRevision!,
+        pendingState.localUpdatedAt,
+      ),
+    ).toBe(true);
+    const acceptedState = (await database.getReadingState(book.id))!;
+    expect(acceptedState.serverUpdatedAt).toBe(laterFastServerUtc);
+
+    // Snapshot started before acceptRemoteProgress preserves 82
+    await database.reconcileBooks(server.id, [{ ...book, pagesRead: 12 }], {
+      snapshotStartedAt: new Date(Date.parse(acceptedState.localSyncedAt!) - 1000).toISOString(),
+    });
+    expect((await database.getBooks(server.id))[0]?.pagesRead).toBe(82);
+
+    // Snapshot started after acceptRemoteProgress (still ~6m behind server clock) applies 95
+    await database.reconcileBooks(server.id, [{ ...book, pagesRead: 95 }], {
+      snapshotStartedAt: new Date(Date.parse(acceptedState.localSyncedAt!) + 1000).toISOString(),
+    });
+    expect((await database.getBooks(server.id))[0]?.pagesRead).toBe(95);
+  });
+
+  it('reads persisted SQLite pages and routing IDs in saveLocalProgress and markBookCompleted and clears last_error on reroute', async () => {
+    const database = await importDatabase();
+    await database.saveServer(server);
+    const staleBook = { ...book, pages: 0, libraryId: 1, volumeId: 10 };
+    await database.reconcileBooks(server.id, [staleBook]);
+    await database.reconcileBooks(server.id, [{ ...book, pages: 200, libraryId: 3, volumeId: 33 }]);
+
+    await database.saveLocalProgress(staleBook, 'reader-cfi', '/body/p[6]', 0.5);
+    expect((await database.getBooks(server.id))[0]?.pagesRead).toBe(100);
+    const queued = (await database.getPendingSync(server.id))[0]!;
+    expect(JSON.parse(queued.payload)).toMatchObject({
+      libraryId: 3,
+      volumeId: 33,
+      pageNum: 100,
+    });
+
+    await database.markSyncFailure(book.id, 'HTTP 400', queued.revision, queued.updatedAt);
+    expect(await database.getSyncStatus(server.id)).toMatchObject({
+      failedCount: 1,
+      lastError: 'HTTP 400',
+    });
+
+    expect(
+      await database.reconcileBooks(server.id, [
+        { ...book, pages: 200, libraryId: 4, volumeId: 44 },
+      ]),
+    ).toBe(true);
+    expect(await database.getSyncStatus(server.id)).toMatchObject({
+      pendingCount: 1,
+      failedCount: 0,
+      lastError: null,
+    });
+    expect(
+      await database.reconcileBooks(server.id, [
+        { ...book, pages: 200, libraryId: 4, volumeId: 44 },
+      ]),
+    ).toBe(false);
+
+    await database.reconcileBooks(server.id, []);
+    expect(
+      await database.reconcileBooks(server.id, [
+        { ...book, pages: 200, libraryId: 4, volumeId: 44 },
+      ]),
+    ).toBe(true);
+
+    await database.markBookCompleted(staleBook);
+    expect((await database.getBooks(server.id))[0]?.pagesRead).toBe(200);
+    expect(JSON.parse((await database.getPendingSync(server.id))[0]!.payload)).toMatchObject({
+      libraryId: 4,
+      volumeId: 44,
+      pageNum: 200,
+    });
+  });
 });

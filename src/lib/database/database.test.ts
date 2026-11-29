@@ -13,6 +13,7 @@ import {
   getSyncStatus,
   markBookCompleted,
   markDownloaded,
+  markSyncFailure,
   reconcileBooks,
   removeDownload,
   removeServer,
@@ -1211,4 +1212,138 @@ it('saves normalized browser remote progress and guards against concurrent local
   const setItemSpy = vi.spyOn(storage, 'setItem');
   await expect(saveRemoteProgress(existingBook, clampedRemote, saved)).resolves.toBe(false);
   expect(setItemSpy).not.toHaveBeenCalled();
+});
+
+it('applies newer browser catalog progress when Kavita lastModifiedUtc leads device clock', async () => {
+  vi.useFakeTimers();
+  try {
+    const storage = new MemoryStorage();
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      value: storage,
+    });
+    const deviceStart = new Date('2026-09-07T12:00:00.000Z');
+    vi.setSystemTime(deviceStart);
+    await saveServer({
+      id: 'server',
+      displayName: 'Kavita',
+      baseUrl: 'https://books.example.com',
+      credentialRef: 'cred',
+      kavitaVersion: '0.8.4',
+      lastConnectedAt: deviceStart.toISOString(),
+    });
+    await reconcileBooks('server', [existingBook]);
+
+    const fastServerUtc = '2026-09-07T12:05:00.000Z';
+    const remote = {
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 10,
+      chapterId: 10,
+      pageNum: 35,
+      bookScrollId: '/remote/35',
+      lastModifiedUtc: fastServerUtc,
+    };
+    await expect(saveRemoteProgress(existingBook, remote, null)).resolves.toBe(true);
+    await expect(getReadingState(existingBook.id)).resolves.toMatchObject({
+      localSyncedAt: '2026-09-07T12:00:00.000Z',
+      serverUpdatedAt: fastServerUtc,
+    });
+    expect((await getBooks('server'))[0]).toMatchObject({
+      pagesRead: 35,
+      lastReadAt: fastServerUtc,
+    });
+
+    // 10s later on device clock (still 4m50s behind fastServerUtc), catalog has newer progress
+    vi.setSystemTime(new Date('2026-09-07T12:00:10.000Z'));
+    await reconcileBooks(
+      'server',
+      [{ ...existingBook, pagesRead: 72, lastReadAt: '2026-09-07T12:05:10.000Z' }],
+      { snapshotStartedAt: '2026-09-07T12:00:10.000Z' },
+    );
+    expect((await getBooks('server'))[0]?.pagesRead).toBe(72);
+
+    // Same skew check after conflict resolution via acceptRemoteProgress
+    await saveLocalProgress(existingBook, 'conflict-cfi', '/local/40', 0.4);
+    const localPending = (await getReadingState(existingBook.id))!;
+    vi.setSystemTime(new Date('2026-09-07T12:00:20.000Z'));
+    await expect(
+      acceptRemoteProgress(
+        existingBook,
+        { ...remote, pageNum: 80, lastModifiedUtc: '2026-09-07T12:05:20.000Z' },
+        localPending.syncRevision!,
+        localPending.localUpdatedAt,
+      ),
+    ).resolves.toBe(true);
+
+    // An older snapshot started before 12:00:20 preserves the adopted 80 pages
+    await reconcileBooks('server', [{ ...existingBook, pagesRead: 10 }], {
+      snapshotStartedAt: '2026-09-07T12:00:15.000Z',
+    });
+    expect((await getBooks('server'))[0]?.pagesRead).toBe(80);
+
+    // A refresh started at 12:00:30 (still ~5m behind server clock) adopts newer 92 pages
+    await reconcileBooks('server', [{ ...existingBook, pagesRead: 92 }], {
+      snapshotStartedAt: '2026-09-07T12:00:30.000Z',
+    });
+    expect((await getBooks('server'))[0]?.pagesRead).toBe(92);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('reads persisted browser pages and routing IDs in saveLocalProgress and markBookCompleted and reports unlocked rows', async () => {
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: new MemoryStorage(),
+  });
+  await reconcileBooks('server', [
+    { ...existingBook, pages: 240, libraryId: 3, volumeId: 33, pagesRead: 0 },
+  ]);
+  const staleBook: BookRecord = {
+    ...existingBook,
+    pages: 0,
+    libraryId: 1,
+    volumeId: 10,
+  };
+
+  await saveLocalProgress(staleBook, 'cfi-half', '/body/p[5]', 0.5);
+  expect((await getBooks('server'))[0]?.pagesRead).toBe(120);
+  const queued = (await getPendingSync('server'))[0]!;
+  expect(JSON.parse(queued.payload)).toMatchObject({
+    libraryId: 3,
+    volumeId: 33,
+    pageNum: 120,
+  });
+
+  await markSyncFailure(existingBook.id, 'HTTP 400', queued.revision, queued.updatedAt);
+  await expect(getSyncStatus('server')).resolves.toMatchObject({
+    failedCount: 1,
+    lastError: 'HTTP 400',
+  });
+
+  await expect(
+    reconcileBooks('server', [{ ...existingBook, pages: 240, libraryId: 4, volumeId: 44 }]),
+  ).resolves.toBe(true);
+  await expect(getSyncStatus('server')).resolves.toMatchObject({
+    pendingCount: 1,
+    failedCount: 0,
+    lastError: null,
+  });
+  await expect(
+    reconcileBooks('server', [{ ...existingBook, pages: 240, libraryId: 4, volumeId: 44 }]),
+  ).resolves.toBe(false);
+
+  await reconcileBooks('server', []);
+  await expect(
+    reconcileBooks('server', [{ ...existingBook, pages: 240, libraryId: 4, volumeId: 44 }]),
+  ).resolves.toBe(true);
+
+  await markBookCompleted(staleBook);
+  expect((await getBooks('server'))[0]?.pagesRead).toBe(240);
+  expect(JSON.parse((await getPendingSync('server'))[0]!.payload)).toMatchObject({
+    libraryId: 4,
+    volumeId: 44,
+    pageNum: 240,
+  });
 });

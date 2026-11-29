@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { saveLocalProgress } from '../database/database';
+import { getSyncStatus, reconcileBooks, saveLocalProgress } from '../database/database';
 import { flushProgress } from './sync';
 
 const STORAGE_KEY = 'turnleaf_browser_database_v1';
@@ -226,4 +226,40 @@ it('allows a manual retry after an authorization failure', async () => {
   await expect(flushProgress(client, 'server')).resolves.toBeUndefined();
 
   expect(saveProgress).toHaveBeenCalledTimes(2);
+});
+
+it('retries queued progress when catalog reconciliation updates routing IDs mid-flush and clears superseded errors', async () => {
+  const updatedAt = '2026-09-07T00:00:00.000Z';
+  const initialPayload = JSON.stringify({
+    libraryId: 1,
+    seriesId: 1,
+    volumeId: 1,
+    chapterId: 1,
+    pageNum: 40,
+    bookScrollId: '/html/body/p[4]',
+  });
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(pendingState(updatedAt, initialPayload)));
+
+  const saveProgress = vi.fn().mockImplementation(async (progress: { libraryId: number }) => {
+    if (progress.libraryId === 1) {
+      await reconcileBooks('server', [{ ...book, libraryId: 2, volumeId: 22 }]);
+      throw new Error('Kavita returned HTTP 400.');
+    }
+  });
+
+  await expect(flushProgress({ saveProgress } as never, 'server')).resolves.toBeUndefined();
+  expect(saveProgress).toHaveBeenCalledTimes(2);
+  expect(saveProgress).toHaveBeenNthCalledWith(
+    1,
+    expect.objectContaining({ libraryId: 1, volumeId: 1, pageNum: 40 }),
+  );
+  expect(saveProgress).toHaveBeenNthCalledWith(
+    2,
+    expect.objectContaining({ libraryId: 2, volumeId: 22, pageNum: 40 }),
+  );
+  await expect(getSyncStatus('server')).resolves.toMatchObject({
+    pendingCount: 0,
+    failedCount: 0,
+    lastError: null,
+  });
 });

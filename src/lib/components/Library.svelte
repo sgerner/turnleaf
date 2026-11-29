@@ -819,6 +819,32 @@
     }
   }
 
+  function schedulePostReconcileSync(): void {
+    if (destroyed) return;
+    if (syncWork) {
+      void syncWork.then(() => {
+        if (!destroyed) void syncProgress(false);
+      });
+      return;
+    }
+    void syncProgress(false);
+  }
+
+  function syncActiveBookSnapshots(items: BookRecord[]): void {
+    if (reading) {
+      const refreshedReading = items.find((item) => item.id === reading?.book.id);
+      if (refreshedReading) reading.book = refreshedReading;
+    }
+    if (conflict) {
+      const refreshedConflict = items.find((item) => item.id === conflict?.book.id);
+      if (refreshedConflict) conflict.book = refreshedConflict;
+    }
+    if (actionMenuBook) {
+      const refreshedAction = items.find((item) => item.id === actionMenuBook?.id);
+      if (refreshedAction) actionMenuBook = refreshedAction;
+      else closeMenu();
+    }
+  }
   function syncProgress(showFeedback = true): Promise<void> {
     if (syncWork) return syncWork;
     if (destroyed || conflict || resolvingOpenProgress || acceptingRemoteProgress) {
@@ -950,9 +976,18 @@
       // Reconcile only after every series page and detail batch completed.
       // Errors and lifecycle cancellation leave the last known local library intact.
       diagnosticEndpoint = '/api/unknown';
-      await reconcileBooks(server.id, mapped, { preserveMissing: incomplete, snapshotStartedAt });
+      const unlockedQueuedSync = await reconcileBooks(server.id, mapped, {
+        preserveMissing: incomplete,
+        snapshotStartedAt,
+      });
       if (destroyed) return;
       books = await getBooks(server.id, { includeDescription: false });
+      syncActiveBookSnapshots(books);
+      await refreshSyncStatus();
+      if (destroyed) return;
+      if (unlockedQueuedSync) {
+        schedulePostReconcileSync();
+      }
       retainCoversFor(books);
       coverReloadRequest += 1;
       if (downloadNeedsRefresh && downloadFailureBook) {
@@ -1098,13 +1133,15 @@
       downloadedPath = file.relativePath;
       await markDownloaded(book.id, file.relativePath, file.size);
       downloadedPath = null;
+      const currentBook = books.find((item) => item.id === book.id) ?? book;
       const refreshed = {
-        ...book,
+        ...currentBook,
         downloadPath: file.relativePath,
         downloadStatus: 'available',
         fileSize: file.size,
       };
       books = books.map((item) => (item.id === book.id ? refreshed : item));
+      syncActiveBookSnapshots(books);
       message = t('library.msg.bookReadyOffline', { title: book.title });
       return refreshed;
     } catch (error) {
@@ -1120,7 +1157,8 @@
           null;
         if (persistedBook && savedBooks) {
           books = savedBooks;
-          message = t('library.msg.bookReadyOffline', { title: book.title });
+          syncActiveBookSnapshots(books);
+          message = t('library.msg.bookReadyOffline', { title: persistedBook.title });
           return persistedBook;
         }
         if (savedBooks) {
@@ -1226,6 +1264,7 @@
           }
         : item,
     );
+    syncActiveBookSnapshots(books);
     return true;
   }
 
@@ -1303,20 +1342,22 @@
       await removeDownload(book.id);
       message = t('library.msg.downloadedFileMissing');
       books = await getBooks(server.id, { includeDescription: false });
+      syncActiveBookSnapshots(books);
       const refreshed = books.find((item) => item.id === book.id) ?? null;
       if (refreshed) await open(refreshed, options);
       return;
     }
+    const currentBook = books.find((item) => item.id === book.id) ?? book;
     const preferFurthest = shouldPreferFurthest(pendingAutoSync, options.preferFurthest);
-    const openProgress = chooseOpenProgress(local, remote, book.pages, preferFurthest);
+    const openProgress = chooseOpenProgress(local, remote, currentBook.pages, preferFurthest);
     if (openProgress === 'remote' && remote) {
       resolvingOpenProgress = true;
       try {
-        if (!(await saveRemoteProgress(book, remote, local))) {
+        if (!(await saveRemoteProgress(currentBook, remote, local))) {
           message = t('library.msg.savedPositionChangedReopen');
           return;
         }
-        updateRemoteBookProgress(book, remote);
+        updateRemoteBookProgress(currentBook, remote);
       } catch {
         message = t('library.msg.saveRemotePositionFailed');
         return;
@@ -1324,18 +1365,19 @@
         resolvingOpenProgress = false;
       }
       if (destroyed) return;
+      const latestBook = books.find((item) => item.id === currentBook.id) ?? currentBook;
       reading = {
-        book,
+        book: latestBook,
         url: file.webViewUrl,
         cfi: null,
         xpath: remote.bookScrollId ?? null,
-        percentage: remotePercentage(remote, book),
+        percentage: remotePercentage(remote, latestBook),
       };
       return;
     }
     if (openProgress === 'local') {
       reading = {
-        book,
+        book: currentBook,
         url: file.webViewUrl,
         cfi: local?.cfi || null,
         xpath: local?.xpath ?? null,
@@ -1345,19 +1387,19 @@
       return;
     }
     if (openProgress === 'conflict' && local && remote) {
-      openConflict({ book, url: file.webViewUrl, local, remote });
+      openConflict({ book: currentBook, url: file.webViewUrl, local, remote });
       return;
     }
     reading = {
-      book,
+      book: currentBook,
       url: file.webViewUrl,
       cfi: local?.cfi ?? null,
       xpath: local ? null : (remote?.bookScrollId ?? null),
       percentage:
         !local && remote
-          ? remotePercentage(remote, book)
+          ? remotePercentage(remote, currentBook)
           : !local
-            ? metadataPercentage(book)
+            ? metadataPercentage(currentBook)
             : null,
     };
   }
@@ -1383,19 +1425,23 @@
   }
 
   async function relocated(book: BookRecord, location: ReaderLocation): Promise<void> {
+    const liveBook = books.find((item) => item.id === book.id) ?? book;
     await saveLocalProgress(
-      book,
+      liveBook,
       location.cfi,
       location.xpath,
       location.percentage,
       location.spineIndex,
     );
-    const pagesRead = toKavitaPageNumber(location.percentage, book.pages, location.spineIndex);
-    const lastReadAt = new Date().toISOString();
     const savedBook = books.find((item) => item.id === book.id);
+    const effectivePages =
+      savedBook && savedBook.pages > 0 ? savedBook.pages : liveBook.pages || book.pages;
+    const pagesRead = toKavitaPageNumber(location.percentage, effectivePages, location.spineIndex);
+    const lastReadAt = new Date().toISOString();
     if (savedBook) {
       savedBook.pagesRead = pagesRead;
       savedBook.lastReadAt = lastReadAt;
+      if (reading?.book.id === book.id) reading.book = savedBook;
     }
     if (syncTimer !== null) window.clearTimeout(syncTimer);
     syncTimer = window.setTimeout(() => void syncProgress(false), 2_500);
@@ -1410,7 +1456,8 @@
     accept?: () => Promise<void>;
   } | null> {
     if (!manual && !pendingAutoSync) return null;
-    if (book.remoteAvailable === false || !(await networkAvailable())) {
+    const liveBook = books.find((item) => item.id === book.id) ?? book;
+    if (liveBook.remoteAvailable === false || !(await networkAvailable())) {
       if (manual) throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
       return null;
     }
@@ -1423,24 +1470,28 @@
         void refreshSyncStatus();
       }
     }
-    const local = await getReadingState(book.id);
+    const local = await getReadingState(liveBook.id);
     if (local?.pendingSync) {
       if (manual) throw new Error(t('library.msg.newerPositionSavedHere'));
       return null;
     }
-    const remote = await client.getProgress(book.chapterId);
-    if (!manual && chooseOpenProgress(local, remote, book.pages, true) !== 'remote') return null;
+    const currentBook = books.find((item) => item.id === liveBook.id) ?? liveBook;
+    const remote = await client.getProgress(currentBook.chapterId);
+    const refreshedBook = books.find((item) => item.id === currentBook.id) ?? currentBook;
+    if (!manual && chooseOpenProgress(local, remote, refreshedBook.pages, true) !== 'remote')
+      return null;
     return {
       xpath: remote.bookScrollId ?? null,
-      percentage: remotePercentage(remote, book),
+      percentage: remotePercentage(remote, refreshedBook),
       accept: async () => {
         acceptingRemoteProgress = true;
         try {
           // An upload cannot race with deletion of the exact revision it is sending.
           await syncWork;
-          const accepted = await saveRemoteProgress(book, remote, local);
+          const targetBook = books.find((item) => item.id === refreshedBook.id) ?? refreshedBook;
+          const accepted = await saveRemoteProgress(targetBook, remote, local);
           if (!accepted) throw new Error(t('library.msg.savedPositionChangedResync'));
-          updateRemoteBookProgress(book, remote);
+          updateRemoteBookProgress(targetBook, remote);
           void refreshSyncStatus();
         } finally {
           acceptingRemoteProgress = false;
@@ -1452,26 +1503,31 @@
   function updateRemoteBookProgress(book: BookRecord, remote: KavitaProgress): void {
     const savedBook = books.find((item) => item.id === book.id);
     if (savedBook) {
-      savedBook.pagesRead = Math.max(0, Math.min(book.pages, remote.pageNum));
+      const totalPages = savedBook.pages > 0 ? savedBook.pages : book.pages;
+      savedBook.pagesRead = Math.max(0, Math.min(totalPages, remote.pageNum));
       savedBook.lastReadAt = remote.lastModifiedUtc ?? new Date().toISOString();
+      if (reading?.book.id === book.id) reading.book = savedBook;
     }
   }
 
   async function markDone(book: BookRecord): Promise<void> {
-    await markBookCompleted(book);
+    const liveBook = books.find((item) => item.id === book.id) ?? book;
+    await markBookCompleted(liveBook);
     const savedBook = books.find((item) => item.id === book.id);
+    const completedBook = savedBook ?? liveBook;
     if (savedBook) {
-      savedBook.pagesRead = book.pages;
+      savedBook.pagesRead = savedBook.pages > 0 ? savedBook.pages : liveBook.pages;
       savedBook.lastReadAt = new Date().toISOString();
     }
     void syncProgress(false);
-    message = t('library.msg.markedAsRead', { title: book.title });
+    message = t('library.msg.markedAsRead', { title: completedBook.title });
     closeMenu();
   }
 
   async function syncFurthest(book: BookRecord): Promise<void> {
+    const liveBook = books.find((item) => item.id === book.id) ?? book;
     closeMenu();
-    await open(book, { preferFurthest: true });
+    await open(liveBook, { preferFurthest: true });
   }
 
   async function closeReader(): Promise<void> {
@@ -1544,29 +1600,36 @@
 
     acceptingRemoteProgress = true;
     try {
+      const liveBook = books.find((item) => item.id === current.book.id) ?? current.book;
       const accepted = await acceptRemoteProgress(
-        current.book,
+        liveBook,
         current.remote,
         local.syncRevision,
         local.localUpdatedAt,
       );
+      const latestBook = books.find((item) => item.id === liveBook.id) ?? liveBook;
       if (!accepted) {
         dismissConflict();
-        await open(current.book);
+        await open(latestBook);
         return;
       }
 
       const lastReadAt = current.remote.lastModifiedUtc ?? new Date().toISOString();
-      const pagesRead = Math.max(0, Math.min(current.book.pages, current.remote.pageNum));
+      const pagesRead = Math.max(0, Math.min(latestBook.pages, current.remote.pageNum));
       books = books.map((book) =>
-        book.id === current.book.id ? { ...book, pagesRead, lastReadAt } : book,
+        book.id === latestBook.id ? { ...book, pagesRead, lastReadAt } : book,
       );
+      const updatedBook = books.find((item) => item.id === latestBook.id) ?? {
+        ...latestBook,
+        pagesRead,
+        lastReadAt,
+      };
       reading = {
-        book: current.book,
+        book: updatedBook,
         url: current.url,
         cfi: null,
         xpath: current.remote.bookScrollId ?? null,
-        percentage: remotePercentage(current.remote, current.book),
+        percentage: remotePercentage(current.remote, updatedBook),
       };
       dismissConflict();
       void refreshSyncStatus();
