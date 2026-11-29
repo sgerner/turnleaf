@@ -183,6 +183,7 @@ vi.mock('../database/database', async (importOriginal) => {
     getServer: wrap(actual.getServer),
     saveServer: vi.fn(wrap(actual.saveServer)),
     removeServer: wrap(actual.removeServer),
+    getBookById: wrap(actual.getBookById),
     getBooks: wrap(actual.getBooks),
     reconcileBooks: wrap(actual.reconcileBooks),
     markDownloaded: wrap(actual.markDownloaded),
@@ -198,6 +199,7 @@ vi.mock('../database/database', async (importOriginal) => {
     markSyncFailure: wrap(actual.markSyncFailure),
     getPreferences: wrap(actual.getPreferences),
     setPreference: wrap(actual.setPreference),
+    setPreferences: wrap(actual.setPreferences),
   };
 });
 
