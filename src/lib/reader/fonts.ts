@@ -19,6 +19,7 @@ export interface ReaderFontLoaderOptions {
 
 export interface ReaderFontLoader {
   loadFontCss(preset: ReaderFontFamily): Promise<string>;
+  getCachedFontCss(preset: ReaderFontFamily): string | null;
 }
 
 const LATIN_UNICODE_RANGE =
@@ -255,25 +256,56 @@ export function getReaderFontStack(preset: ReaderFontFamily): string | null {
 export function createReaderFontLoader(options: ReaderFontLoaderOptions = {}): ReaderFontLoader {
   const assetMap = options.assets ?? defaultFontAssets;
   const blobUrlCache = new Map<string, Promise<string | null>>();
+  const resolvedCssCache = new Map<BundledReaderFont, string>();
+  let lastFetchRef: unknown = undefined;
+  let lastObjectUrlRef: unknown = undefined;
 
-  async function resolveBlobUrl(assetUrl: string): Promise<string | null> {
-    if (!assetUrl) return null;
-    const existing = blobUrlCache.get(assetUrl);
-    if (existing) return existing;
-
-    const doFetch =
+  function syncEnvironmentCache(): {
+    doFetch: ((input: string) => Promise<Response>) | null;
+    toObjectUrl: ((blob: Blob) => string) | null;
+  } {
+    const rawFetch =
       options.fetchImpl ?? (typeof fetch === 'function' ? (input: string) => fetch(input) : null);
-    const toObjectUrl =
+    const fetchIdentity = options.fetchImpl ?? (typeof fetch === 'function' ? fetch : null);
+    const rawObjectUrl =
       options.createObjectUrl ??
       (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
         ? (blob: Blob) => URL.createObjectURL(blob)
         : null);
+    const objectUrlIdentity =
+      options.createObjectUrl ??
+      (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+        ? URL.createObjectURL
+        : null);
+
+    if (
+      (lastFetchRef !== undefined && lastFetchRef !== fetchIdentity) ||
+      (lastObjectUrlRef !== undefined && lastObjectUrlRef !== objectUrlIdentity)
+    ) {
+      blobUrlCache.clear();
+      resolvedCssCache.clear();
+    }
+    lastFetchRef = fetchIdentity;
+    lastObjectUrlRef = objectUrlIdentity;
+
+    return { doFetch: rawFetch, toObjectUrl: rawObjectUrl };
+  }
+
+  async function resolveBlobUrl(assetUrl: string): Promise<string | null> {
+    if (!assetUrl) return null;
+    const { doFetch, toObjectUrl } = syncEnvironmentCache();
     if (!doFetch || !toObjectUrl) return null;
+
+    const existing = blobUrlCache.get(assetUrl);
+    if (existing) return existing;
 
     const request = doFetch(assetUrl)
       .then(async (response) => {
         if (!response.ok) return null;
-        const bytes = await response.arrayBuffer();
+        const contentType = response.headers?.get?.('content-type')?.toLowerCase() ?? '';
+        if (contentType.startsWith('text/')) return null;
+        const source = typeof response.clone === 'function' ? response.clone() : response;
+        const bytes = await source.arrayBuffer();
         if (bytes.byteLength === 0) return null;
         const url = toObjectUrl(new Blob([bytes], { type: 'font/woff2' }));
         return url.startsWith('blob:') ? url : null;
@@ -289,8 +321,18 @@ export function createReaderFontLoader(options: ReaderFontLoaderOptions = {}): R
   }
 
   return {
+    getCachedFontCss(preset: ReaderFontFamily): string | null {
+      if (preset === 'publisher') return '';
+      syncEnvironmentCache();
+      return resolvedCssCache.get(preset) ?? null;
+    },
+
     async loadFontCss(preset: ReaderFontFamily): Promise<string> {
       if (preset === 'publisher') return '';
+      syncEnvironmentCache();
+      const cached = resolvedCssCache.get(preset);
+      if (cached !== undefined) return cached;
+
       const faces = assetMap[preset];
       const rules = await Promise.all(
         faces.map(async (face) => {
@@ -303,12 +345,21 @@ export function createReaderFontLoader(options: ReaderFontLoaderOptions = {}): R
           }
         }),
       );
-      return rules.filter((rule): rule is string => rule !== null).join('\n\n');
+      const validRules = rules.filter((rule): rule is string => rule !== null);
+      const css = validRules.join('\n\n');
+      if (validRules.length === faces.length && css) {
+        resolvedCssCache.set(preset, css);
+      }
+      return css;
     },
   };
 }
 
 const defaultReaderFontLoader = createReaderFontLoader();
+
+export function getCachedReaderFontCss(preset: ReaderFontFamily): string | null {
+  return defaultReaderFontLoader.getCachedFontCss(preset);
+}
 
 export function loadReaderFontCss(preset: ReaderFontFamily): Promise<string> {
   return defaultReaderFontLoader.loadFontCss(preset);

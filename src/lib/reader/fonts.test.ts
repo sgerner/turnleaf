@@ -110,6 +110,8 @@ describe('reader bundled fonts', () => {
 
     const loader = createReaderFontLoader({ assets, fetchImpl, createObjectUrl });
 
+    expect(loader.getCachedFontCss('publisher')).toBe('');
+    expect(loader.getCachedFontCss('book')).toBeNull();
     expect(await loader.loadFontCss('publisher')).toBe('');
     expect(fetchImpl).not.toHaveBeenCalled();
     expect(importers.bookNormal).not.toHaveBeenCalled();
@@ -120,6 +122,7 @@ describe('reader bundled fonts', () => {
     ]);
 
     expect(firstBookCss).toBe(secondBookCss);
+    expect(loader.getCachedFontCss('book')).toBe(firstBookCss);
     expect(firstBookCss).toContain("font-family: 'Literata Variable';");
     expect(firstBookCss).toContain(
       "src: url('blob:https://turnleaf.local/font-1') format('woff2-variations');",
@@ -143,12 +146,18 @@ describe('reader bundled fonts', () => {
     expect(createObjectUrl).toHaveBeenCalledTimes(2);
   });
 
-  it('evicts failed local fetches so fallbacks work immediately and retries can recover', async () => {
+  it('evicts failed or text/* fallback fetches so fallbacks work immediately and retries can recover', async () => {
     const { assets } = makeFakeAssets();
-    let shouldFail = true;
+    let mode: '404' | 'html-fallback' | 'ok' = '404';
     const fetchImpl = vi.fn(async () => {
-      if (shouldFail) {
+      if (mode === '404') {
         return new Response(null, { status: 404 });
+      }
+      if (mode === 'html-fallback') {
+        return new Response('<!doctype html><html></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        });
       }
       return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 });
     });
@@ -157,14 +166,21 @@ describe('reader bundled fonts', () => {
     const loader = createReaderFontLoader({ assets, fetchImpl, createObjectUrl });
 
     expect(await loader.loadFontCss('dyslexic')).toBe('');
+    expect(loader.getCachedFontCss('dyslexic')).toBeNull();
     expect(createObjectUrl).not.toHaveBeenCalled();
 
-    shouldFail = false;
+    mode = 'html-fallback';
+    expect(await loader.loadFontCss('dyslexic')).toBe('');
+    expect(loader.getCachedFontCss('dyslexic')).toBeNull();
+    expect(createObjectUrl).not.toHaveBeenCalled();
+
+    mode = 'ok';
     const recoveredCss = await loader.loadFontCss('dyslexic');
     expect(recoveredCss).toContain("font-family: 'OpenDyslexic';");
     expect(recoveredCss).toContain(
       "src: url('blob:https://turnleaf.local/dyslexic-1') format('woff2');",
     );
+    expect(loader.getCachedFontCss('dyslexic')).toBe(recoveredCss);
   });
 
   it('resolves bundled @fontsource WOFF2 package imports for all four presets', async () => {
