@@ -10,6 +10,7 @@ export const EXACT_SHIPPING_PATHS = new Set([
   'capacitor.config.ts',
   'scripts/android-build.mjs',
   'scripts/dev-proxy.ts',
+  'scripts/epubjs-bundle-stubs.ts',
 ]);
 
 export const EXACT_BUILD_DEV_DEPENDENCIES = new Set([
