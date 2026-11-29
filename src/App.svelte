@@ -340,11 +340,6 @@
     flex-direction: column;
     isolation: isolate;
     overflow: hidden;
-    background-color: color-mix(
-      in oklab,
-      var(--color-root-bg-light) 72%,
-      var(--color-surface-50-950) 28%
-    );
     background:
       radial-gradient(
         circle at 18% 16%,
@@ -371,11 +366,6 @@
   }
 
   :global([data-mode='dark']) .app-shell {
-    background-color: color-mix(
-      in oklab,
-      var(--color-root-bg-dark) 92%,
-      var(--color-surface-950) 8%
-    );
     background:
       radial-gradient(
         circle at 18% 16%,
@@ -518,9 +508,5 @@
       transparent 38%,
       color-mix(in oklab, var(--color-surface-950) 74%, transparent) 100%
     );
-  }
-
-  :global([data-theme='eink']) .app-ambient {
-    display: none;
   }
 </style>
