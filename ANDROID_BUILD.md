@@ -66,9 +66,11 @@ GitHub Actions expects these repository secrets, decodes the keystore into an ow
 - `ANDROID_KEY_ALIAS`
 - `ANDROID_KEY_PASSWORD`
 
+`ANDROID_KEYSTORE_*` stay at repository scope so releases run without extra admin setup, which means in-repository branch runs of CI workflows share the repository secret boundary—only [GitHub deployment environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) with branch or tag protection rules isolate secrets from modified branch workflows.
+
 The release script produces a signed APK when all four signing values are present and fails loudly if any release signing value is missing or empty. `npm run android:verify-release` verifies `android/app/build/outputs/apk/release/app-release.apk` (or a custom APK path) with `apksigner` against `minSdkVersion` from `android/variables.gradle` and validates an adjacent `.sha256` file when staged.
 
-In `.github/workflows/android-release.yml`, `build-release-apk` signs an OIDC SLSA build provenance attestation for `app-release.apk` with [GitHub Artifact Attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations), exports immutable SHA-256 job outputs, and gates `publish-github-release` on digest matching, `apksigner verify`, and `gh attestation verify`. Artifact attestations are included on public repositories; private forks require GitHub Enterprise Cloud.
+In `.github/workflows/android-release.yml`, `build-release-apk` enforces job-level `master` and SemVer tag ref guards, signs an OIDC SLSA build provenance attestation for `app-release.apk` with [GitHub Artifact Attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations), copies `outputs.bundle-path` to `release-payload/app-release.apk.intoto.jsonl`, exports immutable SHA-256 job outputs, and gates `publish-github-release` on digest matching, `apksigner verify`, and pinned online plus `--bundle` `gh attestation verify` (`@refs/heads/master` or `@refs/tags/<tag>`, `--source-ref`, `--source-digest`) before publishing `app-release.apk`, `app-release.apk.sha256`, and `app-release.apk.intoto.jsonl`. Artifact attestations are included on public repositories; private forks require GitHub Enterprise Cloud.
 
 Device commands used:
 

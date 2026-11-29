@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +12,13 @@ import {
 } from './check-workflow-pins.mjs';
 
 const scriptPath = resolve(dirname(fileURLToPath(import.meta.url)), 'check-workflow-pins.mjs');
+const releaseWorkflowPath = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  '..',
+  '.github',
+  'workflows',
+  'android-release.yml',
+);
 
 describe('workflow SHA pin verification', () => {
   it('passes on all repository workflows with 39 pinned uses steps', async () => {
@@ -137,5 +144,147 @@ describe('workflow SHA pin verification', () => {
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }
+  });
+
+  it('rejects android-release.yml regressions in master/tag/workflow_run guards, bundle staging, or OIDC pins', async () => {
+    const validRelease = await readFile(releaseWorkflowPath, 'utf8');
+    expect(auditWorkflowContent(validRelease, '.github/workflows/android-release.yml')).toEqual({
+      checkedCount: 12,
+      violations: [],
+    });
+
+    // Unguarded workflow_dispatch omitting github.ref == 'refs/heads/master'
+    const unguardedDispatch = validRelease.replace(
+      "(github.event_name == 'workflow_dispatch' &&\n       github.ref == 'refs/heads/master')",
+      "github.event_name == 'workflow_dispatch'",
+    );
+    expect(
+      auditWorkflowContent(unguardedDispatch, '.github/workflows/android-release.yml').violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining("github.ref == 'refs/heads/master'"),
+      }),
+    ]);
+
+    // Unguarded tag push omitting startsWith(github.ref, 'refs/tags/v')
+    const unguardedTag = validRelease.replace(
+      "(github.event_name == 'push' &&\n       github.ref_type == 'tag' &&\n       startsWith(github.ref, 'refs/tags/v'))",
+      "github.ref_type == 'tag'",
+    );
+    expect(
+      auditWorkflowContent(unguardedTag, '.github/workflows/android-release.yml').violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining("startsWith(github.ref, 'refs/tags/v')"),
+      }),
+    ]);
+
+    // workflow_run trigger must require both refs/heads/master and github.sha == github.event.workflow_run.head_sha
+    const workflowRunMissingSha = validRelease
+      .replace(
+        "  push:\n    tags:\n      - 'v[0-9]+.[0-9]+.[0-9]+'",
+        '  workflow_run:\n    workflows:\n      - CI\n    types:\n      - completed',
+      )
+      .replace(
+        "(github.event_name == 'push' &&\n       github.ref_type == 'tag' &&\n       startsWith(github.ref, 'refs/tags/v'))",
+        "(github.event.workflow_run.conclusion == 'success' &&\n       github.ref == 'refs/heads/master')",
+      );
+    expect(
+      auditWorkflowContent(workflowRunMissingSha, '.github/workflows/android-release.yml')
+        .violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('github.sha == github.event.workflow_run.head_sha'),
+      }),
+    ]);
+
+    const workflowRunValid = workflowRunMissingSha.replace(
+      "(github.event.workflow_run.conclusion == 'success' &&\n       github.ref == 'refs/heads/master')",
+      "(github.event.workflow_run.conclusion == 'success' &&\n       github.ref == 'refs/heads/master' &&\n       github.sha == github.event.workflow_run.head_sha)",
+    );
+    expect(
+      auditWorkflowContent(workflowRunValid, '.github/workflows/android-release.yml').violations,
+    ).toEqual([]);
+
+    // Omitted bundle-path staging to release-payload/app-release.apk.intoto.jsonl
+    const missingBundleStage = validRelease.replace(
+      'cp "$BUNDLE_PATH" release-payload/app-release.apk.intoto.jsonl',
+      'echo "discarded bundle"',
+    );
+    expect(
+      auditWorkflowContent(missingBundleStage, '.github/workflows/android-release.yml').violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('release-payload/app-release.apk.intoto.jsonl'),
+      }),
+    ]);
+
+    // Unpinned --signer-workflow omitting @refs/heads/master
+    const unpinnedSigner = validRelease.replace(
+      'SIGNER_WORKFLOW="${GITHUB_REPOSITORY}/.github/workflows/android-release.yml@refs/heads/master"',
+      'SIGNER_WORKFLOW="${GITHUB_REPOSITORY}/.github/workflows/android-release.yml"',
+    );
+    expect(
+      auditWorkflowContent(unpinnedSigner, '.github/workflows/android-release.yml').violations
+        .length,
+    ).toBeGreaterThan(0);
+
+    // Missing --source-digest "$TESTED_REVISION", --source-ref, or TESTED_REVISION env
+    const missingDigestPin = validRelease.replaceAll(
+      '            --source-digest "$TESTED_REVISION" \\\n',
+      '',
+    );
+    expect(
+      auditWorkflowContent(missingDigestPin, '.github/workflows/android-release.yml').violations,
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          reason: expect.stringContaining('--source-digest'),
+        }),
+      ]),
+    );
+
+    const missingSourceRefPin = validRelease.replaceAll(
+      '            --source-ref "$SOURCE_REF" \\\n',
+      '',
+    );
+    expect(
+      auditWorkflowContent(missingSourceRefPin, '.github/workflows/android-release.yml').violations,
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          reason: expect.stringContaining('--source-ref'),
+        }),
+      ]),
+    );
+
+    const missingTestedRevisionEnv = validRelease.replace(
+      '          TESTED_REVISION: ${{ needs.build-release-apk.outputs.tested_revision }}\n        run: |\n          set -eu\n          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]',
+      '        run: |\n          set -eu\n          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]',
+    );
+    expect(
+      auditWorkflowContent(missingTestedRevisionEnv, '.github/workflows/android-release.yml')
+        .violations,
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          reason: expect.stringContaining('TESTED_REVISION'),
+        }),
+      ]),
+    );
+
+    // Omitting offline --bundle check
+    const missingOfflineBundleCheck = validRelease.replace(
+      / {10}gh attestation verify "release-payload\/app-release\.apk" \\\n {12}--bundle "release-payload\/app-release\.apk\.intoto\.jsonl"[\s\S]*?--deny-self-hosted-runners\n/,
+      '',
+    );
+    expect(
+      auditWorkflowContent(missingOfflineBundleCheck, '.github/workflows/android-release.yml')
+        .violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('offline gh attestation verify --bundle'),
+      }),
+    ]);
   });
 });

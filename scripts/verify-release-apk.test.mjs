@@ -406,6 +406,9 @@ describe('Android release APK verification', () => {
       'already_released: ${{ steps.release_preflight.outputs.already_released }}',
     );
     expect(buildSection).toContain('apk_sha256: ${{ steps.stage_release.outputs.apk_sha256 }}');
+    expect(buildSection).toContain(
+      'bundle_sha256: ${{ steps.stage_bundle.outputs.bundle_sha256 }}',
+    );
     expect(buildSection).toContain('notes_sha256: ${{ steps.stage_release.outputs.notes_sha256 }}');
     expect(buildSection).toContain(
       'min_sdk_version: ${{ steps.stage_release.outputs.min_sdk_version }}',
@@ -428,9 +431,10 @@ describe('Android release APK verification', () => {
     expect(buildStepNames.indexOf('Confirm release revision is current before signing')).toBe(
       buildStepNames.indexOf('Restore signing key') - 1,
     );
-    expect(buildStepNames.slice(-3)).toEqual([
+    expect(buildStepNames.slice(-4)).toEqual([
       'Stage release artifacts and notes',
       'Attest release APK build provenance',
+      'Stage provenance attestation bundle',
       'Upload release artifacts',
     ]);
 

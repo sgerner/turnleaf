@@ -21,15 +21,34 @@ Use a dedicated non-administrator Kavita user for Turnleaf. Grant that user acce
 
 Pull requests run formatting, linting, type checking, unit tests, production build, iOS Capacitor sync and manifest verification, Android debug build, Android lint (`npm run android:lint`), Android emulator reading journey, unsigned macOS iOS Simulator build, production and build dependency audits, dependency review, and CodeQL analysis for JavaScript/TypeScript, Java/Kotlin, and Swift. Dependabot monitors npm, GitHub Actions, Android Gradle, and iOS Swift Package Manager manifests.
 
-Android release APKs are verified in CI with `apksigner` against `minSdkVersion` 24, bound to immutable SHA-256 workflow outputs, and signed with OIDC-backed GitHub Artifact Attestations before publication. Verify a downloaded `app-release.apk` before installing:
+Android release APKs are verified in CI with `apksigner` against `minSdkVersion` 24, bound to immutable SHA-256 workflow outputs, signed with OIDC-backed GitHub Artifact Attestations, and published alongside `app-release.apk.sha256` and `app-release.apk.intoto.jsonl`. Verify a downloaded `app-release.apk` before installing using the 40-character `Tested revision` SHA from the GitHub release notes (set `SOURCE_REF="refs/tags/<tag>"` for SemVer tag releases such as `refs/tags/v0.4.1`, or `SOURCE_REF="refs/heads/master"` for manual `master` dispatches such as `v0.3.5+282`):
 
 ```bash
 sha256sum --check app-release.apk.sha256
+
+TESTED_REVISION="<40-char-tested-revision-sha>"
+SOURCE_REF="refs/heads/master"
+
+# Online check (confirms current repository ownership via the GitHub API):
 gh attestation verify app-release.apk \
   --repo sgerner/turnleaf \
-  --signer-workflow sgerner/turnleaf/.github/workflows/android-release.yml \
+  --signer-workflow "sgerner/turnleaf/.github/workflows/android-release.yml@${SOURCE_REF}" \
+  --source-ref "$SOURCE_REF" \
+  --source-digest "$TESTED_REVISION" \
   --deny-self-hosted-runners
+
+# Offline / air-gapped check using the attached Sigstore bundle:
+gh attestation verify app-release.apk \
+  --bundle app-release.apk.intoto.jsonl \
+  --repo sgerner/turnleaf \
+  --signer-workflow "sgerner/turnleaf/.github/workflows/android-release.yml@${SOURCE_REF}" \
+  --source-ref "$SOURCE_REF" \
+  --source-digest "$TESTED_REVISION" \
+  --deny-self-hosted-runners
+
 apksigner verify --min-sdk-version 24 --print-certs app-release.apk
 ```
+
+Pinning `--signer-workflow` (`@refs/heads/master` or `@refs/tags/<tag>`), `--source-ref`, and `--source-digest` rejects feature-branch OIDC certificates and mismatched commit digests. Per the `gh attestation verify` manual, `--bundle` validates `--repo` only against the repository and owner names recorded at signing time and cannot detect later renames or name reuse; run the online check (without `--bundle`) when network access is available to confirm current ownership. Releases through `v0.3.5+271` predate provenance attestations (`sha256sum` and `apksigner` only), and `v0.3.5+282` through `v0.4.0` support online attestation verification only because `app-release.apk.intoto.jsonl` was not attached to those releases.
 
 EPUB.js's transitive `@xmldom/xmldom` dependency is overridden to patched release 0.9.12. Run `npm run security:audit` for both reports. Production advisories fail verification at any severity. The full lockfile audit reports every advisory and fails verification on high or critical findings.
