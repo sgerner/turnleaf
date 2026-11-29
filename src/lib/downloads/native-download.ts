@@ -420,22 +420,20 @@ export async function cacheCover(
     serverOrigin,
     'Invalid Kavita cover address.',
   );
-  const canDownload = async (): Promise<boolean> =>
-    typeof allowDownload === 'function' ? await allowDownload() : allowDownload;
   const namespace = safeCoverNamespace(cacheNamespace);
   const directory = `covers/${namespace}`;
   const path = `${directory}/${seriesId}.img`;
   const valid = await statDataPath(path).catch(() => null);
   if (!valid || valid.type !== 'file' || valid.size === 0) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    if (!(await canDownload())) throw new Error('Offline');
+    const canDownload = typeof allowDownload === 'function' ? await allowDownload() : allowDownload;
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (!canDownload) throw new Error('Offline');
     await stagePartialFile({
       directory,
       finalPath: path,
       clearExistingPartial: true,
       transfer: async (temporaryUri) => {
-        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-        if (!(await canDownload())) throw new Error('Offline');
         await downloadFileWithRedirects({
           initialUrl: target.url,
           normalizedInitialUrl: target.normalizedUrl,
