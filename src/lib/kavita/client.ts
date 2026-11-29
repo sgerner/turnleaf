@@ -1,5 +1,5 @@
 import { Capacitor, CapacitorHttp, type HttpOptions, type HttpResponse } from '@capacitor/core';
-import { Network } from '@capacitor/network';
+import { isNativeNetworkConnected } from '../native/network';
 import type { ConnectedServer, KavitaProgress, KavitaSeries, KavitaSeriesDetail } from './types';
 import { isKavitaProgress, readHealthVersion } from './validation';
 import {
@@ -230,9 +230,13 @@ export class KavitaClient {
       const redirects = createRedirectState(options.url, new URL(this.baseUrl).origin, method);
       let response: HttpResponse;
       while (true) {
-        const networkStatus = await Network.getStatus().catch(() => null);
         if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-        if (networkStatus?.connected !== true || navigator.onLine === false) {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          throw new KavitaError('Kavita could not be reached while offline.', 'network');
+        }
+        const connected = await isNativeNetworkConnected();
+        if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        if (!connected || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
           throw new KavitaError('Kavita could not be reached while offline.', 'network');
         }
         response = await CapacitorHttp.request({ ...options, url: redirects.currentUrl });

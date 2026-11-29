@@ -46,6 +46,7 @@
   import type { KavitaProgress } from '../kavita/types';
   import type { ReaderLocation } from '../reader/session';
   import { removeApiKey, saveApiKey } from '../native/credentials';
+  import { isNativeNetworkConnected, updateNativeNetworkConnected } from '../native/network';
   import { clearDiagnostics, recordDiagnostic } from '../diagnostics/log';
   import { chooseOpenProgress, shouldPreferFurthest, toKavitaPageNumber } from '../sync/conflict';
   import { flushProgress } from '../sync/sync';
@@ -725,7 +726,10 @@
     authorFilter = preferences.get('libraryAuthor') ?? '';
     seriesFilter = preferences.get('librarySeries') ?? '';
     viewMode = parseViewMode(preferences.get('libraryView') ?? null);
-    offline = !(await Network.getStatus().catch(() => null))?.connected;
+    const initialConnected = Capacitor.isNativePlatform()
+      ? await isNativeNetworkConnected()
+      : (await Network.getStatus().catch(() => null))?.connected === true;
+    offline = !initialConnected;
     if (destroyed) return;
     books = savedBooks;
     retainCoversFor(books);
@@ -740,6 +744,9 @@
     cleanups.push(
       await registerListener(
         await Network.addListener('networkStatusChange', ({ connected }) => {
+          if (Capacitor.isNativePlatform()) {
+            updateNativeNetworkConnected(connected);
+          }
           if (destroyed) return;
           const wasOffline = offline;
           offline = !connected;
@@ -806,8 +813,8 @@
   async function networkAvailable(): Promise<boolean> {
     if (offline || destroyed) return false;
     if (!Capacitor.isNativePlatform()) return true;
-    const status = await Network.getStatus().catch(() => null);
-    return !offline && !destroyed && status?.connected === true;
+    const connected = await isNativeNetworkConnected();
+    return !offline && !destroyed && connected;
   }
 
   async function refreshSyncStatus(): Promise<void> {
