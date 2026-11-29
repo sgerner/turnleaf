@@ -7,6 +7,11 @@ import { sanitizeEpubDocument } from '../session';
 it('keeps local EPUB content while removing network and executable references', async () => {
   const document = new DOMParser().parseFromString(fixture, 'application/xhtml+xml');
 
+  const remoteAnchor = document.querySelector('#remote') as HTMLAnchorElement | null;
+  if (remoteAnchor) {
+    remoteAnchor.onclick = () => false;
+  }
+
   await sanitizeEpubDocument(document);
 
   expect(document.querySelector('base')).toBeNull();
@@ -16,9 +21,17 @@ it('keeps local EPUB content while removing network and executable references', 
   ).toContain("connect-src 'none'");
   expect(document.body?.getAttribute('onload')).toBeNull();
   expect(document.querySelector('#internal')?.getAttribute('href')).toBe('chapter-2.xhtml#section');
+  expect(document.querySelector('#internal')?.getAttribute('target')).toBe('_self');
+  expect(document.querySelector('#internal')?.getAttribute('rel')).toBe('next');
   expect(document.querySelector('#fragment')?.getAttribute('href')).toBe('#section');
+  expect(document.querySelector('#remote')?.getAttribute('id')).toBe('remote');
   expect(document.querySelector('#remote')?.getAttribute('href')).toBeNull();
+  expect(document.querySelector('#remote')?.getAttribute('target')).toBeNull();
+  expect(document.querySelector('#remote')?.getAttribute('rel')).toBeNull();
+  expect(document.querySelector('#remote')?.getAttribute('download')).toBeNull();
+  expect((document.querySelector('#remote') as HTMLAnchorElement | null)?.onclick).toBeNull();
   expect(document.querySelector('#encoded')?.getAttribute('href')).toBeNull();
+  expect(document.querySelector('#encoded')?.getAttribute('target')).toBeNull();
   expect(document.querySelector('#scheme-relative')?.getAttribute('href')).toBeNull();
   expect(document.querySelector('#file')?.getAttribute('href')).toBeNull();
   expect(document.querySelector('#malformed')?.getAttribute('href')).toBeNull();

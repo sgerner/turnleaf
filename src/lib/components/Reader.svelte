@@ -568,7 +568,10 @@
   }
 
   function restoreViewportFrameFocus(): void {
-    void tick().then(() => viewport?.querySelector<HTMLElement>('iframe')?.focus());
+    void tick().then(() => {
+      const frame = viewport?.querySelector<HTMLElement>('iframe') ?? null;
+      restoreFocus(frame, readerToolbar ?? topRevealButton);
+    });
   }
 
   function openAnnotations(focusAnnotationId?: string): void {
@@ -1167,15 +1170,33 @@
 
   async function returnToLink(): Promise<void> {
     if (!session || !linkReturnTarget) return;
+    const reader = session;
     const opener = activeElement();
     const restoreLink = opener === returnToLinkButton;
     const target = linkReturnTarget;
     try {
-      const restored = await session.displayCfi(target.cfi);
-      if (!restored && target.href) await session.display(target.href);
-      linkReturnTarget = null;
+      const restored = await reader.displayCfi(target.cfi);
+      if (destroyed || session !== reader) return;
+      if (!restored && target.href) {
+        await reader.display(target.href);
+        if (destroyed || session !== reader) return;
+      }
+      if (linkReturnTarget === target) {
+        linkReturnTarget = null;
+      }
       showControls();
+      await tick();
+      if (destroyed || session !== reader || hasOpenReaderPanel()) return;
+      const focusedOrigin = (await reader.focusLinkReturnTarget?.(target)) ?? false;
+      if (destroyed || session !== reader || hasOpenReaderPanel()) return;
+      if (!focusedOrigin) {
+        const frame = viewport?.querySelector<HTMLElement>('iframe') ?? null;
+        if (!frame || document.activeElement !== frame) {
+          restoreFocus(frame, readerToolbar ?? topRevealButton);
+        }
+      }
     } catch {
+      if (destroyed || session !== reader) return;
       openReaderError(t('reader.error.linkLocationUnavailable'), opener, restoreLink);
     }
   }

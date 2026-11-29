@@ -361,7 +361,7 @@ export const ja: PartialMessages = {
   'reader.nextPage': '次のページ',
   'reader.showControls': '読書コントロールを表示',
   'reader.hideControls': '読書コントロールを隠す',
-  'reader.returnToLinkAriaLabel': 'リンク前の位置に戻る',
+  'reader.returnToLinkAriaLabel': 'リンク前に戻る、元の位置',
   'reader.returnToLink': 'リンク前に戻る',
   'reader.bookProgressAriaLabel': '書籍の読書進捗',
   'reader.toolbar.backAriaLabel': 'ライブラリに戻る',

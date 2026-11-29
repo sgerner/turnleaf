@@ -35,6 +35,9 @@ const mocks = vi.hoisted(() => {
   const displayServerPercentageImpl = vi.fn<(pct: number) => Promise<void>>(() =>
     Promise.resolve(),
   );
+  const focusLinkReturnTargetImpl = vi.fn<(target: ReaderLinkReturnTarget) => Promise<boolean>>(
+    () => Promise.resolve(true),
+  );
   const getPreferencesMock = vi.fn<(keys: string[]) => Promise<Map<string, string>>>(() =>
     Promise.resolve(new Map()),
   );
@@ -66,6 +69,7 @@ const mocks = vi.hoisted(() => {
     displayCfi = (cfi: string) => displayCfiImpl(cfi);
     displayServerLocation = (xpath: string) => displayServerLocationImpl(xpath);
     displayServerPercentage = (pct: number) => displayServerPercentageImpl(pct);
+    focusLinkReturnTarget = (target: ReaderLinkReturnTarget) => focusLinkReturnTargetImpl(target);
     applyAppearance = vi.fn();
     updateHighlights = vi.fn();
     clearTextSelection = vi.fn();
@@ -85,6 +89,7 @@ const mocks = vi.hoisted(() => {
     displayCfiImpl,
     displayServerLocationImpl,
     displayServerPercentageImpl,
+    focusLinkReturnTargetImpl,
     getPreferencesMock,
     setPreferencesMock,
     getHandlers: () => latestHandlers,
@@ -166,6 +171,7 @@ describe('Reader alert modals and focus containment', () => {
     mocks.displayCfiImpl.mockReset().mockResolvedValue(true);
     mocks.displayServerLocationImpl.mockReset().mockResolvedValue(true);
     mocks.displayServerPercentageImpl.mockReset().mockResolvedValue(undefined);
+    mocks.focusLinkReturnTargetImpl.mockReset().mockResolvedValue(true);
     mocks.getPreferencesMock.mockReset().mockResolvedValue(new Map());
     mocks.setPreferencesMock.mockReset().mockResolvedValue(undefined);
 
@@ -591,14 +597,22 @@ describe('Reader alert modals and focus containment', () => {
         pageCount: 2,
       },
       'link',
-      { cfi: 'epubcfi(/6/2!/4/2)', href: 'ch1.xhtml' },
+      {
+        cfi: 'epubcfi(/6/2!/4/2)',
+        href: 'ch1.xhtml',
+        linkId: 'fn-ref-1',
+        linkCfi: 'epubcfi(/6/2!/4/2/2/1:0)',
+        linkHref: 'ch2.xhtml#fn-1',
+      },
     );
     await settle();
 
     const returnLinkBtn = target.querySelector<HTMLButtonElement>(
-      '[aria-label="Return to the location before this link"]',
+      '[aria-label="Return to link origin"]',
     );
     expect(returnLinkBtn).not.toBeNull();
+    expect(returnLinkBtn!.textContent?.trim()).toBe('Return to link');
+    expect(returnLinkBtn!.getAttribute('aria-label')?.startsWith('Return to link')).toBe(true);
     mocks.displayCfiImpl.mockRejectedValueOnce(new Error('Link target gone'));
     returnLinkBtn!.focus();
     returnLinkBtn!.click();
@@ -607,9 +621,7 @@ describe('Reader alert modals and focus containment', () => {
     expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(
       'The location before this link is no longer available in the current EPUB.',
     );
-    expect(
-      target.querySelector('[aria-label="Return to the location before this link"]'),
-    ).toBeNull();
+    expect(target.querySelector('[aria-label="Return to link origin"]')).toBeNull();
 
     backHandler?.();
     await settle();
@@ -617,10 +629,64 @@ describe('Reader alert modals and focus containment', () => {
     expect(target.querySelector('[role="alertdialog"]')).toBeNull();
     expect(onBack).not.toHaveBeenCalled();
     const remountedReturnLinkBtn = target.querySelector<HTMLButtonElement>(
-      '[aria-label="Return to the location before this link"]',
+      '[aria-label="Return to link origin"]',
     );
     expect(remountedReturnLinkBtn).not.toBeNull();
     expect(document.activeElement).toBe(remountedReturnLinkBtn);
+
+    // Successful Return to link restores focus via focusLinkReturnTarget or falls back to toolbar when missing
+    mocks.focusLinkReturnTargetImpl.mockResolvedValueOnce(false);
+    remountedReturnLinkBtn!.click();
+    await settle();
+
+    expect(mocks.focusLinkReturnTargetImpl).toHaveBeenCalledWith({
+      cfi: 'epubcfi(/6/2!/4/2)',
+      href: 'ch1.xhtml',
+      linkId: 'fn-ref-1',
+      linkCfi: 'epubcfi(/6/2!/4/2/2/1:0)',
+      linkHref: 'ch2.xhtml#fn-1',
+    });
+    expect(target.querySelector('[aria-label="Return to link origin"]')).toBeNull();
+    expect(document.activeElement).toBe(target.querySelector('[aria-label="Back to library"]'));
+
+    // Deferred returnToLink does not steal focus if a sync conflict modal opens before focusLinkReturnTarget settles
+    let resolveDelayedReturnFocus!: (focused: boolean) => void;
+    mocks.focusLinkReturnTargetImpl.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveDelayedReturnFocus = resolve;
+        }),
+    );
+    mocks.getHandlers()?.onRelocated(
+      {
+        cfi: 'epubcfi(/6/4!/4/2)',
+        xpath: '/body/DocFragment[2]/body/p[1]',
+        href: 'ch2.xhtml',
+        percentage: 0.4,
+        spineIndex: 1,
+        pageIndex: 0,
+        pageCount: 2,
+      },
+      'link',
+      { cfi: 'epubcfi(/6/2!/4/2)', href: 'ch1.xhtml', linkHref: 'ch2.xhtml#fn-1' },
+    );
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-label="Return to link origin"]')!.click();
+    await settle();
+
+    // Open sync conflict alertdialog before focusLinkReturnTarget resolves
+    target.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!.click();
+    await settle();
+    const conflictStayBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ).find((btn) => btn.textContent?.includes('Stay here'))!;
+    expect(document.activeElement).toBe(conflictStayBtn);
+
+    resolveDelayedReturnFocus(false);
+    await settle();
+    expect(document.activeElement).toBe(conflictStayBtn);
+    conflictStayBtn.click();
+    await settle();
 
     // Verify failed confirmSyncLocation skips showControls() when controls were hidden
     const syncBtn = target.querySelector<HTMLButtonElement>(

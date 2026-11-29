@@ -3,6 +3,7 @@
 import type { Contents, Location } from 'epubjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { calculateVirtualWindow } from '../components/library-virtualization';
+import { cssColorToHex, skeletonThemes, themeTokens } from '../themes/themes';
 import { defaultAppearance, type Appearance } from './appearance';
 import {
   TOC_OVERSCAN_ROWS,
@@ -21,7 +22,7 @@ const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
     { href: 'second.xhtml', index: 1 },
   ];
   const rendition = {
-    hooks: { content: { register: vi.fn() } },
+    hooks: { content: { register: vi.fn() }, unloaded: { register: vi.fn() } },
     on: vi.fn(),
     off: vi.fn(),
     started: Promise.resolve(),
@@ -170,7 +171,12 @@ describe('ReaderSession', () => {
         getSelection: () => ({ isCollapsed: true }),
       },
     };
-    click({ target: document.createElement('a'), clientX: 250 }, contents);
+    const activeLink = document.createElement('a');
+    activeLink.setAttribute('href', '#note');
+    click({ target: activeLink, clientX: 250 }, contents);
+    const activeArea = document.createElement('area');
+    activeArea.setAttribute('href', '#map-zone');
+    click({ target: activeArea, clientX: 250 }, contents);
     click(
       { target: document.createElement('p'), clientX: 250 },
       {
@@ -183,8 +189,10 @@ describe('ReaderSession', () => {
     );
     expect(onTap).not.toHaveBeenCalled();
 
+    // Stripped external <a> without href passes clicks through to tap zones.
+    click({ target: document.createElement('a'), clientX: 250 }, contents);
     click({ target: document.createElement('p'), clientX: 250 }, contents);
-    expect(onTap).toHaveBeenCalledExactlyOnceWith('next');
+    expect(onTap.mock.calls).toEqual([['next'], ['next']]);
     session.destroy();
   });
 
@@ -668,6 +676,7 @@ describe('ReaderSession', () => {
     expect(onLocation.mock.calls.at(-1)?.[2]).toEqual({
       cfi: 'source-cfi',
       href: 'chapter.xhtml',
+      linkHref: '#footnote',
     });
 
     const externalLink = document.createElement('a');
@@ -678,6 +687,181 @@ describe('ReaderSession', () => {
     expect(onLocation.mock.calls.at(-1)?.[1]).toBe('restore');
     expect(onLocation.mock.calls.at(-1)).toHaveLength(2);
     session.destroy();
+  });
+
+  it('focuses #fragment or chapter body on link jumps and restores focus to the origin anchor on return', async () => {
+    mockBook.spine.sections = [
+      { href: 'chapter.xhtml', index: 0 },
+      { href: 'notes.xhtml', index: 1 },
+    ];
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    const frame = document.createElement('iframe');
+    container.append(frame);
+    viewport.append(container);
+    document.body.append(viewport);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 600));
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 600));
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 720, 600));
+
+    await session.open(viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
+    const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+    const unloadedHook = mockRendition.hooks.unloaded.register.mock.calls[0]?.[0];
+    const relocated = getRenditionListener('relocated');
+
+    const doc = frame.contentDocument!;
+    doc.body.innerHTML = `
+      <p>
+        <a id="fn-ref-1" href="#fn-1">1</a>
+        <a id="fn-ref-2" href="#fn-2">2</a>
+        <a id="missing-ref" href="#missing-target">Missing</a>
+        <a id="ch-2-link" href="notes.xhtml">Notes</a>
+      </p>
+      <aside id="fn-1">Footnote body text.</aside>
+      <ol><li id="fn-2">Second footnote list item.</li></ol>
+    `;
+    const originLink = doc.getElementById('fn-ref-1') as HTMLAnchorElement;
+    const secondLink = doc.getElementById('fn-ref-2') as HTMLAnchorElement;
+    const missingLink = doc.getElementById('missing-ref') as HTMLAnchorElement;
+    const chapterLink = doc.getElementById('ch-2-link') as HTMLAnchorElement;
+    const footnote = doc.getElementById('fn-1') as HTMLElement;
+    const listItemFootnote = doc.getElementById('fn-2') as HTMLElement;
+    const originRects = vi
+      .spyOn(originLink, 'getClientRects')
+      .mockReturnValue([new DOMRect(20, 40, 20, 18)] as unknown as DOMRectList);
+    vi.spyOn(secondLink, 'getClientRects').mockReturnValue([
+      new DOMRect(45, 40, 20, 18),
+    ] as unknown as DOMRectList);
+    vi.spyOn(missingLink, 'getClientRects').mockReturnValue([
+      new DOMRect(70, 40, 50, 18),
+    ] as unknown as DOMRectList);
+    vi.spyOn(chapterLink, 'getClientRects').mockReturnValue([
+      new DOMRect(130, 40, 50, 18),
+    ] as unknown as DOMRectList);
+
+    const contents = {
+      window: frame.contentWindow!,
+      document: doc,
+      sectionIndex: 0,
+      cfiFromRange: (range: Range) =>
+        range.toString().trim() === '1'
+          ? 'epubcfi(/6/2!/4/2/2/1:0,/1:0,/1:1)'
+          : 'epubcfi(/6/2!/4/2/4/1:0,/1:0,/1:5)',
+      range: (cfi: string) => {
+        if (!cfi.includes('/4/2/2/')) return null;
+        const range = doc.createRange();
+        range.selectNodeContents(originLink);
+        return range;
+      },
+    } as unknown as Contents;
+    mockRendition.getContents.mockReturnValue([contents]);
+    await prepareContents(contents);
+
+    container.scrollLeft = 0;
+    relocated({
+      start: {
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        href: 'chapter.xhtml',
+        index: 0,
+        percentage: 0.1,
+        displayed: { page: 1, total: 2 },
+      },
+    } as Location);
+
+    // 1. Safe #fragment link jump moves focus to <aside id="fn-1"> with temporary tabindex="-1" and locks scrollLeft.
+    originLink.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    container.scrollLeft = 360;
+    relocated({
+      start: {
+        cfi: 'epubcfi(/6/2!/4/4/1:0)',
+        href: 'chapter.xhtml',
+        index: 0,
+        percentage: 0.5,
+        displayed: { page: 2, total: 2 },
+      },
+    } as Location);
+
+    const returnTarget = onLocation.mock.calls.at(-1)?.[2];
+    expect(returnTarget).toEqual({
+      cfi: 'epubcfi(/6/2!/4/2/1:0)',
+      href: 'chapter.xhtml',
+      linkId: 'fn-ref-1',
+      linkCfi: 'epubcfi(/6/2!/4/2/2/1:0,/1:0,/1:1)',
+      linkHref: '#fn-1',
+    });
+    expect(document.activeElement).toBe(frame);
+    expect(doc.activeElement).toBe(footnote);
+    expect(footnote.getAttribute('tabindex')).toBe('-1');
+
+    // Blurring the #fragment target removes temporary tabindex="-1" to preserve Tab order.
+    originLink.focus({ preventScroll: true });
+    expect(footnote.hasAttribute('tabindex')).toBe(false);
+
+    // 2. Link without #fragment or with missing #fragment focuses destination iframe + body and removes body tabindex on blur.
+    for (const trigger of [missingLink, chapterLink]) {
+      container.scrollLeft = 0;
+      relocated({
+        start: {
+          cfi: 'epubcfi(/6/2!/4/2/1:0)',
+          href: 'chapter.xhtml',
+          index: 0,
+          percentage: 0.1,
+          displayed: { page: 1, total: 2 },
+        },
+      } as Location);
+      trigger.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      relocated({
+        start: {
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          href: 'notes.xhtml',
+          index: 0,
+          percentage: 0.6,
+          displayed: { page: 1, total: 1 },
+        },
+      } as Location);
+      expect(document.activeElement).toBe(frame);
+      expect(doc.activeElement).toBe(doc.body);
+      expect(doc.body.getAttribute('tabindex')).toBe('-1');
+      originLink.focus({ preventScroll: true });
+      expect(doc.body.hasAttribute('tabindex')).toBe(false);
+    }
+
+    // 3. focusLinkReturnTarget aligns off-screen origin anchors after reflow and falls back when removed.
+    originRects.mockReturnValue([new DOMRect(420, 40, 20, 18)] as unknown as DOMRectList);
+    mockRendition.display.mockImplementationOnce(async () => {
+      originRects.mockReturnValue([new DOMRect(20, 40, 20, 18)] as unknown as DOMRectList);
+    });
+    doc.body.focus();
+    await expect(session.focusLinkReturnTarget(returnTarget)).resolves.toBe(true);
+    expect(mockRendition.display).toHaveBeenCalledWith('epubcfi(/6/2!/4/2/2/1:0,/1:0,/1:1)');
+    expect(doc.activeElement).toBe(originLink);
+
+    // 4. Unloading a section removes temporary tabindex="-1" on <li> fragment targets even before blur.
+    secondLink.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    relocated({
+      start: {
+        cfi: 'epubcfi(/6/2!/4/6/1:0)',
+        href: 'chapter.xhtml',
+        index: 0,
+        percentage: 0.8,
+        displayed: { page: 2, total: 2 },
+      },
+    } as Location);
+    expect(doc.activeElement).toBe(listItemFootnote);
+    expect(listItemFootnote.getAttribute('tabindex')).toBe('-1');
+    unloadedHook?.({ contents });
+    expect(listItemFootnote.hasAttribute('tabindex')).toBe(false);
+
+    await prepareContents(contents);
+    originLink.remove();
+    await expect(session.focusLinkReturnTarget(returnTarget)).resolves.toBe(false);
+    expect(doc.activeElement).toBe(doc.body);
+
+    session.destroy();
+    viewport.remove();
   });
 
   it('scopes Tab order to visible columns without aria-hidden or inert and restores tabindex on destroy', async () => {
@@ -910,7 +1094,15 @@ describe('ReaderSession', () => {
     expect(mockRendition.themes.register).toHaveBeenCalledExactlyOnceWith(
       'turnleaf',
       expect.objectContaining({
-        a: { color: '--color-primary-700 !important' },
+        'a[href]': { color: '--color-primary-700 !important' },
+        'a:not([href])': {
+          color: 'inherit !important',
+          'text-decoration': 'none !important',
+        },
+        'a[href]:focus-visible, area[href]:focus-visible, [tabindex]:not(body):focus-visible': {
+          outline: '3px solid --color-surface-950 !important',
+          'outline-offset': '2px !important',
+        },
       }),
     );
     expect(mockRendition.themes.select).toHaveBeenCalledExactlyOnceWith('turnleaf');
@@ -931,11 +1123,43 @@ describe('ReaderSession', () => {
     expect(mockRendition.themes.register).toHaveBeenCalledExactlyOnceWith(
       'turnleaf',
       expect.objectContaining({
-        a: { color: '--color-primary-300 !important' },
+        'a[href]': { color: '--color-primary-300 !important' },
+        'a:not([href])': {
+          color: 'inherit !important',
+          'text-decoration': 'none !important',
+        },
+        'a[href]:focus-visible, area[href]:focus-visible, [tabindex]:not(body):focus-visible': {
+          outline: '3px solid --color-surface-50 !important',
+          'outline-offset': '2px !important',
+        },
       }),
     );
     expect(mockRendition.themes.select).toHaveBeenCalledExactlyOnceWith('turnleaf');
     expect(mockRendition.display).not.toHaveBeenCalled();
+
+    const relativeLuminance = (hex: string): number => {
+      const normalized = hex.replace('#', '');
+      const channels = [0, 2, 4].map((offset) => {
+        const srgb = Number.parseInt(normalized.slice(offset, offset + 2), 16) / 255;
+        return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * channels[0]! + 0.7152 * channels[1]! + 0.0722 * channels[2]!;
+    };
+    const contrastRatio = (a: string, b: string): number => {
+      const lumA = relativeLuminance(a);
+      const lumB = relativeLuminance(b);
+      const lighter = Math.max(lumA, lumB);
+      const darker = Math.min(lumA, lumB);
+      return (lighter + 0.05) / (darker + 0.05);
+    };
+    for (const theme of skeletonThemes) {
+      const lightBg = cssColorToHex(themeTokens[theme].surfaceLight)!;
+      const darkBg = cssColorToHex(themeTokens[theme].surfaceDark)!;
+      expect(contrastRatio(darkBg, lightBg), `focus outline contrast for ${theme}`).toBeGreaterThan(
+        6.45,
+      );
+    }
+
     session.destroy();
   });
 
