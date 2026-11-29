@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Remove ReaderSession relocation deferral, trim swipe/scrubber diff, and test resize display abort
+- feat: add Spanish, French, Hindi, Portuguese, German, and Japanese locales
 - feat: add i18n support and Simplified Chinese (zh-Hans) localization
 - fix: refresh only after reconnecting from offline
 - fix: gate native requests on WebView connectivity
