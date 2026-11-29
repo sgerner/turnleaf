@@ -911,4 +911,173 @@ describe('ReaderSession unmocked epubjs reflow and resize anchoring', () => {
 
     session.destroy();
   });
+
+  it('preserves Chapter 2 navigation origin and offline CFI restore across pre-RAF relocations and multi-frame viewport resizes', async () => {
+    const locations: Array<{ location: ReaderLocation; origin: ReaderLocationOrigin }> = [];
+    const heldLocationRafs: FrameRequestCallback[] = [];
+    const realRaf = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) => {
+      if (callback.name.includes('reportedLocationAfterRAF')) {
+        heldLocationRafs.push(callback);
+        return heldLocationRafs.length;
+      }
+      return realRaf(callback);
+    }) as typeof requestAnimationFrame;
+
+    const firstSession = new ReaderSession('http://localhost/book.epub');
+    let pageOneInitialCfi = '';
+    try {
+      await firstSession.open(
+        viewport,
+        null,
+        null,
+        null,
+        defaultAppearance,
+        (location, origin) => locations.push({ location, origin }),
+        () => {},
+      );
+
+      // Simulate Android ReaderChrome inset resize arriving before Chapter 1's initial reportLocation RAF runs.
+      expect(locations).toHaveLength(0);
+      triggerViewportResize(360, 620);
+      await settleReader(3);
+      expect(locations).toHaveLength(0);
+
+      // User navigates before Chapter 1 page 1's initial reportLocation RAF has run.
+      const firstTurn = firstSession.next();
+
+      // Flush Chapter 1 page 1's stale pre-navigation RAF before next() settles: it must NOT steal origin='navigation'.
+      for (const cb of heldLocationRafs.splice(0)) {
+        cb(performance.now());
+      }
+      await firstTurn;
+    } finally {
+      globalThis.requestAnimationFrame = realRaf;
+      for (const cb of heldLocationRafs.splice(0)) {
+        realRaf(cb);
+      }
+    }
+    await settleReader();
+
+    expect(locations.length).toBeGreaterThanOrEqual(2);
+    pageOneInitialCfi = locations[0]!.location.cfi;
+    expect(
+      locations
+        .filter((entry) => entry.location.cfi === pageOneInitialCfi)
+        .every((entry) => entry.origin === 'restore'),
+    ).toBe(true);
+    expect(locations.at(-1)?.origin).toBe('navigation');
+    expect(locations.at(-1)?.location.cfi).not.toBe(pageOneInitialCfi);
+
+    // Advance to the last page of Chapter 1, then turn into Chapter 2 while multi-frame viewport resizes fire.
+    while (
+      locations.at(-1)!.location.href.includes('chapter-1.xhtml') &&
+      locations.at(-1)!.location.pageIndex + 1 < locations.at(-1)!.location.pageCount
+    ) {
+      await firstSession.next();
+      await settleReader();
+    }
+    expect(locations.at(-1)?.location.href).toContain('chapter-1.xhtml');
+
+    locations.length = 0;
+    const crossChapterTurn = firstSession.next();
+    triggerViewportResize(360, 650);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    triggerViewportResize(360, 680);
+    await crossChapterTurn;
+    await settleReader(8);
+
+    const navigationEvents = locations.filter((entry) => entry.origin === 'navigation');
+    expect(navigationEvents.length).toBeGreaterThan(0);
+    expect(navigationEvents.every((entry) => entry.location.href.includes('chapter-2.xhtml'))).toBe(
+      true,
+    );
+    const savedChapterTwoCfi = navigationEvents.at(-1)!.location.cfi;
+    expect(savedChapterTwoCfi).toContain('/6/4!');
+
+    firstSession.destroy();
+    viewport.innerHTML = '';
+
+    // Simulate offline app restart restoring savedChapterTwoCfi while multi-frame ReaderChrome resizes fire.
+    viewportWidth = 360;
+    viewportHeight = 600;
+    const restoredLocations: Array<{ location: ReaderLocation; origin: ReaderLocationOrigin }> = [];
+    const restartedSession = new ReaderSession('http://localhost/book.epub');
+    await restartedSession.open(
+      viewport,
+      savedChapterTwoCfi,
+      null,
+      null,
+      defaultAppearance,
+      (location, origin) => restoredLocations.push({ location, origin }),
+      () => {},
+    );
+
+    // Fire back-to-back viewport resizes immediately after open() resolves, before reportLocation's RAF runs.
+    expect(restoredLocations).toHaveLength(0);
+    triggerViewportResize(360, 640);
+    triggerViewportResize(360, 680);
+    await settleReader(8);
+
+    expect(restoredLocations.length).toBeGreaterThan(0);
+    expect(restoredLocations.at(-1)?.location.href).toContain('chapter-2.xhtml');
+    expect(restoredLocations.at(-1)?.origin).toBe('restore');
+    expect(
+      restartedSession
+        .getVisiblePassages()
+        .some((passage) => passage.text.includes('Chapter two paragraph 01')),
+    ).toBe(true);
+
+    // Verify a no-op previous() at the very start of Chapter 1 clears userNavigationPending so subsequent reflows work.
+    await restartedSession.display('chapter-1.xhtml');
+    await settleReader();
+    expect(restoredLocations.at(-1)?.location.href).toContain('chapter-1.xhtml');
+
+    await restartedSession.previous();
+    await settleReader();
+
+    restartedSession.applyAppearance({ ...defaultAppearance, fontSize: 30 });
+    await settleReader();
+    const chapterOneIframe = viewport.querySelector('iframe')!;
+    expect(
+      readStylesheetProperty(chapterOneIframe.contentDocument!, 'body', 'font-size'),
+    ).toContain('30px');
+
+    // Verify a mid-load TOC display('chapter-2.xhtml') interrupted while its view is mounting retries cleanly on resize.
+    let releaseFirstHarden!: () => void;
+    let notifyHardenEntered!: () => void;
+    const hardenEntered = new Promise<void>((resolve) => {
+      notifyHardenEntered = resolve;
+    });
+    const sessionWithHarden = restartedSession as unknown as {
+      harden: (contents: unknown) => Promise<void>;
+      pendingViewWaits: Set<() => void>;
+    };
+    const originalHarden = sessionWithHarden.harden.bind(restartedSession);
+    vi.spyOn(sessionWithHarden, 'harden').mockImplementationOnce(async (contents: unknown) => {
+      notifyHardenEntered();
+      await new Promise<void>((resolve) => {
+        releaseFirstHarden = resolve;
+      });
+      return originalHarden(contents);
+    });
+
+    const midLoadTocDisplay = restartedSession.display('chapter-2.xhtml');
+    await hardenEntered;
+    expect(sessionWithHarden.pendingViewWaits.size).toBeGreaterThan(0);
+
+    triggerViewportResize(480, 620);
+    releaseFirstHarden();
+    await midLoadTocDisplay;
+    await settleReader(8);
+
+    expect(restoredLocations.at(-1)?.location.href).toContain('chapter-2.xhtml');
+    expect(
+      restoredLocations.some(
+        (entry) => entry.location.href.includes('chapter-2.xhtml') && entry.origin === 'navigation',
+      ),
+    ).toBe(true);
+
+    restartedSession.destroy();
+  });
 });
