@@ -12,9 +12,11 @@
     getPreferences,
     getServer,
     resetLocalDatabase,
+    setPreference,
     type ServerConfig,
   } from './lib/database/database';
   import {
+    getLocalePreference,
     getResolvedLocale,
     initLocale,
     LOCALE_PREFERENCE_KEY,
@@ -27,6 +29,7 @@
     DEFAULT_THEME,
     isSkeletonTheme,
     loadTheme,
+    mirrorBootLocale,
     normalizeUiMode,
     readBootLocaleCache,
     readBootThemeCache,
@@ -142,8 +145,13 @@
 
   async function repairLocalData(): Promise<void> {
     repairing = true;
+    const preservedLocale = getLocalePreference();
     try {
       await resetLocalDatabase();
+      if (preservedLocale !== 'system') {
+        mirrorBootLocale(preservedLocale);
+        await setPreference(LOCALE_PREFERENCE_KEY, preservedLocale).catch(() => {});
+      }
       await clearDiagnostics();
       await loadLocalData();
     } catch {

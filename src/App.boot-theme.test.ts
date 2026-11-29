@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   loadTheme: vi.fn<(theme: string) => Promise<boolean>>(async () => true),
   getServer: vi.fn(async () => null),
   getPreferences: vi.fn(async () => new Map<string, string>()),
+  setPreference: vi.fn<(key: string, value: string) => Promise<void>>(async () => undefined),
   resetLocalDatabase: vi.fn(async () => undefined),
   setStyle: vi.fn(async () => undefined),
   setBackgroundColor: vi.fn(async () => undefined),
@@ -55,6 +56,7 @@ vi.mock('./lib/database/database', async (importOriginal) => {
     ...actual,
     getServer: mocks.getServer,
     getPreferences: mocks.getPreferences,
+    setPreference: mocks.setPreference,
     resetLocalDatabase: mocks.resetLocalDatabase,
   };
 });
@@ -81,6 +83,10 @@ beforeEach(() => {
   mocks.getServer.mockResolvedValue(null);
   mocks.getPreferences.mockReset();
   mocks.getPreferences.mockResolvedValue(new Map());
+  mocks.setPreference.mockReset();
+  mocks.setPreference.mockResolvedValue(undefined);
+  mocks.resetLocalDatabase.mockReset();
+  mocks.resetLocalDatabase.mockResolvedValue(undefined);
   mocks.setStyle.mockClear();
   mocks.setBackgroundColor.mockClear();
   window.localStorage.clear();
@@ -213,6 +219,34 @@ describe('App cold boot appearance and reconciliation', () => {
     expect(document.documentElement.lang).toBe('es');
     expect(target.textContent).toContain('Reintentar');
     expect(target.textContent).toContain('Restablecer datos locales');
+
+    const storedPrefs = new Map<string, string>();
+    mocks.resetLocalDatabase.mockImplementationOnce(async () => {
+      window.localStorage.removeItem('turnleaf_boot_theme_v1');
+      storedPrefs.clear();
+    });
+    mocks.setPreference.mockImplementationOnce(async (key: string, value: string) => {
+      storedPrefs.set(key, value);
+    });
+    mocks.getPreferences.mockImplementationOnce(async () => new Map(storedPrefs));
+    vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
+
+    const resetBtn = [...target.querySelectorAll('button')].find((btn) =>
+      btn.textContent?.includes('Restablecer datos locales'),
+    )!;
+    resetBtn.click();
+
+    await vi.waitFor(() => {
+      expect(mocks.resetLocalDatabase).toHaveBeenCalledOnce();
+      expect(mocks.setPreference).toHaveBeenCalledWith('uiLocale', 'es');
+      expect(target.querySelector('#onboarding-language')).not.toBeNull();
+    });
+    expect(document.documentElement.lang).toBe('es');
+    expect(
+      target
+        .querySelector<HTMLLabelElement>('label[for="onboarding-language"]')
+        ?.textContent?.trim(),
+    ).toBe('Idioma');
   });
 
   it('keeps LanguageSelect and Onboarding free of reader module imports so reader chunks remain lazy-loaded', () => {
