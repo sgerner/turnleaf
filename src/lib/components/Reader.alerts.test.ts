@@ -727,6 +727,18 @@ describe('Reader alert modals and focus containment', () => {
     expect(isMarkedInert(target.querySelector('.tap-zones'))).toBe(true);
     expect(viewer!.contains(document.activeElement)).toBe(true);
 
+    // External Tab from document.body traps focus back into the illustration viewer
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(document.activeElement).toBe(document.body);
+    const forwardTab = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(forwardTab);
+    expect(forwardTab.defaultPrevented).toBe(true);
+    expect(viewer!.contains(document.activeElement)).toBe(true);
+
     // Arrow keys inside viewer do not turn book pages
     viewer!.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }),
