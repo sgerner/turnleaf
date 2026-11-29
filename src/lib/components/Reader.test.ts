@@ -4,14 +4,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import type * as SessionModule from '../reader/session';
 
-const { getPreferencesMock, setPreferencesMock, openSessionMock, destroySessionMock } = vi.hoisted(
-  () => ({
-    getPreferencesMock: vi.fn(),
-    setPreferencesMock: vi.fn(),
-    openSessionMock: vi.fn(),
-    destroySessionMock: vi.fn(),
-  }),
-);
+const {
+  getPreferencesMock,
+  setPreferencesMock,
+  openSessionMock,
+  applyAppearanceMock,
+  destroySessionMock,
+} = vi.hoisted(() => ({
+  getPreferencesMock: vi.fn(),
+  setPreferencesMock: vi.fn(),
+  openSessionMock: vi.fn(),
+  applyAppearanceMock: vi.fn(),
+  destroySessionMock: vi.fn(),
+}));
 
 vi.mock('../database/database', () => ({
   getPreferences: getPreferencesMock,
@@ -24,6 +29,7 @@ vi.mock('../reader/session', async (importOriginal) => {
     ...actual,
     ReaderSession: class MockReaderSession {
       open = openSessionMock;
+      applyAppearance = applyAppearanceMock;
       tableOfContents = () => [];
       getVisiblePassages = () => [];
       clearTextSelection = vi.fn();
@@ -163,5 +169,215 @@ describe('Reader mount lifecycle', () => {
     await unmount(mounted);
     mounted = null;
     expect(destroySessionMock).toHaveBeenCalledOnce();
+  });
+
+  it('batches all five range sliders with requestAnimationFrame while updating labels and aria-valuetext synchronously', async () => {
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, callback);
+      return id;
+    });
+    const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      rafCallbacks.delete(id);
+    });
+
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:slider-book',
+          bookId: 'book-sliders',
+          title: 'Slider Coalesce Book',
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+        },
+      });
+      flushSync();
+      await vi.waitFor(() => {
+        expect(openSessionMock).toHaveBeenCalledOnce();
+      });
+
+      target
+        .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+        .click();
+      flushSync();
+      target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+      flushSync();
+
+      const panel = target.querySelector<HTMLElement>('#reader-appearance')!;
+      expect(panel).not.toBeNull();
+
+      const dragSlider = (ariaLabel: string, values: string[]): HTMLInputElement => {
+        const input = panel.querySelector<HTMLInputElement>(
+          `input[type="range"][aria-label="${ariaLabel}"]`,
+        )!;
+        expect(input).not.toBeNull();
+        for (const value of values) {
+          input.value = value;
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          flushSync();
+        }
+        return input;
+      };
+
+      const fontSizeInput = dragSlider('Text size', ['20', '24', '28']);
+      expect(fontSizeInput.getAttribute('aria-valuetext')).toBe('28 pixels');
+      expect(fontSizeInput.closest('label')?.textContent).toContain('28 pixels');
+
+      const lineHeightInput = dragSlider('Line height', ['1.7', '1.9']);
+      expect(lineHeightInput.getAttribute('aria-valuetext')).toBe('1.9');
+      expect(lineHeightInput.closest('label')?.textContent).toContain('1.9');
+
+      const marginInput = dragSlider('Page margins', ['24', '36']);
+      expect(marginInput.getAttribute('aria-valuetext')).toBe('36 pixels');
+      expect(marginInput.closest('label')?.textContent).toContain('36 pixels');
+
+      const bottomMarginInput = dragSlider('Bottom margin', ['12', '28']);
+      expect(bottomMarginInput.getAttribute('aria-valuetext')).toBe('28 pixels');
+      expect(bottomMarginInput.closest('label')?.textContent).toContain('28 pixels');
+
+      const spacingInput = dragSlider('Paragraph spacing', ['0.8', '1.2']);
+      expect(spacingInput.getAttribute('aria-valuetext')).toBe('1.2 em');
+      expect(spacingInput.closest('label')?.textContent).toContain('1.2');
+
+      // All 11 input events across the 5 sliders are coalesced into a single pending animation frame.
+      expect(applyAppearanceMock).not.toHaveBeenCalled();
+      expect(rafCallbacks.size).toBe(1);
+
+      const [[rafId, callback]] = [...rafCallbacks.entries()] as [[number, FrameRequestCallback]];
+      rafCallbacks.delete(rafId);
+      callback(16);
+
+      expect(applyAppearanceMock).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          fontSize: 28,
+          lineHeight: 1.9,
+          margin: 36,
+          bottomMargin: 28,
+          paragraphSpacing: 1.2,
+        }),
+      );
+
+      // Discrete controls still apply synchronously and cancel any pending slider frame.
+      applyAppearanceMock.mockClear();
+      dragSlider('Text size', ['30']);
+      expect(rafCallbacks.size).toBe(1);
+
+      const darkButton = Array.from(panel.querySelectorAll('button')).find((btn) =>
+        btn.textContent?.includes('Dark'),
+      )!;
+      darkButton.click();
+      flushSync();
+
+      expect(cancelRafSpy).toHaveBeenCalled();
+      expect(rafCallbacks.size).toBe(0);
+      expect(applyAppearanceMock).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ fontSize: 30, mode: 'dark' }),
+      );
+    } finally {
+      rafSpy.mockRestore();
+      cancelRafSpy.mockRestore();
+    }
+  });
+
+  it('flushes pending slider updates synchronously on closeSettings, preference save timer, and destroy', async () => {
+    vi.useFakeTimers();
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, callback);
+      return id;
+    });
+    const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      rafCallbacks.delete(id);
+    });
+
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:flush-book',
+          bookId: 'book-flush',
+          title: 'Flush Book',
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+        },
+      });
+      flushSync();
+      await vi.waitFor(() => {
+        expect(openSessionMock).toHaveBeenCalledOnce();
+      });
+
+      target
+        .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+        .click();
+      flushSync();
+      target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+      flushSync();
+
+      // 1. Flush synchronously on closeSettings().
+      let slider = target.querySelector<HTMLInputElement>(
+        '#reader-appearance input[type="range"][aria-label="Text size"]',
+      )!;
+      slider.value = '26';
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+      expect(applyAppearanceMock).not.toHaveBeenCalled();
+
+      target
+        .querySelector<HTMLButtonElement>(
+          '#reader-appearance [aria-label="Close reading appearance"]',
+        )!
+        .click();
+      flushSync();
+      expect(applyAppearanceMock).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ fontSize: 26 }),
+      );
+      expect(rafCallbacks.size).toBe(0);
+
+      // 2. Flush synchronously when flushPendingPreferences() runs after the 500ms saveTimer.
+      applyAppearanceMock.mockClear();
+      target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+      flushSync();
+      slider = target.querySelector<HTMLInputElement>(
+        '#reader-appearance input[type="range"][aria-label="Page margins"]',
+      )!;
+      slider.value = '44';
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+      expect(applyAppearanceMock).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(500);
+      expect(applyAppearanceMock).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ fontSize: 26, margin: 44 }),
+      );
+      expect(rafCallbacks.size).toBe(0);
+
+      // 3. Flush synchronously and cancel pending RAF on component destroy.
+      applyAppearanceMock.mockClear();
+      cancelRafSpy.mockClear();
+      slider.value = '48';
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+      expect(applyAppearanceMock).not.toHaveBeenCalled();
+      expect(rafCallbacks.size).toBe(1);
+
+      await unmount(mounted);
+      mounted = null;
+
+      expect(cancelRafSpy).toHaveBeenCalledOnce();
+      expect(rafCallbacks.size).toBe(0);
+      expect(applyAppearanceMock).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ fontSize: 26, margin: 48 }),
+      );
+      expect(destroySessionMock).toHaveBeenCalledOnce();
+    } finally {
+      rafSpy.mockRestore();
+      cancelRafSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

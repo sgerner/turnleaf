@@ -183,6 +183,8 @@
   let footerVisible = $state(false);
   let bottomSwipeStart: { id: number; x: number; y: number } | null = null;
   let saveTimer: number | null = null;
+  let appearanceFrame: number | null = null;
+  let appearanceDirty = false;
   let resumeHandle: PluginListenerHandle | null = null;
   let removeBackHandler: (() => void) | null = null;
   let syncingLatest = $state(false);
@@ -378,6 +380,7 @@
     document.title = previousDocumentTitle;
     if (hideTimer !== null) window.clearTimeout(hideTimer);
     if (tocVirtualizationFrame !== null) window.cancelAnimationFrame(tocVirtualizationFrame);
+    flushAppearanceUpdate();
     flushPendingPreferences();
     searchController?.abort();
     const handle = resumeHandle;
@@ -496,6 +499,7 @@
   }
 
   function closeSettings(): void {
+    flushAppearanceUpdate();
     settingsVisible = false;
     const opener = settingsOpener;
     settingsOpener = null;
@@ -646,6 +650,7 @@
   }
 
   function closeOpenSubpanels(): void {
+    flushAppearanceUpdate();
     settingsVisible = false;
     tocVisible = false;
     focusedTocIndex = -1;
@@ -865,9 +870,42 @@
     }, 5_000);
   }
 
-  function updateAppearance(patch: Partial<Appearance>): void {
-    appearance = { ...appearance, ...patch };
+  function flushAppearanceUpdate(): void {
+    if (appearanceFrame !== null) {
+      window.cancelAnimationFrame(appearanceFrame);
+      appearanceFrame = null;
+    }
+    if (!appearanceDirty) return;
+    appearanceDirty = false;
     session?.applyAppearance(appearance);
+  }
+
+  function updateAppearance(patch: Partial<Appearance>, coalesce = false): void {
+    appearance = { ...appearance, ...patch };
+    if (
+      coalesce &&
+      typeof window !== 'undefined' &&
+      typeof window.requestAnimationFrame === 'function'
+    ) {
+      appearanceDirty = true;
+      if (appearanceFrame === null) {
+        appearanceFrame = window.requestAnimationFrame(() => {
+          appearanceFrame = null;
+          if (destroyed) {
+            appearanceDirty = false;
+            return;
+          }
+          flushAppearanceUpdate();
+        });
+      }
+    } else {
+      if (appearanceFrame !== null) {
+        window.cancelAnimationFrame(appearanceFrame);
+        appearanceFrame = null;
+      }
+      appearanceDirty = false;
+      session?.applyAppearance(appearance);
+    }
     if (patch.keepAwake !== undefined) {
       void nativeFeatures?.setKeepAwake(patch.keepAwake);
     }
@@ -909,6 +947,7 @@
   }
 
   function flushPendingPreferences(): void {
+    flushAppearanceUpdate();
     if (saveTimer !== null) {
       window.clearTimeout(saveTimer);
       saveTimer = null;
@@ -1810,7 +1849,8 @@
               min="14"
               max="34"
               value={appearance.fontSize}
-              oninput={(event) => updateAppearance({ fontSize: Number(event.currentTarget.value) })}
+              oninput={(event) =>
+                updateAppearance({ fontSize: Number(event.currentTarget.value) }, true)}
             />
           </label>
           <label class="label mt-4">
@@ -1828,7 +1868,7 @@
               step="0.1"
               value={appearance.lineHeight}
               oninput={(event) =>
-                updateAppearance({ lineHeight: Number(event.currentTarget.value) })}
+                updateAppearance({ lineHeight: Number(event.currentTarget.value) }, true)}
             />
           </label>
           <label class="label mt-4">
@@ -1846,7 +1886,8 @@
               min="8"
               max="56"
               value={appearance.margin}
-              oninput={(event) => updateAppearance({ margin: Number(event.currentTarget.value) })}
+              oninput={(event) =>
+                updateAppearance({ margin: Number(event.currentTarget.value) }, true)}
             />
           </label>
           <label class="label mt-4">
@@ -1866,7 +1907,7 @@
               step="2"
               value={appearance.bottomMargin}
               oninput={(event) =>
-                updateAppearance({ bottomMargin: Number(event.currentTarget.value) })}
+                updateAppearance({ bottomMargin: Number(event.currentTarget.value) }, true)}
             />
           </label>
           <label class="label mt-4">
@@ -1886,7 +1927,7 @@
               step="0.1"
               value={appearance.paragraphSpacing}
               oninput={(event) =>
-                updateAppearance({ paragraphSpacing: Number(event.currentTarget.value) })}
+                updateAppearance({ paragraphSpacing: Number(event.currentTarget.value) }, true)}
             />
           </label>
           <label class="label mt-4">
