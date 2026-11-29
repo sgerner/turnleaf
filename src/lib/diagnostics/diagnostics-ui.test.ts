@@ -455,6 +455,10 @@ describe('shared diagnostics across onboarding and startup', () => {
       kavitaVersion: '0.8.2',
     });
 
+    expect(compactRoot.firstElementChild?.className).toBe(
+      'min-w-0 rounded-xl border border-surface-500/25 p-3 text-left',
+    );
+
     const compactButtonsClosed = Array.from(compactRoot.querySelectorAll('button')).map((b) =>
       b.textContent?.trim(),
     );
@@ -465,7 +469,9 @@ describe('shared diagnostics across onboarding and startup', () => {
       'Clear diagnostics',
     ]);
     for (const button of compactRoot.querySelectorAll('button')) {
-      expect(button.className).toBe('btn btn-sm preset-tonal-surface !text-sm');
+      expect(button.className).toBe(
+        'btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm',
+      );
       expect(button.disabled).toBe(false);
     }
 
@@ -483,7 +489,7 @@ describe('shared diagnostics across onboarding and startup', () => {
     });
 
     const compactStatus = compactRoot.querySelector<HTMLElement>('[role="status"]')!;
-    expect(compactStatus.className).toBe('mt-2 text-xs text-surface-800-200');
+    expect(compactStatus.className).toBe('mt-2 break-words text-xs text-surface-800-200');
 
     buttonByText(compactRoot, 'View diagnostics').click();
     flushSync();
@@ -506,7 +512,7 @@ describe('shared diagnostics across onboarding and startup', () => {
     expect(compactTextarea.className).toBe('input min-h-36 w-full font-mono text-xs');
     expect(compactTextarea.readOnly).toBe(true);
     expect(buttonByText(compactRoot, 'Select all text').className).toBe(
-      'btn btn-sm preset-tonal-surface justify-self-start !text-sm',
+      'btn btn-sm btn-multiline min-h-11 preset-tonal-surface justify-self-start !text-sm',
     );
     expect(compactTextarea.previousElementSibling?.className).toBe('text-xs text-surface-700-300');
 
@@ -520,6 +526,9 @@ describe('shared diagnostics across onboarding and startup', () => {
     expect(section.querySelector('#library-settings-diagnostics-title')?.textContent?.trim()).toBe(
       'Diagnostics',
     );
+    expect(buttonByText(settingsRoot, 'Copy diagnostics').parentElement?.className).toBe(
+      'mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-2',
+    );
 
     const settingsButtonsClosed = Array.from(settingsRoot.querySelectorAll('button')).map((b) =>
       b.textContent?.trim(),
@@ -531,14 +540,16 @@ describe('shared diagnostics across onboarding and startup', () => {
       'Clear diagnostics',
     ]);
     expect(buttonByText(settingsRoot, 'Copy diagnostics').className).toBe(
-      'btn preset-tonal-surface',
+      'btn btn-multiline min-h-11 preset-tonal-surface',
     );
-    expect(buttonByText(settingsRoot, 'Download log').className).toBe('btn preset-tonal-surface');
+    expect(buttonByText(settingsRoot, 'Download log').className).toBe(
+      'btn btn-multiline min-h-11 preset-tonal-surface',
+    );
     expect(buttonByText(settingsRoot, 'View diagnostics').className).toBe(
-      'btn preset-tonal-surface mt-2 w-full',
+      'btn btn-multiline min-h-11 preset-tonal-surface mt-2 w-full',
     );
     expect(buttonByText(settingsRoot, 'Clear diagnostics').className).toBe(
-      'btn preset-tonal-surface mt-2 w-full',
+      'btn btn-multiline min-h-11 preset-tonal-surface mt-2 w-full',
     );
 
     buttonByText(settingsRoot, 'View diagnostics').click();
@@ -564,7 +575,7 @@ describe('shared diagnostics across onboarding and startup', () => {
     expect(settingsTextarea.readOnly).toBe(true);
     expect(settingsTextarea.value).toContain('Kavita version: 0.8.4');
     expect(buttonByText(settingsRoot, 'Select all text').className).toBe(
-      'btn preset-tonal-surface',
+      'btn btn-multiline min-h-11 preset-tonal-surface',
     );
     expect(settingsTextarea.previousElementSibling?.className).toBe('text-sm text-surface-700-300');
 
@@ -577,7 +588,7 @@ describe('shared diagnostics across onboarding and startup', () => {
     buttonByText(settingsRoot, 'Clear diagnostics').click();
     await waitForUi(() => {
       const settingsStatus = settingsRoot.querySelector<HTMLElement>('[role="status"]')!;
-      expect(settingsStatus.className).toBe('mt-2 text-sm text-surface-700-300');
+      expect(settingsStatus.className).toBe('mt-2 break-words text-sm text-surface-700-300');
       expect(settingsStatus.textContent).toBe('Diagnostics cleared.');
     });
   });

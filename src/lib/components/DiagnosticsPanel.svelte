@@ -130,9 +130,9 @@
     diagnosticsMessage = t('diagnostics.cleared');
   }
 
-  const compactButtonClass = 'btn btn-sm preset-tonal-surface !text-sm';
-  const settingsButtonClass = 'btn preset-tonal-surface';
-  const settingsWideButtonClass = 'btn preset-tonal-surface mt-2 w-full';
+  const compactButtonClass = 'btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm';
+  const settingsButtonClass = 'btn btn-multiline min-h-11 preset-tonal-surface';
+  const settingsWideButtonClass = 'btn btn-multiline min-h-11 preset-tonal-surface mt-2 w-full';
 </script>
 
 {#snippet actionButton(label: string, className: string, onclick: () => void, disabled = false)}
@@ -160,7 +160,7 @@
       {@render actionButton(
         t('diagnostics.selectAll'),
         compact
-          ? 'btn btn-sm preset-tonal-surface justify-self-start !text-sm'
+          ? 'btn btn-sm btn-multiline min-h-11 preset-tonal-surface justify-self-start !text-sm'
           : settingsButtonClass,
         selectDiagnostics,
       )}
@@ -171,7 +171,9 @@
 {#snippet statusNotice()}
   {#if diagnosticsMessage}
     <p
-      class={compact ? 'mt-2 text-xs text-surface-800-200' : 'mt-2 text-sm text-surface-700-300'}
+      class={compact
+        ? 'mt-2 break-words text-xs text-surface-800-200'
+        : 'mt-2 break-words text-sm text-surface-700-300'}
       role="status"
     >
       {diagnosticsMessage}
@@ -180,7 +182,7 @@
 {/snippet}
 
 {#if compact}
-  <div class="rounded-xl border border-surface-500/25 p-3 text-left">
+  <div class="min-w-0 rounded-xl border border-surface-500/25 p-3 text-left">
     <div class="flex flex-wrap items-baseline justify-between gap-2">
       <p class="text-xs font-medium uppercase tracking-wider text-surface-800-200">
         {t('diagnostics.compactTitle', { count: diagnosticCount })}
@@ -223,7 +225,7 @@
     <p class="mt-1 text-sm text-surface-700-300">
       {t('diagnostics.description')}
     </p>
-    <div class="mt-3 grid grid-cols-2 gap-2">
+    <div class="mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-2">
       {@render actionButton(
         t('diagnostics.copy'),
         settingsButtonClass,
