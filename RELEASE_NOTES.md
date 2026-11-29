@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat: add sortable chapter notes panel and structured Markdown exports
 - chore(release): v0.4.0
 
 ## 0.4.0

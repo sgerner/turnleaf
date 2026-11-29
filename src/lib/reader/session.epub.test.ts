@@ -53,7 +53,7 @@ const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
 
 vi.mock('epubjs', () => ({ default: vi.fn(() => mockBook) }));
 
-import { ReaderSession, resolveReaderKeyboardAction } from './session';
+import { ReaderSession, parseCfiSpineIndex, resolveReaderKeyboardAction } from './session';
 
 function getRenditionListener(
   event: 'click' | 'keydown' | 'relocated',
@@ -1061,6 +1061,38 @@ describe('ReaderSession', () => {
       },
     });
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/4!/4/2/1:0)');
+    session.destroy();
+  });
+
+  it('resolves spine href, spineIndex, and percentage for legacy and subdirectory annotation CFIs', () => {
+    mockBook.spine.sections = [
+      { href: 'Text/prologue.xhtml', index: 0 },
+      { href: 'Text/Chapter%201.xhtml', index: 1 },
+      { href: 'Text/chapter-2.xhtml', index: 2 },
+      { href: 'Text/epilogue.xhtml', index: 3 },
+    ];
+    mockBook.packaging = { navPath: 'Text/nav.xhtml', ncxPath: false };
+    const session = new ReaderSession('book.epub');
+
+    expect(parseCfiSpineIndex('epubcfi(/6/2!/4/2/1:0)')).toBe(0);
+    expect(parseCfiSpineIndex('epubcfi(/6/6[ch2]!/4/2,/1:0,/1:18)')).toBe(2);
+    expect(parseCfiSpineIndex('not-a-cfi')).toBeNull();
+    expect(parseCfiSpineIndex('epubcfi(/6/3!/4/2)')).toBeNull();
+
+    expect(session.resolveAnnotationLocation('epubcfi(/6/6[ch2]!/4/2,/1:0,/1:18)')).toEqual({
+      href: 'Text/chapter-2.xhtml',
+      spineIndex: 2,
+      percentage: 0.5,
+    });
+
+    expect(session.resolveAnnotationLocation('malformed-cfi', 'Chapter 1.xhtml#opening')).toEqual({
+      href: 'Text/Chapter%201.xhtml',
+      spineIndex: 1,
+      percentage: 0.25,
+    });
+
+    expect(session.resolveAnnotationLocation('epubcfi(/6/99!/4/2)')).toBeNull();
+    expect(session.resolveAnnotationLocation('not-a-cfi')).toBeNull();
     session.destroy();
   });
 });

@@ -30,10 +30,16 @@
   import {
     MAX_ANNOTATIONS,
     addAnnotation,
+    annotationChapters,
     annotationsMarkdown,
+    filterAnnotations,
+    formatAnnotationPercentage,
     parseAnnotations,
     removeAnnotation,
     updateAnnotation,
+    type AnnotationLocationMetadata,
+    type AnnotationNoteFilter,
+    type AnnotationSortOrder,
     type StoredAnnotation,
   } from '../reader/annotations';
   import {
@@ -65,7 +71,7 @@
     sectionLabelForHref,
   } from '../reader/toc';
   import { calculateVirtualWindow, type VirtualWindow } from './library-virtualization';
-  import { t } from '../i18n/index.svelte';
+  import { getResolvedLocale, t } from '../i18n/index.svelte';
 
   type SyncedLocation = {
     xpath: string | null;
@@ -157,7 +163,40 @@
   let editingAnnotationId = $state<string | null>(null);
   let annotationDraft = $state('');
   let annotationLimitMessage = $state('');
+  let annotationSortOrder = $state<AnnotationSortOrder>('reading');
+  let annotationSearchQuery = $state('');
+  let annotationChapterFilter = $state('');
+  let annotationNoteFilter = $state<AnnotationNoteFilter>('all');
   const annotationDrafts = new SvelteMap<string, string>();
+
+  const annotationChapterOptions = $derived(annotationChapters(annotations));
+  const activeAnnotationChapterFilter = $derived(
+    annotationChapterFilter && annotationChapterOptions.includes(annotationChapterFilter)
+      ? annotationChapterFilter
+      : '',
+  );
+  const annotationFiltersActive = $derived(
+    Boolean(annotationSearchQuery.trim()) ||
+      Boolean(activeAnnotationChapterFilter) ||
+      annotationNoteFilter !== 'all',
+  );
+  const filteredAnnotations = $derived(
+    filterAnnotations(annotations, {
+      query: annotationSearchQuery,
+      chapter: activeAnnotationChapterFilter,
+      noteFilter: annotationNoteFilter,
+      sortOrder: annotationSortOrder,
+    }),
+  );
+
+  function clearAnnotationFilters(restoreSearchFocus = false): void {
+    annotationSearchQuery = '';
+    annotationChapterFilter = '';
+    annotationNoteFilter = 'all';
+    if (restoreSearchFocus) {
+      focusReaderTarget(() => annotationsPanel, 'annotation-search');
+    }
+  }
 
   const bookmarkLimitText = () => t('reader.bookmarks.limitReached', { max: MAX_BOOKMARKS });
   const annotationLimitText = () => t('reader.annotations.limitReached', { max: MAX_ANNOTATIONS });
@@ -283,7 +322,13 @@
     );
     if (!destroyed) {
       sessionReady = true;
-      toc = nextSession.tableOfContents();
+      const nextToc = nextSession.tableOfContents();
+      toc = nextToc;
+      const backfilled = backfillLegacyAnnotations(annotations, nextSession, nextToc);
+      if (backfilled.changed) {
+        annotations = backfilled.annotations;
+        queuePreference(`readerAnnotations:${bookId}`, JSON.stringify(annotations));
+      }
       nextSession.updateHighlights(annotations);
       updateDocumentTitle();
     }
@@ -394,8 +439,13 @@
     if (restoreToolbarFocus) void tick().then(() => focusFirstElement(readerToolbar));
   }
 
-  function focusReaderTarget(panel: HTMLElement | null, target: string, id?: string): void {
+  function focusReaderTarget(
+    panelOrGetter: HTMLElement | null | (() => HTMLElement | null),
+    target: string,
+    id?: string,
+  ): void {
     void tick().then(() => {
+      const panel = typeof panelOrGetter === 'function' ? panelOrGetter() : panelOrGetter;
       const controls = panel?.querySelectorAll<HTMLElement>('[data-reader-focus]') ?? [];
       const element = [...controls].find(
         (control) =>
@@ -590,7 +640,10 @@
     searchController = null;
     searching = false;
     if (focusAnnotationId) {
-      focusReaderTarget(annotationsPanel, 'annotation-editor', focusAnnotationId);
+      if (!filteredAnnotations.some((entry) => entry.id === focusAnnotationId)) {
+        clearAnnotationFilters();
+      }
+      focusReaderTarget(() => annotationsPanel, 'annotation-editor', focusAnnotationId);
     } else {
       focusModal(() => annotationsPanel);
     }
@@ -962,6 +1015,78 @@
     focusReaderTarget(bookmarksPanel, next ? 'bookmark-location' : 'bookmark-current', next?.id);
   }
 
+  function backfillLegacyAnnotations(
+    entries: readonly StoredAnnotation[],
+    reader: ReaderSession,
+    nextToc: readonly TocItem[],
+  ): { annotations: StoredAnnotation[]; changed: boolean } {
+    if (entries.length === 0) return { annotations: [], changed: false };
+    const indexed = indexToc(nextToc);
+    let changed = false;
+
+    const updated = entries.map((annotation) => {
+      const hasHref = Boolean(annotation.href?.trim());
+      const hasChapter = Boolean(annotation.chapter?.trim());
+      const hasPercentage =
+        typeof annotation.percentage === 'number' && Number.isFinite(annotation.percentage);
+      if (hasHref && hasChapter && hasPercentage) return annotation;
+
+      const resolved =
+        typeof reader.resolveAnnotationLocation === 'function'
+          ? reader.resolveAnnotationLocation(annotation.cfi, annotation.href)
+          : null;
+      const href = annotation.href?.trim() || resolved?.href || '';
+      let chapter = annotation.chapter?.trim() || '';
+      if (!chapter) {
+        if (resolved) {
+          chapter = sectionLabelForHref(indexed.labels, href || resolved.href, resolved.spineIndex);
+        } else if (href) {
+          chapter =
+            indexed.labels.get(href) ?? indexed.labels.get(canonicalSectionHref(href)) ?? '';
+        }
+      }
+      const percentage = hasPercentage ? annotation.percentage : resolved?.percentage;
+
+      if (
+        href === (annotation.href ?? '') &&
+        chapter === (annotation.chapter ?? '') &&
+        percentage === annotation.percentage
+      ) {
+        return annotation;
+      }
+
+      changed = true;
+      return {
+        ...annotation,
+        ...(href ? { href } : {}),
+        ...(chapter ? { chapter } : {}),
+        ...(percentage !== undefined ? { percentage } : {}),
+      };
+    });
+
+    return { annotations: changed ? updated : [...entries], changed };
+  }
+
+  function currentAnnotationMetadata(cfi: string): AnnotationLocationMetadata {
+    if (location) {
+      return {
+        ...(location.href ? { href: location.href } : {}),
+        chapter: sectionLabelForHref(tocIndex.labels, location.href, location.spineIndex),
+        percentage: location.percentage,
+      };
+    }
+    const resolved =
+      session && typeof session.resolveAnnotationLocation === 'function'
+        ? session.resolveAnnotationLocation(cfi)
+        : null;
+    if (!resolved) return {};
+    return {
+      href: resolved.href,
+      chapter: sectionLabelForHref(tocIndex.labels, resolved.href, resolved.spineIndex),
+      percentage: resolved.percentage,
+    };
+  }
+
   function saveAnnotation(
     target: ReaderSelection | null = selectedText,
     openOnLimit = false,
@@ -971,7 +1096,13 @@
     const trimmedExcerpt = target.text.trim();
     if (!trimmedCfi || !trimmedExcerpt) return null;
     const hadNote = Boolean(annotationDraft.trim());
-    const next = addAnnotation(annotations, target.cfi, target.text, annotationDraft);
+    const next = addAnnotation(
+      annotations,
+      target.cfi,
+      target.text,
+      annotationDraft,
+      currentAnnotationMetadata(trimmedCfi),
+    );
     const saved = next.find((annotation) => annotation.cfi === trimmedCfi) ?? null;
     if (!saved) {
       annotationLimitMessage = annotationLimitText();
@@ -1024,7 +1155,12 @@
     editingAnnotationId = null;
     annotationLimitMessage = '';
     queuePreference(`readerAnnotations:${bookId}`, JSON.stringify(annotations));
-    focusReaderTarget(annotationsPanel, 'annotation-edit', annotation.id);
+    const stillVisible = filteredAnnotations.some((entry) => entry.id === annotation.id);
+    focusReaderTarget(
+      annotationsPanel,
+      stillVisible ? 'annotation-edit' : 'annotations-heading',
+      stillVisible ? annotation.id : undefined,
+    );
   }
 
   function startAnnotationEdit(annotation: StoredAnnotation): void {
@@ -1042,15 +1178,43 @@
   }
 
   function deleteAnnotation(annotation: StoredAnnotation): void {
-    const index = annotations.findIndex((entry) => entry.id === annotation.id);
+    const visibleIndex = filteredAnnotations.findIndex((entry) => entry.id === annotation.id);
     annotations = removeAnnotation(annotations, annotation.id);
     annotationDrafts.delete(annotation.id);
     if (editingAnnotationId === annotation.id) editingAnnotationId = null;
     if (annotations.length < MAX_ANNOTATIONS) annotationLimitMessage = '';
     session?.updateHighlights(annotations);
     queuePreference(`readerAnnotations:${bookId}`, JSON.stringify(annotations));
-    const next = annotations[Math.min(Math.max(index, 0), annotations.length - 1)];
+    const next =
+      visibleIndex >= 0
+        ? filteredAnnotations[Math.min(visibleIndex, filteredAnnotations.length - 1)]
+        : filteredAnnotations[0];
     focusReaderTarget(annotationsPanel, next ? 'annotation-edit' : 'annotations-heading', next?.id);
+  }
+
+  async function openAnnotationLocation(annotation: StoredAnnotation): Promise<void> {
+    if (!session) return;
+    const opener = activeElement();
+    let restored: boolean;
+    try {
+      restored = await session.displayCfi(annotation.cfi);
+    } catch {
+      restored = false;
+    }
+    if (!restored) {
+      if (!annotation.href) {
+        openReaderError(t('reader.error.savedLocationUnavailable'), opener);
+        return;
+      }
+      try {
+        await session.display(annotation.href);
+      } catch {
+        openReaderError(t('reader.error.savedLocationUnavailable'), opener);
+        return;
+      }
+    }
+    closeAnnotations();
+    showControls();
   }
 
   async function copySelection(): Promise<void> {
@@ -1076,7 +1240,10 @@
     exportMessage = '';
     exportFallback = '';
     exporting = true;
-    const markdown = annotationsMarkdown(title, annotations);
+    const markdown = annotationsMarkdown(title, annotations, {
+      locale: getResolvedLocale(),
+      defaultChapter: t('reader.annotations.savedTitle'),
+    });
     const name = title.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'book';
     try {
       if (copy) {
@@ -2391,7 +2558,7 @@
               {t('reader.annotations.savedTitle')}
             </h3>
             <button
-              class="btn btn-sm preset-tonal-surface"
+              class="btn btn-sm min-h-11 preset-tonal-surface"
               type="button"
               onclick={() => void exportAnnotations()}
               disabled={annotations.length === 0 || exporting}
@@ -2399,7 +2566,7 @@
               {t('reader.annotations.exportMarkdown')}
             </button>
             <button
-              class="btn btn-sm preset-tonal-surface"
+              class="btn btn-sm min-h-11 preset-tonal-surface"
               type="button"
               onclick={() => void exportAnnotations(true)}
               disabled={annotations.length === 0 || exporting}
@@ -2417,83 +2584,185 @@
           {#if annotations.length === 0}
             <p class="mt-2 text-sm text-surface-700-300">{t('reader.annotations.empty')}</p>
           {:else}
-            <div class="mt-2 grid gap-2">
-              {#each annotations as annotation (annotation.id)}
-                <article class="rounded-lg preset-tonal-surface p-3">
-                  <button
-                    class="w-full text-left text-sm italic"
-                    type="button"
-                    onclick={() => {
-                      void session?.displayCfi(annotation.cfi);
-                      closeAnnotations();
+            <div class="mt-3 grid gap-2">
+              <label class="sr-only" for="reader-annotations-search">
+                {t('reader.annotations.searchLabel')}
+              </label>
+              <input
+                id="reader-annotations-search"
+                class="input min-h-11 w-full"
+                type="search"
+                data-reader-focus="annotation-search"
+                bind:value={annotationSearchQuery}
+                placeholder={t('reader.annotations.searchPlaceholder')}
+                autocomplete="off"
+              />
+              <div class="reader-annotations-filters">
+                <label class="label">
+                  <span class="label-text text-xs">{t('reader.annotations.sortLabel')}</span>
+                  <select
+                    class="select min-h-11"
+                    aria-label={t('reader.annotations.sortLabel')}
+                    value={annotationSortOrder}
+                    onchange={(event) => {
+                      annotationSortOrder = event.currentTarget.value as AnnotationSortOrder;
                     }}
                   >
-                    “{annotation.excerpt}”
+                    <option value="reading">{t('reader.annotations.sortReadingOrder')}</option>
+                    <option value="newest">{t('reader.annotations.sortNewest')}</option>
+                  </select>
+                </label>
+                <label class="label">
+                  <span class="label-text text-xs">
+                    {t('reader.annotations.chapterFilterLabel')}
+                  </span>
+                  <select
+                    class="select min-h-11"
+                    aria-label={t('reader.annotations.chapterFilterLabel')}
+                    value={activeAnnotationChapterFilter}
+                    onchange={(event) => {
+                      annotationChapterFilter = event.currentTarget.value;
+                    }}
+                  >
+                    <option value="">{t('reader.annotations.allChapters')}</option>
+                    {#each annotationChapterOptions as chapterOption (chapterOption)}
+                      <option value={chapterOption}>{chapterOption}</option>
+                    {/each}
+                  </select>
+                </label>
+                <label class="label">
+                  <span class="label-text text-xs">{t('reader.annotations.noteFilterLabel')}</span>
+                  <select
+                    class="select min-h-11"
+                    aria-label={t('reader.annotations.noteFilterLabel')}
+                    value={annotationNoteFilter}
+                    onchange={(event) => {
+                      annotationNoteFilter = event.currentTarget.value as AnnotationNoteFilter;
+                    }}
+                  >
+                    <option value="all">{t('reader.annotations.filterAll')}</option>
+                    <option value="with-notes">{t('reader.annotations.filterWithNotes')}</option>
+                    <option value="without-notes">
+                      {t('reader.annotations.filterWithoutNotes')}
+                    </option>
+                  </select>
+                </label>
+              </div>
+              {#if annotationFiltersActive}
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <p class="text-xs text-surface-700-300" role="status">
+                    {t('reader.annotations.filteredCount', {
+                      visible: filteredAnnotations.length,
+                      total: annotations.length,
+                    })}
+                  </p>
+                  <button
+                    class="btn btn-sm min-h-11 preset-tonal-surface"
+                    type="button"
+                    onclick={() => clearAnnotationFilters(true)}
+                  >
+                    {t('reader.annotations.clearFilters')}
                   </button>
-                  {#if editingAnnotationId === annotation.id}
-                    <form
-                      class="mt-2 grid gap-2"
-                      onsubmit={(event) => {
-                        event.preventDefault();
-                        editAnnotation(annotation);
-                      }}
+                </div>
+              {/if}
+            </div>
+            {#if filteredAnnotations.length === 0}
+              <p class="mt-3 text-sm text-surface-700-300">{t('reader.annotations.noMatches')}</p>
+            {:else}
+              <div class="mt-2 grid gap-2">
+                {#each filteredAnnotations as annotation (annotation.id)}
+                  {@const chapterLabel = annotation.chapter?.trim() ?? ''}
+                  {@const progressLabel = formatAnnotationPercentage(annotation.percentage)}
+                  <article class="rounded-lg preset-tonal-surface p-3">
+                    <button
+                      class="min-h-11 w-full text-left"
+                      type="button"
+                      data-reader-focus="annotation-jump"
+                      data-reader-focus-id={annotation.id}
+                      onclick={() => void openAnnotationLocation(annotation)}
                     >
-                      <label class="label">
-                        <span class="label-text">{t('reader.annotations.note')}</span>
-                        <textarea
-                          class="textarea min-h-20"
-                          data-reader-focus="annotation-editor"
+                      {#if chapterLabel || progressLabel}
+                        <span
+                          class="mb-1 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-xs not-italic text-surface-700-300"
+                        >
+                          {#if chapterLabel}
+                            <span class="min-w-0 break-words font-medium">{chapterLabel}</span>
+                          {/if}
+                          {#if progressLabel}
+                            <span class="shrink-0 tabular-nums">{progressLabel}</span>
+                          {/if}
+                        </span>
+                      {/if}
+                      <span class="block text-sm italic">“{annotation.excerpt}”</span>
+                    </button>
+                    {#if editingAnnotationId === annotation.id}
+                      <form
+                        class="mt-2 grid gap-2"
+                        onsubmit={(event) => {
+                          event.preventDefault();
+                          editAnnotation(annotation);
+                        }}
+                      >
+                        <label class="label">
+                          <span class="label-text">{t('reader.annotations.note')}</span>
+                          <textarea
+                            class="textarea min-h-20"
+                            data-reader-focus="annotation-editor"
+                            data-reader-focus-id={annotation.id}
+                            value={annotationDrafts.get(annotation.id) ?? annotation.note}
+                            oninput={(event) =>
+                              annotationDrafts.set(annotation.id, event.currentTarget.value)}
+                          ></textarea>
+                        </label>
+                        <div class="flex flex-wrap gap-2">
+                          <button
+                            class="btn btn-sm min-h-11 preset-filled-primary-700-300"
+                            type="submit"
+                          >
+                            {t('common.save')}
+                          </button>
+                          <button
+                            class="btn btn-sm min-h-11 preset-tonal-surface"
+                            type="button"
+                            onclick={() => cancelAnnotationEdit(annotation)}
+                          >
+                            {t('common.cancel')}
+                          </button>
+                        </div>
+                      </form>
+                    {:else}
+                      {#if annotation.note}
+                        <p class="mt-2 whitespace-pre-wrap text-sm">{annotation.note}</p>
+                      {/if}
+                      <div class="mt-2 flex flex-wrap justify-end gap-2">
+                        <button
+                          class="btn btn-sm min-h-11 preset-tonal-surface"
+                          type="button"
+                          aria-label={t('reader.annotations.editNoteAriaLabel', {
+                            excerpt: annotation.excerpt,
+                          })}
+                          data-reader-focus="annotation-edit"
                           data-reader-focus-id={annotation.id}
-                          value={annotationDrafts.get(annotation.id) ?? annotation.note}
-                          oninput={(event) =>
-                            annotationDrafts.set(annotation.id, event.currentTarget.value)}
-                        ></textarea>
-                      </label>
-                      <div class="flex gap-2">
-                        <button class="btn btn-sm preset-filled-primary-700-300" type="submit">
-                          {t('common.save')}
+                          onclick={() => startAnnotationEdit(annotation)}
+                        >
+                          {t('reader.annotations.editNote')}
                         </button>
                         <button
-                          class="btn btn-sm preset-tonal-surface"
+                          class="btn btn-sm min-h-11 preset-tonal-error"
                           type="button"
-                          onclick={() => cancelAnnotationEdit(annotation)}
+                          aria-label={t('reader.annotations.deleteHighlightAriaLabel', {
+                            excerpt: annotation.excerpt,
+                          })}
+                          onclick={() => deleteAnnotation(annotation)}
                         >
-                          {t('common.cancel')}
+                          {t('common.delete')}
                         </button>
                       </div>
-                    </form>
-                  {:else}
-                    {#if annotation.note}
-                      <p class="mt-2 whitespace-pre-wrap text-sm">{annotation.note}</p>
                     {/if}
-                    <div class="mt-2 flex justify-end gap-2">
-                      <button
-                        class="btn btn-sm preset-tonal-surface"
-                        type="button"
-                        aria-label={t('reader.annotations.editNoteAriaLabel', {
-                          excerpt: annotation.excerpt,
-                        })}
-                        data-reader-focus="annotation-edit"
-                        data-reader-focus-id={annotation.id}
-                        onclick={() => startAnnotationEdit(annotation)}
-                      >
-                        {t('reader.annotations.editNote')}
-                      </button>
-                      <button
-                        class="btn btn-sm preset-tonal-error"
-                        type="button"
-                        aria-label={t('reader.annotations.deleteHighlightAriaLabel', {
-                          excerpt: annotation.excerpt,
-                        })}
-                        onclick={() => deleteAnnotation(annotation)}
-                      >
-                        {t('common.delete')}
-                      </button>
-                    </div>
-                  {/if}
-                </article>
-              {/each}
-            </div>
+                  </article>
+                {/each}
+              </div>
+            {/if}
           {/if}
         </div>
       {/if}
@@ -2927,5 +3196,29 @@
 
   .active-mode {
     box-shadow: inset 0 0 0 2px currentColor;
+  }
+
+  .reader-annotations-filters {
+    display: grid;
+    gap: 0.5rem;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
+  }
+
+  #reader-annotations :global(.label) {
+    min-width: 0;
+  }
+
+  #reader-annotations :global(.select),
+  #reader-annotations :global(.input),
+  #reader-annotations :global(.textarea) {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  #reader-annotations :global(.btn) {
+    max-width: 100%;
+    height: auto;
+    white-space: normal;
   }
 </style>

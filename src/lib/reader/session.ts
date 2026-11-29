@@ -35,6 +35,27 @@ export interface ReaderSelection {
   text: string;
 }
 
+export interface ResolvedAnnotationLocation {
+  href: string;
+  spineIndex: number;
+  percentage: number;
+}
+
+export function parseCfiSpineIndex(cfi: string): number | null {
+  const trimmed = cfi.trim();
+  if (!trimmed.startsWith('epubcfi(') || !trimmed.endsWith(')')) return null;
+  const inner = trimmed.slice(8, -1);
+  const base = inner.split('!', 1)[0] ?? '';
+  const steps = base.split('/').filter(Boolean);
+  const spineStep = steps[1];
+  if (!spineStep) return null;
+  const match = spineStep.match(/^(\d+)(?:\[.*\])?$/);
+  if (!match?.[1]) return null;
+  const stepNumber = Number(match[1]);
+  if (!Number.isInteger(stepNumber) || stepNumber < 2 || stepNumber % 2 !== 0) return null;
+  return stepNumber / 2 - 1;
+}
+
 export type ReaderKeyboardAction = 'next' | 'previous' | 'clear-selection' | null;
 
 export function resolveReaderKeyboardAction(
@@ -684,6 +705,42 @@ export class ReaderSession {
       }));
 
     return mapItems(this.book.navigation?.toc ?? []);
+  }
+
+  resolveAnnotationLocation(cfi: string, savedHref?: string): ResolvedAnnotationLocation | null {
+    const { sections, indexes, hrefs } = this.getSpine();
+    if (sections.length === 0) return null;
+    const sectionCount = Math.max(1, sections.length);
+
+    if (savedHref?.trim()) {
+      const resolvedHref = resolveDisplayHref(savedHref.trim(), this.navigationBasePath(), hrefs);
+      const candidatePath = resolvedHref.split('#', 1)[0]?.trim() ?? '';
+      const matched = indexes.has(candidatePath)
+        ? candidatePath
+        : (matchSpineHref(candidatePath, hrefs) ?? null);
+      if (matched !== null) {
+        const sectionPos = indexes.get(matched);
+        const section = sectionPos !== undefined ? sections[sectionPos] : undefined;
+        if (section && sectionPos !== undefined) {
+          return {
+            href: section.href,
+            spineIndex: section.index,
+            percentage: sectionPos / sectionCount,
+          };
+        }
+      }
+    }
+
+    const spinePos = parseCfiSpineIndex(cfi);
+    if (spinePos === null) return null;
+    const section = sections.find((item) => item.index === spinePos) ?? sections[spinePos];
+    if (!section) return null;
+    const sectionPos = indexes.get(section.href) ?? spinePos;
+    return {
+      href: section.href,
+      spineIndex: section.index,
+      percentage: Math.max(0, Math.min(1, sectionPos / sectionCount)),
+    };
   }
 
   updateHighlights(annotations: Array<{ cfi: string }>): void {
