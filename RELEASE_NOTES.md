@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: retain saved auth key and support Escape/Back cancel during server URL edits
+- refactor: consolidate reader preference and bookmark helpers
 - chore(release): v0.4.0
 
 ## 0.4.0
