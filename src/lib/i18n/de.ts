@@ -24,7 +24,7 @@ export const de: PartialMessages = {
   'app.resetLocalData': 'Lokale Daten zurücksetzen',
   'app.resetting': 'Wird zurückgesetzt…',
   'app.resetLocalDataConfirm':
-    'Lokale Daten zurücksetzen? Dadurch werden gespeicherter Lesefortschritt, Einstellungen und Serverkonfiguration gelöscht. Heruntergeladene EPUB-Dateien bleiben auf dem Gerät, müssen aber möglicherweise erneut heruntergeladen werden.',
+    'Lokale Daten zurücksetzen? Dadurch werden gespeicherter Lesefortschritt, Einstellungen und Serverkonfiguration gelöscht. Gültige heruntergeladene EPUB-Dateien bleiben auf diesem Gerät und werden nach der Bibliothekssynchronisierung wieder verbunden.',
   'app.error.credentialReadFailed':
     'Turnleaf konnte den gespeicherten Kavita-Schlüssel nicht lesen. Versuche es erneut oder gib den Schlüssel neu ein.',
   'app.error.databaseOpenFailed':
@@ -269,6 +269,8 @@ export const de: PartialMessages = {
     '{succeeded} Download entfernt; {failed} konnten nicht entfernt werden ({names}). Erneut versuchen.',
   'library.msg.removedPartialOther':
     '{succeeded} Downloads entfernt; {failed} konnten nicht entfernt werden ({names}). Erneut versuchen.',
+  'library.msg.removeAllCleanupFailed':
+    'Nicht alle lokalen Buchdateien konnten gelöscht werden: {detail}. Erneut versuchen.',
   'library.msg.coverCacheCleared': 'Cover-Cache geleert.',
   'library.msg.apiKeyUpdated': 'API-Schlüssel aktualisiert.',
   'library.msg.serverRemoved':

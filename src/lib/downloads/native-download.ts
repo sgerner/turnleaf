@@ -78,6 +78,55 @@ export interface DownloadedBookFile {
   size: number;
 }
 
+export interface LocalBookFile {
+  relativePath: string;
+  size: number;
+}
+
+export function bookDownloadPath(bookId: string): string | null {
+  const fileId = bookId.replaceAll(':', '-');
+  try {
+    assertSafeBookId(fileId);
+  } catch {
+    return null;
+  }
+  return `${BOOK_DIRECTORY}/${fileId}.epub`;
+}
+
+export async function listDownloadedEpubs(): Promise<LocalBookFile[] | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  try {
+    const { files } = await Filesystem.readdir({
+      path: BOOK_DIRECTORY,
+      directory: Directory.Data,
+    });
+    const epubs: LocalBookFile[] = [];
+    for (const file of files) {
+      if (
+        file.type !== 'file' ||
+        file.name.endsWith(PARTIAL_SUFFIX) ||
+        !file.name.toLowerCase().endsWith('.epub')
+      ) {
+        continue;
+      }
+      const relativePath = `${BOOK_DIRECTORY}/${file.name}`;
+      try {
+        assertSafeBookPath(relativePath);
+      } catch {
+        continue;
+      }
+      epubs.push({
+        relativePath,
+        size: Number.isFinite(file.size) && file.size > 0 ? file.size : 0,
+      });
+    }
+    return epubs;
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return [];
+    throw error;
+  }
+}
+
 async function ensureDataDirectory(path: string): Promise<void> {
   const existing = await Filesystem.stat({ path, directory: Directory.Data }).catch(() => null);
   if (existing?.type === 'directory') return;
@@ -397,6 +446,16 @@ export async function cacheCover(
   }
   const existing = await Filesystem.getUri({ path, directory: Directory.Data });
   return Capacitor.convertFileSrc(existing.uri);
+}
+
+export async function clearDownloadedBooks(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await Filesystem.rmdir({ path: BOOK_DIRECTORY, directory: Directory.Data, recursive: true });
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return;
+    throw error;
+  }
 }
 
 export async function clearCoverCache(): Promise<void> {

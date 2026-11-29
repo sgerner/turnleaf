@@ -22,7 +22,7 @@ export const en = {
   'app.resetLocalData': 'Reset local data',
   'app.resetting': 'Resetting...',
   'app.resetLocalDataConfirm':
-    'Reset local data? This clears saved reading progress, settings, and server configuration. Downloaded EPUB files stay on this device but may need to be downloaded again.',
+    'Reset local data? This clears saved reading progress, settings, and server configuration. Valid downloaded EPUB files stay on this device and reconnect after library sync.',
   'app.error.credentialReadFailed':
     'Turnleaf could not read the saved Kavita key. Retry or enter the key again.',
   'app.error.databaseOpenFailed':
@@ -250,6 +250,8 @@ export const en = {
     '{succeeded} download removed; {failed} could not be removed ({names}). Try again.',
   'library.msg.removedPartialOther':
     '{succeeded} downloads removed; {failed} could not be removed ({names}). Try again.',
+  'library.msg.removeAllCleanupFailed':
+    'Could not clear all local book files: {detail}. Try again.',
   'library.msg.coverCacheCleared': 'Cover cache cleared.',
   'library.msg.apiKeyUpdated': 'API key updated.',
   'library.msg.serverRemoved': 'Server removed. Add it again to browse the library.',
