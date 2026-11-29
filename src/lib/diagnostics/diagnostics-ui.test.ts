@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 
 import { flushSync, mount, unmount, type Component } from 'svelte';
+import { SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as CredentialsModule from '../native/credentials';
 import type * as ThemesModule from '../themes/themes';
+import type * as DiagnosticsLogModule from './log';
 
 const env = vi.hoisted(() => ({
   native: false,
@@ -113,11 +115,20 @@ vi.mock('../themes/themes', async (importOriginal) => {
   };
 });
 
+vi.mock('./log', async (importOriginal) => {
+  const actual = await importOriginal<typeof DiagnosticsLogModule>();
+  return {
+    ...actual,
+    exportDiagnostics: vi.fn(actual.exportDiagnostics),
+  };
+});
+
 import { Filesystem } from '@capacitor/filesystem';
 import App from '../../App.svelte';
+import DiagnosticsPanel from '../components/DiagnosticsPanel.svelte';
 import Onboarding from '../components/Onboarding.svelte';
 import { resetCredentialState } from '../native/credentials';
-import { clearDiagnostics, exportDiagnostics, getDiagnosticCount } from './log';
+import { clearDiagnostics, exportDiagnostics, getDiagnosticCount, recordDiagnostic } from './log';
 
 const mountedComponents: Array<Record<string, unknown>> = [];
 
@@ -429,5 +440,264 @@ describe('shared diagnostics across onboarding and startup', () => {
       expect(getDiagnosticCount()).toBe(0);
       expect(env.files.has('DATA:diagnostics.json')).toBe(false);
     });
+  });
+
+  it('renders identical DOM structure, button order, classes, rows, and ARIA attributes across compact and settings modes', async () => {
+    let resolveWrite: (() => void) | null = null;
+    env.native = true;
+    vi.mocked(Filesystem.writeFile).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveWrite = () => resolve({ uri: 'file://DOCUMENTS/turnleaf-diagnostics.txt' });
+        }),
+    );
+
+    recordDiagnostic({
+      category: 'request',
+      endpoint: '/api/Health',
+      detail: 'network-error',
+    });
+
+    // 1. Compact mode
+    const { container: compactRoot } = renderComponent(DiagnosticsPanel, {
+      compact: true,
+      kavitaVersion: '0.8.2',
+    });
+
+    expect(compactRoot.firstElementChild?.className).toBe(
+      'min-w-0 rounded-xl border border-surface-500/25 p-3 text-left',
+    );
+
+    const compactButtonsClosed = Array.from(compactRoot.querySelectorAll('button')).map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(compactButtonsClosed).toEqual([
+      'Copy diagnostics',
+      'Download log',
+      'View diagnostics',
+      'Clear diagnostics',
+    ]);
+    for (const button of compactRoot.querySelectorAll('button')) {
+      expect(button.className).toBe(
+        'btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm',
+      );
+      expect(button.disabled).toBe(false);
+    }
+
+    // Only Download log binds disabled={exporting} while an export is in flight.
+    buttonByText(compactRoot, 'Download log').click();
+    flushSync();
+    expect(buttonByText(compactRoot, 'Download log').disabled).toBe(true);
+    expect(buttonByText(compactRoot, 'Copy diagnostics').disabled).toBe(false);
+    expect(buttonByText(compactRoot, 'View diagnostics').disabled).toBe(false);
+    expect(buttonByText(compactRoot, 'Clear diagnostics').disabled).toBe(false);
+
+    resolveWrite!();
+    await waitForUi(() => {
+      expect(buttonByText(compactRoot, 'Download log').disabled).toBe(false);
+    });
+
+    const compactStatus = compactRoot.querySelector<HTMLElement>('[role="status"]')!;
+    expect(compactStatus.className).toBe('mt-2 break-words text-xs text-surface-800-200');
+
+    buttonByText(compactRoot, 'View diagnostics').click();
+    flushSync();
+
+    const compactButtonsOpen = Array.from(compactRoot.querySelectorAll('button')).map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(compactButtonsOpen).toEqual([
+      'Copy diagnostics',
+      'Download log',
+      'Hide diagnostics',
+      'Clear diagnostics',
+      'Select all text',
+    ]);
+
+    const compactTextarea = compactRoot.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Turnleaf diagnostics log"]',
+    )!;
+    expect(compactTextarea.getAttribute('rows')).toBe('7');
+    expect(compactTextarea.className).toBe('input min-h-36 w-full font-mono text-xs');
+    expect(compactTextarea.readOnly).toBe(true);
+    expect(buttonByText(compactRoot, 'Select all text').className).toBe(
+      'btn btn-sm btn-multiline min-h-11 preset-tonal-surface justify-self-start !text-sm',
+    );
+    expect(compactTextarea.previousElementSibling?.className).toBe('text-xs text-surface-700-300');
+
+    // 2. Default settings mode
+    const { container: settingsRoot } = renderComponent(DiagnosticsPanel, {
+      kavitaVersion: '0.8.4',
+    });
+
+    const section = settingsRoot.querySelector('section')!;
+    expect(section.getAttribute('aria-labelledby')).toBe('library-settings-diagnostics-title');
+    expect(section.querySelector('#library-settings-diagnostics-title')?.textContent?.trim()).toBe(
+      'Diagnostics',
+    );
+    expect(buttonByText(settingsRoot, 'Copy diagnostics').parentElement?.className).toBe(
+      'mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-2',
+    );
+
+    const settingsButtonsClosed = Array.from(settingsRoot.querySelectorAll('button')).map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(settingsButtonsClosed).toEqual([
+      'Copy diagnostics',
+      'Download log',
+      'View diagnostics',
+      'Clear diagnostics',
+    ]);
+    expect(buttonByText(settingsRoot, 'Copy diagnostics').className).toBe(
+      'btn btn-multiline min-h-11 preset-tonal-surface',
+    );
+    expect(buttonByText(settingsRoot, 'Download log').className).toBe(
+      'btn btn-multiline min-h-11 preset-tonal-surface',
+    );
+    expect(buttonByText(settingsRoot, 'View diagnostics').className).toBe(
+      'btn btn-multiline min-h-11 preset-tonal-surface mt-2 w-full',
+    );
+    expect(buttonByText(settingsRoot, 'Clear diagnostics').className).toBe(
+      'btn btn-multiline min-h-11 preset-tonal-surface mt-2 w-full',
+    );
+
+    buttonByText(settingsRoot, 'View diagnostics').click();
+    flushSync();
+
+    // In settings mode, Clear diagnostics stays below the open fallback viewer.
+    const settingsButtonsOpen = Array.from(settingsRoot.querySelectorAll('button')).map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(settingsButtonsOpen).toEqual([
+      'Copy diagnostics',
+      'Download log',
+      'Hide diagnostics',
+      'Select all text',
+      'Clear diagnostics',
+    ]);
+
+    const settingsTextarea = settingsRoot.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Turnleaf diagnostics log"]',
+    )!;
+    expect(settingsTextarea.getAttribute('rows')).toBe('10');
+    expect(settingsTextarea.className).toBe('input min-h-48 w-full font-mono text-xs');
+    expect(settingsTextarea.readOnly).toBe(true);
+    expect(settingsTextarea.value).toContain('Kavita version: 0.8.4');
+    expect(buttonByText(settingsRoot, 'Select all text').className).toBe(
+      'btn btn-multiline min-h-11 preset-tonal-surface',
+    );
+    expect(settingsTextarea.previousElementSibling?.className).toBe('text-sm text-surface-700-300');
+
+    const settingsFocusSpy = vi.spyOn(settingsTextarea, 'focus');
+    const settingsSelectSpy = vi.spyOn(settingsTextarea, 'select');
+    buttonByText(settingsRoot, 'Select all text').click();
+    expect(settingsFocusSpy).toHaveBeenCalledOnce();
+    expect(settingsSelectSpy).toHaveBeenCalledOnce();
+
+    buttonByText(settingsRoot, 'Clear diagnostics').click();
+    await waitForUi(() => {
+      const settingsStatus = settingsRoot.querySelector<HTMLElement>('[role="status"]')!;
+      expect(settingsStatus.className).toBe('mt-2 break-words text-sm text-surface-700-300');
+      expect(settingsStatus.textContent).toBe('Diagnostics cleared.');
+    });
+  });
+
+  it('refreshes the open viewer when kavitaVersion or log entries change without redundant exportDiagnostics calls', async () => {
+    const reactiveProps = new SvelteMap<'kavitaVersion', string | null>([
+      ['kavitaVersion', '0.8.2'],
+    ]);
+    const exportSpy = vi.mocked(exportDiagnostics);
+    exportSpy.mockClear();
+
+    const container = document.createElement('div');
+    document.body.append(container);
+    const instance = mount(DiagnosticsPanel, {
+      target: container,
+      props: {
+        get kavitaVersion() {
+          return reactiveProps.get('kavitaVersion');
+        },
+      },
+    });
+    flushSync();
+
+    // Hidden on mount and hidden background log events do not run exportDiagnostics.
+    expect(exportSpy).not.toHaveBeenCalled();
+
+    recordDiagnostic({
+      category: 'request',
+      endpoint: '/api/Health',
+      detail: 'network-error',
+    });
+    flushSync();
+    expect(exportSpy).not.toHaveBeenCalled();
+
+    // Opening the viewer exports once synchronously via subscribeDiagnostics.
+    buttonByText(container, 'View diagnostics').click();
+    flushSync();
+    expect(exportSpy).toHaveBeenCalledTimes(1);
+
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Turnleaf diagnostics log"]',
+    )!;
+    expect(textarea.value).toContain('Kavita version: 0.8.2');
+    expect(textarea.value).toContain('endpoint=/api/Health detail=network-error');
+
+    // Updating kavitaVersion while open refreshes the viewer with exactly one exportDiagnostics call.
+    exportSpy.mockClear();
+    reactiveProps.set('kavitaVersion', '0.8.5');
+    flushSync();
+    expect(exportSpy).toHaveBeenCalledTimes(1);
+    expect(textarea.value).toContain('Kavita version: 0.8.5');
+
+    // New diagnostic events while open also trigger a single exportDiagnostics refresh.
+    exportSpy.mockClear();
+    recordDiagnostic({
+      category: 'response',
+      endpoint: '/api/Library/libraries',
+      status: 503,
+    });
+    flushSync();
+    expect(exportSpy).toHaveBeenCalledTimes(1);
+    expect(textarea.value).toContain('endpoint=/api/Library/libraries status=503');
+
+    // Hiding the viewer does not trigger redundant exports.
+    exportSpy.mockClear();
+    buttonByText(container, 'Hide diagnostics').click();
+    flushSync();
+    expect(exportSpy).not.toHaveBeenCalled();
+
+    // Reopening via web download rebinds diagnosticsField and tracks kavitaVersion updates.
+    vi.spyOn(URL, 'createObjectURL').mockReturnValueOnce('blob:turnleaf-diagnostics');
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementationOnce(() => {});
+    buttonByText(container, 'Download log').click();
+    await waitForUi(() => {
+      expect(
+        container.querySelector('textarea[aria-label="Turnleaf diagnostics log"]'),
+      ).not.toBeNull();
+    });
+
+    const reboundTextarea = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Turnleaf diagnostics log"]',
+    )!;
+    const reboundSelectSpy = vi.spyOn(reboundTextarea, 'select');
+    buttonByText(container, 'Select all text').click();
+    expect(reboundSelectSpy).toHaveBeenCalledOnce();
+
+    exportSpy.mockClear();
+    reactiveProps.set('kavitaVersion', '0.8.6');
+    flushSync();
+    expect(exportSpy).toHaveBeenCalledTimes(1);
+    expect(reboundTextarea.value).toContain('Kavita version: 0.8.6');
+
+    exportSpy.mockClear();
+    await unmount(instance);
+    recordDiagnostic({
+      category: 'request',
+      endpoint: '/api/Health',
+      detail: 'timeout',
+    });
+    flushSync();
+    expect(exportSpy).not.toHaveBeenCalled();
   });
 });
