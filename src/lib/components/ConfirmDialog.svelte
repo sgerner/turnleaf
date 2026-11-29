@@ -20,6 +20,8 @@
     busyLabel,
     opener = undefined,
     fallbackFocus = undefined,
+    inert = false,
+    dialogElement = $bindable<HTMLElement | null>(null),
     zIndexClass = 'z-60',
     onConfirm,
     onCancel,
@@ -34,6 +36,8 @@
     busyLabel?: string | undefined;
     opener?: HTMLElement | null | undefined;
     fallbackFocus?: HTMLElement | null | (() => HTMLElement | null) | undefined;
+    inert?: boolean | undefined;
+    dialogElement?: HTMLElement | null | undefined;
     zIndexClass?: 'z-40' | 'z-60' | undefined;
     onConfirm: () => void | Promise<void>;
     onCancel: () => void;
@@ -44,7 +48,6 @@
   const titleId = `${dialogId}-title`;
   const descriptionId = `${dialogId}-description`;
 
-  let dialogElement = $state<HTMLElement | null>(null);
   let submitting = $state(false);
   let confirmationFailed = $state(false);
   let confirmed = false;
@@ -88,6 +91,7 @@
 <div
   class="pointer-events-auto fixed inset-0 {zIndexClass} grid place-items-center bg-black/55 p-4"
   role="presentation"
+  {inert}
   in:fade={{ duration: 120 }}
   onclick={(event) => {
     if (event.target === event.currentTarget) handleCancel();

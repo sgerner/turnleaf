@@ -69,6 +69,15 @@ class MemoryStorage implements Storage {
   }
 }
 
+function isInertOrInsideInert(element: Element | null): boolean {
+  for (let current: Element | null = element; current; current = current.parentElement) {
+    if (current.hasAttribute('inert') || Boolean((current as HTMLElement).inert)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function flushUi(): Promise<void> {
   await tick();
   await Promise.resolve();
@@ -197,6 +206,28 @@ describe('Reader destructive action confirmations', () => {
     const dialogButtons = Array.from(dialog!.querySelectorAll('button'));
     expect(document.activeElement).toBe(dialogButtons[0]);
     expect(dialogButtons[0]?.textContent?.trim()).toBe('Cancel');
+
+    // Bubbling Tab inside ConfirmDialog is not intercepted by Reader's window Tab handler,
+    // while external Tab from document.body traps back into ConfirmDialog
+    const insideTab = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    dialogButtons[0]!.dispatchEvent(insideTab);
+    expect(insideTab.defaultPrevented).toBe(false);
+
+    dialogButtons[0]!.blur();
+    expect(document.activeElement).toBe(document.body);
+    const outsideTab = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(outsideTab);
+    expect(outsideTab.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(dialogButtons[0]);
+
     const storedBeforeConfirm = (await getPreferences([`readerAnnotations:${bookId}`])).get(
       `readerAnnotations:${bookId}`,
     );
@@ -234,9 +265,9 @@ describe('Reader destructive action confirmations', () => {
       `readerAnnotations:${bookId}`,
     );
     expect(JSON.parse(storedAfterFirst!)).toHaveLength(1);
-    const statusMessages = Array.from(host.querySelectorAll('[role="status"]')).map((node) =>
-      node.textContent?.trim(),
-    );
+    const statusMessages = Array.from(host.querySelectorAll('[role="status"]'))
+      .filter((node) => !isInertOrInsideInert(node))
+      .map((node) => node.textContent?.trim());
     expect(statusMessages).toContain('Highlight and note deleted.');
     expect(document.activeElement?.getAttribute('aria-label')).toBe(
       'Edit note for Second highlighted passage',
@@ -323,9 +354,9 @@ describe('Reader destructive action confirmations', () => {
       `readerBookmarks:${bookId}`,
     );
     expect(JSON.parse(storedAfterDelete!)).toEqual([]);
-    const statuses = Array.from(host.querySelectorAll('[role="status"]')).map((node) =>
-      node.textContent?.trim(),
-    );
+    const statuses = Array.from(host.querySelectorAll('[role="status"]'))
+      .filter((node) => !isInertOrInsideInert(node))
+      .map((node) => node.textContent?.trim());
     expect(statuses).toContain('Bookmark “Favorite scene” deleted.');
     expect(document.activeElement).toBe(currentToggle);
 
