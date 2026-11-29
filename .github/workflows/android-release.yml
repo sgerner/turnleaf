@@ -1,13 +1,9 @@
 name: Android APK Release
 
 on:
-  workflow_run:
-    workflows:
-      - CI
-    types:
-      - completed
-    branches:
-      - master
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
 
 concurrency:
@@ -21,10 +17,7 @@ jobs:
   build-release-apk:
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.event == 'push' &&
-       github.event.workflow_run.head_branch == 'master' &&
-       github.event.workflow_run.head_repository.full_name == github.repository)
+      github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     permissions:
@@ -32,7 +25,7 @@ jobs:
       id-token: write
       attestations: write
     env:
-      TESTED_REVISION: ${{ github.event.workflow_run.head_sha || github.sha }}
+      TESTED_REVISION: ${{ github.sha }}
     outputs:
       already_released: ${{ steps.release_preflight.outputs.already_released }}
       release_tag: ${{ steps.release_version.outputs.release_tag }}
@@ -49,6 +42,7 @@ jobs:
           ref: ${{ env.TESTED_REVISION }}
 
       - name: Confirm release revision is current master
+        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
           TESTED_REVISION: ${{ env.TESTED_REVISION }}
@@ -96,12 +90,23 @@ jobs:
         run: |
           set -eu
           BASE_VERSION="$(node -p "require('./package.json').version")"
-          RELEASE_VERSION="${BASE_VERSION}+${GITHUB_RUN_NUMBER}"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            EXPECTED_TAG="v${BASE_VERSION}"
+            if [ "${GITHUB_REF_NAME}" != "${EXPECTED_TAG}" ]; then
+              echo "Tag ${GITHUB_REF_NAME} does not match package.json version ${EXPECTED_TAG}." >&2
+              exit 1
+            fi
+            RELEASE_VERSION="${BASE_VERSION}"
+            RELEASE_TAG="${EXPECTED_TAG}"
+          else
+            RELEASE_VERSION="${BASE_VERSION}+${GITHUB_RUN_NUMBER}"
+            RELEASE_TAG="v${RELEASE_VERSION}"
+          fi
           echo "TURNLEAF_VERSION_BASE=${BASE_VERSION}" >> "$GITHUB_ENV"
           echo "TURNLEAF_VERSION_NAME=${RELEASE_VERSION}" >> "$GITHUB_ENV"
           echo "TURNLEAF_VERSION_CODE=${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
-          echo "TURNLEAF_RELEASE_TAG=v${RELEASE_VERSION}" >> "$GITHUB_ENV"
-          echo "release_tag=v${RELEASE_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "TURNLEAF_RELEASE_TAG=${RELEASE_TAG}" >> "$GITHUB_ENV"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
           echo "version_base=${BASE_VERSION}" >> "$GITHUB_OUTPUT"
           echo "tested_revision=${TESTED_REVISION}" >> "$GITHUB_OUTPUT"
 
