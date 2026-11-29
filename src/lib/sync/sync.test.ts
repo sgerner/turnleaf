@@ -281,7 +281,7 @@ describe.each(['browser', 'sqlite'] as const)('sync queue (%s backend)', (backen
   });
 });
 
-describe('SQLite string rejection handling during confirmSync', () => {
+describe('SQLite executeSet rejection handling during confirmSync', () => {
   beforeEach(async () => {
     harness.nativeMode = true;
     const db = await openDatabase();
@@ -298,28 +298,49 @@ describe('SQLite string rejection handling during confirmSync', () => {
     harness.nativeMode = false;
   });
 
-  it('records the SQLiteDBConnection.executeTransaction string rejection in lastError instead of Sync failed', async () => {
+  it('records both string and Error rejections from SQLiteDBConnection.executeSet in lastError instead of Sync failed', async () => {
     vi.useFakeTimers();
     await seedPendingBook(server, book, '2026-09-07T00:00:00.000Z', 0.25, 'xpath-confirm');
     const saveProgress = vi.fn().mockResolvedValue(undefined);
     const client = { saveProgress } as never;
 
-    const sqliteError = 'SQLITE_IOERR: disk I/O error while acknowledging sync';
-    harness.bridge!.failStatement('DELETE FROM sync_queue', new Error(sqliteError));
+    const sqliteStringRejection = 'SQLITE_IOERR: disk I/O error while acknowledging sync';
+    harness.bridge!.failStatement('DELETE FROM sync_queue', sqliteStringRejection);
 
-    let caught: unknown;
+    let caughtString: unknown;
     try {
       await flushProgress(client, 'server');
     } catch (error) {
-      caught = error;
+      caughtString = error;
     }
 
-    expect(caught).toBeInstanceOf(AggregateError);
-    expect((caught as AggregateError).errors).toEqual([sqliteError]);
+    expect(caughtString).toBeInstanceOf(AggregateError);
+    expect((caughtString as AggregateError).errors).toEqual([sqliteStringRejection]);
     expect(await getSyncStatus('server')).toMatchObject({
       pendingCount: 1,
       failedCount: 1,
-      lastError: sqliteError,
+      lastError: sqliteStringRejection,
+    });
+    expect(await getReadingState(book.id)).toMatchObject({
+      pendingSync: true,
+    });
+
+    const sqliteErrorInstance = new Error('SQLITE_BUSY: database is locked during confirmSync');
+    harness.bridge!.failStatement('DELETE FROM sync_queue', sqliteErrorInstance);
+
+    let caughtError: unknown;
+    try {
+      await flushProgress(client, 'server');
+    } catch (error) {
+      caughtError = error;
+    }
+
+    expect(caughtError).toBeInstanceOf(AggregateError);
+    expect((caughtError as AggregateError).errors).toEqual([sqliteErrorInstance]);
+    expect(await getSyncStatus('server')).toMatchObject({
+      pendingCount: 1,
+      failedCount: 1,
+      lastError: sqliteErrorInstance.message,
     });
     expect(await getReadingState(book.id)).toMatchObject({
       pendingSync: true,

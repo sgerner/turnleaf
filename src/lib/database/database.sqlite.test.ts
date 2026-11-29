@@ -164,7 +164,7 @@ describe('native metadata transactions against SQLite', () => {
 
     await expect(
       replaceBooksInTransaction(db, 'server', [{ ...baseBook, title: 'First update' }, invalid]),
-    ).rejects.toEqual(expect.stringMatching(/NOT NULL constraint failed: books\.title/i));
+    ).rejects.toThrow(/NOT NULL constraint failed: books\.title/i);
 
     expect(await readBook(db, baseBook.id)).toMatchObject({ title: 'Book' });
     expect(await readBook(db, invalid.id)).toBeUndefined();
@@ -260,11 +260,11 @@ describe('native metadata transactions against SQLite', () => {
       downloadPath: null,
     }));
 
-    const txSpy = vi.spyOn(db, 'executeTransaction');
+    const setSpy = vi.spyOn(db, 'executeSet');
     await reconcileBooksInTransaction(db, 'server', [downloaded, ...snapshot]);
 
-    expect(txSpy).toHaveBeenCalledOnce();
-    const [tasks] = txSpy.mock.calls[0]!;
+    expect(setSpy).toHaveBeenCalledOnce();
+    const [tasks] = setSpy.mock.calls[0]!;
     expect(Math.max(...tasks.map((task) => task.values?.length ?? 0))).toBeLessThan(999);
     expect(await readBook(db, downloaded.id)).toMatchObject({ remote_available: 1 });
     expect((await db.query('SELECT COUNT(*) AS total FROM books')).values).toEqual([

@@ -105,6 +105,32 @@ describe('native progress transactions against SQLite', () => {
     expect(bridge.hasNativeConnection('turnleaf')).toBe(false);
   });
 
+  it('enables WAL and NORMAL modes on SQLite open and reads single books via getBookById', async () => {
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [
+      { ...book, descriptionHtml: '<p>Saved summary</p>' },
+      { ...book, id: 'server:1:11', chapterId: 11, title: 'Second Book' },
+    ]);
+
+    const conn = await database.openDatabase();
+    expect((await conn.query('PRAGMA journal_mode;')).values).toEqual([{ journal_mode: 'wal' }]);
+    expect((await conn.query('PRAGMA synchronous;')).values).toEqual([{ synchronous: 1 }]);
+    expect((await conn.query('PRAGMA foreign_keys;')).values).toEqual([{ foreign_keys: 1 }]);
+
+    await expect(
+      database.getBookById(book.id, { includeDescription: false }),
+    ).resolves.toMatchObject({
+      id: book.id,
+      title: book.title,
+      descriptionHtml: null,
+    });
+    await expect(database.getBookById(book.id)).resolves.toMatchObject({
+      id: book.id,
+      descriptionHtml: '<p>Saved summary</p>',
+    });
+    await expect(database.getBookById('server:missing')).resolves.toBeNull();
+  });
+
   it('persists a remote-only position across reopen without scheduling an upload', async () => {
     await database.saveServer(server);
     await database.reconcileBooks(server.id, [book]);
@@ -200,7 +226,7 @@ describe('native progress transactions against SQLite', () => {
       const baselineBook = (await database.getBooks(server.id))[0];
 
       getBridge().failTransactionAt(failAt);
-      await expect(database.saveLocalProgress(book, 'new-cfi', '/new', 0.8)).rejects.toBe(
+      await expect(database.saveLocalProgress(book, 'new-cfi', '/new', 0.8)).rejects.toThrow(
         `injected transaction failure at ${failAt}`,
       );
 
@@ -218,7 +244,7 @@ describe('native progress transactions against SQLite', () => {
     const baselineBook = (await database.getBooks(server.id))[0];
 
     getBridge().failTransactionAt(2);
-    await expect(database.markBookCompleted(book)).rejects.toBe(
+    await expect(database.markBookCompleted(book)).rejects.toThrow(
       'injected transaction failure at 2',
     );
 
@@ -242,7 +268,7 @@ describe('native progress transactions against SQLite', () => {
         pending!.revision,
         pending!.updatedAt,
       ),
-    ).rejects.toBe('injected transaction failure at 1');
+    ).rejects.toThrow('injected transaction failure at 1');
 
     const reopened = await reopenDatabase();
     expect(await reopened.getReadingState(book.id)).toEqual(before);
@@ -829,7 +855,7 @@ describe('native progress transactions against SQLite', () => {
   it('retries an interrupted migration after reopening the same database file', async () => {
     const retrieveSpy = vi.spyOn(SQLiteConnection.prototype, 'retrieveConnection');
     getBridge().failTransactionAt(1);
-    await expect(database.openDatabase()).rejects.toBe('injected transaction failure at 1');
+    await expect(database.openDatabase()).rejects.toThrow('injected transaction failure at 1');
     expect(getBridge().isNativeHandleOpen('turnleaf')).toBe(false);
 
     const conn = await database.openDatabase();
@@ -885,7 +911,7 @@ describe('native progress transactions against SQLite', () => {
 
     await expect(
       database.saveLocalProgress(book, 'rolled-back-cfi', '/rolled-back', 0.8),
-    ).rejects.toBe('injected transaction failure at 2');
+    ).rejects.toThrow('injected transaction failure at 2');
 
     expect(await captured.reading).toEqual(baselineReading);
     expect(await captured.queue).toEqual(baselineQueue);

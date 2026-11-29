@@ -1542,7 +1542,26 @@ export class ReaderSession {
         await this.awaitPendingRenderBatch();
         if (!this.isCurrentLocationOperation(generation) || this.userNavigationPending) return;
       }
-      const expanded = hadPendingWork ? this.expandManagerViews() : false;
+      let expanded = hadPendingWork ? this.expandManagerViews() : false;
+      const isScrollWidthUnsettled = () => {
+        const container = manager.container;
+        if (!container || container.clientWidth <= 0) return false;
+        const expectedWidth = Math.max(
+          0,
+          ...(manager.views?.all?.() ?? []).map((view) => view.width?.() ?? 0),
+        );
+        return (
+          expectedWidth > container.clientWidth + 2 && container.scrollWidth + 2 < expectedWidth
+        );
+      };
+      if (isScrollWidthUnsettled() && typeof requestAnimationFrame === 'function') {
+        for (let frame = 0; frame < 2 && isScrollWidthUnsettled(); frame += 1) {
+          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+          if (!this.isCurrentLocationOperation(generation) || this.userNavigationPending) return;
+        }
+        this.expandManagerViews();
+        expanded = true;
+      }
       if (!expanded && !this.pendingRestoreReflow) return;
       this.pendingRestoreReflow = false;
     } else {

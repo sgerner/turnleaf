@@ -1715,4 +1715,88 @@ describe('ReaderSession', () => {
       delete runtimeRendition.manager;
     }
   });
+
+  it('waits for container scrollWidth to catch up to expanded view width', async () => {
+    const targetCfi = 'epubcfi(/6/4!/4/14/1:350)';
+    const container = document.createElement('div');
+    let scrollWidth = 411;
+    Object.defineProperty(container, 'clientWidth', { configurable: true, get: () => 411 });
+    Object.defineProperty(container, 'scrollWidth', {
+      configurable: true,
+      get: () => scrollWidth,
+    });
+
+    const contentDoc = document.implementation.createHTMLDocument('chapter-two');
+    contentDoc.body.innerHTML = '<p>Mid-chapter text</p>';
+    const view = {
+      element: document.createElement('div'),
+      displayed: false,
+      contents: {
+        document: contentDoc,
+        window,
+        sectionIndex: 1,
+        cfiFromRange: () => targetCfi,
+        resizeCheck: vi.fn(),
+      } as unknown as Contents,
+      width: () => 2877,
+      expand: vi.fn(),
+      pane: { render: vi.fn() },
+      display: vi.fn(async () => {
+        view.displayed = true;
+        const contentHooks = mockRendition.hooks.content.register.mock.calls.map(([fn]) => fn);
+        for (const hook of contentHooks) {
+          await hook(view.contents);
+        }
+        return view;
+      }),
+    };
+
+    const runtimeRendition = mockRendition as typeof mockRendition & {
+      manager?: {
+        stage: object;
+        container: HTMLElement;
+        on: (event: string, listener: (...args: unknown[]) => void) => void;
+        off: (event: string) => void;
+        createView: () => typeof view;
+        views: { all: () => Array<typeof view> };
+      };
+    };
+    runtimeRendition.manager = {
+      stage: {},
+      container,
+      on: vi.fn(),
+      off: vi.fn(),
+      createView: vi.fn(() => view),
+      views: { all: () => [view] },
+    };
+
+    const scrollWidthsAtDisplay: number[] = [];
+    mockRendition.display.mockImplementation(async () => {
+      if (scrollWidthsAtDisplay.length === 0) {
+        const created = runtimeRendition.manager!.createView();
+        await created.display();
+      }
+      scrollWidthsAtDisplay.push(container.scrollWidth);
+    });
+
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      scrollWidth = 2877;
+      cb(16);
+      return 1;
+    });
+
+    try {
+      const session = new ReaderSession('book.epub');
+      const viewport = document.createElement('div');
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 411, 890));
+      await session.open(viewport, targetCfi, null, null, defaultAppearance, vi.fn(), vi.fn());
+
+      expect(scrollWidthsAtDisplay).toEqual([411, 2877]);
+      expect(mockRendition.display.mock.calls).toEqual([[targetCfi], [targetCfi]]);
+      session.destroy();
+    } finally {
+      rafSpy.mockRestore();
+      delete runtimeRendition.manager;
+    }
+  });
 });

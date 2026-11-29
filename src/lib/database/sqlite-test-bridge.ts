@@ -307,14 +307,110 @@ export function createSQLiteTestBridge(prefix = 'turnleaf-sqlite-'): SQLiteTestB
     ): Promise<{ changes: { changes: number } }> {
       if (options.readonly) throw new Error('not allowed in read-only mode');
       const { entry, handle } = requireOpenEntry(options.database, false);
-      const taskIndex = maybeInjectFault(options.statements, [], entry.inTransaction);
-      runWithOptionalTransaction(
-        handle,
-        options.transaction !== false && !entry.inTransaction,
-        () => handle.exec(options.statements),
-      );
-      if (taskIndex >= 0 && transactionTaskHandler) await transactionTaskHandler(taskIndex);
-      return { changes: { changes: 0 } };
+      const useTransaction = options.transaction !== false && !entry.inTransaction;
+      if (!useTransaction) {
+        const taskIndex = maybeInjectFault(options.statements, [], entry.inTransaction);
+        handle.exec(options.statements);
+        if (taskIndex >= 0 && transactionTaskHandler) await transactionTaskHandler(taskIndex);
+        return { changes: { changes: 0 } };
+      }
+      const parts = options.statements
+        .split(';\n')
+        .map((statement) => statement.trim())
+        .filter(Boolean)
+        .map((statement) => (statement.endsWith(';') ? statement : `${statement};`));
+      handle.exec('BEGIN');
+      entry.inTransaction = true;
+      transactionTaskIndex = 0;
+      try {
+        for (const part of parts) {
+          const taskIndex = maybeInjectFault(part, [], true);
+          handle.exec(part);
+          if (taskIndex >= 0 && transactionTaskHandler) await transactionTaskHandler(taskIndex);
+        }
+        handle.exec('COMMIT');
+        entry.inTransaction = false;
+        transactionTaskIndex = 0;
+        return { changes: { changes: 0 } };
+      } catch (error) {
+        try {
+          handle.exec('ROLLBACK');
+        } catch {
+          // Ignore secondary rollback failure.
+        }
+        entry.inTransaction = false;
+        transactionTaskIndex = 0;
+        throw error;
+      }
+    },
+
+    async executeSet(
+      options: DbOptions & {
+        set: Array<{ statement: string; values?: unknown[] }>;
+        transaction?: boolean;
+        returnMode?: string;
+      },
+    ): Promise<{ changes: { changes: number; lastId?: number; values?: unknown[] } }> {
+      if (options.readonly) throw new Error('not allowed in read-only mode');
+      const { entry, handle } = requireOpenEntry(options.database, false);
+      const useTransaction = options.transaction !== false;
+      if (useTransaction) {
+        if (entry.inTransaction) throw new Error('Already in transaction');
+        handle.exec('BEGIN');
+        entry.inTransaction = true;
+        transactionTaskIndex = 0;
+      }
+      let totalChanges = 0;
+      let lastId = -1;
+      const collectedValues: Record<string, unknown>[] = [];
+      try {
+        for (const item of options.set ?? []) {
+          if (!item?.statement || !Array.isArray(item.values)) {
+            throw new Error('ExecuteSet: Must provide a set as Array of {statement,values}');
+          }
+          const taskIndex = maybeInjectFault(item.statement, item.values, entry.inTransaction);
+          const sqlValues = normalizeSqlValues(item.values);
+          const prepared = handle.prepare(item.statement);
+          if (options.returnMode === 'all' || options.returnMode === 'one') {
+            const rows = (prepared.all(...sqlValues) as Record<string, unknown>[]).map((row) => ({
+              ...row,
+            }));
+            totalChanges += rows.length;
+            lastId = rows.length;
+            collectedValues.push(...(options.returnMode === 'one' ? rows.slice(0, 1) : rows));
+          } else {
+            const runResult = prepared.run(...sqlValues);
+            totalChanges += Number(runResult.changes ?? 0);
+            lastId = Number(runResult.lastInsertRowid ?? 0);
+          }
+          if (taskIndex >= 0 && transactionTaskHandler) {
+            await transactionTaskHandler(taskIndex);
+          }
+        }
+        if (useTransaction) {
+          handle.exec('COMMIT');
+          entry.inTransaction = false;
+          transactionTaskIndex = 0;
+        }
+        return {
+          changes: {
+            changes: totalChanges,
+            lastId,
+            values: collectedValues,
+          },
+        };
+      } catch (error) {
+        if (useTransaction && entry.inTransaction) {
+          try {
+            handle.exec('ROLLBACK');
+          } catch {
+            // Ignore secondary rollback failure.
+          }
+          entry.inTransaction = false;
+          transactionTaskIndex = 0;
+        }
+        throw error;
+      }
     },
 
     async run(
