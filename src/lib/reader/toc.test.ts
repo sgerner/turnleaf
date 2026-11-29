@@ -1,17 +1,28 @@
 import { describe, expect, it } from 'vitest';
 import { calculateVirtualWindow } from '../components/library-virtualization';
+import * as tocModule from './toc';
 import {
   MAX_TOC_VISUAL_DEPTH,
+  TOC_FALLBACK_VIEWPORT_HEIGHT_PX,
   TOC_OVERSCAN_ROWS,
   TOC_ROW_HEIGHT_PX,
   TOC_VIRTUALIZATION_THRESHOLD,
+  canonicalSectionHref,
   createSpineHrefLookup,
+  directorySegments,
   getRenderedTocIndices,
   indexToc,
+  matchSpineHref,
+  normalizeEpubPath,
   resolveDisplayHref,
   resolveTocHref,
+  safeDecodeEpubPath,
   sectionLabelForHref,
+  splitEpubHref,
+  stripHrefFragment,
   tocRowHeightFor,
+  type FlatTocItem,
+  type IndexedToc,
   type TocItem,
 } from './toc';
 
@@ -227,9 +238,150 @@ describe('TOC path resolution and indexing', () => {
     expect(midIndices).toContain(800);
     expect(midIndices.length).toBeLessThan(25);
     expect(midIndices).toEqual([...new Set(midIndices)].sort((a, b) => a - b));
-
     const trailingFocused = getRenderedTocIndices(count, midWindow, 1_450);
     expect(trailingFocused.at(-1)).toBe(1_450);
     expect(trailingFocused).toEqual([...new Set(trailingFocused)].sort((a, b) => a - b));
+    expect(TOC_FALLBACK_VIEWPORT_HEIGHT_PX).toBe(TOC_ROW_HEIGHT_PX * 8);
+  });
+
+  it('handles whitespace-only inputs, epubcfi locators, and external URL schemes distinctly', () => {
+    const spine = createSpineHrefLookup(['   ', '  Text/chapter-1.xhtml  ']);
+
+    expect(matchSpineHref('   ', spine)).toBeNull();
+    expect(matchSpineHref('  Text/chapter-1.xhtml  ', spine)).toBe('Text/chapter-1.xhtml');
+
+    expect(resolveTocHref('', 'Text/nav.xhtml', spine)).toBe('');
+    expect(resolveTocHref('   ', 'Text/nav.xhtml', spine)).toBe('');
+    expect(resolveDisplayHref('   ', 'Text/nav.xhtml', spine, 'Text/chapter-1.xhtml')).toBe('   ');
+    expect(resolveDisplayHref('\t\n', 'Text/nav.xhtml', spine)).toBe('\t\n');
+
+    const cfi = 'epubcfi(/6/4[chap01]!/4/2/1:0)';
+    expect(resolveTocHref(`  ${cfi}  `, 'Text/nav.xhtml', spine)).toBe(cfi);
+    expect(resolveDisplayHref(`  ${cfi}  `, 'Text/nav.xhtml', spine, 'Text/chapter-1.xhtml')).toBe(
+      cfi,
+    );
+
+    expect(resolveTocHref(' https://example.com/ref#n1 ', 'Text/nav.xhtml', spine)).toBe(
+      'https://example.com/ref#n1',
+    );
+    expect(
+      resolveDisplayHref(
+        ' https://example.com/ref#n1 ',
+        'Text/nav.xhtml',
+        spine,
+        'Text/chapter-1.xhtml',
+      ),
+    ).toBe('https://example.com/ref#n1');
+    expect(resolveTocHref('mailto:editor@example.com', 'Text/nav.xhtml', spine)).toBe(
+      'mailto:editor@example.com',
+    );
+    expect(resolveDisplayHref('urn:isbn:9780000000000', 'Text/nav.xhtml', spine)).toBe(
+      'urn:isbn:9780000000000',
+    );
+  });
+
+  it('preserves precedence differences for spine order, unmatched baseDir fallbacks, and currentHref fragments', () => {
+    const spine = createSpineHrefLookup([
+      'chapter.xhtml',
+      'Text/chapter.xhtml',
+      'Text/Chapter%201.xhtml',
+      'Text/inline-nav.xhtml',
+    ]);
+
+    // Spine lookup order: resolveTocHref checks navBasePath directory before direct spine keys;
+    // resolveDisplayHref checks direct spine keys before navBasePath directory.
+    expect(resolveTocHref('chapter.xhtml#s1', 'Text/nav.xhtml', spine)).toBe(
+      'Text/chapter.xhtml#s1',
+    );
+    expect(resolveDisplayHref('chapter.xhtml#s1', 'Text/nav.xhtml', spine)).toBe(
+      'chapter.xhtml#s1',
+    );
+
+    // Unmatched fallback: resolveTocHref keeps baseDir; resolveDisplayHref omits baseDir.
+    expect(resolveTocHref('unlisted.xhtml#s2', 'Text/nav.xhtml', spine)).toBe(
+      'Text/unlisted.xhtml#s2',
+    );
+    expect(resolveDisplayHref('unlisted.xhtml#s2', 'Text/nav.xhtml', spine)).toBe(
+      'unlisted.xhtml#s2',
+    );
+    expect(resolveTocHref('../Appendix/notes.xhtml#n1', 'Text/Sub/nav.xhtml', spine)).toBe(
+      'Text/Appendix/notes.xhtml#n1',
+    );
+    expect(resolveDisplayHref('./Appendix/../unlisted.xhtml#s2', 'Text/nav.xhtml', spine)).toBe(
+      'unlisted.xhtml#s2',
+    );
+
+    // Fragment-only priority: resolveDisplayHref checks currentHref before navBasePath.
+    expect(
+      resolveDisplayHref(
+        '#note-1',
+        'Text/inline-nav.xhtml',
+        spine,
+        'Text/Chapter 1.xhtml#prev-anchor',
+      ),
+    ).toBe('Text/Chapter%201.xhtml#note-1');
+    expect(
+      resolveDisplayHref('#note-1', 'Text/inline-nav.xhtml', spine, 'Text/unindexed.xhtml#top'),
+    ).toBe('Text/unindexed.xhtml#note-1');
+    expect(resolveDisplayHref('#note-1', 'Text/inline-nav.xhtml', spine, '#only-fragment')).toBe(
+      'Text/inline-nav.xhtml#note-1',
+    );
+    expect(resolveDisplayHref('#note-1', 'Text/inline-nav.xhtml', spine, null)).toBe(
+      'Text/inline-nav.xhtml#note-1',
+    );
+    expect(resolveDisplayHref('#note-1', 'Text/separate-nav.xhtml', spine, null)).toBe('#note-1');
+    expect(resolveTocHref('#note-1', 'Text/inline-nav.xhtml', spine)).toBe(
+      'Text/inline-nav.xhtml#note-1',
+    );
+  });
+
+  it('tolerates malformed percent escapes and lone surrogates across spine, href, and label helpers', () => {
+    const malformedPercent = 'Text/100%organic%E0%A4%A.xhtml';
+    const loneSurrogate = 'Text/surrogate-\uD800.xhtml';
+
+    expect(safeDecodeEpubPath('')).toBe('');
+    expect(safeDecodeEpubPath(malformedPercent)).toBe(malformedPercent);
+    expect(safeDecodeEpubPath(loneSurrogate)).toBe(loneSurrogate);
+    expect(splitEpubHref(`  ${malformedPercent}#frag  `)).toEqual({
+      path: malformedPercent,
+      fragment: '#frag',
+    });
+    expect(stripHrefFragment(`${malformedPercent}#frag`)).toBe(malformedPercent);
+    expect(normalizeEpubPath('Text\\Sub\\..\\ch.xhtml')).toBe('Text/ch.xhtml');
+    expect(directorySegments('Text\\Sub\\nav.xhtml')).toEqual(['Text', 'Sub']);
+    expect(canonicalSectionHref(`${malformedPercent}#frag`)).toBe(malformedPercent);
+    expect(canonicalSectionHref(`${loneSurrogate}#frag`)).toBe(loneSurrogate);
+
+    const spine = createSpineHrefLookup([malformedPercent, loneSurrogate]);
+    expect(matchSpineHref('./Text/100%organic%E0%A4%A.xhtml', spine)).toBe(malformedPercent);
+    expect(matchSpineHref(`./${loneSurrogate}`, spine)).toBe(loneSurrogate);
+    expect(resolveTocHref('100%organic%E0%A4%A.xhtml#a', 'Text/nav.xhtml', spine)).toBe(
+      `${malformedPercent}#a`,
+    );
+    expect(resolveDisplayHref('surrogate-\uD800.xhtml#b', 'Text/nav.xhtml', spine)).toBe(
+      `${loneSurrogate}#b`,
+    );
+
+    const indexed: IndexedToc = indexToc([
+      { label: 'Organic', href: `${malformedPercent}#intro`, children: [] },
+      { label: 'Surrogate', href: `${loneSurrogate}#intro`, children: [] },
+      {
+        label: 'Encoded Ch 3',
+        href: 'Text/Ch%203.xhtml#sec-1',
+        children: [{ label: 'Encoded Sec 3.2', href: 'Text/Ch%203.xhtml#sec-2', children: [] }],
+      },
+    ]);
+    const firstItem: FlatTocItem | undefined = indexed.items[0];
+    expect(firstItem?.sectionHref).toBe(malformedPercent);
+    expect(sectionLabelForHref(indexed.labels, `${malformedPercent}#other`, 0)).toBe('Organic');
+    expect(sectionLabelForHref(indexed.labels, `${loneSurrogate}#other`, 1)).toBe('Surrogate');
+    expect(sectionLabelForHref(indexed.labels, 'Text/Ch%203.xhtml#sec-2', 2)).toBe(
+      'Encoded Sec 3.2',
+    );
+    expect(sectionLabelForHref(indexed.labels, 'Text/Ch 3.xhtml#sec-2', 2)).toBe('Encoded Sec 3.2');
+    expect(sectionLabelForHref(indexed.labels, 'Text/Ch%203.xhtml#other', 2)).toBe('Encoded Ch 3');
+    expect(sectionLabelForHref(indexed.labels, 'Text/Ch 3.xhtml#other', 2)).toBe('Encoded Ch 3');
+    expect(sectionLabelForHref(indexed.labels, '   ', 2)).toBe('Section 3');
+    expect(Object.keys(tocModule)).toHaveLength(19);
   });
 });
