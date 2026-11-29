@@ -1,17 +1,47 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { flushSync, mount, unmount } from 'svelte';
+import { flushSync, mount, tick, unmount } from 'svelte';
 import type * as SessionModule from '../reader/session';
+import type {
+  ReaderLinkReturnTarget,
+  ReaderLocation,
+  ReaderLocationOrigin,
+  TocItem,
+} from '../reader/session';
+import { TOC_FALLBACK_VIEWPORT_HEIGHT_PX, TOC_ROW_HEIGHT_PX } from '../reader/toc';
 
-const { getPreferencesMock, setPreferencesMock, openSessionMock, destroySessionMock } = vi.hoisted(
-  () => ({
+const {
+  getPreferencesMock,
+  setPreferencesMock,
+  openSessionMock,
+  destroySessionMock,
+  displaySessionMock,
+  tocSessionMock,
+  spineHrefsSessionMock,
+  sessionHandlers,
+} = vi.hoisted(() => {
+  type LocationCallback = (
+    location: ReaderLocation,
+    origin: ReaderLocationOrigin,
+    returnTarget?: ReaderLinkReturnTarget,
+  ) => void;
+  type TapCallback = (zone: 'previous' | 'center' | 'next') => void;
+  const sessionHandlers = {
+    onLocation: null as LocationCallback | null,
+    onTap: null as TapCallback | null,
+  };
+  return {
     getPreferencesMock: vi.fn(),
     setPreferencesMock: vi.fn(),
     openSessionMock: vi.fn(),
     destroySessionMock: vi.fn(),
-  }),
-);
+    displaySessionMock: vi.fn<(href: string) => Promise<void>>(() => Promise.resolve()),
+    tocSessionMock: vi.fn<() => TocItem[]>(() => []),
+    spineHrefsSessionMock: vi.fn<() => string[]>(() => []),
+    sessionHandlers,
+  };
+});
 
 vi.mock('../database/database', () => ({
   getPreferences: getPreferencesMock,
@@ -23,8 +53,36 @@ vi.mock('../reader/session', async (importOriginal) => {
   return {
     ...actual,
     ReaderSession: class MockReaderSession {
-      open = openSessionMock;
-      tableOfContents = () => [];
+      open = vi.fn(
+        async (
+          container: HTMLElement,
+          initialCfi: string | null,
+          initialXPath: string | null,
+          initialPercentage: number | null,
+          appearance: unknown,
+          onLocation: (
+            location: ReaderLocation,
+            origin: ReaderLocationOrigin,
+            returnTarget?: ReaderLinkReturnTarget,
+          ) => void,
+          onTap: (zone: 'previous' | 'center' | 'next') => void,
+        ) => {
+          sessionHandlers.onLocation = onLocation;
+          sessionHandlers.onTap = onTap;
+          return openSessionMock(
+            container,
+            initialCfi,
+            initialXPath,
+            initialPercentage,
+            appearance,
+            onLocation,
+            onTap,
+          );
+        },
+      );
+      display = displaySessionMock;
+      spineHrefs = spineHrefsSessionMock;
+      tableOfContents = tocSessionMock;
       getVisiblePassages = () => [];
       clearTextSelection = vi.fn();
       updateHighlights = vi.fn();
@@ -67,6 +125,11 @@ describe('Reader mount lifecycle', () => {
     getPreferencesMock.mockResolvedValue(new Map());
     setPreferencesMock.mockResolvedValue(undefined);
     openSessionMock.mockResolvedValue(undefined);
+    displaySessionMock.mockReset().mockResolvedValue(undefined);
+    tocSessionMock.mockReset().mockReturnValue([]);
+    spineHrefsSessionMock.mockReset().mockReturnValue([]);
+    sessionHandlers.onLocation = null;
+    sessionHandlers.onTap = null;
     target = document.createElement('div');
     document.body.append(target);
   });
@@ -163,5 +226,321 @@ describe('Reader mount lifecycle', () => {
     await unmount(mounted);
     mounted = null;
     expect(destroySessionMock).toHaveBeenCalledOnce();
+  });
+
+  it('focuses and centers one active TOC chapter, falls back on front matter, and retains tapped single-page fragments until location.cfi changes', async () => {
+    async function settleUi(): Promise<void> {
+      for (let idx = 0; idx < 10; idx += 1) {
+        await Promise.resolve();
+      }
+      await tick();
+      flushSync();
+    }
+
+    spineHrefsSessionMock.mockReturnValue([
+      'Text/cover.xhtml',
+      'Text/part-1.xhtml',
+      'Text/part-1_split_001.xhtml',
+      'Text/epilogue.xhtml',
+    ]);
+    tocSessionMock.mockReturnValue([
+      ...Array.from({ length: 12 }, (_, index) => ({
+        label: `Prelude ${index + 1}`,
+        href: `Text/prelude-${index + 1}.xhtml`,
+        children: [],
+      })),
+      {
+        label: 'Part I',
+        href: 'Text/part-1.xhtml#part-1',
+        children: [
+          {
+            label: 'Chapter 1',
+            href: 'Text/part-1.xhtml#ch-1',
+            children: [
+              {
+                label: 'Scene 1.2',
+                href: 'Text/part-1.xhtml#scene-2',
+                children: [],
+              },
+            ],
+          },
+        ],
+      },
+      { label: 'Epilogue', href: 'Text/epilogue.xhtml', children: [] },
+      { label: 'Epilogue (Duplicate)', href: 'Text/epilogue.xhtml', children: [] },
+      ...Array.from({ length: 4 }, (_, index) => ({
+        label: `Appendix ${index + 1}`,
+        href: `Text/appendix-${index + 1}.xhtml`,
+        children: [],
+      })),
+    ]);
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:toc-book',
+        bookId: 'book-toc',
+        title: 'Omnibus Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settleUi();
+
+    const openContents = async () => {
+      const revealBtn = target.querySelector<HTMLButtonElement>(
+        '.reader-top-reveal[aria-label="Show reading controls"]',
+      );
+      revealBtn?.click();
+      await settleUi();
+      const contentsBtn = target.querySelector<HTMLButtonElement>(
+        '[aria-controls="reader-contents"]',
+      );
+      expect(contentsBtn).not.toBeNull();
+      contentsBtn!.click();
+      await settleUi();
+    };
+
+    // 1. Front matter before first TOC chapter highlights zero rows and focuses Close
+    sessionHandlers.onLocation?.(
+      {
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        xpath: '/body/DocFragment[1]/body/p[1]',
+        href: 'Text/cover.xhtml',
+        percentage: 0.02,
+        spineIndex: 0,
+        pageIndex: 0,
+        pageCount: 1,
+      },
+      'restore',
+    );
+    await settleUi();
+    await openContents();
+
+    expect(target.querySelectorAll('#reader-contents [aria-current="location"]')).toHaveLength(0);
+    const closeBtn = target.querySelector<HTMLButtonElement>(
+      '[aria-label="Close table of contents"]',
+    );
+    expect(document.activeElement).toBe(closeBtn);
+    closeBtn!.click();
+    await settleUi();
+
+    // 2. Multi-anchor chapter centers scrollTop and focuses the single active anchor row
+    sessionHandlers.onLocation?.(
+      {
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        xpath: '/body/DocFragment[2]/body/h1[1]',
+        href: 'Text/part-1.xhtml',
+        percentage: 0.3,
+        spineIndex: 1,
+        pageIndex: 0,
+        pageCount: 1,
+        passedAnchors: ['part-1', 'ch-1'],
+      },
+      'navigation',
+    );
+    await settleUi();
+    await openContents();
+
+    const activeButtons = target.querySelectorAll<HTMLButtonElement>(
+      '#reader-contents [aria-current="location"]',
+    );
+    expect(activeButtons).toHaveLength(1);
+    expect(activeButtons[0]!.textContent?.trim()).toBe('Chapter 1');
+    expect(document.activeElement).toBe(activeButtons[0]);
+
+    const scrollContainer = target.querySelector<HTMLElement>('#reader-contents .overflow-auto')!;
+    const expectedCenterOffset = Math.floor(
+      (TOC_FALLBACK_VIEWPORT_HEIGHT_PX - TOC_ROW_HEIGHT_PX) / 2,
+    );
+    expect(scrollContainer.scrollTop).toBe(13 * TOC_ROW_HEIGHT_PX - expectedCenterOffset);
+
+    // 3. Tapping Scene 1.2 on a single-page multi-anchor chapter retains it until location.cfi changes
+    const sceneBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('#reader-contents button'),
+    ).find((btn) => btn.textContent?.trim() === 'Scene 1.2')!;
+    displaySessionMock.mockImplementationOnce(async () => {
+      // Single-page file reports the same page start.cfi where passedAnchors only has 'part-1'
+      sessionHandlers.onLocation?.(
+        {
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          xpath: '/body/DocFragment[2]/body/h1[1]',
+          href: 'Text/part-1.xhtml',
+          percentage: 0.3,
+          spineIndex: 1,
+          pageIndex: 0,
+          pageCount: 1,
+          passedAnchors: ['part-1'],
+        },
+        'navigation',
+      );
+    });
+    sceneBtn.click();
+    await settleUi();
+    expect(displaySessionMock).toHaveBeenCalledWith('Text/part-1.xhtml#scene-2');
+    expect(target.querySelector('#reader-contents')).toBeNull();
+
+    await openContents();
+    const retainedActive = target.querySelectorAll<HTMLButtonElement>(
+      '#reader-contents [aria-current="location"]',
+    );
+    expect(retainedActive).toHaveLength(1);
+    expect(retainedActive[0]!.textContent?.trim()).toBe('Scene 1.2');
+    expect(document.activeElement).toBe(retainedActive[0]);
+    target.querySelector<HTMLButtonElement>('[aria-label="Close table of contents"]')!.click();
+    await settleUi();
+
+    // 4. Advancing to split continuation section clears retained fragment and resolves backward to Scene 1.2;
+    //    advancing to duplicate bare section highlights at most one row
+    sessionHandlers.onLocation?.(
+      {
+        cfi: 'epubcfi(/6/6!/4/2/1:0)',
+        xpath: '/body/DocFragment[3]/body/p[1]',
+        href: 'Text/part-1_split_001.xhtml',
+        percentage: 0.55,
+        spineIndex: 2,
+        pageIndex: 0,
+        pageCount: 2,
+      },
+      'navigation',
+    );
+    await settleUi();
+    await openContents();
+    expect(
+      target.querySelector('#reader-contents [aria-current="location"]')?.textContent?.trim(),
+    ).toBe('Scene 1.2');
+    target.querySelector<HTMLButtonElement>('[aria-label="Close table of contents"]')!.click();
+    await settleUi();
+
+    sessionHandlers.onLocation?.(
+      {
+        cfi: 'epubcfi(/6/8!/4/2/1:0)',
+        xpath: '/body/DocFragment[4]/body/p[1]',
+        href: 'Text/epilogue.xhtml',
+        percentage: 0.9,
+        spineIndex: 3,
+        pageIndex: 0,
+        pageCount: 1,
+      },
+      'navigation',
+    );
+    await settleUi();
+    await openContents();
+    const epilogueActive = target.querySelectorAll<HTMLButtonElement>(
+      '#reader-contents [aria-current="location"]',
+    );
+    expect(epilogueActive).toHaveLength(1);
+    expect(epilogueActive[0]!.textContent?.trim()).toBe('Epilogue');
+    expect(document.activeElement).toBe(epilogueActive[0]);
+  });
+
+  it('focuses the active virtualized TOC row on open, preserves scrollTop on Tab, and surfaces display errors', async () => {
+    async function settleUi(): Promise<void> {
+      for (let idx = 0; idx < 10; idx += 1) {
+        await Promise.resolve();
+      }
+      await tick();
+      flushSync();
+    }
+
+    const totalChapters = 180;
+    spineHrefsSessionMock.mockReturnValue(
+      Array.from({ length: totalChapters }, (_, idx) => `Text/ch-${idx + 1}.xhtml`),
+    );
+    tocSessionMock.mockReturnValue(
+      Array.from({ length: totalChapters }, (_, idx) => ({
+        label: `Chapter ${idx + 1}`,
+        href: `Text/ch-${idx + 1}.xhtml#start`,
+        children: [],
+      })),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:virtual-toc-book',
+        bookId: 'book-virtual-toc',
+        title: 'Long Serial',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settleUi();
+
+    sessionHandlers.onLocation?.(
+      {
+        cfi: 'epubcfi(/6/242!/4/2/1:0)',
+        xpath: '/body/DocFragment[121]/body/p[1]',
+        href: 'Text/ch-121.xhtml',
+        percentage: 0.67,
+        spineIndex: 120,
+        pageIndex: 0,
+        pageCount: 4,
+        passedAnchors: ['start'],
+      },
+      'navigation',
+    );
+    await settleUi();
+
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    await settleUi();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-contents"]')!.click();
+    await settleUi();
+
+    const scrollContainer = target.querySelector<HTMLElement>('#reader-contents .overflow-auto')!;
+    const activeRowBtn = target.querySelector<HTMLButtonElement>(
+      '#reader-contents [data-toc-index="120"]',
+    );
+    expect(activeRowBtn).not.toBeNull();
+    expect(activeRowBtn!.getAttribute('aria-current')).toBe('location');
+    expect(document.activeElement).toBe(activeRowBtn);
+
+    const initialScrollTop = scrollContainer.scrollTop;
+    expect(initialScrollTop).toBeGreaterThan(100 * TOC_ROW_HEIGHT_PX);
+
+    // Pressing Tab from focused row 120 advances to row 121 without snapping scrollTop back to row 0
+    const tabEvent = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    activeRowBtn!.dispatchEvent(tabEvent);
+    const nextRowBtn = target.querySelector<HTMLButtonElement>(
+      '#reader-contents [data-toc-index="121"]',
+    );
+    expect(nextRowBtn).not.toBeNull();
+    nextRowBtn!.focus();
+    nextRowBtn!.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    await settleUi();
+
+    expect(document.activeElement).toBe(nextRowBtn);
+    expect(scrollContainer.scrollTop).toBe(initialScrollTop);
+
+    // Clicking a missing section surfaces the error via openReaderError and restores focus on Dismiss
+    displaySessionMock.mockRejectedValueOnce(new Error('No Section Found'));
+    nextRowBtn!.click();
+    await settleUi();
+
+    const errorDialog = target.querySelector<HTMLElement>(
+      '[role="alertdialog"][aria-modal="true"]',
+    );
+    expect(errorDialog).not.toBeNull();
+    expect(errorDialog!.textContent).toContain('No Section Found');
+    expect(target.querySelector('#reader-contents')).not.toBeNull();
+
+    const dismissBtn = Array.from(errorDialog!.querySelectorAll<HTMLButtonElement>('button')).find(
+      (btn) => btn.textContent?.trim() === 'Dismiss',
+    );
+    expect(dismissBtn).toBeDefined();
+    expect(document.activeElement).toBe(dismissBtn);
+
+    dismissBtn!.click();
+    await settleUi();
+
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(target.querySelector('#reader-contents')).not.toBeNull();
+    expect(document.activeElement).toBe(nextRowBtn);
   });
 });

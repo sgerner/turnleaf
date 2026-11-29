@@ -60,8 +60,10 @@
     TOC_ROW_HEIGHT_PX,
     TOC_VIRTUALIZATION_THRESHOLD,
     canonicalSectionHref,
+    decodeHrefFragment,
     getRenderedTocIndices,
     indexToc,
+    resolveActiveTocIndex,
     sectionLabelForHref,
   } from '../reader/toc';
   import { calculateVirtualWindow, type VirtualWindow } from './library-virtualization';
@@ -132,6 +134,12 @@
   let errorOpener: HTMLElement | null = null;
   let errorRestoreReturnLink = false;
   let toc = $state<TocItem[]>([]);
+  let spineHrefs = $state<string[]>([]);
+  let selectedTocHref = $state<string | null>(null);
+  let selectedTocRowIndex = $state(-1);
+  let selectedTocCfi = $state<string | null>(null);
+  let pendingTocSelection: { href: string; rowIndex: number; settled: boolean } | null = null;
+  let awaitingPostDisplayRelocation = false;
   let tocVirtualWindow = $state<VirtualWindow>(
     calculateVirtualWindow(0, 1, TOC_ROW_HEIGHT_PX, 0, 0, TOC_OVERSCAN_ROWS),
   );
@@ -236,6 +244,12 @@
   async function openReaderSession(): Promise<void> {
     const nextSession = new ReaderSession(bookUrl);
     session = nextSession;
+    spineHrefs = [];
+    selectedTocHref = null;
+    selectedTocRowIndex = -1;
+    selectedTocCfi = null;
+    pendingTocSelection = null;
+    awaitingPostDisplayRelocation = false;
     await nextSession.open(
       viewport,
       initialCfi,
@@ -245,6 +259,25 @@
       (next, origin, returnTarget) => {
         if (destroyed) return;
         if (location?.cfi !== next.cfi && !hasSelectionDraft()) selectedText = null;
+        if (pendingTocSelection) {
+          selectedTocHref = pendingTocSelection.href;
+          selectedTocRowIndex = pendingTocSelection.rowIndex;
+          selectedTocCfi = next.cfi;
+          pendingTocSelection.settled = true;
+          awaitingPostDisplayRelocation = false;
+        } else if (
+          awaitingPostDisplayRelocation &&
+          selectedTocHref !== null &&
+          canonicalSectionHref(next.href) === canonicalSectionHref(selectedTocHref)
+        ) {
+          selectedTocCfi = next.cfi;
+          awaitingPostDisplayRelocation = false;
+        } else if (selectedTocHref !== null && next.cfi !== selectedTocCfi) {
+          selectedTocHref = null;
+          selectedTocRowIndex = -1;
+          selectedTocCfi = null;
+          awaitingPostDisplayRelocation = false;
+        }
         location = next;
         if (annotationsVisible) refreshVisiblePassages();
         updateDocumentTitle();
@@ -283,6 +316,7 @@
     );
     if (!destroyed) {
       sessionReady = true;
+      spineHrefs = typeof nextSession.spineHrefs === 'function' ? nextSession.spineHrefs() : [];
       toc = nextSession.tableOfContents();
       nextSession.updateHighlights(annotations);
       updateDocumentTitle();
@@ -715,10 +749,30 @@
   const renderedTocIndices = $derived(
     tocVirtualized ? getRenderedTocIndices(tocRows.length, tocVirtualWindow, focusedTocIndex) : [],
   );
-  const activeSectionHref = $derived(location ? canonicalSectionHref(location.href) : '');
+  const activeTocIndex = $derived.by(() => {
+    if (!location) return -1;
+    if (
+      selectedTocRowIndex >= 0 &&
+      selectedTocRowIndex < tocRows.length &&
+      selectedTocCfi !== null &&
+      location.cfi === selectedTocCfi
+    ) {
+      return selectedTocRowIndex;
+    }
+    return resolveActiveTocIndex(tocIndex, {
+      href:
+        selectedTocHref !== null && location.cfi === selectedTocCfi
+          ? selectedTocHref
+          : location.href,
+      spineIndex: location.spineIndex,
+      passedAnchors: location.passedAnchors,
+      spineHrefs,
+    });
+  });
   const activeSectionLabel = $derived(
     location
-      ? sectionLabelForHref(tocIndex.labels, location.href, location.spineIndex)
+      ? tocRows[activeTocIndex]?.label.trim() ||
+          sectionLabelForHref(tocIndex.labels, location.href, location.spineIndex, spineHrefs)
       : t('reader.openingBook'),
   );
 
@@ -731,12 +785,23 @@
     return Math.min(maxScrollTop, Math.max(0, scrollTop));
   }
 
-  function updateTocVirtualWindow(): void {
+  function updateTocVirtualWindow(explicitFocusedIndex?: number): void {
     if (destroyed || !tocVirtualized || !tocScrollContainer) return;
-    const activeControl = document.activeElement?.closest<HTMLElement>('[data-toc-index]');
-    const activeIdx = activeControl ? Number(activeControl.dataset.tocIndex) : -1;
-    focusedTocIndex =
-      Number.isInteger(activeIdx) && activeIdx >= 0 && activeIdx < tocRows.length ? activeIdx : -1;
+    if (explicitFocusedIndex !== undefined) {
+      focusedTocIndex =
+        Number.isInteger(explicitFocusedIndex) &&
+        explicitFocusedIndex >= 0 &&
+        explicitFocusedIndex < tocRows.length
+          ? explicitFocusedIndex
+          : -1;
+    } else {
+      const activeControl = document.activeElement?.closest<HTMLElement>('[data-toc-index]');
+      const activeIdx = activeControl ? Number(activeControl.dataset.tocIndex) : -1;
+      focusedTocIndex =
+        Number.isInteger(activeIdx) && activeIdx >= 0 && activeIdx < tocRows.length
+          ? activeIdx
+          : -1;
+    }
     tocVirtualWindow = calculateVirtualWindow(
       tocRows.length,
       1,
@@ -768,25 +833,43 @@
     if (destroyed || !tocVisible) return;
     const container = tocScrollContainer;
     if (container) {
+      const viewportHeight = tocViewportHeight(container);
       if (tocVirtualized) {
-        const activeIndex = activeSectionHref
-          ? (tocIndex.firstRowBySectionHref.get(activeSectionHref) ?? -1)
-          : -1;
-        const viewportHeight = tocViewportHeight(container);
         const centerOffset = Math.max(0, Math.floor((viewportHeight - TOC_ROW_HEIGHT_PX) / 2));
         container.scrollTop =
-          activeIndex >= 0
-            ? clampTocScrollTop(activeIndex * TOC_ROW_HEIGHT_PX - centerOffset, viewportHeight)
+          activeTocIndex >= 0
+            ? clampTocScrollTop(activeTocIndex * TOC_ROW_HEIGHT_PX - centerOffset, viewportHeight)
             : 0;
-        updateTocVirtualWindow();
+        updateTocVirtualWindow(activeTocIndex);
         await tick();
-      } else if (activeSectionHref) {
+      } else if (activeTocIndex >= 0) {
         const currentItem = container.querySelector<HTMLElement>('[aria-current="location"]');
-        currentItem?.scrollIntoView?.({ block: 'nearest' });
+        const itemHeight =
+          currentItem && currentItem.offsetHeight > 0
+            ? currentItem.offsetHeight
+            : TOC_ROW_HEIGHT_PX;
+        const itemTop =
+          currentItem && currentItem.offsetTop > 0
+            ? currentItem.offsetTop
+            : activeTocIndex * TOC_ROW_HEIGHT_PX;
+        const centerOffset = Math.max(0, Math.floor((viewportHeight - itemHeight) / 2));
+        const maxScrollTop =
+          container.scrollHeight > viewportHeight
+            ? container.scrollHeight - viewportHeight
+            : Math.max(0, tocRows.length * TOC_ROW_HEIGHT_PX - viewportHeight);
+        container.scrollTop = Math.min(maxScrollTop, Math.max(0, itemTop - centerOffset));
+        currentItem?.scrollIntoView?.({ block: 'center' });
+      } else {
+        container.scrollTop = 0;
       }
     }
     if (destroyed || !tocVisible) return;
-    focusFirstElement(tocPanel);
+    const currentItem = container?.querySelector<HTMLElement>('[aria-current="location"]') ?? null;
+    if (currentItem) {
+      currentItem.focus({ preventScroll: true });
+    } else {
+      focusFirstElement(tocPanel);
+    }
   }
 
   function handleTocFocusIn(event: FocusEvent): void {
@@ -794,7 +877,6 @@
     const control = (event.target as Element | null)?.closest<HTMLElement>('[data-toc-index]');
     const index = control ? Number(control.dataset.tocIndex) : -1;
     if (!Number.isInteger(index) || index < 0 || index >= tocRows.length) return;
-    focusedTocIndex = index;
     const viewportHeight = tocViewportHeight(tocScrollContainer);
     const rowTop = index * TOC_ROW_HEIGHT_PX;
     const rowBottom = rowTop + TOC_ROW_HEIGHT_PX;
@@ -803,7 +885,7 @@
     } else if (rowBottom > tocScrollContainer.scrollTop + viewportHeight) {
       tocScrollContainer.scrollTop = clampTocScrollTop(rowBottom - viewportHeight, viewportHeight);
     }
-    updateTocVirtualWindow();
+    updateTocVirtualWindow(index);
   }
 
   async function scrollToTocRow(index: number): Promise<HTMLButtonElement | null> {
@@ -817,10 +899,49 @@
     } else if (rowBottom > container.scrollTop + viewportHeight) {
       container.scrollTop = clampTocScrollTop(rowBottom - viewportHeight, viewportHeight);
     }
-    focusedTocIndex = index;
-    updateTocVirtualWindow();
+    updateTocVirtualWindow(index);
     await tick();
     return container.querySelector<HTMLButtonElement>(`[data-toc-index="${index}"]`);
+  }
+
+  async function selectTocItem(href: string, rowIndex: number): Promise<void> {
+    if (!session) return;
+    const opener = activeElement();
+    const hasFragment = Boolean(decodeHrefFragment(href));
+    const pending = hasFragment ? { href, rowIndex, settled: false } : null;
+    pendingTocSelection = pending;
+    awaitingPostDisplayRelocation = false;
+    try {
+      await session.display(href);
+      if (destroyed) return;
+      if (pending) {
+        if (!pending.settled) {
+          selectedTocHref = href;
+          selectedTocRowIndex = rowIndex;
+          selectedTocCfi = location?.cfi ?? null;
+          awaitingPostDisplayRelocation = true;
+        }
+      } else {
+        selectedTocHref = null;
+        selectedTocRowIndex = -1;
+        selectedTocCfi = null;
+      }
+      closeToc();
+    } catch (cause) {
+      selectedTocHref = null;
+      selectedTocRowIndex = -1;
+      selectedTocCfi = null;
+      awaitingPostDisplayRelocation = false;
+      if (destroyed) return;
+      openReaderError(
+        cause instanceof Error && cause.message
+          ? cause.message
+          : t('reader.error.pageDisplayFailed'),
+        opener,
+      );
+    } finally {
+      pendingTocSelection = null;
+    }
   }
 
   async function continueTocTabbing(event: KeyboardEvent, index: number): Promise<void> {
@@ -837,7 +958,7 @@
   }
 
   function searchResultSectionLabel(result: ReaderSearchResult): string {
-    return sectionLabelForHref(tocIndex.labels, result.href, result.spineIndex);
+    return sectionLabelForHref(tocIndex.labels, result.href, result.spineIndex, spineHrefs);
   }
 
   function updateDocumentTitle(): void {
@@ -1182,6 +1303,7 @@
 
   async function turn(direction: 'next' | 'previous'): Promise<void> {
     if (!session || Boolean(error)) return;
+    awaitingPostDisplayRelocation = false;
     const opener = activeElement();
     try {
       if (direction === 'next') await session.next();
@@ -1976,20 +2098,17 @@
           {#snippet contentsList(items: TocItem[])}
             <ul class="mt-2 grid list-none gap-1 p-0">
               {#each items as item, index (`${item.href}-${index}`)}
-                {@const itemSectionHref = canonicalSectionHref(item.href)}
-                {@const isCurrent =
-                  activeSectionHref !== '' && itemSectionHref === activeSectionHref}
+                {@const rowIndex = tocIndex.nodeIndices.get(item) ?? -1}
+                {@const isCurrent = rowIndex >= 0 && rowIndex === activeTocIndex}
                 <li>
                   <button
                     class="btn w-full justify-start text-left {isCurrent
                       ? 'preset-filled-primary-700-300'
                       : ''}"
                     aria-current={isCurrent ? 'location' : undefined}
+                    data-toc-index={rowIndex >= 0 ? rowIndex : undefined}
                     type="button"
-                    onclick={() => {
-                      void session?.display(item.href);
-                      closeToc();
-                    }}
+                    onclick={() => void selectTocItem(item.href, rowIndex)}
                   >
                     {item.label}
                   </button>
@@ -2017,8 +2136,7 @@
                 >
                   {#each renderedTocIndices as rowIndex (rowIndex)}
                     {@const row = tocRows[rowIndex]!}
-                    {@const isCurrent =
-                      activeSectionHref !== '' && row.sectionHref === activeSectionHref}
+                    {@const isCurrent = row.index === activeTocIndex}
                     <li
                       class="absolute inset-x-0 flex items-center"
                       style:top={`${row.index * TOC_ROW_HEIGHT_PX}px`}
@@ -2040,10 +2158,7 @@
                           data-toc-index={row.index}
                           type="button"
                           onkeydown={(event) => void continueTocTabbing(event, row.index)}
-                          onclick={() => {
-                            void session?.display(row.href);
-                            closeToc();
-                          }}
+                          onclick={() => void selectTocItem(row.href, row.index)}
                         >
                           <span class="truncate">{row.label}</span>
                         </button>

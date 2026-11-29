@@ -7,10 +7,13 @@ import {
 } from './search';
 import { parseKavitaXPath, resolveContentXPath, toKavitaXPath } from './kavita-xpath';
 import {
+  canonicalSectionHref,
   createSpineHrefLookup,
+  indexToc,
   matchSpineHref,
   resolveDisplayHref,
   resolveTocHref,
+  safeDecodeEpubPath,
   type TocItem,
 } from './toc';
 
@@ -24,6 +27,7 @@ export interface ReaderLocation {
   spineIndex: number;
   pageIndex: number;
   pageCount: number;
+  passedAnchors?: string[];
 }
 
 export type ReaderLinkReturnTarget = Pick<ReaderLocation, 'cfi' | 'href'>;
@@ -109,6 +113,69 @@ const VIEWPORT_RECT_EPSILON = 0.5;
 
 function normalizePassageText(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
+}
+
+function findDocumentAnchor(doc: Document, id: string): Element | null {
+  if (!id) return null;
+  const byId = doc.getElementById?.(id) ?? null;
+  if (byId) return byId;
+  if (typeof doc.querySelectorAll === 'function') {
+    for (const anchor of doc.querySelectorAll('a[name]')) {
+      if (anchor.getAttribute('name') === id) return anchor;
+    }
+  }
+  return null;
+}
+
+function isElementAtOrBeforePoint(
+  element: Element,
+  container: Node,
+  offset: number,
+  inclusiveAtTarget: boolean,
+): boolean {
+  if (element === container) {
+    return inclusiveAtTarget || offset > 0;
+  }
+  if (
+    container.nodeType === Node.ELEMENT_NODE ||
+    container.nodeType === Node.DOCUMENT_NODE ||
+    container.nodeType === Node.DOCUMENT_FRAGMENT_NODE
+  ) {
+    const children = container.childNodes;
+    if (offset < children.length) {
+      const child = children[offset]!;
+      if (child === element) return inclusiveAtTarget;
+      const position = element.compareDocumentPosition(child);
+      if ((position & Node.DOCUMENT_POSITION_DISCONNECTED) !== 0) return false;
+      if ((position & Node.DOCUMENT_POSITION_CONTAINED_BY) !== 0) return true;
+      return (position & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    }
+    if (container.contains(element)) return true;
+  }
+  const position = element.compareDocumentPosition(container);
+  if ((position & Node.DOCUMENT_POSITION_DISCONNECTED) !== 0) return false;
+  if ((position & Node.DOCUMENT_POSITION_CONTAINS) !== 0) return false;
+  return (position & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+}
+
+function extractCfiStepIds(cfi: string): string[] {
+  if (!cfi.startsWith('epubcfi(')) return [];
+  const inner = cfi.slice(8, cfi.endsWith(')') ? -1 : undefined);
+  const bangIndex = inner.indexOf('!');
+  const contentPath = bangIndex >= 0 ? inner.slice(bangIndex + 1) : inner;
+  const parts = contentPath.split(',');
+  const startPath = parts.length >= 3 ? `${parts[0]}${parts[1]}` : contentPath;
+  const ids: string[] = [];
+  const pattern = /\[([^[\]]+)\]/g;
+  for (let match = pattern.exec(startPath); match !== null; match = pattern.exec(startPath)) {
+    const rawId = match[1]?.trim();
+    if (!rawId) continue;
+    const cleanId = rawId.split(';', 1)[0]?.trim() ?? '';
+    if (!cleanId) continue;
+    const decoded = safeDecodeEpubPath(cleanId.replace(/\^(.)/g, '$1')).trim();
+    if (decoded && !ids.includes(decoded)) ids.push(decoded);
+  }
+  return ids;
 }
 
 function mergeCfiRange(startCfi: string, endCfi?: string | null): string {
@@ -380,6 +447,11 @@ export class ReaderSession {
     sections: SpineSection[];
     indexes: Map<string, number>;
     hrefs: Map<string, string>;
+    spineHrefs: string[];
+  } | null = null;
+  private tocAnchorsCache: {
+    source: readonly EpubTocItem[] | undefined;
+    bySection: Map<string, string[]>;
   } | null = null;
   private locationGeneration = 0;
   private userNavigationPending = false;
@@ -648,6 +720,7 @@ export class ReaderSession {
     const pageIndex = this.pageIndex(start.displayed.page);
     const sectionProgress = pageIndex / Math.max(1, start.displayed.total);
     const semanticPercentage = (sectionIndex + sectionProgress) / sectionCount;
+    const passedAnchors = this.resolvePassedAnchors(location, matchedHref);
     const reported: ReaderLocation = {
       ...start,
       percentage: semanticPercentage,
@@ -655,6 +728,7 @@ export class ReaderSession {
       pageIndex,
       pageCount: start.displayed.total,
       xpath: this.cfiToXPath(start.cfi, start.index),
+      ...(passedAnchors !== undefined ? { passedAnchors } : {}),
     };
     if (returnTarget) {
       this.onLocation(reported, origin, returnTarget);
@@ -671,6 +745,10 @@ export class ReaderSession {
   async previous(): Promise<void> {
     if (!this.rendition) throw new Error('Reader is not open.');
     await this.navigate(() => this.rendition!.prev());
+  }
+
+  spineHrefs(): string[] {
+    return [...this.getSpine().spineHrefs];
   }
 
   tableOfContents(): TocItem[] {
@@ -968,6 +1046,7 @@ export class ReaderSession {
     this.highlightCfis.clear();
     this.reflowPending = false;
     this.spine = null;
+    this.tocAnchorsCache = null;
     this.stylesheetCache.clear();
     // EPUB.js 0.3 revokes its archive cache's keys, which are file paths.
     const book = this.book as typeof this.book & {
@@ -1479,6 +1558,140 @@ export class ReaderSession {
     });
   }
 
+  private resolvePassedAnchors(location: Location, matchedHref: string): string[] | undefined {
+    const anchorsBySection = this.getTocAnchorsBySection();
+    if (anchorsBySection.size === 0) return undefined;
+    const sectionKey = canonicalSectionHref(matchedHref);
+    const sectionAnchors = sectionKey ? (anchorsBySection.get(sectionKey) ?? []) : [];
+    const fragmentOnlyAnchors = anchorsBySection.get('') ?? [];
+    const candidateIds =
+      fragmentOnlyAnchors.length > 0
+        ? [...new Set([...sectionAnchors, ...fragmentOnlyAnchors])]
+        : sectionAnchors;
+    if (candidateIds.length === 0) return undefined;
+
+    const contentsList = this.getActiveContents();
+    const contents = contentsList.find((item) => Boolean(item.document)) ?? contentsList[0];
+    const startCfi = location.start?.cfi ?? '';
+    const endCfi = location.end?.cfi ?? '';
+    const startRange = this.resolveSingleCfiRange(startCfi, contents);
+    const endRange =
+      endCfi && endCfi !== startCfi ? this.resolveSingleCfiRange(endCfi, contents) : null;
+    const doc =
+      contents?.document ??
+      startRange?.startContainer?.ownerDocument ??
+      endRange?.startContainer?.ownerDocument ??
+      null;
+
+    const resolvedAnchors: Array<{ id: string; element: Element }> = [];
+    if (doc) {
+      for (const id of candidateIds) {
+        const element = findDocumentAnchor(doc, id);
+        if (element) resolvedAnchors.push({ id, element });
+      }
+    }
+
+    const passed: string[] = [];
+    const metrics = contents ? this.getViewportMetrics(contents) : null;
+    let hasStartAnchorOnPage = false;
+    if (startRange && resolvedAnchors.length > 0) {
+      for (const { id, element } of resolvedAnchors) {
+        if (
+          isElementAtOrBeforePoint(element, startRange.startContainer, startRange.startOffset, true)
+        ) {
+          passed.push(id);
+          if (contents && metrics !== null && this.getElementRects(element).length > 0) {
+            if (this.isElementVisibleInViewport(element, contents, metrics)) {
+              hasStartAnchorOnPage = true;
+            }
+          } else if (
+            element === startRange.startContainer ||
+            element.contains(startRange.startContainer) ||
+            (startRange.startContainer.nodeType === Node.ELEMENT_NODE &&
+              startRange.startContainer.childNodes[startRange.startOffset] === element)
+          ) {
+            hasStartAnchorOnPage = true;
+          }
+        }
+      }
+    }
+
+    if (!hasStartAnchorOnPage && endRange && resolvedAnchors.length > 0) {
+      for (const { id, element } of resolvedAnchors) {
+        if (passed.includes(id)) continue;
+        if (
+          !isElementAtOrBeforePoint(
+            element,
+            endRange.endContainer,
+            endRange.endOffset,
+            endRange.collapsed,
+          )
+        ) {
+          continue;
+        }
+        if (
+          contents &&
+          metrics !== null &&
+          this.getElementRects(element).length > 0 &&
+          !this.isElementVisibleInViewport(element, contents, metrics)
+        ) {
+          continue;
+        }
+        passed.push(id);
+      }
+    }
+
+    if (passed.length === 0) {
+      const candidateSet = new Set(candidateIds);
+      const stepIds = [...extractCfiStepIds(startCfi), ...extractCfiStepIds(endCfi)];
+      if (doc && resolvedAnchors.length > 0) {
+        for (const stepId of stepIds) {
+          const stepElement = findDocumentAnchor(doc, stepId);
+          if (!stepElement) continue;
+          for (const { id, element } of resolvedAnchors) {
+            if (!passed.includes(id) && isElementAtOrBeforePoint(element, stepElement, 0, true)) {
+              passed.push(id);
+            }
+          }
+          if (passed.length > 0) break;
+        }
+      }
+      if (passed.length === 0) {
+        for (const stepId of stepIds) {
+          if (candidateSet.has(stepId) && !passed.includes(stepId)) {
+            passed.push(stepId);
+          }
+        }
+      }
+    }
+
+    if (passed.length > 0) return passed;
+    if (resolvedAnchors.length > 0 && (startRange !== null || endRange !== null)) {
+      return [];
+    }
+    return undefined;
+  }
+
+  private getTocAnchorsBySection(): Map<string, string[]> {
+    const source = this.book.navigation?.toc;
+    if (this.tocAnchorsCache?.source === source) return this.tocAnchorsCache.bySection;
+    const bySection = new Map<string, string[]>();
+    if (source && source.length > 0) {
+      const indexed = indexToc(this.tableOfContents());
+      for (const item of indexed.items) {
+        if (!item.fragmentId) continue;
+        const existing = bySection.get(item.sectionHref);
+        if (existing) {
+          if (!existing.includes(item.fragmentId)) existing.push(item.fragmentId);
+        } else {
+          bySection.set(item.sectionHref, [item.fragmentId]);
+        }
+      }
+    }
+    this.tocAnchorsCache = { source, bySection };
+    return bySection;
+  }
+
   private getSpine(): NonNullable<ReaderSession['spine']> {
     if (this.spine) return this.spine;
     const sections: SpineSection[] = [];
@@ -1490,7 +1703,7 @@ export class ReaderSession {
       spineHrefs.push(section.href);
     });
     const hrefs = createSpineHrefLookup(spineHrefs);
-    this.spine = { sections, indexes, hrefs };
+    this.spine = { sections, indexes, hrefs, spineHrefs };
     return this.spine;
   }
 
