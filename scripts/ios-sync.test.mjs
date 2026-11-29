@@ -135,6 +135,124 @@ describe('iOS sync and manifest validation', () => {
     const validation = validateIosManifests(readIosManifestState());
     expect(validation).toEqual({ ok: true, errors: [] });
   });
+
+  it('fails when any resolved plugin package or product is removed from Package.swift', () => {
+    const state = readIosManifestState();
+    expect(state.iosPlugins.length).toBeGreaterThanOrEqual(7);
+
+    for (const plugin of state.iosPlugins) {
+      const withoutPackage = validateIosManifests({
+        ...state,
+        packageSwiftContent: state.packageSwiftContent.replace(
+          new RegExp(`^.*\\.package\\(name:\\s*"${plugin.packageName}".*$\\n?`, 'm'),
+          '',
+        ),
+      });
+      expect(withoutPackage.ok).toBe(false);
+      expect(withoutPackage.errors.join('\n')).toContain(plugin.packageName);
+
+      const withoutProduct = validateIosManifests({
+        ...state,
+        packageSwiftContent: state.packageSwiftContent.replace(
+          new RegExp(`^.*\\.product\\(name:\\s*"${plugin.productName}".*$\\n?`, 'm'),
+          '',
+        ),
+      });
+      expect(withoutProduct.ok).toBe(false);
+      expect(withoutProduct.errors.join('\n')).toContain(plugin.productName);
+    }
+  });
+
+  it('rejects unexpected SPM plugins, commented-out plugins, and mismatched package paths', () => {
+    const state = readIosManifestState();
+    const commentedOut = state.packageSwiftContent.replace(
+      '.package(name: "CapacitorApp"',
+      '// .package(name: "CapacitorApp"',
+    );
+    const commentedResult = validateIosManifests({
+      ...state,
+      packageSwiftContent: commentedOut,
+    });
+    expect(commentedResult.ok).toBe(false);
+    expect(commentedResult.errors.join('\n')).toContain(
+      'missing Swift package "CapacitorApp" for plugin "@capacitor/app"',
+    );
+
+    const wrongPath = state.packageSwiftContent.replace(
+      'path: "../../../node_modules/@capacitor/app"',
+      'path: "../../../node_modules/@capacitor/wrong-path"',
+    );
+    const wrongPathResult = validateIosManifests({
+      ...state,
+      packageSwiftContent: wrongPath,
+    });
+    expect(wrongPathResult.ok).toBe(false);
+    expect(wrongPathResult.errors.join('\n')).toContain('maps Swift package "CapacitorApp"');
+
+    const extraPlugin = state.packageSwiftContent.replace(
+      '.package(name: "CapacitorStatusBar", path: "../../../node_modules/@capacitor/status-bar")',
+      '.package(name: "CapacitorStatusBar", path: "../../../node_modules/@capacitor/status-bar"),\n        .package(name: "CapacitorCamera", path: "../../../node_modules/@capacitor/camera")',
+    );
+    const extraResult = validateIosManifests({
+      ...state,
+      packageSwiftContent: extraPlugin,
+      checkPathsOnDisk: false,
+    });
+    expect(extraResult.ok).toBe(false);
+    expect(extraResult.errors.join('\n')).toContain(
+      'declares unexpected Swift package "CapacitorCamera"',
+    );
+  });
+
+  it('rejects malformed XML and missing bundle/privacy keys in Info.plist and PrivacyInfo.xcprivacy', () => {
+    const state = readIosManifestState();
+
+    const malformedInfo = validateIosManifests({
+      ...state,
+      infoPlistContent: state.infoPlistContent.replace('</dict>', '<unclosed></dict>'),
+    });
+    expect(malformedInfo.ok).toBe(false);
+    expect(malformedInfo.errors.join('\n')).toContain(
+      'ios/App/App/Info.plist contains malformed XML',
+    );
+
+    const malformedPrivacy = validateIosManifests({
+      ...state,
+      privacyManifestContent: state.privacyManifestContent.replace('<false/>', '<false></true>'),
+    });
+    expect(malformedPrivacy.ok).toBe(false);
+    expect(malformedPrivacy.errors.join('\n')).toContain(
+      'ios/App/App/PrivacyInfo.xcprivacy contains malformed XML',
+    );
+
+    const missingBundleIdKey = validateIosManifests({
+      ...state,
+      infoPlistContent: state.infoPlistContent.replace(
+        /<key>CFBundleIdentifier<\/key>\s*<string>\$\(PRODUCT_BUNDLE_IDENTIFIER\)<\/string>/,
+        '',
+      ),
+    });
+    expect(missingBundleIdKey.ok).toBe(false);
+    expect(missingBundleIdKey.errors).toContain(
+      'ios/App/App/Info.plist must set CFBundleIdentifier to $(PRODUCT_BUNDLE_IDENTIFIER).',
+    );
+  });
+
+  it('rejects PRODUCT_BUNDLE_IDENTIFIER drift against capacitor.config.ts appId', () => {
+    const state = readIosManifestState();
+    const driftedReleaseOnly = state.pbxprojContent.replace(
+      'PRODUCT_BUNDLE_IDENTIFIER = app.turnleaf.reader;',
+      'PRODUCT_BUNDLE_IDENTIFIER = com.example.drifted;',
+    );
+    const result = validateIosManifests({
+      ...state,
+      pbxprojContent: driftedReleaseOnly,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.errors).toContain(
+      'ios/App/App.xcodeproj/project.pbxproj PRODUCT_BUNDLE_IDENTIFIER (com.example.drifted, app.turnleaf.reader) does not match capacitor.config.ts appId app.turnleaf.reader.',
+    );
+  });
 });
 
 describe('iOS simulator build helpers', () => {

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- ci: validate Capacitor manifests statically in verify and enforce clean Android sync
 - chore(release): v0.4.0
 
 ## 0.4.0
