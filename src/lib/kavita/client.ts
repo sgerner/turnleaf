@@ -9,6 +9,11 @@ import {
   normalizeSeriesDetail,
 } from './normalization';
 import { recordDiagnostic } from '../diagnostics/log';
+import {
+  isTransportAvailable,
+  markKavitaReachable,
+  markKavitaUnreachable,
+} from '../sync/reachability';
 import { advanceRedirect, createRedirectState, KavitaError, nativeHeader } from './redirects';
 
 export { KavitaError };
@@ -128,13 +133,31 @@ export class KavitaClient {
       throw new Error('Covers on native platforms must use cacheCover.');
     }
     const url = this.coverUrl(seriesId);
-    return this.withBrowserTimeout(signal, async (combined) => {
-      const response = await this.browserFetchWithRedirects(url, {
-        signal: combined,
-        headers: { 'x-api-key': this.apiKey },
-      });
-      this.assertStatus(response.status);
-      return await response.blob();
+    return this.withBrowserTimeout(signal, async (combined, timeoutSignal) => {
+      try {
+        const response = await this.browserFetchWithRedirects(url, {
+          signal: combined,
+          headers: { 'x-api-key': this.apiKey },
+        });
+        this.assertStatus(response.status);
+        const blob = await response.blob();
+        markKavitaReachable();
+        return blob;
+      } catch (error) {
+        if (error instanceof KavitaError) {
+          if (
+            error.kind === 'network' ||
+            (error.kind === 'server' && error.status !== undefined && error.status >= 500)
+          ) {
+            markKavitaUnreachable();
+          }
+          throw error;
+        }
+        if (!signal?.aborted || timeoutSignal.aborted) {
+          markKavitaUnreachable();
+        }
+        throw error;
+      }
     });
   }
 
@@ -196,11 +219,26 @@ export class KavitaClient {
 
         this.assertStatus(response.status, path);
         if (response.status === 204 || response.headers.get('content-length') === '0') {
+          if (path !== '/api/Health') markKavitaReachable();
           return undefined as T;
         }
-        return await this.parseJsonPayload<T>(path, () => response.json() as Promise<T>);
+        const parsed = await this.parseJsonPayload<T>(path, () => response.json() as Promise<T>);
+        if (path !== '/api/Health') markKavitaReachable();
+        return parsed;
       } catch (error) {
-        if (error instanceof KavitaError) throw error;
+        if (error instanceof KavitaError) {
+          if (
+            path !== '/api/Health' &&
+            (error.kind === 'network' ||
+              (error.kind === 'server' && error.status !== undefined && error.status >= 500))
+          ) {
+            markKavitaUnreachable();
+          }
+          throw error;
+        }
+        if (path !== '/api/Health' && (!init.signal?.aborted || timeoutSignal.aborted)) {
+          markKavitaUnreachable();
+        }
         recordDiagnostic({ category: 'request', endpoint: path, detail: 'network-error' });
         const message = timeoutSignal.aborted
           ? 'Kavita did not respond in time.'
@@ -232,7 +270,7 @@ export class KavitaClient {
       while (true) {
         const networkStatus = await Network.getStatus().catch(() => null);
         if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-        if (networkStatus?.connected !== true || navigator.onLine === false) {
+        if (!isTransportAvailable(networkStatus)) {
           throw new KavitaError('Kavita could not be reached while offline.', 'network');
         }
         response = await CapacitorHttp.request({ ...options, url: redirects.currentUrl });
@@ -246,12 +284,29 @@ export class KavitaClient {
       this.assertStatus(response.status, path);
       if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       if (typeof response.data === 'string') {
-        if (!response.data.trim()) return undefined as T;
-        return await this.parseJsonPayload<T>(path, () => JSON.parse(response.data) as T);
+        if (!response.data.trim()) {
+          if (path !== '/api/Health') markKavitaReachable();
+          return undefined as T;
+        }
+        const parsed = await this.parseJsonPayload<T>(path, () => JSON.parse(response.data) as T);
+        if (path !== '/api/Health') markKavitaReachable();
+        return parsed;
       }
+      if (path !== '/api/Health') markKavitaReachable();
       return response.data as T;
     } catch (error) {
-      if (error instanceof KavitaError || error instanceof DOMException) throw error;
+      if (error instanceof DOMException) throw error;
+      if (error instanceof KavitaError) {
+        if (
+          path !== '/api/Health' &&
+          (error.kind === 'network' ||
+            (error.kind === 'server' && error.status !== undefined && error.status >= 500))
+        ) {
+          markKavitaUnreachable();
+        }
+        throw error;
+      }
+      if (path !== '/api/Health') markKavitaUnreachable();
       recordDiagnostic({ category: 'request', endpoint: path, detail: 'network-error' });
       throw new KavitaError(
         'Kavita could not be reached. Check the address and network.',

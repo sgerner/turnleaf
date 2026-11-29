@@ -402,11 +402,12 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     await waitForCondition(() => catalogSignals.length === 1);
     expect(uploadCalls).toBe(2);
 
-    // Network drops mid-refresh (within 2-second window): catalog refresh aborts, in-flight upload does not
+    // Network drops mid-refresh (within 2-second window): catalog refresh aborts after live status check, in-flight upload does not
     networkConnected = false;
     for (const listener of networkListeners) {
       listener({ connected: false, connectionType: 'none' });
     }
+    await waitForCondition(() => catalogSignals[0]?.aborted === true);
 
     expect(catalogSignals[0]?.aborted).toBe(true);
     expect(progressSignals[1]?.aborted).toBe(false);

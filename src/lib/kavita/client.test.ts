@@ -281,6 +281,39 @@ it('follows native same-origin redirects with redirects disabled on each request
   });
 });
 
+it('allows native requests over active unvalidated Wi-Fi when navigator.onLine is true', async () => {
+  capacitorRuntime.native = true;
+  vi.mocked(Network.getStatus).mockResolvedValue({
+    connected: false,
+    connectionType: 'wifi',
+  });
+  vi.mocked(CapacitorHttp.request).mockImplementation(async (options) => {
+    if (options.url.endsWith('/api/Library/libraries')) {
+      return {
+        status: 200,
+        headers: {},
+        data: JSON.stringify([{ id: 1, name: 'Books', type: 2 }]),
+        url: options.url,
+      };
+    }
+    return {
+      status: 200,
+      headers: {},
+      data: JSON.stringify({ version: '0.8.8' }),
+      url: options.url,
+    };
+  });
+
+  const connected = await new KavitaClient('http://192.168.1.20:5000', 'lan-key').testConnection();
+
+  expect(connected).toEqual({
+    version: '0.8.8',
+    bookLibraries: [{ id: 1, name: 'Books', type: 2 }],
+  });
+  expect(CapacitorHttp.request).toHaveBeenCalledTimes(2);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 it('blocks native authenticated requests when the transport is offline', async () => {
   capacitorRuntime.native = true;
   vi.mocked(Network.getStatus)

@@ -9,6 +9,7 @@ import {
   KavitaError,
   nativeHeader,
 } from '../kavita/redirects';
+import { markKavitaReachable, markKavitaUnreachable } from '../sync/reachability';
 import { EpubValidationError, validateEpubArchive } from './epub-validation';
 
 const BOOK_DIRECTORY = 'books';
@@ -248,7 +249,12 @@ export async function downloadEpub(
         const connectionFailed = code === 'OS-PLUG-FLTR-0008';
         const retryable =
           status === undefined ? connectionFailed : RETRYABLE_HTTP_STATUSES.has(status);
-        if (attempt > 0 || !retryable) throw new EpubTransferError(status, connectionFailed);
+        if (attempt > 0 || !retryable) {
+          if (connectionFailed || (status !== undefined && status >= 500)) {
+            markKavitaUnreachable();
+          }
+          throw new EpubTransferError(status, connectionFailed);
+        }
 
         await Filesystem.deleteFile({ path: temporaryPath, directory: Directory.Data }).catch(
           () => {},
@@ -290,6 +296,7 @@ export async function downloadEpub(
       to: finalPath,
       directory: Directory.Data,
     });
+    markKavitaReachable();
     return {
       relativePath: finalPath,
       nativeUri: final.uri,
@@ -345,7 +352,7 @@ export async function cacheCover(
   seriesId: number,
   signal?: AbortSignal,
   cacheNamespace = 'default',
-  allowDownload = true,
+  allowDownload: boolean | (() => boolean | Promise<boolean>) = true,
   serverOrigin?: string,
 ): Promise<string> {
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -361,7 +368,9 @@ export async function cacheCover(
   const valid = await Filesystem.stat({ path, directory: Directory.Data }).catch(() => null);
   if (!valid || valid.type !== 'file' || valid.size === 0) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    if (!allowDownload) throw new Error('Offline');
+    const canDownload = typeof allowDownload === 'function' ? await allowDownload() : allowDownload;
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (!canDownload) throw new Error('Offline');
     await ensureDataDirectory(directory);
     await Filesystem.deleteFile({ path: temporaryPath, directory: Directory.Data }).catch(() => {});
     const temporary = await Filesystem.getUri({ path: temporaryPath, directory: Directory.Data });
@@ -384,6 +393,7 @@ export async function cacheCover(
         to: path,
         directory: Directory.Data,
       });
+      markKavitaReachable();
     } catch (error) {
       await Filesystem.deleteFile({ path: temporaryPath, directory: Directory.Data }).catch(
         () => {},

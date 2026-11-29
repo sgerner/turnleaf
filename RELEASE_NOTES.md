@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: coordinate OS transport availability and Kavita server reachability
 - chore(release): v0.4.0
 
 ## 0.4.0
