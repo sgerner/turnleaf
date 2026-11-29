@@ -1,6 +1,8 @@
+import { existsSync, realpathSync, statSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parsers } from 'prettier/plugins/yaml';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const defaultWorkflowsDir = join(projectRoot, '.github', 'workflows');
@@ -8,9 +10,13 @@ const defaultWorkflowsDir = join(projectRoot, '.github', 'workflows');
 const ACTION_SLUG_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/;
 const LOWERCASE_SHA_PATTERN = /^[0-9a-f]{40}$/;
 const VERSION_COMMENT_PATTERN = /^v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
-const BLOCK_SCALAR_HEADER_PATTERN =
-  /^(\s*(?:-\s+)?)(?!uses\s*:)[^:#\s][^:#]*:\s*[|>](?:[+-]|\d+[+-]?|[+-]\d+)?(?:\s+#.*)?$/;
-const USES_LINE_PATTERN = /^(\s*(?:-\s+)?)uses\s*:(.*)$/;
+const CONTAINER_IMAGE_NAME_PATTERN = /^[A-Za-z0-9]+(?:[._:/-][A-Za-z0-9]+)*$/;
+const SHA256_DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
+const YAML_FILE_PATTERN = /\.(?:yml|yaml)$/;
+const ACTION_MANIFEST_NAMES = new Set(['action.yml', 'action.yaml']);
+const LOCAL_ACTION_MANIFESTS = ['action.yml', 'action.yaml', 'Dockerfile'];
+const SCALAR_NODE_TYPES = new Set(['plain', 'quoteSingle', 'quoteDouble']);
+const BLOCK_SCALAR_NODE_TYPES = new Set(['blockLiteral', 'blockFolded']);
 
 function parseUsesRemainder(rawRemainder) {
   const trimmed = rawRemainder.trim();
@@ -47,14 +53,18 @@ function parseUsesRemainder(rawRemainder) {
   return { refPart: trimmed, commentPart: null };
 }
 
-export function validateUsesReference(rawRemainder) {
-  const { refPart, commentPart, malformedQuote } = parseUsesRemainder(rawRemainder);
-
-  if (malformedQuote) {
-    return { ok: false, reason: 'malformed quoted uses reference' };
+function isEscapingLocalPath(refPart, baseDir = '/__turnleaf_repo_root__') {
+  if (refPart.includes('\\')) {
+    return true;
   }
+  const resolvedBase = resolve(baseDir);
+  const resolvedTarget = resolve(resolvedBase, refPart);
+  const rel = relative(resolvedBase, resolvedTarget);
+  return !rel || rel.startsWith('..') || isAbsolute(rel);
+}
 
-  if (!refPart) {
+function validateParsedUsesValue(refPart, commentPart) {
+  if (!refPart || /[\r\n]/.test(refPart)) {
     return { ok: false, reason: 'empty or multiline uses reference is not allowed' };
   }
 
@@ -66,7 +76,14 @@ export function validateUsesReference(rawRemainder) {
     if (refPart.length <= 2 || refPart.includes('@')) {
       return { ok: false, reason: `invalid local action path "${refPart}"` };
     }
+    if (isEscapingLocalPath(refPart)) {
+      return { ok: false, reason: `local action path "${refPart}" escapes repository root` };
+    }
     return { ok: true, local: true, refPart };
+  }
+
+  if (refPart === '..' || refPart.startsWith('../')) {
+    return { ok: false, reason: `local action path "${refPart}" escapes repository root` };
   }
 
   if (refPart.startsWith('docker://')) {
@@ -118,83 +135,841 @@ export function validateUsesReference(rawRemainder) {
   };
 }
 
-export function auditWorkflowContent(content, filePath = '<workflow>') {
-  const lines = content.split(/\r?\n/);
-  const violations = [];
-  let checkedCount = 0;
-  let blockScalarIndent = null;
+export function validateUsesReference(rawRemainder) {
+  const { refPart, commentPart, malformedQuote } = parseUsesRemainder(rawRemainder);
 
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
-    const lineNumber = index + 1;
-    const trimmed = line.trim();
+  if (malformedQuote) {
+    return { ok: false, reason: 'malformed quoted uses reference' };
+  }
 
-    if (!trimmed) continue;
+  return validateParsedUsesValue(refPart, commentPart);
+}
 
-    const indent = /^\s*/.exec(line)[0].length;
-    if (blockScalarIndent !== null) {
-      if (indent > blockScalarIndent) {
-        continue;
-      }
-      blockScalarIndent = null;
+export function validateContainerImage(rawValue) {
+  if (typeof rawValue !== 'string' || !rawValue.trim() || /[\r\n]/.test(rawValue)) {
+    return { ok: false, reason: 'empty or multiline container image reference is not allowed' };
+  }
+
+  const imageRef = rawValue.trim();
+  if (/\s/.test(imageRef)) {
+    return { ok: false, reason: `unexpected whitespace in container image "${imageRef}"` };
+  }
+
+  const atIndex = imageRef.indexOf('@');
+  if (atIndex <= 0 || imageRef.indexOf('@', atIndex + 1) !== -1) {
+    return {
+      ok: false,
+      reason: `container image "${imageRef}" must pin an immutable @sha256:<64-hex> digest`,
+    };
+  }
+
+  const imageName = imageRef.slice(0, atIndex);
+  const digest = imageRef.slice(atIndex + 1);
+  if (!CONTAINER_IMAGE_NAME_PATTERN.test(imageName) || !SHA256_DIGEST_PATTERN.test(digest)) {
+    return {
+      ok: false,
+      reason: `container image "${imageRef}" must pin an immutable @sha256:<64-hex> digest`,
+    };
+  }
+
+  return {
+    ok: true,
+    image: imageName,
+    digest,
+  };
+}
+
+function validateLocalTargetOnDisk(refPart, cwd, kind) {
+  const resolvedCwd = resolve(cwd);
+  if (isEscapingLocalPath(refPart, resolvedCwd)) {
+    return { ok: false, reason: `local action path "${refPart}" escapes repository root` };
+  }
+
+  const resolvedTarget = resolve(resolvedCwd, refPart);
+  if (!existsSync(resolvedTarget)) {
+    return { ok: false, reason: `local action path "${refPart}" does not exist in repository` };
+  }
+
+  let realCwd;
+  let realTarget;
+  try {
+    realCwd = realpathSync(resolvedCwd);
+    realTarget = realpathSync(resolvedTarget);
+  } catch {
+    return { ok: false, reason: `local action path "${refPart}" does not exist in repository` };
+  }
+
+  const realRel = relative(realCwd, realTarget);
+  if (!realRel || realRel.startsWith('..') || isAbsolute(realRel)) {
+    return { ok: false, reason: `local action path "${refPart}" escapes repository root` };
+  }
+
+  const targetStats = statSync(realTarget);
+  if (kind === 'reusable-workflow') {
+    if (!targetStats.isFile() || !YAML_FILE_PATTERN.test(realTarget)) {
+      return {
+        ok: false,
+        reason: `local reusable workflow "${refPart}" must point to an existing .yml or .yaml file`,
+      };
+    }
+    return { ok: true };
+  }
+
+  if (!targetStats.isDirectory()) {
+    return {
+      ok: false,
+      reason: `local action "${refPart}" must point to an existing action directory`,
+    };
+  }
+
+  const hasActionManifest = LOCAL_ACTION_MANIFESTS.some((manifestName) => {
+    const candidate = join(realTarget, manifestName);
+    try {
+      return statSync(candidate).isFile();
+    } catch {
+      return false;
+    }
+  });
+
+  if (!hasActionManifest) {
+    return {
+      ok: false,
+      reason: `local action "${refPart}" is missing action.yml, action.yaml, or Dockerfile`,
+    };
+  }
+
+  return { ok: true };
+}
+
+function getNodeLine(node, fallback = 1) {
+  return node?.position?.start?.line ?? fallback;
+}
+
+function isMultilineScalar(node) {
+  if (!node) return false;
+  if (BLOCK_SCALAR_NODE_TYPES.has(node.type)) return true;
+  if (!SCALAR_NODE_TYPES.has(node.type)) return false;
+  if (typeof node.value === 'string' && /[\r\n]/.test(node.value)) return true;
+  const startLine = node.position?.start?.line;
+  const endLine = node.position?.end?.line;
+  return startLine !== undefined && endLine !== undefined && startLine !== endLine;
+}
+
+function buildDocumentAliasContext(documentNode, filePath, violations) {
+  const anchors = [];
+  const resolvedAliases = new Map();
+  const invalidAliases = new Set();
+
+  function walk(node) {
+    if (!node || typeof node !== 'object') return;
+
+    if (node.anchor?.value) {
+      const anchorStart = node.anchor.position?.start?.offset ?? node.position?.start?.offset ?? 0;
+      const nodeEnd = node.position?.end?.offset ?? anchorStart;
+      anchors.push({
+        name: node.anchor.value,
+        startOffset: anchorStart,
+        endOffset: nodeEnd,
+        node,
+      });
     }
 
-    if (trimmed.startsWith('#')) continue;
+    if (node.type === 'alias') {
+      const aliasOffset = node.position?.start?.offset ?? 0;
+      let matched = null;
+      for (let index = anchors.length - 1; index >= 0; index -= 1) {
+        const candidate = anchors[index];
+        if (candidate.name === node.value && candidate.endOffset <= aliasOffset) {
+          matched = candidate;
+          break;
+        }
+      }
 
-    const blockScalarMatch = BLOCK_SCALAR_HEADER_PATTERN.exec(line);
-    if (blockScalarMatch) {
-      blockScalarIndent = blockScalarMatch[1].length;
+      if (!matched) {
+        invalidAliases.add(node);
+        violations.push({
+          filePath,
+          line: getNodeLine(node),
+          reason: `unresolved YAML alias "*${node.value}"`,
+        });
+      } else {
+        resolvedAliases.set(node, matched.node);
+      }
+    }
+
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) {
+        walk(child);
+      }
+    }
+  }
+
+  walk(documentNode);
+
+  return { resolvedAliases, invalidAliases };
+}
+
+function unwrapNode(node, aliasCtx) {
+  let current = node;
+  const visited = new Set();
+
+  while (current?.type === 'alias') {
+    if (aliasCtx.invalidAliases.has(current) || visited.has(current)) {
+      return { node: null, invalidAlias: true };
+    }
+    visited.add(current);
+    current = aliasCtx.resolvedAliases.get(current) ?? null;
+  }
+
+  return { node: current ?? null, invalidAlias: false };
+}
+
+function getKeyName(mappingKeyNode, aliasCtx) {
+  const rawKey = mappingKeyNode?.children?.[0] ?? null;
+  if (!rawKey) return null;
+  const { node, invalidAlias } = unwrapNode(rawKey, aliasCtx);
+  if (invalidAlias || !node) return null;
+  if (SCALAR_NODE_TYPES.has(node.type) && typeof node.value === 'string') {
+    return node.value;
+  }
+  return null;
+}
+
+function isMappingNode(node) {
+  return node?.type === 'mapping' || node?.type === 'flowMapping';
+}
+
+function isSequenceNode(node) {
+  return node?.type === 'sequence' || node?.type === 'flowSequence';
+}
+
+function collectMappingEntries(mapNode, aliasCtx, originLine = null, visitedMaps = new Set()) {
+  if (!isMappingNode(mapNode) || visitedMaps.has(mapNode)) {
+    return [];
+  }
+  visitedMaps.add(mapNode);
+
+  const ownEntries = [];
+  const ownKeyNames = new Set();
+  const mergeSources = [];
+
+  for (const itemNode of mapNode.children ?? []) {
+    const keyWrapper = itemNode.children?.[0] ?? null;
+    const valueWrapper = itemNode.children?.[1] ?? null;
+    const rawKey = keyWrapper?.children?.[0] ?? null;
+
+    if (rawKey?.type === 'plain' && rawKey.value === '<<') {
+      const rawMergeVal = valueWrapper?.children?.[0] ?? null;
+      const mergeLine = originLine ?? getNodeLine(keyWrapper, getNodeLine(itemNode));
+      const unwrappedMerge = unwrapNode(rawMergeVal, aliasCtx);
+      if (!unwrappedMerge.invalidAlias && unwrappedMerge.node) {
+        if (isMappingNode(unwrappedMerge.node)) {
+          mergeSources.push({ map: unwrappedMerge.node, line: mergeLine });
+        } else if (isSequenceNode(unwrappedMerge.node)) {
+          for (const seqItem of unwrappedMerge.node.children ?? []) {
+            const rawItem = seqItem.children?.[0] ?? null;
+            const unwrappedItem = unwrapNode(rawItem, aliasCtx);
+            if (!unwrappedItem.invalidAlias && isMappingNode(unwrappedItem.node)) {
+              mergeSources.push({ map: unwrappedItem.node, line: mergeLine });
+            }
+          }
+        }
+      }
       continue;
     }
 
-    const usesMatch = USES_LINE_PATTERN.exec(line);
-    if (!usesMatch) continue;
+    const keyName = getKeyName(keyWrapper, aliasCtx);
+    if (keyName === null) continue;
 
+    ownKeyNames.add(keyName);
+    ownEntries.push({
+      keyName,
+      keyWrapper,
+      valueWrapper,
+      itemNode,
+      mapNode,
+      originLine,
+    });
+  }
+
+  const mergedEntries = [];
+  const mergedKeyNames = new Set(ownKeyNames);
+  for (const source of mergeSources) {
+    const nested = collectMappingEntries(source.map, aliasCtx, source.line, new Set(visitedMaps));
+    for (const entry of nested) {
+      if (!mergedKeyNames.has(entry.keyName)) {
+        mergedKeyNames.add(entry.keyName);
+        mergedEntries.push(entry);
+      }
+    }
+  }
+
+  return [...ownEntries, ...mergedEntries];
+}
+
+function extractTrailingComment(
+  entry,
+  aliasCtx,
+  { seqItemNode = null, stepAliasNode = null } = {},
+) {
+  const rawValueNode = entry.valueWrapper?.children?.[0] ?? null;
+  const candidates = [
+    rawValueNode?.trailingComment?.value,
+    entry.valueWrapper?.trailingComment?.value,
+    entry.itemNode?.trailingComment?.value,
+  ];
+
+  if (entry.mapNode?.type === 'flowMapping') {
+    candidates.push(entry.mapNode.trailingComment?.value);
+  }
+
+  if (seqItemNode && (entry.mapNode?.type === 'flowMapping' || rawValueNode?.type === 'alias')) {
+    candidates.push(seqItemNode.trailingComment?.value);
+  }
+
+  if (stepAliasNode) {
+    candidates.push(stepAliasNode.trailingComment?.value);
+  }
+
+  if (rawValueNode?.type === 'alias') {
+    let cur = rawValueNode;
+    const seen = new Set();
+    while (cur?.type === 'alias' && !seen.has(cur) && !aliasCtx.invalidAliases.has(cur)) {
+      seen.add(cur);
+      cur = aliasCtx.resolvedAliases.get(cur) ?? null;
+      if (cur?.trailingComment?.value !== undefined && cur?.trailingComment?.value !== null) {
+        candidates.push(cur.trailingComment.value);
+      }
+    }
+  }
+
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string') {
+      return candidate.trim();
+    }
+  }
+
+  return null;
+}
+
+function getActionRepoKey(actionSlug) {
+  return actionSlug.split('/').slice(0, 2).join('/').toLowerCase();
+}
+
+export function auditWorkflowContent(content, filePath = '<workflow>', options = {}) {
+  const { cwd = null, pinRegistry = new Map() } = options;
+  const violations = [];
+  let checkedCount = 0;
+
+  let ast;
+  try {
+    ast = parsers.yaml.parse(content);
+  } catch (error) {
+    const line = error?.loc?.start?.line ?? error?.position?.start?.line ?? 1;
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      checkedCount: 0,
+      violations: [
+        {
+          filePath,
+          line,
+          reason: `YAML syntax error: ${message}`,
+        },
+      ],
+    };
+  }
+
+  function auditUsesEntry(entry, aliasCtx, kind, commentOptions = {}) {
     checkedCount += 1;
-    const validation = validateUsesReference(usesMatch[2]);
+    const line =
+      entry.originLine ??
+      getNodeLine(entry.keyWrapper, getNodeLine(entry.valueWrapper, getNodeLine(entry.itemNode)));
+    const rawValueNode = entry.valueWrapper?.children?.[0] ?? null;
+
+    if (!rawValueNode || isMultilineScalar(rawValueNode)) {
+      violations.push({
+        filePath,
+        line,
+        reason: 'empty or multiline uses reference is not allowed',
+      });
+      return;
+    }
+
+    const { node: resolvedValueNode, invalidAlias } = unwrapNode(rawValueNode, aliasCtx);
+    if (invalidAlias) {
+      return;
+    }
+
+    if (!resolvedValueNode || isMultilineScalar(resolvedValueNode)) {
+      violations.push({
+        filePath,
+        line,
+        reason: 'empty or multiline uses reference is not allowed',
+      });
+      return;
+    }
+
+    if (
+      !SCALAR_NODE_TYPES.has(resolvedValueNode.type) ||
+      typeof resolvedValueNode.value !== 'string'
+    ) {
+      violations.push({
+        filePath,
+        line,
+        reason: 'uses reference must be a single-line string scalar',
+      });
+      return;
+    }
+
+    const refPart = resolvedValueNode.value.trim();
+    const commentPart = extractTrailingComment(entry, aliasCtx, commentOptions);
+    const validation = validateParsedUsesValue(refPart, commentPart);
+
     if (!validation.ok) {
       violations.push({
         filePath,
-        line: lineNumber,
+        line,
         reason: validation.reason,
       });
+      return;
+    }
+
+    if (validation.local) {
+      if (cwd) {
+        const diskCheck = validateLocalTargetOnDisk(validation.refPart, cwd, kind);
+        if (!diskCheck.ok) {
+          violations.push({
+            filePath,
+            line,
+            reason: diskCheck.reason,
+          });
+        }
+      }
+      return;
+    }
+
+    const repoKey = getActionRepoKey(validation.action);
+    const existingPin = pinRegistry.get(repoKey);
+    if (!existingPin) {
+      pinRegistry.set(repoKey, {
+        filePath,
+        line,
+        action: validation.action,
+        sha: validation.sha,
+        version: validation.version,
+      });
+      return;
+    }
+
+    if (existingPin.sha !== validation.sha || existingPin.version !== validation.version) {
+      violations.push({
+        filePath,
+        line,
+        reason: `external action "${validation.action}@${validation.sha} # ${validation.version}" mismatches "${existingPin.action}@${existingPin.sha} # ${existingPin.version}" at ${existingPin.filePath}:${existingPin.line}`,
+      });
+    }
+  }
+
+  function auditContainerScalarNode(rawNode, resolvedNode, line) {
+    if (
+      !rawNode ||
+      isMultilineScalar(rawNode) ||
+      !resolvedNode ||
+      isMultilineScalar(resolvedNode)
+    ) {
+      violations.push({
+        filePath,
+        line,
+        reason: 'empty or multiline container image reference is not allowed',
+      });
+      return;
+    }
+
+    if (!SCALAR_NODE_TYPES.has(resolvedNode.type) || typeof resolvedNode.value !== 'string') {
+      violations.push({
+        filePath,
+        line,
+        reason: 'container image reference must be a single-line string scalar',
+      });
+      return;
+    }
+
+    const validation = validateContainerImage(resolvedNode.value);
+    if (!validation.ok) {
+      violations.push({
+        filePath,
+        line,
+        reason: validation.reason,
+      });
+    }
+  }
+
+  function auditJobContainerEntry(containerEntry, aliasCtx) {
+    const line =
+      containerEntry.originLine ??
+      getNodeLine(containerEntry.keyWrapper, getNodeLine(containerEntry.itemNode));
+    const rawNode = containerEntry.valueWrapper?.children?.[0] ?? null;
+
+    if (!rawNode || isMultilineScalar(rawNode)) {
+      checkedCount += 1;
+      violations.push({
+        filePath,
+        line,
+        reason: 'empty or multiline container image reference is not allowed',
+      });
+      return;
+    }
+
+    const { node: resolvedNode, invalidAlias } = unwrapNode(rawNode, aliasCtx);
+    if (invalidAlias) {
+      checkedCount += 1;
+      return;
+    }
+
+    if (isMappingNode(resolvedNode)) {
+      const containerEntries = collectMappingEntries(
+        resolvedNode,
+        aliasCtx,
+        rawNode.type === 'alias' ? line : null,
+      );
+      const imageEntries = containerEntries.filter((entry) => entry.keyName === 'image');
+      if (imageEntries.length === 0) {
+        checkedCount += 1;
+        violations.push({
+          filePath,
+          line,
+          reason: 'job container mapping must specify an image pinned to @sha256:<64-hex>',
+        });
+        return;
+      }
+
+      for (const imageEntry of imageEntries) {
+        checkedCount += 1;
+        const imageLine =
+          imageEntry.originLine ??
+          getNodeLine(imageEntry.keyWrapper, getNodeLine(imageEntry.itemNode, line));
+        const rawImageNode = imageEntry.valueWrapper?.children?.[0] ?? null;
+        if (!rawImageNode || isMultilineScalar(rawImageNode)) {
+          violations.push({
+            filePath,
+            line: imageLine,
+            reason: 'empty or multiline container image reference is not allowed',
+          });
+          continue;
+        }
+        const unwrappedImage = unwrapNode(rawImageNode, aliasCtx);
+        if (unwrappedImage.invalidAlias) continue;
+        auditContainerScalarNode(rawImageNode, unwrappedImage.node, imageLine);
+      }
+      return;
+    }
+
+    checkedCount += 1;
+    auditContainerScalarNode(rawNode, resolvedNode, line);
+  }
+
+  function auditJobServicesEntry(servicesEntry, aliasCtx) {
+    const servicesLine =
+      servicesEntry.originLine ??
+      getNodeLine(servicesEntry.keyWrapper, getNodeLine(servicesEntry.itemNode));
+    const rawServicesNode = servicesEntry.valueWrapper?.children?.[0] ?? null;
+    if (!rawServicesNode) return;
+
+    const { node: resolvedServicesNode, invalidAlias } = unwrapNode(rawServicesNode, aliasCtx);
+    if (invalidAlias || !isMappingNode(resolvedServicesNode)) return;
+
+    const serviceItems = collectMappingEntries(
+      resolvedServicesNode,
+      aliasCtx,
+      rawServicesNode.type === 'alias' ? servicesLine : null,
+    );
+
+    for (const serviceEntry of serviceItems) {
+      const serviceLine =
+        serviceEntry.originLine ??
+        getNodeLine(serviceEntry.keyWrapper, getNodeLine(serviceEntry.itemNode, servicesLine));
+      const rawServiceVal = serviceEntry.valueWrapper?.children?.[0] ?? null;
+
+      if (!rawServiceVal || isMultilineScalar(rawServiceVal)) {
+        checkedCount += 1;
+        violations.push({
+          filePath,
+          line: serviceLine,
+          reason: `service "${serviceEntry.keyName}" must specify an image pinned to @sha256:<64-hex>`,
+        });
+        continue;
+      }
+
+      const unwrappedService = unwrapNode(rawServiceVal, aliasCtx);
+      if (unwrappedService.invalidAlias) {
+        checkedCount += 1;
+        continue;
+      }
+
+      if (isMappingNode(unwrappedService.node)) {
+        const fieldEntries = collectMappingEntries(
+          unwrappedService.node,
+          aliasCtx,
+          rawServiceVal.type === 'alias' ? serviceLine : null,
+        );
+        const imageEntries = fieldEntries.filter((entry) => entry.keyName === 'image');
+        if (imageEntries.length === 0) {
+          checkedCount += 1;
+          violations.push({
+            filePath,
+            line: serviceLine,
+            reason: `service "${serviceEntry.keyName}" must specify an image pinned to @sha256:<64-hex>`,
+          });
+          continue;
+        }
+
+        for (const imageEntry of imageEntries) {
+          checkedCount += 1;
+          const imageLine =
+            imageEntry.originLine ??
+            getNodeLine(imageEntry.keyWrapper, getNodeLine(imageEntry.itemNode, serviceLine));
+          const rawImageNode = imageEntry.valueWrapper?.children?.[0] ?? null;
+          if (!rawImageNode || isMultilineScalar(rawImageNode)) {
+            violations.push({
+              filePath,
+              line: imageLine,
+              reason: 'empty or multiline container image reference is not allowed',
+            });
+            continue;
+          }
+          const unwrappedImage = unwrapNode(rawImageNode, aliasCtx);
+          if (unwrappedImage.invalidAlias) continue;
+          auditContainerScalarNode(rawImageNode, unwrappedImage.node, imageLine);
+        }
+        continue;
+      }
+
+      checkedCount += 1;
+      auditContainerScalarNode(rawServiceVal, unwrappedService.node, serviceLine);
+    }
+  }
+
+  function auditStepsSequence(stepsEntry, aliasCtx) {
+    const rawStepsNode = stepsEntry.valueWrapper?.children?.[0] ?? null;
+    if (!rawStepsNode) return;
+
+    const { node: resolvedStepsNode, invalidAlias } = unwrapNode(rawStepsNode, aliasCtx);
+    if (invalidAlias || !isSequenceNode(resolvedStepsNode)) return;
+
+    const stepsOriginLine =
+      rawStepsNode.type === 'alias'
+        ? (stepsEntry.originLine ?? getNodeLine(rawStepsNode))
+        : stepsEntry.originLine;
+
+    for (const seqItemNode of resolvedStepsNode.children ?? []) {
+      const rawStepNode = seqItemNode.children?.[0] ?? null;
+      if (!rawStepNode) continue;
+
+      const stepAliasNode = rawStepNode.type === 'alias' ? rawStepNode : null;
+      const stepOriginLine = stepAliasNode ? getNodeLine(stepAliasNode) : stepsOriginLine;
+      const { node: resolvedStepNode, invalidAlias: invalidStepAlias } = unwrapNode(
+        rawStepNode,
+        aliasCtx,
+      );
+      if (invalidStepAlias || !isMappingNode(resolvedStepNode)) continue;
+
+      const stepEntries = collectMappingEntries(resolvedStepNode, aliasCtx, stepOriginLine);
+      for (const entry of stepEntries) {
+        if (entry.keyName === 'uses') {
+          auditUsesEntry(entry, aliasCtx, 'action', { seqItemNode, stepAliasNode });
+        }
+      }
+    }
+  }
+
+  for (const documentNode of ast?.children ?? []) {
+    const aliasCtx = buildDocumentAliasContext(documentNode, filePath, violations);
+    const bodyNode = documentNode.children?.find((child) => child.type === 'documentBody');
+    const rawRootContent = bodyNode?.children?.[0] ?? null;
+    if (!rawRootContent) continue;
+
+    const { node: rootMap, invalidAlias } = unwrapNode(rawRootContent, aliasCtx);
+    if (invalidAlias || !isMappingNode(rootMap)) continue;
+
+    const topEntries = collectMappingEntries(
+      rootMap,
+      aliasCtx,
+      rawRootContent.type === 'alias' ? getNodeLine(rawRootContent) : null,
+    );
+
+    for (const topEntry of topEntries) {
+      if (topEntry.keyName === 'jobs') {
+        const rawJobsNode = topEntry.valueWrapper?.children?.[0] ?? null;
+        if (!rawJobsNode) continue;
+        const unwrappedJobs = unwrapNode(rawJobsNode, aliasCtx);
+        if (unwrappedJobs.invalidAlias || !isMappingNode(unwrappedJobs.node)) continue;
+
+        const jobsOriginLine =
+          rawJobsNode.type === 'alias' ? getNodeLine(rawJobsNode) : topEntry.originLine;
+        const jobEntries = collectMappingEntries(unwrappedJobs.node, aliasCtx, jobsOriginLine);
+
+        for (const jobEntry of jobEntries) {
+          const rawJobNode = jobEntry.valueWrapper?.children?.[0] ?? null;
+          if (!rawJobNode) continue;
+          const unwrappedJob = unwrapNode(rawJobNode, aliasCtx);
+          if (unwrappedJob.invalidAlias || !isMappingNode(unwrappedJob.node)) continue;
+
+          const jobOriginLine =
+            rawJobNode.type === 'alias' ? getNodeLine(rawJobNode) : jobEntry.originLine;
+          const jobFields = collectMappingEntries(unwrappedJob.node, aliasCtx, jobOriginLine);
+
+          for (const jobField of jobFields) {
+            if (jobField.keyName === 'uses') {
+              auditUsesEntry(jobField, aliasCtx, 'reusable-workflow');
+            } else if (jobField.keyName === 'container') {
+              auditJobContainerEntry(jobField, aliasCtx);
+            } else if (jobField.keyName === 'services') {
+              auditJobServicesEntry(jobField, aliasCtx);
+            } else if (jobField.keyName === 'steps') {
+              auditStepsSequence(jobField, aliasCtx);
+            }
+          }
+        }
+      } else if (topEntry.keyName === 'runs') {
+        const rawRunsNode = topEntry.valueWrapper?.children?.[0] ?? null;
+        if (!rawRunsNode) continue;
+        const unwrappedRuns = unwrapNode(rawRunsNode, aliasCtx);
+        if (unwrappedRuns.invalidAlias || !isMappingNode(unwrappedRuns.node)) continue;
+
+        const runsOriginLine =
+          rawRunsNode.type === 'alias' ? getNodeLine(rawRunsNode) : topEntry.originLine;
+        const runsFields = collectMappingEntries(unwrappedRuns.node, aliasCtx, runsOriginLine);
+
+        for (const runsField of runsFields) {
+          if (runsField.keyName === 'steps') {
+            auditStepsSequence(runsField, aliasCtx);
+          }
+        }
+      }
     }
   }
 
   return { checkedCount, violations };
 }
 
-export async function checkWorkflowPins({
-  workflowsDir = defaultWorkflowsDir,
-  cwd = projectRoot,
-} = {}) {
-  const targetStats = await stat(workflowsDir);
-  let workflowPaths;
+export function deriveRepoRoot(targetPath, isFile = false) {
+  const resolvedTarget = resolve(targetPath);
+  const startDir = isFile ? dirname(resolvedTarget) : resolvedTarget;
+  const parts = startDir.split(sep);
+  const dotGithubIndex = parts.lastIndexOf('.github');
+  if (dotGithubIndex > 0) {
+    return parts.slice(0, dotGithubIndex).join(sep) || sep;
+  }
+  return startDir;
+}
 
-  if (targetStats.isFile()) {
-    workflowPaths = [workflowsDir];
+async function collectActionManifestsRecursively(dirPath) {
+  if (!existsSync(dirPath)) return [];
+  const dirStats = await stat(dirPath);
+  if (!dirStats.isDirectory()) return [];
+
+  const collected = [];
+  const entries = await readdir(dirPath, { withFileTypes: true });
+  for (const entry of entries) {
+    const fullPath = join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      collected.push(...(await collectActionManifestsRecursively(fullPath)));
+    } else if (entry.isFile() && ACTION_MANIFEST_NAMES.has(entry.name)) {
+      collected.push(fullPath);
+    }
+  }
+  return collected;
+}
+
+async function collectYamlFilesInDir(dirPath) {
+  const entries = await readdir(dirPath, { withFileTypes: true });
+  return entries
+    .filter((entry) => entry.isFile() && YAML_FILE_PATTERN.test(entry.name))
+    .map((entry) => join(dirPath, entry.name));
+}
+
+export async function checkWorkflowPins({ workflowsDir, cwd } = {}) {
+  let resolvedWorkflowsDir;
+  let resolvedCwd;
+  const workflowsDirExplicit = workflowsDir !== undefined;
+
+  if (!workflowsDirExplicit && cwd === undefined) {
+    resolvedWorkflowsDir = defaultWorkflowsDir;
+    resolvedCwd = projectRoot;
+  } else if (!workflowsDirExplicit) {
+    resolvedCwd = resolve(cwd);
+    resolvedWorkflowsDir = join(resolvedCwd, '.github', 'workflows');
+  } else if (cwd === undefined) {
+    resolvedWorkflowsDir = resolve(workflowsDir);
+    const targetStats = await stat(resolvedWorkflowsDir);
+    resolvedCwd = deriveRepoRoot(resolvedWorkflowsDir, targetStats.isFile());
   } else {
-    const entries = await readdir(workflowsDir, { withFileTypes: true });
-    workflowPaths = entries
-      .filter((entry) => entry.isFile() && /\.(?:yml|yaml)$/.test(entry.name))
-      .map((entry) => entry.name)
-      .sort()
-      .map((fileName) => join(workflowsDir, fileName));
+    resolvedWorkflowsDir = resolve(workflowsDir);
+    resolvedCwd = resolve(cwd);
+  }
+
+  let workflowPaths;
+  const workflowsDirExists = existsSync(resolvedWorkflowsDir);
+
+  if (!workflowsDirExists && workflowsDirExplicit) {
+    await stat(resolvedWorkflowsDir);
+  }
+
+  if (workflowsDirExists && (await stat(resolvedWorkflowsDir)).isFile()) {
+    workflowPaths = [resolvedWorkflowsDir];
+  } else {
+    const discovered = new Set();
+    const repoWorkflowsDir = join(resolvedCwd, '.github', 'workflows');
+    const repoActionsDir = join(resolvedCwd, '.github', 'actions');
+
+    if (
+      resolvedWorkflowsDir === resolvedCwd &&
+      (existsSync(repoWorkflowsDir) || existsSync(repoActionsDir))
+    ) {
+      if (existsSync(repoWorkflowsDir) && (await stat(repoWorkflowsDir)).isDirectory()) {
+        for (const filePath of await collectYamlFilesInDir(repoWorkflowsDir)) {
+          discovered.add(resolve(filePath));
+        }
+      }
+    } else if (workflowsDirExists) {
+      for (const filePath of await collectYamlFilesInDir(resolvedWorkflowsDir)) {
+        discovered.add(resolve(filePath));
+      }
+    }
+
+    for (const actionManifest of await collectActionManifestsRecursively(repoActionsDir)) {
+      discovered.add(resolve(actionManifest));
+    }
+
+    for (const rootManifestName of ACTION_MANIFEST_NAMES) {
+      const rootManifestPath = join(resolvedCwd, rootManifestName);
+      if (existsSync(rootManifestPath) && (await stat(rootManifestPath)).isFile()) {
+        discovered.add(resolve(rootManifestPath));
+      }
+    }
+
+    workflowPaths = [...discovered].sort((left, right) =>
+      relative(resolvedCwd, left).localeCompare(relative(resolvedCwd, right)),
+    );
   }
 
   if (workflowPaths.length === 0) {
-    throw new Error(`No workflow files (*.yml, *.yaml) found in ${workflowsDir}`);
+    throw new Error(`No workflow files (*.yml, *.yaml) found in ${resolvedWorkflowsDir}`);
   }
 
   let totalChecked = 0;
   const violations = [];
+  const pinRegistry = new Map();
 
   for (const absolutePath of workflowPaths) {
-    const relativePath = relative(cwd, absolutePath);
+    const relativePath = relative(resolvedCwd, absolutePath);
     const displayPath =
       relativePath && !relativePath.startsWith('..') ? relativePath : basename(absolutePath);
     const content = await readFile(absolutePath, 'utf8');
-    const result = auditWorkflowContent(content, displayPath);
+    const result = auditWorkflowContent(content, displayPath, {
+      cwd: resolvedCwd,
+      pinRegistry,
+    });
     totalChecked += result.checkedCount;
     violations.push(...result.violations);
   }
@@ -219,7 +994,8 @@ export function formatPinViolations(violations) {
 export async function runCli(argv = process.argv.slice(2)) {
   const rawTarget = argv[0] === '--workflows-dir' ? argv[1] : argv[0];
   const targetPath = rawTarget ? resolve(rawTarget) : defaultWorkflowsDir;
-  const cwd = rawTarget ? dirname(targetPath) : projectRoot;
+  const targetStats = await stat(targetPath);
+  const cwd = rawTarget ? deriveRepoRoot(targetPath, targetStats.isFile()) : projectRoot;
   const result = await checkWorkflowPins({ workflowsDir: targetPath, cwd });
 
   if (!result.ok) {

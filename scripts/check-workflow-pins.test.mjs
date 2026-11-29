@@ -1,13 +1,17 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parsers } from 'prettier/plugins/yaml';
 import { describe, expect, it } from 'vitest';
 import {
   auditWorkflowContent,
   checkWorkflowPins,
+  deriveRepoRoot,
   formatPinViolations,
+  runCli,
+  validateContainerImage,
   validateUsesReference,
 } from './check-workflow-pins.mjs';
 
@@ -137,5 +141,346 @@ describe('workflow SHA pin verification', () => {
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }
+  });
+
+  it('parses flow mappings, flow sequences, quoted keys, anchors, merge keys, and reusable job uses', () => {
+    const validVariants = [
+      'x-pins:',
+      '  checkout: &checkout_pin actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
+      '  base-step: &base_step',
+      '    "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1" # v7.1.0',
+      'jobs:',
+      '  reusable:',
+      "    'uses': org/shared/.github/workflows/ci.yml@1111111111111111111111111111111111111111 # v1.2.0",
+      '  build:',
+      '    runs-on: ubuntu-latest',
+      '    steps: [',
+      '      { uses: *checkout_pin },',
+      '      { "uses": "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" }, # v6.1.0',
+      '      {',
+      '        "\\u0075ses": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2',
+      '      },',
+      '      *base_step,',
+      '      { <<: *base_step, name: "Merged setup-node" }',
+      '    ]',
+    ].join('\n');
+
+    const validResult = auditWorkflowContent(validVariants, '.github/workflows/variants.yml');
+    expect(validResult.checkedCount).toBe(6);
+    expect(validResult.violations).toEqual([]);
+
+    const unpinnedVariants = [
+      'x-bad: &bad_step',
+      '  uses: actions/checkout@v7',
+      'jobs:',
+      '  call: { "uses": "org/shared/.github/workflows/ci.yml@main" }',
+      '  build:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - { uses: "actions/setup-node@v7" }',
+      '      - *bad_step',
+    ].join('\n');
+
+    const invalidResult = auditWorkflowContent(unpinnedVariants, '.github/workflows/bad-flow.yml');
+    expect(invalidResult.checkedCount).toBe(3);
+    expect(invalidResult.violations.map((item) => item.line)).toEqual([4, 8, 9]);
+  });
+
+  it('reports YAML syntax errors and unresolved or circular aliases with file and line numbers', () => {
+    const malformedYaml = 'jobs:\n  build:\n    steps: [\n';
+    const syntaxResult = auditWorkflowContent(malformedYaml, '.github/workflows/broken.yml');
+    expect(syntaxResult.checkedCount).toBe(0);
+    expect(syntaxResult.violations).toHaveLength(1);
+    expect(syntaxResult.violations[0].filePath).toBe('.github/workflows/broken.yml');
+    expect(syntaxResult.violations[0].line).toBe(4);
+    expect(syntaxResult.violations[0].reason).toContain('YAML syntax error');
+
+    const unresolvedAliases = [
+      'jobs:',
+      '  build:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: *missing_pin',
+      '      - &self_cycle',
+      '        <<: *self_cycle',
+      '        run: echo "cycle"',
+    ].join('\n');
+
+    const aliasResult = auditWorkflowContent(unresolvedAliases, '.github/workflows/aliases.yml');
+    expect(aliasResult.checkedCount).toBe(1);
+    expect(aliasResult.violations).toEqual([
+      {
+        filePath: '.github/workflows/aliases.yml',
+        line: 5,
+        reason: 'unresolved YAML alias "*missing_pin"',
+      },
+      {
+        filePath: '.github/workflows/aliases.yml',
+        line: 7,
+        reason: 'unresolved YAML alias "*self_cycle"',
+      },
+    ]);
+  });
+
+  it('requires @sha256:<64-hex> digests on job containers and service images', () => {
+    const digestA = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    const digestB = 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789';
+
+    expect(validateContainerImage(`node:22-alpine@sha256:${digestA}`)).toEqual({
+      ok: true,
+      image: 'node:22-alpine',
+      digest: `sha256:${digestA}`,
+    });
+    expect(validateContainerImage('node:22-alpine').ok).toBe(false);
+    expect(validateContainerImage(`node:22-alpine@sha256:${digestA.toUpperCase()}`).ok).toBe(false);
+
+    const pinnedContainers = [
+      'jobs:',
+      '  shorthand:',
+      `    container: node:22-alpine@sha256:${digestA}`,
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - run: node -v',
+      '  mapped:',
+      '    runs-on: ubuntu-latest',
+      '    container:',
+      `      image: ghcr.io/org/runner:1.0@sha256:${digestA}`,
+      '      options: --cpus 1',
+      '    services:',
+      '      redis:',
+      `        image: redis:7@sha256:${digestB}`,
+      '        ports: [6379:6379]',
+      '    steps:',
+      '      - run: echo ok',
+    ].join('\n');
+
+    const okResult = auditWorkflowContent(pinnedContainers, '.github/workflows/containers.yml');
+    expect(okResult.checkedCount).toBe(3);
+    expect(okResult.violations).toEqual([]);
+
+    const mutableContainers = [
+      'jobs:',
+      '  bad-job:',
+      '    runs-on: ubuntu-latest',
+      '    container: node:22-alpine',
+      '    services:',
+      '      redis:',
+      '        image: redis:latest',
+      '      postgres:',
+      '        ports: [5432]',
+      '      multiline:',
+      '        image: >-',
+      `          redis@sha256:${digestB}`,
+      '    steps:',
+      '      - run: npm test',
+    ].join('\n');
+
+    const badResult = auditWorkflowContent(
+      mutableContainers,
+      '.github/workflows/bad-containers.yml',
+    );
+    expect(badResult.checkedCount).toBe(4);
+    expect(badResult.violations.map((item) => item.line)).toEqual([4, 7, 8, 11]);
+  });
+
+  it('rejects split CodeQL sub-action SHAs and mismatched version comments across steps and workflows', async () => {
+    const splitCodeql = [
+      'name: CodeQL',
+      'jobs:',
+      '  analyze:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.4',
+      '      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5',
+    ].join('\n');
+
+    const splitResult = auditWorkflowContent(splitCodeql, '.github/workflows/codeql.yml');
+    expect(splitResult.checkedCount).toBe(2);
+    expect(splitResult.violations).toHaveLength(1);
+    expect(splitResult.violations[0].line).toBe(7);
+    expect(splitResult.violations[0].reason).toContain('mismatches');
+
+    const mismatchedComment = [
+      'jobs:',
+      '  analyze:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.4',
+      '      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5',
+    ].join('\n');
+
+    const commentMismatchResult = auditWorkflowContent(
+      mismatchedComment,
+      '.github/workflows/codeql.yml',
+    );
+    expect(commentMismatchResult.violations).toHaveLength(1);
+    expect(commentMismatchResult.violations[0].line).toBe(6);
+
+    const tempRepo = await mkdtemp(join(tmpdir(), 'turnleaf-cross-workflow-'));
+    try {
+      const workflowsDir = join(tempRepo, '.github', 'workflows');
+      await mkdir(workflowsDir, { recursive: true });
+      await writeFile(
+        join(workflowsDir, 'a.yml'),
+        'jobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n',
+      );
+      await writeFile(
+        join(workflowsDir, 'b.yml'),
+        'jobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@1111111111111111111111111111111111111111 # v7.0.0\n',
+      );
+
+      const crossResult = await checkWorkflowPins({ workflowsDir, cwd: tempRepo });
+      expect(crossResult.ok).toBe(false);
+      expect(crossResult.violations).toHaveLength(1);
+      expect(crossResult.violations[0].filePath).toBe(join('.github', 'workflows', 'b.yml'));
+      expect(crossResult.violations[0].line).toBe(5);
+    } finally {
+      await rm(tempRepo, { recursive: true, force: true });
+    }
+  });
+
+  it('scans composite action manifests, validates local ./ targets on disk, and derives repo root from .github/workflows', async () => {
+    const tempRepo = await mkdtemp(join(tmpdir(), 'turnleaf-composite-pins-'));
+    try {
+      const workflowsDir = join(tempRepo, '.github', 'workflows');
+      const setupActionDir = join(tempRepo, '.github', 'actions', 'setup-env');
+      const emptyDir = join(tempRepo, 'tools', 'empty');
+      await mkdir(workflowsDir, { recursive: true });
+      await mkdir(setupActionDir, { recursive: true });
+      await mkdir(emptyDir, { recursive: true });
+
+      expect(deriveRepoRoot(workflowsDir)).toBe(tempRepo);
+      expect(deriveRepoRoot(join(workflowsDir, 'ci.yml'), true)).toBe(tempRepo);
+
+      await writeFile(
+        join(workflowsDir, 'reusable.yaml'),
+        [
+          'on:',
+          '  workflow_call:',
+          'jobs:',
+          '  verify:',
+          '    runs-on: ubuntu-latest',
+          '    steps:',
+          '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
+        ].join('\n'),
+      );
+
+      await writeFile(
+        join(setupActionDir, 'action.yml'),
+        [
+          'name: Setup Env',
+          'runs:',
+          '  using: composite',
+          '  steps:',
+          '    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0',
+        ].join('\n'),
+      );
+
+      await writeFile(
+        join(tempRepo, 'action.yaml'),
+        [
+          'name: Root Composite Action',
+          'runs:',
+          '  using: composite',
+          '  steps:',
+          '    - uses: ./.github/actions/setup-env',
+        ].join('\n'),
+      );
+
+      await writeFile(
+        join(workflowsDir, 'ci.yml'),
+        [
+          'jobs:',
+          '  call-reusable:',
+          '    uses: ./.github/workflows/reusable.yaml',
+          '  build:',
+          '    runs-on: ubuntu-latest',
+          '    steps:',
+          '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
+          '      - uses: ./.github/actions/setup-env',
+        ].join('\n'),
+      );
+
+      const cliPass = await runCli([workflowsDir]);
+      expect(cliPass.ok).toBe(true);
+      expect(cliPass.workflowCount).toBe(4);
+      expect(cliPass.checkedCount).toBe(6);
+
+      await writeFile(
+        join(setupActionDir, 'action.yml'),
+        [
+          'name: Unpinned Composite',
+          'runs:',
+          '  using: composite',
+          '  steps:',
+          '    - uses: actions/setup-node@v7',
+        ].join('\n'),
+      );
+
+      await writeFile(
+        join(workflowsDir, 'ci.yml'),
+        [
+          'jobs:',
+          '  missing-reusable:',
+          '    uses: ./.github/workflows/missing.yml',
+          '  build:',
+          '    runs-on: ubuntu-latest',
+          '    steps:',
+          '      - uses: ./../escape-outside',
+          '      - uses: ./.github/actions/does-not-exist',
+          '      - uses: ./tools/empty',
+        ].join('\n'),
+      );
+
+      const failedResult = await checkWorkflowPins({ workflowsDir });
+      expect(failedResult.ok).toBe(false);
+      expect(failedResult.violations).toEqual([
+        {
+          filePath: join('.github', 'actions', 'setup-env', 'action.yml'),
+          line: 5,
+          reason:
+            'external action "actions/setup-node@v7" must pin a lowercase 40-hex commit SHA instead of "v7"',
+        },
+        {
+          filePath: join('.github', 'workflows', 'ci.yml'),
+          line: 3,
+          reason:
+            'local action path "./.github/workflows/missing.yml" does not exist in repository',
+        },
+        {
+          filePath: join('.github', 'workflows', 'ci.yml'),
+          line: 7,
+          reason: 'local action path "./../escape-outside" escapes repository root',
+        },
+        {
+          filePath: join('.github', 'workflows', 'ci.yml'),
+          line: 8,
+          reason:
+            'local action path "./.github/actions/does-not-exist" does not exist in repository',
+        },
+        {
+          filePath: join('.github', 'workflows', 'ci.yml'),
+          line: 9,
+          reason: 'local action "./tools/empty" is missing action.yml, action.yaml, or Dockerfile',
+        },
+      ]);
+    } finally {
+      await rm(tempRepo, { recursive: true, force: true });
+    }
+  });
+
+  it('groups github-actions Dependabot updates so multi-step action suites update atomically', async () => {
+    const dependabotPath = resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      '..',
+      '.github',
+      'dependabot.yml',
+    );
+    const raw = await readFile(dependabotPath, 'utf8');
+    const ast = parsers.yaml.parse(raw);
+    expect(ast.children).toHaveLength(1);
+    expect(raw).toMatch(
+      /package-ecosystem:\s*github-actions[\s\S]*?groups:\s*\n\s+github-actions:\s*\n\s+patterns:\s*\['\*'\]/,
+    );
   });
 });
