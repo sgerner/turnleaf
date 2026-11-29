@@ -9,16 +9,18 @@ import type {
   KavitaVolume,
 } from './types';
 
+import { EMPTY_DATE, isInteger, isRecord } from './validation';
+
 type Row = Record<string, unknown>;
 type CollectionPath =
   '$' | '$.chapters' | '$.specials' | '$.storylineChapters' | '$.volumes' | number;
 
 const SERIES_ENDPOINT = '/api/Series/v2';
 const DETAIL_ENDPOINT = '/api/Series/series-detail';
-const EMPTY_DATE = '0001-01-01T00:00:00';
-const EMPTY_DATE_UTC = '0001-01-01T00:00:00Z';
+const EMPTY_DATE_UTC = `${EMPTY_DATE}Z`;
 // Kavita MangaFormat: Image=0, Archive=1, Unknown=2, Epub=3, Pdf=4.
 const NON_EPUB_FORMATS = new Set([0, 1, 2, 4]);
+const EPUB_EXTENSION = /^\.?epub$/i;
 
 function actualType(value: unknown): string {
   return value === undefined
@@ -43,43 +45,56 @@ export class KavitaPayloadError extends Error {
   }
 }
 
-function formatPath(base: CollectionPath, index?: number, field?: string): string {
+function formatPath(
+  base: CollectionPath,
+  index?: number,
+  field?: string,
+  nestedIndex?: number,
+  nestedField?: string,
+): string {
   const prefix = typeof base === 'number' ? `$.volumes[${base}].chapters` : base;
   if (index === undefined) return field ? `${prefix}.${field}` : prefix;
-  return field ? `${prefix}[${index}].${field}` : `${prefix}[${index}]`;
+  const itemPath = field ? `${prefix}[${index}].${field}` : `${prefix}[${index}]`;
+  if (nestedIndex === undefined) return itemPath;
+  return nestedField ? `${itemPath}[${nestedIndex}].${nestedField}` : `${itemPath}[${nestedIndex}]`;
 }
 
-function formatFilePath(
+function object(
+  value: unknown,
   base: CollectionPath,
-  chapterIndex: number,
-  fileIndex: number,
+  index?: number,
   field?: string,
-): string {
-  const prefix = `${formatPath(base, chapterIndex, 'files')}[${fileIndex}]`;
-  return field ? `${prefix}.${field}` : prefix;
-}
-
-function object(value: unknown, base: CollectionPath, index?: number): Row {
-  if (!value || typeof value !== 'object' || Array.isArray(value))
-    throw new KavitaPayloadError(formatPath(base, index), 'object', value);
-  return value as Row;
+  nestedIndex?: number,
+): Row {
+  if (!isRecord(value))
+    throw new KavitaPayloadError(formatPath(base, index, field, nestedIndex), 'object', value);
+  return value;
 }
 
 function integer(value: unknown): number | undefined {
-  if (typeof value === 'number') {
-    return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-  }
+  if (isInteger(value)) return value;
   if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
     const n = Number(value);
-    return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+    return isInteger(n) ? n : undefined;
   }
   return undefined;
 }
 
-function id(value: unknown, base: CollectionPath, index: number, field: string): number {
+function id(
+  value: unknown,
+  base: CollectionPath,
+  index: number,
+  field: string,
+  nestedIndex?: number,
+  nestedField?: string,
+): number {
   const n = integer(value);
   if (n === undefined)
-    throw new KavitaPayloadError(formatPath(base, index, field), 'integer', value);
+    throw new KavitaPayloadError(
+      formatPath(base, index, field, nestedIndex, nestedField),
+      'integer',
+      value,
+    );
   return n;
 }
 
@@ -135,11 +150,13 @@ function count(
   index: number,
   field: string,
   onFallback?: () => void,
+  nestedIndex?: number,
+  nestedField?: string,
 ): number {
   const n = integer(value);
   if (n !== undefined) return n;
   onFallback?.();
-  fallback(endpoint, formatPath(base, index, field), value, 'integer');
+  fallback(endpoint, formatPath(base, index, field, nestedIndex, nestedField), value, 'integer');
   return 0;
 }
 
@@ -184,62 +201,67 @@ export function normalizeSeriesPage(payload: unknown): KavitaSeries[] {
     }
     const idValue = id(row.id, '$', index, 'id');
     const libraryId = id(row.libraryId, '$', index, 'libraryId');
-    const normalizedFormat = format === 3 ? 3 : -1;
-    const name = typeof row.name === 'string' ? row.name : null;
-    const coverImage = typeof row.coverImage === 'string' ? row.coverImage : null;
     const pages = count(row.pages, SERIES_ENDPOINT, '$', index, 'pages');
     const pagesRead = progress(row.pagesRead, SERIES_ENDPOINT, '$', index, 'pagesRead');
-    const created = date(row.created, SERIES_ENDPOINT, '$', index, 'created');
-    const latestReadDate = date(
-      row.latestReadDate,
-      SERIES_ENDPOINT,
-      '$',
-      index,
-      'latestReadDate',
-      true,
-    );
-    result.push(
-      pagesRead === undefined
-        ? {
-            id: idValue,
-            libraryId,
-            format: normalizedFormat,
-            name,
-            coverImage,
-            pages,
-            created,
-            latestReadDate,
-          }
-        : {
-            id: idValue,
-            libraryId,
-            format: normalizedFormat,
-            name,
-            coverImage,
-            pages,
-            pagesRead,
-            created,
-            latestReadDate,
-          },
-    );
+    const series: KavitaSeries = {
+      id: idValue,
+      libraryId,
+      format: format === 3 ? 3 : -1,
+      name: typeof row.name === 'string' ? row.name : null,
+      coverImage: typeof row.coverImage === 'string' ? row.coverImage : null,
+      pages,
+      created: date(row.created, SERIES_ENDPOINT, '$', index, 'created'),
+      latestReadDate: date(row.latestReadDate, SERIES_ENDPOINT, '$', index, 'latestReadDate', true),
+    };
+    if (pagesRead !== undefined) series.pagesRead = pagesRead;
+    result.push(series);
   }
   return result;
 }
 
-function collection(row: Row, name: string, path: string): unknown[] {
+function collection(
+  row: Row,
+  name: string,
+  base: CollectionPath,
+  index?: number,
+  onMissing?: (path: string, value: unknown) => void,
+): unknown[] {
   const value = row[name];
-  if (value === undefined || value === null) return [];
-  if (!Array.isArray(value)) throw new KavitaPayloadError(`${path}.${name}`, 'array', value);
+  if (value === undefined || value === null) {
+    onMissing?.(formatPath(base, index, name), value);
+    return [];
+  }
+  if (!Array.isArray(value))
+    throw new KavitaPayloadError(formatPath(base, index, name), 'array', value);
   return value;
 }
 
-function isEpubFile(value: unknown): boolean {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const row = value as Row;
+function fileExtension(file: Row): string | null {
+  return typeof file.extension === 'string' ? file.extension : null;
+}
+
+function isEpubExtension(extension: string | null): boolean {
+  return extension !== null && EPUB_EXTENSION.test(extension);
+}
+
+function isChapterEpubFile(
+  fileFormat: number | undefined,
+  extension: string | null,
+  chapterFormat?: number,
+): boolean {
   return (
-    integer(row.format) === 3 ||
-    (typeof row.extension === 'string' && /^\.?epub$/i.test(row.extension))
+    fileFormat === 3 ||
+    isEpubExtension(extension) ||
+    (fileFormat === undefined && chapterFormat === 3 && !extension)
   );
+}
+
+function isEpubFile(value: unknown): boolean {
+  return isRecord(value) && isChapterEpubFile(integer(value.format), fileExtension(value));
+}
+
+function writerName(value: unknown): string | undefined {
+  return isRecord(value) && typeof value.name === 'string' ? value.name : undefined;
 }
 
 function matchesCachedChapter(row: Row, cached: KavitaChapter, parentVolumeId?: number): boolean {
@@ -264,18 +286,16 @@ function matchesCachedChapter(row: Row, cached: KavitaChapter, parentVolumeId?: 
   if (!Array.isArray(files) || files.length !== cached.files.length) return false;
   const format = integer(row.format);
   for (let i = 0; i < files.length; i += 1) {
-    const rawFile = files[i];
-    if (!rawFile || typeof rawFile !== 'object' || Array.isArray(rawFile)) return false;
-    const file = rawFile as Row;
+    const file = files[i];
+    if (!isRecord(file)) return false;
     const cachedFile = cached.files[i]!;
-    const extension = typeof file.extension === 'string' ? file.extension : null;
+    const extension = fileExtension(file);
     if (
       extension !== cachedFile.extension ||
       integer(file.id) !== cachedFile.id ||
-      integer(file.bytes) !== cachedFile.bytes
+      integer(file.bytes) !== cachedFile.bytes ||
+      !isChapterEpubFile(integer(file.format), extension, format)
     )
-      return false;
-    if (!isEpubFile(file) && !(integer(file.format) === undefined && format === 3 && !extension))
       return false;
   }
 
@@ -283,14 +303,7 @@ function matchesCachedChapter(row: Row, cached: KavitaChapter, parentVolumeId?: 
   if (!Array.isArray(writers)) return cached.writers.length === 0;
   if (writers.length !== cached.writers.length) return false;
   for (let i = 0; i < writers.length; i += 1) {
-    const writer = writers[i];
-    if (
-      !writer ||
-      typeof writer !== 'object' ||
-      Array.isArray(writer) ||
-      (writer as Row).name !== cached.writers[i]!.name
-    )
-      return false;
+    if (writerName(writers[i]) !== cached.writers[i]!.name) return false;
   }
   return true;
 }
@@ -305,11 +318,10 @@ function chapters(
   const result: KavitaChapter[] = [];
   for (let index = 0; index < values.length; index += 1) {
     const value = values[index];
-    if (value && typeof value === 'object' && !Array.isArray(value)) {
-      const candidate = value as Row;
-      const candidateId = integer(candidate.id);
+    if (isRecord(value)) {
+      const candidateId = integer(value.id);
       const cached = candidateId === undefined ? undefined : cache.get(candidateId);
-      if (cached && matchesCachedChapter(candidate, cached, parentVolumeId)) {
+      if (cached && matchesCachedChapter(value, cached, parentVolumeId)) {
         result.push(cached);
         continue;
       }
@@ -335,45 +347,32 @@ function chapters(
 
     const epubFiles: KavitaFile[] = [];
     for (let fileIndex = 0; fileIndex < files.length; fileIndex += 1) {
-      const fileValue = files[fileIndex];
-      if (!fileValue || typeof fileValue !== 'object' || Array.isArray(fileValue)) {
-        throw new KavitaPayloadError(formatFilePath(base, index, fileIndex), 'object', fileValue);
-      }
-      const file = fileValue as Row;
+      const file = object(files[fileIndex], base, index, 'files', fileIndex);
       const fileFormat = integer(file.format);
-      const extension = typeof file.extension === 'string' ? file.extension : null;
-      if (!isEpubFile(file) && !(fileFormat === undefined && format === 3 && !extension)) {
+      const extension = fileExtension(file);
+      if (!isChapterEpubFile(fileFormat, extension, format)) {
         if (fileFormat !== undefined && NON_EPUB_FORMATS.has(fileFormat)) continue;
-        if (extension && !/^\.?epub$/i.test(extension)) continue;
+        if (extension && !isEpubExtension(extension)) continue;
         throw new KavitaPayloadError(
-          formatFilePath(base, index, fileIndex, 'format'),
+          formatPath(base, index, 'files', fileIndex, 'format'),
           'known format',
           file.format,
         );
       }
-      const fileId = integer(file.id);
-      if (fileId === undefined) {
-        throw new KavitaPayloadError(
-          formatFilePath(base, index, fileIndex, 'id'),
-          'integer',
-          file.id,
-        );
-      }
-      const bytes = integer(file.bytes);
-      if (bytes === undefined) {
-        hadFallback = true;
-        fallback(
-          DETAIL_ENDPOINT,
-          formatFilePath(base, index, fileIndex, 'bytes'),
-          file.bytes,
-          'integer',
-        );
-      }
       epubFiles.push({
-        id: fileId,
+        id: id(file.id, base, index, 'files', fileIndex, 'id'),
         format: 3,
         extension,
-        bytes: bytes ?? 0,
+        bytes: count(
+          file.bytes,
+          DETAIL_ENDPOINT,
+          base,
+          index,
+          'files',
+          onFallback,
+          fileIndex,
+          'bytes',
+        ),
       });
     }
     if (!epubFiles.length) continue;
@@ -386,13 +385,9 @@ function chapters(
     if (Array.isArray(row.writers)) {
       for (let writerIndex = 0; writerIndex < row.writers.length; writerIndex += 1) {
         const writer = row.writers[writerIndex];
-        if (
-          writer &&
-          typeof writer === 'object' &&
-          !Array.isArray(writer) &&
-          typeof (writer as Row).name === 'string'
-        ) {
-          writers.push({ name: (writer as Row).name as string });
+        const name = writerName(writer);
+        if (name !== undefined) {
+          writers.push({ name });
         } else {
           hadFallback = true;
           fallback(DETAIL_ENDPOINT, formatPath(base, index, 'writers'), writer, 'object');
@@ -424,33 +419,19 @@ function chapters(
         onFallback,
       ) || null;
 
-    const normalized: KavitaChapter =
-      pagesRead === undefined
-        ? {
-            id: chapterId,
-            volumeId,
-            format: 3,
-            files: epubFiles,
-            writers,
-            title,
-            titleName,
-            summary,
-            pages,
-            lastReadingProgressUtc,
-          }
-        : {
-            id: chapterId,
-            volumeId,
-            format: 3,
-            files: epubFiles,
-            writers,
-            title,
-            titleName,
-            summary,
-            pages,
-            pagesRead,
-            lastReadingProgressUtc,
-          };
+    const normalized: KavitaChapter = {
+      id: chapterId,
+      volumeId,
+      format: 3,
+      files: epubFiles,
+      writers,
+      title,
+      titleName,
+      summary,
+      pages,
+      lastReadingProgressUtc,
+    };
+    if (pagesRead !== undefined) normalized.pagesRead = pagesRead;
     if (!hadFallback && !cache.has(chapterId)) {
       cache.set(chapterId, normalized);
     }
@@ -495,20 +476,7 @@ export function normalizeSeriesDetail(payload: unknown): KavitaSeriesDetail {
   for (let index = 0; index < rawVolumes.length; index += 1) {
     const volume = object(rawVolumes[index], '$.volumes', index);
     const volumeId = integer(volume.id);
-    const rawVolumeChapters = volume.chapters;
-    let volumeChapters: unknown[];
-    if (rawVolumeChapters == null) {
-      markIncomplete(formatPath('$.volumes', index, 'chapters'), rawVolumeChapters);
-      volumeChapters = [];
-    } else if (Array.isArray(rawVolumeChapters)) {
-      volumeChapters = rawVolumeChapters;
-    } else {
-      throw new KavitaPayloadError(
-        formatPath('$.volumes', index, 'chapters'),
-        'array',
-        rawVolumeChapters,
-      );
-    }
+    const volumeChapters = collection(volume, 'chapters', '$.volumes', index, markIncomplete);
     const items = chapters(volumeChapters, index, markIncomplete, cache, volumeId);
     if (!items.length) continue;
     volumes.push({ id: id(volume.id, '$.volumes', index, 'id'), chapters: items });
