@@ -1921,8 +1921,31 @@ export class ReaderSession {
     );
   }
 
+  private getCurrentLocationStart(): Location['start'] | null {
+    const known = this.current?.start ?? this.rendition?.location?.start ?? null;
+    if (known) return known;
+    const internal = this.rendition as unknown as {
+      manager?: { currentLocation?: () => unknown };
+      located?: (location: unknown) => Location | undefined;
+    } | null;
+    if (
+      typeof internal?.manager?.currentLocation !== 'function' ||
+      typeof internal.located !== 'function'
+    ) {
+      return null;
+    }
+    try {
+      const raw = internal.manager.currentLocation();
+      if (!raw || typeof (raw as { then?: unknown }).then === 'function') return null;
+      return internal.located(raw)?.start ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   private beginLocationOperation(userNavigation: boolean): number {
     this.locationGeneration += 1;
+    const currentStart = userNavigation ? this.getCurrentLocationStart() : null;
     if (userNavigation) {
       this.initialDisplayTarget = null;
       this.initialDisplayRecovery = null;
@@ -1930,14 +1953,12 @@ export class ReaderSession {
     this.userNavigationPending = userNavigation;
     this.userNavigationOrigin = userNavigation ? 'navigation' : 'restore';
     this.pendingLinkReturnTarget = null;
-    this.userNavigationStartCfi = userNavigation
-      ? (this.current?.start.cfi ?? this.rendition?.location?.start.cfi ?? null)
-      : null;
+    this.userNavigationStartCfi = currentStart?.cfi ?? null;
     return this.locationGeneration;
   }
 
   private beginLinkedNavigation(): void {
-    const start = this.current?.start ?? this.rendition?.location?.start;
+    const start = this.getCurrentLocationStart();
     if (!start) return;
     this.activeDisplayAbort?.abort();
     this.activeDisplayAbort = null;

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(reader,i18n): add locale annotation keys and preserve start CFI before initial relocation
 - chore(release): v0.4.0
 
 ## 0.4.0

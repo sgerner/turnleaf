@@ -475,6 +475,13 @@ export const fr: PartialMessages = {
   'reader.annotations.markdownCopied': 'Markdown copié.',
   'reader.annotations.savedToDocuments': 'Enregistré dans Documents sous {filename}.',
   'reader.annotations.copyFallback': 'Copiez le Markdown depuis le champ ci-dessous.',
+  'reader.annotations.unanchoredNoticeOne':
+    '{count} surlignage enregistré ne correspond plus au texte de cet EPUB. Votre note est toujours enregistrée.',
+  'reader.annotations.unanchoredNoticeOther':
+    '{count} surlignages enregistrés ne correspondent plus au texte de cet EPUB. Vos notes sont toujours enregistrées.',
+  'reader.annotations.highlightUnavailable':
+    'Ce texte surligné n’est plus disponible dans l’EPUB actuel. Votre note est toujours enregistrée.',
+  'reader.annotations.unanchoredBadge': 'Le texte surligné ne figure plus dans cette édition.',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Aller à la dernière position de Kavita ?',

@@ -482,6 +482,14 @@ export const de: PartialMessages = {
   'reader.annotations.markdownCopied': 'Markdown kopiert.',
   'reader.annotations.savedToDocuments': 'In Dokumente als {filename} gespeichert.',
   'reader.annotations.copyFallback': 'Kopiere das Markdown aus dem Feld unten.',
+  'reader.annotations.unanchoredNoticeOne':
+    '{count} gespeicherte Markierung stimmt nicht mehr mit dem Text in diesem EPUB überein. Deine Notiz ist weiterhin gespeichert.',
+  'reader.annotations.unanchoredNoticeOther':
+    '{count} gespeicherte Markierungen stimmen nicht mehr mit dem Text in diesem EPUB überein. Deine Notizen sind weiterhin gespeichert.',
+  'reader.annotations.highlightUnavailable':
+    'Dieser markierte Text ist im aktuellen EPUB nicht mehr verfügbar. Deine Notiz ist weiterhin gespeichert.',
+  'reader.annotations.unanchoredBadge':
+    'Markierter Text ist in dieser Ausgabe nicht mehr enthalten.',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Zur neuesten Kavita-Position wechseln?',

@@ -472,6 +472,13 @@ export const ja: PartialMessages = {
   'reader.annotations.markdownCopied': 'Markdown をコピーしました。',
   'reader.annotations.savedToDocuments': 'ドキュメントに {filename} として保存しました。',
   'reader.annotations.copyFallback': '下の欄から Markdown をコピーしてください。',
+  'reader.annotations.unanchoredNoticeOne':
+    '保存済みのハイライト {count} 件がこの EPUB の本文と一致しなくなりました。メモは引き続き保存されています。',
+  'reader.annotations.unanchoredNoticeOther':
+    '保存済みのハイライト {count} 件がこの EPUB の本文と一致しなくなりました。メモは引き続き保存されています。',
+  'reader.annotations.highlightUnavailable':
+    'このハイライト箇所は現在の EPUB では利用できなくなっています。メモは引き続き保存されています。',
+  'reader.annotations.unanchoredBadge': 'ハイライト箇所はこの版には含まれていません。',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Kavita の最新位置へ移動しますか？',

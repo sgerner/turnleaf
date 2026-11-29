@@ -452,6 +452,13 @@ export const hi: PartialMessages = {
   'reader.annotations.markdownCopied': 'Markdown कॉपी हो गया।',
   'reader.annotations.savedToDocuments': 'दस्तावेज़ में {filename} के रूप में सहेजा गया।',
   'reader.annotations.copyFallback': 'नीचे दिए गए फ़ील्ड से Markdown कॉपी करें।',
+  'reader.annotations.unanchoredNoticeOne':
+    '{count} सहेजा गया हाइलाइट अब इस EPUB के टेक्स्ट से मेल नहीं खाता। आपका नोट अभी भी सहेजा गया है।',
+  'reader.annotations.unanchoredNoticeOther':
+    '{count} सहेजे गए हाइलाइट अब इस EPUB के टेक्स्ट से मेल नहीं खाते। आपके नोट्स अभी भी सहेजे गए हैं।',
+  'reader.annotations.highlightUnavailable':
+    'यह हाइलाइट किया गया टेक्स्ट वर्तमान EPUB में अब उपलब्ध नहीं है। आपका नोट अभी भी सहेजा गया है।',
+  'reader.annotations.unanchoredBadge': 'हाइलाइट किया गया टेक्स्ट अब इस संस्करण में नहीं है।',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Kavita की नवीनतम स्थिति पर जाएं?',

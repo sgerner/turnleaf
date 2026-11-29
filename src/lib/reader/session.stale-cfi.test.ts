@@ -1102,5 +1102,36 @@ describe('ReaderSession stale CFI and highlight recovery (real epubjs + marks-pa
     expect(chapter2Restored).toBe(true);
     expect(restoredLocations.at(-1)?.origin).toBe('restore');
     expect(restoredLocations.at(-1)?.location.percentage).toBeGreaterThanOrEqual(0.5);
+
+    // Calling next() immediately after open() resolves (before initial rAF relocation fires)
+    // must still report the initial location as 'restore' and the turned location as 'navigation'.
+    const immediateTurnLocations: Array<{ location: ReaderLocation; origin: string }> = [];
+    const thirdViewport = createViewport();
+    const thirdSession = trackSession(`${baseUrl}/lorem-ipsum.epub`);
+    await thirdSession.open(
+      thirdViewport,
+      null,
+      null,
+      null,
+      defaultAppearance,
+      (loc, origin) => immediateTurnLocations.push({ location: loc, origin }),
+      () => {},
+    );
+    await thirdSession.next();
+    for (
+      let attempt = 0;
+      attempt < 10 && !immediateTurnLocations.some((entry) => entry.origin === 'navigation');
+      attempt += 1
+    ) {
+      await flushEpubLocationReport();
+    }
+    const navEntries = immediateTurnLocations.filter((entry) => entry.origin === 'navigation');
+    expect(navEntries.length).toBeGreaterThan(0);
+    expect(navEntries[0]?.location.cfi).not.toBe('epubcfi(/6/2!/4/2/1:0)');
+    for (const entry of immediateTurnLocations) {
+      if (entry.location.cfi === 'epubcfi(/6/2!/4/2/1:0)') {
+        expect(entry.origin).toBe('restore');
+      }
+    }
   });
 });

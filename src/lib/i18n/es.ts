@@ -470,6 +470,13 @@ export const es: PartialMessages = {
   'reader.annotations.markdownCopied': 'Markdown copiado.',
   'reader.annotations.savedToDocuments': 'Guardado en Documentos como {filename}.',
   'reader.annotations.copyFallback': 'Copia el Markdown del campo de abajo.',
+  'reader.annotations.unanchoredNoticeOne':
+    '{count} resaltado guardado ya no coincide con el texto de este EPUB. Tu nota sigue guardada.',
+  'reader.annotations.unanchoredNoticeOther':
+    '{count} resaltados guardados ya no coinciden con el texto de este EPUB. Tus notas siguen guardadas.',
+  'reader.annotations.highlightUnavailable':
+    'Este texto resaltado ya no está disponible en el EPUB actual. Tu nota sigue guardada.',
+  'reader.annotations.unanchoredBadge': 'El texto resaltado ya no está en esta edición.',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': '¿Ir a la última posición de Kavita?',
