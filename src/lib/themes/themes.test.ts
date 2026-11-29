@@ -250,17 +250,17 @@ describe('reactive browser theme-color and native StatusBar synchronization', ()
       order.push(`bg:${color}`);
     });
 
-    let releaseShow!: () => void;
+    let releaseDisableChrome!: () => void;
     const readerFeatures = createReaderNativeFeatures({
-      hideStatusBar: async () => void order.push('reader:hide'),
-      showStatusBar: () =>
-        new Promise<void>((resolve) => {
-          releaseShow = () => {
-            order.push('reader:show');
-            resolve();
-          };
-        }),
-      setReaderChrome: async (enabled) => void order.push(`reader:chrome:${enabled}`),
+      setReaderChrome: (enabled) =>
+        enabled
+          ? Promise.resolve(void order.push('reader:chrome:true'))
+          : new Promise<void>((resolve) => {
+              releaseDisableChrome = () => {
+                order.push('reader:chrome:false');
+                resolve();
+              };
+            }),
       setVolumeButtons: async () => undefined,
       setKeepAwake: async () => undefined,
     });
@@ -276,12 +276,12 @@ describe('reactive browser theme-color and native StatusBar synchronization', ()
     document.body.style.backgroundColor = 'rgb(255, 255, 255)';
     syncShellAppearanceChrome('eink', 'light', { readerActive: false });
 
-    await vi.waitFor(() => expect(releaseShow).toBeTypeOf('function'));
+    await vi.waitFor(() => expect(releaseDisableChrome).toBeTypeOf('function'));
     expect(order).toEqual([]);
-    releaseShow();
+    releaseDisableChrome();
     await disabling;
     await vi.waitFor(() => {
-      expect(order).toEqual(['reader:show', 'reader:chrome:false', 'style:LIGHT', 'bg:#ffffff']);
+      expect(order).toEqual(['reader:chrome:false', 'style:LIGHT', 'bg:#ffffff']);
     });
   });
 });

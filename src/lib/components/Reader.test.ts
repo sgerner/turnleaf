@@ -2,16 +2,85 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import type * as CapacitorCoreModule from '@capacitor/core';
 import type * as SessionModule from '../reader/session';
 
-const { getPreferencesMock, setPreferencesMock, openSessionMock, destroySessionMock } = vi.hoisted(
-  () => ({
-    getPreferencesMock: vi.fn(),
-    setPreferencesMock: vi.fn(),
-    openSessionMock: vi.fn(),
-    destroySessionMock: vi.fn(),
-  }),
-);
+const {
+  getPreferencesMock,
+  setPreferencesMock,
+  openSessionMock,
+  destroySessionMock,
+  nativeState,
+  setReaderChromeMock,
+  setVolumeButtonsMock,
+  setKeepAwakeMock,
+  statusBarHideMock,
+  statusBarShowMock,
+  addAppListenerMock,
+} = vi.hoisted(() => ({
+  getPreferencesMock: vi.fn(),
+  setPreferencesMock: vi.fn(),
+  openSessionMock: vi.fn(),
+  destroySessionMock: vi.fn(),
+  nativeState: { isNative: false, platform: 'web' },
+  setReaderChromeMock: vi.fn<(_options: { enabled: boolean }) => Promise<void>>(
+    async () => undefined,
+  ),
+  setVolumeButtonsMock: vi.fn<(_options: { enabled: boolean }) => Promise<void>>(
+    async () => undefined,
+  ),
+  setKeepAwakeMock: vi.fn<(_options: { enabled: boolean }) => Promise<void>>(async () => undefined),
+  statusBarHideMock: vi.fn(async () => undefined),
+  statusBarShowMock: vi.fn(async () => undefined),
+  addAppListenerMock: vi.fn(async () => ({ remove: vi.fn(async () => undefined) })),
+}));
+
+vi.mock('@capacitor/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof CapacitorCoreModule>();
+  return {
+    ...actual,
+    Capacitor: {
+      ...actual.Capacitor,
+      isNativePlatform: () => nativeState.isNative,
+      getPlatform: () => nativeState.platform,
+    },
+  };
+});
+
+vi.mock('@capacitor/status-bar', () => ({
+  Animation: { None: 'NONE', Slide: 'SLIDE', Fade: 'FADE' },
+  Style: { Dark: 'DARK', Light: 'LIGHT', Default: 'DEFAULT' },
+  StatusBar: {
+    hide: statusBarHideMock,
+    show: statusBarShowMock,
+    setStyle: vi.fn(async () => undefined),
+    setBackgroundColor: vi.fn(async () => undefined),
+  },
+}));
+
+vi.mock('@capacitor/app', () => ({
+  App: {
+    addListener: addAppListenerMock,
+  },
+}));
+
+vi.mock('../native/reader-chrome', () => ({
+  ReaderChrome: {
+    setEnabled: setReaderChromeMock,
+  },
+}));
+
+vi.mock('../native/volume-buttons', () => ({
+  VolumeButtons: {
+    setEnabled: setVolumeButtonsMock,
+  },
+}));
+
+vi.mock('../native/keep-awake', () => ({
+  KeepAwake: {
+    setEnabled: setKeepAwakeMock,
+  },
+}));
 
 vi.mock('../database/database', () => ({
   getPreferences: getPreferencesMock,
@@ -41,6 +110,8 @@ describe('Reader mount lifecycle', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    nativeState.isNative = false;
+    nativeState.platform = 'web';
     if (typeof Element.prototype.animate !== 'function') {
       Element.prototype.animate = (() => {
         const anim = {
@@ -163,5 +234,51 @@ describe('Reader mount lifecycle', () => {
     await unmount(mounted);
     mounted = null;
     expect(destroySessionMock).toHaveBeenCalledOnce();
+  });
+
+  it('starts openReaderSession concurrently with ReaderChrome.setEnabled and sends zero StatusBar or disabled toggle IPCs on open', async () => {
+    nativeState.isNative = true;
+    nativeState.platform = 'android';
+
+    let resolveChromeEnable!: () => void;
+    setReaderChromeMock.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveChromeEnable = resolve;
+        }),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:native-book',
+        bookId: 'book-native-1',
+        title: 'Native Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    // openReaderSession starts while ReaderChrome.setEnabled({ enabled: true }) is still in flight.
+    await vi.waitFor(() => {
+      expect(setReaderChromeMock).toHaveBeenCalledWith({ enabled: true });
+      expect(openSessionMock).toHaveBeenCalledOnce();
+    });
+
+    expect(statusBarHideMock).not.toHaveBeenCalled();
+    expect(statusBarShowMock).not.toHaveBeenCalled();
+    expect(setVolumeButtonsMock).not.toHaveBeenCalled();
+    expect(setKeepAwakeMock).not.toHaveBeenCalled();
+
+    resolveChromeEnable();
+    await unmount(mounted);
+    mounted = null;
+
+    await vi.waitFor(() => {
+      expect(setReaderChromeMock).toHaveBeenLastCalledWith({ enabled: false });
+    });
+    expect(statusBarHideMock).not.toHaveBeenCalled();
+    expect(statusBarShowMock).not.toHaveBeenCalled();
   });
 });

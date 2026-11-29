@@ -6,8 +6,6 @@ import {
 
 function actions(overrides: Partial<ReaderNativeFeatureActions> = {}): ReaderNativeFeatureActions {
   return {
-    hideStatusBar: vi.fn(async () => undefined),
-    showStatusBar: vi.fn(async () => undefined),
     setReaderChrome: vi.fn(async () => undefined),
     setVolumeButtons: vi.fn(async () => undefined),
     setKeepAwake: vi.fn(async () => undefined),
@@ -16,21 +14,28 @@ function actions(overrides: Partial<ReaderNativeFeatureActions> = {}): ReaderNat
 }
 
 describe('reader native features', () => {
-  it('leaves volume buttons off unless enabled by preference', async () => {
+  it('leaves volume buttons and keep-awake off without sending disabled startup IPCs', async () => {
     const nativeActions = actions();
     const features = createReaderNativeFeatures(nativeActions);
 
     await features.enable(false);
+    await features.setVolumeButtons(false);
+    await features.setKeepAwake(false);
+
+    expect(nativeActions.setReaderChrome).toHaveBeenCalledTimes(1);
+    expect(nativeActions.setReaderChrome).toHaveBeenCalledWith(true);
+    expect(nativeActions.setVolumeButtons).not.toHaveBeenCalled();
+    expect(nativeActions.setKeepAwake).not.toHaveBeenCalled();
+
     await features.disable();
 
-    expect(vi.mocked(nativeActions.setVolumeButtons).mock.calls).toEqual([[false], [false]]);
+    expect(vi.mocked(nativeActions.setVolumeButtons).mock.calls).toEqual([[false]]);
+    expect(vi.mocked(nativeActions.setKeepAwake).mock.calls).toEqual([[false]]);
   });
 
   it('restores native UI after a failed open without blocking a retry', async () => {
     const calls: string[] = [];
     const nativeActions = actions({
-      hideStatusBar: async () => void calls.push('hide'),
-      showStatusBar: async () => void calls.push('show'),
       setReaderChrome: async (enabled) => void calls.push(`chrome:${enabled}`),
       setVolumeButtons: async (enabled) => void calls.push(`volume:${enabled}`),
       setKeepAwake: async (enabled) => void calls.push(`awake:${enabled}`),
@@ -43,19 +48,14 @@ describe('reader native features', () => {
     await features.disable();
 
     expect(calls).toEqual([
-      'hide',
       'chrome:true',
       'volume:true',
       'awake:true',
-      'show',
       'chrome:false',
       'volume:false',
       'awake:false',
-      'hide',
       'chrome:true',
       'volume:true',
-      'awake:false',
-      'show',
       'chrome:false',
       'volume:false',
       'awake:false',
@@ -67,11 +67,13 @@ describe('reader native features', () => {
     const features = createReaderNativeFeatures(nativeActions);
     await features.enable(false, false);
     await features.setVolumeButtons(true);
+    await features.setVolumeButtons(true);
+    await features.setVolumeButtons(false);
     await features.disable();
     await features.setVolumeButtons(true);
     expect(vi.mocked(nativeActions.setVolumeButtons).mock.calls).toEqual([
-      [false],
       [true],
+      [false],
       [false],
     ]);
   });
@@ -108,29 +110,27 @@ describe('reader native features', () => {
   });
 
   it('queues teardown after an in-flight enable and skips stale setup', async () => {
-    let releaseHide!: () => void;
-    const hideStatusBar = vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          releaseHide = resolve;
-        }),
+    let releaseEnableChrome!: () => void;
+    const setReaderChrome = vi.fn((enabled: boolean) =>
+      enabled
+        ? new Promise<void>((resolve) => {
+            releaseEnableChrome = resolve;
+          })
+        : Promise.resolve(),
     );
-    const nativeActions = actions({ hideStatusBar });
+    const nativeActions = actions({ setReaderChrome });
     const features = createReaderNativeFeatures(nativeActions);
 
-    const enabling = features.enable(true);
+    const enabling = features.enable(true, true);
     await Promise.resolve();
     const disabling = features.disable();
-    releaseHide();
+    releaseEnableChrome();
 
     await Promise.all([enabling, disabling]);
 
-    expect(nativeActions.hideStatusBar).toHaveBeenCalledOnce();
-    expect(nativeActions.showStatusBar).toHaveBeenCalledOnce();
-    expect(nativeActions.setReaderChrome).toHaveBeenCalledWith(false);
+    expect(setReaderChrome.mock.calls.map(([enabled]) => enabled)).toEqual([true, false]);
     expect(nativeActions.setVolumeButtons).toHaveBeenCalledWith(false);
     expect(nativeActions.setKeepAwake).toHaveBeenCalledWith(false);
-    expect(nativeActions.setReaderChrome).not.toHaveBeenCalledWith(true);
     expect(nativeActions.setVolumeButtons).not.toHaveBeenCalledWith(true);
     expect(nativeActions.setKeepAwake).not.toHaveBeenCalledWith(true);
   });

@@ -5,7 +5,6 @@
   import { tick, onDestroy, onMount } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import { fade, fly } from 'svelte/transition';
-  import { Animation, StatusBar } from '@capacitor/status-bar';
   import { getPreferences, setPreferences } from '../database/database';
   import { KeepAwake } from '../native/keep-awake';
   import { ReaderChrome } from '../native/reader-chrome';
@@ -190,8 +189,6 @@
   let localNavigationDuringSession = false;
   const nativeFeatures = Capacitor.isNativePlatform()
     ? createReaderNativeFeatures({
-        hideStatusBar: () => StatusBar.hide({ animation: Animation.None }),
-        showStatusBar: () => StatusBar.show({ animation: Animation.None }),
         setReaderChrome: (enabled) => ReaderChrome.setEnabled({ enabled }),
         setVolumeButtons: (enabled) => VolumeButtons.setEnabled({ enabled }),
         setKeepAwake: (enabled) => KeepAwake.setEnabled({ enabled }),
@@ -216,7 +213,7 @@
     bookmarks = parseBookmarks(preferences.get(`readerBookmarks:${bookId}`) ?? null);
     locationHistory = parseLocationHistory(preferences.get(`readerHistory:${bookId}`) ?? null);
     annotations = parseAnnotations(preferences.get(`readerAnnotations:${bookId}`) ?? null);
-    await enableNativeReaderChrome();
+    const chromeEnabling = enableNativeReaderChrome();
     try {
       await openReaderSession();
     } catch {
@@ -230,7 +227,7 @@
       return;
     }
 
-    await listenForReaderResume();
+    await Promise.all([chromeEnabling, listenForReaderResume()]);
   });
 
   async function openReaderSession(): Promise<void> {
@@ -347,12 +344,12 @@
       await onRetryDownload();
       if (destroyed) return;
       error = '';
-      await enableNativeReaderChrome();
+      const chromeEnabling = enableNativeReaderChrome();
       await openReaderSession();
       if (destroyed) return;
       startupOpenFailed = false;
       restoreModalFocus(null, () => readerToolbar ?? topRevealButton);
-      await listenForReaderResume();
+      await Promise.all([chromeEnabling, listenForReaderResume()]);
     } catch (cause) {
       if (destroyed) return;
       session?.destroy();
@@ -385,6 +382,7 @@
     void handle?.remove();
     void nativeFeatures?.disable();
     session?.destroy();
+    session = null;
   });
 
   function showControls(): void {

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: run reader chrome concurrently and reflow EPUB columns in place
 - chore(release): v0.4.0
 
 ## 0.4.0

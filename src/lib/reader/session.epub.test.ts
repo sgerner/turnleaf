@@ -607,7 +607,26 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
-  it('reflows the rendition when the reader viewport changes size', async () => {
+  it('passes numeric pixel dimensions and resizeOnOrientationChange: false to renderTo', async () => {
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 412, 915));
+
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+
+    expect(mockBook.renderTo).toHaveBeenCalledWith(
+      viewport,
+      expect.objectContaining({
+        width: 412,
+        height: 915,
+        resizeOnOrientationChange: false,
+        allowScriptedContent: false,
+      }),
+    );
+    session.destroy();
+  });
+
+  it('coalesces ResizeObserver callbacks per animation frame and preserves pendingTargetCfi before reportLocation', async () => {
     const resizeCallbacks: ResizeObserverCallback[] = [];
     class TestResizeObserver {
       constructor(callback: ResizeObserverCallback) {
@@ -618,8 +637,49 @@ describe('ReaderSession', () => {
     }
     vi.stubGlobal('ResizeObserver', TestResizeObserver);
 
+    const frameCallbacks: FrameRequestCallback[] = [];
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      frameCallbacks.push(callback);
+      return frameCallbacks.length;
+    });
+
     const session = new ReaderSession('book.epub');
     await session.open(
+      document.createElement('div'),
+      'epubcfi(/6/4!/4/2/8:0)',
+      null,
+      null,
+      defaultAppearance,
+      vi.fn(),
+      vi.fn(),
+    );
+
+    resizeCallbacks[0]?.(
+      [{ contentRect: { width: 420, height: 640 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
+    resizeCallbacks[0]?.(
+      [{ contentRect: { width: 480, height: 640 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
+
+    expect(mockRendition.resize).not.toHaveBeenCalled();
+    expect(frameCallbacks).toHaveLength(1);
+
+    frameCallbacks.shift()?.(16);
+
+    expect(mockRendition.resize).toHaveBeenCalledTimes(1);
+    expect(mockRendition.resize).toHaveBeenCalledWith(480, 640, 'epubcfi(/6/4!/4/2/8:0)');
+
+    // Once reportLocation emits relocated, pendingTargetCfi clears and subsequent resizes use the live CFI.
+    const relocated = getRenditionListener('relocated');
+    (mockRendition as { location?: unknown }).location = location('epubcfi(/6/4!/4/2/8:0)');
+    relocated(location('epubcfi(/6/4!/4/2/8:0)'));
+
+    mockRendition.resize.mockClear();
+    (mockRendition as { location?: unknown }).location = undefined;
+    const plainSession = new ReaderSession('book.epub');
+    await plainSession.open(
       document.createElement('div'),
       null,
       null,
@@ -628,12 +688,14 @@ describe('ReaderSession', () => {
       vi.fn(),
       vi.fn(),
     );
-    resizeCallbacks[0]?.(
+    resizeCallbacks[1]?.(
       [{ contentRect: { width: 480, height: 640 } } as ResizeObserverEntry],
       {} as ResizeObserver,
     );
+    frameCallbacks.shift()?.(32);
 
     expect(mockRendition.resize).toHaveBeenCalledWith(480, 640);
+    plainSession.destroy();
     session.destroy();
   });
 

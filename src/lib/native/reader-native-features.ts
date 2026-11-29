@@ -1,6 +1,4 @@
 export interface ReaderNativeFeatureActions {
-  hideStatusBar: () => Promise<void>;
-  showStatusBar: () => Promise<void>;
   setReaderChrome: (enabled: boolean) => Promise<void>;
   setVolumeButtons: (enabled: boolean) => Promise<void>;
   setKeepAwake: (enabled: boolean) => Promise<void>;
@@ -28,6 +26,8 @@ export function createReaderNativeFeatures(
   actions: ReaderNativeFeatureActions,
 ): ReaderNativeFeatures {
   let active = true;
+  let volumeButtonsEnabled = false;
+  let keepAwakeEnabled = false;
 
   function enqueue(operation: () => Promise<void>): Promise<void> {
     return enqueueNativeWindowAction(operation);
@@ -45,33 +45,40 @@ export function createReaderNativeFeatures(
     return enqueue(async () => {
       if (!active) return;
 
-      await attempt(actions.hideStatusBar);
-      if (!active) return;
       await attempt(() => actions.setReaderChrome(true));
       if (!active) return;
-      await attempt(() => actions.setVolumeButtons(volumeButtons));
+      if (volumeButtons && !volumeButtonsEnabled) {
+        volumeButtonsEnabled = true;
+        await attempt(() => actions.setVolumeButtons(true));
+      }
       if (!active) return;
-      await attempt(() => actions.setKeepAwake(keepAwake));
+      if (keepAwake && !keepAwakeEnabled) {
+        keepAwakeEnabled = true;
+        await attempt(() => actions.setKeepAwake(true));
+      }
     });
   }
 
   function setKeepAwake(enabled: boolean): Promise<void> {
     return enqueue(async () => {
-      if (!active) return;
+      if (!active || enabled === keepAwakeEnabled) return;
+      keepAwakeEnabled = enabled;
       await attempt(() => actions.setKeepAwake(enabled));
     });
   }
 
   function setVolumeButtons(enabled: boolean): Promise<void> {
     return enqueue(async () => {
-      if (!active) return;
+      if (!active || enabled === volumeButtonsEnabled) return;
+      volumeButtonsEnabled = enabled;
       await attempt(() => actions.setVolumeButtons(enabled));
     });
   }
 
   function restore(): Promise<void> {
     return enqueue(async () => {
-      await attempt(actions.showStatusBar);
+      volumeButtonsEnabled = false;
+      keepAwakeEnabled = false;
       await attempt(() => actions.setReaderChrome(false));
       await attempt(() => actions.setVolumeButtons(false));
       await attempt(() => actions.setKeepAwake(false));
