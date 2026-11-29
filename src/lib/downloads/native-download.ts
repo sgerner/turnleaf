@@ -440,14 +440,16 @@ export async function cacheCover(
   const valid = await statDataPath(path).catch(() => null);
   if (!valid || valid.type !== 'file' || valid.size === 0) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    if (!(await isDownloadAllowed())) throw new Error('Offline');
+    const canDownload = await isDownloadAllowed();
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (!canDownload) throw new Error('Offline');
     await stagePartialFile({
       directory,
       finalPath: path,
       clearExistingPartial: true,
       transfer: async (temporaryUri) => {
         if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-        if (!(await isDownloadAllowed())) throw new Error('Offline');
+        let hop = 0;
         await downloadFileWithRedirects({
           initialUrl: target.url,
           normalizedInitialUrl: target.normalizedUrl,
@@ -458,7 +460,7 @@ export async function cacheCover(
           readTimeout: 5_000,
           signal,
           beforeHop: async () => {
-            if (!(await isDownloadAllowed())) throw new Error('Offline');
+            if (hop++ > 0 && !(await isDownloadAllowed())) throw new Error('Offline');
           },
         });
       },
