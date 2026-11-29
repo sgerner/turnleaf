@@ -254,42 +254,45 @@
         onOverlayActiveChange={(active) => (stageOverlayActive = active)}
       />
     {:else if startupError}
-      <div class="alert preset-tonal-error mx-auto mt-6 max-w-lg flex flex-col gap-3" role="alert">
-        <p>{startupError}</p>
-        <div class="flex flex-wrap gap-2">
-          <button
-            class="btn btn-sm preset-filled-error-500 !text-sm"
-            type="button"
-            onclick={() => void loadLocalData()}
-            disabled={repairing}
-          >
-            {t('common.retry')}
-          </button>
-          {#if server}
+      <main class="px-4 pb-6 pt-[max(1.5rem,env(safe-area-inset-top))]">
+        <div class="alert preset-tonal-error mx-auto flex max-w-lg flex-col gap-3">
+          <h1 class="font-serif text-xl">{t('app.startupErrorTitle')}</h1>
+          <p role="alert">{startupError}</p>
+          <div class="flex flex-wrap gap-2">
             <button
-              class="btn btn-sm preset-tonal-surface !text-sm"
+              class="btn btn-sm preset-filled-error-500 !text-sm"
               type="button"
-              onclick={() => (startupError = '')}
-            >
-              {t('app.enterAuthKey')}
-            </button>
-          {:else}
-            <button
-              class="btn btn-sm preset-tonal-error !text-sm"
-              type="button"
+              onclick={() => void loadLocalData()}
               disabled={repairing}
-              onclick={() => {
-                if (window.confirm(t('app.resetLocalDataConfirm'))) {
-                  void repairLocalData();
-                }
-              }}
             >
-              {repairing ? t('app.resetting') : t('app.resetLocalData')}
+              {t('common.retry')}
             </button>
-          {/if}
+            {#if server}
+              <button
+                class="btn btn-sm preset-tonal-surface !text-sm"
+                type="button"
+                onclick={() => (startupError = '')}
+              >
+                {t('app.enterAuthKey')}
+              </button>
+            {:else}
+              <button
+                class="btn btn-sm preset-tonal-error !text-sm"
+                type="button"
+                disabled={repairing}
+                onclick={() => {
+                  if (window.confirm(t('app.resetLocalDataConfirm'))) {
+                    void repairLocalData();
+                  }
+                }}
+              >
+                {repairing ? t('app.resetting') : t('app.resetLocalData')}
+              </button>
+            {/if}
+          </div>
+          <DiagnosticsPanel compact kavitaVersion={server?.kavitaVersion} />
         </div>
-        <DiagnosticsPanel compact kavitaVersion={server?.kavitaVersion} />
-      </div>
+      </main>
     {:else}
       <Onboarding
         savedServer={server}

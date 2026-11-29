@@ -108,8 +108,9 @@ vi.mock('../themes/themes', async (importOriginal) => {
 
 import { Filesystem } from '@capacitor/filesystem';
 import App from '../../App.svelte';
+import DiagnosticsPanel from '../components/DiagnosticsPanel.svelte';
 import Onboarding from '../components/Onboarding.svelte';
-import { clearDiagnostics, exportDiagnostics, getDiagnosticCount } from './log';
+import { clearDiagnostics, exportDiagnostics, getDiagnosticCount, recordDiagnostic } from './log';
 
 const mountedComponents: Array<Record<string, unknown>> = [];
 
@@ -241,6 +242,12 @@ describe('shared diagnostics across onboarding and startup', () => {
       );
     });
 
+    const viewButton = buttonByText(container, 'View diagnostics');
+    const panelId = viewButton.getAttribute('aria-controls');
+    expect(panelId).toBeTruthy();
+    expect(viewButton.getAttribute('aria-expanded')).toBe('false');
+    expect(document.getElementById(panelId!)).toBeNull();
+
     const copyButton = buttonByText(container, 'Copy diagnostics');
     copyButton.click();
 
@@ -263,6 +270,8 @@ describe('shared diagnostics across onboarding and startup', () => {
       expect(field).not.toBeNull();
       return field!;
     });
+    expect(buttonByText(container, 'Hide diagnostics').getAttribute('aria-expanded')).toBe('true');
+    expect(document.getElementById(panelId!)?.contains(textarea)).toBe(true);
     expect(textarea.readOnly).toBe(true);
     expect(textarea.value).toContain('endpoint=/api/Library/libraries status=401');
     expect(textarea.value).not.toContain('super-secret-api-key-999');
@@ -320,7 +329,7 @@ describe('shared diagnostics across onboarding and startup', () => {
     });
   });
 
-  it('shows compact DiagnosticsPanel on Onboarding when persisted logs exist and selects bound textarea text', async () => {
+  it('shows compact DiagnosticsPanel on Onboarding when persisted logs exist, exposes disclosure state, and retains clear status until submit', async () => {
     window.localStorage.setItem(
       'turnleaf_diagnostics_v1',
       JSON.stringify([
@@ -337,10 +346,25 @@ describe('shared diagnostics across onboarding and startup', () => {
 
     // Onboarding renders with compact DiagnosticsPanel visible immediately because logs exist.
     const viewButton = await waitForUi(() => buttonByText(container, 'View diagnostics'));
+    const panelId = viewButton.getAttribute('aria-controls');
+    expect(panelId).toBeTruthy();
+    expect(viewButton.getAttribute('aria-expanded')).toBe('false');
+    expect(document.getElementById(panelId!)).toBeNull();
+
+    const statusRegion = container.querySelector<HTMLElement>('[role="status"]');
+    expect(statusRegion).not.toBeNull();
+    expect(statusRegion?.textContent).toBe('');
+
     viewButton.click();
     flushSync();
 
-    const textarea = container.querySelector<HTMLTextAreaElement>(
+    const hideButton = buttonByText(container, 'Hide diagnostics');
+    expect(hideButton.getAttribute('aria-expanded')).toBe('true');
+    expect(hideButton.getAttribute('aria-controls')).toBe(panelId);
+
+    const panel = document.getElementById(panelId!);
+    expect(panel).not.toBeNull();
+    const textarea = panel!.querySelector<HTMLTextAreaElement>(
       'textarea[aria-label="Turnleaf diagnostics log"]',
     )!;
     expect(textarea.value).toContain('endpoint=/api/Health detail=network-error');
@@ -348,9 +372,65 @@ describe('shared diagnostics across onboarding and startup', () => {
     const selectSpy = vi.spyOn(textarea, 'select');
     buttonByText(container, 'Select all text').click();
     expect(selectSpy).toHaveBeenCalledOnce();
+
+    // Clearing logs keeps DiagnosticsPanel mounted on Onboarding so focus and role="status" speech survive.
+    const clearButton = buttonByText(container, 'Clear diagnostics');
+    clearButton.focus();
+    clearButton.click();
+
+    await waitForUi(() => {
+      expect(getDiagnosticCount()).toBe(0);
+      expect(statusRegion?.textContent).toBe('Diagnostics cleared.');
+    });
+    expect(container.contains(clearButton)).toBe(true);
+    expect(document.activeElement).toBe(clearButton);
+    expect(container.textContent).toContain('Diagnostics (0)');
+
+    // Repeated clear clicks reset and re-populate the persistent status region.
+    clearButton.click();
+    await waitForUi(() => {
+      expect(statusRegion?.textContent).toBe('Diagnostics cleared.');
+    });
+
+    // Submitting Onboarding resets the latched panel state before evaluating the new connection attempt.
+    let resolveFetch!: (value: unknown) => void;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveFetch = resolve;
+          }),
+      ) as unknown as typeof fetch,
+    );
+    const urlInput = container.querySelector<HTMLInputElement>('input[type="url"]')!;
+    const keyInput = container.querySelector<HTMLInputElement>('#kavita-auth-key')!;
+    urlInput.value = 'https://books.example.com';
+    urlInput.dispatchEvent(new Event('input', { bubbles: true }));
+    keyInput.value = 'valid-key';
+    keyInput.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    container
+      .querySelector('form')!
+      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+    flushSync();
+
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        (button) => button.textContent?.trim() === 'Clear diagnostics',
+      ),
+    ).toBe(false);
+
+    resolveFetch({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [{ id: 1, name: 'Books', type: 2 }],
+    });
   });
 
-  it('hydrates prior logs on startup failure, exports to Directory.Documents on native, expands on export failure, and clears on reset', async () => {
+  it('hydrates prior logs on startup failure inside <main> with <h1>, scopes role="alert", exports to Directory.Documents on native, expands on export failure, and clears on reset', async () => {
     env.native = true;
     env.failGetServer = true;
     env.files.set(
@@ -367,15 +447,35 @@ describe('shared diagnostics across onboarding and startup', () => {
 
     const { container } = renderComponent(App);
 
-    const alert = await waitForUi(() => {
-      const el = container.querySelector('[role="alert"]');
+    const main = await waitForUi(() => {
+      const el = container.querySelector('main');
       expect(el).not.toBeNull();
-      expect(el?.textContent).toContain('Turnleaf could not open its local data.');
+      expect(el?.querySelector('[role="alert"]')?.textContent).toContain(
+        'Turnleaf could not open its local data.',
+      );
       return el!;
     });
 
-    // Native export succeeds and writes sanitized log to Directory.Documents.
-    const downloadButton = buttonByText(alert, 'Download log');
+    const heading = main.querySelector('h1');
+    expect(heading).not.toBeNull();
+    expect(heading?.textContent?.trim()).toBe('Unable to open Turnleaf');
+
+    const alerts = main.querySelectorAll('[role="alert"]');
+    expect(alerts).toHaveLength(1);
+    const alert = alerts[0]!;
+    expect(alert.tagName).toBe('P');
+    expect(alert.querySelector('button')).toBeNull();
+    expect(alert.querySelector('[role="status"]')).toBeNull();
+
+    const toggleButton = buttonByText(main, 'View diagnostics');
+    const panelId = toggleButton.getAttribute('aria-controls');
+    expect(panelId).toBeTruthy();
+    expect(toggleButton.getAttribute('aria-expanded')).toBe('false');
+    expect(document.getElementById(panelId!)).toBeNull();
+
+    // Native export succeeds and writes sanitized log to Directory.Documents while announcing outside role="alert".
+    const downloadButton = buttonByText(main, 'Download log');
+    expect(alert.contains(downloadButton)).toBe(false);
     downloadButton.click();
 
     await waitForUi(() => {
@@ -386,6 +486,11 @@ describe('shared diagnostics across onboarding and startup', () => {
         }),
       );
     });
+    const statusRegion = main.querySelector<HTMLElement>('[role="status"]');
+    expect(statusRegion).not.toBeNull();
+    expect(alert.contains(statusRegion)).toBe(false);
+    expect(statusRegion?.textContent).toContain('Saved to Documents as turnleaf-diagnostics-');
+
     const exportedDocEntry = Array.from(env.files.entries()).find(([key]) =>
       key.startsWith('DOCUMENTS:turnleaf-diagnostics-'),
     );
@@ -398,27 +503,76 @@ describe('shared diagnostics across onboarding and startup', () => {
     );
     expect(exportedDocEntry?.[1]).not.toContain('secret.example');
 
-    // When Directory.Documents write fails, expands readonly textarea for manual selection.
+    // When Directory.Documents write fails, expands readonly textarea and updates aria-expanded to true.
     env.failDocumentsWrite = true;
     downloadButton.click();
 
     const textarea = await waitForUi(() => {
-      const field = alert.querySelector<HTMLTextAreaElement>(
+      const field = main.querySelector<HTMLTextAreaElement>(
         'textarea[aria-label="Turnleaf diagnostics log"]',
       );
       expect(field).not.toBeNull();
       return field!;
     });
+    expect(buttonByText(main, 'Hide diagnostics').getAttribute('aria-expanded')).toBe('true');
+    expect(document.getElementById(panelId!)?.contains(textarea)).toBe(true);
     expect(textarea.value).toContain('detail=database-open-failed');
 
     // Resetting local data clears both in-memory and persisted Directory.Data diagnostics.
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     env.failGetServer = false;
-    buttonByText(alert, 'Reset local data').click();
+    buttonByText(main, 'Reset local data').click();
 
     await waitForUi(() => {
       expect(getDiagnosticCount()).toBe(0);
       expect(env.files.has('DATA:diagnostics.json')).toBe(false);
+    });
+  });
+
+  it('exposes unique disclosure IDs, custom panelId support, and persistent status in Settings DiagnosticsPanel', async () => {
+    recordDiagnostic({
+      category: 'request',
+      endpoint: '/api/Health',
+      detail: 'network-error',
+    });
+
+    const first = renderComponent(DiagnosticsPanel, {});
+    const second = renderComponent(DiagnosticsPanel, {});
+    const custom = renderComponent(DiagnosticsPanel, { panelId: 'custom-settings-diagnostics' });
+
+    const firstToggle = buttonByText(first.container, 'View diagnostics');
+    const secondToggle = buttonByText(second.container, 'View diagnostics');
+    const customToggle = buttonByText(custom.container, 'View diagnostics');
+
+    const firstPanelId = firstToggle.getAttribute('aria-controls');
+    const secondPanelId = secondToggle.getAttribute('aria-controls');
+    expect(firstPanelId).toBeTruthy();
+    expect(secondPanelId).toBeTruthy();
+    expect(firstPanelId).not.toBe(secondPanelId);
+    expect(customToggle.getAttribute('aria-controls')).toBe('custom-settings-diagnostics');
+
+    expect(firstToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(document.getElementById('custom-settings-diagnostics')).toBeNull();
+
+    customToggle.click();
+    flushSync();
+
+    expect(buttonByText(custom.container, 'Hide diagnostics').getAttribute('aria-expanded')).toBe(
+      'true',
+    );
+    const customPanel = document.getElementById('custom-settings-diagnostics');
+    expect(customPanel).not.toBeNull();
+    expect(
+      customPanel?.querySelector('textarea[aria-label="Turnleaf diagnostics log"]'),
+    ).not.toBeNull();
+
+    const status = custom.container.querySelector<HTMLElement>('[role="status"]');
+    expect(status).not.toBeNull();
+    expect(status?.textContent).toBe('');
+
+    buttonByText(custom.container, 'Clear diagnostics').click();
+    await waitForUi(() => {
+      expect(status?.textContent).toBe('Diagnostics cleared.');
     });
   });
 });

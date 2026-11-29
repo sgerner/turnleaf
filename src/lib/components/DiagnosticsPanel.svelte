@@ -11,13 +11,19 @@
 
   const UTF8 = 'utf8' as Encoding;
 
+  const uid = $props.id();
+
   let {
     kavitaVersion = null,
     compact = false,
+    panelId,
   }: {
     kavitaVersion?: string | null | undefined;
     compact?: boolean | undefined;
+    panelId?: string | undefined;
   } = $props();
+
+  const resolvedPanelId = $derived(panelId || `diagnostics-panel-${uid}`);
 
   let diagnosticCount = $state(getDiagnosticCount());
   let diagnosticsVisible = $state(false);
@@ -134,6 +140,7 @@
   }
 
   async function clearDiagnosticLog(): Promise<void> {
+    diagnosticsMessage = '';
     await clearDiagnostics();
     diagnosticsOutput = diagnosticsText();
     diagnosticsMessage = t('diagnostics.cleared');
@@ -169,6 +176,8 @@
       <button
         class="btn btn-sm preset-tonal-surface !text-sm"
         type="button"
+        aria-expanded={diagnosticsVisible}
+        aria-controls={resolvedPanelId}
         onclick={showDiagnostics}
       >
         {diagnosticsVisible ? t('diagnostics.hide') : t('diagnostics.view')}
@@ -182,7 +191,7 @@
       </button>
     </div>
     {#if diagnosticsVisible}
-      <div class="mt-3 grid gap-2">
+      <div id={resolvedPanelId} class="mt-3 grid gap-2">
         <p class="text-xs text-surface-700-300">
           {t('diagnostics.manualCopyHint')}
         </p>
@@ -203,9 +212,9 @@
         </button>
       </div>
     {/if}
-    {#if diagnosticsMessage}
-      <p class="mt-2 text-xs text-surface-800-200" role="status">{diagnosticsMessage}</p>
-    {/if}
+    <p class="text-xs text-surface-800-200" class:mt-2={Boolean(diagnosticsMessage)} role="status">
+      {diagnosticsMessage}
+    </p>
   </div>
 {:else}
   <section class="mt-7" aria-labelledby="library-settings-diagnostics-title">
@@ -228,11 +237,17 @@
         {t('diagnostics.download')}
       </button>
     </div>
-    <button class="btn preset-tonal-surface mt-2 w-full" type="button" onclick={showDiagnostics}>
+    <button
+      class="btn preset-tonal-surface mt-2 w-full"
+      type="button"
+      aria-expanded={diagnosticsVisible}
+      aria-controls={resolvedPanelId}
+      onclick={showDiagnostics}
+    >
       {diagnosticsVisible ? t('diagnostics.hide') : t('diagnostics.view')}
     </button>
     {#if diagnosticsVisible}
-      <div class="mt-3 grid gap-2">
+      <div id={resolvedPanelId} class="mt-3 grid gap-2">
         <p class="text-sm text-surface-700-300">
           {t('diagnostics.manualCopyHint')}
         </p>
@@ -256,8 +271,8 @@
     >
       {t('diagnostics.clear')}
     </button>
-    {#if diagnosticsMessage}
-      <p class="mt-2 text-sm text-surface-700-300" role="status">{diagnosticsMessage}</p>
-    {/if}
+    <p class="text-sm text-surface-700-300" class:mt-2={Boolean(diagnosticsMessage)} role="status">
+      {diagnosticsMessage}
+    </p>
   </section>
 {/if}
