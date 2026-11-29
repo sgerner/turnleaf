@@ -197,28 +197,388 @@ function sanitizeSrcset(value: string): string | null {
   return candidates.length ? candidates.join(', ') : null;
 }
 
+const BLOCKED_EPUB_SELECTOR = 'script, iframe, object, embed, form, meta[http-equiv]';
+const EPUBJS_INSERTED_CSS_PREFIX = 'epubjs-inserted-css-';
+
+interface SpineHook<T extends (...args: never[]) => unknown> {
+  register?: (callback: T) => void;
+  deregister?: (callback: T) => void;
+}
+
+interface SpineWithHooks {
+  hooks?: {
+    content?: SpineHook<(document: Document) => void>;
+    serialize?: SpineHook<(output: string, section: { output?: string }) => Promise<void> | void>;
+  };
+}
+
+type CssSanitizationEdit =
+  | { kind: 'import'; start: number; end: number; href: string | null; media: string }
+  | { kind: 'unsafe-url'; start: number; end: number };
+
+function isCssWhitespace(char: string): boolean {
+  return char === ' ' || char === '\t' || char === '\n' || char === '\r' || char === '\f';
+}
+
+function skipCssTrivia(css: string, start: number): number {
+  let index = start;
+  while (index < css.length) {
+    const char = css.charAt(index);
+    if (isCssWhitespace(char)) {
+      index += 1;
+      continue;
+    }
+    if (char === '/' && css.charAt(index + 1) === '*') {
+      const end = css.indexOf('*/', index + 2);
+      index = end === -1 ? css.length : end + 2;
+      continue;
+    }
+    break;
+  }
+  return index;
+}
+
+function consumeCssEscape(css: string, slashIndex: number): { value: string; next: number } {
+  if (slashIndex + 1 >= css.length) return { value: '\uFFFD', next: css.length };
+  const first = css.charAt(slashIndex + 1);
+  if (/[0-9a-f]/i.test(first)) {
+    let end = slashIndex + 2;
+    while (end < css.length && end < slashIndex + 7 && /[0-9a-f]/i.test(css.charAt(end))) {
+      end += 1;
+    }
+    const codePoint = Number.parseInt(css.slice(slashIndex + 1, end), 16);
+    if (css.charAt(end) === '\r' && css.charAt(end + 1) === '\n') end += 2;
+    else if (isCssWhitespace(css.charAt(end))) end += 1;
+    const valid =
+      codePoint > 0 && codePoint <= 0x10ffff && (codePoint < 0xd800 || codePoint > 0xdfff);
+    return { value: valid ? String.fromCodePoint(codePoint) : '\uFFFD', next: end };
+  }
+  return { value: first, next: slashIndex + 2 };
+}
+
+function readCssQuotedString(css: string, quoteIndex: number): { value: string; next: number } {
+  const quote = css.charAt(quoteIndex);
+  let index = quoteIndex + 1;
+  let value = '';
+  while (index < css.length) {
+    const char = css.charAt(index);
+    if (char === quote) return { value, next: index + 1 };
+    if (char === '\\') {
+      const nextChar = css.charAt(index + 1);
+      if (nextChar === '\r' && css.charAt(index + 2) === '\n') {
+        index += 3;
+      } else if (nextChar === '\n' || nextChar === '\r' || nextChar === '\f') {
+        index += 2;
+      } else {
+        const escaped = consumeCssEscape(css, index);
+        value += escaped.value;
+        index = escaped.next;
+      }
+      continue;
+    }
+    if (char === '\n' || char === '\r' || char === '\f') {
+      return { value: '', next: index };
+    }
+    value += char;
+    index += 1;
+  }
+  return { value, next: css.length };
+}
+
+function isCssIdentChar(char: string): boolean {
+  const code = char.charCodeAt(0);
+  return (
+    (code >= 0x41 && code <= 0x5a) ||
+    (code >= 0x61 && code <= 0x7a) ||
+    (code >= 0x30 && code <= 0x39) ||
+    char === '_' ||
+    char === '-' ||
+    code >= 0x80
+  );
+}
+
+function canStartCssIdent(css: string, index: number): boolean {
+  const char = css.charAt(index);
+  if (!char) return false;
+  if (char === '\\') {
+    const next = css.charAt(index + 1);
+    return Boolean(next) && next !== '\n' && next !== '\r' && next !== '\f';
+  }
+  if (char === '-') {
+    const second = css.charAt(index + 1);
+    if (!second) return false;
+    if (second === '-') return true;
+    if (second === '\\') {
+      const third = css.charAt(index + 2);
+      return Boolean(third) && third !== '\n' && third !== '\r' && third !== '\f';
+    }
+    const code = second.charCodeAt(0);
+    return (
+      (code >= 0x41 && code <= 0x5a) ||
+      (code >= 0x61 && code <= 0x7a) ||
+      second === '_' ||
+      code >= 0x80
+    );
+  }
+  const code = char.charCodeAt(0);
+  return (
+    (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a) || char === '_' || code >= 0x80
+  );
+}
+
+function readCssIdent(css: string, start: number): { name: string; next: number } {
+  let index = start;
+  let name = '';
+  while (index < css.length) {
+    const char = css.charAt(index);
+    if (char === '\\') {
+      const next = css.charAt(index + 1);
+      if (!next || next === '\n' || next === '\r' || next === '\f') break;
+      const escaped = consumeCssEscape(css, index);
+      name += escaped.value;
+      index = escaped.next;
+      continue;
+    }
+    if (isCssIdentChar(char)) {
+      name += char;
+      index += 1;
+      continue;
+    }
+    break;
+  }
+  return { name, next: index };
+}
+
+function skipUntilClosingParen(css: string, start: number): number {
+  let index = start;
+  let depth = 1;
+  while (index < css.length && depth > 0) {
+    const char = css.charAt(index);
+    if (char === '/' && css.charAt(index + 1) === '*') {
+      index = skipCssTrivia(css, index);
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      index = readCssQuotedString(css, index).next;
+      continue;
+    }
+    if (char === '\\') {
+      index = Math.min(css.length, index + 2);
+      continue;
+    }
+    if (char === '(') depth += 1;
+    else if (char === ')') depth -= 1;
+    index += 1;
+  }
+  return index;
+}
+
+function readCssUrlFunction(
+  css: string,
+  openParenIndex: number,
+): { url: string | null; next: number } {
+  let index = skipCssTrivia(css, openParenIndex + 1);
+  if (index >= css.length) return { url: null, next: css.length };
+  const first = css.charAt(index);
+  if (first === '"' || first === "'") {
+    const quoted = readCssQuotedString(css, index);
+    index = skipCssTrivia(css, quoted.next);
+    if (css.charAt(index) === ')') {
+      return { url: quoted.value, next: index + 1 };
+    }
+    return { url: null, next: skipUntilClosingParen(css, index) };
+  }
+  let url = '';
+  while (index < css.length) {
+    const char = css.charAt(index);
+    if (char === ')') return { url, next: index + 1 };
+    if (isCssWhitespace(char) || (char === '/' && css.charAt(index + 1) === '*')) {
+      index = skipCssTrivia(css, index);
+      if (css.charAt(index) === ')') return { url, next: index + 1 };
+      if (index >= css.length) return { url, next: css.length };
+      return { url: null, next: skipUntilClosingParen(css, index) };
+    }
+    if (char === '"' || char === "'" || char === '(') {
+      return { url: null, next: skipUntilClosingParen(css, index) };
+    }
+    if (char === '\\') {
+      const next = css.charAt(index + 1);
+      if (!next || next === '\n' || next === '\r' || next === '\f') {
+        return { url: null, next: skipUntilClosingParen(css, index + 1) };
+      }
+      const escaped = consumeCssEscape(css, index);
+      url += escaped.value;
+      index = escaped.next;
+      continue;
+    }
+    url += char;
+    index += 1;
+  }
+  return { url, next: css.length };
+}
+
+function readCssImportRule(
+  css: string,
+  afterKeywordIndex: number,
+): { href: string | null; media: string; next: number } {
+  let index = skipCssTrivia(css, afterKeywordIndex);
+  let href: string | null = null;
+  const first = css.charAt(index);
+  if (first === '"' || first === "'") {
+    const quoted = readCssQuotedString(css, index);
+    href = quoted.value;
+    index = quoted.next;
+  } else if (canStartCssIdent(css, index)) {
+    const ident = readCssIdent(css, index);
+    if (ident.name.toLowerCase() === 'url' && css.charAt(ident.next) === '(') {
+      const parsedUrl = readCssUrlFunction(css, ident.next);
+      href = parsedUrl.url;
+      index = parsedUrl.next;
+    }
+  }
+  const mediaStart = index;
+  let parenDepth = 0;
+  while (index < css.length) {
+    const char = css.charAt(index);
+    if (char === '/' && css.charAt(index + 1) === '*') {
+      index = skipCssTrivia(css, index);
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      index = readCssQuotedString(css, index).next;
+      continue;
+    }
+    if (char === '\\') {
+      index = Math.min(css.length, index + 2);
+      continue;
+    }
+    if (char === '(') {
+      parenDepth += 1;
+      index += 1;
+      continue;
+    }
+    if (char === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+      index += 1;
+      continue;
+    }
+    if (parenDepth === 0 && char === ';') {
+      return { href, media: css.slice(mediaStart, index).trim(), next: index + 1 };
+    }
+    if (parenDepth === 0 && char === '{') {
+      let braceDepth = 1;
+      index += 1;
+      while (index < css.length && braceDepth > 0) {
+        const blockChar = css.charAt(index);
+        if (blockChar === '/' && css.charAt(index + 1) === '*') {
+          index = skipCssTrivia(css, index);
+          continue;
+        }
+        if (blockChar === '"' || blockChar === "'") {
+          index = readCssQuotedString(css, index).next;
+          continue;
+        }
+        if (blockChar === '\\') {
+          index = Math.min(css.length, index + 2);
+          continue;
+        }
+        if (blockChar === '{') braceDepth += 1;
+        else if (blockChar === '}') braceDepth -= 1;
+        index += 1;
+      }
+      return { href: null, media: '', next: index };
+    }
+    index += 1;
+  }
+  return { href, media: css.slice(mediaStart, index).trim(), next: css.length };
+}
+
+function scanCssSanitizationEdits(css: string): CssSanitizationEdit[] {
+  const edits: CssSanitizationEdit[] = [];
+  let index = 0;
+  while (index < css.length) {
+    const char = css.charAt(index);
+    if (char === '/' && css.charAt(index + 1) === '*') {
+      index = skipCssTrivia(css, index);
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      index = readCssQuotedString(css, index).next;
+      continue;
+    }
+    if (char === '@' && canStartCssIdent(css, index + 1)) {
+      const ident = readCssIdent(css, index + 1);
+      if (ident.name.toLowerCase() === 'import') {
+        const rule = readCssImportRule(css, ident.next);
+        edits.push({
+          kind: 'import',
+          start: index,
+          end: rule.next,
+          href: rule.href,
+          media: rule.media,
+        });
+        index = rule.next;
+        continue;
+      }
+      index = ident.next;
+      continue;
+    }
+    if (canStartCssIdent(css, index)) {
+      const ident = readCssIdent(css, index);
+      if (ident.name.toLowerCase() === 'url' && css.charAt(ident.next) === '(') {
+        const parsedUrl = readCssUrlFunction(css, ident.next);
+        if (!parsedUrl.url || !isSafeEpubReference(parsedUrl.url, 'resource')) {
+          edits.push({ kind: 'unsafe-url', start: index, end: parsedUrl.next });
+        }
+        index = parsedUrl.next;
+        continue;
+      }
+      index = ident.next;
+      continue;
+    }
+    if (char === '\\') {
+      index = Math.min(css.length, index + 2);
+      continue;
+    }
+    index += 1;
+  }
+  return edits;
+}
+
 function sanitizeCss(value: string): string {
-  const withoutRemoteImports = value.replace(
-    /@import\s+(?:url\(\s*)?(?:'[^']*'|"[^"]*"|[^;\s)]+)\s*\)?\s*;?/gi,
-    (statement) => {
-      const match = statement.match(/(?:url\(\s*)?(['"]?)([^'"\s)]+)\1\s*\)?/i);
-      return match?.[2] && isSafeEpubReference(match[2], 'resource') ? statement : '';
-    },
-  );
-  return withoutRemoteImports.replace(
-    /url\(\s*(['"]?)(.*?)\1\s*\)/gi,
-    (whole, _quote: string, url: string) => (isSafeEpubReference(url, 'resource') ? whole : 'none'),
-  );
+  const edits = scanCssSanitizationEdits(value);
+  if (edits.length === 0) return value;
+  let output = '';
+  let cursor = 0;
+  for (const edit of edits) {
+    output += value.slice(cursor, edit.start);
+    if (edit.kind === 'unsafe-url') output += 'none';
+    cursor = edit.end;
+  }
+  output += value.slice(cursor);
+  return output;
+}
+
+function isAllowedLocalUrl(url: URL): boolean {
+  if (['blob:', 'file:', 'capacitor:', 'ionic:'].includes(url.protocol)) return true;
+  if (!['http:', 'https:'].includes(url.protocol)) return false;
+  return ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
 }
 
 function isLocalContentUrl(value: string, document: Document): boolean {
   try {
-    const url = new URL(value, document.baseURI);
-    if (['blob:', 'file:', 'capacitor:', 'ionic:'].includes(url.protocol)) return true;
-    if (!['http:', 'https:'].includes(url.protocol)) return false;
-    return ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    return isAllowedLocalUrl(new URL(value, document.baseURI));
   } catch {
     return false;
+  }
+}
+
+function resolveLocalStylesheetUrl(href: string, baseUrl: string | null): URL | null {
+  try {
+    const url = baseUrl ? new URL(href, baseUrl) : new URL(href);
+    return isAllowedLocalUrl(url) ? url : null;
+  } catch {
+    return null;
   }
 }
 
@@ -237,24 +597,113 @@ function decodeDataStylesheet(value: string): string | null {
 
 type StylesheetCache = Map<string, Promise<string | null>>;
 
-async function loadLocalStylesheet(url: URL, cache: StylesheetCache): Promise<string | null> {
-  const key = url.href;
-  const existing = cache.get(key);
-  if (existing) return existing;
-  const request = fetch(url)
-    .then(async (response) => (response.ok ? sanitizeCss(await response.text()) : null))
-    .catch(() => null);
+function wrapImportedCss(css: string, media: string): string {
+  if (!css.trim()) return '';
+  const safeMedia = sanitizeCss(media).trim();
+  return safeMedia ? `@media ${safeMedia} {\n${css}\n}` : css;
+}
+
+async function sanitizeCssWithImports(
+  value: string,
+  baseUrl: string | null,
+  cache: StylesheetCache,
+  visited: Set<string>,
+): Promise<{ css: string; hadCycle: boolean }> {
+  const edits = scanCssSanitizationEdits(value);
+  if (edits.length === 0) return { css: value, hadCycle: false };
+  let output = '';
+  let cursor = 0;
+  let hadCycle = false;
+  for (const edit of edits) {
+    output += value.slice(cursor, edit.start);
+    if (edit.kind === 'unsafe-url') {
+      output += 'none';
+    } else if (edit.href && isSafeEpubReference(edit.href, 'stylesheet')) {
+      const embedded = decodeDataStylesheet(edit.href);
+      if (embedded !== null) {
+        const nested = await sanitizeCssWithImports(embedded, baseUrl, cache, visited);
+        if (nested.hadCycle) hadCycle = true;
+        output += wrapImportedCss(nested.css, edit.media);
+      } else {
+        const resolved = resolveLocalStylesheetUrl(edit.href, baseUrl);
+        if (resolved) {
+          const nested = await loadLocalStylesheetInternal(resolved, cache, visited);
+          if (nested.hadCycle) hadCycle = true;
+          if (nested.css) output += wrapImportedCss(nested.css, edit.media);
+        }
+      }
+    }
+    cursor = edit.end;
+  }
+  output += value.slice(cursor);
+  return { css: output, hadCycle };
+}
+
+function storeCachedStylesheet(
+  cache: StylesheetCache,
+  key: string,
+  value: Promise<string | null>,
+): void {
   if (cache.size >= 32) {
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) cache.delete(oldest);
   }
-  cache.set(key, request);
+  cache.set(key, value);
+}
+
+async function loadLocalStylesheetInternal(
+  url: URL,
+  cache: StylesheetCache,
+  visited: Set<string>,
+): Promise<{ css: string | null; hadCycle: boolean }> {
+  const key = url.href;
+  if (visited.has(key)) return { css: '', hadCycle: true };
+  const existing = cache.get(key);
+  if (existing) return { css: await existing, hadCycle: false };
+
+  const nextVisited = new Set(visited);
+  nextVisited.add(key);
+
+  let hadCycle = false;
+  const request = fetch(url)
+    .then(async (response) => {
+      if (!response.ok) return null;
+      const sanitized = await sanitizeCssWithImports(
+        await response.text(),
+        key,
+        cache,
+        nextVisited,
+      );
+      hadCycle = sanitized.hadCycle;
+      return sanitized.css;
+    })
+    .catch(() => null);
+
+  if (visited.size === 0) {
+    storeCachedStylesheet(cache, key, request);
+    const stylesheet = await request;
+    if (stylesheet === null && cache.get(key) === request) cache.delete(key);
+    return { css: stylesheet, hadCycle };
+  }
+
   const stylesheet = await request;
-  if (stylesheet === null && cache.get(key) === request) cache.delete(key);
-  return stylesheet;
+  if (stylesheet !== null && !hadCycle) {
+    storeCachedStylesheet(cache, key, Promise.resolve(stylesheet));
+  }
+  return { css: stylesheet, hadCycle };
+}
+
+async function loadLocalStylesheet(
+  url: URL,
+  cache: StylesheetCache,
+  visited: Set<string> = new Set(),
+): Promise<string | null> {
+  const loaded = await loadLocalStylesheetInternal(url, cache, visited);
+  return loaded.css;
 }
 
 async function sanitizeStylesheets(document: Document, cache: StylesheetCache): Promise<void> {
+  const baseUrl = isLocalContentUrl(document.baseURI, document) ? document.baseURI : null;
   const links = [...document.querySelectorAll<HTMLLinkElement>('link[href]')].filter((link) =>
     (link.getAttribute('rel') ?? '').toLowerCase().split(/\s+/).includes('stylesheet'),
   );
@@ -264,12 +713,14 @@ async function sanitizeStylesheets(document: Document, cache: StylesheetCache): 
       const style = document.createElement('style');
       link.replaceWith(style);
       const embedded = decodeDataStylesheet(href);
-      const stylesheet = embedded
-        ? sanitizeCss(embedded)
-        : isLocalContentUrl(href, document)
-          ? await loadLocalStylesheet(new URL(href, document.baseURI), cache)
-          : null;
-      if (stylesheet) style.textContent = stylesheet;
+      let stylesheet: string | null = null;
+      if (embedded !== null) {
+        stylesheet = (await sanitizeCssWithImports(embedded, baseUrl, cache, new Set())).css;
+      } else {
+        const localUrl = resolveLocalStylesheetUrl(href, baseUrl);
+        if (localUrl) stylesheet = await loadLocalStylesheet(localUrl, cache);
+      }
+      if (stylesheet?.trim()) style.textContent = stylesheet;
       else style.remove();
     }),
   );
@@ -288,16 +739,16 @@ function installEpubContentPolicy(document: Document): void {
     'content',
     [
       "default-src 'none'",
-      "base-uri 'self'",
+      "base-uri 'self' capacitor:",
       "connect-src 'none'",
-      "font-src 'self' data: blob:",
+      "font-src 'self' capacitor: data: blob:",
       "frame-src 'none'",
-      "img-src 'self' data: blob:",
+      "img-src 'self' capacitor: data: blob:",
       "manifest-src 'none'",
-      "media-src 'self' data: blob:",
+      "media-src 'self' capacitor: data: blob:",
       "object-src 'none'",
       "script-src 'none'",
-      "style-src 'self' 'unsafe-inline' data: blob:",
+      "style-src 'self' capacitor: 'unsafe-inline' data: blob:",
       "worker-src 'none'",
     ].join('; '),
   );
@@ -313,6 +764,48 @@ function isSafeBaseReference(value: string, document: Document): boolean {
   return isLocalContentUrl(decoded, document);
 }
 
+function stripBlockedEpubElements(document: Document): void {
+  document.querySelectorAll(BLOCKED_EPUB_SELECTOR).forEach((node) => node.remove());
+}
+
+function hasCssomRules(style: Element): boolean {
+  try {
+    const sheet = (style as HTMLStyleElement).sheet;
+    return Boolean(sheet && sheet.cssRules.length > 0);
+  } catch {
+    return false;
+  }
+}
+
+function shouldKeepEmptyStyle(style: Element): boolean {
+  const id = style.getAttribute('id') ?? '';
+  return id.startsWith(EPUBJS_INSERTED_CSS_PREFIX) || hasCssomRules(style);
+}
+
+function parseEpubMarkup(markup: string): { document: Document; isHtml: boolean } {
+  const parser = new DOMParser();
+  try {
+    const xml = parser.parseFromString(markup, 'application/xhtml+xml');
+    if (
+      xml.documentElement &&
+      xml.documentElement.localName !== 'parsererror' &&
+      !xml.querySelector('parsererror')
+    ) {
+      return { document: xml, isHtml: false };
+    }
+  } catch {
+    // Fall back to HTML parsing when XHTML parsing fails.
+  }
+  return { document: parser.parseFromString(markup, 'text/html'), isHtml: true };
+}
+
+function serializeEpubDocument(document: Document, isHtml: boolean): string {
+  if (isHtml && document.documentElement) {
+    return `${document.doctype ? '<!DOCTYPE html>' : ''}${document.documentElement.outerHTML}`;
+  }
+  return new XMLSerializer().serializeToString(document);
+}
+
 export async function sanitizeEpubDocument(
   document: Document,
   stylesheetCache: StylesheetCache = new Map(),
@@ -321,9 +814,7 @@ export async function sanitizeEpubDocument(
     const href = base.getAttribute('href') ?? '';
     if (!isSafeBaseReference(href, document)) base.remove();
   });
-  document
-    .querySelectorAll('script, iframe, object, embed, form, meta[http-equiv]')
-    .forEach((node) => node.remove());
+  stripBlockedEpubElements(document);
 
   document.querySelectorAll<HTMLElement>('*').forEach((element) => {
     for (const attribute of [...element.attributes]) {
@@ -360,10 +851,21 @@ export async function sanitizeEpubDocument(
     }
   });
 
-  document.querySelectorAll('style').forEach((style) => {
-    const safeStyle = sanitizeCss(style.textContent ?? '');
-    style.textContent = safeStyle;
-  });
+  const baseUrl = isLocalContentUrl(document.baseURI, document) ? document.baseURI : null;
+  const existingStyles = [...document.querySelectorAll('style')];
+  await Promise.all(
+    existingStyles.map(async (style) => {
+      const rawStyle = style.textContent ?? '';
+      const { css: safeStyle } = await sanitizeCssWithImports(
+        rawStyle,
+        baseUrl,
+        stylesheetCache,
+        new Set(),
+      );
+      if (safeStyle !== rawStyle) style.textContent = safeStyle;
+      if (!safeStyle.trim() && !shouldKeepEmptyStyle(style)) style.remove();
+    }),
+  );
   await sanitizeStylesheets(document, stylesheetCache);
   installEpubContentPolicy(document);
 }
@@ -398,6 +900,9 @@ export class ReaderSession {
   private renderedListener: (() => void) | null = null;
   private resizedListener: (() => void) | null = null;
   private unloadedHookRegistered = false;
+  private spineContentHook: ((document: Document) => void) | null = null;
+  private spineSerializeHook:
+    ((output: string, section: { output?: string }) => Promise<void>) | null = null;
   private readonly trackedContents = new Set<Contents>();
   private readonly contentCleanups = new Map<Contents, Array<() => void>>();
   private highlightCfis = new Set<string>();
@@ -612,6 +1117,8 @@ export class ReaderSession {
     this.applyAppearance(appearance);
     const restoreGeneration = this.beginLocationOperation(false);
     await this.rendition.started;
+    if (!this.rendition) return;
+    this.registerSpineHooks();
     this.bindEpubContainer();
     if (!this.isCurrentLocationOperation(restoreGeneration)) return;
     if (cfi) {
@@ -969,6 +1476,15 @@ export class ReaderSession {
     this.reflowPending = false;
     this.spine = null;
     this.stylesheetCache.clear();
+    const spineHooks = (this.book.spine as unknown as SpineWithHooks | undefined)?.hooks;
+    if (this.spineContentHook) {
+      spineHooks?.content?.deregister?.(this.spineContentHook);
+      this.spineContentHook = null;
+    }
+    if (this.spineSerializeHook) {
+      spineHooks?.serialize?.deregister?.(this.spineSerializeHook);
+      this.spineSerializeHook = null;
+    }
     // EPUB.js 0.3 revokes its archive cache's keys, which are file paths.
     const book = this.book as typeof this.book & {
       archive?: { urlCache?: Record<string, string> };
@@ -982,6 +1498,27 @@ export class ReaderSession {
       if (url?.startsWith('blob:')) URL.revokeObjectURL(url);
     }
     this.book.destroy();
+  }
+
+  private registerSpineHooks(): void {
+    const hooks = (this.book.spine as unknown as SpineWithHooks | undefined)?.hooks;
+    if (!hooks) return;
+    if (!this.spineContentHook && hooks.content?.register) {
+      this.spineContentHook = (doc: Document) => {
+        stripBlockedEpubElements(doc);
+      };
+      hooks.content.register(this.spineContentHook);
+    }
+    if (!this.spineSerializeHook && hooks.serialize?.register) {
+      this.spineSerializeHook = async (output: string, section: { output?: string }) => {
+        const markup = typeof section?.output === 'string' ? section.output : output;
+        if (!markup || !section) return;
+        const { document: parsed, isHtml } = parseEpubMarkup(markup);
+        await sanitizeEpubDocument(parsed, this.stylesheetCache);
+        section.output = serializeEpubDocument(parsed, isHtml);
+      };
+      hooks.serialize.register(this.spineSerializeHook);
+    }
   }
 
   private async prepareContents(contents: Contents): Promise<void> {

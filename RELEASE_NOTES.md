@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: align parent CSP and pre-sanitize EPUB chapters
 - chore(release): v0.4.0
 
 ## 0.4.0
