@@ -717,7 +717,8 @@ describe('ReaderSession unmocked epubjs reflow and resize anchoring', () => {
     session.destroy();
   });
 
-  it('synchronizes epub.js column gap with appearance.margin and refreshes marks-pane highlight overlays across harden and reflows', async () => {
+  it('keeps epub.js column gap at zero for outer-viewport margins, anchors multi-step margin resizes, and refreshes marks-pane highlight overlays across harden and reflows', async () => {
+    const locations: Array<{ location: ReaderLocation; origin: ReaderLocationOrigin }> = [];
     const session = new ReaderSession('http://localhost/book.epub');
     const customAppearance: Appearance = { ...defaultAppearance, margin: 28 };
     await session.open(
@@ -726,18 +727,18 @@ describe('ReaderSession unmocked epubjs reflow and resize anchoring', () => {
       null,
       null,
       customAppearance,
-      () => {},
+      (location, origin) => locations.push({ location, origin }),
       () => {},
     );
     await settleReader();
 
     const iframe = viewport.querySelector('iframe')!;
     const body = iframe.contentDocument!.body;
-    expect(body.style.getPropertyValue('padding-left')).toBe('28px');
+    expect(body.style.getPropertyValue('padding-left')).toBe('0px');
     expect(body.style.getPropertyPriority('padding-left')).toBe('important');
-    expect(body.style.getPropertyValue('padding-right')).toBe('28px');
+    expect(body.style.getPropertyValue('padding-right')).toBe('0px');
     expect(body.style.getPropertyPriority('padding-right')).toBe('important');
-    expect(body.style.getPropertyValue('column-gap')).toBe('56px');
+    expect(body.style.getPropertyValue('column-gap')).toBe('0px');
 
     // Highlight paragraph 2 on page 1 and verify marks-pane renders an SVG rect.
     const passages = session.getVisiblePassages();
@@ -761,22 +762,57 @@ describe('ReaderSession unmocked epubjs reflow and resize anchoring', () => {
     expect(beforeRect.width).toBeGreaterThan(0);
     expect(beforeRect.height).toBeGreaterThan(0);
 
-    // Update margin + paragraphSpacing (changing vertical position & column width) and verify inline padding + SVG rect update.
+    // 1. In-place typography reflow updates vertical highlight rect position via pane.render().
     session.applyAppearance({
       ...customAppearance,
-      margin: 44,
-      paragraphSpacing: 1.4,
-      lineHeight: 1.9,
+      paragraphSpacing: 1.1,
+      lineHeight: 1.7,
     });
     await settleReader();
 
-    expect(body.style.getPropertyValue('padding-left')).toBe('44px');
-    expect(body.style.getPropertyValue('padding-right')).toBe('44px');
-    expect(body.style.getPropertyValue('column-gap')).toBe('88px');
+    const reflowRect = readHighlightRect();
+    expect(reflowRect.y).toBeGreaterThan(beforeRect.y);
 
-    const afterRect = readHighlightRect();
-    expect(afterRect.y).toBeGreaterThan(beforeRect.y);
-    expect(afterRect.width).toBeLessThan(beforeRect.width);
+    // 2. Outer-viewport margin resize (360 -> 272) narrows highlight rect width while keeping iframe gap at 0.
+    triggerViewportResize(272, 600);
+    await settleReader();
+
+    const resizedBody = viewport.querySelector('iframe')!.contentDocument!.body;
+    expect(resizedBody.style.getPropertyValue('padding-left')).toBe('0px');
+    expect(resizedBody.style.getPropertyValue('padding-right')).toBe('0px');
+    expect(resizedBody.style.getPropertyValue('column-gap')).toBe('0px');
+
+    const resizedRect = readHighlightRect();
+    expect(resizedRect.width).toBeLessThan(beforeRect.width);
+
+    // Reset to default appearance and viewport width, advance to the last page of Chapter 1,
+    // and verify multi-step outer-viewport margin resizes preserve saved CFI and page position.
+    triggerViewportResize(360, 600);
+    session.applyAppearance(defaultAppearance);
+    await settleReader();
+
+    const totalPages = locations.at(-1)!.location.pageCount;
+    expect(totalPages).toBeGreaterThan(2);
+    while (locations.at(-1)!.location.pageIndex < totalPages - 1) {
+      await session.next();
+      await settleReader();
+    }
+
+    const anchorLocation = locations.at(-1)!.location;
+    const anchorPassage = session.getVisiblePassages()[0]!;
+    expect(anchorPassage).toBeDefined();
+
+    for (const width of [312, 280, 248, 300, 360]) {
+      triggerViewportResize(width, 600);
+      await settleReader();
+      expect(locations.at(-1)?.origin).toBe('restore');
+      expect(
+        session.getVisiblePassages().some((passage) => passage.text === anchorPassage.text),
+      ).toBe(true);
+    }
+
+    expect(locations.at(-1)?.location.cfi).toBe(anchorLocation.cfi);
+    expect(locations.at(-1)?.location.pageIndex).toBe(anchorLocation.pageIndex);
 
     session.destroy();
   });
