@@ -143,6 +143,7 @@ export interface DownloadedBookFile {
   nativeUri: string;
   webViewUrl: string;
   size: number;
+  transferredSize?: number;
 }
 
 async function ensureDataDirectory(path: string): Promise<void> {
@@ -379,6 +380,7 @@ export async function downloadEpub(
         nativeUri,
         webViewUrl,
         size: repaired?.length ?? stat.size,
+        transferredSize: stat.size,
       };
     },
   });

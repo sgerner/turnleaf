@@ -2,7 +2,7 @@
   import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
   import { App } from '@capacitor/app';
   import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
-  import { tick, onDestroy, onMount } from 'svelte';
+  import { tick, onDestroy, onMount, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import { fade, fly } from 'svelte/transition';
   import { Animation, StatusBar } from '@capacitor/status-bar';
@@ -40,8 +40,10 @@
   import {
     MAX_BOOKMARKS,
     findBookmark,
+    mergeReaderPreferenceValue,
     parseBookmarks,
     parseLocationHistory,
+    READER_PREFERENCE_PREFIXES,
     recordLocation,
     removeBookmark,
     renameBookmark,
@@ -192,6 +194,7 @@
   let syncingLatest = $state(false);
   let destroyed = false;
   let localNavigationDuringSession = false;
+  let activeBookId = untrack(() => bookId);
   const nativeFeatures = Capacitor.isNativePlatform()
     ? createReaderNativeFeatures({
         hideStatusBar: () => StatusBar.hide({ animation: Animation.None }),
@@ -210,18 +213,24 @@
     document.title = `${title} · Turnleaf`;
     if (registerBackHandler) removeBackHandler = registerBackHandler(handleBackButton);
     window.addEventListener('keydown', handleKeyboardNavigation);
+    const requestedBookId = bookId;
+    const requestedKeys = readerPreferenceKeys(requestedBookId);
     const preferences = await getPreferences([
       'appearance',
-      preferenceKeys.bookmarks,
-      preferenceKeys.history,
-      preferenceKeys.annotations,
+      requestedKeys.bookmarks,
+      requestedKeys.history,
+      requestedKeys.annotations,
     ]);
     if (destroyed) return;
     const saved = preferences.get('appearance');
     appearance = saved ? parseAppearance(saved) : { ...defaultAppearance, mode: defaultMode };
-    bookmarks = parseBookmarks(preferences.get(preferenceKeys.bookmarks) ?? null);
-    locationHistory = parseLocationHistory(preferences.get(preferenceKeys.history) ?? null);
-    annotations = parseAnnotations(preferences.get(preferenceKeys.annotations) ?? null);
+    bookmarks = parseBookmarks(preferences.get(requestedKeys.bookmarks) ?? null);
+    locationHistory = parseLocationHistory(preferences.get(requestedKeys.history) ?? null);
+    annotations = parseAnnotations(preferences.get(requestedKeys.annotations) ?? null);
+    if (bookId !== requestedBookId) {
+      await syncReaderPreferencesForBook(bookId);
+      if (destroyed) return;
+    }
     await enableNativeReaderChrome();
     try {
       await openReaderSession();
@@ -326,6 +335,15 @@
       // Resume syncing is optional; the reader itself should keep working.
     }
   }
+
+  $effect(() => {
+    const nextBookId = bookId;
+    if (nextBookId === activeBookId) return;
+    const previousBookId = activeBookId;
+    activeBookId = nextBookId;
+    rekeyPendingReaderPreferences(previousBookId, nextBookId);
+    void syncReaderPreferencesForBook(nextBookId);
+  });
 
   $effect(() => {
     if (!nativeFeatures || !androidReader) return;
@@ -902,6 +920,82 @@
   const pendingPreferences = new SvelteMap<string, string>();
   let preferenceWrite = Promise.resolve();
 
+  function rekeyPendingReaderPreferences(fromBookId: string, toBookId: string): void {
+    if (fromBookId === toBookId) return;
+    let moved = false;
+    for (const prefix of READER_PREFERENCE_PREFIXES) {
+      const fromKey = `${prefix}${fromBookId}`;
+      const toKey = `${prefix}${toBookId}`;
+      const pendingFrom = pendingPreferences.get(fromKey);
+      if (pendingFrom === undefined) continue;
+      const merged =
+        mergeReaderPreferenceValue(prefix, pendingFrom, pendingPreferences.get(toKey)) ??
+        pendingFrom;
+      pendingPreferences.delete(fromKey);
+      pendingPreferences.set(toKey, merged);
+      moved = true;
+    }
+    if (moved) flushPreferences();
+  }
+
+  async function syncReaderPreferencesForBook(targetBookId: string): Promise<void> {
+    try {
+      const targetKeys = readerPreferenceKeys(targetBookId);
+      const stored = await getPreferences([
+        targetKeys.bookmarks,
+        targetKeys.history,
+        targetKeys.annotations,
+      ]);
+      if (destroyed || bookId !== targetBookId) return;
+      const currentBookmarksJson = bookmarks.length ? serializeLocations(bookmarks) : undefined;
+      const currentHistoryJson = locationHistory.length
+        ? serializeLocations(locationHistory)
+        : undefined;
+      const currentAnnotationsJson = annotations.length
+        ? serializeAnnotations(annotations)
+        : undefined;
+
+      const storedBookmarks = stored.get(targetKeys.bookmarks);
+      const storedHistory = stored.get(targetKeys.history);
+      const storedAnnotations = stored.get(targetKeys.annotations);
+
+      const mergedBookmarks = mergeReaderPreferenceValue(
+        'readerBookmarks:',
+        storedBookmarks,
+        currentBookmarksJson,
+      );
+      const mergedHistory = mergeReaderPreferenceValue(
+        'readerHistory:',
+        storedHistory,
+        currentHistoryJson,
+      );
+      const mergedAnnotations = mergeReaderPreferenceValue(
+        'readerAnnotations:',
+        storedAnnotations,
+        currentAnnotationsJson,
+      );
+
+      if (mergedBookmarks !== undefined) bookmarks = parseBookmarks(mergedBookmarks);
+      if (mergedHistory !== undefined) locationHistory = parseLocationHistory(mergedHistory);
+      if (mergedAnnotations !== undefined) {
+        annotations = parseAnnotations(mergedAnnotations);
+        session?.updateHighlights(annotations);
+      }
+
+      if (mergedBookmarks !== undefined && mergedBookmarks !== storedBookmarks) {
+        queuePreference(targetKeys.bookmarks, mergedBookmarks);
+      }
+      if (mergedHistory !== undefined && mergedHistory !== storedHistory) {
+        queuePreference(targetKeys.history, mergedHistory);
+      }
+      if (mergedAnnotations !== undefined && mergedAnnotations !== storedAnnotations) {
+        queuePreference(targetKeys.annotations, mergedAnnotations);
+      }
+    } catch {
+      // Keep in-memory reader notes and bookmarks intact if preference reload fails.
+    }
+  }
+
   function queuePreference(key: string, value: string): void {
     pendingPreferences.set(key, value);
     flushPreferences();
@@ -909,10 +1003,29 @@
 
   function flushPreferences(): void {
     preferenceWrite = preferenceWrite.then(async () => {
-      const batch = new Map(pendingPreferences);
+      const currentId = activeBookId;
+      const snapshot = new Map(pendingPreferences);
+      const mergedEntries: Record<string, string> = {};
+      for (const [key, value] of snapshot) {
+        const matchedPrefix = READER_PREFERENCE_PREFIXES.find((prefix) => key.startsWith(prefix));
+        if (matchedPrefix && key !== `${matchedPrefix}${currentId}`) {
+          const targetKey = `${matchedPrefix}${currentId}`;
+          mergedEntries[targetKey] =
+            mergeReaderPreferenceValue(matchedPrefix, value, mergedEntries[targetKey]) ?? value;
+          continue;
+        }
+        const existing = mergedEntries[key];
+        if (existing !== undefined && matchedPrefix) {
+          mergedEntries[key] = mergeReaderPreferenceValue(matchedPrefix, existing, value) ?? value;
+        } else {
+          mergedEntries[key] = value;
+        }
+      }
+      const batch = new Map(Object.entries(mergedEntries));
+      if (batch.size === 0) return;
       try {
         await setPreferences(batch);
-        for (const [key, value] of batch) {
+        for (const [key, value] of snapshot) {
           if (pendingPreferences.get(key) === value) pendingPreferences.delete(key);
         }
       } catch {
