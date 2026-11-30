@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Edit Kavita server addresses inline from Settings with retryable credential cleanup and OPDS URL paste support without exposing tokens in diagnostics.
+- refactor: prune dead code in Android SDK preflight
 - ci: restrict iOS simulator slices and scope Swift caches
 - refactor: consolidate reader preference and bookmark helpers
 - chore(release): v0.4.0
