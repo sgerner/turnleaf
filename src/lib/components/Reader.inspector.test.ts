@@ -2,6 +2,7 @@
 
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as DatabaseModule from '../database/database';
 import type * as ReaderSessionModule from '../reader/session';
 import type {
   ReaderHighlightAnnotation,
@@ -68,21 +69,25 @@ const { sessionMock, preferencesStore } = vi.hoisted(() => {
   return { sessionMock, preferencesStore };
 });
 
-vi.mock('../database/database', () => ({
-  getPreferences: vi.fn(async (keys: string[]) => {
-    const result = new Map<string, string>();
-    for (const key of keys) {
-      const value = preferencesStore.get(key);
-      if (value !== undefined) result.set(key, value);
-    }
-    return result;
-  }),
-  setPreferences: vi.fn(async (entries: Map<string, string>) => {
-    for (const [key, value] of entries) {
-      preferencesStore.set(key, value);
-    }
-  }),
-}));
+vi.mock('../database/database', async (importOriginal) => {
+  const actual = await importOriginal<typeof DatabaseModule>();
+  return {
+    ...actual,
+    getPreferences: vi.fn(async (keys: string[]) => {
+      const result = new Map<string, string>();
+      for (const key of keys) {
+        const value = preferencesStore.get(key);
+        if (value !== undefined) result.set(key, value);
+      }
+      return result;
+    }),
+    setPreferences: vi.fn(async (entries: Map<string, string>) => {
+      for (const [key, value] of entries) {
+        preferencesStore.set(key, value);
+      }
+    }),
+  };
+});
 
 vi.mock('../reader/session', async (importOriginal) => {
   const actual = await importOriginal<typeof ReaderSessionModule>();
