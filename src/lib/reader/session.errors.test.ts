@@ -1128,4 +1128,247 @@ describe('ReaderSession error events, timeouts, and retry URLs', () => {
 
     viewport.remove();
   });
+
+  it('persists final CFI on mid-RAF next() or internal link destroy, clears No Section Found displaying state, and retries second pre-RAF stepPage on resize', async () => {
+    const { default: realEpub } = await vi.importActual<{ default: typeof ePub }>('epubjs');
+    const zip = new JSZip();
+    zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
+    zip.file(
+      'META-INF/container.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`,
+    );
+    zip.file(
+      'OEBPS/content.opf',
+      `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:test-epub-3ch</dc:identifier>
+    <dc:title>Three Chapter Fixture</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="text/chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="text/chapter2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch3" href="text/chapter3.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+    <itemref idref="ch3"/>
+  </spine>
+</package>`,
+    );
+    for (const [num, label] of [
+      [1, 'First'],
+      [2, 'Second'],
+      [3, 'Third'],
+    ] as const) {
+      zip.file(
+        `OEBPS/text/chapter${num}.xhtml`,
+        `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter ${num}</title></head>
+<body><p>${label} chapter opening paragraph.</p><a id="jump" href="chapter3.xhtml">Jump</a></body></html>`,
+      );
+    }
+    const threeChapterBuffer = await zip.generateAsync({ type: 'arraybuffer' });
+
+    let viewportWidth = 360;
+    let viewportHeight = 640;
+    const { resizeCallbacks } = setupJsdomEpubEnvironment(() => ({
+      width: viewportWidth,
+      height: viewportHeight,
+    }));
+    const viewport = document.createElement('div');
+    document.body.appendChild(viewport);
+
+    // Part 1: Broken internal link ("No Section Found") clears rendition.displaying and resets
+    // stale link navigation state; valid internal link destroyed before reportLocation RAF flushes
+    // the destination CFI + returnTarget.
+    let linkRendition!: Rendition;
+    vi.mocked(ePub).mockImplementationOnce(() => {
+      const realBook = realEpub(threeChapterBuffer.slice(0));
+      const originalRenderTo = realBook.renderTo.bind(realBook);
+      realBook.renderTo = ((...args: Parameters<typeof realBook.renderTo>) => {
+        linkRendition = originalRenderTo(...args);
+        return linkRendition;
+      }) as typeof realBook.renderTo;
+      return realBook;
+    });
+    const onLinkLocation = vi.fn();
+    const linkSession = new ReaderSession('three-ch.epub', { displayTimeoutMs: 500 });
+    await linkSession.open(viewport, null, null, null, defaultAppearance, onLinkLocation, vi.fn());
+    await vi.waitFor(() => {
+      expect(onLinkLocation).toHaveBeenCalledWith(
+        expect.objectContaining({ href: 'text/chapter1.xhtml' }),
+        'restore',
+      );
+    });
+    const chapter1Cfi = (onLinkLocation.mock.calls.at(-1)?.[0] as { cfi: string }).cfi;
+    onLinkLocation.mockClear();
+
+    const triggerAnchorClick = (href: string) => {
+      const anchor = document.createElement('a');
+      anchor.setAttribute('href', href);
+      const frameContents = (
+        linkRendition.getContents() as unknown as Array<{ window: Window }>
+      )[0];
+      (linkRendition as unknown as { emit: (event: string, ...args: unknown[]) => void }).emit(
+        'click',
+        { target: anchor, clientX: 100 },
+        frameContents ?? { window: { getSelection: () => ({ isCollapsed: true }) } },
+      );
+    };
+
+    triggerAnchorClick('missing-section.xhtml');
+    await expect(linkRendition.display('text/missing-section.xhtml')).rejects.toThrow(
+      'No Section Found',
+    );
+    expect((linkRendition as unknown as { displaying?: unknown }).displaying).toBeUndefined();
+
+    // Now click a valid internal link to chapter 3 and destroy immediately after display() resolves
+    // (before reportLocation's 2 RAFs run): destroy() must flush 'link' origin + returnTarget.
+    triggerAnchorClick('chapter3.xhtml');
+    await linkRendition.display('text/chapter3.xhtml');
+    expect(onLinkLocation).not.toHaveBeenCalled();
+    linkSession.destroy();
+
+    expect(onLinkLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ href: 'text/chapter3.xhtml' }),
+      'link',
+      { cfi: chapter1Cfi, href: 'text/chapter1.xhtml' },
+    );
+
+    // Part 2: Fast back-to-back next() (ch1 -> ch2 -> ch3) before ch2's RAF runs, with a resize
+    // aborting ch3 mid-load, retries ch3 instead of stopping at ch2.
+    let pauseChapter3 = false;
+    let chapter3EnteredLoad: (() => void) | null = null;
+    const pausedChapter3: { reject: ((reason?: unknown) => void) | null } = { reject: null };
+    vi.mocked(ePub).mockImplementationOnce(() => {
+      const realBook = realEpub(threeChapterBuffer.slice(0));
+      const originalLoad = realBook.load.bind(realBook);
+      realBook.load = ((path: string) => {
+        if (pauseChapter3 && path.includes('chapter3.xhtml')) {
+          return new Promise<unknown>((_resolve, reject) => {
+            pausedChapter3.reject = reject;
+            chapter3EnteredLoad?.();
+          });
+        }
+        return originalLoad(path);
+      }) as typeof realBook.load;
+      return realBook;
+    });
+    const observerIdx = resizeCallbacks.length;
+    const onBurstLocation = vi.fn();
+    const burstSession = new ReaderSession('three-ch.epub', { displayTimeoutMs: 500 });
+    try {
+      await burstSession.open(
+        viewport,
+        null,
+        null,
+        null,
+        defaultAppearance,
+        onBurstLocation,
+        vi.fn(),
+      );
+      await vi.waitFor(() => {
+        expect(onBurstLocation).toHaveBeenCalledWith(
+          expect.objectContaining({ href: 'text/chapter1.xhtml' }),
+          'restore',
+        );
+      });
+      onBurstLocation.mockClear();
+
+      // First next() resolves to ch2 before ch2's reportLocation RAF runs.
+      await burstSession.next();
+      expect(onBurstLocation).not.toHaveBeenCalled();
+
+      // Immediately invoke second next() (ch2 -> ch3) and trigger a mid-turn resize while ch3 loads.
+      pauseChapter3 = true;
+      const ch3Loading = new Promise<void>((resolveLoad) => {
+        chapter3EnteredLoad = resolveLoad;
+      });
+      const secondTurn = burstSession.next();
+      await ch3Loading;
+
+      pauseChapter3 = false;
+      viewportWidth = 440;
+      viewportHeight = 720;
+      resizeCallbacks[observerIdx]?.(
+        [{ contentRect: { width: 440, height: 720 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+      pausedChapter3.reject?.(new DOMException('Aborted chapter 3 load', 'AbortError'));
+
+      await expect(secondTurn).resolves.toBeUndefined();
+      await vi.waitFor(() => {
+        expect(onBurstLocation).toHaveBeenCalledWith(
+          expect.objectContaining({ href: 'text/chapter3.xhtml' }),
+          'navigation',
+        );
+      });
+    } finally {
+      burstSession.destroy();
+    }
+
+    // Part 3: Destroy between manager.next() completion (RAF #1) and reportLocation dequeue (RAF #2)
+    // still persists the newly displayed chapter's CFI.
+    let midRafRendition!: Rendition;
+    vi.mocked(ePub).mockImplementationOnce(() => {
+      const realBook = realEpub(threeChapterBuffer.slice(0));
+      const originalRenderTo = realBook.renderTo.bind(realBook);
+      realBook.renderTo = ((...args: Parameters<typeof realBook.renderTo>) => {
+        midRafRendition = originalRenderTo(...args);
+        return midRafRendition;
+      }) as typeof realBook.renderTo;
+      return realBook;
+    });
+    const onMidRafLocation = vi.fn();
+    const midRafSession = new ReaderSession('three-ch.epub', { displayTimeoutMs: 500 });
+    try {
+      await midRafSession.open(
+        viewport,
+        null,
+        null,
+        null,
+        defaultAppearance,
+        onMidRafLocation,
+        vi.fn(),
+      );
+      await vi.waitFor(() => {
+        expect(onMidRafLocation).toHaveBeenCalledWith(
+          expect.objectContaining({ href: 'text/chapter1.xhtml' }),
+          'restore',
+        );
+      });
+      onMidRafLocation.mockClear();
+
+      let destroyedOnReportEnqueue = false;
+      const originalReportLocation = (
+        midRafRendition as unknown as { reportLocation: () => Promise<unknown> }
+      ).reportLocation.bind(midRafRendition);
+      (midRafRendition as unknown as { reportLocation: () => Promise<unknown> }).reportLocation =
+        () => {
+          const queued = originalReportLocation();
+          if (!destroyedOnReportEnqueue) {
+            destroyedOnReportEnqueue = true;
+            midRafSession.destroy();
+          }
+          return queued;
+        };
+
+      await expect(midRafSession.next()).resolves.toBeUndefined();
+      expect(onMidRafLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ href: 'text/chapter2.xhtml' }),
+        'navigation',
+      );
+    } finally {
+      midRafSession.destroy();
+      viewport.remove();
+    }
+  });
 });

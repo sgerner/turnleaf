@@ -238,6 +238,7 @@
     percentage: number | null;
   } | null>(null);
   let readerBackHandler: (() => boolean) | null = null;
+  let closingReadingBook: BookRecord | null = null;
   let readerRetryCount = 0;
   let conflict = $state<{
     book: BookRecord;
@@ -2007,8 +2008,10 @@
         book: { ...reading.book, pagesRead, lastReadAt, hasLocalData: true },
       };
     }
-    if (syncTimer !== null) window.clearTimeout(syncTimer);
-    syncTimer = window.setTimeout(() => void syncProgress(false), 2_500);
+    if (!destroyed) {
+      if (syncTimer !== null) window.clearTimeout(syncTimer);
+      syncTimer = window.setTimeout(() => void syncProgress(false), 2_500);
+    }
   }
 
   async function syncLatestForReader(
@@ -2085,9 +2088,17 @@
   }
 
   async function closeReader(): Promise<void> {
-    const bookId = reading?.book.id;
-    reading = null;
-    await tick();
+    const closingBook = reading?.book ?? null;
+    const bookId = closingBook?.id;
+    closingReadingBook = closingBook;
+    try {
+      reading = null;
+      await tick();
+    } finally {
+      if (closingReadingBook === closingBook) {
+        closingReadingBook = null;
+      }
+    }
     if (reading || !libraryMain) return;
 
     const index = visibleBooks.findIndex((book) => book.id === bookId);
@@ -2307,8 +2318,9 @@
   }
 
   function handleRelocated(location: ReaderLocation): void {
-    if (!reading) return;
-    void relocated(reading.book, location);
+    const targetBook = reading?.book ?? closingReadingBook;
+    if (!targetBook || cleanupInProgress || deletingServer) return;
+    void relocated(targetBook, location);
   }
 
   function registerReaderBackHandler(handler: () => boolean): () => void {

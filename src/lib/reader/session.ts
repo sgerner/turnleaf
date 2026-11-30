@@ -123,6 +123,8 @@ interface ExpandableRendition {
         clear?: ((...args: unknown[]) => unknown) | undefined;
         createView?: ((...args: unknown[]) => ExpandableView) | undefined;
         display?: ((...args: unknown[]) => Promise<unknown>) | undefined;
+        next?: ((...args: unknown[]) => unknown) | undefined;
+        prev?: ((...args: unknown[]) => unknown) | undefined;
         currentLocation?: (() => unknown) | undefined;
       }
     | undefined;
@@ -722,6 +724,7 @@ export class ReaderSession {
   private displayOperationCount = 0;
   private aligningFocusTarget: Element | null = null;
   private renderedListener: (() => void) | null = null;
+  private displayedListener: (() => void) | null = null;
   private resizedListener: (() => void) | null = null;
   private unloadedHookRegistered = false;
   private readonly trackedContents = new Set<Contents>();
@@ -944,17 +947,19 @@ export class ReaderSession {
       this.syncHighlightUnderlayStacking();
       this.syncVisibleColumnLinks();
     };
+    this.displayedListener = () => {
+      if (this.rendition && !this.destroyed) {
+        syncRenditionLocation(this.rendition);
+      }
+      this.renderedListener?.();
+    };
     this.resizedListener = () => {
       this.resizeRevision += 1;
       const container = this.bindEpubContainer();
       if (container) this.lockedScrollLeft = container.scrollLeft;
       this.syncVisibleColumnLinks();
       if (this.rendition?.location?.start) {
-        const displaying = (this.rendition as unknown as ExpandableRendition).displaying;
-        if (displaying && !this.preemptedDisplayings.has(displaying)) {
-          this.preemptedDisplayings.add(displaying);
-          this.pendingDisplays.find((item) => !item.preempted)?.markPreempted();
-        }
+        this.preemptActiveDisplaying(this.rendition);
         if (
           this.userNavigationPending &&
           (this.pendingDisplays.length > 0 ||
@@ -978,7 +983,7 @@ export class ReaderSession {
       }
     };
     this.rendition.on('rendered', this.renderedListener);
-    this.rendition.on('displayed', this.renderedListener);
+    this.rendition.on('displayed', this.displayedListener);
     this.rendition.on('resized', this.resizedListener);
     this.contentClick = (event, contents) => {
       const eventTarget = event.target as Element | null;
@@ -1075,15 +1080,20 @@ export class ReaderSession {
 
   private async stepPage(direction: 'next' | 'prev'): Promise<void> {
     if (!this.rendition) throw new Error('Reader is not open.');
-    let turnStartCfi = this.current?.start.cfi ?? this.rendition.location?.start.cfi ?? null;
+    const unreportedBaselineCfi = this.userNavigationPending
+      ? (this.userNavigationStartCfi ?? this.current?.start.cfi ?? null)
+      : null;
+    let stepFromCfi = this.rendition.location?.start.cfi ?? this.current?.start.cfi ?? null;
     for (let attempt = 0; attempt < 4 && this.rendition && !this.destroyed; attempt += 1) {
       const resizeRevisionBefore = this.resizeRevision;
+      const baselineCfi =
+        attempt === 0 && unreportedBaselineCfi !== null ? unreportedBaselineCfi : stepFromCfi;
       let abortedByResize = false;
       try {
         await this.navigate(
           () => (direction === 'next' ? this.rendition!.next() : this.rendition!.prev()),
           false,
-          turnStartCfi,
+          baselineCfi,
         );
       } catch (error) {
         if (!isAbortedViewDisplayError(error)) throw error;
@@ -1091,14 +1101,14 @@ export class ReaderSession {
       }
       if (this.resizeRevision === resizeRevisionBefore) return;
       const landedCfi = this.rendition?.location?.start?.cfi ?? null;
-      if (!abortedByResize && landedCfi !== null && landedCfi !== turnStartCfi) {
+      if (!abortedByResize && landedCfi !== null && landedCfi !== stepFromCfi) {
         return;
       }
       if (!this.rendition || this.destroyed) return;
       await this.waitForRenditionQueue(this.rendition);
       if (!this.rendition || this.destroyed) return;
       syncRenditionLocation(this.rendition);
-      turnStartCfi = this.rendition.location?.start?.cfi ?? turnStartCfi;
+      stepFromCfi = this.rendition.location?.start?.cfi ?? stepFromCfi;
     }
   }
 
@@ -1353,7 +1363,7 @@ export class ReaderSession {
     this.syncHighlightUnderlayStacking();
     if (!layoutChanged) return;
     this.syncVisibleColumnLinks();
-    const cfi = this.current?.start.cfi ?? rendition.location?.start.cfi ?? null;
+    const cfi = rendition.location?.start.cfi ?? this.current?.start.cfi ?? null;
     if (!cfi) return;
     if (this.userNavigationPending) {
       this.reflowPending = true;
@@ -1363,10 +1373,12 @@ export class ReaderSession {
   }
 
   destroy(): void {
+    const activeDisplaying = (this.rendition as unknown as ExpandableRendition | null)?.displaying;
     if (
       !this.destroyed &&
       this.userNavigationPending &&
-      this.pendingDisplays.length === 0 &&
+      !activeDisplaying &&
+      this.pendingViewWaits.size === 0 &&
       this.rendition?.location?.start?.cfi
     ) {
       const pendingLocation = this.rendition.location;
@@ -1411,7 +1423,9 @@ export class ReaderSession {
     if (this.rendition && this.relocated) this.rendition.off('relocated', this.relocated);
     if (this.rendition && this.renderedListener) {
       this.rendition.off('rendered', this.renderedListener);
-      this.rendition.off('displayed', this.renderedListener);
+    }
+    if (this.rendition && this.displayedListener) {
+      this.rendition.off('displayed', this.displayedListener);
     }
     if (this.rendition && this.resizedListener) this.rendition.off('resized', this.resizedListener);
     if (this.rendition && this.contentClick) this.rendition.off('click', this.contentClick);
@@ -1440,6 +1454,7 @@ export class ReaderSession {
     this.displayFailed = null;
     this.relocated = null;
     this.renderedListener = null;
+    this.displayedListener = null;
     this.resizedListener = null;
     this.contentClick = null;
     this.keyboardNavigation = null;
@@ -1502,6 +1517,14 @@ export class ReaderSession {
     return created;
   }
 
+  private preemptActiveDisplaying(rendition: Rendition): void {
+    const displaying = (rendition as unknown as ExpandableRendition).displaying;
+    if (displaying && !this.preemptedDisplayings.has(displaying)) {
+      this.preemptedDisplayings.add(displaying);
+      this.pendingDisplays.find((item) => !item.preempted)?.markPreempted();
+    }
+  }
+
   private installRenditionDisplayGuard(rendition: Rendition): void {
     const expandable = rendition as unknown as ExpandableRendition;
     if (typeof expandable._display !== 'function' || typeof expandable.q?.enqueue !== 'function') {
@@ -1512,6 +1535,7 @@ export class ReaderSession {
       const enqueuedRevision = this.resizeRevision;
       const abortIfResizedBeforeDequeue = Boolean(rendition.location?.start?.cfi);
       if (expandable.displaying) {
+        this.preemptActiveDisplaying(rendition);
         expandable.displaying.resolve?.();
       }
       const queued = expandable.q!.enqueue!(() => {
@@ -1522,7 +1546,24 @@ export class ReaderSession {
         ) {
           return Promise.reject(createAbortedViewDisplayError());
         }
-        return rawInternalDisplay.call(rendition, target);
+        const result = rawInternalDisplay.call(rendition, target);
+        const startedDisplaying = expandable.displaying;
+        return Promise.resolve(result).catch((error: unknown) => {
+          if (startedDisplaying && expandable.displaying === startedDisplaying) {
+            expandable.displaying = undefined;
+          }
+          if (
+            !this.destroyed &&
+            this.rendition === rendition &&
+            !isAbortedViewDisplayError(error) &&
+            this.pendingDisplays.length === 0 &&
+            this.userNavigationPending
+          ) {
+            this.resetUserNavigationState();
+            this.reflowPending = false;
+          }
+          throw error;
+        });
       });
       queued.catch?.(() => {});
       return queued as ReturnType<Rendition['display']>;
@@ -1535,6 +1576,29 @@ export class ReaderSession {
     if (!manager || typeof manager.createView !== 'function') return;
     if (this.wrappedManagers.has(manager)) return;
     this.wrappedManagers.add(manager);
+    const wrapStep =
+      (step: (...args: unknown[]) => unknown) =>
+      (...args: unknown[]) => {
+        const result = step(...args);
+        if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+          return (result as Promise<unknown>).then((value) => {
+            if (!this.destroyed && this.rendition === rendition) {
+              syncRenditionLocation(rendition);
+            }
+            return value;
+          });
+        }
+        if (!this.destroyed && this.rendition === rendition) {
+          syncRenditionLocation(rendition);
+        }
+        return result;
+      };
+    if (typeof manager.next === 'function') {
+      manager.next = wrapStep(manager.next.bind(manager));
+    }
+    if (typeof manager.prev === 'function') {
+      manager.prev = wrapStep(manager.prev.bind(manager));
+    }
     if (typeof manager.display === 'function') {
       const displaySection = manager.display.bind(manager);
       manager.display = (...args: unknown[]) => {
@@ -2174,11 +2238,7 @@ export class ReaderSession {
           };
           const onDestroy = () => finishResolve();
           if (preemptsDisplay && this.pendingDisplays.length > 0) {
-            const displaying = (rendition as unknown as ExpandableRendition).displaying;
-            if (displaying && !this.preemptedDisplayings.has(displaying)) {
-              this.preemptedDisplayings.add(displaying);
-              this.pendingDisplays.find((item) => !item.preempted)?.markPreempted();
-            }
+            this.preemptActiveDisplaying(rendition);
           }
           this.pendingDisplays.push(entry);
           if (this.pendingDisplays.find((item) => !item.preempted) === entry) {
@@ -2329,7 +2389,7 @@ export class ReaderSession {
   }
 
   private beginLinkedNavigation(): void {
-    const start = this.current?.start ?? this.rendition?.location?.start;
+    const start = this.rendition?.location?.start ?? this.current?.start;
     if (!start) return;
     this.locationGeneration += 1;
     this.userNavigationPending = true;

@@ -309,7 +309,7 @@
       },
       handleKeyboardNavigation,
     );
-    if (!destroyed) {
+    if (!destroyed && session === nextSession) {
       sessionReady = true;
       toc = nextSession.tableOfContents();
       nextSession.updateHighlights(annotations);
@@ -401,6 +401,7 @@
       session = null;
       sessionReady = false;
       await restoreNativeReaderChrome();
+      if (destroyed) return;
       startupOpenFailed = true;
       error = cause instanceof Error ? cause.message : t('reader.error.epubRetryFailed');
     } finally {
