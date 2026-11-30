@@ -1445,6 +1445,7 @@
 
   async function syncLatestLocation(showFeedback = true): Promise<void> {
     if (!session || !onSyncLatest || syncingLatest) return;
+    session.flushPendingLocation?.();
     if (!showFeedback && (initialCfi || localNavigationDuringSession)) return;
     const reader = session;
     const opener = showFeedback ? activeElement() : null;
@@ -1453,6 +1454,7 @@
     readerSyncMessage = '';
     try {
       const progress = await onSyncLatest(showFeedback);
+      session?.flushPendingLocation?.();
       if (destroyed || session !== reader || (!showFeedback && localNavigationDuringSession))
         return;
       if (progress && showFeedback && hasDivergentSyncLocation(progress)) {
@@ -1461,6 +1463,7 @@
       }
       if (progress && !showFeedback && hasDivergentSyncLocation(progress)) {
         await progress.accept?.();
+        session?.flushPendingLocation?.();
         if (destroyed || session !== reader || localNavigationDuringSession) return;
         await displaySyncedLocation(reader, progress);
       }

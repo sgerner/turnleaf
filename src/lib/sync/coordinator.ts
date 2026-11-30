@@ -206,6 +206,11 @@ export class ProgressSyncCoordinator<TBook extends { id: string }> {
         this.deferredSync = true;
         if (showFeedback) this.deferredShowFeedback = true;
         await this.options.onStatusChanged?.();
+        if (this.destroyed) return;
+        if (this.replayAfterActive && !this.isGuarded()) {
+          showFeedback = showFeedback || this.replayShowFeedback;
+          continue;
+        }
         return;
       }
       const syncedRevision = this.writeRevision;

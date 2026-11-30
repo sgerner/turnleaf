@@ -231,4 +231,44 @@ describe('ProgressSyncCoordinator', () => {
       expect(runSync).toHaveBeenCalledExactlyOnceWith(false);
     });
   });
+
+  it('replays deferred sync when the active guard clears while executeSync awaits onStatusChanged', async () => {
+    const writeGate = deferred<void>();
+    const statusGate = deferred<void>();
+    const statusEntered = deferred<void>();
+    const runSync = vi.fn(async () => {});
+    let pauseStatus = false;
+
+    const coordinator = new ProgressSyncCoordinator({
+      saveLocal: async () => {
+        await writeGate.promise;
+      },
+      runSync,
+      onStatusChanged: async () => {
+        if (pauseStatus) {
+          statusEntered.resolve();
+          await statusGate.promise;
+        }
+      },
+    });
+
+    // Enqueue a write and start an unguarded sync so executeSync drains writes first.
+    void coordinator.recordRelocation(book, pos('ch1-p1', 0, 0.2));
+    const syncPromise = coordinator.sync(true);
+
+    // Activate a guard while executeSync is draining writes, then let the write finish.
+    coordinator.setGuard('resolvingOpenProgress', true);
+    pauseStatus = true;
+    writeGate.resolve();
+
+    await statusEntered.promise;
+    expect(runSync).not.toHaveBeenCalled();
+
+    // Clear the guard while executeSync is still awaiting onStatusChanged().
+    coordinator.setGuard('resolvingOpenProgress', false);
+    statusGate.resolve();
+
+    await syncPromise;
+    expect(runSync).toHaveBeenCalledExactlyOnceWith(true);
+  });
 });

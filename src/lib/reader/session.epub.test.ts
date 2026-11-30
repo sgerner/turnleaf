@@ -1536,4 +1536,188 @@ describe('ReaderSession', () => {
 
     session.destroy();
   });
+
+  it('ignores stale relocated callbacks across rapid page turns and mid-display loads so the final CFI is never overwritten', async () => {
+    mockBook.spine.sections = [
+      { href: 'ch1.xhtml', index: 0 },
+      { href: 'ch2.xhtml', index: 1 },
+    ];
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    const cfi0 = 'epubcfi(/6/2!/4/2/1:0)';
+    const cfi1 = 'epubcfi(/6/2!/4/4/1:0)';
+    const cfi2 = 'epubcfi(/6/2!/4/6/1:0)';
+    const cfi3 = 'epubcfi(/6/4!/4/8/1:0)';
+
+    const makeLoc = (cfi: string, href = 'ch1.xhtml', index = 0, page = 1): Location =>
+      ({
+        start: {
+          cfi,
+          href,
+          index,
+          percentage: (page - 1) / 4,
+          displayed: { page, total: 4 },
+        },
+      }) as Location;
+
+    let live = makeLoc(cfi0, 'ch1.xhtml', 0, 1);
+    mockRendition.currentLocation.mockImplementation(() => live);
+
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+    const relocated = getRenditionListener('relocated');
+    relocated(live);
+    onLocation.mockClear();
+
+    // Rapid Turn 1 (cfi0 -> cfi1) and Turn 2 (cfi1 -> cfi2) settle eagerly before RAF fires.
+    mockRendition.next
+      .mockImplementationOnce(async () => {
+        live = makeLoc(cfi1, 'ch1.xhtml', 0, 2);
+      })
+      .mockImplementationOnce(async () => {
+        live = makeLoc(cfi2, 'ch1.xhtml', 0, 3);
+      });
+
+    await session.next();
+    await session.next();
+
+    // Delayed RAF from Turn 1 fires after Turn 2 settled and tries to clobber rendition.location.
+    mockRendition.location = { start: { cfi: cfi1 } };
+    relocated(makeLoc(cfi1, 'ch1.xhtml', 0, 2));
+    expect(mockRendition.location?.start.cfi).toBe(cfi2);
+
+    // Start Turn 3 (cfi2 -> cfi3) into ch2.xhtml; while the new chapter is mid-display,
+    // EPUB.js briefly sits at un-scrolled page 1 and old RAFs fire.
+    let resolveTurn3!: () => void;
+    const expandable = mockRendition as typeof mockRendition & {
+      displaying?: { promise: Promise<void> } | undefined;
+    };
+    mockRendition.display.mockImplementationOnce(() => {
+      const gate = new Promise<void>((resolve) => {
+        resolveTurn3 = resolve;
+      });
+      expandable.displaying = { promise: gate };
+      // Un-scrolled page 1 of ch2 before moveTo runs:
+      live = makeLoc('epubcfi(/6/4!/4/2/1:0)', 'ch2.xhtml', 1, 1);
+      return gate.then(() => {
+        expandable.displaying = undefined;
+        live = makeLoc(cfi3, 'ch2.xhtml', 1, 3);
+      });
+    });
+
+    const turn3 = session.displayCfi(cfi3);
+    // Stale RAFs and a mid-display flushPendingLocation must not harvest page 1 or overwrite cfi2.
+    mockRendition.location = { start: { cfi: cfi0 } };
+    relocated(makeLoc(cfi0, 'ch1.xhtml', 0, 1));
+    relocated(makeLoc('epubcfi(/6/4!/4/2/1:0)', 'ch2.xhtml', 1, 1));
+    session.flushPendingLocation();
+    expect(mockRendition.location?.start.cfi).toBe(cfi2);
+
+    resolveTurn3();
+    await expect(turn3).resolves.toBe(true);
+
+    // Late RAFs for cfi1, cfi2, and cfi3 arrive after Turn 3 settled.
+    mockRendition.location = { start: { cfi: cfi1 } };
+    relocated(makeLoc(cfi1, 'ch1.xhtml', 0, 2));
+    mockRendition.location = { start: { cfi: cfi2 } };
+    relocated(makeLoc(cfi2, 'ch1.xhtml', 0, 3));
+    relocated(makeLoc(cfi3, 'ch2.xhtml', 1, 3));
+
+    expect(onLocation.mock.calls.map(([loc, origin]) => [loc.cfi, origin])).toEqual([
+      [cfi1, 'navigation'],
+      [cfi2, 'navigation'],
+      [cfi3, 'navigation'],
+    ]);
+    expect(mockRendition.location?.start.cfi).toBe(cfi3);
+
+    mockRendition.display.mockClear();
+    session.applyAppearance({ ...defaultAppearance, fontSize: 22 });
+    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(cfi3);
+
+    session.destroy();
+  });
+
+  it('preserves eagerly settled CFI across immediate viewport resize before requestAnimationFrame fires and clears boundary no-ops', async () => {
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
+    mockBook.spine.sections = [{ href: 'ch1.xhtml', index: 0 }];
+    const onLocation = vi.fn();
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
+
+    const cfi0 = 'epubcfi(/6/2!/4/2/1:0)';
+    const cfi1 = 'epubcfi(/6/2!/4/8/1:0)';
+    const cfi1Reflowed = 'epubcfi(/6/2!/4/8/1:12)';
+    let live = location(cfi0);
+    mockRendition.currentLocation.mockImplementation(() => live);
+
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, cfi0, null, null, defaultAppearance, onLocation, vi.fn());
+    mockRendition.location = { start: { cfi: cfi0 } };
+    const relocated = getRenditionListener('relocated');
+    relocated(live);
+    onLocation.mockClear();
+    mockRendition.display.mockClear();
+
+    // Eagerly settle cfi1 via next() before EPUB.js RAF updates rendition.location.
+    mockRendition.next.mockImplementationOnce(async () => {
+      live = location(cfi1);
+    });
+    await session.next();
+    expect(mockRendition.location?.start.cfi).toBe(cfi1);
+
+    // Immediate viewport resize reads rendition.location.start.cfi (just like EPUB.js onResized).
+    let restoredOnResize: string | undefined;
+    mockRendition.resize.mockImplementationOnce(() => {
+      restoredOnResize = mockRendition.location?.start.cfi;
+      relocated(live);
+    });
+    resizeCallbacks[0]?.(
+      [{ contentRect: { width: 480, height: 720 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
+
+    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(480, 720);
+    expect(restoredOnResize).toBe(cfi1);
+    expect(onLocation.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({ cfi: cfi1 }));
+    expect(onLocation.mock.calls.at(-1)?.[1]).toBe('restore');
+
+    // Boundary no-op navigation (next on final page where currentLocation stays cfi1) clears userNavigationPending
+    // so a subsequent passive resize reflow reports 'restore' rather than 'navigation'.
+    onLocation.mockClear();
+    mockRendition.next.mockImplementationOnce(async () => {});
+    await session.next();
+    expect(onLocation).not.toHaveBeenCalled();
+
+    mockRendition.resize.mockImplementationOnce(() => {
+      live = location(cfi1Reflowed);
+      relocated(live);
+    });
+    resizeCallbacks[0]?.(
+      [{ contentRect: { width: 520, height: 760 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
+
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: cfi1Reflowed }),
+      'restore',
+    );
+
+    session.destroy();
+  });
 });

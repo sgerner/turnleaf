@@ -1448,6 +1448,8 @@
       // Reconcile only after every series page and detail batch completed.
       // Errors and lifecycle cancellation leave the last known local library intact.
       diagnosticEndpoint = '/api/unknown';
+      await coordinator.drainWrites();
+      if (controller.signal.aborted) return;
       const remapped = await reconcileBooks(server.id, mapped, {
         preserveMissing: incomplete,
         snapshotStartedAt,
@@ -1830,8 +1832,10 @@
 
   async function checkOpenProgress(book: BookRecord, force?: boolean) {
     try {
+      await coordinator.drainWrites();
+      const targetBook = resolveActiveBook(book);
       let remote: KavitaProgress | null = null;
-      if (!offline && (!kavitaUnreachable || force) && book.remoteAvailable !== false) {
+      if (!offline && (!kavitaUnreachable || force) && targetBook.remoteAvailable !== false) {
         const probe = new AbortController();
         openProgressProbe = probe;
         const abort = new Promise<null>((resolve) => {
@@ -1847,7 +1851,7 @@
               await upload;
               if (probe.signal.aborted) return null;
               if (!(await networkAvailable()) || probe.signal.aborted) return null;
-              return client.getProgress(book.chapterId, probe.signal).catch(() => null);
+              return client.getProgress(targetBook.chapterId, probe.signal).catch(() => null);
             })(),
           ]);
         } finally {
@@ -1855,7 +1859,8 @@
           openProgressProbe = null;
         }
       }
-      return { ok: true as const, local: await getReadingState(book.id), remote };
+      await coordinator.drainWrites();
+      return { ok: true as const, local: await getReadingState(targetBook.id), remote };
     } catch (error) {
       return { ok: false as const, error };
     }
@@ -1925,7 +1930,7 @@
     const openProgress = chooseOpenProgress(local, remote, book.pages, preferFurthest);
     if (openProgress === 'remote' && remote) {
       try {
-        if (!(await saveRemoteProgress(book, remote, local))) {
+        if (!(await coordinator.enqueueWrite(() => saveRemoteProgress(book, remote, local)))) {
           message = t('library.msg.savedPositionChangedReopen');
           return;
         }
@@ -2023,7 +2028,10 @@
     accept?: () => Promise<void>;
   } | null> {
     if (!manual && !pendingAutoSync) return null;
-    if (book.remoteAvailable === false || !(await networkAvailable())) {
+    readerFlushHandler?.();
+    await coordinator.drainWrites();
+    const activeBook = resolveActiveBook(book);
+    if (activeBook.remoteAvailable === false || !(await networkAvailable())) {
       if (manual) throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
       return null;
     }
@@ -2037,24 +2045,37 @@
         void refreshSyncStatus();
       }
     }
-    const local = await getReadingState(book.id);
+    await coordinator.drainWrites();
+    const targetBook = resolveActiveBook(activeBook);
+    const local = await getReadingState(targetBook.id);
     if (local?.pendingSync) {
       if (manual) throw new Error(t('library.msg.newerPositionSavedHere'));
       return null;
     }
-    const remote = await client.getProgress(book.chapterId);
-    if (!manual && chooseOpenProgress(local, remote, book.pages, true) !== 'remote') return null;
+    const remote = await client.getProgress(targetBook.chapterId);
+    await coordinator.drainWrites();
+    const latestLocal = await getReadingState(targetBook.id);
+    if (latestLocal?.pendingSync) {
+      if (manual) throw new Error(t('library.msg.newerPositionSavedHere'));
+      return null;
+    }
+    if (!manual && chooseOpenProgress(latestLocal, remote, targetBook.pages, true) !== 'remote') {
+      return null;
+    }
     return {
       xpath: remote.bookScrollId ?? null,
-      percentage: pageRatio(book, remote.pageNum),
+      percentage: pageRatio(targetBook, remote.pageNum),
       accept: async () => {
         setAcceptingRemoteProgress(true);
         try {
           // An upload cannot race with deletion of the exact revision it is sending.
           await coordinator.activeSync;
-          const accepted = await saveRemoteProgress(book, remote, local);
+          const accepted = await coordinator.enqueueWrite(() =>
+            saveRemoteProgress(targetBook, remote, latestLocal),
+          );
           if (!accepted) throw new Error(t('library.msg.savedPositionChangedResync'));
-          updateRemoteBookProgress(book, remote);
+          coordinator.clearBookSpine(targetBook.id);
+          updateRemoteBookProgress(targetBook, remote);
           await refreshSyncStatus();
         } finally {
           setAcceptingRemoteProgress(false);
@@ -2152,11 +2173,14 @@
 
     setAcceptingRemoteProgress(true);
     try {
-      const accepted = await acceptRemoteProgress(
-        current.book,
-        current.remote,
-        local.syncRevision,
-        local.localUpdatedAt,
+      await coordinator.activeSync;
+      const accepted = await coordinator.enqueueWrite(() =>
+        acceptRemoteProgress(
+          current.book,
+          current.remote,
+          local.syncRevision!,
+          local.localUpdatedAt,
+        ),
       );
       if (!accepted) {
         dismissConflict();

@@ -208,4 +208,57 @@ describe('ReaderSession in-flight display abort during viewport resize', () => {
 
     session.destroy();
   });
+
+  it('reports restore rather than navigation when a resize aborts an in-flight navigation and reflows the starting column CFI', async () => {
+    const initialCfi = 'epubcfi(/6/2!/4/2/1:0)';
+    const reflowedCfi = 'epubcfi(/6/2!/4/2/1:18)';
+    const abortedTargetCfi = 'epubcfi(/6/4!/4/2/1:0)';
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+
+    await session.open(
+      createViewport(360, 640),
+      initialCfi,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+    const relocated = getRelocatedListener();
+    mockRendition.location = { start: { cfi: initialCfi } };
+    relocated(makeLocation(initialCfi, 'first.xhtml', 0));
+    onLocation.mockClear();
+    mockRendition.display.mockClear();
+
+    let abortInFlightDisplay!: (reason?: unknown) => void;
+    mockRendition.display.mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          abortInFlightDisplay = reject;
+        }),
+    );
+    mockRendition.resize.mockImplementationOnce(() => {
+      // Synchronous resize relocation fires with a reflowed column start CFI before promise catch microtasks run.
+      mockRendition.location = { start: { cfi: reflowedCfi } };
+      relocated(makeLocation(reflowedCfi, 'first.xhtml', 0));
+      abortInFlightDisplay(new DOMException('Display aborted during resize', 'AbortError'));
+    });
+
+    const inFlightDisplay = session.displayCfi(abortedTargetCfi);
+    triggerResize(500, 720);
+
+    await expect(inFlightDisplay).resolves.toBe(false);
+    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(500, 720);
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: reflowedCfi, href: 'first.xhtml' }),
+      'restore',
+    );
+
+    mockRendition.display.mockClear();
+    session.applyAppearance({ ...defaultAppearance, fontSize: 22 });
+    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(reflowedCfi);
+
+    session.destroy();
+  });
 });

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import type { Location } from 'epubjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import type * as SessionModule from '../reader/session';
@@ -8,12 +9,71 @@ import * as DatabaseModule from '../database/database';
 import {
   getBooks,
   getPendingSync,
+  getReadingState,
   reconcileBooks,
   saveLocalProgress,
   saveServer,
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
+
+const epubMocks = vi.hoisted(() => {
+  const sections = [
+    { href: 'ch1.xhtml', index: 0 },
+    { href: 'ch2.xhtml', index: 1 },
+    { href: 'ch3.xhtml', index: 2 },
+  ];
+  const rendition = {
+    hooks: { content: { register: vi.fn() } },
+    on: vi.fn(),
+    off: vi.fn(),
+    started: Promise.resolve(),
+    location: undefined as Location | undefined,
+    themes: { register: vi.fn(), select: vi.fn() },
+    annotations: { highlight: vi.fn(), remove: vi.fn() },
+    display: vi.fn(async () => {}),
+    next: vi.fn(async () => {}),
+    prev: vi.fn(async () => {}),
+    currentLocation: vi.fn((): Location | undefined => undefined),
+    getRange: vi.fn(),
+    getContents: vi.fn((): unknown[] => []),
+    resize: vi.fn(),
+    destroy: vi.fn(),
+  };
+  const book = {
+    renderTo: vi.fn(() => rendition),
+    destroy: vi.fn(),
+    packaging: { navPath: '', ncxPath: '' },
+    spine: {
+      each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
+        for (const section of sections) visit(section);
+      }),
+    },
+    navigation: { toc: [] },
+  };
+  return {
+    book,
+    rendition,
+    reset: () => {
+      rendition.hooks.content.register.mockReset();
+      rendition.on.mockReset();
+      rendition.off.mockReset();
+      rendition.location = undefined;
+      rendition.display.mockReset().mockImplementation(async () => {});
+      rendition.next.mockReset().mockImplementation(async () => {});
+      rendition.prev.mockReset().mockImplementation(async () => {});
+      rendition.currentLocation.mockReset().mockReturnValue(undefined);
+      rendition.getRange.mockReset();
+      rendition.getContents.mockReset().mockReturnValue([]);
+      rendition.resize.mockReset();
+      rendition.destroy.mockReset();
+      book.renderTo.mockClear();
+      book.destroy.mockClear();
+    },
+  };
+});
+
+vi.mock('epubjs', () => ({ default: vi.fn(() => epubMocks.book) }));
 
 const readerMocks = vi.hoisted(() => {
   let onLocationHandler:
@@ -23,21 +83,69 @@ const readerMocks = vi.hoisted(() => {
         returnTarget?: SessionModule.ReaderLinkReturnTarget,
       ) => void)
     | null = null;
+  let RealSessionClass: typeof SessionModule.ReaderSession | null = null;
+  let delegateToRealSession = false;
+  let lastOpenedCfi: string | null = null;
   const flushPendingLocation = vi.fn();
 
   class MockReaderSession {
+    private readonly real: SessionModule.ReaderSession | null;
+
+    constructor(bookUrl: string) {
+      this.real = delegateToRealSession && RealSessionClass ? new RealSessionClass(bookUrl) : null;
+    }
+
     open = vi.fn(async (...args: unknown[]) => {
+      lastOpenedCfi = (args[1] as string | null | undefined) ?? null;
+      if (this.real) {
+        return (this.real.open as (...inner: unknown[]) => Promise<void>)(...args);
+      }
       onLocationHandler = args[5] as typeof onLocationHandler;
     });
-    tableOfContents = () => [];
-    getVisiblePassages = () => [];
-    clearTextSelection = vi.fn();
-    updateHighlights = vi.fn();
-    applyAppearance = vi.fn();
-    displayServerLocation = vi.fn(async () => true);
-    displayServerPercentage = vi.fn(async () => true);
-    flushPendingLocation = () => flushPendingLocation();
+    next = vi.fn(async () => {
+      if (this.real) return this.real.next();
+    });
+    previous = vi.fn(async () => {
+      if (this.real) return this.real.previous();
+    });
+    display = vi.fn(async (href: string) => {
+      if (this.real) return this.real.display(href);
+    });
+    displayCfi = vi.fn(async (cfi: string) => {
+      if (this.real) return this.real.displayCfi(cfi);
+      return true;
+    });
+    tableOfContents = () => (this.real ? this.real.tableOfContents() : []);
+    getVisiblePassages = () => (this.real ? this.real.getVisiblePassages() : []);
+    clearTextSelection = vi.fn(() => {
+      this.real?.clearTextSelection();
+    });
+    updateHighlights = vi.fn((annotations: Array<{ cfi: string }>) => {
+      this.real?.updateHighlights(annotations);
+    });
+    applyAppearance = vi.fn(
+      (appearance: Parameters<SessionModule.ReaderSession['applyAppearance']>[0]) => {
+        this.real?.applyAppearance(appearance);
+      },
+    );
+    displayServerLocation = vi.fn(async (xpath: string) =>
+      this.real ? this.real.displayServerLocation(xpath) : true,
+    );
+    displayServerPercentage = vi.fn(async (percentage: number) =>
+      this.real ? this.real.displayServerPercentage(percentage) : true,
+    );
+    flushPendingLocation = () => {
+      if (this.real) {
+        this.real.flushPendingLocation();
+        return;
+      }
+      flushPendingLocation();
+    };
     destroy = vi.fn(() => {
+      if (this.real) {
+        this.real.destroy();
+        return;
+      }
       flushPendingLocation();
     });
   }
@@ -45,6 +153,13 @@ const readerMocks = vi.hoisted(() => {
   return {
     MockReaderSession,
     flushPendingLocation,
+    setRealSessionClass: (ctor: typeof SessionModule.ReaderSession) => {
+      RealSessionClass = ctor;
+    },
+    useRealSession: (enabled: boolean) => {
+      delegateToRealSession = enabled;
+    },
+    getLastOpenedCfi: () => lastOpenedCfi,
     emitLocation: (
       location: SessionModule.ReaderLocation,
       origin: SessionModule.ReaderLocationOrigin = 'navigation',
@@ -53,6 +168,8 @@ const readerMocks = vi.hoisted(() => {
     },
     reset: () => {
       onLocationHandler = null;
+      delegateToRealSession = false;
+      lastOpenedCfi = null;
       flushPendingLocation.mockReset();
     },
   };
@@ -60,6 +177,7 @@ const readerMocks = vi.hoisted(() => {
 
 vi.mock('../reader/session', async (importOriginal) => {
   const actual = await importOriginal<typeof SessionModule>();
+  readerMocks.setRealSessionClass(actual.ReaderSession);
   return {
     ...actual,
     ReaderSession: readerMocks.MockReaderSession,
@@ -326,6 +444,7 @@ afterEach(async () => {
     container.remove();
   }
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -1143,5 +1262,214 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     );
 
     uploadGate.resolve();
+  });
+
+  it('preserves the final CFI and progress across rapid page turns, viewport resize, stale relocations, and interleaved progress flushes', async () => {
+    readerMocks.useRealSession(true);
+    epubMocks.reset();
+
+    const readerResizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      private isReaderViewport = false;
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(element: Element): void {
+        if (element.classList.contains('reader-viewport') && !this.isReaderViewport) {
+          this.isReaderViewport = true;
+          readerResizeCallbacks.push(this.callback);
+        }
+      }
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
+    const cfiOpen = 'epubcfi(/6/2!/4/2/1:0)';
+    const cfiCh1Page2 = 'epubcfi(/6/2!/4/6/1:0)';
+    const cfiCh2Page1 = 'epubcfi(/6/4!/4/2/1:0)';
+    const cfiCh2Page2 = 'epubcfi(/6/4!/4/8/1:0)';
+    const cfiFinal = 'epubcfi(/6/6!/4/12/1:0)';
+
+    const makeEpubLoc = (
+      cfi: string,
+      href: string,
+      index: number,
+      page: number,
+      total = 4,
+    ): Location =>
+      ({
+        start: {
+          cfi,
+          href,
+          index,
+          percentage: (page - 1) / total,
+          displayed: { page, total },
+        },
+      }) as Location;
+
+    const paragraphForCfi = (cfi: string): Range => {
+      const doc = document.implementation.createHTMLDocument('epub');
+      const count = cfi === cfiFinal ? 6 : cfi === cfiCh2Page2 ? 4 : 1;
+      let targetEl: HTMLElement = doc.body;
+      for (let idx = 1; idx <= count; idx += 1) {
+        const p = doc.createElement('p');
+        p.textContent = `Paragraph ${idx}`;
+        doc.body.append(p);
+        targetEl = p;
+      }
+      const range = doc.createRange();
+      range.selectNodeContents(targetEl);
+      return range;
+    };
+    epubMocks.rendition.getRange.mockImplementation((cfi: string) => paragraphForCfi(cfi));
+
+    let liveLocation = makeEpubLoc(cfiOpen, 'ch1.xhtml', 0, 1, 4);
+    epubMocks.rendition.currentLocation.mockImplementation(() => liveLocation);
+
+    const uploadedPayloads: Array<{ pageNum?: number; bookScrollId?: string | null }> = [];
+    const firstUploadStarted = deferred<void>();
+    const firstUploadGate = deferred<void>();
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          pageNum?: number;
+          bookScrollId?: string | null;
+        };
+        uploadedPayloads.push(body);
+        if (uploadedPayloads.length === 1) {
+          firstUploadStarted.resolve();
+          await firstUploadGate.promise;
+        }
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        const latest = uploadedPayloads.at(-1);
+        return jsonResponse({
+          pageNum: latest?.pageNum ?? 0,
+          bookScrollId: latest?.bookScrollId ?? null,
+        });
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(0)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(0));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(() => Boolean(target.querySelector('.reader-shell')));
+
+    const getRelocated = () => {
+      const handler = epubMocks.rendition.on.mock.calls.find(([name]) => name === 'relocated')?.[1];
+      if (typeof handler !== 'function') throw new Error('Expected relocated listener');
+      return handler as (loc: Location) => void;
+    };
+    await waitForCondition(() =>
+      epubMocks.rendition.on.mock.calls.some(([name]) => name === 'relocated'),
+    );
+    const emitRelocated = getRelocated();
+
+    // Settle initial restore location on chapter 1 page 1.
+    epubMocks.rendition.location = liveLocation;
+    emitRelocated(liveLocation);
+
+    // Queue 4 rapid forward page turns across chapters:
+    // 1) ch1 page 1 -> ch1 page 2 (records spineIndex 0, arms 2,500 ms timer)
+    // 2) ch1 page 2 -> ch2 page 1 (spineIndex 0 -> 1 triggers immediate chapter-change progress flush)
+    // 3) ch2 page 1 -> ch2 page 2 (settles eagerly before RAF, followed by immediate viewport resize)
+    // 4) ch2 page 2 -> ch3 page 4 (final position)
+    epubMocks.rendition.next
+      .mockImplementationOnce(async () => {
+        liveLocation = makeEpubLoc(cfiCh1Page2, 'ch1.xhtml', 0, 2, 4);
+      })
+      .mockImplementationOnce(async () => {
+        liveLocation = makeEpubLoc(cfiCh2Page1, 'ch2.xhtml', 1, 1, 4);
+      })
+      .mockImplementationOnce(async () => {
+        liveLocation = makeEpubLoc(cfiCh2Page2, 'ch2.xhtml', 1, 2, 4);
+      })
+      .mockImplementationOnce(async () => {
+        liveLocation = makeEpubLoc(cfiFinal, 'ch3.xhtml', 2, 4, 4);
+      });
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+    await waitForCondition(async () => (await getReadingState(seededBook.id))?.cfi === cfiCh1Page2);
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+    await firstUploadStarted.promise;
+
+    // While upload #1 is in flight, turn to ch2 page 2 and immediately resize the viewport before RAF fires.
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+    await waitForCondition(async () => (await getReadingState(seededBook.id))?.cfi === cfiCh2Page2);
+
+    let cfiSeenDuringResize: string | undefined;
+    epubMocks.rendition.resize.mockImplementationOnce(() => {
+      cfiSeenDuringResize = epubMocks.rendition.location?.start.cfi;
+      emitRelocated(liveLocation);
+    });
+    for (const callback of readerResizeCallbacks) {
+      callback(
+        [{ contentRect: { width: 520, height: 740 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+    }
+    expect(cfiSeenDuringResize).toBe(cfiCh2Page2);
+
+    // Fire stale delayed RAF relocations from earlier positions while upload #1 is still in flight.
+    epubMocks.rendition.location = makeEpubLoc(cfiOpen, 'ch1.xhtml', 0, 1, 4);
+    emitRelocated(makeEpubLoc(cfiOpen, 'ch1.xhtml', 0, 1, 4));
+    epubMocks.rendition.location = makeEpubLoc(cfiCh1Page2, 'ch1.xhtml', 0, 2, 4);
+    emitRelocated(makeEpubLoc(cfiCh1Page2, 'ch1.xhtml', 0, 2, 4));
+    epubMocks.rendition.location = makeEpubLoc(cfiCh2Page1, 'ch2.xhtml', 1, 1, 4);
+    emitRelocated(makeEpubLoc(cfiCh2Page1, 'ch2.xhtml', 1, 1, 4));
+
+    // Advance to the final chapter/page and fire another stale relocation right afterward.
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+    await waitForCondition(async () => (await getReadingState(seededBook.id))?.cfi === cfiFinal);
+    epubMocks.rendition.location = makeEpubLoc(cfiCh2Page2, 'ch2.xhtml', 1, 2, 4);
+    emitRelocated(makeEpubLoc(cfiCh2Page2, 'ch2.xhtml', 1, 2, 4));
+
+    // Release the in-flight chapter upload; coordinator replays a follow-up sync with the final state.
+    firstUploadGate.resolve();
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+
+    // Close the reader and verify both persisted local state and final uploaded Kavita progress match cfiFinal.
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    flushSync();
+    target.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    const finalState = await getReadingState(seededBook.id);
+    // ch3 (index 2 of 3) page 4 of 4 => (2 + 3/4) / 3 = 11/12
+    expect(finalState).toEqual(
+      expect.objectContaining({
+        cfi: cfiFinal,
+        xpath: '//body/DocFragment[3]/body/p[6]',
+        pendingSync: false,
+      }),
+    );
+    expect(finalState?.percentage).toBeCloseTo(11 / 12, 5);
+    expect(uploadedPayloads.at(-1)).toEqual(
+      expect.objectContaining({
+        bookScrollId: '//body/DocFragment[3]/body/p[6]',
+        pageNum: 3,
+      }),
+    );
+
+    // Re-opening the book restores the exact final CFI rather than any stale relocation.
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(() => readerMocks.getLastOpenedCfi() === cfiFinal);
+    expect(readerMocks.getLastOpenedCfi()).toBe(cfiFinal);
   });
 });
