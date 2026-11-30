@@ -294,6 +294,7 @@
   let syncing = $state(false);
   let syncWork: Promise<void> | null = null;
   let activeSyncStartRevision: number | null = null;
+  let readerProgressProbes: AbortController[] = [];
   let resolvingOpenProgress = $state(false);
   let openProgressProbe = $state.raw<AbortController | null>(null);
   let kavitaUnreachable = false;
@@ -1027,7 +1028,7 @@
     cleanups.push(
       await registerListener(
         await App.addListener('appStateChange', ({ isActive }) => {
-          if (!destroyed && !isActive) void syncProgress(false);
+          if (!destroyed && !offline && !isActive) void syncProgress(false);
         }),
       ),
     );
@@ -1090,6 +1091,31 @@
       window.clearTimeout(reconnectSyncRetryTimer);
       reconnectSyncRetryTimer = null;
     }
+  }
+
+  function clearSyncTimer(): void {
+    if (syncTimer !== null) {
+      window.clearTimeout(syncTimer);
+      syncTimer = null;
+    }
+  }
+
+  function trackReaderProgressProbe(): AbortController {
+    const controller = new AbortController();
+    if (offline || destroyed) controller.abort();
+    else readerProgressProbes.push(controller);
+    return controller;
+  }
+
+  function untrackReaderProgressProbe(controller: AbortController): void {
+    readerProgressProbes = readerProgressProbes.filter((item) => item !== controller);
+  }
+
+  function abortReaderProgressProbes(): void {
+    for (const controller of readerProgressProbes) {
+      controller.abort();
+    }
+    readerProgressProbes = [];
   }
 
   function scheduleWebViewOnlineCheck(): void {
@@ -1179,8 +1205,10 @@
     const wasOffline = offline;
     offline = nextOffline;
     if (nextOffline) {
+      clearSyncTimer();
       clearReconnectSyncRetryTimer();
       reconnectSyncRetryCount = 0;
+      abortReaderProgressProbes();
       refreshController?.abort();
       openProgressProbe?.abort();
     }
@@ -1284,19 +1312,29 @@
   async function runProgressSync(showFeedback: boolean): Promise<void> {
     syncing = true;
     activeSyncStartRevision = messageRevision;
+    const canContinue = () =>
+      offline || destroyed ? false : Capacitor.isNativePlatform() ? networkAvailable() : true;
     try {
       const available = Capacitor.isNativePlatform()
         ? await networkAvailable()
         : !offline && !destroyed;
       if (!available) {
-        if (showFeedback) setMessage(t('library.msg.syncOffline'));
+        if (showFeedback && !destroyed) setMessage(t('library.msg.syncOffline'));
         if (Capacitor.isNativePlatform() && !offline && !destroyed) {
           scheduleNativeConnectivityRecheck(++connectivityEventSeq);
           scheduleReconnectSyncRetry(true);
         }
         return;
       }
-      await flushProgress(client, server.id);
+      await flushProgress(client, server.id, canContinue);
+      if (destroyed) return;
+      if (offline) {
+        const remaining = await getSyncStatus(server.id).catch(() => null);
+        if (remaining && remaining.pendingCount > 0) {
+          if (showFeedback) setMessage(t('library.msg.syncOffline'));
+          return;
+        }
+      }
       clearReconnectSyncRetryTimer();
       reconnectSyncRetryCount = 0;
       if (showFeedback) setMessage(t('library.msg.progressSynced'));
@@ -1328,7 +1366,7 @@
   onDestroy(() => {
     destroyed = true;
     onReaderOpenChange?.(false);
-    if (syncTimer !== null) window.clearTimeout(syncTimer);
+    clearSyncTimer();
     clearNativeConnectivityRecheckTimer();
     clearReconnectSettleTimer();
     clearReconnectSyncRetryTimer();
@@ -1337,6 +1375,7 @@
     window.removeEventListener('resize', handleWindowResize);
     window.removeEventListener('online', handleWindowConnectivityEvent);
     window.removeEventListener('offline', handleWindowConnectivityEvent);
+    abortReaderProgressProbes();
     openProgressProbe?.abort();
     refreshController?.abort();
     cancelCoverLoading();
@@ -2019,8 +2058,13 @@
         book: { ...baseReadingBook, pagesRead, lastReadAt, hasLocalData: true },
       };
     }
-    if (syncTimer !== null) window.clearTimeout(syncTimer);
-    syncTimer = window.setTimeout(() => void syncProgress(false), 2_500);
+    clearSyncTimer();
+    if (!offline && !destroyed) {
+      syncTimer = window.setTimeout(() => {
+        syncTimer = null;
+        void syncProgress(false);
+      }, 2_500);
+    }
   }
 
   async function syncLatestForReader(
@@ -2039,7 +2083,9 @@
     }
     if (manual) {
       try {
-        await flushProgress(client, server.id);
+        await flushProgress(client, server.id, () =>
+          offline || destroyed ? false : Capacitor.isNativePlatform() ? networkAvailable() : true,
+        );
       } catch {
         throw new Error(t('library.msg.progressWaitingToUpload'));
       } finally {
@@ -2048,32 +2094,53 @@
     }
     const local = await getReadingState(liveBook.id);
     if (local?.pendingSync) {
-      if (manual) throw new Error(t('library.msg.newerPositionSavedHere'));
+      if (manual) {
+        throw new Error(
+          offline
+            ? t('library.msg.kavitaUnavailableSavedHere')
+            : t('library.msg.newerPositionSavedHere'),
+        );
+      }
       return null;
     }
-    const currentBook = books.find((item) => item.id === liveBook.id) ?? liveBook;
-    const remote = await client.getProgress(currentBook.chapterId);
-    const refreshedBook = books.find((item) => item.id === currentBook.id) ?? currentBook;
-    if (!manual && chooseOpenProgress(local, remote, refreshedBook.pages, true) !== 'remote')
+    if (!(await networkAvailable())) {
+      if (manual) throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
       return null;
-    return {
-      xpath: remote.bookScrollId ?? null,
-      percentage: pageRatio(refreshedBook, remote.pageNum),
-      accept: async () => {
-        acceptingRemoteProgress = true;
-        try {
-          // An upload cannot race with deletion of the exact revision it is sending.
-          await syncWork;
-          const targetBook = books.find((item) => item.id === refreshedBook.id) ?? refreshedBook;
-          const accepted = await saveRemoteProgress(targetBook, remote, local);
-          if (!accepted) throw new Error(t('library.msg.savedPositionChangedResync'));
-          updateRemoteBookProgress(targetBook, remote);
-          void refreshSyncStatus();
-        } finally {
-          acceptingRemoteProgress = false;
-        }
-      },
-    };
+    }
+    const probe = trackReaderProgressProbe();
+    try {
+      const currentBook = books.find((item) => item.id === liveBook.id) ?? liveBook;
+      const remote = await client
+        .getProgress(currentBook.chapterId, probe.signal)
+        .catch((error: unknown) => {
+          if (!manual && (probe.signal.aborted || offline)) return null;
+          throw error;
+        });
+      if (!remote || (!manual && (probe.signal.aborted || offline))) return null;
+      const refreshedBook = books.find((item) => item.id === currentBook.id) ?? currentBook;
+      if (!manual && chooseOpenProgress(local, remote, refreshedBook.pages, true) !== 'remote')
+        return null;
+      return {
+        xpath: remote.bookScrollId ?? null,
+        percentage: pageRatio(refreshedBook, remote.pageNum),
+        accept: async () => {
+          acceptingRemoteProgress = true;
+          try {
+            // An upload cannot race with deletion of the exact revision it is sending.
+            await syncWork;
+            const targetBook = books.find((item) => item.id === refreshedBook.id) ?? refreshedBook;
+            const accepted = await saveRemoteProgress(targetBook, remote, local);
+            if (!accepted) throw new Error(t('library.msg.savedPositionChangedResync'));
+            updateRemoteBookProgress(targetBook, remote);
+            void refreshSyncStatus();
+          } finally {
+            acceptingRemoteProgress = false;
+          }
+        },
+      };
+    } finally {
+      untrackReaderProgressProbe(probe);
+    }
   }
 
   function updateRemoteBookProgress(book: BookRecord, remote: KavitaProgress): BookRecord {

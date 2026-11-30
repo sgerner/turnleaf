@@ -1741,4 +1741,104 @@ describe('native progress transactions against SQLite', () => {
     ]);
     expect(await database.getPendingSync(server.id)).toEqual([]);
   });
+
+  it('revalidates SQLite sync_queue rows immediately before each POST so rerouted, remapped, or removed subsequent items send zero stale POSTs', async () => {
+    const database = await importDatabase();
+    const { flushProgress } = await import('../sync/sync');
+    const reroutedSecond = {
+      ...book,
+      id: 'server:2:20',
+      seriesId: 2,
+      volumeId: 20,
+      chapterId: 20,
+      title: 'Rerouted Second',
+    };
+    const remappedThird = {
+      ...book,
+      id: 'server:3:30',
+      seriesId: 3,
+      volumeId: 30,
+      chapterId: 30,
+      title: 'Remapped Third',
+      chapterKey: 'isbn:9780000000333',
+    };
+    const removedFourth = {
+      ...book,
+      id: 'server:4:40',
+      seriesId: 4,
+      volumeId: 40,
+      chapterId: 40,
+      title: 'Removed Fourth',
+    };
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [book, reroutedSecond, remappedThird, removedFourth]);
+    await database.saveLocalProgress(book, 'cfi-1', '/body/1', 0.2);
+    await database.saveLocalProgress(reroutedSecond, 'cfi-2', '/body/2', 0.45);
+    await database.saveLocalProgress(remappedThird, 'cfi-3', '/body/3', 0.55);
+    await database.saveLocalProgress(removedFourth, 'cfi-4', '/body/4', 0.75);
+
+    let releaseBlockedFirst!: () => void;
+    const blockedFirst = new Promise<void>((resolve) => {
+      releaseBlockedFirst = resolve;
+    });
+    let markBlockedFirstStarted!: () => void;
+    const blockedFirstStarted = new Promise<void>((resolve) => {
+      markBlockedFirstStarted = resolve;
+    });
+
+    const uploadedPayloads: KavitaProgress[] = [];
+    const saveProgress = vi.fn(async (progress: KavitaProgress) => {
+      uploadedPayloads.push(progress);
+      if (progress.chapterId === 10) {
+        markBlockedFirstStarted();
+        await blockedFirst;
+      }
+    });
+
+    const flush = flushProgress({ saveProgress } as unknown as KavitaClient, server.id);
+    await blockedFirstStarted;
+
+    // Reconcile while first item (chapterId=10) is blocked: reroute #2, lineage-remap #3, and omit #4
+    await database.reconcileBooks(server.id, [
+      book,
+      { ...reroutedSecond, libraryId: 6, volumeId: 66 },
+      {
+        ...remappedThird,
+        id: 'server:33:303',
+        libraryId: 7,
+        seriesId: 33,
+        volumeId: 330,
+        chapterId: 303,
+      },
+    ]);
+
+    releaseBlockedFirst();
+    await flush;
+
+    // Zero stale POSTs to reroutedSecond's old libraryId=1, remappedThird's old chapterId=30, or removedFourth
+    expect(uploadedPayloads).toEqual([
+      expect.objectContaining({ chapterId: 10, libraryId: 1, volumeId: 10, pageNum: 20 }),
+      expect.objectContaining({
+        chapterId: 20,
+        seriesId: 2,
+        libraryId: 6,
+        volumeId: 66,
+        pageNum: 45,
+        bookScrollId: '/body/2',
+      }),
+      expect.objectContaining({
+        chapterId: 303,
+        seriesId: 33,
+        libraryId: 7,
+        volumeId: 330,
+        pageNum: 55,
+        bookScrollId: '/body/3',
+      }),
+    ]);
+    expect(await database.getPendingSync(server.id)).toEqual([]);
+    expect(await database.getReadingState(removedFourth.id)).toMatchObject({
+      cfi: 'cfi-4',
+      pendingSync: true,
+    });
+  });
 });

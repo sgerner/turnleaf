@@ -15,7 +15,10 @@ import {
 } from './fixtures/sqlite-test-adapter';
 import { createTestBook, testServer } from './fixtures/test-records';
 import {
+  BOOKS_SERVER_FILE_INDEX_NAME,
   migrations,
+  SHELVES_MIGRATION_VERSION,
+  STUDY_STORAGE_MIGRATION_VERSION,
   V8_BOOK_COLUMNS,
   V8_MIGRATION_VERSION,
   V9_BOOK_COLUMNS,
@@ -1150,6 +1153,8 @@ describe('idempotent v15 schema upgrades across earlier versions', () => {
   }
 
   function assertExactV15Schema(target: DatabaseSync): void {
+    expect(STUDY_STORAGE_MIGRATION_VERSION).toBe(V11_MIGRATION_VERSION);
+    expect(SHELVES_MIGRATION_VERSION).toBe(V12_MIGRATION_VERSION);
     expect(migrations.map((migration) => migration.version)).toEqual([
       1,
       2,
@@ -1225,7 +1230,7 @@ describe('idempotent v15 schema upgrades across earlier versions', () => {
     ]);
 
     expect(readIndexNames(target, 'books')).toEqual([
-      'books_server_file_idx',
+      BOOKS_SERVER_FILE_INDEX_NAME,
       'books_server_title_idx',
     ]);
     expect(readIndexNames(target, 'annotations')).toEqual([
@@ -1885,6 +1890,52 @@ describe('idempotent v15 schema upgrades across earlier versions', () => {
     expect(readTableColumnNames(db, 'reading_state')).not.toContain('local_synced_at');
 
     db.exec('DROP TRIGGER fail_v15_backfill;');
+    await migrateDatabase(adapter);
+
+    expect(
+      Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
+    ).toBe(V15_MIGRATION_VERSION);
+    assertExactV15Schema(db);
+    expect(
+      db.prepare('SELECT book_id, local_synced_at FROM reading_state ORDER BY book_id').all(),
+    ).toEqual([
+      { book_id: 'primary:42:100', local_synced_at: '2026-07-31T18:00:00.000Z' },
+      { book_id: 'primary:77:200', local_synced_at: '2026-08-01T09:00:00.000Z' },
+      { book_id: 'primary:88:300', local_synced_at: null },
+    ]);
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+
+  it('rolls back an interrupted multi-step v7 -> v15 upgrade at v12 and completes v12..v15 cleanly on retry', async () => {
+    db = createDatabaseAtVersion(7);
+    const baseAdapter = createSqliteTestAdapter(db);
+    let failV12Once = true;
+    const adapter: Parameters<typeof migrateDatabase>[0] = {
+      ...baseAdapter,
+      async execute(statements, transaction) {
+        if (failV12Once && statements.includes('PRAGMA user_version = 12;')) {
+          failV12Once = false;
+          const brokenStatements = statements.replace(
+            'PRAGMA user_version = 12;',
+            'INSERT INTO nonexistent_v12_failure VALUES (1);\nPRAGMA user_version = 12;',
+          );
+          return baseAdapter.execute(brokenStatements, transaction);
+        }
+        return baseAdapter.execute(statements, transaction);
+      },
+    };
+
+    await expect(migrateDatabase(adapter)).rejects.toThrow(
+      'no such table: nonexistent_v12_failure',
+    );
+
+    // v8..v11 committed, v12 rolled back cleanly (writers_json & shelves absent, user_version = 11)
+    expect(
+      Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
+    ).toBe(STUDY_STORAGE_MIGRATION_VERSION);
+    expect(readTableColumnNames(db, 'books')).not.toContain('writers_json');
+    expect(readTableColumnNames(db, 'reading_state')).not.toContain('local_synced_at');
+
     await migrateDatabase(adapter);
 
     expect(

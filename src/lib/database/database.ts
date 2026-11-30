@@ -573,8 +573,8 @@ async function buildIdempotentMigrationSql(
   db: Partial<Pick<SQLiteDBConnection, 'query'>>,
   statements: string,
   columnsByTable: Map<string, Set<string>>,
-): Promise<string> {
-  if (typeof db.query !== 'function') return statements.trim();
+): Promise<{ sql: string; addedColumns: Array<{ table: string; column: string }> }> {
+  if (typeof db.query !== 'function') return { sql: statements.trim(), addedColumns: [] };
   const parsed = splitSqlStatements(statements).map((statement) => {
     const match = ALTER_TABLE_ADD_COLUMN_PATTERN.exec(statement);
     return match
@@ -593,19 +593,26 @@ async function buildIdempotentMigrationSql(
 
   let skippedColumn = false;
   const kept: string[] = [];
+  const addedColumns: Array<{ table: string; column: string }> = [];
+  const stagedInMigration = new Map<string, Set<string>>();
   for (const item of parsed) {
     if (item.table && item.column) {
       const existing = columnsByTable.get(item.table);
-      if (existing?.has(item.column)) {
+      const staged = stagedInMigration.get(item.table);
+      if (existing?.has(item.column) || staged?.has(item.column)) {
         skippedColumn = true;
         continue;
       }
-      existing?.add(item.column);
+      if (staged) staged.add(item.column);
+      else stagedInMigration.set(item.table, new Set([item.column]));
+      addedColumns.push({ table: item.table, column: item.column });
     }
     kept.push(`${item.statement};`);
   }
-  if (!skippedColumn) return statements.trim();
-  return kept.join('\n');
+  return {
+    sql: skippedColumn ? kept.join('\n') : statements.trim(),
+    addedColumns,
+  };
 }
 
 export async function migrateDatabase(
@@ -617,7 +624,7 @@ export async function migrateDatabase(
   const columnsByTable = new Map<string, Set<string>>();
   for (const migration of migrations) {
     if (migration.version <= currentVersion) continue;
-    const migrationSql = await buildIdempotentMigrationSql(
+    const { sql: migrationSql, addedColumns } = await buildIdempotentMigrationSql(
       db,
       migration.statements,
       columnsByTable,
@@ -626,6 +633,9 @@ export async function migrateDatabase(
       ? `${migrationSql}\nPRAGMA user_version = ${migration.version};`
       : `PRAGMA user_version = ${migration.version};`;
     await executeNativeStatement(db, fullSql, true);
+    for (const { table, column } of addedColumns) {
+      columnsByTable.get(table)?.add(column);
+    }
   }
 }
 

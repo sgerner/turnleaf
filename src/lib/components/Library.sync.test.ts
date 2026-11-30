@@ -1205,4 +1205,139 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       lastError: null,
     });
   });
+
+  it('cancels debounced reader sync and stops subsequent queued uploads when connectivity drops', async () => {
+    const secondBook: BookRecord = {
+      ...seededBook,
+      id: 'server-1:1:11',
+      chapterId: 11,
+      title: 'The Dispossessed',
+    };
+    await reconcileBooks(server.id, [seededBook, secondBook]);
+
+    const firstUploadStarted = deferred<void>();
+    const releaseFirstUpload = deferred<void>();
+    let blockNextUpload = false;
+    let offlineProgressRequests = 0;
+    const uploadedChapters: number[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (!networkConnected && url.pathname === '/api/Reader/progress') {
+        offlineProgressRequests += 1;
+        return new Response(null, { status: 503 });
+      }
+      if (url.pathname === '/api/Reader/progress') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { chapterId: number };
+        uploadedChapters.push(body.chapterId);
+        if (blockNextUpload) {
+          blockNextUpload = false;
+          firstUploadStarted.resolve();
+          await releaseFirstUpload.promise;
+        }
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse({
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: Number(url.searchParams.get('chapterId') ?? 10),
+          pageNum: 0,
+        });
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(0)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse({
+          volumes: [
+            {
+              id: 1,
+              chapters: [
+                {
+                  id: 10,
+                  volumeId: 1,
+                  title: seededBook.title,
+                  titleName: seededBook.title,
+                  pages: 100,
+                  pagesRead: 0,
+                  format: 3,
+                  files: [{ id: 1, format: 3, extension: '.epub', bytes: 2048 }],
+                },
+                {
+                  id: 11,
+                  volumeId: 1,
+                  title: secondBook.title,
+                  titleName: secondBook.title,
+                  pages: 100,
+                  pagesRead: 0,
+                  format: 3,
+                  files: [{ id: 2, format: 3, extension: '.epub', bytes: 2048 }],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    // Open book while online and trigger a debounced relocation timer
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(() => latestReaderRelocate !== null);
+    latestReaderRelocate!(
+      {
+        cfi: 'epubcfi(/6/4!/4/5)',
+        xpath: '//body/p[5]',
+        href: 'ch1.xhtml',
+        percentage: 0.5,
+        spineIndex: 2,
+        pageIndex: 0,
+        pageCount: 1,
+      },
+      'navigation',
+    );
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 1);
+
+    // Queue both books so a second item remains after the first blocked upload finishes offline
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/6)', '//body/p[6]', 0.6);
+    await saveLocalProgress(secondBook, 'epubcfi(/6/6!/4/3)', '//body/p[3]', 0.3);
+    blockNextUpload = true;
+    for (const listener of appStateListeners) {
+      listener({ isActive: false });
+    }
+    await firstUploadStarted.promise;
+
+    // Drop connectivity before the debounced timer fires and before secondBook upload starts
+    networkConnected = false;
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    releaseFirstUpload.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    // No new progress requests may start while offline (secondBook remains queued without failure)
+    expect(offlineProgressRequests).toBe(0);
+    await expect(getSyncStatus(server.id)).resolves.toMatchObject({
+      pendingCount: 1,
+      failedCount: 0,
+      lastError: null,
+    });
+
+    // Reconnect and verify the remaining queued item uploads cleanly
+    networkConnected = true;
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+    expect(offlineProgressRequests).toBe(0);
+    expect(uploadedChapters).toContain(11);
+  });
 });

@@ -1,8 +1,10 @@
 export const V8_MIGRATION_VERSION = 8;
 export const V9_MIGRATION_VERSION = 9;
 export const V10_MIGRATION_VERSION = 10;
-export const V11_MIGRATION_VERSION = 11;
+export const STUDY_STORAGE_MIGRATION_VERSION = 11;
+export const V11_MIGRATION_VERSION = STUDY_STORAGE_MIGRATION_VERSION;
 export const V12_MIGRATION_VERSION = 12;
+export const SHELVES_MIGRATION_VERSION = V12_MIGRATION_VERSION;
 export const V13_MIGRATION_VERSION = 13;
 export const V14_MIGRATION_VERSION = 14;
 export const V15_MIGRATION_VERSION = 15;
@@ -22,6 +24,8 @@ export const V9_BOOK_COLUMNS = [
   { name: 'sync_progress', definition: 'INTEGER NOT NULL DEFAULT 1' },
 ] as const;
 
+export const BOOKS_SERVER_FILE_INDEX_NAME = 'books_server_file_idx';
+
 export const BOOKS_SERVER_FILE_INDEX_SQL =
   'CREATE INDEX IF NOT EXISTS books_server_file_idx ON books(server_id, file_id);';
 
@@ -31,7 +35,17 @@ export const V10_BOOK_COLUMNS = [
   { name: 'volume_number', definition: 'REAL' },
 ] as const;
 
+export const DELETE_LEGACY_STUDY_PREFERENCES_SQL = `
+  DELETE FROM preferences
+    WHERE key LIKE 'readerAnnotations:%'
+       OR key LIKE 'readerBookmarks:%'
+       OR key LIKE 'readerHistory:%';
+`;
+
 export const V12_BOOK_COLUMNS = [{ name: 'writers_json', definition: 'TEXT' }] as const;
+
+export const SHELVES_SERVER_KIND_INDEX_SQL =
+  'CREATE INDEX IF NOT EXISTS shelves_server_kind_idx ON shelves(server_id, kind, sort_order);';
 
 export const V13_SYNC_QUEUE_COLUMNS = [
   { name: 'last_error_key', definition: 'TEXT' },
@@ -178,7 +192,7 @@ export const migrations = [
     `,
   },
   {
-    version: V11_MIGRATION_VERSION,
+    version: STUDY_STORAGE_MIGRATION_VERSION,
     statements: `
       CREATE TABLE IF NOT EXISTS annotations (
         id TEXT PRIMARY KEY NOT NULL,
@@ -295,7 +309,7 @@ export const migrations = [
         FOREIGN KEY(shelf_id) REFERENCES shelves(id) ON DELETE CASCADE
       );
 
-      CREATE INDEX IF NOT EXISTS shelves_server_kind_idx ON shelves(server_id, kind, sort_order);
+      ${SHELVES_SERVER_KIND_INDEX_SQL}
     `,
   },
   {

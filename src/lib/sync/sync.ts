@@ -10,10 +10,14 @@ import type { KavitaProgress } from '../kavita/types';
 
 const flushing = new Map<string, Promise<void>>();
 
-export function flushProgress(client: KavitaClient, serverId: string): Promise<void> {
+export function flushProgress(
+  client: KavitaClient,
+  serverId: string,
+  canContinue?: () => boolean | Promise<boolean>,
+): Promise<void> {
   const pending = flushing.get(serverId);
   if (pending) return pending;
-  const current = run(client, serverId).finally(() => {
+  const current = run(client, serverId, canContinue).finally(() => {
     if (flushing.get(serverId) === current) flushing.delete(serverId);
   });
   flushing.set(serverId, current);
@@ -35,43 +39,56 @@ function clearMatchingFailures(
   }
 }
 
-async function run(client: KavitaClient, serverId: string): Promise<void> {
+async function run(
+  client: KavitaClient,
+  serverId: string,
+  canContinue?: () => boolean | Promise<boolean>,
+): Promise<void> {
   const failures = new Map<string, unknown>();
   const attempted = new Map<string, PendingSyncItem>();
   while (true) {
-    const pending = (await getPendingSync(serverId)).filter((item) => {
-      const previous = attempted.get(item.bookId);
+    const checkBeforeItem = canContinue?.();
+    if (
+      checkBeforeItem === false ||
+      (checkBeforeItem !== undefined && checkBeforeItem !== true && !(await checkBeforeItem))
+    ) {
+      break;
+    }
+    const eligible = (await getPendingSync(serverId)).filter((candidate) => {
+      const previous = attempted.get(candidate.bookId);
       return (
-        previous?.revision !== item.revision ||
-        previous.updatedAt !== item.updatedAt ||
-        previous.payload !== item.payload
+        previous?.revision !== candidate.revision ||
+        previous.updatedAt !== candidate.updatedAt ||
+        previous.payload !== candidate.payload
       );
     });
-    if (pending.length === 0) break;
-    for (const item of pending) {
-      attempted.set(item.bookId, item);
-      try {
-        await client.saveProgress(JSON.parse(item.payload) as KavitaProgress);
-        await confirmSync(
-          item.bookId,
-          new Date().toISOString(),
-          item.revision,
-          item.updatedAt,
-          item.payload,
-        );
-        clearMatchingFailures(failures, item.bookId, true);
-      } catch (error) {
-        const recorded = await markSyncFailure(
-          item.bookId,
-          error instanceof Error ? error.message : 'Sync failed',
-          item.revision,
-          item.updatedAt,
-          item.payload,
-        );
-        if (recorded) {
-          clearMatchingFailures(failures, item.bookId, false);
-          failures.set(item.bookId, error);
-        }
+    const item = eligible.find((candidate) => !attempted.has(candidate.bookId)) ?? eligible[0];
+    if (!item) break;
+    if (typeof checkBeforeItem === 'boolean' && canContinue?.() === false) {
+      break;
+    }
+    attempted.set(item.bookId, item);
+    try {
+      await client.saveProgress(JSON.parse(item.payload) as KavitaProgress);
+      await confirmSync(
+        item.bookId,
+        new Date().toISOString(),
+        item.revision,
+        item.updatedAt,
+        item.payload,
+      );
+      clearMatchingFailures(failures, item.bookId, true);
+    } catch (error) {
+      const recorded = await markSyncFailure(
+        item.bookId,
+        error instanceof Error ? error.message : 'Sync failed',
+        item.revision,
+        item.updatedAt,
+        item.payload,
+      );
+      if (recorded) {
+        clearMatchingFailures(failures, item.bookId, false);
+        failures.set(item.bookId, error);
       }
     }
   }

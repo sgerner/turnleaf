@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
+  acceptRemoteProgress,
   getPendingSync,
   getReadingState,
   getSyncStatus,
@@ -423,4 +424,213 @@ it('persists rerouted progress instead of acknowledging it away when the updated
   ]);
   await expect(getPendingSync('server')).resolves.toEqual([]);
   await expect(getReadingState(book.id)).resolves.toMatchObject({ pendingSync: false });
+});
+
+it('stops starting subsequent queued uploads when canContinue becomes false without marking failures', async () => {
+  const secondBook = { ...book, id: 'book-2', chapterId: 2 };
+  await reconcileBooks('server', [book, secondBook]);
+  await saveLocalProgress(book, 'cfi-10', '/html/body/p[1]', 0.1);
+  await saveLocalProgress(secondBook, 'cfi-20', '/html/body/p[2]', 0.2);
+
+  let online = true;
+  const saveProgress = vi.fn(async (progress: KavitaProgress) => {
+    if (progress.chapterId === 1) {
+      online = false;
+    }
+  });
+
+  await expect(
+    flushProgress({ saveProgress } as never, 'server', () => online),
+  ).resolves.toBeUndefined();
+  expect(saveProgress).toHaveBeenCalledTimes(1);
+  await expect(getSyncStatus('server')).resolves.toMatchObject({
+    pendingCount: 1,
+    failedCount: 0,
+    lastError: null,
+  });
+
+  online = true;
+  await expect(
+    flushProgress({ saveProgress } as never, 'server', () => online),
+  ).resolves.toBeUndefined();
+  expect(saveProgress).toHaveBeenCalledTimes(2);
+  await expect(getPendingSync('server')).resolves.toEqual([]);
+});
+
+it('revalidates queued items before each POST so rerouted or lineage-remapped second items send zero stale POSTs after blocked first item resolves', async () => {
+  const reroutedBook = {
+    ...book,
+    id: 'server:2:20',
+    seriesId: 2,
+    volumeId: 20,
+    chapterId: 20,
+    title: 'Rerouted Book',
+    pages: 100,
+  };
+  const remappedBook = {
+    ...book,
+    id: 'server:3:30',
+    seriesId: 3,
+    volumeId: 30,
+    chapterId: 30,
+    title: 'Lineage Book',
+    pages: 100,
+    chapterKey: 'isbn:9780000000330',
+  };
+  await reconcileBooks('server', [book, reroutedBook, remappedBook]);
+  await saveLocalProgress(book, 'cfi-a', '/body/a', 0.25);
+  await saveLocalProgress(reroutedBook, 'cfi-b', '/body/b', 0.5);
+  await markBookCompleted(remappedBook);
+
+  let releaseBlockedFirst!: () => void;
+  const blockedFirst = new Promise<void>((resolve) => {
+    releaseBlockedFirst = resolve;
+  });
+  let markBlockedFirstStarted!: () => void;
+  const blockedFirstStarted = new Promise<void>((resolve) => {
+    markBlockedFirstStarted = resolve;
+  });
+
+  const sentPayloads: KavitaProgress[] = [];
+  const saveProgress = vi.fn(async (progress: KavitaProgress) => {
+    sentPayloads.push(progress);
+    if (progress.chapterId === 1) {
+      markBlockedFirstStarted();
+      await blockedFirst;
+    }
+  });
+
+  const flush = flushProgress({ saveProgress } as never, 'server');
+  await blockedFirstStarted;
+
+  // While A (chapterId=1) is blocked, reconcile reroutes B in place and remaps C (3:30 -> 33:303, 180 pages)
+  await reconcileBooks('server', [
+    book,
+    { ...reroutedBook, libraryId: 7, volumeId: 77 },
+    {
+      ...remappedBook,
+      id: 'server:33:303',
+      libraryId: 8,
+      seriesId: 33,
+      volumeId: 330,
+      chapterId: 303,
+      pages: 180,
+    },
+  ]);
+
+  releaseBlockedFirst();
+  await flush;
+
+  // Zero stale POSTs to reroutedBook's old libraryId=1/volumeId=20 or remappedBook's old chapterId=30/pageNum=100
+  expect(sentPayloads).toEqual([
+    expect.objectContaining({ chapterId: 1, libraryId: 1, volumeId: 1, pageNum: 25 }),
+    expect.objectContaining({
+      chapterId: 20,
+      seriesId: 2,
+      libraryId: 7,
+      volumeId: 77,
+      pageNum: 50,
+      bookScrollId: '/body/b',
+    }),
+    expect.objectContaining({
+      chapterId: 303,
+      seriesId: 33,
+      libraryId: 8,
+      volumeId: 330,
+      pageNum: 180,
+    }),
+  ]);
+  await expect(getPendingSync('server')).resolves.toEqual([]);
+});
+
+it('revalidates queued items before each POST so removed or remote-adopted second items send zero POSTs after blocked first item resolves', async () => {
+  const removedBook = {
+    ...book,
+    id: 'server:4:40',
+    seriesId: 4,
+    volumeId: 40,
+    chapterId: 40,
+    title: 'Removed Book',
+  };
+  const adoptedBook = {
+    ...book,
+    id: 'server:5:50',
+    seriesId: 5,
+    volumeId: 50,
+    chapterId: 50,
+    title: 'Adopted Book',
+  };
+  await reconcileBooks('server', [book, removedBook, adoptedBook]);
+  await saveLocalProgress(book, 'cfi-a', '/body/a', 0.3);
+  await saveLocalProgress(removedBook, 'cfi-removed', '/body/removed', 0.6);
+  await saveLocalProgress(adoptedBook, 'cfi-adopted', '/body/adopted', 0.7);
+  const adoptedState = (await getReadingState(adoptedBook.id))!;
+
+  let releaseBlockedFirst!: () => void;
+  const blockedFirst = new Promise<void>((resolve) => {
+    releaseBlockedFirst = resolve;
+  });
+  let markBlockedFirstStarted!: () => void;
+  const blockedFirstStarted = new Promise<void>((resolve) => {
+    markBlockedFirstStarted = resolve;
+  });
+
+  const sentPayloads: KavitaProgress[] = [];
+  const saveProgress = vi.fn(async (progress: KavitaProgress) => {
+    sentPayloads.push(progress);
+    if (progress.chapterId === 1) {
+      markBlockedFirstStarted();
+      await blockedFirst;
+    }
+  });
+
+  const flush = flushProgress({ saveProgress } as never, 'server');
+  await blockedFirstStarted;
+
+  // Remove removedBook from remote catalog and adopt remote progress for adoptedBook before their POSTs begin
+  await reconcileBooks('server', [book, adoptedBook]);
+  await acceptRemoteProgress(
+    adoptedBook,
+    {
+      libraryId: 1,
+      seriesId: 5,
+      volumeId: 50,
+      chapterId: 50,
+      pageNum: 85,
+      bookScrollId: '/remote/85',
+      lastModifiedUtc: '2026-09-08T00:00:00.000Z',
+    },
+    adoptedState.syncRevision!,
+    adoptedState.localUpdatedAt,
+  );
+
+  releaseBlockedFirst();
+  await flush;
+
+  // Only blocked first item A was ever posted; zero stale POSTs for removedBook or adoptedBook
+  expect(sentPayloads).toEqual([expect.objectContaining({ chapterId: 1, pageNum: 30 })]);
+  await expect(getPendingSync('server')).resolves.toEqual([]);
+  await expect(getReadingState(removedBook.id)).resolves.toMatchObject({
+    cfi: 'cfi-removed',
+    pendingSync: true,
+  });
+  await expect(getReadingState(adoptedBook.id)).resolves.toMatchObject({
+    xpath: '/remote/85',
+    pendingSync: false,
+  });
+
+  // When removedBook returns to the remote catalog, its preserved local progress uploads cleanly
+  await reconcileBooks('server', [book, { ...removedBook, libraryId: 9, volumeId: 99 }]);
+  await flushProgress({ saveProgress } as never, 'server');
+  expect(sentPayloads).toEqual([
+    expect.objectContaining({ chapterId: 1, pageNum: 30 }),
+    expect.objectContaining({
+      chapterId: 40,
+      libraryId: 9,
+      volumeId: 99,
+      pageNum: 60,
+      bookScrollId: '/body/removed',
+    }),
+  ]);
+  await expect(getPendingSync('server')).resolves.toEqual([]);
 });
