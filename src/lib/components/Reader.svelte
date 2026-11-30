@@ -1511,12 +1511,12 @@
   {#if selectedText && !hasOpenReaderPanel()}
     <div
       bind:this={selectedTextGroup}
-      class="absolute inset-x-0 bottom-[max(2rem,env(safe-area-inset-bottom))] z-30 mx-auto flex w-fit max-w-full flex-wrap justify-center gap-1 preset-filled-surface-50-950 p-2 shadow-lg"
+      class="absolute inset-x-0 bottom-[max(2rem,env(safe-area-inset-bottom))] z-30 mx-auto flex w-fit max-w-full flex-wrap justify-center gap-1 rounded-lg preset-filled-surface-50-950 preset-outlined-surface-300-700 p-2 shadow-lg"
       role="group"
       aria-label={t('reader.selectedTextAriaLabel')}
     >
       <button
-        class="btn btn-sm preset-filled-primary-700-300 min-h-11"
+        class="btn btn-sm preset-tonal-surface active-mode min-h-11"
         type="button"
         onpointerdown={(event) => event.preventDefault()}
         onclick={highlightSelection}
@@ -1524,7 +1524,7 @@
         {t('reader.highlight')}
       </button>
       <button
-        class="btn btn-sm preset-tonal-surface min-h-11"
+        class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11"
         type="button"
         onpointerdown={(event) => event.preventDefault()}
         onclick={startSelectionNote}
@@ -1532,7 +1532,7 @@
         {t('reader.addNote')}
       </button>
       <button
-        class="btn btn-sm preset-tonal-surface min-h-11"
+        class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11"
         type="button"
         onpointerdown={(event) => event.preventDefault()}
         onclick={() => void copySelection()}
@@ -1585,7 +1585,7 @@
   {#if linkReturnTarget && !hasOpenReaderPanel()}
     <button
       bind:this={returnToLinkButton}
-      class="absolute right-[max(1rem,env(safe-area-inset-right))] bottom-[calc(var(--reader-safe-bottom)+0.75rem)] z-30 btn min-h-11 preset-filled-primary-700-300 shadow"
+      class="absolute right-[max(1rem,env(safe-area-inset-right))] bottom-[calc(var(--reader-safe-bottom)+0.75rem)] z-30 btn min-h-11 preset-filled-surface-50-950 preset-outlined-surface-300-700 shadow"
       type="button"
       aria-label={t('reader.returnToLinkAriaLabel')}
       onclick={() => void returnToLink()}
@@ -1596,7 +1596,7 @@
 
   {#if readerSyncMessage && controlsVisible}
     <p
-      class="absolute inset-x-4 bottom-[max(3rem,env(safe-area-inset-bottom))] z-30 mx-auto w-fit rounded-md preset-filled-surface-50-950 px-3 py-2 text-sm shadow"
+      class="absolute inset-x-4 bottom-[max(3rem,env(safe-area-inset-bottom))] z-30 mx-auto w-fit rounded-md preset-filled-surface-50-950 preset-outlined-surface-300-700 px-3 py-2 text-sm shadow"
       role="status"
       inert={hasOpenReaderPanel()}
     >
@@ -1768,7 +1768,7 @@
               <span class="reader-toolbar-label">{t('reader.toolbar.sync')}</span>
             </button>
           </div>
-          <p class="reader-toolbar-title">
+          <p class="reader-toolbar-title rounded-md preset-filled-surface-50-950 px-3 py-1.5">
             {title}
           </p>
         </div>
@@ -1841,7 +1841,7 @@
             {#each ['light', 'dark'] as mode (mode)}
               <button
                 class:active-mode={appearance.mode === mode}
-                class="btn btn-multiline preset-outlined-surface-300-700 capitalize"
+                class="btn btn-multiline preset-tonal-surface preset-outlined-surface-300-700 capitalize"
                 type="button"
                 aria-pressed={appearance.mode === mode}
                 onclick={() => updateAppearance({ mode: mode as ReadingMode })}
@@ -2051,9 +2051,8 @@
                   activeSectionHref !== '' && itemSectionHref === activeSectionHref}
                 <li class="min-w-0">
                   <button
-                    class="btn btn-multiline min-w-0 w-full justify-start whitespace-normal text-left {isCurrent
-                      ? 'preset-filled-primary-700-300'
-                      : ''}"
+                    class:active-mode={isCurrent}
+                    class="btn btn-multiline preset-tonal-surface min-w-0 w-full justify-start whitespace-normal text-left"
                     aria-current={isCurrent ? 'location' : undefined}
                     type="button"
                     onclick={() => {
@@ -2103,9 +2102,8 @@
                         style:margin-left={row.depth > 0 ? `${row.depth}rem` : undefined}
                       >
                         <button
-                          class="btn min-w-0 w-full justify-start text-left {isCurrent
-                            ? 'preset-filled-primary-700-300'
-                            : ''}"
+                          class:active-mode={isCurrent}
+                          class="btn preset-tonal-surface min-w-0 w-full justify-start text-left"
                           aria-current={isCurrent ? 'location' : undefined}
                           data-toc-index={row.index}
                           type="button"
@@ -2125,7 +2123,7 @@
                 {@render contentsList(toc)}
               {/if}
             {:else}
-              <p class="py-3 text-sm text-surface-700-300">
+              <p class="py-3 text-sm">
                 {t('reader.toc.empty')}
               </p>
             {/if}
@@ -2168,7 +2166,7 @@
               autocomplete="off"
             />
             <button
-              class="btn btn-multiline preset-filled-primary-700-300"
+              class="btn btn-multiline preset-tonal-surface active-mode"
               type="submit"
               disabled={searching}
             >
@@ -2176,9 +2174,14 @@
             </button>
           </form>
           {#if searchError}
-            <p class="mt-3 break-words text-sm text-error-700-300" role="alert">{searchError}</p>
+            <p
+              class="mt-3 break-words rounded-md preset-tonal-surface preset-outlined-surface-300-700 px-3 py-2 text-sm font-medium"
+              role="alert"
+            >
+              {searchError}
+            </p>
           {/if}
-          <p class="mt-3 text-sm text-surface-700-300" role="status">
+          <p class="mt-3 text-sm" role="status">
             {#if searched && !searching && !searchError}
               {searchResults.length === 0
                 ? t('reader.search.noMatches')
@@ -2195,13 +2198,13 @@
               {#each searchResults as result, index (result.cfi)}
                 <li class="min-w-0">
                   <button
-                    class="btn btn-multiline min-w-0 w-full items-start justify-start whitespace-normal text-left"
+                    class="btn btn-multiline preset-tonal-surface preset-outlined-surface-300-700 min-w-0 w-full items-start justify-start whitespace-normal text-left"
                     type="button"
                     onclick={() => void openSearchResult(result)}
                   >
-                    <span class="mr-2 shrink-0 text-xs text-surface-700-300">{index + 1}</span>
+                    <span class="mr-2 shrink-0 text-xs">{index + 1}</span>
                     <span class="min-w-0 flex-1">
-                      <span class="mb-1 block break-words text-xs text-surface-700-300">
+                      <span class="mb-1 block break-words text-xs">
                         {searchResultSectionLabel(result)}
                       </span>
                       <span class="line-clamp-3 whitespace-normal break-words">
@@ -2234,12 +2237,12 @@
             t('reader.bookmarks.closeAriaLabel'),
             closeBookmarks,
           )}
-          <p class="mt-2 text-sm text-surface-700-300">
+          <p class="mt-2 text-sm">
             {t('reader.bookmarks.description')}
           </p>
           {#if location}
             <button
-              class="btn btn-multiline mt-4 min-w-0 w-full whitespace-normal preset-tonal-primary"
+              class="btn btn-multiline mt-4 min-w-0 w-full whitespace-normal preset-tonal-surface active-mode"
               type="button"
               data-reader-focus="bookmark-current"
               onclick={toggleCurrentBookmark}
@@ -2250,7 +2253,12 @@
             </button>
           {/if}
           {#if bookmarkLimitMessage}
-            <p class="mt-3 text-sm text-error-700-300" role="alert">{bookmarkLimitMessage}</p>
+            <p
+              class="mt-3 rounded-md preset-tonal-surface preset-outlined-surface-300-700 px-3 py-2 text-sm font-medium"
+              role="alert"
+            >
+              {bookmarkLimitMessage}
+            </p>
           {/if}
 
           <section class="mt-5" aria-labelledby="reader-bookmark-list-title">
@@ -2261,11 +2269,13 @@
               {t('reader.bookmarks.listTitle')}
             </h3>
             {#if bookmarks.length === 0}
-              <p class="mt-2 text-sm text-surface-700-300">{t('reader.bookmarks.empty')}</p>
+              <p class="mt-2 text-sm">{t('reader.bookmarks.empty')}</p>
             {:else}
               <ul class="mt-2 grid min-w-0 list-none gap-2 p-0">
                 {#each bookmarks as bookmark (bookmark.id)}
-                  <li class="min-w-0 rounded-lg preset-tonal-surface p-2">
+                  <li
+                    class="min-w-0 rounded-lg preset-tonal-surface preset-outlined-surface-300-700 p-2"
+                  >
                     {#if editingBookmarkId === bookmark.id}
                       <form
                         class="responsive-input-row"
@@ -2282,7 +2292,7 @@
                           bind:value={bookmarkDraft}
                         />
                         <button
-                          class="btn btn-sm btn-multiline preset-filled-primary-700-300"
+                          class="btn btn-sm btn-multiline preset-tonal-surface active-mode"
                           type="submit"
                         >
                           {t('common.save')}
@@ -2291,7 +2301,7 @@
                     {:else}
                       <div class="flex flex-wrap items-center gap-2">
                         <button
-                          class="btn btn-multiline min-w-[min(100%,8rem)] flex-1 justify-start whitespace-normal px-2 py-1.5 text-left text-sm font-medium"
+                          class="btn btn-multiline preset-tonal-surface min-w-[min(100%,8rem)] flex-1 justify-start whitespace-normal px-2 py-1.5 text-left text-sm font-medium"
                           type="button"
                           data-reader-focus="bookmark-location"
                           data-reader-focus-id={bookmark.id}
@@ -2301,7 +2311,7 @@
                         </button>
                         <div class="ml-auto flex shrink-0 items-center gap-2">
                           <button
-                            class="btn btn-sm preset-tonal-surface h-11 w-11 shrink-0 p-0"
+                            class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 h-11 w-11 shrink-0 p-0"
                             type="button"
                             aria-label={t('reader.bookmarks.renameAriaLabel', {
                               label: bookmark.label,
@@ -2313,7 +2323,7 @@
                             <span aria-hidden="true">✎</span>
                           </button>
                           <button
-                            class="btn btn-sm preset-tonal-error h-11 w-11 shrink-0 p-0"
+                            class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 h-11 w-11 shrink-0 p-0"
                             type="button"
                             aria-label={t('reader.bookmarks.deleteAriaLabel', {
                               label: bookmark.label,
@@ -2341,13 +2351,13 @@
               {t('reader.bookmarks.recentTitle')}
             </h3>
             {#if locationHistory.length === 0}
-              <p class="mt-2 text-sm text-surface-700-300">{t('reader.bookmarks.recentEmpty')}</p>
+              <p class="mt-2 text-sm">{t('reader.bookmarks.recentEmpty')}</p>
             {:else}
               <ul class="mt-2 grid min-w-0 list-none gap-1 p-0">
                 {#each locationHistory as entry (entry.id + entry.savedAt)}
                   <li class="min-w-0">
                     <button
-                      class="btn btn-multiline min-w-0 w-full justify-start whitespace-normal text-left text-sm"
+                      class="btn btn-multiline preset-tonal-surface min-w-0 w-full justify-start whitespace-normal text-left text-sm"
                       type="button"
                       onclick={() => void returnToLocation(entry)}
                     >
@@ -2379,16 +2389,21 @@
             t('reader.annotations.closeAriaLabel'),
             closeAnnotations,
           )}
-          <p class="mt-2 text-sm text-surface-700-300">
+          <p class="mt-2 text-sm">
             {t('reader.annotations.description')}
           </p>
           {#if annotationLimitMessage}
-            <p class="mt-3 text-sm text-error-700-300" role="alert">{annotationLimitMessage}</p>
+            <p
+              class="mt-3 rounded-md preset-tonal-surface preset-outlined-surface-300-700 px-3 py-2 text-sm font-medium"
+              role="alert"
+            >
+              {annotationLimitMessage}
+            </p>
           {/if}
 
           {#if selectedText}
             <form
-              class="mt-4 rounded-lg preset-tonal-primary p-3"
+              class="mt-4 rounded-lg preset-tonal-surface preset-outlined-surface-300-700 p-3"
               onsubmit={(event) => {
                 event.preventDefault();
                 if (saveAnnotation()) {
@@ -2403,13 +2418,13 @@
               </label>
               <div class="mt-3 flex flex-wrap gap-2">
                 <button
-                  class="btn btn-multiline preset-filled-primary-700-300 flex-1"
+                  class="btn btn-multiline preset-tonal-surface active-mode flex-1"
                   type="submit"
                 >
                   {t('reader.annotations.saveHighlight')}
                 </button>
                 <button
-                  class="btn btn-multiline preset-tonal-surface"
+                  class="btn btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
                   type="button"
                   onclick={() => {
                     selectedText = null;
@@ -2427,7 +2442,7 @@
             {@const activePassage =
               visiblePassages[selectedPassageIndex] ?? visiblePassages[0] ?? null}
             <form
-              class="mt-4 rounded-lg preset-tonal-primary p-3"
+              class="mt-4 rounded-lg preset-tonal-surface preset-outlined-surface-300-700 p-3"
               onsubmit={(event) => {
                 event.preventDefault();
                 saveAnnotation(activePassage);
@@ -2462,7 +2477,7 @@
               </label>
               <div class="mt-3 flex flex-wrap gap-2">
                 <button
-                  class="btn btn-multiline preset-filled-primary-700-300 flex-1"
+                  class="btn btn-multiline preset-tonal-surface active-mode flex-1"
                   type="submit"
                 >
                   {t('reader.annotations.saveHighlight')}
@@ -2470,7 +2485,7 @@
               </div>
             </form>
           {/if}
-          <p class="mt-2 text-sm text-surface-700-300" role="status">{annotationMessage}</p>
+          <p class="mt-2 text-sm" role="status">{annotationMessage}</p>
 
           <div class="mt-4 flex flex-wrap items-center gap-2">
             <h3
@@ -2481,7 +2496,7 @@
               {t('reader.annotations.savedTitle')}
             </h3>
             <button
-              class="btn btn-sm btn-multiline preset-tonal-surface"
+              class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
               type="button"
               onclick={() => void exportAnnotations()}
               disabled={annotations.length === 0 || exporting}
@@ -2489,7 +2504,7 @@
               {t('reader.annotations.exportMarkdown')}
             </button>
             <button
-              class="btn btn-sm btn-multiline preset-tonal-surface"
+              class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
               type="button"
               onclick={() => void exportAnnotations(true)}
               disabled={annotations.length === 0 || exporting}
@@ -2505,13 +2520,15 @@
             </label>
           {/if}
           {#if annotations.length === 0}
-            <p class="mt-2 text-sm text-surface-700-300">{t('reader.annotations.empty')}</p>
+            <p class="mt-2 text-sm">{t('reader.annotations.empty')}</p>
           {:else}
             <div class="mt-2 grid min-w-0 gap-2">
               {#each annotations as annotation (annotation.id)}
-                <article class="min-w-0 rounded-lg preset-tonal-surface p-3">
+                <article
+                  class="min-w-0 rounded-lg preset-tonal-surface preset-outlined-surface-300-700 p-3"
+                >
                   <button
-                    class="min-h-11 min-w-0 w-full whitespace-normal break-words text-left text-sm italic"
+                    class="btn btn-multiline preset-tonal-surface min-h-11 min-w-0 w-full justify-start whitespace-normal break-words text-left text-sm italic"
                     type="button"
                     onclick={() => {
                       void session?.displayCfi(annotation.cfi);
@@ -2541,13 +2558,13 @@
                       </label>
                       <div class="flex flex-wrap gap-2">
                         <button
-                          class="btn btn-sm btn-multiline preset-filled-primary-700-300"
+                          class="btn btn-sm btn-multiline preset-tonal-surface active-mode"
                           type="submit"
                         >
                           {t('common.save')}
                         </button>
                         <button
-                          class="btn btn-sm btn-multiline preset-tonal-surface"
+                          class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
                           type="button"
                           onclick={() => cancelAnnotationEdit(annotation)}
                         >
@@ -2561,7 +2578,7 @@
                     {/if}
                     <div class="mt-2 flex flex-wrap justify-end gap-2">
                       <button
-                        class="btn btn-sm btn-multiline preset-tonal-surface"
+                        class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
                         type="button"
                         aria-label={t('reader.annotations.editNoteAriaLabel', {
                           excerpt: annotation.excerpt,
@@ -2573,7 +2590,7 @@
                         {t('reader.annotations.editNote')}
                       </button>
                       <button
-                        class="btn btn-sm btn-multiline preset-tonal-error"
+                        class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
                         type="button"
                         aria-label={t('reader.annotations.deleteHighlightAriaLabel', {
                           excerpt: annotation.excerpt,
@@ -2599,8 +2616,12 @@
       inert={hasOpenReaderPanel()}
       transition:fly={{ y: 8, duration: 140 }}
     >
-      <span class="truncate text-xs">{activeSectionLabel}</span>
-      <span class="text-xs tabular-nums">{currentProgressLabel()}</span>
+      <span class="truncate rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs">
+        {activeSectionLabel}
+      </span>
+      <span class="rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs tabular-nums">
+        {currentProgressLabel()}
+      </span>
     </footer>
   {/if}
 
@@ -2757,7 +2778,6 @@
     --reader-text: var(--color-surface-950);
     --reader-overlay-top: color-mix(in oklab, var(--reader-text) 34%, transparent);
     --reader-overlay-bottom: color-mix(in oklab, var(--reader-text) 28%, transparent);
-    --reader-bar-text: var(--color-surface-950);
     --reader-safe-top: max(0.5rem, env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
     --reader-safe-bottom: max(
       1rem,
@@ -2797,7 +2817,6 @@
     --reader-text: var(--color-surface-50);
     --reader-overlay-top: color-mix(in oklab, var(--reader-text) 38%, transparent);
     --reader-overlay-bottom: color-mix(in oklab, var(--reader-text) 32%, transparent);
-    --reader-bar-text: var(--color-surface-50);
   }
 
   .reader-overlay {
@@ -2853,6 +2872,12 @@
     -webkit-tap-highlight-color: transparent;
   }
 
+  .tap-zones button:focus-visible,
+  .reader-top-reveal:focus-visible {
+    outline-offset: -5px;
+    box-shadow: inset 0 0 0 2px var(--focus-ring-inner, transparent);
+  }
+
   .reader-overlay {
     z-index: 20;
   }
@@ -2885,7 +2910,6 @@
     align-items: center;
     gap: 0.75rem;
     padding-inline: max(1rem, env(safe-area-inset-left));
-    color: var(--reader-bar-text);
   }
 
   .reader-top {
@@ -2950,7 +2974,6 @@
     text-align: center;
     font-size: 0.875rem;
     font-weight: 700;
-    color: var(--color-primary-500);
   }
 
   @container (min-width: 44rem) {
@@ -3024,7 +3047,6 @@
     z-index: 19;
     min-width: 3rem;
     min-height: 2.75rem;
-    color: var(--reader-bar-text);
   }
 
   .reader-settings {
@@ -3058,6 +3080,7 @@
   }
 
   .active-mode {
-    box-shadow: inset 0 0 0 2px currentColor;
+    border: 2px solid currentColor;
+    font-weight: 600;
   }
 </style>
