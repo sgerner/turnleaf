@@ -907,4 +907,221 @@ describe('Reader.svelte stale bookmark and highlight recovery (real epubjs + mar
       createdAt: '2026-01-04T00:00:00.000Z',
     });
   });
+
+  it('cancels and guards queued preserveCfi corrections at dequeue on the real rendition queue when a page turn starts and keeps final visible and persisted CFI after delayed completion', async () => {
+    books.set(
+      'reader-preserve-dequeue.epub',
+      buildTestEpub([
+        {
+          id: 'ch1',
+          href: 'chapter-1.xhtml',
+          title: 'Chapter One',
+          body: '<p data-page="0">Chapter one baseline anchor text.</p>',
+        },
+        {
+          id: 'ch2',
+          href: 'chapter-2.xhtml',
+          title: 'Chapter Two',
+          body: '<p data-page="0">Chapter two active view text.</p>',
+        },
+        {
+          id: 'ch3',
+          href: 'chapter-3.xhtml',
+          title: 'Chapter Three',
+          body: '<p data-page="0">Chapter three turned destination text.</p>',
+        },
+        {
+          id: 'ch4',
+          href: 'chapter-4.xhtml',
+          title: 'Chapter Four',
+          body: '<p data-page="0">Chapter four delayed aborted target text.</p>',
+        },
+      ]),
+    );
+
+    const bookId = 'book-preserve-dequeue-1';
+    const bookRecord: BookRecord = {
+      id: bookId,
+      serverId: 'srv-1',
+      libraryId: 1,
+      seriesId: 10,
+      volumeId: 20,
+      chapterId: 31,
+      title: 'Preserve Dequeue Book',
+      author: 'Test Author',
+      series: null,
+      descriptionHtml: null,
+      format: 'EPUB',
+      pages: 40,
+      pagesRead: 0,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastReadAt: null,
+      downloadPath: '/books/preserve-dequeue.epub',
+      downloadStatus: 'downloaded',
+      fileSize: 4096,
+    };
+
+    const sessions: ReaderSession[] = [];
+    const origOpen = ReaderSession.prototype.open;
+    const openSpy = vi.spyOn(ReaderSession.prototype, 'open').mockImplementation(function (
+      this: ReaderSession,
+      ...args
+    ) {
+      sessions.push(this);
+      return origOpen.apply(this, args);
+    });
+
+    try {
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const instance = mount(Reader, {
+        target: host,
+        props: {
+          bookUrl: `${baseUrl}/reader-preserve-dequeue.epub`,
+          bookId,
+          title: bookRecord.title,
+          onBack: () => {},
+          onRelocated: (loc: ReaderLocation) => {
+            void saveLocalProgress(bookRecord, loc.cfi, loc.xpath, loc.percentage, loc.spineIndex);
+          },
+        },
+      });
+      mountedComponents.push(instance);
+
+      await waitForCondition(() => {
+        const frameDoc = host.querySelector('iframe')?.contentDocument;
+        return Boolean(frameDoc?.body?.textContent?.includes('Chapter one baseline'));
+      });
+
+      const activeSession = sessions[0]!;
+      const internalRendition = (
+        activeSession as unknown as {
+          rendition: {
+            q: { _q: Array<{ task?: (...args: unknown[]) => unknown }> };
+            book: {
+              spine: {
+                get: (target: string) => {
+                  render: (request?: unknown) => Promise<string>;
+                };
+              };
+            };
+          };
+        }
+      ).rendition;
+
+      // 1. Advance to Chapter 2; before reportLocation's rAF settles, start & abort a jump to Chapter 4
+      // or enqueue a correction for an earlier state, then immediately turn page to Chapter 3.
+      await activeSession.next();
+      expect(
+        host
+          .querySelector('iframe')
+          ?.contentDocument?.body?.textContent?.includes('Chapter two active view'),
+      ).toBe(true);
+
+      // Force a stale preserveCfi correction for Chapter 1 onto the real rendition.q while manager is already on Chapter 2
+      // (simulating an already-queued correction from an earlier aborted display/reflow sitting in rendition.q._q).
+      const sessionWithInternals = activeSession as unknown as {
+        locationGeneration: number;
+        userNavigationPending: boolean;
+        preserveCfi: (cfi: string, generation: number) => void;
+      };
+      const savedPending = sessionWithInternals.userNavigationPending;
+      sessionWithInternals.userNavigationPending = false;
+      sessionWithInternals.preserveCfi(
+        'epubcfi(/6/2!/4/2/1:0)',
+        sessionWithInternals.locationGeneration,
+      );
+      sessionWithInternals.userNavigationPending = savedPending;
+      expect(internalRendition.q._q.length).toBeGreaterThan(0);
+
+      // Immediately start a new page turn (Chapter 2 -> Chapter 3) BEFORE rendition.q dequeues the queued preserveCfi.
+      await activeSession.next();
+
+      await waitForCondition(() => {
+        const frameDoc = host.querySelector('iframe')?.contentDocument;
+        return Boolean(frameDoc?.body?.textContent?.includes('Chapter three turned destination'));
+      });
+      await vi.waitFor(async () => {
+        const saved = await getReadingState(bookId);
+        expect(saved?.cfi).toContain('/6/6!');
+      });
+
+      // 2. Real delayed section.render on Chapter 4: abort mid-render (which queues preserveCfi on real rendition.q),
+      // immediately start a page turn (Chapter 3 -> Chapter 2 via previous()) BEFORE rendition.q dequeues preserveCfi,
+      // and then let Chapter 4's delayed section.render finish late.
+      const spineCh4 = internalRendition.book.spine.get('chapter-4.xhtml');
+      const realRenderCh4 = spineCh4.render.bind(spineCh4);
+      let releaseCh4Render: (() => void) | null = null;
+      let delayedCh4RenderPromise: Promise<string> | null = null;
+      const renderCh4Spy = vi.spyOn(spineCh4, 'render').mockImplementation((request?: unknown) => {
+        delayedCh4RenderPromise = new Promise<void>((resolve) => {
+          releaseCh4Render = resolve;
+        }).then(() => realRenderCh4(request));
+        return delayedCh4RenderPromise;
+      });
+
+      try {
+        const abortCh4 = new AbortController();
+        const jumpCh4 = activeSession.display('chapter-4.xhtml', abortCh4.signal);
+        await waitForCondition(() => releaseCh4Render !== null);
+
+        // Abort mid-render and flush microtask so registerAbort enqueues preserveCfi onto real rendition.q._q.
+        abortCh4.abort();
+        await expect(jumpCh4).resolves.toBeUndefined();
+        await Promise.resolve();
+        expect(internalRendition.q._q.length).toBeGreaterThan(0);
+
+        // Before rAF dequeues that preserveCfi correction, start a page turn (Chapter 3 -> Chapter 2).
+        const turnBackToCh2 = activeSession.previous();
+
+        // Let Chapter 4's delayed section.render resolve while/after the page turn runs.
+        releaseCh4Render!();
+        await turnBackToCh2;
+        await delayedCh4RenderPromise;
+        await new Promise<void>((resolve) => setTimeout(resolve, 80));
+
+        await waitForCondition(() => {
+          const frameDoc = host.querySelector('iframe')?.contentDocument;
+          return Boolean(frameDoc?.body?.textContent?.includes('Chapter two active view'));
+        });
+        const stateAfterTurnAndLateRender = await getReadingState(bookId);
+        expect(stateAfterTurnAndLateRender?.cfi).toContain('/6/4!');
+
+        // 3. Also verify superseding a slow mid-render Chapter 4 display with a DIFFERENT chapter (Chapter 1)
+        // does not suppress Chapter 1's reportLocation, and late Chapter 4 completion keeps Chapter 1 persisted.
+        releaseCh4Render = null;
+        delayedCh4RenderPromise = null;
+        const slowCh4 = activeSession.display('chapter-4.xhtml');
+        await waitForCondition(() => releaseCh4Render !== null);
+
+        await activeSession.display('chapter-1.xhtml');
+        await expect(slowCh4).resolves.toBeUndefined();
+
+        await waitForCondition(() => {
+          const frameDoc = host.querySelector('iframe')?.contentDocument;
+          return Boolean(frameDoc?.body?.textContent?.includes('Chapter one baseline'));
+        });
+        await vi.waitFor(async () => {
+          const saved = await getReadingState(bookId);
+          expect(saved?.cfi).toContain('/6/2!');
+        });
+
+        releaseCh4Render!();
+        await delayedCh4RenderPromise;
+        await new Promise<void>((resolve) => setTimeout(resolve, 80));
+
+        expect(
+          host
+            .querySelector('iframe')
+            ?.contentDocument?.body?.textContent?.includes('Chapter one baseline'),
+        ).toBe(true);
+        const finalState = await getReadingState(bookId);
+        expect(finalState?.cfi).toContain('/6/2!');
+      } finally {
+        renderCh4Spy.mockRestore();
+      }
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
 });

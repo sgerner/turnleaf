@@ -1830,4 +1830,152 @@ describe('ReaderSession', () => {
       mockRendition.off.mockReset();
     }
   });
+
+  it('cancels and guards queued preserveCfi corrections at dequeue when a new page turn starts', async () => {
+    mockBook.spine.sections = [
+      { index: 0, href: 'first.xhtml' },
+      { index: 1, href: 'second.xhtml' },
+      { index: 2, href: 'third.xhtml' },
+    ];
+
+    type TestQueuedItem = {
+      task?: ((...args: unknown[]) => unknown) | undefined;
+      args?: unknown[] | undefined;
+      deferred?:
+        | {
+            resolve?: ((value?: unknown) => void) | undefined;
+            reject?: ((reason?: unknown) => void) | undefined;
+          }
+        | undefined;
+      promise?: Promise<void> | undefined;
+    };
+    const queueItems: TestQueuedItem[] = [];
+    const executedInternalDisplays: unknown[] = [];
+
+    const extraRendition = mockRendition as unknown as {
+      q?: { _q: TestQueuedItem[] };
+      _display?: (target?: unknown) => Promise<void>;
+      next?: () => Promise<unknown>;
+    };
+    let resolveSlowThirdDisplay: (() => void) | undefined;
+    extraRendition.q = { _q: queueItems };
+    extraRendition._display = vi.fn((target?: unknown) => {
+      if (target === 'third.xhtml') {
+        return new Promise<void>((resolve) => {
+          resolveSlowThirdDisplay = resolve;
+        });
+      }
+      executedInternalDisplays.push(target);
+      return Promise.resolve();
+    });
+
+    const enqueueOnTestQueue = (
+      task: (...args: unknown[]) => unknown,
+      ...args: unknown[]
+    ): Promise<void> => {
+      let resolveDeferred: ((value?: unknown) => void) | undefined;
+      let rejectDeferred: ((reason?: unknown) => void) | undefined;
+      const promise = new Promise<void>((resolve, reject) => {
+        resolveDeferred = () => resolve();
+        rejectDeferred = reject;
+      });
+      queueItems.push({
+        task,
+        args,
+        deferred: { resolve: resolveDeferred, reject: rejectDeferred },
+        promise,
+      });
+      return promise;
+    };
+
+    const flushNextQueueItem = async () => {
+      const nextItem = queueItems.shift();
+      if (!nextItem) return;
+      const result = await nextItem.task?.(...(nextItem.args ?? []));
+      nextItem.deferred?.resolve?.(result);
+    };
+
+    try {
+      const onLocation = vi.fn();
+      const viewport = document.createElement('div');
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 800));
+      const session = new ReaderSession('book.epub');
+      await session.open(viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
+
+      const relocated = getRenditionListener('relocated');
+      const initialLoc = {
+        start: {
+          cfi: 'epubcfi(/6/2!/4/2/1:0)',
+          href: 'first.xhtml',
+          index: 0,
+          percentage: 0.1,
+          displayed: { page: 1, total: 3 },
+        },
+      } as Location;
+      mockRendition.location = initialLoc;
+      relocated(initialLoc);
+      executedInternalDisplays.length = 0;
+
+      (
+        mockRendition.display as unknown as ReturnType<
+          typeof vi.fn<(target?: string) => Promise<void>>
+        >
+      ).mockImplementation((target?: string) =>
+        enqueueOnTestQueue(extraRendition._display!, target),
+      );
+      extraRendition.next = vi.fn(() =>
+        enqueueOnTestQueue(async () => {
+          executedInternalDisplays.push('manager.next');
+        }),
+      );
+
+      // Start third.xhtml on the rendition queue, abort mid-flight, then let its late relocated trigger
+      // preserveCfi(initialLoc.cfi), which enqueues a correction onto rendition.q._q without dequeuing yet.
+      const abortController = new AbortController();
+      const abortedJump = session.display('third.xhtml', abortController.signal);
+      const startedThirdItem = queueItems.shift()!;
+      const pendingThirdRun = Promise.resolve(
+        startedThirdItem.task?.(...(startedThirdItem.args ?? [])),
+      );
+      abortController.abort();
+      await expect(abortedJump).resolves.toBeUndefined();
+
+      const staleThirdLoc = {
+        start: {
+          cfi: 'epubcfi(/6/6!/4/2/1:0)',
+          href: 'third.xhtml',
+          index: 2,
+          percentage: 0.85,
+          displayed: { page: 1, total: 2 },
+        },
+      } as Location;
+      mockRendition.location = staleThirdLoc;
+      relocated(staleThirdLoc);
+
+      expect(queueItems).toHaveLength(1);
+      const capturedCorrectionEntry = queueItems[0]!;
+
+      // Start a new page turn BEFORE the queued preserveCfi correction dequeues.
+      const turnPromise = session.next();
+
+      // 1. Proactive cancellation removed the stale correction from rendition.q._q before manager.next.
+      expect(queueItems).toHaveLength(1);
+      // 2. Even if dequeue directly invokes the captured correction task, its dequeue guard skips _display.
+      expect(capturedCorrectionEntry.task?.('epubcfi(/6/2!/4/2/1:0)')).toBeUndefined();
+
+      await flushNextQueueItem();
+      await turnPromise;
+      resolveSlowThirdDisplay?.();
+      await pendingThirdRun;
+      startedThirdItem.deferred?.resolve?.();
+
+      expect(executedInternalDisplays).toEqual(['manager.next']);
+
+      session.destroy();
+    } finally {
+      delete extraRendition.q;
+      delete extraRendition._display;
+      delete extraRendition.next;
+    }
+  });
 });
