@@ -3,7 +3,15 @@ import { t } from '../i18n/index.svelte';
 
 export type BookLabelTarget = Pick<
   BookRecord,
-  'id' | 'title' | 'author' | 'series' | 'pages' | 'pagesRead' | 'downloadPath' | 'remoteAvailable'
+  | 'id'
+  | 'title'
+  | 'author'
+  | 'series'
+  | 'pages'
+  | 'pagesRead'
+  | 'downloadPath'
+  | 'downloadOutdated'
+  | 'remoteAvailable'
 >;
 
 export type BookMetadataTarget = Pick<BookRecord, 'title' | 'author' | 'series'>;
@@ -41,6 +49,8 @@ function statusParts(book: BookLabelTarget, options: BookStatusOptions): string[
   const parts: string[] = [];
   if (book.remoteAvailable === false) {
     parts.push(t('bookLabels.removedFromServer'));
+  } else if (book.downloadPath && book.downloadOutdated) {
+    parts.push(t('bookLabels.updateAvailable'));
   }
   if (options.downloadingBookId === book.id) {
     parts.push(downloadProgressValueText(options.downloadPercent).toLowerCase());
