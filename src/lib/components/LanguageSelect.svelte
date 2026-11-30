@@ -49,6 +49,7 @@
   </p>
   <select
     {id}
+    data-language-select
     aria-describedby={descriptionId}
     class={variant === 'settings' ? 'select preset-tonal-surface mt-2' : 'select mt-1'}
     value={value ?? getLocalePreference()}

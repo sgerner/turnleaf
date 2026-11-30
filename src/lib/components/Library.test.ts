@@ -729,10 +729,16 @@ describe('Library card snippets', () => {
       downloadAction?.click();
     });
     await tick();
+    expect(root.querySelector('[role="status"]')?.textContent).toContain(
+      'Downloading Pending Download...',
+    );
 
     flushSync(() => {
       setLocalePreference('zh-Hans');
     });
+    expect(root.querySelector('[role="status"]')?.textContent).toContain(
+      '正在下载《Pending Download》…',
+    );
 
     const listOrphaned = getCard(root, 'book-1');
     expect(

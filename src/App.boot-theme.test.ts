@@ -62,7 +62,7 @@ vi.mock('./lib/database/database', async (importOriginal) => {
 });
 
 import App from './App.svelte';
-import { writeBootThemeCache } from './lib/themes/themes';
+import { clearBootThemeCache, readBootLocaleCache, writeBootThemeCache } from './lib/themes/themes';
 
 let target: HTMLDivElement;
 let instance: Record<string, unknown> | null = null;
@@ -261,5 +261,51 @@ describe('App cold boot appearance and reconciliation', () => {
 
     expect(languageSelectSource).not.toMatch(/from\s+['"][^'"]*reader/i);
     expect(onboardingSource).not.toMatch(/from\s+['"][^'"]*reader/i);
+  });
+
+  it('falls back to system locale and continues startup when window.localStorage getter throws SecurityError', async () => {
+    const script = readFileSync(resolve(process.cwd(), 'public/boot-theme.js'), 'utf8');
+    const originalStorageDescriptor = Object.getOwnPropertyDescriptor(window, 'localStorage');
+    const originalLanguagesDescriptor = Object.getOwnPropertyDescriptor(navigator, 'languages');
+
+    Object.defineProperty(navigator, 'languages', {
+      configurable: true,
+      value: ['fr-FR', 'en-US'],
+    });
+    setLocalePreference('system');
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new DOMException('Blocked storage access', 'SecurityError');
+      },
+    });
+
+    try {
+      expect(() => new Function(script)()).not.toThrow();
+      expect(readBootLocaleCache()).toBeNull();
+      expect(() => writeBootThemeCache('eink', 'light', 'ja')).not.toThrow();
+      expect(() => clearBootThemeCache()).not.toThrow();
+
+      instance = mount(App, { target });
+      flushSync();
+
+      expect(document.documentElement.lang).toBe('fr');
+      await vi.waitFor(() => {
+        expect(target.querySelector('#onboarding-language[data-language-select]')).not.toBeNull();
+      });
+      expect(document.documentElement.lang).toBe('fr');
+      expect(
+        target
+          .querySelector<HTMLLabelElement>('label[for="onboarding-language"]')
+          ?.textContent?.trim(),
+      ).toBe('Langue');
+    } finally {
+      if (originalStorageDescriptor) {
+        Object.defineProperty(window, 'localStorage', originalStorageDescriptor);
+      }
+      if (originalLanguagesDescriptor) {
+        Object.defineProperty(navigator, 'languages', originalLanguagesDescriptor);
+      }
+    }
   });
 });

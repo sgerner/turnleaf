@@ -261,4 +261,39 @@ describe('i18n locale resolution and fallback', () => {
       }
     }
   });
+
+  it('reacts to window languagechange when preference is system while keeping explicit overrides pinned', () => {
+    const originalLanguages = Object.getOwnPropertyDescriptor(navigator, 'languages');
+    try {
+      Object.defineProperty(navigator, 'languages', {
+        configurable: true,
+        value: ['en-US'],
+      });
+      setLocalePreference('system');
+      expect(getResolvedLocale()).toBe('en');
+
+      Object.defineProperty(navigator, 'languages', {
+        configurable: true,
+        value: ['ja-JP', 'en-US'],
+      });
+      window.dispatchEvent(new Event('languagechange'));
+      expect(getResolvedLocale()).toBe('ja');
+      expect(document.documentElement.lang).toBe('ja');
+      expect(t('settings.title')).toBe('設定');
+
+      setLocalePreference('de');
+      Object.defineProperty(navigator, 'languages', {
+        configurable: true,
+        value: ['es-ES'],
+      });
+      window.dispatchEvent(new Event('languagechange'));
+      expect(getResolvedLocale()).toBe('de');
+      expect(document.documentElement.lang).toBe('de');
+    } finally {
+      if (originalLanguages) {
+        Object.defineProperty(navigator, 'languages', originalLanguages);
+      }
+      window.dispatchEvent(new Event('languagechange'));
+    }
+  });
 });

@@ -290,10 +290,20 @@ export function getThemeRootBackground(theme: string, mode: UiMode): string {
   return mode === 'light' ? tokens.rootBgLight : tokens.rootBgDark;
 }
 
-export function readBootLocaleCache(): LocaleCode | null {
-  if (typeof window === 'undefined' || !window.localStorage) return null;
+function getSafeLocalStorage(): Storage | null {
+  if (typeof window === 'undefined') return null;
   try {
-    const raw = window.localStorage.getItem(BOOT_THEME_STORAGE_KEY);
+    return window.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function readBootLocaleCache(): LocaleCode | null {
+  const storage = getSafeLocalStorage();
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(BOOT_THEME_STORAGE_KEY);
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return null;
@@ -305,9 +315,10 @@ export function readBootLocaleCache(): LocaleCode | null {
 }
 
 export function readBootThemeCache(): BootThemeCache | null {
-  if (typeof window === 'undefined' || !window.localStorage) return null;
+  const storage = getSafeLocalStorage();
+  if (!storage) return null;
   try {
-    const raw = window.localStorage.getItem(BOOT_THEME_STORAGE_KEY);
+    const raw = storage.getItem(BOOT_THEME_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<BootThemeCache>;
     if (typeof parsed.theme !== 'string' || !isSkeletonTheme(parsed.theme)) return null;
@@ -344,7 +355,8 @@ export function readBootThemeCache(): BootThemeCache | null {
 }
 
 export function writeBootThemeCache(theme: string, mode: UiMode, uiLocale?: string | null): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
+  const storage = getSafeLocalStorage();
+  if (!storage) return;
   const resolvedTheme = isSkeletonTheme(theme) ? theme : DEFAULT_THEME;
   const resolvedMode = normalizeUiMode(mode);
   const resolvedLocale: LocaleCode | null =
@@ -364,7 +376,7 @@ export function writeBootThemeCache(theme: string, mode: UiMode, uiLocale?: stri
     ...(resolvedLocale ? { uiLocale: resolvedLocale } : {}),
   };
   try {
-    window.localStorage.setItem(BOOT_THEME_STORAGE_KEY, JSON.stringify(payload));
+    storage.setItem(BOOT_THEME_STORAGE_KEY, JSON.stringify(payload));
   } catch {
     // Boot cache is an optional startup optimization and must not block persistence.
   }
@@ -403,9 +415,10 @@ export function mirrorBootThemePreferences(
 }
 
 export function clearBootThemeCache(): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
+  const storage = getSafeLocalStorage();
+  if (!storage) return;
   try {
-    window.localStorage.removeItem(BOOT_THEME_STORAGE_KEY);
+    storage.removeItem(BOOT_THEME_STORAGE_KEY);
   } catch {
     // Ignore storage cleanup failures in restricted environments.
   }

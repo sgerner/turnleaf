@@ -57,16 +57,14 @@ export function normalizeLocalePreference(value: string | null | undefined): Loc
   return isLocaleCode(value) ? value : 'system';
 }
 
+function readNavigatorLanguages(): readonly string[] {
+  if (typeof navigator === 'undefined') return [];
+  if (navigator.languages?.length) return [...navigator.languages];
+  return navigator.language ? [navigator.language] : [];
+}
+
 export function resolveSystemLocale(languages?: readonly string[] | null): LocaleCode {
-  const candidates =
-    languages ??
-    (typeof navigator !== 'undefined'
-      ? navigator.languages?.length
-        ? navigator.languages
-        : navigator.language
-          ? [navigator.language]
-          : []
-      : []);
+  const candidates = languages ?? readNavigatorLanguages();
 
   for (const raw of candidates) {
     const tag = raw.trim().toLowerCase().replaceAll('_', '-');
@@ -196,7 +194,8 @@ export function interpolateSegments(
 }
 
 let localePreference = $state<LocalePreference>('system');
-const resolvedLocale = $derived<LocaleCode>(resolveLocale(localePreference));
+let systemLanguages = $state<readonly string[]>(readNavigatorLanguages());
+const resolvedLocale = $derived<LocaleCode>(resolveLocale(localePreference, systemLanguages));
 
 export function syncDocumentLang(locale: LocaleCode = resolvedLocale): void {
   if (typeof document !== 'undefined') {
@@ -212,11 +211,27 @@ export function getResolvedLocale(): LocaleCode {
   return resolvedLocale;
 }
 
-export function setLocalePreference(next: LocalePreference): LocaleCode {
-  localePreference = normalizeLocalePreference(next);
-  const resolved = resolveLocale(localePreference);
+export function refreshSystemLocale(): LocaleCode {
+  systemLanguages = readNavigatorLanguages();
+  const resolved = resolveLocale(localePreference, systemLanguages);
   syncDocumentLang(resolved);
   return resolved;
+}
+
+export function setLocalePreference(next: LocalePreference): LocaleCode {
+  localePreference = normalizeLocalePreference(next);
+  if (localePreference === 'system') {
+    systemLanguages = readNavigatorLanguages();
+  }
+  const resolved = resolveLocale(localePreference, systemLanguages);
+  syncDocumentLang(resolved);
+  return resolved;
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('languagechange', () => {
+    refreshSystemLocale();
+  });
 }
 
 export function initLocale(savedPreference?: string | null): LocaleCode {
