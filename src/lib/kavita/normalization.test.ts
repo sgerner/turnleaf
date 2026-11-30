@@ -452,6 +452,137 @@ describe('normalizeSeriesDetail', () => {
     expect(JSON.stringify(normalized)).not.toContain('private summary');
   });
 
+  it('preserves validated volume.name, non-negative volume.minNumber, and chapter.volumeTitle while omitting loose-leaf sentinels', () => {
+    clearDiagnostics();
+    const normalized = normalizeSeriesDetail(
+      detail({
+        volumes: [
+          {
+            id: '101',
+            name: '1',
+            minNumber: 1,
+            chapters: [chapter({ id: 201, volumeId: 101, volumeTitle: '1' })],
+          },
+          {
+            id: 102,
+            name: 'Volume 1.5',
+            minNumber: '1.5',
+            chapters: [chapter({ id: 202, volumeId: 102, volumeTitle: '' })],
+          },
+          {
+            id: 103,
+            name: '-100000',
+            minNumber: -100000,
+            chapters: [chapter({ id: 203, volumeId: 103, volumeTitle: null })],
+          },
+          {
+            id: 104,
+            minNumber: 0,
+            chapters: [chapter({ id: 204, volumeId: 104 })],
+          },
+          {
+            id: 105,
+            minNumber: '-100000',
+            chapters: [chapter({ id: 205, volumeId: 105 })],
+          },
+        ],
+      }),
+    );
+
+    expect(normalized.volumes).toEqual([
+      {
+        id: 101,
+        name: '1',
+        minNumber: 1,
+        chapters: [expect.objectContaining({ id: 201, volumeTitle: '1' })],
+      },
+      {
+        id: 102,
+        name: 'Volume 1.5',
+        minNumber: 1.5,
+        chapters: [expect.not.objectContaining({ volumeTitle: expect.anything() })],
+      },
+      {
+        id: 103,
+        name: '-100000',
+        chapters: [expect.not.objectContaining({ volumeTitle: expect.anything() })],
+      },
+      {
+        id: 104,
+        minNumber: 0,
+        chapters: [expect.objectContaining({ id: 204 })],
+      },
+      {
+        id: 105,
+        chapters: [expect.objectContaining({ id: 205 })],
+      },
+    ]);
+    expect(getDiagnosticCount()).toBe(0);
+  });
+
+  it('redacts non-string and malformed volume metadata without leaking secrets', () => {
+    clearDiagnostics();
+    const secret = 'PRIVATE-VOLUME-SECRET-9182';
+    const normalized = normalizeSeriesDetail(
+      detail({
+        chapters: [chapter({ id: 301, volumeTitle: { secret } })],
+        volumes: [
+          {
+            id: 401,
+            name: { secret },
+            minNumber: secret,
+            chapters: [chapter({ id: 302, volumeId: 401, volumeTitle: [secret] })],
+          },
+          {
+            id: 402,
+            name: false,
+            minNumber: Number.NaN,
+            chapters: [chapter({ id: 303, volumeId: 402 })],
+          },
+        ],
+      }),
+    );
+
+    expect(normalized.chapters[0]!.volumeTitle).toBeUndefined();
+    expect(normalized.volumes![0]).toEqual({
+      id: 401,
+      chapters: [expect.objectContaining({ id: 302 })],
+    });
+    expect(normalized.volumes![0]!.chapters[0]!.volumeTitle).toBeUndefined();
+    expect(normalized.volumes![1]).toEqual({
+      id: 402,
+      chapters: [expect.objectContaining({ id: 303 })],
+    });
+    expect(JSON.stringify(normalized)).not.toContain(secret);
+
+    const exported = exportDiagnostics({ appVersion: 'test', platform: 'web' });
+    expect(exported).not.toContain(secret);
+    expect(exported).toContain('path=$.chapters[0].volumeTitle expected=string actual=object');
+    expect(exported).toContain('path=$.volumes[0].name expected=string actual=object');
+    expect(exported).toContain('path=$.volumes[0].minNumber expected=number actual=string');
+    expect(exported).toContain(
+      'path=$.volumes[0].chapters[0].volumeTitle expected=string actual=array',
+    );
+    expect(exported).toContain('path=$.volumes[1].name expected=string actual=boolean');
+    expect(exported).toContain('path=$.volumes[1].minNumber expected=number actual=number');
+  });
+
+  it('re-validates duplicate chapter IDs when volumeTitle differs or is malformed', () => {
+    clearDiagnostics();
+    const normalized = normalizeSeriesDetail({
+      chapters: [chapter({ id: 20 })],
+      storylineChapters: [chapter({ id: 20, volumeTitle: '2' })],
+      volumes: [{ id: 10, chapters: [chapter({ id: 20, volumeTitle: 99 })] }],
+    });
+
+    expect(normalized.chapters[0]!.volumeTitle).toBeUndefined();
+    expect(normalized.storylineChapters[0]!.volumeTitle).toBe('2');
+    expect(normalized.volumes![0]!.chapters[0]!.volumeTitle).toBeUndefined();
+    expect(exportDiagnostics({ appVersion: 'test', platform: 'web' })).toContain(
+      'path=$.volumes[0].chapters[0].volumeTitle expected=string actual=number',
+    );
+  });
+
   it('ignores malformed writer entries while preserving usable names', () => {
     const normalized = normalizeSeriesDetail(
       detail({

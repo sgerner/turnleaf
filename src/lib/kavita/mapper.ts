@@ -9,6 +9,8 @@ import type {
 import { EMPTY_DATE } from './validation';
 
 const COVER_KEY_PATTERN = /^s(\d+)-v(\d+)-c(\d+)\.([a-z]+)(?:--([a-z0-9]+))?$/;
+const LOOSE_LEAF_SENTINEL_PATTERN = /(?:^|[\s#])-100000(?=$|\s)/;
+const NUMERIC_VOLUME_PATTERN = /^\d+(?:\.\d+)?$/;
 
 export interface ParsedCoverKey {
   seriesId: number;
@@ -20,6 +22,12 @@ export interface ParsedCoverKey {
   rev: string | null;
 }
 
+interface MappedBookCandidate {
+  book: BookRecord;
+  titleName: string | undefined;
+  distinctVolumeLabel: string | undefined;
+}
+
 export function mapSeriesToBooks(
   serverId: string,
   series: KavitaSeries,
@@ -28,38 +36,90 @@ export function mapSeriesToBooks(
   // Keep flat arrays first so their representation wins if Kavita exposes the
   // same chapter both flat and nested. IDs include the chapter ID, so existing
   // local records remain matched regardless of this ordering.
-  const volumesById = new Map<number, KavitaVolume>();
+  const volumeById = new Map<number, KavitaVolume>();
+  const epubChaptersPerVolume = new Map<number, number>();
+  const nestedVolumeTitleByChapterId = new Map<number, string>();
   if (detail.volumes) {
     for (const volume of detail.volumes) {
-      volumesById.set(volume.id, volume);
+      volumeById.set(volume.id, volume);
+      let epubCount = 0;
+      for (const chapter of volume.chapters) {
+        if (chapter.format !== undefined && chapter.format !== null && chapter.format !== 3) {
+          continue;
+        }
+        if (!chapter.files.some(isEpubFile)) continue;
+        epubCount += 1;
+        const nestedTitle = chapter.volumeTitle;
+        if (
+          nestedTitle !== undefined &&
+          formatVolumeLabel(nestedTitle) !== undefined &&
+          !nestedVolumeTitleByChapterId.has(chapter.id)
+        ) {
+          nestedVolumeTitleByChapterId.set(chapter.id, nestedTitle);
+        }
+      }
+      epubChaptersPerVolume.set(volume.id, epubCount);
     }
   }
   const seen = new Set<number>();
-  const books: BookRecord[] = [];
-  const appendChapters = (chapters: KavitaChapter[]): void => {
+  const candidates: MappedBookCandidate[] = [];
+  const appendChapters = (
+    chapters: KavitaChapter[],
+    parentVolume?: KavitaVolume,
+    allowVolumeLookup = true,
+  ): void => {
     for (const chapter of chapters) {
       if (seen.has(chapter.id)) continue;
       if (chapter.format !== undefined && chapter.format !== null && chapter.format !== 3) continue;
       const file = chapter.files.find(isEpubFile);
       if (!file) continue;
       seen.add(chapter.id);
-      books.push(
-        mapChapterToBook(serverId, series, chapter, file, volumesById.get(chapter.volumeId)),
+      const nestedVolumeTitle =
+        formatVolumeLabel(chapter.volumeTitle) === undefined
+          ? nestedVolumeTitleByChapterId.get(chapter.id)
+          : undefined;
+      const effectiveChapter =
+        nestedVolumeTitle !== undefined ? { ...chapter, volumeTitle: nestedVolumeTitle } : chapter;
+      const volume =
+        parentVolume ?? (allowVolumeLookup ? volumeById.get(chapter.volumeId) : undefined);
+      const coverVolume = volumeById.get(chapter.volumeId) ?? parentVolume;
+      const multiChapterVolume = volume ? (epubChaptersPerVolume.get(volume.id) ?? 0) > 1 : false;
+      candidates.push(
+        mapChapterToBook(
+          serverId,
+          series,
+          effectiveChapter,
+          file,
+          volume,
+          multiChapterVolume,
+          coverVolume,
+        ),
       );
     }
   };
   appendChapters(detail.chapters);
-  appendChapters(detail.specials);
+  appendChapters(detail.specials, undefined, false);
   appendChapters(detail.storylineChapters);
   if (detail.volumes) {
     for (const volume of detail.volumes) {
-      appendChapters(volume.chapters);
+      appendChapters(volume.chapters, volume, false);
     }
   }
-  if (books.length > 1 && series.name) {
-    for (const book of books) book.series = series.name;
+
+  const seriesName = series.name?.trim() ? series.name : null;
+  if (candidates.length > 1 && seriesName) {
+    for (const candidate of candidates) {
+      candidate.book.series = seriesName;
+      if (
+        candidate.titleName &&
+        sameTitle(candidate.titleName, seriesName) &&
+        candidate.distinctVolumeLabel
+      ) {
+        candidate.book.title = candidate.distinctVolumeLabel;
+      }
+    }
   }
-  return books;
+  return candidates.map((candidate) => candidate.book);
 }
 
 function mapChapterToBook(
@@ -68,7 +128,9 @@ function mapChapterToBook(
   chapter: KavitaChapter,
   file: KavitaFile,
   volume?: KavitaVolume,
-): BookRecord {
+  multiChapterVolume = false,
+  coverVolume: KavitaVolume | undefined = volume,
+): MappedBookCandidate {
   const chapterKey = extractChapterKey(chapter);
   const writers = chapter.writers;
   const author =
@@ -77,6 +139,16 @@ function mapChapterToBook(
       : writers.length === 1
         ? writers[0]!.name || null
         : writers.map((writer) => writer.name).join(', ') || null;
+  const seriesName = series.name?.trim() ? series.name : null;
+  const titleName = cleanTitleName(chapter.titleName);
+  const distinctVolumeLabel = resolveVolumeLabel(chapter, volume, seriesName);
+  const anyVolumeLabel = resolveVolumeLabel(chapter, volume);
+  const chapterTitle = cleanChapterTitle(chapter.title);
+  const untitledFallback = multiChapterVolume
+    ? chapterTitle || distinctVolumeLabel || anyVolumeLabel
+    : distinctVolumeLabel || chapterTitle || anyVolumeLabel;
+  const title = titleName || untitledFallback || seriesName || `Book ${chapter.id}`;
+  const bookSeries = seriesName && !sameTitle(title, seriesName) ? seriesName : null;
   const book: BookRecord = {
     id: `${serverId}:${series.id}:${chapter.id}`,
     serverId,
@@ -84,12 +156,11 @@ function mapChapterToBook(
     seriesId: series.id,
     volumeId: chapter.volumeId,
     chapterId: chapter.id,
-    title: chapter.titleName || chapter.title || series.name || `Book ${chapter.id}`,
+    title,
     author,
-    series:
-      chapter.titleName && series.name && chapter.titleName !== series.name ? series.name : null,
+    series: bookSeries,
     descriptionHtml: chapter.summary || null,
-    coverKey: computeCoverKey(series, chapter, volume),
+    coverKey: computeCoverKey(series, chapter, coverVolume),
     format: 'epub',
     pages: chapter.pages || series.pages,
     pagesRead: chapter.pagesRead ?? 0,
@@ -104,7 +175,62 @@ function mapChapterToBook(
   if (chapterKey) book.chapterKey = chapterKey;
   if (chapter.pagesRead === undefined) book.remoteProgressKnown = false;
   if (!chapter.lastReadingProgressUtc) book.remoteReadDateKnown = false;
-  return book;
+  return {
+    book,
+    titleName,
+    distinctVolumeLabel: multiChapterVolume ? undefined : distinctVolumeLabel,
+  };
+}
+
+function sameTitle(a: string, b: string): boolean {
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
+function isKavitaPlaceholder(trimmed: string): boolean {
+  return /^book$/i.test(trimmed) || LOOSE_LEAF_SENTINEL_PATTERN.test(trimmed);
+}
+
+function cleanTitleName(value: string): string | undefined {
+  const trimmed = value.trim();
+  if (!trimmed || LOOSE_LEAF_SENTINEL_PATTERN.test(trimmed)) return undefined;
+  return value;
+}
+
+function cleanChapterTitle(value: string): string | undefined {
+  const trimmed = value.trim();
+  if (!trimmed || isKavitaPlaceholder(trimmed)) return undefined;
+  return trimmed;
+}
+
+function formatVolumeLabel(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || isKavitaPlaceholder(trimmed)) return undefined;
+  if (NUMERIC_VOLUME_PATTERN.test(trimmed)) return `Volume ${trimmed}`;
+  return trimmed;
+}
+
+function formatVolumeNumber(value: number | undefined): string | undefined {
+  if (value === undefined || !Number.isFinite(value) || value < 0) return undefined;
+  return `Volume ${value}`;
+}
+
+function resolveVolumeLabel(
+  chapter: KavitaChapter,
+  volume?: KavitaVolume,
+  excludeTitle?: string | null,
+): string | undefined {
+  const candidates = [
+    formatVolumeLabel(chapter.volumeTitle),
+    formatVolumeLabel(volume?.name),
+    formatVolumeNumber(volume?.minNumber),
+  ];
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    if (excludeTitle && sameTitle(candidate, excludeTitle)) continue;
+    return candidate;
+  }
+  return undefined;
 }
 
 export function computeCoverKey(

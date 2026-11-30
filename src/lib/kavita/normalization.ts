@@ -123,6 +123,48 @@ function text(
   return '';
 }
 
+function optionalText(
+  value: unknown,
+  endpoint: string,
+  base: CollectionPath,
+  index: number,
+  field: string,
+  onFallback?: () => void,
+): string | undefined {
+  if (value == null) return undefined;
+  if (typeof value === 'string') return value || undefined;
+  onFallback?.();
+  fallback(endpoint, formatPath(base, index, field), value, 'string');
+  return undefined;
+}
+
+function nonNegativeNumber(
+  value: unknown,
+  endpoint: string,
+  base: CollectionPath,
+  index: number,
+  field: string,
+): number | undefined {
+  if (value == null) return undefined;
+  if (typeof value === 'number') {
+    if (Number.isFinite(value)) {
+      if (value < 0) return undefined;
+      return value === 0 ? 0 : value;
+    }
+  } else if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed)) {
+        if (parsed < 0) return undefined;
+        return parsed === 0 ? 0 : parsed;
+      }
+    }
+  }
+  fallback(endpoint, formatPath(base, index, field), value, 'number');
+  return undefined;
+}
+
 const ISO_DATE_PREFIX = /^\d{4}-\d{2}-\d{2}/;
 
 function isValidDateString(value: string): boolean {
@@ -308,8 +350,12 @@ function booleanMarker(value: unknown): boolean | undefined {
 
 function matchesCachedChapter(row: Row, cached: KavitaChapter, parentVolumeId?: number): boolean {
   const volumeId = row.volumeId == null ? parentVolumeId : integer(row.volumeId);
+  if (row.volumeTitle != null && typeof row.volumeTitle !== 'string') return false;
+  const volumeTitle =
+    typeof row.volumeTitle === 'string' && row.volumeTitle ? row.volumeTitle : undefined;
   if (
     volumeId !== cached.volumeId ||
+    volumeTitle !== cached.volumeTitle ||
     row.title !== cached.title ||
     row.titleName !== cached.titleName ||
     row.summary !== cached.summary ||
@@ -453,6 +499,14 @@ function chapters(
     const chapterId = id(row.id, base, index, 'id');
     const title = text(row.title, DETAIL_ENDPOINT, base, index, 'title', onFallback);
     const titleName = text(row.titleName, DETAIL_ENDPOINT, base, index, 'titleName', onFallback);
+    const volumeTitle = optionalText(
+      row.volumeTitle,
+      DETAIL_ENDPOINT,
+      base,
+      index,
+      'volumeTitle',
+      onFallback,
+    );
     const summary = text(row.summary, DETAIL_ENDPOINT, base, index, 'summary', onFallback);
     const pages = count(row.pages, DETAIL_ENDPOINT, base, index, 'pages', onFallback);
     const pagesRead = progress(
@@ -496,6 +550,7 @@ function chapters(
       pages,
       lastReadingProgressUtc,
     };
+    if (volumeTitle !== undefined) normalized.volumeTitle = volumeTitle;
     if (pagesRead !== undefined) normalized.pagesRead = pagesRead;
     if (coverImage !== undefined) normalized.coverImage = coverImage;
     if (hasCoverImage !== undefined) normalized.hasCoverImage = hasCoverImage;
@@ -554,15 +609,23 @@ export function normalizeSeriesDetail(payload: unknown): KavitaSeriesDetail {
     const volumeChapters = collection(volume, 'chapters', '$.volumes', index, markIncomplete);
     const items = chapters(volumeChapters, index, markIncomplete, cache, volumeId);
     if (!items.length) continue;
+    const volumeIdValue = id(volume.id, '$.volumes', index, 'id');
+    const name = optionalText(volume.name, DETAIL_ENDPOINT, '$.volumes', index, 'name');
+    const minNumber = nonNegativeNumber(
+      volume.minNumber,
+      DETAIL_ENDPOINT,
+      '$.volumes',
+      index,
+      'minNumber',
+    );
     const coverImage = optionalCoverImage(volume.coverImage);
     const hasCoverImage = optionalBoolean(volume.hasCoverImage);
     const coverImageLocked = optionalBoolean(volume.coverImageLocked);
     const lastModifiedUtc = optionalDate(volume.lastModifiedUtc);
     const lastFolderScanned = optionalDate(volume.lastFolderScanned);
-    const normalizedVolume: KavitaVolume = {
-      id: id(volume.id, '$.volumes', index, 'id'),
-      chapters: items,
-    };
+    const normalizedVolume: KavitaVolume = { id: volumeIdValue, chapters: items };
+    if (name !== undefined) normalizedVolume.name = name;
+    if (minNumber !== undefined) normalizedVolume.minNumber = minNumber;
     if (coverImage !== undefined) normalizedVolume.coverImage = coverImage;
     if (hasCoverImage !== undefined) normalizedVolume.hasCoverImage = hasCoverImage;
     if (coverImageLocked !== undefined) normalizedVolume.coverImageLocked = coverImageLocked;
