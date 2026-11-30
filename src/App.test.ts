@@ -118,6 +118,7 @@ vi.mock('./lib/database/database', () => ({
   setPreference: setPreferenceMock,
   setPreferences: setPreferencesMock,
   getBooks: getBooksMock,
+  getBookById: vi.fn(),
   getReadingState: getReadingStateMock,
   getSyncStatus: getSyncStatusMock,
   removeServer: removeServerMock,
