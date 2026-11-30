@@ -1,5 +1,19 @@
 import { EpubCFI } from 'epubjs';
-import { parseStoredArray } from './preferences';
+import {
+  MAX_LOCATION_HISTORY,
+  READER_PREFERENCE_PREFIXES,
+  hasNonEmptyReaderPreferenceValue,
+  mergeReaderPreferenceValue,
+  parseStoredArray,
+  type ReaderPreferencePrefix,
+} from './preferences';
+
+export {
+  READER_PREFERENCE_PREFIXES,
+  hasNonEmptyReaderPreferenceValue,
+  mergeReaderPreferenceValue,
+  type ReaderPreferencePrefix,
+};
 
 export interface StoredReaderLocation {
   id: string;
@@ -17,7 +31,7 @@ export type CurrentReaderLocation = Omit<StoredReaderLocation, 'id' | 'savedAt' 
 export type ReaderPageRange = Pick<CurrentReaderLocation, 'cfi' | 'endCfi' | 'href'>;
 
 export const MAX_BOOKMARKS = 100;
-const MAX_HISTORY = 12;
+const MAX_HISTORY = MAX_LOCATION_HISTORY;
 
 const CFI_STEP_PATTERN = /^[1-9]\d*(?:\[[^[\]!,:]*\])?$/;
 const CFI_TERMINAL_PATTERN = /^\d+(?:\[[^[\]!,:]*\])?$/;

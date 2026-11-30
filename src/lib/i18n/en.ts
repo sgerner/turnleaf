@@ -150,6 +150,9 @@ export const en = {
   'library.viewList': 'List',
   'library.booksSectionAriaLabel': 'Books',
   'library.removedFromServer': 'Removed from server',
+  'library.updateAvailable': 'Update available',
+  'library.unavailableSavedOffline': 'Unavailable on Kavita · Saved offline',
+  'library.unavailableNotesSaved': 'Unavailable on Kavita · Notes saved',
   'library.readingProgressFor': 'Reading progress for {title}',
   'library.percentComplete': '{percent}% complete',
   'library.moreActions': 'More actions',
@@ -232,6 +235,8 @@ export const en = {
   'library.msg.saveRemotePositionFailed':
     'Turnleaf could not save the Kavita reading position. Open the book again.',
   'library.msg.bookUnavailableFromKavita': 'This book is not available from Kavita right now.',
+  'library.msg.removedNotesRetained':
+    '{title} is no longer available on Kavita, so its EPUB cannot be downloaded. Local bookmarks and notes remain saved on this device.',
   'library.msg.couldNotDownloadBook': 'Turnleaf could not download this book.',
   'library.msg.kavitaUnavailableSavedHere':
     'Kavita is unavailable. Your reading position is saved here.',
@@ -259,8 +264,13 @@ export const en = {
   'bookActions.closeAriaLabel': 'Close book actions',
   'bookActions.removedWarning':
     'Removed from server. Removing this download deletes your saved copy, and it cannot be downloaded again from Kavita.',
+  'bookActions.removedNotesWarning':
+    'Removed from server. Local bookmarks, notes, and reading history remain saved on this device, and it cannot be downloaded again from Kavita.',
+  'bookActions.outdatedWarning':
+    'Kavita has an updated EPUB for this book. Your current offline copy stays readable until you update.',
   'bookActions.openBook': 'Open book',
   'bookActions.downloadAndOpen': 'Download and open',
+  'bookActions.updateDownload': 'Update download',
   'bookActions.downloadForOffline': 'Download for offline',
   'bookActions.syncFurthestRead': 'Sync furthest read',
   'bookActions.markAsRead': 'Mark as read',
@@ -488,6 +498,7 @@ export const en = {
   // Book accessibility labels
   'bookLabels.byAuthor': 'by {author}',
   'bookLabels.removedFromServer': 'removed from server',
+  'bookLabels.updateAvailable': 'update available',
   'bookLabels.downloadProgressFor': 'Download progress for {title}',
   'bookLabels.downloadInProgress': 'Download in progress',
   'bookLabels.percentDownloaded': '{percent}% downloaded',
