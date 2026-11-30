@@ -1,7 +1,6 @@
 import type { BookRecord } from '../database/database';
 import type { KavitaChapter, KavitaFile, KavitaSeries, KavitaSeriesDetail } from './types';
-
-const EMPTY_DATE = '0001-01-01T00:00:00';
+import { EMPTY_DATE } from './validation';
 
 export function mapSeriesToBooks(
   serverId: string,
@@ -43,6 +42,7 @@ function mapChapterToBook(
   chapter: KavitaChapter,
   file: KavitaFile,
 ): BookRecord {
+  const chapterKey = extractChapterKey(chapter);
   const writers = chapter.writers;
   const author =
     writers.length === 0
@@ -50,60 +50,52 @@ function mapChapterToBook(
       : writers.length === 1
         ? writers[0]!.name || null
         : writers.map((writer) => writer.name).join(', ') || null;
-  const id = `${serverId}:${series.id}:${chapter.id}`;
-  const title = chapter.titleName || chapter.title || series.name || `Book ${chapter.id}`;
-  const bookSeries =
-    chapter.titleName && series.name && chapter.titleName !== series.name ? series.name : null;
-  const descriptionHtml = chapter.summary || null;
-  const pages = chapter.pages || series.pages;
-  const pagesRead = chapter.pagesRead ?? 0;
-  const readAt = lastReadAt(chapter);
-  if (chapter.pagesRead !== undefined && chapter.lastReadingProgressUtc) {
-    return {
-      id,
-      serverId,
-      libraryId: series.libraryId,
-      seriesId: series.id,
-      volumeId: chapter.volumeId,
-      chapterId: chapter.id,
-      title,
-      author,
-      series: bookSeries,
-      descriptionHtml,
-      format: 'epub',
-      pages,
-      pagesRead,
-      createdAt: series.created,
-      lastReadAt: readAt,
-      downloadPath: null,
-      downloadStatus: 'none',
-      fileSize: file.bytes,
-      remoteAvailable: true,
-    };
-  }
-  return {
-    id,
+  const book: BookRecord = {
+    id: `${serverId}:${series.id}:${chapter.id}`,
     serverId,
     libraryId: series.libraryId,
     seriesId: series.id,
     volumeId: chapter.volumeId,
     chapterId: chapter.id,
-    title,
+    title: chapter.titleName || chapter.title || series.name || `Book ${chapter.id}`,
     author,
-    series: bookSeries,
-    descriptionHtml,
+    series:
+      chapter.titleName && series.name && chapter.titleName !== series.name ? series.name : null,
+    descriptionHtml: chapter.summary || null,
     format: 'epub',
-    pages,
-    pagesRead,
-    ...(chapter.pagesRead === undefined ? { remoteProgressKnown: false } : {}),
-    ...(!chapter.lastReadingProgressUtc ? { remoteReadDateKnown: false } : {}),
+    pages: chapter.pages || series.pages,
+    pagesRead: chapter.pagesRead ?? 0,
     createdAt: series.created,
-    lastReadAt: readAt,
+    lastReadAt: lastReadAt(chapter),
     downloadPath: null,
     downloadStatus: 'none',
     fileSize: file.bytes,
+    remoteFileSize: file.bytes,
     remoteAvailable: true,
   };
+  if (chapterKey) book.chapterKey = chapterKey;
+  if (chapter.pagesRead === undefined) book.remoteProgressKnown = false;
+  if (!chapter.lastReadingProgressUtc) book.remoteReadDateKnown = false;
+  return book;
+}
+
+function extractChapterKey(chapter: KavitaChapter): string | null {
+  const isbn = chapter.isbn?.replace(/[\s-]+/g, '').toLowerCase();
+  if (isbn) return `isbn:${isbn}`;
+  const number = chapter.number?.trim();
+  if (number && number !== '-100000') return `number:${number.toLowerCase()}`;
+  const range = chapter.range?.trim();
+  if (range && range !== '-100000' && !/\.epub$/i.test(range)) {
+    return `range:${range.toLowerCase()}`;
+  }
+  if (
+    typeof chapter.sortOrder === 'number' &&
+    Number.isFinite(chapter.sortOrder) &&
+    chapter.sortOrder >= 0
+  ) {
+    return `sort:${chapter.sortOrder}`;
+  }
+  return null;
 }
 
 function lastReadAt(chapter: KavitaChapter): string | null {

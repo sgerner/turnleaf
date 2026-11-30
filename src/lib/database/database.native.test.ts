@@ -4,7 +4,7 @@ import capacitorConfig from '../../../capacitor.config';
 import { createTestBook, testServer } from './fixtures/test-records';
 
 const mocks = vi.hoisted(() => {
-  let databaseVersion = 7;
+  let databaseVersion = 8;
   let nativePlatform = true;
   const deleteDatabase = vi.fn(async () => undefined);
   const executeSet = vi.fn<(tasks: capSQLiteSet[]) => Promise<capSQLiteChanges>>(async () => ({
@@ -37,7 +37,7 @@ const mocks = vi.hoisted(() => {
     executeSet,
     isNativePlatform: () => nativePlatform,
     reset() {
-      databaseVersion = 7;
+      databaseVersion = 8;
       nativePlatform = true;
       vi.clearAllMocks();
       deleteDatabase.mockImplementation(async () => undefined);
@@ -92,7 +92,9 @@ const readingState = {
   pendingSync: false,
 };
 
-beforeEach(() => {
+beforeEach(async () => {
+  mocks.reset();
+  await openAndClearMocks();
   mocks.reset();
 });
 
@@ -458,7 +460,7 @@ it('groups completion, reconciliation, and acknowledgement writes into single ex
   expect(mocks.executeSet).toHaveBeenCalledTimes(3);
   const [completionTasks, reconcileTasks, acknowledgementTasks] = mocks.executeSet.mock.calls;
   expect(completionTasks?.[0]).toHaveLength(3);
-  expect(reconcileTasks?.[0]).toHaveLength(3);
+  expect(reconcileTasks?.[0]).toHaveLength(4);
   expect(acknowledgementTasks?.[0]).toHaveLength(2);
   expect(
     [completionTasks?.[0], reconcileTasks?.[0], acknowledgementTasks?.[0]].every((set) =>
@@ -482,15 +484,18 @@ it('records each migration and its user version in one transactional execute cal
   await openDatabase();
 
   expect(mocks.executeSet).not.toHaveBeenCalled();
-  expect(mocks.db.query.mock.calls).toEqual([
-    ['PRAGMA journal_mode = WAL;'],
-    ['PRAGMA busy_timeout = 5000;'],
+  expect(mocks.db.query.mock.calls.map(([sql]) => sql)).toEqual([
+    'PRAGMA journal_mode = WAL;',
+    'PRAGMA busy_timeout = 5000;',
+    "PRAGMA table_info('books');",
+    "PRAGMA table_info('sync_queue');",
+    "PRAGMA table_info('reading_state');",
   ]);
-  expect(mocks.db.execute).toHaveBeenCalledTimes(8);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(9);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   const migrationCalls = mocks.db.execute.mock.calls.slice(1);
-  expect(migrationCalls).toHaveLength(7);
-  expect(migrationCalls.map(([, transaction]) => transaction)).toEqual(Array(7).fill(true));
+  expect(migrationCalls).toHaveLength(8);
+  expect(migrationCalls.map(([, transaction]) => transaction)).toEqual(Array(8).fill(true));
   expect(migrationCalls.map(([sql]) => sql)).toEqual([
     expect.stringContaining('CREATE TABLE IF NOT EXISTS server_config'),
     expect.stringContaining('ALTER TABLE books ADD COLUMN pages'),
@@ -499,6 +504,7 @@ it('records each migration and its user version in one transactional execute cal
     expect.stringContaining('CREATE INDEX IF NOT EXISTS books_server_title_idx'),
     expect.stringContaining('ALTER TABLE sync_queue ADD COLUMN revision'),
     expect.stringContaining('ALTER TABLE reading_state ADD COLUMN sync_revision'),
+    expect.stringContaining('ALTER TABLE books ADD COLUMN remote_file_size'),
   ]);
   expect(migrationCalls.map(([sql]) => sql.trim().split('\n').at(-1))).toEqual([
     'PRAGMA user_version = 1;',
@@ -508,6 +514,7 @@ it('records each migration and its user version in one transactional execute cal
     'PRAGMA user_version = 5;',
     'PRAGMA user_version = 6;',
     'PRAGMA user_version = 7;',
+    'PRAGMA user_version = 8;',
   ]);
 });
 
@@ -564,6 +571,9 @@ it('configures WAL, synchronous mode, and busy timeout outside transactions befo
   expect(mocks.db.query.mock.calls).toEqual([
     ['PRAGMA journal_mode = WAL;'],
     ['PRAGMA busy_timeout = 5000;'],
+    ["PRAGMA table_info('books');"],
+    ["PRAGMA table_info('sync_queue');"],
+    ["PRAGMA table_info('reading_state');"],
   ]);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   expect(events.slice(0, 6)).toEqual([
@@ -664,7 +674,7 @@ it('gates concurrent openDatabase, reads, and writes until resetLocalDatabase fi
     await import('./database');
   await openDatabase();
   mocks.reset();
-  mocks.setDatabaseVersion(6);
+  mocks.setDatabaseVersion(7);
 
   const events: string[] = [];
   const checkpoint = createGate();
@@ -692,7 +702,7 @@ it('gates concurrent openDatabase, reads, and writes until resetLocalDatabase fi
   });
   mocks.db.getVersion.mockImplementation(async () => {
     events.push('getVersion');
-    return { version: 6 };
+    return { version: 7 };
   });
   mocks.executeSet.mockImplementation(async (tasks: capSQLiteSet[]) => {
     events.push('write');
@@ -748,6 +758,7 @@ it('gates concurrent openDatabase, reads, and writes until resetLocalDatabase fi
     'execute:false:PRAGMA synchronous = NORMAL;',
     'query:PRAGMA busy_timeout = 5000;',
     'getVersion',
+    "query:PRAGMA table_info('books');",
     'migrate',
     'write',
     'query:SELECT key, value FROM preferences WHERE key IN (?)',
@@ -808,7 +819,7 @@ it('cleans up partially opened connections and avoids returning deleted handles 
   // Case 2: Migration setup rejects while resetLocalDatabase() and a concurrent openDatabase() wait.
   await resetLocalDatabase();
   mocks.reset();
-  mocks.setDatabaseVersion(6);
+  mocks.setDatabaseVersion(7);
 
   const migrateEvents: string[] = [];
   const migration = createGate();
@@ -846,13 +857,17 @@ it('cleans up partially opened connections and avoids returning deleted handles 
   await migration.entered;
   const concurrentReset = resetLocalDatabase();
   const gatedOpen = openDatabase();
-  migration.fail(new Error('migration 7 failed'));
-  await expect(failingOpen).rejects.toThrow('migration 7 failed');
+  migration.fail(new Error('migration 8 failed'));
+  await expect(failingOpen).rejects.toThrow('migration 8 failed');
   await migrateDelete.entered;
   expect(migrateEvents.slice(-2)).toEqual(['close', 'deleteDatabase:start']);
   migrateDelete.release();
   await Promise.all([concurrentReset, gatedOpen]);
-  expect(migrateEvents.slice(-2)).toEqual(['query:PRAGMA busy_timeout = 5000;', 'migrate:ok']);
+  expect(migrateEvents.slice(-3)).toEqual([
+    'query:PRAGMA busy_timeout = 5000;',
+    "query:PRAGMA table_info('books');",
+    'migrate:ok',
+  ]);
 
   // Case 3: In-flight openDatabase() that resolves as reset begins reopens instead of returning deleted handle.
   await resetLocalDatabase();
@@ -866,7 +881,7 @@ it('cleans up partially opened connections and avoids returning deleted handles 
     executeSet: vi.fn(async (tasks: capSQLiteSet[]) => ({ changes: { changes: tasks.length } })),
     getVersion: vi.fn(async () => {
       await onVersion?.();
-      return { version: 7 };
+      return { version: 8 };
     }),
     open: vi.fn(async () => undefined),
     query: vi.fn(async () => ({ values: [] })),
@@ -917,7 +932,7 @@ it('drops superseded pre-reset writes and orphan post-clear progress while prese
           firstOpen.markEntered();
           await firstOpen.gate;
         }
-        return { version: 7 };
+        return { version: 8 };
       }),
       open: vi.fn(async () => undefined),
       query: vi.fn(async () => ({ values: [] })),
@@ -999,4 +1014,76 @@ it('drops superseded pre-reset writes and orphan post-clear progress while prese
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips pre-existing v8 columns when upgrading from v7', async () => {
+  const { openDatabase, resetLocalDatabase } = await import('./database');
+  await resetLocalDatabase();
+  mocks.setDatabaseVersion(7);
+  mocks.db.execute.mockClear();
+  mocks.db.query.mockClear();
+  mocks.executeSet.mockClear();
+  mocks.db.query
+    .mockResolvedValueOnce({ values: [{ journal_mode: 'wal' }] })
+    .mockResolvedValueOnce({ values: [{ timeout: 5000 }] })
+    .mockResolvedValueOnce({
+      values: [
+        { cid: 0, name: 'id', type: 'TEXT' },
+        { cid: 21, name: 'remote_file_size', type: 'INTEGER' },
+        { cid: 22, name: 'downloaded_bytes', type: 'INTEGER' },
+      ],
+    });
+
+  await openDatabase();
+
+  expect(mocks.executeSet).not.toHaveBeenCalled();
+  expect(mocks.db.query.mock.calls.map(([sql]) => sql)).toEqual([
+    'PRAGMA journal_mode = WAL;',
+    'PRAGMA busy_timeout = 5000;',
+    "PRAGMA table_info('books');",
+  ]);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(2);
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    2,
+    [
+      'ALTER TABLE books ADD COLUMN downloaded_pages INTEGER;',
+      'ALTER TABLE books ADD COLUMN chapter_key TEXT;',
+      'PRAGMA user_version = 8;',
+    ].join('\n'),
+    true,
+  );
+});
+
+it('skips all ALTER TABLE ADD COLUMN statements and advances user_version when all v8 columns already exist at v7', async () => {
+  const { openDatabase, resetLocalDatabase } = await import('./database');
+  await resetLocalDatabase();
+  mocks.setDatabaseVersion(7);
+  mocks.db.execute.mockClear();
+  mocks.db.query.mockClear();
+  mocks.executeSet.mockClear();
+  mocks.db.query
+    .mockResolvedValueOnce({ values: [{ journal_mode: 'wal' }] })
+    .mockResolvedValueOnce({ values: [{ timeout: 5000 }] })
+    .mockResolvedValueOnce({
+      values: [
+        { cid: 0, name: 'id', type: 'TEXT' },
+        { cid: 21, name: 'remote_file_size', type: 'INTEGER' },
+        { cid: 22, name: 'downloaded_bytes', type: 'INTEGER' },
+        { cid: 23, name: 'downloaded_pages', type: 'INTEGER' },
+        { cid: 24, name: 'chapter_key', type: 'TEXT' },
+      ],
+    });
+
+  await openDatabase();
+
+  expect(mocks.executeSet).not.toHaveBeenCalled();
+  expect(mocks.db.query.mock.calls.map(([sql]) => sql)).toEqual([
+    'PRAGMA journal_mode = WAL;',
+    'PRAGMA busy_timeout = 5000;',
+    "PRAGMA table_info('books');",
+  ]);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(2);
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(2, 'PRAGMA user_version = 8;', true);
 });
