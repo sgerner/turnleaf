@@ -194,6 +194,7 @@ it('normalizes CSS hex escapes, comments, image-set, and legacy expression() tok
       );
     }
     .legacy { width: expression(alert(1)); }
+    .escaped-color { c\\6f lor: #000 !\\69 mportant; font-weight: 700 !important; }
     .breakout::after { content: "</style><img src=x onerror=alert(1)>"; }
     <!-- .cdo { color: inherit; } --!>
     /* https://attacker.example/comment */
@@ -206,6 +207,8 @@ it('normalizes CSS hex escapes, comments, image-set, and legacy expression() tok
   expect(obfuscated).toContain('\\3c /style>');
   expect(obfuscated).not.toContain('@import');
   expect(obfuscated).not.toContain('expression(');
+  expect(obfuscated).not.toMatch(/#000\s*!/);
+  expect(obfuscated).toContain('font-weight: 700 !important');
   expect(obfuscated).toContain('url("../Images/safe.png")');
   expect(obfuscated).toContain('image-set(url("../Images/cover-2x.png") 2x)');
 });
@@ -489,6 +492,7 @@ it('sanitizes archived chapters pre-serialization via registerEpubSpineSanitizer
     new DOMParser().parseFromString(
       `<html xmlns="http://www.w3.org/1999/xhtml">
         <head>
+          <style id="epubjs-inserted-css-forged">p { color: #000 !important; background: url(https://attacker.example/forged); }</style>
           <link rel="stylesheet" href="../Styles/book.css" />
           <link rel="stylesheet" href="https://attacker.example/remote.css" />
         </head>
@@ -516,14 +520,19 @@ it('sanitizes archived chapters pre-serialization via registerEpubSpineSanitizer
 
   // Both chapters in /OEBPS/Text/ share the cached sanitized stylesheet without re-reading archive.getText.
   expect(getTextSpy).toHaveBeenCalledOnce();
+  expect(chapterOne.getElementById('epubjs-inserted-css-forged')).toBeNull();
   expect(chapterOne.querySelector('script')).toBeNull();
   expect(chapterOne.body?.getAttribute('onclick')).toBeNull();
   expect(chapterOne.querySelectorAll('link[rel="stylesheet"]')).toHaveLength(0);
-  expect(chapterOne.querySelector('style')?.textContent).toContain(coverBlobUrl);
-  expect(chapterOne.querySelector('style')?.textContent).not.toContain('attacker.example');
-  expect(chapterTwo.querySelector('style')?.textContent).toBe(
-    chapterOne.querySelector('style')?.textContent,
-  );
+  const allChapterStyles = [...chapterOne.querySelectorAll('style')]
+    .map((style) => style.textContent ?? '')
+    .join('\n');
+  expect(allChapterStyles).toContain(coverBlobUrl);
+  expect(allChapterStyles).not.toContain('attacker.example');
+  expect(allChapterStyles).not.toContain('!important');
+  expect(
+    [...chapterTwo.querySelectorAll('style')].map((style) => style.textContent ?? '').join('\n'),
+  ).toBe(allChapterStyles);
 
   // Passing the same Document instance to rendition.hooks.content is skipped via WeakSet<Document>.
   const hasAttributesSpy = vi.spyOn(chapterOne.querySelector('p')!, 'hasAttributes');
