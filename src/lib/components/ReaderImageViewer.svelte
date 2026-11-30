@@ -526,8 +526,8 @@
     gap: 0.375rem;
     padding-top: max(0.5rem, env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
     padding-bottom: 0.5rem;
-    padding-left: max(0.75rem, env(safe-area-inset-left, 0px));
-    padding-right: max(0.75rem, env(safe-area-inset-right, 0px));
+    padding-left: max(0.75rem, env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
+    padding-right: max(0.75rem, env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
     border-bottom: 1px solid color-mix(in oklab, currentColor 18%, transparent);
     background: var(--reader-background, var(--color-surface-50));
     flex-shrink: 0;
@@ -622,8 +622,8 @@
       env(safe-area-inset-bottom, 0px),
       var(--safe-area-inset-bottom, 0px)
     );
-    padding-left: max(1rem, env(safe-area-inset-left, 0px));
-    padding-right: max(1rem, env(safe-area-inset-right, 0px));
+    padding-left: max(1rem, env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
+    padding-right: max(1rem, env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
   }
 
   .viewer-caption-primary {
