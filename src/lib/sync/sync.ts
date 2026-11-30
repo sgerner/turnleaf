@@ -41,6 +41,7 @@ function isBrowserOnline(): boolean {
 
 async function isNativeOnline(): Promise<boolean> {
   if (!isBrowserOnline()) return false;
+  if (typeof window === 'undefined') return true;
   const status = await Network.getStatus().catch(() => null);
   return status?.connected === true && isBrowserOnline();
 }
