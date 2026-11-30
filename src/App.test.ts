@@ -374,10 +374,10 @@ describe('App shell releaseBanner layout', () => {
 
     expect(networkListener).toBeDefined();
     networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'none' });
-    flushSync(() => {
-      networkListener!({ connected: false });
+    networkListener!({ connected: false });
+    await vi.waitFor(() => {
+      expect(findCheckButton()?.disabled).toBe(true);
     });
-    expect(findCheckButton()?.disabled).toBe(true);
 
     // Reconnect and verify focus stays inside Settings when no newer release is found
     networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
