@@ -623,6 +623,90 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
+  it('refreshes active highlights with mode-aware and eink grayscale fills when appearance or theme changes', async () => {
+    const prevTheme = document.documentElement.dataset.theme;
+    const cfi = 'epubcfi(/6/2!/4/2/1:0,/1:0,/1:8)';
+    try {
+      const session = new ReaderSession('book.epub');
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+
+      session.updateHighlights([{ cfi }]);
+      const lightHighlight = mockRendition.annotations.highlight.mock.calls.at(-1)?.[4] as Record<
+        string,
+        string
+      >;
+      expect(lightHighlight).toEqual(
+        expect.objectContaining({
+          fill: expect.stringMatching(/^#[0-9a-f]{6}$/),
+          'fill-opacity': expect.stringMatching(/^0\.\d{2}$/),
+          stroke: expect.stringMatching(/^#[0-9a-f]{6}$/),
+          'mix-blend-mode': 'normal',
+        }),
+      );
+
+      vi.clearAllMocks();
+      session.applyAppearance({ ...defaultAppearance, mode: 'dark' });
+      expect(mockRendition.annotations.remove).toHaveBeenCalledWith(cfi, 'highlight');
+      expect(mockRendition.annotations.highlight).toHaveBeenCalledOnce();
+      const darkHighlight = mockRendition.annotations.highlight.mock.calls[0]?.[4] as Record<
+        string,
+        string
+      >;
+      expect(darkHighlight).not.toEqual(lightHighlight);
+      expect(mockRendition.display).not.toHaveBeenCalled();
+
+      vi.clearAllMocks();
+      document.documentElement.dataset.theme = 'eink';
+      session.applyAppearance({ ...defaultAppearance, mode: 'dark' });
+      expect(mockRendition.annotations.remove).toHaveBeenCalledWith(cfi, 'highlight');
+      expect(mockRendition.annotations.highlight).toHaveBeenCalledOnce();
+      const einkDark = mockRendition.annotations.highlight.mock.calls[0]?.[4] as Record<
+        string,
+        string
+      >;
+      const einkDarkFill = parseCssColor(einkDark.fill ?? '')!;
+      const einkDarkStroke = parseCssColor(einkDark.stroke ?? '')!;
+      expect(einkDarkFill[0]).toBe(einkDarkFill[1]);
+      expect(einkDarkFill[1]).toBe(einkDarkFill[2]);
+      expect(einkDarkStroke[0]).toBe(einkDarkStroke[1]);
+      expect(einkDarkStroke[1]).toBe(einkDarkStroke[2]);
+      expect(mockRendition.display).not.toHaveBeenCalled();
+
+      vi.clearAllMocks();
+      session.applyAppearance({ ...defaultAppearance, mode: 'light' });
+      expect(mockRendition.annotations.remove).toHaveBeenCalledWith(cfi, 'highlight');
+      expect(mockRendition.annotations.highlight).toHaveBeenCalledOnce();
+      const einkLight = mockRendition.annotations.highlight.mock.calls[0]?.[4] as Record<
+        string,
+        string
+      >;
+      const einkLightFill = parseCssColor(einkLight.fill ?? '')!;
+      const einkLightStroke = parseCssColor(einkLight.stroke ?? '')!;
+      expect(einkLightFill[0]).toBe(einkLightFill[1]);
+      expect(einkLightFill[1]).toBe(einkLightFill[2]);
+      expect(einkLightStroke[0]).toBe(einkLightStroke[1]);
+      expect(einkLightStroke[1]).toBe(einkLightStroke[2]);
+      expect(einkLight).not.toEqual(einkDark);
+      expect(mockRendition.display).not.toHaveBeenCalled();
+
+      session.destroy();
+    } finally {
+      if (prevTheme === undefined) {
+        delete document.documentElement.dataset.theme;
+      } else {
+        document.documentElement.dataset.theme = prevTheme;
+      }
+    }
+  });
+
   it('reflows the rendition when the reader viewport changes size', async () => {
     const resizeCallbacks: ResizeObserverCallback[] = [];
     class TestResizeObserver {
@@ -1636,9 +1720,10 @@ describe('ReaderSession', () => {
     injectedDoc.head.append(injectedStyle);
     mockRendition.getContents.mockReturnValue([{ document: injectedDoc, sectionIndex: 0 }]);
 
+    const viewport = document.createElement('div');
     const session = new ReaderSession('book.epub');
     await session.open(
-      document.createElement('div'),
+      viewport,
       null,
       null,
       null,
@@ -1651,13 +1736,14 @@ describe('ReaderSession', () => {
       string,
       Record<string, string>
     >;
+    expect(registeredRules.body?.background).toBe('transparent !important');
     expect(registeredRules['a:link, a:visited, a:hover, a:active']?.['text-decoration-line']).toBe(
       'underline !important',
     );
     expect(registeredRules['a:focus-visible']?.outline).toContain('3px solid');
     expect(registeredRules['a:focus-visible']?.['box-shadow']).toContain('0 0 0 2px');
 
-    const bg = parseCssColor(registeredRules.body?.background?.replace(' !important', '') ?? '')!;
+    const bg = parseCssColor(viewport.style.backgroundColor || viewport.style.background)!;
     const link = parseCssColor(registeredRules.a?.color?.replace(' !important', '') ?? '')!;
     expect(contrastRatio(link, bg)).toBeGreaterThanOrEqual(4.5);
 
