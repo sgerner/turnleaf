@@ -264,6 +264,27 @@ const chapter = (number) => `Array.from(document.querySelectorAll('iframe')).som
   frame => frame.contentDocument?.querySelector('h1')?.textContent === 'Chapter ${number}'
 )`;
 
+export async function turnUntilChapter(web, number) {
+  const targetChapter = chapter(number);
+  for (let turn = 0; turn < 20; turn += 1) {
+    if (await web.evaluate(targetChapter)) return;
+    const previousProgress = await web.evaluate(
+      "Number(document.querySelector('.reader-progress')?.getAttribute('aria-valuenow'))",
+    );
+    if (!(await web.evaluate(click('[aria-label="Next page"]')))) {
+      throw new Error('The next-page control is unavailable.');
+    }
+    await waitFor(`chapter ${number} page turn`, async () => {
+      if (await web.evaluate(targetChapter)) return true;
+      const nextProgress = await web.evaluate(
+        "Number(document.querySelector('.reader-progress')?.getAttribute('aria-valuenow'))",
+      );
+      return Number.isFinite(previousProgress) && nextProgress > previousProgress;
+    });
+  }
+  throw new Error(`Could not reach chapter ${number} after 20 page turns.`);
+}
+
 const renderedCover = `(() => {
   const image = document.querySelector('[data-book-open]')?.parentElement?.querySelector('img');
   return Boolean(image && image.complete && image.naturalWidth > 0);
@@ -473,7 +494,7 @@ async function advanceToMidChapterTwo(web) {
     if (second.snap.liveText !== first.snap.liveText) return null;
     return second.snap;
   });
-  for (let step = 0; step < 20; step += 1) {
+  for (let step = 0; step < 30; step += 1) {
     if (isMidChapterTwoSnapshot(current)) return current;
     const previousLiveText = current.liveText;
     await waitFor(`next-page control (step ${step + 1})`, () =>
@@ -485,7 +506,7 @@ async function advanceToMidChapterTwo(web) {
     });
   }
   throw new Error(
-    `Did not reach a mid-chapter page in Chapter 2 after 20 page turns (last=${JSON.stringify(current)}).`,
+    `Did not reach a mid-chapter page in Chapter 2 after 30 page turns (last=${JSON.stringify(current)}).`,
   );
 }
 
@@ -592,6 +613,7 @@ async function run() {
     fixture.setOffline(true);
     const uploadCount = fixture.uploads.length;
 
+    // Outer reader margins change how many pages each chapter spans across devices.
     const midChapterTarget = await advanceToMidChapterTwo(web);
     const anchorParagraph = midChapterTarget.visibleParagraphs[0];
     const committedProgress = await waitFor(
