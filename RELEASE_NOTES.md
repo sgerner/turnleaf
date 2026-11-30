@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Centralize Android Back handling across screens and scope native reader plugin state to MainActivity.
+- fix: override dark-mode CSS cascade and underlay SVG highlights
 - refactor: prune dead code in Android SDK preflight
 - ci: restrict iOS simulator slices and scope Swift caches
 - refactor: consolidate reader preference and bookmark helpers

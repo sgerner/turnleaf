@@ -288,6 +288,31 @@ const revealReaderControls = `(async () => {
   return Boolean(document.querySelector('[data-controls]:not([inert])'));
 })()`;
 
+export async function turnUntilChapter(
+  web,
+  number,
+  turnPage = () => web.evaluate(click('[aria-label="Next page"]')),
+) {
+  const targetChapter = chapter(number);
+  for (let turn = 0; turn < 20; turn += 1) {
+    if (await web.evaluate(targetChapter)) return;
+    const previousProgress = await web.evaluate(
+      "Number(document.querySelector('.reader-progress')?.getAttribute('aria-valuenow'))",
+    );
+    if ((await turnPage()) === false) {
+      throw new Error('The next-page control is unavailable.');
+    }
+    await waitFor(`chapter ${number} page turn`, async () => {
+      if (await web.evaluate(targetChapter)) return true;
+      const nextProgress = await web.evaluate(
+        "Number(document.querySelector('.reader-progress')?.getAttribute('aria-valuenow'))",
+      );
+      return Number.isFinite(previousProgress) && nextProgress > previousProgress;
+    });
+  }
+  throw new Error(`Could not reach chapter ${number} after 20 page turns.`);
+}
+
 const renderedCover = `(() => {
   const image = document.querySelector('[data-book-open]')?.parentElement?.querySelector('img');
   return Boolean(image && image.complete && image.naturalWidth > 0);
@@ -457,8 +482,11 @@ async function run() {
     });
     fixture.setOffline(true);
     const uploadCount = fixture.uploads.length;
-    await sendKeyEvent(adb, KEYCODE_VOLUME_DOWN);
-    await waitFor('second chapter via KEYCODE_VOLUME_DOWN', () => web.evaluate(chapter(2)));
+    // The outer reader margins change how many pages a chapter needs on each device.
+    await turnUntilChapter(web, 2, async () => {
+      await sendKeyEvent(adb, KEYCODE_VOLUME_DOWN);
+      return true;
+    });
     await waitFor('reader position in the second chapter', () =>
       web.evaluate(
         'Number(document.querySelector(".reader-progress")?.getAttribute("aria-valuenow")) >= 50',
