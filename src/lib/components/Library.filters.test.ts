@@ -729,4 +729,125 @@ describe('Library filter preference persistence', () => {
       fetchSpy.mockRestore();
     }
   });
+
+  it('renders distinct series labels across Grid, List, Continue reading, and Book actions while hiding duplicate series titles', async () => {
+    const duplicateSeriesBook: BookRecord = {
+      id: 'server:4:4',
+      serverId: 'server',
+      libraryId: 1,
+      seriesId: 4,
+      volumeId: 4,
+      chapterId: 4,
+      title: 'Computing',
+      author: 'Ada Lovelace',
+      series: 'Computing',
+      descriptionHtml: null,
+      format: 'epub',
+      pages: 100,
+      pagesRead: 50,
+      createdAt: '2026-01-04T00:00:00.000Z',
+      lastReadAt: '2026-03-10T00:00:00.000Z',
+      downloadPath: 'books/server-4-4.epub',
+      downloadStatus: 'available',
+      fileSize: 2048,
+    };
+
+    await reconcileBooks(server.id, [downloadedInProgress, duplicateSeriesBook]);
+    await mountLibrary();
+
+    // Continue reading currently targets duplicateSeriesBook (most recent): duplicate series is suppressed
+    const continueButton = [...target.querySelectorAll('button')].find((btn) =>
+      btn.textContent?.includes('Continue reading'),
+    );
+    expect(continueButton).toBeDefined();
+    const continueMatchingLines = [...continueButton!.querySelectorAll('h2, p')].filter(
+      (el) => el.textContent?.trim() === 'Computing',
+    );
+    expect(continueMatchingLines).toHaveLength(1);
+
+    // Grid view: downloadedInProgress renders distinct series 'Computing'; duplicateSeriesBook suppresses it
+    const distinctCard = target.querySelector<HTMLElement>('[data-book-id="server:1:1"]')!;
+    const duplicateCard = target.querySelector<HTMLElement>('[data-book-id="server:4:4"]')!;
+    expect(distinctCard).not.toBeNull();
+    expect(duplicateCard).not.toBeNull();
+    expect([...distinctCard.querySelectorAll('p')].map((p) => p.textContent?.trim())).toEqual([
+      'Ada Lovelace',
+      'Computing',
+    ]);
+    expect([...duplicateCard.querySelectorAll('p')].map((p) => p.textContent?.trim())).toEqual([
+      'Ada Lovelace',
+    ]);
+
+    // Book actions modal shows distinct series for downloadedInProgress and suppresses duplicate on duplicateSeriesBook
+    flushSync(() => {
+      distinctCard.querySelector<HTMLButtonElement>('[data-book-actions]')!.click();
+    });
+    let dialog = target.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog).not.toBeNull();
+    expect([...dialog.querySelectorAll('p')].map((p) => p.textContent?.trim())).toContain(
+      'Computing',
+    );
+    flushSync(() => {
+      dialog.querySelector<HTMLButtonElement>('[aria-label="Close book actions"]')!.click();
+    });
+
+    flushSync(() => {
+      duplicateCard.querySelector<HTMLButtonElement>('[data-book-actions]')!.click();
+    });
+    dialog = target.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(
+      [...dialog.querySelectorAll('h2, p')].filter((el) => el.textContent?.trim() === 'Computing'),
+    ).toHaveLength(1);
+    flushSync(() => {
+      dialog.querySelector<HTMLButtonElement>('[aria-label="Close book actions"]')!.click();
+    });
+
+    // Switch to List view: distinct series shown, duplicate series suppressed
+    const listButton = [...target.querySelectorAll('button')].find(
+      (btn) => btn.textContent?.trim() === 'List',
+    )!;
+    flushSync(() => {
+      listButton.click();
+    });
+    const listDistinctCard = target.querySelector<HTMLElement>('[data-book-id="server:1:1"]')!;
+    const listDuplicateCard = target.querySelector<HTMLElement>('[data-book-id="server:4:4"]')!;
+    expect([...listDistinctCard.querySelectorAll('p')].map((p) => p.textContent?.trim())).toEqual([
+      'Ada Lovelace',
+      'Computing',
+    ]);
+    expect([...listDuplicateCard.querySelectorAll('p')].map((p) => p.textContent?.trim())).toEqual([
+      'Ada Lovelace',
+    ]);
+
+    // Series filter still matches both books sharing book.series === 'Computing'
+    const filterToggle = target.querySelector<HTMLButtonElement>(
+      'button[aria-controls="library-filter-panel"]',
+    )!;
+    flushSync(() => {
+      filterToggle.click();
+    });
+    const seriesSelect = [...target.querySelectorAll('label')]
+      .find((label) => label.textContent?.includes('Series'))!
+      .querySelector('select')!;
+    seriesSelect.value = 'Computing';
+    flushSync(() => {
+      seriesSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(
+      [...target.querySelectorAll('[data-book-id]')].map((el) => el.getAttribute('data-book-id')),
+    ).toEqual(['server:1:1', 'server:4:4']);
+
+    // When downloadedInProgress is the most recently read book, Continue reading displays its distinct series
+    await reconcileBooks(server.id, [
+      { ...downloadedInProgress, lastReadAt: '2026-04-01T00:00:00.000Z' },
+      duplicateSeriesBook,
+    ]);
+    await mountLibrary();
+    const updatedContinue = [...target.querySelectorAll('button')].find((btn) =>
+      btn.textContent?.includes('Continue reading'),
+    )!;
+    expect([...updatedContinue.querySelectorAll('p')].map((p) => p.textContent?.trim())).toContain(
+      'Computing',
+    );
+  });
 });
