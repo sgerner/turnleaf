@@ -52,12 +52,20 @@ export function toKavitaPageNumber(
   percentage: number,
   totalPages: number,
   spineIndex?: number,
+  downloadedPages?: number | null,
 ): number {
   if (!Number.isFinite(percentage) || totalPages <= 0) return 0;
-  const nearestPage =
-    Number.isInteger(spineIndex) && spineIndex !== undefined && spineIndex >= 0
-      ? spineIndex
-      : Math.floor(Math.max(0, percentage) * totalPages + 1e-9);
+  const hasSpine = Number.isInteger(spineIndex) && spineIndex !== undefined && spineIndex >= 0;
+  const nearestPage = hasSpine
+    ? downloadedPages && downloadedPages > 0 && downloadedPages !== totalPages
+      ? downloadedPages > 1
+        ? Math.round(
+            (Math.min(spineIndex, downloadedPages - 1) / (downloadedPages - 1)) *
+              Math.max(0, totalPages - 1),
+          )
+        : Math.floor(Math.max(0, percentage) * totalPages + 1e-9)
+      : spineIndex
+    : Math.floor(Math.max(0, percentage) * totalPages + 1e-9);
   return Math.min(Math.max(0, totalPages - 1), nearestPage);
 }
 
