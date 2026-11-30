@@ -4,7 +4,7 @@ import capacitorConfig from '../../../capacitor.config';
 import { createTestBook } from './fixtures/test-records';
 
 const mocks = vi.hoisted(() => {
-  let databaseVersion = 8;
+  let databaseVersion = 9;
   const executeSet = vi.fn<(tasks: capSQLiteSet[]) => Promise<capSQLiteChanges>>(async () => ({
     changes: { changes: 0 },
   }));
@@ -33,7 +33,7 @@ const mocks = vi.hoisted(() => {
     db,
     executeSet,
     reset() {
-      databaseVersion = 8;
+      databaseVersion = 9;
       vi.clearAllMocks();
     },
     setDatabaseVersion(version: number) {
@@ -72,7 +72,9 @@ const readingState = {
   pendingSync: false,
 };
 
-beforeEach(() => {
+beforeEach(async () => {
+  mocks.reset();
+  await openAndClearMocks();
   mocks.reset();
 });
 
@@ -435,7 +437,7 @@ it('groups completion, reconciliation, and acknowledgement writes into single ex
   expect(mocks.executeSet).toHaveBeenCalledTimes(3);
   const [completionTasks, reconcileTasks, acknowledgementTasks] = mocks.executeSet.mock.calls;
   expect(completionTasks?.[0]).toHaveLength(3);
-  expect(reconcileTasks?.[0]).toHaveLength(3);
+  expect(reconcileTasks?.[0]).toHaveLength(4);
   expect(acknowledgementTasks?.[0]).toHaveLength(2);
   expect(
     [completionTasks?.[0], reconcileTasks?.[0], acknowledgementTasks?.[0]].every((set) =>
@@ -459,12 +461,17 @@ it('records each migration and its user version in one transactional execute cal
   await openDatabase();
 
   expect(mocks.executeSet).not.toHaveBeenCalled();
-  expect(mocks.db.query).toHaveBeenCalledExactlyOnceWith('PRAGMA journal_mode = WAL;');
-  expect(mocks.db.execute).toHaveBeenCalledTimes(9);
+  expect(mocks.db.query.mock.calls.map(([sql]) => sql)).toEqual([
+    'PRAGMA journal_mode = WAL;',
+    "PRAGMA table_info('books');",
+    "PRAGMA table_info('sync_queue');",
+    "PRAGMA table_info('reading_state');",
+  ]);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(10);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   const migrationCalls = mocks.db.execute.mock.calls.slice(1);
-  expect(migrationCalls).toHaveLength(8);
-  expect(migrationCalls.map(([, transaction]) => transaction)).toEqual(Array(8).fill(true));
+  expect(migrationCalls).toHaveLength(9);
+  expect(migrationCalls.map(([, transaction]) => transaction)).toEqual(Array(9).fill(true));
   expect(migrationCalls.map(([sql]) => sql)).toEqual([
     expect.stringContaining('CREATE TABLE IF NOT EXISTS server_config'),
     expect.stringContaining('ALTER TABLE books ADD COLUMN pages'),
@@ -473,6 +480,7 @@ it('records each migration and its user version in one transactional execute cal
     expect.stringContaining('CREATE INDEX IF NOT EXISTS books_server_title_idx'),
     expect.stringContaining('ALTER TABLE sync_queue ADD COLUMN revision'),
     expect.stringContaining('ALTER TABLE reading_state ADD COLUMN sync_revision'),
+    expect.stringContaining('ALTER TABLE books ADD COLUMN remote_file_size'),
     expect.stringContaining('ALTER TABLE books ADD COLUMN writers_json'),
   ]);
   expect(migrationCalls.map(([sql]) => sql.trim().split('\n').at(-1))).toEqual([
@@ -484,6 +492,7 @@ it('records each migration and its user version in one transactional execute cal
     'PRAGMA user_version = 6;',
     'PRAGMA user_version = 7;',
     'PRAGMA user_version = 8;',
+    'PRAGMA user_version = 9;',
   ]);
 });
 
@@ -576,4 +585,119 @@ it('parses writers_json in getBooks and getBookById and batches native shelf wri
     expect.stringContaining('INSERT INTO shelves'),
     expect.stringContaining('INSERT INTO shelf_items'),
   ]);
+});
+
+it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips pre-existing v8 columns when upgrading from v7 through v9', async () => {
+  const { openDatabase, resetLocalDatabase } = await import('./database');
+  await resetLocalDatabase();
+  mocks.setDatabaseVersion(7);
+  mocks.db.execute.mockClear();
+  mocks.db.query.mockClear();
+  mocks.executeSet.mockClear();
+  mocks.db.query
+    .mockResolvedValueOnce({ values: [{ journal_mode: 'wal' }] })
+    .mockResolvedValueOnce({
+      values: [
+        { cid: 0, name: 'id', type: 'TEXT' },
+        { cid: 21, name: 'remote_file_size', type: 'INTEGER' },
+        { cid: 22, name: 'downloaded_bytes', type: 'INTEGER' },
+      ],
+    });
+
+  await openDatabase();
+
+  expect(mocks.executeSet).not.toHaveBeenCalled();
+  expect(mocks.db.query.mock.calls.map(([sql]) => sql)).toEqual([
+    'PRAGMA journal_mode = WAL;',
+    "PRAGMA table_info('books');",
+  ]);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(3);
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    2,
+    [
+      'ALTER TABLE books ADD COLUMN downloaded_pages INTEGER;',
+      'ALTER TABLE books ADD COLUMN chapter_key TEXT;',
+      'PRAGMA user_version = 8;',
+    ].join('\n'),
+    true,
+  );
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    3,
+    expect.stringContaining('ALTER TABLE books ADD COLUMN writers_json TEXT;'),
+    true,
+  );
+  expect(mocks.db.execute.mock.calls[2]?.[0].trim().split('\n').at(-1)).toBe(
+    'PRAGMA user_version = 9;',
+  );
+});
+
+it('skips all ALTER TABLE ADD COLUMN statements for v8 and advances sequentially through v9 when all v8 columns already exist at v7', async () => {
+  const { openDatabase, resetLocalDatabase } = await import('./database');
+  await resetLocalDatabase();
+  mocks.setDatabaseVersion(7);
+  mocks.db.execute.mockClear();
+  mocks.db.query.mockClear();
+  mocks.executeSet.mockClear();
+  mocks.db.query
+    .mockResolvedValueOnce({ values: [{ journal_mode: 'wal' }] })
+    .mockResolvedValueOnce({
+      values: [
+        { cid: 0, name: 'id', type: 'TEXT' },
+        { cid: 21, name: 'remote_file_size', type: 'INTEGER' },
+        { cid: 22, name: 'downloaded_bytes', type: 'INTEGER' },
+        { cid: 23, name: 'downloaded_pages', type: 'INTEGER' },
+        { cid: 24, name: 'chapter_key', type: 'TEXT' },
+      ],
+    });
+
+  await openDatabase();
+
+  expect(mocks.executeSet).not.toHaveBeenCalled();
+  expect(mocks.db.query.mock.calls.map(([sql]) => sql)).toEqual([
+    'PRAGMA journal_mode = WAL;',
+    "PRAGMA table_info('books');",
+  ]);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(3);
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(2, 'PRAGMA user_version = 8;', true);
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    3,
+    expect.stringContaining('CREATE TABLE IF NOT EXISTS shelves'),
+    true,
+  );
+  expect(mocks.db.execute.mock.calls[2]?.[0].trim().split('\n').at(-1)).toBe(
+    'PRAGMA user_version = 9;',
+  );
+});
+
+it('upgrades a v8 database to v9 and skips pre-existing writers_json via PRAGMA table_info', async () => {
+  const { openDatabase, resetLocalDatabase } = await import('./database');
+  await resetLocalDatabase();
+  mocks.setDatabaseVersion(8);
+  mocks.db.execute.mockClear();
+  mocks.db.query.mockClear();
+  mocks.executeSet.mockClear();
+  mocks.db.query
+    .mockResolvedValueOnce({ values: [{ journal_mode: 'wal' }] })
+    .mockResolvedValueOnce({
+      values: [
+        { cid: 0, name: 'id', type: 'TEXT' },
+        { cid: 25, name: 'writers_json', type: 'TEXT' },
+      ],
+    });
+
+  await openDatabase();
+
+  expect(mocks.executeSet).not.toHaveBeenCalled();
+  expect(mocks.db.query.mock.calls.map(([sql]) => sql)).toEqual([
+    'PRAGMA journal_mode = WAL;',
+    "PRAGMA table_info('books');",
+  ]);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(2);
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
+  const v9Sql = mocks.db.execute.mock.calls[1]?.[0] ?? '';
+  expect(v9Sql).not.toContain('ALTER TABLE books ADD COLUMN writers_json');
+  expect(v9Sql).toContain('CREATE TABLE IF NOT EXISTS server_libraries');
+  expect(v9Sql.trim().split('\n').at(-1)).toBe('PRAGMA user_version = 9;');
 });
