@@ -1513,4 +1513,198 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
 
     session.destroy();
   });
+
+  it('injects uncached bundled @font-face CSS and awaits document.fonts.load before expanding initial views', async () => {
+    const targetCfi = 'epubcfi(/6/2!/4/2/16:0)';
+    const fontDeferred = createDeferred<Response>();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => fontDeferred.promise),
+    );
+    let blobCount = 0;
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      blobCount += 1;
+      return `blob:http://localhost/cold-font-${blobCount}`;
+    });
+
+    const harness = createSimulatedEpubHarness([
+      {
+        href: 'chapter-1.xhtml',
+        index: 0,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Bundled font chapter</p></body></html>',
+        pagesAt16: 2,
+        pagesAt18: 6,
+        pagesAt34: 12,
+        cfiTargets: {
+          [targetCfi]: { unthemedPage: 2, pageAt18: 5, pageAt34: 10 },
+        },
+      },
+    ]);
+
+    const baseCreateView = harness.manager.createView;
+    let decodeSettled = false;
+    let expandSawInjectedFont = false;
+    let expandSawDecodedFont = false;
+    harness.manager.createView = vi.fn((section) => {
+      const view = baseCreateView(section);
+      const baseDisplay = view.display;
+      view.display = async () => {
+        const result = await baseDisplay();
+        view.expand.mockClear();
+        expandSawInjectedFont = false;
+        expandSawDecodedFont = false;
+        if (view.contents) {
+          Object.defineProperty(view.contents.document, 'fonts', {
+            value: {
+              load: vi.fn(async () => {
+                await Promise.resolve();
+                decodeSettled = true;
+                return [];
+              }),
+            },
+            configurable: true,
+          });
+        }
+        return result;
+      };
+      const baseExpand = view.expand;
+      view.expand = vi.fn(() => {
+        expandSawInjectedFont = Boolean(
+          view.contents?.document.querySelector('style[data-turnleaf-fonts]'),
+        );
+        expandSawDecodedFont = decodeSettled;
+        baseExpand();
+      });
+      return view;
+    });
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    const openPromise = session.open(
+      document.createElement('div'),
+      targetCfi,
+      null,
+      null,
+      { ...defaultAppearance, fontFamily: 'accessible' },
+      onLocation,
+      vi.fn(),
+    );
+
+    await vi.waitFor(() => expect(harness.activeViews).toHaveLength(1));
+    expect(harness.activeViews[0]?.expand).not.toHaveBeenCalled();
+
+    fontDeferred.resolve(
+      new Response(new Uint8Array([0x77, 0x4f, 0x46, 0x32]), {
+        status: 200,
+        headers: { 'content-type': 'font/woff2' },
+      }),
+    );
+    await openPromise;
+
+    expect(expandSawInjectedFont).toBe(true);
+    expect(expandSawDecodedFont).toBe(true);
+    expect(harness.getScrollLeft()).toBe(1200);
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        cfi: targetCfi,
+        pageIndex: 4,
+        pageCount: 6,
+      }),
+      'restore',
+    );
+
+    createObjectUrlSpy.mockRestore();
+    session.destroy();
+  });
+
+  it('does not fall back to Chapter 1 when a resize aborts initial open after rendition.location is populated', async () => {
+    const savedChapter2Cfi = 'epubcfi(/6/4!/4/2/24:0)';
+    const chapter2Css = createDeferred<Response>();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => chapter2Css.promise),
+    );
+
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
+    const harness = createSimulatedEpubHarness([
+      {
+        href: 'chapter-1.xhtml',
+        index: 0,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Chapter one</p></body></html>',
+        pagesAt16: 1,
+        pagesAt18: 2,
+        pagesAt34: 4,
+        cfiTargets: {},
+      },
+      {
+        href: 'chapter-2.xhtml',
+        index: 1,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head><base href="http://localhost/_capacitor_file/books/book.epub/OEBPS/" /><link rel="stylesheet" href="styles/chapter-2.css" /></head><body><p>Chapter two</p></body></html>',
+        pagesAt16: 3,
+        pagesAt18: 9,
+        pagesAt34: 20,
+        cfiTargets: {
+          [savedChapter2Cfi]: { unthemedPage: 3, pageAt18: 8, pageAt34: 17 },
+        },
+      },
+    ]);
+
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 0, 411, 842),
+    );
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    const openPromise = session.open(
+      viewport,
+      savedChapter2Cfi,
+      null,
+      null,
+      { ...defaultAppearance, fontFamily: 'publisher' },
+      onLocation,
+      vi.fn(),
+    );
+
+    await vi.waitFor(() => expect(harness.activeViews).toHaveLength(1));
+    harness.rendition.location = {
+      start: {
+        cfi: savedChapter2Cfi,
+        href: 'chapter-2.xhtml',
+        index: 1,
+        percentage: 0.5,
+        displayed: { page: 8, total: 9 },
+      },
+    } as Location;
+
+    resizeCallbacks[0]?.(
+      [{ contentRect: { width: 411, height: 914 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
+
+    chapter2Css.resolve(new Response(':root { --chapter-ready: 1; }', { status: 200 }));
+    await openPromise;
+    await vi.waitFor(() => expect(onLocation).toHaveBeenCalledOnce());
+
+    expect(harness.rendition.display).not.toHaveBeenCalledWith();
+    expect(harness.rendition.location?.start.cfi).toBe(savedChapter2Cfi);
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        cfi: savedChapter2Cfi,
+        href: 'chapter-2.xhtml',
+      }),
+      'restore',
+    );
+
+    session.destroy();
+  });
 });

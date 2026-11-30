@@ -153,6 +153,7 @@ const PASSAGE_BLOCK_SELECTOR = 'p, li, blockquote, pre, h1, h2, h3, h4, h5, h6, 
 const FOCUSABLE_LINK_SELECTOR = 'a[href], area[href]';
 const SAVED_TABINDEX_ATTR = 'data-turnleaf-tabindex';
 const FONT_STYLE_ATTR = 'data-turnleaf-fonts';
+const INITIAL_FONT_READY_BUDGET_MS = 150;
 const VIEWPORT_RECT_EPSILON = 0.5;
 
 function normalizePassageText(value: string): string {
@@ -1063,6 +1064,7 @@ export class ReaderSession {
         for (const doc of activeDocs) {
           syncDocumentFontStyles(doc, '');
         }
+        this.expandActiveViews(rendition);
       } else if (activeDocs.length > 0) {
         void this.updateActiveDocumentFonts(
           activeDocs,
@@ -1079,7 +1081,7 @@ export class ReaderSession {
 
     if (!layoutChanged) return;
     this.syncVisibleColumnLinks();
-    const cfi = this.current?.start.cfi ?? rendition.location?.start.cfi ?? null;
+    const cfi = this.resolveCurrentLocation()?.start.cfi ?? null;
     if (!cfi) return;
     if (this.userNavigationPending) {
       this.reflowPending = true;
@@ -1157,17 +1159,13 @@ export class ReaderSession {
 
   private async prepareContents(contents: Contents): Promise<void> {
     const readiness = this.getContentReadiness(contents);
-    let appliedBeforeReady: boolean;
     try {
       await this.harden(contents);
-      appliedBeforeReady = await this.applyReadyFontsToDocument(contents.document);
+      await this.applyFontsToDocumentBeforeDisplay(contents);
       this.registerContentFocusAndLinks(contents);
       this.syncVisibleColumnLinks();
     } finally {
       readiness.resolve();
-    }
-    if (!appliedBeforeReady) {
-      await this.applyFontsToDocument(contents.document);
     }
   }
 
@@ -1192,38 +1190,95 @@ export class ReaderSession {
     return [...docs];
   }
 
-  private async applyReadyFontsToDocument(doc: Document | null | undefined): Promise<boolean> {
-    if (!doc) return true;
-    const appearance = this.appearance;
-    if (!appearance || appearance.fontFamily === 'publisher') {
-      syncDocumentFontStyles(doc, '');
-      return true;
+  private async applyFontsToDocumentBeforeDisplay(contents: Contents): Promise<void> {
+    const doc = contents.document;
+    if (!doc) return;
+    while (this.rendition) {
+      const appearance = this.appearance;
+      if (!appearance || appearance.fontFamily === 'publisher') {
+        syncDocumentFontStyles(doc, '');
+        return;
+      }
+      const { fontFamily, fontSize } = appearance;
+      const fontGen = this.fontGeneration;
+      let css = getCachedReaderFontCss(fontFamily);
+      let abortedWait = false;
+      if (css === null) {
+        const cssPromise = loadReaderFontCss(fontFamily);
+        let resolveBudget: (() => void) | null = null;
+        let timerId: ReturnType<typeof setTimeout> | null = null;
+        const cancelBudget = () => {
+          abortedWait = true;
+          if (timerId !== null) {
+            clearTimeout(timerId);
+            timerId = null;
+          }
+          resolveBudget?.();
+        };
+        this.pendingViewWaits.add(cancelBudget);
+        try {
+          css = await Promise.race([
+            cssPromise,
+            new Promise<null>((resolve) => {
+              resolveBudget = () => resolve(null);
+              timerId = setTimeout(() => resolve(null), INITIAL_FONT_READY_BUDGET_MS);
+            }),
+          ]);
+        } finally {
+          if (timerId !== null) clearTimeout(timerId);
+          this.pendingViewWaits.delete(cancelBudget);
+        }
+        if (!this.rendition || abortedWait) return;
+        if (fontGen !== this.fontGeneration) continue;
+        if (css === null) {
+          void this.finishDeferredDocumentFontLoad(
+            contents,
+            cssPromise,
+            fontFamily,
+            fontSize,
+            fontGen,
+          );
+          return;
+        }
+      }
+      syncDocumentFontStyles(doc, css);
+      if (!css) return;
+      await awaitDocumentFonts(doc, fontFamily, this.appearance?.fontSize ?? fontSize);
+      if (!this.rendition || fontGen === this.fontGeneration) return;
     }
-    const cachedCss = getCachedReaderFontCss(appearance.fontFamily);
-    if (cachedCss === null) return false;
-    const { fontFamily, fontSize } = appearance;
-    const fontGen = this.fontGeneration;
-    syncDocumentFontStyles(doc, cachedCss);
-    await awaitDocumentFonts(doc, fontFamily, this.appearance?.fontSize ?? fontSize);
-    return fontGen === this.fontGeneration;
   }
 
-  private async applyFontsToDocument(doc: Document | null | undefined): Promise<void> {
-    if (!doc) return;
-    const appearance = this.appearance;
-    if (!appearance || appearance.fontFamily === 'publisher') {
-      syncDocumentFontStyles(doc, '');
+  private async finishDeferredDocumentFontLoad(
+    contents: Contents,
+    cssPromise: Promise<string>,
+    fontFamily: Appearance['fontFamily'],
+    fontSize: number,
+    fontGen: number,
+  ): Promise<void> {
+    const css = await cssPromise;
+    if (
+      !css ||
+      !this.rendition ||
+      fontGen !== this.fontGeneration ||
+      !this.trackedContents.has(contents) ||
+      !contents.document
+    ) {
       return;
     }
-    const { fontFamily, fontSize } = appearance;
-    const fontGen = this.fontGeneration;
-    const css = await loadReaderFontCss(fontFamily);
-    if (!this.rendition || fontGen !== this.fontGeneration) return;
-    syncDocumentFontStyles(doc, css);
-    if (!css) return;
-    await awaitDocumentFonts(doc, fontFamily, this.appearance?.fontSize ?? fontSize);
-    if (!this.rendition || fontGen !== this.fontGeneration) return;
+    syncDocumentFontStyles(contents.document, css);
+    await awaitDocumentFonts(contents.document, fontFamily, this.appearance?.fontSize ?? fontSize);
+    if (!this.rendition || fontGen !== this.fontGeneration || !this.trackedContents.has(contents)) {
+      return;
+    }
     this.expandActiveViews(this.rendition);
+    this.syncVisibleColumnLinks();
+    const cfi = this.resolveCurrentLocation()?.start.cfi ?? null;
+    if (!cfi) return;
+    if (this.userNavigationPending || this.displayOperationCount > 0) {
+      this.reflowPending = true;
+      return;
+    }
+    this.preserveCfi(cfi, this.locationGeneration);
   }
 
   private async updateActiveDocumentFonts(
@@ -1244,9 +1299,11 @@ export class ReaderSession {
         awaitDocumentFonts(doc, fontFamily, this.appearance?.fontSize ?? fontSize),
       ),
     );
-    if (!this.rendition || fontGen !== this.fontGeneration || !shouldReflow) return;
+    if (!this.rendition || fontGen !== this.fontGeneration) return;
+    this.expandActiveViews(this.rendition);
+    if (!shouldReflow) return;
     this.syncVisibleColumnLinks();
-    const cfi = this.current?.start.cfi ?? this.rendition.location?.start.cfi ?? null;
+    const cfi = this.resolveCurrentLocation()?.start.cfi ?? null;
     if (!cfi) return;
     if (this.userNavigationPending || this.displayOperationCount > 0) {
       this.reflowPending = true;
@@ -1769,8 +1826,11 @@ export class ReaderSession {
       } catch (error) {
         if (!this.isCurrentLocationOperation(generation)) return false;
         if (isAbortedViewDisplayError(error)) {
-          if (this.resizeRevision !== resizeRevisionBefore && !rendition.location?.start?.cfi) {
-            continue;
+          if (this.resizeRevision !== resizeRevisionBefore) {
+            if (!rendition.location?.start?.cfi) {
+              continue;
+            }
+            return true;
           }
           return false;
         }
@@ -1790,8 +1850,7 @@ export class ReaderSession {
     const section = this.getSpine().sections[target.spineIndex];
     if (!section) return false;
     try {
-      await this.runDisplayOperation(() => rendition.display(section.href));
-      if (!this.isCurrentLocationOperation(generation)) return false;
+      if (!(await this.displayAtGeneration(section.href, generation))) return false;
       if (target.contentXPath === '/html/body') return true;
       const contents = (rendition.getContents() as unknown as Contents[]).find(
         (item) => item.sectionIndex === target.spineIndex,
@@ -1801,8 +1860,7 @@ export class ReaderSession {
       if (!node) return false;
       const cfi = this.cfiFromXPathNode(contents, node);
       if (!(contents.range(cfi) as Range | null)) return false;
-      await this.runDisplayOperation(() => rendition.display(cfi));
-      return this.isCurrentLocationOperation(generation);
+      return await this.displayAtGeneration(cfi, generation);
     } catch {
       // A server XPath from a changed EPUB is not safe to guess around.
       return false;
@@ -1851,19 +1909,45 @@ export class ReaderSession {
     }
   }
 
+  private resolveCurrentLocation(): Location | null {
+    const known = this.current ?? this.rendition?.location ?? null;
+    if (known?.start?.cfi) return known;
+    const rendition = this.rendition as (Rendition & { currentLocation?: () => unknown }) | null;
+    if (typeof rendition?.currentLocation !== 'function') return null;
+    try {
+      const live = rendition.currentLocation();
+      if (
+        live &&
+        typeof live === 'object' &&
+        !('then' in live) &&
+        'start' in live &&
+        live.start &&
+        typeof live.start === 'object' &&
+        'cfi' in live.start &&
+        typeof live.start.cfi === 'string' &&
+        live.start.cfi.length > 0
+      ) {
+        return live as unknown as Location;
+      }
+    } catch {
+      // Ignore live location lookup errors while views are mid-transition.
+    }
+    return null;
+  }
+
   private beginLocationOperation(userNavigation: boolean): number {
     this.locationGeneration += 1;
     this.userNavigationPending = userNavigation;
     this.userNavigationOrigin = userNavigation ? 'navigation' : 'restore';
     this.pendingLinkReturnTarget = null;
     this.userNavigationStartCfi = userNavigation
-      ? (this.current?.start.cfi ?? this.rendition?.location?.start.cfi ?? null)
+      ? (this.resolveCurrentLocation()?.start.cfi ?? null)
       : null;
     return this.locationGeneration;
   }
 
   private beginLinkedNavigation(): void {
-    const start = this.current?.start ?? this.rendition?.location?.start;
+    const start = this.resolveCurrentLocation()?.start;
     if (!start) return;
     this.locationGeneration += 1;
     this.userNavigationPending = true;

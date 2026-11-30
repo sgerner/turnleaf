@@ -30,6 +30,9 @@ const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
     themes: { register: vi.fn(), select: vi.fn() },
     annotations: { highlight: vi.fn(), remove: vi.fn() },
     display: vi.fn(async () => {}),
+    next: vi.fn(async () => {}),
+    prev: vi.fn(async () => {}),
+    currentLocation: vi.fn((): Location | undefined => undefined),
     getContents: vi.fn((): unknown[] => []),
     resize: vi.fn(),
     destroy: vi.fn(),
@@ -86,6 +89,7 @@ describe('ReaderSession', () => {
     mockBook.navigation.toc = [];
     mockBook.spine.sections = [...defaultSpineSections];
     mockRendition.location = undefined;
+    mockRendition.currentLocation.mockReturnValue(undefined);
   });
 
   afterEach(() => {
@@ -1346,6 +1350,83 @@ describe('ReaderSession', () => {
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/2!/4/2/1:0)');
 
     createObjectUrlSpy.mockRestore();
+    session.destroy();
+  });
+
+  it('preserves navigation origin when next() runs before initial requestAnimationFrame relocation settles', async () => {
+    const chapter1Location = {
+      start: {
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        href: 'first.xhtml',
+        index: 0,
+        percentage: 0,
+        displayed: { page: 1, total: 1 },
+      },
+    } as Location;
+    const chapter2Location = {
+      start: {
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        href: 'second.xhtml',
+        index: 1,
+        percentage: 0.5,
+        displayed: { page: 1, total: 1 },
+      },
+    } as Location;
+
+    // Simulate epub.js where open()'s rendition.display() resolves with the active view
+    // readable via currentLocation(), while reportLocation()'s RAF callback has not fired yet.
+    mockRendition.currentLocation.mockReturnValue(chapter1Location);
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+
+    const relocated = getRenditionListener('relocated');
+    let resolveNext!: () => void;
+    mockRendition.next.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveNext = resolve;
+        }),
+    );
+
+    const nextPromise = session.next();
+    expect(mockRendition.next).toHaveBeenCalledOnce();
+
+    // Deferred RAF from initial open() fires for Chapter 1 while next() is in flight.
+    relocated(chapter1Location);
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        spineIndex: 0,
+      }),
+      'restore',
+    );
+
+    resolveNext();
+    await nextPromise;
+
+    // Subsequent RAF for Chapter 2 still reports 'navigation' so reading progress persists.
+    relocated(chapter2Location);
+    expect(onLocation).toHaveBeenCalledTimes(2);
+    expect(onLocation).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        href: 'second.xhtml',
+        spineIndex: 1,
+        percentage: 0.5,
+      }),
+      'navigation',
+    );
+
     session.destroy();
   });
 });
