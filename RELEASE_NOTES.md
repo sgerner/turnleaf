@@ -2,7 +2,11 @@
 
 ## Unreleased
 
+- fix: merge master (#409) and preserve offline covers and native handoff retries
 - Abort stalled progress flushes, recover unconfirmed uploads, and replay deferred sync retries
+- test: align Library storage and recovery mocks with upstream master
+- fix: serialize local EPUB adoption and download cleanup boundary
+- fix: reconcile local EPUBs and gate server deletion on file cleanup
 - fix: override dark-mode CSS cascade and underlay SVG highlights
 - refactor: prune dead code in Android SDK preflight
 - ci: restrict iOS simulator slices and scope Swift caches

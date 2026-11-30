@@ -351,14 +351,6 @@ export class KavitaClient {
       return this.nativeRequest<T>(path, init, commitOnSuccessWhenAborted);
     }
     if (init.signal?.aborted) throw abortError();
-    if (this.beforeNativeRequest) {
-      const allowed = this.beforeNativeRequest(init.signal ?? undefined);
-      const ok = typeof allowed === 'boolean' ? allowed : await allowed;
-      if (init.signal?.aborted) throw abortError();
-      if (!ok) {
-        throw new KavitaError('No network connection.', 'network', undefined, true);
-      }
-    }
     return this.withBrowserTimeout(init.signal, async (signal, timeoutSignal) => {
       try {
         const response = await this.browserFetchWithRedirects(this.resolveUrl(path), {
