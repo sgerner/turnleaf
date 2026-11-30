@@ -20,10 +20,16 @@ updates:
     open-pull-requests-limit: 10
 
   - package-ecosystem: swift
-    directory: /ios/App/CapApp-SPM
+    directory: /ios/App
     schedule:
       interval: weekly
     open-pull-requests-limit: 10
     ignore:
       # Managed by @capacitor/ios via `npm run ios:sync`.
       - dependency-name: '*capacitor-swift-pm*'
+      # Pinned to an exact version by @capacitor/filesystem in node_modules/.
+      - dependency-name: '*ion-ios-filesystem*'
+      # Local plugin manifests in node_modules/ constrain SwiftPM packages with `from:` major bounds.
+      - dependency-name: '*'
+        update-types:
+          - version-update:semver-major

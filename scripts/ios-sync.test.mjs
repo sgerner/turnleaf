@@ -1,10 +1,15 @@
 import { EventEmitter } from 'node:events';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import {
   buildXcodeSimulatorArgs,
   defaultSpmCacheDir,
   extractXcodeErrors,
+  main as runIosSimulatorMain,
+  resolveSimulatorArchs,
   runXcodeBuild,
   shouldCleanXcodeBuild,
   shouldSkipIosSync,
@@ -12,9 +17,18 @@ import {
 } from './ios-simulator-build.mjs';
 import {
   canReuseWebBuild,
+  computeIosCacheKeys,
+  computeIosIntermediatesCacheKeys,
+  computeIosSpmCacheKey,
+  extractIosLockfileEntries,
+  formatPackageResolved,
+  parseGitLsRemoteTags,
   readIosManifestState,
+  resolvePackageResolvedPins,
+  syncIosProject,
   syncMarketingVersion,
   validateIosManifests,
+  validatePackageResolved,
 } from './ios-sync.mjs';
 
 const samplePrivacyManifest = `<?xml version="1.0" encoding="UTF-8"?>
@@ -132,13 +146,548 @@ describe('iOS sync and manifest validation', () => {
   });
 
   it('validates the checked-in repository iOS manifests', () => {
-    const validation = validateIosManifests(readIosManifestState());
+    const state = readIosManifestState();
+    expect(state.packageResolvedExists).toBe(true);
+    expect(state.localPackageManifests.length).toBe(7);
+    const validation = validateIosManifests(state);
     expect(validation).toEqual({ ok: true, errors: [] });
+  });
+
+  it('validates Package.resolved pins against CapApp-SPM and plugin manifests', () => {
+    const rootManifest = `// swift-tools-version: 5.9
+import PackageDescription
+let package = Package(
+  name: "CapApp-SPM",
+  dependencies: [
+    .package(url: "https://github.com/ionic-team/capacitor-swift-pm.git", exact: "8.6.2"),
+    .package(name: "CapacitorCommunitySqlite", path: "../../../node_modules/@capacitor-community/sqlite"),
+    .package(name: "CapacitorFilesystem", path: "../../../node_modules/@capacitor/filesystem")
+  ]
+)
+`;
+    const localPackageManifests = [
+      {
+        name: 'CapacitorCommunitySqlite',
+        path: '../../../node_modules/@capacitor-community/sqlite',
+        relativePath: 'node_modules/@capacitor-community/sqlite/Package.swift',
+        exists: true,
+        content: `import PackageDescription
+let package = Package(
+  name: "CapacitorCommunitySqlite",
+  dependencies: [
+    .package(url: "https://github.com/ionic-team/capacitor-swift-pm.git", from: "8.0.0"),
+    .package(url: "https://github.com/sqlcipher/SQLCipher.swift.git", from: "4.14.0"),
+    .package(url: "https://github.com/weichsel/ZIPFoundation.git", from: "0.9.0")
+  ]
+)`,
+      },
+      {
+        name: 'CapacitorFilesystem',
+        path: '../../../node_modules/@capacitor/filesystem',
+        relativePath: 'node_modules/@capacitor/filesystem/Package.swift',
+        exists: true,
+        content: `import PackageDescription
+let package = Package(
+  name: "CapacitorFilesystem",
+  dependencies: [
+    .package(url: "https://github.com/ionic-team/ion-ios-filesystem.git", exact: "2.0.1")
+  ]
+)`,
+      },
+    ];
+
+    const validPins = [
+      {
+        identity: 'capacitor-swift-pm',
+        location: 'https://github.com/ionic-team/capacitor-swift-pm.git',
+        state: { revision: 'b945758eaf3f034cea377e3138a60611cb40a88b', version: '8.6.2' },
+      },
+      {
+        identity: 'ion-ios-filesystem',
+        location: 'https://github.com/ionic-team/ion-ios-filesystem.git',
+        state: { revision: '549c18ad9d9bb70d05df37cc3f6f7aa7f5d0ee52', version: '2.0.1' },
+      },
+      {
+        identity: 'sqlcipher.swift',
+        location: 'https://github.com/sqlcipher/SQLCipher.swift.git',
+        state: { revision: 'e7415c5e6b4fd9b78874bb956aad8a42b08e9966', version: '4.20.0' },
+      },
+      {
+        identity: 'zipfoundation',
+        location: 'https://github.com/weichsel/ZIPFoundation.git',
+        state: { revision: 'e7048f0569f0ba37df26f8357f560b9d25e9a284', version: '0.9.21' },
+      },
+    ];
+
+    expect(
+      validatePackageResolved({
+        packageSwiftContent: rootManifest,
+        localPackageManifests,
+        packageResolvedExists: true,
+        packageResolvedContent: formatPackageResolved(validPins),
+      }),
+    ).toEqual({ ok: true, errors: [] });
+
+    const missingLockfile = validateIosManifests({
+      packageVersion: '0.4.0',
+      capacitorIosVersion: '8.6.2',
+      packageSwiftContent: rootManifest,
+      pbxprojContent: samplePbxproj.replaceAll('0.3.5', '0.4.0'),
+      infoPlistContent: sampleInfoPlist,
+      privacyManifestExists: true,
+      privacyManifestContent: samplePrivacyManifest,
+      localPackageManifests,
+      packageResolvedExists: false,
+      packageResolvedContent: '',
+    });
+    expect(missingLockfile.ok).toBe(false);
+    expect(missingLockfile.errors).toEqual([
+      'Missing SwiftPM lockfile at ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved.',
+    ]);
+
+    const invalidPins = [
+      ...validPins.slice(0, 1),
+      {
+        identity: 'ion-ios-filesystem',
+        location: 'https://github.com/ionic-team/ion-ios-filesystem.git',
+        state: { revision: 'not-a-sha', version: '2.0.2' },
+      },
+      {
+        identity: 'sqlcipher.swift',
+        location: 'https://github.com/sqlcipher/SQLCipher.swift.git',
+        state: { revision: 'a3c3849d1664f6e7e4788401ee3c41821622c21b', version: '5.0.0' },
+      },
+      {
+        identity: 'orphaned-package',
+        location: 'https://github.com/example/orphaned-package.git',
+        state: { revision: '1111111111111111111111111111111111111111', version: '1.0.0' },
+      },
+    ];
+    const invalidResult = validatePackageResolved({
+      packageSwiftContent: rootManifest,
+      localPackageManifests,
+      packageResolvedExists: true,
+      packageResolvedContent: JSON.stringify({
+        pins: invalidPins.map((pin) => ({ ...pin, kind: 'remoteSourceControl' })),
+        version: 2,
+      }),
+    });
+    expect(invalidResult.ok).toBe(false);
+    expect(invalidResult.errors).toEqual([
+      'ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved pin "ion-ios-filesystem" has malformed revision "not-a-sha"; expected a 40-character lowercase hex commit SHA.',
+      'ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved contains orphaned SwiftPM pin "orphaned-package" (https://github.com/example/orphaned-package.git).',
+      'ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved pins "ion-ios-filesystem" to 2.0.2, which does not satisfy exact: "2.0.1" in node_modules/@capacitor/filesystem/Package.swift.',
+      'ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved pins "sqlcipher.swift" to 5.0.0, which does not satisfy from: "4.14.0" in node_modules/@capacitor-community/sqlite/Package.swift.',
+      'ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved is missing required SwiftPM pin "zipfoundation" (https://github.com/weichsel/ZIPFoundation.git).',
+    ]);
+  });
+
+  it('peels annotated Git tags, preserves valid pins offline, and refreshes changed constraints in syncIosProject', async () => {
+    const lsRemoteOutput = [
+      '900525bc279abae927d487cbea2f76296c5a2afb\trefs/tags/4.20.0',
+      'e7415c5e6b4fd9b78874bb956aad8a42b08e9966\trefs/tags/4.20.0^{}',
+      'a3c3849d1664f6e7e4788401ee3c41821622c21b\trefs/tags/5.0.0-beta.1^{}',
+      '90821d0b84e7e120610343615fd6eddb89161438\trefs/tags/5.0.0-beta.1',
+    ].join('\n');
+    expect(parseGitLsRemoteTags(lsRemoteOutput)).toEqual([
+      {
+        version: '4.20.0',
+        revision: 'e7415c5e6b4fd9b78874bb956aad8a42b08e9966',
+        rawTag: '4.20.0',
+        peeled: true,
+      },
+      {
+        version: '5.0.0-beta.1',
+        revision: 'a3c3849d1664f6e7e4788401ee3c41821622c21b',
+        rawTag: '5.0.0-beta.1',
+        peeled: true,
+      },
+    ]);
+
+    const rootManifest = `import PackageDescription
+let package = Package(
+  name: "CapApp-SPM",
+  dependencies: [
+    .package(url: "https://github.com/ionic-team/capacitor-swift-pm.git", exact: "8.6.2"),
+    .package(name: "CapacitorCommunitySqlite", path: "../../../node_modules/@capacitor-community/sqlite")
+  ]
+)`;
+    const localPackageManifests = [
+      {
+        name: 'CapacitorCommunitySqlite',
+        path: '../../../node_modules/@capacitor-community/sqlite',
+        relativePath: 'node_modules/@capacitor-community/sqlite/Package.swift',
+        exists: true,
+        content: `import PackageDescription
+let package = Package(
+  name: "CapacitorCommunitySqlite",
+  dependencies: [
+    .package(url: "https://github.com/sqlcipher/SQLCipher.swift.git", .upToNextMajor(from: "4.14.0"))
+  ]
+)`,
+      },
+    ];
+    const existingLocked = formatPackageResolved([
+      {
+        identity: 'capacitor-swift-pm',
+        location: 'https://github.com/ionic-team/capacitor-swift-pm.git',
+        state: { revision: 'b945758eaf3f034cea377e3138a60611cb40a88b', version: '8.6.2' },
+      },
+      {
+        identity: 'sqlcipher.swift',
+        location: 'https://github.com/sqlcipher/SQLCipher.swift.git',
+        state: { revision: '39f212458aeb88e33bdac2200a793a3f0d55d32b', version: '4.19.0' },
+      },
+      {
+        identity: 'stale-orphan',
+        location: 'https://github.com/example/stale-orphan.git',
+        state: { revision: '2222222222222222222222222222222222222222', version: '1.0.0' },
+      },
+    ]);
+
+    const offlineExecSpy = vi.fn();
+    const prunedOnly = resolvePackageResolvedPins({
+      packageSwiftContent: rootManifest,
+      localPackageManifests,
+      existingPackageResolvedContent: existingLocked,
+      execFileSyncImpl: offlineExecSpy,
+    });
+    expect(offlineExecSpy).not.toHaveBeenCalled();
+    expect(prunedOnly.pins).toEqual([
+      {
+        identity: 'capacitor-swift-pm',
+        kind: 'remoteSourceControl',
+        location: 'https://github.com/ionic-team/capacitor-swift-pm.git',
+        state: { revision: 'b945758eaf3f034cea377e3138a60611cb40a88b', version: '8.6.2' },
+      },
+      {
+        identity: 'sqlcipher.swift',
+        kind: 'remoteSourceControl',
+        location: 'https://github.com/sqlcipher/SQLCipher.swift.git',
+        state: { revision: '39f212458aeb88e33bdac2200a793a3f0d55d32b', version: '4.19.0' },
+      },
+    ]);
+
+    const tempRepo = mkdtempSync(join(tmpdir(), 'turnleaf-ios-sync-'));
+    try {
+      mkdirSync(join(tempRepo, 'node_modules', '@capacitor', 'ios'), { recursive: true });
+      mkdirSync(join(tempRepo, 'node_modules', '@capacitor-community', 'sqlite'), {
+        recursive: true,
+      });
+      mkdirSync(join(tempRepo, 'ios', 'App', 'CapApp-SPM'), { recursive: true });
+      mkdirSync(join(tempRepo, 'ios', 'App', 'App'), { recursive: true });
+      mkdirSync(
+        join(
+          tempRepo,
+          'ios',
+          'App',
+          'App.xcodeproj',
+          'project.xcworkspace',
+          'xcshareddata',
+          'swiftpm',
+        ),
+        { recursive: true },
+      );
+
+      writeFileSync(join(tempRepo, 'package.json'), JSON.stringify({ version: '0.4.0' }));
+      writeFileSync(
+        join(tempRepo, 'node_modules', '@capacitor', 'ios', 'package.json'),
+        JSON.stringify({ version: '8.6.2' }),
+      );
+      writeFileSync(join(tempRepo, 'ios', 'App', 'CapApp-SPM', 'Package.swift'), rootManifest);
+      writeFileSync(
+        join(tempRepo, 'node_modules', '@capacitor-community', 'sqlite', 'Package.swift'),
+        localPackageManifests[0].content.replace('4.14.0', '4.20.0'),
+      );
+      writeFileSync(
+        join(tempRepo, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj'),
+        samplePbxproj.replaceAll('0.3.5', '0.4.0'),
+      );
+      writeFileSync(join(tempRepo, 'ios', 'App', 'App', 'Info.plist'), sampleInfoPlist);
+      writeFileSync(
+        join(tempRepo, 'ios', 'App', 'App', 'PrivacyInfo.xcprivacy'),
+        samplePrivacyManifest,
+      );
+      const resolvedPath = join(
+        tempRepo,
+        'ios',
+        'App',
+        'App.xcodeproj',
+        'project.xcworkspace',
+        'xcshareddata',
+        'swiftpm',
+        'Package.resolved',
+      );
+      writeFileSync(resolvedPath, existingLocked);
+
+      const execSpy = vi.fn((cmd, args) => {
+        if (cmd === 'git' && args[0] === 'ls-remote') {
+          return lsRemoteOutput;
+        }
+        throw new Error(`Unexpected command: ${cmd} ${args.join(' ')}`);
+      });
+
+      await syncIosProject({
+        manifestsOnly: true,
+        rootDir: tempRepo,
+        platform: 'linux',
+        execFileSyncImpl: execSpy,
+      });
+
+      expect(execSpy).toHaveBeenCalledTimes(1);
+      expect(execSpy).toHaveBeenCalledWith(
+        'git',
+        ['ls-remote', '--tags', 'https://github.com/sqlcipher/SQLCipher.swift.git'],
+        { encoding: 'utf8' },
+      );
+
+      const refreshedResolved = JSON.parse(readFileSync(resolvedPath, 'utf8'));
+      expect(refreshedResolved.pins).toEqual([
+        {
+          identity: 'capacitor-swift-pm',
+          kind: 'remoteSourceControl',
+          location: 'https://github.com/ionic-team/capacitor-swift-pm.git',
+          state: { revision: 'b945758eaf3f034cea377e3138a60611cb40a88b', version: '8.6.2' },
+        },
+        {
+          identity: 'sqlcipher.swift',
+          kind: 'remoteSourceControl',
+          location: 'https://github.com/sqlcipher/SQLCipher.swift.git',
+          state: { revision: 'e7415c5e6b4fd9b78874bb956aad8a42b08e9966', version: '4.20.0' },
+        },
+      ]);
+
+      execSpy.mockClear();
+      await syncIosProject({
+        manifestsOnly: true,
+        rootDir: tempRepo,
+        platform: 'linux',
+        execFileSyncImpl: execSpy,
+      });
+      expect(execSpy).not.toHaveBeenCalled();
+
+      writeFileSync(resolvedPath, existingLocked);
+      const darwinSpy = vi.fn((cmd, args) => {
+        if (cmd === 'xcodebuild' && args[0] === '-resolvePackageDependencies') {
+          writeFileSync(resolvedPath, formatPackageResolved(refreshedResolved.pins));
+          return '';
+        }
+        throw new Error(`Unexpected command: ${cmd} ${args.join(' ')}`);
+      });
+      await syncIosProject({
+        manifestsOnly: true,
+        rootDir: tempRepo,
+        platform: 'darwin',
+        env: { TURNLEAF_SPM_CACHE_DIR: '/tmp/custom-spm' },
+        execFileSyncImpl: darwinSpy,
+      });
+      expect(darwinSpy).toHaveBeenCalledTimes(1);
+      expect(darwinSpy).toHaveBeenCalledWith(
+        'xcodebuild',
+        [
+          '-resolvePackageDependencies',
+          '-project',
+          join(tempRepo, 'ios', 'App', 'App.xcodeproj'),
+          '-scheme',
+          'App',
+          '-clonedSourcePackagesDirPath',
+          '/tmp/custom-spm',
+        ],
+        expect.objectContaining({ cwd: tempRepo }),
+      );
+    } finally {
+      rmSync(tempRepo, { recursive: true, force: true });
+    }
+  });
+
+  it('scopes SwiftPM and intermediates cache keys so web updates do not bust iOS caches', () => {
+    const packageSwiftWithPlugins = `// swift-tools-version: 5.9
+import PackageDescription
+
+let package = Package(
+    name: "CapApp-SPM",
+    platforms: [.iOS(.v15)],
+    dependencies: [
+        .package(url: "https://github.com/ionic-team/capacitor-swift-pm.git", exact: "8.6.2"),
+        .package(name: "CapacitorApp", path: "../../../node_modules/@capacitor/app"),
+        .package(name: "CustomNativePlugin", path: "../../../node_modules/@acme/custom-ios-plugin")
+    ]
+)
+`;
+    const baseLockfile = {
+      name: 'turnleaf',
+      version: '0.4.0',
+      lockfileVersion: 3,
+      packages: {
+        '': {
+          name: 'turnleaf',
+          version: '0.4.0',
+          dependencies: {
+            '@acme/custom-ios-plugin': '^1.0.0',
+            '@capacitor/app': '^8.1.2',
+            '@capacitor/core': '^8.6.2',
+            svelte: '^5.59.1',
+          },
+          devDependencies: {
+            '@capacitor/android': '^8.6.2',
+            '@capacitor/ios': '^8.6.2',
+            vite: '^8.3.7',
+          },
+        },
+        'node_modules/@acme/custom-ios-plugin': {
+          version: '1.0.0',
+          resolved:
+            'https://registry.npmjs.org/@acme/custom-ios-plugin/-/custom-ios-plugin-1.0.0.tgz',
+          integrity: 'sha512-custom-1',
+        },
+        'node_modules/@capacitor/android': {
+          version: '8.6.2',
+          resolved: 'https://registry.npmjs.org/@capacitor/android/-/android-8.6.2.tgz',
+          integrity: 'sha512-android-1',
+        },
+        'node_modules/@capacitor/app': {
+          version: '8.1.2',
+          resolved: 'https://registry.npmjs.org/@capacitor/app/-/app-8.1.2.tgz',
+          integrity: 'sha512-cap-app-1',
+        },
+        'node_modules/@capacitor/core': {
+          version: '8.6.2',
+          resolved: 'https://registry.npmjs.org/@capacitor/core/-/core-8.6.2.tgz',
+          integrity: 'sha512-cap-core-1',
+        },
+        'node_modules/@capacitor/ios': {
+          version: '8.6.2',
+          resolved: 'https://registry.npmjs.org/@capacitor/ios/-/ios-8.6.2.tgz',
+          integrity: 'sha512-cap-ios-1',
+        },
+        'node_modules/svelte': {
+          version: '5.59.1',
+          resolved: 'https://registry.npmjs.org/svelte/-/svelte-5.59.1.tgz',
+          integrity: 'sha512-svelte-old',
+        },
+        'node_modules/vite': {
+          version: '8.3.7',
+          resolved: 'https://registry.npmjs.org/vite/-/vite-8.3.7.tgz',
+          integrity: 'sha512-vite-old',
+        },
+      },
+    };
+
+    const webUpdatedLockfile = structuredClone(baseLockfile);
+    webUpdatedLockfile.packages[''].dependencies.svelte = '^5.59.2';
+    webUpdatedLockfile.packages[''].devDependencies.vite = '^8.3.8';
+    webUpdatedLockfile.packages['node_modules/svelte'] = {
+      version: '5.59.2',
+      resolved: 'https://registry.npmjs.org/svelte/-/svelte-5.59.2.tgz',
+      integrity: 'sha512-svelte-new',
+    };
+    webUpdatedLockfile.packages['node_modules/vite'] = {
+      version: '8.3.8',
+      resolved: 'https://registry.npmjs.org/vite/-/vite-8.3.8.tgz',
+      integrity: 'sha512-vite-new',
+    };
+    webUpdatedLockfile.packages['node_modules/@capacitor/android'].integrity = 'sha512-android-2';
+
+    expect(
+      extractIosLockfileEntries(baseLockfile, packageSwiftWithPlugins).map((entry) => entry.key),
+    ).toEqual([
+      'node_modules/@acme/custom-ios-plugin',
+      'node_modules/@capacitor/app',
+      'node_modules/@capacitor/core',
+      'node_modules/@capacitor/ios',
+    ]);
+
+    const baseSpmKey = computeIosSpmCacheKey({
+      packageSwiftContent: packageSwiftWithPlugins,
+      packageLockContent: JSON.stringify(baseLockfile),
+    });
+    const webUpdatedSpmKey = computeIosSpmCacheKey({
+      packageSwiftContent: packageSwiftWithPlugins,
+      packageLockContent: JSON.stringify(webUpdatedLockfile),
+    });
+    expect(webUpdatedSpmKey).toBe(baseSpmKey);
+
+    const iosUpdatedLockfile = structuredClone(webUpdatedLockfile);
+    iosUpdatedLockfile.packages['node_modules/@capacitor/app'].version = '8.1.3';
+    iosUpdatedLockfile.packages['node_modules/@capacitor/app'].integrity = 'sha512-cap-app-2';
+    expect(
+      computeIosSpmCacheKey({
+        packageSwiftContent: packageSwiftWithPlugins,
+        packageLockContent: JSON.stringify(iosUpdatedLockfile),
+      }),
+    ).not.toBe(baseSpmKey);
+
+    expect(
+      computeIosSpmCacheKey({
+        packageSwiftContent: packageSwiftWithPlugins.replace('8.6.2', '8.6.3'),
+        packageLockContent: JSON.stringify(baseLockfile),
+      }),
+    ).not.toBe(baseSpmKey);
+
+    expect(
+      computeIosSpmCacheKey({
+        packageSwiftContent: packageSwiftWithPlugins,
+        packageLockContent: JSON.stringify(baseLockfile),
+        packageResolvedContent: '{"pins":[],"version":2}\n',
+      }),
+    ).not.toBe(baseSpmKey);
+
+    const baseSwiftFiles = [
+      { path: 'AppDelegate.swift', content: 'import UIKit\n' },
+      { path: 'TurnleafBridgeViewController.swift', content: 'import Capacitor\n' },
+    ];
+    const baseIntermediates = computeIosIntermediatesCacheKeys({
+      spmKey: baseSpmKey,
+      xcodeVersion: 'Xcode 16.2\nBuild version 16C5032a',
+      pbxprojContent: samplePbxproj,
+      debugXcconfigContent: 'CAPACITOR_DEBUG = true\n',
+      swiftFiles: baseSwiftFiles,
+    });
+
+    const xcodeUpdated = computeIosIntermediatesCacheKeys({
+      spmKey: baseSpmKey,
+      xcodeVersion: 'Xcode 16.3\nBuild version 16E140',
+      pbxprojContent: samplePbxproj,
+      debugXcconfigContent: 'CAPACITOR_DEBUG = true\n',
+      swiftFiles: baseSwiftFiles,
+    });
+    expect(xcodeUpdated.xcodeKey).not.toBe(baseIntermediates.xcodeKey);
+    expect(xcodeUpdated.intermediatesKey).not.toBe(baseIntermediates.intermediatesKey);
+
+    const swiftEdited = computeIosIntermediatesCacheKeys({
+      spmKey: baseSpmKey,
+      xcodeVersion: 'Xcode 16.2\nBuild version 16C5032a',
+      pbxprojContent: samplePbxproj,
+      debugXcconfigContent: 'CAPACITOR_DEBUG = true\n',
+      swiftFiles: [
+        baseSwiftFiles[0],
+        { path: 'TurnleafBridgeViewController.swift', content: 'import Capacitor\n// updated\n' },
+      ],
+    });
+    expect(swiftEdited.xcodeKey).toBe(baseIntermediates.xcodeKey);
+    expect(swiftEdited.intermediatesKey).not.toBe(baseIntermediates.intermediatesKey);
+
+    const xcconfigEdited = computeIosIntermediatesCacheKeys({
+      spmKey: baseSpmKey,
+      xcodeVersion: 'Xcode 16.2\nBuild version 16C5032a',
+      pbxprojContent: samplePbxproj,
+      debugXcconfigContent: 'CAPACITOR_DEBUG = false\n',
+      swiftFiles: baseSwiftFiles,
+    });
+    expect(xcconfigEdited.intermediatesKey).not.toBe(baseIntermediates.intermediatesKey);
+
+    const repoKeys = computeIosCacheKeys({
+      xcodeVersion: 'Xcode 16.2\nBuild version 16C5032a',
+      env: {},
+    });
+    expect(repoKeys.spmKey).toMatch(/^[0-9a-f]{64}$/);
+    expect(repoKeys.xcodeKey).toMatch(/^[0-9a-f]{64}$/);
+    expect(repoKeys.intermediatesKey).toMatch(/^[0-9a-f]{64}$/);
   });
 });
 
 describe('iOS simulator build helpers', () => {
-  it('constructs unsigned iPhone Simulator xcodebuild arguments with SPM cache', () => {
+  it('resolves host simulator architectures and constructs unsigned xcodebuild arguments with frozen resolution', () => {
     expect(defaultSpmCacheDir({}, '/Users/runner')).toBe('/Users/runner/.cache/turnleaf-spm');
     expect(defaultSpmCacheDir({ TURNLEAF_SPM_CACHE_DIR: '/tmp/spm' }, '/Users/runner')).toBe(
       '/tmp/spm',
@@ -148,11 +697,25 @@ describe('iOS simulator build helpers', () => {
     expect(shouldSkipIosSync({ TURNLEAF_SKIP_IOS_SYNC: 'true' })).toBe(true);
     expect(shouldSkipIosSync({})).toBe(false);
 
+    expect(resolveSimulatorArchs({ env: {}, arch: 'arm64' })).toBe('arm64');
+    expect(resolveSimulatorArchs({ env: {}, arch: 'x64' })).toBe('x86_64');
+    expect(
+      resolveSimulatorArchs({
+        env: { TURNLEAF_IOS_SIMULATOR_ARCHS: ' arm64 x86_64 ' },
+        arch: 'arm64',
+      }),
+    ).toBe('arm64 x86_64');
+    expect(() => resolveSimulatorArchs({ env: {}, arch: 'ia32' })).toThrow(
+      'TURNLEAF_IOS_SIMULATOR_ARCHS',
+    );
+
     expect(
       buildXcodeSimulatorArgs({
         projectPath: '/repo/ios/App/App.xcodeproj',
         derivedDataPath: '/repo/ios/App/DerivedData',
         spmCachePath: '/Users/runner/.cache/turnleaf-spm',
+        env: {},
+        arch: 'arm64',
         clean: true,
       }),
     ).toEqual([
@@ -168,10 +731,67 @@ describe('iOS simulator build helpers', () => {
       '/repo/ios/App/DerivedData',
       '-clonedSourcePackagesDirPath',
       '/Users/runner/.cache/turnleaf-spm',
+      '-onlyUsePackageVersionsFromResolvedFile',
+      '-disableAutomaticPackageResolution',
+      'ARCHS=arm64',
+      'ONLY_ACTIVE_ARCH=YES',
       'CODE_SIGNING_ALLOWED=NO',
       'clean',
       'build',
     ]);
+
+    expect(
+      buildXcodeSimulatorArgs({
+        projectPath: '/repo/ios/App/App.xcodeproj',
+        derivedDataPath: '/repo/ios/App/DerivedData',
+        spmCachePath: '/Users/runner/.cache/turnleaf-spm',
+        env: {},
+        arch: 'x64',
+      }),
+    ).toContain('ARCHS=x86_64');
+
+    expect(
+      buildXcodeSimulatorArgs({
+        projectPath: '/repo/ios/App/App.xcodeproj',
+        derivedDataPath: '/repo/ios/App/DerivedData',
+        spmCachePath: '/Users/runner/.cache/turnleaf-spm',
+        env: { TURNLEAF_IOS_SIMULATOR_ARCHS: 'arm64 x86_64' },
+        arch: 'arm64',
+      }),
+    ).toContain('ARCHS=arm64 x86_64');
+  });
+
+  it('removes stale App.app bundles before invoking xcodebuild', async () => {
+    const callOrder = [];
+    const rmSyncImpl = vi.fn((targetPath, options) => {
+      callOrder.push(['rm', targetPath, options]);
+    });
+    const runXcodeBuildImpl = vi.fn(async (args) => {
+      callOrder.push(['xcodebuild', args]);
+    });
+    const verifyBuiltSimulatorAppImpl = vi.fn(({ appBundlePath }) => {
+      callOrder.push(['verify', appBundlePath]);
+    });
+
+    await runIosSimulatorMain({
+      platform: 'darwin',
+      arch: 'arm64',
+      env: {
+        TURNLEAF_SKIP_IOS_SYNC: 'true',
+        TURNLEAF_SPM_CACHE_DIR: '/Users/runner/.cache/turnleaf-spm',
+      },
+      rmSyncImpl,
+      runXcodeBuildImpl,
+      verifyBuiltSimulatorAppImpl,
+    });
+
+    expect(callOrder.map(([step]) => step)).toEqual(['rm', 'xcodebuild', 'verify']);
+    expect(callOrder[0][1]).toMatch(
+      /DerivedData\/Build\/Products\/Debug-iphonesimulator\/App\.app$/,
+    );
+    expect(callOrder[0][2]).toEqual({ recursive: true, force: true });
+    expect(callOrder[1][1]).toContain('ARCHS=arm64');
+    expect(callOrder[1][1]).toContain('ONLY_ACTIVE_ARCH=YES');
   });
 
   it('extracts compiler errors and emits GitHub Actions annotations when xcodebuild fails', async () => {
