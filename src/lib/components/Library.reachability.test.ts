@@ -788,6 +788,7 @@ describe('Library and Reader transport and server reachability coordination', ()
     await saveLocalProgress(downloadedBook, 'epubcfi(/6/4!/4/4)', '//body/p[4]', 0.4, 1);
 
     let probeMode: 'fail' | 'hang' = 'fail';
+    let rejectUploadsForSetup = true;
     let saveProgressCalls = 0;
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -802,12 +803,11 @@ describe('Library and Reader transport and server reachability coordination', ()
         return new Response(new Blob(['cover']), { status: 200 });
       }
       if (url.pathname === '/api/Reader/progress') {
-        // Reject initial mount upload so pendingSync remains queued for open()
-        if (saveProgressCalls === 0) {
-          saveProgressCalls += 1;
+        saveProgressCalls += 1;
+        // Reject initial mount syncAndRefresh uploads so pendingSync remains queued for open()
+        if (rejectUploadsForSetup) {
           return jsonResponse({}, 503);
         }
-        saveProgressCalls += 1;
         return new Response(null, { status: 204 });
       }
       if (url.pathname === '/api/Reader/get-progress') {
@@ -827,14 +827,16 @@ describe('Library and Reader transport and server reachability coordination', ()
 
     const { target } = await mountLibrary();
     await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
-    await waitForCondition(() => saveProgressCalls === 1);
+    await waitForCondition(() => saveProgressCalls === 2);
     await new Promise((resolve) => setTimeout(resolve, 25));
+    rejectUploadsForSetup = false;
+    saveProgressCalls = 0;
 
     // Subcase 1: getProgress fails -> opens local book, withholds pendingAutoSync upload
     target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
     await waitForCondition(() => Boolean(target.querySelector('.reader-shell')));
     await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(saveProgressCalls).toBe(1);
+    expect(saveProgressCalls).toBe(0);
 
     // Return to library
     target.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')!.click();
@@ -857,7 +859,7 @@ describe('Library and Reader transport and server reachability coordination', ()
     openOfflineBtn.click();
     await waitForCondition(() => Boolean(target.querySelector('.reader-shell')));
     await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(saveProgressCalls).toBe(1);
+    expect(saveProgressCalls).toBe(0);
 
     // Return to library for Subcase 3: 1,500ms timeout
     target.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')!.click();
@@ -871,7 +873,7 @@ describe('Library and Reader transport and server reachability coordination', ()
     vi.useRealTimers();
 
     await waitForCondition(() => Boolean(target.querySelector('.reader-shell')));
-    expect(saveProgressCalls).toBe(1);
+    expect(saveProgressCalls).toBe(0);
   });
 
   it('flushes queued progress when switching from failed Wi-Fi to online cellular without an intermediate offline event or extra catalog refresh', async () => {

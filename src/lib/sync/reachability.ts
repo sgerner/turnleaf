@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import { Network } from '@capacitor/network';
 
 export type TransportKind = 'wifi' | 'cellular' | 'unknown' | 'none';
@@ -32,6 +33,7 @@ export type ReachabilityListener = (snapshot: ReachabilitySnapshot) => void;
 export interface ReachabilityCoordinatorOptions {
   getStatus?: () => Promise<NetworkStatusLike | null>;
   isOnline?: () => boolean;
+  verifyDisconnectStatus?: () => boolean;
 }
 
 export function isNavigatorOnline(): boolean {
@@ -82,6 +84,9 @@ export function createReachabilityCoordinator(
 ): ReachabilityCoordinator {
   const getStatus = options.getStatus ?? (() => Network.getStatus().catch(() => null));
   const isOnline = options.isOnline ?? isNavigatorOnline;
+  const verifyDisconnectStatus =
+    options.verifyDisconnectStatus ??
+    (options.getStatus ? () => true : () => Capacitor.isNativePlatform());
   const listeners = new Set<ReachabilityListener>();
 
   let state: ReachabilitySnapshot = {
@@ -228,10 +233,13 @@ export function createReachabilityCoordinator(
       const revision = sessionRevision;
       const onlineAtEvent = isOnline();
       const eventLooksActive = isTransportAvailable(eventStatus, onlineAtEvent);
-      // Start live OS status verification immediately for disconnect callbacks so trailing
+      // Start live OS status verification immediately for native disconnect callbacks so trailing
       // Android ConnectivityCallback.onLost events verify active cellular/Wi-Fi transports
       // before marking disconnected or aborting catalog refreshes.
-      const verifiedDisconnectStatus = eventLooksActive ? null : getStatus().catch(() => null);
+      const shouldVerifyDisconnect = !eventLooksActive && verifyDisconnectStatus();
+      const verifiedDisconnectStatus = shouldVerifyDisconnect
+        ? getStatus().catch(() => null)
+        : null;
 
       const runTransition = async (): Promise<NetworkTransitionResult> => {
         if (revision !== sessionRevision) {
@@ -246,6 +254,16 @@ export function createReachabilityCoordinator(
         const wasOffline = !state.transportAvailable;
 
         if (!eventLooksActive) {
+          if (!shouldVerifyDisconnect) {
+            const changed = applyStatus(eventStatus, onlineAtEvent);
+            if (changed) notify();
+            return {
+              transportAvailable: false,
+              shouldAbortRefresh: true,
+              shouldSyncProgress: false,
+              shouldRefreshCatalog: false,
+            };
+          }
           const liveStatus = await verifiedDisconnectStatus;
           const liveOnline = isOnline();
           if (revision !== sessionRevision) {
