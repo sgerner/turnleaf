@@ -728,15 +728,17 @@ describe('ReaderSession', () => {
     }
     vi.stubGlobal('ResizeObserver', TestResizeObserver);
 
+    const viewport = document.createElement('div');
     const session = new ReaderSession('book.epub');
-    await session.open(
-      document.createElement('div'),
-      null,
-      null,
-      null,
-      defaultAppearance,
-      vi.fn(),
-      vi.fn(),
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+    expect(mockBook.renderTo).toHaveBeenCalledWith(
+      viewport,
+      expect.objectContaining({
+        gap: 0,
+        flow: 'paginated',
+        spread: 'none',
+        allowScriptedContent: false,
+      }),
     );
     resizeCallbacks[0]?.(
       [{ contentRect: { width: 480, height: 640 } } as ResizeObserverEntry],
@@ -837,6 +839,44 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
+  it('computes fractional-DPR scrolled page progress from .epub-container without mutating epub.js manager', async () => {
+    const viewport = document.createElement('div');
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    viewport.append(container);
+    Object.defineProperty(container, 'clientWidth', { value: 364, configurable: true });
+    Object.defineProperty(container, 'scrollLeft', {
+      value: 363.80950927734375,
+      writable: true,
+      configurable: true,
+    });
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
+
+    const relocated = getRenditionListener('relocated');
+    relocated({
+      start: {
+        cfi: 'epubcfi(/6/2!/4/2/6:0)',
+        href: 'first.xhtml',
+        index: 0,
+        percentage: 0,
+        displayed: { page: 1, total: 2 },
+      },
+    } as Location);
+
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/2!/4/2/6:0)',
+        pageIndex: 1,
+        pageCount: 2,
+        percentage: 0.25,
+      }),
+      'restore',
+    );
+    session.destroy();
+  });
   it('reports link jumps with a one-tap return location and does not retain stale origins', async () => {
     mockBook.spine.sections = [{ href: 'chapter.xhtml', index: 0 }];
     const onLocation = vi.fn();
@@ -1083,6 +1123,34 @@ describe('ReaderSession', () => {
     expect(onTap.mock.calls).toEqual(
       Array.from({ length: 4 }, () => [['previous'], ['center'], ['next']]).flat(),
     );
+    session.destroy();
+  });
+
+  it('measures tap zones against the outer .reader-shell when .reader-viewport is inset', async () => {
+    const shell = document.createElement('main');
+    shell.className = 'reader-shell';
+    const viewport = document.createElement('div');
+    viewport.className = 'reader-viewport';
+    shell.append(viewport);
+    vi.spyOn(shell, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(56, 8, 278, 772));
+
+    const frame = document.createElement('iframe');
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(56, 8, 1112, 772));
+    const contents = {
+      window: { frameElement: frame, innerWidth: 1112, getSelection: () => null },
+    } as unknown as Contents;
+    const onTap = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), onTap);
+    const click = getRenditionListener('click');
+
+    // Against outer .reader-shell (390px): 56+35=91 (0.233 -> 'previous'), 56+60=116 (0.297 -> 'center', vs 60/278=0.216 on inset viewport), 56+215=271 (0.695 -> 'next')
+    for (const clientX of [35, 60, 215]) {
+      click(new MouseEvent('click', { clientX }), contents);
+    }
+
+    expect(onTap.mock.calls).toEqual([['previous'], ['center'], ['next']]);
     session.destroy();
   });
 
@@ -1429,7 +1497,10 @@ describe('ReaderSession', () => {
       'turnleaf',
       expect.objectContaining({
         html: expect.objectContaining({ 'touch-action': 'pan-y' }),
-        body: expect.objectContaining({ 'touch-action': 'pan-y' }),
+        body: expect.objectContaining({
+          padding: '0.5rem 0 0px 0 !important',
+          'touch-action': 'pan-y',
+        }),
         a: {
           color: '#1d4ed8 !important',
           'text-decoration': 'underline !important',
@@ -1494,7 +1565,6 @@ describe('ReaderSession', () => {
       { fontFamily: 'sans' },
       { fontSize: 22 },
       { lineHeight: 1.8 },
-      { margin: 32 },
       { bottomMargin: 16 },
       { paragraphSpacing: 1.0 },
       { alignment: 'justify' },
@@ -1514,7 +1584,7 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
-  it('skips theme registration and CFI reflow for non-theme appearance toggles', async () => {
+  it('skips theme registration and CFI reflow for non-theme and outer-viewport appearance toggles', async () => {
     const session = new ReaderSession('book.epub');
     await session.open(
       document.createElement('div'),
@@ -1539,6 +1609,7 @@ describe('ReaderSession', () => {
     let current = { ...defaultAppearance };
     for (const patch of [
       {},
+      { margin: 32 },
       { progressBar: false },
       { keepAwake: true },
       { volumeButtons: true },
