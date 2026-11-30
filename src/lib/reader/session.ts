@@ -837,17 +837,18 @@ export class ReaderSession {
       if (startCfi !== location.start.cfi) onSelection?.(null);
       this.current = location;
       this.initialDisplayTarget = null;
-      if (isUserNavigation || this.userNavigationOrigin === 'link') {
-        this.userNavigationPending = false;
-        this.userNavigationStartCfi = null;
-        this.userNavigationOrigin = 'navigation';
-        this.pendingLinkReturnTarget = null;
+      if (
+        isUserNavigation ||
+        this.userNavigationOrigin === 'link' ||
+        (this.userNavigationPending && this.activeLocationOperations === 0)
+      ) {
+        this.clearPendingUserNavigation();
       }
       const container = this.bindEpubContainer();
       if (container) this.lockedScrollLeft = container.scrollLeft;
       this.syncVisibleColumnLinks();
       this.reportLocation(location, origin, returnTarget);
-      if (this.reflowPending) {
+      if (this.reflowPending && !this.userNavigationPending) {
         this.reflowPending = false;
         this.preserveCfi(location.start.cfi, this.locationGeneration);
       }
@@ -1286,7 +1287,7 @@ export class ReaderSession {
     this.keyboardNavigation = null;
     this.onLocation = null;
     this.current = null;
-    this.userNavigationStartCfi = null;
+    this.clearPendingUserNavigation();
     this.appearance = null;
     this.themeCss = '';
     this.appliedThemeKey = null;
@@ -2010,12 +2011,18 @@ export class ReaderSession {
           await this.restoreStepOriginAfterResize(cfiBefore, generation);
           continue;
         }
+        if (cfiAfter === cfiBefore) {
+          this.clearPendingUserNavigation();
+          if (this.reflowPending) {
+            this.reflowPending = false;
+            if (cfiAfter) this.preserveCfi(cfiAfter, generation);
+          }
+        }
         return;
       }
     } catch (error) {
       if (this.isCurrentLocationOperation(generation)) {
-        this.userNavigationPending = false;
-        this.userNavigationStartCfi = null;
+        this.clearPendingUserNavigation();
         this.reflowPending = false;
       }
       throw error;
@@ -2055,14 +2062,20 @@ export class ReaderSession {
       await this.runDisplayOperation(display);
     } catch (error) {
       if (this.isCurrentLocationOperation(generation)) {
-        this.userNavigationPending = false;
-        this.userNavigationStartCfi = null;
+        this.clearPendingUserNavigation();
         this.reflowPending = false;
       }
       throw error;
     } finally {
       this.activeLocationOperations = Math.max(0, this.activeLocationOperations - 1);
     }
+  }
+
+  private clearPendingUserNavigation(): void {
+    this.userNavigationPending = false;
+    this.userNavigationStartCfi = null;
+    this.userNavigationOrigin = 'navigation';
+    this.pendingLinkReturnTarget = null;
   }
 
   private beginLocationOperation(userNavigation: boolean): number {

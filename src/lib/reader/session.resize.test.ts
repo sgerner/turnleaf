@@ -402,4 +402,80 @@ describe('ReaderSession in-flight display abort during viewport resize', () => {
 
     session.destroy();
   });
+
+  it('clears pending navigation when a boundary page step settles without movement so subsequent resizes preserve the active CFI', async () => {
+    const firstCfi = 'epubcfi(/6/2!/4/2/1:0)';
+    const lastCfi = 'epubcfi(/6/4!/4/8/1:0)';
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+
+    await session.open(
+      createViewport(412, 915),
+      firstCfi,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+    const relocated = getRelocatedListener();
+    mockRendition.location = { start: { cfi: firstCfi } };
+    relocated(makeLocation(firstCfi, 'first.xhtml', 0));
+    onLocation.mockClear();
+    mockRendition.display.mockClear();
+
+    // 1. Start-of-book boundary step on a queued rendition: prev() emits relocated at the same
+    // start CFI after requestAnimationFrame without moving pages, then a viewport resize follows.
+    const queuedRendition = mockRendition as typeof mockRendition & {
+      q?: object;
+      manager?: { rendered?: boolean };
+    };
+    queuedRendition.q = {};
+    queuedRendition.manager = { rendered: true };
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb: FrameRequestCallback) => {
+      queueMicrotask(() => cb(16));
+      return 1;
+    });
+    mockRendition.prev.mockImplementationOnce(async () => {
+      window.requestAnimationFrame(() => {
+        relocated(makeLocation(firstCfi, 'first.xhtml', 0));
+      });
+    });
+
+    await session.previous();
+
+    expect(mockRendition.prev).toHaveBeenCalledTimes(1);
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: firstCfi, href: 'first.xhtml' }),
+      'restore',
+    );
+
+    triggerResize(504, 720);
+
+    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(504, 720);
+    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(firstCfi);
+
+    // 2. End-of-book boundary step without emitting relocated: next() resolves at lastCfi without
+    // movement, then both a viewport resize and an appearance reflow still preserve lastCfi.
+    delete queuedRendition.q;
+    mockRendition.location = { start: { cfi: lastCfi } };
+    relocated(makeLocation(lastCfi, 'second.xhtml', 1));
+    onLocation.mockClear();
+    mockRendition.resize.mockClear();
+    mockRendition.display.mockClear();
+
+    await session.next();
+    expect(mockRendition.next).toHaveBeenCalledTimes(1);
+    expect(onLocation).not.toHaveBeenCalled();
+
+    triggerResize(360, 640);
+    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(360, 640);
+    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(lastCfi);
+
+    mockRendition.display.mockClear();
+    session.applyAppearance({ ...defaultAppearance, fontSize: 22 });
+    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(lastCfi);
+
+    session.destroy();
+  });
 });
