@@ -48,6 +48,10 @@ vi.mock('@capacitor/network', () => ({
 }));
 
 vi.mock('../database/database', () => ({
+  getBookById: vi.fn(async (id: string) => {
+    const found = mocks.books.find((book) => book.id === id);
+    return found ? { ...found } : null;
+  }),
   getBooks: vi.fn(async () => mocks.books.map((book) => ({ ...book }))),
   getReadingState: vi.fn(async () => null),
   getPreferences: vi.fn(async () => new Map(mocks.preferences)),
