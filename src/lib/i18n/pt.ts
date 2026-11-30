@@ -24,7 +24,7 @@ export const pt: PartialMessages = {
   'app.resetLocalData': 'Redefinir dados locais',
   'app.resetting': 'Redefinindo…',
   'app.resetLocalDataConfirm':
-    'Redefinir os dados locais? Isso apaga o progresso de leitura, as configurações e a configuração do servidor salvos. Os arquivos EPUB baixados permanecem neste dispositivo, mas podem precisar ser baixados novamente.',
+    'Redefinir os dados locais? Isso apaga o progresso de leitura, as configurações e a configuração do servidor salvos. Os arquivos EPUB baixados válidos permanecem neste dispositivo e são reconectados após a sincronização da biblioteca.',
   'app.error.credentialReadFailed':
     'O Turnleaf não conseguiu ler a chave Kavita salva. Tente novamente ou insira a chave outra vez.',
   'app.error.databaseOpenFailed':
@@ -156,6 +156,9 @@ export const pt: PartialMessages = {
   'library.viewList': 'Lista',
   'library.booksSectionAriaLabel': 'Livros',
   'library.removedFromServer': 'Removido do servidor',
+  'library.updateAvailable': 'Atualização disponível',
+  'library.unavailableSavedOffline': 'Indisponível no Kavita · Salvo offline',
+  'library.unavailableNotesSaved': 'Indisponível no Kavita · Notas salvas',
   'library.readingProgressFor': 'Progresso de leitura de {title}',
   'library.percentComplete': '{percent}% concluído',
   'library.moreActions': 'Mais ações',
@@ -242,6 +245,8 @@ export const pt: PartialMessages = {
   'library.msg.saveRemotePositionFailed':
     'O Turnleaf não conseguiu salvar a posição de leitura do Kavita. Abra o livro novamente.',
   'library.msg.bookUnavailableFromKavita': 'Este livro não está disponível no Kavita no momento.',
+  'library.msg.removedNotesRetained':
+    '{title} não está mais disponível no Kavita, então seu EPUB não pode ser baixado. Os marcadores e notas locais permanecem salvos neste dispositivo.',
   'library.msg.couldNotDownloadBook': 'O Turnleaf não conseguiu baixar este livro.',
   'library.msg.kavitaUnavailableSavedHere':
     'O Kavita está indisponível. Sua posição de leitura foi salva aqui.',
@@ -261,6 +266,8 @@ export const pt: PartialMessages = {
     '{succeeded} download removido; {failed} não puderam ser removidos ({names}). Tente novamente.',
   'library.msg.removedPartialOther':
     '{succeeded} downloads removidos; {failed} não puderam ser removidos ({names}). Tente novamente.',
+  'library.msg.removeAllCleanupFailed':
+    'Não foi possível limpar todos os arquivos locais de livros: {detail}. Tente novamente.',
   'library.msg.coverCacheCleared': 'Cache de capas limpo.',
   'library.msg.apiKeyUpdated': 'Chave de API atualizada.',
   'library.msg.serverRemoved':
@@ -271,8 +278,13 @@ export const pt: PartialMessages = {
   'bookActions.closeAriaLabel': 'Fechar ações do livro',
   'bookActions.removedWarning':
     'Removido do servidor. Remover este download apaga sua cópia local e não será possível baixá-lo novamente do Kavita.',
+  'bookActions.removedNotesWarning':
+    'Removido do servidor. Marcadores, notas e histórico de leitura locais permanecem salvos neste dispositivo e não será possível baixá-lo novamente do Kavita.',
+  'bookActions.outdatedWarning':
+    'O Kavita tem um EPUB atualizado para este livro. Sua cópia offline atual continua legível até você atualizar.',
   'bookActions.openBook': 'Abrir livro',
   'bookActions.downloadAndOpen': 'Baixar e abrir',
+  'bookActions.updateDownload': 'Atualizar download',
   'bookActions.downloadForOffline': 'Baixar para leitura offline',
   'bookActions.syncFurthestRead': 'Sincronizar leitura mais avançada',
   'bookActions.markAsRead': 'Marcar como lido',
@@ -499,6 +511,7 @@ export const pt: PartialMessages = {
   // Book accessibility labels
   'bookLabels.byAuthor': 'por {author}',
   'bookLabels.removedFromServer': 'removido do servidor',
+  'bookLabels.updateAvailable': 'atualização disponível',
   'bookLabels.downloadProgressFor': 'Progresso de download de {title}',
   'bookLabels.downloadInProgress': 'Download em andamento',
   'bookLabels.percentDownloaded': '{percent}% baixado',
