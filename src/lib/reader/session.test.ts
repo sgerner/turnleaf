@@ -1669,4 +1669,253 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
 
     session.destroy();
   });
+
+  it('preserves user navigation origin when next() runs before initial open deferred relocated fires', async () => {
+    const chapter1Cfi = 'epubcfi(/6/2!/4/2/1:0)';
+    const chapter2Cfi = 'epubcfi(/6/4!/4/2/1:0)';
+    const pendingLocationFrames: Array<() => void> = [];
+
+    const harness = createSimulatedEpubHarness([
+      {
+        href: 'chapter-1.xhtml',
+        index: 0,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><h1>Chapter 1</h1></body></html>',
+        pagesAt16: 1,
+        pagesAt18: 1,
+        pagesAt34: 1,
+        cfiTargets: {},
+      },
+      {
+        href: 'chapter-2.xhtml',
+        index: 1,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><h1>Chapter 2</h1></body></html>',
+        pagesAt16: 1,
+        pagesAt18: 1,
+        pagesAt34: 1,
+        cfiTargets: {},
+      },
+    ]);
+
+    const makeLocation = (index: number, href: string, cfi: string): Location =>
+      ({
+        start: {
+          cfi,
+          href,
+          index,
+          percentage: index / 2,
+          displayed: { page: 1, total: 1 },
+        },
+        end: {
+          cfi,
+          href,
+          index,
+          percentage: index / 2,
+          displayed: { page: 1, total: 1 },
+        },
+        atStart: index === 0,
+        atEnd: index === 1,
+      }) as Location;
+
+    const renditionWithLive = harness.rendition as typeof harness.rendition & {
+      currentLocation: () => Location | undefined;
+      next: () => Promise<void>;
+    };
+    renditionWithLive.currentLocation = () => {
+      const active = harness.activeViews.find((view) => view.displayed && Boolean(view.contents));
+      if (!active) return undefined;
+      return active.section.index === 0
+        ? makeLocation(0, 'chapter-1.xhtml', chapter1Cfi)
+        : makeLocation(1, 'chapter-2.xhtml', chapter2Cfi);
+    };
+
+    const emitRelocated = (loc: Location) => {
+      harness.rendition.location = loc;
+      const handlers = (
+        harness.rendition.on.mock.calls.filter(([event]) => event === 'relocated') as Array<
+          [string, (location: Location) => void]
+        >
+      ).map(([, fn]) => fn);
+      for (const fn of handlers) fn(loc);
+    };
+
+    // Simulate epub.js Rendition.display() deferring reportLocation() to requestAnimationFrame
+    harness.rendition.display = vi.fn(async () => {
+      harness.manager.clear();
+      const view = harness.manager.createView({
+        href: 'chapter-1.xhtml',
+        index: 0,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><h1>Chapter 1</h1></body></html>',
+        pagesAt16: 1,
+        pagesAt18: 1,
+        pagesAt34: 1,
+        cfiTargets: {},
+      });
+      harness.activeViews.push(view);
+      await view.display();
+      pendingLocationFrames.push(() => {
+        emitRelocated(makeLocation(0, 'chapter-1.xhtml', chapter1Cfi));
+      });
+    });
+
+    renditionWithLive.next = vi.fn(async () => {
+      // Stale Chapter 1 rAF fires right after next() starts before Chapter 2 mounts
+      pendingLocationFrames.splice(0).forEach((run) => run());
+      harness.manager.clear();
+      const view = harness.manager.createView({
+        href: 'chapter-2.xhtml',
+        index: 1,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><h1>Chapter 2</h1></body></html>',
+        pagesAt16: 1,
+        pagesAt18: 1,
+        pagesAt34: 1,
+        cfiTargets: {},
+      });
+      harness.activeViews.push(view);
+      await view.display();
+      queueMicrotask(() => {
+        emitRelocated(makeLocation(1, 'chapter-2.xhtml', chapter2Cfi));
+      });
+    });
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    const openPromise = session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+
+    await vi.waitFor(() => expect(harness.activeViews[0]?.displayed).toBe(true));
+    // Ensure prepareContents resolved for Chapter 1 before user clicks Next page
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    await session.next();
+    await openPromise;
+
+    expect(onLocation).toHaveBeenCalledTimes(2);
+    expect(onLocation).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ cfi: chapter1Cfi, href: 'chapter-1.xhtml' }),
+      'restore',
+    );
+    expect(onLocation).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ cfi: chapter2Cfi, href: 'chapter-2.xhtml' }),
+      'navigation',
+    );
+
+    session.destroy();
+  });
+
+  it('preserves Chapter 2 when a viewport resize fires right after next() before deferred relocated runs', async () => {
+    const chapter1Cfi = 'epubcfi(/6/2!/4/2/1:0)';
+    const chapter2Cfi = 'epubcfi(/6/4!/4/2/1:0)';
+
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
+    const sections = [
+      {
+        href: 'chapter-1.xhtml',
+        index: 0,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><h1>Chapter 1</h1></body></html>',
+        pagesAt16: 1,
+        pagesAt18: 1,
+        pagesAt34: 1,
+        cfiTargets: { [chapter1Cfi]: { unthemedPage: 1, pageAt18: 1, pageAt34: 1 } },
+      },
+      {
+        href: 'chapter-2.xhtml',
+        index: 1,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><h1>Chapter 2</h1></body></html>',
+        pagesAt16: 1,
+        pagesAt18: 1,
+        pagesAt34: 1,
+        cfiTargets: { [chapter2Cfi]: { unthemedPage: 1, pageAt18: 1, pageAt34: 1 } },
+      },
+    ];
+    const harness = createSimulatedEpubHarness(sections);
+
+    const makeLocation = (index: number, href: string, cfi: string): Location =>
+      ({
+        start: {
+          cfi,
+          href,
+          index,
+          percentage: index / 2,
+          displayed: { page: 1, total: 1 },
+        },
+        end: {
+          cfi,
+          href,
+          index,
+          percentage: index / 2,
+          displayed: { page: 1, total: 1 },
+        },
+        atStart: index === 0,
+        atEnd: index === 1,
+      }) as Location;
+
+    const renditionWithLive = harness.rendition as typeof harness.rendition & {
+      currentLocation: () => Location | undefined;
+      next: () => Promise<void>;
+    };
+    renditionWithLive.currentLocation = () => {
+      const active = harness.activeViews.find((view) => view.displayed && Boolean(view.contents));
+      if (!active) return undefined;
+      return active.section.index === 0
+        ? makeLocation(0, 'chapter-1.xhtml', chapter1Cfi)
+        : makeLocation(1, 'chapter-2.xhtml', chapter2Cfi);
+    };
+    renditionWithLive.next = vi.fn(async () => {
+      // Mount Chapter 2 without updating rendition.location yet (simulating pending rAF)
+      harness.manager.clear();
+      const view = harness.manager.createView(sections[1]!);
+      harness.activeViews.push(view);
+      await view.display();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 0, 411, 840),
+    );
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, chapter1Cfi, null, null, defaultAppearance, onLocation, vi.fn());
+    onLocation.mockClear();
+
+    const turnPromise = session.next();
+    await vi.waitFor(() => expect(harness.activeViews[0]?.section.index).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    // Resize fires while rendition.location would still have been chapter1Cfi without live sync
+    resizeCallbacks[0]?.(
+      [{ contentRect: { width: 411, height: 890 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
+
+    await turnPromise;
+    await vi.waitFor(() => expect(onLocation).toHaveBeenCalled());
+
+    expect(harness.rendition.location?.start.cfi).toBe(chapter2Cfi);
+    expect(onLocation).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cfi: chapter2Cfi, href: 'chapter-2.xhtml' }),
+      'navigation',
+    );
+
+    session.destroy();
+  });
 });

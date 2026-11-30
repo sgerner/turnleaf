@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: stabilize reader relocation across viewport resize and retry reconnect sync
 - Fix EPUB stylesheets, spacing, margins, and column reflow
 - refactor: prune dead code in Android SDK preflight
 - ci: restrict iOS simulator slices and scope Swift caches

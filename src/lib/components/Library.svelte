@@ -262,6 +262,9 @@
   let resolvingOpenProgress = $state(false);
   let openProgressProbe = $state.raw<AbortController | null>(null);
   let kavitaUnreachable = false;
+  let pendingReconnect: { baselineRevision: number; baselineMessage: string } | null = null;
+  let reconnectOnlineTimer: number | null = null;
+  let reconnectSyncRetryTimer: number | null = null;
   let acceptingRemoteProgress = $state(false);
   let settingsVisible = $state(false);
   let pendingTheme = $derived<SkeletonTheme>(isSkeletonTheme(theme) ? theme : DEFAULT_THEME);
@@ -774,6 +777,7 @@
     scrollTarget = container ?? window;
     scrollTarget.addEventListener('scroll', scheduleVirtualWindow, { passive: true });
     window.addEventListener('resize', handleWindowResize);
+    window.addEventListener('online', handleWindowOnline);
     scheduleVirtualWindow();
 
     const [preferences, savedBooks] = await Promise.all([
@@ -815,8 +819,19 @@
           const wasOffline = offline;
           offline = !connected;
           if (!connected) {
+            clearPendingReconnect();
             refreshController?.abort();
             openProgressProbe?.abort();
+          }
+          if (connected && !browserOnline()) {
+            if (wasOffline && !pendingReconnect) {
+              pendingReconnect = {
+                baselineRevision: activeSyncStartRevision ?? messageRevision,
+                baselineMessage: activeSyncStartRevision !== null ? '' : message,
+              };
+            }
+            scheduleReconnectOnlineCheck();
+            return;
           }
           coverReloadRequest += 1;
           kavitaUnreachable = false;
@@ -825,10 +840,14 @@
             : displayableBooks.length
               ? t('library.msg.offlineShowingSaved')
               : t('library.msg.offlineConnectToLoad');
-          if (connected && wasOffline) {
-            const baselineRevision = activeSyncStartRevision ?? messageRevision;
-            const baselineMessage = activeSyncStartRevision !== null ? '' : message;
-            void syncProgress(false);
+          if (connected && (wasOffline || pendingReconnect)) {
+            const baselineRevision =
+              pendingReconnect?.baselineRevision ?? activeSyncStartRevision ?? messageRevision;
+            const baselineMessage =
+              pendingReconnect?.baselineMessage ??
+              (activeSyncStartRevision !== null ? '' : message);
+            clearPendingReconnect();
+            void syncProgress(false, 3);
             void startRefresh(false, baselineRevision, baselineMessage);
           }
         }),
@@ -874,11 +893,86 @@
     return handle.remove;
   }
 
+  function clearPendingReconnect(): void {
+    pendingReconnect = null;
+    if (reconnectOnlineTimer !== null) {
+      window.clearTimeout(reconnectOnlineTimer);
+      reconnectOnlineTimer = null;
+    }
+    if (reconnectSyncRetryTimer !== null) {
+      window.clearTimeout(reconnectSyncRetryTimer);
+      reconnectSyncRetryTimer = null;
+    }
+  }
+
+  function scheduleReconnectSyncRetry(retriesRemaining: number): void {
+    if (retriesRemaining <= 0 || destroyed || offline) return;
+    if (reconnectSyncRetryTimer !== null) {
+      window.clearTimeout(reconnectSyncRetryTimer);
+    }
+    reconnectSyncRetryTimer = window.setTimeout(() => {
+      reconnectSyncRetryTimer = null;
+      if (!destroyed && !offline) {
+        void syncProgress(false, retriesRemaining);
+      }
+    }, 500);
+  }
+
+  function flushReconnectSync(baselineRevision: number, baselineMessage: string): void {
+    clearPendingReconnect();
+    if (destroyed || offline) return;
+    coverReloadRequest += 1;
+    kavitaUnreachable = false;
+    offlineMessage = '';
+    void syncProgress(false, 3);
+    void startRefresh(false, baselineRevision, baselineMessage);
+  }
+
+  function browserOnline(): boolean {
+    return navigator.onLine !== false;
+  }
+
+  function scheduleReconnectOnlineCheck(): void {
+    if (!pendingReconnect || reconnectOnlineTimer !== null) return;
+    let attempts = 0;
+    const pollOnline = () => {
+      reconnectOnlineTimer = null;
+      if (destroyed || offline || !pendingReconnect) return;
+      if (browserOnline()) {
+        const { baselineRevision, baselineMessage } = pendingReconnect;
+        flushReconnectSync(baselineRevision, baselineMessage);
+        return;
+      }
+      attempts += 1;
+      if (attempts < 50) {
+        reconnectOnlineTimer = window.setTimeout(pollOnline, 100);
+      }
+    };
+    reconnectOnlineTimer = window.setTimeout(pollOnline, 100);
+  }
+
+  function handleWindowOnline(): void {
+    if (destroyed || offline || !browserOnline()) return;
+    if (pendingReconnect) {
+      const { baselineRevision, baselineMessage } = pendingReconnect;
+      flushReconnectSync(baselineRevision, baselineMessage);
+      return;
+    }
+    if (syncStatus.pendingCount > 0 || kavitaUnreachable) {
+      coverReloadRequest += 1;
+      kavitaUnreachable = false;
+      offlineMessage = '';
+      void syncProgress(false, 3);
+      void startRefresh(false);
+    }
+  }
+
   async function networkAvailable(): Promise<boolean> {
     if (offline || destroyed) return false;
     if (!Capacitor.isNativePlatform()) return true;
+    if (!browserOnline()) return false;
     const status = await Network.getStatus().catch(() => null);
-    return !offline && !destroyed && status?.connected === true;
+    return !offline && !destroyed && status?.connected === true && browserOnline();
   }
 
   async function refreshSyncStatus(): Promise<void> {
@@ -890,12 +984,12 @@
     }
   }
 
-  function syncProgress(showFeedback = true): Promise<void> {
+  function syncProgress(showFeedback = true, networkRetries = 0): Promise<void> {
     if (syncWork) return syncWork;
     if (destroyed || conflict || resolvingOpenProgress || acceptingRemoteProgress) {
       return Promise.resolve();
     }
-    syncWork = runProgressSync(showFeedback).finally(() => {
+    syncWork = runProgressSync(showFeedback, networkRetries).finally(() => {
       syncWork = null;
     });
     return syncWork;
@@ -906,7 +1000,7 @@
     message = next;
   }
 
-  async function runProgressSync(showFeedback: boolean): Promise<void> {
+  async function runProgressSync(showFeedback: boolean, networkRetries: number): Promise<void> {
     syncing = true;
     activeSyncStartRevision = messageRevision;
     try {
@@ -915,20 +1009,30 @@
         : !offline && !destroyed;
       if (!available) {
         if (showFeedback) setMessage(t('library.msg.syncOffline'));
+        if (networkRetries > 0 && !destroyed && !offline) {
+          scheduleReconnectSyncRetry(networkRetries - 1);
+        }
         return;
       }
       await flushProgress(client, server.id);
       if (showFeedback) setMessage(t('library.msg.progressSynced'));
     } catch (error) {
-      if (
+      const isAuthFailure =
         error instanceof AggregateError &&
         error.errors.some(
           (cause) => cause instanceof KavitaError && cause.kind === 'authentication',
-        )
-      ) {
+        );
+      const isNetworkFailure =
+        !isAuthFailure &&
+        error instanceof AggregateError &&
+        error.errors.some((cause) => cause instanceof KavitaError && cause.kind === 'network');
+      if (isAuthFailure) {
         setMessage(t('library.msg.syncAuthRejected'));
       } else if (showFeedback) {
         setMessage(t('library.msg.syncWaiting'));
+      }
+      if (isNetworkFailure && networkRetries > 0 && !destroyed && !offline) {
+        scheduleReconnectSyncRetry(networkRetries - 1);
       }
     } finally {
       await refreshSyncStatus();
@@ -944,6 +1048,8 @@
     if (virtualizationFrame !== null) window.cancelAnimationFrame(virtualizationFrame);
     scrollTarget?.removeEventListener('scroll', scheduleVirtualWindow);
     window.removeEventListener('resize', handleWindowResize);
+    window.removeEventListener('online', handleWindowOnline);
+    clearPendingReconnect();
     openProgressProbe?.abort();
     refreshController?.abort();
     cancelCoverLoading();
