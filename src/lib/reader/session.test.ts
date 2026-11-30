@@ -919,9 +919,10 @@ describe('ReaderSession publisher formatting cascade', () => {
       chapterDoc.write(`<!doctype html><html><head><style>
         .custom-heading { font-size: 1.5rem; }
         .publisher-tight p { margin-bottom: 0.1em; }
+        a { text-decoration: none; }
       </style></head><body>
         <h1 id="heading" class="custom-heading">Chapter <span id="sr-label" class="sr-only">One: </span>Title</h1>
-        <div class="publisher-tight"><p id="prose">Readable paragraph with https://example.invalid/very/long/unbroken/path/segment</p></div>
+        <div class="publisher-tight"><p id="prose">Readable paragraph with <a id="inline-link" href="#heading">https://example.invalid/very/long/unbroken/path/segment</a></p></div>
         <pre id="code-block"><code>const veryLongIdentifier = "unbroken_token_sequence";</code></pre>
         <table id="data-table"><tr><td>Cell A</td><td>Cell B</td></tr></table>
       </body></html>`);
@@ -1011,9 +1012,14 @@ describe('ReaderSession publisher formatting cascade', () => {
       expect(chapterDoc.body.style.paddingLeft).toBe('40px');
       expect(chapterDoc.body.style.paddingRight).toBe('40px');
 
+      expect(frame.contentWindow!.getComputedStyle(chapterDoc.documentElement).colorScheme).toBe(
+        'light',
+      );
       expect(styleOf('heading').fontSize).toBe('80px');
       expect(styleOf('prose').marginBottom).toBe('100px');
       expect(styleOf('prose').overflowWrap).toBe('anywhere');
+      expect(styleOf('inline-link').overflowWrap).toBe('anywhere');
+      expect(styleOf('inline-link').textDecorationLine).toContain('underline');
       expect(styleOf('sr-label').position).toBe('absolute');
       expect(styleOf('sr-label').width).toBe('1px');
       expect(styleOf('sr-label').overflow).toBe('hidden');

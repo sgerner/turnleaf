@@ -1,5 +1,6 @@
 import ePub, { type Contents, type Location, type Rendition } from 'epubjs';
-import type { Appearance } from './appearance';
+import type { Appearance, ReadingMode } from './appearance';
+import { resolveReaderPalette, type ResolvedReaderPalette } from './color-contrast';
 import {
   normalizeReaderSearchQuery,
   searchSectionDocument,
@@ -124,22 +125,6 @@ function createAbortedViewDisplayError(): Error {
 function isAbortedViewDisplayError(error: unknown): boolean {
   return error instanceof Error && error.name === ABORTED_VIEW_DISPLAY;
 }
-
-const MODE_COLORS = {
-  light: {
-    background: '--color-surface-50',
-    text: '--color-surface-950',
-    link: '--color-primary-700',
-    selection: '--color-primary-200',
-  },
-  dark: {
-    background: '--color-surface-950',
-    text: '--color-surface-50',
-    link: '--color-primary-300',
-    selection: '--color-primary-800',
-  },
-} as const;
-
 type EpubReferenceKind = 'link' | 'resource' | 'stylesheet';
 
 const RESOURCE_ATTRIBUTES = new Set([
@@ -838,6 +823,7 @@ export class ReaderSession {
   private reflowPending = false;
   private appearance: Appearance | null = null;
   private themeCss = '';
+  private highlightStyleKey: string | null = null;
   private readonly viewportPatchedContents = new WeakSet<Contents>();
   private resizeObserver: ResizeObserver | null = null;
   private viewportSize: { width: number; height: number } | null = null;
@@ -1158,28 +1144,31 @@ export class ReaderSession {
     const rendition = this.rendition;
     if (!rendition) return;
 
+    const palette = this.resolvePalette(this.appearance?.mode ?? 'light');
+    const highlightStyles = { ...palette.highlight };
+    const styleKey = JSON.stringify(highlightStyles);
+    const styleChanged = this.highlightStyleKey !== null && this.highlightStyleKey !== styleKey;
+
     const next = new Set(annotations.map((annotation) => annotation.cfi));
     for (const cfi of this.highlightCfis) {
-      if (!next.has(cfi)) rendition.annotations.remove(cfi, 'highlight');
+      if (!next.has(cfi) || styleChanged) rendition.annotations.remove(cfi, 'highlight');
     }
 
     const applied = new Set<string>();
     for (const cfi of next) {
-      if (this.highlightCfis.has(cfi)) {
+      if (!styleChanged && this.highlightCfis.has(cfi)) {
         applied.add(cfi);
         continue;
       }
       try {
-        rendition.annotations.highlight(cfi, {}, undefined, 'turnleaf-highlight', {
-          fill: '#facc15',
-          'fill-opacity': '0.38',
-        });
+        rendition.annotations.highlight(cfi, {}, undefined, 'turnleaf-highlight', highlightStyles);
         applied.add(cfi);
       } catch {
         // A saved CFI can stop matching after an EPUB is replaced or changed.
       }
     }
     this.highlightCfis = applied;
+    this.highlightStyleKey = applied.size > 0 ? styleKey : null;
   }
 
   getVisiblePassages(): ReaderSelection[] {
@@ -1341,12 +1330,25 @@ export class ReaderSession {
         previous.hyphenation !== value.hyphenation);
     const themeChanged = !previous || previous.mode !== value.mode || layoutChanged;
     if (!themeChanged) return;
-
-    const colors = MODE_COLORS[value.mode];
-    const background = this.resolveToken(colors.background);
-    const text = this.resolveToken(colors.text);
-    const link = this.resolveToken(colors.link);
-    const selection = this.resolveToken(colors.selection);
+    const loadedContents =
+      typeof (rendition as Partial<Rendition>).getContents === 'function'
+        ? (rendition.getContents() as unknown as Contents | Contents[])
+        : [];
+    const contentsList = [
+      ...new Set([
+        ...(Array.isArray(loadedContents) ? loadedContents : [loadedContents]).filter(
+          (item): item is Contents => Boolean(item),
+        ),
+        ...this.trackedContents,
+      ]),
+    ];
+    for (const content of contentsList) {
+      content.document?.getElementById(TURNLEAF_THEME_STYLE_ID)?.remove();
+      if (content.document) {
+        syncAuthorStyles(content.document, value.publisherStyles);
+      }
+    }
+    const palette = this.resolvePalette(value.mode);
     const family =
       value.fontFamily === 'book'
         ? 'Iowan Old Style, Georgia, serif'
@@ -1361,37 +1363,21 @@ export class ReaderSession {
       : `margin-bottom: ${value.paragraphSpacing}em; text-align: ${value.alignment}; hyphens: ${hyphens}; -webkit-hyphens: ${hyphens};`;
 
     const css = [
-      `html { font-size: ${rootFontPercent}%; background: ${background} !important; box-sizing: border-box; }`,
-      `body { color: ${text} !important; background: ${background} !important; font-family: ${family}; font-size: 1rem; line-height: ${value.lineHeight}; letter-spacing: ${value.letterSpacing}em; word-spacing: ${value.wordSpacing}em; text-align: ${value.alignment}; hyphens: ${hyphens}; -webkit-hyphens: ${hyphens}; padding-top: 0.5rem !important; padding-right: ${value.margin}px; padding-bottom: ${bottomPadding} !important; padding-left: ${value.margin}px; box-sizing: border-box; }`,
+      `html { font-size: ${rootFontPercent}%; background: ${palette.background} !important; color-scheme: ${value.mode}; box-sizing: border-box; }`,
+      `body { color: ${palette.text} !important; background: ${palette.background} !important; font-family: ${family}; font-size: 1rem; line-height: ${value.lineHeight}; letter-spacing: ${value.letterSpacing}em; word-spacing: ${value.wordSpacing}em; text-align: ${value.alignment}; hyphens: ${hyphens}; -webkit-hyphens: ${hyphens}; padding-top: 0.5rem !important; padding-right: ${value.margin}px; padding-bottom: ${bottomPadding} !important; padding-left: ${value.margin}px; box-sizing: border-box; }`,
       `p { ${paragraphRules} }`,
       `body, p, li, blockquote, a, code, th, td { overflow-wrap: anywhere; }`,
       `pre, pre code { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100% !important; box-sizing: border-box; }`,
       `table { width: 100%; max-width: 100% !important; table-layout: fixed; box-sizing: border-box; }`,
       `img, svg, video, canvas, blockquote { max-width: 100% !important; }`,
       `img { height: auto !important; }`,
-      `a { color: ${link} !important; }`,
-      `::selection { background: ${selection} !important; }`,
+      `a { color: ${palette.link} !important; text-decoration: underline !important; text-decoration-line: underline !important; text-underline-offset: 0.15em; }`,
+      `a:link, a:visited, a:hover, a:active { color: ${palette.link} !important; text-decoration: underline !important; text-decoration-line: underline !important; }`,
+      `a:focus-visible { outline: 3px solid ${palette.focusOuter} !important; outline-offset: 2px !important; box-shadow: 0 0 0 2px ${palette.focusInner} !important; border-radius: 2px; }`,
+      `::selection { background: ${palette.selection} !important; }`,
       `.sr-only { position: absolute !important; width: 1px !important; height: 1px !important; padding: 0 !important; margin: -1px !important; overflow: hidden !important; clip: rect(0, 0, 0, 0) !important; clip-path: inset(50%) !important; white-space: nowrap !important; border: 0 !important; }`,
     ].join('\n');
     this.themeCss = css;
-
-    const loadedContents =
-      typeof (rendition as Partial<Rendition>).getContents === 'function'
-        ? (rendition.getContents() as unknown as Contents | Contents[])
-        : [];
-    const contentsList = [
-      ...new Set([
-        ...(Array.isArray(loadedContents) ? loadedContents : [loadedContents]).filter(
-          (item): item is Contents => Boolean(item),
-        ),
-        ...this.trackedContents,
-      ]),
-    ];
-    for (const content of contentsList) {
-      if (content.document) {
-        syncAuthorStyles(content.document, value.publisherStyles);
-      }
-    }
 
     const themes = rendition.themes as Rendition['themes'] & {
       registerCss?: (name: string, serializedCss: string) => void;
@@ -1402,12 +1388,13 @@ export class ReaderSession {
       themes.register('turnleaf', {
         html: {
           'font-size': `${rootFontPercent}%`,
-          background: `${background} !important`,
+          background: `${palette.background} !important`,
+          'color-scheme': value.mode,
           'box-sizing': 'border-box',
         },
         body: {
-          color: `${text} !important`,
-          background: `${background} !important`,
+          color: `${palette.text} !important`,
+          background: `${palette.background} !important`,
           'font-family': family,
           'font-size': '1rem',
           'line-height': `${value.lineHeight}`,
@@ -1450,8 +1437,24 @@ export class ReaderSession {
         img: {
           height: 'auto !important',
         },
-        a: { color: `${link} !important` },
-        '::selection': { background: `${selection} !important` },
+        a: {
+          color: `${palette.link} !important`,
+          'text-decoration': 'underline !important',
+          'text-decoration-line': 'underline !important',
+          'text-underline-offset': '0.15em',
+        },
+        'a:link, a:visited, a:hover, a:active': {
+          color: `${palette.link} !important`,
+          'text-decoration': 'underline !important',
+          'text-decoration-line': 'underline !important',
+        },
+        'a:focus-visible': {
+          outline: `3px solid ${palette.focusOuter} !important`,
+          'outline-offset': '2px !important',
+          'box-shadow': `0 0 0 2px ${palette.focusInner} !important`,
+          'border-radius': '2px',
+        },
+        '::selection': { background: `${palette.selection} !important` },
       });
     }
     rendition.themes.select('turnleaf');
@@ -1484,6 +1487,9 @@ export class ReaderSession {
       this.applyThemeToContents(content, value);
     }
 
+    if (previous !== null && previous.mode !== value.mode && this.highlightCfis.size > 0) {
+      this.updateHighlights([...this.highlightCfis].map((cfi) => ({ cfi })));
+    }
     if (!layoutChanged) return;
     this.syncVisibleColumnLinks();
     const cfi = this.current?.start.cfi ?? rendition.location?.start.cfi ?? null;
@@ -1542,6 +1548,7 @@ export class ReaderSession {
     this.userNavigationStartCfi = null;
     this.appearance = null;
     this.themeCss = '';
+    this.highlightStyleKey = null;
     this.highlightCfis.clear();
     this.reflowPending = false;
     this.spine = null;
@@ -1606,9 +1613,12 @@ export class ReaderSession {
       const withCss = contents as Contents & {
         addStylesheetCss?: (serializedCss: string, key: string) => boolean;
       };
+      const themes = this.rendition?.themes as
+        | (Rendition['themes'] & { registerCss?: (name: string, serializedCss: string) => void })
+        | undefined;
       if (doc.head && typeof withCss.addStylesheetCss === 'function') {
         withCss.addStylesheetCss(this.themeCss, 'turnleaf');
-      } else {
+      } else if (typeof themes?.registerCss === 'function') {
         const head = doc.head ?? doc.querySelector('head');
         if (head) {
           let styleEl = doc.getElementById(TURNLEAF_THEME_STYLE_ID);
@@ -2343,7 +2353,8 @@ export class ReaderSession {
     return Math.max(0, page - 1);
   }
 
-  private resolveToken(token: string): string {
-    return getComputedStyle(document.documentElement).getPropertyValue(token).trim() || token;
+  private resolvePalette(mode: ReadingMode): ResolvedReaderPalette {
+    const computed = getComputedStyle(document.documentElement);
+    return resolveReaderPalette(mode, (token) => computed.getPropertyValue(token));
   }
 }
