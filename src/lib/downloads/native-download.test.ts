@@ -30,6 +30,8 @@ vi.mock('@capacitor/filesystem', () => ({
     mkdir: vi.fn(),
     getUri: vi.fn(),
     readFile: vi.fn(),
+    readdir: vi.fn(),
+    rmdir: vi.fn(),
     rename: vi.fn(),
     deleteFile: vi.fn(),
   },
@@ -39,12 +41,15 @@ import { FileTransfer } from '@capacitor/file-transfer';
 import { Filesystem } from '@capacitor/filesystem';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
 import {
+  bookDownloadPath,
   cacheCover,
   cleanupInterruptedEpubDownloads,
+  clearDownloadedBooks,
   deleteDownloadedEpub,
   downloadEpub,
   EPUB_CONNECT_TIMEOUT_MS,
   EPUB_READ_TIMEOUT_MS,
+  listDownloadedEpubs,
   startEpubDownload,
   verifyDownloadedEpub,
 } from './native-download';
@@ -65,6 +70,8 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ remove: vi.fn(async () => {}) });
   vi.mocked(Filesystem.mkdir).mockReset().mockResolvedValue(undefined);
+  vi.mocked(Filesystem.readdir).mockReset().mockResolvedValue({ files: [] });
+  vi.mocked(Filesystem.rmdir).mockReset().mockResolvedValue(undefined);
   vi.mocked(Filesystem.rename)
     .mockReset()
     .mockImplementation(async () => {
@@ -491,8 +498,7 @@ describe('native EPUB download boundary', () => {
         return {} as never;
       });
 
-    const fsRecord = Filesystem as unknown as Record<string, unknown>;
-    fsRecord.readdir = vi.fn(async () => ({
+    vi.mocked(Filesystem.readdir).mockImplementation(async () => ({
       files: [
         { name: 'orphan.epub.partial', type: 'file', size: 0, mtime: 0, uri: 'file://orphan' },
         { name: 'stale.run0.epub.partial', type: 'file', size: 0, mtime: 0, uri: 'file://stale' },
@@ -500,35 +506,28 @@ describe('native EPUB download boundary', () => {
       ],
     }));
 
-    try {
-      const session1 = startEpubDownload('https://books.example.com/download', 'secret', 'book-1');
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      session1.abort();
-      await expect(session1.result).rejects.toMatchObject({ name: 'AbortError' });
+    const session1 = startEpubDownload('https://books.example.com/download', 'secret', 'book-1');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    session1.abort();
+    await expect(session1.result).rejects.toMatchObject({ name: 'AbortError' });
 
-      const session2 = startEpubDownload('https://books.example.com/download', 'secret', 'book-1');
-      expect(session2.temporaryPath).not.toBe(session1.temporaryPath);
-      await expect(session2.result).resolves.toMatchObject({ relativePath: 'books/book-1.epub' });
+    const session2 = startEpubDownload('https://books.example.com/download', 'secret', 'book-1');
+    expect(session2.temporaryPath).not.toBe(session1.temporaryPath);
+    await expect(session2.result).resolves.toMatchObject({ relativePath: 'books/book-1.epub' });
 
-      // Late settlement of session1 cleans up session1's isolated partial file without touching session2's final EPUB
-      resolveRun1();
-      await new Promise((resolve) => setTimeout(resolve, 0));
+    // Late settlement of session1 cleans up session1's isolated partial file without touching session2's final EPUB
+    resolveRun1();
+    await new Promise((resolve) => setTimeout(resolve, 0));
 
-      expect(native.deleted).toContain(session1.temporaryPath);
-      expect(native.deleted).toContain('books/orphan.epub.partial');
-      expect(native.deleted).toContain('books/stale.run0.epub.partial');
-      expect(native.deleted).not.toContain('books/saved.epub');
-      expect(native.deleted).not.toContain('books/book-1.epub');
+    expect(native.deleted).toContain(session1.temporaryPath);
+    expect(native.deleted).toContain('books/orphan.epub.partial');
+    expect(native.deleted).toContain('books/stale.run0.epub.partial');
+    expect(native.deleted).not.toContain('books/saved.epub');
+    expect(native.deleted).not.toContain('books/book-1.epub');
 
-      native.deleted = [];
-      await cleanupInterruptedEpubDownloads();
-      expect(native.deleted).toEqual([
-        'books/orphan.epub.partial',
-        'books/stale.run0.epub.partial',
-      ]);
-    } finally {
-      delete fsRecord.readdir;
-    }
+    native.deleted = [];
+    await cleanupInterruptedEpubDownloads();
+    expect(native.deleted).toEqual(['books/orphan.epub.partial', 'books/stale.run0.epub.partial']);
   });
 
   it.each([
@@ -545,8 +544,7 @@ describe('native EPUB download boundary', () => {
       const toDataPath = (uri: string): string =>
         uri.startsWith('file://') ? uri.slice('file://'.length) : uri;
 
-      const fsRecord = Filesystem as unknown as Record<string, unknown>;
-      fsRecord.readdir = vi.fn(async ({ path: dir }: { path: string }) => {
+      vi.mocked(Filesystem.readdir).mockImplementation(async ({ path: dir }) => {
         const prefix = `${dir}/`;
         const files = Array.from(filesByPath.entries())
           .filter(([key]) => key.startsWith(prefix) && !key.slice(prefix.length).includes('/'))
@@ -632,46 +630,42 @@ describe('native EPUB download boundary', () => {
           return {} as never;
         });
 
-      try {
-        const pendingResult =
-          mode === 'session'
-            ? startEpubDownload('https://books.example.com/download', 'secret', bookId).result
-            : downloadEpub('https://books.example.com/download', 'secret', bookId);
+      const pendingResult =
+        mode === 'session'
+          ? startEpubDownload('https://books.example.com/download', 'secret', bookId).result
+          : downloadEpub('https://books.example.com/download', 'secret', bookId);
 
-        // Advance past Attempt 0 watchdog (12,000 + 15,000 = 27,000 ms) and 750 ms retry delay.
-        await vi.advanceTimersByTimeAsync(27_000);
-        expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
+      // Advance past Attempt 0 watchdog (12,000 + 15,000 = 27,000 ms) and 750 ms retry delay.
+      await vi.advanceTimersByTimeAsync(27_000);
+      expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
 
-        await vi.advanceTimersByTimeAsync(750);
-        expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(750);
+      expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(2);
 
-        const downloaded = await pendingResult;
-        expect(downloaded).toMatchObject({
-          relativePath: finalPath,
-          size: validEpub.byteLength,
-        });
-        expect(filesByPath.get(finalPath)).toEqual(validEpub);
-        expect(filesByPath.has(attempt1Path)).toBe(false);
+      const downloaded = await pendingResult;
+      expect(downloaded).toMatchObject({
+        relativePath: finalPath,
+        size: validEpub.byteLength,
+      });
+      expect(filesByPath.get(finalPath)).toEqual(validEpub);
+      expect(filesByPath.has(attempt1Path)).toBe(false);
 
-        // Attempt 0 writes another late chunk after the retry already succeeded, then settles.
-        writeLateFromAttempt0('<html>late timed-out write after retry completed</html>');
-        expect(filesByPath.has(attempt0Path)).toBe(true);
-        settleAttempt0();
-        await vi.advanceTimersByTimeAsync(0);
+      // Attempt 0 writes another late chunk after the retry already succeeded, then settles.
+      writeLateFromAttempt0('<html>late timed-out write after retry completed</html>');
+      expect(filesByPath.has(attempt0Path)).toBe(true);
+      settleAttempt0();
+      await vi.advanceTimersByTimeAsync(0);
 
-        expect(filesByPath.has(finalPath)).toBe(true);
-        expect(filesByPath.get(finalPath)).toEqual(validEpub);
-        expect(native.deleted).toContain(attempt0Path);
-        expect(native.deleted).not.toContain(finalPath);
-        expect(Array.from(filesByPath.keys())).toEqual([finalPath]);
+      expect(filesByPath.has(finalPath)).toBe(true);
+      expect(filesByPath.get(finalPath)).toEqual(validEpub);
+      expect(native.deleted).toContain(attempt0Path);
+      expect(native.deleted).not.toContain(finalPath);
+      expect(Array.from(filesByPath.keys())).toEqual([finalPath]);
 
-        await expect(verifyDownloadedEpub(finalPath)).resolves.toMatchObject({
-          relativePath: finalPath,
-          size: validEpub.byteLength,
-        });
-      } finally {
-        delete fsRecord.readdir;
-      }
+      await expect(verifyDownloadedEpub(finalPath)).resolves.toMatchObject({
+        relativePath: finalPath,
+        size: validEpub.byteLength,
+      });
     },
   );
 });
@@ -1055,5 +1049,79 @@ describe('native cover cache', () => {
       to: 'covers/server-1/7.img',
       directory: 'DATA',
     });
+  });
+});
+
+describe('local EPUB directory listing and bulk cleanup', () => {
+  it('derives sanitized book download paths matching downloadEpub naming', () => {
+    expect(bookDownloadPath('server-1:2:42')).toBe('books/server-1-2-42.epub');
+    expect(bookDownloadPath('../escape')).toBeNull();
+    expect(bookDownloadPath('nested/book')).toBeNull();
+  });
+
+  it('lists completed .epub files in Directory.Data/books while skipping partial and non-epub entries', async () => {
+    vi.mocked(Filesystem.readdir).mockResolvedValueOnce({
+      files: [
+        {
+          name: 'server-1-2-42.epub',
+          type: 'file',
+          size: 524_288,
+          mtime: 0,
+          uri: 'file://books/server-1-2-42.epub',
+        },
+        {
+          name: 'server-1-2-43.epub.partial',
+          type: 'file',
+          size: 12_000,
+          mtime: 0,
+          uri: 'file://books/server-1-2-43.epub.partial',
+        },
+        {
+          name: 'notes.txt',
+          type: 'file',
+          size: 128,
+          mtime: 0,
+          uri: 'file://books/notes.txt',
+        },
+        {
+          name: 'nested.epub',
+          type: 'directory',
+          size: 0,
+          mtime: 0,
+          uri: 'file://books/nested.epub',
+        },
+      ],
+    });
+
+    await expect(listDownloadedEpubs()).resolves.toEqual([
+      { relativePath: 'books/server-1-2-42.epub', size: 524_288 },
+    ]);
+    expect(Filesystem.readdir).toHaveBeenCalledExactlyOnceWith({
+      path: 'books',
+      directory: 'DATA',
+    });
+  });
+
+  it('returns an empty list when Directory.Data/books is missing and rethrows storage errors', async () => {
+    vi.mocked(Filesystem.readdir).mockRejectedValueOnce({ code: 'OS-PLUG-FILE-0008' });
+    await expect(listDownloadedEpubs()).resolves.toEqual([]);
+
+    vi.mocked(Filesystem.readdir).mockRejectedValueOnce(new Error('I/O failure'));
+    await expect(listDownloadedEpubs()).rejects.toThrow('I/O failure');
+  });
+
+  it('removes Directory.Data/books recursively, ignores OS-PLUG-FILE-0008, and rethrows storage errors', async () => {
+    await expect(clearDownloadedBooks()).resolves.toBeUndefined();
+    expect(Filesystem.rmdir).toHaveBeenCalledExactlyOnceWith({
+      path: 'books',
+      directory: 'DATA',
+      recursive: true,
+    });
+
+    vi.mocked(Filesystem.rmdir).mockRejectedValueOnce({ code: 'OS-PLUG-FILE-0008' });
+    await expect(clearDownloadedBooks()).resolves.toBeUndefined();
+
+    vi.mocked(Filesystem.rmdir).mockRejectedValueOnce(new Error('Permission denied'));
+    await expect(clearDownloadedBooks()).rejects.toThrow('Permission denied');
   });
 });
