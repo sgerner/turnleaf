@@ -113,6 +113,7 @@ vi.mock('../downloads/native-download', () => ({
       this.connectionFailed = connectionFailed;
     }
   },
+  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
   cacheCover: (
     url: string,
     apiKey: string,
@@ -123,9 +124,11 @@ vi.mock('../downloads/native-download', () => ({
     serverOrigin?: string,
   ) => cacheCoverMock(url, apiKey, seriesId, signal, serverId, allowNetwork, serverOrigin),
   clearCoverCache: () => clearCoverCacheMock(),
+  clearDownloadedBooks: vi.fn(async () => {}),
   cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
   deleteDownloadedEpub: vi.fn(async () => {}),
   downloadEpub: vi.fn(async () => ({ relativePath: 'books/book-1.epub', size: 1024 })),
+  listDownloadedEpubs: vi.fn(async () => null),
   verifyDownloadedEpub: vi.fn(async (path: string) => ({
     relativePath: path,
     webViewUrl: `blob:${path}`,
