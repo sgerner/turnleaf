@@ -2,7 +2,7 @@
   import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
   import { App } from '@capacitor/app';
   import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
-  import { tick, onDestroy, onMount } from 'svelte';
+  import { tick, onDestroy, onMount, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import { fade, fly } from 'svelte/transition';
   import { Animation, StatusBar } from '@capacitor/status-bar';
@@ -40,8 +40,10 @@
   import {
     MAX_BOOKMARKS,
     findBookmark,
+    mergeReaderPreferenceValue,
     parseBookmarks,
     parseLocationHistory,
+    READER_PREFERENCE_PREFIXES,
     recordLocation,
     removeBookmark,
     renameBookmark,
@@ -186,12 +188,14 @@
   let hideTimer: number | null = null;
   let footerVisible = $state(false);
   let bottomSwipeStart: { id: number; x: number; y: number } | null = null;
+  let appearanceFrame: number | null = null;
   let saveTimer: number | null = null;
   let resumeHandle: PluginListenerHandle | null = null;
   let removeBackHandler: (() => void) | null = null;
   let syncingLatest = $state(false);
   let destroyed = false;
   let localNavigationDuringSession = false;
+  let activeBookId = untrack(() => bookId);
   const nativeFeatures = Capacitor.isNativePlatform()
     ? createReaderNativeFeatures({
         hideStatusBar: () => StatusBar.hide({ animation: Animation.None }),
@@ -210,18 +214,24 @@
     document.title = `${title} · Turnleaf`;
     if (registerBackHandler) removeBackHandler = registerBackHandler(handleBackButton);
     window.addEventListener('keydown', handleKeyboardNavigation);
+    const requestedBookId = bookId;
+    const requestedKeys = readerPreferenceKeys(requestedBookId);
     const preferences = await getPreferences([
       'appearance',
-      preferenceKeys.bookmarks,
-      preferenceKeys.history,
-      preferenceKeys.annotations,
+      requestedKeys.bookmarks,
+      requestedKeys.history,
+      requestedKeys.annotations,
     ]);
     if (destroyed) return;
     const saved = preferences.get('appearance');
     appearance = saved ? parseAppearance(saved) : { ...defaultAppearance, mode: defaultMode };
-    bookmarks = parseBookmarks(preferences.get(preferenceKeys.bookmarks) ?? null);
-    locationHistory = parseLocationHistory(preferences.get(preferenceKeys.history) ?? null);
-    annotations = parseAnnotations(preferences.get(preferenceKeys.annotations) ?? null);
+    bookmarks = parseBookmarks(preferences.get(requestedKeys.bookmarks) ?? null);
+    locationHistory = parseLocationHistory(preferences.get(requestedKeys.history) ?? null);
+    annotations = parseAnnotations(preferences.get(requestedKeys.annotations) ?? null);
+    if (bookId !== requestedBookId) {
+      await syncReaderPreferencesForBook(bookId);
+      if (destroyed) return;
+    }
     await enableNativeReaderChrome();
     try {
       await openReaderSession();
@@ -250,7 +260,13 @@
       appearance,
       (next, origin, returnTarget) => {
         if (destroyed) return;
-        if (location?.cfi !== next.cfi && !hasSelectionDraft()) selectedText = null;
+        if (
+          location?.cfi !== next.cfi &&
+          !hasSelectionDraft() &&
+          !(origin === 'restore' && annotationsVisible)
+        ) {
+          selectedText = null;
+        }
         location = next;
         if (annotationsVisible) refreshVisiblePassages();
         updateDocumentTitle();
@@ -315,7 +331,10 @@
       const handle = await App.addListener('appStateChange', ({ isActive }) => {
         if (destroyed) return;
         if (isActive) void syncLatestLocation(false);
-        else flushPendingPreferences();
+        else {
+          flushPendingAppearance();
+          flushPendingPreferences();
+        }
       });
       if (destroyed) {
         await handle.remove();
@@ -326,6 +345,15 @@
       // Resume syncing is optional; the reader itself should keep working.
     }
   }
+
+  $effect(() => {
+    const nextBookId = bookId;
+    if (nextBookId === activeBookId) return;
+    const previousBookId = activeBookId;
+    activeBookId = nextBookId;
+    rekeyPendingReaderPreferences(previousBookId, nextBookId);
+    void syncReaderPreferencesForBook(nextBookId);
+  });
 
   $effect(() => {
     if (!nativeFeatures || !androidReader) return;
@@ -376,6 +404,7 @@
   }
 
   onDestroy(() => {
+    flushPendingAppearance();
     destroyed = true;
     onMountChange?.(false);
     removeBackHandler?.();
@@ -507,6 +536,7 @@
   }
 
   function closeSettings(): void {
+    flushPendingAppearance();
     settingsVisible = false;
     const opener = settingsOpener;
     settingsOpener = null;
@@ -515,6 +545,7 @@
   }
 
   function openToc(): void {
+    flushPendingAppearance();
     pauseChromeHide();
     tocOpener = activeElement();
     tocVisible = true;
@@ -544,6 +575,7 @@
   }
 
   function openBookmarks(): void {
+    flushPendingAppearance();
     pauseChromeHide();
     bookmarksOpener = activeElement();
     bookmarksVisible = true;
@@ -583,6 +615,7 @@
   }
 
   function openAnnotations(focusAnnotationId?: string): void {
+    flushPendingAppearance();
     controlsVisible = true;
     pauseChromeHide();
     annotationsOpener = activeElement();
@@ -632,6 +665,7 @@
   }
 
   function openSearch(): void {
+    flushPendingAppearance();
     pauseChromeHide();
     searchOpener = activeElement();
     searchVisible = true;
@@ -659,6 +693,7 @@
   }
 
   function closeOpenSubpanels(): void {
+    flushPendingAppearance();
     settingsVisible = false;
     tocVisible = false;
     focusedTocIndex = -1;
@@ -878,15 +913,43 @@
     }, 5_000);
   }
 
-  function updateAppearance(patch: Partial<Appearance>): void {
+  function flushPendingAppearance(): void {
+    if (appearanceFrame === null) return;
+    window.cancelAnimationFrame(appearanceFrame);
+    appearanceFrame = null;
+    if (!destroyed) session?.applyAppearance(appearance);
+  }
+
+  function updateAppearance(patch: Partial<Appearance>, deferSessionUpdate = false): void {
     appearance = { ...appearance, ...patch };
-    session?.applyAppearance(appearance);
+    if (deferSessionUpdate) {
+      if (appearanceFrame === null) {
+        appearanceFrame = window.requestAnimationFrame(() => {
+          appearanceFrame = null;
+          if (!destroyed) session?.applyAppearance(appearance);
+        });
+      }
+    } else {
+      if (appearanceFrame !== null) {
+        window.cancelAnimationFrame(appearanceFrame);
+        appearanceFrame = null;
+      }
+      session?.applyAppearance(appearance);
+    }
     if (patch.keepAwake !== undefined) {
       void nativeFeatures?.setKeepAwake(patch.keepAwake);
     }
     if (saveTimer !== null) window.clearTimeout(saveTimer);
     saveTimer = window.setTimeout(flushPendingPreferences, 500);
     showControls();
+  }
+
+  function commitSliderAppearance(patch: Partial<Appearance>): void {
+    const changed = (Object.keys(patch) as Array<keyof Appearance>).some(
+      (key) => appearance[key] !== patch[key],
+    );
+    if (changed) updateAppearance(patch);
+    else flushPendingAppearance();
   }
 
   function readerLocation(
@@ -902,6 +965,82 @@
   const pendingPreferences = new SvelteMap<string, string>();
   let preferenceWrite = Promise.resolve();
 
+  function rekeyPendingReaderPreferences(fromBookId: string, toBookId: string): void {
+    if (fromBookId === toBookId) return;
+    let moved = false;
+    for (const prefix of READER_PREFERENCE_PREFIXES) {
+      const fromKey = `${prefix}${fromBookId}`;
+      const toKey = `${prefix}${toBookId}`;
+      const pendingFrom = pendingPreferences.get(fromKey);
+      if (pendingFrom === undefined) continue;
+      const merged =
+        mergeReaderPreferenceValue(prefix, pendingFrom, pendingPreferences.get(toKey)) ??
+        pendingFrom;
+      pendingPreferences.delete(fromKey);
+      pendingPreferences.set(toKey, merged);
+      moved = true;
+    }
+    if (moved) flushPreferences();
+  }
+
+  async function syncReaderPreferencesForBook(targetBookId: string): Promise<void> {
+    try {
+      const targetKeys = readerPreferenceKeys(targetBookId);
+      const stored = await getPreferences([
+        targetKeys.bookmarks,
+        targetKeys.history,
+        targetKeys.annotations,
+      ]);
+      if (destroyed || bookId !== targetBookId) return;
+      const currentBookmarksJson = bookmarks.length ? serializeLocations(bookmarks) : undefined;
+      const currentHistoryJson = locationHistory.length
+        ? serializeLocations(locationHistory)
+        : undefined;
+      const currentAnnotationsJson = annotations.length
+        ? serializeAnnotations(annotations)
+        : undefined;
+
+      const storedBookmarks = stored.get(targetKeys.bookmarks);
+      const storedHistory = stored.get(targetKeys.history);
+      const storedAnnotations = stored.get(targetKeys.annotations);
+
+      const mergedBookmarks = mergeReaderPreferenceValue(
+        'readerBookmarks:',
+        storedBookmarks,
+        currentBookmarksJson,
+      );
+      const mergedHistory = mergeReaderPreferenceValue(
+        'readerHistory:',
+        storedHistory,
+        currentHistoryJson,
+      );
+      const mergedAnnotations = mergeReaderPreferenceValue(
+        'readerAnnotations:',
+        storedAnnotations,
+        currentAnnotationsJson,
+      );
+
+      if (mergedBookmarks !== undefined) bookmarks = parseBookmarks(mergedBookmarks);
+      if (mergedHistory !== undefined) locationHistory = parseLocationHistory(mergedHistory);
+      if (mergedAnnotations !== undefined) {
+        annotations = parseAnnotations(mergedAnnotations);
+        session?.updateHighlights(annotations);
+      }
+
+      if (mergedBookmarks !== undefined && mergedBookmarks !== storedBookmarks) {
+        queuePreference(targetKeys.bookmarks, mergedBookmarks);
+      }
+      if (mergedHistory !== undefined && mergedHistory !== storedHistory) {
+        queuePreference(targetKeys.history, mergedHistory);
+      }
+      if (mergedAnnotations !== undefined && mergedAnnotations !== storedAnnotations) {
+        queuePreference(targetKeys.annotations, mergedAnnotations);
+      }
+    } catch {
+      // Keep in-memory reader notes and bookmarks intact if preference reload fails.
+    }
+  }
+
   function queuePreference(key: string, value: string): void {
     pendingPreferences.set(key, value);
     flushPreferences();
@@ -909,10 +1048,29 @@
 
   function flushPreferences(): void {
     preferenceWrite = preferenceWrite.then(async () => {
-      const batch = new Map(pendingPreferences);
+      const currentId = activeBookId;
+      const snapshot = new Map(pendingPreferences);
+      const mergedEntries: Record<string, string> = {};
+      for (const [key, value] of snapshot) {
+        const matchedPrefix = READER_PREFERENCE_PREFIXES.find((prefix) => key.startsWith(prefix));
+        if (matchedPrefix && key !== `${matchedPrefix}${currentId}`) {
+          const targetKey = `${matchedPrefix}${currentId}`;
+          mergedEntries[targetKey] =
+            mergeReaderPreferenceValue(matchedPrefix, value, mergedEntries[targetKey]) ?? value;
+          continue;
+        }
+        const existing = mergedEntries[key];
+        if (existing !== undefined && matchedPrefix) {
+          mergedEntries[key] = mergeReaderPreferenceValue(matchedPrefix, existing, value) ?? value;
+        } else {
+          mergedEntries[key] = value;
+        }
+      }
+      const batch = new Map(Object.entries(mergedEntries));
+      if (batch.size === 0) return;
       try {
         await setPreferences(batch);
-        for (const [key, value] of batch) {
+        for (const [key, value] of snapshot) {
           if (pendingPreferences.get(key) === value) pendingPreferences.delete(key);
         }
       } catch {
@@ -1179,6 +1337,7 @@
 
   async function openSearchResult(result: ReaderSearchResult): Promise<void> {
     if (!session) return;
+    flushPendingAppearance();
     try {
       await session.displayCfi(result.cfi);
       closeSearch();
@@ -1190,6 +1349,7 @@
 
   async function returnToLocation(saved: StoredReaderLocation): Promise<void> {
     if (!session) return;
+    flushPendingAppearance();
     const opener = activeElement();
     try {
       const restored = await session.displayCfi(saved.cfi);
@@ -1203,6 +1363,7 @@
 
   async function returnToLink(): Promise<void> {
     if (!session || !linkReturnTarget) return;
+    flushPendingAppearance();
     const opener = activeElement();
     const restoreLink = opener === returnToLinkButton;
     const target = linkReturnTarget;
@@ -1220,6 +1381,7 @@
     if (!session || Boolean(error)) return;
     const opener = activeElement();
     try {
+      flushPendingAppearance();
       if (direction === 'next') await session.next();
       else await session.previous();
     } catch (cause) {
@@ -1499,6 +1661,7 @@
 <main
   class="reader-shell"
   data-mode={appearance.mode}
+  style:--reader-margin={`${appearance.margin}px`}
   aria-describedby={hasOpenReaderPanel() ? undefined : 'reader-keyboard-help'}
 >
   <h1 class="sr-only" inert={hasOpenReaderPanel()}>{title}</h1>
@@ -1508,7 +1671,7 @@
   {#if selectedText && !hasOpenReaderPanel()}
     <div
       bind:this={selectedTextGroup}
-      class="absolute inset-x-0 bottom-[max(2rem,env(safe-area-inset-bottom))] z-30 mx-auto flex w-fit max-w-full flex-wrap justify-center gap-1 rounded-lg preset-filled-surface-50-950 preset-outlined-surface-300-700 p-2 shadow-lg"
+      class="reader-banner reader-selection-banner z-30 mx-auto flex w-fit flex-wrap justify-center gap-1 rounded-lg preset-filled-surface-50-950 preset-outlined-surface-300-700 p-2 shadow-lg"
       role="group"
       aria-label={t('reader.selectedTextAriaLabel')}
     >
@@ -1582,7 +1745,7 @@
   {#if linkReturnTarget && !hasOpenReaderPanel()}
     <button
       bind:this={returnToLinkButton}
-      class="absolute right-[max(1rem,env(safe-area-inset-right))] bottom-[calc(var(--reader-safe-bottom)+0.75rem)] z-30 btn min-h-11 preset-filled-surface-50-950 preset-outlined-surface-300-700 shadow"
+      class="reader-link-return z-30 btn min-h-11 preset-filled-surface-50-950 preset-outlined-surface-300-700 shadow"
       type="button"
       aria-label={t('reader.returnToLinkAriaLabel')}
       onclick={() => void returnToLink()}
@@ -1593,7 +1756,7 @@
 
   {#if readerSyncMessage && controlsVisible}
     <p
-      class="absolute inset-x-4 bottom-[max(3rem,env(safe-area-inset-bottom))] z-30 mx-auto w-fit rounded-md preset-filled-surface-50-950 preset-outlined-surface-300-700 px-3 py-2 text-sm shadow"
+      class="reader-banner reader-sync-banner z-30 mx-auto w-fit rounded-md preset-filled-surface-50-950 preset-outlined-surface-300-700 px-3 py-2 text-sm shadow"
       role="status"
       inert={hasOpenReaderPanel()}
     >
@@ -1877,7 +2040,10 @@
               min="14"
               max="40"
               value={appearance.fontSize}
-              oninput={(event) => updateAppearance({ fontSize: Number(event.currentTarget.value) })}
+              oninput={(event) =>
+                updateAppearance({ fontSize: Number(event.currentTarget.value) }, true)}
+              onchange={(event) =>
+                commitSliderAppearance({ fontSize: Number(event.currentTarget.value) })}
             />
           </label>
           <label class="label mt-4">
@@ -1895,7 +2061,9 @@
               step="0.1"
               value={appearance.lineHeight}
               oninput={(event) =>
-                updateAppearance({ lineHeight: Number(event.currentTarget.value) })}
+                updateAppearance({ lineHeight: Number(event.currentTarget.value) }, true)}
+              onchange={(event) =>
+                commitSliderAppearance({ lineHeight: Number(event.currentTarget.value) })}
             />
           </label>
           <label class="label mt-4">
@@ -1913,7 +2081,10 @@
               min="8"
               max="56"
               value={appearance.margin}
-              oninput={(event) => updateAppearance({ margin: Number(event.currentTarget.value) })}
+              oninput={(event) =>
+                updateAppearance({ margin: Number(event.currentTarget.value) }, true)}
+              onchange={(event) =>
+                commitSliderAppearance({ margin: Number(event.currentTarget.value) })}
             />
           </label>
           <label class="label mt-4">
@@ -1933,7 +2104,9 @@
               step="2"
               value={appearance.bottomMargin}
               oninput={(event) =>
-                updateAppearance({ bottomMargin: Number(event.currentTarget.value) })}
+                updateAppearance({ bottomMargin: Number(event.currentTarget.value) }, true)}
+              onchange={(event) =>
+                commitSliderAppearance({ bottomMargin: Number(event.currentTarget.value) })}
             />
           </label>
           <label class="label mt-4">
@@ -1953,7 +2126,9 @@
               step="0.1"
               value={appearance.paragraphSpacing}
               oninput={(event) =>
-                updateAppearance({ paragraphSpacing: Number(event.currentTarget.value) })}
+                updateAppearance({ paragraphSpacing: Number(event.currentTarget.value) }, true)}
+              onchange={(event) =>
+                commitSliderAppearance({ paragraphSpacing: Number(event.currentTarget.value) })}
             />
           </label>
           <label class="label mt-4">
@@ -1973,7 +2148,9 @@
               step="0.01"
               value={appearance.letterSpacing}
               oninput={(event) =>
-                updateAppearance({ letterSpacing: Number(event.currentTarget.value) })}
+                updateAppearance({ letterSpacing: Number(event.currentTarget.value) }, true)}
+              onchange={(event) =>
+                commitSliderAppearance({ letterSpacing: Number(event.currentTarget.value) })}
             />
           </label>
           <label class="label mt-4">
@@ -1993,7 +2170,9 @@
               step="0.01"
               value={appearance.wordSpacing}
               oninput={(event) =>
-                updateAppearance({ wordSpacing: Number(event.currentTarget.value) })}
+                updateAppearance({ wordSpacing: Number(event.currentTarget.value) }, true)}
+              onchange={(event) =>
+                commitSliderAppearance({ wordSpacing: Number(event.currentTarget.value) })}
             />
           </label>
           <label class="label mt-4">
@@ -2687,7 +2866,7 @@
 
   {#if pendingSyncLocation}
     <div
-      class="fixed inset-0 z-40 grid place-items-center bg-black/55 p-4"
+      class="reader-alert-backdrop fixed inset-0 z-40 grid place-items-center bg-black/55"
       role="presentation"
       inert={Boolean(error)}
       transition:fade={{ duration: 120 }}
@@ -2736,7 +2915,7 @@
 
   {#if error}
     <div
-      class="fixed inset-0 z-40 grid place-items-center bg-black/55 p-4"
+      class="reader-alert-backdrop fixed inset-0 z-40 grid place-items-center bg-black/55"
       role="presentation"
       transition:fade={{ duration: 120 }}
       onclick={(event) => {
@@ -2814,27 +2993,53 @@
     --reader-text: var(--color-surface-950);
     --reader-overlay-top: color-mix(in oklab, var(--reader-text) 34%, transparent);
     --reader-overlay-bottom: color-mix(in oklab, var(--reader-text) 28%, transparent);
-    --reader-safe-top: max(0.5rem, env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
-    --reader-safe-right: max(env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
-    --reader-safe-bottom: max(
-      1rem,
+    --reader-inset-top: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+    --reader-inset-right: max(env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
+    --reader-inset-bottom: max(
       env(safe-area-inset-bottom, 0px),
       var(--safe-area-inset-bottom, 0px)
     );
-    --reader-safe-left: max(env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
+    --reader-inset-left: max(env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
+    --reader-safe-top: max(0.5rem, var(--reader-inset-top));
+    --reader-safe-right: max(1rem, var(--reader-inset-right));
+    --reader-safe-bottom: max(1rem, var(--reader-inset-bottom));
+    --reader-safe-left: max(1rem, var(--reader-inset-left));
+    --reader-bottom-gutter: 3rem;
     --reader-progress-height: 0.25rem;
   }
 
   .reader-viewport {
     position: absolute;
-    inset: var(--reader-safe-top) var(--reader-safe-right) var(--reader-safe-bottom)
-      var(--reader-safe-left);
+    top: var(--reader-safe-top);
+    bottom: calc(var(--reader-safe-bottom) + var(--reader-bottom-gutter));
+    left: max(
+      var(--reader-inset-left),
+      min(
+        var(--reader-margin, 24px),
+        max(0px, calc((100% - 120px) / 2)),
+        max(0px, calc(100% - 120px - var(--reader-inset-right)))
+      )
+    );
+    right: max(
+      var(--reader-inset-right),
+      min(
+        var(--reader-margin, 24px),
+        max(0px, calc((100% - 120px) / 2)),
+        max(0px, calc(100% - 120px - var(--reader-inset-left)))
+      )
+    );
     overflow: hidden;
     width: auto;
     height: auto;
     min-width: 0;
-    max-width: 100%;
+    max-width: none;
     contain: layout paint;
+    background: var(--reader-background);
+    color-scheme: light;
+  }
+
+  .reader-shell[data-mode='dark'] .reader-viewport {
+    color-scheme: dark;
   }
 
   .reader-viewport :global(.epub-container) {
@@ -2844,6 +3049,16 @@
     height: 100% !important;
     max-width: 100% !important;
     overflow: hidden !important;
+  }
+
+  .reader-viewport :global(.epub-view > svg) {
+    z-index: 0;
+  }
+
+  .reader-viewport :global(.epub-view > iframe) {
+    position: relative;
+    z-index: 1;
+    background: transparent !important;
   }
 
   .reader-viewport :global(iframe) {
@@ -2886,7 +3101,7 @@
     top: 0;
     left: 0;
     right: 0;
-    height: max(4rem, calc(env(safe-area-inset-top) + 3rem));
+    height: max(4rem, calc(var(--reader-inset-top) + 3rem));
     border: 0;
     background: transparent;
     -webkit-tap-highlight-color: transparent;
@@ -2898,7 +3113,7 @@
     left: 0;
     right: 0;
     bottom: 0;
-    height: max(2.5rem, calc(env(safe-area-inset-bottom) + 1.5rem));
+    height: max(2.5rem, calc(var(--reader-inset-bottom) + 1.5rem));
     border: 0;
     background: transparent;
     -webkit-tap-highlight-color: transparent;
@@ -2948,12 +3163,13 @@
     display: flex;
     align-items: center;
     gap: 0.75rem;
-    padding-inline: max(1rem, env(safe-area-inset-left));
+    padding-inline-start: var(--reader-safe-left);
+    padding-inline-end: var(--reader-safe-right);
   }
 
   .reader-top {
     top: 0;
-    padding-top: env(safe-area-inset-top);
+    padding-top: var(--reader-inset-top);
   }
 
   .reader-toolbar {
@@ -3051,15 +3267,45 @@
   }
 
   .reader-bottom {
-    bottom: calc(var(--reader-progress-height) + max(1.5rem, env(safe-area-inset-bottom) + 1rem));
+    bottom: calc(var(--reader-progress-height) + max(3rem, var(--reader-inset-bottom) + 2.75rem));
     justify-content: space-between;
     padding-bottom: 0;
   }
 
+  .reader-link-return {
+    position: absolute;
+    left: var(--reader-safe-left);
+    right: var(--reader-safe-right);
+    bottom: calc(var(--reader-safe-bottom) + var(--reader-bottom-gutter));
+    margin-left: auto;
+    width: fit-content;
+    max-width: calc(100% - var(--reader-safe-left) - var(--reader-safe-right));
+  }
+
+  .reader-banner {
+    position: absolute;
+    left: var(--reader-safe-left);
+    right: var(--reader-safe-right);
+    max-width: calc(100% - var(--reader-safe-left) - var(--reader-safe-right));
+  }
+
+  .reader-alert-backdrop {
+    padding: max(1rem, var(--reader-inset-top)) var(--reader-safe-right) var(--reader-safe-bottom)
+      var(--reader-safe-left);
+  }
+
+  .reader-sync-banner {
+    bottom: calc(var(--reader-safe-bottom) + var(--reader-bottom-gutter));
+  }
+
+  .reader-selection-banner {
+    bottom: max(3.25rem, calc(var(--reader-inset-bottom) + 3rem));
+  }
+
   .reader-progress {
     position: absolute;
-    left: 0;
-    right: 0;
+    left: var(--reader-inset-left);
+    right: var(--reader-inset-right);
     bottom: 0;
     z-index: 18;
     pointer-events: none;
@@ -3081,21 +3327,28 @@
 
   .reader-progress-reveal {
     position: absolute;
-    right: max(1rem, env(safe-area-inset-right));
-    bottom: max(0.25rem, env(safe-area-inset-bottom));
+    right: var(--reader-safe-right);
+    bottom: max(0.25rem, var(--reader-inset-bottom));
     z-index: 19;
     min-width: 3rem;
-    min-height: 2.75rem;
+    min-height: max(44px, 2.75rem);
+    padding-block: 0.25rem;
+    line-height: 1;
   }
 
   .reader-settings {
     position: absolute;
-    left: clamp(0.5rem, 3vw, 1rem);
-    right: clamp(0.5rem, 3vw, 1rem);
-    bottom: max(4rem, calc(env(safe-area-inset-bottom) + 3rem));
+    left: max(clamp(0.5rem, 3vw, 1rem), var(--reader-inset-left));
+    right: max(clamp(0.5rem, 3vw, 1rem), var(--reader-inset-right));
+    bottom: max(4rem, calc(var(--reader-inset-bottom) + 3rem));
     margin-inline: auto;
     max-width: 30rem;
-    max-height: min(75dvh, calc(100dvh - max(4rem, env(safe-area-inset-bottom) + 3rem) - 1rem));
+    max-height: min(
+      75dvh,
+      calc(
+        100dvh - max(4rem, var(--reader-inset-bottom) + 3rem) - max(1rem, var(--reader-inset-top))
+      )
+    );
     overflow-x: hidden;
     overflow-y: auto;
     padding: clamp(0.75rem, 4vw, 1.25rem);
@@ -3104,8 +3357,10 @@
 
   @media (max-height: 28rem) {
     .reader-settings {
-      bottom: max(0.5rem, env(safe-area-inset-bottom));
-      max-height: calc(100dvh - max(1rem, env(safe-area-inset-bottom) + 0.5rem));
+      bottom: max(0.5rem, var(--reader-inset-bottom));
+      max-height: calc(
+        100dvh - max(0.5rem, var(--reader-inset-bottom)) - max(0.5rem, var(--reader-inset-top))
+      );
     }
   }
 

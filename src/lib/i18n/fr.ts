@@ -24,7 +24,7 @@ export const fr: PartialMessages = {
   'app.resetLocalData': 'Réinitialiser les données locales',
   'app.resetting': 'Réinitialisation…',
   'app.resetLocalDataConfirm':
-    'Réinitialiser les données locales ? Cela efface la progression de lecture, les paramètres et la configuration du serveur enregistrés. Les fichiers EPUB téléchargés restent sur cet appareil mais peuvent devoir être téléchargés à nouveau.',
+    'Réinitialiser les données locales ? Cela efface la progression de lecture, les paramètres et la configuration du serveur enregistrés. Les fichiers EPUB téléchargés valides restent sur cet appareil et sont rétablis après la synchronisation de la bibliothèque.',
   'app.error.credentialReadFailed':
     'Turnleaf n’a pas pu lire la clé Kavita enregistrée. Réessayez ou saisissez à nouveau la clé.',
   'app.error.databaseOpenFailed':
@@ -154,6 +154,9 @@ export const fr: PartialMessages = {
   'library.viewList': 'Liste',
   'library.booksSectionAriaLabel': 'Livres',
   'library.removedFromServer': 'Retiré du serveur',
+  'library.updateAvailable': 'Mise à jour disponible',
+  'library.unavailableSavedOffline': 'Indisponible sur Kavita · Enregistré hors ligne',
+  'library.unavailableNotesSaved': 'Indisponible sur Kavita · Notes enregistrées',
   'library.readingProgressFor': 'Progression de lecture de {title}',
   'library.percentComplete': '{percent}% terminé',
   'library.moreActions': 'Plus d’actions',
@@ -243,6 +246,8 @@ export const fr: PartialMessages = {
     'Turnleaf n’a pas pu enregistrer la position de lecture Kavita. Rouvrez le livre.',
   'library.msg.bookUnavailableFromKavita':
     'Ce livre n’est pas disponible sur Kavita pour le moment.',
+  'library.msg.removedNotesRetained':
+    '{title} n’est plus disponible sur Kavita, son EPUB ne peut donc pas être téléchargé. Les marque-pages et notes locaux restent enregistrés sur cet appareil.',
   'library.msg.couldNotDownloadBook': 'Turnleaf n’a pas pu télécharger ce livre.',
   'library.msg.kavitaUnavailableSavedHere':
     'Kavita est indisponible. Votre position de lecture est enregistrée ici.',
@@ -263,6 +268,8 @@ export const fr: PartialMessages = {
     '{succeeded} téléchargement supprimé ; {failed} n’ont pas pu être supprimés ({names}). Réessayez.',
   'library.msg.removedPartialOther':
     '{succeeded} téléchargements supprimés ; {failed} n’ont pas pu être supprimés ({names}). Réessayez.',
+  'library.msg.removeAllCleanupFailed':
+    'Impossible de supprimer tous les fichiers locaux de livres : {detail}. Réessayez.',
   'library.msg.coverCacheCleared': 'Cache des couvertures effacé.',
   'library.msg.apiKeyUpdated': 'Clé API mise à jour.',
   'library.msg.serverRemoved':
@@ -273,8 +280,13 @@ export const fr: PartialMessages = {
   'bookActions.closeAriaLabel': 'Fermer les actions du livre',
   'bookActions.removedWarning':
     'Retiré du serveur. Supprimer ce téléchargement efface votre copie locale, et il ne pourra plus être téléchargé depuis Kavita.',
+  'bookActions.removedNotesWarning':
+    'Retiré du serveur. Les marque-pages, notes et l’historique de lecture locaux restent enregistrés sur cet appareil, et il ne pourra plus être téléchargé depuis Kavita.',
+  'bookActions.outdatedWarning':
+    'Kavita dispose d’un EPUB mis à jour pour ce livre. Votre copie hors ligne actuelle reste lisible jusqu’à la mise à jour.',
   'bookActions.openBook': 'Ouvrir le livre',
   'bookActions.downloadAndOpen': 'Télécharger et ouvrir',
+  'bookActions.updateDownload': 'Mettre à jour le téléchargement',
   'bookActions.downloadForOffline': 'Télécharger pour lecture hors ligne',
   'bookActions.syncFurthestRead': 'Synchroniser la lecture la plus avancée',
   'bookActions.markAsRead': 'Marquer comme lu',
@@ -505,6 +517,7 @@ export const fr: PartialMessages = {
   // Book accessibility labels
   'bookLabels.byAuthor': 'par {author}',
   'bookLabels.removedFromServer': 'retiré du serveur',
+  'bookLabels.updateAvailable': 'mise à jour disponible',
   'bookLabels.downloadProgressFor': 'Progression du téléchargement de {title}',
   'bookLabels.downloadInProgress': 'Téléchargement en cours',
   'bookLabels.percentDownloaded': '{percent}% téléchargé',

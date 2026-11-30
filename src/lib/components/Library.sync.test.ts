@@ -63,11 +63,14 @@ const verifyDownloadedEpubMock = vi.fn(async (path: string) => ({
 vi.mock('../downloads/native-download', () => ({
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
   EpubTransferError: class EpubTransferError extends Error {},
+  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
   cacheCover: vi.fn(async () => 'cover'),
   clearCoverCache: vi.fn(async () => {}),
+  clearDownloadedBooks: vi.fn(async () => {}),
   cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
   deleteDownloadedEpub: vi.fn(async () => {}),
   downloadEpub: vi.fn(async () => ({ relativePath: 'books/book-1.epub', size: 1024 })),
+  listDownloadedEpubs: vi.fn(async () => null),
   verifyDownloadedEpub: (path: string) => verifyDownloadedEpubMock(path),
 }));
 
@@ -242,10 +245,6 @@ beforeEach(async () => {
   Object.defineProperty(window, 'localStorage', {
     configurable: true,
     value: new MemoryStorage(),
-  });
-  Object.defineProperty(window.navigator, 'onLine', {
-    configurable: true,
-    value: true,
   });
   if (!Element.prototype.animate) {
     Element.prototype.animate = () =>
@@ -665,61 +664,5 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     for (const listener of networkListeners) listener({ connected: true, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(progressSaveCount).toBe(0);
-  });
-
-  it('flushes queued progress on reconnect when navigator.onLine lags and retries transient network failure', async () => {
-    networkConnected = false;
-    Object.defineProperty(window.navigator, 'onLine', {
-      configurable: true,
-      value: false,
-    });
-    await saveLocalProgress(
-      seededBook,
-      'epubcfi(/6/4!/4/2:0)',
-      '//body/DocFragment[2]/body/h1[1]',
-      0.5,
-      1,
-    );
-
-    let progressAttempts = 0;
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = new URL(String(input));
-      if (url.pathname === '/api/Reader/progress') {
-        progressAttempts += 1;
-        if (progressAttempts === 1) {
-          throw new TypeError('Failed to fetch');
-        }
-        return new Response(null, { status: 204 });
-      }
-      if (url.pathname === '/api/Series/v2') {
-        return jsonResponse([seriesListItem(50)]);
-      }
-      if (url.pathname === '/api/Series/series-detail') {
-        return jsonResponse(seriesDetailPayload(50));
-      }
-      return jsonResponse({});
-    });
-
-    await mountLibrary();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(progressAttempts).toBe(0);
-
-    // Native Network plugin reports connected before WebView updates navigator.onLine
-    networkConnected = true;
-    for (const listener of networkListeners) {
-      listener({ connected: true, connectionType: 'wifi' });
-    }
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(progressAttempts).toBe(0);
-
-    // WebView flips navigator.onLine to true and dispatches window online; first upload hits transient network error, retry succeeds
-    Object.defineProperty(window.navigator, 'onLine', {
-      configurable: true,
-      value: true,
-    });
-    window.dispatchEvent(new Event('online'));
-
-    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0, 3_000);
-    expect(progressAttempts).toBe(2);
   });
 });

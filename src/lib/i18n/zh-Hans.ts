@@ -24,7 +24,7 @@ export const zhHans: PartialMessages = {
   'app.resetLocalData': '重置本地数据',
   'app.resetting': '正在重置…',
   'app.resetLocalDataConfirm':
-    '确定要重置本地数据吗？这将清除已保存的阅读进度、设置和服务器配置。已下载的 EPUB 文件会保留在设备上，但可能需要重新下载。',
+    '确定要重置本地数据吗？这将清除已保存的阅读进度、设置和服务器配置。有效的已下载 EPUB 文件会保留在此设备上，并在书库同步后重新关联。',
   'app.error.credentialReadFailed': 'Turnleaf 无法读取已保存的 Kavita 密钥。请重试或重新输入密钥。',
   'app.error.databaseOpenFailed':
     'Turnleaf 无法打开本地数据。请先重试；重置为最后手段，会清除已保存的阅读进度和设置。',
@@ -140,6 +140,9 @@ export const zhHans: PartialMessages = {
   'library.viewList': '列表',
   'library.booksSectionAriaLabel': '书籍',
   'library.removedFromServer': '已从服务器移除',
+  'library.updateAvailable': '有可用更新',
+  'library.unavailableSavedOffline': 'Kavita 上不可用 · 已离线保存',
+  'library.unavailableNotesSaved': 'Kavita 上不可用 · 已保存笔记',
   'library.readingProgressFor': '《{title}》的阅读进度',
   'library.percentComplete': '已完成 {percent}%',
   'library.moreActions': '更多操作',
@@ -206,6 +209,8 @@ export const zhHans: PartialMessages = {
   'library.msg.savedPositionChangedReopen': '已保存的阅读位置发生了变化。请重新打开此书。',
   'library.msg.saveRemotePositionFailed': 'Turnleaf 无法保存 Kavita 阅读位置。请重新打开此书。',
   'library.msg.bookUnavailableFromKavita': '此书目前无法从 Kavita 获取。',
+  'library.msg.removedNotesRetained':
+    '《{title}》已无法从 Kavita 获取，因此无法下载其 EPUB。本地书签和笔记仍保存在本设备。',
   'library.msg.couldNotDownloadBook': 'Turnleaf 无法下载此书。',
   'library.msg.kavitaUnavailableSavedHere': 'Kavita 不可用。您的阅读位置已保存在本设备。',
   'library.msg.progressWaitingToUpload': '阅读进度已保存在本设备，仍在等待上传。',
@@ -221,6 +226,7 @@ export const zhHans: PartialMessages = {
     '已移除 {succeeded} 个下载；{failed} 个无法移除（{names}）。请重试。',
   'library.msg.removedPartialOther':
     '已移除 {succeeded} 个下载；{failed} 个无法移除（{names}）。请重试。',
+  'library.msg.removeAllCleanupFailed': '无法清除全部本地书籍文件：{detail}。请重试。',
   'library.msg.coverCacheCleared': '已清除封面缓存。',
   'library.msg.apiKeyUpdated': 'API 密钥已更新。',
   'library.msg.serverRemoved': '服务器已移除。重新添加后即可浏览书库。',
@@ -230,8 +236,13 @@ export const zhHans: PartialMessages = {
   'bookActions.closeAriaLabel': '关闭书籍操作',
   'bookActions.removedWarning':
     '已从服务器移除。移除此下载将删除您的本地副本，且无法再次从 Kavita 下载。',
+  'bookActions.removedNotesWarning':
+    '已从服务器移除。本地书签、笔记和阅读历史仍保存在本设备，且无法再次从 Kavita 下载。',
+  'bookActions.outdatedWarning':
+    'Kavita 上有此书更新后的 EPUB。在您更新之前，当前的离线副本仍可继续阅读。',
   'bookActions.openBook': '打开书籍',
   'bookActions.downloadAndOpen': '下载并打开',
+  'bookActions.updateDownload': '更新下载',
   'bookActions.downloadForOffline': '下载以离线阅读',
   'bookActions.syncFurthestRead': '同步至最远阅读进度',
   'bookActions.markAsRead': '标记为已读',
@@ -445,6 +456,7 @@ export const zhHans: PartialMessages = {
   // Book accessibility labels
   'bookLabels.byAuthor': '作者 {author}',
   'bookLabels.removedFromServer': '已从服务器移除',
+  'bookLabels.updateAvailable': '有可用更新',
   'bookLabels.downloadProgressFor': '《{title}》的下载进度',
   'bookLabels.downloadInProgress': '正在下载',
   'bookLabels.percentDownloaded': '已下载 {percent}%',

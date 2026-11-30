@@ -36,9 +36,10 @@ export const defaultAppearance: Appearance = {
   volumeButtons: false,
 };
 
-function clampAppearanceNumber(raw: unknown, min: number, max: number, fallback: number): number {
-  const numeric =
-    typeof raw === 'number' ? raw : raw === null || raw === undefined ? fallback : Number(raw);
+function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' && typeof value !== 'string') return fallback;
+  if (typeof value === 'string' && value.trim() === '') return fallback;
+  const numeric = Number(value);
   if (!Number.isFinite(numeric)) return fallback;
   return Math.min(max, Math.max(min, numeric));
 }
@@ -59,23 +60,18 @@ export function parseAppearance(value: string): Appearance {
     mode,
     fontFamily,
     alignment,
-    fontSize: clampAppearanceNumber(parsed.fontSize, 14, 40, defaultAppearance.fontSize),
-    lineHeight: clampAppearanceNumber(parsed.lineHeight, 1.2, 2, defaultAppearance.lineHeight),
-    paragraphSpacing: clampAppearanceNumber(
+    fontSize: clampNumber(parsed.fontSize, 14, 40, defaultAppearance.fontSize),
+    lineHeight: clampNumber(parsed.lineHeight, 1.2, 2, defaultAppearance.lineHeight),
+    paragraphSpacing: clampNumber(
       parsed.paragraphSpacing,
       0,
       2.5,
       defaultAppearance.paragraphSpacing,
     ),
-    letterSpacing: clampAppearanceNumber(
-      parsed.letterSpacing,
-      0,
-      0.2,
-      defaultAppearance.letterSpacing,
-    ),
-    wordSpacing: clampAppearanceNumber(parsed.wordSpacing, 0, 0.25, defaultAppearance.wordSpacing),
-    margin: clampAppearanceNumber(parsed.margin, 8, 56, defaultAppearance.margin),
-    bottomMargin: clampAppearanceNumber(parsed.bottomMargin, 0, 64, defaultAppearance.bottomMargin),
+    letterSpacing: clampNumber(parsed.letterSpacing, 0, 0.2, defaultAppearance.letterSpacing),
+    wordSpacing: clampNumber(parsed.wordSpacing, 0, 0.25, defaultAppearance.wordSpacing),
+    margin: clampNumber(parsed.margin, 8, 56, defaultAppearance.margin),
+    bottomMargin: clampNumber(parsed.bottomMargin, 0, 64, defaultAppearance.bottomMargin),
     publisherStyles: parsed.publisherStyles !== false,
     hyphenation: parsed.hyphenation === true,
     progressBar: parsed.progressBar !== false,

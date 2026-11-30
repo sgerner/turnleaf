@@ -10,7 +10,7 @@ describe('appearance serialization', () => {
   it('bounds unsafe numeric values', () => {
     expect(
       parseAppearance(
-        '{"fontSize":200,"lineHeight":0,"paragraphSpacing":9,"letterSpacing":2,"wordSpacing":2,"margin":2,"bottomMargin":200}',
+        '{"fontSize":200,"lineHeight":0,"paragraphSpacing":9,"letterSpacing":2,"wordSpacing":2,"margin":120,"bottomMargin":200}',
       ),
     ).toMatchObject({
       fontSize: 40,
@@ -18,12 +18,12 @@ describe('appearance serialization', () => {
       paragraphSpacing: 2.5,
       letterSpacing: 0.2,
       wordSpacing: 0.25,
-      margin: 8,
+      margin: 56,
       bottomMargin: 64,
     });
     expect(
       parseAppearance(
-        '{"fontSize":4,"lineHeight":5,"paragraphSpacing":-1,"letterSpacing":-1,"wordSpacing":-1,"margin":120}',
+        '{"fontSize":4,"lineHeight":5,"paragraphSpacing":-1,"letterSpacing":-1,"wordSpacing":-1,"margin":0,"bottomMargin":-8}',
       ),
     ).toMatchObject({
       fontSize: 14,
@@ -31,7 +31,8 @@ describe('appearance serialization', () => {
       paragraphSpacing: 0,
       letterSpacing: 0,
       wordSpacing: 0,
-      margin: 56,
+      margin: 8,
+      bottomMargin: 0,
     });
   });
 
@@ -45,6 +46,35 @@ describe('appearance serialization', () => {
       letterSpacing: 0.12,
       wordSpacing: 0.16,
       paragraphSpacing: 2,
+    });
+  });
+
+  it('falls back to defaults for non-numeric and non-finite inputs', () => {
+    expect(
+      parseAppearance(
+        '{"fontSize":"wide","lineHeight":"","paragraphSpacing":null,"letterSpacing":[],"wordSpacing":{},"margin":[],"bottomMargin":{}}',
+      ),
+    ).toMatchObject({
+      fontSize: defaultAppearance.fontSize,
+      lineHeight: defaultAppearance.lineHeight,
+      paragraphSpacing: defaultAppearance.paragraphSpacing,
+      letterSpacing: defaultAppearance.letterSpacing,
+      wordSpacing: defaultAppearance.wordSpacing,
+      margin: defaultAppearance.margin,
+      bottomMargin: defaultAppearance.bottomMargin,
+    });
+    expect(
+      parseAppearance(
+        '{"fontSize":1e400,"lineHeight":-1e400,"paragraphSpacing":true,"letterSpacing":"nan","wordSpacing":false,"margin":"nan","bottomMargin":false}',
+      ),
+    ).toMatchObject({
+      fontSize: defaultAppearance.fontSize,
+      lineHeight: defaultAppearance.lineHeight,
+      paragraphSpacing: defaultAppearance.paragraphSpacing,
+      letterSpacing: defaultAppearance.letterSpacing,
+      wordSpacing: defaultAppearance.wordSpacing,
+      margin: defaultAppearance.margin,
+      bottomMargin: defaultAppearance.bottomMargin,
     });
   });
 
