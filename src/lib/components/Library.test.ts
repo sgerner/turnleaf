@@ -46,7 +46,15 @@ const mocks = vi.hoisted(() => ({
         expectedUpdatedAt: string,
       ) => Promise<boolean>
     >(),
-  markDownloaded: vi.fn<(bookId: string, path: string, size: number) => Promise<void>>(),
+  markDownloaded:
+    vi.fn<
+      (
+        bookId: string,
+        path: string,
+        size: number,
+        baseline?: { downloadedBytes?: number | null; downloadedPages?: number | null },
+      ) => Promise<void>
+    >(),
   markBookCompleted: vi.fn<(book: BookRecord) => Promise<void>>(),
   removeDownload: vi.fn<(bookId: string) => Promise<void>>(),
   removeDownloads: vi.fn<(bookIds: readonly string[]) => Promise<void>>(),
@@ -57,7 +65,7 @@ const mocks = vi.hoisted(() => ({
         serverId: string,
         books: BookRecord[],
         options?: { preserveMissing?: boolean; snapshotStartedAt?: string },
-      ) => Promise<void>
+      ) => Promise<Map<string, string>>
     >(),
   saveLocalProgress:
     vi.fn<
@@ -402,7 +410,7 @@ describe('Library card snippets', () => {
     mocks.removeDownload.mockResolvedValue(undefined);
     mocks.removeDownloads.mockResolvedValue(undefined);
     mocks.removeServer.mockResolvedValue(undefined);
-    mocks.reconcileBooks.mockResolvedValue(undefined);
+    mocks.reconcileBooks.mockResolvedValue(new Map());
     mocks.saveLocalProgress.mockResolvedValue(undefined);
     mocks.saveRemoteProgress.mockResolvedValue(true);
     mocks.saveServer.mockResolvedValue(undefined);
@@ -1023,7 +1031,7 @@ describe('Library.svelte raw catalog state and batched cleanup', () => {
     mocks.removeDownload.mockResolvedValue(undefined);
     mocks.removeDownloads.mockResolvedValue(undefined);
     mocks.removeServer.mockResolvedValue(undefined);
-    mocks.reconcileBooks.mockResolvedValue(undefined);
+    mocks.reconcileBooks.mockResolvedValue(new Map());
     mocks.saveLocalProgress.mockResolvedValue(undefined);
     mocks.saveRemoteProgress.mockResolvedValue(true);
     mocks.saveServer.mockResolvedValue(undefined);
@@ -1116,7 +1124,7 @@ describe('Library.svelte raw catalog state and batched cleanup', () => {
       });
       return record;
     });
-    const refreshGate = createDeferred<void>();
+    const refreshGate = createDeferred<Map<string, string>>();
     mocks.reconcileBooks.mockImplementationOnce(() => refreshGate.promise);
     mocks.getBooks.mockResolvedValueOnce(initial).mockResolvedValueOnce(refreshedIdentical);
 
@@ -1125,7 +1133,7 @@ describe('Library.svelte raw catalog state and batched cleanup', () => {
     expect(target.textContent).toContain('500 of 500 books');
 
     const localeSpy = vi.spyOn(String.prototype, 'localeCompare');
-    refreshGate.resolve();
+    refreshGate.resolve(new Map());
     await settle();
 
     expect(mocks.reconcileBooks).toHaveBeenCalledOnce();

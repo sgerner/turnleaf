@@ -3,7 +3,7 @@ import type { BookRecord } from '../database/database';
 export type LibrarySortOrder = 'title' | 'author' | 'recent';
 
 export function isBookDisplayable(book: BookRecord): boolean {
-  return book.remoteAvailable !== false || Boolean(book.downloadPath);
+  return book.remoteAvailable !== false || Boolean(book.downloadPath) || Boolean(book.hasLocalData);
 }
 
 export function normalizeLibrarySearch(value: string): string {
@@ -102,6 +102,12 @@ export function areBookRecordsEqual(left: BookRecord, right: BookRecord): boolea
       left.downloadPath === right.downloadPath &&
       left.downloadStatus === right.downloadStatus &&
       left.fileSize === right.fileSize &&
+      (left.remoteFileSize ?? null) === (right.remoteFileSize ?? null) &&
+      (left.downloadedBytes ?? null) === (right.downloadedBytes ?? null) &&
+      (left.downloadedPages ?? null) === (right.downloadedPages ?? null) &&
+      Boolean(left.downloadOutdated) === Boolean(right.downloadOutdated) &&
+      Boolean(left.hasLocalData) === Boolean(right.hasLocalData) &&
+      (left.chapterKey ?? null) === (right.chapterKey ?? null) &&
       (left.remoteAvailable !== false) === (right.remoteAvailable !== false))
   );
 }
