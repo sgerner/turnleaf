@@ -1029,6 +1029,480 @@ describe('ReaderSession publisher formatting cascade', () => {
       frame.remove();
     }
   });
+
+  it('strips author !important color flags, preserves #epubjs-inserted-css-turnleaf, and enforces >= 4.5:1 dark contrast across all 23 themes', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const { cssColorToHex, skeletonThemes } = await import('../themes/themes');
+    const { sanitizeEpubDocument } = await import('./session');
+
+    const parseHex = (hex: string): [number, number, number] => {
+      const value = Number.parseInt(hex.slice(1), 16);
+      return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
+    };
+    const toLinear = (byte: number): number => {
+      const s = byte / 255;
+      return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    };
+    const luminance = (hex: string): number => {
+      const [r, g, b] = parseHex(hex);
+      return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+    };
+    const contrastRatio = (fgHex: string, bgHex: string): number => {
+      const l1 = luminance(fgHex);
+      const l2 = luminance(bgHex);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+    const parseRgba = (css: string): { hex: string; alpha: number } => {
+      const normalized = css.trim().toLowerCase();
+      if (!normalized || normalized === 'transparent') return { hex: '#000000', alpha: 0 };
+      const rgbaMatch = normalized.match(
+        /^rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([0-9.]+)\s*\)$/,
+      );
+      if (rgbaMatch) {
+        const hex = cssColorToHex(`rgb(${rgbaMatch[1]}, ${rgbaMatch[2]}, ${rgbaMatch[3]})`)!;
+        return { hex, alpha: Number(rgbaMatch[4]) };
+      }
+      return { hex: cssColorToHex(normalized) ?? '#000000', alpha: 1 };
+    };
+    const compositeHex = (fgHex: string, alpha: number, bgHex: string): string => {
+      const [fr, fg, fb] = parseHex(fgHex);
+      const [br, bg, bb] = parseHex(bgHex);
+      const byte = (v: number) =>
+        Math.max(0, Math.min(255, Math.round(v)))
+          .toString(16)
+          .padStart(2, '0');
+      return `#${byte(fr * alpha + br * (1 - alpha))}${byte(fg * alpha + bg * (1 - alpha))}${byte(fb * alpha + bb * (1 - alpha))}`;
+    };
+
+    const viewport = document.createElement('div');
+    const frame = document.createElement('iframe');
+    viewport.appendChild(frame);
+    document.body.appendChild(viewport);
+    const originalThemes = mockRendition.themes;
+    const prevDatasetTheme = document.documentElement.dataset.theme;
+    const rootStyle = document.documentElement.style;
+
+    try {
+      const chapterDoc = frame.contentDocument!;
+      chapterDoc.open();
+      chapterDoc.write(`<!doctype html><html><head><style id="author-style">
+        h2 { color: #111111 !important; }
+        .callout { background-color: #f4f4f4 !important; color: #222222 !important; border-color: rgb(12, 34, 56) !important; }
+        td, th { background: #efefef !important; color: #1a1a1a !important; }
+        a, a span { color: #002244 !important; text-decoration: none; }
+      </style></head><body>
+        <h2 id="chapter-heading">Chapter Heading</h2>
+        <div id="callout-box" class="callout"><p id="callout-copy">Callout body</p></div>
+        <p><span id="inline-styled" style="color: #101010 !important; background: #fafafa !important; font-weight: 700 !important;">Inline span</span></p>
+        <blockquote id="quote-callout" style="background-color: #f4f4f4 !important;"><p id="quote-copy">Quote text</p></blockquote>
+        <aside id="aside-callout"><p>Aside note</p></aside>
+        <pre id="code-callout">const x = 1;</pre>
+        <table><thead><tr><th id="table-head">Heading</th></tr></thead><tbody><tr><td id="table-cell">Cell</td></tr></tbody></table>
+        <p><a id="chapter-link" href="#fn1"><span id="link-span" style="color: #001122 !important;">Footnote 1</span></a></p>
+        <svg id="diagram" viewBox="0 0 10 10"><rect id="diagram-rect" width="10" height="10" style="color: rgb(200, 10, 20) !important; background-color: rgb(10, 200, 30) !important;" fill="#ff0000" /></svg>
+        <img id="chapter-img" src="diagram.png" alt="Diagram" style="background-color: rgb(240, 240, 240);" />
+      </body></html>`);
+      chapterDoc.close();
+
+      const contents = Object.assign(Object.create(Contents.prototype) as Contents, {
+        document: chapterDoc,
+        content: chapterDoc.body,
+        locationOf: vi.fn(async () => ({ left: 0, top: 0 })),
+      });
+      testState.activeSectionIndex = 0;
+      testState.sections = [{ href: 'chapter-one.xhtml', index: 0, contents }];
+
+      const realThemes = new Rendition(new Book(), {})
+        .themes as unknown as typeof mockRendition.themes & {
+        rendition: unknown;
+      };
+      realThemes.rendition = mockRendition;
+      mockRendition.themes = realThemes;
+
+      const applyThemeCssVars = (theme: string) => {
+        const cssPath =
+          theme === 'eink'
+            ? join(process.cwd(), 'src/lib/themes/eink.css')
+            : join(process.cwd(), 'node_modules/@skeletonlabs/skeleton/src/themes', `${theme}.css`);
+        const css = readFileSync(cssPath, 'utf8');
+        document.documentElement.dataset.theme = theme;
+        for (const token of [
+          '--color-surface-50',
+          '--color-surface-950',
+          '--color-primary-300',
+          '--color-primary-400',
+          '--color-primary-600',
+          '--color-primary-700',
+          '--color-primary-200',
+          '--color-primary-800',
+        ]) {
+          const match = css.match(new RegExp(`${token}\\s*:\\s*([^;]+);`));
+          rootStyle.setProperty(token, match?.[1]?.trim() ?? '');
+        }
+      };
+
+      applyThemeCssVars('fennec');
+      const session = new ReaderSession('book.epub');
+      await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+
+      // Sanitize after theme injection (matching epub.js hook order) to verify #epubjs-inserted-css-turnleaf survives intact.
+      await sanitizeEpubDocument(chapterDoc);
+
+      const authorCss = chapterDoc.getElementById('author-style')!.textContent ?? '';
+      expect(authorCss).not.toMatch(
+        /(?:^|[;{]\s*)(?:color|background(?:-color)?)\s*:[^;{}]*!important/i,
+      );
+      expect(authorCss).toContain('border-color: rgb(12, 34, 56) !important');
+      expect(chapterDoc.getElementById('inline-styled')!.getAttribute('style')).toContain(
+        'font-weight: 700 !important',
+      );
+      expect(chapterDoc.getElementById('inline-styled')!.getAttribute('style')).not.toMatch(
+        /(?:color|background)\s*:[^;]*!important/i,
+      );
+
+      const styleOf = (id: string) =>
+        frame.contentWindow!.getComputedStyle(chapterDoc.getElementById(id)!);
+
+      // Light mode with publisherStyles: true preserves author colors on headings/callouts/spans while clamping links.
+      expect(cssColorToHex(styleOf('callout-box').backgroundColor)).toBe('#f4f4f4');
+      expect(cssColorToHex(styleOf('chapter-heading').color)).toBe('#111111');
+      const lightBgHex = cssColorToHex(rootStyle.getPropertyValue('--color-surface-50'))!;
+      expect(
+        contrastRatio(cssColorToHex(styleOf('chapter-link').color)!, lightBgHex),
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrastRatio(cssColorToHex(styleOf('link-span').color)!, lightBgHex),
+      ).toBeGreaterThanOrEqual(4.5);
+
+      // Light mode with publisherStyles: false resets descendant colors and clears author callout backgrounds.
+      session.applyAppearance({ ...defaultAppearance, mode: 'light', publisherStyles: false });
+      expect(parseRgba(styleOf('callout-box').backgroundColor).alpha).toBe(0);
+      expect(parseRgba(styleOf('inline-styled').backgroundColor).alpha).toBe(0);
+      expect(
+        contrastRatio(cssColorToHex(styleOf('callout-copy').color)!, lightBgHex),
+      ).toBeGreaterThanOrEqual(4.5);
+
+      // Dark mode across all 23 themes guarantees >= 4.5:1 contrast for text, callouts, and links.
+      for (const theme of skeletonThemes) {
+        applyThemeCssVars(theme);
+        session.applyAppearance({ ...defaultAppearance, mode: 'dark', publisherStyles: true });
+
+        const viewportBgHex = cssColorToHex(
+          viewport.style.backgroundColor || viewport.style.background,
+        )!;
+        expect(viewportBgHex).toMatch(/^#[0-9a-f]{6}$/);
+        expect(
+          parseRgba(
+            frame.contentWindow!.getComputedStyle(chapterDoc.documentElement).backgroundColor,
+          ).alpha,
+        ).toBe(0);
+        expect(
+          parseRgba(frame.contentWindow!.getComputedStyle(chapterDoc.body).backgroundColor).alpha,
+        ).toBe(0);
+
+        for (const id of ['chapter-heading', 'callout-copy', 'inline-styled', 'table-cell']) {
+          const elBg = parseRgba(styleOf(id).backgroundColor);
+          expect(elBg.alpha, `${theme} ${id} background should be transparent`).toBe(0);
+          const fgHex = cssColorToHex(styleOf(id).color)!;
+          expect(
+            contrastRatio(fgHex, viewportBgHex),
+            `${theme} ${id} contrast`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+        expect(parseRgba(styleOf('callout-box').backgroundColor).alpha).toBe(0);
+
+        for (const calloutId of ['quote-callout', 'aside-callout', 'code-callout', 'table-head']) {
+          const tint = parseRgba(styleOf(calloutId).backgroundColor);
+          expect(tint.alpha, `${theme} ${calloutId} tint alpha`).toBeGreaterThan(0);
+          expect(tint.alpha, `${theme} ${calloutId} tint stays translucent`).toBeLessThan(0.25);
+          const compositedCalloutBg = compositeHex(tint.hex, tint.alpha, viewportBgHex);
+          const fgHex = cssColorToHex(styleOf(calloutId).color)!;
+          expect(
+            contrastRatio(fgHex, compositedCalloutBg),
+            `${theme} ${calloutId} text contrast`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+
+        const linkHex = cssColorToHex(styleOf('chapter-link').color)!;
+        const linkSpanHex = cssColorToHex(styleOf('link-span').color)!;
+        expect(linkSpanHex).toBe(linkHex);
+        expect(contrastRatio(linkHex, viewportBgHex), `${theme} dark link`).toBeGreaterThanOrEqual(
+          4.5,
+        );
+        if (theme === 'eink') {
+          expect(
+            styleOf('chapter-link').textDecorationLine || styleOf('chapter-link').textDecoration,
+          ).toContain('underline');
+        }
+
+        // Media and SVG descendants remain untouched by color resets.
+        expect(cssColorToHex(styleOf('diagram-rect').color)).toBe('#c80a14');
+        expect(cssColorToHex(styleOf('diagram-rect').backgroundColor)).toBe('#0ac81e');
+        expect(cssColorToHex(styleOf('chapter-img').backgroundColor)).toBe('#f0f0f0');
+      }
+
+      // Dark mode with publisherStyles: false clears translucent tints on blockquote, aside, pre, and th.
+      session.applyAppearance({ ...defaultAppearance, mode: 'dark', publisherStyles: false });
+      for (const calloutId of ['quote-callout', 'aside-callout', 'code-callout', 'table-head']) {
+        expect(parseRgba(styleOf(calloutId).backgroundColor).alpha).toBe(0);
+      }
+
+      session.destroy();
+    } finally {
+      mockRendition.themes = originalThemes;
+      testState.sections = [];
+      for (const token of [
+        '--color-surface-50',
+        '--color-surface-950',
+        '--color-primary-300',
+        '--color-primary-400',
+        '--color-primary-600',
+        '--color-primary-700',
+        '--color-primary-200',
+        '--color-primary-800',
+      ]) {
+        rootStyle.removeProperty(token);
+      }
+      if (prevDatasetTheme === undefined) {
+        delete document.documentElement.dataset.theme;
+      } else {
+        document.documentElement.dataset.theme = prevDatasetTheme;
+      }
+      viewport.remove();
+    }
+  });
+
+  it('mounts semantic DOM <mark> highlights with mode-aware fills and >= 4.5:1 text and link contrast across all 23 themes', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const { cssColorToHex, skeletonThemes } = await import('../themes/themes');
+
+    const parseHex = (hex: string): [number, number, number] => {
+      const value = Number.parseInt(hex.slice(1), 16);
+      return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
+    };
+    const toLinear = (byte: number): number => {
+      const s = byte / 255;
+      return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    };
+    const luminance = (hex: string): number => {
+      const [r, g, b] = parseHex(hex);
+      return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+    };
+    const contrastRatio = (fgHex: string, bgHex: string): number => {
+      const l1 = luminance(fgHex);
+      const l2 = luminance(bgHex);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+    const parseRgba = (css: string): { hex: string; alpha: number } => {
+      const normalized = css.trim().toLowerCase();
+      const rgbaMatch = normalized.match(
+        /^rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([0-9.]+)\s*\)$/,
+      );
+      if (rgbaMatch) {
+        const hex = cssColorToHex(`rgb(${rgbaMatch[1]}, ${rgbaMatch[2]}, ${rgbaMatch[3]})`)!;
+        return { hex, alpha: Number(rgbaMatch[4]) };
+      }
+      return { hex: cssColorToHex(normalized) ?? '#000000', alpha: 1 };
+    };
+    const compositeHex = (fgHex: string, alpha: number, bgHex: string): string => {
+      const [fr, fg, fb] = parseHex(fgHex);
+      const [br, bg, bb] = parseHex(bgHex);
+      const byte = (v: number) =>
+        Math.max(0, Math.min(255, Math.round(v)))
+          .toString(16)
+          .padStart(2, '0');
+      return `#${byte(fr * alpha + br * (1 - alpha))}${byte(fg * alpha + bg * (1 - alpha))}${byte(fb * alpha + bb * (1 - alpha))}`;
+    };
+
+    const viewport = document.createElement('div');
+    const epubContainer = document.createElement('div');
+    epubContainer.className = 'epub-container';
+    const epubView = document.createElement('div');
+    epubView.className = 'epub-view';
+    const frame = document.createElement('iframe');
+    epubView.appendChild(frame);
+    epubContainer.appendChild(epubView);
+    viewport.appendChild(epubContainer);
+    document.body.appendChild(viewport);
+    vi.spyOn(epubView, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+
+    const originalThemes = mockRendition.themes;
+    const prevDatasetTheme = document.documentElement.dataset.theme;
+    const rootStyle = document.documentElement.style;
+
+    try {
+      const chapterDoc = frame.contentDocument!;
+      chapterDoc.open();
+      chapterDoc.write(`<!doctype html><html><head></head><body>
+        <p id="hl-para">Highlighted reading passage with <a id="hl-link" href="#note">inline link</a>.</p>
+      </body></html>`);
+      chapterDoc.close();
+
+      const contents = Object.assign(Object.create(Contents.prototype) as Contents, {
+        document: chapterDoc,
+        content: chapterDoc.body,
+        cfiBase: '/6/2[section-1]',
+        sectionIndex: 0,
+        window: frame.contentWindow!,
+        locationOf: vi.fn(async () => ({ left: 0, top: 0 })),
+      });
+      testState.activeSectionIndex = 0;
+      testState.sections = [{ href: 'chapter-one.xhtml', index: 0, contents }];
+
+      const hlPara = chapterDoc.getElementById('hl-para')!;
+      const hlRange = chapterDoc.createRange();
+      const firstText = hlPara.firstChild as Text;
+      const lastText = hlPara.lastChild as Text;
+      hlRange.setStart(firstText, 0);
+      hlRange.setEnd(lastText, lastText.data.length);
+      const cfi = contents.cfiFromRange(hlRange, 'turnleaf-dom-mark');
+
+      const realThemes = new Rendition(new Book(), {})
+        .themes as unknown as typeof mockRendition.themes & {
+        rendition: unknown;
+      };
+      realThemes.rendition = mockRendition;
+      mockRendition.themes = realThemes;
+
+      const applyThemeCssVars = (theme: string) => {
+        const cssPath =
+          theme === 'eink'
+            ? join(process.cwd(), 'src/lib/themes/eink.css')
+            : join(process.cwd(), 'node_modules/@skeletonlabs/skeleton/src/themes', `${theme}.css`);
+        const css = readFileSync(cssPath, 'utf8');
+        document.documentElement.dataset.theme = theme;
+        for (const token of [
+          '--color-surface-50',
+          '--color-surface-950',
+          '--color-primary-300',
+          '--color-primary-400',
+          '--color-primary-600',
+          '--color-primary-700',
+          '--color-primary-200',
+          '--color-primary-800',
+        ]) {
+          const match = css.match(new RegExp(`${token}\\s*:\\s*([^;]+);`));
+          rootStyle.setProperty(token, match?.[1]?.trim() ?? '');
+        }
+      };
+
+      applyThemeCssVars('fennec');
+      const onOpenAnnotation = vi.fn();
+      const session = new ReaderSession('book.epub');
+      await session.open(
+        viewport,
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+        undefined,
+        undefined,
+        onOpenAnnotation,
+      );
+      const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+      await prepareContents(contents);
+
+      session.updateHighlights([
+        { id: 'hl-1', cfi, excerpt: 'Highlighted reading passage with inline link.', note: 'Note' },
+      ]);
+      expect(mockRendition.annotations.highlight).not.toHaveBeenCalled();
+      expect(epubView.querySelector('svg')).toBeNull();
+      expect(frame.style.position).toBe('relative');
+      expect(frame.style.zIndex).toBe('1');
+      expect(frame.style.backgroundColor).toBe('transparent');
+
+      const textMark = chapterDoc.querySelector<HTMLElement>(
+        '#hl-para > mark.turnleaf-dom-mark[data-has-note="true"]',
+      )!;
+      const linkMark = chapterDoc.querySelector<HTMLElement>('#hl-link mark.turnleaf-dom-mark')!;
+      expect(textMark).not.toBeNull();
+      expect(linkMark?.textContent).toBe('inline link');
+
+      textMark.dispatchEvent(new MouseEvent('click', { clientX: 40, clientY: 30, bubbles: true }));
+      expect(onOpenAnnotation).toHaveBeenCalledExactlyOnceWith('hl-1');
+
+      const styleOf = (el: Element) => frame.contentWindow!.getComputedStyle(el);
+
+      for (const theme of skeletonThemes) {
+        applyThemeCssVars(theme);
+        for (const mode of ['light', 'dark'] as const) {
+          session.applyAppearance({ ...defaultAppearance, mode, publisherStyles: true });
+          const markStyle = styleOf(textMark);
+          const { hex: fillHex, alpha: opacity } = parseRgba(markStyle.backgroundColor);
+          expect(opacity).toBeGreaterThan(0);
+          expect(opacity).toBeLessThan(1);
+          const strokeRaw =
+            markStyle.boxShadow.match(/#[0-9a-f]{6}|rgb\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*\)/i)?.[0] ??
+            '';
+          const strokeHex = cssColorToHex(strokeRaw)!;
+
+          if (theme === 'eink') {
+            const [fr, fg, fb] = parseHex(fillHex);
+            const [sr, sg, sb] = parseHex(strokeHex);
+            expect(fr).toBe(fg);
+            expect(fg).toBe(fb);
+            expect(sr).toBe(sg);
+            expect(sg).toBe(sb);
+          }
+
+          const viewportBgHex = cssColorToHex(
+            viewport.style.backgroundColor || viewport.style.background,
+          )!;
+          expect(
+            contrastRatio(strokeHex, viewportBgHex),
+            `${theme} ${mode} highlight stroke contrast`,
+          ).toBeGreaterThanOrEqual(3);
+          expect(
+            contrastRatio(fillHex, viewportBgHex),
+            `${theme} ${mode} highlight fill contrast`,
+          ).toBeGreaterThanOrEqual(3);
+
+          const highlightBgHex = compositeHex(fillHex, opacity, viewportBgHex);
+          const textHex = cssColorToHex(markStyle.color)!;
+          const linkHex = cssColorToHex(styleOf(linkMark).color)!;
+          expect(linkHex).toBe(cssColorToHex(styleOf(chapterDoc.getElementById('hl-link')!).color));
+
+          expect(
+            contrastRatio(textHex, highlightBgHex),
+            `${theme} ${mode} highlighted text contrast`,
+          ).toBeGreaterThanOrEqual(4.5);
+          expect(
+            contrastRatio(linkHex, highlightBgHex),
+            `${theme} ${mode} highlighted link contrast`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+
+      session.destroy();
+      contents.destroy();
+    } finally {
+      mockRendition.themes = originalThemes;
+      testState.sections = [];
+      for (const token of [
+        '--color-surface-50',
+        '--color-surface-950',
+        '--color-primary-300',
+        '--color-primary-400',
+        '--color-primary-600',
+        '--color-primary-700',
+        '--color-primary-200',
+        '--color-primary-800',
+      ]) {
+        rootStyle.removeProperty(token);
+      }
+      if (prevDatasetTheme === undefined) {
+        delete document.documentElement.dataset.theme;
+      } else {
+        document.documentElement.dataset.theme = prevDatasetTheme;
+      }
+      viewport.remove();
+    }
+  });
 });
 
 describe('ReaderSession styled iframe expansion before CFI positioning', () => {

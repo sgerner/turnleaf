@@ -775,6 +775,98 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
+  it('refreshes semantic highlight rules with mode-aware and eink grayscale fills when appearance or theme changes', async () => {
+    const prevTheme = document.documentElement.dataset.theme;
+    const cfi = 'epubcfi(/6/2!/4/2,/1:0,/1:8)';
+    try {
+      const doc = document.implementation.createHTMLDocument('chapter');
+      doc.body.innerHTML = '<p>Highlighted text</p>';
+      const contents = {
+        document: doc,
+        sectionIndex: 0,
+        window: { getSelection: () => null },
+        cfiFromRange: () => cfi,
+      } as unknown as Contents;
+      mockRendition.getContents.mockReturnValue([contents]);
+
+      const session = new ReaderSession('book.epub');
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+      const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+      await prepareContents(contents);
+
+      const parseMarkRule = () => {
+        const rules = mockRendition.themes.register.mock.calls.at(-1)?.[1] as Record<
+          string,
+          Record<string, string>
+        >;
+        const markRule = rules['mark.turnleaf-dom-mark']!;
+        const rgbaMatch = markRule.background?.match(
+          /rgba\(\s*(\d+),\s*(\d+),\s*(\d+),\s*(0\.\d+)\s*\)/,
+        );
+        expect(rgbaMatch).not.toBeNull();
+        const strokeHex = markRule['box-shadow']?.match(/#[0-9a-f]{6}/i)?.[0] ?? '';
+        return {
+          markRule,
+          fill: [Number(rgbaMatch![1]), Number(rgbaMatch![2]), Number(rgbaMatch![3])] as const,
+          stroke: parseCssColor(strokeHex)!,
+        };
+      };
+
+      session.updateHighlights([{ cfi }]);
+      expect(mockRendition.annotations.highlight).not.toHaveBeenCalled();
+      expect(doc.querySelector('mark.turnleaf-dom-mark')?.textContent).toBe('Highligh');
+      const lightHighlight = parseMarkRule();
+
+      vi.clearAllMocks();
+      session.applyAppearance({ ...defaultAppearance, mode: 'dark' });
+      expect(mockRendition.annotations.remove).not.toHaveBeenCalled();
+      expect(mockRendition.annotations.highlight).not.toHaveBeenCalled();
+      expect(mockRendition.themes.register).toHaveBeenCalledOnce();
+      const darkHighlight = parseMarkRule();
+      expect(darkHighlight.markRule).not.toEqual(lightHighlight.markRule);
+      expect(mockRendition.display).not.toHaveBeenCalled();
+
+      vi.clearAllMocks();
+      document.documentElement.dataset.theme = 'eink';
+      session.applyAppearance({ ...defaultAppearance, mode: 'dark' });
+      expect(mockRendition.themes.register).toHaveBeenCalledOnce();
+      const einkDark = parseMarkRule();
+      expect(einkDark.fill[0]).toBe(einkDark.fill[1]);
+      expect(einkDark.fill[1]).toBe(einkDark.fill[2]);
+      expect(einkDark.stroke[0]).toBe(einkDark.stroke[1]);
+      expect(einkDark.stroke[1]).toBe(einkDark.stroke[2]);
+      expect(mockRendition.display).not.toHaveBeenCalled();
+
+      vi.clearAllMocks();
+      session.applyAppearance({ ...defaultAppearance, mode: 'light' });
+      expect(mockRendition.themes.register).toHaveBeenCalledOnce();
+      const einkLight = parseMarkRule();
+      expect(einkLight.fill[0]).toBe(einkLight.fill[1]);
+      expect(einkLight.fill[1]).toBe(einkLight.fill[2]);
+      expect(einkLight.stroke[0]).toBe(einkLight.stroke[1]);
+      expect(einkLight.stroke[1]).toBe(einkLight.stroke[2]);
+      expect(einkLight.markRule).not.toEqual(einkDark.markRule);
+      expect(doc.querySelector('mark.turnleaf-dom-mark')?.textContent).toBe('Highligh');
+      expect(mockRendition.display).not.toHaveBeenCalled();
+
+      session.destroy();
+    } finally {
+      if (prevTheme === undefined) {
+        delete document.documentElement.dataset.theme;
+      } else {
+        document.documentElement.dataset.theme = prevTheme;
+      }
+    }
+  });
+
   it('reflows the rendition when the reader viewport changes size', async () => {
     const resizeCallbacks: ResizeObserverCallback[] = [];
     class TestResizeObserver {
@@ -1359,9 +1451,10 @@ describe('ReaderSession', () => {
     } as unknown as Contents;
     mockRendition.getContents.mockReturnValue([contents]);
 
+    const viewport = document.createElement('div');
     const session = new ReaderSession('book.epub');
     await session.open(
-      document.createElement('div'),
+      viewport,
       null,
       null,
       null,
@@ -1376,6 +1469,7 @@ describe('ReaderSession', () => {
       string,
       Record<string, string>
     >;
+    expect(registeredRules.body?.background).toBe('transparent !important');
     expect(registeredRules['a:link, a:visited, a:hover, a:active']?.['text-decoration-line']).toBe(
       'underline !important',
     );
@@ -1384,7 +1478,7 @@ describe('ReaderSession', () => {
     expect(registeredRules['.turnleaf-note-trigger:focus-visible']?.outline).toContain('3px solid');
     expect(registeredRules['[data-turnleaf-target]']?.outline).toContain('3px solid');
 
-    const bg = parseCssColor(registeredRules.body?.background?.replace(' !important', '') ?? '')!;
+    const bg = parseCssColor(viewport.style.backgroundColor || viewport.style.background)!;
     const text = parseCssColor(registeredRules.body?.color?.replace(' !important', '') ?? '')!;
     const link = parseCssColor(registeredRules.a?.color?.replace(' !important', '') ?? '')!;
     expect(contrastRatio(link, bg)).toBeGreaterThanOrEqual(4.5);
@@ -1429,7 +1523,8 @@ describe('ReaderSession', () => {
       string,
       Record<string, string>
     >;
-    const darkBg = parseCssColor(darkRules.body?.background?.replace(' !important', '') ?? '')!;
+    expect(darkRules.body?.background).toBe('transparent !important');
+    const darkBg = parseCssColor(viewport.style.backgroundColor || viewport.style.background)!;
     const darkText = parseCssColor(darkRules.body?.color?.replace(' !important', '') ?? '')!;
     const darkMarkRule = darkRules['mark.turnleaf-dom-mark']!;
     expect(darkMarkRule).not.toEqual(lightMarkRule);
