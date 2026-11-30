@@ -139,11 +139,14 @@ vi.mock('../database/database', async (importOriginal) => {
 vi.mock('../downloads/native-download', () => ({
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
   EpubTransferError: class EpubTransferError extends Error {},
+  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
   cacheCover: vi.fn(async () => 'cover'),
   clearCoverCache: vi.fn(async () => undefined),
+  clearDownloadedBooks: vi.fn(async () => undefined),
   cleanupInterruptedEpubDownloads: vi.fn(async () => undefined),
   deleteDownloadedEpub: vi.fn(async () => undefined),
   downloadEpub: vi.fn(async () => ({ relativePath: 'books/book-1.epub', size: 1024 })),
+  listDownloadedEpubs: vi.fn(async () => null),
   verifyDownloadedEpub: (path: string) => mocks.verifyDownloadedEpubMock(path),
 }));
 
