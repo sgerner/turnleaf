@@ -18,7 +18,7 @@ export interface TranslatedText {
   lang?: 'en';
 }
 
-export type SegmentParam = string | number | TranslatedText;
+export type SegmentParam = string | number | TranslatedText | readonly TranslatedText[];
 export type SegmentParams = Record<string, SegmentParam>;
 
 export interface LocaleOption {
@@ -177,8 +177,10 @@ export function interpolateSegments(
     const value = params[name];
     if (value === undefined) {
       raw.push(templateLang ? { text: match[0], lang: templateLang } : { text: match[0] });
+    } else if (Array.isArray(value)) {
+      raw.push(...value);
     } else if (typeof value === 'object') {
-      raw.push(value);
+      raw.push(value as TranslatedText);
     } else {
       raw.push(
         templateLang ? { text: String(value), lang: templateLang } : { text: String(value) },
