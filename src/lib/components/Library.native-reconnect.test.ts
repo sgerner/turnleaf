@@ -113,12 +113,15 @@ vi.mock('@capacitor/app', () => ({
 vi.mock('../downloads/native-download', () => ({
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
   EpubTransferError: class EpubTransferError extends Error {},
+  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
   cacheBookCover: vi.fn(async () => 'file:///cover.img'),
   cacheCover: vi.fn(async () => 'file:///cover.img'),
   clearCoverCache: vi.fn(async () => undefined),
+  clearDownloadedBooks: vi.fn(async () => undefined),
   cleanupInterruptedEpubDownloads: vi.fn(async () => undefined),
   deleteDownloadedEpub: vi.fn(async () => undefined),
   downloadEpub: vi.fn(async () => ({ relativePath: 'books/book-1.epub', size: 1024 })),
+  listDownloadedEpubs: vi.fn(async () => null),
   verifyDownloadedEpub: vi.fn(async (path: string) => ({
     relativePath: path,
     webViewUrl: `capacitor://localhost/${path}`,

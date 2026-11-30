@@ -123,6 +123,48 @@ function text(
   return '';
 }
 
+function optionalText(
+  value: unknown,
+  endpoint: string,
+  base: CollectionPath,
+  index: number,
+  field: string,
+  onFallback?: () => void,
+): string | undefined {
+  if (value == null) return undefined;
+  if (typeof value === 'string') return value || undefined;
+  onFallback?.();
+  fallback(endpoint, formatPath(base, index, field), value, 'string');
+  return undefined;
+}
+
+function nonNegativeNumber(
+  value: unknown,
+  endpoint: string,
+  base: CollectionPath,
+  index: number,
+  field: string,
+): number | undefined {
+  if (value == null) return undefined;
+  if (typeof value === 'number') {
+    if (Number.isFinite(value)) {
+      if (value < 0) return undefined;
+      return value === 0 ? 0 : value;
+    }
+  } else if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed)) {
+        if (parsed < 0) return undefined;
+        return parsed === 0 ? 0 : parsed;
+      }
+    }
+  }
+  fallback(endpoint, formatPath(base, index, field), value, 'number');
+  return undefined;
+}
+
 function isValidDateString(value: string): boolean {
   return value === EMPTY_DATE || value === EMPTY_DATE_UTC || Number.isFinite(Date.parse(value));
 }
@@ -221,21 +263,6 @@ function optionalBoolean(
   return undefined;
 }
 
-function optionalString(
-  value: unknown,
-  endpoint: string,
-  base: CollectionPath,
-  index: number,
-  field: string,
-  onFallback?: () => void,
-): string | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (typeof value === 'string') return value;
-  onFallback?.();
-  fallback(endpoint, formatPath(base, index, field), value, 'string');
-  return undefined;
-}
-
 function matchesOptionalNumber(raw: unknown, cached: number | null | undefined): boolean {
   if (raw === undefined || raw === null) return cached === undefined;
   const n = finiteNumber(raw);
@@ -245,11 +272,6 @@ function matchesOptionalNumber(raw: unknown, cached: number | null | undefined):
 function matchesOptionalBoolean(raw: unknown, cached: boolean | null | undefined): boolean {
   if (raw === undefined || raw === null) return cached === undefined;
   return typeof raw === 'boolean' && raw === cached;
-}
-
-function matchesOptionalString(raw: unknown, cached: string | null | undefined): boolean {
-  if (raw === undefined || raw === null) return cached === undefined;
-  return typeof raw === 'string' && raw === cached;
 }
 
 export function normalizeLibraries(payload: unknown): KavitaLibrary[] {
@@ -353,9 +375,13 @@ function matchesCachedChapter(
   parentVolumeNumber?: number,
 ): boolean {
   const volumeId = row.volumeId == null ? parentVolumeId : integer(row.volumeId);
+  if (row.volumeTitle != null && typeof row.volumeTitle !== 'string') return false;
+  const volumeTitle =
+    typeof row.volumeTitle === 'string' && row.volumeTitle ? row.volumeTitle : undefined;
   if (
     volumeId !== cached.volumeId ||
     parentVolumeNumber !== cached.volumeNumber ||
+    volumeTitle !== cached.volumeTitle ||
     row.title !== cached.title ||
     row.titleName !== cached.titleName ||
     row.summary !== cached.summary ||
@@ -367,7 +393,6 @@ function matchesCachedChapter(
     !matchesOptionalNumber(row.sortOrder, cached.sortOrder) ||
     !matchesOptionalNumber(row.minNumber, cached.minNumber) ||
     !matchesOptionalNumber(row.maxNumber, cached.maxNumber) ||
-    !matchesOptionalString(row.volumeTitle, cached.volumeTitle) ||
     !matchesOptionalBoolean(row.hasCoverImage, cached.hasCoverImage) ||
     !matchesOptionalBoolean(row.isSpecial, cached.isSpecial)
   )
@@ -496,6 +521,14 @@ function chapters(
     const chapterId = id(row.id, base, index, 'id');
     const title = text(row.title, DETAIL_ENDPOINT, base, index, 'title', onFallback);
     const titleName = text(row.titleName, DETAIL_ENDPOINT, base, index, 'titleName', onFallback);
+    const volumeTitle = optionalText(
+      row.volumeTitle,
+      DETAIL_ENDPOINT,
+      base,
+      index,
+      'volumeTitle',
+      onFallback,
+    );
     const summary = text(row.summary, DETAIL_ENDPOINT, base, index, 'summary', onFallback);
     const pages = count(row.pages, DETAIL_ENDPOINT, base, index, 'pages', onFallback);
     const pagesRead = progress(
@@ -528,14 +561,6 @@ function chapters(
       base,
       index,
       'maxNumber',
-      onFallback,
-    );
-    const volumeTitle = optionalString(
-      row.volumeTitle,
-      DETAIL_ENDPOINT,
-      base,
-      index,
-      'volumeTitle',
       onFallback,
     );
     const hasCoverImage = optionalBoolean(
@@ -580,6 +605,7 @@ function chapters(
       pages,
       lastReadingProgressUtc,
     };
+    if (volumeTitle !== undefined) normalized.volumeTitle = volumeTitle;
     if (pagesRead !== undefined) normalized.pagesRead = pagesRead;
     if (range !== undefined) normalized.range = range;
     if (number !== undefined) normalized.number = number;
@@ -587,7 +613,6 @@ function chapters(
     if (minNumber !== undefined) normalized.minNumber = minNumber;
     if (maxNumber !== undefined) normalized.maxNumber = maxNumber;
     if (parentVolumeNumber !== undefined) normalized.volumeNumber = parentVolumeNumber;
-    if (volumeTitle !== undefined) normalized.volumeTitle = volumeTitle;
     if (hasCoverImage !== undefined) normalized.hasCoverImage = hasCoverImage;
     if (isSpecial !== undefined) normalized.isSpecial = isSpecial;
     if (isbn !== undefined) normalized.isbn = isbn;
@@ -597,6 +622,11 @@ function chapters(
     result.push(normalized);
   }
   return result;
+}
+
+function usableVolumeNumber(value: unknown): number | undefined {
+  const n = finiteNumber(value);
+  return n !== undefined && n >= 0 && n < 100_000 ? n : undefined;
 }
 
 export function normalizeSeriesDetail(payload: unknown): KavitaSeriesDetail {
@@ -636,7 +666,20 @@ export function normalizeSeriesDetail(payload: unknown): KavitaSeriesDetail {
     const volume = object(rawVolumes[index], '$.volumes', index);
     const volumeId = integer(volume.id);
     const volumeChapters = collection(volume, 'chapters', '$.volumes', index, markIncomplete);
-    const minNumber = optionalFiniteNumber(
+    const parentVolumeNumber =
+      usableVolumeNumber(volume.minNumber) ?? usableVolumeNumber(volume.number);
+    const items = chapters(
+      volumeChapters,
+      index,
+      markIncomplete,
+      cache,
+      volumeId,
+      parentVolumeNumber,
+    );
+    if (!items.length) continue;
+    const volumeIdValue = id(volume.id, '$.volumes', index, 'id');
+    const name = optionalText(volume.name, DETAIL_ENDPOINT, '$.volumes', index, 'name');
+    const minNumber = nonNegativeNumber(
       volume.minNumber,
       DETAIL_ENDPOINT,
       '$.volumes',
@@ -657,25 +700,11 @@ export function normalizeSeriesDetail(payload: unknown): KavitaSeriesDetail {
       index,
       'number',
     );
-    const name = optionalString(volume.name, DETAIL_ENDPOINT, '$.volumes', index, 'name');
-    const parentVolumeNumber = minNumber ?? number;
-    const items = chapters(
-      volumeChapters,
-      index,
-      markIncomplete,
-      cache,
-      volumeId,
-      parentVolumeNumber,
-    );
-    if (!items.length) continue;
-    const normalizedVolume: KavitaVolume = {
-      id: id(volume.id, '$.volumes', index, 'id'),
-      chapters: items,
-    };
+    const normalizedVolume: KavitaVolume = { id: volumeIdValue, chapters: items };
+    if (name !== undefined) normalizedVolume.name = name;
     if (minNumber !== undefined) normalizedVolume.minNumber = minNumber;
     if (maxNumber !== undefined) normalizedVolume.maxNumber = maxNumber;
     if (number !== undefined) normalizedVolume.number = number;
-    if (name !== undefined) normalizedVolume.name = name;
     volumes.push(normalizedVolume);
   }
 

@@ -199,15 +199,32 @@ export function bookSequenceNumber(
   return null;
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function titleIncludesVolumeNumber(title: string, volumeDisplay: string): boolean {
+  const pattern = new RegExp(
+    `(?:^|[\\s,(])(?:vol(?:ume)?\\.?|book)\\s*#?${escapeRegExp(volumeDisplay)}(?=$|[\\s,):;-]|\\.(?!\\d))`,
+    'i',
+  );
+  return pattern.test(title);
+}
+
 export function formatSeriesLabel(
-  book: Pick<BookRecord, 'series' | 'volumeNumber' | 'minNumber' | 'sortOrder'>,
+  book: Pick<BookRecord, 'series' | 'volumeNumber' | 'minNumber' | 'sortOrder'> & {
+    title?: string;
+  },
 ): string | null {
   const series = book.series?.trim();
   if (!series) return null;
+  const title = book.title?.trim();
+  if (title && series.toLowerCase() === title.toLowerCase()) return null;
   const number = bookSequenceNumber(book);
-  return number !== null
-    ? t('library.seriesVolume', { series, volume: formatSequenceDisplay(number) })
-    : series;
+  if (number === null) return series;
+  const display = formatSequenceDisplay(number);
+  if (title && titleIncludesVolumeNumber(title, display)) return series;
+  return t('library.seriesVolume', { series, volume: display });
 }
 
 export function formatFileSize(bytes: number | null | undefined): string | null {
