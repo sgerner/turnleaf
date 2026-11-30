@@ -1316,7 +1316,7 @@ export class ReaderSession {
         'line-height': `${value.lineHeight} !important`,
         'text-align': value.publisherStyles ? value.alignment : `${value.alignment} !important`,
         'padding-top': '0.5rem !important',
-        'padding-bottom': `max(${value.bottomMargin}px, env(safe-area-inset-bottom)) !important`,
+        'padding-bottom': `${value.bottomMargin}px !important`,
         'box-sizing': 'border-box',
       },
       p: value.publisherStyles

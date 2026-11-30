@@ -1176,7 +1176,7 @@ describe('ReaderSession', () => {
         },
         body: expect.objectContaining({
           'padding-top': '0.5rem !important',
-          'padding-bottom': 'max(0px, env(safe-area-inset-bottom)) !important',
+          'padding-bottom': '0px !important',
         }),
       }),
     );
