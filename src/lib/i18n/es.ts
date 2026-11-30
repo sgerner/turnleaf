@@ -24,7 +24,7 @@ export const es: PartialMessages = {
   'app.resetLocalData': 'Restablecer datos locales',
   'app.resetting': 'Restableciendo…',
   'app.resetLocalDataConfirm':
-    '¿Restablecer los datos locales? Esto borra el progreso de lectura, la configuración y los datos del servidor guardados. Los archivos EPUB descargados permanecen en el dispositivo, pero es posible que deban descargarse de nuevo.',
+    '¿Restablecer los datos locales? Esto borra el progreso de lectura, la configuración y los datos del servidor guardados. Los archivos EPUB descargados válidos permanecen en este dispositivo y se reconectan tras sincronizar la biblioteca.',
   'app.error.credentialReadFailed':
     'Turnleaf no pudo leer la clave de Kavita guardada. Reintenta o vuelve a introducir la clave.',
   'app.error.databaseOpenFailed':
@@ -267,6 +267,8 @@ export const es: PartialMessages = {
     'Se eliminaron {succeeded} descargas; {failed} no se pudieron eliminar ({names}). Inténtalo de nuevo.',
   'library.msg.removeAllStatusFailed':
     'Se eliminaron los archivos descargados, pero Turnleaf no pudo actualizar el estado guardado de las descargas. Intenta eliminar las descargas de nuevo.',
+  'library.msg.removeAllCleanupFailed':
+    'No se pudieron borrar todos los archivos locales de libros: {detail}. Inténtalo de nuevo.',
   'library.msg.coverCacheCleared': 'Caché de portadas borrada.',
   'library.msg.apiKeyUpdated': 'Clave de API actualizada.',
   'library.msg.serverRemoved': 'Servidor eliminado. Añádelo de nuevo para explorar la biblioteca.',

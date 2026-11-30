@@ -24,7 +24,7 @@ export const hi: PartialMessages = {
   'app.resetLocalData': 'स्थानीय डेटा रीसेट करें',
   'app.resetting': 'रीसेट हो रहा है…',
   'app.resetLocalDataConfirm':
-    'क्या स्थानीय डेटा रीसेट करें? इससे सहेजी गई पठन प्रगति, सेटिंग्स और सर्वर कॉन्फ़िगरेशन हट जाएंगे। डाउनलोड की गई EPUB फ़ाइलें इस डिवाइस पर रहेंगी, लेकिन उन्हें फिर से डाउनलोड करना पड़ सकता है।',
+    'क्या स्थानीय डेटा रीसेट करें? इससे सहेजी गई पठन प्रगति, सेटिंग्स और सर्वर कॉन्फ़िगरेशन हट जाएंगे। मान्य डाउनलोड की गई EPUB फ़ाइलें इस डिवाइस पर बनी रहेंगी और लाइब्रेरी सिंक के बाद फिर से जुड़ जाएंगी।',
   'app.error.credentialReadFailed':
     'Turnleaf सहेजी गई Kavita कुंजी नहीं पढ़ सका। पुनः प्रयास करें या कुंजी फिर से दर्ज करें।',
   'app.error.databaseOpenFailed':
@@ -253,6 +253,8 @@ export const hi: PartialMessages = {
     '{succeeded} डाउनलोड हटाए गए; {failed} हटाए नहीं जा सके ({names})। पुनः प्रयास करें।',
   'library.msg.removeAllStatusFailed':
     'डाउनलोड की गई फ़ाइलें हटा दी गईं, लेकिन Turnleaf सहेजी गई डाउनलोड स्थिति अपडेट नहीं कर सका। डाउनलोड फिर से हटाने का प्रयास करें।',
+  'library.msg.removeAllCleanupFailed':
+    'सभी स्थानीय पुस्तक फ़ाइलें साफ नहीं की जा सकीं: {detail}। पुनः प्रयास करें।',
   'library.msg.coverCacheCleared': 'कवर कैश साफ किया गया।',
   'library.msg.apiKeyUpdated': 'API कुंजी अपडेट हो गई।',
   'library.msg.serverRemoved': 'सर्वर हटा दिया गया। लाइब्रेरी ब्राउज़ करने के लिए इसे फिर से जोड़ें।',

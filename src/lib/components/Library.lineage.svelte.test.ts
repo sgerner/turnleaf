@@ -101,8 +101,10 @@ vi.mock('../downloads/native-download', () => ({
     status?: number;
     connectionFailed = false;
   },
+  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
   cacheCover: vi.fn(async () => 'blob:cover'),
   clearCoverCache: vi.fn(async () => undefined),
+  clearDownloadedBooks: vi.fn(async () => undefined),
   cleanupInterruptedEpubDownloads: vi.fn(async () => undefined),
   deleteAllDownloadedEpubs: vi.fn(async (paths: readonly string[] = []) => ({
     removedPaths: [...paths],
@@ -110,6 +112,7 @@ vi.mock('../downloads/native-download', () => ({
   })),
   deleteDownloadedEpub: (...args: unknown[]) => mocks.deleteDownloadedEpub(...(args as [])),
   downloadEpub: (...args: unknown[]) => mocks.downloadEpub(...(args as [])),
+  listDownloadedEpubs: vi.fn(async () => null),
   verifyDownloadedEpub: vi.fn(async () => ({ webViewUrl: 'blob:epub', size: 153_600 })),
 }));
 

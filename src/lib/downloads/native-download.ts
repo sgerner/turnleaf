@@ -132,6 +132,52 @@ export interface DownloadedBookFile {
   transferredSize?: number;
 }
 
+export interface LocalBookFile {
+  relativePath: string;
+  size: number;
+}
+
+export function bookDownloadPath(bookId: string): string | null {
+  const fileId = bookId.replaceAll(':', '-');
+  try {
+    assertSafeBookId(fileId);
+  } catch {
+    return null;
+  }
+  return `${BOOK_DIRECTORY}/${fileId}.epub`;
+}
+
+export async function listDownloadedEpubs(): Promise<LocalBookFile[] | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  try {
+    const { files } = await readdirDataDirectory(BOOK_DIRECTORY);
+    const epubs: LocalBookFile[] = [];
+    for (const file of files) {
+      if (
+        file.type !== 'file' ||
+        file.name.endsWith(PARTIAL_SUFFIX) ||
+        !file.name.toLowerCase().endsWith('.epub')
+      ) {
+        continue;
+      }
+      const relativePath = `${BOOK_DIRECTORY}/${file.name}`;
+      try {
+        assertSafeBookPath(relativePath);
+      } catch {
+        continue;
+      }
+      epubs.push({
+        relativePath,
+        size: Number.isFinite(file.size) && file.size > 0 ? file.size : 0,
+      });
+    }
+    return epubs;
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return [];
+    throw error;
+  }
+}
+
 async function ensureDataDirectory(path: string): Promise<void> {
   const existing = await statDataPath(path).catch(() => null);
   if (existing?.type === 'directory') return;
@@ -449,17 +495,28 @@ export async function deleteAllDownloadedEpubs(
   }
 
   let fallbackPaths = validPaths;
-  if (fallbackPaths.length === 0 && invalidPaths.length === 0) {
-    try {
-      const { files } = await readdirDataDirectory(BOOK_DIRECTORY);
-      fallbackPaths = files
-        .filter((file) => file.type === 'file')
-        .map((file) => `${BOOK_DIRECTORY}/${file.name}`);
-    } catch (error) {
-      if (isMissingNativePath(error)) {
-        return { removedPaths: [], failedPaths: [] };
+  let readdirFailed = false;
+  try {
+    const { files } = await readdirDataDirectory(BOOK_DIRECTORY);
+    const seen = new Set(validPaths);
+    const extraPaths: string[] = [];
+    for (const file of files) {
+      if (file.type !== 'file') continue;
+      const candidate = `${BOOK_DIRECTORY}/${file.name}`;
+      if (!seen.has(candidate)) {
+        seen.add(candidate);
+        extraPaths.push(candidate);
       }
-      return { removedPaths: [], failedPaths: [BOOK_DIRECTORY] };
+    }
+    if (extraPaths.length > 0) {
+      fallbackPaths = [...validPaths, ...extraPaths];
+    }
+  } catch (error) {
+    if (!isMissingNativePath(error)) {
+      if (fallbackPaths.length === 0 && invalidPaths.length === 0) {
+        return { removedPaths: [], failedPaths: [BOOK_DIRECTORY] };
+      }
+      readdirFailed = true;
     }
   }
 
@@ -487,7 +544,9 @@ export async function deleteAllDownloadedEpubs(
   );
 
   const removedPaths: string[] = [];
-  const failedPaths: string[] = [...invalidPaths];
+  const failedPaths: string[] = readdirFailed
+    ? [...invalidPaths, BOOK_DIRECTORY]
+    : [...invalidPaths];
   for (let index = 0; index < fallbackPaths.length; index += 1) {
     if (outcomes[index] === 'removed') removedPaths.push(fallbackPaths[index]!);
     else failedPaths.push(fallbackPaths[index]!);
@@ -550,6 +609,16 @@ export async function cacheCover(
   }
   const { webViewUrl } = await resolveDataFileUrls(path);
   return webViewUrl;
+}
+
+export async function clearDownloadedBooks(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await rmdirDataDirectory(BOOK_DIRECTORY);
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return;
+    throw error;
+  }
 }
 
 export async function clearCoverCache(): Promise<void> {
