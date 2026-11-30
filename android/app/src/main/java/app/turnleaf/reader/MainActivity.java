@@ -8,6 +8,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
+import androidx.annotation.RequiresApi;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -19,7 +20,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(VolumeButtonsPlugin.class);
         registerPlugin(KeepAwakePlugin.class);
         super.onCreate(savedInstanceState);
-        configureEdgeToEdgeWindow(getWindow());
+        configureEdgeToEdgeWindow(getWindow(), ReaderChromePlugin.enabled);
     }
 
     @Override
@@ -36,7 +37,7 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    private void configureEdgeToEdgeWindow(Window window) {
+    private void configureEdgeToEdgeWindow(Window window, boolean readerChromeEnabled) {
         if (window == null) {
             return;
         }
@@ -46,14 +47,7 @@ public class MainActivity extends BridgeActivity {
             window.setNavigationBarColor(Color.argb(0x80, 0x1b, 0x1b, 0x1b));
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            WindowManager.LayoutParams attributes = window.getAttributes();
-            int cutoutMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-                ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-            if (attributes.layoutInDisplayCutoutMode != cutoutMode) {
-                attributes.layoutInDisplayCutoutMode = cutoutMode;
-                window.setAttributes(attributes);
-            }
+            applyDisplayCutoutMode(window, readerChromeEnabled);
         }
     }
 
@@ -65,7 +59,7 @@ public class MainActivity extends BridgeActivity {
         runOnUiThread(
             () -> {
                 Window window = getWindow();
-                configureEdgeToEdgeWindow(window);
+                configureEdgeToEdgeWindow(window, enabled);
                 View decorView = window != null ? window.getDecorView() : null;
                 WindowInsetsControllerCompat controller =
                     window != null && decorView != null
@@ -90,6 +84,26 @@ public class MainActivity extends BridgeActivity {
                 }
             }
         );
+    }
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    static int displayCutoutModeForReaderChrome(boolean enabled) {
+        return enabled
+            ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+    }
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    static void applyDisplayCutoutMode(Window window, boolean enabled) {
+        WindowManager.LayoutParams attributes = window.getAttributes();
+        if (attributes == null) {
+            return;
+        }
+        int cutoutMode = displayCutoutModeForReaderChrome(enabled);
+        if (attributes.layoutInDisplayCutoutMode != cutoutMode) {
+            attributes.layoutInDisplayCutoutMode = cutoutMode;
+            window.setAttributes(attributes);
+        }
     }
 
     @Override
