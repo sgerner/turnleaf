@@ -28,6 +28,7 @@ const {
   verifyDownloadedEpubMock,
   deleteDownloadedEpubMock,
   markDownloadedOverride,
+  getBookByIdOverride,
   openedBookUrls,
   openSessionMock,
   destroySessionMock,
@@ -52,6 +53,11 @@ const {
           size: number,
           baseline?: { downloadedBytes?: number | null; downloadedPages?: number | null },
         ) => Promise<void>)
+      | null,
+  },
+  getBookByIdOverride: {
+    fn: null as
+      | ((bookId: string, options?: { includeDescription?: boolean }) => Promise<BookRecord | null>)
       | null,
   },
   openedBookUrls: [] as string[],
@@ -109,6 +115,12 @@ vi.mock('../database/database', async (importOriginal) => {
         return markDownloadedOverride.fn(bookId, path, size, baseline);
       }
       return actual.markDownloaded(bookId, path, size, baseline);
+    },
+    getBookById: async (bookId: string, options?: { includeDescription?: boolean }) => {
+      if (getBookByIdOverride.fn) {
+        return getBookByIdOverride.fn(bookId, options);
+      }
+      return actual.getBookById(bookId, options);
     },
   };
 });
@@ -348,6 +360,7 @@ beforeEach(async () => {
   appStateListeners.clear();
   openedBookUrls.length = 0;
   markDownloadedOverride.fn = null;
+  getBookByIdOverride.fn = null;
   downloadEpubMock.mockReset();
   downloadEpubMock.mockResolvedValue(downloadedFileFixture);
   verifyDownloadedEpubMock.mockReset();
@@ -852,6 +865,81 @@ describe('prepareBookOpen', () => {
 
     await expect(openingC).resolves.toEqual({ status: 'cancelled' });
     expect(probeC?.signal.aborted).toBe(true);
+
+    // Order D1 & D2: Missing-download retry cancelled/destroyed across both completion orders.
+    const staleBook: BookRecord = {
+      ...undownloadedBook,
+      downloadPath: 'books/missing-retry-cancel.epub',
+      downloadStatus: 'available',
+      fileSize: 1024,
+    };
+    const clearedBook: BookRecord = {
+      ...undownloadedBook,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: null,
+    };
+
+    // D1: Progress settles BEFORE cancel while retry downloadBook is still pending.
+    const cancelD1 = new AbortController();
+    const retryDownloadGateD1 = deferred<{ book: BookRecord; file: DownloadedBookFile } | null>();
+    const retryProgressGateD1 = deferred<OpenProgressCheckResult>();
+    const retryDownloadSpyD1 = vi.fn(() => retryDownloadGateD1.promise);
+    let probeD1: AbortController | undefined;
+
+    const openingD1 = prepareBookOpen(staleBook, {
+      signal: cancelD1.signal,
+      downloadBook: retryDownloadSpyD1,
+      verifyDownloadedEpub: async () => null,
+      checkOpenProgress: (_book, _force, probe) => {
+        probeD1 = probe;
+        return retryProgressGateD1.promise;
+      },
+      clearMissingDownload: async () => clearedBook,
+    });
+
+    await waitForCondition(() => retryDownloadSpyD1.mock.calls.length === 1);
+    retryProgressGateD1.resolve({
+      ok: true,
+      local: localStateFixture,
+      remote: remoteProgressFixture,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    cancelD1.abort();
+    expect(probeD1?.signal.aborted).toBe(true);
+    retryDownloadGateD1.resolve({ book: refreshedBook, file: downloadedFileFixture });
+    await expect(openingD1).resolves.toEqual({ status: 'cancelled' });
+
+    // D2: Retry downloadBook settles BEFORE cancel while checkOpenProgress is still pending.
+    const cancelD2 = new AbortController();
+    const retryDownloadGateD2 = deferred<{ book: BookRecord; file: DownloadedBookFile } | null>();
+    const retryProgressGateD2 = deferred<OpenProgressCheckResult>();
+    const retryDownloadSpyD2 = vi.fn(() => retryDownloadGateD2.promise);
+    let probeD2: AbortController | undefined;
+
+    const openingD2 = prepareBookOpen(staleBook, {
+      signal: cancelD2.signal,
+      downloadBook: retryDownloadSpyD2,
+      verifyDownloadedEpub: async () => null,
+      checkOpenProgress: (_book, _force, probe) => {
+        probeD2 = probe;
+        return retryProgressGateD2.promise;
+      },
+      clearMissingDownload: async () => clearedBook,
+    });
+
+    await waitForCondition(() => retryDownloadSpyD2.mock.calls.length === 1);
+    retryDownloadGateD2.resolve({ book: refreshedBook, file: downloadedFileFixture });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(probeD2?.signal.aborted).toBe(false);
+    cancelD2.abort();
+    expect(probeD2?.signal.aborted).toBe(true);
+    retryProgressGateD2.resolve({
+      ok: true,
+      local: localStateFixture,
+      remote: remoteProgressFixture,
+    });
+    await expect(openingD2).resolves.toEqual({ status: 'cancelled' });
   });
 });
 
@@ -1647,5 +1735,228 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
     expect(downloadEpubMock).not.toHaveBeenCalled();
     expect(openedBookUrls).toEqual([]);
     expect((await getBooks(server.id))[0]?.pagesRead).toBe(0);
+  });
+
+  it('isolates a subsequent book open when a cancelled open settles delayed native verifyDownloadedEpub later', async () => {
+    const bookA: BookRecord = {
+      ...undownloadedBook,
+      downloadPath: downloadedFileFixture.relativePath,
+      downloadStatus: 'available',
+      fileSize: downloadedFileFixture.size,
+    };
+    const bookBFile: DownloadedBookFile = {
+      relativePath: 'books/server-1-2-11.epub',
+      nativeUri: 'file:///data/user/0/app.turnleaf.reader/files/books/server-1-2-11.epub',
+      webViewUrl: 'https://localhost/_capacitor_file_/books/server-1-2-11.epub',
+      size: 2048,
+    };
+    const bookB: BookRecord = {
+      ...undownloadedBook,
+      id: 'server-1:2:11',
+      seriesId: 2,
+      chapterId: 11,
+      title: 'The Dispossessed',
+      downloadPath: bookBFile.relativePath,
+      downloadStatus: 'available',
+      fileSize: bookBFile.size,
+    };
+    await reconcileBooks(server.id, [bookA, bookB]);
+
+    const verifyStartedA = deferred<void>();
+    const verifyGateA = deferred<DownloadedBookFile | null>();
+    const verifyGateB = deferred<DownloadedBookFile | null>();
+    const progressStartedA = deferred<void>();
+    const progressGateA = deferred<Response>();
+    const progressStartedB = deferred<void>();
+    const progressGateB = deferred<Response>();
+    const signalsA: AbortSignal[] = [];
+    const signalsB: AbortSignal[] = [];
+
+    verifyDownloadedEpubMock.mockImplementation((path: string) => {
+      if (path === bookA.downloadPath) {
+        verifyStartedA.resolve();
+        return verifyGateA.promise;
+      }
+      return verifyGateB.promise;
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/get-progress') {
+        const chapterId = Number(url.searchParams.get('chapterId'));
+        if (chapterId === bookA.chapterId) {
+          if (init?.signal) signalsA.push(init.signal);
+          progressStartedA.resolve();
+          return progressGateA.promise;
+        }
+        if (init?.signal) signalsB.push(init.signal);
+        progressStartedB.resolve();
+        return progressGateB.promise;
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(bookA), seriesListItem(bookB)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        return jsonResponse(seriesDetailPayload(seriesId === 2 ? bookB : bookA));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => target.querySelectorAll('[data-book-open]').length === 2);
+
+    // 1) Start opening bookA -> both verifyA and get-progress(A) are pending.
+    const openA = [...target.querySelectorAll<HTMLButtonElement>('[data-book-open]')].find((btn) =>
+      btn.getAttribute('aria-label')?.includes(bookA.title),
+    )!;
+    openA.click();
+    await Promise.all([verifyStartedA.promise, progressStartedA.promise]);
+    expect(target.textContent).toContain('Opening downloaded book…');
+
+    // 2) Cancel bookA via Remove download while verifyA is still unresolved.
+    const actionsA = [...target.querySelectorAll<HTMLButtonElement>('[data-book-actions]')].find(
+      (btn) => btn.getAttribute('aria-label')?.includes(bookA.title),
+    )!;
+    actionsA.click();
+    flushSync();
+    const removeButton = [...target.querySelectorAll<HTMLButtonElement>('button')].find((btn) =>
+      btn.textContent?.includes('Remove download'),
+    )!;
+    removeButton.click();
+    await waitForCondition(async () => {
+      const savedA = (await getBooks(server.id)).find((item) => item.id === bookA.id);
+      return savedA?.downloadPath === null;
+    });
+    expect(signalsA[0]?.aborted).toBe(true);
+    expect(target.textContent).not.toContain('Opening downloaded book…');
+
+    // 3) Immediately start opening bookB BEFORE verifyGateA settles.
+    const openB = [...target.querySelectorAll<HTMLButtonElement>('[data-book-open]')].find((btn) =>
+      btn.getAttribute('aria-label')?.includes(bookB.title),
+    )!;
+    openB.click();
+    await progressStartedB.promise;
+    expect(target.textContent).toContain('Opening downloaded book…');
+    expect(signalsB[0]?.aborted).toBe(false);
+
+    // 4) Settle delayed verifyA and progressA -> must NOT clobber bookB's banner/probe or open bookA.
+    progressGateA.resolve(jsonResponse(remoteProgressFixture));
+    verifyGateA.resolve(downloadedFileFixture);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(target.textContent).toContain('Opening downloaded book…');
+    expect(signalsB[0]?.aborted).toBe(false);
+    expect(openedBookUrls).toEqual([]);
+
+    // 5) Complete bookB -> opens bookB cleanly.
+    verifyGateB.resolve(bookBFile);
+    progressGateB.resolve(
+      jsonResponse({
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 1,
+        chapterId: 11,
+        pageNum: 0,
+      }),
+    );
+    await waitForCondition(() => openedBookUrls.length === 1);
+    expect(openedBookUrls).toEqual([bookBFile.webViewUrl]);
+  });
+
+  it('tracks lineage book-ID remaps after first-open download completes and preserves unconfirmed files on destroy during markDownloaded', async () => {
+    await reconcileBooks(server.id, [undownloadedBook]);
+
+    const remappedBook: BookRecord = {
+      ...undownloadedBook,
+      id: 'server-1:99:10',
+      seriesId: 99,
+    };
+    let catalogUsesRemappedSeries = false;
+    const progressStarted = deferred<void>();
+    const progressGate = deferred<Response>();
+    const progressSignals: AbortSignal[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/get-progress') {
+        if (init?.signal) progressSignals.push(init.signal);
+        progressStarted.resolve();
+        return progressGate.promise;
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([
+          seriesListItem(catalogUsesRemappedSeries ? remappedBook : undownloadedBook),
+        ]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(
+          seriesDetailPayload(catalogUsesRemappedSeries ? remappedBook : undownloadedBook),
+        );
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target, instance } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    // Start first-open: downloadEpub completes first, get-progress remains pending.
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await progressStarted.promise;
+    await waitForCondition(() => Boolean(target.textContent?.includes('Opening downloaded book…')));
+
+    // Trigger a catalog refresh that remaps server-1:1:10 -> server-1:99:10 while get-progress is still pending.
+    catalogUsesRemappedSeries = true;
+    target.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!.click();
+    await waitForCondition(async () => (await getBooks(server.id))[0]?.id === remappedBook.id);
+
+    // Removing download on the remapped card must cancel the active open via updated openingBookId.
+    target.querySelector<HTMLButtonElement>('[data-book-actions]')!.click();
+    flushSync();
+    const removeButton = [...target.querySelectorAll<HTMLButtonElement>('button')].find((btn) =>
+      btn.textContent?.includes('Remove download'),
+    )!;
+    removeButton.click();
+    await waitForCondition(async () => (await getBooks(server.id))[0]?.downloadPath === null);
+    expect(progressSignals[0]?.aborted).toBe(true);
+    expect(target.textContent).not.toContain('Opening downloaded book…');
+
+    progressGate.resolve(jsonResponse(remoteProgressFixture));
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(openedBookUrls).toEqual([]);
+    await unmount(instance);
+    mountedInstances.pop();
+
+    // Unconfirmed DB state during destroy in markDownloaded error path must NOT delete downloaded file on disk.
+    deleteDownloadedEpubMock.mockClear();
+    const markStarted = deferred<void>();
+    const markGate = deferred<void>();
+    markDownloadedOverride.fn = async () => {
+      markStarted.resolve();
+      await markGate.promise;
+      throw new Error('SQLite interrupted');
+    };
+    getBookByIdOverride.fn = async () => {
+      throw new Error('SQLite lookup unavailable');
+    };
+
+    const { target: targetDestroy, instance: instanceDestroy } = await mountLibrary();
+    await waitForCondition(() => Boolean(targetDestroy.querySelector('[data-book-open]')));
+
+    targetDestroy.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await markStarted.promise;
+
+    await unmount(instanceDestroy);
+    mountedInstances.pop();
+    markGate.reject(new Error('SQLite interrupted'));
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(deleteDownloadedEpubMock).not.toHaveBeenCalled();
+    expect(openedBookUrls).toEqual([]);
   });
 });

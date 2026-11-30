@@ -305,6 +305,7 @@
   let activeOpenController: AbortController | null = null;
   let openingBookId: string | null = null;
   let openGeneration = 0;
+  let localProgressWriteGeneration = 0;
   let kavitaUnreachable = false;
   let acceptingRemoteProgress = $state(false);
   let settingsVisible = $state(false);
@@ -1602,6 +1603,27 @@
       }
     };
     const previousPath = book.downloadPath;
+    const cleanupCancelledPersistedDownload = async (
+      persistedPath: string,
+      persistedBookId: string,
+    ): Promise<void> => {
+      if (destroyed && previousPath) {
+        if (previousPath !== persistedPath) {
+          await deleteDownloadedEpub(previousPath).catch(() => {});
+        }
+        return;
+      }
+      if (previousPath !== persistedPath) {
+        const deleted = await deleteDownloadedEpub(persistedPath).then(
+          () => true,
+          (err) => isMissingNativeFile(err),
+        );
+        if (deleted) {
+          if (!destroyed) forgetLocalEpubFile(persistedPath);
+          await removeDownload(persistedBookId).catch(() => {});
+        }
+      }
+    };
     let downloadedFile: DownloadedBookFile | null = null;
     try {
       const file = await downloadEpub(
@@ -1616,8 +1638,11 @@
       if (isCancelled()) {
         clearCancelledMessage();
         if (previousPath !== file.relativePath) {
-          await deleteDownloadedEpub(file.relativePath).catch(() => {});
-          if (!destroyed) forgetLocalEpubFile(file.relativePath);
+          const deleted = await deleteDownloadedEpub(file.relativePath).then(
+            () => true,
+            (err) => isMissingNativeFile(err),
+          );
+          if (deleted && !destroyed) forgetLocalEpubFile(file.relativePath);
         }
         return null;
       }
@@ -1632,11 +1657,7 @@
       downloadedFile = null;
       if (isCancelled()) {
         clearCancelledMessage();
-        if (!destroyed && previousPath !== file.relativePath) {
-          await deleteDownloadedEpub(file.relativePath).catch(() => {});
-          forgetLocalEpubFile(file.relativePath);
-          await removeDownload(book.id).catch(() => {});
-        }
+        await cleanupCancelledPersistedDownload(file.relativePath, openingBookId ?? book.id);
         return null;
       }
       if (previousPath && previousPath !== file.relativePath) {
@@ -1650,11 +1671,7 @@
       }
       if (isCancelled()) {
         clearCancelledMessage();
-        if (!destroyed && previousPath !== file.relativePath) {
-          await deleteDownloadedEpub(file.relativePath).catch(() => {});
-          forgetLocalEpubFile(file.relativePath);
-          await removeDownload(book.id).catch(() => {});
-        }
+        await cleanupCancelledPersistedDownload(file.relativePath, openingBookId ?? book.id);
         return null;
       }
       if (!books.some((item) => item.id === book.id)) {
@@ -1663,11 +1680,13 @@
         );
         if (isCancelled()) {
           clearCancelledMessage();
-          if (!destroyed && previousPath !== file.relativePath) {
-            await deleteDownloadedEpub(file.relativePath).catch(() => {});
-            forgetLocalEpubFile(file.relativePath);
-            await removeDownload(book.id).catch(() => {});
-          }
+          const remappedPersisted = Array.isArray(savedBooks)
+            ? (savedBooks.find((item) => item.downloadPath === file.relativePath) ?? null)
+            : null;
+          await cleanupCancelledPersistedDownload(
+            file.relativePath,
+            remappedPersisted?.id ?? openingBookId ?? book.id,
+          );
           return null;
         }
         if (Array.isArray(savedBooks)) {
@@ -1706,49 +1725,42 @@
       message = t('library.msg.bookReadyOffline', { title: book.title });
       return { book: refreshed, file };
     } catch (error) {
-      if (isCancelled()) {
-        clearCancelledMessage();
-        if (downloadedFile && previousPath !== downloadedFile.relativePath) {
-          const cleanupPath = downloadedFile.relativePath;
-          const savedBook = await getBookById(book.id, { includeDescription: false }).catch(
-            () => null,
-          );
-          if (!destroyed || savedBook?.downloadPath !== cleanupPath) {
-            await deleteDownloadedEpub(cleanupPath).catch(() => {});
-            if (!destroyed) {
-              forgetLocalEpubFile(cleanupPath);
-            }
-            if (!destroyed || savedBook?.downloadPath === cleanupPath) {
-              await removeDownload(book.id).catch(() => {});
-            }
-          }
-        }
-        return null;
-      }
       let detail = 'download-storage';
       let status: number | undefined;
       let cleanupFailed = false;
       if (downloadedFile) {
         const downloadedPath = downloadedFile.relativePath;
-        const lookup = await getBookById(book.id, { includeDescription: false }).then(
+        const lookupBookId = openingBookId ?? book.id;
+        let lookup = await getBookById(lookupBookId, { includeDescription: false }).then(
           (savedBook) => ({ ok: true as const, savedBook }),
           () => ({ ok: false as const, savedBook: null }),
         );
+        if (lookup.ok && !lookup.savedBook) {
+          lookup = await getBooks(server.id, { includeDescription: false }).then(
+            (savedBooks) => ({
+              ok: true as const,
+              savedBook: savedBooks.find((item) => item.downloadPath === downloadedPath) ?? null,
+            }),
+            () => ({ ok: false as const, savedBook: null }),
+          );
+        }
+        const persistedBook =
+          lookup.ok && lookup.savedBook?.downloadPath === downloadedPath ? lookup.savedBook : null;
         if (isCancelled()) {
           clearCancelledMessage();
-          if (previousPath !== downloadedPath && (!destroyed || !lookup.savedBook?.downloadPath)) {
-            await deleteDownloadedEpub(downloadedPath).catch(() => {});
-            if (!destroyed) {
+          if (persistedBook) {
+            await cleanupCancelledPersistedDownload(downloadedPath, persistedBook.id);
+          } else if (lookup.ok && previousPath !== downloadedPath) {
+            const deleted = await deleteDownloadedEpub(downloadedPath).then(
+              () => true,
+              (err) => isMissingNativeFile(err),
+            );
+            if (deleted && !destroyed) {
               forgetLocalEpubFile(downloadedPath);
-            }
-            if (!destroyed || lookup.savedBook?.downloadPath === downloadedPath) {
-              await removeDownload(book.id).catch(() => {});
             }
           }
           return null;
         }
-        const persistedBook =
-          lookup.ok && lookup.savedBook?.downloadPath === downloadedPath ? lookup.savedBook : null;
         if (persistedBook) {
           if (previousPath && previousPath !== downloadedPath) {
             const deletedPrevious = await deleteDownloadedEpub(previousPath).then(
@@ -1761,11 +1773,7 @@
           }
           if (isCancelled()) {
             clearCancelledMessage();
-            if (!destroyed && previousPath !== downloadedPath) {
-              await deleteDownloadedEpub(downloadedPath).catch(() => {});
-              forgetLocalEpubFile(downloadedPath);
-              await removeDownload(persistedBook.id).catch(() => {});
-            }
+            await cleanupCancelledPersistedDownload(downloadedPath, persistedBook.id);
             return null;
           }
           if (openingBookId === book.id) {
@@ -1996,6 +2004,7 @@
     }
     const openController = new AbortController();
     const currentOpenGeneration = ++openGeneration;
+    const openLocalProgressGeneration = localProgressWriteGeneration;
     activeOpenController = openController;
     openingBookId = book.id;
     resolvingOpenProgress = true;
@@ -2011,18 +2020,35 @@
           checkOpenProgress(targetBook, force, probe, openController.signal),
         clearMissingDownload: async (missingBook) => {
           if (isOpenCancelled()) return null;
+          const targetId = openingBookId ?? missingBook.id;
           forgetLocalEpubFile(missingBook.downloadPath);
-          await removeDownload(missingBook.id);
+          await removeDownload(targetId);
           if (isOpenCancelled()) return null;
           message = t('library.msg.downloadedFileMissing');
-          const refreshed = await getBookById(missingBook.id, { includeDescription: false });
+          let refreshed = await getBookById(targetId, { includeDescription: false });
+          if (!refreshed && missingBook.remoteAvailable !== false) {
+            const savedBooks = await getBooks(server.id, { includeDescription: false }).catch(
+              () => null,
+            );
+            refreshed =
+              savedBooks?.find(
+                (item) =>
+                  item.chapterId === missingBook.chapterId &&
+                  item.seriesId === missingBook.seriesId,
+              ) ?? null;
+          }
           if (isOpenCancelled()) return null;
+          if (refreshed && openingBookId) {
+            openingBookId = refreshed.id;
+          }
           books = refreshed
-            ? books.some((item) => item.id === missingBook.id)
-              ? books.map((item) => (item.id === missingBook.id ? refreshed : item))
+            ? books.some((item) => item.id === refreshed.id || item.id === missingBook.id)
+              ? books.map((item) =>
+                  item.id === refreshed.id || item.id === missingBook.id ? refreshed : item,
+                )
               : [...books, refreshed]
-            : books.filter((item) => item.id !== missingBook.id);
-          if (actionMenuBook?.id === missingBook.id) {
+            : books.filter((item) => item.id !== targetId && item.id !== missingBook.id);
+          if (actionMenuBook?.id === missingBook.id || actionMenuBook?.id === targetId) {
             actionMenuBook = refreshed;
           }
           if (refreshed?.remoteAvailable === false) {
@@ -2044,15 +2070,15 @@
       }
 
       const { file, remote } = prepared;
-      const latestInLibrary =
-        prepared.book === book && openingBookId
-          ? (books.find((item) => item.id === openingBookId) ?? null)
-          : null;
+      const targetBookId = openingBookId ?? prepared.book.id;
+      const latestInLibrary = books.find((item) => item.id === targetBookId) ?? null;
       const resolvedBook = latestInLibrary?.downloadPath ? latestInLibrary : prepared.book;
       openingBookId = resolvedBook.id;
       const local =
-        resolvedBook.id !== book.id ? await getReadingState(resolvedBook.id) : prepared.local;
-      if (isOpenCancelled()) return;
+        resolvedBook.id !== book.id || localProgressWriteGeneration !== openLocalProgressGeneration
+          ? await getReadingState(resolvedBook.id)
+          : prepared.local;
+      if (isOpenCancelled() || reading || conflict || deletingServer) return;
       const preferFurthest = shouldPreferFurthest(pendingAutoSync, options.preferFurthest);
       const openProgress = chooseOpenProgress(local, remote, resolvedBook.pages, preferFurthest);
       if (openProgress === 'remote' && remote) {
@@ -2063,7 +2089,7 @@
             }
             return;
           }
-          if (isOpenCancelled()) return;
+          if (isOpenCancelled() || reading || conflict || deletingServer) return;
           updateRemoteBookProgress(resolvedBook, remote);
         } catch {
           if (!isOpenCancelled()) {
@@ -2071,7 +2097,7 @@
           }
           return;
         }
-        if (isOpenCancelled()) return;
+        if (isOpenCancelled() || reading || conflict || deletingServer) return;
         reading = buildRemoteReading(resolvedBook, file.webViewUrl, remote);
         return;
       }
@@ -2255,6 +2281,10 @@
   }
 
   async function markDone(book: BookRecord): Promise<void> {
+    if (openingBookId === book.id && !downloadingBookId) {
+      cancelActiveOpen();
+    }
+    localProgressWriteGeneration += 1;
     await markBookCompleted(book);
     const savedBook = books.find((item) => item.id === book.id);
     if (savedBook) {
