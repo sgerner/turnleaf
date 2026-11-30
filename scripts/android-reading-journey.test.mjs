@@ -11,6 +11,7 @@ import {
   redactDiagnostics,
   setEmulatorOffline,
   startFixture,
+  turnUntilChapter,
   waitFor,
 } from './android-reading-journey.mjs';
 
@@ -268,5 +269,25 @@ describe('Android reading journey fixture', () => {
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }
+  });
+
+  it('turns across multiple pages in chapter 1 until chapter 2 is visible', async () => {
+    let page = 0;
+    const evaluate = vi.fn(async (expression) => {
+      if (expression.includes("textContent === 'Chapter 2'")) {
+        return page >= 2;
+      }
+      if (expression.includes('.reader-progress')) {
+        return page * 25;
+      }
+      if (expression.includes('Next page')) {
+        page += 1;
+        return true;
+      }
+      return false;
+    });
+
+    await turnUntilChapter({ evaluate }, 2);
+    expect(page).toBe(2);
   });
 });
