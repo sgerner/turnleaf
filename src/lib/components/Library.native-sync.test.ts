@@ -30,7 +30,7 @@ const mocks = vi.hoisted(() => ({
   getPendingSync: vi.fn<typeof DatabaseModule.getPendingSync>(async () => [] as PendingSyncItem[]),
   confirmSync: vi.fn<typeof DatabaseModule.confirmSync>(async () => undefined),
   markSyncFailure: vi.fn<typeof DatabaseModule.markSyncFailure>(async () => undefined),
-  reconcileBooks: vi.fn<typeof DatabaseModule.reconcileBooks>(async () => undefined),
+  reconcileBooks: vi.fn<typeof DatabaseModule.reconcileBooks>(async () => new Map()),
 }));
 
 vi.mock('@capacitor/core', () => ({
@@ -275,6 +275,7 @@ beforeEach(() => {
   mocks.markSyncFailure.mockReset().mockResolvedValue(undefined);
   mocks.reconcileBooks.mockReset().mockImplementation(async (_serverId: string, nextBooks) => {
     mocks.books = nextBooks.map((b) => ({ ...b }));
+    return new Map();
   });
 });
 

@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { parseAnnotations, serializeAnnotations } from '../reader/annotations';
+import type * as DatabaseModule from '../database/database';
 import { parseBookmarks, parseLocationHistory, serializeLocations } from '../reader/bookmarks';
 import { readerPreferenceKeys } from '../reader/preferences';
 import type * as SessionModule from '../reader/session';
@@ -101,10 +102,14 @@ const {
   };
 });
 
-vi.mock('../database/database', () => ({
-  getPreferences: getPreferencesMock,
-  setPreferences: setPreferencesMock,
-}));
+vi.mock('../database/database', async (importOriginal) => {
+  const actual = await importOriginal<typeof DatabaseModule>();
+  return {
+    ...actual,
+    getPreferences: getPreferencesMock,
+    setPreferences: setPreferencesMock,
+  };
+});
 
 vi.mock('../reader/session', async (importOriginal) => {
   const actual = await importOriginal<typeof SessionModule>();
