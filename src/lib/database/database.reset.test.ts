@@ -25,7 +25,7 @@ const mocks = vi.hoisted(() => {
     }),
     execute: vi.fn(async (_sql = '', _transaction = true) => ({ changes: { changes: 0 } })),
     executeSet: vi.fn(async () => ({ changes: { changes: 0 } })),
-    getVersion: vi.fn(async () => ({ version: 7 })),
+    getVersion: vi.fn(async () => ({ version: 8 })),
     open: vi.fn(async () => {
       events.push('db.open');
       if (openShouldFail) {

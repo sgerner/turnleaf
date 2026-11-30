@@ -4,8 +4,8 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const ANDROID_PLATFORM = 'android-36';
-export const MIN_JAVA_MAJOR = 17;
+const ANDROID_PLATFORM = 'android-36';
+const MIN_JAVA_MAJOR = 17;
 
 const BUILD_TOOLS_VERSION = /^\d+\.\d+\.\d+(?:[-.][0-9A-Za-z]+)*$/;
 
@@ -132,25 +132,24 @@ export function validateAndroidSdk(
   }
 
   const packageOptions = { isDirectory, readDirectory };
-  const sdk = existingCandidates.find(
-    (candidate) => missingPackages(candidate.path, packageOptions).length === 0,
-  );
-  if (sdk) {
-    return {
-      ok: true,
-      sdk,
-      missing: [],
-      candidates,
-    };
+  let firstMissing = null;
+  for (const candidate of existingCandidates) {
+    const missing = missingPackages(candidate.path, packageOptions);
+    if (missing.length === 0) {
+      return {
+        ok: true,
+        sdk: candidate,
+        missing: [],
+        candidates,
+      };
+    }
+    firstMissing ??= missing;
   }
 
-  const firstExisting = existingCandidates[0];
-  const missing = missingPackages(firstExisting.path, packageOptions);
-
   return {
-    ok: missing.length === 0,
-    sdk: firstExisting,
-    missing,
+    ok: false,
+    sdk: existingCandidates[0],
+    missing: firstMissing,
     candidates,
   };
 }
@@ -176,11 +175,7 @@ export function detectJavaCompatibility({ run = spawnSync } = {}) {
   const result = run('java', ['-version'], { encoding: 'utf8' });
   const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
   const major = parseJavaMajor(output);
-  return {
-    ...validateJavaCompatibility(major),
-    output,
-    error: result.error ?? null,
-  };
+  return validateJavaCompatibility(major);
 }
 
 export function formatFailure(result) {
@@ -223,7 +218,7 @@ export function formatJavaFailure(result) {
   ].join('\n');
 }
 
-export function main() {
+function main() {
   const result = validateAndroidSdk(sdkCandidates());
   if (!result.ok) {
     console.error(formatFailure(result));

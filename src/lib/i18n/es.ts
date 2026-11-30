@@ -160,6 +160,9 @@ export const es: PartialMessages = {
   'library.viewList': 'Lista',
   'library.booksSectionAriaLabel': 'Libros',
   'library.removedFromServer': 'Eliminado del servidor',
+  'library.updateAvailable': 'Actualización disponible',
+  'library.unavailableSavedOffline': 'No disponible en Kavita · Guardado sin conexión',
+  'library.unavailableNotesSaved': 'No disponible en Kavita · Notas guardadas',
   'library.readingProgressFor': 'Progreso de lectura de {title}',
   'library.percentComplete': '{percent}% completado',
   'library.moreActions': 'Más acciones',
@@ -246,6 +249,8 @@ export const es: PartialMessages = {
   'library.msg.saveRemotePositionFailed':
     'Turnleaf no pudo guardar la posición de lectura de Kavita. Abre el libro de nuevo.',
   'library.msg.bookUnavailableFromKavita': 'Este libro no está disponible en Kavita ahora mismo.',
+  'library.msg.removedNotesRetained':
+    '{title} ya no está disponible en Kavita, por lo que no se puede descargar su EPUB. Los marcadores y notas locales siguen guardados en este dispositivo.',
   'library.msg.couldNotDownloadBook': 'Turnleaf no pudo descargar este libro.',
   'library.msg.kavitaUnavailableSavedHere':
     'Kavita no está disponible. Tu posición de lectura se guardó aquí.',
@@ -281,8 +286,13 @@ export const es: PartialMessages = {
     'Eliminado del servidor. Eliminar esta descarga borra tu copia guardada y no podrá descargarse de nuevo desde Kavita.',
   'bookActions.removedWarningRetainedNotes':
     'Eliminado del servidor. Tu descarga local se eliminó y no podrá descargarse de nuevo desde Kavita. Los marcadores y notas guardados aún pueden exportarse abajo.',
+  'bookActions.removedNotesWarning':
+    'Eliminado del servidor. Los marcadores, notas y el historial de lectura locales siguen guardados en este dispositivo y no podrá descargarse de nuevo desde Kavita.',
+  'bookActions.outdatedWarning':
+    'Kavita tiene un EPUB actualizado para este libro. Tu copia sin conexión actual seguirá siendo legible hasta que actualices.',
   'bookActions.openBook': 'Abrir libro',
   'bookActions.downloadAndOpen': 'Descargar y abrir',
+  'bookActions.updateDownload': 'Actualizar descarga',
   'bookActions.downloadForOffline': 'Descargar para leer sin conexión',
   'bookActions.exportNotesMarkdown': 'Exportar notas (Markdown)',
   'bookActions.exportNotesJson': 'Exportar notas (JSON)',
@@ -574,6 +584,7 @@ export const es: PartialMessages = {
   // Book accessibility labels
   'bookLabels.byAuthor': 'por {author}',
   'bookLabels.removedFromServer': 'eliminado del servidor',
+  'bookLabels.updateAvailable': 'actualización disponible',
   'bookLabels.downloadProgressFor': 'Progreso de descarga de {title}',
   'bookLabels.downloadInProgress': 'Descarga en curso',
   'bookLabels.percentDownloaded': '{percent}% descargado',

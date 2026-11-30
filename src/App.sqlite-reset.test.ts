@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => {
     close: vi.fn(async () => undefined),
     execute: vi.fn(async () => ({ changes: { changes: 0 } })),
     executeSet: vi.fn(async () => ({ changes: { changes: 0 } })),
-    getVersion: vi.fn(async () => ({ version: 7 })),
+    getVersion: vi.fn(async () => ({ version: 8 })),
     open: vi.fn(async () => {
       if (corrupt) {
         throw new Error('SQLiteDatabaseCorruptException: database disk image is malformed');

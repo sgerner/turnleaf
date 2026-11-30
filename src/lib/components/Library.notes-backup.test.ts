@@ -155,7 +155,7 @@ vi.mock('../database/database', () => ({
   })),
   markBookCompleted: vi.fn(async () => undefined),
   markDownloaded: vi.fn(async () => undefined),
-  reconcileBooks: vi.fn(async () => undefined),
+  reconcileBooks: vi.fn(async () => new Map<string, string>()),
   removeDownload: vi.fn(async (bookId: string) => {
     mocks.setBooks(
       mocks
