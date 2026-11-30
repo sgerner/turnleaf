@@ -1550,9 +1550,16 @@ describe('credential state and 401 gating across App, Library, Onboarding, and R
       );
       expect(target.textContent).toContain('API key updated.');
 
-      // Transient Wi-Fi -> Cellular -> Offline disconnect (<250ms cellular blip) sends zero requests
+      // Spurious Android onLost(cellular) during Wi-Fi handover and transient cellular blip while WebView is offline send zero requests
       nativeCalls.length = 0;
+      for (const listener of runtime.networkListeners) {
+        listener({ connected: false, connectionType: 'none' });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(nativeCalls).toEqual([]);
+
       pluginOnline = false;
+      webViewOnline = false;
       for (const listener of runtime.networkListeners) {
         listener({ connected: false, connectionType: 'none' });
       }
@@ -1566,7 +1573,7 @@ describe('credential state and 401 gating across App, Library, Onboarding, and R
       for (const listener of runtime.networkListeners) {
         listener({ connected: false, connectionType: 'none' });
       }
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await new Promise((resolve) => setTimeout(resolve, 350));
       expect(nativeCalls).toEqual([]);
     } finally {
       onLineSpy.mockRestore();

@@ -156,6 +156,9 @@ export const fr: PartialMessages = {
   'library.viewList': 'Liste',
   'library.booksSectionAriaLabel': 'Livres',
   'library.removedFromServer': 'Retiré du serveur',
+  'library.updateAvailable': 'Mise à jour disponible',
+  'library.unavailableSavedOffline': 'Indisponible sur Kavita · Enregistré hors ligne',
+  'library.unavailableNotesSaved': 'Indisponible sur Kavita · Notes enregistrées',
   'library.readingProgressFor': 'Progression de lecture de {title}',
   'library.percentComplete': '{percent}% terminé',
   'library.moreActions': 'Plus d’actions',
@@ -264,6 +267,8 @@ export const fr: PartialMessages = {
     'Turnleaf n’a pas pu enregistrer la position de lecture Kavita. Rouvrez le livre.',
   'library.msg.bookUnavailableFromKavita':
     'Ce livre n’est pas disponible sur Kavita pour le moment.',
+  'library.msg.removedNotesRetained':
+    '{title} n’est plus disponible sur Kavita, son EPUB ne peut donc pas être téléchargé. Les marque-pages et notes locaux restent enregistrés sur cet appareil.',
   'library.msg.couldNotDownloadBook': 'Turnleaf n’a pas pu télécharger ce livre.',
   'library.msg.kavitaUnavailableSavedHere':
     'Kavita est indisponible. Votre position de lecture est enregistrée ici.',
@@ -296,8 +301,13 @@ export const fr: PartialMessages = {
   'bookActions.closeAriaLabel': 'Fermer les actions du livre',
   'bookActions.removedWarning':
     'Retiré du serveur. Supprimer ce téléchargement efface votre copie locale, et il ne pourra plus être téléchargé depuis Kavita.',
+  'bookActions.removedNotesWarning':
+    'Retiré du serveur. Les marque-pages, notes et l’historique de lecture locaux restent enregistrés sur cet appareil, et il ne pourra plus être téléchargé depuis Kavita.',
+  'bookActions.outdatedWarning':
+    'Kavita dispose d’un EPUB mis à jour pour ce livre. Votre copie hors ligne actuelle reste lisible jusqu’à la mise à jour.',
   'bookActions.openBook': 'Ouvrir le livre',
   'bookActions.downloadAndOpen': 'Télécharger et ouvrir',
+  'bookActions.updateDownload': 'Mettre à jour le téléchargement',
   'bookActions.downloadForOffline': 'Télécharger pour lecture hors ligne',
   'bookActions.syncFurthestRead': 'Synchroniser la lecture la plus avancée',
   'bookActions.markAsRead': 'Marquer comme lu',
@@ -530,6 +540,7 @@ export const fr: PartialMessages = {
   // Book accessibility labels
   'bookLabels.byAuthor': 'par {author}',
   'bookLabels.removedFromServer': 'retiré du serveur',
+  'bookLabels.updateAvailable': 'mise à jour disponible',
   'bookLabels.downloadProgressFor': 'Progression du téléchargement de {title}',
   'bookLabels.downloadInProgress': 'Téléchargement en cours',
   'bookLabels.percentDownloaded': '{percent}% téléchargé',
