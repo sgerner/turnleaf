@@ -1,7 +1,7 @@
 import { Capacitor, CapacitorHttp, type HttpOptions, type HttpResponse } from '@capacitor/core';
 import { Network } from '@capacitor/network';
 import type { ConnectedServer, KavitaProgress, KavitaSeries, KavitaSeriesDetail } from './types';
-import { isKavitaProgress, readHealthVersion } from './validation';
+import { isInteger, isKavitaProgress, isRecord, readHealthVersion } from './validation';
 import {
   KavitaPayloadError,
   normalizeLibraries,
@@ -18,8 +18,26 @@ const BOOK_LIBRARY_TYPE = 2;
 const LIGHT_NOVEL_LIBRARY_TYPE = 4;
 const BROWSER_PROXY_PREFIX = '/__kavita__/';
 const SERIES_PAGE_SIZE = 500;
+const SERIES_PAGE_CONCURRENCY = 4;
 const MAX_SERIES_RESULTS = 100_000;
 const MAX_SERIES_PAGES = MAX_SERIES_RESULTS / SERIES_PAGE_SIZE + 1;
+const SERIES_QUERY_BODY = JSON.stringify({
+  statements: [{ field: 21, comparison: 5, value: '3' }],
+  combination: 0,
+  sortOptions: { sortField: 1, isAscending: true },
+  limitTo: 0,
+});
+
+interface KavitaResponse<T> {
+  data: T;
+  getHeader: (name: string) => string | null;
+}
+
+interface SeriesPageResult {
+  page: KavitaSeries[];
+  rawPageLength: number;
+  totalPages: number | null;
+}
 
 function normalizePayload<T>(endpoint: string, read: () => T, context = ''): T {
   try {
@@ -39,6 +57,21 @@ function normalizePayload<T>(endpoint: string, read: () => T, context = ''): T {
       'invalid-response',
     );
   }
+}
+
+function parsePaginationTotalPages(rawHeader: string | null): number | null {
+  if (!rawHeader) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawHeader);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed) || !isInteger(parsed.totalPages)) return null;
+  if (parsed.totalPages > MAX_SERIES_PAGES) {
+    throw new KavitaError('Kavita returned too many series pages.', 'invalid-response');
+  }
+  return parsed.totalPages;
 }
 
 export class KavitaClient {
@@ -65,42 +98,154 @@ export class KavitaClient {
   }
 
   async getBookSeries(signal?: AbortSignal): Promise<KavitaSeries[]> {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const series: KavitaSeries[] = [];
     const seenSeriesIds = new Set<number>();
-    for (let pageNumber = 1; pageNumber <= MAX_SERIES_PAGES; pageNumber += 1) {
-      const options: RequestInit = {
-        method: 'POST',
-        body: JSON.stringify({
-          statements: [{ field: 21, comparison: 5, value: '3' }],
-          combination: 0,
-          sortOptions: { sortField: 1, isAscending: true },
-          limitTo: 0,
-        }),
-      };
-      if (signal) options.signal = signal;
-      const payload = await this.request<unknown>(
-        `/api/Series/v2?PageNumber=${pageNumber}&PageSize=${SERIES_PAGE_SIZE}`,
-        options,
-      );
-      const page = normalizePayload('/api/Series/v2', () => normalizeSeriesPage(payload));
-      const rawPageLength = (payload as unknown[]).length;
-      if (rawPageLength > SERIES_PAGE_SIZE)
-        throw new KavitaError('Kavita returned an oversized series page.', 'invalid-response');
+
+    const appendPage = (page: KavitaSeries[]): void => {
       const pageIds = new Set<number>();
-      page.forEach((item) => {
+      for (const item of page) {
         if (pageIds.has(item.id) || seenSeriesIds.has(item.id)) {
           throw new KavitaError('Kavita returned a repeated series page.', 'invalid-response');
         }
         pageIds.add(item.id);
         seenSeriesIds.add(item.id);
-      });
+      }
       series.push(...page);
       if (series.length > MAX_SERIES_RESULTS) {
         throw new KavitaError('Kavita returned too many series.', 'invalid-response');
       }
-      if (rawPageLength < SERIES_PAGE_SIZE) return series;
+    };
+
+    const firstPage = await this.fetchSeriesPage(1, signal);
+    appendPage(firstPage.page);
+    if (
+      firstPage.totalPages !== null
+        ? firstPage.totalPages <= 1
+        : firstPage.rawPageLength < SERIES_PAGE_SIZE
+    ) {
+      return series;
+    }
+
+    let nextSequentialPage = 2;
+    let advertisedTotalPages = firstPage.totalPages;
+    if (firstPage.totalPages !== null && firstPage.totalPages > 1) {
+      const initialTotalPages = firstPage.totalPages;
+      const pages = new Array<SeriesPageResult>(initialTotalPages);
+      pages[0] = firstPage;
+
+      const batchController = new AbortController();
+      const onCallerAbort = (): void => batchController.abort(signal?.reason);
+      if (signal) {
+        if (signal.aborted) {
+          batchController.abort(signal.reason);
+        } else {
+          signal.addEventListener('abort', onCallerAbort, { once: true });
+        }
+      }
+
+      let nextPageNumber = 2;
+      let failed = false;
+      let firstError: unknown;
+
+      const workerCount = Math.min(SERIES_PAGE_CONCURRENCY, initialTotalPages - 1);
+      try {
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (!batchController.signal.aborted) {
+              const pageNumber = nextPageNumber;
+              if (pageNumber > initialTotalPages) break;
+              nextPageNumber += 1;
+              try {
+                pages[pageNumber - 1] = await this.fetchSeriesPage(
+                  pageNumber,
+                  batchController.signal,
+                );
+              } catch (error) {
+                if (!failed && !signal?.aborted) {
+                  failed = true;
+                  firstError = error;
+                }
+                batchController.abort();
+                throw firstError ?? error;
+              }
+            }
+          }),
+        );
+      } catch (error) {
+        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        throw error;
+      } finally {
+        signal?.removeEventListener('abort', onCallerAbort);
+      }
+
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (failed) throw firstError;
+
+      let maxTotalPages = initialTotalPages;
+      for (let pageNumber = 2; pageNumber <= initialTotalPages; pageNumber += 1) {
+        const result = pages[pageNumber - 1];
+        if (!result) {
+          throw new KavitaError('Kavita returned an incomplete series page.', 'invalid-response');
+        }
+        appendPage(result.page);
+        if (result.totalPages !== null && result.totalPages > maxTotalPages) {
+          maxTotalPages = result.totalPages;
+        }
+      }
+
+      const lastPage = pages[initialTotalPages - 1];
+      if (!lastPage) return series;
+      const needsTrailingPages =
+        maxTotalPages > initialTotalPages ||
+        (lastPage.totalPages === null && lastPage.rawPageLength === SERIES_PAGE_SIZE);
+      if (!needsTrailingPages) return series;
+      nextSequentialPage = initialTotalPages + 1;
+      advertisedTotalPages = maxTotalPages;
+    }
+
+    for (let pageNumber = nextSequentialPage; pageNumber <= MAX_SERIES_PAGES; pageNumber += 1) {
+      const trailingPage = await this.fetchSeriesPage(pageNumber, signal);
+      appendPage(trailingPage.page);
+      if (trailingPage.totalPages !== null) {
+        advertisedTotalPages = trailingPage.totalPages;
+        if (pageNumber >= trailingPage.totalPages) {
+          return series;
+        }
+        continue;
+      }
+      if (
+        trailingPage.rawPageLength < SERIES_PAGE_SIZE &&
+        (advertisedTotalPages === null ||
+          pageNumber >= advertisedTotalPages ||
+          trailingPage.rawPageLength === 0)
+      ) {
+        return series;
+      }
     }
     throw new KavitaError('Kavita returned too many series pages.', 'invalid-response');
+  }
+
+  private async fetchSeriesPage(
+    pageNumber: number,
+    signal?: AbortSignal,
+  ): Promise<SeriesPageResult> {
+    const options: RequestInit = {
+      method: 'POST',
+      body: SERIES_QUERY_BODY,
+    };
+    if (signal) options.signal = signal;
+    const { data: payload, getHeader } = await this.requestWithHeaders<unknown>(
+      `/api/Series/v2?PageNumber=${pageNumber}&PageSize=${SERIES_PAGE_SIZE}`,
+      options,
+    );
+    const page = normalizePayload('/api/Series/v2', () => normalizeSeriesPage(payload));
+    const rawPageLength = (payload as unknown[]).length;
+    if (rawPageLength > SERIES_PAGE_SIZE) {
+      throw new KavitaError('Kavita returned an oversized series page.', 'invalid-response');
+    }
+    const totalPages = parsePaginationTotalPages(getHeader('Pagination'));
+    return { page, rawPageLength, totalPages };
   }
 
   async getSeriesDetail(seriesId: number, signal?: AbortSignal): Promise<KavitaSeriesDetail> {
@@ -209,6 +354,14 @@ export class KavitaClient {
   }
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const { data } = await this.requestWithHeaders<T>(path, init);
+    return data;
+  }
+
+  private async requestWithHeaders<T>(
+    path: string,
+    init: RequestInit = {},
+  ): Promise<KavitaResponse<T>> {
     if (Capacitor.isNativePlatform()) return this.nativeRequest<T>(path, init);
     return this.withBrowserTimeout(init.signal, async (signal, timeoutSignal) => {
       try {
@@ -223,11 +376,13 @@ export class KavitaClient {
           },
         });
 
+        const getHeader = (name: string): string | null => response.headers.get(name);
         this.assertStatus(response.status, path);
-        if (response.status === 204 || response.headers.get('content-length') === '0') {
-          return undefined as T;
+        if (response.status === 204 || getHeader('content-length') === '0') {
+          return { data: undefined as T, getHeader };
         }
-        return await this.parseJsonPayload<T>(path, () => response.json() as Promise<T>);
+        const data = await this.parseJsonPayload<T>(path, () => response.json() as Promise<T>);
+        return { data, getHeader };
       } catch (error) {
         if (error instanceof KavitaError) throw error;
         recordDiagnostic({ category: 'request', endpoint: path, detail: 'network-error' });
@@ -239,7 +394,7 @@ export class KavitaClient {
     });
   }
 
-  private async nativeRequest<T>(path: string, init: RequestInit): Promise<T> {
+  private async nativeRequest<T>(path: string, init: RequestInit): Promise<KavitaResponse<T>> {
     if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const method = init.method ?? 'GET';
     const options: HttpOptions = {
@@ -274,11 +429,14 @@ export class KavitaClient {
       }
       this.assertStatus(response.status, path);
       if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      const headers = response.headers ?? {};
+      const getHeader = (name: string): string | null => nativeHeader(headers, name);
       if (typeof response.data === 'string') {
-        if (!response.data.trim()) return undefined as T;
-        return await this.parseJsonPayload<T>(path, () => JSON.parse(response.data) as T);
+        if (!response.data.trim()) return { data: undefined as T, getHeader };
+        const data = await this.parseJsonPayload<T>(path, () => JSON.parse(response.data) as T);
+        return { data, getHeader };
       }
-      return response.data as T;
+      return { data: response.data as T, getHeader };
     } catch (error) {
       if (error instanceof KavitaError || error instanceof DOMException) throw error;
       recordDiagnostic({ category: 'request', endpoint: path, detail: 'network-error' });
