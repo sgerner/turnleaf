@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- fix: merge master (#409) and preserve offline covers and native handoff retries
+- fix: route manual Reader sync through generation-bound syncWork
 - Abort stalled progress flushes, recover unconfirmed uploads, and replay deferred sync retries
 - test: align Library storage and recovery mocks with upstream master
 - fix: serialize local EPUB adoption and download cleanup boundary

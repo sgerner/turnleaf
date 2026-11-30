@@ -300,6 +300,7 @@
   let syncSawDisconnect = false;
   let syncRetryAfterCurrent: { showFeedback: boolean } | null = null;
   let deferredSync: { showFeedback: boolean } | null = null;
+  let lastSyncRunFailed = false;
   let activeSyncStartRevision: number | null = null;
   let resolvingOpenProgress = $state(false);
   let openProgressProbe = $state.raw<AbortController | null>(null);
@@ -1339,6 +1340,7 @@
 
   async function runProgressSync(showFeedback: boolean): Promise<void> {
     syncing = true;
+    lastSyncRunFailed = false;
     activeSyncStartRevision = messageRevision;
     const controller = new AbortController();
     syncController = controller;
@@ -1387,6 +1389,7 @@
       }
     } catch (error) {
       if (controller.signal.aborted || destroyed) return;
+      lastSyncRunFailed = true;
       const hasAuthFailure =
         error instanceof AggregateError &&
         error.errors.some(
@@ -2151,12 +2154,12 @@
       return null;
     }
     if (manual) {
-      try {
-        await flushProgress(client, server.id);
-      } catch {
+      await syncProgress(false);
+      if (lastSyncRunFailed) {
         throw new Error(t('library.msg.progressWaitingToUpload'));
-      } finally {
-        void refreshSyncStatus();
+      }
+      if (offline || !(await networkAvailable())) {
+        throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
       }
     }
     const local = await getReadingState(book.id);
