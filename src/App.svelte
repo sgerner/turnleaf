@@ -75,10 +75,6 @@
     return { theme: DEFAULT_THEME, mode: DEFAULT_MODE };
   }
 
-  function isBrowserOffline(): boolean {
-    return typeof navigator !== 'undefined' && navigator.onLine === false;
-  }
-
   const bootAppearance = resolveInitialAppearance();
 
   type StartupLibraryHydration = {
@@ -115,9 +111,27 @@
     const credentialsReady = prepareCredentials();
     void credentialsReady.catch(() => {});
     let latestNetworkConnected: boolean | undefined;
+    let startupNetworkEventSeq = 0;
+    let pendingNetworkConfirm: Promise<void> | null = null;
     const startupNetworkListener = Promise.resolve(
       Network.addListener('networkStatusChange', ({ connected }) => {
-        latestNetworkConnected = connected;
+        const seq = ++startupNetworkEventSeq;
+        if (!Capacitor.isNativePlatform() || connected) {
+          latestNetworkConnected = connected;
+          pendingNetworkConfirm = null;
+          return;
+        }
+        pendingNetworkConfirm = Network.getStatus()
+          .then((status) => {
+            if (seq === startupNetworkEventSeq) {
+              latestNetworkConnected = Boolean(status?.connected);
+            }
+          })
+          .catch(() => {
+            if (seq === startupNetworkEventSeq) {
+              latestNetworkConnected = false;
+            }
+          });
       }),
     ).catch(() => null);
     const networkStatusPromise = Network.getStatus().catch(() => null);
@@ -149,6 +163,9 @@
         saved ? getBooks(saved.id, { includeDescription: false }) : Promise.resolve([]),
         saved ? networkStatusPromise : Promise.resolve(null),
       ]);
+      if (saved && pendingNetworkConfirm) {
+        await pendingNetworkConfirm;
+      }
       if (destroyed || generation !== loadGeneration) return;
 
       const resolvedTheme: SkeletonTheme = themeLoaded ? requestedTheme : DEFAULT_THEME;
@@ -166,7 +183,7 @@
           serverId: saved.id,
           books: savedBooks,
           preferences,
-          offline: !effectiveConnected || isBrowserOffline(),
+          offline: !effectiveConnected,
         };
         if (credentialFailed) {
           recordDiagnostic({
