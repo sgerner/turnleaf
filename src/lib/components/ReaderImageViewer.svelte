@@ -393,7 +393,7 @@
   <header class="viewer-toolbar">
     <div class="viewer-controls">
       <button
-        class="btn preset-tonal-surface viewer-btn"
+        class="btn preset-tonal-surface preset-outlined-surface-300-700 viewer-btn"
         class:viewer-btn-limit={!canZoomOut}
         type="button"
         aria-label={t('reader.imageViewer.zoomOut')}
@@ -411,7 +411,7 @@
       </span>
 
       <button
-        class="btn preset-tonal-surface viewer-btn"
+        class="btn preset-tonal-surface preset-outlined-surface-300-700 viewer-btn"
         class:viewer-btn-limit={!canZoomIn}
         type="button"
         aria-label={t('reader.imageViewer.zoomIn')}
@@ -425,9 +425,8 @@
       </button>
 
       <button
-        class="btn viewer-btn viewer-text-btn {isFit
-          ? 'preset-filled-primary-700-300 active-mode'
-          : 'preset-tonal-surface'}"
+        class:active-mode={isFit}
+        class="btn preset-tonal-surface preset-outlined-surface-300-700 viewer-btn viewer-text-btn"
         type="button"
         aria-label={t('reader.imageViewer.fitAriaLabel')}
         aria-pressed={isFit}
@@ -438,9 +437,8 @@
       </button>
 
       <button
-        class="btn viewer-btn viewer-text-btn {isActualSize
-          ? 'preset-filled-primary-700-300 active-mode'
-          : 'preset-tonal-surface'}"
+        class:active-mode={isActualSize}
+        class="btn preset-tonal-surface preset-outlined-surface-300-700 viewer-btn viewer-text-btn"
         type="button"
         aria-label={t('reader.imageViewer.actualSizeAriaLabel')}
         aria-pressed={isActualSize}
@@ -452,7 +450,7 @@
     </div>
 
     <button
-      class="btn preset-tonal-surface viewer-btn"
+      class="btn preset-tonal-surface preset-outlined-surface-300-700 viewer-btn"
       type="button"
       aria-label={t('reader.imageViewer.closeAriaLabel')}
       title={t('common.close')}
@@ -515,16 +513,9 @@
     flex-direction: column;
     background: var(--reader-background, var(--color-surface-50));
     color: var(--reader-text, var(--color-surface-950));
+    color-scheme: inherit;
     user-select: none;
     touch-action: none;
-  }
-
-  :global([data-mode='light']) .reader-image-viewer {
-    color-scheme: light;
-  }
-
-  :global([data-mode='dark']) .reader-image-viewer {
-    color-scheme: dark;
   }
 
   .viewer-toolbar {
@@ -568,7 +559,8 @@
   }
 
   .active-mode {
-    box-shadow: inset 0 0 0 2px currentColor;
+    border: 2px solid currentColor;
+    font-weight: 600;
   }
 
   .viewer-icon {
