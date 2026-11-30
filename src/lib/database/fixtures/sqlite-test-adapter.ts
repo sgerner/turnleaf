@@ -10,6 +10,7 @@ export interface SqliteTestConnectionState {
   database: DatabaseSync | null;
   isOpen: boolean;
   failTransactionAt?: number | null;
+  failStatementMatching?: string | null;
   onTransactionTask?: ((index: number) => void | Promise<void>) | null;
 }
 
@@ -99,7 +100,9 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
       const database = state.database;
       if (!database) throw new Error('database is not open');
       const failAt = state.failTransactionAt ?? null;
+      const failMatch = state.failStatementMatching ?? null;
       state.failTransactionAt = null;
+      state.failStatementMatching = null;
       if (transaction) database.exec('BEGIN');
       await Promise.resolve();
       try {
@@ -108,6 +111,11 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
             throw new Error('ExecuteSet: Must provide a set as Array of {statement,values}');
           }
           if (index === failAt) throw new Error(`injected transaction failure at ${index}`);
+          if (failMatch && task.statement.includes(failMatch)) {
+            throw Object.assign(new Error(`SQLITE_IOERR: ${failMatch}`), {
+              code: 'SQLITE_IOERR',
+            });
+          }
           database.prepare(task.statement).run(...(task.values as SQLInputValue[]));
           await Promise.resolve();
           await state.onTransactionTask?.(index);
