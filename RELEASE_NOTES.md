@@ -3,6 +3,9 @@
 ## Unreleased
 
 - feat: adapt RTL controls and vertical EPUB layout automatically
+- test: align Library storage and recovery mocks with upstream master
+- fix: serialize local EPUB adoption and download cleanup boundary
+- fix: reconcile local EPUBs and gate server deletion on file cleanup
 - fix: override dark-mode CSS cascade and underlay SVG highlights
 - refactor: prune dead code in Android SDK preflight
 - ci: restrict iOS simulator slices and scope Swift caches
