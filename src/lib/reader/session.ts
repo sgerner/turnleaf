@@ -225,6 +225,9 @@ const RESOURCE_ATTRIBUTES = new Set([
 
 const SAFE_DATA_IMAGE = /^data:image\/(?:gif|jpe?g|png|webp|avif);base64,[a-z0-9+/=\s]+$/i;
 const SAFE_DATA_STYLESHEET = /^data:text\/css(?:;charset=[^;,]+)?(?:;base64)?,/i;
+const AUTHOR_COLOR_PROPERTIES = new Set(['color', 'background', 'background-color']);
+const DESCENDANT_COLOR_RESET_SELECTOR =
+  ':where(body *:not(a):not(a *):not(svg):not(svg *):not(img):not(video):not(canvas))';
 const PASSAGE_BLOCK_SELECTOR = 'p, li, blockquote, pre, h1, h2, h3, h4, h5, h6, dt, dd, figcaption';
 const FOCUSABLE_LINK_SELECTOR = 'a[href], area[href]';
 const SAVED_TABINDEX_ATTR = 'data-turnleaf-tabindex';
@@ -320,6 +323,199 @@ function sanitizeSrcset(value: string): string | null {
   return candidates.length ? candidates.join(', ') : null;
 }
 
+function skipCssComment(input: string, start: number): number {
+  const end = input.indexOf('*/', start + 2);
+  return end === -1 ? input.length : end + 2;
+}
+
+function skipCssQuoted(input: string, start: number): number {
+  const quote = input[start];
+  let index = start + 1;
+  while (index < input.length) {
+    const ch = input[index];
+    if (ch === '\\') {
+      index += 2;
+      continue;
+    }
+    if (ch === quote) return index + 1;
+    index += 1;
+  }
+  return input.length;
+}
+
+function skipCssWhitespaceAndComments(input: string, start: number): number {
+  let index = start;
+  while (index < input.length) {
+    const ch = input[index]!;
+    if (/\s/.test(ch)) {
+      index += 1;
+      continue;
+    }
+    if (ch === '/' && input[index + 1] === '*') {
+      index = skipCssComment(input, index);
+      continue;
+    }
+    break;
+  }
+  return index;
+}
+
+function scanCssSegmentEnd(input: string, start: number): number {
+  let index = start;
+  let parenDepth = 0;
+  while (index < input.length) {
+    const ch = input[index]!;
+    if (ch === '/' && input[index + 1] === '*') {
+      index = skipCssComment(input, index);
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      index = skipCssQuoted(input, index);
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth += 1;
+      index += 1;
+      continue;
+    }
+    if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+      index += 1;
+      continue;
+    }
+    if (parenDepth === 0 && (ch === ';' || ch === '{' || ch === '}')) {
+      return index;
+    }
+    index += 1;
+  }
+  return input.length;
+}
+
+function stripTrailingImportant(value: string): string {
+  type ValueSpan = {
+    kind: 'ws' | 'comment' | 'bang' | 'ident' | 'other';
+    start: number;
+    end: number;
+  };
+  const spans: ValueSpan[] = [];
+  let index = 0;
+  while (index < value.length) {
+    const ch = value[index]!;
+    if (/\s/.test(ch)) {
+      const start = index;
+      while (index < value.length && /\s/.test(value[index]!)) index += 1;
+      spans.push({ kind: 'ws', start, end: index });
+      continue;
+    }
+    if (ch === '/' && value[index + 1] === '*') {
+      const end = skipCssComment(value, index);
+      spans.push({ kind: 'comment', start: index, end });
+      index = end;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const end = skipCssQuoted(value, index);
+      spans.push({ kind: 'other', start: index, end });
+      index = end;
+      continue;
+    }
+    if (ch === '!') {
+      spans.push({ kind: 'bang', start: index, end: index + 1 });
+      index += 1;
+      continue;
+    }
+    if (/[a-z]/i.test(ch)) {
+      const start = index;
+      while (index < value.length && /[a-z0-9_-]/i.test(value[index]!)) index += 1;
+      spans.push({ kind: 'ident', start, end: index });
+      continue;
+    }
+    spans.push({ kind: 'other', start: index, end: index + 1 });
+    index += 1;
+  }
+
+  let endIdx = spans.length - 1;
+  while (endIdx >= 0 && (spans[endIdx]!.kind === 'ws' || spans[endIdx]!.kind === 'comment')) {
+    endIdx -= 1;
+  }
+  const identSpan = endIdx >= 0 ? spans[endIdx] : undefined;
+  if (
+    !identSpan ||
+    identSpan.kind !== 'ident' ||
+    value.slice(identSpan.start, identSpan.end).toLowerCase() !== 'important'
+  ) {
+    return value;
+  }
+  endIdx -= 1;
+  while (endIdx >= 0 && (spans[endIdx]!.kind === 'ws' || spans[endIdx]!.kind === 'comment')) {
+    endIdx -= 1;
+  }
+  const bangSpan = endIdx >= 0 ? spans[endIdx] : undefined;
+  if (!bangSpan || bangSpan.kind !== 'bang') {
+    return value;
+  }
+
+  let cut = bangSpan.start;
+  while (cut > 0 && /\s/.test(value[cut - 1]!)) {
+    cut -= 1;
+  }
+  return value.slice(0, cut);
+}
+
+function stripImportantColorDeclarations(css: string): string {
+  const out: string[] = [];
+  let index = 0;
+  let atDeclarationStart = true;
+
+  while (index < css.length) {
+    if (atDeclarationStart) {
+      const propStart = skipCssWhitespaceAndComments(css, index);
+      let propEnd = propStart;
+      while (propEnd < css.length && /[a-z0-9_-]/i.test(css[propEnd]!)) {
+        propEnd += 1;
+      }
+      if (propEnd > propStart) {
+        const colonIdx = skipCssWhitespaceAndComments(css, propEnd);
+        if (css[colonIdx] === ':' && css[colonIdx + 1] !== ':') {
+          const delimIdx = scanCssSegmentEnd(css, colonIdx + 1);
+          if (css[delimIdx] === '{') {
+            out.push(css.slice(index, delimIdx + 1));
+            index = delimIdx + 1;
+            atDeclarationStart = true;
+            continue;
+          }
+          const propName = css.slice(propStart, propEnd).toLowerCase();
+          const rawValue = css.slice(colonIdx + 1, delimIdx);
+          const cleanedValue = AUTHOR_COLOR_PROPERTIES.has(propName)
+            ? stripTrailingImportant(rawValue)
+            : rawValue;
+          out.push(css.slice(index, colonIdx + 1), cleanedValue);
+          if (delimIdx < css.length) {
+            out.push(css[delimIdx]!);
+            index = delimIdx + 1;
+          } else {
+            index = delimIdx;
+          }
+          atDeclarationStart = true;
+          continue;
+        }
+      }
+    }
+
+    const delimIdx = scanCssSegmentEnd(css, index);
+    if (delimIdx < css.length) {
+      out.push(css.slice(index, delimIdx + 1));
+      index = delimIdx + 1;
+      atDeclarationStart = true;
+    } else {
+      out.push(css.slice(index));
+      index = css.length;
+    }
+  }
+
+  return out.join('');
+}
+
 function sanitizeCss(value: string): string {
   const withoutRemoteImports = value.replace(
     /@import\s+(?:url\(\s*)?(?:'[^']*'|"[^"]*"|[^;\s)]+)\s*\)?\s*;?/gi,
@@ -328,10 +524,11 @@ function sanitizeCss(value: string): string {
       return match?.[2] && isSafeEpubReference(match[2], 'resource') ? statement : '';
     },
   );
-  return withoutRemoteImports.replace(
+  const withoutUnsafeUrls = withoutRemoteImports.replace(
     /url\(\s*(['"]?)(.*?)\1\s*\)/gi,
     (whole, _quote: string, url: string) => (isSafeEpubReference(url, 'resource') ? whole : 'none'),
   );
+  return stripImportantColorDeclarations(withoutUnsafeUrls);
 }
 
 function isLocalContentUrl(value: string, document: Document): boolean {
@@ -484,6 +681,7 @@ export async function sanitizeEpubDocument(
   });
 
   document.querySelectorAll('style').forEach((style) => {
+    if ((style.getAttribute('id') ?? '').startsWith('epubjs-inserted-css-')) return;
     const current = style.textContent;
     if (!current) return;
     style.textContent = sanitizeCss(current);
@@ -533,6 +731,7 @@ export class ReaderSession {
   private readonly trackedContents = new Set<Contents>();
   private readonly contentCleanups = new Map<Contents, Array<() => void>>();
   private highlightsBySection = new Map<number, string[]>();
+  private appliedThemeKey: string | null = null;
   private readonly activeViews = new Map<EpubHighlightView, ActiveHighlightViewState>();
   private readonly resizingViews = new Set<EpubHighlightView>();
   private readonly pendingSelectionCancels = new Set<() => void>();
@@ -773,6 +972,7 @@ export class ReaderSession {
       this.handleViewRendered(section, view);
       const container = this.bindEpubContainer();
       if (container) this.lockedScrollLeft = container.scrollLeft;
+      this.syncHighlightUnderlayStacking();
       this.syncVisibleColumnLinks();
     };
     this.removedListener = (_section, view) => {
@@ -968,6 +1168,7 @@ export class ReaderSession {
         this.syncViewHighlights(view, state, false);
       }
     }
+    this.syncHighlightUnderlayStacking();
   }
 
   getVisiblePassages(): ReaderSelection[] {
@@ -1115,6 +1316,19 @@ export class ReaderSession {
     this.appearance = { ...value };
     const rendition = this.rendition;
     if (!rendition) return;
+    const palette = this.resolvePalette(value.mode);
+    const nextThemeKey = JSON.stringify({
+      mode: value.mode,
+      background: palette.background,
+      text: palette.text,
+      link: palette.link,
+      selection: palette.selection,
+      focusOuter: palette.focusOuter,
+      focusInner: palette.focusInner,
+      calloutTint: palette.calloutTint,
+      highlight: palette.highlight,
+    });
+
     const layoutChanged =
       previous !== null &&
       (previous.fontFamily !== value.fontFamily ||
@@ -1126,8 +1340,18 @@ export class ReaderSession {
         previous.alignment !== value.alignment ||
         previous.publisherStyles !== value.publisherStyles ||
         previous.hyphenation !== value.hyphenation);
-    const themeChanged = !previous || previous.mode !== value.mode || layoutChanged;
+    const tokensChanged = this.appliedThemeKey !== null && this.appliedThemeKey !== nextThemeKey;
+    const themeChanged =
+      !previous || previous.mode !== value.mode || tokensChanged || layoutChanged;
     if (!themeChanged) return;
+
+    this.appliedThemeKey = nextThemeKey;
+
+    if (this.viewportTarget) {
+      this.viewportTarget.style.background = palette.background;
+      this.viewportTarget.style.colorScheme = value.mode;
+    }
+
     const loadedContents =
       typeof (rendition as Partial<Rendition>).getContents === 'function'
         ? (rendition.getContents() as unknown as Contents | Contents[])
@@ -1135,7 +1359,6 @@ export class ReaderSession {
     for (const content of Array.isArray(loadedContents) ? loadedContents : [loadedContents]) {
       content?.document?.getElementById('epubjs-inserted-css-turnleaf')?.remove();
     }
-    const palette = this.resolvePalette(value.mode);
     const family =
       value.fontFamily === 'book'
         ? 'Iowan Old Style, Georgia, serif'
@@ -1143,15 +1366,21 @@ export class ReaderSession {
           ? 'Atkinson Hyperlegible, Verdana, sans-serif'
           : 'Avenir Next, Segoe UI, sans-serif';
     const hyphens = value.hyphenation ? 'auto' : 'none';
-    rendition.themes.register('turnleaf', {
+    const shouldResetDescendantColors = value.mode === 'dark' || !value.publisherStyles;
+    const darkCalloutTint =
+      value.mode === 'dark' && value.publisherStyles ? palette.calloutTint : null;
+
+    const rules: Record<string, Record<string, string>> = {
       html: {
-        background: `${palette.background} !important`,
+        background: 'transparent !important',
+        'background-color': 'transparent !important',
         'color-scheme': value.mode,
         'box-sizing': 'border-box',
       },
       body: {
         color: `${palette.text} !important`,
-        background: `${palette.background} !important`,
+        background: 'transparent !important',
+        'background-color': 'transparent !important',
         'font-family': `${family} !important`,
         'font-size': `${value.fontSize}px !important`,
         'line-height': `${value.lineHeight} !important`,
@@ -1169,6 +1398,21 @@ export class ReaderSession {
             'text-align': `${value.alignment} !important`,
             hyphens: `${hyphens} !important`,
           },
+      ...(shouldResetDescendantColors
+        ? {
+            [DESCENDANT_COLOR_RESET_SELECTOR]: {
+              color: `${palette.text} !important`,
+              'background-color': 'transparent !important',
+            },
+          }
+        : {}),
+      ...(darkCalloutTint
+        ? {
+            'blockquote, aside, pre, th': {
+              'background-color': `${darkCalloutTint} !important`,
+            },
+          }
+        : {}),
       'img, svg, video, canvas, table, pre, blockquote': {
         'max-width': '100% !important',
       },
@@ -1180,6 +1424,10 @@ export class ReaderSession {
         'text-decoration': 'underline !important',
         'text-decoration-line': 'underline !important',
         'text-underline-offset': '0.15em',
+      },
+      'a, a *': {
+        color: `${palette.link} !important`,
+        ...(shouldResetDescendantColors ? { 'background-color': 'transparent !important' } : {}),
       },
       'a:link, a:visited, a:hover, a:active': {
         color: `${palette.link} !important`,
@@ -1193,10 +1441,17 @@ export class ReaderSession {
         'border-radius': '2px',
       },
       '::selection': { background: `${palette.selection} !important` },
-    });
+    };
+
+    rendition.themes.register('turnleaf', rules);
     rendition.themes.select('turnleaf');
+    this.syncHighlightUnderlayStacking();
     if (!layoutChanged) {
-      if (previous !== null && previous.mode !== value.mode && this.highlightsBySection.size > 0) {
+      if (
+        previous !== null &&
+        (previous.mode !== value.mode || tokensChanged) &&
+        this.highlightsBySection.size > 0
+      ) {
         this.syncActiveHighlights(false);
       }
       return;
@@ -1274,6 +1529,7 @@ export class ReaderSession {
     this.userNavigationOrigin = 'navigation';
     this.pendingLinkReturnTarget = null;
     this.appearance = null;
+    this.appliedThemeKey = null;
     this.highlightStyleKey = null;
     this.highlightsBySection.clear();
     this.reflowPending = false;
@@ -1451,6 +1707,8 @@ export class ReaderSession {
       this.resizingViews.add(view);
       try {
         view.contents.resizeCheck();
+      } catch {
+        // Contents.resizeCheck can throw when a document is unloading or lacks Range layout metrics.
       } finally {
         this.resizingViews.delete(view);
       }
@@ -1530,6 +1788,12 @@ export class ReaderSession {
     overlay.style.width = overlayWidth > 0 ? `${overlayWidth}px` : '100%';
     overlay.style.height = overlayHeight > 0 ? `${overlayHeight}px` : '100%';
     overlay.style.pointerEvents = 'none';
+    overlay.style.zIndex = '0';
+    if (view.iframe) {
+      view.iframe.style.position = 'relative';
+      view.iframe.style.zIndex = '1';
+      view.iframe.style.backgroundColor = 'transparent';
+    }
 
     const highlightStyles = this.resolvePalette(this.appearance?.mode ?? 'light').highlight;
     this.highlightStyleKey = JSON.stringify(highlightStyles);
@@ -2291,6 +2555,21 @@ export class ReaderSession {
 
   private resolvePalette(mode: ReadingMode): ResolvedReaderPalette {
     const computed = getComputedStyle(document.documentElement);
-    return resolveReaderPalette(mode, (token) => computed.getPropertyValue(token));
+    const eink =
+      typeof document !== 'undefined' && document.documentElement.dataset.theme === 'eink';
+    return resolveReaderPalette(mode, (token) => computed.getPropertyValue(token), { eink });
+  }
+
+  private syncHighlightUnderlayStacking(): void {
+    const root = this.viewportTarget;
+    if (!root) return;
+    for (const svg of root.querySelectorAll<SVGElement>('.epub-view > svg')) {
+      svg.style.zIndex = '0';
+    }
+    for (const frame of root.querySelectorAll<HTMLElement>('.epub-view > iframe')) {
+      frame.style.position = 'relative';
+      frame.style.zIndex = '1';
+      frame.style.backgroundColor = 'transparent';
+    }
   }
 }
