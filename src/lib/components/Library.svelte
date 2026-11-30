@@ -151,6 +151,7 @@
               server.id,
               false,
               serverOrigin,
+              { offlineFallback: offline },
             );
           } catch (error) {
             if (signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) {

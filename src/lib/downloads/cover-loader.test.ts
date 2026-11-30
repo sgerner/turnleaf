@@ -308,4 +308,59 @@ describe('createSharedCoverLoader', () => {
     expect(idleSettled).toBe(true);
     expect(maximumActive).toBe(6);
   });
+
+  it('supports per-book string cover keys across loadCoversWithConcurrency, readCached, and retain', async () => {
+    const releases = new Map<string, () => void>();
+    const signals = new Map<string, AbortSignal>();
+    const cached = new Map<string, string>([
+      ['s82-v10-c1406.cvs--rev2', 'web://covers/server-1/s82-v10-c1406--rev2.img'],
+    ]);
+
+    const shared = createSharedCoverLoader<string, string>(
+      async (coverKey, signal) => {
+        signals.set(coverKey, signal);
+        await new Promise<void>((resolve, reject) => {
+          signal.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            {
+              once: true,
+            },
+          );
+          releases.set(coverKey, resolve);
+        });
+        return `remote:${coverKey}`;
+      },
+      {
+        concurrency: 2,
+        readCached: async (coverKey) => cached.get(coverKey) ?? null,
+      },
+    );
+
+    const offscreenA = shared.load('s82-v11-c1407.cvs--rev1');
+    const offscreenB = shared.load('s82-v12-c1408.cvs--rev1');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const loaded = new Map<string, string>();
+    const batchController = new AbortController();
+    await loadCoversWithConcurrency([{ coverKey: '' }, { coverKey: 's82-v10-c1406.cvs--rev2' }], {
+      signal: batchController.signal,
+      load: (coverKey) => shared.load(coverKey),
+      onLoaded: (coverKey, cover) => {
+        loaded.set(coverKey, cover);
+      },
+    });
+    expect(loaded.get('s82-v10-c1406.cvs--rev2')).toBe(
+      'web://covers/server-1/s82-v10-c1406--rev2.img',
+    );
+
+    shared.retain(new Set(['s82-v12-c1408.cvs--rev1']));
+    expect(signals.get('s82-v11-c1407.cvs--rev1')?.aborted).toBe(true);
+    expect(signals.get('s82-v12-c1408.cvs--rev1')?.aborted).toBe(false);
+    await expect(offscreenA).rejects.toMatchObject({ name: 'AbortError' });
+
+    releases.get('s82-v12-c1408.cvs--rev1')?.();
+    await expect(offscreenB).resolves.toBe('remote:s82-v12-c1408.cvs--rev1');
+    await shared.waitForIdle();
+  });
 });

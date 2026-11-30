@@ -30,6 +30,7 @@ vi.mock('@capacitor/filesystem', () => ({
     mkdir: vi.fn(),
     getUri: vi.fn(),
     readFile: vi.fn(),
+    readdir: vi.fn(),
     rename: vi.fn(),
     deleteFile: vi.fn(),
     rmdir: vi.fn(),
@@ -44,6 +45,7 @@ import {
   clearCoverCache,
   deleteDownloadedEpub,
   downloadEpub,
+  resolveCoverCacheKey,
   verifyDownloadedEpub,
 } from './native-download';
 
@@ -63,6 +65,7 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ remove: vi.fn(async () => {}) });
   vi.mocked(Filesystem.mkdir).mockReset().mockResolvedValue(undefined);
+  vi.mocked(Filesystem.readdir).mockReset().mockResolvedValue({ files: [] });
   vi.mocked(Filesystem.rmdir).mockReset().mockResolvedValue(undefined);
   vi.mocked(Filesystem.rename)
     .mockReset()
@@ -1003,5 +1006,126 @@ describe('native cover cache', () => {
       to: 'covers/server-1/42.img',
       directory: 'DATA',
     });
+  });
+
+  it('coordinates per-book versioned cover keys, HTTP 404 candidate fallback, online exact probes, offline fallback, and superseded cleanup', async () => {
+    expect(resolveCoverCacheKey('s82-v10-c1406.cvs--rev2')).toEqual({
+      fileName: 's82-v10-c1406--rev2.img',
+      slotPrefix: 's82-v10-c1406',
+      seriesId: 82,
+    });
+
+    const storedFiles = new Map<string, { size: number; mtime: number }>([
+      ['covers/server-1/s82-v10-c1406--rev1.img', { size: 120, mtime: 10 }],
+    ]);
+
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === 'covers/server-1') {
+        return {
+          type: 'directory',
+          size: 0,
+          name: path,
+          mtime: 0,
+          uri: `file://${path}`,
+        };
+      }
+      const entry = storedFiles.get(path);
+      if (!entry) throw new Error('missing');
+      return {
+        type: 'file',
+        size: entry.size,
+        name: path.split('/').at(-1) ?? path,
+        mtime: entry.mtime,
+        uri: `file://${path}`,
+      };
+    });
+    vi.mocked(Filesystem.readdir).mockImplementation(async ({ path }) => ({
+      files: [...storedFiles.entries()]
+        .filter(([filePath]) => filePath.startsWith(`${path}/`))
+        .map(([filePath, meta]) => ({
+          name: filePath.slice(path.length + 1),
+          type: 'file' as const,
+          size: meta.size,
+          mtime: meta.mtime,
+          uri: `file://${filePath}`,
+        })),
+    }));
+    vi.mocked(Filesystem.rename).mockImplementation(async ({ from, to }) => {
+      native.renamed = true;
+      const existing = storedFiles.get(from) ?? { size: 256, mtime: 20 };
+      storedFiles.delete(from);
+      storedFiles.set(to, existing);
+    });
+    vi.mocked(Filesystem.deleteFile).mockImplementation(async ({ path }) => {
+      native.deleted.push(path);
+      storedFiles.delete(path);
+    });
+
+    // Online exact-match probe (offlineFallback: false) misses --rev2 so updated covers refresh
+    await expect(
+      cacheCover(
+        [
+          'https://books.example.com/api/Image/chapter-cover?chapterId=1406&rev=rev2',
+          'https://books.example.com/api/Image/volume-cover?volumeId=10&rev=rev2',
+        ],
+        'secret',
+        's82-v10-c1406.cvs--rev2',
+        undefined,
+        'server-1',
+        false,
+        'https://books.example.com',
+        { offlineFallback: false },
+      ),
+    ).rejects.toThrow('Offline');
+
+    // Genuine offline lookup serves superseded --rev1 cover without network calls
+    await expect(
+      cacheCover(
+        [
+          'https://books.example.com/api/Image/chapter-cover?chapterId=1406&rev=rev2',
+          'https://books.example.com/api/Image/volume-cover?volumeId=10&rev=rev2',
+        ],
+        'secret',
+        's82-v10-c1406.cvs--rev2',
+        undefined,
+        'server-1',
+        false,
+        'https://books.example.com',
+      ),
+    ).resolves.toBe('web://file://covers/server-1/s82-v10-c1406--rev1.img');
+    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+
+    // Online refresh retries HTTP 404 from chapter-cover to volume-cover and deletes --rev1.img
+    vi.mocked(FileTransfer.downloadFile)
+      .mockRejectedValueOnce({
+        code: 'OS-PLUG-FLTR-0010',
+        data: { httpStatus: 404 },
+      })
+      .mockImplementationOnce(async () => {
+        storedFiles.set('covers/server-1/s82-v10-c1406--rev2.img.partial', {
+          size: 320,
+          mtime: 20,
+        });
+        return {} as never;
+      });
+
+    await expect(
+      cacheCover(
+        [
+          'https://books.example.com/api/Image/chapter-cover?chapterId=1406&rev=rev2',
+          'https://books.example.com/api/Image/volume-cover?volumeId=10&rev=rev2',
+        ],
+        'secret',
+        's82-v10-c1406.cvs--rev2',
+        undefined,
+        'server-1',
+        true,
+        'https://books.example.com',
+      ),
+    ).resolves.toBe('web://file://covers/server-1/s82-v10-c1406--rev2.img');
+
+    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(2);
+    expect(storedFiles.has('covers/server-1/s82-v10-c1406--rev1.img')).toBe(false);
+    expect(storedFiles.has('covers/server-1/s82-v10-c1406--rev2.img')).toBe(true);
   });
 });

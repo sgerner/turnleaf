@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: coordinate per-book versioned cover caching with queue bypass
 - fix: bypass download queue for locally cached covers
 - refactor: prune dead code in Android SDK preflight
 - ci: restrict iOS simulator slices and scope Swift caches

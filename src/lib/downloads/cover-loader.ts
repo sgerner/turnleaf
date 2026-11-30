@@ -1,28 +1,37 @@
+export type CoverLoadKey = number | string;
+
 export interface CoverLoadItem {
   seriesId: number;
 }
 
-export interface SharedCoverLoader<T> {
-  load: (seriesId: number) => Promise<T>;
-  waitForIdle: () => Promise<void>;
-  cancel: () => void;
-  retain: (seriesIds: ReadonlySet<number>) => void;
+export interface KeyedCoverLoadItem<K extends CoverLoadKey = string> {
+  coverKey: K;
 }
 
-export interface SharedCoverLoaderOptions<T> {
+export type AnyCoverLoadItem<K extends CoverLoadKey = CoverLoadKey> =
+  KeyedCoverLoadItem<K> | (number extends K ? CoverLoadItem : never);
+
+export interface SharedCoverLoader<T, K extends CoverLoadKey = number> {
+  load: (key: K) => Promise<T>;
+  waitForIdle: () => Promise<void>;
+  cancel: () => void;
+  retain: (keys: ReadonlySet<K>) => void;
+}
+
+export interface SharedCoverLoaderOptions<T, K extends CoverLoadKey = number> {
   concurrency?: number;
   readCached?: (
-    seriesId: number,
+    key: K,
     signal: AbortSignal,
   ) => T | null | undefined | Promise<T | null | undefined>;
 }
 
-export interface CoverLoaderOptions<T> {
+export interface CoverLoaderOptions<T, K extends CoverLoadKey = number> {
   signal: AbortSignal;
   concurrency?: number;
-  hasCover?: (seriesId: number) => boolean;
-  load: (seriesId: number, signal: AbortSignal) => Promise<T>;
-  onLoaded: (seriesId: number, cover: T) => void;
+  hasCover?: (key: K) => boolean;
+  load: (key: K, signal: AbortSignal) => Promise<T>;
+  onLoaded: (key: K, cover: T) => void;
   dispose?: (cover: T) => void;
 }
 
@@ -35,18 +44,26 @@ function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
   );
 }
 
+function extractCoverLoadKey<K extends CoverLoadKey>(item: AnyCoverLoadItem<K>): K | null {
+  if ('coverKey' in item) {
+    if (typeof item.coverKey === 'string' && item.coverKey.length === 0) return null;
+    return item.coverKey;
+  }
+  return item.seriesId as K;
+}
+
 /**
  * Share physical cover requests across refresh generations. Local cache checks
  * run immediately outside the remote concurrency limit, cancellable offscreen
- * requests abort when retained series change, and non-cancellable transfers
+ * requests abort when retained keys change, and non-cancellable transfers
  * remain tracked until they settle.
  */
-export function createSharedCoverLoader<T>(
-  load: (seriesId: number, signal: AbortSignal) => Promise<T>,
-  concurrencyOrOptions: number | SharedCoverLoaderOptions<T> = 6,
-): SharedCoverLoader<T> {
+export function createSharedCoverLoader<T, K extends CoverLoadKey = number>(
+  load: (key: K, signal: AbortSignal) => Promise<T>,
+  concurrencyOrOptions: number | SharedCoverLoaderOptions<T, K> = 6,
+): SharedCoverLoader<T, K> {
   type Request = {
-    seriesId: number;
+    key: K;
     controller: AbortController;
     promise: Promise<T>;
     resolve: (value: T | PromiseLike<T>) => void;
@@ -58,7 +75,7 @@ export function createSharedCoverLoader<T>(
       : concurrencyOrOptions;
   const requestedConcurrency = options.concurrency ?? 6;
   const readCached = options.readCached;
-  const requests = new Map<number, Request>();
+  const requests = new Map<K, Request>();
   const pending: Request[] = [];
   const inFlight = new Set<Promise<void>>();
   const maxConcurrency = Math.max(
@@ -68,7 +85,7 @@ export function createSharedCoverLoader<T>(
   let active = 0;
 
   function finish(request: Request, remoteWork: Promise<void>): void {
-    if (requests.get(request.seriesId) === request) requests.delete(request.seriesId);
+    if (requests.get(request.key) === request) requests.delete(request.key);
     inFlight.delete(remoteWork);
     active = Math.max(0, active - 1);
     pump();
@@ -76,7 +93,7 @@ export function createSharedCoverLoader<T>(
 
   function enqueueRemote(request: Request): void {
     if (request.controller.signal.aborted) {
-      if (requests.get(request.seriesId) === request) requests.delete(request.seriesId);
+      if (requests.get(request.key) === request) requests.delete(request.key);
       request.reject(new DOMException('Aborted', 'AbortError'));
       return;
     }
@@ -90,14 +107,14 @@ export function createSharedCoverLoader<T>(
       if (!request) return;
       if (request.controller.signal.aborted) {
         request.reject(new DOMException('Aborted', 'AbortError'));
-        if (requests.get(request.seriesId) === request) requests.delete(request.seriesId);
+        if (requests.get(request.key) === request) requests.delete(request.key);
         continue;
       }
       active += 1;
       const remoteWork = Promise.resolve()
         .then(() => {
           if (request.controller.signal.aborted) throw new DOMException('Aborted', 'AbortError');
-          return load(request.seriesId, request.controller.signal);
+          return load(request.key, request.controller.signal);
         })
         .then(request.resolve, request.reject)
         .finally(() => finish(request, remoteWork));
@@ -106,8 +123,8 @@ export function createSharedCoverLoader<T>(
   }
 
   return {
-    load(seriesId) {
-      const existing = requests.get(seriesId);
+    load(key) {
+      const existing = requests.get(key);
       if (existing && !existing.controller.signal.aborted) return existing.promise;
       const controller = new AbortController();
       let resolve!: Request['resolve'];
@@ -117,12 +134,12 @@ export function createSharedCoverLoader<T>(
         reject = promiseReject;
       });
       promise.catch(() => {});
-      const request: Request = { seriesId, controller, promise, resolve, reject };
-      requests.set(seriesId, request);
+      const request: Request = { key, controller, promise, resolve, reject };
+      requests.set(key, request);
 
       if (readCached) {
         try {
-          const cached = readCached(seriesId, controller.signal);
+          const cached = readCached(key, controller.signal);
           if (isPromiseLike<T | null | undefined>(cached)) {
             const cacheWork = Promise.resolve(cached)
               .then((hit) => {
@@ -130,14 +147,14 @@ export function createSharedCoverLoader<T>(
                   throw new DOMException('Aborted', 'AbortError');
                 }
                 if (hit !== null && hit !== undefined) {
-                  if (requests.get(seriesId) === request) requests.delete(seriesId);
+                  if (requests.get(key) === request) requests.delete(key);
                   resolve(hit);
                   return;
                 }
                 enqueueRemote(request);
               })
               .catch((error: unknown) => {
-                if (requests.get(seriesId) === request) requests.delete(seriesId);
+                if (requests.get(key) === request) requests.delete(key);
                 reject(error);
               })
               .finally(() => {
@@ -147,12 +164,12 @@ export function createSharedCoverLoader<T>(
             return promise;
           }
           if (cached !== null && cached !== undefined) {
-            requests.delete(seriesId);
+            requests.delete(key);
             resolve(cached);
             return promise;
           }
         } catch (error) {
-          requests.delete(seriesId);
+          requests.delete(key);
           reject(error);
           return promise;
         }
@@ -181,52 +198,68 @@ export function createSharedCoverLoader<T>(
       }
       requests.clear();
     },
-    retain(seriesIds) {
+    retain(keys) {
       for (let index = pending.length - 1; index >= 0; index -= 1) {
         const queued = pending[index];
-        if (!queued || seriesIds.has(queued.seriesId)) continue;
+        if (!queued || keys.has(queued.key)) continue;
         queued.controller.abort();
         queued.reject(new DOMException('Aborted', 'AbortError'));
-        if (requests.get(queued.seriesId) === queued) requests.delete(queued.seriesId);
+        if (requests.get(queued.key) === queued) requests.delete(queued.key);
         pending.splice(index, 1);
       }
-      for (const [seriesId, request] of requests) {
-        if (seriesIds.has(seriesId)) continue;
+      for (const [key, request] of requests) {
+        if (keys.has(key)) continue;
         request.controller.abort();
-        requests.delete(seriesId);
+        requests.delete(key);
       }
     },
   };
 }
 
 /**
- * Load a set of series covers with a small worker pool.
+ * Load a set of covers with a small worker pool.
  *
  * The caller owns the signal and can cancel the whole batch when its view is
  * torn down or replaced. Individual failures are ignored because covers are
  * decorative and should not prevent the library metadata from rendering.
  */
-export async function loadCoversWithConcurrency<T>(
+export function loadCoversWithConcurrency<T>(
   items: readonly CoverLoadItem[],
-  { signal, concurrency = 6, hasCover, load, onLoaded, dispose }: CoverLoaderOptions<T>,
+  options: CoverLoaderOptions<T, number>,
+): Promise<void>;
+export function loadCoversWithConcurrency<T, K extends CoverLoadKey = string>(
+  items: readonly KeyedCoverLoadItem<K>[],
+  options: CoverLoaderOptions<T, K>,
+): Promise<void>;
+export function loadCoversWithConcurrency<T, K extends CoverLoadKey = CoverLoadKey>(
+  items: readonly AnyCoverLoadItem<K>[],
+  options: CoverLoaderOptions<T, K>,
+): Promise<void>;
+export async function loadCoversWithConcurrency<T, K extends CoverLoadKey = CoverLoadKey>(
+  items: readonly AnyCoverLoadItem<K>[],
+  { signal, concurrency = 6, hasCover, load, onLoaded, dispose }: CoverLoaderOptions<T, K>,
 ): Promise<void> {
-  const seriesIds = [
-    ...new Set(items.map((item) => item.seriesId).filter((seriesId) => !hasCover?.(seriesId))),
+  const keys = [
+    ...new Set(
+      items
+        .map((item) => extractCoverLoadKey(item))
+        .filter((key): key is K => key !== null && !hasCover?.(key)),
+    ),
   ];
-  if (signal.aborted || seriesIds.length === 0) return;
+  if (signal.aborted || keys.length === 0) return;
 
   const requestedConcurrency = Number.isFinite(concurrency) ? Math.floor(concurrency) : 1;
-  const workerCount = Math.min(Math.max(1, requestedConcurrency), seriesIds.length);
+  const workerCount = Math.min(Math.max(1, requestedConcurrency), keys.length);
   let nextIndex = 0;
 
   async function worker(): Promise<void> {
     while (!signal.aborted) {
-      if (nextIndex >= seriesIds.length) return;
-      const seriesId = seriesIds[nextIndex++]!;
+      if (nextIndex >= keys.length) return;
+      const key = keys[nextIndex++]!;
 
       try {
-        const cover = await load(seriesId, signal);
-        if (!signal.aborted) onLoaded(seriesId, cover);
+        const cover = await load(key, signal);
+        if (!signal.aborted) onLoaded(key, cover);
         else dispose?.(cover);
       } catch {
         if (signal.aborted) return;

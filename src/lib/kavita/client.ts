@@ -273,7 +273,13 @@ export class KavitaClient {
       throw new Error('Covers on native platforms must use cacheCover.');
     }
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    const url = this.coverUrl(seriesId);
+    return this.fetchCoverUrls([this.coverUrl(seriesId)], signal);
+  }
+
+  private async fetchCoverUrls(urls: readonly string[], signal?: AbortSignal): Promise<Blob> {
+    if (urls.length === 0) {
+      throw new KavitaError('Kavita returned an error (404).', 'server', 404);
+    }
     return this.withBrowserTimeout(signal, async (combined) => {
       if (combined.aborted) throw new DOMException('Aborted', 'AbortError');
       let onAbort: (() => void) | undefined;
@@ -283,16 +289,23 @@ export class KavitaClient {
       });
       aborted.catch(() => {});
       try {
-        const fetchPromise = this.browserFetchWithRedirects(url, {
-          signal: combined,
-          headers: { 'x-api-key': this.apiKey },
-        });
-        fetchPromise.catch(() => {});
-        const response = await Promise.race([fetchPromise, aborted]);
-        this.assertStatus(response.status);
-        const blobPromise = response.blob();
-        blobPromise.catch(() => {});
-        return await Promise.race([blobPromise, aborted]);
+        for (let index = 0; index < urls.length; index += 1) {
+          if (combined.aborted) throw new DOMException('Aborted', 'AbortError');
+          const fetchPromise = this.browserFetchWithRedirects(urls[index]!, {
+            signal: combined,
+            headers: { 'x-api-key': this.apiKey },
+          });
+          fetchPromise.catch(() => {});
+          const response = await Promise.race([fetchPromise, aborted]);
+          if (response.status === 404 && index + 1 < urls.length) {
+            continue;
+          }
+          this.assertStatus(response.status);
+          const blobPromise = response.blob();
+          blobPromise.catch(() => {});
+          return await Promise.race([blobPromise, aborted]);
+        }
+        throw new KavitaError('Kavita returned an error (404).', 'server', 404);
       } finally {
         if (onAbort) combined.removeEventListener('abort', onAbort);
       }
