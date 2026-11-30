@@ -549,6 +549,7 @@ export const de: PartialMessages = {
   'kavita.error.unreadableResponseWithContext':
     'Die Kavita-Antwort unter {endpoint} ({context}) konnte nicht gelesen werden: {path}: erwartet {expected}, erhalten {actualType}.',
   'kavita.error.oversizedSeriesPage': 'Kavita hat eine übergroße Reihenseite zurückgegeben.',
+  'kavita.error.incompleteSeriesPage': 'Kavita hat eine unvollständige Reihenseite zurückgegeben.',
   'kavita.error.repeatedSeriesPage': 'Kavita hat eine wiederholte Reihenseite zurückgegeben.',
   'kavita.error.tooManySeries': 'Kavita hat zu viele Reihen zurückgegeben.',
   'kavita.error.tooManySeriesPages': 'Kavita hat zu viele Reihenseiten zurückgegeben.',

@@ -511,6 +511,7 @@ export const hi: PartialMessages = {
   'kavita.error.unreadableResponseWithContext':
     '{endpoint} ({context}) पर Kavita प्रतिक्रिया नहीं पढ़ी जा सकी: {path}: अपेक्षित {expected}, प्राप्त {actualType}।',
   'kavita.error.oversizedSeriesPage': 'Kavita ने बहुत बड़ा श्रृंखला पृष्ठ लौटाया।',
+  'kavita.error.incompleteSeriesPage': 'Kavita ने अधूरा श्रृंखला पृष्ठ लौटाया।',
   'kavita.error.repeatedSeriesPage': 'Kavita ने दोहराया गया श्रृंखला पृष्ठ लौटाया।',
   'kavita.error.tooManySeries': 'Kavita ने बहुत अधिक श्रृंखलाएं लौटाईं।',
   'kavita.error.tooManySeriesPages': 'Kavita ने बहुत अधिक श्रृंखला पृष्ठ लौटाए।',

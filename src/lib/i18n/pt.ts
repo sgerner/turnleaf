@@ -539,6 +539,7 @@ export const pt: PartialMessages = {
     'Não foi possível ler a resposta do Kavita em {endpoint} ({context}): {path}: esperado {expected}, recebido {actualType}.',
   'kavita.error.oversizedSeriesPage':
     'O Kavita retornou uma página de séries maior que o permitido.',
+  'kavita.error.incompleteSeriesPage': 'O Kavita retornou uma página de séries incompleta.',
   'kavita.error.repeatedSeriesPage': 'O Kavita retornou uma página de séries repetida.',
   'kavita.error.tooManySeries': 'O Kavita retornou séries demais.',
   'kavita.error.tooManySeriesPages': 'O Kavita retornou páginas de séries demais.',

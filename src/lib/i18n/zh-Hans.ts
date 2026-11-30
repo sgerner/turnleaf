@@ -479,6 +479,7 @@ export const zhHans: PartialMessages = {
   'kavita.error.unreadableResponseWithContext':
     '无法读取来自 {endpoint}（{context}）的 Kavita 响应：{path}：应为 {expected}，实际收到 {actualType}。',
   'kavita.error.oversizedSeriesPage': 'Kavita 返回了超出大小限制的系列分页。',
+  'kavita.error.incompleteSeriesPage': 'Kavita 返回了不完整的系列分页。',
   'kavita.error.repeatedSeriesPage': 'Kavita 返回了重复的系列分页。',
   'kavita.error.tooManySeries': 'Kavita 返回的系列数量过多。',
   'kavita.error.tooManySeriesPages': 'Kavita 返回的系列页数过多。',

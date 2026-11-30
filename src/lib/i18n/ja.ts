@@ -539,6 +539,7 @@ export const ja: PartialMessages = {
   'kavita.error.unreadableResponseWithContext':
     '{endpoint} ({context}) での Kavita レスポンスを読み取れませんでした: {path}: {expected} が必要ですが、{actualType} を受信しました。',
   'kavita.error.oversizedSeriesPage': 'Kavita が上限を超えるサイズのシリーズページを返しました。',
+  'kavita.error.incompleteSeriesPage': 'Kavita が不完全なシリーズページを返しました。',
   'kavita.error.repeatedSeriesPage': 'Kavita が重複したシリーズページを返しました。',
   'kavita.error.tooManySeries': 'Kavita が多すぎるシリーズを返しました。',
   'kavita.error.tooManySeriesPages': 'Kavita が多すぎるシリーズページを返しました。',

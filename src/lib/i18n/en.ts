@@ -524,6 +524,7 @@ export const en = {
   'kavita.error.unreadableResponseWithContext':
     'Kavita response at {endpoint} ({context}) could not be read: {path}: expected {expected}, received {actualType}.',
   'kavita.error.oversizedSeriesPage': 'Kavita returned an oversized series page.',
+  'kavita.error.incompleteSeriesPage': 'Kavita returned an incomplete series page.',
   'kavita.error.repeatedSeriesPage': 'Kavita returned a repeated series page.',
   'kavita.error.tooManySeries': 'Kavita returned too many series.',
   'kavita.error.tooManySeriesPages': 'Kavita returned too many series pages.',
