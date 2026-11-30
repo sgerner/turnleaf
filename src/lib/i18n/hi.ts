@@ -152,6 +152,9 @@ export const hi: PartialMessages = {
   'library.viewList': 'सूची',
   'library.booksSectionAriaLabel': 'पुस्तकें',
   'library.removedFromServer': 'सर्वर से हटाया गया',
+  'library.updateAvailable': 'अपडेट उपलब्ध',
+  'library.unavailableSavedOffline': 'Kavita पर उपलब्ध नहीं · ऑफ़लाइन सहेजा गया',
+  'library.unavailableNotesSaved': 'Kavita पर उपलब्ध नहीं · नोट्स सहेजे गए',
   'library.readingProgressFor': '{title} की पठन प्रगति',
   'library.percentComplete': '{percent}% पूर्ण',
   'library.moreActions': 'अधिक क्रियाएं',
@@ -228,6 +231,8 @@ export const hi: PartialMessages = {
   'library.msg.saveRemotePositionFailed':
     'Turnleaf Kavita की पठन स्थिति सहेज नहीं सका। पुस्तक फिर से खोलें।',
   'library.msg.bookUnavailableFromKavita': 'यह पुस्तक अभी Kavita से उपलब्ध नहीं है।',
+  'library.msg.removedNotesRetained':
+    '{title} अब Kavita पर उपलब्ध नहीं है, इसलिए इसका EPUB डाउनलोड नहीं किया जा सकता। स्थानीय बुकमार्क और नोट्स इस डिवाइस पर सहेजे रहते हैं।',
   'library.msg.couldNotDownloadBook': 'Turnleaf यह पुस्तक डाउनलोड नहीं कर सका।',
   'library.msg.kavitaUnavailableSavedHere': 'Kavita उपलब्ध नहीं है। आपकी पठन स्थिति यहां सहेजी गई है।',
   'library.msg.progressWaitingToUpload': 'पठन प्रगति यहां सहेजी गई है और अभी अपलोड की प्रतीक्षा में है।',
@@ -257,8 +262,13 @@ export const hi: PartialMessages = {
   'bookActions.savedOnThisDevice': 'इस डिवाइस पर सहेजा गया',
   'bookActions.removedWarning':
     'सर्वर से हटाया गया। इस डाउनलोड को हटाने से आपकी स्थानीय प्रति हट जाएगी और इसे Kavita से दोबारा डाउनलोड नहीं किया जा सकेगा।',
+  'bookActions.removedNotesWarning':
+    'सर्वर से हटाया गया। स्थानीय बुकमार्क, नोट्स और पठन इतिहास इस डिवाइस पर सहेजे रहते हैं, और इसे Kavita से दोबारा डाउनलोड नहीं किया जा सकेगा।',
+  'bookActions.outdatedWarning':
+    'Kavita पर इस पुस्तक का अपडेटेड EPUB उपलब्ध है। अपडेट करने तक आपकी वर्तमान ऑफ़लाइन प्रति पढ़ने योग्य रहेगी।',
   'bookActions.openBook': 'पुस्तक खोलें',
   'bookActions.downloadAndOpen': 'डाउनलोड करें और खोलें',
+  'bookActions.updateDownload': 'डाउनलोड अपडेट करें',
   'bookActions.downloadForOffline': 'ऑफ़लाइन पढ़ने के लिए डाउनलोड करें',
   'bookActions.syncFurthestRead': 'सबसे आगे की पठन स्थिति सिंक करें',
   'bookActions.markAsRead': 'पढ़ा हुआ चिह्नित करें',
@@ -478,6 +488,7 @@ export const hi: PartialMessages = {
   // Book accessibility labels
   'bookLabels.byAuthor': 'लेखक {author}',
   'bookLabels.removedFromServer': 'सर्वर से हटाया गया',
+  'bookLabels.updateAvailable': 'अपडेट उपलब्ध',
   'bookLabels.downloadProgressFor': '{title} की डाउनलोड प्रगति',
   'bookLabels.downloadInProgress': 'डाउनलोड प्रगति पर है',
   'bookLabels.percentDownloaded': '{percent}% डाउनलोड हुआ',
