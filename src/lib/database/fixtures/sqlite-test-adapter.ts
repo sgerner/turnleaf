@@ -105,6 +105,7 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
       const failMatch = state.failStatementMatching ?? null;
       state.failTransactionAt = null;
       state.failStatementMatching = null;
+      let totalChanges = 0;
       if (transaction) database.exec('BEGIN');
       await Promise.resolve();
       try {
@@ -118,13 +119,14 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
               code: 'SQLITE_IOERR',
             });
           }
-          database.prepare(task.statement).run(...(task.values as SQLInputValue[]));
+          const result = database.prepare(task.statement).run(...(task.values as SQLInputValue[]));
+          totalChanges += Number(result.changes ?? 0);
           await Promise.resolve();
           await state.onTransactionTask?.(index);
         }
         await Promise.resolve();
         if (transaction) database.exec('COMMIT');
-        return { changes: { changes: tasks.length } };
+        return { changes: { changes: totalChanges } };
       } catch (error) {
         await Promise.resolve();
         if (transaction) database.exec('ROLLBACK');

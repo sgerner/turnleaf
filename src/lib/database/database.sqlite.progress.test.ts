@@ -1481,11 +1481,21 @@ describe('native progress transactions against SQLite', () => {
     };
 
     // Start deferred pre-reset non-preference writes while openDatabase() is paused
+    const staleRemote = {
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 10,
+      chapterId: 10,
+      pageNum: 45,
+      bookScrollId: '/stale-remote',
+      lastModifiedUtc: '2026-09-01T00:00:00.000Z',
+    };
     const staleWrites = Promise.all([
       database.saveServer(staleOverwriteServer),
       database.saveServer(staleDistinctServer),
       database.reconcileBooks(staleDistinctServer.id, [staleBook]),
       database.saveLocalProgress(staleBook, 'stale-cfi', '/stale', 0.4),
+      database.saveRemoteProgress(staleBook, staleRemote, null),
     ]);
     await preResetOpenEntered;
 
@@ -1500,7 +1510,9 @@ describe('native progress transactions against SQLite', () => {
     ]);
 
     releasePreResetOpen();
-    await Promise.all([staleWrites, deleteEntered]);
+    const [[, , staleRemap, , staleRemoteSaved]] = await Promise.all([staleWrites, deleteEntered]);
+    expect(staleRemap).toEqual(new Map());
+    expect(staleRemoteSaved).toBe(false);
     expect(native.isOpen).toBe(false);
     expect(existsSync(`${native.databasePath}-wal`)).toBe(false);
     expect(existsSync(`${native.databasePath}-shm`)).toBe(false);
@@ -1508,6 +1520,8 @@ describe('native progress transactions against SQLite', () => {
     releaseDelete();
     await Promise.all([resetting, midResetWrites]);
 
+    // A post-reset saveRemoteProgress for the vanished pre-reset book also affects zero rows and returns false
+    expect(await database.saveRemoteProgress(staleBook, staleRemote, null)).toBe(false);
     expect(await database.getServer()).toEqual(freshServer);
     expect(await database.getBooks(staleDistinctServer.id)).toEqual([]);
     expect(await database.getReadingState(staleBook.id)).toBeNull();
@@ -1537,6 +1551,26 @@ describe('native progress transactions against SQLite', () => {
       pendingSync: true,
     });
     expect(await reopened.getPreferences(['uiTheme'])).toEqual(new Map([['uiTheme', 'fennec']]));
+
+    // Direct openDatabase() retry without resetLocalDatabase() after a mid-migration failure closes the partial handle cleanly
+    await reopened.resetLocalDatabase();
+    let migrationCount = 0;
+    native.onTransactionTask = () => {
+      migrationCount += 1;
+      if (migrationCount === 2) {
+        native.onTransactionTask = null;
+        throw new Error('injected startup migration failure before direct retry');
+      }
+    };
+    await expect(reopened.openDatabase()).rejects.toThrow(
+      'injected startup migration failure before direct retry',
+    );
+    const failedDbInstance = native.database;
+    expect(failedDbInstance?.isOpen).toBe(true);
+
+    const recoveredConn = await reopened.openDatabase();
+    expect(failedDbInstance?.isOpen).toBe(false);
+    expect(await recoveredConn.getVersion()).toEqual({ version: 8 });
   });
 
   it('drops exhausted SQLITE_BUSY revisions from getPreferences and does not commit them on a later unrelated write', async () => {

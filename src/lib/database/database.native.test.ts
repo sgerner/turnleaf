@@ -759,10 +759,29 @@ it('serializes resetLocalDatabase and new-generation opens/writes through one li
     expect.stringContaining('INSERT INTO preferences'),
     ['postPartialKey', 'saved', expect.any(String)],
   );
+
+  // Direct openDatabase() retry without reset after a startup PRAGMA failure closes the partial handle before opening fresh
+  await resetLocalDatabase();
+  mocks.reset();
+  const failedOpenDb = makeConn('failed-open');
+  failedOpenDb.execute.mockImplementationOnce(async () => {
+    throw new Error('pragma synchronous failed without reset');
+  });
+  const retriedOpenDb = makeConn('retried-open');
+  mocks.sqlite.createConnection
+    .mockResolvedValueOnce(failedOpenDb)
+    .mockResolvedValueOnce(retriedOpenDb);
+
+  await expect(openDatabase()).rejects.toThrow('pragma synchronous failed without reset');
+  expect(failedOpenDb.close).not.toHaveBeenCalled();
+
+  await expect(openDatabase()).resolves.toBe(retriedOpenDb);
+  expect(failedOpenDb.close).toHaveBeenCalledOnce();
+  expect(retriedOpenDb.open).toHaveBeenCalledOnce();
 });
 
 it('drops deferred pre-reset non-preference writes racing mid-reset writes across paused deletion', async () => {
-  const { reconcileBooks, resetLocalDatabase, saveLocalProgress, saveServer } =
+  const { reconcileBooks, resetLocalDatabase, saveLocalProgress, saveRemoteProgress, saveServer } =
     await import('./database');
   await resetLocalDatabase();
   mocks.reset();
@@ -841,11 +860,21 @@ it('drops deferred pre-reset non-preference writes racing mid-reset writes acros
   const freshBook = { ...book, id: 'fresh-server:2:20', serverId: freshServer.id };
 
   // Start pre-reset non-preference writes while initial openDatabase() is paused
+  const staleRemote = {
+    libraryId: 1,
+    seriesId: 1,
+    volumeId: 10,
+    chapterId: 10,
+    pageNum: 45,
+    bookScrollId: '/stale-remote',
+    lastModifiedUtc: '2026-01-02T00:00:00.000Z',
+  };
   const staleOps = Promise.all([
     saveServer(staleOverwriteServer),
     saveServer(staleDistinctServer),
     reconcileBooks(staleDistinctServer.id, [staleBook]),
     saveLocalProgress(staleBook, 'stale-cfi', '/stale', 0.35),
+    saveRemoteProgress(staleBook, staleRemote, null),
   ]);
   await preResetOpenEntered;
 
@@ -859,11 +888,12 @@ it('drops deferred pre-reset non-preference writes racing mid-reset writes acros
 
   // Releasing pre-reset open must resolve stale writes immediately without looping onto postResetDb
   releasePreResetOpen();
-  const [, staleReconcileResult] = await Promise.all([
+  const [, [, , staleReconcileResult, , staleRemoteSaved]] = await Promise.all([
     deleteEntered,
-    staleOps.then(([, , remapped]) => remapped),
+    staleOps,
   ]);
   expect(staleReconcileResult).toEqual(new Map());
+  expect(staleRemoteSaved).toBe(false);
   expect(preResetDb.close).toHaveBeenCalledOnce();
   expect(preResetDb.run).not.toHaveBeenCalled();
   expect(preResetDb.executeSet).not.toHaveBeenCalled();
@@ -884,6 +914,9 @@ it('drops deferred pre-reset non-preference writes racing mid-reset writes acros
   expect(serializedSets).not.toContain('stale-cfi');
   expect(serializedSets).toContain('fresh-server:2:20');
   expect(serializedSets).toContain('fresh-cfi');
+
+  postResetDb.executeSet.mockResolvedValueOnce({ changes: { changes: 0 } });
+  expect(await saveRemoteProgress(staleBook, staleRemote, null)).toBe(false);
 });
 
 it('keeps deferred open continuations isolated across reset without mutating the current generation', async () => {

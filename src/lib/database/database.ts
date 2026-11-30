@@ -384,15 +384,16 @@ function toNativeStatementSet(tasks: readonly capTask[]): capSQLiteSet[] {
 async function runNativeStatementSet(
   db: Pick<SQLiteDBConnection, 'executeSet'>,
   tasks: readonly capTask[],
-): Promise<void> {
-  await db.executeSet(toNativeStatementSet(tasks));
+): Promise<number> {
+  const result = await db.executeSet(toNativeStatementSet(tasks));
+  return Number(result.changes?.changes ?? 0);
 }
 
 async function executeNativeTransaction(
   db: Pick<SQLiteDBConnection, 'executeSet'>,
   tasks: readonly capTask[],
 ): Promise<void> {
-  await enqueueNativeWrite(() => runNativeStatementSet(db, tasks));
+  await enqueueNativeWrite(() => runNativeStatementSet(db, tasks).then(() => undefined));
 }
 
 async function executeNativeQuery(
@@ -538,7 +539,7 @@ async function withNativeWrite<T>(
 }
 
 async function runNativeWriteTransaction(tasks: readonly capTask[]): Promise<void> {
-  await withNativeWrite(undefined, (db) => runNativeStatementSet(db, tasks));
+  await withNativeWrite(undefined, (db) => runNativeStatementSet(db, tasks).then(() => undefined));
 }
 
 async function runNativeWriteStatement(statement: string, values: unknown[] = []): Promise<void> {
@@ -575,6 +576,12 @@ function startOpeningDatabase(): Promise<SQLiteDBConnection | null> {
 }
 
 async function openNativeDatabase(openGeneration: number): Promise<SQLiteDBConnection | null> {
+  if (openConnection && !connection) {
+    const staleOpen = openConnection;
+    openConnection = null;
+    await staleOpen.close().catch(() => undefined);
+    if (resetting || openGeneration !== databaseResetGeneration) return null;
+  }
   const sqlite = new SQLiteConnection(CapacitorSQLite);
   const consistency = await sqlite.checkConnectionsConsistency();
   if (resetting || openGeneration !== databaseResetGeneration) return null;
@@ -1318,20 +1325,31 @@ export async function reconcileBooksInTransaction(
             readerPreferences.set(String(row.key), String(row.value));
           }
         }
-        for (const key of prefKeysToLoad) {
-          const pending = pendingNativePreferences.get(key);
-          if (pending === undefined) continue;
-          const parsed = matchReaderPreferenceKey(key);
-          const existing = readerPreferences.get(key);
-          readerPreferences.set(
-            key,
-            parsed && existing !== undefined
-              ? (mergeReaderPreferenceValue(parsed.prefix, existing, pending.value) ??
-                  pending.value)
-              : pending.value,
-          );
+        if (!resetting && reconcileGeneration === databaseResetGeneration) {
+          for (const key of prefKeysToLoad) {
+            const pending = pendingNativePreferences.get(key);
+            if (pending === undefined) continue;
+            const parsed = matchReaderPreferenceKey(key);
+            const existing = readerPreferences.get(key);
+            readerPreferences.set(
+              key,
+              parsed && existing !== undefined
+                ? (mergeReaderPreferenceValue(parsed.prefix, existing, pending.value) ??
+                    pending.value)
+                : pending.value,
+            );
+          }
         }
       }
+    }
+    if (
+      targetEpoch !== undefined &&
+      (resetting ||
+        databaseResetGeneration !== targetEpoch ||
+        connection !== db ||
+        connectionGeneration !== targetEpoch)
+    ) {
+      return new Map();
     }
 
     const remappedFromNewId = new Map<string, string>();
@@ -2262,7 +2280,7 @@ export async function saveRemoteProgress(
     if (!matches(await queryNativeReadingState(db, book.id))) return false;
     const queue = await db.query('SELECT 1 FROM sync_queue WHERE book_id=?', [book.id]);
     if (queue.values?.length) return false;
-    await runNativeStatementSet(db, [
+    const changes = await runNativeStatementSet(db, [
       {
         statement: `INSERT INTO reading_state
           (book_id,cfi,kavita_xpath,percentage,local_updated_at,synced_local_updated_at,
@@ -2291,7 +2309,7 @@ export async function saveRemoteProgress(
         values: [normalized.pagesRead, normalized.serverUpdatedAt, book.id],
       },
     ]);
-    return true;
+    return changes > 0;
   });
 }
 
@@ -2657,6 +2675,7 @@ function enqueuePreferenceFlushOnConnection(db: SQLiteDBConnection, generation: 
           batchValues.set(key, entry.value);
         }
       }
+      if (resetting || connection !== db || generation !== databaseResetGeneration) return;
       await db.run(
         `INSERT INTO preferences (key,value,updated_at)
         VALUES ${Array.from(batchValues, () => '(?,?,?)').join(', ')}
@@ -2758,10 +2777,12 @@ export async function getPreferences(keys: readonly string[]): Promise<Map<strin
     [...keys],
   );
   const values = new Map((result.values ?? []).map((row) => [String(row.key), String(row.value)]));
-  for (const key of keys) {
-    const pending = pendingNativePreferences.get(key);
-    if (pending !== undefined) {
-      values.set(key, pending.value);
+  if (!resetting && connection === db) {
+    for (const key of keys) {
+      const pending = pendingNativePreferences.get(key);
+      if (pending !== undefined) {
+        values.set(key, pending.value);
+      }
     }
   }
   return values;
