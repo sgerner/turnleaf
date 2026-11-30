@@ -1962,10 +1962,10 @@
   async function retryReaderDownload(): Promise<void> {
     const current = reading;
     if (!current || offline || current.book.remoteAvailable === false) {
-      throw new Error(t('library.msg.bookUnavailableFromKavita'));
+      throw new LocalizedUiError('library.msg.bookUnavailableFromKavita');
     }
     const refreshed = await download(current.book);
-    if (!refreshed) throw new Error(t('library.msg.couldNotDownloadBook'));
+    if (!refreshed) throw new LocalizedUiError('library.msg.couldNotDownloadBook');
     if (reading?.book.id === current.book.id) reading = { ...current, book: refreshed };
   }
 
@@ -2049,21 +2049,21 @@
   } | null> {
     if (!manual && !pendingAutoSync) return null;
     if (book.remoteAvailable === false || !(await networkAvailable())) {
-      if (manual) throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
+      if (manual) throw new LocalizedUiError('library.msg.kavitaUnavailableSavedHere');
       return null;
     }
     if (manual) {
       try {
         await flushProgress(client, server.id);
       } catch {
-        throw new Error(t('library.msg.progressWaitingToUpload'));
+        throw new LocalizedUiError('library.msg.progressWaitingToUpload');
       } finally {
         void refreshSyncStatus();
       }
     }
     const local = await getReadingState(book.id);
     if (local?.pendingSync) {
-      if (manual) throw new Error(t('library.msg.newerPositionSavedHere'));
+      if (manual) throw new LocalizedUiError('library.msg.newerPositionSavedHere');
       return null;
     }
     const remote = await client.getProgress(book.chapterId);
@@ -2077,7 +2077,7 @@
           // An upload cannot race with deletion of the exact revision it is sending.
           await syncWork;
           const accepted = await saveRemoteProgress(book, remote, local);
-          if (!accepted) throw new Error(t('library.msg.savedPositionChangedResync'));
+          if (!accepted) throw new LocalizedUiError('library.msg.savedPositionChangedResync');
           updateRemoteBookProgress(book, remote);
           void refreshSyncStatus();
         } finally {

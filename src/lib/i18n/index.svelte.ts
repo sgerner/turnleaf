@@ -13,6 +13,11 @@ export type LocaleCode = 'en' | 'zh-Hans' | 'es' | 'fr' | 'hi' | 'pt' | 'de' | '
 export type LocalePreference = 'system' | LocaleCode;
 export type MessageParams = Record<string, string | number>;
 
+export interface MessageDescriptor {
+  readonly key: MessageKey;
+  readonly params?: MessageParams | undefined;
+}
+
 export interface TranslatedText {
   text: string;
   lang?: 'en';
@@ -50,6 +55,19 @@ const LOCALE_MESSAGES: Record<LocaleCode, PartialMessages> = {
 
 export function isLocaleCode(value: string): value is LocaleCode {
   return value in LOCALE_MESSAGES;
+}
+
+export function isMessageKey(value: unknown): value is MessageKey {
+  return typeof value === 'string' && Object.hasOwn(en, value);
+}
+
+export function hasMessageDescriptor(
+  value: unknown,
+): value is { readonly descriptor: MessageDescriptor } {
+  if (!value || typeof value !== 'object' || !('descriptor' in value)) return false;
+  const candidate = (value as { descriptor?: unknown }).descriptor;
+  if (!candidate || typeof candidate !== 'object') return false;
+  return isMessageKey((candidate as { key?: unknown }).key);
 }
 
 export function normalizeLocalePreference(value: string | null | undefined): LocalePreference {
@@ -213,17 +231,29 @@ export function getResolvedLocale(): LocaleCode {
   return resolvedLocale;
 }
 
+function sameLanguageList(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
 export function refreshSystemLocale(): LocaleCode {
-  systemLanguages = readNavigatorLanguages();
-  const resolved = resolveLocale(localePreference, systemLanguages);
-  syncDocumentLang(resolved);
+  const nextLanguages = readNavigatorLanguages();
+  if (!sameLanguageList(systemLanguages, nextLanguages)) {
+    systemLanguages = nextLanguages;
+  }
+  const resolved = resolveLocale(localePreference, nextLanguages);
+  if (localePreference === 'system') {
+    syncDocumentLang(resolved);
+  }
   return resolved;
 }
 
 export function setLocalePreference(next: LocalePreference): LocaleCode {
   localePreference = normalizeLocalePreference(next);
   if (localePreference === 'system') {
-    systemLanguages = readNavigatorLanguages();
+    const nextLanguages = readNavigatorLanguages();
+    if (!sameLanguageList(systemLanguages, nextLanguages)) {
+      systemLanguages = nextLanguages;
+    }
   }
   const resolved = resolveLocale(localePreference, systemLanguages);
   syncDocumentLang(resolved);
@@ -231,9 +261,16 @@ export function setLocalePreference(next: LocalePreference): LocaleCode {
 }
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-  window.addEventListener('languagechange', () => {
+  const onSystemLocaleSignal = () => {
     refreshSystemLocale();
-  });
+  };
+  window.addEventListener('languagechange', onSystemLocaleSignal);
+  window.addEventListener('focus', onSystemLocaleSignal);
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') refreshSystemLocale();
+    });
+  }
 }
 
 export function initLocale(savedPreference?: string | null): LocaleCode {
@@ -250,6 +287,10 @@ export function tWithLang(key: MessageKey, params?: MessageParams): TranslatedTe
 
 export function tSegments(key: MessageKey, params?: SegmentParams): TranslatedText[] {
   return interpolateSegments(resolvedLocale, key, params);
+}
+
+export function translateDescriptor(descriptor: MessageDescriptor): string {
+  return t(descriptor.key, descriptor.params);
 }
 
 export type { MessageKey, Messages, PartialMessages } from './en';

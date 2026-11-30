@@ -3,9 +3,11 @@ import { KavitaError, type KavitaErrorCode } from '../kavita/redirects';
 import { ServerUrlError, type ServerUrlErrorCode } from '../kavita/url';
 import {
   getResolvedLocale,
+  hasMessageDescriptor,
   translate,
   translateWithLang,
   type LocaleCode,
+  type MessageDescriptor,
   type MessageKey,
   type MessageParams,
   type PartialMessages,
@@ -13,12 +15,16 @@ import {
 } from './index.svelte';
 
 export class LocalizedUiError extends Error {
+  readonly descriptor: MessageDescriptor;
+
   constructor(
     readonly key: MessageKey,
     readonly params?: MessageParams | undefined,
+    options?: ErrorOptions,
   ) {
-    super(translate(getResolvedLocale(), key, params));
+    super(translate('en', key, params), options);
     this.name = 'LocalizedUiError';
+    this.descriptor = params ? { key, params } : { key };
   }
 }
 
@@ -126,16 +132,20 @@ const CANONICAL_EPUB_MESSAGES: ReadonlyMap<string, EpubValidationErrorCode> = ne
   ['The EPUB mimetype entry is truncated.', 'truncated'],
   ['The EPUB container local header is truncated.', 'truncated'],
   ['The EPUB container entry is truncated.', 'truncated'],
+  ['The EPUB ZIP64 extra field is truncated.', 'truncated'],
+  ['The EPUB ZIP64 end record is truncated.', 'truncated'],
   ['The downloaded file is not an EPUB container.', 'not-epub'],
   ['Kavita did not return an EPUB file.', 'not-epub'],
   ['The EPUB uses an unsupported ZIP layout.', 'unsupported-or-encrypted'],
   ['The EPUB uses an unsupported or encrypted ZIP entry.', 'unsupported-or-encrypted'],
   ['The EPUB container entry is encrypted.', 'unsupported-or-encrypted'],
+  ['The EPUB ZIP64 value exceeds supported bounds.', 'unsupported-or-encrypted'],
   ['The EPUB contains an invalid filename encoding.', 'unsafe-path'],
   ['The EPUB contains an unsafe archive path.', 'unsafe-path'],
   ['The EPUB contains a malformed archive path.', 'unsafe-path'],
   ['The EPUB contains a path traversal entry.', 'unsafe-path'],
   ['The EPUB contains an invalid archive path.', 'unsafe-path'],
+  ['The EPUB package path is invalid.', 'unsafe-path'],
   ['The EPUB must begin with an uncompressed mimetype entry.', 'missing-container'],
   ['The EPUB is missing its required container files.', 'missing-container'],
   ['The EPUB container.xml document is missing its rootfile.', 'missing-container'],
@@ -153,6 +163,9 @@ const CANONICAL_EPUB_MESSAGES: ReadonlyMap<string, EpubValidationErrorCode> = ne
   ['The EPUB ZIP end record is missing.', 'corrupted-archive'],
   ['The EPUB ZIP central directory is invalid.', 'corrupted-archive'],
   ['The EPUB container.xml entry is invalid.', 'corrupted-archive'],
+  ['The EPUB ZIP64 extra field is malformed.', 'corrupted-archive'],
+  ['The EPUB ZIP64 end record is missing.', 'corrupted-archive'],
+  ['The EPUB ZIP64 end record is invalid.', 'corrupted-archive'],
 ]);
 
 function inferKavitaCodeFromMessage(
@@ -191,6 +204,10 @@ export function localizeError(
 ): TranslatedText {
   if (error instanceof LocalizedUiError) {
     return translateWithLang(locale, error.key, error.params, overrides);
+  }
+
+  if (hasMessageDescriptor(error)) {
+    return translateWithLang(locale, error.descriptor.key, error.descriptor.params, overrides);
   }
 
   if (error instanceof ServerUrlError) {
@@ -243,7 +260,8 @@ export function formatSyncFailureMessage(
   if (
     error instanceof KavitaError ||
     error instanceof ServerUrlError ||
-    error instanceof LocalizedUiError
+    error instanceof LocalizedUiError ||
+    hasMessageDescriptor(error)
   ) {
     return localizeError(error, 'sync.error.failed', locale).text;
   }

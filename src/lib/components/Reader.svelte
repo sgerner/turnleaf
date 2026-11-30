@@ -72,7 +72,9 @@
     sectionLabelForHref,
   } from '../reader/toc';
   import { calculateVirtualWindow, type VirtualWindow } from './library-virtualization';
-  import { t } from '../i18n/index.svelte';
+  import LocalizedText from './LocalizedText.svelte';
+  import { localizeError } from '../i18n/errors';
+  import { t, tWithLang, type TranslatedText } from '../i18n/index.svelte';
 
   type SyncedLocation = {
     xpath: string | null;
@@ -176,14 +178,20 @@
   let searched = $state(false);
   let searchResults = $state<ReaderSearchResult[]>([]);
   let searching = $state(false);
-  let readerSyncMessage = $state('');
-  let searchError = $state('');
+  let readerSyncMessageBuilder = $state<(() => TranslatedText) | null>(null);
+  let readerSyncSegments = $derived(readerSyncMessageBuilder ? [readerSyncMessageBuilder()] : []);
+  let readerSyncMessage = $derived(readerSyncSegments[0]?.text ?? '');
+  let searchErrorBuilder = $state<(() => TranslatedText) | null>(null);
+  let searchErrorSegments = $derived(searchErrorBuilder ? [searchErrorBuilder()] : []);
+  let searchError = $derived(searchErrorSegments[0]?.text ?? '');
   let searchController: AbortController | null = null;
   let appearance = $state<Appearance>({ ...defaultAppearance });
   let location = $state<ReaderLocation | null>(null);
   let linkReturnTarget = $state<ReaderLinkReturnTarget | null>(null);
   let pendingSyncLocation = $state<SyncedLocation | null>(null);
-  let error = $state('');
+  let errorBuilder = $state<(() => TranslatedText) | null>(null);
+  let errorSegments = $derived(errorBuilder ? [errorBuilder()] : []);
+  let error = $derived(errorSegments[0]?.text ?? '');
   let startupOpenFailed = $state(false);
   let retryingReader = $state(false);
   let hideTimer: number | null = null;
@@ -242,7 +250,7 @@
       session?.destroy();
       session = null;
       sessionReady = false;
-      openReaderError(t('reader.error.epubOpenFailed'));
+      openReaderError(() => tWithLang('reader.error.epubOpenFailed'));
       await restoreNativeReaderChrome();
       return;
     }
@@ -381,7 +389,7 @@
     try {
       await onRetryDownload();
       if (destroyed) return;
-      error = '';
+      errorBuilder = null;
       await enableNativeReaderChrome();
       await openReaderSession();
       if (destroyed) return;
@@ -395,7 +403,7 @@
       sessionReady = false;
       await restoreNativeReaderChrome();
       startupOpenFailed = true;
-      error = cause instanceof Error ? cause.message : t('reader.error.epubRetryFailed');
+      errorBuilder = () => localizeError(cause, 'reader.error.epubRetryFailed');
     } finally {
       retryingReader = false;
       if (!destroyed && error) {
@@ -478,20 +486,20 @@
   }
 
   function openReaderError(
-    message: string,
+    builder: () => TranslatedText,
     opener: HTMLElement | null = null,
     restoreReturnLink = false,
   ): void {
     pauseChromeHide();
     errorOpener = opener;
     errorRestoreReturnLink = restoreReturnLink;
-    error = message;
+    errorBuilder = builder;
     focusModal(() => errorPanel);
   }
 
   function dismissError(): void {
     if (!canDismissError()) return;
-    error = '';
+    errorBuilder = null;
     const opener = errorOpener;
     errorOpener = null;
     void tick().then(() => {
@@ -678,7 +686,7 @@
     tocOpener = null;
     bookmarksOpener = null;
     annotationsOpener = null;
-    searchError = '';
+    searchErrorBuilder = null;
     focusModal(() => searchPanel);
   }
 
@@ -1300,14 +1308,16 @@
     if (!session || !searchQuery.trim()) {
       searched = false;
       searchResults = [];
-      searchError = searchQuery.trim() ? t('reader.search.stillOpening') : '';
+      searchErrorBuilder = searchQuery.trim()
+        ? () => tWithLang('reader.search.stillOpening')
+        : null;
       return;
     }
     searchController?.abort();
     const controller = new AbortController();
     searchController = controller;
     searching = true;
-    searchError = '';
+    searchErrorBuilder = null;
     try {
       const results = await session.search(searchQuery, controller.signal);
       if (searchController === controller) {
@@ -1317,7 +1327,7 @@
     } catch (cause) {
       if (!controller.signal.aborted) {
         searchResults = [];
-        searchError = cause instanceof Error ? cause.message : t('reader.search.failed');
+        searchErrorBuilder = () => localizeError(cause, 'reader.search.failed');
       }
     } finally {
       if (searchController === controller) {
@@ -1344,7 +1354,7 @@
       closeSearch();
       showControls();
     } catch {
-      searchError = t('reader.search.resultUnavailable');
+      searchErrorBuilder = () => tWithLang('reader.search.resultUnavailable');
     }
   }
 
@@ -1358,7 +1368,7 @@
       closeBookmarks();
       showControls();
     } catch {
-      openReaderError(t('reader.error.savedLocationUnavailable'), opener);
+      openReaderError(() => tWithLang('reader.error.savedLocationUnavailable'), opener);
     }
   }
 
@@ -1374,7 +1384,7 @@
       linkReturnTarget = null;
       showControls();
     } catch {
-      openReaderError(t('reader.error.linkLocationUnavailable'), opener, restoreLink);
+      openReaderError(() => tWithLang('reader.error.linkLocationUnavailable'), opener, restoreLink);
     }
   }
 
@@ -1386,10 +1396,7 @@
       if (direction === 'next') await session.next();
       else await session.previous();
     } catch (cause) {
-      openReaderError(
-        cause instanceof Error ? cause.message : t('reader.error.pageDisplayFailed'),
-        opener,
-      );
+      openReaderError(() => localizeError(cause, 'reader.error.pageDisplayFailed'), opener);
     }
   }
 
@@ -1464,10 +1471,7 @@
       restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
     } catch (cause) {
       if (destroyed || session !== reader) return;
-      openReaderError(
-        cause instanceof Error ? cause.message : t('reader.sync.latestOpenFailed'),
-        opener,
-      );
+      openReaderError(() => localizeError(cause, 'reader.sync.latestOpenFailed'), opener);
     }
   }
 
@@ -1478,7 +1482,7 @@
     const opener = showFeedback ? activeElement() : null;
     if (showFeedback) pauseChromeHide();
     syncingLatest = true;
-    readerSyncMessage = '';
+    readerSyncMessageBuilder = null;
     try {
       const progress = await onSyncLatest(showFeedback);
       if (destroyed || session !== reader || (!showFeedback && localNavigationDuringSession))
@@ -1493,12 +1497,12 @@
         await displaySyncedLocation(reader, progress);
       }
       if (showFeedback) {
-        readerSyncMessage = t('reader.sync.synced');
+        readerSyncMessageBuilder = () => tWithLang('reader.sync.synced');
         showControls();
       }
     } catch (cause) {
       if (showFeedback && !destroyed && session === reader) {
-        readerSyncMessage = cause instanceof Error ? cause.message : t('reader.sync.failed');
+        readerSyncMessageBuilder = () => localizeError(cause, 'reader.sync.failed');
         showControls();
       }
     } finally {
@@ -1761,7 +1765,7 @@
       role="status"
       inert={hasOpenReaderPanel()}
     >
-      {readerSyncMessage}
+      <LocalizedText segments={readerSyncSegments} />
     </p>
   {/if}
 
@@ -2351,7 +2355,7 @@
               class="mt-3 break-words rounded-md preset-tonal-surface preset-outlined-surface-300-700 px-3 py-2 text-sm font-medium"
               role="alert"
             >
-              {searchError}
+              <LocalizedText segments={searchErrorSegments} />
             </p>
           {/if}
           <p class="mt-3 text-sm" role="status">
@@ -2899,7 +2903,7 @@
           aria-live="polite"
           aria-atomic="true"
         >
-          {error}
+          <LocalizedText segments={errorSegments} />
         </p>
         <div class="mt-5 flex flex-wrap justify-center gap-3">
           {#if canDismissError()}

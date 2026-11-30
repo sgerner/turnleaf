@@ -23,13 +23,16 @@ import {
   formatMessage,
   getLocalePreference,
   getResolvedLocale,
+  hasMessageDescriptor,
   initLocale,
   interpolateSegments,
+  isMessageKey,
   normalizeLocalePreference,
   resolveSystemLocale,
   setLocalePreference,
   t,
   translate,
+  translateDescriptor,
   translateWithLang,
 } from './index.svelte';
 
@@ -205,10 +208,72 @@ describe('i18n locale resolution and fallback', () => {
       text: de['error.epub.truncated']!,
     });
 
+    const zip64CorruptMessages = [
+      'The EPUB ZIP64 extra field is malformed.',
+      'The EPUB ZIP64 end record is missing.',
+      'The EPUB ZIP64 end record is invalid.',
+    ];
+    for (const message of zip64CorruptMessages) {
+      expect(
+        localizeError(new EpubValidationError(message), 'library.msg.downloadSaveFailed', 'es'),
+      ).toEqual({
+        text: es['error.epub.corruptedArchive']!,
+      });
+    }
+    expect(
+      localizeError(
+        new EpubValidationError(
+          'The EPUB ZIP64 value exceeds supported bounds.',
+          'unsupported-or-encrypted',
+        ),
+        'library.msg.downloadSaveFailed',
+        'ja',
+      ),
+    ).toEqual({
+      text: ja['error.epub.unsupportedOrEncrypted']!,
+    });
+    expect(
+      localizeError(
+        new EpubValidationError('The EPUB package path is invalid.', 'unsafe-path'),
+        'library.msg.downloadSaveFailed',
+        'fr',
+      ),
+    ).toEqual({
+      text: fr['error.epub.unsafePath']!,
+    });
+    expect(
+      localizeError(
+        new EpubValidationError('Custom parser fault'),
+        'library.msg.downloadSaveFailed',
+        'es',
+      ),
+    ).toEqual({
+      text: 'Custom parser fault',
+      lang: 'en',
+    });
+
+    setLocalePreference('ja');
     const uiErr = new LocalizedUiError('onboarding.error.missingAuthKey');
+    expect(uiErr.message).toBe(en['onboarding.error.missingAuthKey']);
+    expect(hasMessageDescriptor(uiErr)).toBe(true);
+    expect(isMessageKey(uiErr.descriptor.key)).toBe(true);
+    expect(isMessageKey('not.a.real.key')).toBe(false);
+    expect(translateDescriptor(uiErr.descriptor)).toBe(ja['onboarding.error.missingAuthKey']);
+    setLocalePreference('system');
     expect(localizeError(uiErr, 'onboarding.error.setupFailed', 'pt')).toEqual({
       text: pt['onboarding.error.missingAuthKey']!,
     });
+
+    const descriptorCarrier = {
+      descriptor: { key: 'error.kavita.httpStatus' as const, params: { status: 504 } },
+    };
+    expect(hasMessageDescriptor(descriptorCarrier)).toBe(true);
+    expect(localizeError(descriptorCarrier, 'library.msg.refreshFailed', 'de')).toEqual({
+      text: translate('de', 'error.kavita.httpStatus', { status: 504 }),
+    });
+    expect(formatSyncFailureMessage(descriptorCarrier, 'de')).toBe(
+      translate('de', 'error.kavita.httpStatus', { status: 504 }),
+    );
 
     const rawErr = new Error('Native keystore timed out');
     expect(localizeError(rawErr, 'onboarding.error.setupFailed', 'es')).toEqual({
@@ -280,6 +345,14 @@ describe('i18n locale resolution and fallback', () => {
       expect(getResolvedLocale()).toBe('ja');
       expect(document.documentElement.lang).toBe('ja');
       expect(t('settings.title')).toBe('設定');
+
+      Object.defineProperty(navigator, 'languages', {
+        configurable: true,
+        value: ['fr-FR', 'en-US'],
+      });
+      window.dispatchEvent(new Event('focus'));
+      expect(getResolvedLocale()).toBe('fr');
+      expect(document.documentElement.lang).toBe('fr');
 
       setLocalePreference('de');
       Object.defineProperty(navigator, 'languages', {
