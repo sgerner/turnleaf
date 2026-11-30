@@ -3,7 +3,9 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parsers } from 'prettier/plugins/yaml';
 import { afterEach, describe, expect, it } from 'vitest';
+import { auditWorkflowContent, checkWorkflowPins } from './check-workflow-pins.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const releaseWorkflowPath = join(repoRoot, '.github', 'workflows', 'android-release.yml');
@@ -11,233 +13,93 @@ const releaseWorkflowPath = join(repoRoot, '.github', 'workflows', 'android-rele
 const CURRENT_SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4';
 const NEWER_MASTER_SHA = 'ffffffffffffffffffffffffffffffffffffffff';
 
-function stripInlineComment(rawValue) {
-  const trimmed = rawValue.trim();
-  if (!trimmed) return '';
-  if (trimmed.startsWith("'") || trimmed.startsWith('"')) {
-    const quote = trimmed[0];
-    const endQuote = trimmed.indexOf(quote, 1);
-    if (endQuote !== -1) {
-      return trimmed.slice(1, endQuote);
-    }
-  }
-  const commentMatch = /^(.*?)\s+#.*$/.exec(trimmed);
-  const clean = commentMatch ? commentMatch[1].trim() : trimmed;
-  if (clean === 'true') return true;
-  if (clean === 'false') return false;
-  return clean;
-}
+const PRE_SIGNING_GUARD =
+  "steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true'";
+const POST_SIGNING_GUARD =
+  "steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.confirm_current_before_signing.outputs.is_current == 'true'";
 
-function parseWorkflowYaml(source) {
-  const lines = source.split(/\r?\n/);
-  const root = { topLevelKeys: [], jobs: {} };
+function yamlAstNodeToJs(node) {
+  if (!node) return undefined;
 
-  let index = 0;
-
-  function readBlockScalar(baseIndent, folded) {
-    const blockLines = [];
-    let contentIndent = null;
-
-    while (index < lines.length) {
-      const nextLine = lines[index];
-      const nextTrimmed = nextLine.trim();
-      if (!nextTrimmed) {
-        blockLines.push('');
-        index += 1;
-        continue;
-      }
-      const nextIndent = /^\s*/.exec(nextLine)[0].length;
-      if (nextIndent <= baseIndent) {
-        break;
-      }
-      if (contentIndent === null) {
-        contentIndent = nextIndent;
-      }
-      blockLines.push(nextLine.slice(contentIndent));
-      index += 1;
-    }
-
-    while (blockLines.length > 0 && blockLines.at(-1) === '') {
-      blockLines.pop();
-    }
-
-    if (folded) {
-      return blockLines.map((line) => line.trim()).join(' ');
-    }
-    return `${blockLines.join('\n')}\n`;
+  if (node.type === 'plain') {
+    if (node.value === 'true') return true;
+    if (node.value === 'false') return false;
+    return node.value;
   }
 
-  function parseScalarOrBlock(rawRemainder, baseIndent) {
-    const trimmed = rawRemainder.trim();
-    if (trimmed === '|' || trimmed === '|-') {
-      return readBlockScalar(baseIndent, false);
-    }
-    if (trimmed === '>' || trimmed === '>-') {
-      return readBlockScalar(baseIndent, true);
-    }
-    return stripInlineComment(trimmed);
+  if (node.type === 'quoteSingle' || node.type === 'quoteDouble') {
+    return node.value;
   }
 
-  function parseSimpleMap(parentIndent) {
+  if (node.type === 'blockFolded') {
+    return String(node.value ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  if (node.type === 'blockLiteral') {
+    const text = String(node.value ?? '');
+    return text.endsWith('\n') ? text : `${text}\n`;
+  }
+
+  if (node.type === 'sequence' || node.type === 'flowSequence') {
+    return (node.children ?? []).map((item) => yamlAstNodeToJs(item.children?.[0] ?? null));
+  }
+
+  if (node.type === 'mapping' || node.type === 'flowMapping') {
     const map = {};
-    while (index < lines.length) {
-      const line = lines[index];
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) {
-        index += 1;
-        continue;
-      }
-      const indent = /^\s*/.exec(line)[0].length;
-      if (indent <= parentIndent) {
-        break;
-      }
-      const match = /^([A-Za-z0-9_.-]+):(.*)$/.exec(trimmed);
-      if (!match) {
-        index += 1;
-        continue;
-      }
-      index += 1;
-      map[match[1]] = parseScalarOrBlock(match[2], indent);
+    for (const item of node.children ?? []) {
+      const keyNode = item.children?.[0]?.children?.[0] ?? null;
+      const valueNode = item.children?.[1]?.children?.[0] ?? null;
+      if (!keyNode || typeof keyNode.value !== 'string') continue;
+      map[keyNode.value] = yamlAstNodeToJs(valueNode);
     }
     return map;
   }
 
-  function parseSteps(stepsIndent) {
-    const steps = [];
-    while (index < lines.length) {
-      const line = lines[index];
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) {
-        index += 1;
-        continue;
-      }
-      const indent = /^\s*/.exec(line)[0].length;
-      if (indent <= stepsIndent) {
-        break;
-      }
-      if (!trimmed.startsWith('- ')) {
-        index += 1;
-        continue;
-      }
+  return node.value;
+}
 
-      const stepIndent = indent;
-      const step = {};
-      const firstField = /^-\s+([A-Za-z0-9_.-]+):(.*)$/.exec(trimmed);
-      index += 1;
-      if (firstField) {
-        step[firstField[1]] = parseScalarOrBlock(firstField[2], stepIndent + 2);
-      }
+function parseWorkflowYaml(source) {
+  const ast = parsers.yaml.parse(source);
+  const documentNode = ast?.children?.[0];
+  const bodyNode = documentNode?.children?.find((child) => child.type === 'documentBody');
+  const rootNode = bodyNode?.children?.[0];
+  const parsed = yamlAstNodeToJs(rootNode) ?? {};
+  const topLevelKeys = (rootNode?.children ?? [])
+    .map((item) => item.children?.[0]?.children?.[0]?.value)
+    .filter((key) => typeof key === 'string');
 
-      while (index < lines.length) {
-        const propLine = lines[index];
-        const propTrimmed = propLine.trim();
-        if (!propTrimmed || propTrimmed.startsWith('#')) {
-          index += 1;
-          continue;
-        }
-        const propIndent = /^\s*/.exec(propLine)[0].length;
-        if (propIndent <= stepIndent) {
-          break;
-        }
-        const propMatch = /^([A-Za-z0-9_.-]+):(.*)$/.exec(propTrimmed);
-        if (!propMatch) {
-          index += 1;
-          continue;
-        }
-        const [, propKey, propRest] = propMatch;
-        index += 1;
-        if (!propRest.trim() && (propKey === 'env' || propKey === 'with')) {
-          step[propKey] = parseSimpleMap(propIndent);
-        } else {
-          step[propKey] = parseScalarOrBlock(propRest, propIndent);
-        }
-      }
+  return {
+    ...parsed,
+    topLevelKeys,
+  };
+}
 
-      steps.push(step);
-    }
-    return steps;
+function validatePostSigningStepGating(buildJob) {
+  const preSignIndex = buildJob.steps.findIndex(
+    (step) => step.id === 'confirm_current_before_signing',
+  );
+  if (preSignIndex === -1) {
+    return ['missing confirm_current_before_signing step'];
   }
 
-  function parseJob(jobIndent) {
-    const job = { steps: [] };
-    while (index < lines.length) {
-      const line = lines[index];
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) {
-        index += 1;
-        continue;
+  const issues = [];
+  for (const step of buildJob.steps.slice(preSignIndex + 1)) {
+    if (step.name === 'Clean up signing files') {
+      if (step.if !== 'always()') {
+        issues.push(`${step.name}: expected if === "always()", got "${step.if ?? '<unset>'}"`);
       }
-      const indent = /^\s*/.exec(line)[0].length;
-      if (indent <= jobIndent) {
-        break;
-      }
-      const match = /^([A-Za-z0-9_.-]+):(.*)$/.exec(trimmed);
-      if (!match) {
-        index += 1;
-        continue;
-      }
-      const [, key, rest] = match;
-      index += 1;
-      if (key === 'steps') {
-        job.steps = parseSteps(indent);
-      } else if (!rest.trim() && ['concurrency', 'permissions', 'env', 'outputs'].includes(key)) {
-        job[key] = parseSimpleMap(indent);
-      } else {
-        job[key] = parseScalarOrBlock(rest, indent);
-      }
+      continue;
     }
-    return job;
-  }
 
-  while (index < lines.length) {
-    const line = lines[index];
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) {
-      index += 1;
-      continue;
-    }
-    const indent = /^\s*/.exec(line)[0].length;
-    if (indent !== 0) {
-      index += 1;
-      continue;
-    }
-    const match = /^([A-Za-z0-9_.-]+):(.*)$/.exec(trimmed);
-    if (!match) {
-      index += 1;
-      continue;
-    }
-    const [, key, rest] = match;
-    root.topLevelKeys.push(key);
-    index += 1;
-
-    if (key === 'jobs') {
-      while (index < lines.length) {
-        const jobLine = lines[index];
-        const jobTrimmed = jobLine.trim();
-        if (!jobTrimmed || jobTrimmed.startsWith('#')) {
-          index += 1;
-          continue;
-        }
-        const jobIndent = /^\s*/.exec(jobLine)[0].length;
-        if (jobIndent === 0) {
-          break;
-        }
-        const jobMatch = /^([A-Za-z0-9_.-]+):$/.exec(jobTrimmed);
-        if (!jobMatch) {
-          index += 1;
-          continue;
-        }
-        index += 1;
-        root.jobs[jobMatch[1]] = parseJob(jobIndent);
-      }
-    } else if (!rest.trim() && (key === 'permissions' || key === 'concurrency')) {
-      root[key] = parseSimpleMap(0);
-    } else if (rest.trim()) {
-      root[key] = parseScalarOrBlock(rest, 0);
+    if (step.if !== POST_SIGNING_GUARD) {
+      issues.push(
+        `${step.name}: expected post-signing revision guard "${POST_SIGNING_GUARD}", got "${step.if ?? '<unset>'}"`,
+      );
     }
   }
-
-  return root;
+  return issues;
 }
 
 describe('android-release.yml concurrency scoping and superseded revision skips', () => {
@@ -259,6 +121,7 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
       ghStderr = '',
       eventName = 'push',
       githubRef = 'refs/tags/v0.4.0',
+      githubRefType,
       testedRevision = CURRENT_SHA,
       repository = 'sgerner/turnleaf',
     } = {},
@@ -287,21 +150,26 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
     );
     chmodSync(ghPath, 0o755);
 
+    const env = {
+      PATH: `${binDir}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+      GH_TOKEN: 'test-token',
+      GITHUB_REPOSITORY: repository,
+      GITHUB_EVENT_NAME: eventName,
+      GITHUB_REF: githubRef,
+      GITHUB_OUTPUT: outputFile,
+      TESTED_REVISION: testedRevision,
+      FAKE_GH_STDOUT: currentMasterStdout,
+      FAKE_GH_STDERR: ghStderr,
+      FAKE_GH_EXIT_CODE: String(ghExitCode),
+      FAKE_GH_ARGS_LOG: argsLogFile,
+    };
+    if (githubRefType !== undefined) {
+      env.GITHUB_REF_TYPE = githubRefType;
+    }
+
     const result = spawnSync('sh', ['-c', script], {
       encoding: 'utf8',
-      env: {
-        PATH: `${binDir}:${process.env.PATH ?? '/usr/bin:/bin'}`,
-        GH_TOKEN: 'test-token',
-        GITHUB_REPOSITORY: repository,
-        GITHUB_EVENT_NAME: eventName,
-        GITHUB_REF: githubRef,
-        GITHUB_OUTPUT: outputFile,
-        TESTED_REVISION: testedRevision,
-        FAKE_GH_STDOUT: currentMasterStdout,
-        FAKE_GH_STDERR: ghStderr,
-        FAKE_GH_EXIT_CODE: String(ghExitCode),
-        FAKE_GH_ARGS_LOG: argsLogFile,
-      },
+      env,
     });
 
     const ghCalls = readOptionalFile(argsLogFile)
@@ -327,8 +195,21 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
 
   afterEach(() => {
     while (tempDirs.length > 0) {
-      rmSync(tempDirs.pop(), { recursive: true, force: true });
+      rmSync(tempDirs.length > 0 ? tempDirs.pop() : '', { recursive: true, force: true });
     }
+  });
+
+  it('passes Prettier YAML AST parsing and repository workflow SHA pin checks', async () => {
+    const singleAudit = auditWorkflowContent(
+      workflowSource,
+      '.github/workflows/android-release.yml',
+    );
+    expect(singleAudit.checkedCount).toBe(12);
+    expect(singleAudit.violations).toEqual([]);
+
+    const repoPinCheck = await checkWorkflowPins();
+    expect(repoPinCheck.ok).toBe(true);
+    expect(repoPinCheck.violations).toEqual([]);
   });
 
   it('removes root concurrency and isolates build-release-apk and publish-github-release concurrency groups', () => {
@@ -358,61 +239,62 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
     });
   });
 
-  it('scopes triggers and job eligibility to SemVer tag pushes and manual workflow_dispatch', () => {
-    expect(workflowSource).toContain("tags:\n      - 'v[0-9]+.[0-9]+.[0-9]+'");
-    expect(workflowSource).toContain('workflow_dispatch:');
+  it('enforces master workflow_dispatch and SemVer tag push guards ahead of both job concurrency queues', () => {
+    expect(workflow.on).toEqual({
+      push: {
+        tags: ['v[0-9]+.[0-9]+.[0-9]+'],
+      },
+      workflow_dispatch: undefined,
+    });
     expect(workflowSource).not.toContain('workflow_run:');
 
     const buildIf = workflow.jobs['build-release-apk'].if;
-    expect(buildIf).toContain("github.event_name == 'workflow_dispatch'");
-    expect(buildIf).toContain("github.event_name == 'push'");
-    expect(buildIf).toContain("github.ref_type == 'tag'");
-    expect(buildIf).toContain("startsWith(github.ref, 'refs/tags/v')");
+    expect(buildIf).toBe(
+      "(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') || (github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v'))",
+    );
 
     const publishIf = workflow.jobs['publish-github-release'].if;
     expect(publishIf).toBe(
-      "needs.build-release-apk.outputs.already_released != 'true' && needs.build-release-apk.result == 'success' && needs.build-release-apk.outputs.should_publish == 'true'",
+      "needs.build-release-apk.outputs.already_released != 'true' && needs.build-release-apk.result == 'success' && needs.build-release-apk.outputs.should_publish == 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') || (github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')))",
     );
   });
 
-  it('gates intermediate, signing, artifact, and publish steps on revision guard outputs while keeping signing cleanup always()', () => {
+  it('gates intermediate, signing, provenance, artifact, and publish steps on revision guard outputs while keeping signing cleanup always()', () => {
     const buildJob = workflow.jobs['build-release-apk'];
     const publishJob = workflow.jobs['publish-github-release'];
 
-    expect(buildJob.outputs.should_publish).toBe(
-      "${{ steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.confirm_current_before_signing.outputs.is_current == 'true' }}",
-    );
+    expect(buildJob.outputs).toMatchObject({
+      already_released: '${{ steps.release_preflight.outputs.already_released }}',
+      should_publish: `\${{ ${POST_SIGNING_GUARD} }}`,
+      release_tag: '${{ steps.release_version.outputs.release_tag }}',
+      version_base: '${{ steps.release_version.outputs.version_base }}',
+      tested_revision: '${{ steps.release_version.outputs.tested_revision }}',
+      apk_sha256: '${{ steps.stage_release.outputs.apk_sha256 }}',
+      notes_sha256: '${{ steps.stage_release.outputs.notes_sha256 }}',
+      min_sdk_version: '${{ steps.stage_release.outputs.min_sdk_version }}',
+    });
 
     const stepByName = new Map(buildJob.steps.map((step) => [step.name, step]));
-    expect(stepByName.get('Confirm release revision is current master')?.id).toBe(
-      'confirm_current_master',
+    const confirmMasterIndex = buildJob.steps.findIndex(
+      (step) => step.id === 'confirm_current_master',
     );
+    const preflightIndex = buildJob.steps.findIndex((step) => step.id === 'release_preflight');
+    const preSignIndex = buildJob.steps.findIndex(
+      (step) => step.id === 'confirm_current_before_signing',
+    );
+
+    expect(confirmMasterIndex).toBe(1);
+    expect(preflightIndex).toBe(2);
+    expect(preSignIndex).toBeGreaterThan(preflightIndex);
+
     expect(stepByName.get('Confirm release revision is current master')?.if).toBeUndefined();
     expect(stepByName.get('Check for existing release')?.if).toBe(
       "steps.confirm_current_master.outputs.is_current == 'true'",
     );
 
-    for (const stepName of [
-      'Set up Node.js',
-      'Set up Java',
-      'Set up Android SDK',
-      'Install dependencies',
-      'Derive release version',
-      'Finalize release notes',
-      'Run release quality gates',
-      'Build debug APK for manual release journey',
-      'Run Android lint for manual release',
-      'Enable emulator hardware acceleration',
-      'Cache Android AVD snapshot',
-      'Create AVD and generate snapshot for caching',
-      'Verify manually dispatched revision with reading journey',
-      'Confirm release revision is current before signing',
-    ]) {
-      expect(
-        stepByName.get(stepName)?.if,
-        `Expected ${stepName} to require confirm_current_master`,
-      ).toContain(
-        "steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true'",
+    for (const step of buildJob.steps.slice(preflightIndex + 1, preSignIndex + 1)) {
+      expect(step.if, `Expected ${step.name} to require confirm_current_master`).toContain(
+        PRE_SIGNING_GUARD,
       );
     }
 
@@ -424,11 +306,7 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
       expect(stepByName.get(manualStep)?.if).toContain("github.event_name == 'workflow_dispatch'");
     }
 
-    expect(stepByName.get('Confirm release revision is current before signing')?.id).toBe(
-      'confirm_current_before_signing',
-    );
-
-    for (const postSignGuardStep of [
+    for (const expectedPostSignStep of [
       'Restore signing key',
       'Build signed release APK',
       'Smoke-test signed release APK',
@@ -436,23 +314,61 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
       'Attest release APK build provenance',
       'Upload release artifacts',
     ]) {
-      expect(
-        stepByName.get(postSignGuardStep)?.if,
-        `Expected ${postSignGuardStep} to require confirm_current_before_signing`,
-      ).toBe(
-        "steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.confirm_current_before_signing.outputs.is_current == 'true'",
-      );
+      expect(stepByName.has(expectedPostSignStep), `Missing ${expectedPostSignStep}`).toBe(true);
     }
 
-    expect(stepByName.get('Clean up signing files')?.if).toBe('always()');
+    expect(stepByName.get('Attest release APK build provenance')?.id).toBe('attest_apk');
+    expect(validatePostSigningStepGating(buildJob)).toEqual([]);
 
-    const publishStepByName = new Map(publishJob.steps.map((step) => [step.name, step]));
-    expect(publishStepByName.get('Confirm release revision is still current master')?.id).toBe(
-      'confirm_current_before_publish',
+    // Ensure post-signing provenance bundle steps (e.g. staging outputs.bundle-path) must also carry POST_SIGNING_GUARD
+    const unguardedBundleStepJob = {
+      ...buildJob,
+      steps: [
+        ...buildJob.steps.slice(0, -1),
+        {
+          name: 'Stage provenance attestation bundle',
+          id: 'stage_bundle',
+          if: "steps.release_preflight.outputs.already_released != 'true'",
+        },
+        buildJob.steps.at(-1),
+      ],
+    };
+    expect(validatePostSigningStepGating(unguardedBundleStepJob)).toEqual([
+      expect.stringContaining('Stage provenance attestation bundle'),
+    ]);
+
+    const guardedBundleStepJob = {
+      ...buildJob,
+      steps: [
+        ...buildJob.steps.slice(0, -1),
+        {
+          name: 'Stage provenance attestation bundle',
+          id: 'stage_bundle',
+          if: POST_SIGNING_GUARD,
+        },
+        buildJob.steps.at(-1),
+      ],
+    };
+    expect(validatePostSigningStepGating(guardedBundleStepJob)).toEqual([]);
+
+    const publishConfirmIndex = publishJob.steps.findIndex(
+      (step) => step.id === 'confirm_current_before_publish',
     );
-    expect(publishStepByName.get('Publish GitHub release')?.if).toBe(
-      "steps.confirm_current_before_publish.outputs.is_current == 'true'",
+    const verifyProvenanceIndex = publishJob.steps.findIndex(
+      (step) => step.name === 'Verify release provenance',
     );
+    const verifyAttestationIndex = publishJob.steps.findIndex(
+      (step) => step.name === 'Verify APK provenance attestation',
+    );
+    expect(verifyProvenanceIndex).toBeGreaterThan(-1);
+    expect(verifyAttestationIndex).toBeGreaterThan(verifyProvenanceIndex);
+    expect(publishConfirmIndex).toBeGreaterThan(verifyAttestationIndex);
+
+    for (const step of publishJob.steps.slice(publishConfirmIndex + 1)) {
+      expect(step.if, `Expected ${step.name} to require confirm_current_before_publish`).toBe(
+        "steps.confirm_current_before_publish.outputs.is_current == 'true'",
+      );
+    }
   });
 
   it('marks is_current=true and exits 0 across all three guards when TESTED_REVISION matches current master', () => {
@@ -472,6 +388,7 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
       const tagRun = runGuardScript(guard.run, {
         eventName: 'push',
         githubRef: 'refs/tags/v0.4.0',
+        githubRefType: 'tag',
       });
       expect(tagRun.status).toBe(0);
       expect(tagRun.githubOutput).toBe('is_current=true\n');
@@ -506,6 +423,7 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
         currentMasterStdout: `${NEWER_MASTER_SHA}\n`,
         eventName: 'push',
         githubRef: 'refs/tags/v0.4.0',
+        githubRefType: 'tag',
         testedRevision: CURRENT_SHA,
       });
       expect(supersededTagRun.status).toBe(0);
@@ -526,7 +444,7 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
     }
   });
 
-  it('exits with code 1 on non-master manual dispatches, empty or malformed CURRENT_MASTER values, and GitHub API failures', () => {
+  it('exits with code 1 on non-master dispatches, non-SemVer tag pushes, unsupported triggers, malformed SHAs, and API failures', () => {
     const guards = [
       workflow.jobs['build-release-apk'].steps.find((step) => step.id === 'confirm_current_master'),
       workflow.jobs['build-release-apk'].steps.find(
@@ -546,6 +464,35 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
       expect(nonMasterDispatch.stderr).toContain('refs/heads/master');
       expect(nonMasterDispatch.githubOutput).toBe('');
       expect(nonMasterDispatch.ghCalls).toEqual([]);
+
+      const branchPush = runGuardScript(guard.run, {
+        eventName: 'push',
+        githubRef: 'refs/heads/master',
+        githubRefType: 'branch',
+      });
+      expect(branchPush.status).toBe(1);
+      expect(branchPush.stderr).toContain('tag refs');
+      expect(branchPush.githubOutput).toBe('');
+      expect(branchPush.ghCalls).toEqual([]);
+
+      const prereleaseTagPush = runGuardScript(guard.run, {
+        eventName: 'push',
+        githubRef: 'refs/tags/v0.4.0-rc.1',
+        githubRefType: 'tag',
+      });
+      expect(prereleaseTagPush.status).toBe(1);
+      expect(prereleaseTagPush.stderr).toContain('refs/tags/vX.Y.Z');
+      expect(prereleaseTagPush.githubOutput).toBe('');
+      expect(prereleaseTagPush.ghCalls).toEqual([]);
+
+      const unsupportedEvent = runGuardScript(guard.run, {
+        eventName: 'pull_request',
+        githubRef: 'refs/pull/385/merge',
+      });
+      expect(unsupportedEvent.status).toBe(1);
+      expect(unsupportedEvent.stderr).toContain('Unsupported release trigger');
+      expect(unsupportedEvent.githubOutput).toBe('');
+      expect(unsupportedEvent.ghCalls).toEqual([]);
 
       const emptyMaster = runGuardScript(guard.run, {
         currentMasterStdout: '',

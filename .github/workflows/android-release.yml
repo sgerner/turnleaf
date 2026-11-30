@@ -12,7 +12,8 @@ permissions:
 jobs:
   build-release-apk:
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' &&
+       github.ref == 'refs/heads/master') ||
       (github.event_name == 'push' &&
        github.ref_type == 'tag' &&
        startsWith(github.ref, 'refs/tags/v'))
@@ -50,8 +51,33 @@ jobs:
           TESTED_REVISION: ${{ env.TESTED_REVISION }}
         run: |
           set -eu
-          if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ] && [ "${GITHUB_REF:-}" != "refs/heads/master" ]; then
-            echo "Manual workflow_dispatch releases must target refs/heads/master (got ${GITHUB_REF:-<unset>})." >&2
+          if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ]; then
+            if [ "${GITHUB_REF:-}" != "refs/heads/master" ]; then
+              echo "Manual workflow_dispatch releases must target refs/heads/master (got ${GITHUB_REF:-<unset>})." >&2
+              exit 1
+            fi
+          elif [ "${GITHUB_EVENT_NAME:-}" = "push" ]; then
+            if [ -n "${GITHUB_REF_TYPE:-}" ] && [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+              echo "Push releases must use tag refs (got ref_type=${GITHUB_REF_TYPE})." >&2
+              exit 1
+            fi
+            case "${GITHUB_REF:-}" in
+              refs/tags/v[0-9]*.[0-9]*.[0-9]*)
+                TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+                case "$TAG_VERSION" in
+                  *[!0-9.]*|*..*|.*|*.|*.*.*.*)
+                    echo "Tag push releases must target clean SemVer refs/tags/vX.Y.Z (got ${GITHUB_REF:-<unset>})." >&2
+                    exit 1
+                    ;;
+                esac
+                ;;
+              *)
+                echo "Tag push releases must target clean SemVer refs/tags/vX.Y.Z (got ${GITHUB_REF:-<unset>})." >&2
+                exit 1
+                ;;
+            esac
+          else
+            echo "Unsupported release trigger ${GITHUB_EVENT_NAME:-<unset>} (${GITHUB_REF:-<unset>})." >&2
             exit 1
           fi
           if [ -z "${GITHUB_REPOSITORY:-}" ] || [ -z "${TESTED_REVISION:-}" ]; then
@@ -204,8 +230,33 @@ jobs:
           TESTED_REVISION: ${{ env.TESTED_REVISION }}
         run: |
           set -eu
-          if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ] && [ "${GITHUB_REF:-}" != "refs/heads/master" ]; then
-            echo "Manual workflow_dispatch releases must target refs/heads/master (got ${GITHUB_REF:-<unset>})." >&2
+          if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ]; then
+            if [ "${GITHUB_REF:-}" != "refs/heads/master" ]; then
+              echo "Manual workflow_dispatch releases must target refs/heads/master (got ${GITHUB_REF:-<unset>})." >&2
+              exit 1
+            fi
+          elif [ "${GITHUB_EVENT_NAME:-}" = "push" ]; then
+            if [ -n "${GITHUB_REF_TYPE:-}" ] && [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+              echo "Push releases must use tag refs (got ref_type=${GITHUB_REF_TYPE})." >&2
+              exit 1
+            fi
+            case "${GITHUB_REF:-}" in
+              refs/tags/v[0-9]*.[0-9]*.[0-9]*)
+                TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+                case "$TAG_VERSION" in
+                  *[!0-9.]*|*..*|.*|*.|*.*.*.*)
+                    echo "Tag push releases must target clean SemVer refs/tags/vX.Y.Z (got ${GITHUB_REF:-<unset>})." >&2
+                    exit 1
+                    ;;
+                esac
+                ;;
+              *)
+                echo "Tag push releases must target clean SemVer refs/tags/vX.Y.Z (got ${GITHUB_REF:-<unset>})." >&2
+                exit 1
+                ;;
+            esac
+          else
+            echo "Unsupported release trigger ${GITHUB_EVENT_NAME:-<unset>} (${GITHUB_REF:-<unset>})." >&2
             exit 1
           fi
           if [ -z "${GITHUB_REPOSITORY:-}" ] || [ -z "${TESTED_REVISION:-}" ]; then
@@ -316,6 +367,7 @@ jobs:
 
       - name: Attest release APK build provenance
         if: steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.confirm_current_before_signing.outputs.is_current == 'true'
+        id: attest_apk
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: release-payload/app-release.apk
@@ -331,7 +383,7 @@ jobs:
 
   publish-github-release:
     needs: build-release-apk
-    if: needs.build-release-apk.outputs.already_released != 'true' && needs.build-release-apk.result == 'success' && needs.build-release-apk.outputs.should_publish == 'true'
+    if: needs.build-release-apk.outputs.already_released != 'true' && needs.build-release-apk.result == 'success' && needs.build-release-apk.outputs.should_publish == 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') || (github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')))
     concurrency:
       group: android-apk-release-publish
       cancel-in-progress: false
@@ -443,8 +495,33 @@ jobs:
           TESTED_REVISION: ${{ needs.build-release-apk.outputs.tested_revision }}
         run: |
           set -eu
-          if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ] && [ "${GITHUB_REF:-}" != "refs/heads/master" ]; then
-            echo "Manual workflow_dispatch releases must target refs/heads/master (got ${GITHUB_REF:-<unset>})." >&2
+          if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ]; then
+            if [ "${GITHUB_REF:-}" != "refs/heads/master" ]; then
+              echo "Manual workflow_dispatch releases must target refs/heads/master (got ${GITHUB_REF:-<unset>})." >&2
+              exit 1
+            fi
+          elif [ "${GITHUB_EVENT_NAME:-}" = "push" ]; then
+            if [ -n "${GITHUB_REF_TYPE:-}" ] && [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+              echo "Push releases must use tag refs (got ref_type=${GITHUB_REF_TYPE})." >&2
+              exit 1
+            fi
+            case "${GITHUB_REF:-}" in
+              refs/tags/v[0-9]*.[0-9]*.[0-9]*)
+                TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+                case "$TAG_VERSION" in
+                  *[!0-9.]*|*..*|.*|*.|*.*.*.*)
+                    echo "Tag push releases must target clean SemVer refs/tags/vX.Y.Z (got ${GITHUB_REF:-<unset>})." >&2
+                    exit 1
+                    ;;
+                esac
+                ;;
+              *)
+                echo "Tag push releases must target clean SemVer refs/tags/vX.Y.Z (got ${GITHUB_REF:-<unset>})." >&2
+                exit 1
+                ;;
+            esac
+          else
+            echo "Unsupported release trigger ${GITHUB_EVENT_NAME:-<unset>} (${GITHUB_REF:-<unset>})." >&2
             exit 1
           fi
           if [ -z "${GITHUB_REPOSITORY:-}" ] || [ -z "${TESTED_REVISION:-}" ]; then
