@@ -9,11 +9,10 @@ import {
   normalizeSeriesDetail,
 } from './normalization';
 import { recordDiagnostic } from '../diagnostics/log';
+import { abortError, OFFLINE_NETWORK_MESSAGE, settleOnAbort } from './abort';
 import { advanceRedirect, createRedirectState, KavitaError, nativeHeader } from './redirects';
 
-export { KavitaError };
-
-export const OFFLINE_NETWORK_MESSAGE = 'Kavita could not be reached while offline.';
+export { KavitaError, OFFLINE_NETWORK_MESSAGE, settleOnAbort };
 
 const REQUEST_TIMEOUT_MS = 12_000;
 const BOOK_LIBRARY_TYPE = 2;
@@ -76,10 +75,6 @@ function parsePaginationTotalPages(rawHeader: string | null): number | null {
   return parsed.totalPages;
 }
 
-function abortError(): DOMException {
-  return new DOMException('Aborted', 'AbortError');
-}
-
 interface ClientRequestInit extends RequestInit {
   /**
    * Allows a native request to reject its caller promise immediately when
@@ -87,28 +82,6 @@ interface ClientRequestInit extends RequestInit {
    * Safe only for side-effect-free reads; mutations must await plugin settlement.
    */
   readonly settleOnAbort?: boolean;
-}
-
-/**
- * Rejects the returned promise with `AbortError` when `signal` aborts without
- * cancelling `promise`. Do not treat this rejection as proof that an underlying
- * plugin request or mutation stopped.
- */
-export function settleOnAbort<T>(promise: Promise<T>, signal?: AbortSignal | null): Promise<T> {
-  if (!signal) return promise;
-  if (signal.aborted) {
-    void promise.catch(() => {});
-    return Promise.reject(abortError());
-  }
-  let onAbort: (() => void) | undefined;
-  const aborted = new Promise<never>((_, reject) => {
-    onAbort = () => reject(abortError());
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
-  void promise.catch(() => {});
-  return Promise.race([promise, aborted]).finally(() => {
-    if (onAbort) signal.removeEventListener('abort', onAbort);
-  });
 }
 
 export class KavitaClient {

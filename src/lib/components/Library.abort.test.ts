@@ -115,6 +115,7 @@ vi.mock('../database/database', () => ({
     };
   }),
   acceptRemoteProgress: vi.fn(async () => true),
+  isBookDownloadOutdated: vi.fn(() => false),
   markDownloaded: vi.fn(async () => {}),
   markBookCompleted: vi.fn(async () => {}),
   removeDownload: vi.fn(async () => {}),
@@ -174,8 +175,10 @@ vi.mock('../database/database', () => ({
 vi.mock('../downloads/native-download', () => ({
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
   EpubTransferError: class EpubTransferError extends Error {},
+  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
   cacheCover: vi.fn(async () => 'file:///cover.img'),
   clearCoverCache: vi.fn(async () => {}),
+  clearDownloadedBooks: vi.fn(async () => {}),
   cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
   deleteDownloadedEpub: vi.fn(async () => {}),
   downloadEpub: vi.fn(async () => ({
@@ -184,6 +187,7 @@ vi.mock('../downloads/native-download', () => ({
     webViewUrl: 'file:///books/primary-1-20.epub',
     size: 2048,
   })),
+  listDownloadedEpubs: vi.fn(async () => null),
   verifyDownloadedEpub: vi.fn(async (relativePath: string) => ({
     relativePath,
     nativeUri: `file:///${relativePath}`,
