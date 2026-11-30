@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: reconcile EPUB validation error codes and harden ZIP64 bounds
 - fix: accept valid mimetype layouts and ZIP64 in EPUB validation
 - test: align Library storage and recovery mocks with upstream master
 - fix: serialize local EPUB adoption and download cleanup boundary

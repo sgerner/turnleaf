@@ -5,6 +5,7 @@ import { deflateRawSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   EpubValidationError,
+  type EpubValidationErrorCode,
   MAX_EPUB_ENTRIES,
   MAX_EPUB_EXPANDED_SIZE,
   MAX_EPUB_FILE_SIZE,
@@ -13,6 +14,7 @@ import {
 
 interface ZipTestEntry {
   name: string;
+  localName?: string;
   data?: Uint8Array;
   declaredSize?: number;
   compressionMethod?: number;
@@ -80,6 +82,7 @@ function concatBytes(...arrays: Uint8Array[]): Uint8Array {
 function makeZip(entries: ZipTestEntry[], zip64?: Zip64Options): Uint8Array {
   const normalized = entries.map((entry) => ({
     name: new TextEncoder().encode(entry.name),
+    localName: new TextEncoder().encode(entry.localName ?? entry.name),
     data: entry.data ?? new Uint8Array(),
     declaredSize: entry.declaredSize ?? entry.data?.length ?? 0,
     compressionMethod: entry.compressionMethod ?? 0,
@@ -97,7 +100,7 @@ function makeZip(entries: ZipTestEntry[], zip64?: Zip64Options): Uint8Array {
     (total, entry) =>
       total +
       30 +
-      entry.name.length +
+      entry.localName.length +
       entry.localExtra.length +
       entry.data.length +
       entry.dataDescriptor.length,
@@ -117,11 +120,11 @@ function makeZip(entries: ZipTestEntry[], zip64?: Zip64Options): Uint8Array {
     write16(archive, offset + 4, zip64 ? 45 : 20);
     write16(archive, offset + 6, entry.localFlags);
     write16(archive, offset + 8, entry.compressionMethod);
-    write16(archive, offset + 26, entry.name.length);
+    write16(archive, offset + 26, entry.localName.length);
     write16(archive, offset + 28, entry.localExtra.length);
     offset += 30;
-    archive.set(entry.name, offset);
-    offset += entry.name.length;
+    archive.set(entry.localName, offset);
+    offset += entry.localName.length;
     archive.set(entry.localExtra, offset);
     offset += entry.localExtra.length;
     archive.set(entry.data, offset);
@@ -803,5 +806,221 @@ describe('EPUB container validation', () => {
         zip64Entries: MAX_EPUB_ENTRIES + 1,
       }),
     );
+  });
+
+  it('assigns typed EpubValidationErrorCode values across validation failures', async () => {
+    const expectCode = async (
+      archive: Uint8Array,
+      expectedCode: EpubValidationErrorCode,
+      fileSize = archive.length,
+    ) => {
+      await expect(
+        validateEpubArchive(fileSize, async (offset, length) =>
+          archive.slice(offset, offset + length),
+        ),
+      ).rejects.toMatchObject({
+        name: 'EpubValidationError',
+        code: expectedCode,
+      });
+    };
+
+    await expectCode(new Uint8Array(10), 'empty-or-too-small');
+    await expectCode(new Uint8Array(0), 'too-large', MAX_EPUB_FILE_SIZE + 1);
+
+    const valid = makeZip(validEntries());
+    await expectCode(valid.slice(0, -4), 'truncated', valid.length);
+
+    await expectCode(
+      makeZip([
+        { name: 'mimetype', data: new TextEncoder().encode('application/pdf     ') },
+        validEntries()[1]!,
+      ]),
+      'not-epub',
+    );
+    await expectCode(makeZip(validEntries(), { locatorTotalDisks: 2 }), 'unsupported-or-encrypted');
+    await expectCode(
+      makeZip(validEntries([{ name: '../escape.xhtml', data: new Uint8Array([1]) }])),
+      'unsafe-path',
+    );
+    await expectCode(
+      makeZip([{ name: 'mimetype', data: new TextEncoder().encode('application/epub+zip') }]),
+      'missing-container',
+    );
+    await expectCode(
+      makeZip([
+        validEntries()[0]!,
+        { name: 'META-INF/container.xml', data: new TextEncoder().encode('<container>') },
+      ]),
+      'corrupted-archive',
+    );
+    await expectCode(
+      makeZip(
+        validEntries([
+          {
+            name: 'OEBPS/zip64-bomb.bin',
+            data: new Uint8Array([1]),
+            centralUncompressedSize: 0xffffffff,
+            centralExtra: (() => {
+              const payload = new Uint8Array(8);
+              write64(payload, 0, MAX_EPUB_EXPANDED_SIZE + 1);
+              return makeExtraField(0x0001, payload);
+            })(),
+          },
+        ]),
+      ),
+      'expanded-too-large',
+    );
+  });
+
+  it('fails closed on polyglot prefixes, overlapping local spans, extensible ZIP64 sectors, local-name mismatches, and fragment-only spine hrefs', async () => {
+    // 1. Prepended HTML/SFX polyglot prefix before relocated ZIP offsets.
+    const [mimetype, container, cover] = validEntries();
+    const baseZip = makeZip([container!, mimetype!, cover!]);
+    const prefix = new TextEncoder().encode('<html><script>alert(1)</script></html>');
+    const polyglot = concatBytes(prefix, baseZip);
+    // Shift EOCD centralOffset and central directory localHeaderOffsets by prefix.length.
+    const eocdPos = polyglot.length - 22;
+    const oldCentralOffset =
+      polyglot[eocdPos + 16]! |
+      (polyglot[eocdPos + 17]! << 8) |
+      (polyglot[eocdPos + 18]! << 16) |
+      (polyglot[eocdPos + 19]! << 24);
+    const newCentralOffset = oldCentralOffset + prefix.length;
+    write32(polyglot, eocdPos + 16, newCentralOffset);
+    let cdCursor = newCentralOffset;
+    for (let i = 0; i < 3; i += 1) {
+      const nameLen = polyglot[cdCursor + 28]! | (polyglot[cdCursor + 29]! << 8);
+      const extraLen = polyglot[cdCursor + 30]! | (polyglot[cdCursor + 31]! << 8);
+      const localOff =
+        polyglot[cdCursor + 42]! |
+        (polyglot[cdCursor + 43]! << 8) |
+        (polyglot[cdCursor + 44]! << 16) |
+        (polyglot[cdCursor + 45]! << 24);
+      write32(polyglot, cdCursor + 42, localOff + prefix.length);
+      cdCursor += 46 + nameLen + extraLen;
+    }
+    await expect(
+      validateEpubArchive(polyglot.length, async (offset, length) =>
+        polyglot.slice(offset, offset + length),
+      ),
+    ).rejects.toMatchObject({ code: 'not-epub' });
+
+    // Even if byte 0 starts with a dummy PK\x03\x04 signature, unindexed leading bytes must fail.
+    const dummyPkPrefix = new Uint8Array(64);
+    write32(dummyPkPrefix, 0, 0x04034b50);
+    const dummyPkArchive = concatBytes(dummyPkPrefix, baseZip);
+    const dummyEocdPos = dummyPkArchive.length - 22;
+    const dummyCentralOffset = oldCentralOffset + dummyPkPrefix.length;
+    write32(dummyPkArchive, dummyEocdPos + 16, dummyCentralOffset);
+    cdCursor = dummyCentralOffset;
+    for (let i = 0; i < 3; i += 1) {
+      const nameLen = dummyPkArchive[cdCursor + 28]! | (dummyPkArchive[cdCursor + 29]! << 8);
+      const extraLen = dummyPkArchive[cdCursor + 30]! | (dummyPkArchive[cdCursor + 31]! << 8);
+      const localOff =
+        dummyPkArchive[cdCursor + 42]! |
+        (dummyPkArchive[cdCursor + 43]! << 8) |
+        (dummyPkArchive[cdCursor + 44]! << 16) |
+        (dummyPkArchive[cdCursor + 45]! << 24);
+      write32(dummyPkArchive, cdCursor + 42, localOff + dummyPkPrefix.length);
+      cdCursor += 46 + nameLen + extraLen;
+    }
+    await expectInvalid(dummyPkArchive);
+
+    // 2. Overlapping non-identical local entry spans (entry pointing inside preceding payload).
+    await expect(
+      validateEpubArchive(
+        (() => {
+          const overlapping = makeZip(
+            validEntries([
+              {
+                name: 'OEBPS/overlap.bin',
+                data: new Uint8Array([1, 2, 3]),
+                centralLocalHeaderOffset: 60,
+              },
+            ]),
+          );
+          return overlapping;
+        })().length,
+        async (offset, length) => {
+          const overlapping = makeZip(
+            validEntries([
+              {
+                name: 'OEBPS/overlap.bin',
+                data: new Uint8Array([1, 2, 3]),
+                centralLocalHeaderOffset: 60,
+              },
+            ]),
+          );
+          return overlapping.slice(offset, offset + length);
+        },
+      ),
+    ).rejects.toThrow('The EPUB contains overlapping local file headers.');
+
+    // 3. Trailing unexpected bytes in sentinel 0x0001 extra field.
+    await expectInvalid(
+      makeZip(
+        validEntries([
+          {
+            name: 'OEBPS/trailing-zip64.bin',
+            data: new Uint8Array(10),
+            centralCompressedSize: 0xffffffff,
+            centralExtra: (() => {
+              const payload = new Uint8Array(16);
+              write64(payload, 0, 10);
+              write64(payload, 8, 10);
+              return makeExtraField(0x0001, payload);
+            })(),
+          },
+        ]),
+      ),
+    );
+
+    // 4. ZIP64 extensible data sector (zip64EndSize > 44) rejected to prevent JSZip loop DoS.
+    const zip64Base = makeZip(validEntries(), {
+      eocdEntriesOnDisk: 0xffff,
+      eocdEntries: 0xffff,
+    });
+    const zip64EndPos = zip64Base.length - 22 - 20 - 56;
+    const extensibleSector = new Uint8Array(12);
+    const withExtensible = concatBytes(
+      zip64Base.slice(0, zip64EndPos + 56),
+      extensibleSector,
+      zip64Base.slice(zip64EndPos + 56),
+    );
+    write64(withExtensible, zip64EndPos + 4, 44 + extensibleSector.length);
+    await expectInvalid(withExtensible);
+
+    // 5. Central-vs-local filename mismatch on META-INF/container.xml.
+    await expect(
+      validateEpubArchive(
+        makeZip([mimetype!, { ...container!, localName: 'META-INF/not-container.xml' }, cover!])
+          .length,
+        async (offset, length) =>
+          makeZip([
+            mimetype!,
+            { ...container!, localName: 'META-INF/not-container.xml' },
+            cover!,
+          ]).slice(offset, offset + length),
+      ),
+    ).rejects.toThrow('The EPUB container local header is malformed.');
+
+    // 6. Self-referential fragment href in missing-mimetype .opf spine.
+    const selfRefOpf = makeZip([
+      {
+        name: 'META-INF/container.xml',
+        data: new TextEncoder().encode(
+          '<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>',
+        ),
+      },
+      {
+        name: 'OEBPS/content.opf',
+        data: new TextEncoder().encode(
+          '<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata/>' +
+            '<manifest><item id="self" href="#frag" media-type="application/xhtml+xml"/></manifest>' +
+            '<spine><itemref idref="self"/></spine></package>',
+        ),
+      },
+    ]);
+    await expectInvalid(selfRefOpf);
   });
 });
