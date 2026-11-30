@@ -2,7 +2,7 @@
   import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
   import { App } from '@capacitor/app';
   import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
-  import { tick, onDestroy, onMount } from 'svelte';
+  import { tick, onDestroy, onMount, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import { fade, fly } from 'svelte/transition';
   import { Animation, StatusBar } from '@capacitor/status-bar';
@@ -201,6 +201,7 @@
   let syncingLatest = $state(false);
   let destroyed = false;
   let localNavigationDuringSession = false;
+  let activeBookId = untrack(() => bookId);
   const nativeFeatures = Capacitor.isNativePlatform()
     ? createReaderNativeFeatures({
         hideStatusBar: () => StatusBar.hide({ animation: Animation.None }),
@@ -217,11 +218,12 @@
     document.title = `${title} · Turnleaf`;
     if (registerBackHandler) removeBackHandler = registerBackHandler(handleBackButton);
     window.addEventListener('keydown', handleKeyboardNavigation);
+    const requestedBookId = bookId;
     const [preferences, savedBookmarks, savedHistory, savedAnnotations] = await Promise.all([
       getPreferences(['appearance']),
-      getBookBookmarks(bookId),
-      getBookHistory(bookId),
-      getBookAnnotations(bookId),
+      getBookBookmarks(requestedBookId),
+      getBookHistory(requestedBookId),
+      getBookAnnotations(requestedBookId),
     ]);
     if (destroyed) return;
     const saved = preferences.get('appearance');
@@ -229,6 +231,10 @@
     bookmarks = savedBookmarks;
     locationHistory = savedHistory;
     annotations = savedAnnotations;
+    if (bookId !== requestedBookId) {
+      await syncReaderStudyForBook(bookId);
+      if (destroyed) return;
+    }
     await enableNativeReaderChrome();
     try {
       await openReaderSession();
@@ -409,6 +415,13 @@
       // Resume syncing is optional; the reader itself should keep working.
     }
   }
+
+  $effect(() => {
+    const nextBookId = bookId;
+    if (nextBookId === activeBookId) return;
+    activeBookId = nextBookId;
+    void syncReaderStudyForBook(nextBookId);
+  });
 
   $effect(() => {
     if (!nativeFeatures || !androidReader) return;
@@ -987,9 +1000,30 @@
   const pendingPreferences = new SvelteMap<string, string>();
   let preferenceWrite = Promise.resolve();
 
+  async function syncReaderStudyForBook(targetBookId: string): Promise<void> {
+    try {
+      const [nextBookmarks, nextHistory, nextAnnotations] = await Promise.all([
+        getBookBookmarks(targetBookId),
+        getBookHistory(targetBookId),
+        getBookAnnotations(targetBookId),
+      ]);
+      if (destroyed || bookId !== targetBookId) return;
+      bookmarks = nextBookmarks;
+      locationHistory = nextHistory;
+      annotations = nextAnnotations;
+      if (session && sessionReady) {
+        session.updateHighlights(annotations);
+        await resolveAndApplyStudyLocations(session, annotations, bookmarks);
+      }
+    } catch {
+      // Keep in-memory reader notes and bookmarks intact if study reload fails.
+    }
+  }
+
   function flushPreferences(): void {
     preferenceWrite = preferenceWrite.then(async () => {
       const batch = new Map(pendingPreferences);
+      if (batch.size === 0) return;
       try {
         await setPreferences(batch);
         for (const [key, value] of batch) {

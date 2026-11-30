@@ -2,6 +2,7 @@
 
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as DatabaseModule from '../database/database';
 import type { StoredAnnotation } from '../reader/annotations';
 import type { StoredReaderLocation } from '../reader/bookmarks';
 import type * as SessionModule from '../reader/session';
@@ -136,22 +137,26 @@ vi.mock('../reader/session', async (importOriginal) => {
   };
 });
 
-vi.mock('../database/database', () => ({
-  deleteBookAnnotation: vi.fn(),
-  deleteBookBookmark: vi.fn(),
-  getBookAnnotations: mocks.getBookAnnotationsMock,
-  getBookBookmarks: mocks.getBookBookmarksMock,
-  getBookHistory: mocks.getBookHistoryMock,
-  getPreferences: mocks.getPreferencesMock,
-  recordBookHistory: mocks.recordBookHistoryMock,
-  renameBookBookmark: vi.fn(),
-  saveBookAnnotation: vi.fn(),
-  saveBookBookmark: vi.fn(),
-  saveResolvedBookAnnotations: vi.fn(),
-  saveResolvedBookBookmarks: vi.fn(),
-  setPreferences: mocks.setPreferencesMock,
-  updateBookAnnotationNote: vi.fn(),
-}));
+vi.mock('../database/database', async (importOriginal) => {
+  const actual = await importOriginal<typeof DatabaseModule>();
+  return {
+    ...actual,
+    deleteBookAnnotation: vi.fn(),
+    deleteBookBookmark: vi.fn(),
+    getBookAnnotations: mocks.getBookAnnotationsMock,
+    getBookBookmarks: mocks.getBookBookmarksMock,
+    getBookHistory: mocks.getBookHistoryMock,
+    getPreferences: mocks.getPreferencesMock,
+    recordBookHistory: mocks.recordBookHistoryMock,
+    renameBookBookmark: vi.fn(),
+    saveBookAnnotation: vi.fn(),
+    saveBookBookmark: vi.fn(),
+    saveResolvedBookAnnotations: vi.fn(),
+    saveResolvedBookBookmarks: vi.fn(),
+    setPreferences: mocks.setPreferencesMock,
+    updateBookAnnotationNote: vi.fn(),
+  };
+});
 
 import Reader from './Reader.svelte';
 

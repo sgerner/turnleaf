@@ -28,12 +28,10 @@ Opening a book or manually syncing reconciles remote Kavita annotations (`/api/A
 
 ## Metadata refresh rule
 
-Only a fully fetched, successfully mapped Kavita metadata snapshot reconciles
-the local book rows. A missing remote book is removed when it has no local
-download, no saved reading position or pending progress, and no saved
-annotations or bookmarks; a downloaded or annotated book is kept and marked
-unavailable remotely so its offline file and saved notes remain accessible.
-Pending progress is also retained and remains queued for retry. Empty, partial,
-failed, or cancelled fetches leave the previous local library unchanged.
+Startup, connectivity restoration, and auth-key updates flush pending reading progress and study edits first, reconcile a complete Kavita metadata snapshot, and then retry any remapped sync items.
+
+Only a fully fetched, successfully mapped Kavita metadata snapshot reconciles the local book rows. When a complete snapshot replaces chapter or series IDs unambiguously (1-to-1 by chapter lineage key or normalized title/series/author), Turnleaf atomically transfers saved reading state, queued progress payloads, relational bookmarks, annotations, location history, and offline download paths to the replacement book record. Ambiguous multi-book changes and partial snapshots (`preserveMissing`) are left unmerged.
+
+An unmapped missing remote book is removed only when it holds no local download, reading state, queued sync item, bookmarks, or annotations; otherwise it is kept in the library and marked unavailable remotely so its offline file and saved study data remain accessible. Downloaded books track their downloaded byte and page baselines (`downloaded_bytes`, `downloaded_pages`) against `remote_file_size` and remote `pages` so in-place or remapped EPUB upgrades are flagged for one-tap update without truncating offline spine progress. Empty, partial, failed, or cancelled fetches leave the previous local library unchanged.
 
 Kavita's `bookScrollId` is currently a content XPath. Turnleaf keeps CFI locally and sends a compatible XPath only after device/server validation confirms conversion for that EPUB.
