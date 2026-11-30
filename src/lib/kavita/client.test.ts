@@ -5,7 +5,14 @@ import { CapacitorHttp } from '@capacitor/core';
 import { Network } from '@capacitor/network';
 import { KavitaClient } from './client';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
-import { isNativeNetworkConnected, resetNativeNetworkTracker } from '../native/network';
+import {
+  isNativeNetworkConnected,
+  normalizeNativeNetworkStatus,
+  probeNativeNetworkStatus,
+  resetNativeNetworkTracker,
+  subscribeNativeNetworkTransitions,
+  type NativeNetworkSnapshot,
+} from '../native/network';
 
 const capacitorRuntime = vi.hoisted(() => ({ native: false, connected: true }));
 const networkListeners = vi.hoisted(
@@ -1640,5 +1647,120 @@ it('blocks redirect hops on mid-request disconnects and skips stale cache when a
     if (originalAddListener) {
       networkPlugin.addListener = originalAddListener;
     }
+  }
+});
+
+it('treats unvalidated LAN Wi-Fi as active and skips getProgress retries when transportDenied is true', async () => {
+  expect(normalizeNativeNetworkStatus({ connected: false, connectionType: 'wifi' })).toEqual({
+    connected: false,
+    connectionType: 'wifi',
+    active: true,
+  });
+  expect(normalizeNativeNetworkStatus({ connected: false, connectionType: 'none' })).toEqual({
+    connected: false,
+    connectionType: 'none',
+    active: false,
+  });
+
+  capacitorRuntime.native = true;
+  vi.mocked(Network.getStatus).mockResolvedValueOnce({
+    connected: false,
+    connectionType: 'wifi',
+  });
+  vi.mocked(CapacitorHttp.request).mockResolvedValueOnce({
+    status: 200,
+    headers: {},
+    url: '',
+    data: {
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 1,
+      chapterId: 7,
+      pageNum: 12,
+      bookScrollId: '//body/p[12]',
+      lastModifiedUtc: '2026-09-08T00:00:00.000Z',
+    },
+  });
+
+  const lanClient = new KavitaClient('http://192.168.1.25:5000', 'lan-key');
+  await expect(lanClient.getProgress(7)).resolves.toMatchObject({ pageNum: 12 });
+  expect(Network.getStatus).toHaveBeenCalledTimes(1);
+  expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
+
+  let guardCalls = 0;
+  const deniedClient = new KavitaClient('http://192.168.1.25:5000', 'lan-key', () => {
+    guardCalls += 1;
+    return false;
+  });
+  await expect(deniedClient.getProgress(7)).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  expect(guardCalls).toBe(1);
+  expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
+});
+
+it('orders overlapping handover probes by sequence and rejects pre-disconnect probes after reconnect', async () => {
+  capacitorRuntime.native = true;
+  const transitions: NativeNetworkSnapshot[] = [];
+  const sub = await subscribeNativeNetworkTransitions((snapshot) => {
+    transitions.push(snapshot);
+  });
+
+  try {
+    let resolveProbeOne!: (value: { connected: boolean; connectionType: 'wifi' }) => void;
+    let resolveProbeTwo!: (value: { connected: boolean; connectionType: 'cellular' }) => void;
+    vi.mocked(Network.getStatus)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveProbeOne = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveProbeTwo = resolve;
+          }),
+      );
+
+    const probeOne = probeNativeNetworkStatus();
+    const probeTwo = probeNativeNetworkStatus();
+
+    // Newer cellular handover probe resolves before older unvalidated Wi-Fi probe.
+    resolveProbeTwo({ connected: true, connectionType: 'cellular' });
+    await probeTwo;
+    resolveProbeOne({ connected: false, connectionType: 'wifi' });
+    await probeOne;
+
+    expect(transitions).toEqual([{ connected: true, connectionType: 'cellular', active: true }]);
+
+    // Start a pre-disconnect probe, then run a full disconnect -> reconnect cycle before resolving it.
+    let resolveStalePreDisconnect!: (value: { connected: boolean; connectionType: 'wifi' }) => void;
+    vi.mocked(Network.getStatus)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStalePreDisconnect = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ connected: false, connectionType: 'none' })
+      .mockResolvedValueOnce({ connected: true, connectionType: 'cellular' });
+
+    const staleProbe = probeNativeNetworkStatus();
+    await probeNativeNetworkStatus({ suspectDisconnect: true });
+    await probeNativeNetworkStatus();
+
+    resolveStalePreDisconnect({ connected: false, connectionType: 'wifi' });
+    await expect(staleProbe).resolves.toBeNull();
+
+    expect(transitions.at(-1)).toEqual({
+      connected: true,
+      connectionType: 'cellular',
+      active: true,
+    });
+    expect(await isNativeNetworkConnected()).toBe(true);
+  } finally {
+    await sub.remove();
   }
 });

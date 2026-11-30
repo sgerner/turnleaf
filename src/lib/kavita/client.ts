@@ -78,6 +78,8 @@ export class KavitaClient {
   constructor(
     private readonly baseUrl: string,
     private readonly apiKey: string,
+    private readonly beforeNativeRequest?:
+      ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
   ) {}
 
   async testConnection(signal?: AbortSignal): Promise<ConnectedServer> {
@@ -298,6 +300,7 @@ export class KavitaClient {
     } catch (error) {
       const retryable =
         error instanceof KavitaError &&
+        !error.transportDenied &&
         (error.kind === 'network' ||
           (error.kind === 'server' &&
             error.status !== undefined &&
@@ -387,12 +390,24 @@ export class KavitaClient {
       while (true) {
         if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-          throw new KavitaError('Kavita could not be reached while offline.', 'network');
+          throw new KavitaError(
+            'Kavita could not be reached while offline.',
+            'network',
+            undefined,
+            true,
+          );
         }
-        const connected = await isNativeNetworkConnected();
+        const connected = this.beforeNativeRequest
+          ? await this.beforeNativeRequest(init.signal ?? undefined)
+          : await isNativeNetworkConnected();
         if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
         if (!connected || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
-          throw new KavitaError('Kavita could not be reached while offline.', 'network');
+          throw new KavitaError(
+            'Kavita could not be reached while offline.',
+            'network',
+            undefined,
+            true,
+          );
         }
         response = await CapacitorHttp.request({ ...options, url: redirects.currentUrl });
         if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
