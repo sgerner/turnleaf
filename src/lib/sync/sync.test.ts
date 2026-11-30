@@ -452,3 +452,169 @@ it('stops study sync and progress flushing without sending requests or marking f
   await syncBookStudyData(client as never, book, undefined, () => true);
   expect(client.saveProgress).not.toHaveBeenCalled();
 });
+
+it('scopes chapter-level study pulls, reconciliations, and uploads to sync-eligible EPUBs', async () => {
+  const primaryBook = {
+    ...book,
+    id: 'server:1:1:file-10',
+    syncProgress: true,
+  };
+  const secondarySibling = {
+    ...book,
+    id: 'server:1:1:file-11',
+    title: 'Book Bonus Volume',
+    syncProgress: false,
+  };
+  const secondaryOnlySeriesBook = {
+    ...book,
+    id: 'server:2:20:file-21',
+    seriesId: 2,
+    volumeId: 2,
+    chapterId: 20,
+    title: 'Secondary Only Series',
+    syncProgress: false,
+  };
+
+  await reconcileBooks('server', [primaryBook, secondarySibling, secondaryOnlySeriesBook]);
+
+  // Save study data and reading progress on the secondary sibling EPUB (syncProgress: false).
+  await saveLocalProgress(secondarySibling, 'cfi-sibling', '//body/DocFragment[1]/body/p[9]', 0.4);
+  await saveBookAnnotation(secondarySibling.id, {
+    cfi: 'epubcfi(/6/2!/4/2/1:0)',
+    xpath: '//body/DocFragment[1]/body/p[1]',
+    pageNumber: 0,
+    excerpt: 'Sibling local-only highlight',
+    note: 'Sibling local-only note',
+  });
+  await saveBookBookmark(secondarySibling.id, {
+    cfi: 'epubcfi(/6/2!/4/2/1:0)',
+    xpath: '//body/DocFragment[1]/body/p[1]',
+    href: 'chapter-1.xhtml',
+    percentage: 0.4,
+    pageNumber: 0,
+    label: 'Sibling local-only bookmark',
+  });
+
+  // Secondary sibling items do not count as pending remote sync or upload during flushProgress.
+  await expect(getSyncStatus('server')).resolves.toMatchObject({
+    pendingCount: 0,
+    failedCount: 0,
+  });
+
+  const remoteChapterAnnotation = {
+    id: 501,
+    chapterId: 1,
+    volumeId: 1,
+    seriesId: 1,
+    libraryId: 1,
+    ownerUserId: 1,
+    xPath: '//body/DocFragment[2]/body/p[4]',
+    endingXPath: '//body/DocFragment[2]/body/p[4]',
+    selectedText: 'Primary chapter highlight from Kavita',
+    comment: '',
+    commentHtml: '<p>Primary remote note</p>',
+    commentPlainText: 'Primary remote note',
+    chapterTitle: 'Chapter 2',
+    context: 'Primary chapter highlight from Kavita',
+    highlightCount: 37,
+    containsSpoiler: false,
+    pageNumber: 1,
+    selectedSlotIndex: 0,
+    createdUtc: '2026-09-09T00:00:00Z',
+    lastModifiedUtc: '2026-09-09T00:00:00Z',
+  };
+
+  const client = {
+    saveProgress: vi.fn().mockResolvedValue(undefined),
+    createAnnotation: vi.fn().mockResolvedValue(remoteChapterAnnotation),
+    updateAnnotation: vi.fn().mockResolvedValue(remoteChapterAnnotation),
+    deleteAnnotation: vi.fn().mockResolvedValue(undefined),
+    createPersonalToc: vi.fn().mockResolvedValue(undefined),
+    deletePersonalToc: vi.fn().mockResolvedValue(undefined),
+    getAnnotations: vi.fn().mockResolvedValue([remoteChapterAnnotation]),
+    getPersonalToc: vi.fn().mockResolvedValue([
+      {
+        id: 601,
+        chapterId: 1,
+        pageNumber: 1,
+        title: 'Primary remote PToC',
+        bookScrollId: '//body/DocFragment[2]/body/p[4]',
+        selectedText: null,
+        chapterTitle: 'Chapter 2',
+      },
+    ]),
+    getSeriesAnnotations: vi.fn().mockResolvedValue([remoteChapterAnnotation]),
+  };
+
+  await flushProgress(client as never, 'server');
+  expect(client.saveProgress).not.toHaveBeenCalled();
+  expect(client.createAnnotation).not.toHaveBeenCalled();
+  expect(client.createPersonalToc).not.toHaveBeenCalled();
+
+  // syncBookStudyData skips remote chapter pulls both when syncProgress === false directly
+  // and when a caller passes a BookRecord copy omitting syncProgress.
+  const directSiblingSync = await syncBookStudyData(client as never, secondarySibling);
+  expect(directSiblingSync.annotations.map((item) => item.excerpt)).toEqual([
+    'Sibling local-only highlight',
+  ]);
+  expect(directSiblingSync.bookmarks.map((item) => item.label)).toEqual([
+    'Sibling local-only bookmark',
+  ]);
+  const staleCopyWithoutFlag = { ...secondarySibling };
+  delete (staleCopyWithoutFlag as { syncProgress?: boolean }).syncProgress;
+  const lookedUpSiblingSync = await syncBookStudyData(client as never, staleCopyWithoutFlag);
+  expect(lookedUpSiblingSync.annotations.map((item) => item.excerpt)).toEqual([
+    'Sibling local-only highlight',
+  ]);
+  expect(client.getAnnotations).not.toHaveBeenCalled();
+  expect(client.getPersonalToc).not.toHaveBeenCalled();
+
+  // Series with only syncProgress: false books does not fetch remote series annotations.
+  await syncLibraryAnnotations(client as never, 'server', [secondaryOnlySeriesBook]);
+  expect(client.getSeriesAnnotations).not.toHaveBeenCalled();
+
+  // Series sync reconciles chapter annotations onto primaryBook only, leaving secondarySibling untouched,
+  // while still returning both books' annotations for library-wide note browsing.
+  const groups = await syncLibraryAnnotations(client as never, 'server', [
+    primaryBook,
+    secondarySibling,
+    secondaryOnlySeriesBook,
+  ]);
+  expect(client.getSeriesAnnotations).toHaveBeenCalledTimes(1);
+  expect(client.getSeriesAnnotations).toHaveBeenCalledWith(1, undefined);
+  await expect(getBookAnnotations(primaryBook.id)).resolves.toEqual([
+    expect.objectContaining({ remoteId: 501, excerpt: 'Primary chapter highlight from Kavita' }),
+  ]);
+  await expect(getBookAnnotations(secondarySibling.id)).resolves.toEqual([
+    expect.objectContaining({ remoteId: null, excerpt: 'Sibling local-only highlight' }),
+  ]);
+  expect(
+    groups.map((group) => ({
+      bookId: group.book.id,
+      excerpts: group.annotations.map((item) => item.excerpt),
+    })),
+  ).toEqual(
+    expect.arrayContaining([
+      {
+        bookId: primaryBook.id,
+        excerpts: ['Primary chapter highlight from Kavita'],
+      },
+      {
+        bookId: secondarySibling.id,
+        excerpts: ['Sibling local-only highlight'],
+      },
+    ]),
+  );
+
+  // Syncing the primary EPUB pulls chapter annotations and PToC bookmarks normally.
+  const primarySynced = await syncBookStudyData(client as never, primaryBook);
+  expect(client.getAnnotations).toHaveBeenCalledWith(1, undefined);
+  expect(client.getPersonalToc).toHaveBeenCalledWith(1, undefined);
+  expect(primarySynced.annotations.map((item) => item.excerpt)).toEqual([
+    'Primary chapter highlight from Kavita',
+  ]);
+  expect(primarySynced.bookmarks.map((item) => item.label)).toEqual(['Primary remote PToC']);
+  await expect(getBookBookmarks(secondarySibling.id)).resolves.toEqual([
+    expect.objectContaining({ label: 'Sibling local-only bookmark' }),
+  ]);
+});

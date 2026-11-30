@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: scope study pulls, reconciliations, and uploads to sync-eligible EPUBs
 - fix: preserve malformed, unmatched, and no-active-book preference entries in v11 migration
 - test: avoid timestamp collision in log redaction test and align v11 test labels
 - Coordinate idempotent SQLite v8-v11 schema migrations across #330, #328, #339, and study storage transfer

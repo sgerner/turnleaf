@@ -2068,8 +2068,10 @@
         book: { ...reading.book, pagesRead, lastReadAt, hasLocalData: true },
       };
     }
-    if (syncTimer !== null) window.clearTimeout(syncTimer);
-    syncTimer = window.setTimeout(() => void syncProgress(false), 2_500);
+    if (activeBook.syncProgress !== false) {
+      if (syncTimer !== null) window.clearTimeout(syncTimer);
+      syncTimer = window.setTimeout(() => void syncProgress(false), 2_500);
+    }
   }
 
   async function syncLatestForReader(
@@ -2080,6 +2082,7 @@
     percentage: number | null;
     accept?: () => Promise<void>;
   } | null> {
+    if (book.syncProgress === false) return null;
     if (!manual && !pendingAutoSync) return null;
     if (book.remoteAvailable === false || !(await networkAvailable())) {
       if (manual) throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
@@ -2139,7 +2142,7 @@
       savedBook.pagesRead = book.pages;
       savedBook.lastReadAt = new Date().toISOString();
     }
-    void syncProgress(false);
+    if (book.syncProgress !== false) void syncProgress(false);
     message = t('library.msg.markedAsRead', { title: book.title });
     closeMenu();
   }
@@ -2385,12 +2388,17 @@
   function handleReaderStudyChanged(): void {
     void refreshStudyCounts();
     void refreshSyncStatus();
+    if (reading?.book.syncProgress === false) return;
     if (syncTimer !== null) window.clearTimeout(syncTimer);
     syncTimer = window.setTimeout(() => void syncProgress(false), 2_500);
   }
 
   async function syncStudyForReader(book: BookRecord, manual: boolean) {
-    if (book.remoteAvailable === false || !(await networkAvailable())) {
+    if (
+      book.remoteAvailable === false ||
+      book.syncProgress === false ||
+      !(await networkAvailable())
+    ) {
       if (manual) return null;
       return null;
     }
@@ -2679,9 +2687,13 @@
       initialPercentage={reading.percentage}
       onBack={() => void closeReader()}
       onRelocated={handleRelocated}
-      onSyncLatest={(manual) => syncLatestForReader(reading!.book, manual)}
+      onSyncLatest={reading.book.syncProgress === false
+        ? undefined
+        : (manual) => syncLatestForReader(reading!.book, manual)}
       onStudyChanged={handleReaderStudyChanged}
-      onSyncStudy={(manual) => syncStudyForReader(reading!.book, manual)}
+      onSyncStudy={reading.book.syncProgress === false
+        ? undefined
+        : (manual) => syncStudyForReader(reading!.book, manual)}
       onRetryDownload={offline || reading.book.remoteAvailable === false
         ? undefined
         : retryReaderDownload}

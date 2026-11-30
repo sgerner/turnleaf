@@ -1365,4 +1365,170 @@ describe('native progress transactions against SQLite', () => {
     expect(versionRow.user_version).toBe(11);
     expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
+
+  it('scopes SQLite study queues, reconciliations, and chapter pulls to sync_progress != 0 EPUBs', async () => {
+    const database = await importDatabase();
+    const { flushProgress, syncBookStudyData, syncLibraryAnnotations } =
+      await import('../sync/sync');
+    await database.saveServer(server);
+
+    const primaryEpub = {
+      ...book,
+      id: `${server.id}:42:100:file-1`,
+      seriesId: 42,
+      volumeId: 10,
+      chapterId: 100,
+      title: 'Primary Omnibus Part 1',
+      syncProgress: true,
+    };
+    const siblingEpub = {
+      ...book,
+      id: `${server.id}:42:100:file-2`,
+      seriesId: 42,
+      volumeId: 10,
+      chapterId: 100,
+      title: 'Secondary Omnibus Part 2',
+      pages: 180,
+      syncProgress: false,
+    };
+
+    await database.reconcileBooks(server.id, [primaryEpub, siblingEpub]);
+
+    const storedSibling = await database.getBookById(siblingEpub.id);
+    expect(storedSibling?.syncProgress).toBe(false);
+    const storedPrimary = await database.getBookById(primaryEpub.id);
+    expect(storedPrimary?.syncProgress).toBeUndefined();
+
+    await database.saveLocalProgress(
+      siblingEpub,
+      'epubcfi(/6/4)',
+      '//body/DocFragment[1]/body/p[2]',
+      0.5,
+    );
+    await database.saveBookAnnotation(siblingEpub.id, {
+      cfi: 'epubcfi(/6/4!/4/2/1:0)',
+      xpath: '//body/DocFragment[1]/body/p[2]',
+      pageNumber: 0,
+      excerpt: 'SQLite sibling highlight',
+      note: 'SQLite sibling note',
+    });
+    await database.saveBookBookmark(siblingEpub.id, {
+      cfi: 'epubcfi(/6/4!/4/2/1:0)',
+      xpath: '//body/DocFragment[1]/body/p[2]',
+      href: 'part2.xhtml',
+      percentage: 0.5,
+      pageNumber: 0,
+      label: 'SQLite sibling bookmark',
+    });
+
+    await expect(database.getReadingState(siblingEpub.id)).resolves.toMatchObject({
+      cfi: 'epubcfi(/6/4)',
+      pendingSync: false,
+    });
+    await expect(database.getPendingSync(server.id)).resolves.toEqual([]);
+    await expect(database.getPendingAnnotationSync(server.id)).resolves.toEqual([]);
+    await expect(database.getPendingBookmarkSync(server.id)).resolves.toEqual([]);
+    expect(
+      native.database
+        ?.prepare('SELECT sync_state FROM annotations WHERE book_id = ?')
+        .all(siblingEpub.id),
+    ).toEqual([{ sync_state: 'synced' }]);
+    expect(
+      native.database
+        ?.prepare('SELECT sync_state FROM bookmarks WHERE book_id = ?')
+        .all(siblingEpub.id),
+    ).toEqual([{ sync_state: 'synced' }]);
+    await expect(database.getSyncStatus(server.id)).resolves.toMatchObject({
+      pendingCount: 0,
+      failedCount: 0,
+    });
+
+    const remoteChapterAnnotation = {
+      id: 901,
+      chapterId: 100,
+      volumeId: 10,
+      seriesId: 42,
+      libraryId: primaryEpub.libraryId,
+      ownerUserId: 1,
+      xPath: '//body/DocFragment[3]/body/p[1]',
+      endingXPath: '//body/DocFragment[3]/body/p[1]',
+      selectedText: 'SQLite remote primary highlight',
+      comment: '',
+      commentHtml: '<p>Remote primary comment</p>',
+      commentPlainText: 'Remote primary comment',
+      chapterTitle: 'Chapter 3',
+      context: 'SQLite remote primary highlight',
+      highlightCount: 31,
+      containsSpoiler: false,
+      pageNumber: 2,
+      selectedSlotIndex: 0,
+      createdUtc: '2026-09-10T00:00:00Z',
+      lastModifiedUtc: '2026-09-10T00:00:00Z',
+    };
+    const remotePtoc = {
+      id: 902,
+      chapterId: 100,
+      pageNumber: 2,
+      title: 'SQLite remote primary PToC',
+      bookScrollId: '//body/DocFragment[3]/body/p[1]',
+      selectedText: null,
+      chapterTitle: 'Chapter 3',
+    };
+
+    const client = {
+      saveProgress: vi.fn().mockResolvedValue(undefined),
+      createAnnotation: vi.fn().mockResolvedValue(remoteChapterAnnotation),
+      updateAnnotation: vi.fn().mockResolvedValue(remoteChapterAnnotation),
+      deleteAnnotation: vi.fn().mockResolvedValue(undefined),
+      createPersonalToc: vi.fn().mockResolvedValue(undefined),
+      deletePersonalToc: vi.fn().mockResolvedValue(undefined),
+      getAnnotations: vi.fn().mockResolvedValue([remoteChapterAnnotation]),
+      getPersonalToc: vi.fn().mockResolvedValue([remotePtoc]),
+      getSeriesAnnotations: vi.fn().mockResolvedValue([remoteChapterAnnotation]),
+    } as unknown as KavitaClient;
+
+    await flushProgress(client, server.id);
+    expect(client.saveProgress).not.toHaveBeenCalled();
+    expect(client.createAnnotation).not.toHaveBeenCalled();
+    expect(client.createPersonalToc).not.toHaveBeenCalled();
+
+    // Direct SQLite reconcilers ignore remote chapter records for sync_progress = 0 books.
+    await expect(
+      database.reconcileBookAnnotations(siblingEpub.id, [remoteChapterAnnotation]),
+    ).resolves.toEqual([expect.objectContaining({ excerpt: 'SQLite sibling highlight' })]);
+    await expect(database.reconcileBookBookmarks(siblingEpub.id, [remotePtoc])).resolves.toEqual([
+      expect.objectContaining({ label: 'SQLite sibling bookmark' }),
+    ]);
+
+    // Caller passing a BookRecord copy without syncProgress still skips remote fetches via SQLite lookup.
+    const siblingWithoutFlag = { ...siblingEpub };
+    delete (siblingWithoutFlag as { syncProgress?: boolean }).syncProgress;
+    const siblingStudy = await syncBookStudyData(client, siblingWithoutFlag);
+    expect(siblingStudy.annotations.map((item) => item.excerpt)).toEqual([
+      'SQLite sibling highlight',
+    ]);
+    expect(siblingStudy.bookmarks.map((item) => item.label)).toEqual(['SQLite sibling bookmark']);
+    expect(client.getAnnotations).not.toHaveBeenCalled();
+    expect(client.getPersonalToc).not.toHaveBeenCalled();
+
+    // Series annotation sync populates primaryEpub while keeping siblingEpub local-only.
+    await syncLibraryAnnotations(client, server.id, [primaryEpub, siblingEpub]);
+    expect(client.getSeriesAnnotations).toHaveBeenCalledWith(42, undefined);
+    await expect(database.getBookAnnotations(primaryEpub.id)).resolves.toEqual([
+      expect.objectContaining({ remoteId: 901, excerpt: 'SQLite remote primary highlight' }),
+    ]);
+    await expect(database.getBookAnnotations(siblingEpub.id)).resolves.toEqual([
+      expect.objectContaining({ remoteId: null, excerpt: 'SQLite sibling highlight' }),
+    ]);
+
+    // Refreshing catalog preserves local progress on sync_progress = 0 books even when Kavita reports 0 pagesRead.
+    await database.reconcileBooks(server.id, [
+      primaryEpub,
+      { ...siblingEpub, pagesRead: 0, lastReadAt: null },
+    ]);
+    const refreshedSibling = await database.getBookById(siblingEpub.id);
+    expect(refreshedSibling?.syncProgress).toBe(false);
+    expect(refreshedSibling?.pagesRead).toBe(90);
+    expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
+  });
 });

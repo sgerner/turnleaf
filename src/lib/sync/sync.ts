@@ -4,6 +4,7 @@ import {
   confirmSync,
   getBookAnnotations,
   getBookBookmarks,
+  getBookById,
   getBooks,
   getPendingAnnotationSync,
   getPendingBookmarkSync,
@@ -383,12 +384,23 @@ export async function syncBookStudyData(
   signal?: AbortSignal,
   canSync?: () => boolean | Promise<boolean>,
 ): Promise<{ annotations: StoredAnnotation[]; bookmarks: StoredReaderLocation[] }> {
-  if (book.remoteAvailable === false) {
+  const loadLocalStudyData = async () => {
     const [annotations, bookmarks] = await Promise.all([
       getBookAnnotations(book.id),
       getBookBookmarks(book.id),
     ]);
     return { annotations, bookmarks };
+  };
+
+  if (book.remoteAvailable === false || book.syncProgress === false) {
+    return loadLocalStudyData();
+  }
+
+  if (book.syncProgress === undefined) {
+    const storedBook = await getBookById(book.id, { includeDescription: false });
+    if (storedBook && (storedBook.remoteAvailable === false || storedBook.syncProgress === false)) {
+      return loadLocalStudyData();
+    }
   }
 
   if (signal?.aborted || (canSync && !(await canSync()))) {
@@ -445,7 +457,12 @@ export async function syncLibraryAnnotations(
   const seriesIds = [
     ...new Set(
       catalog
-        .filter((book) => book.serverId === serverId && book.remoteAvailable !== false)
+        .filter(
+          (book) =>
+            book.serverId === serverId &&
+            book.remoteAvailable !== false &&
+            book.syncProgress !== false,
+        )
         .map((book) => book.seriesId),
     ),
   ];

@@ -86,6 +86,8 @@ export interface BookRecord {
   downloadOutdated?: boolean;
   hasLocalData?: boolean;
   chapterKey?: string | null;
+  /** False keeps progress local when Kavita shares chapter progress with another primary file. */
+  syncProgress?: boolean;
   /** False means Kavita no longer advertises the book; local retention may keep it. */
   remoteAvailable?: boolean;
   /** False means Kavita omitted usable progress fields from this metadata snapshot. */
@@ -126,6 +128,7 @@ interface LineageCandidate {
   author: string | null;
   series: string | null;
   chapterKey?: string | null;
+  syncProgress?: boolean;
 }
 
 function normalizeLineageText(value: string | null | undefined): string {
@@ -245,6 +248,7 @@ function matchBookLineage(
       const oldBook = oldGroup[0]!;
       const newBook = newGroup[0]!;
       if (matchedOld.has(oldBook.id) || matchedNew.has(newBook.id)) continue;
+      if (oldBook.syncProgress === false || newBook.syncProgress === false) continue;
       if (hasConflictingChapterIdentity(oldBook, newBook)) continue;
       matchedOld.add(oldBook.id);
       matchedNew.add(newBook.id);
@@ -590,6 +594,7 @@ function readBrowserState(): BrowserDatabaseState {
     const books = Array.isArray(parsed.books)
       ? (parsed.books as BookRecord[]).map((book) => ({
           ...book,
+          ...(book.syncProgress !== undefined ? { syncProgress: book.syncProgress !== false } : {}),
           remoteAvailable: book.remoteAvailable !== false,
         }))
       : [];
@@ -1315,6 +1320,9 @@ export async function reconcileBooks(
           const hasDownload = Boolean(book.downloadPath) || book.downloadStatus === 'available';
           return {
             ...book,
+            ...(book.syncProgress !== undefined
+              ? { syncProgress: book.syncProgress !== false }
+              : {}),
             remoteAvailable: true,
             remoteFileSize: incomingRemoteSize,
             ...(hasDownload
@@ -1336,7 +1344,9 @@ export async function reconcileBooks(
           book.pagesRead === 0 &&
           !book.lastReadAt &&
           (previous.pagesRead > 0 || Boolean(reading));
+        const localOnlyProgress = book.syncProgress === false || previous.syncProgress === false;
         const preserveProgress =
+          localOnlyProgress ||
           pending ||
           changedDuringRefresh ||
           unknownProgress.has(book.id) ||
@@ -1359,6 +1369,11 @@ export async function reconcileBooks(
           ...withoutRemoteProgressMarkers(previous),
           ...book,
           serverId,
+          ...(book.syncProgress !== undefined
+            ? { syncProgress: book.syncProgress !== false }
+            : previous.syncProgress !== undefined
+              ? { syncProgress: previous.syncProgress !== false }
+              : {}),
           remoteAvailable: true,
           downloadPath: previous.downloadPath,
           downloadStatus: previous.downloadStatus,
@@ -1402,8 +1417,8 @@ const replaceBookStatement = `INSERT INTO books
   (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
    description_html, format, metadata_refreshed_at, download_path, download_status, file_size,
    pages, pages_read, created_at, last_read_at, remote_available,
-   remote_file_size, downloaded_bytes, downloaded_pages, chapter_key)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+   remote_file_size, downloaded_bytes, downloaded_pages, chapter_key, sync_progress)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(id) DO UPDATE SET
    library_id=excluded.library_id, series_id=excluded.series_id,
    volume_id=excluded.volume_id, chapter_id=excluded.chapter_id,
@@ -1427,7 +1442,7 @@ const replaceBookStatement = `INSERT INTO books
    chapter_key=COALESCE(excluded.chapter_key, books.chapter_key),
    pages=excluded.pages,
    pages_read=CASE
-     WHEN ?=0 OR ${preserveReadingProgress} THEN
+     WHEN books.sync_progress=0 OR excluded.sync_progress=0 OR ?=0 OR ${preserveReadingProgress} THEN
        CASE
          WHEN books.pages>0 AND books.pages_read>=books.pages AND excluded.pages>books.pages THEN excluded.pages
          ELSE books.pages_read
@@ -1435,8 +1450,9 @@ const replaceBookStatement = `INSERT INTO books
      ELSE excluded.pages_read
    END,
    created_at=excluded.created_at,
-   last_read_at=CASE WHEN ?=0 OR ?=0 OR ${preserveReadingProgress} THEN books.last_read_at ELSE excluded.last_read_at END,
-   remote_available=excluded.remote_available`;
+   last_read_at=CASE WHEN books.sync_progress=0 OR excluded.sync_progress=0 OR ?=0 OR ?=0 OR ${preserveReadingProgress} THEN books.last_read_at ELSE excluded.last_read_at END,
+   remote_available=excluded.remote_available,
+   sync_progress=excluded.sync_progress`;
 
 function replaceBookTask(
   serverId: string,
@@ -1485,6 +1501,7 @@ function replaceBookTask(
       downloadedBytes,
       downloadedPages,
       book.chapterKey ?? null,
+      book.syncProgress === false ? 0 : 1,
       book.remoteProgressKnown === false ? 0 : 1,
       snapshotStartedAt,
       snapshotStartedAt,
@@ -1573,7 +1590,7 @@ export async function reconcileBooksInTransaction(
           await db.query(
             `SELECT id, library_id, series_id, volume_id, chapter_id, title, author, series,
               pages, pages_read, created_at, last_read_at, download_path, download_status,
-              file_size, remote_file_size, downloaded_bytes, downloaded_pages, chapter_key
+              file_size, remote_file_size, downloaded_bytes, downloaded_pages, chapter_key, sync_progress
             FROM books WHERE server_id=?`,
             [serverId],
           )
@@ -1599,6 +1616,7 @@ export async function reconcileBooksInTransaction(
           downloadedBytes: row.downloaded_bytes == null ? null : Number(row.downloaded_bytes),
           downloadedPages: row.downloaded_pages == null ? null : Number(row.downloaded_pages),
           chapterKey: row.chapter_key ? String(row.chapter_key) : null,
+          syncProgress: Number(row.sync_progress ?? 1) !== 0,
         };
         existingById.set(snapshot.id, snapshot);
       }
@@ -1741,7 +1759,9 @@ export async function reconcileBooksInTransaction(
           Date.parse(oldReading.serverUpdatedAt ?? '') >= began);
       const remappedWithLocalProgress =
         book.pagesRead === 0 && !book.lastReadAt && (oldRow.pagesRead > 0 || Boolean(oldReading));
+      const localOnlyProgress = book.syncProgress === false || oldRow.syncProgress === false;
       const preserveProgress =
+        localOnlyProgress ||
         pending ||
         changedDuringRefresh ||
         book.remoteProgressKnown === false ||
@@ -1764,6 +1784,11 @@ export async function reconcileBooksInTransaction(
           serverId,
           {
             ...book,
+            ...(book.syncProgress !== undefined
+              ? { syncProgress: book.syncProgress !== false }
+              : oldRow.syncProgress === false
+                ? { syncProgress: false }
+                : {}),
             remoteAvailable: true,
             downloadPath: book.downloadPath ?? oldRow.downloadPath,
             downloadStatus: oldHasDownload ? 'available' : book.downloadStatus,
@@ -1791,7 +1816,7 @@ export async function reconcileBooksInTransaction(
         });
       }
       const oldPayloadJson = syncPayloadByBookId.get(oldId);
-      if (oldPayloadJson !== undefined) {
+      if (oldPayloadJson !== undefined && newBook.syncProgress !== false) {
         const rewrittenPayload = updatePendingProgressRouting(oldPayloadJson, {
           libraryId: newBook.libraryId,
           seriesId: newBook.seriesId,
@@ -1979,7 +2004,7 @@ function bookSelectColumns(includeDescription: boolean): string {
   return `id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
       format, pages, pages_read, created_at, last_read_at, download_path, download_status,
       file_size, remote_file_size, downloaded_bytes, downloaded_pages, chapter_key,
-      remote_available,
+      remote_available, sync_progress,
       CASE WHEN ${retainedBookCondition} THEN 1 ELSE 0 END AS has_local_data${includeDescription ? ', description_html' : ''}`;
 }
 
@@ -2035,6 +2060,9 @@ function parseBookRow(row: Record<string, unknown>): BookRecord {
     }),
     hasLocalData: row.has_local_data == null ? hasDownload : Number(row.has_local_data) !== 0,
     ...(row.chapter_key ? { chapterKey: String(row.chapter_key) } : {}),
+    ...(row.sync_progress != null && Number(row.sync_progress) === 0
+      ? { syncProgress: false }
+      : {}),
     remoteAvailable: Number(row.remote_available ?? 1) !== 0,
   };
 }
@@ -2175,6 +2203,13 @@ const readingStateUpsertStatement = `INSERT INTO reading_state
   local_updated_at=excluded.local_updated_at,pending_sync=1,
   sync_revision=reading_state.sync_revision+1`;
 
+const localOnlyReadingStateUpsertStatement = `INSERT INTO reading_state
+  (book_id,cfi,kavita_xpath,percentage,local_updated_at,pending_sync,sync_revision)
+  VALUES (?,?,?,?,?,0,1) ON CONFLICT(book_id) DO UPDATE SET cfi=excluded.cfi,
+  kavita_xpath=excluded.kavita_xpath,percentage=excluded.percentage,
+  local_updated_at=excluded.local_updated_at,pending_sync=0,
+  sync_revision=reading_state.sync_revision+1`;
+
 const syncQueueUpsertStatement = `INSERT INTO sync_queue
   (book_id,payload_json,created_at,updated_at,revision)
   VALUES (?,?,?,?,COALESCE((SELECT sync_revision FROM reading_state WHERE book_id=?),1))
@@ -2188,9 +2223,10 @@ function createReadingStateTask(
   xpath: string | null,
   percentage: number,
   updatedAt: string,
+  pendingSync = true,
 ): capTask {
   return {
-    statement: readingStateUpsertStatement,
+    statement: pendingSync ? readingStateUpsertStatement : localOnlyReadingStateUpsertStatement,
     values: [bookId, cfi, xpath, percentage, updatedAt],
   };
 }
@@ -2260,7 +2296,7 @@ async function resolveNativeRemappedTargetBook(
   const remappedRow = (
     await db.query(
       `SELECT id, server_id, library_id, series_id, volume_id, chapter_id,
-        pages, download_path, download_status, downloaded_pages
+        pages, download_path, download_status, downloaded_pages, sync_progress
       FROM books WHERE id=?`,
       [candidateId],
     )
@@ -2284,6 +2320,7 @@ async function resolveNativeRemappedTargetBook(
       hasRemappedDownload && remappedRow.downloaded_pages != null
         ? Number(remappedRow.downloaded_pages)
         : null,
+    syncProgress: Number(remappedRow.sync_progress ?? 1) !== 0,
   };
 }
 
@@ -2303,6 +2340,7 @@ export async function saveLocalProgress(
       const stored = state.books.find((item) => item.id === candidateId);
       const effectiveId = stored ? stored.id : book.id;
       const target = stored ?? book;
+      const shouldSync = target.syncProgress !== false && book.syncProgress !== false;
       const hasDownload = Boolean(target.downloadPath) || target.downloadStatus === 'available';
       const downloadedPages = hasDownload
         ? (book.downloadedPages ?? stored?.downloadedPages ?? null)
@@ -2325,27 +2363,31 @@ export async function saveLocalProgress(
         localUpdatedAt: now,
         syncedLocalUpdatedAt: state.readingState[effectiveId]?.syncedLocalUpdatedAt ?? null,
         serverUpdatedAt: state.readingState[effectiveId]?.serverUpdatedAt ?? null,
-        pendingSync: true,
+        pendingSync: shouldSync,
         syncRevision,
       };
-      state.syncQueue[effectiveId] = {
-        bookId: effectiveId,
-        payloadJson: JSON.stringify({
-          libraryId: target.libraryId,
-          seriesId: target.seriesId,
-          volumeId: target.volumeId,
-          chapterId: target.chapterId,
-          pageNum: pagesRead,
-          bookScrollId: xpath,
-        }),
-        serverId: target.serverId,
-        attemptCount: 0,
-        lastAttemptAt: null,
-        lastError: null,
-        createdAt: state.syncQueue[effectiveId]?.createdAt ?? now,
-        updatedAt: now,
-        revision: syncRevision,
-      };
+      if (shouldSync) {
+        state.syncQueue[effectiveId] = {
+          bookId: effectiveId,
+          payloadJson: JSON.stringify({
+            libraryId: target.libraryId,
+            seriesId: target.seriesId,
+            volumeId: target.volumeId,
+            chapterId: target.chapterId,
+            pageNum: pagesRead,
+            bookScrollId: xpath,
+          }),
+          serverId: target.serverId,
+          attemptCount: 0,
+          lastAttemptAt: null,
+          lastError: null,
+          createdAt: state.syncQueue[effectiveId]?.createdAt ?? now,
+          updatedAt: now,
+          revision: syncRevision,
+        };
+      } else {
+        delete state.syncQueue[effectiveId];
+      }
       updateBrowserBookProgress(state, effectiveId, pagesRead, now);
     });
     return;
@@ -2353,6 +2395,7 @@ export async function saveLocalProgress(
   const db = await openDatabase();
   await enqueueNativeWrite(async () => {
     const targetBook = await resolveNativeRemappedTargetBook(db, book);
+    const shouldSync = targetBook.syncProgress !== false && book.syncProgress !== false;
     let totalPages = targetBook.pages;
     let hasDownload = Boolean(targetBook.downloadPath) || targetBook.downloadStatus === 'available';
     let downloadedPages = hasDownload ? (targetBook.downloadedPages ?? null) : null;
@@ -2372,6 +2415,20 @@ export async function saveLocalProgress(
       }
     }
     const pagesRead = toKavitaPageNumber(percentage, totalPages, spineIndex, downloadedPages);
+    if (!shouldSync) {
+      await runNativeStatementSet(db, [
+        createReadingStateTask(targetBook.id, cfi, xpath, percentage, now, false),
+        {
+          statement: 'DELETE FROM sync_queue WHERE book_id=?',
+          values: [targetBook.id],
+        },
+        {
+          statement: 'UPDATE books SET pages_read=?, last_read_at=? WHERE id=?',
+          values: [pagesRead, now, targetBook.id],
+        },
+      ]);
+      return;
+    }
     const payload = {
       libraryId: targetBook.libraryId,
       seriesId: targetBook.seriesId,
@@ -2401,6 +2458,7 @@ export async function markBookCompleted(book: BookRecord): Promise<void> {
       const stored = state.books.find((item) => item.id === candidateId);
       const effectiveId = stored ? stored.id : book.id;
       const target = stored ?? book;
+      const shouldSync = target.syncProgress !== false && book.syncProgress !== false;
       const completedPages = Math.max(book.pages, stored?.pages ?? 0);
       const payload: PendingProgressPayload = {
         libraryId: target.libraryId,
@@ -2423,26 +2481,31 @@ export async function markBookCompleted(book: BookRecord): Promise<void> {
         localUpdatedAt: now,
         syncedLocalUpdatedAt: state.readingState[effectiveId]?.syncedLocalUpdatedAt ?? null,
         serverUpdatedAt: state.readingState[effectiveId]?.serverUpdatedAt ?? null,
-        pendingSync: true,
+        pendingSync: shouldSync,
         syncRevision,
       };
-      state.syncQueue[effectiveId] = {
-        bookId: effectiveId,
-        payloadJson: JSON.stringify(payload),
-        serverId: target.serverId,
-        attemptCount: 0,
-        lastAttemptAt: null,
-        lastError: null,
-        createdAt: state.syncQueue[effectiveId]?.createdAt ?? now,
-        updatedAt: now,
-        revision: syncRevision,
-      };
+      if (shouldSync) {
+        state.syncQueue[effectiveId] = {
+          bookId: effectiveId,
+          payloadJson: JSON.stringify(payload),
+          serverId: target.serverId,
+          attemptCount: 0,
+          lastAttemptAt: null,
+          lastError: null,
+          createdAt: state.syncQueue[effectiveId]?.createdAt ?? now,
+          updatedAt: now,
+          revision: syncRevision,
+        };
+      } else {
+        delete state.syncQueue[effectiveId];
+      }
     });
     return;
   }
   const db = await openDatabase();
   await enqueueNativeWrite(async () => {
     const targetBook = await resolveNativeRemappedTargetBook(db, book);
+    const shouldSync = targetBook.syncProgress !== false && book.syncProgress !== false;
     const payload: PendingProgressPayload = {
       libraryId: targetBook.libraryId,
       seriesId: targetBook.seriesId,
@@ -2456,9 +2519,16 @@ export async function markBookCompleted(book: BookRecord): Promise<void> {
         statement: 'UPDATE books SET pages_read=MAX(pages, ?), last_read_at=? WHERE id=?',
         values: [targetBook.pages, now, targetBook.id],
       },
+      createReadingStateTask(targetBook.id, '', null, 1, now, shouldSync),
     ];
-    tasks.push(createReadingStateTask(targetBook.id, '', null, 1, now));
-    tasks.push(createSyncQueueTask(targetBook.id, payload, now));
+    if (shouldSync) {
+      tasks.push(createSyncQueueTask(targetBook.id, payload, now));
+    } else {
+      tasks.push({
+        statement: 'DELETE FROM sync_queue WHERE book_id=?',
+        values: [targetBook.id],
+      });
+    }
     await runNativeStatementSet(db, tasks);
   });
 }
@@ -2511,6 +2581,7 @@ function getBrowserSyncRows(
       !book ||
       book.serverId !== serverId ||
       book.remoteAvailable === false ||
+      book.syncProgress === false ||
       row.serverId !== book.serverId
     ) {
       return [];
@@ -2544,7 +2615,7 @@ export async function getPendingSync(serverId: string): Promise<PendingSyncItem[
     `SELECT sync_queue.book_id,sync_queue.payload_json,sync_queue.updated_at,sync_queue.revision,
       books.library_id,books.series_id,books.volume_id,books.chapter_id
     FROM sync_queue CROSS JOIN books ON books.id=sync_queue.book_id
-    WHERE books.server_id=? AND books.remote_available=1 ORDER BY sync_queue.updated_at`,
+    WHERE books.server_id=? AND books.remote_available=1 AND books.sync_progress!=0 ORDER BY sync_queue.updated_at`,
     [serverId],
   );
   return (result.values ?? []).map((row) => {
@@ -2580,7 +2651,12 @@ export async function getSyncStatus(serverId: string): Promise<SyncStatus> {
     const state = readBrowserState();
     const activeBookIds = new Set(
       state.books
-        .filter((book) => book.serverId === serverId && book.remoteAvailable !== false)
+        .filter(
+          (book) =>
+            book.serverId === serverId &&
+            book.remoteAvailable !== false &&
+            book.syncProgress !== false,
+        )
         .map((book) => book.id),
     );
     const entries: Array<{ updatedAt: string; lastError: string | null }> = [
@@ -2610,15 +2686,15 @@ export async function getSyncStatus(serverId: string): Promise<SyncStatus> {
     `SELECT updated_at, last_error FROM (
       SELECT sync_queue.updated_at AS updated_at, sync_queue.last_error AS last_error
         FROM sync_queue CROSS JOIN books ON books.id=sync_queue.book_id
-        WHERE books.server_id=? AND books.remote_available=1
+        WHERE books.server_id=? AND books.remote_available=1 AND books.sync_progress!=0
       UNION ALL
       SELECT annotations.updated_at AS updated_at, annotations.last_error AS last_error
         FROM annotations CROSS JOIN books ON books.id=annotations.book_id
-        WHERE books.server_id=? AND books.remote_available=1 AND annotations.sync_state!='synced'
+        WHERE books.server_id=? AND books.remote_available=1 AND books.sync_progress!=0 AND annotations.sync_state!='synced'
       UNION ALL
       SELECT bookmarks.updated_at AS updated_at, bookmarks.last_error AS last_error
         FROM bookmarks CROSS JOIN books ON books.id=bookmarks.book_id
-        WHERE books.server_id=? AND books.remote_available=1 AND bookmarks.sync_state!='synced'
+        WHERE books.server_id=? AND books.remote_available=1 AND books.sync_progress!=0 AND bookmarks.sync_state!='synced'
     ) ORDER BY updated_at DESC`,
     [serverId, serverId, serverId],
   );
@@ -3028,13 +3104,14 @@ function createStudyId(): string {
 function insertAnnotationRecordTask(
   record: StoredAnnotationRecord,
   conflictMode: 'replace' | 'abort' = 'replace',
+  syncOnlyWhenBookSyncs = false,
 ): capTask {
   return {
     statement: `INSERT ${conflictMode === 'replace' ? 'OR REPLACE ' : ''}INTO annotations
       (id, book_id, remote_id, cfi, xpath, ending_xpath, page_number, slot_index,
        contains_spoiler, context, chapter_title, excerpt, note, created_at, updated_at,
        remote_updated_at, sync_state, sync_revision, attempt_count, last_attempt_at, last_error)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${syncOnlyWhenBookSyncs ? "CASE WHEN COALESCE((SELECT sync_progress FROM books WHERE id = ?), 1) = 0 THEN 'synced' ELSE ? END" : '?'}, ?, ?, ?, ?)`,
     values: [
       record.id,
       record.bookId,
@@ -3052,7 +3129,7 @@ function insertAnnotationRecordTask(
       record.createdAt,
       record.updatedAt,
       record.remoteUpdatedAt,
-      record.syncState,
+      ...(syncOnlyWhenBookSyncs ? [record.bookId, record.syncState] : [record.syncState]),
       record.syncRevision,
       record.attemptCount,
       record.lastAttemptAt,
@@ -3064,13 +3141,14 @@ function insertAnnotationRecordTask(
 function insertBookmarkRecordTask(
   record: StoredBookmarkRecord,
   conflictMode: 'replace' | 'abort' = 'replace',
+  syncOnlyWhenBookSyncs = false,
 ): capTask {
   return {
     statement: `INSERT ${conflictMode === 'replace' ? 'OR REPLACE ' : ''}INTO bookmarks
       (id, book_id, remote_id, cfi, xpath, href, percentage, page_number, label, excerpt,
        remote_title, remote_page_number, saved_at, updated_at, sync_state, sync_revision,
        attempt_count, last_attempt_at, last_error)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${syncOnlyWhenBookSyncs ? "CASE WHEN COALESCE((SELECT sync_progress FROM books WHERE id = ?), 1) = 0 THEN 'synced' ELSE ? END" : '?'}, ?, ?, ?, ?)`,
     values: [
       record.id,
       record.bookId,
@@ -3086,7 +3164,7 @@ function insertBookmarkRecordTask(
       record.remotePageNumber,
       record.savedAt,
       record.updatedAt,
-      record.syncState,
+      ...(syncOnlyWhenBookSyncs ? [record.bookId, record.syncState] : [record.syncState]),
       record.syncRevision,
       record.attemptCount,
       record.lastAttemptAt,
@@ -3314,7 +3392,9 @@ export async function saveBookAnnotation(
     const trimmedCfi = input.cfi.trim();
     const saved = updateBrowserState((state) => {
       const targetId = resolveBrowserBookId(state, bookId);
-      if (!state.books.some((book) => book.id === targetId)) return false;
+      const targetBook = state.books.find((book) => book.id === targetId);
+      if (!targetBook) return false;
+      const shouldSync = targetBook.syncProgress !== false;
       const list = state.annotations[targetId] ?? [];
       const existingIndex = trimmedCfi
         ? list.findIndex(
@@ -3332,8 +3412,9 @@ export async function saveBookAnnotation(
           chapterTitle: input.chapterTitle?.trim().slice(0, 240) || current.chapterTitle,
           note: record.note || current.note,
           updatedAt: now,
-          syncState:
-            current.remoteId !== null && current.syncState !== 'pending_create'
+          syncState: !shouldSync
+            ? 'synced'
+            : current.remoteId !== null && current.syncState !== 'pending_create'
               ? 'pending_update'
               : 'pending_create',
           syncRevision: current.syncRevision + 1,
@@ -3347,7 +3428,11 @@ export async function saveBookAnnotation(
       }
       const activeCount = list.filter((item) => item.syncState !== 'pending_delete').length;
       if (activeCount >= MAX_ANNOTATIONS) return false;
-      const nextRecord = targetId === bookId ? record : { ...record, bookId: targetId };
+      const nextRecord: StoredAnnotationRecord = {
+        ...record,
+        bookId: targetId,
+        syncState: shouldSync ? record.syncState : 'synced',
+      };
       list.push(nextRecord);
       state.annotations[targetId] = list;
       savedRecord = nextRecord;
@@ -3380,7 +3465,9 @@ export async function saveBookAnnotation(
         const nextNote = record.note || current.note;
         await db.run(
           `UPDATE annotations SET xpath=?, ending_xpath=?, page_number=?, context=?,
-           chapter_title=?, note=?, updated_at=?, sync_state=?, sync_revision=?,
+           chapter_title=?, note=?, updated_at=?,
+           sync_state=CASE WHEN COALESCE((SELECT sync_progress FROM books WHERE id=?), 1)=0 THEN 'synced' ELSE ? END,
+           sync_revision=?,
            attempt_count=0, last_attempt_at=NULL, last_error=NULL
            WHERE id=? AND book_id=?`,
           [
@@ -3391,6 +3478,7 @@ export async function saveBookAnnotation(
             nextChapterTitle,
             nextNote,
             now,
+            targetId,
             nextState,
             nextRevision,
             current.id,
@@ -3422,7 +3510,7 @@ export async function saveBookAnnotation(
     ).values?.[0];
     if (Number(countRow?.total ?? 0) >= MAX_ANNOTATIONS) return null;
     const nextRecord = targetId === bookId ? record : { ...record, bookId: targetId };
-    const task = insertAnnotationRecordTask(nextRecord);
+    const task = insertAnnotationRecordTask(nextRecord, 'replace', true);
     await db.run(task.statement, task.values);
     return toStoredAnnotation(nextRecord);
   });
@@ -3439,6 +3527,8 @@ export async function updateBookAnnotationNote(
     let updated: StoredAnnotationRecord | null = null;
     updateBrowserState((state) => {
       const targetId = resolveBrowserBookId(state, bookId);
+      const targetBook = state.books.find((book) => book.id === targetId);
+      const shouldSync = targetBook?.syncProgress !== false;
       const list = state.annotations[targetId];
       if (!list) return false;
       const index = list.findIndex(
@@ -3450,8 +3540,9 @@ export async function updateBookAnnotationNote(
         ...current,
         note: cleaned,
         updatedAt: now,
-        syncState:
-          current.remoteId !== null && current.syncState !== 'pending_create'
+        syncState: !shouldSync
+          ? 'synced'
+          : current.remoteId !== null && current.syncState !== 'pending_create'
             ? 'pending_update'
             : 'pending_create',
         syncRevision: current.syncRevision + 1,
@@ -3481,10 +3572,12 @@ export async function updateBookAnnotationNote(
         : 'pending_create';
     const nextRevision = current.syncRevision + 1;
     await db.run(
-      `UPDATE annotations SET note=?, updated_at=?, sync_state=?, sync_revision=?,
+      `UPDATE annotations SET note=?, updated_at=?,
+       sync_state=CASE WHEN COALESCE((SELECT sync_progress FROM books WHERE id=?), 1)=0 THEN 'synced' ELSE ? END,
+       sync_revision=?,
        attempt_count=0, last_attempt_at=NULL, last_error=NULL
        WHERE id=? AND book_id=?`,
-      [cleaned, now, nextState, nextRevision, annotationId, targetId],
+      [cleaned, now, targetId, nextState, nextRevision, annotationId, targetId],
     );
     return toStoredAnnotation({
       ...current,
@@ -3504,12 +3597,14 @@ export async function deleteBookAnnotation(bookId: string, annotationId: string)
   if (!Capacitor.isNativePlatform()) {
     updateBrowserState((state) => {
       const targetId = resolveBrowserBookId(state, bookId);
+      const targetBook = state.books.find((book) => book.id === targetId);
+      const shouldSync = targetBook?.syncProgress !== false;
       const list = state.annotations[targetId];
       if (!list) return false;
       const index = list.findIndex((item) => item.id === annotationId);
       if (index < 0) return false;
       const current = list[index]!;
-      if (current.remoteId === null) {
+      if (!shouldSync || current.remoteId === null) {
         list.splice(index, 1);
         if (list.length === 0) delete state.annotations[targetId];
       } else {
@@ -3531,8 +3626,9 @@ export async function deleteBookAnnotation(bookId: string, annotationId: string)
     const targetId = await resolveNativeRemappedBookId(db, bookId);
     await runNativeStatementSet(db, [
       {
-        statement: 'DELETE FROM annotations WHERE id=? AND book_id=? AND remote_id IS NULL',
-        values: [annotationId, targetId],
+        statement:
+          'DELETE FROM annotations WHERE id=? AND book_id=? AND (remote_id IS NULL OR COALESCE((SELECT sync_progress FROM books WHERE id=?), 1)=0)',
+        values: [annotationId, targetId, targetId],
       },
       {
         statement: `UPDATE annotations SET updated_at=?, sync_state='pending_delete',
@@ -3590,7 +3686,15 @@ export async function reconcileBookAnnotations(
     let visible: StoredAnnotation[] = [];
     updateBrowserState((state) => {
       const targetId = resolveBrowserBookId(state, bookId);
-      if (!state.books.some((book) => book.id === targetId)) return false;
+      const targetBook = state.books.find((book) => book.id === targetId);
+      if (!targetBook) return false;
+      if (targetBook.remoteAvailable === false || targetBook.syncProgress === false) {
+        visible = (state.annotations[targetId] ?? [])
+          .filter((record) => record.syncState !== 'pending_delete')
+          .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+          .map(toStoredAnnotation);
+        return false;
+      }
       const next = reconcileAnnotationRecords(
         targetId,
         state.annotations[targetId] ?? [],
@@ -3608,7 +3712,9 @@ export async function reconcileBookAnnotations(
   const db = await openDatabase();
   return enqueueNativeWrite(async () => {
     const targetId = await resolveNativeRemappedBookId(db, bookId);
-    const bookRow = (await db.query('SELECT 1 FROM books WHERE id=?', [targetId])).values?.[0];
+    const bookRow = (
+      await db.query('SELECT remote_available, sync_progress FROM books WHERE id=?', [targetId])
+    ).values?.[0];
     if (!bookRow) return [];
     const currentRows =
       (
@@ -3618,6 +3724,11 @@ export async function reconcileBookAnnotations(
         )
       ).values ?? [];
     const current = currentRows.map((row) => mapAnnotationRow(row as Record<string, unknown>));
+    if (Number(bookRow.remote_available ?? 1) === 0 || Number(bookRow.sync_progress ?? 1) === 0) {
+      return current
+        .filter((record) => record.syncState !== 'pending_delete')
+        .map(toStoredAnnotation);
+    }
     const next = reconcileAnnotationRecords(targetId, current, remote, now);
     await runNativeStatementSet(db, [
       { statement: 'DELETE FROM annotations WHERE book_id=?', values: [targetId] },
@@ -3646,7 +3757,8 @@ export async function reconcileSeriesAnnotations(
         (book) =>
           book.serverId === serverId &&
           book.seriesId === seriesId &&
-          book.remoteAvailable !== false,
+          book.remoteAvailable !== false &&
+          book.syncProgress !== false,
       );
       if (seriesBooks.length === 0) return false;
       for (const book of seriesBooks) {
@@ -3666,7 +3778,7 @@ export async function reconcileSeriesAnnotations(
   const db = await openDatabase();
   await enqueueNativeWrite(async () => {
     const booksResult = await db.query(
-      'SELECT id, chapter_id FROM books WHERE server_id=? AND series_id=? AND remote_available=1',
+      'SELECT id, chapter_id FROM books WHERE server_id=? AND series_id=? AND remote_available=1 AND sync_progress!=0',
       [serverId, seriesId],
     );
     const seriesBooks = (booksResult.values ?? []).map((row) => ({
@@ -3771,7 +3883,9 @@ export async function saveBookBookmark(
     let created: StoredBookmarkRecord | null = null;
     updateBrowserState((state) => {
       const targetId = resolveBrowserBookId(state, bookId);
-      if (!state.books.some((book) => book.id === targetId)) return false;
+      const targetBook = state.books.find((book) => book.id === targetId);
+      if (!targetBook) return false;
+      const shouldSync = targetBook.syncProgress !== false;
       const existing = state.bookmarks[targetId] ?? [];
       if (existing.filter((item) => item.syncState !== 'pending_delete').length >= MAX_BOOKMARKS) {
         return false;
@@ -3792,7 +3906,7 @@ export async function saveBookBookmark(
         remotePageNumber: null,
         savedAt: now,
         updatedAt: now,
-        syncState: 'pending_create',
+        syncState: shouldSync ? 'pending_create' : 'synced',
         syncRevision: 1,
         attemptCount: 0,
         lastAttemptAt: null,
@@ -3835,7 +3949,7 @@ export async function saveBookBookmark(
       lastAttemptAt: null,
       lastError: null,
     };
-    const task = insertBookmarkRecordTask(record);
+    const task = insertBookmarkRecordTask(record, 'replace', true);
     await db.run(task.statement, task.values);
     return toStoredBookmark(record);
   });
@@ -3851,6 +3965,8 @@ export async function renameBookBookmark(
     let result: StoredBookmarkRecord | null = null;
     updateBrowserState((state) => {
       const targetId = resolveBrowserBookId(state, bookId);
+      const targetBook = state.books.find((book) => book.id === targetId);
+      const shouldSync = targetBook?.syncProgress !== false;
       const list = state.bookmarks[targetId];
       if (!list) return false;
       const index = list.findIndex(
@@ -3867,9 +3983,10 @@ export async function renameBookBookmark(
         ...current,
         label,
         updatedAt: now,
-        syncState:
-          (current.remoteTitle !== null || current.remoteId !== null) &&
-          current.syncState !== 'pending_create'
+        syncState: !shouldSync
+          ? 'synced'
+          : (current.remoteTitle !== null || current.remoteId !== null) &&
+              current.syncState !== 'pending_create'
             ? 'pending_update'
             : 'pending_create',
         syncRevision: current.syncRevision + 1,
@@ -3902,10 +4019,12 @@ export async function renameBookBookmark(
         : 'pending_create';
     const nextRevision = current.syncRevision + 1;
     await db.run(
-      `UPDATE bookmarks SET label=?, updated_at=?, sync_state=?, sync_revision=?,
+      `UPDATE bookmarks SET label=?, updated_at=?,
+       sync_state=CASE WHEN COALESCE((SELECT sync_progress FROM books WHERE id=?), 1)=0 THEN 'synced' ELSE ? END,
+       sync_revision=?,
        attempt_count=0, last_attempt_at=NULL, last_error=NULL
        WHERE id=? AND book_id=?`,
-      [label, now, nextState, nextRevision, bookmarkId, targetId],
+      [label, now, targetId, nextState, nextRevision, bookmarkId, targetId],
     );
     return toStoredBookmark({
       ...current,
@@ -3925,12 +4044,14 @@ export async function deleteBookBookmark(bookId: string, bookmarkId: string): Pr
   if (!Capacitor.isNativePlatform()) {
     updateBrowserState((state) => {
       const targetId = resolveBrowserBookId(state, bookId);
+      const targetBook = state.books.find((book) => book.id === targetId);
+      const shouldSync = targetBook?.syncProgress !== false;
       const list = state.bookmarks[targetId];
       if (!list) return false;
       const index = list.findIndex((item) => item.id === bookmarkId);
       if (index < 0) return false;
       const current = list[index]!;
-      if (current.remoteTitle === null && current.remoteId === null) {
+      if (!shouldSync || (current.remoteTitle === null && current.remoteId === null)) {
         list.splice(index, 1);
         if (list.length === 0) delete state.bookmarks[targetId];
       } else {
@@ -3953,8 +4074,8 @@ export async function deleteBookBookmark(bookId: string, bookmarkId: string): Pr
     await runNativeStatementSet(db, [
       {
         statement:
-          'DELETE FROM bookmarks WHERE id=? AND book_id=? AND remote_title IS NULL AND remote_id IS NULL',
-        values: [bookmarkId, targetId],
+          'DELETE FROM bookmarks WHERE id=? AND book_id=? AND ((remote_title IS NULL AND remote_id IS NULL) OR COALESCE((SELECT sync_progress FROM books WHERE id=?), 1)=0)',
+        values: [bookmarkId, targetId, targetId],
       },
       {
         statement: `UPDATE bookmarks SET updated_at=?, sync_state='pending_delete',
@@ -4014,7 +4135,15 @@ export async function reconcileBookBookmarks(
     let visible: StoredReaderLocation[] = [];
     updateBrowserState((state) => {
       const targetId = resolveBrowserBookId(state, bookId);
-      if (!state.books.some((book) => book.id === targetId)) return false;
+      const targetBook = state.books.find((book) => book.id === targetId);
+      if (!targetBook) return false;
+      if (targetBook.remoteAvailable === false || targetBook.syncProgress === false) {
+        visible = (state.bookmarks[targetId] ?? [])
+          .filter((record) => record.syncState !== 'pending_delete')
+          .sort((a, b) => b.savedAt.localeCompare(a.savedAt) || a.id.localeCompare(b.id))
+          .map(toStoredBookmark);
+        return false;
+      }
       const next = reconcileBookmarkRecords(targetId, state.bookmarks[targetId] ?? [], remote, now);
       if (next.length > 0) state.bookmarks[targetId] = next;
       else delete state.bookmarks[targetId];
@@ -4027,7 +4156,9 @@ export async function reconcileBookBookmarks(
   const db = await openDatabase();
   return enqueueNativeWrite(async () => {
     const targetId = await resolveNativeRemappedBookId(db, bookId);
-    const bookRow = (await db.query('SELECT 1 FROM books WHERE id=?', [targetId])).values?.[0];
+    const bookRow = (
+      await db.query('SELECT remote_available, sync_progress FROM books WHERE id=?', [targetId])
+    ).values?.[0];
     if (!bookRow) return [];
     const currentRows =
       (
@@ -4036,6 +4167,11 @@ export async function reconcileBookBookmarks(
         ])
       ).values ?? [];
     const current = currentRows.map((row) => mapBookmarkRow(row as Record<string, unknown>));
+    if (Number(bookRow.remote_available ?? 1) === 0 || Number(bookRow.sync_progress ?? 1) === 0) {
+      return current
+        .filter((record) => record.syncState !== 'pending_delete')
+        .map(toStoredBookmark);
+    }
     const next = reconcileBookmarkRecords(targetId, current, remote, now);
     await runNativeStatementSet(db, [
       { statement: 'DELETE FROM bookmarks WHERE book_id=?', values: [targetId] },
@@ -4129,7 +4265,12 @@ export async function getPendingAnnotationSync(
     const state = readBrowserState();
     const booksById = new Map(
       state.books
-        .filter((book) => book.serverId === serverId && book.remoteAvailable !== false)
+        .filter(
+          (book) =>
+            book.serverId === serverId &&
+            book.remoteAvailable !== false &&
+            book.syncProgress !== false,
+        )
         .map((book) => [book.id, book]),
     );
     const items: PendingAnnotationSyncItem[] = [];
@@ -4169,7 +4310,7 @@ export async function getPendingAnnotationSync(
     db,
     `SELECT annotations.*, books.library_id, books.series_id, books.volume_id, books.chapter_id
      FROM annotations CROSS JOIN books ON books.id = annotations.book_id
-     WHERE books.server_id = ? AND books.remote_available = 1 AND annotations.sync_state != 'synced'
+     WHERE books.server_id = ? AND books.remote_available = 1 AND books.sync_progress != 0 AND annotations.sync_state != 'synced'
      ORDER BY annotations.updated_at ASC, annotations.id ASC`,
     [serverId],
   );
@@ -4372,7 +4513,12 @@ export async function getPendingBookmarkSync(serverId: string): Promise<PendingB
     const state = readBrowserState();
     const booksById = new Map(
       state.books
-        .filter((book) => book.serverId === serverId && book.remoteAvailable !== false)
+        .filter(
+          (book) =>
+            book.serverId === serverId &&
+            book.remoteAvailable !== false &&
+            book.syncProgress !== false,
+        )
         .map((book) => [book.id, book]),
     );
     const items: PendingBookmarkSyncItem[] = [];
@@ -4409,7 +4555,7 @@ export async function getPendingBookmarkSync(serverId: string): Promise<PendingB
     db,
     `SELECT bookmarks.*, books.library_id, books.series_id, books.volume_id, books.chapter_id
      FROM bookmarks CROSS JOIN books ON books.id = bookmarks.book_id
-     WHERE books.server_id = ? AND books.remote_available = 1 AND bookmarks.sync_state != 'synced'
+     WHERE books.server_id = ? AND books.remote_available = 1 AND books.sync_progress != 0 AND bookmarks.sync_state != 'synced'
      ORDER BY bookmarks.updated_at ASC, bookmarks.id ASC`,
     [serverId],
   );

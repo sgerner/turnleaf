@@ -106,11 +106,13 @@
     initialPercentage?: number | null;
     onBack: () => void;
     onRelocated: (location: ReaderLocation) => void;
-    onSyncLatest?: (manual: boolean) => Promise<SyncedLocation | null>;
-    onStudyChanged?: () => void;
-    onSyncStudy?: (
-      manual: boolean,
-    ) => Promise<{ annotations: StoredAnnotation[]; bookmarks: StoredReaderLocation[] } | null>;
+    onSyncLatest?: ((manual: boolean) => Promise<SyncedLocation | null>) | undefined;
+    onStudyChanged?: (() => void) | undefined;
+    onSyncStudy?:
+      | ((
+          manual: boolean,
+        ) => Promise<{ annotations: StoredAnnotation[]; bookmarks: StoredReaderLocation[] } | null>)
+      | undefined;
     onRetryDownload?: (() => Promise<void>) | undefined;
     onMountChange?: ((mounted: boolean) => void) | undefined;
     registerBackHandler?: (handler: () => boolean) => () => void;

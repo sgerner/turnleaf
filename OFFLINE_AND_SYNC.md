@@ -24,7 +24,7 @@ Reconciliation compares local and server locations with the last shared state. I
 
 Highlights, notes, and bookmarks live in cascading server-scoped tables (`annotations` and `bookmarks`) rather than unindexed preferences, so removing a server deletes every local study row and queued edit for that server. Edits save locally immediately (`pending_create`, `pending_update`, `pending_delete`) and flush through the same event-driven `flushProgress` pipeline without background polling or cloud relays.
 
-Opening a book or manually syncing reconciles remote Kavita annotations (`/api/Annotation/*`) and personal table-of-contents bookmarks (`/api/Reader/ptoc`, `/api/Reader/create-ptoc`) using XPath locators while preserving unsynced local edits. Recent page history (`reading_history`) remains device-local and server-scoped because Kavita provides no history trail endpoint.
+Opening a sync-eligible book (`syncProgress !== false`) or manually syncing reconciles remote Kavita annotations (`/api/Annotation/*`) and personal table-of-contents bookmarks (`/api/Reader/ptoc`, `/api/Reader/create-ptoc`) using XPath locators while preserving unsynced local edits. Secondary EPUB files sharing a multi-file chapter (`syncProgress === false`) keep their highlights, notes, and bookmarks saved locally on the device without pulling or uploading chapter-level remote records. Recent page history (`reading_history`) remains device-local and server-scoped because Kavita provides no history trail endpoint.
 
 ## Metadata refresh rule
 
