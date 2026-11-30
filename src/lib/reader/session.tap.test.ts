@@ -128,8 +128,8 @@ describe('Reader shell and centered viewport tap zones', () => {
 
   it('resolves EPUB iframe clicks against full .reader-shell width when .reader-viewport is centered', async () => {
     const shellWidth = 915;
-    const viewportWidth = getReaderColumnCapPx({ fontSize: 26, margin: 24 }); // 776px centered in 915px
-    const viewportLeft = (shellWidth - viewportWidth) / 2; // 69.5px..845.5px
+    const viewportWidth = getReaderColumnCapPx({ fontSize: 26 }); // 728px centered in 915px
+    const viewportLeft = (shellWidth - viewportWidth) / 2; // 93.5px..821.5px
 
     const shell = document.createElement('main');
     shell.className = 'reader-shell';
@@ -197,8 +197,8 @@ describe('Reader shell and centered viewport tap zones', () => {
   it('triggers previous, center, and next at 10%, 50%, and 90% of .reader-shell width both inside and outside .reader-viewport', async () => {
     const shellWidth = 1280;
     const shellHeight = 800;
-    const viewportWidth = getReaderColumnCapPx(defaultAppearance); // 552px at 18px font + 24px margin
-    const viewportLeft = (shellWidth - viewportWidth) / 2; // 364px..916px
+    const viewportWidth = getReaderColumnCapPx(defaultAppearance); // 504px at 18px font
+    const viewportLeft = (shellWidth - viewportWidth) / 2; // 388px..892px
 
     mounted = mount(Reader, {
       target: host,

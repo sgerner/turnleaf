@@ -619,6 +619,90 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
+  it('refreshes active highlights with mode-aware and eink grayscale fills when appearance or theme changes', async () => {
+    const prevTheme = document.documentElement.dataset.theme;
+    const cfi = 'epubcfi(/6/2!/4/2/1:0,/1:0,/1:8)';
+    try {
+      const session = new ReaderSession('book.epub');
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+
+      session.updateHighlights([{ cfi }]);
+      const lightHighlight = mockRendition.annotations.highlight.mock.calls.at(-1)?.[4] as Record<
+        string,
+        string
+      >;
+      expect(lightHighlight).toEqual(
+        expect.objectContaining({
+          fill: expect.stringMatching(/^#[0-9a-f]{6}$/),
+          'fill-opacity': expect.stringMatching(/^0\.\d{2}$/),
+          stroke: expect.stringMatching(/^#[0-9a-f]{6}$/),
+          'mix-blend-mode': 'normal',
+        }),
+      );
+
+      vi.clearAllMocks();
+      session.applyAppearance({ ...defaultAppearance, mode: 'dark' });
+      expect(mockRendition.annotations.remove).toHaveBeenCalledWith(cfi, 'highlight');
+      expect(mockRendition.annotations.highlight).toHaveBeenCalledOnce();
+      const darkHighlight = mockRendition.annotations.highlight.mock.calls[0]?.[4] as Record<
+        string,
+        string
+      >;
+      expect(darkHighlight).not.toEqual(lightHighlight);
+      expect(mockRendition.display).not.toHaveBeenCalled();
+
+      vi.clearAllMocks();
+      document.documentElement.dataset.theme = 'eink';
+      session.applyAppearance({ ...defaultAppearance, mode: 'dark' });
+      expect(mockRendition.annotations.remove).toHaveBeenCalledWith(cfi, 'highlight');
+      expect(mockRendition.annotations.highlight).toHaveBeenCalledOnce();
+      const einkDark = mockRendition.annotations.highlight.mock.calls[0]?.[4] as Record<
+        string,
+        string
+      >;
+      const einkDarkFill = parseCssColor(einkDark.fill ?? '')!;
+      const einkDarkStroke = parseCssColor(einkDark.stroke ?? '')!;
+      expect(einkDarkFill[0]).toBe(einkDarkFill[1]);
+      expect(einkDarkFill[1]).toBe(einkDarkFill[2]);
+      expect(einkDarkStroke[0]).toBe(einkDarkStroke[1]);
+      expect(einkDarkStroke[1]).toBe(einkDarkStroke[2]);
+      expect(mockRendition.display).not.toHaveBeenCalled();
+
+      vi.clearAllMocks();
+      session.applyAppearance({ ...defaultAppearance, mode: 'light' });
+      expect(mockRendition.annotations.remove).toHaveBeenCalledWith(cfi, 'highlight');
+      expect(mockRendition.annotations.highlight).toHaveBeenCalledOnce();
+      const einkLight = mockRendition.annotations.highlight.mock.calls[0]?.[4] as Record<
+        string,
+        string
+      >;
+      const einkLightFill = parseCssColor(einkLight.fill ?? '')!;
+      const einkLightStroke = parseCssColor(einkLight.stroke ?? '')!;
+      expect(einkLightFill[0]).toBe(einkLightFill[1]);
+      expect(einkLightFill[1]).toBe(einkLightFill[2]);
+      expect(einkLightStroke[0]).toBe(einkLightStroke[1]);
+      expect(einkLightStroke[1]).toBe(einkLightStroke[2]);
+      expect(einkLight).not.toEqual(einkDark);
+      expect(mockRendition.display).not.toHaveBeenCalled();
+
+      session.destroy();
+    } finally {
+      if (prevTheme === undefined) {
+        delete document.documentElement.dataset.theme;
+      } else {
+        document.documentElement.dataset.theme = prevTheme;
+      }
+    }
+  });
+
   it('reflows the rendition when the reader viewport changes size', async () => {
     const resizeCallbacks: ResizeObserverCallback[] = [];
     class TestResizeObserver {
@@ -630,15 +714,17 @@ describe('ReaderSession', () => {
     }
     vi.stubGlobal('ResizeObserver', TestResizeObserver);
 
+    const viewport = document.createElement('div');
     const session = new ReaderSession('book.epub');
-    await session.open(
-      document.createElement('div'),
-      null,
-      null,
-      null,
-      defaultAppearance,
-      vi.fn(),
-      vi.fn(),
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+    expect(mockBook.renderTo).toHaveBeenCalledWith(
+      viewport,
+      expect.objectContaining({
+        gap: 0,
+        flow: 'paginated',
+        spread: 'none',
+        allowScriptedContent: false,
+      }),
     );
     resizeCallbacks[0]?.(
       [{ contentRect: { width: 480, height: 640 } } as ResizeObserverEntry],
@@ -649,7 +735,7 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
-  it('preserves the active CFI and pairs gap with capped vs full-bleed viewport width on resize', async () => {
+  it('preserves the active CFI across capped and outer-framed viewport resizes', async () => {
     const resizeCallbacks: ResizeObserverCallback[] = [];
     class TestResizeObserver {
       constructor(callback: ResizeObserverCallback) {
@@ -660,13 +746,6 @@ describe('ReaderSession', () => {
     }
     vi.stubGlobal('ResizeObserver', TestResizeObserver);
 
-    const renditionWithSettings = mockRendition as typeof mockRendition & {
-      settings?: { gap?: number };
-      manager?: { settings?: { gap?: number } };
-    };
-    renditionWithSettings.settings = {};
-    renditionWithSettings.manager = { settings: {} };
-
     const shell = document.createElement('main');
     shell.className = 'reader-shell';
     const viewport = document.createElement('div');
@@ -676,61 +755,59 @@ describe('ReaderSession', () => {
     const shellRect = vi
       .spyOn(shell, 'getBoundingClientRect')
       .mockReturnValue(new DOMRect(0, 0, 375, 812));
-    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 8, 375, 788));
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(24, 8, 327, 724));
 
     const session = new ReaderSession('book.epub');
     await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
     expect(viewport.style.getPropertyValue('--reader-font-size')).toBe('18px');
     expect(viewport.style.getPropertyValue('--reader-margin')).toBe('24px');
-    expect(renditionWithSettings.settings.gap).toBeUndefined();
-    expect(renditionWithSettings.manager.settings?.gap).toBeUndefined();
+    expect(mockBook.renderTo).toHaveBeenCalledWith(
+      viewport,
+      expect.objectContaining({ gap: 0, flow: 'paginated', spread: 'none' }),
+    );
 
     const relocated = getRenditionListener('relocated');
     relocated(location('epubcfi(/6/2!/4/8/1:0)'));
     mockRendition.display.mockClear();
     mockRendition.resize.mockClear();
 
-    // Rotate to wide landscape (915x412): .reader-viewport caps at 28*18 + 2*24 = 552px and preserves active CFI.
+    // Rotate to wide landscape (915x412): .reader-viewport caps at 28*18 = 504px and preserves active CFI.
     shellRect.mockReturnValue(new DOMRect(0, 0, 915, 412));
     resizeCallbacks[0]?.(
-      [{ contentRect: { width: 552, height: 388 } } as ResizeObserverEntry],
+      [{ contentRect: { width: 504, height: 324 } } as ResizeObserverEntry],
       {} as ResizeObserver,
     );
 
-    expect(renditionWithSettings.settings.gap).toBe(48);
-    expect(renditionWithSettings.manager.settings?.gap).toBe(48);
-    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(552, 388);
+    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(504, 324);
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/2!/4/8/1:0)');
 
-    // Increase font size to 22px -> ResizeObserver resizes to 28*22 + 48 = 664px and preserves active CFI.
+    // Increase font size to 22px -> ResizeObserver resizes to 28*22 = 616px and preserves active CFI.
     session.applyAppearance({ ...defaultAppearance, fontSize: 22 });
     expect(viewport.style.getPropertyValue('--reader-font-size')).toBe('22px');
     mockRendition.display.mockClear();
     mockRendition.resize.mockClear();
 
     resizeCallbacks[0]?.(
-      [{ contentRect: { width: 664, height: 388 } } as ResizeObserverEntry],
+      [{ contentRect: { width: 616, height: 324 } } as ResizeObserverEntry],
       {} as ResizeObserver,
     );
-    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(664, 388);
+    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(616, 324);
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/2!/4/8/1:0)');
 
-    // Rotate back to narrow portrait (375x812): gap resets to undefined for native 345px prose box.
+    // Rotate back to narrow portrait (375x812) with 40px outer margins (375 - 80 = 295px) -> preserves active CFI.
+    session.applyAppearance({ ...defaultAppearance, fontSize: 22, margin: 40 });
+    expect(viewport.style.getPropertyValue('--reader-margin')).toBe('40px');
     mockRendition.display.mockClear();
     mockRendition.resize.mockClear();
     shellRect.mockReturnValue(new DOMRect(0, 0, 375, 812));
     resizeCallbacks[0]?.(
-      [{ contentRect: { width: 375, height: 788 } } as ResizeObserverEntry],
+      [{ contentRect: { width: 295, height: 724 } } as ResizeObserverEntry],
       {} as ResizeObserver,
     );
-    expect(renditionWithSettings.settings.gap).toBeUndefined();
-    expect(renditionWithSettings.manager.settings?.gap).toBeUndefined();
-    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(375, 788);
+    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(295, 724);
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/2!/4/8/1:0)');
 
     session.destroy();
-    delete renditionWithSettings.settings;
-    delete renditionWithSettings.manager;
     shell.remove();
   });
 
@@ -824,6 +901,44 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
+  it('computes fractional-DPR scrolled page progress from .epub-container without mutating epub.js manager', async () => {
+    const viewport = document.createElement('div');
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    viewport.append(container);
+    Object.defineProperty(container, 'clientWidth', { value: 364, configurable: true });
+    Object.defineProperty(container, 'scrollLeft', {
+      value: 363.80950927734375,
+      writable: true,
+      configurable: true,
+    });
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
+
+    const relocated = getRenditionListener('relocated');
+    relocated({
+      start: {
+        cfi: 'epubcfi(/6/2!/4/2/6:0)',
+        href: 'first.xhtml',
+        index: 0,
+        percentage: 0,
+        displayed: { page: 1, total: 2 },
+      },
+    } as Location);
+
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/2!/4/2/6:0)',
+        pageIndex: 1,
+        pageCount: 2,
+        percentage: 0.25,
+      }),
+      'restore',
+    );
+    session.destroy();
+  });
   it('reports link jumps with a one-tap return location and does not retain stale origins', async () => {
     mockBook.spine.sections = [{ href: 'chapter.xhtml', index: 0 }];
     const onLocation = vi.fn();
@@ -1073,6 +1188,33 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
+  it('measures tap zones against the outer .reader-shell when .reader-viewport is inset', async () => {
+    const shell = document.createElement('main');
+    shell.className = 'reader-shell';
+    const viewport = document.createElement('div');
+    viewport.className = 'reader-viewport';
+    shell.append(viewport);
+    vi.spyOn(shell, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(56, 8, 278, 772));
+
+    const frame = document.createElement('iframe');
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(56, 8, 1112, 772));
+    const contents = {
+      window: { frameElement: frame, innerWidth: 1112, getSelection: () => null },
+    } as unknown as Contents;
+    const onTap = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), onTap);
+    const click = getRenditionListener('click');
+
+    for (const clientX of [60, 80, 215]) {
+      click(new MouseEvent('click', { clientX }), contents);
+    }
+
+    expect(onTap.mock.calls).toEqual([['previous'], ['center'], ['next']]);
+    session.destroy();
+  });
+
   it('registers themes on initial mount and mode updates without reflowing the CFI', async () => {
     const unopened = new ReaderSession('book.epub');
     unopened.applyAppearance(defaultAppearance);
@@ -1103,6 +1245,9 @@ describe('ReaderSession', () => {
           'text-decoration-line': 'underline !important',
           'text-underline-offset': '0.15em',
         },
+        body: expect.objectContaining({
+          padding: '0.5rem 0 0px 0 !important',
+        }),
       }),
     );
     expect(mockRendition.themes.select).toHaveBeenCalledExactlyOnceWith('turnleaf');
@@ -1161,7 +1306,6 @@ describe('ReaderSession', () => {
       { fontFamily: 'sans' },
       { fontSize: 22 },
       { lineHeight: 1.8 },
-      { margin: 32 },
       { bottomMargin: 16 },
       { paragraphSpacing: 1.0 },
       { alignment: 'justify' },
@@ -1181,7 +1325,7 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
-  it('skips theme registration and CFI reflow for non-theme appearance toggles', async () => {
+  it('skips theme registration and CFI reflow for non-theme and outer-viewport appearance toggles', async () => {
     const session = new ReaderSession('book.epub');
     await session.open(
       document.createElement('div'),
@@ -1206,6 +1350,7 @@ describe('ReaderSession', () => {
     let current = { ...defaultAppearance };
     for (const patch of [
       {},
+      { margin: 32 },
       { progressBar: false },
       { keepAwake: true },
       { volumeButtons: true },
@@ -1281,9 +1426,10 @@ describe('ReaderSession', () => {
     injectedDoc.head.append(injectedStyle);
     mockRendition.getContents.mockReturnValue([{ document: injectedDoc, sectionIndex: 0 }]);
 
+    const viewport = document.createElement('div');
     const session = new ReaderSession('book.epub');
     await session.open(
-      document.createElement('div'),
+      viewport,
       null,
       null,
       null,
@@ -1296,13 +1442,14 @@ describe('ReaderSession', () => {
       string,
       Record<string, string>
     >;
+    expect(registeredRules.body?.background).toBe('transparent !important');
     expect(registeredRules['a:link, a:visited, a:hover, a:active']?.['text-decoration-line']).toBe(
       'underline !important',
     );
     expect(registeredRules['a:focus-visible']?.outline).toContain('3px solid');
     expect(registeredRules['a:focus-visible']?.['box-shadow']).toContain('0 0 0 2px');
 
-    const bg = parseCssColor(registeredRules.body?.background?.replace(' !important', '') ?? '')!;
+    const bg = parseCssColor(viewport.style.backgroundColor || viewport.style.background)!;
     const link = parseCssColor(registeredRules.a?.color?.replace(' !important', '') ?? '')!;
     expect(contrastRatio(link, bg)).toBeGreaterThanOrEqual(4.5);
 
