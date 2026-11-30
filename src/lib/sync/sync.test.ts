@@ -311,3 +311,66 @@ it('preserves queued progress without marking failure when transport drops or be
   expect(afterReconnect.syncQueue['book-1']).toBeUndefined();
   expect(afterReconnect.readingState['book-1']?.pendingSync).toBe(false);
 });
+
+it('chains a fresh flush after an aborted in-flight flush finishes unwinding', async () => {
+  type PendingFixture = ReturnType<typeof pendingState>;
+  type ExpandableFixture = Omit<PendingFixture, 'readingState' | 'syncQueue'> & {
+    readingState: Record<string, PendingFixture['readingState']['book-1']>;
+    syncQueue: Record<string, PendingFixture['syncQueue']['book-1']>;
+  };
+  const state = pendingState('2026-09-07T00:00:00.000Z', '{"pageNum":1}') as ExpandableFixture;
+  state.books.push({ ...book, id: 'book-2' });
+  state.readingState['book-2'] = {
+    ...state.readingState['book-1']!,
+    localUpdatedAt: '2026-09-07T00:00:01.000Z',
+  };
+  state.syncQueue['book-2'] = {
+    ...state.syncQueue['book-1']!,
+    bookId: 'book-2',
+    serverId: 'server',
+    payloadJson: '{"pageNum":2}',
+    createdAt: '2026-09-07T00:00:01.000Z',
+    updatedAt: '2026-09-07T00:00:01.000Z',
+    revision: 1,
+  };
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+
+  let releaseFirstUpload!: () => void;
+  const firstUploadBlocked = new Promise<void>((resolve) => {
+    releaseFirstUpload = resolve;
+  });
+  let markFirstStarted!: () => void;
+  const firstStarted = new Promise<void>((resolve) => {
+    markFirstStarted = resolve;
+  });
+  const firstController = new AbortController();
+  const secondController = new AbortController();
+
+  const saveProgress = vi
+    .fn()
+    .mockImplementationOnce(async () => {
+      markFirstStarted();
+      await firstUploadBlocked;
+      throw new Error('Socket closed during radio teardown');
+    })
+    .mockResolvedValue(undefined);
+
+  const firstFlush = flushProgress({ saveProgress } as never, 'server', firstController.signal);
+  await firstStarted;
+
+  firstController.abort();
+  const reconnectFlush = flushProgress(
+    { saveProgress } as never,
+    'server',
+    secondController.signal,
+  );
+  expect(saveProgress).toHaveBeenCalledTimes(1);
+
+  releaseFirstUpload();
+  await Promise.all([firstFlush, reconnectFlush]);
+
+  expect(saveProgress).toHaveBeenCalledTimes(3);
+  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof state;
+  expect(saved.syncQueue['book-1']).toBeUndefined();
+  expect(saved.syncQueue['book-2']).toBeUndefined();
+});

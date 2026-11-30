@@ -7,7 +7,7 @@ import {
 import { KavitaError, OFFLINE_KAVITA_MESSAGE, type KavitaClient } from '../kavita/client';
 import type { KavitaProgress } from '../kavita/types';
 
-const flushing = new Map<string, Promise<void>>();
+const flushing = new Map<string, { promise: Promise<void>; signal: AbortSignal | undefined }>();
 
 export function flushProgress(
   client: KavitaClient,
@@ -15,11 +15,24 @@ export function flushProgress(
   signal?: AbortSignal,
 ): Promise<void> {
   const pending = flushing.get(serverId);
-  if (pending) return pending;
+  if (pending) {
+    if (pending.signal?.aborted && !signal?.aborted) {
+      return pending.promise.then(
+        () => flushProgress(client, serverId, signal),
+        () => flushProgress(client, serverId, signal),
+      );
+    }
+    return pending.promise;
+  }
+  const entry: { promise: Promise<void>; signal: AbortSignal | undefined } = {
+    promise: Promise.resolve(),
+    signal,
+  };
   const current = run(client, serverId, signal).finally(() => {
-    if (flushing.get(serverId) === current) flushing.delete(serverId);
+    if (flushing.get(serverId) === entry) flushing.delete(serverId);
   });
-  flushing.set(serverId, current);
+  entry.promise = current;
+  flushing.set(serverId, entry);
   return current;
 }
 

@@ -47,7 +47,7 @@
     loadCoversWithConcurrency,
     type CoverLoadItem,
   } from '../downloads/cover-loader';
-  import { KavitaClient, KavitaError } from '../kavita/client';
+  import { KavitaClient, KavitaError, OFFLINE_KAVITA_MESSAGE } from '../kavita/client';
   import { mapSeriesToBooks } from '../kavita/mapper';
   import type { KavitaProgress } from '../kavita/types';
   import type { ReaderLocation } from '../reader/session';
@@ -281,6 +281,7 @@
   let offline = $state(false);
   let pluginConnected = true;
   let connectivityEventSeq = 0;
+  let disconnectEpoch = 0;
   let nativeConnectivityRecheckTimer: number | null = null;
   let reconnectSettleTimer: number | null = null;
   let reconnectSettleChecks = 0;
@@ -297,6 +298,7 @@
   let syncing = $state(false);
   let syncWork: Promise<void> | null = null;
   let syncController: AbortController | null = null;
+  let activeFlush: { promise: Promise<void>; controller: AbortController } | null = null;
   let readerSyncController: AbortController | null = null;
   let activeSyncStartRevision: number | null = null;
   let resolvingOpenProgress = $state(false);
@@ -1174,6 +1176,9 @@
     const wasOffline = offline;
     offline = nextOffline;
     if (nextOffline) {
+      if (!wasOffline) {
+        disconnectEpoch += 1;
+      }
       if (syncTimer !== null) {
         window.clearTimeout(syncTimer);
         syncTimer = null;
@@ -1182,6 +1187,7 @@
       reconnectSyncRetryCount = 0;
       refreshController?.abort();
       syncController?.abort();
+      activeFlush?.controller.abort();
       readerSyncController?.abort();
       openProgressProbe?.abort();
       cancelCoverLoading();
@@ -1204,13 +1210,59 @@
     if (!Capacitor.isNativePlatform()) {
       return typeof navigator === 'undefined' || navigator.onLine !== false;
     }
+    const epoch = disconnectEpoch;
     const status = await Network.getStatus().catch(() => null);
-    return !offline && !destroyed && status?.connected === true && !isNativeWebViewOffline();
+    return (
+      epoch === disconnectEpoch &&
+      !offline &&
+      !destroyed &&
+      status?.connected === true &&
+      !isNativeWebViewOffline()
+    );
   }
 
   async function ensureClientTransport(signal?: AbortSignal): Promise<boolean> {
     if (destroyed || signal?.aborted) return false;
     return (await networkAvailable()) && !destroyed && !signal?.aborted;
+  }
+
+  function runTrackedFlush(): { promise: Promise<void>; controller: AbortController } {
+    if (activeFlush && !activeFlush.controller.signal.aborted) {
+      return activeFlush;
+    }
+    const prior = activeFlush?.promise;
+    const controller = new AbortController();
+    const epoch = disconnectEpoch;
+    const flushClient = Capacitor.isNativePlatform()
+      ? new KavitaClient(
+          server.baseUrl,
+          activeApiKey,
+          async (signal) => epoch === disconnectEpoch && (await ensureClientTransport(signal)),
+        )
+      : client;
+    const start = () => {
+      if (destroyed || offline || controller.signal.aborted || epoch !== disconnectEpoch) {
+        return Promise.resolve();
+      }
+      return flushProgress(flushClient, server.id, controller.signal);
+    };
+    const promise = prior ? prior.then(start, start) : start();
+    const entry = { promise, controller };
+    activeFlush = entry;
+    void promise
+      .catch(() => {})
+      .finally(() => {
+        if (activeFlush === entry) {
+          activeFlush = null;
+        }
+      });
+    return entry;
+  }
+
+  async function waitForActiveUploads(): Promise<void> {
+    while (syncWork || activeFlush) {
+      await Promise.all([syncWork, activeFlush?.promise.catch(() => {})]);
+    }
   }
 
   async function refreshSyncStatus(): Promise<void> {
@@ -1227,7 +1279,7 @@
       return Promise.resolve();
     }
     if (offline && !showFeedback) return Promise.resolve();
-    if (syncWork && syncController?.signal.aborted) {
+    if (syncWork && (syncController?.signal.aborted || activeFlush?.controller.signal.aborted)) {
       return syncWork.then(() => syncProgress(showFeedback));
     }
     if (syncWork) return syncWork;
@@ -1268,6 +1320,7 @@
     syncing = true;
     const controller = new AbortController();
     syncController = controller;
+    let flush: { promise: Promise<void>; controller: AbortController } | null = null;
     activeSyncStartRevision = messageRevision;
     try {
       const available = Capacitor.isNativePlatform()
@@ -1283,16 +1336,21 @@
         }
         return;
       }
-      await flushProgress(client, server.id, controller.signal);
-      if (controller.signal.aborted || offline) {
-        if (showFeedback && offline && !destroyed) setMessage(t('library.msg.syncOffline'));
+      flush = runTrackedFlush();
+      await flush.promise;
+      const remaining = await getSyncStatus(server.id).catch(() => null);
+      if (!destroyed && remaining) syncStatus = remaining;
+      const offlineStopped =
+        offline || ((remaining?.pendingCount ?? 0) > 0 && !(await networkAvailable()));
+      if (controller.signal.aborted || flush.controller.signal.aborted || offlineStopped) {
+        if (showFeedback && offlineStopped && !destroyed) setMessage(t('library.msg.syncOffline'));
         return;
       }
       clearReconnectSyncRetryTimer();
       reconnectSyncRetryCount = 0;
       if (showFeedback) setMessage(t('library.msg.progressSynced'));
     } catch (error) {
-      if (controller.signal.aborted || offline) {
+      if (controller.signal.aborted || flush?.controller.signal.aborted || offline) {
         if (showFeedback && offline && !destroyed) setMessage(t('library.msg.syncOffline'));
         return;
       }
@@ -1337,6 +1395,7 @@
     openProgressProbe?.abort();
     readerSyncController?.abort();
     syncController?.abort();
+    activeFlush?.controller.abort();
     refreshController?.abort();
     cancelCoverLoading();
     clearCovers();
@@ -1810,7 +1869,10 @@
           probe.signal.addEventListener('abort', () => resolve(null), { once: true });
         });
         const timer = window.setTimeout(() => probe.abort(), 1_500);
-        const upload = syncWork;
+        const upload =
+          syncWork || activeFlush
+            ? Promise.all([syncWork, activeFlush?.promise.catch(() => {})])
+            : null;
         try {
           remote = await Promise.race([
             abort,
@@ -2041,14 +2103,29 @@
         return null;
       }
       if (manual) {
+        const flush = runTrackedFlush();
+        const abort = new Promise<never>((_resolve, reject) => {
+          if (controller.signal.aborted) {
+            reject(new DOMException('Aborted', 'AbortError'));
+            return;
+          }
+          controller.signal.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true },
+          );
+        });
         try {
-          await flushProgress(client, server.id, controller.signal);
+          await Promise.race([flush.promise, abort]);
         } catch {
+          if (controller.signal.aborted || flush.controller.signal.aborted || offline) {
+            throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
+          }
           throw new Error(t('library.msg.progressWaitingToUpload'));
         } finally {
           void refreshSyncStatus();
         }
-        if (controller.signal.aborted || offline) {
+        if (controller.signal.aborted || flush.controller.signal.aborted || offline) {
           throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
         }
       }
@@ -2065,7 +2142,16 @@
       try {
         remote = await client.getProgress(book.chapterId, controller.signal);
       } catch (error) {
-        if (!manual && (controller.signal.aborted || offline)) return null;
+        if (
+          controller.signal.aborted ||
+          offline ||
+          (error instanceof KavitaError && error.message === OFFLINE_KAVITA_MESSAGE)
+        ) {
+          if (manual) {
+            throw new Error(t('library.msg.kavitaUnavailableSavedHere'), { cause: error });
+          }
+          return null;
+        }
         throw error;
       }
       if (controller.signal.aborted || offline) {
@@ -2080,7 +2166,7 @@
           acceptingRemoteProgress = true;
           try {
             // An upload cannot race with deletion of the exact revision it is sending.
-            await syncWork;
+            await waitForActiveUploads();
             const accepted = await saveRemoteProgress(book, remote, local);
             if (!accepted) throw new Error(t('library.msg.savedPositionChangedResync'));
             updateRemoteBookProgress(book, remote);
@@ -2398,7 +2484,7 @@
       // An upload started with the previous key may still be finishing.
       clearReconnectSyncRetryTimer();
       reconnectSyncRetryCount = 0;
-      while (syncWork) await syncWork;
+      await waitForActiveUploads();
       refreshController?.abort();
       activeApiKey = nextKey;
       onApiKeyChange(nextKey);
@@ -2440,6 +2526,7 @@
       openProgressProbe?.abort();
       readerSyncController?.abort();
       syncController?.abort();
+      activeFlush?.controller.abort();
       refreshController?.abort();
       cancelCoverLoading();
       await clearCoverCache().catch(() => {});

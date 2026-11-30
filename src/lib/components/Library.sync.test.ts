@@ -896,9 +896,189 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       listener({ connected: false, connectionType: 'none' });
     }
     expect(getProgressSignals[1]?.aborted).toBe(true);
+    await waitForCondition(() =>
+      Boolean(
+        target.textContent?.includes('Kavita is unavailable. Your reading position is saved here.'),
+      ),
+    );
     await new Promise((resolve) => setTimeout(resolve, 25));
 
     expect(getProgressSignals).toHaveLength(2);
     expect(offlineRequests).toEqual([]);
+  });
+
+  it('joins tracked generation-bound progress uploads from manual reader sync across disconnect, reconnect, and reader close', async () => {
+    const secondBook: BookRecord = {
+      ...seededBook,
+      id: 'server-1:1:11',
+      chapterId: 11,
+      title: 'The Dispossessed',
+    };
+    await reconcileBooks(server.id, [seededBook, secondBook]);
+
+    const nativePlatformSpy = vi
+      .spyOn(Capacitor, 'isNativePlatform')
+      .mockImplementation(() => !new Error().stack?.includes('database.ts'));
+    const heldProgressStarted = deferred<void>();
+    const releaseHeldProgress = deferred<void>();
+    const closeFlushStarted = deferred<void>();
+    const releaseCloseFlush = deferred<void>();
+    const offlineRequests: string[] = [];
+    let phase: 'mount' | 'disconnect-race' | 'close-reader' = 'mount';
+
+    const nativeRequestSpy = vi
+      .spyOn(CapacitorHttp, 'request')
+      .mockImplementation(async (options) => {
+        const pathname = new URL(options.url).pathname;
+        if (!networkConnected) {
+          offlineRequests.push(pathname);
+        }
+        if (pathname === '/api/Series/v2') {
+          return {
+            status: 200,
+            headers: {},
+            url: options.url,
+            data: [seriesListItem(0)],
+          };
+        }
+        if (pathname === '/api/Series/series-detail') {
+          const base = seriesDetailPayload(0);
+          return {
+            status: 200,
+            headers: {},
+            url: options.url,
+            data: {
+              volumes: [
+                {
+                  ...base.volumes[0]!,
+                  chapters: [
+                    ...base.volumes[0]!.chapters,
+                    {
+                      ...base.volumes[0]!.chapters[0]!,
+                      id: 11,
+                      title: secondBook.title,
+                      titleName: secondBook.title,
+                    },
+                  ],
+                },
+              ],
+            },
+          };
+        }
+        if (pathname === '/api/Reader/progress') {
+          if (phase === 'disconnect-race') {
+            phase = 'mount';
+            heldProgressStarted.resolve();
+            await releaseHeldProgress.promise;
+            throw new Error('Socket closed on disconnect');
+          }
+          if (phase === 'close-reader') {
+            phase = 'mount';
+            closeFlushStarted.resolve();
+            await releaseCloseFlush.promise;
+          }
+          return { status: 204, headers: {}, url: options.url, data: '' };
+        }
+        if (pathname === '/api/Reader/get-progress') {
+          return {
+            status: 200,
+            headers: {},
+            url: options.url,
+            data: {
+              libraryId: 1,
+              seriesId: 1,
+              volumeId: 1,
+              chapterId: 10,
+              pageNum: 50,
+              bookScrollId: '//body/p[10]',
+              lastModifiedUtc: '2026-09-08T00:00:00.000Z',
+            },
+          };
+        }
+        return { status: 200, headers: {}, url: options.url, data: {} };
+      });
+
+    try {
+      const { target } = await mountLibrary();
+      await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+      target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+      flushSync();
+      await waitForCondition(() => Boolean(target.querySelector('.reader-top-reveal')));
+
+      await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/10)', '//body/p[10]', 0.5, 2);
+      await saveLocalProgress(secondBook, 'epubcfi(/6/6!/4/4)', '//body/p[4]', 0.3, 1);
+
+      phase = 'disconnect-race';
+      target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+      flushSync();
+      await waitForCondition(() =>
+        Boolean(target.querySelector('[aria-label="Sync latest reading position"]')),
+      );
+      target
+        .querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!
+        .click();
+      flushSync();
+
+      await heldProgressStarted.promise;
+
+      // Disconnect while manual reader sync's first progress upload is in flight
+      networkConnected = false;
+      for (const listener of networkListeners) {
+        listener({ connected: false, connectionType: 'none' });
+      }
+      await waitForCondition(() =>
+        Boolean(
+          target.textContent?.includes(
+            'Kavita is unavailable. Your reading position is saved here.',
+          ),
+        ),
+      );
+
+      // Reconnect and immediately tap manual reader sync BEFORE the held pre-disconnect upload settles
+      networkConnected = true;
+      for (const listener of networkListeners) {
+        listener({ connected: true, connectionType: 'wifi' });
+      }
+      await waitForCondition(() =>
+        Boolean(target.querySelector('[aria-label="Sync latest reading position"]')),
+      );
+      target
+        .querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!
+        .click();
+      flushSync();
+
+      releaseHeldProgress.resolve();
+      await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+      expect(offlineRequests).toEqual([]);
+
+      // Closing Reader while online must NOT abort an in-flight server-wide flush started by manual sync
+      await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/12)', '//body/p[12]', 0.6, 2);
+      await saveLocalProgress(secondBook, 'epubcfi(/6/6!/4/6)', '//body/p[6]', 0.4, 1);
+      phase = 'close-reader';
+
+      if (!target.querySelector('[aria-label="Sync latest reading position"]')) {
+        target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+        flushSync();
+      }
+      await waitForCondition(() =>
+        Boolean(target.querySelector('[aria-label="Sync latest reading position"]')),
+      );
+      target
+        .querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!
+        .click();
+      flushSync();
+      await closeFlushStarted.promise;
+
+      target.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
+      flushSync();
+      releaseCloseFlush.resolve();
+
+      await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+      expect(offlineRequests).toEqual([]);
+    } finally {
+      nativeRequestSpy.mockRestore();
+      nativePlatformSpy.mockRestore();
+    }
   });
 });
