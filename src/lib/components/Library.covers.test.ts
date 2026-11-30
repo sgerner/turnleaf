@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import type * as NativeDownloadModule from '../downloads/native-download';
 import type * as ThemesModule from '../themes/themes';
 import {
   markDownloaded,
@@ -27,19 +28,26 @@ vi.mock('@capacitor/app', () => ({
   },
 }));
 
-vi.mock('../downloads/native-download', () => ({
-  EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
-  EpubTransferError: class EpubTransferError extends Error {},
-  cacheCover: vi.fn(async () => 'cover'),
-  clearCoverCache: vi.fn(async () => {}),
-  cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
-  deleteDownloadedEpub: vi.fn(async () => {}),
-  downloadEpub: vi.fn(async () => ({ relativePath: 'books/book-1.epub', size: 1024 })),
-  verifyDownloadedEpub: vi.fn(async (path: string) => ({
-    relativePath: path,
-    webViewUrl: `blob:${path}`,
-  })),
-}));
+vi.mock('../downloads/native-download', async (importOriginal) => {
+  const actual = await importOriginal<typeof NativeDownloadModule>();
+  return {
+    EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
+    EpubTransferError: class EpubTransferError extends Error {},
+    bookDownloadPath: actual.bookDownloadPath,
+    cacheCover: vi.fn(async () => 'cover'),
+    clearCoverCache: vi.fn(async () => {}),
+    clearDownloadedBooks: vi.fn(async () => {}),
+    cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
+    deleteDownloadedEpub: vi.fn(async () => {}),
+    downloadEpub: vi.fn(async () => ({ relativePath: 'books/book-1.epub', size: 1024 })),
+    listDownloadedEpubs: vi.fn(async () => null),
+    resolveCoverCacheKey: actual.resolveCoverCacheKey,
+    verifyDownloadedEpub: vi.fn(async (path: string) => ({
+      relativePath: path,
+      webViewUrl: `blob:${path}`,
+    })),
+  };
+});
 
 vi.mock('../native/credentials', () => ({
   saveApiKey: vi.fn(async () => {}),
