@@ -142,7 +142,10 @@ describe('connection helpers', () => {
     expect(rotation.staleCredentialRefs).toEqual([]);
     expect(rotation.cleanupWarning).toBeNull();
     expect(mocks.saveApiKey).toHaveBeenCalledWith(rotation.server.credentialRef, 'active-key');
-    expect(mocks.saveServer).toHaveBeenCalledWith(rotation.server);
+    expect(mocks.saveServer).toHaveBeenCalledWith(rotation.server, {
+      staleCredentialRefs: [existingServer.credentialRef],
+      replaceServerId: existingServer.id,
+    });
     expect(mocks.removeApiKey).toHaveBeenCalledWith(existingServer.credentialRef);
   });
 
@@ -217,7 +220,10 @@ describe('connection helpers', () => {
     );
 
     expect(rotation.cleanupPersisted).toBe(false);
-    expect(rotation.staleCredentialRefs).toEqual(['server_older_api_key']);
+    expect(rotation.staleCredentialRefs).toEqual([
+      'server_older_api_key',
+      existingServer.credentialRef,
+    ]);
     expect(rotation.cleanupWarning).toBe(STALE_CREDENTIAL_STATUS_PERSIST_FAILED_WARNING);
     expect(
       parseStaleCredentialRefs(
@@ -250,6 +256,49 @@ describe('connection helpers', () => {
     );
   });
 
+  it('commits pending old credentialRef cleanup atomically at saveServer before removeApiKey runs so process exit cannot orphan old credentials', async () => {
+    let releaseRemoveApiKey!: () => void;
+    const removeStarted = new Promise<void>((resolve) => {
+      mocks.removeApiKey.mockImplementationOnce(
+        () =>
+          new Promise<void>((done) => {
+            releaseRemoveApiKey = done;
+            resolve();
+          }),
+      );
+    });
+
+    const pendingRotation = rotateServerConnection(
+      existingServer,
+      'https://books.example.com/kavita',
+      'active-key',
+      '0.8.5',
+      undefined,
+      ['server_older_api_key'],
+    );
+
+    await removeStarted;
+
+    // Even if the app exits before removeApiKey settles, saveServer already committed
+    // both the rotated server_config and the durable staleCredentialRefs list atomically.
+    expect(mocks.saveServer).toHaveBeenCalledTimes(1);
+    const [committedServer, committedOptions] = mocks.saveServer.mock.calls[0] as [
+      ServerConfig,
+      { staleCredentialRefs: string[]; replaceServerId?: string },
+    ];
+    expect(committedServer.baseUrl).toBe('https://books.example.com/kavita');
+    expect(committedOptions).toEqual({
+      staleCredentialRefs: ['server_older_api_key', existingServer.credentialRef],
+      replaceServerId: existingServer.id,
+    });
+    expect(mocks.setPreference).not.toHaveBeenCalled();
+
+    releaseRemoveApiKey();
+    const completed = await pendingRotation;
+    expect(completed.staleCredentialRefs).toEqual([]);
+    expect(mocks.setPreference).toHaveBeenCalledWith(STALE_CREDENTIAL_REFS_PREFERENCE_KEY, '[]');
+  });
+
   it('rotates server id on cross-origin updates and preserves server id on same-origin subpath updates unless forced', async () => {
     const crossOrigin = await rotateServerConnection(
       existingServer,
@@ -258,9 +307,11 @@ describe('connection helpers', () => {
       '0.8.5',
     );
     expect(crossOrigin.server.id).not.toBe(existingServer.id);
-    expect(mocks.removeServer).toHaveBeenCalledWith(existingServer.id);
+    expect(mocks.saveServer).toHaveBeenLastCalledWith(crossOrigin.server, {
+      staleCredentialRefs: [existingServer.credentialRef],
+      replaceServerId: existingServer.id,
+    });
 
-    mocks.removeServer.mockClear();
     const sameOrigin = await rotateServerConnection(
       existingServer,
       'https://old.example.com/kavita',
@@ -268,7 +319,9 @@ describe('connection helpers', () => {
       '0.8.5',
     );
     expect(sameOrigin.server.id).toBe(existingServer.id);
-    expect(mocks.removeServer).not.toHaveBeenCalled();
+    expect(mocks.saveServer).toHaveBeenLastCalledWith(sameOrigin.server, {
+      staleCredentialRefs: [existingServer.credentialRef],
+    });
 
     const forcedRotation = await rotateServerConnection(
       existingServer,
@@ -280,6 +333,10 @@ describe('connection helpers', () => {
       { rotateIdentity: true },
     );
     expect(forcedRotation.server.id).not.toBe(existingServer.id);
+    expect(mocks.saveServer).toHaveBeenLastCalledWith(forcedRotation.server, {
+      staleCredentialRefs: [existingServer.credentialRef],
+      replaceServerId: existingServer.id,
+    });
   });
 
   it('detects incompatible library and catalog identities across Kavita instances', () => {

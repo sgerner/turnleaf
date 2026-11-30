@@ -1678,15 +1678,20 @@ it('purges replaced-server books, reading state, queued progress, and reader pre
   expect((await getPendingSync('primary')).length).toBe(1);
   expect(await getReadingState('primary:1:10')).not.toBeNull();
 
+  const setItemSpy = vi.spyOn(storage, 'setItem');
   const rotatedServer = {
     ...initialServer,
     id: 'server_rotated',
     baseUrl: 'https://new.example.com',
     credentialRef: 'server_rotated_api_key',
   };
-  await saveServer(rotatedServer);
-  await removeServer('primary');
+  await saveServer(rotatedServer, {
+    staleCredentialRefs: ['server_primary_api_key', 'server_rotated_api_key'],
+    replaceServerId: 'primary',
+  });
 
+  // Browser rotation commits serverConfig, durable staleCredentialRefs, and old-server purge in a single storage write
+  expect(setItemSpy).toHaveBeenCalledTimes(1);
   await expect(getServer()).resolves.toEqual(rotatedServer);
   await expect(getBooks('primary')).resolves.toEqual([]);
   await expect(getBooks('server_rotated')).resolves.toEqual([]);
@@ -1695,11 +1700,13 @@ it('purges replaced-server books, reading state, queued progress, and reader pre
   await expect(getReadingState('primary:1:10')).resolves.toBeNull();
   const prefs = await getPreferences([
     'uiTheme',
+    'staleCredentialRefs',
     'readerBookmarks:primary:1:10',
     'readerAnnotations:primary:1:10',
     'readerHistory:primary:1:10',
   ]);
   expect(prefs.get('uiTheme')).toBe('eink');
+  expect(prefs.get('staleCredentialRefs')).toBe(JSON.stringify(['server_primary_api_key']));
   expect(prefs.has('readerBookmarks:primary:1:10')).toBe(false);
   expect(prefs.has('readerAnnotations:primary:1:10')).toBe(false);
   expect(prefs.has('readerHistory:primary:1:10')).toBe(false);

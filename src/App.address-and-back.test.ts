@@ -455,6 +455,7 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
         id: 'primary',
         baseUrl: 'https://192.168.1.8:5000/kavita',
       }),
+      { staleCredentialRefs: ['server_primary_api_key'] },
     );
     expect(target.textContent).toContain('https://192.168.1.8:5000/kavita');
     expect(document.activeElement).not.toBe(document.body);
@@ -647,6 +648,10 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
       expect.objectContaining({
         baseUrl: 'https://books.example.com/kavita',
       }),
+      {
+        replaceServerId: 'primary',
+        staleCredentialRefs: ['server_primary_api_key'],
+      },
     );
     expect(mocks.saveServer.mock.calls.at(-1)?.[0]?.baseUrl).not.toContain('pasted-settings-key');
   });

@@ -1181,6 +1181,13 @@
     return !connected || isNativeWebViewOffline();
   }
 
+  function clearProgressSyncTimer(): void {
+    if (syncTimer !== null) {
+      window.clearTimeout(syncTimer);
+      syncTimer = null;
+    }
+  }
+
   function clearNativeConnectivityRecheckTimer(): void {
     if (nativeConnectivityRecheckTimer !== null) {
       window.clearTimeout(nativeConnectivityRecheckTimer);
@@ -1218,7 +1225,14 @@
       reconnectSettleChecks += 1;
       if (destroyed || !pluginConnected) return;
       if (!isNativeWebViewOffline()) {
-        applyConnectivityState(pluginConnected);
+        const seq = ++connectivityEventSeq;
+        clearNativeConnectivityRecheckTimer();
+        void Network.getStatus()
+          .catch(() => null)
+          .then((status) => {
+            if (destroyed || seq !== connectivityEventSeq) return;
+            applyConnectivityState(Boolean(status?.connected));
+          });
       } else {
         scheduleWebViewOnlineCheck();
       }
@@ -1262,7 +1276,7 @@
 
   function handleWindowConnectivityEvent(): void {
     if (!Capacitor.isNativePlatform() || destroyed) return;
-    if (!isNativeWebViewOffline() && !pluginConnected) {
+    if (!isNativeWebViewOffline()) {
       const seq = ++connectivityEventSeq;
       clearNativeConnectivityRecheckTimer();
       void Network.getStatus()
@@ -1289,6 +1303,7 @@
     const wasOffline = offline;
     offline = nextOffline;
     if (nextOffline) {
+      clearProgressSyncTimer();
       clearReconnectSyncRetryTimer();
       reconnectSyncRetryCount = 0;
       refreshController?.abort();
@@ -1333,6 +1348,7 @@
     downloadFailureBook = null;
     failedDownloadCleanupPath = null;
     downloadNeedsRefresh = false;
+    if (localEpubFiles !== null) localEpubFiles = [];
     syncStatus = {
       pendingCount: 0,
       failedCount: 0,
@@ -1389,16 +1405,20 @@
     syncing = true;
     activeSyncStartRevision = messageRevision;
     try {
-      const available = Capacitor.isNativePlatform()
-        ? await networkAvailable()
-        : !offline && !destroyed;
-      if (!available) {
+      if (offline || destroyed) {
         if (showFeedback) setMessage(t('library.msg.syncOffline'));
-        if (Capacitor.isNativePlatform() && !offline && !destroyed) {
-          scheduleNativeConnectivityRecheck(++connectivityEventSeq);
-          scheduleReconnectSyncRetry(true);
-        }
         return;
+      }
+      if (Capacitor.isNativePlatform()) {
+        const status = await Network.getStatus().catch(() => null);
+        const connected = status?.connected === true;
+        if (offline || destroyed || !connected || isNativeWebViewOffline()) {
+          if (showFeedback) setMessage(t('library.msg.syncOffline'));
+          if (!offline && !destroyed) {
+            applyConnectivityState(connected);
+          }
+          return;
+        }
       }
       if (pendingServerIdentityVerification) return;
       await flushProgress(client, activeServer.id);
@@ -1435,7 +1455,7 @@
     removeBackHandler?.();
     removeBackHandler = null;
     onReaderOpenChange?.(false);
-    if (syncTimer !== null) window.clearTimeout(syncTimer);
+    clearProgressSyncTimer();
     clearNativeConnectivityRecheckTimer();
     clearReconnectSettleTimer();
     clearReconnectSyncRetryTimer();
@@ -1545,8 +1565,7 @@
             ...activeServer,
             id: nextServerId,
           };
-          await saveServer(rotatedServer);
-          await Promise.resolve(removeServer(previousServerId)).catch(() => {});
+          await saveServer(rotatedServer, { replaceServerId: previousServerId });
           targetServerId = nextServerId;
           for (const index of mapped.keys()) {
             const item = mapped[index]!;
@@ -1944,7 +1963,12 @@
   async function checkOpenProgress(book: BookRecord, force?: boolean) {
     try {
       let remote: KavitaProgress | null = null;
-      if (!offline && (!kavitaUnreachable || force) && book.remoteAvailable !== false) {
+      if (
+        !offline &&
+        !pendingServerIdentityVerification &&
+        (!kavitaUnreachable || force) &&
+        book.remoteAvailable !== false
+      ) {
         const probe = new AbortController();
         openProgressProbe = probe;
         const abort = new Promise<null>((resolve) => {
@@ -2147,8 +2171,13 @@
         book: { ...reading.book, pagesRead, lastReadAt, hasLocalData: true },
       };
     }
-    if (syncTimer !== null) window.clearTimeout(syncTimer);
-    syncTimer = window.setTimeout(() => void syncProgress(false), 2_500);
+    clearProgressSyncTimer();
+    if (!offline) {
+      syncTimer = window.setTimeout(() => {
+        syncTimer = null;
+        void syncProgress(false);
+      }, 2_500);
+    }
   }
 
   async function syncLatestForReader(
@@ -2164,10 +2193,11 @@
       if (manual) throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
       return null;
     }
+    if (pendingServerIdentityVerification) {
+      if (manual) throw new Error(t('library.msg.progressWaitingToUpload'));
+      return null;
+    }
     if (manual) {
-      if (pendingServerIdentityVerification) {
-        throw new Error(t('library.msg.progressWaitingToUpload'));
-      }
       try {
         await flushProgress(client, activeServer.id);
       } catch {
@@ -2458,7 +2488,7 @@
       const identityRotated = updatedServer.id !== previousServerId;
       pendingServerIdentityVerification =
         !identityRotated &&
-        normalized.baseUrl !== previousBaseUrl &&
+        (normalized.baseUrl !== previousBaseUrl || keyChanged) &&
         (existingBooks.length > 0 || syncStatus.pendingCount > 0);
       if (!pendingServerIdentityVerification) {
         onServerIdentityVerified?.();
@@ -2730,13 +2760,14 @@
       };
       await saveApiKey(activeServer.credentialRef, nextKey);
       try {
-        await saveServer(updatedServer);
+        if (rotateIdentity) {
+          await saveServer(updatedServer, { replaceServerId: previousServerId });
+        } else {
+          await saveServer(updatedServer);
+        }
       } catch (storageError) {
         await saveApiKey(activeServer.credentialRef, previousKey).catch(() => {});
         throw storageError;
-      }
-      if (rotateIdentity) {
-        await Promise.resolve(removeServer(previousServerId)).catch(() => {});
       }
       // An upload started with the previous key may still be finishing.
       clearReconnectSyncRetryTimer();

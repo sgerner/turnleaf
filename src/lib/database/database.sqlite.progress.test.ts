@@ -1357,4 +1357,65 @@ describe('native progress transactions against SQLite', () => {
     expect(versionRow.user_version).toBe(8);
     expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
+
+  it('commits rotated server_config, durable staleCredentialRefs, and replaced-server cleanup atomically in SQLite and rolls back on failure', async () => {
+    const database = await importDatabase();
+    await seedDatabase(database);
+    await database.setPreferences(
+      new Map([
+        ['uiTheme', 'eink'],
+        [`readerBookmarks:${book.id}`, '[{"cfi":"epubcfi(/6/2)"}]'],
+      ]),
+    );
+
+    const rotatedServer = {
+      ...server,
+      id: 'server_rotated',
+      baseUrl: 'https://replacement.example',
+      credentialRef: 'cred-rotated',
+      lastConnectedAt: '2026-09-02T00:00:00.000Z',
+    };
+
+    // Inject mid-transaction failure while persisting staleCredentialRefs / deleting replaced server
+    native.failTransactionAt = 2;
+    await expect(
+      database.saveServer(rotatedServer, {
+        staleCredentialRefs: [server.credentialRef],
+        replaceServerId: server.id,
+      }),
+    ).rejects.toThrow('injected transaction failure at 2');
+
+    // Entire rotation rolled back: original server, queued progress, books, and preferences remain intact
+    expect(await database.getServer()).toEqual(server);
+    expect((await database.getBooks(server.id)).length).toBe(1);
+    expect((await database.getPendingSync(server.id)).length).toBe(1);
+    const rolledBackPrefs = await database.getPreferences([
+      'staleCredentialRefs',
+      `readerBookmarks:${book.id}`,
+    ]);
+    expect(rolledBackPrefs.has('staleCredentialRefs')).toBe(false);
+    expect(rolledBackPrefs.get(`readerBookmarks:${book.id}`)).toBe('[{"cfi":"epubcfi(/6/2)"}]');
+
+    // Commit succeeds atomically: old credentialRef is durably persisted at the exact saveServer commit
+    await database.saveServer(rotatedServer, {
+      staleCredentialRefs: [server.credentialRef, rotatedServer.credentialRef],
+      replaceServerId: server.id,
+    });
+
+    const reopened = await reopenDatabase(database);
+    expect(await reopened.getServer()).toEqual(rotatedServer);
+    expect(await reopened.getBooks(server.id)).toEqual([]);
+    expect(await reopened.getBooks(rotatedServer.id)).toEqual([]);
+    expect(await reopened.getPendingSync(server.id)).toEqual([]);
+    expect(await reopened.getReadingState(book.id)).toBeNull();
+    const committedPrefs = await reopened.getPreferences([
+      'uiTheme',
+      'staleCredentialRefs',
+      `readerBookmarks:${book.id}`,
+    ]);
+    expect(committedPrefs.get('uiTheme')).toBe('eink');
+    expect(committedPrefs.get('staleCredentialRefs')).toBe(JSON.stringify([server.credentialRef]));
+    expect(committedPrefs.has(`readerBookmarks:${book.id}`)).toBe(false);
+    expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
+  });
 });

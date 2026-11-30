@@ -21,6 +21,7 @@ const harness = vi.hoisted(() => {
   const networkListeners = new Set<
     (status: { connected: boolean; connectionType: string }) => void
   >();
+  const appStateListeners = new Set<(state: { isActive: boolean }) => void>();
   let networkConnected = true;
   let readdirError: unknown = null;
   let rmdirError: unknown = null;
@@ -176,7 +177,11 @@ const harness = vi.hoisted(() => {
         listener({ connected: value, connectionType: value ? 'wifi' : 'none' });
       }
     },
+    setNetworkStatusSilent(value: boolean) {
+      networkConnected = value;
+    },
     networkListeners,
+    appStateListeners,
     get readdirError() {
       return readdirError;
     },
@@ -223,6 +228,7 @@ const harness = vi.hoisted(() => {
       closeSqlite();
       files.clear();
       networkListeners.clear();
+      appStateListeners.clear();
       networkConnected = true;
       readdirError = null;
       rmdirError = null;
@@ -282,7 +288,14 @@ vi.mock('@capacitor/network', () => ({
 
 vi.mock('@capacitor/app', () => ({
   App: {
-    addListener: vi.fn(async () => ({ remove: async () => {} })),
+    addListener: vi.fn(async (event: string, listener: (state: { isActive: boolean }) => void) => {
+      if (event === 'appStateChange') harness.appStateListeners.add(listener);
+      return {
+        remove: async () => {
+          harness.appStateListeners.delete(listener);
+        },
+      };
+    }),
     exitApp: vi.fn(async () => {}),
   },
 }));
@@ -1224,5 +1237,104 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     expect(await getServer()).toBeNull();
     expect(await getBooks(server.id)).toEqual([]);
     expect(harness.files.size).toBe(0);
+  });
+
+  it('prevents authenticated native requests across offline transition, pending progress syncs, and transient WebView online events', async () => {
+    const book = createCatalogBook(1, 'The Dispossessed');
+    const localPath = `books/${book.id.replaceAll(':', '-')}.epub`;
+    harness.files.set(localPath, validEpubBytes);
+
+    await saveServer(server);
+    await reconcileBooks(server.id, [book]);
+    await markDownloaded(book.id, localPath, validEpubBytes.byteLength);
+
+    const recordedOfflineUrls: string[] = [];
+    let recordingOfflineRequests = false;
+    harness.httpHandler = async ({ url }) => {
+      if (recordingOfflineRequests) {
+        recordedOfflineUrls.push(url);
+      }
+      const parsed = new URL(url);
+      if (parsed.pathname === '/api/Series/v2') {
+        return {
+          status: 200,
+          headers: {},
+          data: [
+            {
+              id: book.seriesId,
+              libraryId: book.libraryId,
+              name: book.title,
+              format: 3,
+              pages: book.pages,
+              pagesRead: book.pagesRead,
+            },
+          ],
+        };
+      }
+      if (parsed.pathname === '/api/Series/series-detail') {
+        return {
+          status: 200,
+          headers: {},
+          data: {
+            volumes: [
+              {
+                id: book.volumeId,
+                chapters: [
+                  {
+                    id: book.chapterId,
+                    volumeId: book.volumeId,
+                    title: book.title,
+                    titleName: book.title,
+                    pages: book.pages,
+                    pagesRead: book.pagesRead,
+                    format: 3,
+                    files: [{ id: 1, format: 3, extension: '.epub', bytes: 4096 }],
+                  },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      return { status: 204, headers: {}, data: '' };
+    };
+
+    const { target } = await mountLibrary();
+    await vi.waitFor(() => {
+      expect(target.textContent).toContain('The Dispossessed');
+    });
+
+    // Queue local reading progress right before native radios disable
+    const { saveLocalProgress } = await import('../database/database');
+    await saveLocalProgress(book, 'epubcfi(/6/4!/4/2)', '//body/p[2]', 0.35, 1);
+
+    // Transition native transport status to disconnected BEFORE networkStatusChange / WebView offline events arrive
+    harness.setNetworkStatusSilent(false);
+    recordingOfflineRequests = true;
+
+    // 1. Trigger progress sync (e.g. backgrounding / timer) BEFORE networkStatusChange fires:
+    // runProgressSync must flip offline = true immediately instead of arming a reconnect /api/Series/v2 retry
+    for (const listener of harness.appStateListeners) {
+      listener({ isActive: false });
+    }
+    for (const listener of harness.networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+
+    // 2. Simulate WebView offline + transient WebView 'online' event while native transport remains disconnected
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false });
+    window.dispatchEvent(new Event('offline'));
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true });
+    window.dispatchEvent(new Event('online'));
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false });
+    window.dispatchEvent(new Event('offline'));
+
+    await vi.waitFor(() => {
+      expect(target.textContent).toContain('No network connection. Showing your saved library.');
+    });
+    // Wait past native recheck (300ms) and reconnect retry (500ms) windows
+    await new Promise((resolve) => setTimeout(resolve, 600));
+
+    expect(recordedOfflineUrls).toEqual([]);
   });
 });

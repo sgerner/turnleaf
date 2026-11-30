@@ -628,75 +628,51 @@ export async function migrateDatabase(
   }
 }
 
-export async function saveServer(config: ServerConfig): Promise<void> {
-  if (!Capacitor.isNativePlatform()) {
-    updateBrowserState((state) => {
-      state.serverConfig = config;
-    });
-    return;
-  }
-  const db = await openDatabase();
-  await executeNativeRun(
-    db,
-    `INSERT INTO server_config
-      (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        display_name=excluded.display_name,
-        base_url=excluded.base_url,
-        credential_ref=excluded.credential_ref,
-        kavita_version=excluded.kavita_version,
-        last_connected_at=excluded.last_connected_at`,
-    [
-      config.id,
-      config.displayName,
-      config.baseUrl,
-      config.credentialRef,
-      config.kavitaVersion,
-      config.lastConnectedAt,
-    ],
-  );
+export interface SaveServerOptions {
+  staleCredentialRefs?: readonly string[];
+  replaceServerId?: string;
 }
 
-export async function removeServer(serverId: string): Promise<void> {
-  if (!Capacitor.isNativePlatform()) {
-    updateBrowserState((state) => {
-      const matchesActiveServer = state.serverConfig?.id === serverId;
-      const matchingBookIds = new Set(
-        state.books.filter((book) => book.serverId === serverId).map((book) => book.id),
-      );
-      const hasMatchingQueue = Object.values(state.syncQueue).some(
-        (row) => row.serverId === serverId || matchingBookIds.has(row.bookId),
-      );
-      if (!matchesActiveServer && matchingBookIds.size === 0 && !hasMatchingQueue) {
-        return false;
-      }
-      for (const bookId of matchingBookIds) {
-        for (const prefix of READER_PREFERENCE_PREFIXES) {
-          delete state.preferences[`${prefix}${bookId}`];
-        }
-        delete state.readingState[bookId];
-        delete state.syncQueue[bookId];
-      }
-      for (const [bookId, row] of Object.entries(state.syncQueue)) {
-        if (row.serverId === serverId) {
-          delete state.syncQueue[bookId];
-        }
-      }
-      if (matchesActiveServer) {
-        state.serverConfig = null;
-        state.books = [];
-        state.readingState = {};
-        state.syncQueue = {};
-      } else {
-        state.books = state.books.filter((book) => book.serverId !== serverId);
-      }
-    });
-    clearServerLineageRemaps(serverId);
-    return;
+function purgeBrowserServerData(
+  state: BrowserDatabaseState,
+  serverId: string,
+  clearActiveServer: boolean,
+): boolean {
+  const matchesActiveServer = clearActiveServer && state.serverConfig?.id === serverId;
+  const matchingBookIds = new Set(
+    state.books.filter((book) => book.serverId === serverId).map((book) => book.id),
+  );
+  const hasMatchingQueue = Object.values(state.syncQueue).some(
+    (row) => row.serverId === serverId || matchingBookIds.has(row.bookId),
+  );
+  if (!matchesActiveServer && matchingBookIds.size === 0 && !hasMatchingQueue) {
+    return false;
   }
-  const db = await openDatabase();
-  await executeNativeTransaction(db, [
+  for (const bookId of matchingBookIds) {
+    for (const prefix of READER_PREFERENCE_PREFIXES) {
+      delete state.preferences[`${prefix}${bookId}`];
+    }
+    delete state.readingState[bookId];
+    delete state.syncQueue[bookId];
+  }
+  for (const [bookId, row] of Object.entries(state.syncQueue)) {
+    if (row.serverId === serverId) {
+      delete state.syncQueue[bookId];
+    }
+  }
+  if (matchesActiveServer) {
+    state.serverConfig = null;
+    state.books = [];
+    state.readingState = {};
+    state.syncQueue = {};
+  } else {
+    state.books = state.books.filter((book) => book.serverId !== serverId);
+  }
+  return true;
+}
+
+function removeServerTasks(serverId: string): capTask[] {
+  return [
     {
       statement: `DELETE FROM preferences WHERE key IN (
         SELECT 'readerBookmarks:' || id FROM books WHERE server_id=?
@@ -711,7 +687,87 @@ export async function removeServer(serverId: string): Promise<void> {
       statement: 'DELETE FROM server_config WHERE id=?',
       values: [serverId],
     },
-  ]);
+  ];
+}
+
+export async function saveServer(config: ServerConfig, options?: SaveServerOptions): Promise<void> {
+  const normalizedStaleRefs =
+    options?.staleCredentialRefs !== undefined
+      ? [...new Set(options.staleCredentialRefs)].filter(
+          (ref) => Boolean(ref) && ref !== config.credentialRef,
+        )
+      : undefined;
+  const replacedServerId =
+    options?.replaceServerId && options.replaceServerId !== config.id
+      ? options.replaceServerId
+      : undefined;
+
+  if (!Capacitor.isNativePlatform()) {
+    updateBrowserState((state) => {
+      if (replacedServerId) {
+        purgeBrowserServerData(state, replacedServerId, false);
+      }
+      state.serverConfig = config;
+      if (normalizedStaleRefs !== undefined) {
+        state.preferences.staleCredentialRefs = JSON.stringify(normalizedStaleRefs);
+      }
+    });
+    if (replacedServerId) {
+      clearServerLineageRemaps(replacedServerId);
+    }
+    return;
+  }
+  const db = await openDatabase();
+  const serverStatement = `INSERT INTO server_config
+      (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        display_name=excluded.display_name,
+        base_url=excluded.base_url,
+        credential_ref=excluded.credential_ref,
+        kavita_version=excluded.kavita_version,
+        last_connected_at=excluded.last_connected_at`;
+  const serverValues = [
+    config.id,
+    config.displayName,
+    config.baseUrl,
+    config.credentialRef,
+    config.kavitaVersion,
+    config.lastConnectedAt,
+  ];
+  if (normalizedStaleRefs === undefined && !replacedServerId) {
+    await executeNativeRun(db, serverStatement, serverValues);
+    return;
+  }
+  const tasks: capTask[] = [{ statement: serverStatement, values: serverValues }];
+  if (normalizedStaleRefs !== undefined) {
+    tasks.push({
+      statement: `INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
+      values: [
+        'staleCredentialRefs',
+        JSON.stringify(normalizedStaleRefs),
+        new Date().toISOString(),
+      ],
+    });
+  }
+  if (replacedServerId) {
+    tasks.push(...removeServerTasks(replacedServerId));
+  }
+  await executeNativeTransaction(db, tasks);
+  if (replacedServerId) {
+    clearServerLineageRemaps(replacedServerId);
+  }
+}
+
+export async function removeServer(serverId: string): Promise<void> {
+  if (!Capacitor.isNativePlatform()) {
+    updateBrowserState((state) => purgeBrowserServerData(state, serverId, true));
+    clearServerLineageRemaps(serverId);
+    return;
+  }
+  const db = await openDatabase();
+  await executeNativeTransaction(db, removeServerTasks(serverId));
   clearServerLineageRemaps(serverId);
 }
 

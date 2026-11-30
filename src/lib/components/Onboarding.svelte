@@ -175,7 +175,7 @@
           cleanupWarning = rotation.cleanupWarning;
           verifyServerIdentity =
             !rotateIdentity &&
-            normalized.baseUrl !== savedServer.baseUrl &&
+            (changingServerAddress || normalized.baseUrl !== savedServer.baseUrl) &&
             existingBooks.length > 0;
           if (changingServerAddress) {
             serverUrl = normalized.baseUrl;

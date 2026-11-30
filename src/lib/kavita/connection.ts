@@ -1,8 +1,8 @@
 import {
-  removeServer,
   saveServer,
   setPreference,
   type BookRecord,
+  type SaveServerOptions,
   type ServerConfig,
 } from '../database/database';
 import { recordDiagnostic } from '../diagnostics/log';
@@ -163,6 +163,7 @@ export async function saveConnection(
   server: ServerConfig,
   key: string,
   messages: SaveConnectionMessages,
+  saveOptions?: SaveServerOptions,
 ): Promise<void> {
   try {
     await saveApiKey(server.credentialRef, key);
@@ -175,7 +176,11 @@ export async function saveConnection(
     throw credentialError;
   }
   try {
-    await saveServer(server);
+    if (saveOptions) {
+      await saveServer(server, saveOptions);
+    } else {
+      await saveServer(server);
+    }
   } catch (storageError) {
     try {
       await removeApiKey(server.credentialRef);
@@ -333,17 +338,19 @@ export async function rotateServerConnection(
     kavitaVersion: version,
     lastConnectedAt: new Date().toISOString(),
   };
-  await saveConnection(connectedServer, key, messages);
-  if (connectedServer.id !== savedServer.id) {
-    await Promise.resolve(removeServer(savedServer.id)).catch(() => {});
-  }
-  const candidates =
-    savedServer.credentialRef !== credentialRef
-      ? [...previousStaleCredentialRefs, savedServer.credentialRef]
-      : [...previousStaleCredentialRefs];
+  const candidates = [
+    ...new Set([
+      ...previousStaleCredentialRefs,
+      ...(savedServer.credentialRef !== credentialRef ? [savedServer.credentialRef] : []),
+    ]),
+  ].filter((ref) => Boolean(ref) && ref !== credentialRef);
+  await saveConnection(connectedServer, key, messages, {
+    staleCredentialRefs: candidates,
+    ...(connectedServer.id !== savedServer.id ? { replaceServerId: savedServer.id } : {}),
+  });
   const remaining = await cleanupStaleCredentials(candidates, credentialRef);
   const persistedState = await saveStaleCredentialRefs(remaining, {
-    previousRefs: previousStaleCredentialRefs,
+    previousRefs: candidates,
     activeCredentialRef: credentialRef,
   });
   let cleanupWarning: string | null = null;
