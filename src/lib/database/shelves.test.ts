@@ -203,6 +203,22 @@ describe('offline shelf and co-author persistence', () => {
     });
   });
 
+  it('removes secondary server shelf entries in browser storage without clearing the active server', async () => {
+    const secondary: ServerConfig = {
+      ...server,
+      id: 'secondary',
+      displayName: 'Secondary',
+    };
+    await saveServer(secondary);
+    await saveWantToReadShelf(secondary.id, [99]);
+    await saveServer(server);
+    await saveWantToReadShelf(server.id, [42]);
+
+    await removeServer(secondary.id);
+    expect((await getServerShelves(secondary.id)).wantToReadSynced).toBe(false);
+    expect((await getServerShelves(server.id)).wantToReadSeriesIds).toEqual([42]);
+  });
+
   it('computes curated reading list book order using exact chapter matches with series fallback', () => {
     const books = [
       makeBook({ id: 'b1', seriesId: 10, chapterId: 101, title: 'Book 1' }),

@@ -16,7 +16,15 @@ import {
   type ReaderPreferencePrefix,
 } from '../reader/bookmarks';
 import { clearBootThemeCache, mirrorBootThemePreferences } from '../themes/themes';
-import { migrations } from './schema';
+import {
+  BOOKS_SERVER_FILE_INDEX_SQL,
+  migrations,
+  V8_BOOK_COLUMNS,
+  V9_BOOK_COLUMNS,
+  V9_MIGRATION_VERSION,
+  V10_BOOK_COLUMNS,
+  V12_MIGRATION_VERSION,
+} from './schema';
 
 export { mergeReaderPreferenceValue, READER_PREFERENCE_PREFIXES, type ReaderPreferencePrefix };
 
@@ -620,12 +628,20 @@ async function queryExistingTableColumns(
   return columns;
 }
 
+const COORDINATED_PREDECESSOR_BOOK_COLUMNS = [
+  ...V8_BOOK_COLUMNS,
+  ...V9_BOOK_COLUMNS,
+  ...V10_BOOK_COLUMNS,
+] as const;
+
 async function buildIdempotentMigrationSql(
   db: Partial<Pick<SQLiteDBConnection, 'query'>>,
   statements: string,
   columnsByTable: Map<string, Set<string>>,
-): Promise<string> {
-  if (typeof db.query !== 'function') return statements.trim();
+): Promise<{ sql: string; addedColumns: Array<{ table: string; column: string }> }> {
+  if (typeof db.query !== 'function') {
+    return { sql: statements.trim(), addedColumns: [] };
+  }
   const parsed = splitSqlStatements(statements).map((statement) => {
     const match = ALTER_TABLE_ADD_COLUMN_PATTERN.exec(statement);
     return match
@@ -644,19 +660,27 @@ async function buildIdempotentMigrationSql(
 
   let skippedColumn = false;
   const kept: string[] = [];
+  const addedColumns: Array<{ table: string; column: string }> = [];
+  const pendingByTable = new Map<string, Set<string>>();
   for (const item of parsed) {
     if (item.table && item.column) {
       const existing = columnsByTable.get(item.table);
-      if (existing?.has(item.column)) {
+      const pending = pendingByTable.get(item.table);
+      if (existing?.has(item.column) || pending?.has(item.column)) {
         skippedColumn = true;
         continue;
       }
-      existing?.add(item.column);
+      const nextPending = pending ?? new Set<string>();
+      nextPending.add(item.column);
+      pendingByTable.set(item.table, nextPending);
+      addedColumns.push({ table: item.table, column: item.column });
     }
     kept.push(`${item.statement};`);
   }
-  if (!skippedColumn) return statements.trim();
-  return kept.join('\n');
+  return {
+    sql: skippedColumn ? kept.join('\n') : statements.trim(),
+    addedColumns,
+  };
 }
 
 export async function migrateDatabase(
@@ -668,15 +692,49 @@ export async function migrateDatabase(
   const columnsByTable = new Map<string, Set<string>>();
   for (const migration of migrations) {
     if (migration.version <= currentVersion) continue;
-    const migrationSql = await buildIdempotentMigrationSql(
+    let candidateStatements: string = migration.statements;
+    if (
+      migration.version === V12_MIGRATION_VERSION &&
+      currentVersion >= V9_MIGRATION_VERSION &&
+      typeof db.query === 'function'
+    ) {
+      if (!columnsByTable.has('books')) {
+        columnsByTable.set(
+          'books',
+          await queryExistingTableColumns({ query: db.query.bind(db) }, 'books'),
+        );
+      }
+      const existingBooksColumns = columnsByTable.get('books');
+      if (existingBooksColumns?.has('server_id')) {
+        const missingPredecessorColumns = COORDINATED_PREDECESSOR_BOOK_COLUMNS.filter(
+          (column) => !existingBooksColumns.has(column.name.toLowerCase()),
+        );
+        if (missingPredecessorColumns.length > 0) {
+          const missingFileColumn = V9_BOOK_COLUMNS.some(
+            (column) => !existingBooksColumns.has(column.name.toLowerCase()),
+          );
+          const reconcilePrefix = [
+            ...missingPredecessorColumns.map(
+              (column) => `ALTER TABLE books ADD COLUMN ${column.name} ${column.definition};`,
+            ),
+            ...(missingFileColumn ? [BOOKS_SERVER_FILE_INDEX_SQL] : []),
+          ].join('\n');
+          candidateStatements = `${reconcilePrefix}\n${migration.statements}`;
+        }
+      }
+    }
+    const { sql: migrationSql, addedColumns } = await buildIdempotentMigrationSql(
       db,
-      migration.statements,
+      candidateStatements,
       columnsByTable,
     );
     const fullSql = migrationSql
       ? `${migrationSql}\nPRAGMA user_version = ${migration.version};`
       : `PRAGMA user_version = ${migration.version};`;
     await executeNativeStatement(db, fullSql, true);
+    for (const { table, column } of addedColumns) {
+      columnsByTable.get(table)?.add(column);
+    }
   }
 }
 
@@ -713,16 +771,19 @@ export async function saveServer(config: ServerConfig): Promise<void> {
 export async function removeServer(serverId: string): Promise<void> {
   if (!Capacitor.isNativePlatform()) {
     updateBrowserState((state) => {
-      if (state.serverConfig?.id !== serverId) return false;
-      for (const book of state.books) {
-        for (const prefix of READER_PREFERENCE_PREFIXES) {
-          delete state.preferences[`${prefix}${book.id}`];
+      const hadShelfData = serverId in state.serverLibraries || serverId in state.shelves;
+      if (state.serverConfig?.id !== serverId && !hadShelfData) return false;
+      if (state.serverConfig?.id === serverId) {
+        for (const book of state.books) {
+          for (const prefix of READER_PREFERENCE_PREFIXES) {
+            delete state.preferences[`${prefix}${book.id}`];
+          }
         }
+        state.serverConfig = null;
+        state.books = [];
+        state.readingState = {};
+        state.syncQueue = {};
       }
-      state.serverConfig = null;
-      state.books = [];
-      state.readingState = {};
-      state.syncQueue = {};
       delete state.serverLibraries[serverId];
       delete state.shelves[serverId];
     });
