@@ -22,6 +22,7 @@ const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
     { href: 'first.xhtml', index: 0 },
     { href: 'second.xhtml', index: 1 },
   ];
+  let loadedContents: unknown[] = [];
   const rendition = {
     hooks: { content: { register: vi.fn() }, unloaded: { register: vi.fn() } },
     on: vi.fn(),
@@ -30,8 +31,12 @@ const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
     location: undefined as { start: { cfi: string } } | undefined,
     themes: { register: vi.fn(), select: vi.fn() },
     annotations: { highlight: vi.fn(), remove: vi.fn() },
+    getContents: vi.fn((): unknown[] => loadedContents),
+    setContents(next: unknown[]) {
+      loadedContents = next;
+      rendition.getContents.mockImplementation(() => loadedContents);
+    },
     display: vi.fn(async () => {}),
-    getContents: vi.fn((): unknown[] => []),
     resize: vi.fn(),
     destroy: vi.fn(),
   };
@@ -82,16 +87,17 @@ function location(cfi: string): Location {
 describe('ReaderSession', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockRendition.getContents.mockReturnValue([]);
     mockBook.packaging = { navPath: '', ncxPath: '' };
     mockBook.navigation.toc = [];
     mockBook.spine.sections = [...defaultSpineSections];
     mockRendition.location = undefined;
+    mockRendition.setContents([]);
   });
 
   afterEach(() => {
     document.documentElement.removeAttribute('style');
     document.documentElement.removeAttribute('data-theme');
+    document.documentElement.removeAttribute('data-mode');
     vi.unstubAllGlobals();
   });
 
@@ -1323,15 +1329,18 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
-  it('registers themes on initial mount and mode updates without reflowing the CFI', async () => {
+  it('applies theme CSS on initial mount and mode updates without reflowing the CFI', async () => {
     const unopened = new ReaderSession('book.epub');
     unopened.applyAppearance(defaultAppearance);
     expect(mockRendition.themes.register).not.toHaveBeenCalled();
     expect(mockRendition.themes.select).not.toHaveBeenCalled();
+    expect(mockRendition.getContents).not.toHaveBeenCalled();
     expect(mockRendition.display).not.toHaveBeenCalled();
     unopened.destroy();
     vi.clearAllMocks();
 
+    const chapterDoc = document.implementation.createHTMLDocument('chapter');
+    mockRendition.setContents([{ document: chapterDoc }]);
     mockRendition.location = { start: { cfi: 'epubcfi(/6/2!/4/2/1:0)' } };
     const session = new ReaderSession('book.epub');
     await session.open(
@@ -1344,40 +1353,23 @@ describe('ReaderSession', () => {
       vi.fn(),
     );
 
-    expect(mockRendition.themes.register).toHaveBeenCalledExactlyOnceWith(
-      'turnleaf',
-      expect.objectContaining({
-        body: expect.objectContaining({
-          padding: '0.5rem 0 0px 0 !important',
-        }),
-        'a[href]': {
-          color: '#1d4ed8 !important',
-          'text-decoration': 'underline !important',
-          'text-decoration-line': 'underline !important',
-          'text-underline-offset': '0.15em',
-        },
-        'a[href], a[href] *': {
-          color: '#1d4ed8 !important',
-        },
-        'a[href]:link, a[href]:visited, a[href]:hover, a[href]:active': {
-          color: '#1d4ed8 !important',
-          'text-decoration': 'underline !important',
-          'text-decoration-line': 'underline !important',
-        },
-        'a:not([href])': {
-          color: 'inherit !important',
-          'text-decoration': 'none !important',
-          'text-decoration-line': 'none !important',
-        },
-        'a[href]:focus-visible, area[href]:focus-visible, [tabindex]:not(body):focus-visible': {
-          outline: '3px solid #111827 !important',
-          'outline-offset': '2px !important',
-          'box-shadow': '0 0 0 2px #ffffff !important',
-          'border-radius': '2px',
-        },
-      }),
+    const styleEl = chapterDoc.getElementById('epubjs-inserted-css-turnleaf');
+    expect(styleEl?.textContent).toContain('padding: 0.5rem 0 0px 0 !important;');
+    expect(styleEl?.textContent).toContain(
+      'a[href] { color: #1d4ed8 !important; text-decoration: underline !important; text-decoration-line: underline !important; text-underline-offset: 0.15em; }',
     );
-    expect(mockRendition.themes.select).toHaveBeenCalledExactlyOnceWith('turnleaf');
+    expect(styleEl?.textContent).toContain('a[href], a[href] * { color: #1d4ed8 !important; }');
+    expect(styleEl?.textContent).toContain(
+      'a[href]:link, a[href]:visited, a[href]:hover, a[href]:active { color: #1d4ed8 !important; text-decoration: underline !important; text-decoration-line: underline !important; }',
+    );
+    expect(styleEl?.textContent).toContain(
+      'a:not([href]) { color: inherit !important; text-decoration: none !important; text-decoration-line: none !important; }',
+    );
+    expect(styleEl?.textContent).toContain(
+      'a[href]:focus-visible, area[href]:focus-visible, [tabindex]:not(body):focus-visible { outline: 3px solid #111827 !important; outline-offset: 2px !important; box-shadow: 0 0 0 2px #ffffff !important; border-radius: 2px; }',
+    );
+    expect(mockRendition.themes.register).not.toHaveBeenCalled();
+    expect(mockRendition.themes.select).not.toHaveBeenCalled();
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith();
 
     const relocated = mockRendition.on.mock.calls.find(([name]) => name === 'relocated')?.[1];
@@ -1392,38 +1384,23 @@ describe('ReaderSession', () => {
     vi.clearAllMocks();
 
     session.applyAppearance({ ...defaultAppearance, mode: 'dark' });
-    expect(mockRendition.themes.register).toHaveBeenCalledExactlyOnceWith(
-      'turnleaf',
-      expect.objectContaining({
-        'a[href]': {
-          color: '#93c5fd !important',
-          'text-decoration': 'underline !important',
-          'text-decoration-line': 'underline !important',
-          'text-underline-offset': '0.15em',
-        },
-        'a[href], a[href] *': {
-          color: '#93c5fd !important',
-          'background-color': 'transparent !important',
-        },
-        'a[href]:link, a[href]:visited, a[href]:hover, a[href]:active': {
-          color: '#93c5fd !important',
-          'text-decoration': 'underline !important',
-          'text-decoration-line': 'underline !important',
-        },
-        'a:not([href])': {
-          color: 'inherit !important',
-          'text-decoration': 'none !important',
-          'text-decoration-line': 'none !important',
-        },
-        'a[href]:focus-visible, area[href]:focus-visible, [tabindex]:not(body):focus-visible': {
-          outline: '3px solid #f4f4f5 !important',
-          'outline-offset': '2px !important',
-          'box-shadow': '0 0 0 2px #09090b !important',
-          'border-radius': '2px',
-        },
-      }),
+    expect(styleEl?.textContent).toContain(
+      'a[href] { color: #93c5fd !important; text-decoration: underline !important; text-decoration-line: underline !important; text-underline-offset: 0.15em; }',
     );
-    expect(mockRendition.themes.select).toHaveBeenCalledExactlyOnceWith('turnleaf');
+    expect(styleEl?.textContent).toContain(
+      'a[href], a[href] * { color: #93c5fd !important; background-color: transparent !important; }',
+    );
+    expect(styleEl?.textContent).toContain(
+      'a[href]:link, a[href]:visited, a[href]:hover, a[href]:active { color: #93c5fd !important; text-decoration: underline !important; text-decoration-line: underline !important; }',
+    );
+    expect(styleEl?.textContent).toContain(
+      'a:not([href]) { color: inherit !important; text-decoration: none !important; text-decoration-line: none !important; }',
+    );
+    expect(styleEl?.textContent).toContain(
+      'a[href]:focus-visible, area[href]:focus-visible, [tabindex]:not(body):focus-visible { outline: 3px solid #f4f4f5 !important; outline-offset: 2px !important; box-shadow: 0 0 0 2px #09090b !important; border-radius: 2px; }',
+    );
+    expect(mockRendition.themes.register).not.toHaveBeenCalled();
+    expect(mockRendition.themes.select).not.toHaveBeenCalled();
     expect(mockRendition.display).not.toHaveBeenCalled();
 
     for (const theme of skeletonThemes) {
@@ -1437,7 +1414,9 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
-  it('re-registers the theme and preserves the current CFI across layout updates', async () => {
+  it('updates theme CSS and preserves the current CFI across layout updates', async () => {
+    const chapterDoc = document.implementation.createHTMLDocument('chapter');
+    mockRendition.setContents([{ document: chapterDoc }]);
     const session = new ReaderSession('book.epub');
     await session.open(
       document.createElement('div'),
@@ -1470,18 +1449,24 @@ describe('ReaderSession', () => {
     ];
 
     let current = { ...defaultAppearance };
+    let previousCss = chapterDoc.getElementById('epubjs-inserted-css-turnleaf')?.textContent ?? '';
     for (const patch of layoutPatches) {
       vi.clearAllMocks();
       current = { ...current, ...patch };
       session.applyAppearance(current);
-      expect(mockRendition.themes.register).toHaveBeenCalledOnce();
-      expect(mockRendition.themes.select).toHaveBeenCalledExactlyOnceWith('turnleaf');
+      const nextCss = chapterDoc.getElementById('epubjs-inserted-css-turnleaf')?.textContent ?? '';
+      expect(nextCss).not.toBe(previousCss);
+      previousCss = nextCss;
+      expect(mockRendition.themes.register).not.toHaveBeenCalled();
+      expect(mockRendition.themes.select).not.toHaveBeenCalled();
       expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/2!/4/2/1:0)');
     }
     session.destroy();
   });
 
-  it('skips theme registration and CFI reflow for non-theme and outer-viewport appearance toggles', async () => {
+  it('skips theme updates and CFI reflow for non-theme and outer-viewport appearance toggles', async () => {
+    const chapterDoc = document.implementation.createHTMLDocument('chapter');
+    mockRendition.setContents([{ document: chapterDoc }]);
     const session = new ReaderSession('book.epub');
     await session.open(
       document.createElement('div'),
@@ -1517,11 +1502,14 @@ describe('ReaderSession', () => {
 
     expect(mockRendition.themes.register).not.toHaveBeenCalled();
     expect(mockRendition.themes.select).not.toHaveBeenCalled();
+    expect(mockRendition.getContents).not.toHaveBeenCalled();
     expect(mockRendition.display).not.toHaveBeenCalled();
     session.destroy();
   });
 
   it('defers CFI preservation until pending user navigation settles', async () => {
+    const chapterDoc = document.implementation.createHTMLDocument('chapter');
+    mockRendition.setContents([{ document: chapterDoc }]);
     const session = new ReaderSession('book.epub');
     await session.open(
       document.createElement('div'),
@@ -1546,8 +1534,8 @@ describe('ReaderSession', () => {
     vi.clearAllMocks();
 
     session.applyAppearance({ ...defaultAppearance, fontSize: 24 });
-    expect(mockRendition.themes.register).toHaveBeenCalledOnce();
-    expect(mockRendition.themes.select).toHaveBeenCalledExactlyOnceWith('turnleaf');
+    expect(mockRendition.themes.register).not.toHaveBeenCalled();
+    expect(mockRendition.themes.select).not.toHaveBeenCalled();
     expect(mockRendition.display).not.toHaveBeenCalled();
 
     relocated({
@@ -1558,6 +1546,9 @@ describe('ReaderSession', () => {
         displayed: { page: 1, total: 4 },
       },
     });
+    expect(chapterDoc.getElementById('epubjs-inserted-css-turnleaf')?.textContent).toContain(
+      'font-size: 24px !important;',
+    );
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/4!/4/2/1:0)');
     session.destroy();
   });
@@ -1594,29 +1585,29 @@ describe('ReaderSession', () => {
       vi.fn(),
     );
 
-    const registeredRules = mockRendition.themes.register.mock.calls.at(-1)?.[1] as Record<
-      string,
-      Record<string, string>
-    >;
-    expect(registeredRules.body?.background).toBe('transparent !important');
-    expect(
-      registeredRules['a[href]:link, a[href]:visited, a[href]:hover, a[href]:active']?.[
-        'text-decoration-line'
-      ],
-    ).toBe('underline !important');
-    expect(registeredRules['a:not([href])']?.color).toBe('inherit !important');
-    expect(registeredRules['a:not([href])']?.['text-decoration-line']).toBe('none !important');
-    const focusRule =
-      registeredRules[
-        'a[href]:focus-visible, area[href]:focus-visible, [tabindex]:not(body):focus-visible'
-      ];
-    expect(focusRule?.outline).toContain('3px solid');
-    expect(focusRule?.['box-shadow']).toContain('0 0 0 2px');
+    const styleEl = injectedDoc.getElementById(
+      'epubjs-inserted-css-turnleaf',
+    ) as HTMLStyleElement | null;
+    expect(styleEl).toBe(injectedStyle);
+    expect(mockRendition.themes.register).not.toHaveBeenCalled();
+    expect(mockRendition.themes.select).not.toHaveBeenCalled();
 
+    const css = styleEl?.textContent ?? '';
+    expect(css).toContain('body {');
+    expect(css).toContain('background: transparent !important;');
+    expect(css).toContain('a[href]:link, a[href]:visited, a[href]:hover, a[href]:active { color:');
+    expect(css).toContain('text-decoration-line: underline !important;');
+    expect(css).toContain(
+      'a:not([href]) { color: inherit !important; text-decoration: none !important; text-decoration-line: none !important; }',
+    );
+    expect(css).toContain(
+      'a[href]:focus-visible, area[href]:focus-visible, [tabindex]:not(body):focus-visible { outline: 3px solid',
+    );
+    expect(css).toContain('box-shadow: 0 0 0 2px');
+
+    const linkMatch = css.match(/\na\[href\] \{ color:\s*([^;!]+?)\s*!important;/);
     const bg = parseCssColor(viewport.style.backgroundColor || viewport.style.background)!;
-    const link = parseCssColor(
-      registeredRules['a[href]']?.color?.replace(' !important', '') ?? '',
-    )!;
+    const link = parseCssColor(linkMatch?.[1] ?? '')!;
     expect(contrastRatio(link, bg)).toBeGreaterThanOrEqual(4.5);
 
     const cfi = 'epubcfi(/6/2!/4/2/1:0,/1:0,/1:12)';
@@ -1629,7 +1620,9 @@ describe('ReaderSession', () => {
 
     session.applyAppearance({ ...defaultAppearance, mode: 'dark' });
 
-    expect(injectedDoc.getElementById('epubjs-inserted-css-turnleaf')).toBeNull();
+    expect(injectedDoc.querySelectorAll('#epubjs-inserted-css-turnleaf')).toHaveLength(1);
+    expect(injectedDoc.getElementById('epubjs-inserted-css-turnleaf')).toBe(injectedStyle);
+    expect(injectedStyle.textContent).toContain('color-scheme: dark;');
     expect(mockRendition.annotations.remove).toHaveBeenCalledWith(cfi, 'highlight');
     expect(mockRendition.annotations.highlight).toHaveBeenCalledTimes(2);
     expect(mockRendition.display).not.toHaveBeenCalled();
