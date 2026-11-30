@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- ci(android): enforce release cert pin and upfront master check on tags
 - ci(android): support Build-Tools 37+ apksigner certificate output formats
 - ci(android): pin release signing certificate and verify APK manifest
 - test: align Library storage and recovery mocks with upstream master

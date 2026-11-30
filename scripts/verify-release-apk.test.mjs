@@ -311,6 +311,7 @@ describe('Android release APK verification', () => {
       ],
       {
         ANDROID_ALLOW_ANY_CERT: 'true',
+        ANDROID_EXPECTED_CERT_SHA256: 'a'.repeat(64),
         TURNLEAF_VERSION_CODE: '200',
         TURNLEAF_VERSION_NAME: '0.4.0+200',
       },
@@ -320,6 +321,16 @@ describe('Android release APK verification', () => {
     expect(cliOverrides.expectedCertSha256).toBe(EXPECTED_RELEASE_CERT_SHA256);
     expect(cliOverrides.expectedVersionCode).toBe(290);
     expect(cliOverrides.expectedVersionName).toBe('0.4.0+290');
+
+    const malformedAllowAnyOverriddenByCertFlag = parseCliArgs(
+      ['--apk', 'app-release.apk', '--cert-sha256', EXPECTED_RELEASE_CERT_SHA256],
+      { ANDROID_ALLOW_ANY_CERT: '', ANDROID_EXPECTED_CERT_SHA256: '' },
+      dir,
+    );
+    expect(malformedAllowAnyOverriddenByCertFlag.allowAnyCert).toBe(false);
+    expect(malformedAllowAnyOverriddenByCertFlag.expectedCertSha256).toBe(
+      EXPECTED_RELEASE_CERT_SHA256,
+    );
 
     expect(() =>
       parseCliArgs(
@@ -828,14 +839,31 @@ describe('Android release APK verification', () => {
       'Confirm release revision is current master',
       'Check for existing release',
     ]);
-    expect(buildStepNames.indexOf('Confirm release revision is current before signing')).toBe(
-      buildStepNames.indexOf('Restore signing key') - 1,
+    const initialMasterCheckStep = buildSteps[1];
+    expect(initialMasterCheckStep.name).toBe('Confirm release revision is current master');
+    expect(initialMasterCheckStep.body).not.toContain('if:');
+    expect(initialMasterCheckStep.body).toContain(
+      'CURRENT_MASTER="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/master" --jq \'.object.sha\')"',
+    );
+    const preSigningMasterCheckIndex = buildStepNames.indexOf(
+      'Confirm release revision is current before signing',
+    );
+    expect(preSigningMasterCheckIndex).toBe(buildStepNames.indexOf('Restore signing key') - 1);
+    expect(buildSteps[preSigningMasterCheckIndex].body).toContain(
+      'CURRENT_MASTER="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/master" --jq \'.object.sha\')"',
     );
     expect(buildStepNames.slice(-3)).toEqual([
       'Stage release artifacts and notes',
       'Attest release APK build provenance',
       'Upload release artifacts',
     ]);
+    const stageReleaseStep = buildSteps.find(
+      (step) => step.name === 'Stage release artifacts and notes',
+    );
+    expect(stageReleaseStep?.body).toContain('npm run android:verify-release --');
+    expect(stageReleaseStep?.body).toContain(`--cert-sha256 ${EXPECTED_RELEASE_CERT_SHA256}`);
+    expect(stageReleaseStep?.body).toContain('--version-code "$VERSION_CODE"');
+    expect(stageReleaseStep?.body).toContain('--version-name "$VERSION_NAME"');
 
     for (const step of buildSteps.slice(3)) {
       if (step.name === 'Clean up signing files') {
@@ -854,10 +882,14 @@ describe('Android release APK verification', () => {
     expect(publishSection).toContain('contents: write');
     expect(publishSection).toContain('attestations: read');
 
-    const publishSteps = publishSection
+    const publishStepEntries = publishSection
       .split(/\n {6}- name: /)
       .slice(1)
-      .map((chunk) => chunk.split('\n')[0].trim());
+      .map((chunk) => {
+        const [name, ...rest] = chunk.split('\n');
+        return { name: name.trim(), body: rest.join('\n') };
+      });
+    const publishSteps = publishStepEntries.map((step) => step.name);
 
     expect(publishSteps).toEqual([
       'Check out release helper',
@@ -867,6 +899,13 @@ describe('Android release APK verification', () => {
       'Confirm release revision is still current master',
       'Publish GitHub release',
     ]);
+    const prePublishMasterCheckStep = publishStepEntries.find(
+      (step) => step.name === 'Confirm release revision is still current master',
+    );
+    expect(prePublishMasterCheckStep?.body).not.toContain('if:');
+    expect(prePublishMasterCheckStep?.body).toContain(
+      'CURRENT_MASTER="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/master" --jq \'.object.sha\')"',
+    );
 
     const sparseMatch = /sparse-checkout:\s*\|\n((?: {12}.+\n)+)/.exec(publishSection);
     expect(sparseMatch?.[1]).toBeTruthy();
@@ -885,6 +924,7 @@ describe('Android release APK verification', () => {
     ]);
 
     expect(publishSection).toContain('node scripts/verify-release-apk.mjs');
+    expect(publishSection).toContain(`--cert-sha256 ${EXPECTED_RELEASE_CERT_SHA256}`);
     expect(publishSection).toContain('--version-code "$VERSION_CODE"');
     expect(publishSection).toContain('--version-name "$VERSION_NAME"');
     expect(publishSection).not.toContain('find "$BUILD_TOOLS_DIR"');

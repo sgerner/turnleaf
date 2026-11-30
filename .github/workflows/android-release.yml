@@ -44,7 +44,6 @@ jobs:
           ref: ${{ env.TESTED_REVISION }}
 
       - name: Confirm release revision is current master
-        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
           TESTED_REVISION: ${{ env.TESTED_REVISION }}
@@ -256,6 +255,8 @@ jobs:
         id: stage_release
         env:
           TESTED_REVISION: ${{ steps.release_version.outputs.tested_revision }}
+          VERSION_CODE: ${{ steps.release_version.outputs.version_code }}
+          VERSION_NAME: ${{ steps.release_version.outputs.version_name }}
         run: |
           set -eu
           mkdir -p release-payload
@@ -269,13 +270,20 @@ jobs:
           cp "$APK" release-payload/app-release.apk
           (cd release-payload && sha256sum app-release.apk > app-release.apk.sha256)
           printf '%s\n' "$TESTED_REVISION" > release-payload/tested-revision.txt
-          npm run android:verify-release -- release-payload/app-release.apk
           MIN_SDK_VERSION="$(sed -n 's/^[[:space:]]*minSdkVersion[[:space:]]*=[[:space:]]*\([0-9][0-9]*\)[[:space:]]*$/\1/p' android/variables.gradle)"
           APK_SHA256="$(sha256sum release-payload/app-release.apk | awk '{print $1}')"
           NOTES_SHA256="$(sha256sum release-payload/turnleaf-release-notes.md | awk '{print $1}')"
           test -n "$MIN_SDK_VERSION"
           test "${#APK_SHA256}" -eq 64
           test "${#NOTES_SHA256}" -eq 64
+          npm run android:verify-release -- \
+            --apk release-payload/app-release.apk \
+            --sha256 "$APK_SHA256" \
+            --sha256-file release-payload/app-release.apk.sha256 \
+            --min-sdk-version "$MIN_SDK_VERSION" \
+            --cert-sha256 062acb01b22c972bdfe81f224131eb0ea186c1493d046f6dff1ae64f77903e6c \
+            --version-code "$VERSION_CODE" \
+            --version-name "$VERSION_NAME"
           echo "apk_sha256=${APK_SHA256}" >> "$GITHUB_OUTPUT"
           echo "notes_sha256=${NOTES_SHA256}" >> "$GITHUB_OUTPUT"
           echo "min_sdk_version=${MIN_SDK_VERSION}" >> "$GITHUB_OUTPUT"
@@ -375,6 +383,7 @@ jobs:
             --sha256 "$EXPECTED_APK_SHA256" \
             --sha256-file release-payload/app-release.apk.sha256 \
             --min-sdk-version "$MIN_SDK_VERSION" \
+            --cert-sha256 062acb01b22c972bdfe81f224131eb0ea186c1493d046f6dff1ae64f77903e6c \
             --version-code "$VERSION_CODE" \
             --version-name "$VERSION_NAME"
 

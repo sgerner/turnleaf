@@ -618,16 +618,13 @@ export function parseCliArgs(argv = [], env = process.env, rootDirectory = proje
     throw new Error('Cannot combine --allow-any-cert with an explicit certificate SHA-256 digest.');
   }
 
-  const envAllowAnyCert =
-    'ANDROID_ALLOW_ANY_CERT' in env
-      ? parseBooleanEnv(env.ANDROID_ALLOW_ANY_CERT, 'ANDROID_ALLOW_ANY_CERT')
-      : false;
-
   const allowAnyCert = cliAllowAnyCert
     ? true
     : cliExpectedCertSha256 !== undefined
       ? false
-      : envAllowAnyCert;
+      : 'ANDROID_ALLOW_ANY_CERT' in env
+        ? parseBooleanEnv(env.ANDROID_ALLOW_ANY_CERT, 'ANDROID_ALLOW_ANY_CERT')
+        : false;
 
   const expectedCertSha256 =
     cliExpectedCertSha256 !== undefined
