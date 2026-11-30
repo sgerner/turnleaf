@@ -45,7 +45,14 @@ const {
   verifyDownloadedEpubMock: vi.fn<(path: string) => Promise<DownloadedBookFile | null>>(),
   deleteDownloadedEpubMock: vi.fn<(path: string) => Promise<void>>(),
   markDownloadedOverride: {
-    fn: null as ((bookId: string, path: string, size: number) => Promise<void>) | null,
+    fn: null as
+      | ((
+          bookId: string,
+          path: string,
+          size: number,
+          baseline?: { downloadedBytes?: number | null; downloadedPages?: number | null },
+        ) => Promise<void>)
+      | null,
   },
   openedBookUrls: [] as string[],
   openSessionMock: vi.fn(),
@@ -92,11 +99,16 @@ vi.mock('../database/database', async (importOriginal) => {
   const actual = await importOriginal<typeof DatabaseModule>();
   return {
     ...actual,
-    markDownloaded: async (bookId: string, path: string, size: number) => {
+    markDownloaded: async (
+      bookId: string,
+      path: string,
+      size: number,
+      baseline?: { downloadedBytes?: number | null; downloadedPages?: number | null },
+    ) => {
       if (markDownloadedOverride.fn) {
-        return markDownloadedOverride.fn(bookId, path, size);
+        return markDownloadedOverride.fn(bookId, path, size, baseline);
       }
-      return actual.markDownloaded(bookId, path, size);
+      return actual.markDownloaded(bookId, path, size, baseline);
     },
   };
 });
@@ -591,6 +603,53 @@ describe('prepareBookOpen', () => {
     expect(capturedProbe?.signal.aborted).toBe(true);
     expect(result).toEqual({ status: 'read-failed' });
   });
+
+  it('cancels without calling downloadBook when remoteAvailable is false initially or after clearing a missing download', async () => {
+    const downloadSpy = vi.fn();
+    const progressSpy = vi.fn();
+
+    const initialRemoved = await prepareBookOpen(
+      { ...undownloadedBook, remoteAvailable: false, hasLocalData: true },
+      {
+        downloadBook: downloadSpy,
+        verifyDownloadedEpub: vi.fn(),
+        checkOpenProgress: progressSpy,
+        clearMissingDownload: vi.fn(),
+      },
+    );
+    expect(initialRemoved).toEqual({ status: 'cancelled' });
+    expect(downloadSpy).not.toHaveBeenCalled();
+    expect(progressSpy).not.toHaveBeenCalled();
+
+    let capturedProbe: AbortController | undefined;
+    const retainedAfterMissing = await prepareBookOpen(
+      {
+        ...undownloadedBook,
+        downloadPath: 'books/missing-removed.epub',
+        downloadStatus: 'available',
+        remoteAvailable: false,
+        hasLocalData: true,
+      },
+      {
+        downloadBook: downloadSpy,
+        verifyDownloadedEpub: async () => null,
+        checkOpenProgress: async (_book, _force, probe) => {
+          capturedProbe = probe;
+          return { ok: true, local: localStateFixture, remote: null };
+        },
+        clearMissingDownload: async (book) => ({
+          ...book,
+          downloadPath: null,
+          downloadStatus: 'none',
+          remoteAvailable: false,
+          hasLocalData: true,
+        }),
+      },
+    );
+    expect(retainedAfterMissing).toEqual({ status: 'cancelled' });
+    expect(capturedProbe?.signal.aborted).toBe(true);
+    expect(downloadSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe('Library first-open download reuse, banner visibility, and probe lifecycle', () => {
@@ -692,8 +751,8 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
     await reconcileBooks(server.id, [undownloadedBook]);
 
     const DatabaseActual = await vi.importActual<typeof DatabaseModule>('../database/database');
-    markDownloadedOverride.fn = async (bookId, path, size) => {
-      await DatabaseActual.markDownloaded(bookId, path, size);
+    markDownloadedOverride.fn = async (bookId, path, size, baseline) => {
+      await DatabaseActual.markDownloaded(bookId, path, size, baseline);
       throw new Error('Transient statement completion failure');
     };
 
@@ -973,5 +1032,64 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
     // Unmount cleanly without unhandled rejections.
     await unmount(instance);
     mountedInstances.length = 0;
+  });
+
+  it('retains local data and shows removedNotesRetained without downloading when a removed-from-server book has no local file', async () => {
+    const retainedRemovedWithMissingFile: BookRecord = {
+      ...undownloadedBook,
+      downloadPath: 'books/vanished-retained.epub',
+      downloadStatus: 'available',
+      fileSize: 2048,
+      hasLocalData: true,
+    };
+    await reconcileBooks(server.id, [retainedRemovedWithMissingFile]);
+    await saveLocalProgress(
+      retainedRemovedWithMissingFile,
+      'epubcfi(/6/4!/4/2)',
+      '//body/p[2]',
+      0.3,
+      1,
+    );
+    // Reconcile an empty server snapshot so the book becomes remoteAvailable: false while retained locally.
+    await reconcileBooks(server.id, []);
+
+    verifyDownloadedEpubMock.mockResolvedValueOnce(null);
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([]);
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    // 1) Missing local file on a retained removed-from-server book clears downloadPath without downloading.
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(() =>
+      Boolean(
+        target.textContent?.includes(
+          `${undownloadedBook.title} is no longer available on Kavita, so its EPUB cannot be downloaded.`,
+        ),
+      ),
+    );
+    expect(verifyDownloadedEpubMock).toHaveBeenCalledTimes(1);
+    expect(downloadEpubMock).not.toHaveBeenCalled();
+    expect(openedBookUrls).toEqual([]);
+    expect(target.textContent).toContain('Unavailable on Kavita · Notes saved');
+
+    // 2) Clicking open again now that downloadPath is null immediately shows removedNotesRetained.
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+    expect(downloadEpubMock).not.toHaveBeenCalled();
+    expect(verifyDownloadedEpubMock).toHaveBeenCalledTimes(1);
+    expect(target.textContent).toContain(
+      `${undownloadedBook.title} is no longer available on Kavita, so its EPUB cannot be downloaded.`,
+    );
   });
 });

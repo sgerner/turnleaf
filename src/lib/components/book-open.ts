@@ -91,6 +91,10 @@ export async function prepareBookOpen(
     isDestroyed,
   }: PrepareBookOpenOptions,
 ): Promise<BookOpenPreparationResult> {
+  if (!book.downloadPath && book.remoteAvailable === false) {
+    return { status: 'cancelled' };
+  }
+
   const probe = new AbortController();
   const progressPromise = checkOpenProgress(book, preferFurthest, probe);
 
@@ -133,7 +137,7 @@ export async function prepareBookOpen(
     await progressPromise;
     throw error;
   }
-  if (!refreshed || isDestroyed?.()) {
+  if (!refreshed || refreshed.remoteAvailable === false || isDestroyed?.()) {
     probe.abort();
     await progressPromise;
     return { status: 'cancelled' };

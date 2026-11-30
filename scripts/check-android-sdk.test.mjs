@@ -94,14 +94,32 @@ describe('Android SDK preflight', () => {
   });
 
   it('reports build tools as missing when only malformed entries exist', () => {
-    const directories = new Set(['/sdk', '/sdk/platforms/android-36', '/sdk/build-tools']);
-    const result = validateAndroidSdk([{ path: '/sdk', source: 'ANDROID_HOME' }], {
-      isDirectory: (path) => directories.has(path),
-      readDirectory: () => ['README.txt', 'latest', '36'],
-    });
+    const directories = new Set([
+      '/sdk',
+      '/sdk/platforms/android-36',
+      '/sdk/build-tools',
+      '/fallback',
+      '/fallback/build-tools',
+    ]);
+    const readCalls = [];
+    const result = validateAndroidSdk(
+      [
+        { path: '/sdk', source: 'ANDROID_HOME' },
+        { path: '/fallback', source: 'Linux default' },
+      ],
+      {
+        isDirectory: (path) => directories.has(path),
+        readDirectory: (path) => {
+          readCalls.push(path);
+          return ['README.txt', 'latest', '36'];
+        },
+      },
+    );
 
     expect(result.ok).toBe(false);
+    expect(result.sdk).toEqual({ path: '/sdk', source: 'ANDROID_HOME' });
     expect(result.missing).toEqual(['Android SDK Build Tools']);
+    expect(readCalls).toEqual(['/sdk/build-tools', '/fallback/build-tools']);
   });
 
   it('detects Java 17 or newer and rejects older or malformed versions', () => {
@@ -113,9 +131,14 @@ describe('Android SDK preflight', () => {
     expect(formatJavaFailure(validateJavaCompatibility(11))).toContain('Java 11 is too old');
     expect(
       detectJavaCompatibility({
+        run: () => ({ stdout: '', stderr: 'openjdk version "21.0.12" 2026-07-21' }),
+      }),
+    ).toStrictEqual({ ok: true, major: 21, minimum: 17 });
+    expect(
+      detectJavaCompatibility({
         run: () => ({ stdout: '', stderr: 'java: command not found', error: new Error('missing') }),
-      }).ok,
-    ).toBe(false);
+      }),
+    ).toStrictEqual({ ok: false, major: null, minimum: 17 });
   });
 
   it('reports actionable guidance when the SDK is missing', () => {
