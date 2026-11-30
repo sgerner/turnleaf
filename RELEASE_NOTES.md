@@ -4,6 +4,7 @@
 
 - fix: synchronize native and WebView connectivity transitions
 - fix: repair local SQLite reset and purge server-scoped state
+- refactor: prune dead code in Android SDK preflight
 - ci: restrict iOS simulator slices and scope Swift caches
 - refactor: consolidate reader preference and bookmark helpers
 - chore(release): v0.4.0
