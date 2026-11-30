@@ -513,6 +513,151 @@ describe('Post-reset offline EPUB verification, orphan cleanup, and server delet
     });
   });
 
+  it('preserves already-tracked outdated and lineage-remapped downloads during post-snapshot EPUB verification', async () => {
+    const priorRemappedBook: BookRecord = {
+      id: 'primary:42:100',
+      serverId: primaryServer.id,
+      libraryId: 1,
+      seriesId: 42,
+      volumeId: 420,
+      chapterId: 100,
+      title: 'The Left Hand of Darkness',
+      author: 'Ursula K. Le Guin',
+      series: 'Hainish Cycle',
+      descriptionHtml: null,
+      format: 'epub',
+      pages: 200,
+      pagesRead: 25,
+      createdAt: '2026-09-01T00:00:00.000Z',
+      lastReadAt: '2026-09-02T00:00:00.000Z',
+      downloadPath: 'books/primary-42-100.epub',
+      downloadStatus: 'available',
+      fileSize: 153_600,
+      remoteFileSize: 153_600,
+      downloadedBytes: 153_600,
+      downloadedPages: 200,
+      chapterKey: 'isbn:9780441478125',
+    };
+    const priorInPlaceBook: BookRecord = {
+      id: 'primary:43:200',
+      serverId: primaryServer.id,
+      libraryId: 1,
+      seriesId: 43,
+      volumeId: 430,
+      chapterId: 200,
+      title: 'The Dispossessed',
+      author: 'Ursula K. Le Guin',
+      series: 'Hainish Cycle',
+      descriptionHtml: null,
+      format: 'epub',
+      pages: 300,
+      pagesRead: 10,
+      createdAt: '2026-09-01T00:00:00.000Z',
+      lastReadAt: '2026-09-02T00:00:00.000Z',
+      downloadPath: 'books/primary-43-200.epub',
+      downloadStatus: 'available',
+      fileSize: 180_000,
+      remoteFileSize: 180_000,
+      downloadedBytes: 180_000,
+      downloadedPages: 300,
+    };
+    await saveServer(primaryServer);
+    await reconcileBooks(primaryServer.id, [priorRemappedBook, priorInPlaceBook]);
+
+    listDownloadedEpubFilesMock.mockResolvedValue([
+      'books/primary-42-100.epub',
+      'books/primary-43-200.epub',
+    ]);
+    verifyDownloadedEpubMock.mockImplementation(async (relativePath: string) => ({
+      relativePath,
+      nativeUri: `file://${relativePath}`,
+      webViewUrl: `capacitor://localhost/_capacitor_file_/${relativePath}`,
+      size: relativePath === 'books/primary-42-100.epub' ? 153_600 : 180_000,
+    }));
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([
+          { id: 42, libraryId: 1, name: 'Hainish Cycle', format: 3, pages: 220, pagesRead: 0 },
+          { id: 43, libraryId: 1, name: 'Hainish Cycle II', format: 3, pages: 320, pagesRead: 0 },
+        ]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        if (seriesId === 42) {
+          return jsonResponse({
+            volumes: [
+              {
+                id: 420,
+                chapters: [
+                  {
+                    id: 101,
+                    volumeId: 420,
+                    title: 'The Left Hand of Darkness',
+                    titleName: 'The Left Hand of Darkness',
+                    pages: 220,
+                    pagesRead: 0,
+                    format: 3,
+                    isbn: '978-0-441-47812-5',
+                    writers: [{ name: 'Ursula K. Le Guin' }],
+                    files: [{ id: 1001, format: 3, extension: '.epub', bytes: 220_000 }],
+                  },
+                ],
+              },
+            ],
+          });
+        }
+        return jsonResponse({
+          volumes: [
+            {
+              id: 430,
+              chapters: [
+                {
+                  id: 200,
+                  volumeId: 430,
+                  title: 'The Dispossessed',
+                  titleName: 'The Dispossessed',
+                  pages: 320,
+                  pagesRead: 10,
+                  format: 3,
+                  writers: [{ name: 'Ursula K. Le Guin' }],
+                  files: [{ id: 2001, format: 3, extension: '.epub', bytes: 260_000 }],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      return jsonResponse({});
+    });
+
+    await mountLibrary();
+
+    await waitForCondition(async () => {
+      const saved = await getBooks(primaryServer.id);
+      return saved.some((book) => book.id === 'primary:42:101');
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(deleteDownloadedEpubMock).not.toHaveBeenCalled();
+    const saved = await getBooks(primaryServer.id);
+    expect(saved.find((book) => book.id === 'primary:42:101')).toMatchObject({
+      downloadPath: 'books/primary-42-100.epub',
+      downloadStatus: 'available',
+      downloadedBytes: 153_600,
+      remoteFileSize: 220_000,
+      downloadOutdated: true,
+    });
+    expect(saved.find((book) => book.id === 'primary:43:200')).toMatchObject({
+      downloadPath: 'books/primary-43-200.epub',
+      downloadStatus: 'available',
+      downloadedBytes: 180_000,
+      remoteFileSize: 260_000,
+      downloadOutdated: true,
+    });
+  });
+
   it('disables Delete server during an active download, surfaces an error banner if books directory deletion fails, and purges server-scoped state when idle', async () => {
     const remoteBook: BookRecord = {
       id: 'primary:1:10',
