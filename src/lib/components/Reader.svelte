@@ -2927,6 +2927,12 @@
     min-width: 0;
     max-width: 100%;
     contain: layout paint;
+    background: var(--reader-background);
+    color-scheme: light;
+  }
+
+  .reader-shell[data-mode='dark'] .reader-viewport {
+    color-scheme: dark;
   }
 
   .reader-viewport :global(.epub-container) {
@@ -2936,6 +2942,16 @@
     height: 100% !important;
     max-width: 100% !important;
     overflow: hidden !important;
+  }
+
+  .reader-viewport :global(.epub-view > svg) {
+    z-index: 0;
+  }
+
+  .reader-viewport :global(.epub-view > iframe) {
+    position: relative;
+    z-index: 1;
+    background: transparent !important;
   }
 
   .reader-viewport :global(iframe) {
