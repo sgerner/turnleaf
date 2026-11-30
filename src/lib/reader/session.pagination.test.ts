@@ -782,10 +782,8 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
     session.destroy();
   });
 
-  it('wraps Contents.columns to apply Appearance.margin (8, 24, 56), bottomMargin, and safe-area insets with column-gap matching horizontal padding', async () => {
-    const { book, sections } = createRealRenditionBook([
-      { href: 'chapter-1.xhtml', paragraphs: 40 },
-    ]);
+  it('wraps Contents.columns for zero-gap outer-framed horizontal columns and Appearance.bottomMargin while outer viewport margin resizes update column stride without drift', async () => {
+    const { book } = createRealRenditionBook([{ href: 'chapter-1.xhtml', paragraphs: 40 }]);
     activeBookRef.current = book;
 
     const session = new ReaderSession('book.epub');
@@ -802,59 +800,46 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
     );
     await settleQueueAndFrames();
 
-    const body = sections[0]!.doc.body;
-    const manager = (
+    const rendition = (
       session as unknown as {
-        rendition: { manager: { layout: { gap: number; delta: number } } };
+        rendition: Omit<Rendition, 'getContents' | 'manager'> & {
+          getContents: () => EpubContents[];
+          manager: { layout: { gap: number; columnWidth: number; delta: number } };
+        };
       }
-    ).rendition.manager;
+    ).rendition;
+    const manager = rendition.manager;
+
+    const initialBody = rendition.getContents()[0]!.document.body;
+    expect(initialBody.style.getPropertyValue('padding-left')).toBe('0px');
+    expect(initialBody.style.getPropertyPriority('padding-left')).toBe('important');
+    expect(initialBody.style.getPropertyValue('padding-right')).toBe('0px');
+    expect(initialBody.style.getPropertyPriority('padding-right')).toBe('important');
+    expect(initialBody.style.getPropertyValue('padding-bottom')).toBe('28px');
+    expect(initialBody.style.getPropertyPriority('padding-bottom')).toBe('important');
+    expect(initialBody.style.getPropertyValue('padding-top')).toBe('0.5rem');
+    expect(initialBody.style.getPropertyValue('column-gap')).toBe('0px');
+    expect(manager.layout.gap).toBe(0);
 
     for (const margin of [8, 24, 56]) {
+      const framedWidth = VIEWPORT_WIDTH - margin * 2;
+      viewport.getBoundingClientRect = () => new DOMRect(margin, 0, framedWidth, VIEWPORT_HEIGHT);
       session.applyAppearance({ ...defaultAppearance, margin, bottomMargin: 36 });
+      rendition.resize(framedWidth, VIEWPORT_HEIGHT);
       await settleQueueAndFrames();
 
-      expect(body.style.getPropertyValue('padding-left')).toBe(
-        `max(${margin}px, env(safe-area-inset-left))`,
-      );
-      expect(body.style.getPropertyPriority('padding-left')).toBe('important');
-      expect(body.style.getPropertyValue('padding-right')).toBe(
-        `max(${margin}px, env(safe-area-inset-right))`,
-      );
-      expect(body.style.getPropertyPriority('padding-right')).toBe('important');
-      expect(body.style.getPropertyValue('padding-bottom')).toBe(
-        'max(36px, env(safe-area-inset-bottom))',
-      );
+      const body = rendition.getContents()[0]!.document.body;
+      expect(body.style.getPropertyValue('padding-left')).toBe('0px');
+      expect(body.style.getPropertyValue('padding-right')).toBe('0px');
+      expect(body.style.getPropertyValue('padding-bottom')).toBe('36px');
       expect(body.style.getPropertyPriority('padding-bottom')).toBe('important');
       expect(body.style.getPropertyValue('padding-top')).toBe('0.5rem');
-      expect(body.style.getPropertyValue('column-gap')).toBe(`${margin * 2}px`);
-      expect(manager.layout.gap).toBe(margin * 2);
-      // Column content width + column-gap equals layout.delta so column stride never drifts
-      const columnContentWidth = VIEWPORT_WIDTH - margin * 2;
-      expect(columnContentWidth + manager.layout.gap).toBe(manager.layout.delta);
+      expect(body.style.getPropertyValue('column-gap')).toBe('0px');
+      expect(manager.layout.gap).toBe(0);
+      expect(manager.layout.columnWidth).toBe(framedWidth);
+      expect(manager.layout.columnWidth + manager.layout.gap).toBe(manager.layout.delta);
+      expect(manager.layout.delta).toBe(framedWidth);
     }
-
-    // When safe-area-inset exceeds Appearance.margin, column-gap honors computed left + right padding
-    const contentWin = sections[0]!.doc.defaultView ?? window;
-    const originalGetComputedStyle = contentWin.getComputedStyle.bind(contentWin);
-    vi.spyOn(contentWin, 'getComputedStyle').mockImplementation((el: Element) => {
-      const style = originalGetComputedStyle(el);
-      if (el === body) {
-        return new Proxy(style, {
-          get(target, prop) {
-            if (prop === 'paddingLeft') return '44px';
-            if (prop === 'paddingRight') return '28px';
-            const value = Reflect.get(target, prop, target);
-            return typeof value === 'function' ? value.bind(target) : value;
-          },
-        });
-      }
-      return style;
-    });
-
-    session.applyAppearance({ ...defaultAppearance, margin: 16, bottomMargin: 24 });
-    await settleQueueAndFrames();
-    expect(body.style.getPropertyValue('column-gap')).toBe('72px');
-    expect(manager.layout.gap).toBe(72);
 
     session.destroy();
   });
@@ -935,7 +920,7 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
 
     // Changing layout Appearance invalidates the cached text node list so reflow rebuilds once, then subsequent turns reuse the cache
     treeWalkerSpy.mockClear();
-    session.applyAppearance({ ...defaultAppearance, margin: 40 });
+    session.applyAppearance({ ...defaultAppearance, bottomMargin: 32 });
     await settleQueueAndFrames();
     expect(treeWalkerSpy).toHaveBeenCalledTimes(1);
 

@@ -4,6 +4,7 @@
 
 - fix(reader): defer viewport resize across pending page turns
 - fix(reader): optimize pagination hooks, binary-search CFI mapping, and burst turns
+- fix: override dark-mode CSS cascade and underlay SVG highlights
 - refactor: prune dead code in Android SDK preflight
 - ci: restrict iOS simulator slices and scope Swift caches
 - refactor: consolidate reader preference and bookmark helpers
