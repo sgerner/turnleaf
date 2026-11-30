@@ -93,6 +93,7 @@ vi.mock('./lib/database/database', () => ({
   getReadingState: vi.fn(async () => null),
   getSyncStatus: mocks.getSyncStatus,
   acceptRemoteProgress: vi.fn(async () => {}),
+  isBookDownloadOutdated: vi.fn(() => false),
   markDownloaded: vi.fn(async () => {}),
   markBookCompleted: vi.fn(async () => {}),
   removeDownload: vi.fn(async () => {}),
@@ -126,11 +127,14 @@ vi.mock('./lib/themes/themes', async (importOriginal) => {
 vi.mock('./lib/downloads/native-download', () => ({
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
   EpubTransferError: class extends Error {},
+  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
   cacheCover: vi.fn(async () => ''),
   clearCoverCache: vi.fn(async () => {}),
+  clearDownloadedBooks: vi.fn(async () => {}),
   cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
   deleteDownloadedEpub: vi.fn(async () => {}),
   downloadEpub: vi.fn(async () => ''),
+  listDownloadedEpubs: vi.fn(async () => null),
   verifyDownloadedEpub: vi.fn(async () => {}),
 }));
 

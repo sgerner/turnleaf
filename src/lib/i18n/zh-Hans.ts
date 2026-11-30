@@ -24,7 +24,7 @@ export const zhHans: PartialMessages = {
   'app.resetLocalData': '重置本地数据',
   'app.resetting': '正在重置…',
   'app.resetLocalDataConfirm':
-    '确定要重置本地数据吗？这将清除已保存的阅读进度、设置和服务器配置。已下载的 EPUB 文件会保留在设备上，但可能需要重新下载。',
+    '确定要重置本地数据吗？这将清除已保存的阅读进度、设置和服务器配置。有效的已下载 EPUB 文件会保留在此设备上，并在书库同步后重新关联。',
   'app.error.credentialReadFailed': 'Turnleaf 无法读取已保存的 Kavita 密钥。请重试或重新输入密钥。',
   'app.error.databaseOpenFailed':
     'Turnleaf 无法打开本地数据。请先重试；重置为最后手段，会清除已保存的阅读进度和设置。',
@@ -228,6 +228,7 @@ export const zhHans: PartialMessages = {
     '已移除 {succeeded} 个下载；{failed} 个无法移除（{names}）。请重试。',
   'library.msg.removedPartialOther':
     '已移除 {succeeded} 个下载；{failed} 个无法移除（{names}）。请重试。',
+  'library.msg.removeAllCleanupFailed': '无法清除全部本地书籍文件：{detail}。请重试。',
   'library.msg.coverCacheCleared': '已清除封面缓存。',
   'library.msg.apiKeyUpdated': 'API 密钥已更新。',
   'library.msg.serverAddressUpdated': '服务器地址已更新。',
