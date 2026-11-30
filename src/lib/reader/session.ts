@@ -235,6 +235,9 @@ const RESOURCE_ATTRIBUTES = new Set([
 
 const SAFE_DATA_IMAGE = /^data:image\/(?:gif|jpe?g|png|webp|avif);base64,[a-z0-9+/=\s]+$/i;
 const SAFE_DATA_STYLESHEET = /^data:text\/css(?:;charset=[^;,]+)?(?:;base64)?,/i;
+const AUTHOR_COLOR_PROPERTIES = new Set(['color', 'background', 'background-color']);
+const DESCENDANT_COLOR_RESET_SELECTOR =
+  ':where(body *:not(a):not(a *):not(svg):not(svg *):not(img):not(video):not(canvas))';
 const PASSAGE_BLOCK_SELECTOR = 'p, li, blockquote, pre, h1, h2, h3, h4, h5, h6, dt, dd, figcaption';
 const FOCUSABLE_LINK_SELECTOR = 'a[href], area[href]';
 const SAVED_TABINDEX_ATTR = 'data-turnleaf-tabindex';
@@ -330,6 +333,199 @@ function sanitizeSrcset(value: string): string | null {
   return candidates.length ? candidates.join(', ') : null;
 }
 
+function skipCssComment(input: string, start: number): number {
+  const end = input.indexOf('*/', start + 2);
+  return end === -1 ? input.length : end + 2;
+}
+
+function skipCssQuoted(input: string, start: number): number {
+  const quote = input[start];
+  let index = start + 1;
+  while (index < input.length) {
+    const ch = input[index];
+    if (ch === '\\') {
+      index += 2;
+      continue;
+    }
+    if (ch === quote) return index + 1;
+    index += 1;
+  }
+  return input.length;
+}
+
+function skipCssWhitespaceAndComments(input: string, start: number): number {
+  let index = start;
+  while (index < input.length) {
+    const ch = input[index]!;
+    if (/\s/.test(ch)) {
+      index += 1;
+      continue;
+    }
+    if (ch === '/' && input[index + 1] === '*') {
+      index = skipCssComment(input, index);
+      continue;
+    }
+    break;
+  }
+  return index;
+}
+
+function scanCssSegmentEnd(input: string, start: number): number {
+  let index = start;
+  let parenDepth = 0;
+  while (index < input.length) {
+    const ch = input[index]!;
+    if (ch === '/' && input[index + 1] === '*') {
+      index = skipCssComment(input, index);
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      index = skipCssQuoted(input, index);
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth += 1;
+      index += 1;
+      continue;
+    }
+    if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+      index += 1;
+      continue;
+    }
+    if (parenDepth === 0 && (ch === ';' || ch === '{' || ch === '}')) {
+      return index;
+    }
+    index += 1;
+  }
+  return input.length;
+}
+
+function stripTrailingImportant(value: string): string {
+  type ValueSpan = {
+    kind: 'ws' | 'comment' | 'bang' | 'ident' | 'other';
+    start: number;
+    end: number;
+  };
+  const spans: ValueSpan[] = [];
+  let index = 0;
+  while (index < value.length) {
+    const ch = value[index]!;
+    if (/\s/.test(ch)) {
+      const start = index;
+      while (index < value.length && /\s/.test(value[index]!)) index += 1;
+      spans.push({ kind: 'ws', start, end: index });
+      continue;
+    }
+    if (ch === '/' && value[index + 1] === '*') {
+      const end = skipCssComment(value, index);
+      spans.push({ kind: 'comment', start: index, end });
+      index = end;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const end = skipCssQuoted(value, index);
+      spans.push({ kind: 'other', start: index, end });
+      index = end;
+      continue;
+    }
+    if (ch === '!') {
+      spans.push({ kind: 'bang', start: index, end: index + 1 });
+      index += 1;
+      continue;
+    }
+    if (/[a-z]/i.test(ch)) {
+      const start = index;
+      while (index < value.length && /[a-z0-9_-]/i.test(value[index]!)) index += 1;
+      spans.push({ kind: 'ident', start, end: index });
+      continue;
+    }
+    spans.push({ kind: 'other', start: index, end: index + 1 });
+    index += 1;
+  }
+
+  let endIdx = spans.length - 1;
+  while (endIdx >= 0 && (spans[endIdx]!.kind === 'ws' || spans[endIdx]!.kind === 'comment')) {
+    endIdx -= 1;
+  }
+  const identSpan = endIdx >= 0 ? spans[endIdx] : undefined;
+  if (
+    !identSpan ||
+    identSpan.kind !== 'ident' ||
+    value.slice(identSpan.start, identSpan.end).toLowerCase() !== 'important'
+  ) {
+    return value;
+  }
+  endIdx -= 1;
+  while (endIdx >= 0 && (spans[endIdx]!.kind === 'ws' || spans[endIdx]!.kind === 'comment')) {
+    endIdx -= 1;
+  }
+  const bangSpan = endIdx >= 0 ? spans[endIdx] : undefined;
+  if (!bangSpan || bangSpan.kind !== 'bang') {
+    return value;
+  }
+
+  let cut = bangSpan.start;
+  while (cut > 0 && /\s/.test(value[cut - 1]!)) {
+    cut -= 1;
+  }
+  return value.slice(0, cut);
+}
+
+function stripImportantColorDeclarations(css: string): string {
+  const out: string[] = [];
+  let index = 0;
+  let atDeclarationStart = true;
+
+  while (index < css.length) {
+    if (atDeclarationStart) {
+      const propStart = skipCssWhitespaceAndComments(css, index);
+      let propEnd = propStart;
+      while (propEnd < css.length && /[a-z0-9_-]/i.test(css[propEnd]!)) {
+        propEnd += 1;
+      }
+      if (propEnd > propStart) {
+        const colonIdx = skipCssWhitespaceAndComments(css, propEnd);
+        if (css[colonIdx] === ':' && css[colonIdx + 1] !== ':') {
+          const delimIdx = scanCssSegmentEnd(css, colonIdx + 1);
+          if (css[delimIdx] === '{') {
+            out.push(css.slice(index, delimIdx + 1));
+            index = delimIdx + 1;
+            atDeclarationStart = true;
+            continue;
+          }
+          const propName = css.slice(propStart, propEnd).toLowerCase();
+          const rawValue = css.slice(colonIdx + 1, delimIdx);
+          const cleanedValue = AUTHOR_COLOR_PROPERTIES.has(propName)
+            ? stripTrailingImportant(rawValue)
+            : rawValue;
+          out.push(css.slice(index, colonIdx + 1), cleanedValue);
+          if (delimIdx < css.length) {
+            out.push(css[delimIdx]!);
+            index = delimIdx + 1;
+          } else {
+            index = delimIdx;
+          }
+          atDeclarationStart = true;
+          continue;
+        }
+      }
+    }
+
+    const delimIdx = scanCssSegmentEnd(css, index);
+    if (delimIdx < css.length) {
+      out.push(css.slice(index, delimIdx + 1));
+      index = delimIdx + 1;
+      atDeclarationStart = true;
+    } else {
+      out.push(css.slice(index));
+      index = css.length;
+    }
+  }
+
+  return out.join('');
+}
+
 function sanitizeCss(value: string): string {
   const withoutRemoteImports = value.replace(
     /@import\s+(?:url\(\s*)?(?:'[^']*'|"[^"]*"|[^;\s)]+)\s*\)?\s*;?/gi,
@@ -338,11 +534,12 @@ function sanitizeCss(value: string): string {
       return match?.[2] && isSafeEpubReference(match[2], 'resource') ? statement : '';
     },
   );
-  const sanitizedUrls = withoutRemoteImports.replace(
+  const withoutUnsafeUrls = withoutRemoteImports.replace(
     /url\(\s*(['"]?)(.*?)\1\s*\)/gi,
     (whole, _quote: string, url: string) => (isSafeEpubReference(url, 'resource') ? whole : 'none'),
   );
-  return sanitizedUrls.replace(
+  const withoutImportantColors = stripImportantColorDeclarations(withoutUnsafeUrls);
+  return withoutImportantColors.replace(
     /-epub-writing-mode\s*:\s*(vertical-(?:rl|lr)|horizontal-tb)(\s*!important)?/gi,
     (_whole, mode: string, important?: string) => {
       const priority = important ? ' !important' : '';
@@ -610,6 +807,7 @@ export async function sanitizeEpubDocument(
   });
 
   document.querySelectorAll('style').forEach((style) => {
+    if ((style.getAttribute('id') ?? '').startsWith('epubjs-inserted-css-')) return;
     const current = style.textContent;
     if (!current) return;
     style.textContent = sanitizeCss(current);
@@ -664,6 +862,7 @@ export class ReaderSession {
   private readonly trackedContents = new Set<Contents>();
   private readonly contentCleanups = new Map<Contents, Array<() => void>>();
   private highlightCfis = new Set<string>();
+  private appliedThemeKey: string | null = null;
   private onLocation:
     | ((
         location: ReaderLocation,
@@ -845,6 +1044,7 @@ export class ReaderSession {
         this.lockedScrollLeft = container.scrollLeft;
         this.lockedScrollTop = container.scrollTop;
       }
+      this.syncHighlightUnderlayStacking();
       this.syncVisibleColumnLinks();
     };
     this.resizedListener = () => {
@@ -1040,7 +1240,7 @@ export class ReaderSession {
 
     const next = new Set(annotations.map((annotation) => annotation.cfi));
     for (const cfi of this.highlightCfis) {
-      if (!next.has(cfi) || styleChanged) rendition.annotations.remove(cfi, 'highlight');
+      if (!next.has(cfi) || styleChanged) this.removeHighlightAnnotation(rendition, cfi);
     }
 
     const applied = new Set<string>();
@@ -1058,6 +1258,7 @@ export class ReaderSession {
     }
     this.highlightCfis = applied;
     this.highlightStyleKey = applied.size > 0 ? styleKey : null;
+    this.syncHighlightUnderlayStacking();
   }
 
   getVisiblePassages(): ReaderSelection[] {
@@ -1204,6 +1405,19 @@ export class ReaderSession {
     this.appearance = { ...value };
     const rendition = this.rendition;
     if (!rendition) return;
+    const palette = this.resolvePalette(value.mode);
+    const nextThemeKey = JSON.stringify({
+      mode: value.mode,
+      background: palette.background,
+      text: palette.text,
+      link: palette.link,
+      selection: palette.selection,
+      focusOuter: palette.focusOuter,
+      focusInner: palette.focusInner,
+      calloutTint: palette.calloutTint,
+      highlight: palette.highlight,
+    });
+
     const layoutChanged =
       previous !== null &&
       (previous.fontFamily !== value.fontFamily ||
@@ -1215,8 +1429,18 @@ export class ReaderSession {
         previous.alignment !== value.alignment ||
         previous.publisherStyles !== value.publisherStyles ||
         previous.hyphenation !== value.hyphenation);
-    const themeChanged = !previous || previous.mode !== value.mode || layoutChanged;
+    const tokensChanged = this.appliedThemeKey !== null && this.appliedThemeKey !== nextThemeKey;
+    const themeChanged =
+      !previous || previous.mode !== value.mode || tokensChanged || layoutChanged;
     if (!themeChanged) return;
+
+    this.appliedThemeKey = nextThemeKey;
+
+    if (this.viewportTarget) {
+      this.viewportTarget.style.background = palette.background;
+      this.viewportTarget.style.colorScheme = value.mode;
+    }
+
     const loadedContents =
       typeof (rendition as Partial<Rendition>).getContents === 'function'
         ? (rendition.getContents() as unknown as Contents | Contents[])
@@ -1224,12 +1448,15 @@ export class ReaderSession {
     for (const content of Array.isArray(loadedContents) ? loadedContents : [loadedContents]) {
       content?.document?.getElementById('epubjs-inserted-css-turnleaf')?.remove();
     }
-    const palette = this.resolvePalette(value.mode);
     const family = READER_FONT_STACKS[value.fontFamily];
     const hyphens = value.hyphenation ? 'auto' : 'none';
+    const shouldResetDescendantColors = value.mode === 'dark' || !value.publisherStyles;
+    const darkCalloutTint =
+      value.mode === 'dark' && value.publisherStyles ? palette.calloutTint : null;
     const bodyRules: Record<string, string> = {
       color: `${palette.text} !important`,
-      background: `${palette.background} !important`,
+      background: 'transparent !important',
+      'background-color': 'transparent !important',
       'font-size': `${value.fontSize}px !important`,
       'line-height': `${value.lineHeight} !important`,
       'text-align': value.publisherStyles ? value.alignment : `${value.alignment} !important`,
@@ -1241,7 +1468,8 @@ export class ReaderSession {
     }
     const themeRules: Record<string, Record<string, string>> = {
       html: {
-        background: `${palette.background} !important`,
+        background: 'transparent !important',
+        'background-color': 'transparent !important',
         'color-scheme': value.mode,
         'box-sizing': 'border-box',
       },
@@ -1257,6 +1485,21 @@ export class ReaderSession {
             'text-align': `${value.alignment} !important`,
             hyphens: `${hyphens} !important`,
           },
+      ...(shouldResetDescendantColors
+        ? {
+            [DESCENDANT_COLOR_RESET_SELECTOR]: {
+              color: `${palette.text} !important`,
+              'background-color': 'transparent !important',
+            },
+          }
+        : {}),
+      ...(darkCalloutTint
+        ? {
+            'blockquote, aside, pre, th': {
+              'background-color': `${darkCalloutTint} !important`,
+            },
+          }
+        : {}),
       'img, svg, video, canvas, figure, table, pre, blockquote': {
         'max-width': '100% !important',
       },
@@ -1275,6 +1518,10 @@ export class ReaderSession {
         'text-decoration': 'underline !important',
         'text-decoration-line': 'underline !important',
         'text-underline-offset': '0.15em',
+      },
+      'a, a *': {
+        color: `${palette.link} !important`,
+        ...(shouldResetDescendantColors ? { 'background-color': 'transparent !important' } : {}),
       },
       'a:link, a:visited, a:hover, a:active': {
         color: `${palette.link} !important`,
@@ -1296,9 +1543,14 @@ export class ReaderSession {
     }
     rendition.themes.register('turnleaf', themeRules);
     rendition.themes.select('turnleaf');
-    if (previous !== null && previous.mode !== value.mode && this.highlightCfis.size > 0) {
+    if (
+      previous !== null &&
+      (previous.mode !== value.mode || tokensChanged) &&
+      this.highlightCfis.size > 0
+    ) {
       this.updateHighlights([...this.highlightCfis].map((cfi) => ({ cfi })));
     }
+    this.syncHighlightUnderlayStacking();
     if (!layoutChanged) return;
     const cfi = this.current?.start.cfi ?? rendition.location?.start.cfi ?? null;
     if (!cfi) {
@@ -1362,6 +1614,7 @@ export class ReaderSession {
     this.current = null;
     this.userNavigationStartCfi = null;
     this.appearance = null;
+    this.appliedThemeKey = null;
     this.highlightStyleKey = null;
     this.highlightCfis.clear();
     this.reflowPending = false;
@@ -2379,6 +2632,36 @@ export class ReaderSession {
 
   private resolvePalette(mode: ReadingMode): ResolvedReaderPalette {
     const computed = getComputedStyle(document.documentElement);
-    return resolveReaderPalette(mode, (token) => computed.getPropertyValue(token));
+    const eink =
+      typeof document !== 'undefined' && document.documentElement.dataset.theme === 'eink';
+    return resolveReaderPalette(mode, (token) => computed.getPropertyValue(token), { eink });
+  }
+
+  private removeHighlightAnnotation(rendition: Rendition, cfi: string): void {
+    rendition.annotations.remove(cfi, 'highlight');
+    const store = rendition.annotations as typeof rendition.annotations & {
+      _annotationsBySectionIndex?: Record<string, string[]>;
+    };
+    if (!store._annotationsBySectionIndex) return;
+    const hash = encodeURI(`${cfi}highlight`);
+    for (const key of Object.keys(store._annotationsBySectionIndex)) {
+      const existing = store._annotationsBySectionIndex[key];
+      if (existing) {
+        store._annotationsBySectionIndex[key] = existing.filter((entry) => entry !== hash);
+      }
+    }
+  }
+
+  private syncHighlightUnderlayStacking(): void {
+    const root = this.viewportTarget;
+    if (!root) return;
+    for (const svg of root.querySelectorAll<SVGElement>('.epub-view > svg')) {
+      svg.style.zIndex = '0';
+    }
+    for (const frame of root.querySelectorAll<HTMLElement>('.epub-view > iframe')) {
+      frame.style.position = 'relative';
+      frame.style.zIndex = '1';
+      frame.style.backgroundColor = 'transparent';
+    }
   }
 }
