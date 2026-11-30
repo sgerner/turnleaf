@@ -27,7 +27,7 @@ export const SWIPE_MIN_DISTANCE_PX = 44;
 export const SWIPE_MAX_DRIFT_RATIO = 0.5;
 const SWIPE_CLICK_SUPPRESSION_MS = 500;
 const INTERACTIVE_SWIPE_SELECTOR =
-  'a, button, input, select, textarea, label, summary, [role="button"], [role="link"], [role="slider"], [contenteditable="true"]';
+  'a, button, input, select, textarea, label, summary, [role="button"], [role="link"], [role="slider"], [role="dialog"], [role="alertdialog"], [contenteditable="true"]';
 
 type ActiveGesture = {
   id: number | undefined;

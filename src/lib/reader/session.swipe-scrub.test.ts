@@ -248,8 +248,13 @@ describe('ReaderSession swipe navigation and intra-chapter percentage targeting'
     session.destroy();
   });
 
-  it('supports outer viewport swipes and ignores multi-touch, vertical drift, links, and active selection', async () => {
+  it('supports outer viewport and .reader-shell margin swipes and ignores multi-touch, vertical drift, links, dialogs, and active selection', async () => {
+    const shell = document.createElement('main');
+    shell.className = 'reader-shell';
     const viewport = document.createElement('div');
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    shell.append(viewport, dialog);
     const onSwipe = vi.fn();
     const session = new ReaderSession('book.epub');
     await session.open(
@@ -266,12 +271,45 @@ describe('ReaderSession swipe navigation and intra-chapter percentage targeting'
     );
 
     for (const [type, x, y] of [
+      ['pointerdown', 12, 200],
+      ['pointermove', 160, 205],
+      ['pointerup', 160, 205],
+    ] as const) {
+      shell.dispatchEvent(
+        Object.assign(new Event(type, { bubbles: true }), {
+          pointerId: 6,
+          pointerType: 'touch',
+          clientX: x,
+          clientY: y,
+        }),
+      );
+    }
+    expect(onSwipe).toHaveBeenCalledExactlyOnceWith('previous');
+    onSwipe.mockClear();
+
+    for (const [type, x, y] of [
+      ['pointerdown', 260, 200],
+      ['pointermove', 120, 205],
+      ['pointerup', 120, 205],
+    ] as const) {
+      dialog.dispatchEvent(
+        Object.assign(new Event(type, { bubbles: true }), {
+          pointerId: 8,
+          pointerType: 'touch',
+          clientX: x,
+          clientY: y,
+        }),
+      );
+    }
+    expect(onSwipe).not.toHaveBeenCalled();
+
+    for (const [type, x, y] of [
       ['pointerdown', 260, 200],
       ['pointermove', 120, 205],
       ['pointerup', 120, 205],
     ] as const) {
       viewport.dispatchEvent(
-        Object.assign(new Event(type), {
+        Object.assign(new Event(type, { bubbles: true }), {
           pointerId: 7,
           pointerType: 'touch',
           clientX: x,

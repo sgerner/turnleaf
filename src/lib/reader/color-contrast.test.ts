@@ -121,6 +121,35 @@ describe('color-contrast utilities', () => {
           `${theme} (${mode}) inline link contrast`,
         ).toBeGreaterThanOrEqual(4.5);
         expect(
+          contrastRatio(link, compositedPage),
+          `${theme} (${mode}) highlighted inline link contrast`,
+        ).toBeGreaterThanOrEqual(4.5);
+        if (mode === 'dark') {
+          expect(palette.calloutTint).not.toBeNull();
+          const calloutRgb: readonly [number, number, number] = palette.calloutTint!.startsWith(
+            'rgba(0,',
+          )
+            ? [0, 0, 0]
+            : [255, 255, 255];
+          const calloutAlpha = palette.calloutTint!.startsWith('rgba(0,') ? 0.16 : 0.05;
+          const compositedCallout = blendRgb(calloutRgb, bg, calloutAlpha);
+          const compositedCalloutHighlight = blendRgb(calloutRgb, compositedPage, calloutAlpha);
+          expect(
+            contrastRatio(text, compositedCallout),
+            `${theme} (${mode}) callout text contrast`,
+          ).toBeGreaterThanOrEqual(4.5);
+          expect(
+            contrastRatio(link, compositedCallout),
+            `${theme} (${mode}) callout link contrast`,
+          ).toBeGreaterThanOrEqual(4.5);
+          expect(
+            contrastRatio(link, compositedCalloutHighlight),
+            `${theme} (${mode}) highlighted callout link contrast`,
+          ).toBeGreaterThanOrEqual(4.5);
+        } else {
+          expect(palette.calloutTint).toBeNull();
+        }
+        expect(
           contrastRatio(focusOuter, bg),
           `${theme} (${mode}) focus outer ring contrast`,
         ).toBeGreaterThanOrEqual(3);
