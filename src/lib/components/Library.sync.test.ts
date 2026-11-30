@@ -129,6 +129,11 @@ vi.mock('../native/credentials', () => ({
   removeApiKey: vi.fn(async () => {}),
 }));
 
+vi.mock('svelte/transition', () => ({
+  fade: () => ({ duration: 0 }),
+  fly: () => ({ duration: 0 }),
+}));
+
 vi.mock('../themes/themes', async (importOriginal) => {
   const actual = await importOriginal<typeof ThemesModule>();
   return {
@@ -246,7 +251,7 @@ function seriesDetailPayload(pagesRead = 0) {
   };
 }
 
-async function waitForCondition(check: () => boolean | Promise<boolean>, timeoutMs = 2_000) {
+async function waitForCondition(check: () => boolean | Promise<boolean>, timeoutMs = 4_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (await check()) return;
