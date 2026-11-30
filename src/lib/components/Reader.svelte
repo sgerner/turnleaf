@@ -428,13 +428,12 @@
   function restorePanelFocus(opener: HTMLElement | null, fallbackSelector: string): void {
     void tick().then(() => {
       if (destroyed || hasOpenReaderPanel()) return;
-      const target =
-        opener?.isConnected && opener !== document.body && isFocusableElement(opener)
-          ? opener
-          : (readerToolbar?.querySelector<HTMLElement>(fallbackSelector) ??
-            readerToolbar ??
-            topRevealButton);
-      restoreFocus(target);
+      restoreFocus(
+        opener !== null && isFocusableElement(opener) ? opener : null,
+        readerToolbar?.querySelector<HTMLElement>(fallbackSelector) ??
+          readerToolbar ??
+          topRevealButton,
+      );
     });
   }
 
@@ -749,17 +748,7 @@
     pendingSyncLocation = null;
     const opener = syncConfirmationOpener;
     syncConfirmationOpener = null;
-    if (restore) {
-      void tick().then(() => {
-        if (destroyed || hasOpenReaderPanel()) return;
-        restoreFocus(
-          opener,
-          readerToolbar?.querySelector<HTMLElement>('[data-reader-focus="sync-latest"]') ??
-            readerToolbar ??
-            topRevealButton,
-        );
-      });
-    }
+    if (restore) restorePanelFocus(opener, '[data-reader-focus="sync-latest"]');
     resumeChromeHide();
   }
 
@@ -1598,10 +1587,11 @@
       void returnToLink();
       return true;
     } else if (controlsVisible || footerVisible) {
+      const hadControls = controlsVisible;
       controlsVisible = false;
       footerVisible = false;
       pauseChromeHide();
-      void tick().then(() => topRevealButton?.focus());
+      if (hadControls) void tick().then(() => topRevealButton?.focus());
       return true;
     } else {
       onBack();
@@ -2760,10 +2750,12 @@
       inert={hasOpenReaderPanel()}
       transition:fly={{ y: 8, duration: 140 }}
     >
-      <span class="truncate rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs">
+      <span class="min-w-0 truncate rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs">
         {activeSectionLabel}
       </span>
-      <span class="rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs tabular-nums">
+      <span
+        class="shrink-0 whitespace-nowrap rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs tabular-nums"
+      >
         {currentProgressLabel()}
       </span>
     </footer>
@@ -3165,6 +3157,18 @@
     text-align: center;
     font-size: 0.875rem;
     font-weight: 700;
+  }
+
+  @media (max-height: 28rem) {
+    .reader-toolbar-actions {
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 48px), 1fr));
+    }
+
+    .reader-toolbar-actions :global(button) {
+      min-width: min(100%, 48px);
+      min-height: 48px;
+      padding-block: 0.25rem;
+    }
   }
 
   @container (min-width: 44rem) {
