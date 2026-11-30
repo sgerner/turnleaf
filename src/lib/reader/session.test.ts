@@ -2177,4 +2177,78 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
 
     session.destroy();
   });
+
+  it('re-displays the saved CFI when ResizeObserver clears views after display resolves before rendition.location is set', async () => {
+    const savedChapter2Cfi = 'epubcfi(/6/4!/4/2/24:0)';
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
+    const harness = createSimulatedEpubHarness([
+      {
+        href: 'chapter-1.xhtml',
+        index: 0,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Chapter one</p></body></html>',
+        pagesAt16: 1,
+        pagesAt18: 2,
+        pagesAt34: 4,
+        cfiTargets: {},
+      },
+      {
+        href: 'chapter-2.xhtml',
+        index: 1,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Chapter two</p></body></html>',
+        pagesAt16: 3,
+        pagesAt18: 9,
+        pagesAt34: 20,
+        cfiTargets: {
+          [savedChapter2Cfi]: { unthemedPage: 3, pageAt18: 8, pageAt34: 17 },
+        },
+      },
+    ]);
+
+    const baseDisplay = harness.rendition.display;
+    let clearedBeforeRafOnce = false;
+    harness.rendition.display = vi.fn(async (target?: string) => {
+      await baseDisplay(target);
+      if (!clearedBeforeRafOnce) {
+        clearedBeforeRafOnce = true;
+        // Simulate epub.js where display() resolved before reportLocation()'s RAF set rendition.location,
+        // and ResizeObserver cleared active views while activeInitialDisplay was still true.
+        harness.rendition.location = undefined;
+        resizeCallbacks[0]?.(
+          [{ contentRect: { width: 411, height: 914 } } as ResizeObserverEntry],
+          {} as ResizeObserver,
+        );
+      }
+    });
+
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 411, 842));
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      viewport,
+      savedChapter2Cfi,
+      null,
+      null,
+      { ...defaultAppearance, fontFamily: 'publisher' },
+      onLocation,
+      vi.fn(),
+    );
+
+    expect(harness.rendition.display).toHaveBeenNthCalledWith(1, savedChapter2Cfi);
+    expect(harness.rendition.display).toHaveBeenNthCalledWith(2, savedChapter2Cfi);
+    expect(harness.activeViews).toHaveLength(1);
+    expect(harness.rendition.location?.start.cfi).toBe(savedChapter2Cfi);
+
+    session.destroy();
+  });
 });

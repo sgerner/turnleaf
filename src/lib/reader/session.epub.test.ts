@@ -1585,4 +1585,136 @@ describe('ReaderSession', () => {
 
     session.destroy();
   });
+
+  it('bounds document.fonts.load within the initial readiness budget when a hidden iframe stalls decoding', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(new Uint8Array([0x77, 0x4f, 0x46, 0x32]), { status: 200 })),
+    );
+    const createObjectUrlSpy = vi
+      .spyOn(URL, 'createObjectURL')
+      .mockReturnValue('blob:http://localhost/stalled-font');
+
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      vi.fn(),
+      vi.fn(),
+    );
+
+    const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+    const doc = document.implementation.createHTMLDocument('chapter');
+    const neverSettlingDecode = vi.fn(() => new Promise<never>(() => {}));
+    Object.defineProperty(doc, 'fonts', {
+      value: { load: neverSettlingDecode },
+      configurable: true,
+    });
+    const contents = {
+      window: { frameElement: document.createElement('iframe') },
+      document: doc,
+      sectionIndex: 0,
+      cfiFromRange: () => 'cfi',
+    } as unknown as Contents;
+
+    await expect(prepareContents(contents)).resolves.toBeUndefined();
+    expect(neverSettlingDecode).toHaveBeenCalledWith('18px "Literata Variable"');
+    expect(doc.querySelector('style[data-turnleaf-fonts]')).not.toBeNull();
+
+    createObjectUrlSpy.mockRestore();
+    session.destroy();
+  });
+
+  it('preserves navigation origin when an in-flight font reflow shifts the starting column CFI before next() settles', async () => {
+    (mockRendition as unknown as { q?: object }).q = {};
+    const page2FallbackLocation = {
+      start: {
+        cfi: 'epubcfi(/6/2!/4/10/1:167)',
+        href: 'first.xhtml',
+        index: 0,
+        percentage: 0.25,
+        displayed: { page: 2, total: 2 },
+      },
+    } as Location;
+    const page2ReflowedLocation = {
+      start: {
+        cfi: 'epubcfi(/6/2!/4/10/1:155)',
+        href: 'first.xhtml',
+        index: 0,
+        percentage: 0.25,
+        displayed: { page: 2, total: 2 },
+      },
+    } as Location;
+    const chapter2Location = {
+      start: {
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        href: 'second.xhtml',
+        index: 1,
+        percentage: 0.5,
+        displayed: { page: 1, total: 1 },
+      },
+    } as Location;
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+
+    const relocated = getRenditionListener('relocated');
+    relocated(page2FallbackLocation);
+    onLocation.mockClear();
+    mockRendition.display.mockClear();
+
+    // Trigger a layout reflow (preserveCfi) on Page 2 whose RAF relocation has not fired yet.
+    session.applyAppearance({ ...defaultAppearance, fontSize: 20 });
+    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/2!/4/10/1:167)');
+
+    let resolveNext!: () => void;
+    mockRendition.next.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveNext = resolve;
+        }),
+    );
+
+    const nextPromise = session.next();
+
+    // Queued preserveCfi relocation arrives with a shifted column-start CFI while next() is in flight.
+    relocated(page2ReflowedLocation);
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/2!/4/10/1:155)',
+        spineIndex: 0,
+      }),
+      'restore',
+    );
+
+    resolveNext();
+    await nextPromise;
+
+    // Actual destination of next() in Chapter 2 must still emit 'navigation' so 50% progress persists.
+    relocated(chapter2Location);
+    expect(onLocation).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        href: 'second.xhtml',
+        spineIndex: 1,
+        percentage: 0.5,
+      }),
+      'navigation',
+    );
+
+    delete (mockRendition as unknown as { q?: object }).q;
+    session.destroy();
+  });
 });

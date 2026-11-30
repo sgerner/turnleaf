@@ -162,6 +162,7 @@ const FOCUSABLE_LINK_SELECTOR = 'a[href], area[href]';
 const SAVED_TABINDEX_ATTR = 'data-turnleaf-tabindex';
 const FONT_STYLE_ATTR = 'data-turnleaf-fonts';
 const INITIAL_FONT_READY_BUDGET_MS = 150;
+const DEFERRED_FONT_DECODE_BUDGET_MS = 1_000;
 const VIEWPORT_RECT_EPSILON = 0.5;
 
 function normalizePassageText(value: string): string {
@@ -648,6 +649,7 @@ async function awaitDocumentFonts(
   document: Document,
   fontFamily: Appearance['fontFamily'],
   fontSize: number,
+  timeoutMs?: number,
 ): Promise<void> {
   const familyName = getReaderFontFamilyName(fontFamily);
   if (!familyName) return;
@@ -657,10 +659,24 @@ async function awaitDocumentFonts(
     }
   ).fonts;
   if (typeof fontSet?.load !== 'function') return;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
   try {
-    await fontSet.load(`${fontSize}px "${familyName}"`);
+    const loadPromise = Promise.resolve(fontSet.load(`${fontSize}px "${familyName}"`));
+    if (timeoutMs !== undefined) {
+      loadPromise.catch(() => {});
+      await Promise.race([
+        loadPromise,
+        new Promise<void>((resolve) => {
+          timerId = setTimeout(resolve, Math.max(0, timeoutMs));
+        }),
+      ]);
+    } else {
+      await loadPromise;
+    }
   } catch {
     // Fall back to system font metrics when browser font decoding rejects.
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
   }
 }
 
@@ -669,6 +685,7 @@ export class ReaderSession {
   private readonly stylesheetCache: StylesheetCache = new Map();
   private readonly contentReadiness = new WeakMap<Contents, ContentReadiness>();
   private readonly pendingViewWaits = new Set<() => void>();
+  private readonly activeReflowTokens = new Set<symbol>();
   private resizeRevision = 0;
   private activeInitialDisplay = false;
   private initialDisplayTarget: string | null = null;
@@ -683,6 +700,8 @@ export class ReaderSession {
     hrefs: Map<string, string>;
   } | null = null;
   private locationGeneration = 0;
+  private activeNavigationGeneration: number | null = null;
+  private synchronousNavigationDepth = 0;
   private fontGeneration = 0;
   private userNavigationPending = false;
   private userNavigationStartCfi: string | null = null;
@@ -853,8 +872,20 @@ export class ReaderSession {
     }
     this.onLocation = onLocation;
     this.relocated = (location) => {
+      const reflowToken =
+        this.synchronousNavigationDepth === 0
+          ? this.activeReflowTokens.values().next().value
+          : undefined;
+      if (reflowToken !== undefined) {
+        this.activeReflowTokens.delete(reflowToken);
+      }
+      const isInFlightNavigationReflow =
+        reflowToken !== undefined &&
+        this.activeNavigationGeneration !== null &&
+        this.activeNavigationGeneration === this.locationGeneration;
       const startCfi = this.userNavigationStartCfi ?? this.current?.start.cfi ?? null;
       const isUserNavigation =
+        !isInFlightNavigationReflow &&
         this.userNavigationPending &&
         (startCfi ? startCfi !== location.start.cfi : !this.reflowPending);
       const origin = isUserNavigation ? this.userNavigationOrigin : 'restore';
@@ -862,7 +893,9 @@ export class ReaderSession {
       if (startCfi !== location.start.cfi) onSelection?.(null);
       this.current = location;
       this.initialDisplayTarget = null;
-      if (isUserNavigation || this.userNavigationOrigin === 'link') {
+      if (isInFlightNavigationReflow && this.userNavigationPending) {
+        this.userNavigationStartCfi = location.start.cfi;
+      } else if (isUserNavigation || this.userNavigationOrigin === 'link') {
         this.userNavigationPending = false;
         this.userNavigationStartCfi = null;
         this.userNavigationOrigin = 'navigation';
@@ -1357,7 +1390,10 @@ export class ReaderSession {
 
   destroy(): void {
     this.locationGeneration += 1;
+    this.activeNavigationGeneration = null;
+    this.synchronousNavigationDepth = 0;
     this.fontGeneration += 1;
+    this.activeReflowTokens.clear();
     for (const abort of [...this.pendingViewWaits]) {
       abort();
     }
@@ -1456,9 +1492,38 @@ export class ReaderSession {
     return [...docs];
   }
 
+  private async raceViewWait<T>(
+    promise: Promise<T>,
+    timeoutMs: number,
+  ): Promise<{ status: 'resolved'; value: T } | { status: 'timeout' | 'aborted' }> {
+    let settle: ((result: { status: 'timeout' | 'aborted' }) => void) | null = null;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    const abortWait = () => {
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      settle?.({ status: 'aborted' });
+    };
+    this.pendingViewWaits.add(abortWait);
+    try {
+      return await Promise.race([
+        promise.then((value) => ({ status: 'resolved' as const, value })),
+        new Promise<{ status: 'timeout' | 'aborted' }>((resolve) => {
+          settle = resolve;
+          timerId = setTimeout(() => resolve({ status: 'timeout' }), Math.max(0, timeoutMs));
+        }),
+      ]);
+    } finally {
+      if (timerId !== null) clearTimeout(timerId);
+      this.pendingViewWaits.delete(abortWait);
+    }
+  }
+
   private async applyFontsToDocumentBeforeDisplay(contents: Contents): Promise<void> {
     const doc = contents.document;
     if (!doc) return;
+    const deadline = Date.now() + INITIAL_FONT_READY_BUDGET_MS;
     while (this.rendition) {
       const appearance = this.appearance;
       if (!appearance || appearance.fontFamily === 'publisher') {
@@ -1467,36 +1532,14 @@ export class ReaderSession {
       }
       const { fontFamily, fontSize } = appearance;
       const fontGen = this.fontGeneration;
-      let css = getCachedReaderFontCss(fontFamily);
-      let abortedWait = false;
-      if (css === null) {
+      const cachedCss = getCachedReaderFontCss(fontFamily);
+      let css: string;
+      if (cachedCss === null) {
         const cssPromise = loadReaderFontCss(fontFamily);
-        let resolveBudget: (() => void) | null = null;
-        let timerId: ReturnType<typeof setTimeout> | null = null;
-        const cancelBudget = () => {
-          abortedWait = true;
-          if (timerId !== null) {
-            clearTimeout(timerId);
-            timerId = null;
-          }
-          resolveBudget?.();
-        };
-        this.pendingViewWaits.add(cancelBudget);
-        try {
-          css = await Promise.race([
-            cssPromise,
-            new Promise<null>((resolve) => {
-              resolveBudget = () => resolve(null);
-              timerId = setTimeout(() => resolve(null), INITIAL_FONT_READY_BUDGET_MS);
-            }),
-          ]);
-        } finally {
-          if (timerId !== null) clearTimeout(timerId);
-          this.pendingViewWaits.delete(cancelBudget);
-        }
-        if (!this.rendition || abortedWait) return;
+        const cssOutcome = await this.raceViewWait(cssPromise, deadline - Date.now());
+        if (!this.rendition || cssOutcome.status === 'aborted') return;
         if (fontGen !== this.fontGeneration) continue;
-        if (css === null) {
+        if (cssOutcome.status !== 'resolved') {
           void this.finishDeferredDocumentFontLoad(
             contents,
             cssPromise,
@@ -1506,11 +1549,32 @@ export class ReaderSession {
           );
           return;
         }
+        css = cssOutcome.value;
+      } else {
+        css = cachedCss;
       }
       syncDocumentFontStyles(doc, css);
       if (!css) return;
-      await awaitDocumentFonts(doc, fontFamily, this.appearance?.fontSize ?? fontSize);
-      if (!this.rendition || fontGen === this.fontGeneration) return;
+      const decodeBudgetMs = Math.max(25, deadline - Date.now());
+      const decodePromise = awaitDocumentFonts(
+        doc,
+        fontFamily,
+        this.appearance?.fontSize ?? fontSize,
+      );
+      const decodeOutcome = await this.raceViewWait(decodePromise, decodeBudgetMs);
+      if (!this.rendition || decodeOutcome.status === 'aborted') return;
+      if (fontGen !== this.fontGeneration) continue;
+      if (decodeOutcome.status === 'timeout') {
+        void this.finishDeferredDocumentFontLoad(
+          contents,
+          Promise.resolve(css),
+          fontFamily,
+          fontSize,
+          fontGen,
+          decodePromise,
+        );
+      }
+      return;
     }
   }
 
@@ -1520,6 +1584,7 @@ export class ReaderSession {
     fontFamily: Appearance['fontFamily'],
     fontSize: number,
     fontGen: number,
+    pendingDecode?: Promise<void>,
   ): Promise<void> {
     const css = await cssPromise;
     if (
@@ -1532,16 +1597,34 @@ export class ReaderSession {
       return;
     }
     syncDocumentFontStyles(contents.document, css);
-    await awaitDocumentFonts(contents.document, fontFamily, this.appearance?.fontSize ?? fontSize);
+    if (pendingDecode) {
+      await Promise.race([
+        pendingDecode,
+        new Promise<void>((resolve) => setTimeout(resolve, DEFERRED_FONT_DECODE_BUDGET_MS)),
+      ]);
+    } else {
+      await awaitDocumentFonts(
+        contents.document,
+        fontFamily,
+        this.appearance?.fontSize ?? fontSize,
+        DEFERRED_FONT_DECODE_BUDGET_MS,
+      );
+    }
     if (!this.rendition || fontGen !== this.fontGeneration || !this.trackedContents.has(contents)) {
       return;
     }
     this.expandActiveViews(this.rendition);
     this.syncVisibleColumnLinks();
+    if (this.activeInitialDisplay || !this.current) {
+      return;
+    }
     const cfi = this.resolveCurrentLocation()?.start.cfi ?? null;
     if (!cfi) return;
     if (this.userNavigationPending || this.displayOperationCount > 0) {
       this.reflowPending = true;
+      return;
+    }
+    if (this.current.start.displayed.page <= 1 && (this.epubContainer?.scrollLeft ?? 0) === 0) {
       return;
     }
     this.preserveCfi(cfi, this.locationGeneration);
@@ -1562,7 +1645,12 @@ export class ReaderSession {
     }
     await Promise.all(
       [...activeDocs].map((doc) =>
-        awaitDocumentFonts(doc, fontFamily, this.appearance?.fontSize ?? fontSize),
+        awaitDocumentFonts(
+          doc,
+          fontFamily,
+          this.appearance?.fontSize ?? fontSize,
+          DEFERRED_FONT_DECODE_BUDGET_MS,
+        ),
       ),
     );
     if (!this.rendition || fontGen !== this.fontGeneration) return;
@@ -1684,6 +1772,18 @@ export class ReaderSession {
     (view.contents as unknown as ExpandableContents).resizeCheck?.();
     view.expand?.();
     view.pane?.render?.();
+  }
+
+  private hasDisplayedViews(rendition: Rendition): boolean | null {
+    const views = (rendition as unknown as ExpandableRendition).views?.();
+    if (!views || typeof views.forEach !== 'function') return null;
+    let found = false;
+    views.forEach((view) => {
+      if (view && typeof view === 'object' && view.displayed !== false) {
+        found = true;
+      }
+    });
+    return found;
   }
 
   private expandActiveViews(rendition: Rendition): void {
@@ -2029,6 +2129,7 @@ export class ReaderSession {
       if (this.viewportSize?.width === width && this.viewportSize.height === height) return;
       this.viewportSize = { width, height };
       this.resizeRevision += 1;
+      const hadDisplayedLocation = Boolean(this.rendition.location?.start?.cfi);
       this.displayOperationCount += 1;
       try {
         this.rendition.resize(width, height);
@@ -2037,6 +2138,17 @@ export class ReaderSession {
         if (container) this.lockedScrollLeft = container.scrollLeft;
         this.displayOperationCount = Math.max(0, this.displayOperationCount - 1);
         this.syncVisibleColumnLinks();
+        if (hadDisplayedLocation && this.rendition) {
+          const queueItems = (
+            this.rendition as unknown as {
+              q?: { _q?: Array<{ promise?: Promise<unknown> }> };
+            }
+          ).q?._q;
+          const queuedDisplay = queueItems?.at(-1)?.promise;
+          if (queuedDisplay && typeof queuedDisplay.then === 'function') {
+            this.trackReflowDisplayPromise(this.rendition, queuedDisplay);
+          }
+        }
       }
     });
     this.resizeObserver.observe(target);
@@ -2088,7 +2200,15 @@ export class ReaderSession {
           if (target === undefined) await rendition.display();
           else await rendition.display(target);
         });
-        return this.isCurrentLocationOperation(generation);
+        if (!this.isCurrentLocationOperation(generation)) return false;
+        if (
+          this.resizeRevision !== resizeRevisionBefore &&
+          !rendition.location?.start?.cfi &&
+          this.hasDisplayedViews(rendition) === false
+        ) {
+          continue;
+        }
+        return true;
       } catch (error) {
         if (!this.isCurrentLocationOperation(generation)) return false;
         if (isAbortedViewDisplayError(error)) {
@@ -2164,14 +2284,26 @@ export class ReaderSession {
 
   private async navigate(display: () => Promise<unknown>): Promise<void> {
     const generation = this.beginLocationOperation(true);
+    this.activeNavigationGeneration = generation;
     try {
-      await this.runDisplayOperation(display);
+      this.synchronousNavigationDepth += 1;
+      let displayPromise: Promise<unknown>;
+      try {
+        displayPromise = this.runDisplayOperation(display);
+      } finally {
+        this.synchronousNavigationDepth = Math.max(0, this.synchronousNavigationDepth - 1);
+      }
+      await displayPromise;
     } catch (error) {
       if (this.isCurrentLocationOperation(generation)) {
         this.userNavigationPending = false;
         this.userNavigationStartCfi = null;
       }
       throw error;
+    } finally {
+      if (this.activeNavigationGeneration === generation) {
+        this.activeNavigationGeneration = null;
+      }
     }
   }
 
@@ -2226,13 +2358,36 @@ export class ReaderSession {
     return generation === this.locationGeneration && this.rendition !== null;
   }
 
+  private trackReflowDisplayPromise(rendition: Rendition, promise: Promise<unknown>): void {
+    const token = Symbol('reflow');
+    this.activeReflowTokens.add(token);
+    const release = () => {
+      this.activeReflowTokens.delete(token);
+    };
+    const hasTaskQueue = 'q' in (rendition as object);
+    const scheduleRelease = () => {
+      if (!hasTaskQueue) {
+        release();
+        return;
+      }
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => release());
+      } else {
+        setTimeout(release, 0);
+      }
+    };
+    promise.then(scheduleRelease, release);
+  }
+
   private preserveCfi(cfi: string, generation: number): void {
     const rendition = this.rendition;
     if (!rendition || !this.isCurrentLocationOperation(generation) || this.userNavigationPending) {
       return;
     }
     this.expandActiveViews(rendition);
-    void this.runDisplayOperation(() => rendition.display(cfi)).catch(() => {
+    const displayPromise = this.runDisplayOperation(() => rendition.display(cfi));
+    this.trackReflowDisplayPromise(rendition, displayPromise);
+    void displayPromise.catch(() => {
       // The current passage may disappear while a reflow is being applied.
     });
   }

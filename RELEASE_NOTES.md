@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(reader): preserve navigation origin across deferred font reflow and bound font decode waits
 - fix(reader): synchronize font readiness, resize recovery, and navigation origin
 - Bundle curated reading and accessible WOFF2 fonts
 - test: align Library storage and recovery mocks with upstream master
