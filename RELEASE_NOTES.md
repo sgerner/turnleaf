@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: require size match for multi-epub basenames and reject direct epubs
 - fix: require unambiguous archive matching and validate zero CRC
 - test: align Library storage and recovery mocks with upstream master
 - fix: serialize local EPUB adoption and download cleanup boundary

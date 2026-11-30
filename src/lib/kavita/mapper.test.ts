@@ -1137,7 +1137,75 @@ it('associates each stable fileId with its exact EPUB bytes across reversed chap
         ),
       ).resolves.toEqual(epub2115SameSize);
     }
+
+    // Direct top-level EPUB responses for known multi-EPUB chapters reject even when byte size matches.
+    await expect(
+      prepareDownloadedEpub(
+        epub2114.length,
+        async (offset, length) => epub2114.slice(offset, offset + length),
+        buildBookArchiveTarget(book2114, mappedBooks),
+      ),
+    ).rejects.toBeInstanceOf(EpubValidationError);
+    await expect(
+      prepareDownloadedEpub(
+        epub2115SameSize.length,
+        async (offset, length) => epub2115SameSize.slice(offset, offset + length),
+        buildBookArchiveTarget(book2115, mappedBooks),
+      ),
+    ).rejects.toBeInstanceOf(EpubValidationError);
   }
+
+  // Case-variant siblings Book.epub and book.epub with distinct sizes reject partial responses containing only the other sibling.
+  const epub2115Larger = appendComment(baseEpub, 'vol3-secondary-larger-edition');
+  const caseVariantDetail = normalizeSeriesDetail({
+    volumes: [
+      {
+        id: 188,
+        chapters: [
+          {
+            id: 1406,
+            volumeId: 188,
+            titleName: 'Vol 3',
+            format: 3,
+            files: [
+              {
+                id: 2114,
+                format: 3,
+                bytes: epub2114.length,
+                extension: '.epub',
+                filePath: '/books/ed1/Book.epub',
+              },
+              {
+                id: 2115,
+                format: 3,
+                bytes: epub2115Larger.length,
+                extension: '.epub',
+                filePath: '/books/ed2/book.epub',
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  const caseVariantBooks = mapSeriesToBooks('primary', series, caseVariantDetail);
+  const upperBook = caseVariantBooks.find((book) => book.fileId === 2114)!;
+  const lowerBook = caseVariantBooks.find((book) => book.fileId === 2115)!;
+  const onlyLowerZip = makeCbz([{ name: 'ed2/book.epub', data: epub2115Larger }]);
+  await expect(
+    prepareDownloadedEpub(
+      onlyLowerZip.length,
+      async (offset, length) => onlyLowerZip.slice(offset, offset + length),
+      buildBookArchiveTarget(upperBook, caseVariantBooks),
+    ),
+  ).rejects.toBeInstanceOf(EpubValidationError);
+  await expect(
+    prepareDownloadedEpub(
+      onlyLowerZip.length,
+      async (offset, length) => onlyLowerZip.slice(offset, offset + length),
+      buildBookArchiveTarget(lowerBook, caseVariantBooks),
+    ),
+  ).resolves.toEqual(epub2115Larger);
 
   // 2. Ambiguous metadata (missing fileName + identical byte sizes) rejects instead of swapping bytes on reorder.
   const ambiguousDetail = normalizeSeriesDetail({

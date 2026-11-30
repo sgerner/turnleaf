@@ -413,21 +413,47 @@ describe('EPUB container validation', () => {
     for (const outer of [forwardOuter, reversedOuter]) {
       const reader = async (offset: number, length: number) => outer.slice(offset, offset + length);
 
-      // 1. Unique file name (exact or case-insensitive) matches regardless of ZIP order or epubIndex.
+      // 1. Unique file name (exact or case-insensitive) matches when known remote size also matches, regardless of ZIP order or epubIndex.
       await expect(
         prepareDownloadedEpub(outer.length, reader, {
           fileName: 'alpha.epub',
-          expectedByteSize: epubBeta.length,
+          expectedByteSize: epubAlpha.length,
           epubIndex: 1,
         }),
       ).resolves.toEqual(epubAlpha);
       await expect(
         prepareDownloadedEpub(outer.length, reader, {
           fileName: 'BETA.EPUB',
-          expectedByteSize: epubAlpha.length,
+          expectedByteSize: epubBeta.length,
           epubIndex: 0,
         }),
       ).resolves.toEqual(epubBeta);
+
+      // Multi-EPUB basename matches reject when known remote size contradicts the target or is missing.
+      await expect(
+        prepareDownloadedEpub(outer.length, reader, {
+          fileName: 'alpha.epub',
+          expectedByteSize: epubBeta.length,
+          epubIndex: 0,
+          multiEpub: true,
+        }),
+      ).rejects.toBeInstanceOf(EpubValidationError);
+      await expect(
+        prepareDownloadedEpub(outer.length, reader, {
+          fileName: 'BETA.EPUB',
+          expectedByteSize: epubAlpha.length,
+          epubIndex: 1,
+          multiEpub: true,
+        }),
+      ).rejects.toBeInstanceOf(EpubValidationError);
+      await expect(
+        prepareDownloadedEpub(outer.length, reader, {
+          fileName: 'alpha.epub',
+          expectedByteSize: null,
+          epubIndex: 0,
+          multiEpub: true,
+        }),
+      ).rejects.toBeInstanceOf(EpubValidationError);
 
       // 2. Missing file name (null) matches when expectedByteSize uniquely identifies one entry.
       await expect(
@@ -466,6 +492,131 @@ describe('EPUB container validation', () => {
         EpubValidationError,
       );
     }
+
+    // Case-variant siblings Book.epub (smaller) and book.epub (larger):
+    // full archives select the exact target, while a response containing only one sibling rejects the other.
+    const caseVariantCatalog = [
+      {
+        id: 'srv:1:10:101',
+        serverId: 'srv',
+        seriesId: 1,
+        chapterId: 10,
+        fileName: 'Book.epub',
+        remoteFileSize: epubAlpha.length,
+        chapterEpubIndex: 0,
+        syncProgress: true,
+      },
+      {
+        id: 'srv:1:10:102',
+        serverId: 'srv',
+        seriesId: 1,
+        chapterId: 10,
+        fileName: 'book.epub',
+        remoteFileSize: epubBeta.length,
+        chapterEpubIndex: 1,
+        syncProgress: false,
+      },
+    ];
+    const upperTarget = buildBookArchiveTarget(caseVariantCatalog[0]!, caseVariantCatalog);
+    const lowerTarget = buildBookArchiveTarget(caseVariantCatalog[1]!, caseVariantCatalog);
+    expect(upperTarget.ambiguous).toBeUndefined();
+    expect(lowerTarget.ambiguous).toBeUndefined();
+
+    for (const bothCaseVariants of [
+      makeZip([
+        { name: 'ed1/Book.epub', data: epubAlpha, deflate: true },
+        { name: 'ed2/book.epub', data: epubBeta, deflate: true },
+      ]),
+      makeZip([
+        { name: 'ed2/book.epub', data: epubBeta, deflate: true },
+        { name: 'ed1/Book.epub', data: epubAlpha, deflate: true },
+      ]),
+    ]) {
+      const reader = async (offset: number, length: number) =>
+        bothCaseVariants.slice(offset, offset + length);
+      await expect(
+        prepareDownloadedEpub(bothCaseVariants.length, reader, upperTarget),
+      ).resolves.toEqual(epubAlpha);
+      await expect(
+        prepareDownloadedEpub(bothCaseVariants.length, reader, lowerTarget),
+      ).resolves.toEqual(epubBeta);
+    }
+
+    const onlyLowerOuter = makeZip([{ name: 'ed2/book.epub', data: epubBeta, deflate: true }]);
+    await expect(
+      prepareDownloadedEpub(
+        onlyLowerOuter.length,
+        async (offset, length) => onlyLowerOuter.slice(offset, offset + length),
+        upperTarget,
+      ),
+    ).rejects.toBeInstanceOf(EpubValidationError);
+    await expect(
+      prepareDownloadedEpub(
+        onlyLowerOuter.length,
+        async (offset, length) => onlyLowerOuter.slice(offset, offset + length),
+        { fileName: 'Book.epub', expectedByteSize: epubAlpha.length, epubIndex: 0 },
+      ),
+    ).rejects.toBeInstanceOf(EpubValidationError);
+
+    const onlyUpperOuter = makeZip([{ name: 'ed1/Book.epub', data: epubAlpha, deflate: true }]);
+    await expect(
+      prepareDownloadedEpub(
+        onlyUpperOuter.length,
+        async (offset, length) => onlyUpperOuter.slice(offset, offset + length),
+        lowerTarget,
+      ),
+    ).rejects.toBeInstanceOf(EpubValidationError);
+
+    // Case-variant sibling with unknown byte size cannot be treated as size-disambiguated.
+    const unknownSiblingSizeCatalog = [
+      caseVariantCatalog[0]!,
+      { ...caseVariantCatalog[1]!, remoteFileSize: null },
+    ];
+    expect(
+      buildBookArchiveTarget(unknownSiblingSizeCatalog[0]!, unknownSiblingSizeCatalog).ambiguous,
+    ).toBe(true);
+
+    // Direct top-level EPUB responses are rejected for known multi-EPUB chapter downloads,
+    // even when fileSize matches expectedByteSize, while single-EPUB chapter targets still pass.
+    await expect(
+      prepareDownloadedEpub(
+        epubAlpha.length,
+        async (offset, length) => epubAlpha.slice(offset, offset + length),
+        upperTarget,
+      ),
+    ).rejects.toBeInstanceOf(EpubValidationError);
+    await expect(
+      prepareDownloadedEpub(
+        epubBeta.length,
+        async (offset, length) => epubBeta.slice(offset, offset + length),
+        lowerTarget,
+      ),
+    ).rejects.toBeInstanceOf(EpubValidationError);
+    await expect(
+      prepareDownloadedEpub(
+        epubBeta.length,
+        async (offset, length) => epubBeta.slice(offset, offset + length),
+        { fileName: 'beta.epub', expectedByteSize: epubBeta.length, epubIndex: 1 },
+      ),
+    ).rejects.toBeInstanceOf(EpubValidationError);
+
+    const singleCatalogBook = {
+      id: 'srv:1:20',
+      serverId: 'srv',
+      seriesId: 1,
+      chapterId: 20,
+      fileName: 'alpha.epub',
+      remoteFileSize: epubAlpha.length,
+      chapterEpubIndex: 0,
+      syncProgress: true,
+    };
+    await expect(
+      prepareDownloadedEpub(
+        epubAlpha.length,
+        async (offset, length) => epubAlpha.slice(offset, offset + length),
+        buildBookArchiveTarget(singleCatalogBook, [singleCatalogBook]),
+      ),
+    ).resolves.toBeUndefined();
 
     // Duplicate basenames narrowed by unique byte size succeed in both ZIP entry orders.
     for (const duplicateNamesOuter of [

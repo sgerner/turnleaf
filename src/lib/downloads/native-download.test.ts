@@ -417,6 +417,54 @@ describe('native EPUB download boundary', () => {
     ).rejects.toBeInstanceOf(EpubValidationError);
     expect(native.renamed).toBe(false);
     expect(native.deleted).toContain('books/primary-82-1406-2114.epub.partial');
+
+    // 3. Missing-target case-variant sibling (only book.epub 200B returned when downloading Book.epub 100B) must fail and clean up partial.
+    const epubLonger = appendTag('ed-2-longer-payload');
+    native.deleted = [];
+    native.body = makeDeflatedArchive([{ name: 'b/book.epub', data: epubLonger }]);
+    await expect(
+      downloadEpub(
+        'https://books.example.com/api/Download/chapter?chapterId=1406',
+        'secret',
+        'primary-82-1406-2114',
+        undefined,
+        'https://books.example.com',
+        {
+          fileName: 'Book.epub',
+          expectedByteSize: epubOne.length,
+          epubIndex: 0,
+          multiEpub: true,
+        },
+      ),
+    ).rejects.toBeInstanceOf(EpubValidationError);
+    expect(native.renamed).toBe(false);
+    expect(native.deleted).toContain('books/primary-82-1406-2114.epub.partial');
+
+    // 4. Direct top-level EPUB response for a known multi-EPUB chapter download must fail and clean up partial.
+    for (const [bookKey, epubIndex] of [
+      ['primary-82-1406-2114', 0],
+      ['primary-82-1406-2115', 1],
+    ] as const) {
+      native.deleted = [];
+      native.body = epubOne;
+      await expect(
+        downloadEpub(
+          'https://books.example.com/api/Download/chapter?chapterId=1406',
+          'secret',
+          bookKey,
+          undefined,
+          'https://books.example.com',
+          {
+            fileName: 'Book.epub',
+            expectedByteSize: epubOne.length,
+            epubIndex,
+            multiEpub: true,
+          },
+        ),
+      ).rejects.toBeInstanceOf(EpubValidationError);
+      expect(native.renamed).toBe(false);
+      expect(native.deleted).toContain(`books/${bookKey}.epub.partial`);
+    }
   });
 
   it('disables automatic redirects, follows up to five same-origin 3xx hops, and tracks active hop progress', async () => {
