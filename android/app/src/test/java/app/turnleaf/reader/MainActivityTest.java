@@ -36,6 +36,7 @@ public class MainActivityTest {
                 true,
                 false,
                 true,
+                true,
                 sink
             )
         );
@@ -46,6 +47,7 @@ public class MainActivityTest {
                 0,
                 true,
                 false,
+                true,
                 true,
                 sink
             )
@@ -61,6 +63,7 @@ public class MainActivityTest {
                 true,
                 true,
                 false,
+                false,
                 sink
             )
         );
@@ -72,6 +75,7 @@ public class MainActivityTest {
                 true,
                 true,
                 false,
+                false,
                 sink
             )
         );
@@ -82,6 +86,7 @@ public class MainActivityTest {
                 0,
                 true,
                 true,
+                false,
                 false,
                 sink
             )
@@ -98,6 +103,7 @@ public class MainActivityTest {
                 true,
                 true,
                 true,
+                false,
                 sink
             )
         );
@@ -107,7 +113,7 @@ public class MainActivityTest {
     }
 
     @Test
-    public void gatesPageButtonsOnReaderChromeModifiersRepeatAndActionUpIndependentOfVolumeButtons() {
+    public void gatesPageButtonsOnReaderChromePageButtonsModifiersRepeatAndActionUpIndependentOfVolumeButtons() {
         List<RecordedEvent> events = new ArrayList<>();
         MainActivity.WindowJsEventSink sink =
             (name, data) -> events.add(new RecordedEvent(name, data));
@@ -121,6 +127,7 @@ public class MainActivityTest {
                 true,
                 true,
                 false,
+                true,
                 sink
             )
         );
@@ -131,6 +138,47 @@ public class MainActivityTest {
                 0,
                 true,
                 false,
+                false,
+                true,
+                sink
+            )
+        );
+
+        // When a reader dialog is open or an interactive control holds focus in WebView
+        // (readerChromeEnabled == true, pageButtonsEnabled == false), page keys pass through
+        // to super.dispatchKeyEvent(event) so WebView handles Page Up/Down natively.
+        assertFalse(
+            MainActivity.dispatchReaderKey(
+                KeyEvent.KEYCODE_PAGE_DOWN,
+                KeyEvent.ACTION_DOWN,
+                0,
+                true,
+                true,
+                true,
+                false,
+                sink
+            )
+        );
+        assertFalse(
+            MainActivity.dispatchReaderKey(
+                KeyEvent.KEYCODE_PAGE_DOWN,
+                KeyEvent.ACTION_DOWN,
+                2,
+                true,
+                false,
+                true,
+                false,
+                sink
+            )
+        );
+        assertFalse(
+            MainActivity.dispatchReaderKey(
+                KeyEvent.KEYCODE_PAGE_UP,
+                KeyEvent.ACTION_UP,
+                0,
+                true,
+                false,
+                true,
                 false,
                 sink
             )
@@ -145,12 +193,14 @@ public class MainActivityTest {
                 false,
                 false,
                 true,
+                true,
                 sink
             )
         );
         assertTrue(events.isEmpty());
 
-        // During active reading (ReaderChrome enabled), page keys emit once on initial ACTION_DOWN
+        // During active reading without open dialogs or interactive focus
+        // (readerChromeEnabled && pageButtonsEnabled), page keys emit once on initial ACTION_DOWN
         // even when VolumeButtonsPlugin is disabled, and consume repeats and ACTION_UP.
         assertTrue(
             MainActivity.dispatchReaderKey(
@@ -159,6 +209,7 @@ public class MainActivityTest {
                 0,
                 true,
                 false,
+                true,
                 true,
                 sink
             )
@@ -171,6 +222,7 @@ public class MainActivityTest {
                 true,
                 false,
                 true,
+                true,
                 sink
             )
         );
@@ -181,6 +233,7 @@ public class MainActivityTest {
                 0,
                 true,
                 false,
+                true,
                 true,
                 sink
             )
@@ -197,6 +250,7 @@ public class MainActivityTest {
                 true,
                 false,
                 true,
+                true,
                 sink
             )
         );
@@ -207,6 +261,7 @@ public class MainActivityTest {
                 0,
                 true,
                 false,
+                true,
                 true,
                 sink
             )
@@ -224,6 +279,7 @@ public class MainActivityTest {
                 true,
                 true,
                 true,
+                true,
                 sink
             )
         );
@@ -235,9 +291,34 @@ public class MainActivityTest {
                 true,
                 true,
                 true,
+                true,
                 sink
             )
         );
+    }
+
+    @Test
+    public void readerChromeStateResetsPageButtonsWhenReaderChromeDisables() {
+        ReaderChromePlugin.updateEnabled(false);
+        assertFalse(ReaderChromePlugin.enabled);
+        assertFalse(ReaderChromePlugin.pageButtonsEnabled);
+
+        // Pre-enable pageButtons state before setEnabled(true) stays preserved once chrome enables,
+        // while MainActivity still requires readerChromeEnabled && pageButtonsEnabled.
+        ReaderChromePlugin.updatePageButtonsEnabled(true);
+        assertTrue(ReaderChromePlugin.pageButtonsEnabled);
+        ReaderChromePlugin.updateEnabled(true);
+        assertTrue(ReaderChromePlugin.enabled);
+        assertTrue(ReaderChromePlugin.pageButtonsEnabled);
+
+        ReaderChromePlugin.updatePageButtonsEnabled(false);
+        assertFalse(ReaderChromePlugin.pageButtonsEnabled);
+
+        // Disabling reader chrome resets pageButtonsEnabled so stale state cannot leak across sessions.
+        ReaderChromePlugin.updatePageButtonsEnabled(true);
+        ReaderChromePlugin.updateEnabled(false);
+        assertFalse(ReaderChromePlugin.enabled);
+        assertFalse(ReaderChromePlugin.pageButtonsEnabled);
     }
 
     @Test

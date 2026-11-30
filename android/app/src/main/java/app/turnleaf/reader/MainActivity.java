@@ -98,6 +98,7 @@ public class MainActivity extends BridgeActivity {
                 event.hasNoModifiers(),
                 VolumeButtonsPlugin.enabled,
                 ReaderChromePlugin.enabled,
+                ReaderChromePlugin.pageButtonsEnabled,
                 (eventName, data) -> getBridge().triggerWindowJSEvent(eventName, data)
             )
         ) {
@@ -114,6 +115,7 @@ public class MainActivity extends BridgeActivity {
         boolean hasNoModifiers,
         boolean volumeButtonsEnabled,
         boolean readerChromeEnabled,
+        boolean pageButtonsEnabled,
         WindowJsEventSink sink
     ) {
         if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
@@ -131,7 +133,7 @@ public class MainActivity extends BridgeActivity {
         }
 
         if (keyCode == KeyEvent.KEYCODE_PAGE_UP || keyCode == KeyEvent.KEYCODE_PAGE_DOWN) {
-            if (!readerChromeEnabled || !hasNoModifiers) {
+            if (!readerChromeEnabled || !pageButtonsEnabled || !hasNoModifiers) {
                 return false;
             }
             if (action == KeyEvent.ACTION_DOWN && repeatCount == 0) {

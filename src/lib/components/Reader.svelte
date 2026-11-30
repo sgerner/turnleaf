@@ -18,6 +18,7 @@
     type Appearance,
     type ReadingMode,
   } from '../reader/appearance';
+  import { hasInteractiveReaderFocus } from '../reader/interactive-focus';
   import {
     ReaderSession,
     resolveReaderKeyboardAction,
@@ -194,6 +195,7 @@
   let resumeHandle: PluginListenerHandle | null = null;
   let removeBackHandler: (() => void) | null = null;
   let syncingLatest = $state(false);
+  let interactiveReaderFocus = $state(false);
   let destroyed = false;
   let localNavigationDuringSession = false;
   let activeBookId = untrack(() => bookId);
@@ -202,12 +204,43 @@
         hideStatusBar: () => StatusBar.hide({ animation: Animation.None }),
         showStatusBar: () => StatusBar.show({ animation: Animation.None }),
         setReaderChrome: (enabled) => ReaderChrome.setEnabled({ enabled }),
+        setPageButtons:
+          platform === 'android'
+            ? (enabled) => ReaderChrome.setPageButtons({ enabled })
+            : undefined,
         setVolumeButtons: (enabled) => VolumeButtons.setEnabled({ enabled }),
         setKeepAwake: (enabled) => KeepAwake.setEnabled({ enabled }),
       })
     : null;
 
   const preferenceKeys = $derived(readerPreferenceKeys(bookId));
+  const nativePageButtonsEnabled = $derived(
+    !startupOpenFailed && !hasOpenReaderPanel() && !interactiveReaderFocus,
+  );
+
+  function syncInteractiveReaderFocus(): void {
+    if (destroyed) return;
+    interactiveReaderFocus = hasInteractiveReaderFocus(null, viewport);
+  }
+
+  function blurIfFocusedInside(container: HTMLElement | null): void {
+    if (
+      container &&
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof HTMLElement &&
+      container.contains(document.activeElement)
+    ) {
+      document.activeElement.blur();
+    }
+  }
+
+  function handleFocusTransition(event?: Event): void {
+    if (destroyed) return;
+    if (event?.type !== 'focusout') {
+      syncInteractiveReaderFocus();
+    }
+    queueMicrotask(syncInteractiveReaderFocus);
+  }
 
   onMount(async () => {
     onMountChange?.(true);
@@ -215,8 +248,12 @@
     document.title = `${title} · Turnleaf`;
     if (registerBackHandler) removeBackHandler = registerBackHandler(handleBackButton);
     window.addEventListener('keydown', handleKeyboardNavigation);
+    window.addEventListener('focusin', handleFocusTransition);
+    window.addEventListener('focusout', handleFocusTransition);
+    window.addEventListener('blur', handleFocusTransition);
     window.addEventListener('turnleafVolumeButton', handleVolumeButton);
     window.addEventListener('turnleafPageButton', handlePageButton);
+    syncInteractiveReaderFocus();
     const requestedBookId = bookId;
     const requestedKeys = readerPreferenceKeys(requestedBookId);
     const preferences = await getPreferences([
@@ -305,21 +342,25 @@
         }
       },
       handleKeyboardNavigation,
+      handleFocusTransition,
     );
     if (!destroyed) {
       sessionReady = true;
       toc = nextSession.tableOfContents();
       nextSession.updateHighlights(annotations);
       updateDocumentTitle();
+      syncInteractiveReaderFocus();
     }
   }
 
   async function enableNativeReaderChrome(): Promise<void> {
     if (!nativeFeatures) return;
+    syncInteractiveReaderFocus();
     try {
       await nativeFeatures.enable(
         appearance.keepAwake,
         appearance.volumeButtons && !hasOpenReaderPanel(),
+        nativePageButtonsEnabled,
       );
     } catch {
       // Native reader chrome is optional; the reader itself should keep working.
@@ -364,6 +405,21 @@
   $effect(() => {
     if (!nativeFeatures) return;
     void nativeFeatures.setVolumeButtons(appearance.volumeButtons && !hasOpenReaderPanel());
+  });
+
+  $effect(() => {
+    if (!nativeFeatures) return;
+    void nativeFeatures.setPageButtons(nativePageButtonsEnabled);
+  });
+
+  $effect(() => {
+    void controlsVisible;
+    void footerVisible;
+    void selectedText;
+    void linkReturnTarget;
+    void sessionReady;
+    void hasOpenReaderPanel();
+    void tick().then(syncInteractiveReaderFocus);
   });
 
   $effect(() => {
@@ -416,6 +472,9 @@
     removeBackHandler?.();
     removeBackHandler = null;
     window.removeEventListener('keydown', handleKeyboardNavigation);
+    window.removeEventListener('focusin', handleFocusTransition);
+    window.removeEventListener('focusout', handleFocusTransition);
+    window.removeEventListener('blur', handleFocusTransition);
     window.removeEventListener('turnleafVolumeButton', handleVolumeButton);
     window.removeEventListener('turnleafPageButton', handlePageButton);
     document.title = previousDocumentTitle;
@@ -501,6 +560,7 @@
     error = '';
     const opener = errorOpener;
     errorOpener = null;
+    blurIfFocusedInside(errorPanel);
     void tick().then(() => {
       const fallback = errorFallbackTarget();
       errorRestoreReturnLink = false;
@@ -548,6 +608,7 @@
     settingsVisible = false;
     const opener = settingsOpener;
     settingsOpener = null;
+    blurIfFocusedInside(settingsPanel);
     restoreModalFocus(opener);
     resumeChromeHide();
   }
@@ -578,6 +639,7 @@
     }
     const opener = tocOpener;
     tocOpener = null;
+    blurIfFocusedInside(tocPanel);
     restoreModalFocus(opener);
     resumeChromeHide();
   }
@@ -604,6 +666,7 @@
     bookmarkLimitMessage = '';
     const opener = bookmarksOpener;
     bookmarksOpener = null;
+    blurIfFocusedInside(bookmarksPanel);
     restoreModalFocus(opener);
     resumeChromeHide();
   }
@@ -662,6 +725,7 @@
     exportMessage = '';
     const opener = annotationsOpener;
     annotationsOpener = null;
+    blurIfFocusedInside(annotationsPanel);
     restoreModalFocus(
       opener,
       () =>
@@ -696,12 +760,18 @@
     searching = false;
     const opener = searchOpener;
     searchOpener = null;
+    blurIfFocusedInside(searchPanel);
     restoreModalFocus(opener);
     resumeChromeHide();
   }
 
   function closeOpenSubpanels(): void {
     flushPendingAppearance();
+    blurIfFocusedInside(settingsPanel);
+    blurIfFocusedInside(tocPanel);
+    blurIfFocusedInside(bookmarksPanel);
+    blurIfFocusedInside(annotationsPanel);
+    blurIfFocusedInside(searchPanel);
     settingsVisible = false;
     tocVisible = false;
     focusedTocIndex = -1;
@@ -749,6 +819,7 @@
     pendingSyncLocation = null;
     const opener = syncConfirmationOpener;
     syncConfirmationOpener = null;
+    blurIfFocusedInside(syncConfirmationPanel);
     if (restore) {
       restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
     }
@@ -1538,7 +1609,7 @@
   }
 
   function handlePageButton(event: Event): void {
-    if (destroyed || hasOpenReaderPanel()) return;
+    if (destroyed || hasOpenReaderPanel() || hasInteractiveReaderFocus(null, viewport)) return;
     const direction = readHardwareButtonDirection(event);
     if (direction) {
       void turn(direction);
@@ -1601,6 +1672,7 @@
     const action = resolveReaderKeyboardAction(event, {
       hasOpenPanel: hasOpenReaderPanel(),
       hasSelection: selectedText !== null,
+      container: viewport,
     });
     if (!action) return;
     event.preventDefault();
@@ -1815,6 +1887,7 @@
       data-controls
       inert={hasTopLevelAlert()}
       transition:fade={{ duration: 120 }}
+      onoutroend={syncInteractiveReaderFocus}
     >
       <header
         bind:this={readerToolbar}
@@ -1998,6 +2071,7 @@
           tabindex="-1"
           onkeydown={(event) => trapModalKeydown(event, settingsPanel!, closeSettings)}
           transition:fly={{ y: 12, duration: 150 }}
+          onoutroend={syncInteractiveReaderFocus}
         >
           {@render readerPanelHeader(
             'reader-appearance-title',
@@ -2220,6 +2294,7 @@
           tabindex="-1"
           onkeydown={(event) => trapModalKeydown(event, tocPanel!, closeToc)}
           transition:fly={{ y: 12, duration: 150 }}
+          onoutroend={syncInteractiveReaderFocus}
         >
           {@render readerPanelHeader(
             'reader-contents-title',
@@ -2326,6 +2401,7 @@
           tabindex="-1"
           onkeydown={(event) => trapModalKeydown(event, searchPanel!, closeSearch)}
           transition:fly={{ y: 12, duration: 150 }}
+          onoutroend={syncInteractiveReaderFocus}
         >
           {@render readerPanelHeader(
             'reader-search-title',
@@ -2414,6 +2490,7 @@
           tabindex="-1"
           onkeydown={(event) => trapModalKeydown(event, bookmarksPanel!, closeBookmarks)}
           transition:fly={{ y: 12, duration: 150 }}
+          onoutroend={syncInteractiveReaderFocus}
         >
           {@render readerPanelHeader(
             'reader-bookmarks-title',
@@ -2566,6 +2643,7 @@
           tabindex="-1"
           onkeydown={(event) => trapModalKeydown(event, annotationsPanel!, closeAnnotations)}
           transition:fly={{ y: 12, duration: 150 }}
+          onoutroend={syncInteractiveReaderFocus}
         >
           {@render readerPanelHeader(
             'reader-annotations-title',
@@ -2838,6 +2916,7 @@
       role="presentation"
       inert={Boolean(error)}
       transition:fade={{ duration: 120 }}
+      onoutroend={syncInteractiveReaderFocus}
       onclick={(event) => event.target === event.currentTarget && closeSyncConfirmation()}
     >
       <div
@@ -2886,6 +2965,7 @@
       class="reader-alert-backdrop fixed inset-0 z-40 grid place-items-center bg-black/55"
       role="presentation"
       transition:fade={{ duration: 120 }}
+      onoutroend={syncInteractiveReaderFocus}
       onclick={(event) => {
         if (event.target === event.currentTarget && canDismissError()) dismissError();
       }}

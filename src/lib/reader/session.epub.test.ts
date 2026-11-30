@@ -106,6 +106,7 @@ describe('ReaderSession', () => {
         event.preventDefault();
       }
     });
+    const onContentFocusChange = vi.fn();
     const session = new ReaderSession('book.epub');
 
     await session.open(
@@ -118,6 +119,7 @@ describe('ReaderSession', () => {
       vi.fn(),
       undefined,
       onKeyboardNavigation,
+      onContentFocusChange,
     );
 
     expect(mockRendition.on).not.toHaveBeenCalledWith('keydown', expect.anything());
@@ -135,6 +137,11 @@ describe('ReaderSession', () => {
     expect(addListenerSpy).toHaveBeenCalledWith('keydown', onKeyboardNavigation, {
       passive: false,
     });
+    expect(addListenerSpy).toHaveBeenCalledWith('focusin', onContentFocusChange);
+    expect(addListenerSpy).toHaveBeenCalledWith('focusout', onContentFocusChange);
+
+    iframeDoc.body.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    expect(onContentFocusChange).toHaveBeenCalledOnce();
 
     const arrowDown = new KeyboardEvent('keydown', {
       key: 'ArrowDown',
@@ -148,6 +155,8 @@ describe('ReaderSession', () => {
 
     session.destroy();
     expect(removeListenerSpy).toHaveBeenCalledWith('keydown', onKeyboardNavigation);
+    expect(removeListenerSpy).toHaveBeenCalledWith('focusin', onContentFocusChange);
+    expect(removeListenerSpy).toHaveBeenCalledWith('focusout', onContentFocusChange);
     expect(mockBook.destroy).toHaveBeenCalledOnce();
 
     onKeyboardNavigation.mockClear();
@@ -217,6 +226,22 @@ describe('ReaderSession', () => {
     );
     expect(resolveReaderKeyboardAction(escapeOnButton, { hasSelection: false })).toBeNull();
     actionButton.remove();
+
+    const container = document.createElement('div');
+    const frame = document.createElement('iframe');
+    container.append(frame);
+    document.body.append(container);
+    const link = frame.contentDocument!.createElement('a');
+    link.href = '#note-1';
+    frame.contentDocument!.body.append(link);
+    link.focus();
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'PageDown' }), { container }),
+    ).toBeNull();
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'PageUp' }), { container }),
+    ).toBeNull();
+    container.remove();
   });
 
   it('turns pages on ordinary content clicks while leaving links and text selection available', async () => {

@@ -168,4 +168,27 @@ describe('reader native features', () => {
 
     expect(setKeepAwake.mock.calls.map(([enabled]) => enabled)).toEqual([true, false]);
   });
+
+  it('coordinates setPageButtons across enable, focus/dialog updates, restore, and teardown', async () => {
+    const setPageButtons = vi.fn<(enabled: boolean) => Promise<void>>(async () => undefined);
+    const nativeActions = actions({ setPageButtons });
+    const features = createReaderNativeFeatures(nativeActions);
+
+    await features.enable(false, false, true);
+    await features.setPageButtons(false);
+    await features.setPageButtons(true);
+    await features.restore();
+    await features.enable(false, false, false);
+    await features.disable();
+    await features.setPageButtons(true);
+
+    expect(setPageButtons.mock.calls.map(([enabled]) => enabled)).toEqual([
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+    ]);
+  });
 });

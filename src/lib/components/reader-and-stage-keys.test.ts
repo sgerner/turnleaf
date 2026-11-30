@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => {
   const clearTextSelectionSpy = vi.fn();
   const setVolumeButtonsSpy = vi.fn(async () => undefined);
   const setReaderChromeSpy = vi.fn(async () => undefined);
+  const setPageButtonsSpy = vi.fn(async () => undefined);
   const setKeepAwakeSpy = vi.fn(async () => undefined);
   const fetchLatestGithubReleaseSpy = vi.fn<
     () => Promise<{
@@ -50,6 +51,7 @@ const mocks = vi.hoisted(() => {
     clearTextSelectionSpy,
     setVolumeButtonsSpy,
     setReaderChromeSpy,
+    setPageButtonsSpy,
     setKeepAwakeSpy,
     fetchLatestGithubReleaseSpy,
   };
@@ -62,7 +64,12 @@ vi.mock('@capacitor/core', () => ({
   },
   registerPlugin: vi.fn((name: string) => {
     if (name === 'VolumeButtons') return { setEnabled: mocks.setVolumeButtonsSpy };
-    if (name === 'ReaderChrome') return { setEnabled: mocks.setReaderChromeSpy };
+    if (name === 'ReaderChrome') {
+      return {
+        setEnabled: mocks.setReaderChromeSpy,
+        setPageButtons: mocks.setPageButtonsSpy,
+      };
+    }
     if (name === 'KeepAwake') return { setEnabled: mocks.setKeepAwakeSpy };
     return { setEnabled: vi.fn(async () => undefined) };
   }),
@@ -223,15 +230,22 @@ vi.mock('../reader/session', async (importOriginal) => {
         _onTap: unknown,
         onSelection?: (selection: { cfi: string; text: string } | null) => void,
         onKeyboardNavigation?: (event: KeyboardEvent) => void,
+        onContentFocusChange?: () => void,
       ): Promise<void> {
         mocks.setKeyboardHandler(onKeyboardNavigation ?? null);
         mocks.setSelectionHandler(onSelection ?? null);
         const iframe = document.createElement('iframe');
         target.append(iframe);
-        if (onKeyboardNavigation && iframe.contentDocument) {
-          iframe.contentDocument.addEventListener('keydown', onKeyboardNavigation, {
-            passive: false,
-          });
+        if (iframe.contentDocument) {
+          if (onKeyboardNavigation) {
+            iframe.contentDocument.addEventListener('keydown', onKeyboardNavigation, {
+              passive: false,
+            });
+          }
+          if (onContentFocusChange) {
+            iframe.contentDocument.addEventListener('focusin', onContentFocusChange);
+            iframe.contentDocument.addEventListener('focusout', onContentFocusChange);
+          }
         }
         onLocation({
           cfi: 'epubcfi(/6/2!/4/2/1:0)',
@@ -803,4 +817,180 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
       expect(mocks.previousSpy).toHaveBeenCalledOnce();
     },
   );
+
+  it('preserves native/WebView Page Up/Down parity across focused controls, EPUB links, and open dialogs on Android', async () => {
+    mocks.setPlatform('android', true);
+    const onSyncLatest = vi.fn(async () => ({
+      xpath: '/body/div[2]/p[4]',
+      percentage: 0.75,
+      accept: vi.fn(async () => undefined),
+    }));
+
+    mounted = mount(Reader, {
+      target: host,
+      props: {
+        bookUrl: 'book.epub',
+        bookId: 'book-android-parity',
+        title: 'Android Parity Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+        onSyncLatest,
+      },
+    });
+    await flushAll();
+
+    // Active reading with document.body focused enables native page-button interception
+    expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: true });
+
+    const assertPageKeysSuppressedWithWebViewPassThrough = async (target: HTMLElement) => {
+      await flushAll();
+      // Native MainActivity receives pageButtonsEnabled = false so PageUp/PageDown pass through to WebView
+      expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: false });
+
+      mocks.nextSpy.mockClear();
+      mocks.previousSpy.mockClear();
+
+      for (const key of ['PageDown', 'PageUp'] as const) {
+        const domKey = new KeyboardEvent('keydown', {
+          key,
+          bubbles: true,
+          cancelable: true,
+          ...(target.ownerDocument !== document ? { view: target.ownerDocument.defaultView } : {}),
+        });
+        target.dispatchEvent(domKey);
+        expect(domKey.defaultPrevented).toBe(false);
+      }
+
+      for (const direction of ['next', 'previous'] as const) {
+        const nativePageEvent = new Event('turnleafPageButton');
+        Object.assign(nativePageEvent, { direction });
+        window.dispatchEvent(nativePageEvent);
+      }
+
+      expect(mocks.nextSpy).not.toHaveBeenCalled();
+      expect(mocks.previousSpy).not.toHaveBeenCalled();
+    };
+
+    // 1. Focused toolbar button pauses native interception and blocks both DOM and native PageUp/PageDown
+    host.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+    await flushAll();
+    const contentsButton = host.querySelector<HTMLButtonElement>(
+      '[aria-controls="reader-contents"]',
+    )!;
+    contentsButton.focus();
+    await assertPageKeysSuppressedWithWebViewPassThrough(contentsButton);
+
+    // Blurring back to document.body re-enables native page-button interception and parity page turns
+    contentsButton.blur();
+    document.body.focus();
+    await flushAll();
+    expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: true });
+
+    mocks.nextSpy.mockClear();
+    const activeDomPageDown = new KeyboardEvent('keydown', {
+      key: 'PageDown',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(activeDomPageDown);
+    expect(activeDomPageDown.defaultPrevented).toBe(true);
+    expect(mocks.nextSpy).toHaveBeenCalledOnce();
+
+    mocks.previousSpy.mockClear();
+    const activeNativePageUp = new Event('turnleafPageButton');
+    Object.assign(activeNativePageUp, { direction: 'previous' });
+    window.dispatchEvent(activeNativePageUp);
+    expect(mocks.previousSpy).toHaveBeenCalledOnce();
+
+    // 2. Focused link inside EPUB iframe pauses native interception and blocks both DOM and native PageUp/PageDown
+    const iframe = host.querySelector('iframe')!;
+    const epubLink = iframe.contentDocument!.createElement('a');
+    epubLink.href = '#footnote-2';
+    epubLink.textContent = 'Footnote 2';
+    iframe.contentDocument!.body.append(epubLink);
+    epubLink.focus();
+    iframe.contentDocument!.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    await assertPageKeysSuppressedWithWebViewPassThrough(epubLink);
+
+    epubLink.blur();
+    epubLink.remove();
+    iframe.contentDocument!.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    document.body.focus();
+    await flushAll();
+    expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: true });
+
+    // 3. Focused selection banner button pauses native interception and blocks both DOM and native PageUp/PageDown
+    mocks.getSelectionHandler()?.({ cfi: 'epubcfi(/6/2!/4/2/1:0,/1:0,/1:5)', text: 'Selected' });
+    await flushAll();
+    const highlightButton = host.querySelector<HTMLButtonElement>(
+      '[aria-label="Selected text"] button',
+    )!;
+    highlightButton.focus();
+    await assertPageKeysSuppressedWithWebViewPassThrough(highlightButton);
+
+    mocks.getSelectionHandler()?.(null);
+    document.body.focus();
+    await flushAll();
+    expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: true });
+
+    // 4. Open dialogs (Appearance range slider, TOC list, Search input, Notes dialog, Sync alert)
+    // pause native interception so WebView owns PageUp/PageDown without turning pages
+    host.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+    await flushAll();
+    const fontSizeSlider = host.querySelector<HTMLInputElement>(
+      '#reader-appearance input[type="range"]',
+    )!;
+    fontSizeSlider.focus();
+    await assertPageKeysSuppressedWithWebViewPassThrough(fontSizeSlider);
+    host.querySelector<HTMLButtonElement>('[aria-label="Close reading appearance"]')!.click();
+    await flushAll();
+    expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: true });
+
+    host.querySelector<HTMLButtonElement>('[aria-controls="reader-contents"]')!.click();
+    await flushAll();
+    const tocDialog = host.querySelector<HTMLElement>('#reader-contents')!;
+    await assertPageKeysSuppressedWithWebViewPassThrough(tocDialog);
+    host.querySelector<HTMLButtonElement>('[aria-label="Close table of contents"]')!.click();
+    await flushAll();
+    expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: true });
+
+    host.querySelector<HTMLButtonElement>('[aria-controls="reader-search"]')!.click();
+    await flushAll();
+    const searchInput = host.querySelector<HTMLInputElement>('#reader-search-query')!;
+    searchInput.focus();
+    await assertPageKeysSuppressedWithWebViewPassThrough(searchInput);
+    host.querySelector<HTMLButtonElement>('[aria-label="Close book search"]')!.click();
+    await flushAll();
+    expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: true });
+
+    host.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')!.click();
+    await flushAll();
+    const closeNotesButton = host.querySelector<HTMLButtonElement>(
+      '[aria-label="Close highlights and notes"]',
+    )!;
+    await assertPageKeysSuppressedWithWebViewPassThrough(closeNotesButton);
+    closeNotesButton.click();
+    await flushAll();
+    // closeAnnotations restores focus to the toolbar Notes button, keeping native page keys paused while focused
+    expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: false });
+    (document.activeElement as HTMLElement | null)?.blur();
+    document.body.focus();
+    await flushAll();
+    expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: true });
+
+    host.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!.click();
+    await flushAll();
+    const stayHereButton = [...host.querySelectorAll<HTMLButtonElement>('button')].find(
+      (btn) => btn.textContent?.trim() === 'Stay here',
+    )!;
+    await assertPageKeysSuppressedWithWebViewPassThrough(stayHereButton);
+    stayHereButton.click();
+    await flushAll();
+    // closeSyncConfirmation restores focus to the toolbar first button, keeping native page keys paused while focused
+    expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: false });
+    (document.activeElement as HTMLElement | null)?.blur();
+    document.body.focus();
+    await flushAll();
+    expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: true });
+  });
 });

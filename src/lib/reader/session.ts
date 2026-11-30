@@ -7,6 +7,7 @@ import {
   searchSectionDocument,
   type ReaderSearchResult,
 } from './search';
+import { hasInteractiveReaderFocus } from './interactive-focus';
 import { parseKavitaXPath, resolveContentXPath, toKavitaXPath } from './kavita-xpath';
 import {
   createSpineHrefLookup,
@@ -37,54 +38,17 @@ export interface ReaderSelection {
   text: string;
 }
 
+export { hasInteractiveReaderFocus } from './interactive-focus';
+
 export type ReaderKeyboardAction = 'next' | 'previous' | 'clear-selection' | null;
-
-const INTERACTIVE_READER_TARGET_SELECTOR = [
-  'a',
-  'button',
-  'input',
-  'select',
-  'textarea',
-  'summary',
-  '[contenteditable="true"]',
-  '[role="button"]',
-  '[role="link"]',
-  '[role="textbox"]',
-  '[role="searchbox"]',
-  '[role="combobox"]',
-  '[role="listbox"]',
-  '[role="slider"]',
-  '[role="spinbutton"]',
-  '[role="switch"]',
-  '[role="checkbox"]',
-  '[role="menuitem"]',
-].join(',');
-
-function isInteractiveReaderElement(candidate: unknown): boolean {
-  if (!candidate || typeof candidate !== 'object') return false;
-  const closest = (candidate as { closest?: unknown }).closest;
-  if (typeof closest !== 'function') return false;
-  return Boolean((candidate as Element).closest(INTERACTIVE_READER_TARGET_SELECTOR));
-}
-
-function hasInteractiveReaderFocus(event: KeyboardEvent): boolean {
-  if (isInteractiveReaderElement(event.target)) return true;
-  if (isInteractiveReaderElement(event.view?.document?.activeElement)) return true;
-
-  if (typeof document === 'undefined') return false;
-  const active = document.activeElement;
-  if (!active) return false;
-  if (isInteractiveReaderElement(active)) return true;
-  if (active.localName === 'iframe') {
-    const frameActive = (active as HTMLIFrameElement).contentDocument?.activeElement;
-    if (isInteractiveReaderElement(frameActive)) return true;
-  }
-  return false;
-}
 
 export function resolveReaderKeyboardAction(
   event: KeyboardEvent,
-  options: { hasOpenPanel?: boolean; hasSelection?: boolean } = {},
+  options: {
+    hasOpenPanel?: boolean;
+    hasSelection?: boolean;
+    container?: ParentNode | null | undefined;
+  } = {},
 ): ReaderKeyboardAction {
   if (event.defaultPrevented || event.isComposing) return null;
   if (event.ctrlKey || event.metaKey || event.altKey) return null;
@@ -93,7 +57,7 @@ export function resolveReaderKeyboardAction(
     return !event.shiftKey && options.hasSelection ? 'clear-selection' : null;
   }
   if (event.shiftKey && event.key !== ' ') return null;
-  if (hasInteractiveReaderFocus(event)) {
+  if (hasInteractiveReaderFocus(event, options.container)) {
     return null;
   }
   if (
@@ -684,6 +648,7 @@ export class ReaderSession {
   private relocated: ((location: Location) => void) | null = null;
   private contentClick: ((event: MouseEvent, contents: Contents) => void) | null = null;
   private keyboardNavigation: ((event: KeyboardEvent) => void) | null = null;
+  private contentFocusChange: (() => void) | null = null;
   private readonly keydownDocuments = new Set<Document>();
   private current: Location | null = null;
   private spine: {
@@ -753,6 +718,7 @@ export class ReaderSession {
     onTap: (zone: 'previous' | 'center' | 'next') => void,
     onSelection?: (selection: ReaderSelection | null) => void,
     onKeyboardNavigation?: (event: KeyboardEvent) => void,
+    onContentFocusChange?: () => void,
   ): Promise<void> {
     this.viewportTarget = target;
     this.rendition = (
@@ -940,23 +906,38 @@ export class ReaderSession {
       onTap(position < 0.33 ? 'previous' : position > 0.67 ? 'next' : 'center');
     };
     this.rendition.on('click', this.contentClick);
-    if (onKeyboardNavigation) {
-      this.keyboardNavigation = onKeyboardNavigation;
+    if (onKeyboardNavigation || onContentFocusChange) {
+      this.keyboardNavigation = onKeyboardNavigation ?? null;
+      this.contentFocusChange = onContentFocusChange ?? null;
       this.rendition.hooks.content.register((contents: Contents) => {
         const listener = this.keyboardNavigation;
+        const focusListener = this.contentFocusChange;
         const doc = contents.document;
-        if (!doc || !listener) return;
+        if (!doc || (!listener && !focusListener)) return;
         for (const existing of this.keydownDocuments) {
           if (!existing.defaultView) {
-            existing.removeEventListener('keydown', listener);
+            if (listener) existing.removeEventListener('keydown', listener);
+            if (focusListener) {
+              existing.removeEventListener('focusin', focusListener);
+              existing.removeEventListener('focusout', focusListener);
+            }
             this.keydownDocuments.delete(existing);
           }
         }
-        doc.addEventListener('keydown', listener, { passive: false });
+        if (listener) doc.addEventListener('keydown', listener, { passive: false });
+        if (focusListener) {
+          doc.addEventListener('focusin', focusListener);
+          doc.addEventListener('focusout', focusListener);
+        }
         this.keydownDocuments.add(doc);
         this.addContentCleanup(contents, () => {
-          doc.removeEventListener('keydown', listener);
+          if (listener) doc.removeEventListener('keydown', listener);
+          if (focusListener) {
+            doc.removeEventListener('focusin', focusListener);
+            doc.removeEventListener('focusout', focusListener);
+          }
           this.keydownDocuments.delete(doc);
+          focusListener?.();
         });
       });
     }
@@ -1301,9 +1282,15 @@ export class ReaderSession {
     }
     if (this.rendition && this.resizedListener) this.rendition.off('resized', this.resizedListener);
     if (this.rendition && this.contentClick) this.rendition.off('click', this.contentClick);
-    if (this.keyboardNavigation) {
+    if (this.keyboardNavigation || this.contentFocusChange) {
       for (const doc of this.keydownDocuments) {
-        doc.removeEventListener('keydown', this.keyboardNavigation);
+        if (this.keyboardNavigation) {
+          doc.removeEventListener('keydown', this.keyboardNavigation);
+        }
+        if (this.contentFocusChange) {
+          doc.removeEventListener('focusin', this.contentFocusChange);
+          doc.removeEventListener('focusout', this.contentFocusChange);
+        }
       }
     }
     this.keydownDocuments.clear();
@@ -1325,6 +1312,7 @@ export class ReaderSession {
     this.resizedListener = null;
     this.contentClick = null;
     this.keyboardNavigation = null;
+    this.contentFocusChange = null;
     this.onLocation = null;
     this.current = null;
     this.userNavigationStartCfi = null;
