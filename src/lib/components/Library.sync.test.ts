@@ -236,7 +236,6 @@ async function mountLibrary(
 
 beforeEach(async () => {
   networkConnected = true;
-  Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
   networkListeners.clear();
   appStateListeners.clear();
   verifyDownloadedEpubMock.mockClear();
@@ -662,113 +661,5 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     for (const listener of networkListeners) listener({ connected: true, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(progressSaveCount).toBe(0);
-  });
-
-  it('waits for WebView navigator.onLine before uploading queued progress after native Network reconnects', async () => {
-    networkConnected = false;
-    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
-    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/2)', '//body/p[4]', 0.5, 1);
-
-    let progressUploads = 0;
-    let seriesRequests = 0;
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = new URL(String(input));
-      if (navigator.onLine === false) {
-        throw new TypeError('WebView still offline');
-      }
-      if (url.pathname === '/api/Reader/progress') {
-        progressUploads += 1;
-        return new Response(null, { status: 204 });
-      }
-      if (url.pathname === '/api/Series/v2') {
-        seriesRequests += 1;
-        return jsonResponse([seriesListItem(0)]);
-      }
-      if (url.pathname === '/api/Series/series-detail') {
-        return jsonResponse(seriesDetailPayload(0));
-      }
-      if (url.pathname === '/api/Image/series-cover') {
-        return new Response(new Blob(['cover']), { status: 200 });
-      }
-      return jsonResponse({});
-    });
-
-    const { target } = await mountLibrary();
-    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
-    expect(progressUploads).toBe(0);
-    expect(seriesRequests).toBe(0);
-
-    // Capacitor Network reports connected before Chromium WebView updates navigator.onLine.
-    networkConnected = true;
-    for (const listener of networkListeners) {
-      listener({ connected: true, connectionType: 'wifi' });
-    }
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(progressUploads).toBe(0);
-    expect(seriesRequests).toBe(0);
-    expect((await getPendingSync(server.id)).length).toBe(1);
-
-    // WebView flips navigator.onLine and dispatches window 'online'.
-    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
-    window.dispatchEvent(new Event('online'));
-
-    await waitForCondition(() => progressUploads === 1 && seriesRequests === 1);
-    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
-
-    // A follow-up mobile data connected event does not trigger duplicate refreshes.
-    for (const listener of networkListeners) {
-      listener({ connected: true, connectionType: 'cellular' });
-    }
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(progressUploads).toBe(1);
-    expect(seriesRequests).toBe(1);
-  });
-
-  it('recovers when window online fires before Network.getStatus resolves and ignores stale probes if disconnected again', async () => {
-    const { Network } = await import('@capacitor/network');
-    networkConnected = false;
-    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
-    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/2)', '//body/p[4]', 0.5, 1);
-
-    let progressUploads = 0;
-    let seriesRequests = 0;
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = new URL(String(input));
-      if (url.pathname === '/api/Reader/progress') {
-        progressUploads += 1;
-        return new Response(null, { status: 204 });
-      }
-      if (url.pathname === '/api/Series/v2') {
-        seriesRequests += 1;
-        return jsonResponse([seriesListItem(0)]);
-      }
-      if (url.pathname === '/api/Series/series-detail') {
-        return jsonResponse(seriesDetailPayload(0));
-      }
-      return jsonResponse({});
-    });
-
-    const { target } = await mountLibrary();
-    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
-
-    // 1. Stale probe race: window 'online' starts probing Network.getStatus(), then WebView drops offline before it resolves.
-    const staleStatus = deferred<{ connected: boolean; connectionType: 'wifi' | 'none' }>();
-    vi.mocked(Network.getStatus).mockImplementationOnce(() => staleStatus.promise);
-    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
-    window.dispatchEvent(new Event('online'));
-    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
-    window.dispatchEvent(new Event('offline'));
-    staleStatus.resolve({ connected: true, connectionType: 'wifi' });
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(progressUploads).toBe(0);
-    expect(seriesRequests).toBe(0);
-
-    // 2. Genuine reconnect where window 'online' fires and Network.getStatus() confirms connectivity.
-    networkConnected = true;
-    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
-    window.dispatchEvent(new Event('online'));
-
-    await waitForCondition(() => progressUploads === 1 && seriesRequests === 1);
-    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
   });
 });

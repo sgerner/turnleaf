@@ -153,6 +153,9 @@ export const ja: PartialMessages = {
   'library.viewList': 'リスト',
   'library.booksSectionAriaLabel': '書籍',
   'library.removedFromServer': 'サーバーから削除済み',
+  'library.updateAvailable': '更新あり',
+  'library.unavailableSavedOffline': 'Kavita で利用不可 · オフライン保存済み',
+  'library.unavailableNotesSaved': 'Kavita で利用不可 · メモ保存済み',
   'library.readingProgressFor': '{title} の読書進捗',
   'library.percentComplete': '{percent}% 完了',
   'library.moreActions': 'その他の操作',
@@ -239,6 +242,8 @@ export const ja: PartialMessages = {
   'library.msg.saveRemotePositionFailed':
     'Kavita の読書位置を保存できませんでした。書籍を開き直してください。',
   'library.msg.bookUnavailableFromKavita': 'この書籍は現在 Kavita から取得できません。',
+  'library.msg.removedNotesRetained':
+    '{title} は Kavita で利用できなくなったため、EPUB をダウンロードできません。ローカルのしおりとメモはこの端末に保存されたままです。',
   'library.msg.couldNotDownloadBook': 'この書籍をダウンロードできませんでした。',
   'library.msg.kavitaUnavailableSavedHere':
     'Kavita に接続できません。読書位置はこの端末に保存されています。',
@@ -271,8 +276,13 @@ export const ja: PartialMessages = {
   'bookActions.closeAriaLabel': '書籍の操作を閉じる',
   'bookActions.removedWarning':
     'サーバーから削除済みです。このダウンロードを削除するとローカルコピーが消去され、Kavita から再ダウンロードできません。',
+  'bookActions.removedNotesWarning':
+    'サーバーから削除済みです。ローカルのしおり、メモ、読書履歴はこの端末に保存されたままですが、Kavita から再ダウンロードできません。',
+  'bookActions.outdatedWarning':
+    'Kavita にこの書籍の更新された EPUB があります。更新するまで現在のオフラインコピーを引き続き読めます。',
   'bookActions.openBook': '書籍を開く',
   'bookActions.downloadAndOpen': 'ダウンロードして開く',
+  'bookActions.updateDownload': 'ダウンロードを更新',
   'bookActions.downloadForOffline': 'オフライン用にダウンロード',
   'bookActions.syncFurthestRead': '最も進んだ位置に同期',
   'bookActions.markAsRead': '既読にする',
@@ -499,6 +509,7 @@ export const ja: PartialMessages = {
   // Book accessibility labels
   'bookLabels.byAuthor': '著者 {author}',
   'bookLabels.removedFromServer': 'サーバーから削除済み',
+  'bookLabels.updateAvailable': '更新あり',
   'bookLabels.downloadProgressFor': '{title} のダウンロード進捗',
   'bookLabels.downloadInProgress': 'ダウンロード中',
   'bookLabels.percentDownloaded': '{percent}% ダウンロード済み',
