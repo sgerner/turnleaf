@@ -19,6 +19,7 @@ const {
   getBookByIdMock,
   getReadingStateMock,
   getSyncStatusMock,
+  removeDownloadMock,
   saveServerMock,
   removeServerMock,
   resetLocalDatabaseMock,
@@ -27,6 +28,7 @@ const {
   removeApiKeyMock,
   testConnectionMock,
   getBookSeriesMock,
+  clearDownloadedBooksMock,
   downloadEpubMock,
   flushProgressMock,
   openSessionMock,
@@ -40,6 +42,7 @@ const {
   getBookByIdMock: vi.fn(),
   getReadingStateMock: vi.fn(),
   getSyncStatusMock: vi.fn(),
+  removeDownloadMock: vi.fn(),
   saveServerMock: vi.fn(),
   removeServerMock: vi.fn(),
   resetLocalDatabaseMock: vi.fn(),
@@ -48,6 +51,7 @@ const {
   removeApiKeyMock: vi.fn(),
   testConnectionMock: vi.fn(),
   getBookSeriesMock: vi.fn(),
+  clearDownloadedBooksMock: vi.fn(),
   downloadEpubMock: vi.fn(),
   flushProgressMock: vi.fn(),
   openSessionMock: vi.fn(),
@@ -92,6 +96,7 @@ vi.mock('../database/database', async (importOriginal) => {
     getBookById: getBookByIdMock,
     getReadingState: getReadingStateMock,
     getSyncStatus: getSyncStatusMock,
+    removeDownload: removeDownloadMock,
     saveServer: saveServerMock,
     removeServer: removeServerMock,
     resetLocalDatabase: resetLocalDatabaseMock,
@@ -139,9 +144,11 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
     ...actual,
     cacheCover: vi.fn(async () => 'cover'),
     clearCoverCache: vi.fn(async () => undefined),
+    clearDownloadedBooks: clearDownloadedBooksMock,
     cleanupInterruptedEpubDownloads: vi.fn(async () => undefined),
     deleteDownloadedEpub: vi.fn(async () => undefined),
     downloadEpub: downloadEpubMock,
+    listDownloadedEpubs: vi.fn(async () => null),
     verifyDownloadedEpub: vi.fn(async (path: string) => ({
       relativePath: path,
       webViewUrl: `blob:${path}`,
@@ -284,6 +291,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
       lastError: null,
       lastUpdatedAt: null,
     });
+    removeDownloadMock.mockResolvedValue(undefined);
     saveServerMock.mockResolvedValue(undefined);
     removeServerMock.mockResolvedValue(undefined);
     resetLocalDatabaseMock.mockResolvedValue(undefined);
@@ -295,6 +303,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
       bookLibraries: [{ id: 1, name: 'Books', type: 2 }],
     });
     getBookSeriesMock.mockResolvedValue([]);
+    clearDownloadedBooksMock.mockResolvedValue(undefined);
     downloadEpubMock.mockResolvedValue({ relativePath: 'books/new.epub', size: 1024 });
     flushProgressMock.mockResolvedValue(undefined);
     openSessionMock.mockResolvedValue(undefined);
@@ -694,7 +703,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
       }
     }
 
-    // Delete server credential failure
+    // Delete server cleanup failure & credential failure
     setLocalePreference('de');
     flushSync();
     const deleteServerBtn = [...target.querySelectorAll<HTMLButtonElement>('button')].find((btn) =>
@@ -703,10 +712,31 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     deleteServerBtn.click();
     flushSync();
 
+    clearDownloadedBooksMock.mockRejectedValueOnce(new Error('Books directory busy'));
+    let confirmDeleteBtn = [...target.querySelectorAll<HTMLButtonElement>('button')].find((btn) =>
+      btn.textContent?.includes(translate('de', 'settings.deleteNow')),
+    )!;
+    confirmDeleteBtn.click();
+
+    await vi.waitFor(() => {
+      const cleanupErr = target.querySelector('#settings-key-error')?.textContent?.trim() ?? '';
+      expect(cleanupErr).toBe(
+        translate('de', 'settings.error.deleteServerDetail', {
+          detail: translate('de', 'library.msg.removeAllCleanupFailed', {
+            detail: translate('de', 'library.msg.storageError'),
+          }),
+        }),
+      );
+      expect(cleanupErr).not.toContain('Books directory busy');
+    });
+
+    deleteServerBtn.click();
+    flushSync();
+
     removeApiKeyMock.mockRejectedValueOnce(
       new Error('Could not remove the saved Kavita auth key.'),
     );
-    const confirmDeleteBtn = [...target.querySelectorAll<HTMLButtonElement>('button')].find((btn) =>
+    confirmDeleteBtn = [...target.querySelectorAll<HTMLButtonElement>('button')].find((btn) =>
       btn.textContent?.includes(translate('de', 'settings.deleteNow')),
     )!;
     confirmDeleteBtn.click();
