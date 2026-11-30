@@ -603,3 +603,63 @@ it('suppresses duplicate uploads after an app restart when confirmSync previousl
     expect.any(AbortSignal),
   );
 });
+
+it('clears stale unconfirmed-upload journal entries when reconcileBooks remaps book IDs and uploads to the new chapter', async () => {
+  localStorage.setItem(
+    STORAGE_KEY,
+    JSON.stringify(
+      pendingState(
+        '2026-09-07T07:00:00.000Z',
+        JSON.stringify({
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: 1,
+          pageNum: 30,
+          bookScrollId: 'xpath-before-remap',
+        }),
+      ),
+    ),
+  );
+
+  vi.spyOn(database, 'confirmSync').mockRejectedValueOnce(
+    new Error('SQLITE_BUSY: database is locked'),
+  );
+  const saveBeforeRemap = vi.fn().mockResolvedValue(undefined);
+  await expect(flushProgress({ saveProgress: saveBeforeRemap } as never, 'server')).rejects.toThrow(
+    '1 reading progress item failed to sync.',
+  );
+  vi.restoreAllMocks();
+  expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).toContain('book-1');
+
+  const remappedBook = {
+    ...book,
+    id: 'book-2',
+    seriesId: 2,
+    volumeId: 20,
+    chapterId: 200,
+    lastReadAt: null,
+    downloadPath: null,
+    downloadStatus: 'none' as const,
+    fileSize: null,
+  };
+  const remapped = await database.reconcileBooks('server', [remappedBook]);
+  expect(remapped.get('book-1')).toBe('book-2');
+  expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).toBeNull();
+
+  const saveAfterRemap = vi.fn().mockResolvedValue(undefined);
+  await expect(
+    flushProgress({ saveProgress: saveAfterRemap } as never, 'server'),
+  ).resolves.toBeUndefined();
+  expect(saveAfterRemap).toHaveBeenCalledOnce();
+  expect(saveAfterRemap).toHaveBeenCalledWith(
+    expect.objectContaining({
+      seriesId: 2,
+      volumeId: 20,
+      chapterId: 200,
+      pageNum: 30,
+      bookScrollId: 'xpath-before-remap',
+    }),
+    expect.any(AbortSignal),
+  );
+});
