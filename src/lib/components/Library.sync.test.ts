@@ -1228,4 +1228,168 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(booksAfterRecovery).toHaveLength(10);
     expect(booksAfterRecovery.some((b) => b.id === preExistingUnretained.id)).toBe(false);
   });
+
+  it('skips unchanged series details during delta refresh while remapping rescanned series lineage and retrying pending progress upload', async () => {
+    window.localStorage.clear();
+    await saveServer(server);
+
+    const unchangedSeries = {
+      id: 1,
+      libraryId: 1,
+      name: 'Unchanged Saga',
+      format: 3,
+      pages: 300,
+      pagesRead: 0,
+      created: '2026-01-01T00:00:00Z',
+      latestReadDate: '0001-01-01T00:00:00',
+      lastChapterAddedUtc: '2026-01-05T00:00:00Z',
+    };
+    const unchangedBook: BookRecord = {
+      ...seededBook,
+      id: `${server.id}:1:10`,
+      seriesId: 1,
+      volumeId: 10,
+      chapterId: 10,
+      title: 'Unchanged Saga',
+      pages: 300,
+      pagesRead: 0,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: 100_000,
+      remoteFileSize: 100_000,
+    };
+    const oldRescannedBook: BookRecord = {
+      ...seededBook,
+      id: `${server.id}:42:100`,
+      seriesId: 42,
+      volumeId: 420,
+      chapterId: 100,
+      title: 'Hyperion',
+      author: 'Dan Simmons',
+      pages: 480,
+      pagesRead: 120,
+      downloadPath: 'epubs/hyperion-v1.epub',
+      downloadStatus: 'available',
+      fileSize: 200_000,
+      remoteFileSize: 200_000,
+      downloadedBytes: 200_000,
+      downloadedPages: 480,
+      chapterKey: 'isbn:9780553283686',
+    };
+
+    await reconcileBooks(server.id, [unchangedBook, oldRescannedBook], {
+      preserveMissing: false,
+      seriesFingerprints: [
+        {
+          seriesId: 1,
+          libraryId: 1,
+          name: 'Unchanged Saga',
+          format: 3,
+          pages: 300,
+          pagesRead: 0,
+          created: '2026-01-01T00:00:00Z',
+          latestReadDate: '0001-01-01T00:00:00',
+          lastChapterAddedUtc: '2026-01-05T00:00:00Z',
+        },
+        {
+          seriesId: 42,
+          libraryId: 1,
+          name: 'Hyperion',
+          format: 3,
+          pages: 480,
+          pagesRead: 120,
+          created: '2026-01-01T00:00:00Z',
+          latestReadDate: '2026-01-02T00:00:00Z',
+          lastChapterAddedUtc: '2026-01-05T00:00:00Z',
+        },
+      ],
+    });
+    await saveLocalProgress(oldRescannedBook, 'epubcfi(/6/6)', '/body/p[1]', 0.25);
+
+    const fetchedDetailSeriesIds: number[] = [];
+    const uploadedProgressPayloads: Array<Record<string, unknown>> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        uploadedProgressPayloads.push(body);
+        if (body.chapterId === 100) {
+          // Stale chapter ID before refresh returns 500/404 on Kavita
+          return jsonResponse({ message: 'Chapter not found' }, 500);
+        }
+        return jsonResponse({});
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([
+          unchangedSeries,
+          {
+            id: 43,
+            libraryId: 1,
+            name: 'Hyperion',
+            format: 3,
+            pages: 510,
+            pagesRead: 0,
+            created: '2026-03-01T00:00:00Z',
+            latestReadDate: '0001-01-01T00:00:00',
+            lastChapterAddedUtc: '2026-03-01T00:00:00Z',
+          },
+        ]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        fetchedDetailSeriesIds.push(seriesId);
+        return jsonResponse({
+          volumes: [
+            {
+              id: 430,
+              chapters: [
+                {
+                  id: 102,
+                  volumeId: 430,
+                  title: 'Hyperion',
+                  titleName: 'Hyperion',
+                  pages: 510,
+                  pagesRead: 0,
+                  isbn: '978-0-553-28368-6',
+                  writers: [{ name: 'Dan Simmons' }],
+                  format: 3,
+                  files: [{ id: 102, format: 3, extension: '.epub', bytes: 240_000 }],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    await mountLibrary();
+    await waitForCondition(() =>
+      uploadedProgressPayloads.some((payload) => payload.chapterId === 102),
+    );
+
+    // Unchanged series 1 was skipped via delta fingerprint; only series 43 was fetched
+    expect(fetchedDetailSeriesIds).toEqual([43]);
+    // Post-refresh retry uploaded remapped progress to series 43 / chapter 102
+    expect(uploadedProgressPayloads.at(-1)).toMatchObject({
+      seriesId: 43,
+      volumeId: 430,
+      chapterId: 102,
+      pageNum: 120,
+    });
+    const finalBooks = await getBooks(server.id);
+    expect(finalBooks.map((b) => b.id).sort()).toEqual([
+      `${server.id}:1:10`,
+      `${server.id}:43:102`,
+    ]);
+    expect(finalBooks.find((b) => b.id === `${server.id}:43:102`)).toMatchObject({
+      downloadPath: 'epubs/hyperion-v1.epub',
+      downloadOutdated: true,
+      pagesRead: 120,
+    });
+  });
 });
