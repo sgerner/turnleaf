@@ -4,6 +4,7 @@
 
 - fix(reader): synchronize font readiness, resize recovery, and navigation origin
 - Bundle curated reading and accessible WOFF2 fonts
+- fix: override dark-mode CSS cascade and underlay SVG highlights
 - refactor: prune dead code in Android SDK preflight
 - ci: restrict iOS simulator slices and scope Swift caches
 - refactor: consolidate reader preference and bookmark helpers
