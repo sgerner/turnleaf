@@ -2,19 +2,66 @@
 
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import type { capSQLiteSet } from '@capacitor-community/sqlite';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  getBookById,
+  getBooks,
   migrateDatabase,
+  reconcileBooks,
   reconcileBooksInTransaction,
+  removeServer,
   replaceBooksInTransaction,
+  resetLocalDatabase,
+  saveServer,
   type BookRecord,
 } from './database';
 import {
   createMemorySqliteDatabase,
   createSqliteTestAdapter,
+  type SqliteTestConnectionState,
 } from './fixtures/sqlite-test-adapter';
 import { createTestBook, testServer } from './fixtures/test-records';
 import { migrations, V8_BOOK_COLUMNS, V8_MIGRATION_VERSION, V9_MIGRATION_VERSION } from './schema';
+import {
+  getServerShelves,
+  saveCollectionShelves,
+  saveReadingListShelves,
+  saveServerLibraries,
+  saveWantToReadShelf,
+} from './shelves';
+
+const nativeHarness = vi.hoisted(() => ({
+  enabled: false,
+  adapter: null as ReturnType<typeof createSqliteTestAdapter> | null,
+}));
+
+vi.mock('@capacitor/core', () => ({
+  Capacitor: {
+    isNativePlatform: () => nativeHarness.enabled,
+  },
+}));
+
+vi.mock('@capacitor-community/sqlite', () => ({
+  CapacitorSQLite: {
+    deleteDatabase: vi.fn(async () => undefined),
+  },
+  SQLiteConnection: class {
+    async checkConnectionsConsistency() {
+      return { result: false };
+    }
+    async isConnection() {
+      return { result: false };
+    }
+    async retrieveConnection() {
+      if (!nativeHarness.adapter) throw new Error('nativeAdapter not configured');
+      return nativeHarness.adapter;
+    }
+    async createConnection() {
+      if (!nativeHarness.adapter) throw new Error('nativeAdapter not configured');
+      return nativeHarness.adapter;
+    }
+  },
+}));
 
 const baseBook = createTestBook({
   author: 'Author',
@@ -1119,7 +1166,7 @@ describe('idempotent v8 schema upgrades across earlier versions', () => {
     );
   }
 
-  function createDatabaseAtVersion(version: number): DatabaseSync {
+  function createDatabaseAtVersion(version: number, populated = true): DatabaseSync {
     const target = new DatabaseSync(':memory:');
     target.exec('PRAGMA foreign_keys = ON;');
     for (const migration of migrations) {
@@ -1127,7 +1174,7 @@ describe('idempotent v8 schema upgrades across earlier versions', () => {
       target.exec(migration.statements);
       target.exec(`PRAGMA user_version = ${migration.version};`);
     }
-    if (version >= 1) {
+    if (populated && version >= 1) {
       const ts = '2026-08-01T00:00:00.000Z';
       target
         .prepare(
@@ -1220,10 +1267,19 @@ describe('idempotent v8 schema upgrades across earlier versions', () => {
     return target;
   }
 
-  it.each([7, 8, 9, 0, 1, 2, 3, 4, 5, 6])(
-    'upgrades a database from v%i to v9 and produces the exact final column set',
-    async (startVersion) => {
-      db = createDatabaseAtVersion(startVersion);
+  it.each(
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].flatMap((startVersion) =>
+      startVersion === 0
+        ? [{ startVersion, populated: false }]
+        : [
+            { startVersion, populated: false },
+            { startVersion, populated: true },
+          ],
+    ),
+  )(
+    'upgrades a database from v$startVersion (populated=$populated) to v9 and produces the exact final schema',
+    async ({ startVersion, populated }) => {
+      db = createDatabaseAtVersion(startVersion, populated);
       const baseAdapter = createSqliteTestAdapter(db);
       const queriedStatements: string[] = [];
       const adapter: Parameters<typeof migrateDatabase>[0] &
@@ -1261,30 +1317,121 @@ describe('idempotent v8 schema upgrades across earlier versions', () => {
       expect(readTableColumnNames(db, 'reading_state')).toEqual(EXPECTED_READING_STATE_COLUMNS);
       expect(readTableColumnNames(db, 'sync_queue')).toEqual(EXPECTED_SYNC_QUEUE_COLUMNS);
       expect(readTableColumnNames(db, 'preferences')).toEqual(['key', 'value', 'updated_at']);
-      expect(readTableColumnNames(db, 'server_libraries')).toEqual([
-        'server_id',
-        'library_id',
-        'name',
-        'library_type',
+      expect(
+        db
+          .prepare("PRAGMA table_info('server_libraries')")
+          .all()
+          .map((row) => {
+            const col = row as Record<string, unknown>;
+            return {
+              name: col.name,
+              type: col.type,
+              notnull: col.notnull,
+              dflt_value: col.dflt_value,
+              pk: col.pk,
+            };
+          }),
+      ).toEqual([
+        { name: 'server_id', type: 'TEXT', notnull: 1, dflt_value: null, pk: 1 },
+        { name: 'library_id', type: 'INTEGER', notnull: 1, dflt_value: null, pk: 2 },
+        { name: 'name', type: 'TEXT', notnull: 1, dflt_value: null, pk: 0 },
+        { name: 'library_type', type: 'INTEGER', notnull: 1, dflt_value: '2', pk: 0 },
       ]);
-      expect(readTableColumnNames(db, 'shelves')).toEqual([
-        'id',
-        'server_id',
-        'kind',
-        'remote_id',
-        'title',
-        'promoted',
-        'sort_order',
-        'updated_at',
+      expect(
+        db
+          .prepare("PRAGMA table_info('shelves')")
+          .all()
+          .map((row) => {
+            const col = row as Record<string, unknown>;
+            return {
+              name: col.name,
+              type: col.type,
+              notnull: col.notnull,
+              dflt_value: col.dflt_value,
+              pk: col.pk,
+            };
+          }),
+      ).toEqual([
+        { name: 'id', type: 'TEXT', notnull: 1, dflt_value: null, pk: 1 },
+        { name: 'server_id', type: 'TEXT', notnull: 1, dflt_value: null, pk: 0 },
+        { name: 'kind', type: 'TEXT', notnull: 1, dflt_value: null, pk: 0 },
+        { name: 'remote_id', type: 'INTEGER', notnull: 1, dflt_value: null, pk: 0 },
+        { name: 'title', type: 'TEXT', notnull: 1, dflt_value: null, pk: 0 },
+        { name: 'promoted', type: 'INTEGER', notnull: 1, dflt_value: '0', pk: 0 },
+        { name: 'sort_order', type: 'INTEGER', notnull: 1, dflt_value: '0', pk: 0 },
+        { name: 'updated_at', type: 'TEXT', notnull: 1, dflt_value: null, pk: 0 },
       ]);
-      expect(readTableColumnNames(db, 'shelf_items')).toEqual([
-        'shelf_id',
-        'item_order',
-        'series_id',
-        'chapter_id',
+      expect(
+        db
+          .prepare("PRAGMA table_info('shelf_items')")
+          .all()
+          .map((row) => {
+            const col = row as Record<string, unknown>;
+            return {
+              name: col.name,
+              type: col.type,
+              notnull: col.notnull,
+              dflt_value: col.dflt_value,
+              pk: col.pk,
+            };
+          }),
+      ).toEqual([
+        { name: 'shelf_id', type: 'TEXT', notnull: 1, dflt_value: null, pk: 1 },
+        { name: 'item_order', type: 'INTEGER', notnull: 1, dflt_value: null, pk: 2 },
+        { name: 'series_id', type: 'INTEGER', notnull: 1, dflt_value: null, pk: 3 },
+        { name: 'chapter_id', type: 'INTEGER', notnull: 1, dflt_value: '0', pk: 4 },
       ]);
+      const shelfIndexes = (
+        db.prepare("PRAGMA index_list('shelves')").all() as Array<{ name: string }>
+      ).map((idx) => idx.name);
+      expect(shelfIndexes).toContain('shelves_server_kind_idx');
+      expect(
+        (
+          db.prepare("PRAGMA foreign_key_list('server_libraries')").all() as Array<{
+            table: string;
+            from: string;
+            to: string;
+            on_delete: string;
+          }>
+        ).map((fk) => ({
+          table: fk.table,
+          from: fk.from,
+          to: fk.to,
+          on_delete: fk.on_delete,
+        })),
+      ).toEqual([{ table: 'server_config', from: 'server_id', to: 'id', on_delete: 'CASCADE' }]);
+      expect(
+        (
+          db.prepare("PRAGMA foreign_key_list('shelves')").all() as Array<{
+            table: string;
+            from: string;
+            to: string;
+            on_delete: string;
+          }>
+        ).map((fk) => ({
+          table: fk.table,
+          from: fk.from,
+          to: fk.to,
+          on_delete: fk.on_delete,
+        })),
+      ).toEqual([{ table: 'server_config', from: 'server_id', to: 'id', on_delete: 'CASCADE' }]);
+      expect(
+        (
+          db.prepare("PRAGMA foreign_key_list('shelf_items')").all() as Array<{
+            table: string;
+            from: string;
+            to: string;
+            on_delete: string;
+          }>
+        ).map((fk) => ({
+          table: fk.table,
+          from: fk.from,
+          to: fk.to,
+          on_delete: fk.on_delete,
+        })),
+      ).toEqual([{ table: 'shelves', from: 'shelf_id', to: 'id', on_delete: 'CASCADE' }]);
 
-      if (startVersion >= 1) {
+      if (populated && startVersion >= 1) {
         const remapped = await reconcileBooksInTransaction(
           adapter,
           'primary',
@@ -1298,6 +1445,7 @@ describe('idempotent v8 schema upgrades across earlier versions', () => {
               chapterId: 101,
               title: 'Dune',
               author: 'Frank Herbert',
+              writers: ['Frank Herbert'],
               series: 'Dune Chronicles',
               descriptionHtml: '<p>Arrakis revised</p>',
               format: 'epub',
@@ -1323,6 +1471,43 @@ describe('idempotent v8 schema upgrades across earlier versions', () => {
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     },
   );
+
+  it('rolls back a failed v9 migration atomically without advancing user_version and succeeds on retry', async () => {
+    db = createDatabaseAtVersion(8, true);
+    const state: SqliteTestConnectionState = {
+      databasePath: ':memory:',
+      database: db,
+      isOpen: true,
+      failTransactionAt: 2,
+    };
+    const adapter = createSqliteTestAdapter(state);
+
+    await expect(migrateDatabase(adapter)).rejects.toThrow('injected transaction failure at 2');
+
+    const rolledBackVersion = Number(
+      (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
+    );
+    expect(rolledBackVersion).toBe(V8_MIGRATION_VERSION);
+    expect(readTableColumnNames(db, 'books')).not.toContain('writers_json');
+    expect(
+      db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('server_libraries', 'shelves', 'shelf_items')",
+        )
+        .all(),
+    ).toEqual([]);
+    expect(db.prepare("SELECT title FROM books WHERE id='primary:42:100'").get()).toEqual({
+      title: 'Dune',
+    });
+
+    await migrateDatabase(adapter);
+    const committedVersion = Number(
+      (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
+    );
+    expect(committedVersion).toBe(V9_MIGRATION_VERSION);
+    expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_V9_BOOK_COLUMNS);
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
 
   it.each([
     {
@@ -1401,4 +1586,246 @@ describe('idempotent v8 schema upgrades across earlier versions', () => {
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     },
   );
+});
+
+describe('native v9 list/point reads, shelf foreign keys, and transactional rollback against SQLite', () => {
+  let sqliteDb: DatabaseSync | null = null;
+  let state: SqliteTestConnectionState | null = null;
+
+  function openNativeMemorySqlite() {
+    sqliteDb = new DatabaseSync(':memory:');
+    sqliteDb.exec('PRAGMA foreign_keys = ON;');
+    state = {
+      databasePath: ':memory:',
+      database: sqliteDb,
+      isOpen: true,
+    };
+    const base = createSqliteTestAdapter(state);
+    nativeHarness.adapter = {
+      ...base,
+      async open() {
+        await base.open();
+        sqliteDb?.exec('PRAGMA foreign_keys = ON;');
+      },
+    };
+    nativeHarness.enabled = true;
+    return { db: sqliteDb, state };
+  }
+
+  afterEach(async () => {
+    if (nativeHarness.enabled) {
+      await resetLocalDatabase().catch(() => undefined);
+    }
+    nativeHarness.enabled = false;
+    nativeHarness.adapter = null;
+    if (state?.isOpen) {
+      sqliteDb?.close();
+    }
+    sqliteDb = null;
+    state = null;
+  });
+
+  it('round-trips writers_json across getBooks and getBookById list and point reads (with and without descriptions)', async () => {
+    const { db } = openNativeMemorySqlite();
+    await saveServer(testServer);
+
+    const coAuthored = createTestBook({
+      id: 'server:10:101',
+      seriesId: 10,
+      chapterId: 101,
+      title: 'Leviathan Wakes',
+      author: 'Daniel Abraham, Ty Franck',
+      writers: ['Daniel Abraham', 'Ty Franck'],
+      descriptionHtml: '<p>Expanse book 1</p>',
+    });
+    const singleAuthor = createTestBook({
+      id: 'server:11:102',
+      seriesId: 11,
+      chapterId: 102,
+      title: 'Kindred',
+      author: 'Octavia E. Butler',
+      writers: ['Octavia E. Butler'],
+      descriptionHtml: '<p>Time travel</p>',
+    });
+    const noWriters = createTestBook({
+      id: 'server:12:103',
+      seriesId: 12,
+      chapterId: 103,
+      title: 'Anonymous Pamphlet',
+      author: null,
+      descriptionHtml: '<p>Anonymous</p>',
+    });
+
+    await reconcileBooks(testServer.id, [coAuthored, singleAuthor, noWriters]);
+
+    const listedFull = await getBooks(testServer.id, { includeDescription: true });
+    const listedCompact = await getBooks(testServer.id, { includeDescription: false });
+    expect(listedFull.find((b) => b.id === coAuthored.id)).toMatchObject({
+      title: 'Leviathan Wakes',
+      author: 'Daniel Abraham, Ty Franck',
+      writers: ['Daniel Abraham', 'Ty Franck'],
+      descriptionHtml: '<p>Expanse book 1</p>',
+    });
+    expect(listedCompact.find((b) => b.id === coAuthored.id)).toMatchObject({
+      title: 'Leviathan Wakes',
+      writers: ['Daniel Abraham', 'Ty Franck'],
+      descriptionHtml: null,
+    });
+    expect(listedCompact.find((b) => b.id === noWriters.id)?.writers).toBeUndefined();
+
+    await expect(getBookById(coAuthored.id, { includeDescription: true })).resolves.toMatchObject({
+      id: coAuthored.id,
+      writers: ['Daniel Abraham', 'Ty Franck'],
+      descriptionHtml: '<p>Expanse book 1</p>',
+    });
+    await expect(getBookById(coAuthored.id, { includeDescription: false })).resolves.toMatchObject({
+      id: coAuthored.id,
+      writers: ['Daniel Abraham', 'Ty Franck'],
+      descriptionHtml: null,
+    });
+    await expect(
+      getBookById(singleAuthor.id, { includeDescription: false }),
+    ).resolves.toMatchObject({
+      id: singleAuthor.id,
+      writers: ['Octavia E. Butler'],
+    });
+    await expect(getBookById(noWriters.id, { includeDescription: false })).resolves.toSatisfy(
+      (record: BookRecord | null) => record !== null && record.writers === undefined,
+    );
+    await expect(getBookById('server:missing:999')).resolves.toBeNull();
+
+    // Corrupt writers_json in SQLite degrades gracefully to undefined without breaking point/list reads.
+    db.prepare('UPDATE books SET writers_json=? WHERE id=?').run('{broken', singleAuthor.id);
+    await expect(getBookById(singleAuthor.id)).resolves.toSatisfy(
+      (record: BookRecord | null) =>
+        record !== null && record.author === 'Octavia E. Butler' && record.writers === undefined,
+    );
+  });
+
+  it('enforces shelf foreign keys, isolates multi-server cascades, and rolls back failed shelf writes before succeeding on retry', async () => {
+    const { db, state: connState } = openNativeMemorySqlite();
+    await saveServer(testServer);
+    await saveServer({
+      id: 'secondary',
+      displayName: 'Secondary Kavita',
+      baseUrl: 'https://secondary.example.com',
+      credentialRef: 'cred-secondary',
+      kavitaVersion: '0.8.4',
+      lastConnectedAt: '2026-09-01T00:00:00.000Z',
+    });
+
+    await saveServerLibraries(testServer.id, [
+      { id: 1, name: 'Fiction', type: 2 },
+      { id: 2, name: 'Non-Fiction', type: 2 },
+    ]);
+    await saveWantToReadShelf(testServer.id, [10, 20]);
+    await saveReadingListShelves(testServer.id, [
+      {
+        id: 7,
+        title: 'Hugo Winners',
+        promoted: true,
+        items: [
+          { order: 0, seriesId: 10, chapterId: 101 },
+          { order: 1, seriesId: 20, chapterId: 201 },
+        ],
+      },
+    ]);
+    await saveCollectionShelves(testServer.id, [
+      { id: 3, title: 'Space Opera', promoted: false, seriesIds: [10] },
+    ]);
+
+    await saveServerLibraries('secondary', [{ id: 9, name: 'Reference', type: 2 }]);
+    await saveCollectionShelves('secondary', [
+      { id: 4, title: 'Manuals', promoted: false, seriesIds: [99] },
+    ]);
+
+    // Foreign key constraints reject orphan server_libraries, shelves, and shelf_items.
+    await expect(
+      saveServerLibraries('nonexistent-server', [{ id: 1, name: 'Orphan', type: 2 }]),
+    ).rejects.toThrow(/FOREIGN KEY constraint failed/i);
+    expect(() =>
+      db
+        .prepare(
+          `INSERT INTO shelves (id, server_id, kind, remote_id, title, promoted, sort_order, updated_at)
+           VALUES ('orphan:collection:1', 'nonexistent-server', 'collection', 1, 'Orphan', 0, 0, '2026-09-01T00:00:00.000Z')`,
+        )
+        .run(),
+    ).toThrow(/FOREIGN KEY constraint failed/i);
+    expect(() =>
+      db
+        .prepare(
+          `INSERT INTO shelf_items (shelf_id, item_order, series_id, chapter_id)
+           VALUES ('missing-shelf', 0, 10, 101)`,
+        )
+        .run(),
+    ).toThrow(/FOREIGN KEY constraint failed/i);
+
+    // Mid-transaction failure rolls back the preceding DELETE so existing reading lists & libraries survive.
+    connState.failStatementMatching = 'INSERT INTO shelf_items';
+    await expect(
+      saveReadingListShelves(testServer.id, [
+        {
+          id: 8,
+          title: 'Replacement List',
+          promoted: false,
+          items: [{ order: 0, seriesId: 30, chapterId: 301 }],
+        },
+      ]),
+    ).rejects.toThrow('SQLITE_IOERR');
+
+    connState.failStatementMatching = 'INSERT INTO server_libraries';
+    await expect(
+      saveServerLibraries(testServer.id, [{ id: 5, name: 'Broken Update', type: 2 }]),
+    ).rejects.toThrow('SQLITE_IOERR');
+
+    const preserved = await getServerShelves(testServer.id);
+    expect(preserved.libraries.map((lib) => lib.name)).toEqual(['Fiction', 'Non-Fiction']);
+    expect(preserved.readingLists).toEqual([
+      {
+        id: 7,
+        title: 'Hugo Winners',
+        promoted: true,
+        items: [
+          { order: 0, seriesId: 10, chapterId: 101 },
+          { order: 1, seriesId: 20, chapterId: 201 },
+        ],
+      },
+    ]);
+    expect(preserved.wantToReadSeriesIds).toEqual([10, 20]);
+    expect(preserved.collections.map((c) => c.title)).toEqual(['Space Opera']);
+
+    // Retry succeeds cleanly and replaces only reading-list shelves while keeping other kinds intact.
+    await saveReadingListShelves(testServer.id, [
+      {
+        id: 8,
+        title: 'Replacement List',
+        promoted: false,
+        items: [{ order: 0, seriesId: 30, chapterId: 301 }],
+      },
+    ]);
+    const retried = await getServerShelves(testServer.id);
+    expect(retried.readingLists).toEqual([
+      {
+        id: 8,
+        title: 'Replacement List',
+        promoted: false,
+        items: [{ order: 0, seriesId: 30, chapterId: 301 }],
+      },
+    ]);
+    expect(retried.collections.map((c) => c.title)).toEqual(['Space Opera']);
+
+    // Removing primary server cascades to its libraries, shelves, and shelf_items without touching secondary.
+    await removeServer(testServer.id);
+    await expect(getServerShelves(testServer.id)).resolves.toEqual({
+      libraries: [],
+      wantToReadSynced: false,
+      wantToReadSeriesIds: [],
+      readingLists: [],
+      collections: [],
+    });
+    const secondarySnapshot = await getServerShelves('secondary');
+    expect(secondarySnapshot.libraries.map((lib) => lib.name)).toEqual(['Reference']);
+    expect(secondarySnapshot.collections.map((c) => c.title)).toEqual(['Manuals']);
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
 });
