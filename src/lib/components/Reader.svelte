@@ -376,6 +376,7 @@
   }
 
   onDestroy(() => {
+    session?.flushPendingNavigation?.();
     destroyed = true;
     onMountChange?.(false);
     removeBackHandler?.();
@@ -1217,7 +1218,7 @@
   }
 
   async function turn(direction: 'next' | 'previous'): Promise<void> {
-    if (!session || Boolean(error)) return;
+    if (!session || !sessionReady || Boolean(error)) return;
     const opener = activeElement();
     try {
       if (direction === 'next') await session.next();
@@ -1563,6 +1564,7 @@
       type="button"
       aria-label={t('reader.previousPage')}
       aria-keyshortcuts="ArrowLeft PageUp"
+      disabled={!sessionReady && !startupOpenFailed}
       onclick={() => turn('previous')}
     ></button>
     <button
@@ -1575,6 +1577,7 @@
       type="button"
       aria-label={t('reader.nextPage')}
       aria-keyshortcuts="ArrowRight PageDown Space"
+      disabled={!sessionReady && !startupOpenFailed}
       onclick={() => turn('next')}
     ></button>
   </nav>

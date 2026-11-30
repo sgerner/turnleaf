@@ -319,7 +319,12 @@
   let observedTheme = untrack(() => theme);
   let virtualizationFrame: number | null = null;
   let syncTimer: number | null = null;
+  let reconnectSettleTimer: number | null = null;
+  let webOnlinePollTimer: number | null = null;
+  let pluginConnected = true;
   const cleanups: Array<() => Promise<void>> = [];
+  const NATIVE_RECONNECT_SETTLE_MS = 250;
+  const WEB_ONLINE_POLL_MS = 50;
   const SERIES_DETAIL_BATCH_SIZE = 8;
   const VIRTUALIZATION_OVERSCAN_ROWS = 2;
   const COVER_LOAD_CONCURRENCY = 6;
@@ -823,7 +828,8 @@
     authorFilter = preferences.get('libraryAuthor') ?? '';
     seriesFilter = preferences.get('librarySeries') ?? '';
     viewMode = parseViewMode(preferences.get('libraryView') ?? null);
-    offline = !(await Network.getStatus().catch(() => null))?.connected;
+    pluginConnected = (await Network.getStatus().catch(() => null))?.connected === true;
+    offline = !(pluginConnected && isWebViewOnline());
     if (destroyed) return;
     books = savedBooks;
     retainCoversFor(books);
@@ -835,29 +841,17 @@
         : t('library.msg.offlineConnectToLoad')
       : '';
     if (destroyed) return;
+    if (Capacitor.isNativePlatform()) {
+      window.addEventListener('online', handleWebViewOnlineChange);
+      window.addEventListener('offline', handleWebViewOnlineChange);
+      syncWebOnlinePolling();
+    }
     cleanups.push(
       await registerListener(
         await Network.addListener('networkStatusChange', ({ connected }) => {
           if (destroyed) return;
-          const wasOffline = offline;
-          offline = !connected;
-          if (!connected) {
-            refreshController?.abort();
-            openProgressProbe?.abort();
-          }
-          coverReloadRequest += 1;
-          kavitaUnreachable = false;
-          offlineMessage = connected
-            ? ''
-            : displayableBooks.length
-              ? t('library.msg.offlineShowingSaved')
-              : t('library.msg.offlineConnectToLoad');
-          if (connected && wasOffline) {
-            const baselineRevision = activeSyncStartRevision ?? messageRevision;
-            const baselineMessage = activeSyncStartRevision !== null ? '' : message;
-            void syncProgress(false);
-            void startRefresh(false, baselineRevision, baselineMessage);
-          }
+          pluginConnected = connected;
+          applyConnectivityChange();
         }),
       ),
     );
@@ -901,11 +895,108 @@
     return handle.remove;
   }
 
+  function isWebViewOnline(): boolean {
+    return !Capacitor.isNativePlatform() || navigator.onLine !== false;
+  }
+
+  function clearReconnectSettleTimer(): void {
+    if (reconnectSettleTimer !== null) {
+      window.clearTimeout(reconnectSettleTimer);
+      reconnectSettleTimer = null;
+    }
+  }
+
+  function clearWebOnlinePollTimer(): void {
+    if (webOnlinePollTimer !== null) {
+      window.clearInterval(webOnlinePollTimer);
+      webOnlinePollTimer = null;
+    }
+  }
+
+  function syncWebOnlinePolling(): void {
+    if (!Capacitor.isNativePlatform() || destroyed || !pluginConnected || isWebViewOnline()) {
+      clearWebOnlinePollTimer();
+      return;
+    }
+    if (webOnlinePollTimer !== null) return;
+    webOnlinePollTimer = window.setInterval(() => {
+      if (destroyed || !pluginConnected) {
+        clearWebOnlinePollTimer();
+        return;
+      }
+      if (isWebViewOnline()) {
+        clearWebOnlinePollTimer();
+        applyConnectivityChange();
+      }
+    }, WEB_ONLINE_POLL_MS);
+  }
+
+  function handleWebViewOnlineChange(): void {
+    if (destroyed) return;
+    applyConnectivityChange();
+  }
+
+  function completeOnlineTransition(): void {
+    if (destroyed || !(pluginConnected && isWebViewOnline())) return;
+    const wasOffline = offline;
+    offline = false;
+    coverReloadRequest += 1;
+    kavitaUnreachable = false;
+    offlineMessage = '';
+    if (wasOffline) {
+      const baselineRevision = activeSyncStartRevision ?? messageRevision;
+      const baselineMessage = activeSyncStartRevision !== null ? '' : message;
+      void syncProgress(false);
+      void startRefresh(false, baselineRevision, baselineMessage);
+    }
+  }
+
+  function applyConnectivityChange(): void {
+    syncWebOnlinePolling();
+    const effectiveConnected = pluginConnected && isWebViewOnline();
+    if (!effectiveConnected) {
+      clearReconnectSettleTimer();
+      if (syncTimer !== null) {
+        window.clearTimeout(syncTimer);
+        syncTimer = null;
+      }
+      offline = true;
+      refreshController?.abort();
+      openProgressProbe?.abort();
+      cancelCoverLoading();
+      sharedCoverLoader.cancel();
+      coverReloadRequest += 1;
+      kavitaUnreachable = false;
+      offlineMessage = displayableBooks.length
+        ? t('library.msg.offlineShowingSaved')
+        : t('library.msg.offlineConnectToLoad');
+      return;
+    }
+
+    if (!offline) {
+      coverReloadRequest += 1;
+      kavitaUnreachable = false;
+      offlineMessage = '';
+      return;
+    }
+
+    if (!Capacitor.isNativePlatform()) {
+      completeOnlineTransition();
+      return;
+    }
+
+    if (reconnectSettleTimer !== null) return;
+    reconnectSettleTimer = window.setTimeout(() => {
+      reconnectSettleTimer = null;
+      completeOnlineTransition();
+    }, NATIVE_RECONNECT_SETTLE_MS);
+  }
+
   async function networkAvailable(): Promise<boolean> {
-    if (offline || destroyed) return false;
+    if (offline || destroyed || !isWebViewOnline()) return false;
     if (!Capacitor.isNativePlatform()) return true;
     const status = await Network.getStatus().catch(() => null);
-    return !offline && !destroyed && status?.connected === true;
+    return !offline && !destroyed && isWebViewOnline() && status?.connected === true;
   }
 
   async function refreshSyncStatus(): Promise<void> {
@@ -968,9 +1059,13 @@
     destroyed = true;
     onReaderOpenChange?.(false);
     if (syncTimer !== null) window.clearTimeout(syncTimer);
+    clearReconnectSettleTimer();
+    clearWebOnlinePollTimer();
     if (virtualizationFrame !== null) window.cancelAnimationFrame(virtualizationFrame);
     scrollTarget?.removeEventListener('scroll', scheduleVirtualWindow);
     window.removeEventListener('resize', handleWindowResize);
+    window.removeEventListener('online', handleWebViewOnlineChange);
+    window.removeEventListener('offline', handleWebViewOnlineChange);
     openProgressProbe?.abort();
     refreshController?.abort();
     cancelCoverLoading();
@@ -1784,11 +1879,6 @@
     await setPreference('syncFurthest', String(next));
   }
 
-  function handleRelocated(location: ReaderLocation): void {
-    if (!reading) return;
-    void relocated(reading.book, location);
-  }
-
   function registerReaderBackHandler(handler: () => boolean): () => void {
     readerBackHandler = handler;
     return () => {
@@ -1864,23 +1954,24 @@
 </script>
 
 {#if reading}
+  {@const activeReading = reading}
   {#await import('./Reader.svelte')}
     <p class="m-8" role="status">{t('library.openingReader')}</p>
   {:then { default: Reader }}
     <Reader
-      bookUrl={reading.url}
-      bookId={reading.book.id}
-      title={reading.book.title}
+      bookUrl={activeReading.url}
+      bookId={activeReading.book.id}
+      title={activeReading.book.title}
       defaultMode={mode}
-      initialCfi={reading.cfi}
-      initialXPath={reading.xpath}
-      initialPercentage={reading.percentage}
+      initialCfi={activeReading.cfi}
+      initialXPath={activeReading.xpath}
+      initialPercentage={activeReading.percentage}
       onBack={() => void closeReader()}
-      onRelocated={handleRelocated}
-      onSyncLatest={reading.book.syncProgress === false
+      onRelocated={(location) => void relocated(activeReading.book, location)}
+      onSyncLatest={activeReading.book.syncProgress === false
         ? undefined
-        : (manual) => syncLatestForReader(reading!.book, manual)}
-      onRetryDownload={offline || reading.book.remoteAvailable === false
+        : (manual) => syncLatestForReader(activeReading.book, manual)}
+      onRetryDownload={offline || activeReading.book.remoteAvailable === false
         ? undefined
         : retryReaderDownload}
       onMountChange={onReaderOpenChange}

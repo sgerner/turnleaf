@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: stabilize native connectivity transitions and reader navigation flush
 - Map each EPUB file in multi-file Kavita chapters and unwrap outer chapter archives during download
 - refactor: prune dead code in Android SDK preflight
 - ci: restrict iOS simulator slices and scope Swift caches
