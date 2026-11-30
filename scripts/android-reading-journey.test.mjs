@@ -1,13 +1,15 @@
 import { inflateRawSync } from 'node:zlib';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openBookLabel } from '../src/lib/a11y/book-labels.ts';
 import { validateEpubArchive } from '../src/lib/downloads/epub-validation.ts';
 import { setLocalePreference } from '../src/lib/i18n/index.svelte.ts';
 import {
   JOURNEY_BOOK_AUTHOR,
   JOURNEY_BOOK_TITLE,
+  JOURNEY_CHAPTER_HEADINGS,
   JOURNEY_LOCALE_PASSES,
   startFixture,
+  turnUntilChapter,
 } from './android-reading-journey.mjs';
 
 const fixtures = [];
@@ -165,5 +167,25 @@ describe('Android reading journey fixture', () => {
         }),
       ).toBe(pass.expectedOpenLabel);
     }
+  });
+
+  it('turns across multiple pages in chapter 1 until chapter 2 is visible', async () => {
+    let page = 0;
+    const evaluate = vi.fn(async (expression) => {
+      if (expression.includes(JOURNEY_CHAPTER_HEADINGS[2])) {
+        return page >= 2;
+      }
+      if (expression.includes('[data-reader-progress]')) {
+        return page * 25;
+      }
+      if (expression.includes('[data-reader-next]')) {
+        page += 1;
+        return true;
+      }
+      return false;
+    });
+
+    await turnUntilChapter({ evaluate }, 2);
+    expect(page).toBe(2);
   });
 });
