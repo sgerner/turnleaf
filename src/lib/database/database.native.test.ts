@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { capSQLiteChanges, capSQLiteSet } from '@capacitor-community/sqlite';
 import capacitorConfig from '../../../capacitor.config';
-import { createTestBook } from './fixtures/test-records';
+import { createTestBook, testServer } from './fixtures/test-records';
 
 const mocks = vi.hoisted(() => {
   let databaseVersion = 8;
@@ -99,7 +99,7 @@ it('disables unused native SQLite encryption setup in capacitor.config.ts', () =
   });
 });
 
-it('enables WAL and NORMAL modes once per connection without redundant foreign_keys pragma', async () => {
+it('enables WAL, NORMAL, and busy_timeout modes once per connection without redundant foreign_keys pragma', async () => {
   const { openDatabase, resetLocalDatabase } = await import('./database');
   await resetLocalDatabase();
   mocks.reset();
@@ -108,7 +108,10 @@ it('enables WAL and NORMAL modes once per connection without redundant foreign_k
   await openDatabase();
 
   expect(mocks.db.open).toHaveBeenCalledOnce();
-  expect(mocks.db.query).toHaveBeenCalledExactlyOnceWith('PRAGMA journal_mode = WAL;');
+  expect(mocks.db.query.mock.calls).toEqual([
+    ['PRAGMA journal_mode = WAL;'],
+    ['PRAGMA busy_timeout = 5000;'],
+  ]);
   expect(mocks.db.execute).toHaveBeenCalledExactlyOnceWith('PRAGMA synchronous = NORMAL;', false);
   expect(mocks.db.execute).not.toHaveBeenCalledWith(
     expect.stringContaining('foreign_keys'),
@@ -477,6 +480,7 @@ it('records each migration and its user version in one transactional execute cal
   expect(mocks.executeSet).not.toHaveBeenCalled();
   expect(mocks.db.query.mock.calls.map(([sql]) => sql)).toEqual([
     'PRAGMA journal_mode = WAL;',
+    'PRAGMA busy_timeout = 5000;',
     "PRAGMA table_info('books');",
     "PRAGMA table_info('sync_queue');",
     "PRAGMA table_info('reading_state');",
@@ -710,6 +714,7 @@ it('serializes resetLocalDatabase and new-generation opens/writes through one li
     'recreated:open',
     'recreated:query:PRAGMA journal_mode = WAL;',
     'recreated:execute:false:PRAGMA synchronous = NORMAL;',
+    'recreated:query:PRAGMA busy_timeout = 5000;',
     'recreated:getVersion',
     'recreated:run:["uiTheme","fennec","uiMode","dark"]',
     'recreated:executeSet',
@@ -754,6 +759,131 @@ it('serializes resetLocalDatabase and new-generation opens/writes through one li
     expect.stringContaining('INSERT INTO preferences'),
     ['postPartialKey', 'saved', expect.any(String)],
   );
+});
+
+it('drops deferred pre-reset non-preference writes racing mid-reset writes across paused deletion', async () => {
+  const { reconcileBooks, resetLocalDatabase, saveLocalProgress, saveServer } =
+    await import('./database');
+  await resetLocalDatabase();
+  mocks.reset();
+
+  let markPreResetOpenEntered!: () => void;
+  let releasePreResetOpen!: () => void;
+  const preResetOpenEntered = new Promise<void>((resolve) => {
+    markPreResetOpenEntered = resolve;
+  });
+  const preResetOpenGate = new Promise<void>((resolve) => {
+    releasePreResetOpen = resolve;
+  });
+
+  let markDeleteEntered!: () => void;
+  let releaseDelete!: () => void;
+  const deleteEntered = new Promise<void>((resolve) => {
+    markDeleteEntered = resolve;
+  });
+  const deleteGate = new Promise<void>((resolve) => {
+    releaseDelete = resolve;
+  });
+
+  const makeConn = (pauseGetVersion: boolean) => ({
+    ...mocks.db,
+    close: vi.fn(async () => undefined),
+    execute: vi.fn<(statements: string, transaction?: boolean) => Promise<capSQLiteChanges>>(
+      async () => ({ changes: { changes: 0 } }),
+    ),
+    executeSet: vi.fn<(tasks: capSQLiteSet[]) => Promise<capSQLiteChanges>>(async (tasks) => ({
+      changes: { changes: tasks.length },
+    })),
+    getVersion: vi.fn(async () => {
+      if (pauseGetVersion) {
+        markPreResetOpenEntered();
+        await preResetOpenGate;
+      }
+      return { version: 8 };
+    }),
+    open: vi.fn(async () => undefined),
+    query: vi.fn<
+      (statement: string, values?: unknown[]) => Promise<{ values: Record<string, unknown>[] }>
+    >(async () => ({ values: [] })),
+    run: vi.fn<
+      (statement: string, values?: unknown[]) => Promise<{ changes: { changes: number } }>
+    >(async () => ({ changes: { changes: 1 } })),
+  });
+
+  const preResetDb = makeConn(true);
+  const postResetDb = makeConn(false);
+  mocks.sqlite.createConnection
+    .mockResolvedValueOnce(preResetDb)
+    .mockResolvedValueOnce(postResetDb);
+  mocks.deleteDatabase.mockImplementationOnce(async () => {
+    markDeleteEntered();
+    await deleteGate;
+  });
+
+  const freshServer = {
+    ...testServer,
+    id: 'fresh-server',
+    displayName: 'Fresh Mid-Reset Server',
+    baseUrl: 'https://fresh.example.com',
+  };
+  const staleOverwriteServer = {
+    ...freshServer,
+    displayName: 'Stale Pre-Reset Overwrite',
+    baseUrl: 'https://stale-overwrite.example.com',
+  };
+  const staleDistinctServer = {
+    ...testServer,
+    id: 'stale-server',
+    displayName: 'Stale Pre-Reset Distinct',
+    baseUrl: 'https://stale.example.com',
+  };
+  const staleBook = { ...book, id: 'stale-server:1:10', serverId: staleDistinctServer.id };
+  const freshBook = { ...book, id: 'fresh-server:2:20', serverId: freshServer.id };
+
+  // Start pre-reset non-preference writes while initial openDatabase() is paused
+  const staleOps = Promise.all([
+    saveServer(staleOverwriteServer),
+    saveServer(staleDistinctServer),
+    reconcileBooks(staleDistinctServer.id, [staleBook]),
+    saveLocalProgress(staleBook, 'stale-cfi', '/stale', 0.35),
+  ]);
+  await preResetOpenEntered;
+
+  // Trigger resetLocalDatabase and queue mid-reset writes before releasing preResetOpenGate
+  const resetting = resetLocalDatabase();
+  const midResetOps = Promise.all([
+    saveServer(freshServer),
+    reconcileBooks(freshServer.id, [freshBook]),
+    saveLocalProgress(freshBook, 'fresh-cfi', '/fresh', 0.7),
+  ]);
+
+  // Releasing pre-reset open must resolve stale writes immediately without looping onto postResetDb
+  releasePreResetOpen();
+  const [, staleReconcileResult] = await Promise.all([
+    deleteEntered,
+    staleOps.then(([, , remapped]) => remapped),
+  ]);
+  expect(staleReconcileResult).toEqual(new Map());
+  expect(preResetDb.close).toHaveBeenCalledOnce();
+  expect(preResetDb.run).not.toHaveBeenCalled();
+  expect(preResetDb.executeSet).not.toHaveBeenCalled();
+  expect(postResetDb.open).not.toHaveBeenCalled();
+
+  releaseDelete();
+  await Promise.all([resetting, midResetOps]);
+
+  expect(postResetDb.open).toHaveBeenCalledOnce();
+  expect(postResetDb.run).toHaveBeenCalledOnce();
+  expect(postResetDb.run.mock.calls[0]?.[1]?.slice(0, 3)).toEqual([
+    'fresh-server',
+    'Fresh Mid-Reset Server',
+    'https://fresh.example.com',
+  ]);
+  const serializedSets = JSON.stringify(postResetDb.executeSet.mock.calls);
+  expect(serializedSets).not.toContain('stale-server');
+  expect(serializedSets).not.toContain('stale-cfi');
+  expect(serializedSets).toContain('fresh-server:2:20');
+  expect(serializedSets).toContain('fresh-cfi');
 });
 
 it('keeps deferred open continuations isolated across reset without mutating the current generation', async () => {
@@ -1046,6 +1176,7 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips pre-existin
   mocks.executeSet.mockClear();
   mocks.db.query
     .mockResolvedValueOnce({ values: [{ journal_mode: 'wal' }] })
+    .mockResolvedValueOnce({ values: [{ timeout: 5000 }] })
     .mockResolvedValueOnce({
       values: [
         { cid: 0, name: 'id', type: 'TEXT' },
@@ -1059,6 +1190,7 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips pre-existin
   expect(mocks.executeSet).not.toHaveBeenCalled();
   expect(mocks.db.query.mock.calls.map(([sql]) => sql)).toEqual([
     'PRAGMA journal_mode = WAL;',
+    'PRAGMA busy_timeout = 5000;',
     "PRAGMA table_info('books');",
   ]);
   expect(mocks.db.execute).toHaveBeenCalledTimes(2);
@@ -1083,6 +1215,7 @@ it('skips all ALTER TABLE ADD COLUMN statements and advances user_version when a
   mocks.executeSet.mockClear();
   mocks.db.query
     .mockResolvedValueOnce({ values: [{ journal_mode: 'wal' }] })
+    .mockResolvedValueOnce({ values: [{ timeout: 5000 }] })
     .mockResolvedValueOnce({
       values: [
         { cid: 0, name: 'id', type: 'TEXT' },
@@ -1098,6 +1231,7 @@ it('skips all ALTER TABLE ADD COLUMN statements and advances user_version when a
   expect(mocks.executeSet).not.toHaveBeenCalled();
   expect(mocks.db.query.mock.calls.map(([sql]) => sql)).toEqual([
     'PRAGMA journal_mode = WAL;',
+    'PRAGMA busy_timeout = 5000;',
     "PRAGMA table_info('books');",
   ]);
   expect(mocks.db.execute).toHaveBeenCalledTimes(2);

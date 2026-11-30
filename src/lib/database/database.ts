@@ -395,22 +395,6 @@ async function executeNativeTransaction(
   await enqueueNativeWrite(() => runNativeStatementSet(db, tasks));
 }
 
-async function executeNativeRun(
-  db: Pick<SQLiteDBConnection, 'run'>,
-  statement: string,
-  values: unknown[] = [],
-): Promise<void> {
-  await enqueueNativeWrite(() => db.run(statement, values).then(() => undefined));
-}
-
-async function executeNativeStatement(
-  db: Pick<SQLiteDBConnection, 'execute'>,
-  statement: string,
-  transaction = true,
-): Promise<void> {
-  await enqueueNativeWrite(() => db.execute(statement, transaction).then(() => undefined));
-}
-
 async function executeNativeQuery(
   db: Pick<SQLiteDBConnection, 'query'>,
   statement: string,
@@ -505,11 +489,11 @@ function updateBrowserState(mutate: (state: BrowserDatabaseState) => boolean | v
   return true;
 }
 
-export async function openDatabase(): Promise<SQLiteDBConnection> {
-  if (!Capacitor.isNativePlatform()) {
-    throw new Error('Browser preview uses localStorage-backed storage.');
-  }
+async function openConnectionForEpoch(targetEpoch?: number): Promise<SQLiteDBConnection | null> {
   while (true) {
+    if (targetEpoch !== undefined && databaseResetGeneration !== targetEpoch) {
+      return null;
+    }
     if (resetting) {
       await resetting;
       continue;
@@ -518,10 +502,47 @@ export async function openDatabase(): Promise<SQLiteDBConnection> {
       return connection;
     }
     const db = await startOpeningDatabase();
+    if (targetEpoch !== undefined && databaseResetGeneration !== targetEpoch) {
+      return null;
+    }
     if (!resetting && db && connection === db && connectionGeneration === databaseResetGeneration) {
       return db;
     }
   }
+}
+
+export function openDatabase(): Promise<SQLiteDBConnection> {
+  if (!Capacitor.isNativePlatform()) {
+    return Promise.reject(new Error('Browser preview uses localStorage-backed storage.'));
+  }
+  return openConnectionForEpoch() as Promise<SQLiteDBConnection>;
+}
+
+async function withNativeWrite<T>(
+  fallback: T,
+  operation: (db: SQLiteDBConnection, targetEpoch: number) => Promise<T>,
+): Promise<T> {
+  const targetEpoch = databaseResetGeneration;
+  const db = await openConnectionForEpoch(targetEpoch);
+  if (!db || resetting || databaseResetGeneration !== targetEpoch) {
+    return fallback;
+  }
+  return enqueueNativeWrite(async () =>
+    !resetting &&
+    databaseResetGeneration === targetEpoch &&
+    connection === db &&
+    connectionGeneration === targetEpoch
+      ? operation(db, targetEpoch)
+      : fallback,
+  );
+}
+
+async function runNativeWriteTransaction(tasks: readonly capTask[]): Promise<void> {
+  await withNativeWrite(undefined, (db) => runNativeStatementSet(db, tasks));
+}
+
+async function runNativeWriteStatement(statement: string, values: unknown[] = []): Promise<void> {
+  await withNativeWrite(undefined, (db) => db.run(statement, values).then(() => undefined));
 }
 
 function startOpeningDatabase(): Promise<SQLiteDBConnection | null> {
@@ -572,11 +593,15 @@ async function openNativeDatabase(openGeneration: number): Promise<SQLiteDBConne
   if (resetting || openGeneration !== databaseResetGeneration) {
     return null;
   }
-  await executeNativeQuery(db, 'PRAGMA journal_mode = WAL;');
+  await db.query('PRAGMA journal_mode = WAL;');
   if (resetting || openGeneration !== databaseResetGeneration) {
     return null;
   }
-  await executeNativeStatement(db, 'PRAGMA synchronous = NORMAL;', false);
+  await db.execute('PRAGMA synchronous = NORMAL;', false);
+  if (resetting || openGeneration !== databaseResetGeneration) {
+    return null;
+  }
+  await db.query('PRAGMA busy_timeout = 5000;');
   if (resetting || openGeneration !== databaseResetGeneration) {
     return null;
   }
@@ -687,10 +712,7 @@ async function queryExistingTableColumns(
   db: Pick<SQLiteDBConnection, 'query'>,
   table: string,
 ): Promise<Set<string>> {
-  const result = await executeNativeQuery(
-    { query: db.query.bind(db) },
-    `PRAGMA table_info('${table}');`,
-  );
+  const result = await db.query(`PRAGMA table_info('${table}');`);
   const columns = new Set<string>();
   for (const row of result.values ?? []) {
     if (typeof row.name === 'string' && row.name) {
@@ -756,7 +778,7 @@ export async function migrateDatabase(
     const fullSql = migrationSql
       ? `${migrationSql}\nPRAGMA user_version = ${migration.version};`
       : `PRAGMA user_version = ${migration.version};`;
-    await executeNativeStatement(db, fullSql, true);
+    await db.execute(fullSql, true);
   }
 }
 
@@ -767,9 +789,7 @@ export async function saveServer(config: ServerConfig): Promise<void> {
     });
     return;
   }
-  const db = await openDatabase();
-  await executeNativeRun(
-    db,
+  await runNativeWriteStatement(
     `INSERT INTO server_config
       (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
       VALUES (?, ?, ?, ?, ?, ?)
@@ -807,24 +827,27 @@ export async function removeServer(serverId: string): Promise<void> {
     clearServerLineageRemaps(serverId);
     return;
   }
-  const db = await openDatabase();
-  await executeNativeTransaction(db, [
-    {
-      statement: `DELETE FROM preferences WHERE key IN (
-        SELECT 'readerBookmarks:' || id FROM books WHERE server_id=?
-        UNION ALL
-        SELECT 'readerAnnotations:' || id FROM books WHERE server_id=?
-        UNION ALL
-        SELECT 'readerHistory:' || id FROM books WHERE server_id=?
-      )`,
-      values: [serverId, serverId, serverId],
-    },
-    {
-      statement: 'DELETE FROM server_config WHERE id=?',
-      values: [serverId],
-    },
-  ]);
-  clearServerLineageRemaps(serverId);
+  await withNativeWrite(undefined, async (db, targetEpoch) => {
+    await runNativeStatementSet(db, [
+      {
+        statement: `DELETE FROM preferences WHERE key IN (
+          SELECT 'readerBookmarks:' || id FROM books WHERE server_id=?
+          UNION ALL
+          SELECT 'readerAnnotations:' || id FROM books WHERE server_id=?
+          UNION ALL
+          SELECT 'readerHistory:' || id FROM books WHERE server_id=?
+        )`,
+        values: [serverId, serverId, serverId],
+      },
+      {
+        statement: 'DELETE FROM server_config WHERE id=?',
+        values: [serverId],
+      },
+    ]);
+    if (!resetting && databaseResetGeneration === targetEpoch && connection === db) {
+      clearServerLineageRemaps(serverId);
+    }
+  });
 }
 
 export async function getServer(): Promise<ServerConfig | null> {
@@ -1015,13 +1038,18 @@ export async function reconcileBooks(
     recordLineageRemaps(serverId, books, remapped);
     return remapped;
   }
+  if (preserveMissing && books.length === 0) return new Map();
+  const targetEpoch = databaseResetGeneration;
+  const db = await openConnectionForEpoch(targetEpoch);
+  if (!db || resetting || databaseResetGeneration !== targetEpoch) return new Map();
   return reconcileBooksInTransaction(
-    await openDatabase(),
+    db,
     serverId,
     books,
     undefined,
     preserveMissing,
     snapshotStartedAt,
+    targetEpoch,
   );
 }
 
@@ -1185,10 +1213,20 @@ export async function reconcileBooksInTransaction(
   refreshedAt = new Date().toISOString(),
   preserveMissing = false,
   snapshotStartedAt: string | null = null,
+  targetEpoch?: number,
 ): Promise<Map<string, string>> {
   if (preserveMissing && books.length === 0) return new Map();
-  const reconcileGeneration = databaseResetGeneration;
+  const reconcileGeneration = targetEpoch ?? databaseResetGeneration;
   return enqueueNativeWrite(async () => {
+    if (
+      targetEpoch !== undefined &&
+      (resetting ||
+        databaseResetGeneration !== targetEpoch ||
+        connection !== db ||
+        connectionGeneration !== targetEpoch)
+    ) {
+      return new Map();
+    }
     let remapped = new Map<string, string>();
     const existingById = new Map<string, ExistingBookSnapshot>();
     const readingByBookId = new Map<
@@ -1459,11 +1497,11 @@ export async function reconcileBooksInTransaction(
     if (tasks.length > 0) {
       await runNativeStatementSet(db, tasks);
     }
-    if (
+    const epochStillActive =
+      !resetting &&
       reconcileGeneration === databaseResetGeneration &&
-      remapped.size > 0 &&
-      pendingNativePreferences.size > 0
-    ) {
+      (targetEpoch === undefined || (connection === db && connectionGeneration === targetEpoch));
+    if (epochStillActive && remapped.size > 0 && pendingNativePreferences.size > 0) {
       for (const [oldId, newId] of remapped) {
         for (const prefix of READER_PREFERENCE_PREFIXES) {
           const oldKey = `${prefix}${oldId}`;
@@ -1485,7 +1523,9 @@ export async function reconcileBooksInTransaction(
         }
       }
     }
-    recordLineageRemaps(serverId, books, remapped);
+    if (epochStillActive) {
+      recordLineageRemaps(serverId, books, remapped);
+    }
     return remapped;
   });
 }
@@ -1672,8 +1712,7 @@ export async function markDownloaded(
     });
     return;
   }
-  const db = await openDatabase();
-  await enqueueNativeWrite(async () => {
+  await withNativeWrite(undefined, async (db) => {
     const effectiveId = await resolveNativeRemappedBookId(db, bookId);
     await db.run(
       `UPDATE books SET
@@ -1715,14 +1754,16 @@ export interface PendingProgressPayload {
 
 const readingStateUpsertStatement = `INSERT INTO reading_state
   (book_id,cfi,kavita_xpath,percentage,local_updated_at,pending_sync,sync_revision)
-  VALUES (?,?,?,?,?,1,1) ON CONFLICT(book_id) DO UPDATE SET cfi=excluded.cfi,
+  SELECT ?,?,?,?,?,1,1 WHERE EXISTS (SELECT 1 FROM books WHERE id=?)
+  ON CONFLICT(book_id) DO UPDATE SET cfi=excluded.cfi,
   kavita_xpath=excluded.kavita_xpath,percentage=excluded.percentage,
   local_updated_at=excluded.local_updated_at,pending_sync=1,
   sync_revision=reading_state.sync_revision+1`;
 
 const syncQueueUpsertStatement = `INSERT INTO sync_queue
   (book_id,payload_json,created_at,updated_at,revision)
-  VALUES (?,?,?,?,COALESCE((SELECT sync_revision FROM reading_state WHERE book_id=?),1))
+  SELECT ?,?,?,?,COALESCE((SELECT sync_revision FROM reading_state WHERE book_id=?),1)
+  WHERE EXISTS (SELECT 1 FROM books WHERE id=?)
   ON CONFLICT(book_id) DO UPDATE SET payload_json=excluded.payload_json,
   attempt_count=0,last_attempt_at=NULL,last_error=NULL,
   updated_at=excluded.updated_at,revision=excluded.revision`;
@@ -1736,7 +1777,7 @@ function createReadingStateTask(
 ): capTask {
   return {
     statement: readingStateUpsertStatement,
-    values: [bookId, cfi, xpath, percentage, updatedAt],
+    values: [bookId, cfi, xpath, percentage, updatedAt, bookId],
   };
 }
 
@@ -1747,7 +1788,7 @@ function createSyncQueueTask(
 ): capTask {
   return {
     statement: syncQueueUpsertStatement,
-    values: [bookId, JSON.stringify(payload), updatedAt, updatedAt, bookId],
+    values: [bookId, JSON.stringify(payload), updatedAt, updatedAt, bookId, bookId],
   };
 }
 
@@ -1895,8 +1936,7 @@ export async function saveLocalProgress(
     });
     return;
   }
-  const db = await openDatabase();
-  await enqueueNativeWrite(async () => {
+  await withNativeWrite(undefined, async (db) => {
     const targetBook = await resolveNativeRemappedTargetBook(db, book);
     let totalPages = targetBook.pages;
     let hasDownload = Boolean(targetBook.downloadPath) || targetBook.downloadStatus === 'available';
@@ -1985,8 +2025,7 @@ export async function markBookCompleted(book: BookRecord): Promise<void> {
     });
     return;
   }
-  const db = await openDatabase();
-  await enqueueNativeWrite(async () => {
+  await withNativeWrite(undefined, async (db) => {
     const targetBook = await resolveNativeRemappedTargetBook(db, book);
     const payload: PendingProgressPayload = {
       libraryId: targetBook.libraryId,
@@ -2219,8 +2258,7 @@ export async function saveRemoteProgress(
     });
   }
 
-  const db = await openDatabase();
-  return enqueueNativeWrite(async () => {
+  return withNativeWrite(false, async (db) => {
     if (!matches(await queryNativeReadingState(db, book.id))) return false;
     const queue = await db.query('SELECT 1 FROM sync_queue WHERE book_id=?', [book.id]);
     if (queue.values?.length) return false;
@@ -2229,7 +2267,8 @@ export async function saveRemoteProgress(
         statement: `INSERT INTO reading_state
           (book_id,cfi,kavita_xpath,percentage,local_updated_at,synced_local_updated_at,
           server_page_num,server_xpath,server_updated_at,pending_sync,sync_revision)
-          VALUES (?,'',?,?,?,?,?,?,?,0,?) ON CONFLICT(book_id) DO UPDATE SET cfi='',
+          SELECT ?,'',?,?,?,?,?,?,?,0,? WHERE EXISTS (SELECT 1 FROM books WHERE id=?)
+          ON CONFLICT(book_id) DO UPDATE SET cfi='',
           kavita_xpath=excluded.kavita_xpath,percentage=excluded.percentage,
           local_updated_at=excluded.local_updated_at,synced_local_updated_at=excluded.synced_local_updated_at,
           server_page_num=excluded.server_page_num,server_xpath=excluded.server_xpath,
@@ -2244,6 +2283,7 @@ export async function saveRemoteProgress(
           normalized.xpath,
           normalized.serverUpdatedAt,
           normalized.readingState.syncRevision,
+          book.id,
         ],
       },
       {
@@ -2287,8 +2327,7 @@ export async function acceptRemoteProgress(
     });
   }
 
-  const db = await openDatabase();
-  return enqueueNativeWrite(async () => {
+  return withNativeWrite(false, async (db) => {
     await runNativeStatementSet(db, [
       {
         statement: `UPDATE reading_state SET cfi='',kavita_xpath=?,percentage=?,local_updated_at=?,
@@ -2376,8 +2415,7 @@ export async function confirmSync(
     });
     return;
   }
-  const db = await openDatabase();
-  await executeNativeTransaction(db, [
+  await runNativeWriteTransaction([
     {
       statement: `UPDATE reading_state SET pending_sync=0,synced_local_updated_at=?,
         server_updated_at=? WHERE book_id=? AND local_updated_at=?
@@ -2415,9 +2453,7 @@ export async function markSyncFailure(
     });
     return;
   }
-  const db = await openDatabase();
-  await executeNativeRun(
-    db,
+  await runNativeWriteStatement(
     `UPDATE sync_queue SET attempt_count=attempt_count+1,last_attempt_at=?,last_error=?
     WHERE book_id=? AND updated_at=? AND revision=?`,
     [new Date().toISOString(), error.slice(0, 240), bookId, expectedUpdatedAt, expectedRevision],
@@ -2452,8 +2488,7 @@ export async function removeDownload(bookId: string): Promise<void> {
     });
     return;
   }
-  const db = await openDatabase();
-  await enqueueNativeWrite(async () => {
+  await withNativeWrite(undefined, async (db) => {
     const effectiveId = await resolveNativeRemappedBookId(db, bookId);
     await runNativeStatementSet(db, [
       {
@@ -2628,7 +2663,7 @@ function enqueuePreferenceFlushOnConnection(db: SQLiteDBConnection, generation: 
         ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,
         Array.from(batchValues, ([key, value]) => [key, value, now]).flat(),
       );
-      if (generation !== databaseResetGeneration) return;
+      if (resetting || connection !== db || generation !== databaseResetGeneration) return;
       preferenceRetryCount = 0;
       for (const [key, entry] of snapshot) {
         if (pendingNativePreferences.get(key)?.revision === entry.revision) {

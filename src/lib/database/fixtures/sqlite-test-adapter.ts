@@ -12,6 +12,7 @@ export interface SqliteTestConnectionState {
   failTransactionAt?: number | null;
   failStatementMatching?: string | null;
   onTransactionTask?: ((index: number) => void | Promise<void>) | null;
+  beforeOpenDatabase?: (() => void | Promise<void>) | null;
 }
 
 function splitStatements(statements: string): string[] {
@@ -36,6 +37,7 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
     async open(): Promise<void> {
       if (!state.database) state.database = new DatabaseSync(state.databasePath);
       state.isOpen = true;
+      await state.beforeOpenDatabase?.();
     },
     async close(): Promise<void> {
       if (state.database) state.database.close();

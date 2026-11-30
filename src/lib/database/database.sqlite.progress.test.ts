@@ -16,6 +16,7 @@ const native = vi.hoisted(() => ({
   failTransactionAt: null as number | null,
   failStatementMatching: null as string | null,
   onTransactionTask: null as ((index: number) => void | Promise<void>) | null,
+  beforeOpenDatabase: null as (() => void | Promise<void>) | null,
   beforeDeleteDatabase: null as (() => void | Promise<void>) | null,
   createAdapter: null as (() => unknown) | null,
 }));
@@ -34,8 +35,6 @@ vi.mock('@capacitor-community/sqlite', () => ({
       native.database = null;
       native.isOpen = false;
       rmSync(native.databasePath, { force: true });
-      rmSync(`${native.databasePath}-wal`, { force: true });
-      rmSync(`${native.databasePath}-shm`, { force: true });
     },
   },
   SQLiteConnection: class {
@@ -90,6 +89,7 @@ describe('native progress transactions against SQLite', () => {
     native.failTransactionAt = null;
     native.failStatementMatching = null;
     native.onTransactionTask = null;
+    native.beforeOpenDatabase = null;
     native.beforeDeleteDatabase = null;
     native.createAdapter = () => createSqliteTestAdapter(native);
   });
@@ -101,6 +101,7 @@ describe('native progress transactions against SQLite', () => {
     native.failTransactionAt = null;
     native.failStatementMatching = null;
     native.onTransactionTask = null;
+    native.beforeOpenDatabase = null;
     native.beforeDeleteDatabase = null;
     native.createAdapter = () => createSqliteTestAdapter(native);
     rmSync(directory, { recursive: true, force: true });
@@ -122,6 +123,9 @@ describe('native progress transactions against SQLite', () => {
     });
     expect(native.database?.prepare('PRAGMA foreign_keys').get()).toEqual({
       foreign_keys: 1,
+    });
+    expect(native.database?.prepare('PRAGMA busy_timeout').get()).toEqual({
+      timeout: 5000,
     });
 
     await expect(
@@ -1111,6 +1115,7 @@ describe('native progress transactions against SQLite', () => {
   it('overlays pending preferences and retries SQLITE_BUSY lock errors after unmount', async () => {
     const database = await importDatabase();
     await database.openDatabase();
+    native.database?.exec('PRAGMA busy_timeout = 0');
 
     const lockHolder = new DatabaseSync(native.databasePath);
     lockHolder.exec('BEGIN IMMEDIATE');
@@ -1197,6 +1202,7 @@ describe('native progress transactions against SQLite', () => {
     );
 
     // Also verify resetLocalDatabase cancels an active SQLITE_BUSY retry timer
+    native.database?.exec('PRAGMA busy_timeout = 0');
     const lockHolder = new DatabaseSync(native.databasePath);
     lockHolder.exec('BEGIN IMMEDIATE');
     const retryingWrite = database.setPreferences(
@@ -1409,6 +1415,130 @@ describe('native progress transactions against SQLite', () => {
     );
   });
 
+  it('drops deferred pre-reset non-preference writes racing mid-reset writes and persists only mid-reset state to recreated SQLite', async () => {
+    const database = await importDatabase();
+
+    let markPreResetOpenEntered!: () => void;
+    let releasePreResetOpen!: () => void;
+    const preResetOpenEntered = new Promise<void>((resolve) => {
+      markPreResetOpenEntered = resolve;
+    });
+    const preResetOpenGate = new Promise<void>((resolve) => {
+      releasePreResetOpen = resolve;
+    });
+    native.beforeOpenDatabase = async () => {
+      native.beforeOpenDatabase = null;
+      markPreResetOpenEntered();
+      await preResetOpenGate;
+    };
+
+    let markDeleteEntered!: () => void;
+    let releaseDelete!: () => void;
+    const deleteEntered = new Promise<void>((resolve) => {
+      markDeleteEntered = resolve;
+    });
+    const deleteGate = new Promise<void>((resolve) => {
+      releaseDelete = resolve;
+    });
+    native.beforeDeleteDatabase = async () => {
+      native.beforeDeleteDatabase = null;
+      markDeleteEntered();
+      await deleteGate;
+    };
+
+    const freshServer = {
+      ...server,
+      id: 'fresh-server',
+      displayName: 'Fresh Mid-Reset Kavita',
+      baseUrl: 'https://fresh.example.com',
+    };
+    const staleOverwriteServer = {
+      ...freshServer,
+      displayName: 'Stale Pre-Reset Overwrite',
+      baseUrl: 'https://stale-overwrite.example.com',
+    };
+    const staleDistinctServer = {
+      ...server,
+      id: 'stale-server',
+      displayName: 'Stale Pre-Reset Distinct',
+      baseUrl: 'https://stale.example.com',
+    };
+    const staleBook = {
+      ...book,
+      id: 'stale-server:1:10',
+      serverId: staleDistinctServer.id,
+      title: 'Stale Pre-Reset Book',
+    };
+    const freshBook = {
+      ...book,
+      id: 'fresh-server:2:20',
+      serverId: freshServer.id,
+      libraryId: 2,
+      seriesId: 2,
+      volumeId: 20,
+      chapterId: 20,
+      title: 'Fresh Mid-Reset Book',
+    };
+
+    // Start deferred pre-reset non-preference writes while openDatabase() is paused
+    const staleWrites = Promise.all([
+      database.saveServer(staleOverwriteServer),
+      database.saveServer(staleDistinctServer),
+      database.reconcileBooks(staleDistinctServer.id, [staleBook]),
+      database.saveLocalProgress(staleBook, 'stale-cfi', '/stale', 0.4),
+    ]);
+    await preResetOpenEntered;
+
+    // Start reset and mid-reset writes before releasing preResetOpenGate so stale writes wake up
+    // after mid-reset writes have already queued behind resetting
+    const resetting = database.resetLocalDatabase();
+    const midResetWrites = Promise.all([
+      database.saveServer(freshServer),
+      database.reconcileBooks(freshServer.id, [freshBook]),
+      database.saveLocalProgress(freshBook, 'mid-reset-cfi', '/mid-reset', 0.7),
+      database.setPreferences(new Map([['uiTheme', 'fennec']])),
+    ]);
+
+    releasePreResetOpen();
+    await Promise.all([staleWrites, deleteEntered]);
+    expect(native.isOpen).toBe(false);
+    expect(existsSync(`${native.databasePath}-wal`)).toBe(false);
+    expect(existsSync(`${native.databasePath}-shm`)).toBe(false);
+
+    releaseDelete();
+    await Promise.all([resetting, midResetWrites]);
+
+    expect(await database.getServer()).toEqual(freshServer);
+    expect(await database.getBooks(staleDistinctServer.id)).toEqual([]);
+    expect(await database.getReadingState(staleBook.id)).toBeNull();
+    expect(await database.getBooks(freshServer.id)).toMatchObject([
+      { id: freshBook.id, pagesRead: 70 },
+    ]);
+    expect(await database.getReadingState(freshBook.id)).toMatchObject({
+      cfi: 'mid-reset-cfi',
+      xpath: '/mid-reset',
+      percentage: 0.7,
+      pendingSync: true,
+    });
+    expect(native.database?.prepare('SELECT id, display_name FROM server_config').all()).toEqual([
+      { id: freshServer.id, display_name: freshServer.displayName },
+    ]);
+
+    const reopened = await reopenDatabase(database);
+    expect(await reopened.getServer()).toEqual(freshServer);
+    expect(await reopened.getBooks(staleDistinctServer.id)).toEqual([]);
+    expect(await reopened.getBooks(freshServer.id)).toMatchObject([
+      { id: freshBook.id, pagesRead: 70 },
+    ]);
+    expect(await reopened.getReadingState(freshBook.id)).toMatchObject({
+      cfi: 'mid-reset-cfi',
+      xpath: '/mid-reset',
+      percentage: 0.7,
+      pendingSync: true,
+    });
+    expect(await reopened.getPreferences(['uiTheme'])).toEqual(new Map([['uiTheme', 'fennec']]));
+  });
+
   it('drops exhausted SQLITE_BUSY revisions from getPreferences and does not commit them on a later unrelated write', async () => {
     const database = await importDatabase();
     await database.setPreferences(
@@ -1417,6 +1547,7 @@ describe('native progress transactions against SQLite', () => {
         ['overwrittenKey', 'committed-old'],
       ]),
     );
+    native.database?.exec('PRAGMA busy_timeout = 0');
 
     const lockHolder = new DatabaseSync(native.databasePath);
     lockHolder.exec('BEGIN IMMEDIATE');
@@ -1500,6 +1631,7 @@ describe('native progress transactions against SQLite', () => {
 
     const database = await importDatabase();
     await database.openDatabase();
+    native.database?.exec('PRAGMA busy_timeout = 0');
 
     const lockHolder = new DatabaseSync(native.databasePath);
     lockHolder.exec('BEGIN IMMEDIATE');
@@ -1562,6 +1694,18 @@ describe('native progress transactions against SQLite', () => {
     const coldDatabase = await reopenDatabase(database);
     const lockHolder = new DatabaseSync(native.databasePath);
     lockHolder.exec('BEGIN EXCLUSIVE');
+    native.createAdapter = () => {
+      const base = createSqliteTestAdapter(native);
+      return {
+        ...base,
+        async query(statement: string, values: unknown[] = []) {
+          if (lockHolder.isOpen && statement.startsWith('PRAGMA busy_timeout')) {
+            return base.query('PRAGMA busy_timeout = 0;');
+          }
+          return base.query(statement, values);
+        },
+      };
+    };
     try {
       await expect(
         coldDatabase.setPreferences(
