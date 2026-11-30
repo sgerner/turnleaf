@@ -146,15 +146,15 @@ async function buildTestEpub(): Promise<ArrayBuffer> {
   );
   zip.file(
     'OEBPS/text/chapter1.xhtml',
-    `<!doctype html>
+    `<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter 1</title></head>
-<body><p id="c1">First chapter opening paragraph.</p></body></html>`,
+<body><p>First chapter opening paragraph.</p></body></html>`,
   );
   zip.file(
     'OEBPS/text/chapter2.xhtml',
-    `<!doctype html>
+    `<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter 2</title></head>
-<body><p id="c2">Second chapter opening paragraph.</p></body></html>`,
+<body><p>Second chapter opening paragraph.</p></body></html>`,
   );
   return zip.generateAsync({ type: 'arraybuffer' });
 }
@@ -206,6 +206,21 @@ function setupJsdomEpubEnvironment(
   };
 
   patchWindowGeometry(window);
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(
+    () => getViewportSize().width,
+  );
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(
+    () => getViewportSize().height,
+  );
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(
+    () => getViewportSize().width,
+  );
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(
+    () => getViewportSize().height,
+  );
+  vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(
+    () => getViewportSize().width,
+  );
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
     this: HTMLElement,
   ) {
@@ -721,11 +736,6 @@ describe('ReaderSession error events, timeouts, and retry URLs', () => {
       width: viewportWidth,
       height: viewportHeight,
     }));
-    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => viewportWidth);
-    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => viewportHeight);
-    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(() => viewportWidth);
-    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(() => viewportHeight);
-    vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(() => viewportWidth);
     const viewport = document.createElement('div');
     document.body.appendChild(viewport);
 
@@ -830,5 +840,292 @@ describe('ReaderSession error events, timeouts, and retry URLs', () => {
       midTurnSession.destroy();
       viewport.remove();
     }
+  });
+
+  it('preserves queue error ordering across multi-display preemption, corrupt next() turns, and unawaited link displayerror', async () => {
+    const { default: realEpub } = await vi.importActual<{ default: typeof ePub }>('epubjs');
+    const epubBuffer = await buildTestEpub();
+    setupJsdomEpubEnvironment();
+    const viewport = document.createElement('div');
+    document.body.appendChild(viewport);
+
+    let mode: 'pause-d0' | 'corrupt-ch2' | 'ok' = 'ok';
+    let d0EnteredLoad: (() => void) | null = null;
+    const pausedD0: { reject: ((reason?: unknown) => void) | null } = { reject: null };
+    let realRendition!: Rendition;
+
+    vi.mocked(ePub).mockImplementationOnce(() => {
+      const realBook = realEpub(epubBuffer);
+      const originalLoad = realBook.load.bind(realBook);
+      realBook.load = ((path: string) => {
+        if (path.includes('chapter2.xhtml')) {
+          if (mode === 'pause-d0') {
+            return new Promise<unknown>((_resolve, reject) => {
+              pausedD0.reject = reject;
+              d0EnteredLoad?.();
+            });
+          }
+          if (mode === 'corrupt-ch2') {
+            return Promise.reject(new Error('Corrupt chapter 2 entry'));
+          }
+        }
+        return originalLoad(path);
+      }) as typeof realBook.load;
+      const originalRenderTo = realBook.renderTo.bind(realBook);
+      realBook.renderTo = ((element: Element, options?: Parameters<Book['renderTo']>[1]) => {
+        realRendition = originalRenderTo(element, options);
+        return realRendition;
+      }) as Book['renderTo'];
+      return realBook;
+    });
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('lorem-ipsum.epub', { displayTimeoutMs: 500 });
+
+    try {
+      await session.open(viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
+      await vi.waitFor(() => expect(onLocation).toHaveBeenCalled());
+
+      // 1. Preempt in-flight D0 with back-to-back D1 (corrupt ch2) + D2 (valid ch1) in the same tick,
+      // and reject D0 late after D1/D2 are queued: only D1 must reject while D0 and D2 resolve.
+      mode = 'pause-d0';
+      const d0Started = new Promise<void>((resolveLoad) => {
+        d0EnteredLoad = resolveLoad;
+      });
+      const d0 = session.display('text/chapter2.xhtml');
+      await d0Started;
+
+      mode = 'corrupt-ch2';
+      const d1 = session.display('text/chapter2.xhtml');
+      const d2 = session.display('text/chapter1.xhtml');
+
+      await expect(d0).resolves.toBeUndefined();
+      await expect(d1).rejects.toThrow('Corrupt chapter 2 entry');
+      pausedD0.reject?.(new Error('Late rejection from preempted D0'));
+      await expect(d2).resolves.toBeUndefined();
+
+      // 2. Stepping next() from chapter 1 into corrupt chapter 2 rejects instead of swallowing (err) => err.
+      await expect(session.next()).rejects.toThrow('Corrupt chapter 2 entry');
+
+      // 3. Re-display valid chapter 1, then simulate an unawaited internal link displayerror:
+      // rendition.displaying settles and stale 'link' origin resets so subsequent display() succeeds.
+      mode = 'ok';
+      await expect(session.display('text/chapter1.xhtml')).resolves.toBeUndefined();
+      await vi.waitFor(() => {
+        expect(realRendition.location?.start?.href).toContain('chapter1.xhtml');
+      });
+
+      mode = 'corrupt-ch2';
+      const frameContents = realRendition.getContents() as unknown as Array<{
+        document: Document;
+        window: Window;
+      }>;
+      const anchor = document.createElement('a');
+      anchor.setAttribute('href', 'chapter2.xhtml');
+      (
+        realRendition as unknown as {
+          emit: (event: string, ...args: unknown[]) => void;
+          display: (target?: string) => Promise<unknown>;
+        }
+      ).emit(
+        'click',
+        { target: anchor, clientX: 100 },
+        frameContents[0] ?? { window: { getSelection: () => ({ isCollapsed: true }) } },
+      );
+      void realRendition.display('text/chapter2.xhtml');
+      await new Promise((resolveTick) => setTimeout(resolveTick, 40));
+
+      mode = 'ok';
+      onLocation.mockClear();
+      await expect(session.display('text/chapter2.xhtml')).resolves.toBeUndefined();
+      await vi.waitFor(() => {
+        expect(onLocation).toHaveBeenCalledWith(
+          expect.objectContaining({ href: 'text/chapter2.xhtml' }),
+          'navigation',
+        );
+      });
+      expect(onLocation.mock.calls.at(-1)).toHaveLength(2);
+    } finally {
+      session.destroy();
+      viewport.remove();
+    }
+  });
+
+  it('retries serverXPath startup on resize and aborts pre-RAF post-startup display on resize', async () => {
+    const { default: realEpub } = await vi.importActual<{ default: typeof ePub }>('epubjs');
+    const epubBuffer = await buildTestEpub();
+
+    let viewportWidth = 360;
+    let viewportHeight = 640;
+    const { resizeCallbacks } = setupJsdomEpubEnvironment(() => ({
+      width: viewportWidth,
+      height: viewportHeight,
+    }));
+    const viewport = document.createElement('div');
+    document.body.appendChild(viewport);
+
+    let pauseStartupChapter2 = true;
+    let startupChapter2Loading: (() => void) | null = null;
+    const pausedStartup: { reject: ((reason?: unknown) => void) | null } = { reject: null };
+
+    vi.mocked(ePub).mockImplementationOnce(() => {
+      const realBook = realEpub(epubBuffer);
+      const originalLoad = realBook.load.bind(realBook);
+      realBook.load = ((path: string) => {
+        if (pauseStartupChapter2 && path.includes('chapter2.xhtml')) {
+          return new Promise<unknown>((_resolve, reject) => {
+            pausedStartup.reject = reject;
+            startupChapter2Loading?.();
+          });
+        }
+        return originalLoad(path);
+      }) as typeof realBook.load;
+      return realBook;
+    });
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('lorem-ipsum.epub', { displayTimeoutMs: 500 });
+
+    try {
+      const enteredStartupLoad = new Promise<void>((resolveLoad) => {
+        startupChapter2Loading = resolveLoad;
+      });
+      const opening = session.open(
+        viewport,
+        null,
+        '//body/DocFragment[2]/body/',
+        null,
+        defaultAppearance,
+        onLocation,
+        vi.fn(),
+      );
+      await enteredStartupLoad;
+
+      pauseStartupChapter2 = false;
+      viewportWidth = 420;
+      viewportHeight = 720;
+      resizeCallbacks[0]?.(
+        [{ contentRect: { width: 420, height: 720 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+      pausedStartup.reject?.(new DOMException('Aborted startup XPath load', 'AbortError'));
+
+      await expect(opening).resolves.toBeUndefined();
+      await vi.waitFor(() => {
+        expect(onLocation).toHaveBeenCalledWith(
+          expect.objectContaining({ href: 'text/chapter2.xhtml' }),
+          'restore',
+        );
+      });
+      const restoredCfi = (onLocation.mock.calls.at(-1)?.[0] as { cfi: string }).cfi;
+
+      // Pre-RAF display('text/chapter1.xhtml') aborted synchronously by resize before dequeue
+      // stays on chapter 2's restoredCfi without flashing chapter 1.
+      onLocation.mockClear();
+      const preRafDisplay = session.display('text/chapter1.xhtml');
+      viewportWidth = 460;
+      viewportHeight = 720;
+      resizeCallbacks[0]?.(
+        [{ contentRect: { width: 460, height: 720 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+
+      await expect(preRafDisplay).resolves.toBeUndefined();
+      await vi.waitFor(() => {
+        expect(onLocation).toHaveBeenCalledWith(
+          expect.objectContaining({ cfi: restoredCfi, href: 'text/chapter2.xhtml' }),
+          'restore',
+        );
+      });
+      for (const [reported] of onLocation.mock.calls as [{ href: string }][]) {
+        expect(reported.href).toBe('text/chapter2.xhtml');
+      }
+    } finally {
+      session.destroy();
+      viewport.remove();
+    }
+  });
+
+  it('flushes completed navigation CFI on immediate destroy and ignores post-destroy stylesheet hardening', async () => {
+    const { default: realEpub } = await vi.importActual<{ default: typeof ePub }>('epubjs');
+    const epubBuffer = await buildTestEpub();
+    setupJsdomEpubEnvironment();
+    const viewport = document.createElement('div');
+    document.body.appendChild(viewport);
+
+    // Part 1: destroy() immediately after await session.next() (before epubjs's 2-RAF reportLocation)
+    // flushes Chapter 2's final CFI with 'navigation' origin.
+    vi.mocked(ePub).mockImplementationOnce(() => realEpub(epubBuffer));
+    const onLocation = vi.fn();
+    const session = new ReaderSession('lorem-ipsum.epub');
+    await session.open(viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
+    await vi.waitFor(() => {
+      expect(onLocation).toHaveBeenCalledWith(
+        expect.objectContaining({ href: 'text/chapter1.xhtml' }),
+        'restore',
+      );
+    });
+    onLocation.mockClear();
+
+    await session.next();
+    expect(onLocation).not.toHaveBeenCalled();
+    session.destroy();
+
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ href: 'text/chapter2.xhtml' }),
+      'navigation',
+    );
+
+    // Part 2: destroy() while prepareContents awaits a slow stylesheet fetch does not attach
+    // post-destroy selection/focus listeners once fetch resolves.
+    let resolveCss!: (response: Response) => void;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        () =>
+          new Promise<Response>((resolveFetch) => {
+            resolveCss = resolveFetch;
+          }),
+      ),
+    );
+    const capturedStyled: { doc: Document | null } = { doc: null };
+    vi.mocked(ePub).mockImplementationOnce(() => {
+      const realBook = realEpub(epubBuffer);
+      const originalRenderTo = realBook.renderTo.bind(realBook);
+      realBook.renderTo = ((...args: Parameters<typeof realBook.renderTo>) => {
+        const created = originalRenderTo(...args);
+        created.hooks.content.register((contents: { document: Document }) => {
+          capturedStyled.doc = contents.document;
+          const link = contents.document.createElement('link');
+          link.setAttribute('rel', 'stylesheet');
+          link.setAttribute('href', 'blob:http://localhost/slow-css');
+          contents.document.head.appendChild(link);
+        });
+        return created;
+      }) as typeof realBook.renderTo;
+      return realBook;
+    });
+    const onStyledSelection = vi.fn();
+    const styledSession = new ReaderSession('styled.epub');
+    const pendingOpen = styledSession.open(
+      viewport,
+      null,
+      null,
+      null,
+      defaultAppearance,
+      vi.fn(),
+      vi.fn(),
+      onStyledSelection,
+    );
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+
+    styledSession.destroy();
+    resolveCss(new Response('body { line-height: 1.5; }', { status: 200 }));
+    await expect(pendingOpen).resolves.toBeUndefined();
+    await new Promise((resolveTick) => setTimeout(resolveTick, 20));
+    capturedStyled.doc?.dispatchEvent(new Event('selectionchange'));
+    expect(onStyledSelection).not.toHaveBeenCalled();
+
+    viewport.remove();
   });
 });

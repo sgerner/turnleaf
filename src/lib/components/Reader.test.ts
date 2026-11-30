@@ -1226,4 +1226,49 @@ describe('Reader mount lifecycle', () => {
       emptyPassagesDialog.querySelector('[aria-label="Close highlights and notes"]'),
     );
   });
+
+  it('persists final navigated CFI and flushes history when unmounted before epubjs RAF relocation', async () => {
+    const onRelocated = vi.fn();
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-unmount-flush',
+        title: 'Unmount Flush Book',
+        onBack: vi.fn(),
+        onRelocated,
+      },
+    });
+    await settle();
+
+    destroySessionMock.mockImplementationOnce(() => {
+      sessionState.callbacks?.onLocation(
+        {
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          xpath: '/body/DocFragment[2]/body/p[1]',
+          href: 'ch2.xhtml',
+          percentage: 0.5,
+          spineIndex: 1,
+          pageIndex: 0,
+          pageCount: 2,
+        },
+        'navigation',
+      );
+    });
+
+    await unmount(mounted);
+    mounted = null;
+
+    expect(onRelocated).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        href: 'ch2.xhtml',
+      }),
+    );
+    const savedPreferences = setPreferencesMock.mock.calls.at(-1)?.[0] as
+      Map<string, string> | undefined;
+    expect(savedPreferences?.get(readerPreferenceKeys('book-unmount-flush').history)).toContain(
+      'epubcfi(/6/4!/4/2/1:0)',
+    );
+  });
 });

@@ -254,6 +254,7 @@
   });
 
   async function openReaderSession(): Promise<void> {
+    session?.destroy();
     const nextSession = new ReaderSession(bookUrl);
     session = nextSession;
     await nextSession.open(
@@ -407,6 +408,8 @@
   }
 
   onDestroy(() => {
+    session?.destroy();
+    session = null;
     destroyed = true;
     onMountChange?.(false);
     removeBackHandler?.();
@@ -421,7 +424,6 @@
     resumeHandle = null;
     void handle?.remove();
     void nativeFeatures?.disable();
-    session?.destroy();
   });
 
   function showControls(): void {
