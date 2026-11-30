@@ -816,7 +816,60 @@ it('cleans up partially opened connections and avoids returning deleted handles 
     'query:PRAGMA busy_timeout = 5000;',
   ]);
 
-  // Case 2: Migration setup rejects while resetLocalDatabase() and a concurrent openDatabase() wait.
+  // Case 2: Migration setup (PRAGMA table_info) or execution rejects while resetLocalDatabase() and openDatabase() wait.
+  await resetLocalDatabase();
+  mocks.reset();
+  mocks.setDatabaseVersion(7);
+
+  const setupEvents: string[] = [];
+  const setupQuery = createGate();
+  const setupDelete = createGate();
+  let tableInfoAttempts = 0;
+  mocks.db.open.mockImplementation(async () => void setupEvents.push('open'));
+  mocks.db.query.mockImplementation(async (statement: string) => {
+    setupEvents.push(`query:${statement}`);
+    if (statement === "PRAGMA table_info('books');") {
+      tableInfoAttempts += 1;
+      if (tableInfoAttempts === 1) {
+        setupQuery.markEntered();
+        await setupQuery.gate;
+      }
+    }
+    return { values: [] };
+  });
+  mocks.db.execute.mockImplementation(async (statement: string, transaction?: boolean) => {
+    setupEvents.push(transaction ? 'migrate:ok' : `execute:${statement}`);
+    return { changes: { changes: 0 } };
+  });
+  mocks.db.close.mockImplementationOnce(async () => void setupEvents.push('close'));
+  mocks.deleteDatabase.mockImplementationOnce(async () => {
+    setupEvents.push('deleteDatabase:start');
+    setupDelete.markEntered();
+    await setupDelete.gate;
+    setupEvents.push('deleteDatabase:done');
+  });
+
+  const failingSetupOpen = openDatabase();
+  await setupQuery.entered;
+  const setupReset = resetLocalDatabase();
+  const gatedAfterSetupOpen = openDatabase();
+  setupQuery.fail(new Error('table_info setup failed'));
+  await expect(failingSetupOpen).rejects.toThrow('table_info setup failed');
+  await setupDelete.entered;
+  expect(setupEvents.slice(-4)).toEqual([
+    'query:PRAGMA wal_checkpoint(TRUNCATE);',
+    'query:PRAGMA journal_mode = DELETE;',
+    'close',
+    'deleteDatabase:start',
+  ]);
+  setupDelete.release();
+  await Promise.all([setupReset, gatedAfterSetupOpen]);
+  expect(setupEvents.slice(-3)).toEqual([
+    'query:PRAGMA busy_timeout = 5000;',
+    "query:PRAGMA table_info('books');",
+    'migrate:ok',
+  ]);
+
   await resetLocalDatabase();
   mocks.reset();
   mocks.setDatabaseVersion(7);

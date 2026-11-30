@@ -1704,4 +1704,169 @@ describe('native progress transactions against SQLite', () => {
     expect(versionRow.user_version).toBe(8);
     expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
+
+  it('rolls back failed populated v6-to-v8 upgrades cleanly, succeeds on in-process and reopened retries, and cleans up WAL files on reset after migration-setup failure', async () => {
+    const { migrations } = await import('./schema');
+    const ts = '2026-08-20T00:00:00.000Z';
+    const bookmarkValue = JSON.stringify([
+      {
+        id: 'bm-1',
+        cfi: 'epubcfi(/6/4)',
+        href: 'ch1.xhtml',
+        percentage: 0.45,
+        label: '45%',
+        savedAt: ts,
+      },
+    ]);
+
+    function writePopulatedV6File(): void {
+      const seeded = new DatabaseSync(native.databasePath);
+      seeded.exec('PRAGMA foreign_keys = ON;');
+      for (const migration of migrations.slice(0, 6)) {
+        seeded.exec(migration.statements);
+        seeded.exec(`PRAGMA user_version = ${migration.version};`);
+      }
+      seeded
+        .prepare(
+          `INSERT INTO server_config
+            (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+            VALUES (?, ?, ?, ?, '0.8.4', ?)`,
+        )
+        .run(server.id, server.displayName, server.baseUrl, server.credentialRef, ts);
+      seeded
+        .prepare(
+          `INSERT INTO books
+            (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+             description_html, format, metadata_refreshed_at, download_path, download_status, file_size,
+             pages, pages_read, created_at, last_read_at, remote_available)
+            VALUES ('server:42:100', ?, 1, 42, 10, 100, 'Left Hand of Darkness', 'Ursula K. Le Guin',
+             'Hainish Cycle', '<p>Gethen</p>', 'epub', ?, 'books/gethen.epub', 'available', 220000,
+             200, 90, ?, ?, 1)`,
+        )
+        .run(server.id, ts, ts, ts);
+      seeded
+        .prepare(
+          `INSERT INTO reading_state
+            (book_id, cfi, kavita_xpath, percentage, local_updated_at, pending_sync)
+            VALUES ('server:42:100', 'epubcfi(/6/4)', '/body/p[9]', 0.45, ?, 1)`,
+        )
+        .run(ts);
+      seeded
+        .prepare(
+          `INSERT INTO sync_queue
+            (book_id, payload_json, created_at, updated_at, revision)
+            VALUES ('server:42:100', ?, ?, ?, 5)`,
+        )
+        .run(
+          JSON.stringify({
+            libraryId: 1,
+            seriesId: 42,
+            volumeId: 10,
+            chapterId: 100,
+            pageNum: 90,
+            bookScrollId: '/body/p[9]',
+          }),
+          ts,
+          ts,
+        );
+      const insertPref = seeded.prepare(
+        'INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)',
+      );
+      insertPref.run('readerBookmarks:server:42:100', bookmarkValue, ts);
+      insertPref.run('uiTheme', 'eink', ts);
+      seeded.close();
+    }
+
+    writePopulatedV6File();
+    const database = await importDatabase();
+
+    // Step 1: Migration setup (PRAGMA table_info) fails after WAL is enabled; v6 data stays untouched.
+    native.failPragmaContains = 'PRAGMA table_info';
+    await expect(database.openDatabase()).rejects.toThrow(
+      'injected pragma failure for PRAGMA table_info',
+    );
+    expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
+    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 6 });
+
+    // Step 2: Retry advances v6 -> v7, then fails mid-v8 DDL and rolls back v8 atomically.
+    let taskCount = 0;
+    native.onTransactionTask = () => {
+      taskCount += 1;
+      if (taskCount === 5) {
+        native.onTransactionTask = null;
+        throw new Error('injected mid-v8 DDL failure');
+      }
+    };
+    await expect(database.openDatabase()).rejects.toThrow('injected mid-v8 DDL failure');
+    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 7 });
+    const v7BookCols = (
+      native.database?.prepare("PRAGMA table_info('books')").all() as Array<{ name: string }>
+    ).map((col) => col.name);
+    expect(v7BookCols).not.toContain('remote_file_size');
+    expect(v7BookCols).not.toContain('downloaded_bytes');
+    expect(native.database?.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+
+    // Step 3: In-process retry completes v7 -> v8 and preserves all populated state across reopen.
+    await expect(database.openDatabase()).resolves.toBeDefined();
+    const reopened = await reopenDatabase(database);
+    expect(await reopened.getServer()).toMatchObject({ id: server.id, kavitaVersion: '0.8.4' });
+    expect(await reopened.getBooks(server.id)).toEqual([
+      expect.objectContaining({
+        id: 'server:42:100',
+        pages: 200,
+        pagesRead: 90,
+        downloadPath: 'books/gethen.epub',
+        downloadedBytes: 220000,
+        downloadedPages: 200,
+        hasLocalData: true,
+      }),
+    ]);
+    expect(await reopened.getReadingState('server:42:100')).toMatchObject({
+      cfi: 'epubcfi(/6/4)',
+      xpath: '/body/p[9]',
+      percentage: 0.45,
+      pendingSync: true,
+      syncRevision: 5,
+    });
+    expect(await reopened.getPendingSync(server.id)).toMatchObject([
+      { bookId: 'server:42:100', revision: 5 },
+    ]);
+    expect(await reopened.getPreferences(['readerBookmarks:server:42:100', 'uiTheme'])).toEqual(
+      new Map([
+        ['readerBookmarks:server:42:100', bookmarkValue],
+        ['uiTheme', 'eink'],
+      ]),
+    );
+    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
+    expect(native.database?.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+
+    // Step 4: Reset after a populated migration-setup failure cleans up WAL sidecars while gating opens.
+    await reopened.resetLocalDatabase();
+    expect(readdirSync(directory)).toEqual([]);
+    writePopulatedV6File();
+
+    native.failPragmaContains = 'PRAGMA table_info';
+    await expect(reopened.openDatabase()).rejects.toThrow(
+      'injected pragma failure for PRAGMA table_info',
+    );
+    expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
+
+    const deletePause = pauseNextHook('beforeDeleteDatabase');
+    const freshServer = { ...server, id: 'post-reset-server', displayName: 'Post Reset' };
+    const resetting = reopened.resetLocalDatabase();
+    await deletePause.entered;
+    expect(native.isOpen).toBe(false);
+    expect(existsSync(`${native.databasePath}-wal`)).toBe(false);
+    expect(existsSync(`${native.databasePath}-shm`)).toBe(false);
+
+    const gatedWrite = reopened.saveServer(freshServer);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(native.isOpen).toBe(false);
+
+    deletePause.release();
+    await Promise.all([resetting, gatedWrite]);
+    expect(await reopened.getServer()).toEqual(freshServer);
+    expect(await reopened.getBooks(server.id)).toEqual([]);
+    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
+  });
 });

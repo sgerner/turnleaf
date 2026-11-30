@@ -2,8 +2,20 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
-import { parseAnnotations, serializeAnnotations } from '../reader/annotations';
-import { parseBookmarks, parseLocationHistory, serializeLocations } from '../reader/bookmarks';
+import {
+  MAX_ANNOTATIONS,
+  parseAnnotations,
+  serializeAnnotations,
+  type StoredAnnotation,
+} from '../reader/annotations';
+import { defaultAppearance } from '../reader/appearance';
+import {
+  MAX_BOOKMARKS,
+  parseBookmarks,
+  parseLocationHistory,
+  serializeLocations,
+  type StoredReaderLocation,
+} from '../reader/bookmarks';
 import { readerPreferenceKeys } from '../reader/preferences';
 import type * as SessionModule from '../reader/session';
 import type {
@@ -13,13 +25,26 @@ import type {
   ReaderSelection,
 } from '../reader/session';
 
+type CapturedSessionCallbacks = {
+  onLocation: (
+    location: ReaderLocation,
+    origin: ReaderLocationOrigin,
+    returnTarget?: ReaderLinkReturnTarget,
+  ) => void;
+  onTap: (zone: 'previous' | 'center' | 'next') => void;
+  onSelection: ((selection: ReaderSelection | null) => void) | undefined;
+  onKeyboardNavigation: ((event: KeyboardEvent) => void) | undefined;
+};
+
 const {
   MockReaderSession,
   getPreferencesMock,
   setPreferencesMock,
   openSessionMock,
+  applyAppearanceMock,
   destroySessionMock,
   updateHighlightsMock,
+  sessionState,
   visiblePassagesMock,
   getHandlers,
   resetHandlers,
@@ -36,9 +61,13 @@ const {
   };
   let latestHandlers: OpenHandlers | null = null;
   const openSessionMock = vi.fn();
+  const applyAppearanceMock = vi.fn();
   const visiblePassagesMock = vi.fn<() => ReaderSelection[]>(() => []);
   const destroySessionMock = vi.fn();
   const updateHighlightsMock = vi.fn();
+  const sessionState = {
+    callbacks: null as CapturedSessionCallbacks | null,
+  };
 
   class MockReaderSession {
     open = async (
@@ -55,6 +84,12 @@ const {
       const frame = document.createElement('iframe');
       container.replaceChildren(frame);
       latestHandlers = { onRelocated, onZoneTap, onSelection, onKeydown };
+      sessionState.callbacks = {
+        onLocation: onRelocated,
+        onTap: onZoneTap,
+        onSelection,
+        onKeyboardNavigation: onKeydown,
+      };
       await openSessionMock(
         container,
         initialCfi,
@@ -75,8 +110,10 @@ const {
     displayCfi = vi.fn(() => Promise.resolve(true));
     displayServerLocation = vi.fn(() => Promise.resolve(true));
     displayServerPercentage = vi.fn(() => Promise.resolve());
-    applyAppearance = vi.fn();
+    applyAppearance = applyAppearanceMock;
     search = vi.fn(() => Promise.resolve([]));
+    next = vi.fn(() => Promise.resolve());
+    previous = vi.fn(() => Promise.resolve());
     destroy = destroySessionMock;
   }
 
@@ -85,8 +122,10 @@ const {
     getPreferencesMock: vi.fn(),
     setPreferencesMock: vi.fn(),
     openSessionMock,
+    applyAppearanceMock,
     destroySessionMock,
     updateHighlightsMock,
+    sessionState,
     visiblePassagesMock,
     getHandlers: () => latestHandlers,
     resetHandlers: () => {
@@ -94,6 +133,11 @@ const {
     },
   };
 });
+
+vi.mock('svelte/transition', () => ({
+  fade: () => ({ duration: 0 }),
+  fly: () => ({ duration: 0 }),
+}));
 
 vi.mock('../database/database', () => ({
   getPreferences: getPreferencesMock,
@@ -109,6 +153,19 @@ vi.mock('../reader/session', async (importOriginal) => {
 });
 
 import Reader from './Reader.svelte';
+
+function makeLocation(overrides: Partial<ReaderLocation> = {}): ReaderLocation {
+  return {
+    cfi: 'epubcfi(/6/2!/4/2/1:0)',
+    xpath: '/1/body/p[1]',
+    href: 'chapter-1.xhtml',
+    percentage: 0.25,
+    spineIndex: 0,
+    pageIndex: 0,
+    pageCount: 2,
+    ...overrides,
+  };
+}
 
 function currentHandlers() {
   return getHandlers();
@@ -162,6 +219,7 @@ describe('Reader mount lifecycle', () => {
         return anim as unknown as Animation;
       }) as typeof Element.prototype.animate;
     }
+    sessionState.callbacks = null;
     getPreferencesMock.mockResolvedValue(new Map());
     setPreferencesMock.mockResolvedValue(undefined);
     openSessionMock.mockResolvedValue(undefined);
@@ -261,6 +319,152 @@ describe('Reader mount lifecycle', () => {
     await unmount(mounted);
     mounted = null;
     expect(destroySessionMock).toHaveBeenCalledOnce();
+  });
+
+  it('batches slider input via requestAnimationFrame and flushes combined state when toggling publisher formatting', async () => {
+    const rafCallbacks: FrameRequestCallback[] = [];
+    let nextRafId = 1;
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((callback: FrameRequestCallback) => {
+        const id = nextRafId++;
+        rafCallbacks.push(callback);
+        return id;
+      });
+    const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {
+      rafCallbacks.length = 0;
+    });
+
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:appearance-book',
+          bookId: 'book-4',
+          title: 'Appearance Book',
+          initialCfi: 'epubcfi(/6/2!/4/2/10:0)',
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+        },
+      });
+      flushSync();
+
+      await vi.waitFor(() => {
+        expect(openSessionMock).toHaveBeenCalledOnce();
+      });
+
+      const showControlsBtn = target.querySelector<HTMLButtonElement>(
+        'button[aria-label="Show reading controls"]',
+      );
+      expect(showControlsBtn).not.toBeNull();
+      showControlsBtn!.click();
+      flushSync();
+
+      const openAppearanceBtn = target.querySelector<HTMLButtonElement>(
+        'button[aria-label="Text, reading appearance"]',
+      );
+      expect(openAppearanceBtn).not.toBeNull();
+      openAppearanceBtn!.click();
+      flushSync();
+
+      applyAppearanceMock.mockClear();
+      rafCallbacks.length = 0;
+
+      const fontSizeInput = target.querySelector<HTMLInputElement>(
+        '#reader-appearance input[aria-label="Text size"]',
+      );
+      const lineHeightInput = target.querySelector<HTMLInputElement>(
+        '#reader-appearance input[aria-label="Line height"]',
+      );
+      const marginInput = target.querySelector<HTMLInputElement>(
+        '#reader-appearance input[aria-label="Page margins"]',
+      );
+      const bottomMarginInput = target.querySelector<HTMLInputElement>(
+        '#reader-appearance input[aria-label="Bottom margin"]',
+      );
+      const paragraphSpacingInput = target.querySelector<HTMLInputElement>(
+        '#reader-appearance input[aria-label="Paragraph spacing"]',
+      );
+      expect(fontSizeInput).not.toBeNull();
+      expect(lineHeightInput).not.toBeNull();
+      expect(marginInput).not.toBeNull();
+      expect(bottomMarginInput).not.toBeNull();
+      expect(paragraphSpacingInput).not.toBeNull();
+
+      // 1. 30-step slider burst across all 5 range sliders coalesces into a single rAF applyAppearance call
+      for (let step = 1; step <= 30; step += 1) {
+        fontSizeInput!.value = String(16 + (step % 9));
+        fontSizeInput!.dispatchEvent(new Event('input', { bubbles: true }));
+        if (step % 5 === 0) {
+          lineHeightInput!.value = (1.4 + (step / 5) * 0.1).toFixed(1);
+          lineHeightInput!.dispatchEvent(new Event('input', { bubbles: true }));
+          marginInput!.value = String(16 + step);
+          marginInput!.dispatchEvent(new Event('input', { bubbles: true }));
+          bottomMarginInput!.value = String((step % 8) * 4);
+          bottomMarginInput!.dispatchEvent(new Event('input', { bubbles: true }));
+          paragraphSpacingInput!.value = ((step % 11) * 0.1).toFixed(1);
+          paragraphSpacingInput!.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      }
+      flushSync();
+
+      // Labels and aria-valuetext update immediately while session.applyAppearance is deferred to one rAF
+      expect(fontSizeInput!.getAttribute('aria-valuetext')).toBe('19 pixels');
+      expect(lineHeightInput!.getAttribute('aria-valuetext')).toBe('2.0');
+      expect(marginInput!.getAttribute('aria-valuetext')).toBe('46 pixels');
+      expect(bottomMarginInput!.getAttribute('aria-valuetext')).toBe('24 pixels');
+      expect(paragraphSpacingInput!.getAttribute('aria-valuetext')).toBe('0.8 em');
+      expect(applyAppearanceMock).not.toHaveBeenCalled();
+      expect(rafCallbacks).toHaveLength(1);
+
+      const frameCallback = rafCallbacks.shift()!;
+      frameCallback(16);
+      expect(applyAppearanceMock).toHaveBeenCalledExactlyOnceWith({
+        ...defaultAppearance,
+        fontSize: 19,
+        lineHeight: 2,
+        margin: 46,
+        bottomMargin: 24,
+        paragraphSpacing: 0.8,
+      });
+
+      // 2. Subsequent slider input followed immediately by toggling "Respect publisher formatting"
+      // cancels the pending slider rAF and flushes both updates synchronously.
+      applyAppearanceMock.mockClear();
+      fontSizeInput!.value = '24';
+      fontSizeInput!.dispatchEvent(new Event('input', { bubbles: true }));
+      paragraphSpacingInput!.value = '1';
+      paragraphSpacingInput!.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+      expect(applyAppearanceMock).not.toHaveBeenCalled();
+      expect(rafCallbacks).toHaveLength(1);
+
+      const publisherCheckbox = Array.from(
+        target.querySelectorAll<HTMLLabelElement>('#reader-appearance label'),
+      )
+        .find((label) => label.textContent?.includes('Respect publisher formatting'))
+        ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+      expect(publisherCheckbox).not.toBeNull();
+      expect(publisherCheckbox!.checked).toBe(true);
+
+      publisherCheckbox!.checked = false;
+      publisherCheckbox!.dispatchEvent(new Event('change', { bubbles: true }));
+      flushSync();
+
+      expect(cancelRafSpy).toHaveBeenCalledOnce();
+      expect(applyAppearanceMock).toHaveBeenCalledExactlyOnceWith({
+        ...defaultAppearance,
+        fontSize: 24,
+        lineHeight: 2,
+        margin: 46,
+        bottomMargin: 24,
+        paragraphSpacing: 1,
+        publisherStyles: false,
+      });
+    } finally {
+      rafSpy.mockRestore();
+      cancelRafSpy.mockRestore();
+    }
   });
 
   it('loads and persists bookmarks, history, and annotations using readerPreferenceKeys', async () => {
@@ -402,6 +606,286 @@ describe('Reader mount lifecycle', () => {
       expect(persistedAnnotations).toHaveLength(2);
       expect(persistedAnnotations[1]?.excerpt).toBe('Freshly highlighted text');
     });
+  });
+
+  it('preserves selection and note drafts across close, navigation, and resize/reflow while clearing unedited selections on navigation', async () => {
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:draft-book',
+        bookId: 'book-draft',
+        title: 'Draft Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(sessionState.callbacks).not.toBeNull();
+    });
+
+    const shell = target.querySelector<HTMLElement>('.reader-shell');
+    expect(shell?.style.getPropertyValue('--reader-margin')).toBe('24px');
+
+    sessionState.callbacks!.onLocation(makeLocation(), 'restore');
+    sessionState.callbacks!.onSelection?.({
+      cfi: 'epubcfi(/6/2!/4/2,/1:0,/1:14)',
+      text: 'Selected passage',
+    });
+    flushSync();
+
+    expect(target.querySelector('.reader-selection-banner')).not.toBeNull();
+
+    // Without a draft, navigation clears selectedText.
+    sessionState.callbacks!.onLocation(
+      makeLocation({ cfi: 'epubcfi(/6/2!/4/4/1:0)', pageIndex: 1 }),
+      'navigation',
+    );
+    flushSync();
+    expect(target.querySelector('.reader-selection-banner')).toBeNull();
+
+    // Open Notes with an active selection and verify restore/resize reflow while open keeps it.
+    sessionState.callbacks!.onSelection?.({
+      cfi: 'epubcfi(/6/2!/4/4,/1:0,/1:18)',
+      text: 'Guarded quote',
+    });
+    flushSync();
+    target.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+    flushSync();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')?.click();
+    flushSync();
+
+    expect(target.querySelector('#reader-annotations')?.textContent).toContain('Guarded quote');
+
+    // Simulate soft-keyboard / viewport resize reflow before typing a draft.
+    sessionState.callbacks!.onSelection?.(null);
+    sessionState.callbacks!.onLocation(
+      makeLocation({ cfi: 'epubcfi(/6/2!/4/4/1:6)', pageIndex: 1 }),
+      'restore',
+    );
+    flushSync();
+    expect(target.querySelector('#reader-annotations')?.textContent).toContain('Guarded quote');
+
+    // Type a selection note draft; closing, resizing/reflowing, and navigating must preserve both.
+    const draftTextarea = target.querySelector<HTMLTextAreaElement>(
+      '#reader-annotations textarea',
+    )!;
+    draftTextarea.value = 'In-progress selection note';
+    draftTextarea.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    target.querySelector<HTMLButtonElement>('[aria-label="Close highlights and notes"]')?.click();
+    flushSync();
+
+    expect(target.querySelector('#reader-annotations')).toBeNull();
+    expect(target.querySelector('.reader-selection-banner')).not.toBeNull();
+
+    // Simulate margin slider / viewport resize reflow + navigation while panel is closed.
+    sessionState.callbacks!.onSelection?.(null);
+    sessionState.callbacks!.onLocation(
+      makeLocation({ cfi: 'epubcfi(/6/2!/4/6/1:0)', percentage: 0.5 }),
+      'restore',
+    );
+    sessionState.callbacks!.onLocation(
+      makeLocation({ cfi: 'epubcfi(/6/4!/4/2/1:0)', href: 'chapter-2.xhtml', percentage: 0.6 }),
+      'navigation',
+    );
+    flushSync();
+
+    expect(target.querySelector('.reader-selection-banner')).not.toBeNull();
+
+    // Reopen Notes and confirm both selectedText and annotationDraft survived.
+    target.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+    flushSync();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')?.click();
+    flushSync();
+
+    expect(target.querySelector('#reader-annotations')?.textContent).toContain('Guarded quote');
+    expect(target.querySelector<HTMLTextAreaElement>('#reader-annotations textarea')?.value).toBe(
+      'In-progress selection note',
+    );
+  });
+
+  it('caps bookmarks at MAX_BOOKMARKS with an alert and allows adding after deleting one', async () => {
+    const fullBookmarks: StoredReaderLocation[] = Array.from(
+      { length: MAX_BOOKMARKS },
+      (_, index) => ({
+        id: `epubcfi(/6/2!/4/${index + 1})|chapter-1.xhtml`,
+        cfi: `epubcfi(/6/2!/4/${index + 1})`,
+        href: 'chapter-1.xhtml',
+        percentage: 0.1,
+        label: `Bookmark ${index + 1}`,
+        savedAt: '2026-01-01T00:00:00.000Z',
+      }),
+    );
+    getPreferencesMock.mockResolvedValueOnce(
+      new Map([[readerPreferenceKeys('book-bm').bookmarks, serializeLocations(fullBookmarks)]]),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:bm-book',
+        bookId: 'book-bm',
+        title: 'Bookmark Cap Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(sessionState.callbacks).not.toBeNull();
+    });
+
+    sessionState.callbacks!.onLocation(
+      makeLocation({ cfi: 'epubcfi(/6/9!/4/2/1:0)', href: 'overflow.xhtml' }),
+      'restore',
+    );
+    flushSync();
+
+    target.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+    flushSync();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-bookmarks"]')?.click();
+    flushSync();
+
+    setPreferencesMock.mockClear();
+    target.querySelector<HTMLButtonElement>('[data-reader-focus="bookmark-current"]')?.click();
+    flushSync();
+
+    expect(target.querySelector('#reader-bookmarks [role="alert"]')?.textContent).toContain(
+      `You can save up to ${MAX_BOOKMARKS} bookmarks per book.`,
+    );
+    expect(setPreferencesMock).not.toHaveBeenCalled();
+
+    // Deleting a bookmark clears the limit message and frees a slot.
+    target.querySelector<HTMLButtonElement>('[aria-label="Delete Bookmark 1"]')?.click();
+    flushSync();
+    expect(target.querySelector('#reader-bookmarks [role="alert"]')).toBeNull();
+
+    target.querySelector<HTMLButtonElement>('[data-reader-focus="bookmark-current"]')?.click();
+    flushSync();
+
+    expect(target.querySelector('#reader-bookmarks [role="alert"]')).toBeNull();
+    expect(
+      target.querySelector<HTMLButtonElement>('[data-reader-focus="bookmark-current"]')
+        ?.textContent,
+    ).toContain('Remove bookmark at this page');
+  });
+
+  it('caps annotations at MAX_ANNOTATIONS, retains annotationDrafts across navigation and reflow, and updates --reader-margin', async () => {
+    const fullAnnotations: StoredAnnotation[] = Array.from(
+      { length: MAX_ANNOTATIONS },
+      (_, index) => ({
+        id: `2026:epubcfi(/6/2!/4/${index + 1})`,
+        cfi: `epubcfi(/6/2!/4/${index + 1})`,
+        excerpt: `Saved quote ${index + 1}`,
+        note: `Saved note ${index + 1}`,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      }),
+    );
+    getPreferencesMock.mockResolvedValueOnce(
+      new Map([
+        [readerPreferenceKeys('book-ann').annotations, serializeAnnotations(fullAnnotations)],
+      ]),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:ann-book',
+        bookId: 'book-ann',
+        title: 'Annotation Cap Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(sessionState.callbacks).not.toBeNull();
+    });
+
+    sessionState.callbacks!.onLocation(makeLocation(), 'restore');
+    sessionState.callbacks!.onSelection?.({
+      cfi: 'epubcfi(/6/9!/4/2,/1:0,/1:10)',
+      text: 'Overflow highlight',
+    });
+    flushSync();
+
+    setPreferencesMock.mockClear();
+    const bannerButtons = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('.reader-selection-banner button'),
+    );
+    const highlightBtn = bannerButtons.find((btn) => btn.textContent?.trim() === 'Highlight')!;
+    highlightBtn.click();
+    flushSync();
+
+    // Opens annotations panel with limit alert without falsely reporting or persisting a save.
+    expect(target.querySelector('#reader-annotations')).not.toBeNull();
+    expect(target.querySelector('#reader-annotations [role="alert"]')?.textContent).toContain(
+      `You can save up to ${MAX_ANNOTATIONS} highlights per book.`,
+    );
+    expect(setPreferencesMock).not.toHaveBeenCalled();
+
+    // Start editing an existing highlight's note and verify annotationDrafts survives close, margin slider change, and navigation.
+    target.querySelector<HTMLButtonElement>('[aria-label="Edit note for Saved quote 1"]')?.click();
+    flushSync();
+    const noteEditor = target.querySelector<HTMLTextAreaElement>(
+      '[data-reader-focus="annotation-editor"]',
+    )!;
+    noteEditor.value = 'Edited note surviving reflow';
+    noteEditor.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    // Switch to Reading appearance and change Page margins -> updates --reader-margin.
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')?.click();
+    flushSync();
+    const marginInput = target.querySelector<HTMLInputElement>('[aria-label="Page margins"]')!;
+    marginInput.value = '48';
+    marginInput.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    const shell = target.querySelector<HTMLElement>('.reader-shell')!;
+    expect(shell.style.getPropertyValue('--reader-margin')).toBe('48px');
+
+    // Simulate viewport resize reflow + page navigation while note edit is in progress.
+    sessionState.callbacks!.onLocation(
+      makeLocation({ cfi: 'epubcfi(/6/2!/4/8/1:0)', pageIndex: 1 }),
+      'restore',
+    );
+    sessionState.callbacks!.onLocation(
+      makeLocation({ cfi: 'epubcfi(/6/4!/4/2/1:0)', href: 'chapter-2.xhtml' }),
+      'navigation',
+    );
+    flushSync();
+
+    // Reopen Notes: in-progress note edit in annotationDrafts is still intact!
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')?.click();
+    flushSync();
+    expect(
+      target.querySelector<HTMLTextAreaElement>('[data-reader-focus="annotation-editor"]')?.value,
+    ).toBe('Edited note surviving reflow');
+
+    // Delete one highlight to free a slot, then save a new highlight.
+    target
+      .querySelector<HTMLButtonElement>('[aria-label="Delete highlight Saved quote 2"]')
+      ?.click();
+    flushSync();
+
+    sessionState.callbacks!.onSelection?.({
+      cfi: 'epubcfi(/6/9!/4/2,/1:0,/1:10)',
+      text: 'Overflow highlight',
+    });
+    flushSync();
+    target
+      .querySelector<HTMLFormElement>('#reader-annotations form')
+      ?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    flushSync();
+
+    expect(target.querySelector('#reader-annotations [role="alert"]')).toBeNull();
+    expect(target.querySelector('#reader-annotations')?.textContent).toContain('Highlight saved.');
   });
 
   it('isolates background siblings and presentation backdrop across all reader modals', async () => {
