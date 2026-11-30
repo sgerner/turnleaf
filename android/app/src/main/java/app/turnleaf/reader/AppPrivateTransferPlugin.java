@@ -6,6 +6,9 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.provider.OpenableColumns;
 import android.system.ErrnoException;
@@ -44,8 +47,14 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 
 @CapacitorPlugin(name = "AppPrivateTransfer")
@@ -64,6 +73,7 @@ public class AppPrivateTransferPlugin extends Plugin {
     static final long MAX_DOWNLOAD_BYTES = 512L * 1024L * 1024L;
     static final int MAX_MARKDOWN_BYTES = 16 * 1024 * 1024;
     static final int PRIVATE_FILE_MODE = 0600;
+    static final int MAX_PRE_CANCELLED_IDS = 256;
 
     private static final Set<Integer> REDIRECT_STATUSES = Collections.unmodifiableSet(
         new HashSet<>(Arrays.asList(301, 302, 303, 307, 308))
@@ -158,6 +168,17 @@ public class AppPrivateTransferPlugin extends Plugin {
         }
     };
 
+    private static final AtomicInteger ANONYMOUS_TRANSFER_SEQUENCE = new AtomicInteger(0);
+
+    private volatile boolean pluginDestroyed = false;
+
+    private final ConcurrentMap<String, ActiveTransfer> activeTransfers =
+        new ConcurrentHashMap<>();
+
+    private final Set<String> preCancelledTransferIds = Collections.newSetFromMap(
+        new ConcurrentHashMap<>()
+    );
+
     private final ExecutorService ioExecutor = Executors.newCachedThreadPool(runnable -> {
         Thread thread = new Thread(runnable, "turnleaf-private-transfer");
         thread.setDaemon(true);
@@ -166,6 +187,98 @@ public class AppPrivateTransferPlugin extends Plugin {
 
     interface ProgressListener {
         void onProgress(String url, long bytes, long contentLength, boolean lengthComputable);
+    }
+
+    interface TransportCheck {
+        boolean hasLiveTransport();
+    }
+
+    interface CancellationCheck {
+        boolean isCancelled();
+    }
+
+    interface ConnectionObserver {
+        void onConnectionChanged(HttpURLConnection connection);
+    }
+
+    interface TransferResultSink {
+        void onSuccess(File saved);
+
+        void onError(TransferException error);
+    }
+
+    static final class ActiveTransfer {
+        private static final int STATE_QUEUED = 0;
+        private static final int STATE_RUNNING = 1;
+        private static final int STATE_CANCELLED_BEFORE_START = 2;
+
+        private final AtomicInteger executionState = new AtomicInteger(STATE_QUEUED);
+        private final AtomicBoolean settled = new AtomicBoolean(false);
+        private final TransferResultSink sink;
+        private final Runnable onFinished;
+        private volatile boolean cancelled = false;
+        private volatile Future<?> future;
+        private volatile HttpURLConnection connection;
+
+        ActiveTransfer(TransferResultSink sink, Runnable onFinished) {
+            this.sink = sink;
+            this.onFinished = onFinished;
+        }
+
+        boolean tryEnterRunning() {
+            return executionState.compareAndSet(STATE_QUEUED, STATE_RUNNING) && !cancelled;
+        }
+
+        void resolveOnce(File saved) {
+            if (settled.compareAndSet(false, true)) {
+                onFinished.run();
+                sink.onSuccess(saved);
+            }
+        }
+
+        void rejectOnce(TransferException error) {
+            if (settled.compareAndSet(false, true)) {
+                onFinished.run();
+                sink.onError(error);
+            }
+        }
+
+        void attachFuture(Future<?> taskFuture) {
+            this.future = taskFuture;
+            if (cancelled && taskFuture != null) {
+                taskFuture.cancel(executionState.get() == STATE_RUNNING);
+            }
+        }
+
+        void setConnection(HttpURLConnection nextConnection) {
+            this.connection = nextConnection;
+            if (cancelled && nextConnection != null) {
+                nextConnection.disconnect();
+            }
+        }
+
+        void cancel() {
+            cancelled = true;
+            boolean cancelledBeforeStart = executionState.compareAndSet(
+                STATE_QUEUED,
+                STATE_CANCELLED_BEFORE_START
+            );
+            Future<?> running = future;
+            if (running != null) {
+                running.cancel(!cancelledBeforeStart);
+            }
+            HttpURLConnection activeConnection = connection;
+            if (activeConnection != null) {
+                activeConnection.disconnect();
+            }
+            if (cancelledBeforeStart) {
+                rejectOnce(new TransferException(TransferFailure.TRANSFER_CANCELLED));
+            }
+        }
+
+        boolean isCancelled() {
+            return cancelled || Thread.currentThread().isInterrupted();
+        }
     }
 
     interface StreamSupplier {
@@ -232,6 +345,7 @@ public class AppPrivateTransferPlugin extends Plugin {
         STREAM_READ_FAILED(CODE_CONNECTION_ERROR, "Failed to read download stream."),
         HTTP_STATUS(CODE_HTTP_ERROR, "HTTP request failed."),
         CONTEXT_UNAVAILABLE(CODE_GENERIC_ERROR, "Application context is unavailable."),
+        TRANSFER_CANCELLED(CODE_GENERIC_ERROR, "The file transfer was cancelled."),
         TRANSFER_FAILED(CODE_GENERIC_ERROR, "The private file transfer failed."),
         PICKER_FAILED(CODE_GENERIC_ERROR, "Document picker failed."),
         OPEN_DOCUMENT_FAILED(CODE_GENERIC_ERROR, "Could not open selected document."),
@@ -327,8 +441,20 @@ public class AppPrivateTransferPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
-        super.handleOnDestroy();
+        pluginDestroyed = true;
+        cancelAllActiveTransfers(activeTransfers, preCancelledTransferIds);
         ioExecutor.shutdownNow();
+        super.handleOnDestroy();
+    }
+
+    @PluginMethod
+    public void cancelTransfer(PluginCall call) {
+        requestCancelTransfer(
+            call.getString("transferId"),
+            activeTransfers,
+            preCancelledTransferIds
+        );
+        call.resolve();
     }
 
     @PluginMethod
@@ -352,6 +478,7 @@ public class AppPrivateTransferPlugin extends Plugin {
 
         File filesDir = context.getFilesDir();
         String serverOrigin = call.getString("serverOrigin");
+        String transferId = call.getString("transferId");
         Boolean progressFlag = call.getBoolean("progress", false);
         boolean emitProgress = progressFlag != null && progressFlag;
         Boolean disableRedirectsFlag = call.getBoolean("disableRedirects", false);
@@ -366,43 +493,233 @@ public class AppPrivateTransferPlugin extends Plugin {
             readTimeoutOpt != null && readTimeoutOpt > 0 ? readTimeoutOpt : DEFAULT_TIMEOUT_MS;
         Map<String, String> requestHeaders = extractHeaders(call.getObject("headers"));
 
-        ioExecutor.execute(() -> {
-            try {
-                ProgressListener listener = emitProgress
-                    ? (activeUrl, bytes, contentLength, lengthComputable) -> {
-                        JSObject event = new JSObject();
-                        event.put("type", "download");
-                        event.put("url", activeUrl);
-                        event.put("bytes", bytes);
-                        event.put("contentLength", contentLength);
-                        event.put("lengthComputable", lengthComputable);
-                        notifyListeners("progress", event);
-                    }
-                    : null;
-
-                File saved = downloadToPrivateFile(
-                    filesDir,
-                    url,
-                    filePath,
-                    serverOrigin,
-                    requestHeaders,
-                    connectTimeout,
-                    readTimeout,
-                    disableRedirects,
-                    MAX_DOWNLOAD_BYTES,
-                    ANDROID_POSIX_OPS,
-                    listener
-                );
-
-                JSObject response = new JSObject();
-                response.put("path", saved.getAbsolutePath());
-                call.resolve(response);
-            } catch (TransferException error) {
-                rejectTransfer(call, error);
-            } catch (RuntimeException error) {
-                rejectTransfer(call, new TransferException(TransferFailure.TRANSFER_FAILED));
+        ProgressListener progressListener = emitProgress
+            ? (activeUrl, bytes, contentLength, lengthComputable) -> {
+                JSObject event = new JSObject();
+                event.put("type", "download");
+                event.put("url", activeUrl);
+                event.put("bytes", bytes);
+                event.put("contentLength", contentLength);
+                event.put("lengthComputable", lengthComputable);
+                notifyListeners("progress", event);
             }
-        });
+            : null;
+
+        enqueueDownload(
+            ioExecutor,
+            activeTransfers,
+            preCancelledTransferIds,
+            () -> pluginDestroyed,
+            () -> hasLiveNetworkTransport(context),
+            transferId,
+            filesDir,
+            url,
+            filePath,
+            serverOrigin,
+            requestHeaders,
+            connectTimeout,
+            readTimeout,
+            disableRedirects,
+            MAX_DOWNLOAD_BYTES,
+            ANDROID_POSIX_OPS,
+            progressListener,
+            new TransferResultSink() {
+                @Override
+                public void onSuccess(File saved) {
+                    JSObject response = new JSObject();
+                    response.put("path", saved.getAbsolutePath());
+                    call.resolve(response);
+                }
+
+                @Override
+                public void onError(TransferException error) {
+                    rejectTransfer(call, error);
+                }
+            }
+        );
+    }
+
+    static boolean hasLiveNetworkTransport(Context context) {
+        if (context == null) {
+            return false;
+        }
+        try {
+            Object service = context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (!(service instanceof ConnectivityManager)) {
+                return false;
+            }
+            ConnectivityManager connectivityManager = (ConnectivityManager) service;
+            Network activeNetwork = connectivityManager.getActiveNetwork();
+            if (activeNetwork == null) {
+                return false;
+            }
+            NetworkCapabilities capabilities = connectivityManager.getNetworkCapabilities(
+                activeNetwork
+            );
+            return (
+                capabilities != null &&
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            );
+        } catch (RuntimeException error) {
+            return false;
+        }
+    }
+
+    static void requestCancelTransfer(
+        String rawTransferId,
+        ConcurrentMap<String, ActiveTransfer> transfers,
+        Set<String> preCancelledIds
+    ) {
+        if (rawTransferId == null || rawTransferId.trim().isEmpty()) {
+            return;
+        }
+        String normalizedId = rawTransferId.trim();
+        ActiveTransfer active = transfers.remove(normalizedId);
+        if (active != null) {
+            active.cancel();
+            return;
+        }
+        if (preCancelledIds.size() >= MAX_PRE_CANCELLED_IDS) {
+            preCancelledIds.clear();
+        }
+        preCancelledIds.add(normalizedId);
+    }
+
+    static void cancelAllActiveTransfers(
+        ConcurrentMap<String, ActiveTransfer> transfers,
+        Set<String> preCancelledIds
+    ) {
+        for (ActiveTransfer transfer : transfers.values()) {
+            transfer.cancel();
+        }
+        transfers.clear();
+        preCancelledIds.clear();
+    }
+
+    static void enqueueDownload(
+        ExecutorService executor,
+        ConcurrentMap<String, ActiveTransfer> transfers,
+        Set<String> preCancelledIds,
+        CancellationCheck pluginDestroyedCheck,
+        TransportCheck transportCheck,
+        String rawTransferId,
+        File filesDir,
+        String url,
+        String filePath,
+        String serverOrigin,
+        Map<String, String> requestHeaders,
+        int connectTimeout,
+        int readTimeout,
+        boolean disableRedirects,
+        long maxDownloadBytes,
+        PosixFileOps posixOps,
+        ProgressListener progressListener,
+        TransferResultSink sink
+    ) {
+        String normalizedId =
+            rawTransferId != null && !rawTransferId.trim().isEmpty() ? rawTransferId.trim() : null;
+        if (isCancelled(pluginDestroyedCheck) || executor.isShutdown()) {
+            sink.onError(new TransferException(TransferFailure.TRANSFER_CANCELLED));
+            return;
+        }
+        if (normalizedId != null && preCancelledIds.remove(normalizedId)) {
+            sink.onError(new TransferException(TransferFailure.TRANSFER_CANCELLED));
+            return;
+        }
+        if (transportCheck != null && !transportCheck.hasLiveTransport()) {
+            sink.onError(new TransferException(TransferFailure.CONNECT_FAILED));
+            return;
+        }
+
+        String trackingId = normalizedId != null
+            ? normalizedId
+            : "__anon_" + ANONYMOUS_TRANSFER_SEQUENCE.incrementAndGet();
+        final ActiveTransfer[] holder = new ActiveTransfer[1];
+        ActiveTransfer activeTransfer = new ActiveTransfer(
+            sink,
+            () -> {
+                if (holder[0] != null) {
+                    transfers.remove(trackingId, holder[0]);
+                }
+            }
+        );
+        holder[0] = activeTransfer;
+        ActiveTransfer previous = transfers.put(trackingId, activeTransfer);
+        if (previous != null) {
+            previous.cancel();
+        }
+        if (normalizedId != null && preCancelledIds.remove(normalizedId)) {
+            activeTransfer.cancel();
+            activeTransfer.rejectOnce(new TransferException(TransferFailure.TRANSFER_CANCELLED));
+            return;
+        }
+
+        CancellationCheck combinedCancel = () ->
+            isCancelled(pluginDestroyedCheck) || activeTransfer.isCancelled();
+        ProgressListener guardedProgress = progressListener != null
+            ? (activeUrl, bytes, contentLength, lengthComputable) -> {
+                if (!combinedCancel.isCancelled()) {
+                    progressListener.onProgress(activeUrl, bytes, contentLength, lengthComputable);
+                }
+            }
+            : null;
+
+        try {
+            Future<?> future = executor.submit(() -> {
+                if (!activeTransfer.tryEnterRunning()) {
+                    activeTransfer.rejectOnce(
+                        new TransferException(TransferFailure.TRANSFER_CANCELLED)
+                    );
+                    Thread.interrupted();
+                    return;
+                }
+                try {
+                    File saved = downloadToPrivateFile(
+                        filesDir,
+                        url,
+                        filePath,
+                        serverOrigin,
+                        requestHeaders,
+                        connectTimeout,
+                        readTimeout,
+                        disableRedirects,
+                        maxDownloadBytes,
+                        posixOps,
+                        transportCheck,
+                        combinedCancel,
+                        activeTransfer::setConnection,
+                        guardedProgress
+                    );
+                    if (combinedCancel.isCancelled()) {
+                        deleteQuietly(saved);
+                        activeTransfer.rejectOnce(
+                            new TransferException(TransferFailure.TRANSFER_CANCELLED)
+                        );
+                        return;
+                    }
+                    activeTransfer.resolveOnce(saved);
+                } catch (TransferException error) {
+                    activeTransfer.rejectOnce(error);
+                } catch (RuntimeException error) {
+                    if (combinedCancel.isCancelled()) {
+                        activeTransfer.rejectOnce(
+                            new TransferException(TransferFailure.TRANSFER_CANCELLED)
+                        );
+                    } else {
+                        activeTransfer.rejectOnce(
+                            new TransferException(TransferFailure.TRANSFER_FAILED)
+                        );
+                    }
+                } finally {
+                    activeTransfer.setConnection(null);
+                    Thread.interrupted();
+                }
+            });
+            activeTransfer.attachFuture(future);
+        } catch (RejectedExecutionException error) {
+            activeTransfer.rejectOnce(new TransferException(TransferFailure.TRANSFER_CANCELLED));
+        }
     }
 
     @PluginMethod
@@ -937,6 +1254,31 @@ public class AppPrivateTransferPlugin extends Plugin {
         return normalized.toString();
     }
 
+    private static boolean isCancelled(CancellationCheck cancellationCheck) {
+        return (
+            Thread.currentThread().isInterrupted() ||
+            (cancellationCheck != null && cancellationCheck.isCancelled())
+        );
+    }
+
+    private static void assertNotCancelled(CancellationCheck cancellationCheck)
+        throws TransferException {
+        if (isCancelled(cancellationCheck)) {
+            throw new TransferException(TransferFailure.TRANSFER_CANCELLED);
+        }
+    }
+
+    private static void assertReadyForDispatch(
+        TransportCheck transportCheck,
+        CancellationCheck cancellationCheck
+    ) throws TransferException {
+        assertNotCancelled(cancellationCheck);
+        if (transportCheck != null && !transportCheck.hasLiveTransport()) {
+            throw new TransferException(TransferFailure.CONNECT_FAILED);
+        }
+        assertNotCancelled(cancellationCheck);
+    }
+
     static File downloadToPrivateFile(
         File filesDir,
         String rawUrl,
@@ -960,6 +1302,9 @@ public class AppPrivateTransferPlugin extends Plugin {
             disableRedirects,
             maxDownloadBytes,
             null,
+            null,
+            null,
+            null,
             progressListener
         );
     }
@@ -977,6 +1322,41 @@ public class AppPrivateTransferPlugin extends Plugin {
         PosixFileOps posixOps,
         ProgressListener progressListener
     ) throws TransferException {
+        return downloadToPrivateFile(
+            filesDir,
+            rawUrl,
+            rawPath,
+            serverOrigin,
+            rawHeaders,
+            connectTimeoutMs,
+            readTimeoutMs,
+            disableRedirects,
+            maxDownloadBytes,
+            posixOps,
+            null,
+            null,
+            null,
+            progressListener
+        );
+    }
+
+    static File downloadToPrivateFile(
+        File filesDir,
+        String rawUrl,
+        String rawPath,
+        String serverOrigin,
+        Map<String, String> rawHeaders,
+        int connectTimeoutMs,
+        int readTimeoutMs,
+        boolean disableRedirects,
+        long maxDownloadBytes,
+        PosixFileOps posixOps,
+        TransportCheck transportCheck,
+        CancellationCheck cancellationCheck,
+        ConnectionObserver connectionObserver,
+        ProgressListener progressListener
+    ) throws TransferException {
+        assertReadyForDispatch(transportCheck, cancellationCheck);
         File targetFile = resolvePrivateTargetFile(filesDir, rawPath, posixOps);
         Map<String, String> headers = validateHeaders(rawHeaders);
         URI currentUri = validateTransferUri(rawUrl, serverOrigin);
@@ -988,10 +1368,15 @@ public class AppPrivateTransferPlugin extends Plugin {
         int redirectCount = 0;
 
         while (true) {
+            assertReadyForDispatch(transportCheck, cancellationCheck);
             HttpURLConnection connection = null;
             try {
                 URL url = currentUri.toURL();
                 connection = (HttpURLConnection) url.openConnection();
+                if (connectionObserver != null) {
+                    connectionObserver.onConnectionChanged(connection);
+                }
+                assertNotCancelled(cancellationCheck);
                 connection.setInstanceFollowRedirects(false);
                 connection.setRequestMethod("GET");
                 connection.setUseCaches(false);
@@ -1005,8 +1390,10 @@ public class AppPrivateTransferPlugin extends Plugin {
                 try {
                     status = connection.getResponseCode();
                 } catch (IOException error) {
+                    assertNotCancelled(cancellationCheck);
                     throw new TransferException(TransferFailure.CONNECT_FAILED);
                 }
+                assertNotCancelled(cancellationCheck);
 
                 Map<String, String> responseHeaders = readResponseHeaders(connection);
                 if (status >= 300 && status < 400) {
@@ -1057,13 +1444,18 @@ public class AppPrivateTransferPlugin extends Plugin {
                     contentLength,
                     maxDownloadBytes,
                     posixOps,
+                    cancellationCheck,
                     progressListener
                 );
                 return targetFile;
             } catch (IOException error) {
                 deleteQuietly(targetFile);
+                assertNotCancelled(cancellationCheck);
                 throw new TransferException(TransferFailure.CONNECT_FAILED);
             } finally {
+                if (connectionObserver != null) {
+                    connectionObserver.onConnectionChanged(null);
+                }
                 if (connection != null) {
                     connection.disconnect();
                 }
@@ -1103,6 +1495,7 @@ public class AppPrivateTransferPlugin extends Plugin {
         long contentLength,
         long maxDownloadBytes,
         PosixFileOps posixOps,
+        CancellationCheck cancellationCheck,
         ProgressListener progressListener
     ) throws TransferException {
         boolean succeeded = false;
@@ -1111,6 +1504,7 @@ public class AppPrivateTransferPlugin extends Plugin {
         boolean lengthComputable = contentLength > 0L;
 
         try (InputStream input = connection.getInputStream()) {
+            assertNotCancelled(cancellationCheck);
             if (posixOps != null) {
                 FileDescriptor fd = posixOps.openWriteNoFollow(
                     targetFile.getPath(),
@@ -1129,6 +1523,7 @@ public class AppPrivateTransferPlugin extends Plugin {
                         contentLength,
                         lengthComputable,
                         maxDownloadBytes,
+                        cancellationCheck,
                         progressListener,
                         lastProgressUpdate
                     );
@@ -1136,11 +1531,16 @@ public class AppPrivateTransferPlugin extends Plugin {
                     primaryError = error;
                     throw error;
                 } finally {
+                    boolean interrupted = Thread.interrupted();
                     try {
                         posixOps.close(fd);
                     } catch (IOException closeError) {
                         if (primaryError == null) {
                             throw closeError;
+                        }
+                    } finally {
+                        if (interrupted) {
+                            Thread.currentThread().interrupt();
                         }
                     }
                 }
@@ -1154,17 +1554,20 @@ public class AppPrivateTransferPlugin extends Plugin {
                         contentLength,
                         lengthComputable,
                         maxDownloadBytes,
+                        cancellationCheck,
                         progressListener,
                         lastProgressUpdate
                     );
                     output.flush();
                 }
             }
+            assertNotCancelled(cancellationCheck);
             if (progressListener != null) {
                 progressListener.onProgress(activeUrl, totalBytes, totalBytes, true);
             }
             succeeded = true;
         } catch (IOException error) {
+            assertNotCancelled(cancellationCheck);
             throw new TransferException(TransferFailure.STREAM_READ_FAILED);
         } finally {
             if (!succeeded) {
@@ -1181,6 +1584,7 @@ public class AppPrivateTransferPlugin extends Plugin {
         long contentLength,
         boolean lengthComputable,
         long maxDownloadBytes,
+        CancellationCheck cancellationCheck,
         ProgressListener progressListener,
         long initialLastProgressUpdate
     ) throws IOException, TransferException {
@@ -1189,11 +1593,13 @@ public class AppPrivateTransferPlugin extends Plugin {
         long lastProgressUpdate = initialLastProgressUpdate;
         int read;
         while ((read = input.read(buffer)) != -1) {
+            assertNotCancelled(cancellationCheck);
             totalBytes += read;
             if (totalBytes > maxDownloadBytes) {
                 throw new TransferException(TransferFailure.DOWNLOAD_TOO_LARGE);
             }
-            writeAllPosix(posixOps, fd, buffer, read);
+            writeAllPosix(posixOps, fd, buffer, read, cancellationCheck);
+            assertNotCancelled(cancellationCheck);
             if (progressListener != null) {
                 long now = System.currentTimeMillis();
                 if (now - lastProgressUpdate >= PROGRESS_INTERVAL_MS) {
@@ -1207,6 +1613,7 @@ public class AppPrivateTransferPlugin extends Plugin {
                 }
             }
         }
+        assertNotCancelled(cancellationCheck);
         return totalBytes;
     }
 
@@ -1214,10 +1621,12 @@ public class AppPrivateTransferPlugin extends Plugin {
         PosixFileOps posixOps,
         FileDescriptor fd,
         byte[] buffer,
-        int length
-    ) throws IOException {
+        int length,
+        CancellationCheck cancellationCheck
+    ) throws IOException, TransferException {
         int offset = 0;
         while (offset < length) {
+            assertNotCancelled(cancellationCheck);
             try {
                 int written = posixOps.write(fd, buffer, offset, length - offset);
                 if (written <= 0) {
@@ -1225,11 +1634,12 @@ public class AppPrivateTransferPlugin extends Plugin {
                 }
                 offset += written;
             } catch (InterruptedIOException interrupted) {
-                if (Thread.currentThread().isInterrupted()) {
-                    throw interrupted;
-                }
                 if (interrupted.bytesTransferred > 0) {
                     offset += interrupted.bytesTransferred;
+                }
+                assertNotCancelled(cancellationCheck);
+                if (Thread.currentThread().isInterrupted()) {
+                    throw interrupted;
                 }
             }
         }
@@ -1242,6 +1652,7 @@ public class AppPrivateTransferPlugin extends Plugin {
         long contentLength,
         boolean lengthComputable,
         long maxDownloadBytes,
+        CancellationCheck cancellationCheck,
         ProgressListener progressListener,
         long initialLastProgressUpdate
     ) throws IOException, TransferException {
@@ -1250,11 +1661,13 @@ public class AppPrivateTransferPlugin extends Plugin {
         long lastProgressUpdate = initialLastProgressUpdate;
         int read;
         while ((read = input.read(buffer)) != -1) {
+            assertNotCancelled(cancellationCheck);
             totalBytes += read;
             if (totalBytes > maxDownloadBytes) {
                 throw new TransferException(TransferFailure.DOWNLOAD_TOO_LARGE);
             }
             output.write(buffer, 0, read);
+            assertNotCancelled(cancellationCheck);
             if (progressListener != null) {
                 long now = System.currentTimeMillis();
                 if (now - lastProgressUpdate >= PROGRESS_INTERVAL_MS) {
@@ -1268,6 +1681,7 @@ public class AppPrivateTransferPlugin extends Plugin {
                 }
             }
         }
+        assertNotCancelled(cancellationCheck);
         return totalBytes;
     }
 

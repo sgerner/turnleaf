@@ -32,9 +32,14 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.xml.XMLConstants;
@@ -845,6 +850,436 @@ public class AppPrivateTransferPluginTest {
             fail("Expected file:// URI scheme to be rejected for SAF export");
         } catch (AppPrivateTransferPlugin.TransferException error) {
             assertEquals(AppPrivateTransferPlugin.CODE_INVALID_PARAMETERS, error.code);
+        }
+    }
+
+    @Test
+    public void blocksAuthenticatedQueueAndDispatchWhenOfflineOrDisconnectedBeforeExecutionOrHop()
+        throws Exception {
+        AtomicInteger serverHits = new AtomicInteger(0);
+        AtomicInteger hopTwoHits = new AtomicInteger(0);
+        AtomicBoolean transportOnline = new AtomicBoolean(false);
+
+        primaryServer = new LocalHttpServer();
+        primaryServer.on(
+            "/api/Download/chapter",
+            (target, headers) -> {
+                serverHits.incrementAndGet();
+                return new HttpReply(
+                    200,
+                    Collections.emptyMap(),
+                    "epub-bytes".getBytes(StandardCharsets.UTF_8),
+                    false
+                );
+            }
+        );
+        primaryServer.on(
+            "/hop-start",
+            (target, headers) -> {
+                serverHits.incrementAndGet();
+                transportOnline.set(false);
+                return new HttpReply(
+                    302,
+                    Collections.singletonMap("Location", "/hop-two"),
+                    new byte[0],
+                    false
+                );
+            }
+        );
+        primaryServer.on(
+            "/hop-two",
+            (target, headers) -> {
+                hopTwoHits.incrementAndGet();
+                return new HttpReply(
+                    200,
+                    Collections.emptyMap(),
+                    "hop-bytes".getBytes(StandardCharsets.UTF_8),
+                    false
+                );
+            }
+        );
+        String origin = primaryServer.origin();
+
+        ExecutorService singleWorker = Executors.newSingleThreadExecutor();
+        ConcurrentMap<String, AppPrivateTransferPlugin.ActiveTransfer> transfers =
+            new ConcurrentHashMap<>();
+        Set<String> preCancelled = Collections.newSetFromMap(new ConcurrentHashMap<>());
+        try {
+            // 1. Offline before queueing onto ioExecutor: rejected immediately, 0 tasks queued or sent.
+            AtomicReference<AppPrivateTransferPlugin.TransferException> preQueueError =
+                new AtomicReference<>();
+            AppPrivateTransferPlugin.enqueueDownload(
+                singleWorker,
+                transfers,
+                preCancelled,
+                () -> false,
+                transportOnline::get,
+                "tx-offline-prequeue",
+                filesDir,
+                origin + "/api/Download/chapter?chapterId=1",
+                "books/offline-prequeue.epub.partial",
+                origin,
+                Collections.singletonMap("x-api-key", "secret-key"),
+                5_000,
+                5_000,
+                true,
+                AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+                null,
+                null,
+                new AppPrivateTransferPlugin.TransferResultSink() {
+                    @Override
+                    public void onSuccess(File saved) {
+                        fail("Offline pre-queue transfer must not succeed");
+                    }
+
+                    @Override
+                    public void onError(AppPrivateTransferPlugin.TransferException error) {
+                        preQueueError.set(error);
+                    }
+                }
+            );
+            assertNotNull(preQueueError.get());
+            assertEquals(AppPrivateTransferPlugin.CODE_CONNECTION_ERROR, preQueueError.get().code);
+            assertEquals(0, serverHits.get());
+            assertTrue(transfers.isEmpty());
+
+            // 2. Online when queued, then disconnected before queued worker dispatches HttpURLConnection.
+            transportOnline.set(true);
+            CountDownLatch workerBlocked = new CountDownLatch(1);
+            CountDownLatch releaseWorker = new CountDownLatch(1);
+            singleWorker.submit(() -> {
+                workerBlocked.countDown();
+                try {
+                    releaseWorker.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            assertTrue(workerBlocked.await(5, TimeUnit.SECONDS));
+
+            CountDownLatch queuedDone = new CountDownLatch(1);
+            AtomicReference<AppPrivateTransferPlugin.TransferException> queuedDropError =
+                new AtomicReference<>();
+            File queuedTarget = new File(filesDir, "books/offline-queued.epub.partial");
+            AppPrivateTransferPlugin.enqueueDownload(
+                singleWorker,
+                transfers,
+                preCancelled,
+                () -> false,
+                transportOnline::get,
+                "tx-offline-queued",
+                filesDir,
+                origin + "/api/Download/chapter?chapterId=2",
+                queuedTarget.toURI().toString(),
+                origin,
+                Collections.singletonMap("x-api-key", "secret-key"),
+                5_000,
+                5_000,
+                true,
+                AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+                null,
+                null,
+                new AppPrivateTransferPlugin.TransferResultSink() {
+                    @Override
+                    public void onSuccess(File saved) {
+                        queuedDone.countDown();
+                    }
+
+                    @Override
+                    public void onError(AppPrivateTransferPlugin.TransferException error) {
+                        queuedDropError.set(error);
+                        queuedDone.countDown();
+                    }
+                }
+            );
+
+            transportOnline.set(false);
+            releaseWorker.countDown();
+            assertTrue(queuedDone.await(5, TimeUnit.SECONDS));
+            assertNotNull(queuedDropError.get());
+            assertEquals(
+                AppPrivateTransferPlugin.CODE_CONNECTION_ERROR,
+                queuedDropError.get().code
+            );
+            assertEquals(0, serverHits.get());
+            assertFalse(queuedTarget.exists());
+            assertTrue(transfers.isEmpty());
+
+            // 3. Disconnect between a 302 redirect hop and the next hop stops before sending hop 2.
+            transportOnline.set(true);
+            File hopTarget = new File(filesDir, "books/offline-hop.epub.partial");
+            try {
+                AppPrivateTransferPlugin.downloadToPrivateFile(
+                    filesDir,
+                    origin + "/hop-start",
+                    hopTarget.toURI().toString(),
+                    origin,
+                    Collections.singletonMap("x-api-key", "secret-key"),
+                    5_000,
+                    5_000,
+                    false,
+                    AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+                    null,
+                    transportOnline::get,
+                    null,
+                    null,
+                    null
+                );
+                fail("Expected redirect hop to fail when transport disconnects");
+            } catch (AppPrivateTransferPlugin.TransferException error) {
+                assertEquals(AppPrivateTransferPlugin.CODE_CONNECTION_ERROR, error.code);
+            }
+            assertEquals(1, serverHits.get());
+            assertEquals(0, hopTwoHits.get());
+            assertFalse(hopTarget.exists());
+        } finally {
+            singleWorker.shutdownNow();
+        }
+    }
+
+    @Test
+    public void cancelsPreCancelledQueuedAndMidStreamTransfersCleanly() throws Exception {
+        StringBuilder repeated = new StringBuilder();
+        for (int index = 0; index < 4096; index += 1) {
+            repeated.append("cancellable-private-stream-chunk-");
+        }
+        byte[] payload = repeated.toString().getBytes(StandardCharsets.UTF_8);
+        AtomicInteger serverHits = new AtomicInteger(0);
+
+        primaryServer = new LocalHttpServer();
+        primaryServer.on(
+            "/stream",
+            (target, headers) -> {
+                serverHits.incrementAndGet();
+                return new HttpReply(
+                    200,
+                    Collections.singletonMap("Content-Type", "application/epub+zip"),
+                    payload,
+                    false
+                );
+            }
+        );
+        String origin = primaryServer.origin();
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        ConcurrentMap<String, AppPrivateTransferPlugin.ActiveTransfer> transfers =
+            new ConcurrentHashMap<>();
+        Set<String> preCancelled = Collections.newSetFromMap(new ConcurrentHashMap<>());
+        try {
+            // 1. Pre-cancelled transferId before enqueueDownload never queues or hits server.
+            AppPrivateTransferPlugin.requestCancelTransfer("tx-precancel", transfers, preCancelled);
+            AtomicReference<AppPrivateTransferPlugin.TransferException> preCancelError =
+                new AtomicReference<>();
+            AppPrivateTransferPlugin.enqueueDownload(
+                executor,
+                transfers,
+                preCancelled,
+                () -> false,
+                () -> true,
+                "tx-precancel",
+                filesDir,
+                origin + "/stream",
+                "books/precancel.epub.partial",
+                origin,
+                Collections.singletonMap("x-api-key", "secret"),
+                5_000,
+                5_000,
+                true,
+                AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+                null,
+                null,
+                new AppPrivateTransferPlugin.TransferResultSink() {
+                    @Override
+                    public void onSuccess(File saved) {
+                        fail("Pre-cancelled transfer must not succeed");
+                    }
+
+                    @Override
+                    public void onError(AppPrivateTransferPlugin.TransferException error) {
+                        preCancelError.set(error);
+                    }
+                }
+            );
+            assertNotNull(preCancelError.get());
+            assertEquals(
+                AppPrivateTransferPlugin.TransferFailure.TRANSFER_CANCELLED,
+                preCancelError.get().failure
+            );
+            assertNull(preCancelError.get().getMessage());
+            assertEquals(0, serverHits.get());
+
+            // 2. Cancelled while queued on executor before dispatch never hits server.
+            CountDownLatch blockerStarted = new CountDownLatch(1);
+            CountDownLatch releaseBlocker = new CountDownLatch(1);
+            executor.submit(() -> {
+                blockerStarted.countDown();
+                try {
+                    releaseBlocker.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            assertTrue(blockerStarted.await(5, TimeUnit.SECONDS));
+
+            CountDownLatch queuedCancelDone = new CountDownLatch(1);
+            AtomicReference<AppPrivateTransferPlugin.TransferException> queuedCancelError =
+                new AtomicReference<>();
+            AppPrivateTransferPlugin.enqueueDownload(
+                executor,
+                transfers,
+                preCancelled,
+                () -> false,
+                () -> true,
+                "tx-queued-cancel",
+                filesDir,
+                origin + "/stream",
+                "books/queued-cancel.epub.partial",
+                origin,
+                Collections.singletonMap("x-api-key", "secret"),
+                5_000,
+                5_000,
+                true,
+                AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+                null,
+                null,
+                new AppPrivateTransferPlugin.TransferResultSink() {
+                    @Override
+                    public void onSuccess(File saved) {
+                        queuedCancelDone.countDown();
+                    }
+
+                    @Override
+                    public void onError(AppPrivateTransferPlugin.TransferException error) {
+                        queuedCancelError.set(error);
+                        queuedCancelDone.countDown();
+                    }
+                }
+            );
+
+            AppPrivateTransferPlugin.requestCancelTransfer(
+                "tx-queued-cancel",
+                transfers,
+                preCancelled
+            );
+            releaseBlocker.countDown();
+            assertTrue(queuedCancelDone.await(5, TimeUnit.SECONDS));
+            assertNotNull(queuedCancelError.get());
+            assertEquals(
+                AppPrivateTransferPlugin.TransferFailure.TRANSFER_CANCELLED,
+                queuedCancelError.get().failure
+            );
+            assertEquals(0, serverHits.get());
+            assertTrue(transfers.isEmpty());
+
+            // 3. Cancelled mid-stream closes POSIX descriptor once and deletes partial file.
+            AtomicInteger openCount = new AtomicInteger(0);
+            AtomicInteger closeCount = new AtomicInteger(0);
+            List<Long> progressEvents = Collections.synchronizedList(new ArrayList<>());
+            CountDownLatch midStreamDone = new CountDownLatch(1);
+            AtomicReference<AppPrivateTransferPlugin.TransferException> midStreamError =
+                new AtomicReference<>();
+            File partialTarget = new File(filesDir, "books/midstream-cancel.epub.partial");
+
+            AppPrivateTransferPlugin.PosixFileOps cancellingPosixOps =
+                new AppPrivateTransferPlugin.PosixFileOps() {
+                    final Map<FileDescriptor, RandomAccessFile> fds = new ConcurrentHashMap<>();
+
+                    @Override
+                    public boolean isSymbolicLink(String path) {
+                        return Files.isSymbolicLink(new File(path).toPath());
+                    }
+
+                    @Override
+                    public FileDescriptor openWriteNoFollow(String path, int mode)
+                        throws AppPrivateTransferPlugin.TransferException {
+                        try {
+                            RandomAccessFile raf = new RandomAccessFile(new File(path), "rw");
+                            FileDescriptor fd = new FileDescriptor();
+                            fds.put(fd, raf);
+                            openCount.incrementAndGet();
+                            return fd;
+                        } catch (IOException error) {
+                            throw new AppPrivateTransferPlugin.TransferException(
+                                AppPrivateTransferPlugin.TransferFailure.OPEN_TARGET_FAILED
+                            );
+                        }
+                    }
+
+                    @Override
+                    public boolean isRegularFile(FileDescriptor fd) {
+                        return fds.containsKey(fd);
+                    }
+
+                    @Override
+                    public int write(FileDescriptor fd, byte[] buffer, int offset, int byteCount)
+                        throws IOException {
+                        RandomAccessFile raf = fds.get(fd);
+                        assertNotNull(raf);
+                        int written = Math.min(byteCount, 512);
+                        raf.write(buffer, offset, written);
+                        AppPrivateTransferPlugin.requestCancelTransfer(
+                            "tx-midstream",
+                            transfers,
+                            preCancelled
+                        );
+                        return written;
+                    }
+
+                    @Override
+                    public void close(FileDescriptor fd) throws IOException {
+                        RandomAccessFile raf = fds.remove(fd);
+                        assertNotNull("Expected single close on mid-stream cancel", raf);
+                        closeCount.incrementAndGet();
+                        raf.close();
+                    }
+                };
+
+            AppPrivateTransferPlugin.enqueueDownload(
+                executor,
+                transfers,
+                preCancelled,
+                () -> false,
+                () -> true,
+                "tx-midstream",
+                filesDir,
+                origin + "/stream",
+                partialTarget.toURI().toString(),
+                origin,
+                Collections.singletonMap("x-api-key", "secret"),
+                5_000,
+                5_000,
+                true,
+                AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+                cancellingPosixOps,
+                (activeUrl, bytes, contentLength, lengthComputable) -> progressEvents.add(bytes),
+                new AppPrivateTransferPlugin.TransferResultSink() {
+                    @Override
+                    public void onSuccess(File saved) {
+                        midStreamDone.countDown();
+                    }
+
+                    @Override
+                    public void onError(AppPrivateTransferPlugin.TransferException error) {
+                        midStreamError.set(error);
+                        midStreamDone.countDown();
+                    }
+                }
+            );
+
+            assertTrue(midStreamDone.await(5, TimeUnit.SECONDS));
+            assertNotNull(midStreamError.get());
+            assertEquals(
+                AppPrivateTransferPlugin.TransferFailure.TRANSFER_CANCELLED,
+                midStreamError.get().failure
+            );
+            assertEquals(1, serverHits.get());
+            assertEquals(1, openCount.get());
+            assertEquals(1, closeCount.get());
+            assertFalse(partialTarget.exists());
+            assertFalse(progressEvents.contains(Long.valueOf(payload.length)));
+            assertTrue(transfers.isEmpty());
+        } finally {
+            executor.shutdownNow();
         }
     }
 

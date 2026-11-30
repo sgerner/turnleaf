@@ -11,6 +11,7 @@ export interface PrivateTransferDownloadOptions {
   readTimeout?: number;
   disableRedirects?: boolean;
   serverOrigin?: string;
+  transferId?: string;
 }
 
 export interface PrivateTransferExportResult {
@@ -20,6 +21,7 @@ export interface PrivateTransferExportResult {
 
 export interface AppPrivateTransferPlugin {
   downloadFile(options: PrivateTransferDownloadOptions): Promise<{ path?: string }>;
+  cancelTransfer(options: { transferId: string }): Promise<void>;
   exportMarkdown(options: {
     fileName: string;
     content: string;
@@ -39,6 +41,7 @@ function resolvePlugin(): AppPrivateTransferPlugin {
 
 export const AppPrivateTransfer: AppPrivateTransferPlugin = {
   downloadFile: (options) => resolvePlugin().downloadFile(options),
+  cancelTransfer: (options) => resolvePlugin().cancelTransfer(options),
   exportMarkdown: (options) => resolvePlugin().exportMarkdown(options),
   addListener: (eventName, listenerFunc) => resolvePlugin().addListener(eventName, listenerFunc),
 };
