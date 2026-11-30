@@ -4,11 +4,22 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import type { capSQLiteSet } from '@capacitor-community/sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  getBookAnnotations,
+  getBookBookmarks,
+  getBookHistory,
+  getPreferences,
+  getServerAnnotations,
   migrateDatabase,
   reconcileBooksInTransaction,
   replaceBooksInTransaction,
   type BookRecord,
 } from './database';
+import {
+  mapAnnotationRow,
+  mapBookmarkRow,
+  toStoredAnnotation,
+  toStoredBookmark,
+} from './study-records';
 import {
   createMemorySqliteDatabase,
   createSqliteTestAdapter,
@@ -1372,8 +1383,8 @@ function seedV7StudyPreferencesFixture(db: DatabaseSync): void {
       {
         id: 'orphan-ann',
         cfi: 'epubcfi(/6/2!/4/2)',
-        excerpt: 'Deleted server highlight',
-        note: 'Should be purged',
+        excerpt: 'Unmatched server highlight',
+        note: 'Must be preserved',
         createdAt: '2026-01-01T00:00:00.000Z',
       },
     ]),
@@ -1387,7 +1398,7 @@ function seedV7StudyPreferencesFixture(db: DatabaseSync): void {
         cfi: 'epubcfi(/6/2!/4/2)',
         href: 'ch1.xhtml',
         percentage: 0.1,
-        label: 'Deleted server bookmark',
+        label: 'Unmatched server bookmark',
         savedAt: '2026-01-01T00:00:00.000Z',
       },
     ]),
@@ -1811,6 +1822,8 @@ describe('coordinated schema v8-v11 migrations and legacy study-data rollback ag
             WHERE name = 'books_server_file_idx'
           ) < 1
           THEN RAISE(ABORT, 'legacy preference deleted before books_server_file_idx was reconciled')
+          WHEN OLD.key LIKE '%:srv_deleted:%'
+          THEN RAISE(ABORT, 'unmatched legacy preference was deleted')
           WHEN (SELECT COUNT(*) FROM annotations) < ${counts.annotations}
             OR (SELECT COUNT(*) FROM bookmarks) < ${counts.bookmarks}
             OR (SELECT COUNT(*) FROM reading_history) < ${counts.history}
@@ -1928,12 +1941,15 @@ describe('coordinated schema v8-v11 migrations and legacy study-data rollback ag
           ).toEqual({
             total: has328 ? 13 : 12,
           });
-          expect(
-            candidateDb.prepare('SELECT key, value FROM preferences ORDER BY key ASC').all(),
-          ).toEqual([
-            { key: 'readerFontScale', value: '1.15' },
-            { key: 'uiTheme', value: 'eink' },
-          ]);
+          expect(candidateDb.prepare('SELECT key FROM preferences ORDER BY key ASC').all()).toEqual(
+            [
+              { key: 'readerAnnotations:srv_deleted:9:99' },
+              { key: 'readerBookmarks:srv_deleted:9:99' },
+              { key: 'readerFontScale' },
+              { key: 'readerHistory:srv_deleted:9:99' },
+              { key: 'uiTheme' },
+            ],
+          );
         }
       } finally {
         candidateDb.close();
@@ -2163,11 +2179,12 @@ describe('coordinated schema v8-v11 migrations and legacy study-data rollback ag
         expect(candidateDb.prepare('SELECT COUNT(*) AS total FROM reading_history').get()).toEqual({
           total: expectedHistory,
         });
-        expect(
-          candidateDb.prepare('SELECT key, value FROM preferences ORDER BY key ASC').all(),
-        ).toEqual([
-          { key: 'readerFontScale', value: '1.15' },
-          { key: 'uiTheme', value: 'eink' },
+        expect(candidateDb.prepare('SELECT key FROM preferences ORDER BY key ASC').all()).toEqual([
+          { key: 'readerAnnotations:srv_deleted:9:99' },
+          { key: 'readerBookmarks:srv_deleted:9:99' },
+          { key: 'readerFontScale' },
+          { key: 'readerHistory:srv_deleted:9:99' },
+          { key: 'uiTheme' },
         ]);
       } finally {
         candidateDb.close();
@@ -2384,11 +2401,14 @@ describe('coordinated schema v8-v11 migrations and legacy study-data rollback ag
     expect(history.every((entry) => entry.book_id === 'srv_active:1:11')).toBe(true);
 
     const remainingPrefs = db
-      .prepare('SELECT key, value FROM preferences ORDER BY key ASC')
-      .all() as Array<{ key: string; value: string }>;
+      .prepare('SELECT key FROM preferences ORDER BY key ASC')
+      .all() as Array<{ key: string }>;
     expect(remainingPrefs).toEqual([
-      { key: 'readerFontScale', value: '1.15' },
-      { key: 'uiTheme', value: 'eink' },
+      { key: 'readerAnnotations:srv_deleted:9:99' },
+      { key: 'readerBookmarks:srv_deleted:9:99' },
+      { key: 'readerFontScale' },
+      { key: 'readerHistory:srv_deleted:9:99' },
+      { key: 'uiTheme' },
     ]);
   });
 
@@ -2527,15 +2547,650 @@ describe('coordinated schema v8-v11 migrations and legacy study-data rollback ag
         expect(
           candidateDb
             .prepare(
-              "SELECT key FROM preferences WHERE key LIKE 'readerAnnotations:%' OR key LIKE 'readerBookmarks:%' OR key LIKE 'readerHistory:%'",
+              "SELECT key FROM preferences WHERE key LIKE 'readerAnnotations:%' OR key LIKE 'readerBookmarks:%' OR key LIKE 'readerHistory:%' ORDER BY key ASC",
             )
             .all(),
-        ).toEqual([]);
+        ).toEqual([
+          { key: 'readerAnnotations:srv_deleted:9:99' },
+          { key: 'readerBookmarks:srv_deleted:9:99' },
+          { key: 'readerHistory:srv_deleted:9:99' },
+        ]);
       } finally {
         candidateDb.close();
       }
     }
     db = undefined;
+  });
+
+  function createActualV10Database(): DatabaseSync {
+    const target = new DatabaseSync(':memory:');
+    target.exec('PRAGMA foreign_keys = ON;');
+    for (const migration of migrations.slice(0, 10)) {
+      target.exec(migration.statements);
+      target.exec(`PRAGMA user_version = ${migration.version};`);
+    }
+    return target;
+  }
+
+  it('preserves malformed, unmatched, and no-active-book preference entries and proves rollback/retry on the actual v10->v11 predecessor', async () => {
+    // 1. No-active-book on actual v10 -> v11 predecessor (both empty server_config and empty active books).
+    for (const hasServerRow of [false, true] as const) {
+      const noActiveDb = createActualV10Database();
+      try {
+        if (hasServerRow) {
+          noActiveDb
+            .prepare(
+              `INSERT INTO server_config
+                (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+                VALUES ('srv_active', 'Active Kavita', 'https://active.example', 'srv_active_key', '0.8.8', '2026-02-01T00:00:00.000Z')`,
+            )
+            .run();
+        }
+        const insertPref = noActiveDb.prepare(
+          'INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)',
+        );
+        insertPref.run('uiTheme', 'eink', '2026-02-01T00:00:00.000Z');
+        insertPref.run(
+          'readerAnnotations:srv_active:1:10',
+          JSON.stringify([
+            {
+              id: 'ann-no-active',
+              cfi: 'epubcfi(/6/4!/4/2/1:0)',
+              excerpt: 'No active book highlight',
+              note: 'Keep until books sync',
+              createdAt: '2026-02-01T00:00:00.000Z',
+            },
+          ]),
+          '2026-02-01T00:00:00.000Z',
+        );
+        insertPref.run('readerBookmarks:srv_active:1:10', '{broken', '2026-02-01T00:00:00.000Z');
+        insertPref.run('readerHistory:srv_active:1:10', '[]', '2026-02-01T00:00:00.000Z');
+
+        const prefsBefore = noActiveDb
+          .prepare('SELECT key, value, updated_at FROM preferences ORDER BY key ASC')
+          .all();
+        noActiveDb.exec(`
+          CREATE TRIGGER forbid_any_preference_delete_when_no_active_book
+          BEFORE DELETE ON preferences
+          BEGIN
+            SELECT RAISE(ABORT, 'preferences must not be deleted when no active book exists');
+          END;
+        `);
+
+        const adapter = createMigrationAdapter(noActiveDb);
+        expect(await adapter.getVersion()).toEqual({ version: 10 });
+        await migrateDatabase(adapter);
+        expect(await adapter.getVersion()).toEqual({ version: STUDY_STORAGE_MIGRATION_VERSION });
+        expect(
+          noActiveDb
+            .prepare('SELECT key, value, updated_at FROM preferences ORDER BY key ASC')
+            .all(),
+        ).toEqual(prefsBefore);
+        expect(noActiveDb.prepare('SELECT COUNT(*) AS total FROM annotations').get()).toEqual({
+          total: 0,
+        });
+        expect(noActiveDb.prepare('SELECT COUNT(*) AS total FROM bookmarks').get()).toEqual({
+          total: 0,
+        });
+        expect(noActiveDb.prepare('SELECT COUNT(*) AS total FROM reading_history').get()).toEqual({
+          total: 0,
+        });
+      } finally {
+        noActiveDb.close();
+      }
+    }
+
+    // 2. Populated actual v10 -> v11 predecessor with valid, malformed, and unmatched entries + rollback/retry.
+    db = createActualV10Database();
+    seedV7StudyPreferencesFixture(db);
+    seedPopulatedPredecessorFields(db, { has328: true, has330: true, has339: true });
+    db.prepare(
+      `INSERT INTO books
+        (id, server_id, library_id, series_id, volume_id, chapter_id, title, format, metadata_refreshed_at, download_status, pages, pages_read, created_at)
+        VALUES ('srv_active:1:12', 'srv_active', 1, 1, 12, 12, 'Book Twelve', 'epub', '2026-01-01T00:00:00.000Z', 'none', 90, 0, '2026-01-01T00:00:00.000Z')`,
+    ).run();
+
+    const insertPref = db.prepare(
+      'INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)',
+    );
+    // Valid empty array on active book (safe to remove)
+    insertPref.run('readerHistory:srv_active:1:10', '[]', '2026-01-07T00:00:00.000Z');
+    // Malformed entries on active books (must all be preserved)
+    insertPref.run(
+      'readerAnnotations:srv_active:1:11',
+      '{corrupt-json',
+      '2026-01-07T00:00:00.000Z',
+    );
+    insertPref.run(
+      'readerBookmarks:srv_active:1:11',
+      JSON.stringify([
+        {
+          id: 'valid-bm',
+          cfi: 'epubcfi(/6/4!/4/2)',
+          href: 'ch2.xhtml',
+          percentage: 0.25,
+          label: 'Valid Part',
+          savedAt: '2026-01-07T00:00:00.000Z',
+        },
+        { id: 'malformed-part-missing-fields' },
+      ]),
+      '2026-01-07T00:00:00.000Z',
+    );
+    insertPref.run(
+      'readerAnnotations:srv_active:1:12',
+      '{"not":"array"}',
+      '2026-01-07T00:00:00.000Z',
+    );
+    insertPref.run('readerBookmarks:srv_active:1:12', '', '2026-01-07T00:00:00.000Z');
+    insertPref.run(
+      'readerHistory:srv_active:1:12',
+      JSON.stringify([
+        { id: 'bad-hist', cfi: 'epubcfi(/6/2)', href: 'c.xhtml', percentage: 'NaN' },
+      ]),
+      '2026-01-07T00:00:00.000Z',
+    );
+    insertPref.run('readerAnnotations:', '[]', '2026-01-07T00:00:00.000Z');
+    // Unmatched book ID on active server (must be preserved)
+    insertPref.run(
+      'readerAnnotations:srv_active:9:999',
+      JSON.stringify([
+        {
+          id: 'unmatched-active-server-book',
+          cfi: 'epubcfi(/6/2!/4/2)',
+          excerpt: 'Missing book row',
+          note: 'Preserve me',
+          createdAt: '2026-01-07T00:00:00.000Z',
+        },
+      ]),
+      '2026-01-07T00:00:00.000Z',
+    );
+
+    const adapter = createMigrationAdapter(db);
+    expect(await adapter.getVersion()).toEqual({ version: 10 });
+    const preferencesBefore = db
+      .prepare('SELECT key, value, updated_at FROM preferences ORDER BY key ASC')
+      .all();
+
+    // Fault 1: query error reading books aborts cleanly at v10.
+    await expect(
+      migrateDatabase({
+        ...adapter,
+        query(statement, values) {
+          if (statement.includes('SELECT books.id FROM books')) {
+            return Promise.reject(new Error('SQLITE_BUSY: books locked'));
+          }
+          return adapter.query(statement, values);
+        },
+      }),
+    ).rejects.toThrow(/SQLITE_BUSY/);
+    expect(await adapter.getVersion()).toEqual({ version: 10 });
+    expect(
+      db.prepare('SELECT key, value, updated_at FROM preferences ORDER BY key ASC').all(),
+    ).toEqual(preferencesBefore);
+
+    // Fault 2: failure during DELETE FROM preferences rolls back table creation and all inserts.
+    await expect(
+      migrateDatabase({
+        ...adapter,
+        executeSet(tasks, transaction) {
+          const patched = tasks.map((task) =>
+            task.statement?.includes('DELETE FROM preferences')
+              ? {
+                  statement:
+                    'INSERT INTO reading_history VALUES (NULL, NULL, NULL, NULL, NULL, NULL, NULL);',
+                  values: [],
+                }
+              : task,
+          );
+          return adapter.executeSet(patched, transaction);
+        },
+      }),
+    ).rejects.toThrow(/NOT NULL/i);
+    expect(await adapter.getVersion()).toEqual({ version: 10 });
+    expect(listTableNames(db)).not.toContain('annotations');
+    expect(listTableNames(db)).not.toContain('bookmarks');
+    expect(listTableNames(db)).not.toContain('reading_history');
+    expect(
+      db.prepare('SELECT key, value, updated_at FROM preferences ORDER BY key ASC').all(),
+    ).toEqual(preferencesBefore);
+
+    // Install trigger guarding preserved keys and copy-before-delete order on the actual v10->v11 run.
+    const expectedDeletedKeys = [
+      'readerAnnotations:srv_active:1:10',
+      'readerBookmarks:srv_active:1:10',
+      'readerHistory:srv_active:1:10',
+      'readerHistory:srv_active:1:11',
+      'readerAnnotations:srv_active:1:11:2115',
+      'readerBookmarks:srv_active:1:11:2115',
+      'readerHistory:srv_active:1:11:2115',
+    ];
+    const quotedAllowedDeletes = expectedDeletedKeys.map((key) => `'${key}'`).join(', ');
+    db.exec(`
+      CREATE TRIGGER guard_v10_to_v11_preference_deletes
+      BEFORE DELETE ON preferences
+      BEGIN
+        SELECT CASE
+          WHEN OLD.key NOT IN (${quotedAllowedDeletes})
+          THEN RAISE(ABORT, 'preserved malformed, unmatched, or non-study preference was deleted')
+          WHEN (SELECT COUNT(*) FROM annotations) < 3
+            OR (SELECT COUNT(*) FROM bookmarks) < 4
+            OR (SELECT COUNT(*) FROM reading_history) < 13
+          THEN RAISE(ABORT, 'active preference deleted before study rows were copied')
+        END;
+      END;
+    `);
+
+    await migrateDatabase(adapter);
+    expect(await adapter.getVersion()).toEqual({ version: STUDY_STORAGE_MIGRATION_VERSION });
+    expect(db.prepare('SELECT COUNT(*) AS total FROM annotations').get()).toEqual({ total: 3 });
+    expect(db.prepare('SELECT COUNT(*) AS total FROM bookmarks').get()).toEqual({ total: 4 });
+    expect(db.prepare('SELECT COUNT(*) AS total FROM reading_history').get()).toEqual({
+      total: 13,
+    });
+
+    const expectedPreservedPreferences = preferencesBefore.filter(
+      (row) => !expectedDeletedKeys.includes((row as { key: string }).key),
+    );
+    expect(
+      db.prepare('SELECT key, value, updated_at FROM preferences ORDER BY key ASC').all(),
+    ).toEqual(expectedPreservedPreferences);
+  });
+
+  it('proves native SQLite v10->v11 and browser localStorage parity across valid, malformed, unmatched, and no-active-book preferences including rollback and retry', async () => {
+    const BROWSER_STORAGE_KEY = 'turnleaf_browser_database_v1';
+    class NodeMemoryStorage implements Storage {
+      private readonly map = new Map<string, string>();
+      failWrites = false;
+      get length(): number {
+        return this.map.size;
+      }
+      clear(): void {
+        this.map.clear();
+      }
+      getItem(key: string): string | null {
+        return this.map.get(key) ?? null;
+      }
+      key(index: number): string | null {
+        return [...this.map.keys()][index] ?? null;
+      }
+      removeItem(key: string): void {
+        this.map.delete(key);
+      }
+      setItem(key: string, value: string): void {
+        if (this.failWrites) throw new Error('QuotaExceededError');
+        this.map.set(key, value);
+      }
+    }
+
+    const previousWindow = (globalThis as { window?: unknown }).window;
+    const storage = new NodeMemoryStorage();
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: { localStorage: storage },
+    });
+
+    const serverConfig = {
+      id: 'srv_active',
+      displayName: 'Active Kavita',
+      baseUrl: 'https://active.example',
+      credentialRef: 'server_srv_active_api_key',
+      kavitaVersion: '0.8.8',
+      lastConnectedAt: '2026-02-01T00:00:00.000Z',
+    };
+    const activeBooks: BookRecord[] = [
+      {
+        ...baseBook,
+        id: 'srv_active:1:10',
+        serverId: 'srv_active',
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 10,
+        chapterId: 10,
+        title: 'Book Ten',
+      },
+      {
+        ...baseBook,
+        id: 'srv_active:1:11:2115',
+        serverId: 'srv_active',
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 11,
+        chapterId: 11,
+        title: 'Book Eleven (Part 2)',
+      },
+      {
+        ...baseBook,
+        id: 'srv_active:1:12',
+        serverId: 'srv_active',
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 12,
+        chapterId: 12,
+        title: 'Book Twelve',
+      },
+    ];
+    const sharedPreferences: Record<string, string> = {
+      uiTheme: 'eink',
+      readerFontScale: '1.15',
+      'readerAnnotations:srv_active:1:10': JSON.stringify([
+        {
+          id: 'ann-1',
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          excerpt: 'Highlight one',
+          note: 'Note one',
+          createdAt: '2026-01-02T00:00:00.000Z',
+        },
+        {
+          id: 'ann-2',
+          cfi: 'epubcfi(/6/6!/4/8/1:4)',
+          excerpt: 'Highlight two',
+          note: 'Note two',
+          createdAt: '2026-01-03T00:00:00.000Z',
+          updatedAt: '2026-01-04T00:00:00.000Z',
+          remoteId: 77,
+          xpath: '//body/DocFragment[3]/body/p[4]',
+          endingXPath: '//body/DocFragment[3]/body/p[5]',
+          pageNumber: 2,
+          context: 'Surrounding context',
+          chapterTitle: 'Chapter Three',
+          slotIndex: 2,
+          containsSpoiler: true,
+          syncState: 'synced',
+        },
+      ]),
+      'readerBookmarks:srv_active:1:10': JSON.stringify([
+        {
+          id: 'bm-1',
+          cfi: 'epubcfi(/6/4!/4/2)',
+          href: 'Text/ch2.xhtml',
+          percentage: 0.25,
+          label: 'Same Label',
+          savedAt: '2026-01-02T10:00:00.000Z',
+        },
+        {
+          id: 'bm-2',
+          cfi: 'epubcfi(/6/4!/4/6)',
+          href: 'Text/ch2.xhtml',
+          percentage: 0.3,
+          label: 'Same Label',
+          savedAt: '2026-01-02T11:00:00.000Z',
+        },
+      ]),
+      'readerHistory:srv_active:1:11:2115': JSON.stringify(
+        Array.from({ length: 14 }, (_, idx) => ({
+          id: `hist-${idx + 1}`,
+          cfi: `epubcfi(/6/2!/4/${(idx + 1) * 2})`,
+          href: 'Text/part2.xhtml',
+          percentage: (idx + 1) / 20,
+          label: `${(idx + 1) * 5}%`,
+          savedAt: `2026-01-${String(idx + 1).padStart(2, '0')}T00:00:00.000Z`,
+          extraFieldIgnoredInSqlite: 'ignored',
+        })),
+      ),
+      'readerBookmarks:srv_active:1:11:2115': '[]',
+      // Malformed active-book entries
+      'readerAnnotations:srv_active:1:12': '{malformed',
+      'readerBookmarks:srv_active:1:12': JSON.stringify([
+        {
+          id: 'valid-item',
+          cfi: 'epubcfi(/6/2!/4/2)',
+          href: 'ch1.xhtml',
+          percentage: 0.1,
+          label: 'Valid',
+          savedAt: '2026-01-05T00:00:00.000Z',
+        },
+        { id: 'invalid-item' },
+      ]),
+      'readerHistory:srv_active:1:12': '{"bad":true}',
+      'readerAnnotations:': '[]',
+      // Unmatched entries
+      'readerAnnotations:srv_active:9:999': JSON.stringify([
+        {
+          id: 'unmatched-book',
+          cfi: 'epubcfi(/6/2!/4/2)',
+          excerpt: 'Unmatched',
+          note: 'Preserved',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ]),
+      'readerBookmarks:srv_other:1:10': JSON.stringify([
+        {
+          id: 'other-server-bm',
+          cfi: 'epubcfi(/6/2!/4/2)',
+          href: 'ch1.xhtml',
+          percentage: 0.2,
+          label: 'Other Server',
+          savedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ]),
+    };
+
+    const readNativeSnapshot = (targetDb: DatabaseSync, bookIds: readonly string[]) => ({
+      annotationsByBook: Object.fromEntries(
+        bookIds.map((bookId) => [
+          bookId,
+          (
+            targetDb
+              .prepare(
+                "SELECT * FROM annotations WHERE book_id=? AND sync_state!='pending_delete' ORDER BY created_at ASC, id ASC",
+              )
+              .all(bookId) as Array<Record<string, unknown>>
+          ).map((row) => toStoredAnnotation(mapAnnotationRow(row))),
+        ]),
+      ),
+      bookmarksByBook: Object.fromEntries(
+        bookIds.map((bookId) => [
+          bookId,
+          (
+            targetDb
+              .prepare(
+                "SELECT * FROM bookmarks WHERE book_id=? AND sync_state!='pending_delete' ORDER BY saved_at DESC, id ASC",
+              )
+              .all(bookId) as Array<Record<string, unknown>>
+          ).map((row) => toStoredBookmark(mapBookmarkRow(row))),
+        ]),
+      ),
+      historyByBook: Object.fromEntries(
+        bookIds.map((bookId) => [
+          bookId,
+          (
+            targetDb
+              .prepare(
+                'SELECT id, cfi, href, percentage, label, saved_at FROM reading_history WHERE book_id=? ORDER BY saved_at DESC, id ASC LIMIT 15',
+              )
+              .all(bookId) as Array<Record<string, unknown>>
+          ).map((row) => ({
+            id: String(row.id),
+            cfi: String(row.cfi),
+            href: String(row.href),
+            percentage: Number(row.percentage),
+            label: String(row.label),
+            savedAt: String(row.saved_at),
+          })),
+        ]),
+      ),
+      preferences: Object.fromEntries(
+        (
+          targetDb.prepare('SELECT key, value FROM preferences ORDER BY key ASC').all() as Array<{
+            key: string;
+            value: string;
+          }>
+        ).map((row) => [row.key, row.value]),
+      ),
+    });
+
+    const readBrowserSnapshot = async (
+      bookIds: readonly string[],
+      allPreferenceKeys: readonly string[],
+    ) => {
+      const prefMap = await getPreferences(allPreferenceKeys);
+      return {
+        annotationsByBook: Object.fromEntries(
+          await Promise.all(
+            bookIds.map(async (bookId) => [bookId, await getBookAnnotations(bookId)] as const),
+          ),
+        ),
+        bookmarksByBook: Object.fromEntries(
+          await Promise.all(
+            bookIds.map(async (bookId) => [bookId, await getBookBookmarks(bookId)] as const),
+          ),
+        ),
+        historyByBook: Object.fromEntries(
+          await Promise.all(
+            bookIds.map(async (bookId) => [bookId, await getBookHistory(bookId)] as const),
+          ),
+        ),
+        preferences: Object.fromEntries(
+          [...prefMap.entries()].sort(([keyA], [keyB]) => keyA.localeCompare(keyB)),
+        ),
+      };
+    };
+
+    try {
+      const allPrefKeys = Object.keys(sharedPreferences);
+      const bookIds = activeBooks.map((book) => book.id);
+
+      // Parity A: No-active-book state on v10 -> v11 SQLite vs Browser localStorage.
+      const noActiveSqlite = createActualV10Database();
+      try {
+        noActiveSqlite
+          .prepare(
+            `INSERT INTO server_config
+              (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+              VALUES (?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            serverConfig.id,
+            serverConfig.displayName,
+            serverConfig.baseUrl,
+            serverConfig.credentialRef,
+            serverConfig.kavitaVersion,
+            serverConfig.lastConnectedAt,
+          );
+        const insPref = noActiveSqlite.prepare(
+          'INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)',
+        );
+        for (const [key, value] of Object.entries(sharedPreferences)) {
+          insPref.run(key, value, '2026-02-01T00:00:00.000Z');
+        }
+        await migrateDatabase(createMigrationAdapter(noActiveSqlite));
+
+        storage.setItem(
+          BROWSER_STORAGE_KEY,
+          JSON.stringify({
+            serverConfig,
+            books: [],
+            readingState: {},
+            syncQueue: {},
+            preferences: sharedPreferences,
+          }),
+        );
+        const browserNoActive = await readBrowserSnapshot(bookIds, allPrefKeys);
+        const nativeNoActive = readNativeSnapshot(noActiveSqlite, bookIds);
+        expect(browserNoActive).toEqual(nativeNoActive);
+      } finally {
+        noActiveSqlite.close();
+      }
+
+      // Parity B: Populated v10 -> v11 SQLite vs Browser localStorage across rollback and retry.
+      db = createActualV10Database();
+      db.prepare(
+        `INSERT INTO server_config
+          (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+          VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(
+        serverConfig.id,
+        serverConfig.displayName,
+        serverConfig.baseUrl,
+        serverConfig.credentialRef,
+        serverConfig.kavitaVersion,
+        serverConfig.lastConnectedAt,
+      );
+      const insBook = db.prepare(
+        `INSERT INTO books
+          (id, server_id, library_id, series_id, volume_id, chapter_id, title, format, metadata_refreshed_at, download_status, pages, pages_read, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 'epub', '2026-02-01T00:00:00.000Z', 'none', 100, 0, '2026-02-01T00:00:00.000Z')`,
+      );
+      for (const book of activeBooks) {
+        insBook.run(
+          book.id,
+          book.serverId,
+          book.libraryId,
+          book.seriesId,
+          book.volumeId,
+          book.chapterId,
+          book.title,
+        );
+      }
+      const insPref = db.prepare(
+        'INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)',
+      );
+      for (const [key, value] of Object.entries(sharedPreferences)) {
+        insPref.run(key, value, '2026-02-01T00:00:00.000Z');
+      }
+
+      storage.setItem(
+        BROWSER_STORAGE_KEY,
+        JSON.stringify({
+          serverConfig,
+          books: activeBooks,
+          readingState: {},
+          syncQueue: {},
+          preferences: sharedPreferences,
+        }),
+      );
+
+      // Inject rollback on both Native v10 -> v11 and Browser write, and prove parity of rolled-back state.
+      const baseAdapter = createMigrationAdapter(db);
+      await expect(
+        migrateDatabase({
+          ...baseAdapter,
+          executeSet(tasks, transaction) {
+            const broken = tasks.map((task) =>
+              task.statement?.includes('INSERT INTO bookmarks')
+                ? {
+                    statement: task.statement,
+                    values: (task.values ?? []).map((val, i) => (i === 12 ? null : val)),
+                  }
+                : task,
+            );
+            return baseAdapter.executeSet(broken, transaction);
+          },
+        }),
+      ).rejects.toThrow(/NOT NULL/i);
+
+      storage.failWrites = true;
+      const browserRolledBack = await readBrowserSnapshot(bookIds, allPrefKeys);
+      const nativeRolledBackPrefs = Object.fromEntries(
+        (
+          db.prepare('SELECT key, value FROM preferences ORDER BY key ASC').all() as Array<{
+            key: string;
+            value: string;
+          }>
+        ).map((row) => [row.key, row.value]),
+      );
+      expect(browserRolledBack.preferences).toEqual(nativeRolledBackPrefs);
+      expect(await baseAdapter.getVersion()).toEqual({ version: 10 });
+
+      // Clear faults and retry both Native v10 -> v11 and Browser migration, proving exact parity.
+      storage.failWrites = false;
+      await migrateDatabase(baseAdapter);
+      expect(await baseAdapter.getVersion()).toEqual({ version: STUDY_STORAGE_MIGRATION_VERSION });
+
+      const nativeMigrated = readNativeSnapshot(db, bookIds);
+      const browserMigrated = await readBrowserSnapshot(bookIds, allPrefKeys);
+      expect(browserMigrated).toEqual(nativeMigrated);
+      await expect(getServerAnnotations(serverConfig.id)).resolves.toHaveLength(1);
+    } finally {
+      if (previousWindow === undefined) {
+        Reflect.deleteProperty(globalThis, 'window');
+      } else {
+        Object.defineProperty(globalThis, 'window', {
+          configurable: true,
+          value: previousWindow,
+        });
+      }
+    }
   });
 });
 

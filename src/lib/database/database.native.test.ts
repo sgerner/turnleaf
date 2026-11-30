@@ -495,7 +495,7 @@ it('records each migration and its user version in one transactional execute cal
   ]);
 });
 
-it('migrates active-server legacy study preferences during v11 upgrade before deleting legacy keys and skips already-existing columns idempotently', async () => {
+it('migrates active-server legacy study preferences during v7->v11 and v10->v11 upgrades while preserving malformed, unmatched, and no-active-book entries', async () => {
   const { openDatabase, resetLocalDatabase } = await import('./database');
   await resetLocalDatabase();
   mocks.setDatabaseVersion(7);
@@ -529,13 +529,21 @@ it('migrates active-server legacy study preferences during v11 upgrade before de
             key: 'readerAnnotations:deleted:1:10',
             value: JSON.stringify([
               {
-                id: 'orphan',
+                id: 'unmatched',
                 cfi: 'epubcfi(/6/2!/4/2)',
-                excerpt: 'Orphaned highlight',
-                note: 'Should be dropped',
+                excerpt: 'Unmatched highlight',
+                note: 'Must be preserved',
                 createdAt: '2026-01-01T00:00:00.000Z',
               },
             ]),
+          },
+          {
+            key: 'readerAnnotations:active:1:11',
+            value: '{malformed-json',
+          },
+          {
+            key: 'readerBookmarks:active:1:11',
+            value: JSON.stringify([{ id: 'missing-fields' }]),
           },
           {
             key: 'readerBookmarks:active:1:10',
@@ -567,7 +575,7 @@ it('migrates active-server legacy study preferences during v11 upgrade before de
       };
     }
     if (statement.includes('FROM books')) {
-      return { values: [{ id: 'active:1:10' }] };
+      return { values: [{ id: 'active:1:10' }, { id: 'active:1:11' }] };
     }
     return { values: [] };
   });
@@ -612,10 +620,64 @@ it('migrates active-server legacy study preferences during v11 upgrade before de
   expect(statements.at(-1)).toBe('PRAGMA user_version = 11;');
   const annotationInsert = tasks?.find((task) => task.statement?.includes('INTO annotations'));
   expect(annotationInsert?.values).toContain('active:1:10:a1');
+  const deletePrefsTask = tasks?.[deletePrefsIdx];
+  expect(deletePrefsTask?.values).toEqual([
+    'readerAnnotations:active:1:10',
+    'readerBookmarks:active:1:10',
+    'readerHistory:active:1:10',
+  ]);
   expect(JSON.stringify(tasks)).not.toContain('deleted:1:10');
+  expect(JSON.stringify(tasks)).not.toContain('active:1:11');
+
+  // Direct v10 -> v11 with no active books emits zero DELETE FROM preferences tasks.
+  await resetLocalDatabase();
+  mocks.setDatabaseVersion(10);
+  mocks.db.execute.mockClear();
+  mocks.executeSet.mockClear();
+  mocks.db.query.mockImplementation(async (statement: string) => {
+    if (statement === "PRAGMA table_info('books')") {
+      return {
+        values: [
+          { name: 'id' },
+          { name: 'remote_file_size' },
+          { name: 'downloaded_bytes' },
+          { name: 'downloaded_pages' },
+          { name: 'chapter_key' },
+          { name: 'file_id' },
+          { name: 'file_name' },
+          { name: 'chapter_epub_index' },
+          { name: 'multi_file_chapter' },
+          { name: 'sync_progress' },
+          { name: 'sort_order' },
+          { name: 'min_number' },
+          { name: 'volume_number' },
+        ],
+      };
+    }
+    if (statement === "PRAGMA index_list('books')") {
+      return { values: [{ name: 'books_server_file_idx' }] };
+    }
+    if (statement.includes('FROM preferences')) {
+      return {
+        values: [{ key: 'readerAnnotations:active:1:10', value: '[]' }],
+      };
+    }
+    if (statement.includes('FROM books')) {
+      return { values: [] };
+    }
+    return { values: [] };
+  });
+
+  await openDatabase();
+  expect(mocks.executeSet).toHaveBeenCalledOnce();
+  const [noActiveTasks] = mocks.executeSet.mock.calls[0] ?? [];
+  expect(
+    noActiveTasks?.some((task) => (task.statement ?? '').includes('DELETE FROM preferences')),
+  ).toBe(false);
+  expect(noActiveTasks?.at(-1)?.statement).toBe('PRAGMA user_version = 11;');
 });
 
-it('removes books, server config, and any legacy study preferences atomically on native removeServer', async () => {
+it('removes books, server config, and server-scoped legacy study preferences atomically on native removeServer', async () => {
   const { openDatabase, removeServer, resetLocalDatabase } = await import('./database');
   await resetLocalDatabase();
   mocks.setDatabaseVersion(11);
@@ -627,10 +689,12 @@ it('removes books, server config, and any legacy study preferences atomically on
   expect(mocks.executeSet).toHaveBeenCalledOnce();
   const [tasks] = mocks.executeSet.mock.calls[0] ?? [];
   expect(tasks?.map((task) => task.statement)).toEqual([
+    expect.stringContaining('DELETE FROM preferences'),
     'DELETE FROM books WHERE server_id=?',
     'DELETE FROM server_config WHERE id=?',
-    expect.stringContaining('DELETE FROM preferences'),
   ]);
+  expect(tasks?.[0]?.values).toContain('srv_123');
+  expect(tasks?.[0]?.values).toContain('readerAnnotations:srv_123:');
 });
 
 it('serializes public native study reads and enforces note preservation and caps without deadlocking writes', async () => {

@@ -30,13 +30,6 @@ export const V10_BOOK_COLUMNS = [
 
 export const STUDY_STORAGE_MIGRATION_VERSION = 11;
 
-export const DELETE_LEGACY_STUDY_PREFERENCES_SQL = `
-  DELETE FROM preferences
-    WHERE key LIKE 'readerAnnotations:%'
-       OR key LIKE 'readerBookmarks:%'
-       OR key LIKE 'readerHistory:%';
-`;
-
 export const migrations = [
   {
     version: 1,

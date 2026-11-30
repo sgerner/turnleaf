@@ -22,7 +22,7 @@ export interface StoredAnnotation {
 
 export const MAX_ANNOTATIONS = 200;
 
-function isAnnotation(value: unknown): value is StoredAnnotation {
+export function isStoredAnnotation(value: unknown): value is StoredAnnotation {
   if (!value || typeof value !== 'object') return false;
   const annotation = value as Partial<StoredAnnotation>;
   return (
@@ -39,7 +39,7 @@ export function serializeAnnotations(annotations: readonly StoredAnnotation[]): 
 }
 
 export function parseAnnotations(raw: string | null): StoredAnnotation[] {
-  return parseStoredArray(raw, isAnnotation);
+  return parseStoredArray(raw, isStoredAnnotation);
 }
 
 export function addAnnotation(

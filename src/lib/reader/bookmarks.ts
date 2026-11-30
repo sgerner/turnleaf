@@ -18,7 +18,7 @@ export interface StoredReaderLocation {
 }
 
 export const MAX_BOOKMARKS = 100;
-const MAX_HISTORY = 12;
+export const MAX_HISTORY = 12;
 
 export const READER_PREFERENCE_PREFIXES = [
   'readerBookmarks:',
@@ -122,7 +122,7 @@ export function mergeReaderPreferenceValue(
   return JSON.stringify(values);
 }
 
-function validLocation(value: unknown): value is StoredReaderLocation {
+export function isStoredReaderLocation(value: unknown): value is StoredReaderLocation {
   if (!value || typeof value !== 'object') return false;
   const location = value as Partial<StoredReaderLocation>;
   return (
@@ -141,11 +141,11 @@ export function serializeLocations(locations: readonly StoredReaderLocation[]): 
 }
 
 export function parseBookmarks(value: string | null): StoredReaderLocation[] {
-  return parseStoredArray(value, validLocation);
+  return parseStoredArray(value, isStoredReaderLocation);
 }
 
 export function parseLocationHistory(value: string | null): StoredReaderLocation[] {
-  return parseStoredArray(value, validLocation, MAX_HISTORY);
+  return parseStoredArray(value, isStoredReaderLocation, MAX_HISTORY);
 }
 
 function locationId(location: Pick<StoredReaderLocation, 'cfi' | 'href'>): string {

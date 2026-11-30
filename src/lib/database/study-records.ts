@@ -1,12 +1,12 @@
 import type { KavitaAnnotation, KavitaPersonalTocItem } from '../kavita/types';
 import {
-  parseAnnotations,
+  isStoredAnnotation,
   type StoredAnnotation,
   type StudySyncState,
 } from '../reader/annotations';
 import {
-  parseBookmarks,
-  parseLocationHistory,
+  isStoredReaderLocation,
+  MAX_HISTORY,
   type StoredReaderLocation,
 } from '../reader/bookmarks';
 
@@ -75,8 +75,22 @@ export function isLegacyStudyPreferenceKey(key: string): boolean {
   );
 }
 
+function parseStrictLegacyArray<T>(
+  raw: unknown,
+  isItem: (value: unknown) => value is T,
+): T[] | null {
+  if (typeof raw !== 'string') return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed) || !parsed.every(isItem)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 export function migrateLegacyPreferenceEntries(
-  entries: Iterable<[string, string]>,
+  entries: Iterable<[string, unknown]>,
   activeBookIds: ReadonlySet<string>,
 ): {
   annotations: StoredAnnotationRecord[];
@@ -88,6 +102,9 @@ export function migrateLegacyPreferenceEntries(
   const bookmarks: StoredBookmarkRecord[] = [];
   const history: Array<{ bookId: string; entry: StoredReaderLocation }> = [];
   const keysToRemove: string[] = [];
+  if (activeBookIds.size === 0) {
+    return { annotations, bookmarks, history, keysToRemove };
+  }
   const seenAnnotationIds = new Set<string>();
   const seenBookmarkIds = new Set<string>();
   const seenHistoryKeys = new Set<string>();
@@ -102,15 +119,16 @@ export function migrateLegacyPreferenceEntries(
 
   for (const [key, raw] of entries) {
     if (!isLegacyStudyPreferenceKey(key)) continue;
-    keysToRemove.push(key);
     const separator = key.indexOf(':');
     if (separator < 0) continue;
     const prefix = key.slice(0, separator);
     const bookId = key.slice(separator + 1);
-    if (!activeBookIds.has(bookId)) continue;
+    if (!bookId || !activeBookIds.has(bookId)) continue;
 
     if (prefix === 'readerAnnotations') {
-      for (const item of parseAnnotations(raw)) {
+      const items = parseStrictLegacyArray(raw, isStoredAnnotation);
+      if (items === null) continue;
+      for (const item of items) {
         const id = `${bookId}:${item.id}`;
         if (seenAnnotationIds.has(id)) continue;
         seenAnnotationIds.add(id);
@@ -159,9 +177,12 @@ export function migrateLegacyPreferenceEntries(
           lastError: null,
         });
       }
+      keysToRemove.push(key);
     } else if (prefix === 'readerBookmarks') {
+      const items = parseStrictLegacyArray(raw, isStoredReaderLocation);
+      if (items === null) continue;
       const bookBookmarks: StoredBookmarkRecord[] = [];
-      for (const item of parseBookmarks(raw)) {
+      for (const item of items) {
         const id = `${bookId}:${item.id}`;
         if (seenBookmarkIds.has(id)) continue;
         seenBookmarkIds.add(id);
@@ -207,13 +228,27 @@ export function migrateLegacyPreferenceEntries(
         bookBookmarks.push(record);
         bookmarks.push(record);
       }
+      keysToRemove.push(key);
     } else if (prefix === 'readerHistory') {
-      for (const entry of parseLocationHistory(raw)) {
+      const items = parseStrictLegacyArray(raw, isStoredReaderLocation);
+      if (items === null) continue;
+      for (const entry of items.slice(0, MAX_HISTORY)) {
         const historyKey = `${bookId}\0${entry.id}`;
         if (seenHistoryKeys.has(historyKey)) continue;
         seenHistoryKeys.add(historyKey);
-        history.push({ bookId, entry });
+        history.push({
+          bookId,
+          entry: {
+            id: entry.id,
+            cfi: entry.cfi,
+            href: entry.href,
+            percentage: entry.percentage,
+            label: entry.label,
+            savedAt: entry.savedAt,
+          },
+        });
       }
+      keysToRemove.push(key);
     }
   }
 
@@ -243,6 +278,68 @@ export function disambiguateBookmarkLabel(
     suffix += 1;
   }
   return `${base} (${suffix})`;
+}
+
+export function mapAnnotationRow(row: Record<string, unknown>): StoredAnnotationRecord {
+  const syncState = String(row.sync_state ?? 'synced');
+  return {
+    id: String(row.id),
+    bookId: String(row.book_id),
+    remoteId: row.remote_id == null ? null : Number(row.remote_id),
+    cfi: String(row.cfi ?? ''),
+    xpath: String(row.xpath ?? ''),
+    endingXPath: row.ending_xpath == null ? null : String(row.ending_xpath),
+    pageNumber: Number(row.page_number ?? 0),
+    slotIndex: Number(row.slot_index ?? 0),
+    containsSpoiler: Number(row.contains_spoiler ?? 0) !== 0,
+    context: row.context == null ? null : String(row.context),
+    chapterTitle: row.chapter_title == null ? null : String(row.chapter_title),
+    excerpt: String(row.excerpt ?? ''),
+    note: String(row.note ?? ''),
+    createdAt: String(row.created_at ?? ''),
+    updatedAt: String(row.updated_at ?? ''),
+    remoteUpdatedAt: row.remote_updated_at == null ? null : String(row.remote_updated_at),
+    syncState:
+      syncState === 'pending_create' ||
+      syncState === 'pending_update' ||
+      syncState === 'pending_delete'
+        ? syncState
+        : 'synced',
+    syncRevision: Number(row.sync_revision ?? 0),
+    attemptCount: Number(row.attempt_count ?? 0),
+    lastAttemptAt: row.last_attempt_at == null ? null : String(row.last_attempt_at),
+    lastError: row.last_error == null ? null : String(row.last_error),
+  };
+}
+
+export function mapBookmarkRow(row: Record<string, unknown>): StoredBookmarkRecord {
+  const syncState = String(row.sync_state ?? 'synced');
+  return {
+    id: String(row.id),
+    bookId: String(row.book_id),
+    remoteId: row.remote_id == null ? null : Number(row.remote_id),
+    cfi: String(row.cfi ?? ''),
+    xpath: row.xpath == null ? null : String(row.xpath),
+    href: String(row.href ?? ''),
+    percentage: Number(row.percentage ?? 0),
+    pageNumber: Number(row.page_number ?? 0),
+    label: String(row.label ?? 'Bookmark'),
+    excerpt: String(row.excerpt ?? ''),
+    remoteTitle: row.remote_title == null ? null : String(row.remote_title),
+    remotePageNumber: row.remote_page_number == null ? null : Number(row.remote_page_number),
+    savedAt: String(row.saved_at ?? ''),
+    updatedAt: String(row.updated_at ?? ''),
+    syncState:
+      syncState === 'pending_create' ||
+      syncState === 'pending_update' ||
+      syncState === 'pending_delete'
+        ? syncState
+        : 'synced',
+    syncRevision: Number(row.sync_revision ?? 0),
+    attemptCount: Number(row.attempt_count ?? 0),
+    lastAttemptAt: row.last_attempt_at == null ? null : String(row.last_attempt_at),
+    lastError: row.last_error == null ? null : String(row.last_error),
+  };
 }
 
 export function toStoredAnnotation(record: StoredAnnotationRecord): StoredAnnotation {

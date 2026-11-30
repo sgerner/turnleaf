@@ -1112,7 +1112,7 @@ it('isolates study data per server and purges all annotations, bookmarks, histor
   await expect(getPendingBookmarkSync('srv_two')).resolves.toEqual([]);
 });
 
-it('migrates legacy reader preference rows for the active server and purges orphaned deleted-server entries', async () => {
+it('migrates valid active-book legacy preferences while preserving malformed, unmatched, and no-active-book entries across rollback and retry', async () => {
   const storage = new MemoryStorage();
   Object.defineProperty(window, 'localStorage', {
     configurable: true,
@@ -1123,6 +1123,64 @@ it('migrates legacy reader preference rows for the active server and purges orph
     id: 'active:1:10',
     serverId: 'active',
   };
+  const secondActiveBook: BookRecord = {
+    ...existingBook,
+    id: 'active:1:11',
+    serverId: 'active',
+    chapterId: 11,
+  };
+  const unmatchedAnnotationRaw = JSON.stringify([
+    {
+      id: 'unmatched-a1',
+      cfi: 'epubcfi(/6/2!/4/2/1:0)',
+      excerpt: 'Unmatched book highlight',
+      note: 'Must be preserved',
+      createdAt: '2026-08-01T00:00:00.000Z',
+    },
+  ]);
+  const mixedMalformedBookmarkRaw = JSON.stringify([
+    {
+      id: 'valid-half',
+      cfi: 'epubcfi(/6/4!/4/2)',
+      href: 'ch2.xhtml',
+      percentage: 0.4,
+      label: 'Valid Half',
+      savedAt: '2026-08-01T00:00:00.000Z',
+    },
+    {
+      id: 'invalid-half',
+    },
+  ]);
+
+  // 1. No-active-book case (empty books list): preserves 100% of legacy preference entries.
+  const noActiveBookPayload = JSON.stringify({
+    serverConfig: {
+      id: 'active',
+      displayName: 'Active',
+      baseUrl: 'https://active.example',
+      credentialRef: 'active_key',
+      kavitaVersion: '0.8.8',
+      lastConnectedAt: '2026-09-01T00:00:00.000Z',
+    },
+    books: [],
+    readingState: {},
+    syncQueue: {},
+    preferences: {
+      uiTheme: 'vintage',
+      'readerAnnotations:active:1:10': unmatchedAnnotationRaw,
+    },
+  });
+  storage.setItem(BROWSER_STORAGE_KEY, noActiveBookPayload);
+  await expect(getBookAnnotations(activeBook.id)).resolves.toEqual([]);
+  expect(storage.getItem(BROWSER_STORAGE_KEY)).toBe(noActiveBookPayload);
+  await expect(getPreferences(['uiTheme', 'readerAnnotations:active:1:10'])).resolves.toEqual(
+    new Map([
+      ['uiTheme', 'vintage'],
+      ['readerAnnotations:active:1:10', unmatchedAnnotationRaw],
+    ]),
+  );
+
+  // 2. Populated active books alongside malformed and unmatched preference entries.
   storage.setItem(
     BROWSER_STORAGE_KEY,
     JSON.stringify({
@@ -1134,7 +1192,7 @@ it('migrates legacy reader preference rows for the active server and purges orph
         kavitaVersion: '0.8.8',
         lastConnectedAt: '2026-09-01T00:00:00.000Z',
       },
-      books: [activeBook],
+      books: [activeBook, secondActiveBook],
       readingState: {},
       syncQueue: {},
       preferences: {
@@ -1148,15 +1206,12 @@ it('migrates legacy reader preference rows for the active server and purges orph
             createdAt: '2026-08-01T00:00:00.000Z',
           },
         ]),
-        'readerAnnotations:primary:1:10': JSON.stringify([
-          {
-            id: 'orphan-a1',
-            cfi: 'epubcfi(/6/2!/4/2/1:0)',
-            excerpt: 'Deleted server highlight',
-            note: 'Must be purged',
-            createdAt: '2026-08-01T00:00:00.000Z',
-          },
-        ]),
+        'readerAnnotations:primary:1:10': unmatchedAnnotationRaw,
+        'readerAnnotations:active:9:999': unmatchedAnnotationRaw,
+        'readerAnnotations:active:1:11': '{broken-json',
+        'readerBookmarks:active:1:11': mixedMalformedBookmarkRaw,
+        'readerHistory:active:1:11': '{"not":"an-array"}',
+        'readerAnnotations:': '[]',
         'readerBookmarks:active:1:10': JSON.stringify([
           {
             id: 'leg-b1',
@@ -1192,9 +1247,25 @@ it('migrates legacy reader preference rows for the active server and purges orph
   const rawBefore = storage.getItem(BROWSER_STORAGE_KEY);
   expect(rawBefore).not.toBeNull();
 
-  // If browser storage fails while persisting migrated study records, source preferences stay intact.
+  // If browser storage fails while persisting migrated study records, both localStorage and read state roll back.
   storage.failWrites = true;
-  await getBookAnnotations(activeBook.id);
+  await expect(getBookAnnotations(activeBook.id)).resolves.toEqual([]);
+  await expect(getPreferences(['readerAnnotations:active:1:10'])).resolves.toEqual(
+    new Map([
+      [
+        'readerAnnotations:active:1:10',
+        JSON.stringify([
+          {
+            id: 'leg-a1',
+            cfi: 'epubcfi(/6/4!/4/2/1:0)',
+            excerpt: 'Migrated highlight',
+            note: 'Migrated note',
+            createdAt: '2026-08-01T00:00:00.000Z',
+          },
+        ]),
+      ],
+    ]),
+  );
   expect(storage.getItem(BROWSER_STORAGE_KEY)).toBe(rawBefore);
   storage.failWrites = false;
 
@@ -1216,12 +1287,23 @@ it('migrates legacy reader preference rows for the active server and purges orph
     'Duplicate Name (2)',
   ]);
   expect(history).toHaveLength(1);
+  await expect(getBookAnnotations(secondActiveBook.id)).resolves.toEqual([]);
+  await expect(getBookBookmarks(secondActiveBook.id)).resolves.toEqual([]);
+  await expect(getBookHistory(secondActiveBook.id)).resolves.toEqual([]);
 
   const raw = JSON.parse(storage.getItem(BROWSER_STORAGE_KEY) ?? '{}') as {
     preferences: Record<string, string>;
     annotations: Record<string, unknown>;
   };
-  expect(raw.preferences).toEqual({ uiTheme: 'vintage' });
+  expect(raw.preferences).toEqual({
+    uiTheme: 'vintage',
+    'readerAnnotations:primary:1:10': unmatchedAnnotationRaw,
+    'readerAnnotations:active:9:999': unmatchedAnnotationRaw,
+    'readerAnnotations:active:1:11': '{broken-json',
+    'readerBookmarks:active:1:11': mixedMalformedBookmarkRaw,
+    'readerHistory:active:1:11': '{"not":"an-array"}',
+    'readerAnnotations:': '[]',
+  });
   expect(raw.annotations['primary:1:10']).toBeUndefined();
 });
 

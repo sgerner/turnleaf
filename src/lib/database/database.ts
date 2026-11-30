@@ -22,7 +22,6 @@ import { MAX_ANNOTATIONS, type StoredAnnotation, type StudySyncState } from '../
 import { clearBootThemeCache, mirrorBootThemePreferences } from '../themes/themes';
 import {
   BOOKS_SERVER_FILE_INDEX_SQL,
-  DELETE_LEGACY_STUDY_PREFERENCES_SQL,
   migrations,
   STUDY_STORAGE_MIGRATION_VERSION,
   V8_BOOK_COLUMNS,
@@ -33,6 +32,8 @@ import {
   cfiFallbackLocator,
   disambiguateBookmarkLabel,
   isLegacyStudyPreferenceKey,
+  mapAnnotationRow,
+  mapBookmarkRow,
   migrateLegacyPreferenceEntries,
   reconcileAnnotationRecords,
   reconcileBookmarkRecords,
@@ -633,35 +634,66 @@ function readBrowserState(): BrowserDatabaseState {
           : [],
       );
       const migrated = migrateLegacyPreferenceEntries(Object.entries(preferences), activeBookIds);
-      for (const record of migrated.annotations) {
-        const list = state.annotations[record.bookId] ?? [];
-        if (!list.some((existing) => existing.id === record.id)) {
-          list.push(record);
-          state.annotations[record.bookId] = list;
+      if (migrated.keysToRemove.length > 0) {
+        const nextAnnotations: Record<string, StoredAnnotationRecord[]> = Object.fromEntries(
+          Object.entries(state.annotations).map(([bookId, list]) => [
+            bookId,
+            list.map((item) => ({ ...item })),
+          ]),
+        );
+        const nextBookmarks: Record<string, StoredBookmarkRecord[]> = Object.fromEntries(
+          Object.entries(state.bookmarks).map(([bookId, list]) => [
+            bookId,
+            list.map((item) => ({ ...item })),
+          ]),
+        );
+        const nextHistory: Record<string, StoredReaderLocation[]> = Object.fromEntries(
+          Object.entries(state.readingHistory).map(([bookId, list]) => [
+            bookId,
+            list.map((item) => ({ ...item })),
+          ]),
+        );
+        const nextPreferences: Record<string, string> = { ...state.preferences };
+
+        for (const record of migrated.annotations) {
+          const list = nextAnnotations[record.bookId] ?? [];
+          if (!list.some((existing) => existing.id === record.id)) {
+            list.push(record);
+            nextAnnotations[record.bookId] = list;
+          }
         }
-      }
-      for (const record of migrated.bookmarks) {
-        const list = state.bookmarks[record.bookId] ?? [];
-        if (!list.some((existing) => existing.id === record.id)) {
-          list.push(record);
-          state.bookmarks[record.bookId] = list;
+        for (const record of migrated.bookmarks) {
+          const list = nextBookmarks[record.bookId] ?? [];
+          if (!list.some((existing) => existing.id === record.id)) {
+            list.push(record);
+            nextBookmarks[record.bookId] = list;
+          }
         }
-      }
-      for (const { bookId, entry } of migrated.history) {
-        const list = state.readingHistory[bookId] ?? [];
-        if (!list.some((existing) => existing.id === entry.id)) {
-          list.push(entry);
-          list.sort((a, b) => b.savedAt.localeCompare(a.savedAt));
-          state.readingHistory[bookId] = list.slice(0, 15);
+        for (const { bookId, entry } of migrated.history) {
+          const list = nextHistory[bookId] ?? [];
+          if (!list.some((existing) => existing.id === entry.id)) {
+            list.push(entry);
+            list.sort((a, b) => b.savedAt.localeCompare(a.savedAt) || a.id.localeCompare(b.id));
+            nextHistory[bookId] = list.slice(0, 15);
+          }
         }
-      }
-      for (const key of migrated.keysToRemove) {
-        delete state.preferences[key];
-      }
-      try {
-        writeBrowserState(state);
-      } catch {
-        // Best-effort persistence on read; callers writing state will retry.
+        for (const key of migrated.keysToRemove) {
+          delete nextPreferences[key];
+        }
+        const migratedState: BrowserDatabaseState = {
+          ...state,
+          annotations: nextAnnotations,
+          bookmarks: nextBookmarks,
+          readingHistory: nextHistory,
+          preferences: nextPreferences,
+        };
+        try {
+          writeBrowserState(migratedState);
+          return migratedState;
+        } catch {
+          // Leave both persisted and returned state unmigrated so retries start from intact preferences.
+          return state;
+        }
       }
     }
 
@@ -829,9 +861,21 @@ function isMissingTableError(error: unknown, tableName: string): boolean {
   return String(error).toLowerCase().includes(`no such table: ${tableName.toLowerCase()}`);
 }
 
+function buildDeleteLegacyPreferencesTasks(keysToRemove: readonly string[]): capTask[] {
+  const tasks: capTask[] = [];
+  for (let offset = 0; offset < keysToRemove.length; offset += 450) {
+    const chunk = keysToRemove.slice(offset, offset + 450);
+    tasks.push({
+      statement: `DELETE FROM preferences WHERE key IN (${chunk.map(() => '?').join(', ')});`,
+      values: [...chunk],
+    });
+  }
+  return tasks;
+}
+
 async function buildLegacyStudyMigrationTasks(
   db: Pick<SQLiteDBConnection, 'query'>,
-): Promise<capTask[]> {
+): Promise<{ insertTasks: capTask[]; deleteTasks: capTask[] }> {
   let preferencesRows: Record<string, unknown>[];
   try {
     preferencesRows =
@@ -845,10 +889,10 @@ async function buildLegacyStudyMigrationTasks(
         )
       ).values ?? [];
   } catch (error) {
-    if (isMissingTableError(error, 'preferences')) return [];
+    if (isMissingTableError(error, 'preferences')) return { insertTasks: [], deleteTasks: [] };
     throw error;
   }
-  if (preferencesRows.length === 0) return [];
+  if (preferencesRows.length === 0) return { insertTasks: [], deleteTasks: [] };
 
   let bookRows: Record<string, unknown>[];
   try {
@@ -857,29 +901,33 @@ async function buildLegacyStudyMigrationTasks(
         await executeNativeQuery(
           db,
           `SELECT books.id FROM books
-           WHERE EXISTS (SELECT 1 FROM server_config WHERE server_config.id = books.server_id)`,
+           WHERE books.server_id = (
+             SELECT id FROM server_config ORDER BY last_connected_at DESC LIMIT 1
+           )`,
         )
       ).values ?? [];
   } catch (error) {
-    if (!isMissingTableError(error, 'server_config')) throw error;
-    bookRows = (await executeNativeQuery(db, 'SELECT id FROM books')).values ?? [];
+    if (isMissingTableError(error, 'server_config') || isMissingTableError(error, 'books')) {
+      return { insertTasks: [], deleteTasks: [] };
+    }
+    throw error;
   }
   const activeBookIds = new Set(bookRows.map((row) => String(row.id)));
-  if (activeBookIds.size === 0) return [];
+  if (activeBookIds.size === 0) return { insertTasks: [], deleteTasks: [] };
 
-  const entries = preferencesRows.map(
-    (row) => [String(row.key), String(row.value)] as [string, string],
-  );
+  const entries = preferencesRows.map((row) => [String(row.key), row.value] as [string, unknown]);
   const migrated = migrateLegacyPreferenceEntries(entries, activeBookIds);
-  const tasks: capTask[] = [];
+  if (migrated.keysToRemove.length === 0) return { insertTasks: [], deleteTasks: [] };
+
+  const insertTasks: capTask[] = [];
   for (const record of migrated.annotations) {
-    tasks.push(insertAnnotationRecordTask(record, 'abort'));
+    insertTasks.push(insertAnnotationRecordTask(record, 'abort'));
   }
   for (const record of migrated.bookmarks) {
-    tasks.push(insertBookmarkRecordTask(record, 'abort'));
+    insertTasks.push(insertBookmarkRecordTask(record, 'abort'));
   }
   for (const { bookId, entry } of migrated.history) {
-    tasks.push({
+    insertTasks.push({
       statement: `INSERT INTO reading_history
         (book_id, id, cfi, href, percentage, label, saved_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -894,7 +942,10 @@ async function buildLegacyStudyMigrationTasks(
       ],
     });
   }
-  return tasks;
+  return {
+    insertTasks,
+    deleteTasks: buildDeleteLegacyPreferencesTasks(migrated.keysToRemove),
+  };
 }
 
 export async function migrateDatabase(
@@ -933,7 +984,10 @@ export async function migrateDatabase(
         const existingBookIndexes = new Set(bookIndexRows.map((row) => String(row.name)));
         missingBooksServerFileIndex = !existingBookIndexes.has('books_server_file_idx');
       }
-      const legacyTasks = currentVersion >= 3 ? await buildLegacyStudyMigrationTasks(queryDb) : [];
+      const legacyMigration =
+        currentVersion >= 3
+          ? await buildLegacyStudyMigrationTasks(queryDb)
+          : { insertTasks: [], deleteTasks: [] };
       await executeNativeTransaction({ executeSet: db.executeSet.bind(db) }, [
         ...missingBookColumns.map((column) => ({
           statement: `ALTER TABLE books ADD COLUMN ${column.name} ${column.definition};`,
@@ -942,12 +996,8 @@ export async function migrateDatabase(
           ? splitSqlStatements(BOOKS_SERVER_FILE_INDEX_SQL).map((statement) => ({ statement }))
           : []),
         ...splitSqlStatements(migration.statements).map((statement) => ({ statement })),
-        ...legacyTasks,
-        ...(currentVersion >= 3
-          ? splitSqlStatements(DELETE_LEGACY_STUDY_PREFERENCES_SQL).map((statement) => ({
-              statement,
-            }))
-          : []),
+        ...legacyMigration.insertTasks,
+        ...legacyMigration.deleteTasks,
         { statement: `PRAGMA user_version = ${migration.version};` },
       ]);
       continue;
@@ -994,11 +1044,25 @@ export async function saveServer(config: ServerConfig): Promise<void> {
   );
 }
 
+function isServerLegacyStudyPreferenceKey(
+  key: string,
+  serverId: string,
+  removedBookIds?: ReadonlySet<string>,
+): boolean {
+  if (!isLegacyStudyPreferenceKey(key)) return false;
+  const separator = key.indexOf(':');
+  if (separator < 0) return false;
+  const bookId = key.slice(separator + 1);
+  return bookId.startsWith(`${serverId}:`) || Boolean(removedBookIds?.has(bookId));
+}
+
 export async function removeServer(serverId: string): Promise<void> {
   if (!Capacitor.isNativePlatform()) {
     updateBrowserState((state) => {
       const matchedServer = state.serverConfig?.id === serverId;
-      const hasServerBooks = state.books.some((book) => book.serverId === serverId);
+      const serverBooks = state.books.filter((book) => book.serverId === serverId);
+      const removedBookIds = new Set(serverBooks.map((book) => book.id));
+      const hasServerBooks = serverBooks.length > 0;
       const hasServerQueue = Object.values(state.syncQueue).some(
         (row) => row.serverId === serverId,
       );
@@ -1008,7 +1072,16 @@ export async function removeServer(serverId: string): Promise<void> {
         Object.keys(state.bookmarks).some((id) => id.startsWith(serverPrefix)) ||
         Object.keys(state.readingHistory).some((id) => id.startsWith(serverPrefix)) ||
         Object.keys(state.readingState).some((id) => id.startsWith(serverPrefix));
-      if (!matchedServer && !hasServerBooks && !hasServerQueue && !hasPrefixedRecords) {
+      const hasServerLegacyPrefs = Object.keys(state.preferences).some((key) =>
+        isServerLegacyStudyPreferenceKey(key, serverId, removedBookIds),
+      );
+      if (
+        !matchedServer &&
+        !hasServerBooks &&
+        !hasServerQueue &&
+        !hasPrefixedRecords &&
+        !hasServerLegacyPrefs
+      ) {
         return false;
       }
 
@@ -1047,22 +1120,45 @@ export async function removeServer(serverId: string): Promise<void> {
         }
       }
       for (const key of Object.keys(state.preferences)) {
-        if (isLegacyStudyPreferenceKey(key)) delete state.preferences[key];
+        if (isServerLegacyStudyPreferenceKey(key, serverId, removedBookIds)) {
+          delete state.preferences[key];
+        }
       }
     });
     clearServerLineageRemaps(serverId);
     return;
   }
   const db = await openDatabase();
+  const annPrefix = `readerAnnotations:${serverId}:`;
+  const bmPrefix = `readerBookmarks:${serverId}:`;
+  const histPrefix = `readerHistory:${serverId}:`;
   await executeNativeTransaction(db, [
-    { statement: 'DELETE FROM books WHERE server_id=?', values: [serverId] },
-    { statement: 'DELETE FROM server_config WHERE id=?', values: [serverId] },
     {
       statement: `DELETE FROM preferences
-        WHERE key LIKE 'readerAnnotations:%'
-           OR key LIKE 'readerBookmarks:%'
-           OR key LIKE 'readerHistory:%'`,
+        WHERE key IN (
+          SELECT 'readerAnnotations:' || id FROM books WHERE server_id=?
+          UNION ALL
+          SELECT 'readerBookmarks:' || id FROM books WHERE server_id=?
+          UNION ALL
+          SELECT 'readerHistory:' || id FROM books WHERE server_id=?
+        )
+           OR substr(key, 1, ?) = ?
+           OR substr(key, 1, ?) = ?
+           OR substr(key, 1, ?) = ?`,
+      values: [
+        serverId,
+        serverId,
+        serverId,
+        annPrefix.length,
+        annPrefix,
+        bmPrefix.length,
+        bmPrefix,
+        histPrefix.length,
+        histPrefix,
+      ],
     },
+    { statement: 'DELETE FROM books WHERE server_id=?', values: [serverId] },
+    { statement: 'DELETE FROM server_config WHERE id=?', values: [serverId] },
   ]);
   clearServerLineageRemaps(serverId);
 }
@@ -2929,68 +3025,6 @@ function createStudyId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function mapAnnotationRow(row: Record<string, unknown>): StoredAnnotationRecord {
-  const syncState = String(row.sync_state ?? 'synced');
-  return {
-    id: String(row.id),
-    bookId: String(row.book_id),
-    remoteId: row.remote_id == null ? null : Number(row.remote_id),
-    cfi: String(row.cfi ?? ''),
-    xpath: String(row.xpath ?? ''),
-    endingXPath: row.ending_xpath == null ? null : String(row.ending_xpath),
-    pageNumber: Number(row.page_number ?? 0),
-    slotIndex: Number(row.slot_index ?? 0),
-    containsSpoiler: Number(row.contains_spoiler ?? 0) !== 0,
-    context: row.context == null ? null : String(row.context),
-    chapterTitle: row.chapter_title == null ? null : String(row.chapter_title),
-    excerpt: String(row.excerpt ?? ''),
-    note: String(row.note ?? ''),
-    createdAt: String(row.created_at ?? ''),
-    updatedAt: String(row.updated_at ?? ''),
-    remoteUpdatedAt: row.remote_updated_at == null ? null : String(row.remote_updated_at),
-    syncState:
-      syncState === 'pending_create' ||
-      syncState === 'pending_update' ||
-      syncState === 'pending_delete'
-        ? syncState
-        : 'synced',
-    syncRevision: Number(row.sync_revision ?? 0),
-    attemptCount: Number(row.attempt_count ?? 0),
-    lastAttemptAt: row.last_attempt_at == null ? null : String(row.last_attempt_at),
-    lastError: row.last_error == null ? null : String(row.last_error),
-  };
-}
-
-function mapBookmarkRow(row: Record<string, unknown>): StoredBookmarkRecord {
-  const syncState = String(row.sync_state ?? 'synced');
-  return {
-    id: String(row.id),
-    bookId: String(row.book_id),
-    remoteId: row.remote_id == null ? null : Number(row.remote_id),
-    cfi: String(row.cfi ?? ''),
-    xpath: row.xpath == null ? null : String(row.xpath),
-    href: String(row.href ?? ''),
-    percentage: Number(row.percentage ?? 0),
-    pageNumber: Number(row.page_number ?? 0),
-    label: String(row.label ?? 'Bookmark'),
-    excerpt: String(row.excerpt ?? ''),
-    remoteTitle: row.remote_title == null ? null : String(row.remote_title),
-    remotePageNumber: row.remote_page_number == null ? null : Number(row.remote_page_number),
-    savedAt: String(row.saved_at ?? ''),
-    updatedAt: String(row.updated_at ?? ''),
-    syncState:
-      syncState === 'pending_create' ||
-      syncState === 'pending_update' ||
-      syncState === 'pending_delete'
-        ? syncState
-        : 'synced',
-    syncRevision: Number(row.sync_revision ?? 0),
-    attemptCount: Number(row.attempt_count ?? 0),
-    lastAttemptAt: row.last_attempt_at == null ? null : String(row.last_attempt_at),
-    lastError: row.last_error == null ? null : String(row.last_error),
-  };
-}
-
 function insertAnnotationRecordTask(
   record: StoredAnnotationRecord,
   conflictMode: 'replace' | 'abort' = 'replace',
@@ -4016,14 +4050,14 @@ export async function getBookHistory(bookId: string): Promise<StoredReaderLocati
     const state = readBrowserState();
     const targetId = resolveBrowserBookId(state, bookId);
     return [...(state.readingHistory[targetId] ?? [])]
-      .sort((a, b) => b.savedAt.localeCompare(a.savedAt))
+      .sort((a, b) => b.savedAt.localeCompare(a.savedAt) || a.id.localeCompare(b.id))
       .slice(0, 15);
   }
   const db = await openDatabase();
   return enqueueNativeWrite(async () => {
     const targetId = await resolveNativeRemappedBookId(db, bookId);
     const result = await db.query(
-      'SELECT id, cfi, href, percentage, label, saved_at FROM reading_history WHERE book_id=? ORDER BY saved_at DESC LIMIT 15',
+      'SELECT id, cfi, href, percentage, label, saved_at FROM reading_history WHERE book_id=? ORDER BY saved_at DESC, id ASC LIMIT 15',
       [targetId],
     );
     return (result.values ?? []).map((row) => ({
