@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
 import { Blob as NodeBlob } from 'node:buffer';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -1022,5 +1024,30 @@ describe('EPUB container validation', () => {
       },
     ]);
     await expectInvalid(selfRefOpf);
+  });
+
+  it('validates the bundled Kavita smoke-test EPUB fixture in a single bounded range read', async () => {
+    vi.stubGlobal('Blob', NodeBlob);
+    const fixture = new Uint8Array(
+      await readFile(resolve(process.cwd(), 'dev/kavita/data/Books/lorem-ipsum.epub')),
+    );
+
+    for (const allowContainerRecovery of [false, true]) {
+      const reads: Array<{ offset: number; length: number }> = [];
+      await expect(
+        validateEpubArchive(
+          fixture.length,
+          async (offset, length) => {
+            expect(offset).toBeGreaterThanOrEqual(0);
+            expect(length).toBeGreaterThan(0);
+            expect(offset + length).toBeLessThanOrEqual(fixture.length);
+            reads.push({ offset, length });
+            return fixture.slice(offset, offset + length);
+          },
+          allowContainerRecovery,
+        ),
+      ).resolves.toBeUndefined();
+      expect(reads).toEqual([{ offset: 0, length: fixture.length }]);
+    }
   });
 });
