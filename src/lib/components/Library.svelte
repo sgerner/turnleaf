@@ -41,7 +41,7 @@
     verifyDownloadedEpub,
     type LocalBookFile,
   } from '../downloads/native-download';
-  import { EpubValidationError } from '../downloads/epub-validation';
+  import { buildBookArchiveTarget, EpubValidationError } from '../downloads/epub-validation';
   import {
     createSharedCoverLoader,
     loadCoversWithConcurrency,
@@ -1651,11 +1651,7 @@
           if (downloadingBookId === book.id) downloadPercent = percent;
         },
         serverOrigin,
-        {
-          fileName: book.fileName,
-          expectedByteSize: book.remoteFileSize ?? book.fileSize,
-          epubIndex: book.chapterEpubIndex ?? 0,
-        },
+        buildBookArchiveTarget(book, books),
       );
       const downloadedBytes = book.remoteFileSize ?? file.transferredSize ?? file.size;
       const downloadedPages = book.pages > 0 ? book.pages : null;

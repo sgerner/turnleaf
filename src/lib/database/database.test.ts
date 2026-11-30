@@ -1224,7 +1224,7 @@ it('keeps browser downloads, reading state, and preferences with each fileId acr
     downloadStatus: 'available',
     fileSize: 1955734,
     pagesRead: 4,
-    chapterEpubIndex: 1,
+    chapterEpubIndex: 0,
     syncProgress: true,
   });
   expect(reversed2115).toMatchObject({
@@ -1233,7 +1233,7 @@ it('keeps browser downloads, reading state, and preferences with each fileId acr
     downloadStatus: 'available',
     fileSize: 2169759,
     pagesRead: 2,
-    chapterEpubIndex: 0,
+    chapterEpubIndex: 1,
     syncProgress: false,
   });
   await expect(getReadingState(reversed2114.id)).resolves.toMatchObject({

@@ -2,7 +2,11 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openBookLabel } from '../src/lib/a11y/book-labels';
-import { prepareDownloadedEpub, validateEpubArchive } from '../src/lib/downloads/epub-validation';
+import {
+  buildBookArchiveTarget,
+  prepareDownloadedEpub,
+  validateEpubArchive,
+} from '../src/lib/downloads/epub-validation';
 import { mapSeriesToBooks } from '../src/lib/kavita/mapper';
 import { normalizeSeriesDetail, normalizeSeriesPage } from '../src/lib/kavita/normalization';
 import { startFixture, turnUntilChapter } from './android-reading-journey.mjs';
@@ -64,11 +68,7 @@ describe('Android reading journey fixture', () => {
       const extracted = await prepareDownloadedEpub(
         outerArchive.length,
         async (offset, length) => outerArchive.slice(offset, offset + length),
-        {
-          fileName: book.fileName,
-          expectedByteSize: book.remoteFileSize,
-          epubIndex: book.chapterEpubIndex,
-        },
+        buildBookArchiveTarget(book, books),
       );
       expect(extracted).toBeDefined();
       expect(extracted?.length).toBe(book.fileSize);

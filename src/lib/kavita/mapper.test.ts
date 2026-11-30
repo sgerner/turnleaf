@@ -1,5 +1,12 @@
+import { readFileSync } from 'node:fs';
+import { crc32, deflateRawSync } from 'node:zlib';
 import { expect, it } from 'vitest';
 import { bookActionsLabel, distinctBookSeries, openBookLabel } from '../a11y/book-labels';
+import {
+  buildBookArchiveTarget,
+  EpubValidationError,
+  prepareDownloadedEpub,
+} from '../downloads/epub-validation';
 import { issue51VolumeDetail } from './fixtures/issue-51-volume-detail';
 import { mapSeriesToBooks } from './mapper';
 import { normalizeSeriesPage, normalizeSeriesDetail } from './normalization';
@@ -972,7 +979,7 @@ it('maps mixed EPUB-plus-PDF chapters using per-file pages and keeps sibling EPU
     pages: 15,
     pagesRead: 0,
     lastReadAt: null,
-    chapterEpubIndex: 0,
+    chapterEpubIndex: 1,
     syncProgress: false,
   });
   expect(reversedBooks[2]).toMatchObject({
@@ -982,9 +989,188 @@ it('maps mixed EPUB-plus-PDF chapters using per-file pages and keeps sibling EPU
     pages: 10,
     pagesRead: 9,
     lastReadAt: '2026-09-06T12:00:00Z',
-    chapterEpubIndex: 1,
+    chapterEpubIndex: 0,
     syncProgress: true,
   });
+});
+
+it('associates each stable fileId with its exact EPUB bytes across reversed chapter.files and ZIP entries, and rejects ambiguous metadata', async () => {
+  const baseEpub = new Uint8Array(readFileSync('dev/kavita/data/Books/lorem-ipsum.epub'));
+  const appendComment = (epub: Uint8Array, text: string): Uint8Array => {
+    const comment = new TextEncoder().encode(text);
+    const out = new Uint8Array(epub.length + comment.length);
+    out.set(epub);
+    out[epub.length - 2] = comment.length & 0xff;
+    out[epub.length - 1] = (comment.length >>> 8) & 0xff;
+    out.set(comment, epub.length);
+    return out;
+  };
+  const makeCbz = (entries: Array<{ name: string; data: Uint8Array }>): Uint8Array => {
+    const write16 = (buf: Uint8Array, pos: number, val: number) => {
+      buf[pos] = val & 0xff;
+      buf[pos + 1] = (val >>> 8) & 0xff;
+    };
+    const write32 = (buf: Uint8Array, pos: number, val: number) => {
+      write16(buf, pos, val);
+      write16(buf, pos + 2, val >>> 16);
+    };
+    const items = entries.map((entry) => ({
+      name: new TextEncoder().encode(entry.name),
+      compressed: new Uint8Array(deflateRawSync(entry.data)),
+      size: entry.data.length,
+      crc: crc32(entry.data),
+    }));
+    const localLen = items.reduce((sum, i) => sum + 30 + i.name.length + i.compressed.length, 0);
+    const centralLen = items.reduce((sum, i) => sum + 46 + i.name.length, 0);
+    const zip = new Uint8Array(localLen + centralLen + 22);
+    let offset = 0;
+    const offsets: number[] = [];
+    for (const item of items) {
+      offsets.push(offset);
+      write32(zip, offset, 0x04034b50);
+      write16(zip, offset + 4, 20);
+      write16(zip, offset + 6, 0x800);
+      write16(zip, offset + 8, 8);
+      write32(zip, offset + 14, item.crc);
+      write32(zip, offset + 18, item.compressed.length);
+      write32(zip, offset + 22, item.size);
+      write16(zip, offset + 26, item.name.length);
+      offset += 30;
+      zip.set(item.name, offset);
+      offset += item.name.length;
+      zip.set(item.compressed, offset);
+      offset += item.compressed.length;
+    }
+    const centralOffset = offset;
+    items.forEach((item, index) => {
+      write32(zip, offset, 0x02014b50);
+      write16(zip, offset + 4, 20);
+      write16(zip, offset + 6, 20);
+      write16(zip, offset + 8, 0x800);
+      write16(zip, offset + 10, 8);
+      write32(zip, offset + 16, item.crc);
+      write32(zip, offset + 20, item.compressed.length);
+      write32(zip, offset + 24, item.size);
+      write16(zip, offset + 28, item.name.length);
+      write32(zip, offset + 42, offsets[index]!);
+      offset += 46;
+      zip.set(item.name, offset);
+      offset += item.name.length;
+    });
+    write32(zip, offset, 0x06054b50);
+    write16(zip, offset + 8, items.length);
+    write16(zip, offset + 10, items.length);
+    write32(zip, offset + 12, centralLen);
+    write32(zip, offset + 16, centralOffset);
+    return zip;
+  };
+
+  const epub2114 = appendComment(baseEpub, 'edition-A');
+  const epub2115SameSize = appendComment(baseEpub, 'edition-B');
+  expect(epub2114.length).toBe(epub2115SameSize.length);
+
+  const series = normalizeSeriesPage([{ id: 82, libraryId: 1, format: 3, name: 'Monarchies' }])[0]!;
+
+  // 1. Equal byte sizes with distinct fileNames succeed across all 4 (API order x ZIP order) permutations.
+  const namedForwardDetail = normalizeSeriesDetail({
+    volumes: [
+      {
+        id: 188,
+        chapters: [
+          {
+            id: 1406,
+            volumeId: 188,
+            titleName: 'Vol 3',
+            format: 3,
+            files: [
+              {
+                id: 2114,
+                format: 3,
+                bytes: epub2114.length,
+                extension: '.epub',
+                filePath: '/books/edition-a.epub',
+              },
+              {
+                id: 2115,
+                format: 3,
+                bytes: epub2115SameSize.length,
+                extension: '.epub',
+                filePath: '/books/edition-b.epub',
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  const namedReversedDetail = structuredClone(namedForwardDetail);
+  namedReversedDetail.volumes![0]!.chapters[0]!.files.reverse();
+
+  const forwardZip = makeCbz([
+    { name: 'a/edition-a.epub', data: epub2114 },
+    { name: 'b/edition-b.epub', data: epub2115SameSize },
+  ]);
+  const reversedZip = makeCbz([
+    { name: 'b/edition-b.epub', data: epub2115SameSize },
+    { name: 'a/edition-a.epub', data: epub2114 },
+  ]);
+
+  for (const mappedDetail of [namedForwardDetail, namedReversedDetail]) {
+    const mappedBooks = mapSeriesToBooks('primary', series, mappedDetail);
+    const book2114 = mappedBooks.find((book) => book.fileId === 2114)!;
+    const book2115 = mappedBooks.find((book) => book.fileId === 2115)!;
+    for (const archive of [forwardZip, reversedZip]) {
+      const reader = async (offset: number, length: number) =>
+        archive.slice(offset, offset + length);
+      await expect(
+        prepareDownloadedEpub(
+          archive.length,
+          reader,
+          buildBookArchiveTarget(book2114, mappedBooks),
+        ),
+      ).resolves.toEqual(epub2114);
+      await expect(
+        prepareDownloadedEpub(
+          archive.length,
+          reader,
+          buildBookArchiveTarget(book2115, mappedBooks),
+        ),
+      ).resolves.toEqual(epub2115SameSize);
+    }
+  }
+
+  // 2. Ambiguous metadata (missing fileName + identical byte sizes) rejects instead of swapping bytes on reorder.
+  const ambiguousDetail = normalizeSeriesDetail({
+    volumes: [
+      {
+        id: 188,
+        chapters: [
+          {
+            id: 1406,
+            volumeId: 188,
+            titleName: 'Vol 3',
+            format: 3,
+            files: [
+              { id: 2115, format: 3, bytes: epub2115SameSize.length, extension: '.epub' },
+              { id: 2114, format: 3, bytes: epub2114.length, extension: '.epub' },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  const ambiguousBooks = mapSeriesToBooks('primary', series, ambiguousDetail);
+  for (const book of ambiguousBooks) {
+    for (const archive of [forwardZip, reversedZip]) {
+      await expect(
+        prepareDownloadedEpub(
+          archive.length,
+          async (offset, length) => archive.slice(offset, offset + length),
+          buildBookArchiveTarget(book, ambiguousBooks),
+        ),
+      ).rejects.toBeInstanceOf(EpubValidationError);
+    }
+  }
 });
 
 it('derives stable chapterKey markers while keeping composite server:series:chapter IDs', () => {

@@ -71,7 +71,9 @@ function decoded(base64: string): Uint8Array {
   return bytes;
 }
 
-function makeDeflatedArchive(entries: Array<{ name: string; data: Uint8Array }>): Uint8Array {
+function makeDeflatedArchive(
+  entries: Array<{ name: string; data: Uint8Array; crc?: number }>,
+): Uint8Array {
   const write16 = (bytes: Uint8Array, offset: number, value: number) => {
     bytes[offset] = value & 0xff;
     bytes[offset + 1] = (value >>> 8) & 0xff;
@@ -84,7 +86,7 @@ function makeDeflatedArchive(entries: Array<{ name: string; data: Uint8Array }>)
     name: new TextEncoder().encode(entry.name),
     compressed: new Uint8Array(deflateRawSync(entry.data)),
     uncompressedSize: entry.data.length,
-    crc: crc32(entry.data),
+    crc: entry.crc ?? crc32(entry.data),
   }));
   const localSize = items.reduce(
     (sum, item) => sum + 30 + item.name.length + item.compressed.length,
@@ -359,6 +361,62 @@ describe('native EPUB download boundary', () => {
 
     expect(native.renamed).toBe(false);
     expect(native.deleted).toContain('books/primary-82-1406.epub.partial');
+  });
+
+  it('rejects outer archives with a declared zero CRC or ambiguous multi-EPUB metadata and cleans up partial files', async () => {
+    const baseEpub = new Uint8Array(readFileSync('dev/kavita/data/Books/lorem-ipsum.epub'));
+    const appendTag = (tag: string) => {
+      const comment = new TextEncoder().encode(tag);
+      const copy = new Uint8Array(baseEpub.length + comment.length);
+      copy.set(baseEpub);
+      copy[baseEpub.length - 2] = comment.length;
+      copy[baseEpub.length - 1] = 0;
+      copy.set(comment, baseEpub.length);
+      return copy;
+    };
+    const epubOne = appendTag('ed-1');
+    const epubTwo = appendTag('ed-2');
+
+    // 1. Declared CRC-32 of zero must fail integrity validation.
+    native.body = makeDeflatedArchive([
+      { name: 'edition-1/edition-1.epub', data: epubOne, crc: 0 },
+    ]);
+    await expect(
+      downloadEpub(
+        'https://books.example.com/api/Download/chapter?chapterId=1406',
+        'secret',
+        'primary-82-1406-2114',
+        undefined,
+        'https://books.example.com',
+        { fileName: 'edition-1.epub', expectedByteSize: epubOne.length, multiEpub: true },
+      ),
+    ).rejects.toThrow('The extracted EPUB failed integrity verification.');
+    expect(native.renamed).toBe(false);
+    expect(native.deleted).toContain('books/primary-82-1406-2114.epub.partial');
+
+    // 2. Reversed multi-EPUB archive with ambiguous metadata must fail instead of saving the wrong edition.
+    native.deleted = [];
+    native.body = makeDeflatedArchive([
+      { name: 'b/edition.epub', data: epubTwo },
+      { name: 'a/edition.epub', data: epubOne },
+    ]);
+    await expect(
+      downloadEpub(
+        'https://books.example.com/api/Download/chapter?chapterId=1406',
+        'secret',
+        'primary-82-1406-2114',
+        undefined,
+        'https://books.example.com',
+        {
+          fileName: null,
+          expectedByteSize: epubOne.length,
+          epubIndex: 0,
+          multiEpub: true,
+        },
+      ),
+    ).rejects.toBeInstanceOf(EpubValidationError);
+    expect(native.renamed).toBe(false);
+    expect(native.deleted).toContain('books/primary-82-1406-2114.epub.partial');
   });
 
   it('disables automatic redirects, follows up to five same-origin 3xx hops, and tracks active hop progress', async () => {

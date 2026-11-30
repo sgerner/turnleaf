@@ -76,9 +76,13 @@ export function mapSeriesToBooks(
       const multiChapterVolume = volume ? (epubChaptersPerVolume.get(volume.id) ?? 0) > 1 : false;
       const hasMultipleEpubs = epubFiles.length > 1;
       const multiFileChapter = Boolean(chapter.hasMultipleFiles) || chapter.files.length > 1;
-      const primaryFileId = Math.min(...epubFiles.map((file) => file.id));
-      for (let epubIndex = 0; epubIndex < epubFiles.length; epubIndex += 1) {
-        const file = epubFiles[epubIndex]!;
+      const sortedEpubIds = epubFiles.map((file) => file.id).sort((left, right) => left - right);
+      const primaryFileId = sortedEpubIds[0]!;
+      const epubRankByFileId = new Map<number, number>(
+        sortedEpubIds.map((fileId, rank) => [fileId, rank]),
+      );
+      for (const file of epubFiles) {
+        const epubIndex = epubRankByFileId.get(file.id) ?? 0;
         const isPrimary = !hasMultipleEpubs || file.id === primaryFileId;
         candidates.push(
           mapFileToBook(
