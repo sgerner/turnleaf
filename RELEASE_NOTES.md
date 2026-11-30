@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- test: align Library storage and recovery mocks with upstream master
+- fix: serialize local EPUB adoption and download cleanup boundary
+- fix: reconcile local EPUBs and gate server deletion on file cleanup
 - fix: override dark-mode CSS cascade and underlay SVG highlights
 - fix: stabilize native connectivity transitions and reader navigation flush
 - Map each EPUB file in multi-file Kavita chapters and unwrap outer chapter archives during download

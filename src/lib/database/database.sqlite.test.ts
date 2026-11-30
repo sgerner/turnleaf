@@ -2457,6 +2457,34 @@ describe('idempotent v8 and v9 schema upgrades across earlier versions', () => {
       expect(readTableColumnNames(db, 'preferences')).toEqual(['key', 'value', 'updated_at']);
 
       if (startVersion >= 1) {
+        expect(readBook(db, 'primary:42:100')).toMatchObject({
+          server_id: 'primary',
+          title: 'Dune',
+          download_path: 'books/dune-1.epub',
+          download_status: 'available',
+          file_size: 512000,
+          pages: startVersion >= 2 ? 200 : 0,
+          pages_read: startVersion >= 2 ? 120 : 0,
+          remote_available: 1,
+          sync_progress: 1,
+          ...(startVersion >= 8
+            ? {
+                remote_file_size: 512000,
+                downloaded_bytes: 512000,
+                downloaded_pages: 200,
+                chapter_key: 'isbn:9780441172719',
+              }
+            : {}),
+        });
+        expect(
+          db
+            .prepare('SELECT cfi, pending_sync, sync_revision FROM reading_state WHERE book_id=?')
+            .get('primary:42:100'),
+        ).toEqual({
+          cfi: 'epubcfi(/6/4!/4/2)',
+          pending_sync: 1,
+          sync_revision: startVersion >= 6 ? 3 : 0,
+        });
         const remapped = await reconcileBooksInTransaction(
           adapter,
           'primary',
@@ -2490,11 +2518,165 @@ describe('idempotent v8 and v9 schema upgrades across earlier versions', () => {
         expect(db.prepare('SELECT book_id FROM reading_state').all()).toEqual([
           { book_id: 'primary:42:101' },
         ]);
+        if (startVersion >= 3) {
+          expect(
+            db
+              .prepare('SELECT key FROM preferences WHERE key=?')
+              .get('readerBookmarks:primary:42:101'),
+          ).toEqual({ key: 'readerBookmarks:primary:42:101' });
+        }
       }
 
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     },
   );
+
+  it('rolls back failed v9 migration atomically at v8 and upgrades cleanly on retry', async () => {
+    db = createDatabaseAtVersion(8);
+    const baseAdapter = createSqliteTestAdapter(db);
+    let failNextV9Execute = true;
+    const flakyAdapter: Parameters<typeof migrateDatabase>[0] = {
+      ...baseAdapter,
+      async execute(statements, transaction = true) {
+        if (failNextV9Execute && statements.includes('PRAGMA user_version = 9;')) {
+          failNextV9Execute = false;
+          const injectedFailure = statements.replace(
+            'PRAGMA user_version = 9;',
+            'ALTER TABLE missing_v9_table ADD COLUMN impossible INTEGER;\nPRAGMA user_version = 9;',
+          );
+          return baseAdapter.execute(injectedFailure, transaction);
+        }
+        return baseAdapter.execute(statements, transaction);
+      },
+    };
+
+    await expect(migrateDatabase(flakyAdapter)).rejects.toThrow(/no such table: missing_v9_table/i);
+
+    const rolledBackVersion = Number(
+      (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
+    );
+    expect(rolledBackVersion).toBe(8);
+    expect(readTableColumnNames(db, 'books')).not.toContain('file_id');
+    expect(readTableColumnNames(db, 'books')).not.toContain('sync_progress');
+    expect(listIndexNames(db, 'books')).not.toContain('books_server_file_idx');
+    expect(readBook(db, 'primary:42:100')).toMatchObject({
+      download_path: 'books/dune-1.epub',
+      remote_file_size: 512000,
+      downloaded_bytes: 512000,
+      downloaded_pages: 200,
+      chapter_key: 'isbn:9780441172719',
+      pages_read: 120,
+    });
+
+    await migrateDatabase(flakyAdapter);
+
+    const retriedVersion = Number(
+      (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
+    );
+    expect(retriedVersion).toBe(V9_MIGRATION_VERSION);
+    expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_V9_BOOK_COLUMNS);
+    expect(listIndexNames(db, 'books')).toEqual(
+      expect.arrayContaining(['books_server_title_idx', 'books_server_file_idx']),
+    );
+    expect(readBook(db, 'primary:42:100')).toMatchObject({
+      download_path: 'books/dune-1.epub',
+      remote_file_size: 512000,
+      downloaded_bytes: 512000,
+      downloaded_pages: 200,
+      chapter_key: 'isbn:9780441172719',
+      pages_read: 120,
+      sync_progress: 1,
+    });
+  });
+
+  it('defines exactly one v9 migration without duplicate remote_file_size and preserves downstream has_cover_image across fileId re-keying', async () => {
+    expect(migrations.map((m) => m.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(migrations.filter((m) => m.version === 9)).toHaveLength(1);
+    expect(migrations[8]!.statements).not.toContain('remote_file_size');
+
+    db = createDatabaseAtVersion(8);
+    const adapter = createSqliteTestAdapter(db);
+    await migrateDatabase(adapter);
+    expect(await adapter.getVersion()).toEqual({ version: 9 });
+
+    // Simulate downstream #393 has_cover_image migration (v14) and verify multi-EPUB fileId re-keying + migrateDatabase preserve it.
+    await adapter.execute(
+      'ALTER TABLE books ADD COLUMN has_cover_image INTEGER;\nPRAGMA user_version = 14;',
+      true,
+    );
+    db.prepare("UPDATE books SET has_cover_image = 0 WHERE id = 'primary:42:100'").run();
+
+    await migrateDatabase(adapter);
+    expect(await adapter.getVersion()).toEqual({ version: 14 });
+
+    await reconcileBooksInTransaction(
+      adapter,
+      'primary',
+      [
+        {
+          id: 'primary:42:100:3001',
+          serverId: 'primary',
+          libraryId: 1,
+          seriesId: 42,
+          volumeId: 10,
+          chapterId: 100,
+          fileId: 3001,
+          fileName: 'dune-primary.epub',
+          title: 'Dune (dune-primary)',
+          author: 'Frank Herbert',
+          series: 'Dune Chronicles',
+          descriptionHtml: '<p>Arrakis</p>',
+          format: 'epub',
+          pages: 200,
+          pagesRead: 120,
+          createdAt: '2026-08-01T00:00:00.000Z',
+          lastReadAt: '2026-08-01T00:00:00.000Z',
+          downloadPath: null,
+          downloadStatus: 'none',
+          fileSize: 512000,
+          remoteFileSize: 512000,
+          chapterEpubIndex: 0,
+          multiFileChapter: true,
+          syncProgress: true,
+        },
+        {
+          id: 'primary:42:100:3002',
+          serverId: 'primary',
+          libraryId: 1,
+          seriesId: 42,
+          volumeId: 10,
+          chapterId: 100,
+          fileId: 3002,
+          fileName: 'dune-appendix.epub',
+          title: 'Dune (dune-appendix)',
+          author: 'Frank Herbert',
+          series: 'Dune Chronicles',
+          descriptionHtml: '<p>Appendix</p>',
+          format: 'epub',
+          pages: 40,
+          pagesRead: 0,
+          createdAt: '2026-08-01T00:00:00.000Z',
+          lastReadAt: null,
+          downloadPath: null,
+          downloadStatus: 'none',
+          fileSize: 128000,
+          remoteFileSize: 128000,
+          chapterEpubIndex: 1,
+          multiFileChapter: true,
+          syncProgress: false,
+        },
+      ],
+      '2026-08-03T00:00:00.000Z',
+    );
+
+    expect(readBook(db, 'primary:42:100')).toBeUndefined();
+    expect(readBook(db, 'primary:42:100:3001')).toMatchObject({
+      file_id: 3001,
+      download_path: 'books/dune-1.epub',
+      has_cover_image: 0,
+      pages_read: 120,
+    });
+  });
 
   it.each([
     {

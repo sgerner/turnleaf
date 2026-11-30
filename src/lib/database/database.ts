@@ -717,8 +717,10 @@ async function buildIdempotentMigrationSql(
   db: Partial<Pick<SQLiteDBConnection, 'query'>>,
   migration: (typeof migrations)[number],
   columnsByTable: Map<string, Set<string>>,
-): Promise<string> {
-  if (typeof db.query !== 'function') return migration.statements.trim();
+): Promise<{ sql: string; commitStagedColumns: () => void }> {
+  if (typeof db.query !== 'function') {
+    return { sql: migration.statements.trim(), commitStagedColumns: () => {} };
+  }
   const parsed = splitSqlStatements(migration.statements).map((statement) => {
     const match = ALTER_TABLE_ADD_COLUMN_PATTERN.exec(statement);
     return match
@@ -736,10 +738,24 @@ async function buildIdempotentMigrationSql(
   }
 
   const booksColumns = columnsByTable.get('books');
+  const pendingColumnsByTable = new Map<string, Set<string>>();
+  const hasColumn = (table: string, column: string): boolean =>
+    Boolean(
+      columnsByTable.get(table)?.has(column) || pendingColumnsByTable.get(table)?.has(column),
+    );
+  const stageColumn = (table: string, column: string): void => {
+    let staged = pendingColumnsByTable.get(table);
+    if (!staged) {
+      staged = new Set<string>();
+      pendingColumnsByTable.set(table, staged);
+    }
+    staged.add(column);
+  };
+
   const missingV8PrefixStatements =
     migration.version === 9 && booksColumns && booksColumns.size > 0
-      ? V8_BOOK_COLUMNS.filter((column) => !booksColumns.has(column.name)).map((column) => {
-          booksColumns.add(column.name);
+      ? V8_BOOK_COLUMNS.filter((column) => !hasColumn('books', column.name)).map((column) => {
+          stageColumn('books', column.name);
           return `ALTER TABLE books ADD COLUMN ${column.name} ${column.definition};`;
         })
       : [];
@@ -748,19 +764,29 @@ async function buildIdempotentMigrationSql(
   const kept: string[] = [...missingV8PrefixStatements];
   for (const item of parsed) {
     if (item.table && item.column) {
-      const existing = columnsByTable.get(item.table);
-      if (existing?.has(item.column)) {
+      if (hasColumn(item.table, item.column)) {
         skippedColumn = true;
         continue;
       }
-      existing?.add(item.column);
+      stageColumn(item.table, item.column);
     }
     kept.push(`${item.statement};`);
   }
-  if (!skippedColumn && missingV8PrefixStatements.length === 0) {
-    return migration.statements.trim();
-  }
-  return kept.join('\n');
+  const sql =
+    !skippedColumn && missingV8PrefixStatements.length === 0
+      ? migration.statements.trim()
+      : kept.join('\n');
+  return {
+    sql,
+    commitStagedColumns() {
+      for (const [table, cols] of pendingColumnsByTable) {
+        const existing = columnsByTable.get(table);
+        if (existing) {
+          for (const col of cols) existing.add(col);
+        }
+      }
+    },
+  };
 }
 
 function buildBookSchemaReconciliationStatements(
@@ -785,11 +811,12 @@ export async function migrateDatabase(db: MigrationConnection): Promise<void> {
   const columnsByTable = new Map<string, Set<string>>();
   for (const migration of migrations) {
     if (migration.version <= currentVersion) continue;
-    const migrationSql = await buildIdempotentMigrationSql(db, migration, columnsByTable);
-    const fullSql = migrationSql
-      ? `${migrationSql}\nPRAGMA user_version = ${migration.version};`
+    const prepared = await buildIdempotentMigrationSql(db, migration, columnsByTable);
+    const fullSql = prepared.sql
+      ? `${prepared.sql}\nPRAGMA user_version = ${migration.version};`
       : `PRAGMA user_version = ${migration.version};`;
     await executeNativeStatement(db, fullSql, true);
+    prepared.commitStagedColumns();
   }
 
   if (currentVersion > LATEST_SCHEMA_VERSION) {
