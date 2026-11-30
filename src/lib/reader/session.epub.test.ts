@@ -1459,6 +1459,196 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
+  it('defers link-bound caching until stylesheet hardening settles and drops contents destroyed mid-prepare', async () => {
+    const pendingFetches: Array<(response: Response) => void> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            pendingFetches.push(resolve);
+          }),
+      ),
+    );
+
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    const frame1 = document.createElement('iframe');
+    const frame2 = document.createElement('iframe');
+    container.append(frame1, frame2);
+    viewport.append(container);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+    vi.spyOn(frame1, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 900, 400));
+    vi.spyOn(frame2, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 900, 400));
+
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn(), vi.fn());
+    const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+    const registerSelection = mockRendition.hooks.content.register.mock.calls[1]?.[0];
+
+    // Chapter 1: stylesheet shifts link from column 1 (visible) to column 2 (off-screen).
+    const doc1 = document.implementation.createHTMLDocument('chapter-1');
+    const sheet1 = doc1.createElement('link');
+    sheet1.setAttribute('rel', 'stylesheet');
+    sheet1.setAttribute('href', 'blob:http://localhost/chapter-1.css');
+    doc1.head.append(sheet1);
+    const link1 = doc1.createElement('a');
+    link1.setAttribute('href', '#note-1');
+    link1.textContent = 'Footnote 1';
+    let link1CurrentRect = new DOMRect(40, 20, 80, 18);
+    const link1Rects = vi
+      .spyOn(link1, 'getClientRects')
+      .mockImplementation(() => [link1CurrentRect] as unknown as DOMRectList);
+    doc1.body.append(link1);
+
+    const contents1 = {
+      window: { frameElement: frame1, getSelection: () => null },
+      document: doc1,
+      sectionIndex: 0,
+      cfiFromRange: () => 'epubcfi(/6/2!/4/2/1:0)',
+    };
+    mockRendition.getContents.mockReturnValue([contents1]);
+
+    const prepare1Promise = prepareContents(contents1);
+    registerSelection(contents1);
+
+    // Syncing while stylesheet hardening is still pending must not cache pre-stylesheet geometry.
+    session.syncVisibleColumnLinks();
+    expect(link1Rects).not.toHaveBeenCalled();
+
+    link1CurrentRect = new DOMRect(420, 20, 80, 18);
+    pendingFetches.shift()?.(new Response('body { line-height: 1.8; }', { status: 200 }));
+    await prepare1Promise;
+
+    expect(link1Rects).toHaveBeenCalledOnce();
+    expect(link1.getAttribute('tabindex')).toBe('-1');
+
+    // Chapter 2: destroyed before stylesheet hardening settles must not resurrect into trackedContents.
+    const doc2 = document.implementation.createHTMLDocument('chapter-2');
+    const sheet2 = doc2.createElement('link');
+    sheet2.setAttribute('rel', 'stylesheet');
+    sheet2.setAttribute('href', 'blob:http://localhost/chapter-2.css');
+    doc2.head.append(sheet2);
+    const link2 = doc2.createElement('a');
+    link2.setAttribute('href', '#note-2');
+    link2.textContent = 'Footnote 2';
+    const link2Rects = vi
+      .spyOn(link2, 'getClientRects')
+      .mockReturnValue([new DOMRect(420, 20, 80, 18)] as unknown as DOMRectList);
+    doc2.body.append(link2);
+
+    const rawDestroy = vi.fn();
+    const contents2 = {
+      window: { frameElement: frame2, getSelection: () => null },
+      document: doc2,
+      sectionIndex: 1,
+      destroy: rawDestroy,
+      cfiFromRange: () => 'epubcfi(/6/4!/4/2/1:0)',
+    };
+    mockRendition.getContents.mockReturnValue([contents2]);
+    mockRendition.display.mockClear();
+
+    const prepare2Promise = prepareContents(contents2);
+    registerSelection(contents2);
+
+    // Tear down contents2 mid-prepare before stylesheet fetch resolves.
+    contents2.destroy();
+    expect(rawDestroy).toHaveBeenCalledOnce();
+    mockRendition.getContents.mockReturnValue([]);
+
+    pendingFetches.shift()?.(new Response('body { line-height: 1.6; }', { status: 200 }));
+    await prepare2Promise;
+
+    session.syncVisibleColumnLinks();
+    expect(link2Rects).not.toHaveBeenCalled();
+    link2.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    expect(mockRendition.display).not.toHaveBeenCalled();
+
+    session.destroy();
+  });
+
+  it('ignores superseded off-screen link focus navigation when a newer navigation takes over', async () => {
+    mockBook.spine.sections = [
+      { href: 'chapter.xhtml', index: 0 },
+      { href: 'second.xhtml', index: 1 },
+    ];
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    const frame = document.createElement('iframe');
+    container.append(frame);
+    viewport.append(container);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 366, 600));
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 366, 600));
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1464, 600));
+
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+    const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+    const relocated = getRenditionListener('relocated');
+
+    const doc = document.implementation.createHTMLDocument('chapter');
+    const offscreenLink = doc.createElement('a');
+    offscreenLink.setAttribute('href', '#later');
+    offscreenLink.textContent = 'Later chapter link';
+    vi.spyOn(offscreenLink, 'getClientRects').mockReturnValue([
+      new DOMRect(1050, 80, 110, 18),
+    ] as unknown as DOMRectList);
+    const focusSpy = vi.spyOn(offscreenLink, 'focus');
+    doc.body.append(offscreenLink);
+
+    await prepareContents({
+      window: { frameElement: frame },
+      document: doc,
+      sectionIndex: 0,
+      cfiFromRange: () => 'epubcfi(/6/2!/4/4/1:0,/1:0,/1:18)',
+    });
+
+    container.scrollLeft = 0;
+    relocated(location('page-1-cfi'));
+    mockRendition.display.mockClear();
+
+    let resolveSupersededDisplay: () => void = () => {};
+    mockRendition.display.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSupersededDisplay = resolve;
+        }),
+    );
+
+    offscreenLink.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    await vi.waitFor(() => {
+      expect(mockRendition.display).toHaveBeenCalledWith('epubcfi(/6/2!/4/4/1:0,/1:0,/1:18)');
+    });
+
+    // Newer user navigation supersedes the in-flight off-screen focus display.
+    mockRendition.display.mockImplementationOnce(async () => {
+      container.scrollLeft = 366;
+      relocated({
+        start: {
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          href: 'second.xhtml',
+          index: 1,
+          percentage: 0.6,
+          displayed: { page: 2, total: 4 },
+        },
+      } as Location);
+    });
+    const newerNavigation = session.display('second.xhtml');
+
+    // EPUB.js resolves superseded displaying promises rather than rejecting them.
+    resolveSupersededDisplay();
+    await newerNavigation;
+    await Promise.resolve();
+
+    expect(focusSpy).not.toHaveBeenCalled();
+    expect(container.scrollLeft).toBe(366);
+
+    session.destroy();
+  });
+
   it('keeps the tap zones in the same places as the EPUB iframe scrolls', async () => {
     const viewport = document.createElement('div');
     vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 0, 300, 400));

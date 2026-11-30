@@ -1212,9 +1212,12 @@
     );
     try {
       await navigator.clipboard.writeText(selection.text);
-      if (!hasSelectionDraft()) selectedText = null;
+      if (!hasSelectionDraft() && selectedText === selection) {
+        selectedText = null;
+        if (annotationsVisible) refreshVisiblePassages();
+      }
       selectionMessage = t('reader.annotations.selectionCopied');
-      if (restoreFrameFocus) restoreViewportFrameFocus();
+      if (restoreFrameFocus && !hasOpenReaderPanel()) restoreViewportFrameFocus();
     } catch {
       selectionMessage = t('reader.annotations.selectionCopyFailed');
     }

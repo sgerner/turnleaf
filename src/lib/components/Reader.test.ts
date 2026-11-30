@@ -1175,4 +1175,99 @@ describe('Reader mount lifecycle', () => {
     expect(visiblePassagesMock).toHaveBeenCalledTimes(2);
     expect(reopenedDialog?.querySelector('select')?.textContent).toContain('Current page passage');
   });
+
+  it('refreshes visible passages without stealing modal focus when clipboard copy resolves after opening Notes', async () => {
+    let resolveClipboardWrite: () => void = () => {};
+    const writeTextMock = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveClipboardWrite = resolve;
+        }),
+    );
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    visiblePassagesMock.mockReturnValue([
+      { cfi: 'epubcfi(/6/2!/4/2/1:0)', text: 'Current page passage' },
+    ]);
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:notes-copy-race-book',
+        bookId: 'book-copy-race',
+        title: 'Copy Race Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(openSessionMock).toHaveBeenCalledOnce();
+    });
+
+    currentHandlers()?.onRelocated(
+      {
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        xpath: '//body/DocFragment[1]/body/p[1]',
+        href: 'chapter-1.xhtml',
+        percentage: 0.1,
+        spineIndex: 0,
+        pageIndex: 0,
+        pageCount: 5,
+      },
+      'restore',
+    );
+    currentHandlers()?.onSelection({
+      cfi: 'epubcfi(/6/2!/4/4/1:0,/1:0,/1:14)',
+      text: 'Copied excerpt',
+    });
+    await tick();
+    flushSync();
+
+    const copyButton = [...target.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent?.trim() === 'Copy text',
+    );
+    expect(copyButton).toBeDefined();
+    copyButton!.focus();
+    copyButton!.click();
+    expect(writeTextMock).toHaveBeenCalledWith('Copied excerpt');
+
+    // Open Notes while clipboard write is still in flight; selectedText still hides passage select.
+    target.querySelector<HTMLButtonElement>('.reader-top-reveal')?.click();
+    await tick();
+    flushSync();
+
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')?.click();
+    await tick();
+    flushSync();
+
+    const annotationsDialog = target.querySelector<HTMLElement>('#reader-annotations');
+    expect(annotationsDialog).not.toBeNull();
+    expect(visiblePassagesMock).not.toHaveBeenCalled();
+    expect(annotationsDialog?.querySelector('select')).toBeNull();
+
+    const closeNotesButton = annotationsDialog?.querySelector<HTMLButtonElement>(
+      '[aria-label="Close highlights and notes"]',
+    );
+    closeNotesButton?.focus();
+    expect(document.activeElement).toBe(closeNotesButton);
+
+    // Resolving clipboard copy clears selectedText, populates visiblePassages, and keeps focus inside Notes.
+    resolveClipboardWrite();
+    await vi.waitFor(() => {
+      expect(visiblePassagesMock).toHaveBeenCalledTimes(1);
+    });
+    await tick();
+    flushSync();
+
+    expect(annotationsDialog?.querySelector('select')?.textContent).toContain(
+      'Current page passage',
+    );
+    expect(annotationsDialog?.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(target.querySelector('.reader-viewport iframe'));
+  });
 });

@@ -683,6 +683,9 @@ export class ReaderSession {
   private layoutRevision = 0;
   private readonly trackedContents = new Set<Contents>();
   private readonly attachedContentFrames = new Set<Contents>();
+  private readonly preparingContents = new Set<Contents>();
+  private readonly destroyedContents = new WeakSet<Contents>();
+  private readonly wrappedDestroyContents = new WeakSet<Contents>();
   private readonly contentCleanups = new Map<Contents, Array<() => void>>();
   private readonly contentLinkStates = new Map<Contents, ContentLinkState>();
   private highlightCfis = new Set<string>();
@@ -752,6 +755,7 @@ export class ReaderSession {
     }
     if (onSelection) {
       this.rendition.hooks.content.register((contents: Contents) => {
+        if (!this.rendition || this.destroyedContents.has(contents)) return;
         this.registerContentFocusAndLinks(contents);
         let tabKeyActive = false;
         let blurredByTab = false;
@@ -1039,6 +1043,7 @@ export class ReaderSession {
 
     for (let index = 0; index < contentsList.length; index += 1) {
       const contents = contentsList[index]!;
+      if (this.destroyedContents.has(contents)) continue;
       const doc = contents.document;
       const resolvedRange = this.resolveLocationRange(contents);
       if (index === 0) primaryPageRange = resolvedRange;
@@ -1107,6 +1112,9 @@ export class ReaderSession {
   syncVisibleColumnLinks(): void {
     if (!this.rendition) return;
     for (const contents of this.getActiveContents()) {
+      if (this.destroyedContents.has(contents) || this.preparingContents.has(contents)) {
+        continue;
+      }
       if (this.isContentFrameAttached(contents)) {
         this.attachedContentFrames.add(contents);
       }
@@ -1390,9 +1398,12 @@ export class ReaderSession {
     this.syncHighlightUnderlayStacking();
     if (!layoutChanged) return;
     this.layoutRevision += 1;
-    this.syncVisibleColumnLinks();
     const cfi = this.current?.start.cfi ?? rendition.location?.start.cfi ?? null;
-    if (!cfi) return;
+    if (!cfi) {
+      this.expandActiveViews(rendition);
+      this.syncVisibleColumnLinks();
+      return;
+    }
     if (this.userNavigationPending) {
       this.reflowPending = true;
       return;
@@ -1406,11 +1417,12 @@ export class ReaderSession {
       abort();
     }
     this.pendingViewWaits.clear();
-    for (const contents of [...this.trackedContents]) {
+    for (const contents of [...this.trackedContents, ...this.preparingContents]) {
       this.cleanupContents(contents);
     }
     this.trackedContents.clear();
     this.attachedContentFrames.clear();
+    this.preparingContents.clear();
     this.contentCleanups.clear();
     this.contentLinkStates.clear();
     this.layoutRevision = 0;
@@ -1472,11 +1484,29 @@ export class ReaderSession {
 
   private async prepareContents(contents: Contents): Promise<void> {
     const readiness = this.getContentReadiness(contents);
+    if (!this.rendition || this.destroyedContents.has(contents)) {
+      readiness.resolve();
+      return;
+    }
+    if (this.isContentFrameAttached(contents)) {
+      this.attachedContentFrames.add(contents);
+    }
+    this.wrapContentsDestroy(contents);
+    this.preparingContents.add(contents);
     try {
       await this.harden(contents);
+      this.preparingContents.delete(contents);
+      const detachedFrame =
+        this.attachedContentFrames.has(contents) && !this.isContentFrameAttached(contents);
+      if (!this.rendition || this.destroyedContents.has(contents) || detachedFrame) {
+        this.cleanupContents(contents);
+        return;
+      }
+      this.invalidateContentLinkBounds(contents);
       this.registerContentFocusAndLinks(contents);
       this.syncVisibleColumnLinks();
     } finally {
+      this.preparingContents.delete(contents);
       readiness.resolve();
     }
   }
@@ -1551,8 +1581,13 @@ export class ReaderSession {
     if (typeof view.destroy === 'function') {
       const destroy = view.destroy.bind(view);
       view.destroy = (...args: unknown[]) => {
+        const viewContents = view.contents;
         abortPendingDisplay();
-        return destroy(...args);
+        try {
+          return destroy(...args);
+        } finally {
+          if (viewContents) this.cleanupContents(viewContents);
+        }
       };
     }
 
@@ -1610,34 +1645,45 @@ export class ReaderSession {
     else this.contentCleanups.set(contents, [cleanup]);
   }
 
+  private wrapContentsDestroy(contents: Contents): void {
+    if (this.wrappedDestroyContents.has(contents)) return;
+    const destroyable = contents as Contents & { destroy?: (...args: unknown[]) => unknown };
+    if (typeof destroyable.destroy !== 'function') return;
+    this.wrappedDestroyContents.add(contents);
+    const hadOwnDestroy = Object.prototype.hasOwnProperty.call(destroyable, 'destroy');
+    const originalDestroy = destroyable.destroy;
+    let restored = false;
+    const restoreDestroy = () => {
+      if (restored) return;
+      restored = true;
+      this.wrappedDestroyContents.delete(contents);
+      if (hadOwnDestroy) {
+        destroyable.destroy = originalDestroy;
+      } else {
+        Reflect.deleteProperty(destroyable, 'destroy');
+      }
+    };
+    destroyable.destroy = (...args: unknown[]) => {
+      this.cleanupContents(contents);
+      return originalDestroy.apply(contents, args);
+    };
+    this.addContentCleanup(contents, restoreDestroy);
+  }
+
   private registerContentFocusAndLinks(contents: Contents): void {
-    if (this.trackedContents.has(contents)) return;
+    if (
+      !this.rendition ||
+      this.destroyedContents.has(contents) ||
+      this.trackedContents.has(contents)
+    ) {
+      return;
+    }
     this.trackedContents.add(contents);
     if (this.isContentFrameAttached(contents)) {
       this.attachedContentFrames.add(contents);
     }
     this.bindEpubContainer(contents);
-
-    const destroyable = contents as Contents & { destroy?: (...args: unknown[]) => unknown };
-    if (typeof destroyable.destroy === 'function') {
-      const hadOwnDestroy = Object.prototype.hasOwnProperty.call(destroyable, 'destroy');
-      const originalDestroy = destroyable.destroy;
-      let restored = false;
-      const restoreDestroy = () => {
-        if (restored) return;
-        restored = true;
-        if (hadOwnDestroy) {
-          destroyable.destroy = originalDestroy;
-        } else {
-          Reflect.deleteProperty(destroyable, 'destroy');
-        }
-      };
-      destroyable.destroy = (...args: unknown[]) => {
-        this.cleanupContents(contents);
-        return originalDestroy.apply(contents, args);
-      };
-      this.addContentCleanup(contents, restoreDestroy);
-    }
+    this.wrapContentsDestroy(contents);
 
     const emitter = contents as Contents & {
       on?: (type: string, listener: () => void) => void;
@@ -1712,6 +1758,8 @@ export class ReaderSession {
   }
 
   private cleanupContents(contents: Contents): void {
+    this.destroyedContents.add(contents);
+    this.preparingContents.delete(contents);
     this.contentReadiness.delete(contents);
     const cleanups = this.contentCleanups.get(contents);
     if (cleanups) {
@@ -1835,9 +1883,20 @@ export class ReaderSession {
     element: HTMLElement,
     contents: Contents,
   ): Promise<void> {
-    if (!this.rendition) return;
+    if (!this.rendition || this.destroyedContents.has(contents)) return;
+    const expectedGeneration = this.locationGeneration + 1;
     try {
       await this.navigate(() => this.rendition!.display(cfi));
+      const detachedFrame =
+        this.attachedContentFrames.has(contents) && !this.isContentFrameAttached(contents);
+      if (
+        !this.isCurrentLocationOperation(expectedGeneration) ||
+        this.destroyedContents.has(contents) ||
+        !this.trackedContents.has(contents) ||
+        detachedFrame
+      ) {
+        return;
+      }
       const container = this.bindEpubContainer(contents);
       if (container) this.lockedScrollLeft = container.scrollLeft;
       this.syncVisibleColumnLinks();
@@ -2069,6 +2128,13 @@ export class ReaderSession {
     const doc = startRange.startContainer.ownerDocument;
     if (!doc || doc !== endRange.endContainer.ownerDocument) return null;
     try {
+      if (
+        endCfi !== startCfi &&
+        typeof startRange.compareBoundaryPoints === 'function' &&
+        startRange.compareBoundaryPoints(Range.START_TO_START, endRange) > 0
+      ) {
+        return null;
+      }
       const range = doc.createRange();
       range.setStart(startRange.startContainer, startRange.startOffset);
       range.setEnd(endRange.endContainer, endRange.endOffset);
