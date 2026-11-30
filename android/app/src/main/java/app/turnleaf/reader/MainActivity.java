@@ -1,10 +1,13 @@
 package app.turnleaf.reader;
 
 import com.getcapacitor.BridgeActivity;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.Window;
+import android.view.WindowManager;
+import androidx.annotation.RequiresApi;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -45,6 +48,9 @@ public class MainActivity extends BridgeActivity {
                 View decorView = window != null ? window.getDecorView() : null;
                 if (window != null && decorView != null) {
                     WindowCompat.setDecorFitsSystemWindows(window, !enabled);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        applyDisplayCutoutMode(window, enabled);
+                    }
                     WindowInsetsControllerCompat controller =
                         WindowCompat.getInsetsController(window, decorView);
                     if (controller != null) {
@@ -67,6 +73,26 @@ public class MainActivity extends BridgeActivity {
                 }
             }
         );
+    }
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    static int displayCutoutModeForReaderChrome(boolean enabled) {
+        return enabled
+            ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+    }
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    static void applyDisplayCutoutMode(Window window, boolean enabled) {
+        WindowManager.LayoutParams attributes = window.getAttributes();
+        if (attributes == null) {
+            return;
+        }
+        int cutoutMode = displayCutoutModeForReaderChrome(enabled);
+        if (attributes.layoutInDisplayCutoutMode != cutoutMode) {
+            attributes.layoutInDisplayCutoutMode = cutoutMode;
+            window.setAttributes(attributes);
+        }
     }
 
     @Override

@@ -441,6 +441,10 @@ export const journeyExpressions = {
   })()`,
   isNetworkConnected: () =>
     'Capacitor.Plugins.Network.getStatus().then(status => status.connected)',
+  readerProgressValue: () => `(() => {
+    const bar = document.querySelector('.reader-progress');
+    return bar ? Number(bar.getAttribute('aria-valuenow')) : NaN;
+  })()`,
   hasReaderProgressAtLeast: (minimumPercent) => `(() => {
     const bar = document.querySelector('.reader-progress');
     return Boolean(bar && Number(bar.getAttribute('aria-valuenow')) >= ${Number(minimumPercent)});
@@ -452,6 +456,24 @@ export const journeyExpressions = {
 const { click, clickByText, chapter } = journeyExpressions;
 const renderedCover = journeyExpressions.renderedCover();
 const retryDownloadReady = journeyExpressions.retryDownloadReady();
+const readerProgressValue = journeyExpressions.readerProgressValue();
+
+export async function turnUntilChapter(web, number) {
+  const targetChapter = chapter(number);
+  for (let turn = 0; turn < 20; turn += 1) {
+    if (await web.evaluate(targetChapter)) return;
+    const previousProgress = await web.evaluate(readerProgressValue);
+    if (!(await web.evaluate(click('[aria-label="Next page"]')))) {
+      throw new Error('The next-page control is unavailable.');
+    }
+    await waitFor(`chapter ${number} page turn`, async () => {
+      if (await web.evaluate(targetChapter)) return true;
+      const nextProgress = await web.evaluate(readerProgressValue);
+      return Number.isFinite(previousProgress) && nextProgress > previousProgress;
+    });
+  }
+  throw new Error(`Could not reach chapter ${number} after 20 page turns.`);
+}
 
 let receivedSignal;
 
@@ -581,12 +603,8 @@ async function run() {
     });
     fixture.setOffline(true);
     const uploadCount = fixture.uploads.length;
-    await waitFor('next-page control', async () => {
-      if (await web.evaluate(click('[aria-label="Next page"]'))) return true;
-      await web.evaluate(click('[aria-label="Show reading controls"]'));
-      return false;
-    });
-    await waitFor('second chapter', () => web.evaluate(chapter(2)));
+    // The outer reader margins change how many pages a chapter needs on each device.
+    await turnUntilChapter(web, 2);
     await waitFor('reader position in the second chapter', () =>
       web.evaluate(journeyExpressions.hasReaderProgressAtLeast(50)),
     );
