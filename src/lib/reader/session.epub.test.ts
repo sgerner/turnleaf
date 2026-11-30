@@ -1427,4 +1427,192 @@ describe('ReaderSession', () => {
 
     session.destroy();
   });
+
+  it('guards rendition display against late completion after abort, resize, or superseding navigation', async () => {
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
+    mockBook.spine.sections = [
+      { href: 'first.xhtml', index: 0 },
+      { href: 'second.xhtml', index: 1 },
+      { href: 'third.xhtml', index: 2 },
+    ];
+    const onLocation = vi.fn();
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
+
+    const relocated = getRenditionListener('relocated');
+    const initialLoc = {
+      start: {
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        href: 'first.xhtml',
+        index: 0,
+        percentage: 0.1,
+        displayed: { page: 1, total: 2 },
+      },
+    } as Location;
+    mockRendition.location = initialLoc;
+    relocated(initialLoc);
+    onLocation.mockClear();
+    mockRendition.display.mockClear();
+
+    // 1. Standalone AbortSignal abort while rendition.display is in flight, followed by late completion.
+    let completeAbortedJump: (() => void) | undefined;
+    mockRendition.display.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          completeAbortedJump = () => {
+            const staleLoc = {
+              start: {
+                cfi: 'epubcfi(/6/6!/4/2/1:0)',
+                href: 'third.xhtml',
+                index: 2,
+                percentage: 0.85,
+                displayed: { page: 1, total: 2 },
+              },
+            } as Location;
+            mockRendition.location = staleLoc;
+            relocated(staleLoc);
+            resolve();
+          };
+        }),
+    );
+
+    const abortController = new AbortController();
+    const abortedJump = session.displayHrefStatus('third.xhtml', abortController.signal);
+    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('third.xhtml');
+
+    abortController.abort();
+    await expect(abortedJump).resolves.toBe('aborted');
+
+    mockRendition.display.mockClear();
+    completeAbortedJump?.();
+    await Promise.resolve();
+
+    expect(onLocation).not.toHaveBeenCalled();
+    expect(mockRendition.location).toEqual(initialLoc);
+    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/2!/4/2/1:0)');
+
+    // 2. Resize abort while displayCfi is in flight, followed by late completion mutating location & emitting relocated.
+    mockRendition.display.mockClear();
+    onLocation.mockClear();
+    let completeResizeAbortedJump: (() => void) | undefined;
+    mockRendition.display.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          completeResizeAbortedJump = () => {
+            const staleLoc = {
+              start: {
+                cfi: 'epubcfi(/6/6!/4/4/1:0)',
+                href: 'third.xhtml',
+                index: 2,
+                percentage: 0.9,
+                displayed: { page: 2, total: 2 },
+              },
+            } as Location;
+            mockRendition.location = staleLoc;
+            relocated(staleLoc);
+            resolve();
+          };
+        }),
+    );
+
+    const resizeAborted = session.displayCfi('epubcfi(/6/6!/4/4/1:0)');
+    resizeCallbacks[0]?.(
+      [{ contentRect: { width: 510, height: 750 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
+    await expect(resizeAborted).resolves.toBe(false);
+
+    const resizedLoc = {
+      start: {
+        cfi: 'epubcfi(/6/2!/4/2/1:18)',
+        href: 'first.xhtml',
+        index: 0,
+        percentage: 0.12,
+        displayed: { page: 1, total: 3 },
+      },
+    } as Location;
+    mockRendition.location = resizedLoc;
+    relocated(resizedLoc);
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: 'epubcfi(/6/2!/4/2/1:18)' }),
+      'restore',
+    );
+
+    onLocation.mockClear();
+    mockRendition.display.mockClear();
+    completeResizeAbortedJump?.();
+    await Promise.resolve();
+
+    expect(onLocation).not.toHaveBeenCalled();
+    expect(mockRendition.location).toEqual(resizedLoc);
+    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/2!/4/2/1:18)');
+
+    // 3. Superseding navigation settles first, then the earlier aborted display completes late.
+    mockRendition.display.mockClear();
+    onLocation.mockClear();
+    let completeSupersededJump: (() => void) | undefined;
+    mockRendition.display.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          completeSupersededJump = () => {
+            const staleLoc = {
+              start: {
+                cfi: 'epubcfi(/6/6!/4/2/1:0)',
+                href: 'third.xhtml',
+                index: 2,
+                percentage: 0.85,
+                displayed: { page: 1, total: 2 },
+              },
+            } as Location;
+            mockRendition.location = staleLoc;
+            relocated(staleLoc);
+            resolve();
+          };
+        }),
+    );
+    const superseded = session.displayHrefStatus('third.xhtml');
+    const targetSecondLoc = {
+      start: {
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        href: 'second.xhtml',
+        index: 1,
+        percentage: 0.5,
+        displayed: { page: 1, total: 2 },
+      },
+    } as Location;
+    mockRendition.display.mockImplementationOnce(async () => {
+      mockRendition.location = targetSecondLoc;
+      relocated(targetSecondLoc);
+    });
+    const winner = session.displayHrefStatus('second.xhtml');
+
+    await expect(superseded).resolves.toBe('aborted');
+    await expect(winner).resolves.toBe('displayed');
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: 'epubcfi(/6/4!/4/2/1:0)', href: 'second.xhtml' }),
+      'navigation',
+    );
+
+    onLocation.mockClear();
+    mockRendition.display.mockClear();
+    completeSupersededJump?.();
+    await Promise.resolve();
+
+    expect(onLocation).not.toHaveBeenCalled();
+    expect(mockRendition.location).toEqual(targetSecondLoc);
+    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/4!/4/2/1:0)');
+
+    session.destroy();
+  });
 });

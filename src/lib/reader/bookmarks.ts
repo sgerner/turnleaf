@@ -49,37 +49,78 @@ export function mergeReaderPreferenceValue(
   if (!newParsed) return oldRaw;
 
   if (prefix === 'readerAnnotations:') {
-    const merged = new Map<string, Record<string, unknown>>();
-    const keyOf = (entry: unknown, index: number): string => {
-      if (!entry || typeof entry !== 'object') return `idx:${index}`;
+    const entries: Array<Record<string, unknown>> = [];
+    const indexById = new Map<string, number>();
+    const indexByCfi = new Map<string, number>();
+    const idOf = (record: Record<string, unknown>): string | null =>
+      typeof record.id === 'string' && record.id.trim() ? record.id.trim() : null;
+    const cfiOf = (record: Record<string, unknown>): string | null =>
+      typeof record.cfi === 'string' && record.cfi.trim() ? record.cfi.trim() : null;
+
+    for (const entry of oldParsed) {
+      if (!entry || typeof entry !== 'object') continue;
       const record = entry as Record<string, unknown>;
-      if (typeof record.cfi === 'string' && record.cfi.trim()) return `cfi:${record.cfi.trim()}`;
-      if (typeof record.id === 'string' && record.id) return `id:${record.id}`;
-      return `json:${JSON.stringify(record)}`;
-    };
-    oldParsed.forEach((entry, index) => {
-      if (entry && typeof entry === 'object') {
-        merged.set(keyOf(entry, index), entry as Record<string, unknown>);
-      }
-    });
-    newParsed.forEach((entry, index) => {
-      if (!entry || typeof entry !== 'object') return;
+      const id = idOf(record);
+      const cfi = cfiOf(record);
+      if ((id && indexById.has(id)) || (cfi && indexByCfi.has(cfi))) continue;
+      const idx = entries.push(record) - 1;
+      if (id) indexById.set(id, idx);
+      if (cfi) indexByCfi.set(cfi, idx);
+    }
+
+    for (const entry of newParsed) {
+      if (!entry || typeof entry !== 'object') continue;
       const next = entry as Record<string, unknown>;
-      const key = keyOf(entry, oldParsed.length + index);
-      const existing = merged.get(key);
-      if (!existing) {
-        merged.set(key, next);
-        return;
+      const nextId = idOf(next);
+      const nextCfi = cfiOf(next);
+      const idIdx = nextId !== null ? indexById.get(nextId) : undefined;
+      const cfiIdx = nextCfi !== null ? indexByCfi.get(nextCfi) : undefined;
+      const existingIdx = idIdx ?? cfiIdx;
+
+      if (existingIdx === undefined) {
+        const idx = entries.push(next) - 1;
+        if (nextId) indexById.set(nextId, idx);
+        if (nextCfi) indexByCfi.set(nextCfi, idx);
+        continue;
       }
+
+      const existing = entries[existingIdx]!;
       const existingDate = typeof existing.createdAt === 'string' ? existing.createdAt : '';
       const nextDate = typeof next.createdAt === 'string' ? next.createdAt : '';
       const existingNote = typeof existing.note === 'string' ? existing.note.trim() : '';
       const nextNote = typeof next.note === 'string' ? next.note.trim() : '';
       if (nextDate >= existingDate || nextNote) {
-        merged.set(key, nextNote ? next : { ...next, note: existingNote || next.note });
+        const cfiOccupiedByOther = cfiIdx !== undefined && cfiIdx !== existingIdx;
+        const candidate: Record<string, unknown> = cfiOccupiedByOther
+          ? {
+              ...next,
+              cfi: existing.cfi,
+              ...(typeof existing.href === 'string' ? { href: existing.href } : {}),
+            }
+          : next;
+        const mergedRecord = nextNote
+          ? candidate
+          : { ...candidate, note: existingNote || candidate.note };
+        const prevCfi = cfiOf(existing);
+        const updatedCfi = cfiOf(mergedRecord);
+        const prevId = idOf(existing);
+        const updatedId = idOf(mergedRecord);
+        entries[existingIdx] = mergedRecord;
+        if (prevCfi && prevCfi !== updatedCfi && indexByCfi.get(prevCfi) === existingIdx) {
+          indexByCfi.delete(prevCfi);
+        }
+        if (updatedCfi && !indexByCfi.has(updatedCfi)) {
+          indexByCfi.set(updatedCfi, existingIdx);
+        }
+        if (prevId && prevId !== updatedId && indexById.get(prevId) === existingIdx) {
+          indexById.delete(prevId);
+        }
+        if (updatedId && !indexById.has(updatedId)) {
+          indexById.set(updatedId, existingIdx);
+        }
       }
-    });
-    return JSON.stringify([...merged.values()]);
+    }
+    return JSON.stringify(entries);
   }
 
   const merged = new Map<string, Record<string, unknown>>();

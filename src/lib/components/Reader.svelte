@@ -1589,11 +1589,20 @@
     reader: ReaderSession,
     progress: { xpath: string | null; percentage: number | null },
   ): Promise<void> {
+    const signal = beginNavigationRequest();
     if (progress.xpath) {
-      const restored = await reader.displayServerLocation(progress.xpath);
-      if (restored) return;
+      const status =
+        typeof reader.displayServerLocationStatus === 'function'
+          ? await reader.displayServerLocationStatus(progress.xpath, signal)
+          : (await reader.displayServerLocation(progress.xpath))
+            ? 'displayed'
+            : signal.aborted
+              ? 'aborted'
+              : 'missing';
+      if (status === 'displayed' || status === 'aborted' || signal.aborted) return;
     }
     if (
+      !signal.aborted &&
       typeof progress.percentage === 'number' &&
       Number.isFinite(progress.percentage) &&
       progress.percentage > 0

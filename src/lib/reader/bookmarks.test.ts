@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_BOOKMARKS,
   findBookmark,
+  mergeReaderPreferenceValue,
   parseBookmarks,
   parseLocationHistory,
   recordLocation,
@@ -120,5 +121,62 @@ describe('reader bookmarks and history', () => {
     expect(parseBookmarks(JSON.stringify([{ ...location, id: 'x' }]))).toEqual([]);
     expect(parseLocationHistory(null)).toEqual([]);
     expect(parseLocationHistory('')).toEqual([]);
+  });
+
+  it('merges repaired readerAnnotations by id without duplicating or stealing an occupied CFI', () => {
+    const oldRaw = JSON.stringify([
+      {
+        id: 'ann-1',
+        cfi: 'epubcfi(/6/2!/4/2,/1:0,/1:24)',
+        excerpt: 'Shared quote in chapter.',
+        note: 'Original note on ann-1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        href: 'chapter-1.xhtml',
+      },
+      {
+        id: 'ann-2',
+        cfi: 'epubcfi(/6/2!/4/6,/1:0,/1:24)',
+        excerpt: 'Shared quote in chapter.',
+        note: 'Distinct note on ann-2',
+        createdAt: '2026-01-02T00:00:00.000Z',
+        href: 'chapter-1.xhtml',
+      },
+    ]);
+    const newRaw = JSON.stringify([
+      {
+        id: 'ann-1',
+        // Repaired to /4/4 after paragraph insertion: must update ann-1 in place rather than duplicating.
+        cfi: 'epubcfi(/6/2!/4/4,/1:0,/1:24)',
+        excerpt: 'Shared quote in chapter.',
+        note: '',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        href: 'chapter-1.xhtml',
+        prefix: 'Before ',
+      },
+      {
+        id: 'ann-3',
+        // Attempting to claim ann-2's already-occupied CFI for ann-1 must not overwrite ann-2.
+        cfi: 'epubcfi(/6/2!/4/6,/1:0,/1:24)',
+        excerpt: 'Shared quote in chapter.',
+        note: '',
+        createdAt: '2026-01-03T00:00:00.000Z',
+        href: 'chapter-1.xhtml',
+      },
+    ]);
+
+    const merged = JSON.parse(
+      mergeReaderPreferenceValue('readerAnnotations:', oldRaw, newRaw) ?? '[]',
+    ) as Array<Record<string, unknown>>;
+
+    expect(merged.filter((item) => item.id === 'ann-1')).toHaveLength(1);
+    expect(merged.find((item) => item.id === 'ann-1')).toMatchObject({
+      id: 'ann-1',
+      cfi: 'epubcfi(/6/2!/4/4,/1:0,/1:24)',
+      note: 'Original note on ann-1',
+      prefix: 'Before ',
+    });
+    expect(merged.find((item) => item.cfi === 'epubcfi(/6/2!/4/6,/1:0,/1:24)')?.note).toBe(
+      'Distinct note on ann-2',
+    );
   });
 });

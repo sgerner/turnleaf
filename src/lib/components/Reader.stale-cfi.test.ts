@@ -3,12 +3,18 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { mount, unmount } from 'svelte';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { getPreferences, setPreferences } from '../database/database';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  getPreferences,
+  getReadingState,
+  saveLocalProgress,
+  setPreferences,
+  type BookRecord,
+} from '../database/database';
 import { setLocalePreference } from '../i18n/index.svelte';
 import { parseAnnotations, type StoredAnnotation } from '../reader/annotations';
-import type { StoredReaderLocation } from '../reader/bookmarks';
-import type { ReaderLocation } from '../reader/session';
+import { parseLocationHistory, type StoredReaderLocation } from '../reader/bookmarks';
+import { ReaderSession, type ReaderLocation } from '../reader/session';
 import {
   buildTestEpub,
   installEpubJsdomEnvironment,
@@ -419,5 +425,409 @@ describe('Reader.svelte stale bookmark and highlight recovery (real epubjs + mar
       el.textContent?.includes('当前 EPUB 中已无法找到此高亮文本'),
     );
     expect(statusMessage?.className).toContain('text-error-700-300');
+  });
+
+  it('keeps persisted progress, CFI, and location history unchanged when an aborted display completes late', async () => {
+    books.set(
+      'reader-delayed-abort.epub',
+      buildTestEpub([
+        {
+          id: 'ch1',
+          href: 'chapter-1.xhtml',
+          title: 'Chapter One',
+          body: '<p data-page="0">Opening chapter steady anchor text.</p>',
+        },
+        {
+          id: 'ch2',
+          href: 'chapter-2.xhtml',
+          title: 'Chapter Two',
+          body: '<p data-page="0">Committed chapter two progress text.</p>',
+        },
+        {
+          id: 'ch3',
+          href: 'chapter-3.xhtml',
+          title: 'Chapter Three',
+          body: '<p data-page="0">Late chapter three stale target text.</p>',
+        },
+      ]),
+    );
+
+    const bookId = 'book-delayed-abort-1';
+    const bookRecord: BookRecord = {
+      id: bookId,
+      serverId: 'srv-1',
+      libraryId: 1,
+      seriesId: 10,
+      volumeId: 20,
+      chapterId: 30,
+      title: 'Delayed Abort Book',
+      author: 'Test Author',
+      series: null,
+      descriptionHtml: null,
+      format: 'EPUB',
+      pages: 30,
+      pagesRead: 0,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastReadAt: null,
+      downloadPath: '/books/delayed.epub',
+      downloadStatus: 'downloaded',
+      fileSize: 4096,
+    };
+
+    const bookmarks: StoredReaderLocation[] = [
+      {
+        id: 'epubcfi(/6/4!/4/2/1:0)|chapter-2.xhtml',
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        href: 'chapter-2.xhtml',
+        percentage: 0.4,
+        label: 'Chapter Two Committed',
+        savedAt: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'epubcfi(/6/6!/4/2/1:0)|chapter-3.xhtml',
+        cfi: 'epubcfi(/6/6!/4/2/1:0)',
+        href: 'chapter-3.xhtml',
+        percentage: 0.8,
+        label: 'Chapter Three Delayed',
+        savedAt: '2026-01-02T00:00:00.000Z',
+      },
+    ];
+    await setPreferences(new Map([[`readerBookmarks:${bookId}`, JSON.stringify(bookmarks)]]));
+
+    const sessions: ReaderSession[] = [];
+    const origOpen = ReaderSession.prototype.open;
+    const openSpy = vi.spyOn(ReaderSession.prototype, 'open').mockImplementation(function (
+      this: ReaderSession,
+      ...args
+    ) {
+      sessions.push(this);
+      return origOpen.apply(this, args);
+    });
+
+    try {
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const instance = mount(Reader, {
+        target: host,
+        props: {
+          bookUrl: `${baseUrl}/reader-delayed-abort.epub`,
+          bookId,
+          title: bookRecord.title,
+          onBack: () => {},
+          onRelocated: (loc: ReaderLocation) => {
+            void saveLocalProgress(bookRecord, loc.cfi, loc.xpath, loc.percentage, loc.spineIndex);
+          },
+        },
+      });
+      mountedComponents.push(instance);
+
+      await waitForCondition(() => Boolean(host.querySelector('iframe')));
+
+      // Navigate to Chapter 2 so persisted progress and history record Chapter 2.
+      host.querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')?.click();
+      await waitForCondition(() =>
+        Boolean(host.querySelector('button[aria-controls="reader-bookmarks"]')),
+      );
+      host.querySelector<HTMLButtonElement>('button[aria-controls="reader-bookmarks"]')?.click();
+      await waitForCondition(() => Boolean(host.querySelector('#reader-bookmarks')));
+
+      const ch2Btn = [...host.querySelectorAll<HTMLButtonElement>('#reader-bookmarks button')].find(
+        (btn) => btn.textContent?.includes('Chapter Two Committed'),
+      )!;
+      ch2Btn.click();
+
+      await waitForCondition(() => {
+        const frameDoc = host.querySelector('iframe')?.contentDocument;
+        return Boolean(frameDoc?.body?.textContent?.includes('Committed chapter two'));
+      });
+      await vi.waitFor(async () => {
+        const saved = await getReadingState(bookId);
+        expect(saved?.cfi).toContain('/6/4!');
+      });
+
+      const committedState = await getReadingState(bookId);
+      expect(committedState?.cfi).toContain('/6/4!');
+      const committedCfi = committedState!.cfi;
+      const committedXPath = committedState!.xpath;
+      const committedPercentage = committedState!.percentage;
+
+      // Delay rendition.display for Chapter 3 so it completes AFTER abort (both resize and standalone AbortSignal).
+      const activeSession = sessions[0]!;
+      const internalRendition = (
+        activeSession as unknown as {
+          rendition: {
+            display: (target?: string) => Promise<unknown>;
+          };
+        }
+      ).rendition;
+      const realDisplay = internalRendition.display.bind(internalRendition);
+      let releaseDelayedCh3: (() => void) | null = null;
+      let delayedCh3Promise: Promise<unknown> | null = null;
+      vi.spyOn(internalRendition, 'display').mockImplementation((target?: string) => {
+        if (
+          typeof target === 'string' &&
+          (target.includes('/6/6!') || target.includes('chapter-3'))
+        ) {
+          delayedCh3Promise = new Promise<void>((resolve) => {
+            releaseDelayedCh3 = resolve;
+          }).then(() => realDisplay(target));
+          return delayedCh3Promise;
+        }
+        return realDisplay(target);
+      });
+
+      // Case A: Open Bookmarks panel, click Chapter Three Delayed, then abort via resize while in flight.
+      await waitForCondition(() =>
+        Boolean(host.querySelector('button[aria-controls="reader-bookmarks"]')),
+      );
+      host.querySelector<HTMLButtonElement>('button[aria-controls="reader-bookmarks"]')?.click();
+      await waitForCondition(() => Boolean(host.querySelector('#reader-bookmarks')));
+      const ch3Btn = [...host.querySelectorAll<HTMLButtonElement>('#reader-bookmarks button')].find(
+        (btn) => btn.textContent?.includes('Chapter Three Delayed'),
+      )!;
+      ch3Btn.click();
+
+      await waitForCondition(() => releaseDelayedCh3 !== null);
+      const viewportEl = host.querySelector<HTMLElement>('.reader-viewport')!;
+      triggerTestViewportResize(viewportEl, 480, 720);
+
+      // Let the underlying rendition.display('chapter-3') run and finish LATE after resize abort.
+      releaseDelayedCh3!();
+      await delayedCh3Promise;
+      await new Promise<void>((resolve) => setTimeout(resolve, 80));
+
+      let stateAfterLateCompletion = await getReadingState(bookId);
+      expect(stateAfterLateCompletion?.cfi).toBe(committedCfi);
+      expect(stateAfterLateCompletion?.xpath).toBe(committedXPath);
+      expect(stateAfterLateCompletion?.percentage).toBe(committedPercentage);
+
+      // Case B: Standalone AbortSignal cancellation followed by late completion.
+      releaseDelayedCh3 = null;
+      delayedCh3Promise = null;
+      const controller = new AbortController();
+      const pendingStandalone = activeSession.displayHrefStatus(
+        'chapter-3.xhtml',
+        controller.signal,
+      );
+      await waitForCondition(() => releaseDelayedCh3 !== null);
+      controller.abort();
+      await expect(pendingStandalone).resolves.toBe('aborted');
+
+      releaseDelayedCh3!();
+      await delayedCh3Promise;
+      await new Promise<void>((resolve) => setTimeout(resolve, 80));
+
+      stateAfterLateCompletion = await getReadingState(bookId);
+      expect(stateAfterLateCompletion?.cfi).toBe(committedCfi);
+      expect(stateAfterLateCompletion?.xpath).toBe(committedXPath);
+      expect(stateAfterLateCompletion?.percentage).toBe(committedPercentage);
+
+      const prefsAfter = await getPreferences([`readerHistory:${bookId}`]);
+      const historyAfter = parseLocationHistory(prefsAfter.get(`readerHistory:${bookId}`) ?? null);
+      expect(historyAfter.some((entry) => entry.href.includes('chapter-3'))).toBe(false);
+
+      await waitForCondition(() => {
+        const frameDoc = host.querySelector('iframe')?.contentDocument;
+        return Boolean(frameDoc?.body?.textContent?.includes('Committed chapter two'));
+      });
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('preserves annotation identity, notes, context, and unanchored notes across reload after excerpt re-anchoring', async () => {
+    const longSentence = 'Long scholarly passage retained across editions without truncation. ';
+    const fullLongPassage = longSentence.repeat(10).trim();
+    expect(fullLongPassage.length).toBeGreaterThan(550);
+    const truncatedStoredExcerpt = fullLongPassage.slice(0, 500);
+
+    books.set(
+      'reader-reload-reanchor.epub',
+      buildTestEpub([
+        {
+          id: 'frontmatter',
+          href: 'preface.xhtml',
+          title: 'New Preface',
+          body: '<p data-page="0">Newly inserted edition preface shifting spine indices.</p>',
+        },
+        {
+          id: 'ch1',
+          href: 'chapter-1.xhtml',
+          title: 'Chapter One',
+          body: [
+            '<p data-page="0">Lead-in alpha. Recurring motif sentence in chapter one. Trail alpha.</p>',
+            '<p data-page="0">Inserted commentary paragraph shifting later nodes.</p>',
+            '<p data-page="0">Lead-in beta. Recurring motif sentence in chapter one. Trail beta.</p>',
+          ].join('\n'),
+        },
+        {
+          id: 'ch2',
+          href: 'chapter-2.xhtml',
+          title: 'Chapter Two',
+          body: `<p data-page="0">${fullLongPassage}</p>`,
+        },
+      ]),
+    );
+
+    const bookId = 'book-reload-reanchor-1';
+    const fullLongOldSpineCfi = `epubcfi(/6/4!/4/2,/1:0,/1:${fullLongPassage.length})`;
+    const initialAnnotations: StoredAnnotation[] = [
+      {
+        id: 'intact-dup-1',
+        // Still valid at /4/2 in chapter-1 (spine shifted from /6/2! to /6/4! by preface, resolved in Pass 1 via href)
+        cfi: 'epubcfi(/6/2!/4/2,/1:15,/1:55)',
+        excerpt: 'Recurring motif sentence in chapter one.',
+        note: 'First occurrence note',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        href: 'chapter-1.xhtml',
+        prefix: 'Lead-in alpha. ',
+        suffix: ' Trail alpha.',
+      },
+      {
+        id: 'shifted-dup-2',
+        // Originally at /4/4 before commentary paragraph was inserted; now at /4/6
+        cfi: 'epubcfi(/6/2!/4/4,/1:14,/1:54)',
+        excerpt: 'Recurring motif sentence in chapter one.',
+        note: 'Second occurrence note',
+        createdAt: '2026-01-02T00:00:00.000Z',
+        href: 'chapter-1.xhtml',
+        prefix: 'Lead-in beta. ',
+        suffix: ' Trail beta.',
+      },
+      {
+        id: 'long-500-3',
+        // >500-char highlight shifted from /6/4! to /6/6! by preface: DOM spine-shift repair preserves full length!
+        cfi: fullLongOldSpineCfi,
+        excerpt: truncatedStoredExcerpt,
+        note: 'Long passage seminar note',
+        createdAt: '2026-01-03T00:00:00.000Z',
+        href: 'chapter-2.xhtml',
+      },
+      {
+        id: 'deleted-4',
+        cfi: 'epubcfi(/6/4!/4/12,/1:0,/1:31)',
+        excerpt: 'Excised paragraph from draft one.',
+        note: 'Keep this margin note forever',
+        createdAt: '2026-01-04T00:00:00.000Z',
+        href: 'chapter-2.xhtml',
+      },
+    ];
+
+    await setPreferences(
+      new Map([[`readerAnnotations:${bookId}`, JSON.stringify(initialAnnotations)]]),
+    );
+
+    // Session 1: Open on Chapter 1 so both duplicate-excerpt highlights re-anchor and render via marks-pane.
+    const host1 = document.createElement('div');
+    document.body.appendChild(host1);
+    const instance1 = mount(Reader, {
+      target: host1,
+      props: {
+        bookUrl: `${baseUrl}/reader-reload-reanchor.epub`,
+        bookId,
+        title: 'Reload Reanchor Edition',
+        initialXPath: '//body/DocFragment[2]/body/p[1]',
+        onBack: () => {},
+        onRelocated: () => {},
+      },
+    });
+    mountedComponents.push(instance1);
+
+    await waitForCondition(() => {
+      const groups = host1.querySelectorAll('svg g.turnleaf-highlight');
+      return groups.length >= 2;
+    });
+
+    await waitForCondition(() => {
+      const raw = localStorage.getItem('turnleaf_browser_database_v1') ?? '';
+      return raw.includes('/6/4!/4/6');
+    });
+
+    const afterSession1Prefs = await getPreferences([`readerAnnotations:${bookId}`]);
+    const afterSession1 = parseAnnotations(
+      afterSession1Prefs.get(`readerAnnotations:${bookId}`) ?? null,
+    );
+    expect(afterSession1).toHaveLength(4);
+    const repairedFirst = afterSession1.find((a) => a.id === 'intact-dup-1')!;
+    const repairedSecond = afterSession1.find((a) => a.id === 'shifted-dup-2')!;
+    expect(repairedFirst.cfi).toContain('/6/4!/4/2');
+    expect(repairedSecond.cfi).toContain('/6/4!/4/6');
+    expect(repairedFirst.cfi).not.toBe(repairedSecond.cfi);
+    expect(repairedSecond).toMatchObject({
+      id: 'shifted-dup-2',
+      excerpt: 'Recurring motif sentence in chapter one.',
+      note: 'Second occurrence note',
+      createdAt: '2026-01-02T00:00:00.000Z',
+      href: 'chapter-1.xhtml',
+      prefix: 'Lead-in beta. ',
+      suffix: ' Trail beta.',
+    });
+
+    // Unmount Session 1 and mount Session 2 (cold reload) from persisted preferences alone.
+    await unmount(instance1);
+    mountedComponents = mountedComponents.filter((item) => item !== instance1);
+    host1.remove();
+
+    const host2 = document.createElement('div');
+    document.body.appendChild(host2);
+    const reloadedLocations: ReaderLocation[] = [];
+    const instance2 = mount(Reader, {
+      target: host2,
+      props: {
+        bookUrl: `${baseUrl}/reader-reload-reanchor.epub`,
+        bookId,
+        title: 'Reload Reanchor Edition',
+        initialCfi: repairedSecond.cfi,
+        onBack: () => {},
+        onRelocated: (loc: ReaderLocation) => reloadedLocations.push(loc),
+      },
+    });
+    mountedComponents.push(instance2);
+
+    await waitForCondition(() => {
+      const groups = host2.querySelectorAll('svg g.turnleaf-highlight');
+      return groups.length >= 2;
+    });
+
+    // Navigate to the >500-char highlight in Chapter 2 via Highlights & Notes to verify full CFI preservation on reload.
+    host2.querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')?.click();
+    await waitForCondition(() =>
+      Boolean(host2.querySelector('button[aria-controls="reader-annotations"]')),
+    );
+    host2.querySelector<HTMLButtonElement>('button[aria-controls="reader-annotations"]')?.click();
+    await waitForCondition(() => Boolean(host2.querySelector('#reader-annotations')));
+
+    const longBtn = [
+      ...host2.querySelectorAll<HTMLButtonElement>('#reader-annotations article > button'),
+    ].find((btn) => btn.textContent?.includes('Long scholarly passage'))!;
+    longBtn.click();
+
+    await waitForCondition(() =>
+      reloadedLocations.some((loc) => loc.href.includes('chapter-2.xhtml')),
+    );
+    await waitForCondition(() => {
+      const raw = localStorage.getItem('turnleaf_browser_database_v1') ?? '';
+      return raw.includes(`/6/6!/4/2,/1:0,/1:${fullLongPassage.length}`);
+    });
+
+    const afterReloadPrefs = await getPreferences([`readerAnnotations:${bookId}`]);
+    const afterReload = parseAnnotations(
+      afterReloadPrefs.get(`readerAnnotations:${bookId}`) ?? null,
+    );
+    expect(afterReload).toHaveLength(4);
+    expect(afterReload.find((a) => a.id === 'intact-dup-1')?.cfi).toBe(repairedFirst.cfi);
+    expect(afterReload.find((a) => a.id === 'shifted-dup-2')).toEqual(repairedSecond);
+    expect(afterReload.find((a) => a.id === 'long-500-3')).toMatchObject({
+      id: 'long-500-3',
+      cfi: `epubcfi(/6/6!/4/2,/1:0,/1:${fullLongPassage.length})`,
+      excerpt: truncatedStoredExcerpt,
+      note: 'Long passage seminar note',
+      createdAt: '2026-01-03T00:00:00.000Z',
+    });
+    expect(afterReload.find((a) => a.id === 'deleted-4')).toMatchObject({
+      id: 'deleted-4',
+      note: 'Keep this margin note forever',
+      createdAt: '2026-01-04T00:00:00.000Z',
+    });
   });
 });
