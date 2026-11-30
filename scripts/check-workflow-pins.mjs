@@ -1,5 +1,5 @@
-import { existsSync, realpathSync, statSync } from 'node:fs';
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { lstatSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { lstat, readdir, readFile, readlink, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parsers } from 'prettier/plugins/yaml';
@@ -179,40 +179,90 @@ export function validateContainerImage(rawValue) {
   };
 }
 
+function lstatExistsSync(targetPath) {
+  try {
+    lstatSync(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isRealPathContainedInRoot(realRoot, realCandidate, { allowRoot = false } = {}) {
+  const rel = relative(realRoot, realCandidate);
+  if (!rel) return allowRoot;
+  return !rel.startsWith('..') && !isAbsolute(rel);
+}
+
+function toDisplayPath(resolvedCwd, targetPath) {
+  const relativePath = relative(resolvedCwd, targetPath);
+  return relativePath && !relativePath.startsWith('..') && !isAbsolute(relativePath)
+    ? relativePath
+    : basename(targetPath);
+}
+
+function isEscapingBrokenSymlinkTarget(logicalPath, rawLink, resolvedCwd, realCwd) {
+  const lexicalTarget = resolve(dirname(logicalPath), rawLink);
+  return (
+    !isRealPathContainedInRoot(resolvedCwd, lexicalTarget) &&
+    !isRealPathContainedInRoot(realCwd, lexicalTarget)
+  );
+}
+
 function validateLocalTargetOnDisk(refPart, cwd, kind) {
   const resolvedCwd = resolve(cwd);
   if (isEscapingLocalPath(refPart, resolvedCwd)) {
     return { ok: false, reason: `local action path "${refPart}" escapes repository root` };
   }
 
-  const resolvedTarget = resolve(resolvedCwd, refPart);
-  if (!existsSync(resolvedTarget)) {
-    return { ok: false, reason: `local action path "${refPart}" does not exist in repository` };
-  }
-
   let realCwd;
-  let realTarget;
   try {
     realCwd = realpathSync(resolvedCwd);
-    realTarget = realpathSync(resolvedTarget);
   } catch {
     return { ok: false, reason: `local action path "${refPart}" does not exist in repository` };
   }
 
-  const realRel = relative(realCwd, realTarget);
-  if (!realRel || realRel.startsWith('..') || isAbsolute(realRel)) {
+  const resolvedTarget = resolve(resolvedCwd, refPart);
+  let targetLstat;
+  try {
+    targetLstat = lstatSync(resolvedTarget);
+  } catch {
+    return { ok: false, reason: `local action path "${refPart}" does not exist in repository` };
+  }
+
+  let realTarget;
+  try {
+    realTarget = realpathSync(resolvedTarget);
+  } catch {
+    if (targetLstat.isSymbolicLink()) {
+      try {
+        const rawLink = readlinkSync(resolvedTarget);
+        if (isEscapingBrokenSymlinkTarget(resolvedTarget, rawLink, resolvedCwd, realCwd)) {
+          return { ok: false, reason: `local action path "${refPart}" escapes repository root` };
+        }
+      } catch {
+        // Fall through to missing target error.
+      }
+    }
+    return { ok: false, reason: `local action path "${refPart}" does not exist in repository` };
+  }
+
+  if (!isRealPathContainedInRoot(realCwd, realTarget)) {
     return { ok: false, reason: `local action path "${refPart}" escapes repository root` };
   }
 
   const targetStats = statSync(realTarget);
   if (kind === 'reusable-workflow') {
-    if (!targetStats.isFile() || !YAML_FILE_PATTERN.test(realTarget)) {
+    if (!targetStats.isFile() || !YAML_FILE_PATTERN.test(resolvedTarget)) {
       return {
         ok: false,
         reason: `local reusable workflow "${refPart}" must point to an existing .yml or .yaml file`,
       };
     }
-    return { ok: true };
+    return {
+      ok: true,
+      referencedManifests: [{ filePath: resolvedTarget, realPath: realTarget }],
+    };
   }
 
   if (!targetStats.isDirectory()) {
@@ -222,14 +272,74 @@ function validateLocalTargetOnDisk(refPart, cwd, kind) {
     };
   }
 
-  const hasActionManifest = LOCAL_ACTION_MANIFESTS.some((manifestName) => {
-    const candidate = join(realTarget, manifestName);
+  const referencedManifests = [];
+  let hasActionManifest = false;
+
+  for (const manifestName of LOCAL_ACTION_MANIFESTS) {
+    const logicalCandidate = join(resolvedTarget, manifestName);
+    let candidateLstat;
     try {
-      return statSync(candidate).isFile();
+      candidateLstat = lstatSync(logicalCandidate);
     } catch {
-      return false;
+      continue;
     }
-  });
+
+    let realCandidate;
+    try {
+      realCandidate = realpathSync(logicalCandidate);
+    } catch {
+      if (candidateLstat.isSymbolicLink()) {
+        try {
+          const rawLink = readlinkSync(logicalCandidate);
+          if (isEscapingBrokenSymlinkTarget(logicalCandidate, rawLink, resolvedCwd, realCwd)) {
+            return {
+              ok: false,
+              reason: `local action "${refPart}" manifest "${manifestName}" escapes repository root`,
+            };
+          }
+        } catch {
+          // Fall through to missing target error.
+        }
+        return {
+          ok: false,
+          reason: `local action "${refPart}" manifest "${manifestName}" symlink target does not exist in repository`,
+        };
+      }
+      continue;
+    }
+
+    if (!isRealPathContainedInRoot(realCwd, realCandidate)) {
+      return {
+        ok: false,
+        reason: `local action "${refPart}" manifest "${manifestName}" escapes repository root`,
+      };
+    }
+
+    let candidateStats;
+    try {
+      candidateStats = statSync(realCandidate);
+    } catch {
+      return {
+        ok: false,
+        reason: `local action "${refPart}" manifest "${manifestName}" does not exist in repository`,
+      };
+    }
+
+    if (!candidateStats.isFile()) {
+      return {
+        ok: false,
+        reason: `local action "${refPart}" manifest "${manifestName}" must be a file`,
+      };
+    }
+
+    hasActionManifest = true;
+    if (ACTION_MANIFEST_NAMES.has(manifestName)) {
+      referencedManifests.push({
+        filePath: logicalCandidate,
+        realPath: realCandidate,
+      });
+    }
+  }
 
   if (!hasActionManifest) {
     return {
@@ -238,7 +348,7 @@ function validateLocalTargetOnDisk(refPart, cwd, kind) {
     };
   }
 
-  return { ok: true };
+  return { ok: true, referencedManifests };
 }
 
 function getNodeLine(node, fallback = 1) {
@@ -457,7 +567,7 @@ function getActionRepoKey(actionSlug) {
 }
 
 export function auditWorkflowContent(content, filePath = '<workflow>', options = {}) {
-  const { cwd = null, pinRegistry = new Map() } = options;
+  const { cwd = null, pinRegistry = new Map(), referencedManifests = null } = options;
   const violations = [];
   let checkedCount = 0;
 
@@ -543,6 +653,8 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
             line,
             reason: diskCheck.reason,
           });
+        } else if (Array.isArray(referencedManifests) && diskCheck.referencedManifests) {
+          referencedManifests.push(...diskCheck.referencedManifests);
         }
       }
       return;
@@ -863,29 +975,173 @@ export function deriveRepoRoot(targetPath, isFile = false) {
   return startDir;
 }
 
-async function collectActionManifestsRecursively(dirPath) {
-  if (!existsSync(dirPath)) return [];
-  const dirStats = await stat(dirPath);
-  if (!dirStats.isDirectory()) return [];
+async function resolveContainedEntry(
+  entryPath,
+  { resolvedCwd, realCwd, violations, label, allowRoot = false },
+) {
+  let entryLstat;
+  try {
+    entryLstat = await lstat(entryPath);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    throw error;
+  }
+
+  const displayPath = toDisplayPath(resolvedCwd, entryPath);
+  const enforceContainment =
+    entryLstat.isSymbolicLink() ||
+    isRealPathContainedInRoot(resolvedCwd, resolve(entryPath), { allowRoot: true });
+
+  let realEntry;
+  try {
+    realEntry = await realpath(entryPath);
+  } catch (error) {
+    if (entryLstat.isSymbolicLink()) {
+      let reason = `symlinked ${label} "${displayPath}" does not exist in repository`;
+      try {
+        const rawLink = await readlink(entryPath);
+        if (isEscapingBrokenSymlinkTarget(entryPath, rawLink, resolvedCwd, realCwd)) {
+          reason = `symlinked ${label} "${displayPath}" escapes repository root`;
+        }
+      } catch {
+        // Keep missing symlink target reason.
+      }
+      violations.push({
+        filePath: displayPath,
+        line: 1,
+        reason,
+      });
+      return null;
+    }
+    if (error?.code === 'ENOENT') return null;
+    throw error;
+  }
+
+  if (enforceContainment && !isRealPathContainedInRoot(realCwd, realEntry, { allowRoot })) {
+    violations.push({
+      filePath: displayPath,
+      line: 1,
+      reason: `symlinked ${label} "${displayPath}" escapes repository root`,
+    });
+    return null;
+  }
+
+  const entryStats = await stat(realEntry);
+  return {
+    filePath: resolve(entryPath),
+    realPath: realEntry,
+    stats: entryStats,
+    isSymlink: entryLstat.isSymbolicLink(),
+  };
+}
+
+async function collectActionManifestsRecursively(
+  dirPath,
+  { resolvedCwd, realCwd, violations, visitedRealDirs = new Set() },
+) {
+  const dirResolved = await resolveContainedEntry(dirPath, {
+    resolvedCwd,
+    realCwd,
+    violations,
+    label: 'action directory',
+    allowRoot: true,
+  });
+  if (!dirResolved || !dirResolved.stats.isDirectory()) return [];
+  if (visitedRealDirs.has(dirResolved.realPath)) return [];
+  visitedRealDirs.add(dirResolved.realPath);
 
   const collected = [];
-  const entries = await readdir(dirPath, { withFileTypes: true });
+  const entries = (await readdir(dirPath, { withFileTypes: true })).sort((left, right) =>
+    left.name.localeCompare(right.name),
+  );
   for (const entry of entries) {
     const fullPath = join(dirPath, entry.name);
     if (entry.isDirectory()) {
-      collected.push(...(await collectActionManifestsRecursively(fullPath)));
+      collected.push(
+        ...(await collectActionManifestsRecursively(fullPath, {
+          resolvedCwd,
+          realCwd,
+          violations,
+          visitedRealDirs,
+        })),
+      );
     } else if (entry.isFile() && ACTION_MANIFEST_NAMES.has(entry.name)) {
-      collected.push(fullPath);
+      const fileResolved = await resolveContainedEntry(fullPath, {
+        resolvedCwd,
+        realCwd,
+        violations,
+        label: 'action manifest',
+      });
+      if (fileResolved?.stats.isFile()) {
+        collected.push({ filePath: fileResolved.filePath, realPath: fileResolved.realPath });
+      }
+    } else if (entry.isSymbolicLink()) {
+      const symlinkResolved = await resolveContainedEntry(fullPath, {
+        resolvedCwd,
+        realCwd,
+        violations,
+        label: ACTION_MANIFEST_NAMES.has(entry.name) ? 'action manifest' : 'action path',
+      });
+      if (!symlinkResolved) continue;
+      if (symlinkResolved.stats.isDirectory()) {
+        collected.push(
+          ...(await collectActionManifestsRecursively(fullPath, {
+            resolvedCwd,
+            realCwd,
+            violations,
+            visitedRealDirs,
+          })),
+        );
+      } else if (symlinkResolved.stats.isFile() && ACTION_MANIFEST_NAMES.has(entry.name)) {
+        collected.push({
+          filePath: symlinkResolved.filePath,
+          realPath: symlinkResolved.realPath,
+        });
+      }
     }
   }
   return collected;
 }
 
-async function collectYamlFilesInDir(dirPath) {
-  const entries = await readdir(dirPath, { withFileTypes: true });
-  return entries
-    .filter((entry) => entry.isFile() && YAML_FILE_PATTERN.test(entry.name))
-    .map((entry) => join(dirPath, entry.name));
+async function collectYamlFilesInDir(dirPath, { resolvedCwd, realCwd, violations }) {
+  const dirResolved = await resolveContainedEntry(dirPath, {
+    resolvedCwd,
+    realCwd,
+    violations,
+    label: 'workflows directory',
+    allowRoot: true,
+  });
+  if (!dirResolved || !dirResolved.stats.isDirectory()) return [];
+
+  const collected = [];
+  const entries = (await readdir(dirPath, { withFileTypes: true })).sort((left, right) =>
+    left.name.localeCompare(right.name),
+  );
+  for (const entry of entries) {
+    if (!YAML_FILE_PATTERN.test(entry.name)) continue;
+    if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+    const fullPath = join(dirPath, entry.name);
+    const fileResolved = await resolveContainedEntry(fullPath, {
+      resolvedCwd,
+      realCwd,
+      violations,
+      label: 'workflow',
+    });
+    if (fileResolved?.stats.isFile()) {
+      collected.push({ filePath: fileResolved.filePath, realPath: fileResolved.realPath });
+    }
+  }
+  return collected;
+}
+
+async function isLikelyFileTarget(targetPath) {
+  const targetLstat = await lstat(targetPath);
+  if (targetLstat.isFile()) return true;
+  if (!targetLstat.isSymbolicLink()) return false;
+  return stat(targetPath).then(
+    (stats) => stats.isFile(),
+    () => YAML_FILE_PATTERN.test(targetPath) || ACTION_MANIFEST_NAMES.has(basename(targetPath)),
+  );
 }
 
 export async function checkWorkflowPins({ workflowsDir, cwd } = {}) {
@@ -901,82 +1157,145 @@ export async function checkWorkflowPins({ workflowsDir, cwd } = {}) {
     resolvedWorkflowsDir = join(resolvedCwd, '.github', 'workflows');
   } else if (cwd === undefined) {
     resolvedWorkflowsDir = resolve(workflowsDir);
-    const targetStats = await stat(resolvedWorkflowsDir);
-    resolvedCwd = deriveRepoRoot(resolvedWorkflowsDir, targetStats.isFile());
+    const isFileTarget = await isLikelyFileTarget(resolvedWorkflowsDir);
+    resolvedCwd = deriveRepoRoot(resolvedWorkflowsDir, isFileTarget);
   } else {
     resolvedWorkflowsDir = resolve(workflowsDir);
     resolvedCwd = resolve(cwd);
   }
 
-  let workflowPaths;
-  const workflowsDirExists = existsSync(resolvedWorkflowsDir);
-
-  if (!workflowsDirExists && workflowsDirExplicit) {
-    await stat(resolvedWorkflowsDir);
+  let realCwd = resolvedCwd;
+  try {
+    realCwd = await realpath(resolvedCwd);
+  } catch {
+    realCwd = resolvedCwd;
   }
 
-  if (workflowsDirExists && (await stat(resolvedWorkflowsDir)).isFile()) {
-    workflowPaths = [resolvedWorkflowsDir];
-  } else {
-    const discovered = new Set();
+  const workflowsDirExists = lstatExistsSync(resolvedWorkflowsDir);
+  if (!workflowsDirExists && workflowsDirExplicit) {
+    await lstat(resolvedWorkflowsDir);
+  }
+
+  const violations = [];
+  const discoveredEntries = [];
+
+  async function discoverDirectoryEntries(targetDir) {
     const repoWorkflowsDir = join(resolvedCwd, '.github', 'workflows');
     const repoActionsDir = join(resolvedCwd, '.github', 'actions');
 
     if (
-      resolvedWorkflowsDir === resolvedCwd &&
-      (existsSync(repoWorkflowsDir) || existsSync(repoActionsDir))
+      targetDir === resolvedCwd &&
+      (lstatExistsSync(repoWorkflowsDir) || lstatExistsSync(repoActionsDir))
     ) {
-      if (existsSync(repoWorkflowsDir) && (await stat(repoWorkflowsDir)).isDirectory()) {
-        for (const filePath of await collectYamlFilesInDir(repoWorkflowsDir)) {
-          discovered.add(resolve(filePath));
-        }
-      }
-    } else if (workflowsDirExists) {
-      for (const filePath of await collectYamlFilesInDir(resolvedWorkflowsDir)) {
-        discovered.add(resolve(filePath));
-      }
+      discoveredEntries.push(
+        ...(await collectYamlFilesInDir(repoWorkflowsDir, {
+          resolvedCwd,
+          realCwd,
+          violations,
+        })),
+      );
+    } else {
+      discoveredEntries.push(
+        ...(await collectYamlFilesInDir(targetDir, {
+          resolvedCwd,
+          realCwd,
+          violations,
+        })),
+      );
     }
 
-    for (const actionManifest of await collectActionManifestsRecursively(repoActionsDir)) {
-      discovered.add(resolve(actionManifest));
-    }
+    discoveredEntries.push(
+      ...(await collectActionManifestsRecursively(repoActionsDir, {
+        resolvedCwd,
+        realCwd,
+        violations,
+      })),
+    );
 
     for (const rootManifestName of ACTION_MANIFEST_NAMES) {
       const rootManifestPath = join(resolvedCwd, rootManifestName);
-      if (existsSync(rootManifestPath) && (await stat(rootManifestPath)).isFile()) {
-        discovered.add(resolve(rootManifestPath));
+      const resolvedRootManifest = await resolveContainedEntry(rootManifestPath, {
+        resolvedCwd,
+        realCwd,
+        violations,
+        label: 'action manifest',
+      });
+      if (resolvedRootManifest?.stats.isFile()) {
+        discoveredEntries.push({
+          filePath: resolvedRootManifest.filePath,
+          realPath: resolvedRootManifest.realPath,
+        });
       }
     }
-
-    workflowPaths = [...discovered].sort((left, right) =>
-      relative(resolvedCwd, left).localeCompare(relative(resolvedCwd, right)),
-    );
   }
 
-  if (workflowPaths.length === 0) {
+  if (workflowsDirExists) {
+    const targetLstat = await lstat(resolvedWorkflowsDir);
+    if (targetLstat.isFile() || targetLstat.isSymbolicLink()) {
+      const resolvedTarget = await resolveContainedEntry(resolvedWorkflowsDir, {
+        resolvedCwd,
+        realCwd,
+        violations,
+        label: 'workflow',
+        allowRoot: !targetLstat.isFile(),
+      });
+      if (resolvedTarget?.stats.isFile()) {
+        discoveredEntries.push({
+          filePath: resolvedTarget.filePath,
+          realPath: resolvedTarget.realPath,
+        });
+      } else if (resolvedTarget?.stats.isDirectory()) {
+        await discoverDirectoryEntries(resolvedWorkflowsDir);
+      }
+    } else if (targetLstat.isDirectory()) {
+      await discoverDirectoryEntries(resolvedWorkflowsDir);
+    }
+  }
+
+  discoveredEntries.sort((left, right) =>
+    relative(resolvedCwd, left.filePath).localeCompare(relative(resolvedCwd, right.filePath)),
+  );
+
+  const workflowQueue = [];
+  const queuedRealPaths = new Set();
+  for (const entry of discoveredEntries) {
+    if (!queuedRealPaths.has(entry.realPath)) {
+      queuedRealPaths.add(entry.realPath);
+      workflowQueue.push(entry);
+    }
+  }
+
+  if (workflowQueue.length === 0 && violations.length === 0) {
     throw new Error(`No workflow files (*.yml, *.yaml) found in ${resolvedWorkflowsDir}`);
   }
 
   let totalChecked = 0;
-  const violations = [];
   const pinRegistry = new Map();
 
-  for (const absolutePath of workflowPaths) {
-    const relativePath = relative(resolvedCwd, absolutePath);
-    const displayPath =
-      relativePath && !relativePath.startsWith('..') ? relativePath : basename(absolutePath);
-    const content = await readFile(absolutePath, 'utf8');
+  for (let index = 0; index < workflowQueue.length; index += 1) {
+    const current = workflowQueue[index];
+    const displayPath = toDisplayPath(resolvedCwd, current.filePath);
+    const content = await readFile(current.realPath, 'utf8');
+    const referencedManifests = [];
     const result = auditWorkflowContent(content, displayPath, {
       cwd: resolvedCwd,
       pinRegistry,
+      referencedManifests,
     });
     totalChecked += result.checkedCount;
     violations.push(...result.violations);
+
+    for (const refManifest of referencedManifests) {
+      if (!queuedRealPaths.has(refManifest.realPath)) {
+        queuedRealPaths.add(refManifest.realPath);
+        workflowQueue.push(refManifest);
+      }
+    }
   }
 
   return {
     ok: violations.length === 0,
-    workflowCount: workflowPaths.length,
+    workflowCount: workflowQueue.length,
     checkedCount: totalChecked,
     violations,
   };
@@ -994,8 +1313,8 @@ export function formatPinViolations(violations) {
 export async function runCli(argv = process.argv.slice(2)) {
   const rawTarget = argv[0] === '--workflows-dir' ? argv[1] : argv[0];
   const targetPath = rawTarget ? resolve(rawTarget) : defaultWorkflowsDir;
-  const targetStats = await stat(targetPath);
-  const cwd = rawTarget ? deriveRepoRoot(targetPath, targetStats.isFile()) : projectRoot;
+  const isFileTarget = await isLikelyFileTarget(targetPath);
+  const cwd = rawTarget ? deriveRepoRoot(targetPath, isFileTarget) : projectRoot;
   const result = await checkWorkflowPins({ workflowsDir: targetPath, cwd });
 
   if (!result.ok) {

@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -493,6 +493,161 @@ describe('workflow SHA pin verification', () => {
       ]);
     } finally {
       await rm(tempRepo, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves and audits contained symlinked action manifests while rejecting outside-root symlink targets', async () => {
+    const tempRepo = await mkdtemp(join(tmpdir(), 'turnleaf-symlink-repo-'));
+    const outsideDir = await mkdtemp(join(tmpdir(), 'turnleaf-symlink-outside-'));
+    try {
+      const workflowsDir = join(tempRepo, '.github', 'workflows');
+      const linkedSetupDir = join(tempRepo, '.github', 'actions', 'linked-setup');
+      const unreferencedEscapeDir = join(tempRepo, '.github', 'actions', 'unreferenced-escape');
+      const localHelperDir = join(tempRepo, 'tools', 'linked-helper');
+      const sharedDir = join(tempRepo, 'shared');
+
+      await mkdir(workflowsDir, { recursive: true });
+      await mkdir(linkedSetupDir, { recursive: true });
+      await mkdir(unreferencedEscapeDir, { recursive: true });
+      await mkdir(localHelperDir, { recursive: true });
+      await mkdir(sharedDir, { recursive: true });
+
+      const sharedSetupPath = join(sharedDir, 'composite-setup.yml');
+      const sharedHelperPath = join(sharedDir, 'composite-helper.yaml');
+      const outsideManifestPath = join(outsideDir, 'outside-action.yml');
+
+      await writeFile(
+        sharedSetupPath,
+        [
+          'name: Shared Setup',
+          'runs:',
+          '  using: composite',
+          '  steps:',
+          '    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0',
+        ].join('\n'),
+      );
+      await writeFile(
+        sharedHelperPath,
+        [
+          'name: Shared Helper',
+          'runs:',
+          '  using: composite',
+          '  steps:',
+          '    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0',
+        ].join('\n'),
+      );
+      await writeFile(
+        outsideManifestPath,
+        [
+          'name: Outside Action',
+          'runs:',
+          '  using: composite',
+          '  steps:',
+          '    - uses: actions/setup-node@v7',
+        ].join('\n'),
+      );
+
+      await symlink(
+        join('..', '..', '..', 'shared', 'composite-setup.yml'),
+        join(linkedSetupDir, 'action.yml'),
+      );
+      await symlink(
+        join('..', '..', 'shared', 'composite-helper.yaml'),
+        join(localHelperDir, 'action.yaml'),
+      );
+
+      await writeFile(
+        join(workflowsDir, 'ci.yml'),
+        [
+          'jobs:',
+          '  build:',
+          '    runs-on: ubuntu-latest',
+          '    steps:',
+          '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
+          '      - uses: ./.github/actions/linked-setup',
+          '      - uses: ./tools/linked-helper',
+        ].join('\n'),
+      );
+
+      const validLinkedResult = await checkWorkflowPins({ workflowsDir });
+      expect(validLinkedResult.ok).toBe(true);
+      expect(validLinkedResult.workflowCount).toBe(3);
+      expect(validLinkedResult.checkedCount).toBe(5);
+      expect(validLinkedResult.violations).toEqual([]);
+
+      await writeFile(
+        sharedSetupPath,
+        [
+          'name: Unpinned Shared Setup',
+          'runs:',
+          '  using: composite',
+          '  steps:',
+          '    - uses: actions/setup-node@v7',
+        ].join('\n'),
+      );
+      await writeFile(
+        sharedHelperPath,
+        [
+          'name: Unpinned Shared Helper',
+          'runs:',
+          '  using: composite',
+          '  steps:',
+          '    - uses: actions/cache@main',
+        ].join('\n'),
+      );
+
+      const unpinnedLinkedResult = await checkWorkflowPins({ workflowsDir });
+      expect(unpinnedLinkedResult.ok).toBe(false);
+      expect(unpinnedLinkedResult.violations).toEqual([
+        {
+          filePath: join('.github', 'actions', 'linked-setup', 'action.yml'),
+          line: 5,
+          reason:
+            'external action "actions/setup-node@v7" must pin a lowercase 40-hex commit SHA instead of "v7"',
+        },
+        {
+          filePath: join('tools', 'linked-helper', 'action.yaml'),
+          line: 5,
+          reason:
+            'external action "actions/cache@main" must pin a lowercase 40-hex commit SHA instead of "main"',
+        },
+      ]);
+
+      await unlink(join(linkedSetupDir, 'action.yml'));
+      await unlink(join(localHelperDir, 'action.yaml'));
+      await symlink(outsideManifestPath, join(linkedSetupDir, 'action.yml'));
+      await symlink(outsideManifestPath, join(localHelperDir, 'action.yaml'));
+      await symlink(outsideManifestPath, join(unreferencedEscapeDir, 'action.yaml'));
+
+      const outsideTargetResult = await checkWorkflowPins({ workflowsDir });
+      expect(outsideTargetResult.ok).toBe(false);
+      expect(outsideTargetResult.violations).toEqual([
+        {
+          filePath: join('.github', 'actions', 'linked-setup', 'action.yml'),
+          line: 1,
+          reason: `symlinked action manifest "${join('.github', 'actions', 'linked-setup', 'action.yml')}" escapes repository root`,
+        },
+        {
+          filePath: join('.github', 'actions', 'unreferenced-escape', 'action.yaml'),
+          line: 1,
+          reason: `symlinked action manifest "${join('.github', 'actions', 'unreferenced-escape', 'action.yaml')}" escapes repository root`,
+        },
+        {
+          filePath: join('.github', 'workflows', 'ci.yml'),
+          line: 6,
+          reason:
+            'local action "./.github/actions/linked-setup" manifest "action.yml" escapes repository root',
+        },
+        {
+          filePath: join('.github', 'workflows', 'ci.yml'),
+          line: 7,
+          reason:
+            'local action "./tools/linked-helper" manifest "action.yaml" escapes repository root',
+        },
+      ]);
+    } finally {
+      await rm(tempRepo, { recursive: true, force: true });
+      await rm(outsideDir, { recursive: true, force: true });
     }
   });
 
