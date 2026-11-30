@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import android.view.KeyEvent;
+import android.view.WindowManager;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.Test;
@@ -236,6 +237,18 @@ public class MainActivityTest {
                 true,
                 sink
             )
+        );
+    }
+
+    @Test
+    public void displayCutoutModeUsesShortEdgesOnlyWhileReaderChromeIsEnabled() {
+        assertEquals(
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES,
+            MainActivity.displayCutoutModeForReaderChrome(true)
+        );
+        assertEquals(
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT,
+            MainActivity.displayCutoutModeForReaderChrome(false)
         );
     }
 }
