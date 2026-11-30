@@ -26,7 +26,7 @@ export const ja: PartialMessages = {
   'app.resetLocalData': 'ローカルデータをリセット',
   'app.resetting': 'リセット中…',
   'app.resetLocalDataConfirm':
-    'ローカルデータをリセットしますか？保存された読書進捗、設定、サーバー構成が消去されます。ダウンロード済みの EPUB ファイルは端末に残りますが、再ダウンロードが必要になる場合があります。',
+    'ローカルデータをリセットしますか？保存された読書進捗、設定、サーバー構成が消去されます。有効なダウンロード済み EPUB ファイルは端末に残り、ライブラリ同期後に再接続されます。',
   'app.error.credentialReadFailed':
     '保存された Kavita キーを読み取れませんでした。再試行するか、キーを再入力してください。',
   'app.error.databaseOpenFailed':
@@ -271,6 +271,8 @@ export const ja: PartialMessages = {
     '{succeeded} 件削除しました。{failed} 件は削除できませんでした（{names}）。再試行してください。',
   'library.msg.removedPartialOther':
     '{succeeded} 件削除しました。{failed} 件は削除できませんでした（{names}）。再試行してください。',
+  'library.msg.removeAllCleanupFailed':
+    'ローカルの書籍ファイルをすべて消去できませんでした: {detail}。再試行してください。',
   'library.msg.coverCacheCleared': '表紙キャッシュを消去しました。',
   'library.msg.apiKeyUpdated': 'API キーを更新しました。',
   'library.msg.serverRemoved': 'サーバーを削除しました。ライブラリを見るには再追加してください。',

@@ -4,14 +4,7 @@
   import { focusModal } from '../a11y/modal-focus';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
   import DialogShell from './DialogShell.svelte';
-  import {
-    removeServer,
-    saveServer,
-    setPreference,
-    type BookRecord,
-    type ServerConfig,
-  } from '../database/database';
-  import { clearDiagnostics } from '../diagnostics/log';
+  import { saveServer, setPreference, type ServerConfig } from '../database/database';
   import {
     getLocalePreference,
     LOCALE_PREFERENCE_KEY,
@@ -21,18 +14,20 @@
     t,
   } from '../i18n/index.svelte';
   import { KavitaClient } from '../kavita/client';
-  import { removeApiKey, saveApiKey } from '../native/credentials';
+  import { saveApiKey } from '../native/credentials';
   import { loadTheme, skeletonThemes, themeSwatches, type SkeletonTheme } from '../themes/themes';
 
   let {
     server,
-    books,
     downloadingBookId,
     cleanupInProgress,
+    deletingServer,
+    confirmDeleteServer,
+    downloadedStorageBytes,
+    removableDownloadCount,
     pendingTheme,
     pendingMode,
     pendingAutoSync,
-    credentialCleanupComplete,
     onClose,
     onThemeSelected,
     onModeSelected,
@@ -41,18 +36,19 @@
     onApiKeySaved,
     onClearCache,
     onRemoveAllDownloads,
-    onDeleteServerResources,
-    onCredentialCleanedUp,
-    onServerRemoved,
+    onConfirmDeleteServerChange,
+    onDeleteServer,
   }: {
     server: ServerConfig;
-    books: BookRecord[];
     downloadingBookId: string | null;
     cleanupInProgress: boolean;
+    deletingServer: boolean;
+    confirmDeleteServer: boolean;
+    downloadedStorageBytes: number;
+    removableDownloadCount: number;
     pendingTheme: SkeletonTheme;
     pendingMode: 'light' | 'dark';
     pendingAutoSync: boolean;
-    credentialCleanupComplete: boolean;
     onClose: () => void;
     onThemeSelected: (theme: SkeletonTheme) => void;
     onModeSelected: (mode: 'light' | 'dark') => void;
@@ -61,9 +57,8 @@
     onApiKeySaved: (nextKey: string) => Promise<void>;
     onClearCache: () => Promise<void>;
     onRemoveAllDownloads: () => Promise<void>;
-    onDeleteServerResources: () => Promise<void>;
-    onCredentialCleanedUp: () => void;
-    onServerRemoved: () => void;
+    onConfirmDeleteServerChange: (confirm: boolean) => void;
+    onDeleteServer: () => Promise<string>;
   } = $props();
 
   let settingsDialog = $state<HTMLElement | null>(null);
@@ -73,8 +68,6 @@
   let settingsError = $state('');
   let themeSwitchSequence = 0;
   let replacingApiKey = $state(false);
-  let deletingServer = $state(false);
-  let confirmDeleteServer = $state(false);
   let destroyed = false;
 
   onMount(() => {
@@ -153,30 +146,10 @@
     }
   }
 
-  async function deleteServer(): Promise<void> {
+  async function handleDeleteServer(): Promise<void> {
     settingsError = '';
-    deletingServer = true;
-    let credentialsRemoved = credentialCleanupComplete;
-    try {
-      await onDeleteServerResources();
-      if (!credentialsRemoved) {
-        await removeApiKey(server.credentialRef);
-        credentialsRemoved = true;
-        onCredentialCleanedUp();
-      }
-      await removeServer(server.id);
-      await clearDiagnostics();
-      onServerRemoved();
-    } catch (cause) {
-      settingsError = credentialsRemoved
-        ? t('settings.error.deleteServerPartial')
-        : cause instanceof Error
-          ? t('settings.error.deleteServerDetail', { detail: cause.message })
-          : t('settings.error.deleteServerGeneric');
-    } finally {
-      deletingServer = false;
-      confirmDeleteServer = false;
-    }
+    const error = await onDeleteServer();
+    if (!destroyed) settingsError = error;
   }
 </script>
 
@@ -417,8 +390,8 @@
       <button
         class="btn btn-multiline min-h-11 preset-tonal-error"
         type="button"
-        onclick={() => (confirmDeleteServer = true)}
-        disabled={deletingServer}
+        onclick={() => onConfirmDeleteServerChange(true)}
+        disabled={Boolean(downloadingBookId) || cleanupInProgress || deletingServer}
       >
         {t('settings.deleteServer')}
       </button>
@@ -443,7 +416,10 @@
       <button
         class="btn btn-multiline min-h-11 preset-tonal-error"
         type="button"
-        disabled={Boolean(downloadingBookId) || !books.some((book) => book.downloadPath)}
+        disabled={Boolean(downloadingBookId) ||
+          cleanupInProgress ||
+          deletingServer ||
+          removableDownloadCount === 0}
         onclick={() => void onRemoveAllDownloads()}
       >
         {t('settings.removeAllDownloads')}
@@ -453,10 +429,7 @@
       <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <dt class="text-surface-700-300">{t('settings.downloadedStorage')}</dt>
         <dd class="tabular-nums">
-          {(
-            books.reduce((sum, book) => sum + (book.downloadPath ? (book.fileSize ?? 0) : 0), 0) /
-            1_048_576
-          ).toFixed(1)} MB
+          {(downloadedStorageBytes / 1_048_576).toFixed(1)} MB
         </dd>
       </div>
     </dl>
@@ -474,15 +447,15 @@
         <button
           class="btn btn-multiline min-h-11 preset-outlined-error-500"
           type="button"
-          onclick={() => void deleteServer()}
-          disabled={deletingServer}
+          onclick={() => void handleDeleteServer()}
+          disabled={Boolean(downloadingBookId) || cleanupInProgress || deletingServer}
         >
           {deletingServer ? t('settings.deleting') : t('settings.deleteNow')}
         </button>
         <button
           class="btn btn-multiline min-h-11 preset-tonal-surface"
           type="button"
-          onclick={() => (confirmDeleteServer = false)}
+          onclick={() => onConfirmDeleteServerChange(false)}
           disabled={deletingServer}
         >
           {t('common.cancel')}
