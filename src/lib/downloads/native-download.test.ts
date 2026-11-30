@@ -1012,7 +1012,12 @@ describe('native cover cache', () => {
   });
 
   it('coordinates per-book versioned cover keys, HTTP 404 candidate fallback, online exact probes, offline fallback, and superseded cleanup', async () => {
-    expect(resolveCoverCacheKey('s82-v10-c1406.cvs--rev2')).toEqual({
+    const refreshedCoverKey = 's82-v10-c1406.cvs--rev2';
+    const candidateUrls = [
+      'https://books.example.com/api/Image/chapter-cover?chapterId=1406&rev=rev2',
+      'https://books.example.com/api/Image/volume-cover?volumeId=10&rev=rev2',
+    ];
+    expect(resolveCoverCacheKey(refreshedCoverKey)).toEqual({
       fileName: 's82-v10-c1406--rev2.img',
       slotPrefix: 's82-v10-c1406',
       seriesId: 82,
@@ -1067,12 +1072,9 @@ describe('native cover cache', () => {
     // Online exact-match probe (offlineFallback: false) misses --rev2 so updated covers refresh
     await expect(
       cacheCover(
-        [
-          'https://books.example.com/api/Image/chapter-cover?chapterId=1406&rev=rev2',
-          'https://books.example.com/api/Image/volume-cover?volumeId=10&rev=rev2',
-        ],
-        'secret',
-        's82-v10-c1406.cvs--rev2',
+        candidateUrls,
+        'example-key',
+        refreshedCoverKey,
         undefined,
         'server-1',
         false,
@@ -1084,12 +1086,9 @@ describe('native cover cache', () => {
     // Genuine offline lookup serves superseded --rev1 cover without network calls
     await expect(
       cacheCover(
-        [
-          'https://books.example.com/api/Image/chapter-cover?chapterId=1406&rev=rev2',
-          'https://books.example.com/api/Image/volume-cover?volumeId=10&rev=rev2',
-        ],
-        'secret',
-        's82-v10-c1406.cvs--rev2',
+        candidateUrls,
+        'example-key',
+        refreshedCoverKey,
         undefined,
         'server-1',
         false,
@@ -1114,12 +1113,9 @@ describe('native cover cache', () => {
 
     await expect(
       cacheCover(
-        [
-          'https://books.example.com/api/Image/chapter-cover?chapterId=1406&rev=rev2',
-          'https://books.example.com/api/Image/volume-cover?volumeId=10&rev=rev2',
-        ],
-        'secret',
-        's82-v10-c1406.cvs--rev2',
+        candidateUrls,
+        'example-key',
+        refreshedCoverKey,
         undefined,
         'server-1',
         true,
