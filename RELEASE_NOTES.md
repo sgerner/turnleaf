@@ -3,6 +3,7 @@
 ## Unreleased
 
 - feat: add one-tap reader corner bookmark toggle, visible CFI range matching across reflows, and jump-only location history
+- refactor: prune dead code in Android SDK preflight
 - ci: restrict iOS simulator slices and scope Swift caches
 - refactor: consolidate reader preference and bookmark helpers
 - chore(release): v0.4.0
