@@ -161,13 +161,16 @@ vi.mock('../downloads/native-download', () => ({
       this.connectionFailed = options.connectionFailed ?? false;
     }
   },
+  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
   cacheCover: (...args: Parameters<typeof NativeDownloadModule.cacheCover>) =>
     cacheCoverMock(...args),
   clearCoverCache: vi.fn(async () => {}),
+  clearDownloadedBooks: vi.fn(async () => {}),
   cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
   deleteDownloadedEpub: vi.fn(async () => {}),
   downloadEpub: (...args: Parameters<typeof NativeDownloadModule.downloadEpub>) =>
     downloadEpubMock(...args),
+  listDownloadedEpubs: vi.fn(async () => null),
   verifyDownloadedEpub: (path: string) => verifyDownloadedEpubMock(path),
 }));
 
