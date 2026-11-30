@@ -29,10 +29,11 @@ const harness = vi.hoisted(() => {
   let readFileErrorForPath: string | null = null;
   let markDownloadedHook:
     | ((
-        actual: (bookId: string, path: string, size: number) => Promise<void>,
+        actual: typeof DatabaseModule.markDownloaded,
         bookId: string,
         path: string,
         size: number,
+        baseline?: { downloadedBytes?: number | null; downloadedPages?: number | null },
       ) => Promise<void>)
     | null = null;
   let httpHandler: (options: { url: string; method?: string }) => Promise<{
@@ -405,13 +406,20 @@ vi.mock('../database/database', async (importOriginal) => {
   const actual = await importOriginal<typeof DatabaseModule>();
   return {
     ...actual,
-    markDownloaded: vi.fn(async (bookId: string, path: string, size: number) => {
-      if (harness.markDownloadedHook) {
-        await harness.markDownloadedHook(actual.markDownloaded, bookId, path, size);
-        return;
-      }
-      await actual.markDownloaded(bookId, path, size);
-    }),
+    markDownloaded: vi.fn(
+      async (
+        bookId: string,
+        path: string,
+        size: number,
+        baseline?: { downloadedBytes?: number | null; downloadedPages?: number | null },
+      ) => {
+        if (harness.markDownloadedHook) {
+          await harness.markDownloadedHook(actual.markDownloaded, bookId, path, size, baseline);
+          return;
+        }
+        await actual.markDownloaded(bookId, path, size, baseline);
+      },
+    ),
   };
 });
 
@@ -960,7 +968,10 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
         expect(row).toMatchObject({
           downloadPath: null,
           downloadStatus: 'none',
-          fileSize: null,
+          fileSize: 4096,
+          downloadedBytes: null,
+          downloadedPages: null,
+          downloadOutdated: false,
         });
       }
 
@@ -1049,7 +1060,10 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
           id: adoptedBook.id,
           downloadPath: null,
           downloadStatus: 'none',
-          fileSize: null,
+          fileSize: 4096,
+          downloadedBytes: null,
+          downloadedPages: null,
+          downloadOutdated: false,
         }),
       ]);
     } finally {
