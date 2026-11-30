@@ -14,7 +14,7 @@ import { main as smoke } from './android-smoke.mjs';
 const packageName = process.env.ANDROID_PACKAGE_NAME || 'app.turnleaf.reader.debug';
 const seriesTitle = 'Turnleaf CI Series';
 const title = 'Turnleaf CI Volume 1';
-const secondVolumeTitle = `${seriesTitle}, Vol 2`;
+const secondVolumeTitle = 'Volume 2';
 const key = 'turnleaf-ci-only';
 const coverPng = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
