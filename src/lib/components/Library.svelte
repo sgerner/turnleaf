@@ -51,6 +51,9 @@
   import {
     classifyConnectionError,
     cleanupStaleCredentials,
+    createRotatedServerId,
+    doesCatalogMatchSavedServer,
+    hasIncompatibleLibraries,
     parseStaleCredentialRefs,
     rotateServerConnection,
     saveStaleCredentialRefs,
@@ -59,8 +62,13 @@
     type InvalidConnectionField,
   } from '../kavita/connection';
   import { mapSeriesToBooks } from '../kavita/mapper';
-  import type { KavitaProgress } from '../kavita/types';
-  import { extractPastedOpdsUrl, normalizeServerUrl, ServerUrlError } from '../kavita/url';
+  import type { KavitaLibrary, KavitaProgress } from '../kavita/types';
+  import {
+    extractPastedOpdsUrl,
+    hasSameServerOrigin,
+    normalizeServerUrl,
+    ServerUrlError,
+  } from '../kavita/url';
   import type { ReaderLocation } from '../reader/session';
   import { handleLibraryBack, type RegisterBackHandler } from '../native/back-button';
   import { removeApiKey, saveApiKey } from '../native/credentials';
@@ -126,6 +134,8 @@
     onReaderOpenChange,
     initialStaleCredentialRefs,
     initialCleanupWarning,
+    initialVerifyServerIdentity,
+    onServerIdentityVerified,
     onStaleCredentialRefsChange,
     registerBackHandler,
     onOverlayActiveChange,
@@ -142,6 +152,8 @@
     onReaderOpenChange?: ((open: boolean) => void) | undefined;
     initialStaleCredentialRefs?: readonly string[] | undefined;
     initialCleanupWarning?: string | null | undefined;
+    initialVerifyServerIdentity?: boolean | undefined;
+    onServerIdentityVerified?: (() => void) | undefined;
     onStaleCredentialRefsChange?: ((refs: string[]) => void) | undefined;
     registerBackHandler?: RegisterBackHandler | undefined;
     onOverlayActiveChange?: (active: boolean) => void;
@@ -158,7 +170,7 @@
         activeApiKey,
         seriesId,
         signal,
-        server.id,
+        activeServer.id,
         networkAvailable,
         serverOrigin,
       );
@@ -343,10 +355,14 @@
   let staleCredentialRefs = $state<string[]>(
     untrack(() =>
       [...new Set(initialStaleCredentialRefs ?? [])].filter(
-        (ref) => Boolean(ref) && ref !== server.credentialRef,
+        (ref) => Boolean(ref) && ref !== activeServer.credentialRef,
       ),
     ),
   );
+  let pendingServerIdentityVerification = $state(
+    untrack(() => Boolean(initialVerifyServerIdentity)),
+  );
+  let lastVerifiedLibraries: KavitaLibrary[] | null = null;
   let credentialCleanupWarning = $state(
     untrack(
       () =>
@@ -945,7 +961,7 @@
   }
 
   async function collectCleanupCandidates(): Promise<BookRecord[]> {
-    const persistedBooks = await getBooks(server.id, { includeDescription: false });
+    const persistedBooks = await getBooks(activeServer.id, { includeDescription: false });
     const persistedDownloaded = persistedBooks.filter((item) => item.downloadPath);
     const seenIds = new Set(persistedDownloaded.map((item) => item.id));
     return [
@@ -960,7 +976,7 @@
       let baseBooks = currentBooks;
       if (cleanupRevision !== requestedCleanupRevision) {
         if (destroyed) return baseBooks;
-        baseBooks = await getBooks(server.id, { includeDescription: false });
+        baseBooks = await getBooks(activeServer.id, { includeDescription: false });
       }
       if (destroyed || cleanupInProgress || deletingServer) return baseBooks;
       await cleanupInterruptedEpubDownloads();
@@ -1067,7 +1083,7 @@
         'libraryHideCompleted',
         STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
       ]),
-      getBooks(server.id, { includeDescription: false }),
+      getBooks(activeServer.id, { includeDescription: false }),
     ]);
     if (destroyed) return;
     const savedStaleRefs = parseStaleCredentialRefs(
@@ -1111,7 +1127,7 @@
     if (cleanupRevision !== initialCleanupRevision) {
       await localReconcileWork;
       if (destroyed) return;
-      reconciledBooks = await getBooks(server.id, { includeDescription: false });
+      reconciledBooks = await getBooks(activeServer.id, { includeDescription: false });
       if (destroyed) return;
     }
     books = mergeConcurrentDownloads(reconciledBooks);
@@ -1301,16 +1317,43 @@
 
   async function refreshSyncStatus(): Promise<void> {
     try {
-      const status = await getSyncStatus(server.id);
+      const status = await getSyncStatus(activeServer.id);
       if (!destroyed) syncStatus = status;
     } catch {
       // A status read must not block opening the saved library.
     }
   }
 
+  function resetStateForRotatedServer(): void {
+    books = [];
+    reading = null;
+    conflict = null;
+    conflictError = '';
+    actionMenuBook = null;
+    downloadFailureBook = null;
+    failedDownloadCleanupPath = null;
+    downloadNeedsRefresh = false;
+    syncStatus = {
+      pendingCount: 0,
+      failedCount: 0,
+      lastError: null,
+      lastUpdatedAt: null,
+    };
+    clearCovers();
+    coverReloadRequest += 1;
+    void clearCoverCache().catch(() => {});
+    void clearDownloadedBooks().catch(() => {});
+  }
+
   function syncProgress(showFeedback = true): Promise<void> {
     if (syncWork) return syncWork;
-    if (destroyed || conflict || resolvingOpenProgress || acceptingRemoteProgress) {
+    if (
+      destroyed ||
+      pendingServerIdentityVerification ||
+      conflict ||
+      resolvingOpenProgress ||
+      acceptingRemoteProgress
+    ) {
       return Promise.resolve();
     }
     syncWork = runProgressSync(showFeedback).finally(() => {
@@ -1357,7 +1400,8 @@
         }
         return;
       }
-      await flushProgress(client, server.id);
+      if (pendingServerIdentityVerification) return;
+      await flushProgress(client, activeServer.id);
       clearReconnectSyncRetryTimer();
       reconnectSyncRetryCount = 0;
       if (showFeedback) setMessage(t('library.msg.progressSynced'));
@@ -1466,6 +1510,7 @@
       if (!(await networkAvailable()) || controller.signal.aborted) return;
       diagnosticEndpoint = '/api/Series/v2';
       const series = await client.getBookSeries(controller.signal);
+      let targetServerId = activeServer.id;
       const mapped: BookRecord[] = [];
       let incomplete = false;
       for (let index = 0; index < series.length; index += SERIES_DETAIL_BATCH_SIZE) {
@@ -1478,7 +1523,7 @@
               batch.map(async (item) => {
                 const detail = await client.getSeriesDetail(item.id, controller.signal);
                 if (detail.incomplete) incomplete = true;
-                return mapSeriesToBooks(server.id, item, detail);
+                return mapSeriesToBooks(targetServerId, item, detail);
               }),
             )
           ).flat(),
@@ -1488,20 +1533,50 @@
       // Reconcile only after every series page and detail batch completed.
       // Errors and lifecycle cancellation leave the last known local library intact.
       diagnosticEndpoint = '/api/unknown';
-      const remapped = await reconcileBooks(server.id, mapped, {
+      if (pendingServerIdentityVerification) {
+        if (incomplete) return;
+        const persisted =
+          (await getBooks(targetServerId, { includeDescription: false }).catch(() => [])) ?? [];
+        const existingBooks = Array.isArray(persisted) && persisted.length > 0 ? persisted : books;
+        if (!doesCatalogMatchSavedServer(existingBooks, mapped)) {
+          const previousServerId = targetServerId;
+          const nextServerId = createRotatedServerId(targetServerId);
+          const rotatedServer: ServerConfig = {
+            ...activeServer,
+            id: nextServerId,
+          };
+          await saveServer(rotatedServer);
+          await Promise.resolve(removeServer(previousServerId)).catch(() => {});
+          targetServerId = nextServerId;
+          for (const index of mapped.keys()) {
+            const item = mapped[index]!;
+            mapped[index] = {
+              ...item,
+              id: `${nextServerId}:${item.seriesId}:${item.chapterId}`,
+              serverId: nextServerId,
+            };
+          }
+          activeServer = rotatedServer;
+          onServerChange(rotatedServer, activeApiKey);
+          resetStateForRotatedServer();
+        }
+        pendingServerIdentityVerification = false;
+        onServerIdentityVerified?.();
+      }
+      const remapped = await reconcileBooks(targetServerId, mapped, {
         preserveMissing: incomplete,
         snapshotStartedAt,
       });
       if (destroyed) return;
       const refreshCleanupRevision = cleanupRevision;
-      const savedBooks = await getBooks(server.id, { includeDescription: false });
+      const savedBooks = await getBooks(targetServerId, { includeDescription: false });
       if (destroyed) return;
       let reconciledBooks = await reconcileLocalDownloads(savedBooks);
       if (destroyed) return;
       if (cleanupRevision !== refreshCleanupRevision) {
         await localReconcileWork;
         if (destroyed) return;
-        reconciledBooks = await getBooks(server.id, { includeDescription: false });
+        reconciledBooks = await getBooks(targetServerId, { includeDescription: false });
         if (destroyed) return;
       }
       books = mergeConcurrentDownloads(reconciledBooks, remapped);
@@ -1687,7 +1762,7 @@
         }
       }
       if (!books.some((item) => item.id === book.id)) {
-        const savedBooks = await getBooks(server.id, { includeDescription: false }).catch(
+        const savedBooks = await getBooks(activeServer.id, { includeDescription: false }).catch(
           () => null,
         );
         if (Array.isArray(savedBooks)) {
@@ -1840,7 +1915,9 @@
       return false;
     }
     if (book.remoteAvailable === false) {
-      const savedBooks = await getBooks(server.id, { includeDescription: false }).catch(() => null);
+      const savedBooks = await getBooks(activeServer.id, { includeDescription: false }).catch(
+        () => null,
+      );
       if (Array.isArray(savedBooks)) {
         books = savedBooks;
         return true;
@@ -2088,8 +2165,11 @@
       return null;
     }
     if (manual) {
+      if (pendingServerIdentityVerification) {
+        throw new Error(t('library.msg.progressWaitingToUpload'));
+      }
       try {
-        await flushProgress(client, server.id);
+        await flushProgress(client, activeServer.id);
       } catch {
         throw new Error(t('library.msg.progressWaitingToUpload'));
       } finally {
@@ -2322,7 +2402,9 @@
         });
         throw new Error(t('onboarding.error.acceptHttp'));
       }
-      const candidateKey = replacementApiKey.trim() || normalized.apiKey || activeApiKey;
+      const sameOrigin = hasSameServerOrigin(activeServer.baseUrl, normalized.baseUrl);
+      const explicitKey = replacementApiKey.trim() || normalized.apiKey || '';
+      const candidateKey = explicitKey || (sameOrigin ? activeApiKey : '');
       if (!candidateKey) {
         addressInvalidField = 'key';
         recordDiagnostic({
@@ -2334,6 +2416,14 @@
       }
 
       const result = await verifyKavitaConnection(normalized.baseUrl, candidateKey);
+      const persisted =
+        (await getBooks(activeServer.id, { includeDescription: false }).catch(() => [])) ?? [];
+      const existingBooks = Array.isArray(persisted) && persisted.length > 0 ? persisted : books;
+      const rotateIdentity =
+        !sameOrigin ||
+        hasIncompatibleLibraries(existingBooks, result.bookLibraries, lastVerifiedLibraries);
+      const previousServerId = activeServer.id;
+      const previousBaseUrl = activeServer.baseUrl;
       const rotation = await rotateServerConnection(
         activeServer,
         normalized.baseUrl,
@@ -2344,8 +2434,10 @@
           cleanupFailed: t('onboarding.error.reconnectCleanupFailed'),
         },
         staleCredentialRefs,
+        { rotateIdentity },
       );
       const updatedServer = rotation.server;
+      lastVerifiedLibraries = [...result.bookLibraries];
 
       // Persist and surface failed cleanup references before waiting on an upload
       // that may outlive this screen or the app process.
@@ -2363,8 +2455,19 @@
       coverReloadRequest += 1;
 
       const keyChanged = candidateKey !== activeApiKey;
+      const identityRotated = updatedServer.id !== previousServerId;
+      pendingServerIdentityVerification =
+        !identityRotated &&
+        normalized.baseUrl !== previousBaseUrl &&
+        (existingBooks.length > 0 || syncStatus.pendingCount > 0);
+      if (!pendingServerIdentityVerification) {
+        onServerIdentityVerified?.();
+      }
       activeServer = updatedServer;
       activeApiKey = candidateKey;
+      if (identityRotated) {
+        resetStateForRotatedServer();
+      }
       onServerChange(updatedServer, candidateKey);
       if (keyChanged) onApiKeyChange(candidateKey);
       nextServerUrl = normalized.baseUrl;
@@ -2509,9 +2612,9 @@
               message = t('library.msg.removeAllCleanupFailed', { detail });
             }
           } else {
-            const latestBooks = await getBooks(server.id, { includeDescription: false }).catch(
-              () => null,
-            );
+            const latestBooks = await getBooks(activeServer.id, {
+              includeDescription: false,
+            }).catch(() => null);
             if (latestBooks && !destroyed) {
               books = mergeConcurrentDownloads(latestBooks);
             }
@@ -2604,10 +2707,24 @@
         undefined,
         t('settings.error.noBookLibraries'),
       );
+      const persisted =
+        (await getBooks(activeServer.id, { includeDescription: false }).catch(() => [])) ?? [];
+      const existingBooks = Array.isArray(persisted) && persisted.length > 0 ? persisted : books;
+      const rotateIdentity = hasIncompatibleLibraries(
+        existingBooks,
+        result.bookLibraries,
+        lastVerifiedLibraries,
+      );
+      lastVerifiedLibraries = [...result.bookLibraries];
 
       const previousKey = activeApiKey;
+      const previousServerId = activeServer.id;
+      const nextServerId = rotateIdentity
+        ? createRotatedServerId(activeServer.id)
+        : activeServer.id;
       const updatedServer: ServerConfig = {
         ...activeServer,
+        id: nextServerId,
         kavitaVersion: result.version,
         lastConnectedAt: new Date().toISOString(),
       };
@@ -2618,6 +2735,9 @@
         await saveApiKey(activeServer.credentialRef, previousKey).catch(() => {});
         throw storageError;
       }
+      if (rotateIdentity) {
+        await Promise.resolve(removeServer(previousServerId)).catch(() => {});
+      }
       // An upload started with the previous key may still be finishing.
       clearReconnectSyncRetryTimer();
       reconnectSyncRetryCount = 0;
@@ -2625,6 +2745,11 @@
       refreshController?.abort();
       activeServer = updatedServer;
       activeApiKey = nextKey;
+      if (rotateIdentity) {
+        pendingServerIdentityVerification = false;
+        onServerIdentityVerified?.();
+        resetStateForRotatedServer();
+      }
       onServerChange(updatedServer, nextKey);
       onApiKeyChange(nextKey);
       replacementApiKey = '';
@@ -2700,7 +2825,7 @@
       closeSettings();
     } catch (cause) {
       if (!credentialCleanupComplete) {
-        const latestBooks = await getBooks(server.id, { includeDescription: false }).catch(
+        const latestBooks = await getBooks(activeServer.id, { includeDescription: false }).catch(
           () => null,
         );
         if (latestBooks && !destroyed) {

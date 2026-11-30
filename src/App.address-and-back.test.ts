@@ -412,10 +412,12 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     expect(document.activeElement).toBe(restoredChangeBtn);
     expect(document.activeElement).not.toBe(document.body);
 
-    // Reopen inline edit and save with blank replacement key -> reuses saved-active-key
+    // Reopen inline edit: cross-origin change with blank replacement key is rejected locally
+    // before any network request is made so the saved API key is never sent to another origin
     restoredChangeBtn.click();
     await settle();
 
+    vi.mocked(fetch).mockClear();
     const reopenedUrlInput = target.querySelector<HTMLInputElement>('#settings-server-url')!;
     setInputValue(reopenedUrlInput, 'https://books.example.com/preferences#clients');
     expect(replacementKeyInput.value).toBe('');
@@ -426,18 +428,35 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
       .click();
     await settle();
 
+    expect(fetch).not.toHaveBeenCalled();
+    expect(replacementKeyInput.getAttribute('aria-invalid')).toBe('true');
+    expect(inlineUrlInput.getAttribute('aria-invalid')).not.toBe('true');
+    expect(target.querySelector('#settings-address-error')?.textContent).toContain('auth key');
+    expect(exportDiagnostics({ appVersion: '0.3.5', platform: 'web' })).toContain(
+      'validation endpoint=local/setup detail=missing-auth-key',
+    );
+
+    // Same-origin subpath update with blank replacement key reuses saved-active-key and normalizes UI routes
+    setInputValue(reopenedUrlInput, 'https://192.168.1.8:5000/kavita/preferences#clients');
+    reopenedUrlInput
+      .closest('form')!
+      .querySelector<HTMLButtonElement>('button[type="submit"]')!
+      .click();
+    await settle();
+
     expect(fetch).toHaveBeenCalledWith(
-      'https://books.example.com/api/Library/libraries',
+      'https://192.168.1.8:5000/kavita/api/Library/libraries',
       expect.objectContaining({
         headers: expect.objectContaining({ 'x-api-key': 'saved-active-key' }),
       }),
     );
     expect(mocks.saveServer).toHaveBeenCalledWith(
       expect.objectContaining({
-        baseUrl: 'https://books.example.com',
+        id: 'primary',
+        baseUrl: 'https://192.168.1.8:5000/kavita',
       }),
     );
-    expect(target.textContent).toContain('https://books.example.com');
+    expect(target.textContent).toContain('https://192.168.1.8:5000/kavita');
     expect(document.activeElement).not.toBe(document.body);
   });
 
@@ -888,6 +907,13 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
 
     // Library mounts with the new connection active while surfacing the retry warning
     expect(target.querySelector('[aria-label="Open settings"]')).not.toBeNull();
+    const reconnectedServer = mocks.saveServer.mock.calls.at(-1)?.[0] as {
+      id: string;
+      baseUrl: string;
+    };
+    expect(reconnectedServer.baseUrl).toBe('https://reconnected.example.com');
+    expect(reconnectedServer.id).not.toBe('primary');
+    expect(syncMocks.flushProgress).toHaveBeenCalledWith(expect.anything(), reconnectedServer.id);
     expect(fetch).toHaveBeenCalledWith(
       'https://reconnected.example.com/api/Series/v2?PageNumber=1&PageSize=500',
       expect.objectContaining({
@@ -929,7 +955,7 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
 
     setInputValue(
       target.querySelector<HTMLInputElement>('#settings-server-url')!,
-      'https://new.example.com',
+      'https://old.example.com/kavita',
     );
     mocks.removeApiKey.mockRejectedValueOnce(new Error('Keystore locked'));
     mocks.setPreference.mockRejectedValueOnce(new Error('SQLite write failed'));
@@ -1001,7 +1027,7 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
 
     setInputValue(
       target.querySelector<HTMLInputElement>('#settings-server-url')!,
-      'https://missing-route.example.com',
+      'https://old.example.com/missing-route',
     );
     vi.stubGlobal(
       'fetch',

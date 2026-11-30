@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { extractPastedOpdsUrl, normalizeServerUrl, ServerUrlError } from './url';
+import {
+  extractPastedOpdsUrl,
+  hasSameServerOrigin,
+  normalizeServerUrl,
+  ServerUrlError,
+} from './url';
 
 describe('normalizeServerUrl', () => {
   it('defaults to HTTPS and removes a trailing API path', () => {
@@ -79,5 +84,20 @@ describe('normalizeServerUrl', () => {
       apiKey: 'opds-key-123',
     });
     expect(extractPastedOpdsUrl('https://books.example.com/kavita')).toBeNull();
+  });
+
+  it('compares server origins across subpaths, ports, schemes, and hosts', () => {
+    expect(
+      hasSameServerOrigin('https://books.example.com', 'https://books.example.com/kavita'),
+    ).toBe(true);
+    expect(hasSameServerOrigin('http://192.168.1.8:5000', 'http://192.168.1.8:5000/kavita')).toBe(
+      true,
+    );
+    expect(hasSameServerOrigin('https://old.example.com', 'https://new.example.com')).toBe(false);
+    expect(hasSameServerOrigin('https://192.168.1.8:5000', 'https://192.168.1.8:5001')).toBe(false);
+    expect(hasSameServerOrigin('http://books.example.com', 'https://books.example.com')).toBe(
+      false,
+    );
+    expect(hasSameServerOrigin('not-a-url', 'https://books.example.com')).toBe(false);
   });
 });

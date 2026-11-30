@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Edit Kavita server addresses inline from Settings with retryable credential cleanup and OPDS URL paste support without exposing tokens in diagnostics.
+- Edit Kavita server addresses inline from Settings with OPDS URL paste support, retryable credential cleanup, and server-identity isolation.
 - test: align Library storage and recovery mocks with upstream master
 - fix: serialize local EPUB adoption and download cleanup boundary
 - fix: reconcile local EPUBs and gate server deletion on file cleanup

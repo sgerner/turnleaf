@@ -76,6 +76,7 @@
   let apiKey = $state<string | null>(null);
   let staleCredentialRefs = $state<string[]>([]);
   let credentialCleanupWarning = $state<string | null>(null);
+  let verifyServerIdentity = $state(false);
   let uiTheme = $state<SkeletonTheme>(untrack(() => initialTheme ?? bootAppearance.theme));
   let uiMode = $state<UiMode>(untrack(() => initialMode ?? bootAppearance.mode));
   let readerOpen = $state(false);
@@ -97,6 +98,7 @@
     apiKey = null;
     staleCredentialRefs = [];
     credentialCleanupWarning = null;
+    verifyServerIdentity = false;
     readerOpen = false;
     void checkForRelease();
     try {
@@ -297,11 +299,14 @@
           autoFocusOnboarding = true;
           staleCredentialRefs = [];
           credentialCleanupWarning = null;
+          verifyServerIdentity = false;
           server = null;
           apiKey = null;
         }}
         initialStaleCredentialRefs={staleCredentialRefs}
         initialCleanupWarning={credentialCleanupWarning}
+        initialVerifyServerIdentity={verifyServerIdentity}
+        onServerIdentityVerified={() => (verifyServerIdentity = false)}
         onStaleCredentialRefsChange={(refs) => (staleCredentialRefs = refs)}
         {registerBackHandler}
         onOverlayActiveChange={(active) => (stageOverlayActive = active)}
@@ -355,10 +360,17 @@
         autoFocus={autoFocusOnboarding}
         previousStaleCredentialRefs={staleCredentialRefs}
         {registerBackHandler}
-        onConnected={(connected, key, nextStaleRefs = [], nextCleanupWarning = null) => {
+        onConnected={(
+          connected,
+          key,
+          nextStaleRefs = [],
+          nextCleanupWarning = null,
+          nextVerifyIdentity = false,
+        ) => {
           autoFocusOnboarding = false;
           staleCredentialRefs = [...nextStaleRefs];
           credentialCleanupWarning = nextCleanupWarning;
+          verifyServerIdentity = nextVerifyIdentity;
           apiKey = key;
           server = connected;
         }}

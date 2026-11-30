@@ -2,18 +2,24 @@
   import { onMount, tick } from 'svelte';
   import { fade, fly } from 'svelte/transition';
   import { focusFirstElement, restoreFocus } from '../a11y/modal-focus';
-  import type { ServerConfig } from '../database/database';
+  import { getBooks, type ServerConfig } from '../database/database';
   import { getDiagnosticCount, recordDiagnostic, subscribeDiagnostics } from '../diagnostics/log';
   import { t } from '../i18n/index.svelte';
   import { KavitaError } from '../kavita/client';
   import {
     classifyConnectionError,
+    hasIncompatibleLibraries,
     rotateServerConnection,
     saveConnection,
     verifyKavitaConnection,
     type InvalidConnectionField,
   } from '../kavita/connection';
-  import { extractPastedOpdsUrl, normalizeServerUrl, ServerUrlError } from '../kavita/url';
+  import {
+    extractPastedOpdsUrl,
+    hasSameServerOrigin,
+    normalizeServerUrl,
+    ServerUrlError,
+  } from '../kavita/url';
   import { handleOnboardingBack, type RegisterBackHandler } from '../native/back-button';
   import { saveApiKey } from '../native/credentials';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
@@ -35,6 +41,7 @@
       key: string,
       staleCredentialRefs?: string[],
       cleanupWarning?: string | null,
+      verifyServerIdentity?: boolean,
     ) => void;
   } = $props();
 
@@ -140,10 +147,17 @@
       const result = await verifyKavitaConnection(normalized.baseUrl, key);
 
       if (savedServer) {
+        const savedBooks =
+          (await getBooks(savedServer.id, { includeDescription: false }).catch(() => [])) ?? [];
+        const existingBooks = Array.isArray(savedBooks) ? savedBooks : [];
+        const sameOrigin = hasSameServerOrigin(savedServer.baseUrl, normalized.baseUrl);
+        const librariesIncompatible = hasIncompatibleLibraries(existingBooks, result.bookLibraries);
         let connectedServer = savedServer;
         let staleCredentialRefs = [...previousStaleCredentialRefs];
         let cleanupWarning: string | null = null;
-        if (changingServerAddress) {
+        let verifyServerIdentity = false;
+        if (changingServerAddress || librariesIncompatible) {
+          const rotateIdentity = !sameOrigin || librariesIncompatible;
           const rotation = await rotateServerConnection(
             savedServer,
             normalized.baseUrl,
@@ -154,11 +168,18 @@
               cleanupFailed: t('onboarding.error.reconnectCleanupFailed'),
             },
             previousStaleCredentialRefs,
+            { rotateIdentity },
           );
           connectedServer = rotation.server;
           staleCredentialRefs = rotation.staleCredentialRefs;
           cleanupWarning = rotation.cleanupWarning;
-          serverUrl = normalized.baseUrl;
+          verifyServerIdentity =
+            !rotateIdentity &&
+            normalized.baseUrl !== savedServer.baseUrl &&
+            existingBooks.length > 0;
+          if (changingServerAddress) {
+            serverUrl = normalized.baseUrl;
+          }
         } else {
           try {
             await saveApiKey(savedServer.credentialRef, key);
@@ -172,7 +193,13 @@
           }
         }
         apiKey = '';
-        onConnected(connectedServer, key, staleCredentialRefs, cleanupWarning);
+        onConnected(
+          connectedServer,
+          key,
+          staleCredentialRefs,
+          cleanupWarning,
+          verifyServerIdentity,
+        );
         return;
       }
 

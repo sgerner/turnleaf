@@ -1643,3 +1643,64 @@ it('disqualifies title fallback for conflicting chapter numbers, redirects stale
   await removeDownload('primary:99:900');
   expect((await getBooks('primary')).some((b) => b.id === 'primary:99:900')).toBe(false);
 });
+
+it('purges replaced-server books, reading state, queued progress, and reader preferences when rotating server id and removing the old server', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+  const initialServer = {
+    ...testServer,
+    id: 'primary',
+    baseUrl: 'https://old.example.com',
+    credentialRef: 'server_primary_api_key',
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  };
+  const oldServerBook: BookRecord = {
+    ...existingBook,
+    id: 'primary:1:10',
+    serverId: 'primary',
+  };
+  await saveServer(initialServer);
+  await setPreferences(
+    new Map([
+      ['uiTheme', 'eink'],
+      ['readerBookmarks:primary:1:10', '[{"cfi":"epubcfi(/6/2)"}]'],
+      ['readerAnnotations:primary:1:10', '[{"id":"a1"}]'],
+      ['readerHistory:primary:1:10', '["epubcfi(/6/2)"]'],
+    ]),
+  );
+  await reconcileBooks('primary', [oldServerBook]);
+  await saveLocalProgress(oldServerBook, 'epubcfi(/6/4!/4/2)', '//body/p[4]', 0.5, 1);
+
+  expect((await getPendingSync('primary')).length).toBe(1);
+  expect(await getReadingState('primary:1:10')).not.toBeNull();
+
+  const rotatedServer = {
+    ...initialServer,
+    id: 'server_rotated',
+    baseUrl: 'https://new.example.com',
+    credentialRef: 'server_rotated_api_key',
+  };
+  await saveServer(rotatedServer);
+  await removeServer('primary');
+
+  await expect(getServer()).resolves.toEqual(rotatedServer);
+  await expect(getBooks('primary')).resolves.toEqual([]);
+  await expect(getBooks('server_rotated')).resolves.toEqual([]);
+  await expect(getPendingSync('primary')).resolves.toEqual([]);
+  await expect(getPendingSync('server_rotated')).resolves.toEqual([]);
+  await expect(getReadingState('primary:1:10')).resolves.toBeNull();
+  const prefs = await getPreferences([
+    'uiTheme',
+    'readerBookmarks:primary:1:10',
+    'readerAnnotations:primary:1:10',
+    'readerHistory:primary:1:10',
+  ]);
+  expect(prefs.get('uiTheme')).toBe('eink');
+  expect(prefs.has('readerBookmarks:primary:1:10')).toBe(false);
+  expect(prefs.has('readerAnnotations:primary:1:10')).toBe(false);
+  expect(prefs.has('readerHistory:primary:1:10')).toBe(false);
+});

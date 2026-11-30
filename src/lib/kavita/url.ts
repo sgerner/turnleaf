@@ -74,3 +74,11 @@ export function extractPastedOpdsUrl(input: string): { baseUrl: string; apiKey: 
     return null;
   }
 }
+
+export function hasSameServerOrigin(firstUrl: string, secondUrl: string): boolean {
+  try {
+    return new URL(firstUrl).origin === new URL(secondUrl).origin;
+  } catch {
+    return false;
+  }
+}

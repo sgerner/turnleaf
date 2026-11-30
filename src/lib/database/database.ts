@@ -661,16 +661,36 @@ export async function saveServer(config: ServerConfig): Promise<void> {
 export async function removeServer(serverId: string): Promise<void> {
   if (!Capacitor.isNativePlatform()) {
     updateBrowserState((state) => {
-      if (state.serverConfig?.id !== serverId) return false;
-      for (const book of state.books) {
+      const matchesActiveServer = state.serverConfig?.id === serverId;
+      const matchingBookIds = new Set(
+        state.books.filter((book) => book.serverId === serverId).map((book) => book.id),
+      );
+      const hasMatchingQueue = Object.values(state.syncQueue).some(
+        (row) => row.serverId === serverId || matchingBookIds.has(row.bookId),
+      );
+      if (!matchesActiveServer && matchingBookIds.size === 0 && !hasMatchingQueue) {
+        return false;
+      }
+      for (const bookId of matchingBookIds) {
         for (const prefix of READER_PREFERENCE_PREFIXES) {
-          delete state.preferences[`${prefix}${book.id}`];
+          delete state.preferences[`${prefix}${bookId}`];
+        }
+        delete state.readingState[bookId];
+        delete state.syncQueue[bookId];
+      }
+      for (const [bookId, row] of Object.entries(state.syncQueue)) {
+        if (row.serverId === serverId) {
+          delete state.syncQueue[bookId];
         }
       }
-      state.serverConfig = null;
-      state.books = [];
-      state.readingState = {};
-      state.syncQueue = {};
+      if (matchesActiveServer) {
+        state.serverConfig = null;
+        state.books = [];
+        state.readingState = {};
+        state.syncQueue = {};
+      } else {
+        state.books = state.books.filter((book) => book.serverId !== serverId);
+      }
     });
     clearServerLineageRemaps(serverId);
     return;

@@ -5,6 +5,9 @@ import { KavitaError } from './client';
 import {
   classifyConnectionError,
   cleanupStaleCredentials,
+  createLibraryFingerprint,
+  doesCatalogMatchSavedServer,
+  hasIncompatibleLibraries,
   INITIAL_SETUP_MESSAGES,
   parseStaleCredentialRefs,
   rotateServerConnection,
@@ -18,6 +21,7 @@ import {
 import { ServerUrlError } from './url';
 
 const mocks = vi.hoisted(() => ({
+  removeServer: vi.fn(),
   saveServer: vi.fn(),
   setPreference: vi.fn(),
   saveApiKey: vi.fn(),
@@ -26,6 +30,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../database/database', () => ({
+  removeServer: mocks.removeServer,
   saveServer: mocks.saveServer,
   setPreference: mocks.setPreference,
 }));
@@ -71,6 +76,7 @@ const existingServer: ServerConfig = {
 describe('connection helpers', () => {
   beforeEach(async () => {
     await clearDiagnostics();
+    mocks.removeServer.mockReset().mockResolvedValue(undefined);
     mocks.saveServer.mockReset().mockResolvedValue(undefined);
     mocks.setPreference.mockReset().mockResolvedValue(undefined);
     mocks.saveApiKey.mockReset().mockResolvedValue(undefined);
@@ -242,5 +248,95 @@ describe('connection helpers', () => {
     await expect(saveConnection(existingServer, 'key', INITIAL_SETUP_MESSAGES)).rejects.toThrow(
       INITIAL_SETUP_MESSAGES.cleanupFailed,
     );
+  });
+
+  it('rotates server id on cross-origin updates and preserves server id on same-origin subpath updates unless forced', async () => {
+    const crossOrigin = await rotateServerConnection(
+      existingServer,
+      'https://books.example.com/kavita',
+      'new-key',
+      '0.8.5',
+    );
+    expect(crossOrigin.server.id).not.toBe(existingServer.id);
+    expect(mocks.removeServer).toHaveBeenCalledWith(existingServer.id);
+
+    mocks.removeServer.mockClear();
+    const sameOrigin = await rotateServerConnection(
+      existingServer,
+      'https://old.example.com/kavita',
+      'active-key',
+      '0.8.5',
+    );
+    expect(sameOrigin.server.id).toBe(existingServer.id);
+    expect(mocks.removeServer).not.toHaveBeenCalled();
+
+    const forcedRotation = await rotateServerConnection(
+      existingServer,
+      'https://old.example.com/kavita',
+      'active-key',
+      '0.8.5',
+      undefined,
+      [],
+      { rotateIdentity: true },
+    );
+    expect(forcedRotation.server.id).not.toBe(existingServer.id);
+  });
+
+  it('detects incompatible library and catalog identities across Kavita instances', () => {
+    expect(
+      createLibraryFingerprint([
+        { id: 2, name: 'Light Novels', type: 4 },
+        { id: 1, name: ' Books ', type: 2 },
+      ]),
+    ).toBe('1:2:books|2:4:light novels');
+
+    expect(
+      hasIncompatibleLibraries(
+        [{ libraryId: 1 }],
+        [
+          { id: 1, name: 'Books', type: 2 },
+          { id: 2, name: 'Sci-Fi', type: 2 },
+        ],
+        [{ id: 1, name: 'Books', type: 2 }],
+      ),
+    ).toBe(false);
+
+    expect(
+      hasIncompatibleLibraries(
+        [{ libraryId: 1 }],
+        [{ id: 1, name: 'Novels', type: 2 }],
+        [{ id: 1, name: 'Books', type: 2 }],
+      ),
+    ).toBe(true);
+
+    expect(hasIncompatibleLibraries([{ libraryId: 9 }], [{ id: 1, name: 'Books', type: 2 }])).toBe(
+      true,
+    );
+
+    const savedBook = {
+      libraryId: 1,
+      seriesId: 1,
+      chapterId: 10,
+      title: 'The Left Hand of Darkness',
+      author: 'Ursula K. Le Guin',
+      series: 'Hainish Cycle',
+      chapterKey: null,
+    };
+
+    expect(doesCatalogMatchSavedServer([savedBook], [savedBook])).toBe(true);
+    expect(
+      doesCatalogMatchSavedServer(
+        [savedBook],
+        [
+          {
+            ...savedBook,
+            title: 'Dune',
+            author: 'Frank Herbert',
+            series: 'Dune Chronicles',
+          },
+        ],
+      ),
+    ).toBe(false);
+    expect(doesCatalogMatchSavedServer([savedBook], [])).toBe(false);
   });
 });
