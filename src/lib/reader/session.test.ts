@@ -892,14 +892,20 @@ describe('ReaderSession publisher formatting cascade', () => {
     }
   });
 
-  it('updates real epubjs Contents.columns inline padding and column-gap when margins change', async () => {
+  it('keeps real epubjs Contents.columns inner horizontal padding and column-gap at 0px across outer-viewport margin resizes', async () => {
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
     const frame = document.createElement('iframe');
     document.body.append(frame);
     const originalThemes = mockRendition.themes;
-    const renditionWithManager = mockRendition as typeof mockRendition & {
-      settings?: { gap?: number };
-      manager?: { settings: { gap?: number }; updateLayout: () => void };
-    };
     try {
       const chapterDoc = frame.contentDocument!;
       chapterDoc.open();
@@ -924,49 +930,59 @@ describe('ReaderSession publisher formatting cascade', () => {
       mockRendition.themes = realThemes;
       mockRendition.location = { start: { cfi: 'epubcfi(/6/2!/4/2/1:0)' } };
 
+      let configuredGap = -1;
       const viewport = document.createElement('div');
-      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(24, 8, 342, 772));
       mockBook.renderTo.mockImplementationOnce(
         (_target: unknown, options?: Record<string, unknown>) => {
-          const initialGap = typeof options?.gap === 'number' ? options.gap : 0;
-          renditionWithManager.settings = { ...options, gap: initialGap };
-          renditionWithManager.manager = {
-            settings: { gap: initialGap },
-            updateLayout: () => {
-              const gap = renditionWithManager.manager?.settings.gap ?? 0;
-              contents.columns(390, 844, 390, gap, 'ltr');
-            },
-          };
-          contents.columns(390, 844, 390, initialGap, 'ltr');
+          configuredGap = typeof options?.gap === 'number' ? options.gap : Math.floor(342 / 12);
+          contents.columns(342, 772, 342, configuredGap, 'ltr');
           return mockRendition;
         },
       );
+      mockRendition.resize.mockImplementation((width: number, height: number) => {
+        contents.columns(width, height, width, configuredGap, 'ltr');
+      });
 
       const session = new ReaderSession('book.epub');
       await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
 
       const bodyStyle = () => frame.contentWindow!.getComputedStyle(chapterDoc.body);
-      expect(bodyStyle().paddingLeft).toBe('24px');
-      expect(bodyStyle().paddingRight).toBe('24px');
+      expect(configuredGap).toBe(0);
+      expect(bodyStyle().paddingLeft).toBe('0px');
+      expect(bodyStyle().paddingRight).toBe('0px');
       expect(chapterDoc.body.style.getPropertyPriority('padding-left')).toBe('important');
-      expect(chapterDoc.body.style.columnGap).toBe('48px');
+      expect(chapterDoc.body.style.columnGap).toBe('0px');
+      expect(chapterDoc.body.style.columnWidth).toBe('342px');
 
+      // Outer --reader-margin 8px -> .reader-viewport widens to 374px without inner gap doubling.
       session.applyAppearance({ ...defaultAppearance, margin: 8 });
-      expect(bodyStyle().paddingLeft).toBe('8px');
-      expect(bodyStyle().paddingRight).toBe('8px');
-      expect(chapterDoc.body.style.columnGap).toBe('16px');
+      resizeCallbacks.at(-1)?.(
+        [{ contentRect: { width: 374, height: 772 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+      expect(bodyStyle().paddingLeft).toBe('0px');
+      expect(bodyStyle().paddingRight).toBe('0px');
+      expect(chapterDoc.body.style.columnGap).toBe('0px');
+      expect(chapterDoc.body.style.columnWidth).toBe('374px');
 
+      // Outer --reader-margin 56px -> .reader-viewport narrows to 278px without inner gap doubling.
       session.applyAppearance({ ...defaultAppearance, margin: 56 });
-      expect(bodyStyle().paddingLeft).toBe('56px');
-      expect(bodyStyle().paddingRight).toBe('56px');
-      expect(chapterDoc.body.style.columnGap).toBe('112px');
+      resizeCallbacks.at(-1)?.(
+        [{ contentRect: { width: 278, height: 772 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+      expect(bodyStyle().paddingLeft).toBe('0px');
+      expect(bodyStyle().paddingRight).toBe('0px');
+      expect(chapterDoc.body.style.columnGap).toBe('0px');
+      expect(chapterDoc.body.style.columnWidth).toBe('278px');
 
       session.destroy();
     } finally {
+      vi.unstubAllGlobals();
       mockRendition.themes = originalThemes;
       mockRendition.location = undefined;
-      delete renditionWithManager.settings;
-      delete renditionWithManager.manager;
+      mockRendition.resize.mockReset();
       testState.sections = [];
       frame.remove();
     }

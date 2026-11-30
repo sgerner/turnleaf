@@ -36,18 +36,6 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.P)
-    @SuppressWarnings("deprecation")
-    private static int resolveDisplayCutoutMode(boolean enabled) {
-        if (!enabled) {
-            return WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            return WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
-        }
-        return WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-    }
-
     void applyReaderChrome(boolean enabled) {
         applyReaderChrome(enabled, null);
     }
@@ -57,15 +45,13 @@ public class MainActivity extends BridgeActivity {
             () -> {
                 try {
                     Window window = getWindow();
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        WindowManager.LayoutParams attributes = window.getAttributes();
-                        int cutoutMode = resolveDisplayCutoutMode(enabled);
-                        if (attributes.layoutInDisplayCutoutMode != cutoutMode) {
-                            attributes.layoutInDisplayCutoutMode = cutoutMode;
-                            window.setAttributes(attributes);
-                        }
+                    if (window == null) {
+                        return;
                     }
                     WindowCompat.setDecorFitsSystemWindows(window, !enabled);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        applyDisplayCutoutMode(window, enabled);
+                    }
                     View decorView = window.getDecorView();
                     WindowInsetsControllerCompat controller =
                         WindowCompat.getInsetsController(window, decorView);
@@ -87,6 +73,26 @@ public class MainActivity extends BridgeActivity {
                 }
             }
         );
+    }
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    static int displayCutoutModeForReaderChrome(boolean enabled) {
+        return enabled
+            ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+    }
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    static void applyDisplayCutoutMode(Window window, boolean enabled) {
+        WindowManager.LayoutParams attributes = window.getAttributes();
+        if (attributes == null) {
+            return;
+        }
+        int cutoutMode = displayCutoutModeForReaderChrome(enabled);
+        if (attributes.layoutInDisplayCutoutMode != cutoutMode) {
+            attributes.layoutInDisplayCutoutMode = cutoutMode;
+            window.setAttributes(attributes);
+        }
     }
 
     @Override

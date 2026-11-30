@@ -725,15 +725,17 @@ describe('ReaderSession', () => {
     }
     vi.stubGlobal('ResizeObserver', TestResizeObserver);
 
+    const viewport = document.createElement('div');
     const session = new ReaderSession('book.epub');
-    await session.open(
-      document.createElement('div'),
-      null,
-      null,
-      null,
-      defaultAppearance,
-      vi.fn(),
-      vi.fn(),
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+    expect(mockBook.renderTo).toHaveBeenCalledWith(
+      viewport,
+      expect.objectContaining({
+        gap: 0,
+        flow: 'paginated',
+        spread: 'none',
+        allowScriptedContent: false,
+      }),
     );
     resizeCallbacks[0]?.(
       [{ contentRect: { width: 480, height: 640 } } as ResizeObserverEntry],
@@ -834,6 +836,44 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
+  it('computes fractional-DPR scrolled page progress from .epub-container without mutating epub.js manager', async () => {
+    const viewport = document.createElement('div');
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    viewport.append(container);
+    Object.defineProperty(container, 'clientWidth', { value: 364, configurable: true });
+    Object.defineProperty(container, 'scrollLeft', {
+      value: 363.80950927734375,
+      writable: true,
+      configurable: true,
+    });
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
+
+    const relocated = getRenditionListener('relocated');
+    relocated({
+      start: {
+        cfi: 'epubcfi(/6/2!/4/2/6:0)',
+        href: 'first.xhtml',
+        index: 0,
+        percentage: 0,
+        displayed: { page: 1, total: 2 },
+      },
+    } as Location);
+
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/2!/4/2/6:0)',
+        pageIndex: 1,
+        pageCount: 2,
+        percentage: 0.25,
+      }),
+      'restore',
+    );
+    session.destroy();
+  });
   it('reports link jumps with a one-tap return location and does not retain stale origins', async () => {
     mockBook.spine.sections = [{ href: 'chapter.xhtml', index: 0 }];
     const onLocation = vi.fn();
@@ -1083,6 +1123,33 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
+  it('measures tap zones against the outer .reader-shell when .reader-viewport is inset', async () => {
+    const shell = document.createElement('main');
+    shell.className = 'reader-shell';
+    const viewport = document.createElement('div');
+    viewport.className = 'reader-viewport';
+    shell.append(viewport);
+    vi.spyOn(shell, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(56, 8, 278, 772));
+
+    const frame = document.createElement('iframe');
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(56, 8, 1112, 772));
+    const contents = {
+      window: { frameElement: frame, innerWidth: 1112, getSelection: () => null },
+    } as unknown as Contents;
+    const onTap = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), onTap);
+    const click = getRenditionListener('click');
+
+    for (const clientX of [60, 80, 215]) {
+      click(new MouseEvent('click', { clientX }), contents);
+    }
+
+    expect(onTap.mock.calls).toEqual([['previous'], ['center'], ['next']]);
+    session.destroy();
+  });
+
   it('registers themes on initial mount and mode updates without reflowing the CFI', async () => {
     const unopened = new ReaderSession('book.epub');
     unopened.applyAppearance(defaultAppearance);
@@ -1113,6 +1180,9 @@ describe('ReaderSession', () => {
           'text-decoration-line': 'underline !important',
           'text-underline-offset': '0.15em',
         },
+        body: expect.objectContaining({
+          padding: '0.5rem 0 0px 0 !important',
+        }),
       }),
     );
     expect(mockRendition.themes.select).toHaveBeenCalledExactlyOnceWith('turnleaf');
@@ -1171,7 +1241,6 @@ describe('ReaderSession', () => {
       { fontFamily: 'sans' },
       { fontSize: 22 },
       { lineHeight: 1.8 },
-      { margin: 32 },
       { bottomMargin: 16 },
       { paragraphSpacing: 1.0 },
       { alignment: 'justify' },
@@ -1191,7 +1260,7 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
-  it('skips theme registration and CFI reflow for non-theme appearance toggles', async () => {
+  it('skips theme registration and CFI reflow for non-theme and outer-viewport appearance toggles', async () => {
     const session = new ReaderSession('book.epub');
     await session.open(
       document.createElement('div'),
@@ -1216,6 +1285,7 @@ describe('ReaderSession', () => {
     let current = { ...defaultAppearance };
     for (const patch of [
       {},
+      { margin: 32 },
       { progressBar: false },
       { keepAwake: true },
       { volumeButtons: true },
@@ -1271,9 +1341,19 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
-  it('syncs epubjs column gap across live margin sweeps while preserving CFI and bottomMargin rules', async () => {
+  it('passes gap: 0 to epubjs and resizes the rendition via ResizeObserver as outer margins change', async () => {
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
     const viewport = document.createElement('div');
-    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(24, 8, 342, 772));
     const session = new ReaderSession('book.epub');
     await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
 
@@ -1282,21 +1362,13 @@ describe('ReaderSession', () => {
       expect.objectContaining({
         flow: 'paginated',
         spread: 'none',
-        gap: 48,
+        gap: 0,
       }),
     );
-    expect(mockRendition.settings.gap).toBe(48);
-    expect(mockRendition.manager.settings.gap).toBe(48);
     const initialRules = mockRendition.themes.register.mock.calls.at(-1)?.[1] as {
       body: Record<string, string>;
     };
-    expect(initialRules.body.padding).toBeUndefined();
-    expect(initialRules.body['padding-top']).toBe('0.5rem !important');
-    expect(initialRules.body['padding-left']).toBe('24px !important');
-    expect(initialRules.body['padding-right']).toBe('24px !important');
-    expect(initialRules.body['padding-bottom']).toBe(
-      'max(0px, env(safe-area-inset-bottom)) !important',
-    );
+    expect(initialRules.body.padding).toBe('0.5rem 0 0px 0 !important');
 
     const relocated = getRenditionListener('relocated');
     relocated({
@@ -1308,125 +1380,45 @@ describe('ReaderSession', () => {
       },
     });
 
-    for (const [inputMargin, expectedMargin] of [
-      [8, 8],
-      [16, 16],
-      [36, 36],
-      [56, 56],
-      [2, 8],
-      [120, 56],
+    // Sweeping outer --reader-margin updates appearance without redundant theme registration,
+    // and ResizeObserver reflows epubjs to the new inset .reader-viewport width.
+    for (const [inputMargin, nextViewportWidth] of [
+      [8, 374],
+      [16, 358],
+      [36, 318],
+      [56, 278],
+      [2, 374],
+      [120, 278],
     ] as const) {
       vi.clearAllMocks();
-      const previousEffective = mockRendition.settings.gap;
       session.applyAppearance({
         ...defaultAppearance,
         margin: inputMargin,
-        bottomMargin: 20,
       });
-      const expectedGap = expectedMargin * 2;
-      expect(mockRendition.settings.gap).toBe(expectedGap);
-      expect(mockRendition.manager.settings.gap).toBe(expectedGap);
-      if (previousEffective !== expectedGap) {
-        expect(mockRendition.manager.updateLayout).toHaveBeenCalledOnce();
-        expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/2!/4/2/8/1:12)');
-        const rules = mockRendition.themes.register.mock.calls.at(-1)?.[1] as {
-          body: Record<string, string>;
-        };
-        expect(rules.body['padding-left']).toBe(`${expectedMargin}px !important`);
-        expect(rules.body['padding-right']).toBe(`${expectedMargin}px !important`);
-        expect(rules.body['padding-bottom']).toBe(
-          'max(20px, env(safe-area-inset-bottom)) !important',
-        );
-      }
-    }
+      expect(mockRendition.themes.register).not.toHaveBeenCalled();
+      expect(mockRendition.display).not.toHaveBeenCalled();
 
-    // Non-margin layout changes do not redundantly invoke manager.updateLayout().
+      resizeCallbacks.at(-1)?.(
+        [{ contentRect: { width: nextViewportWidth, height: 772 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+    }
+    expect(mockRendition.resize).toHaveBeenLastCalledWith(278, 772);
+
+    // Updating bottomMargin re-registers the theme and preserves the active CFI.
     vi.clearAllMocks();
     session.applyAppearance({
       ...defaultAppearance,
       margin: 56,
       bottomMargin: 20,
-      fontSize: 22,
     });
-    expect(mockRendition.manager.updateLayout).not.toHaveBeenCalled();
+    const updatedRules = mockRendition.themes.register.mock.calls.at(-1)?.[1] as {
+      body: Record<string, string>;
+    };
+    expect(updatedRules.body.padding).toBe('0.5rem 0 20px 0 !important');
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/2!/4/2/8/1:12)');
 
     session.destroy();
-  });
-
-  it('caps column gap to an even half-viewport width on narrow split-screen viewports and resizes', async () => {
-    const resizeCallbacks: ResizeObserverCallback[] = [];
-    class TestResizeObserver {
-      constructor(callback: ResizeObserverCallback) {
-        resizeCallbacks.push(callback);
-      }
-      observe(): void {}
-      disconnect(): void {}
-    }
-    vi.stubGlobal('ResizeObserver', TestResizeObserver);
-
-    // Compact 320px phone viewport keeps full 56px margin (gap 112 <= 160).
-    const phoneViewport = document.createElement('div');
-    vi.spyOn(phoneViewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 320, 568));
-    const phoneSession = new ReaderSession('book.epub');
-    await phoneSession.open(
-      phoneViewport,
-      null,
-      null,
-      null,
-      { ...defaultAppearance, margin: 56 },
-      vi.fn(),
-      vi.fn(),
-    );
-    expect(mockBook.renderTo).toHaveBeenLastCalledWith(
-      phoneViewport,
-      expect.objectContaining({ gap: 112 }),
-    );
-    phoneSession.destroy();
-
-    // Narrow 178px split-screen pane caps gap to even 88px (44px per side, <= 89px half-width).
-    vi.clearAllMocks();
-    const splitViewport = document.createElement('div');
-    vi.spyOn(splitViewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 178, 640));
-    const splitSession = new ReaderSession('book.epub');
-    await splitSession.open(
-      splitViewport,
-      null,
-      null,
-      null,
-      { ...defaultAppearance, margin: 56 },
-      vi.fn(),
-      vi.fn(),
-    );
-    expect(mockBook.renderTo).toHaveBeenLastCalledWith(
-      splitViewport,
-      expect.objectContaining({ gap: 88 }),
-    );
-    expect(mockRendition.settings.gap).toBe(88);
-    expect(mockRendition.manager.settings.gap).toBe(88);
-    const narrowRules = mockRendition.themes.register.mock.calls.at(-1)?.[1] as {
-      body: Record<string, string>;
-    };
-    expect(narrowRules.body['padding-left']).toBe('44px !important');
-    expect(narrowRules.body['padding-right']).toBe('44px !important');
-
-    // Expanding the split-screen pane back to 480px lifts the cap back to 112px (56px per side).
-    vi.clearAllMocks();
-    resizeCallbacks.at(-1)?.(
-      [{ contentRect: { width: 480, height: 640 } } as ResizeObserverEntry],
-      {} as ResizeObserver,
-    );
-    expect(mockRendition.settings.gap).toBe(112);
-    expect(mockRendition.manager.settings.gap).toBe(112);
-    expect(mockRendition.themes.register).toHaveBeenCalledOnce();
-    const wideRules = mockRendition.themes.register.mock.calls.at(-1)?.[1] as {
-      body: Record<string, string>;
-    };
-    expect(wideRules.body['padding-left']).toBe('56px !important');
-    expect(wideRules.body['padding-right']).toBe('56px !important');
-    expect(mockRendition.resize).toHaveBeenCalledWith(480, 640);
-
-    splitSession.destroy();
   });
 
   it('defers pre-start viewport resizes until started and retries initial display when resized mid-open', async () => {

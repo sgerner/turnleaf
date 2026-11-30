@@ -1,4 +1,5 @@
-import ePub, { type Contents, type Location, type Rendition } from 'epubjs';
+import ePub, { type Book, type Contents, type Location, type Rendition } from 'epubjs';
+import type { RenditionOptions } from 'epubjs/types/rendition';
 import { clampPageMargin, type Appearance, type ReadingMode } from './appearance';
 import { resolveReaderPalette, type ResolvedReaderPalette } from './color-contrast';
 import {
@@ -73,21 +74,9 @@ interface EpubTocItem {
   subitems?: EpubTocItem[];
 }
 
-type PaginatedRenditionOptions = Rendition['settings'] & {
+type PaginatedRenditionOptions = RenditionOptions & {
   gap?: number;
 };
-
-type RenditionWithLayoutManager = Rendition & {
-  settings?: PaginatedRenditionOptions;
-  manager?: {
-    settings?: { gap?: number };
-    views?: { length?: number };
-    rendered?: boolean | undefined;
-    isRendered?: () => boolean;
-    updateLayout?: () => void;
-  };
-};
-
 interface ContentReadiness {
   promise: Promise<void>;
   resolve: () => void;
@@ -650,7 +639,6 @@ export class ReaderSession {
   private pendingLinkReturnTarget: ReaderLinkReturnTarget | null = null;
   private reflowPending = false;
   private appearance: Appearance | null = null;
-  private appliedGap: number | null = null;
   private highlightStyleKey: string | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private viewportSize: { width: number; height: number } | null = null;
@@ -709,19 +697,20 @@ export class ReaderSession {
     this.pendingStartupResize = null;
     this.viewportTarget = target;
     this.viewportSize = this.measureViewport(target);
-    const initialGap = this.resolveColumnGap(appearance.margin, this.viewportSize.width);
-    const renditionOptions: PaginatedRenditionOptions = {
+    this.rendition = (
+      this.book as Book & {
+        renderTo: (element: Element | string, options?: PaginatedRenditionOptions) => Rendition;
+      }
+    ).renderTo(target, {
       width: '100%',
       height: '100%',
+      gap: 0,
       manager: 'default',
       flow: 'paginated',
       spread: 'none',
-      gap: initialGap,
       resizeOnOrientationChange: true,
       allowScriptedContent: false,
-    };
-    this.appliedGap = initialGap;
-    this.rendition = this.book.renderTo(target, renditionOptions);
+    });
     this.observeViewport(target);
     this.bindEpubContainer();
     this.rendition.hooks.content.register((contents: Contents) => this.prepareContents(contents));
@@ -874,7 +863,8 @@ export class ReaderSession {
         return;
       }
       const frame = contents.window.frameElement;
-      const viewport = target.getBoundingClientRect();
+      const tapSurface = target.closest('.reader-shell') ?? target;
+      const viewport = tapSurface.getBoundingClientRect();
       if (!frame || viewport.width === 0) return;
       // EPUB.js lays out multiple pages in one iframe and scrolls it past the viewport.
       const position =
@@ -898,11 +888,6 @@ export class ReaderSession {
         this.viewportSize?.height !== startupResize.height)
     ) {
       this.applyViewportResize(startupResize.width, startupResize.height);
-    } else if (this.appearance) {
-      const { gap, changed } = this.syncRenditionGap(this.appearance.margin);
-      if (changed) {
-        this.registerTheme(this.appearance, gap);
-      }
     }
     this.bindEpubContainer();
     if (!this.isCurrentLocationOperation(restoreGeneration)) return;
@@ -938,7 +923,7 @@ export class ReaderSession {
       ? start.href
       : (matchSpineHref(start.href, hrefs) ?? start.href);
     const sectionIndex = indexes.get(matchedHref) ?? 0;
-    const pageIndex = this.pageIndex(start.displayed.page);
+    const pageIndex = this.pageIndex(start.displayed.page, start.displayed.total);
     const sectionProgress = pageIndex / Math.max(1, start.displayed.total);
     const semanticPercentage = (sectionIndex + sectionProgress) / sectionCount;
     const reported: ReaderLocation = {
@@ -1171,15 +1156,11 @@ export class ReaderSession {
       calloutTint: palette.calloutTint,
       highlight: palette.highlight,
     });
-    const { gap, changed: gapChanged } = this.syncRenditionGap(normalized.margin);
-    const marginChanged =
-      previous !== null && (previous.margin !== normalized.margin || gapChanged);
     const layoutChanged =
       previous !== null &&
       (previous.fontFamily !== normalized.fontFamily ||
         previous.fontSize !== normalized.fontSize ||
         previous.lineHeight !== normalized.lineHeight ||
-        marginChanged ||
         previous.bottomMargin !== normalized.bottomMargin ||
         previous.paragraphSpacing !== normalized.paragraphSpacing ||
         previous.alignment !== normalized.alignment ||
@@ -1191,7 +1172,107 @@ export class ReaderSession {
     if (!themeChanged) return;
 
     this.appliedThemeKey = nextThemeKey;
-    this.registerTheme(normalized, gap, palette);
+
+    if (this.viewportTarget) {
+      this.viewportTarget.style.background = palette.background;
+      this.viewportTarget.style.colorScheme = normalized.mode;
+    }
+
+    const loadedContents =
+      typeof (rendition as Partial<Rendition>).getContents === 'function'
+        ? (rendition.getContents() as unknown as Contents | Contents[])
+        : [];
+    for (const content of Array.isArray(loadedContents) ? loadedContents : [loadedContents]) {
+      content?.document?.getElementById('epubjs-inserted-css-turnleaf')?.remove();
+    }
+    const family =
+      normalized.fontFamily === 'book'
+        ? 'Iowan Old Style, Georgia, serif'
+        : normalized.fontFamily === 'accessible'
+          ? 'Atkinson Hyperlegible, Verdana, sans-serif'
+          : 'Avenir Next, Segoe UI, sans-serif';
+    const hyphens = normalized.hyphenation ? 'auto' : 'none';
+    const shouldResetDescendantColors = normalized.mode === 'dark' || !normalized.publisherStyles;
+    const darkCalloutTint =
+      normalized.mode === 'dark' && normalized.publisherStyles ? palette.calloutTint : null;
+
+    const rules: Record<string, Record<string, string>> = {
+      html: {
+        background: 'transparent !important',
+        'background-color': 'transparent !important',
+        'color-scheme': normalized.mode,
+        'box-sizing': 'border-box',
+      },
+      body: {
+        color: `${palette.text} !important`,
+        background: 'transparent !important',
+        'background-color': 'transparent !important',
+        'font-family': `${family} !important`,
+        'font-size': `${normalized.fontSize}px !important`,
+        'line-height': `${normalized.lineHeight} !important`,
+        'text-align': normalized.publisherStyles
+          ? normalized.alignment
+          : `${normalized.alignment} !important`,
+        padding: `0.5rem 0 ${normalized.bottomMargin}px 0 !important`,
+        'box-sizing': 'border-box',
+      },
+      p: normalized.publisherStyles
+        ? {
+            'margin-bottom': `${normalized.paragraphSpacing}em`,
+            hyphens,
+          }
+        : {
+            'margin-bottom': `${normalized.paragraphSpacing}em !important`,
+            'text-align': `${normalized.alignment} !important`,
+            hyphens: `${hyphens} !important`,
+          },
+      ...(shouldResetDescendantColors
+        ? {
+            [DESCENDANT_COLOR_RESET_SELECTOR]: {
+              color: `${palette.text} !important`,
+              'background-color': 'transparent !important',
+            },
+          }
+        : {}),
+      ...(darkCalloutTint
+        ? {
+            'blockquote, aside, pre, th': {
+              'background-color': `${darkCalloutTint} !important`,
+            },
+          }
+        : {}),
+      'img, svg, video, canvas, table, pre, blockquote': {
+        'max-width': '100% !important',
+      },
+      img: {
+        height: 'auto !important',
+      },
+      a: {
+        color: `${palette.link} !important`,
+        'text-decoration': 'underline !important',
+        'text-decoration-line': 'underline !important',
+        'text-underline-offset': '0.15em',
+      },
+      'a, a *': {
+        color: `${palette.link} !important`,
+        ...(shouldResetDescendantColors ? { 'background-color': 'transparent !important' } : {}),
+      },
+      'a:link, a:visited, a:hover, a:active': {
+        color: `${palette.link} !important`,
+        'text-decoration': 'underline !important',
+        'text-decoration-line': 'underline !important',
+      },
+      'a:focus-visible': {
+        outline: `3px solid ${palette.focusOuter} !important`,
+        'outline-offset': '2px !important',
+        'box-shadow': `0 0 0 2px ${palette.focusInner} !important`,
+        'border-radius': '2px',
+      },
+      '::selection': { background: `${palette.selection} !important` },
+    };
+
+    rendition.themes.register('turnleaf', rules);
+    rendition.themes.select('turnleaf');
     if (
       previous !== null &&
       (previous.mode !== normalized.mode || tokensChanged) &&
@@ -1201,9 +1282,6 @@ export class ReaderSession {
     }
     this.syncHighlightUnderlayStacking();
     if (!layoutChanged) return;
-    if (marginChanged) {
-      this.updateRenditionLayout();
-    }
     this.syncVisibleColumnLinks();
     const cfi = this.current?.start.cfi ?? rendition.location?.start.cfi ?? null;
     if (!cfi) return;
@@ -1261,7 +1339,6 @@ export class ReaderSession {
     this.current = null;
     this.userNavigationStartCfi = null;
     this.appearance = null;
-    this.appliedGap = null;
     this.appliedThemeKey = null;
     this.highlightStyleKey = null;
     this.highlightCfis.clear();
@@ -1731,160 +1808,6 @@ export class ReaderSession {
     return cfi && text ? [{ cfi, text }] : [];
   }
 
-  private resolveColumnGap(margin: number, viewportWidth = this.viewportSize?.width ?? 0): number {
-    const requestedGap = clampPageMargin(margin) * 2;
-    if (!Number.isFinite(viewportWidth) || viewportWidth <= 0) {
-      return requestedGap;
-    }
-    const halfViewport = Math.floor(viewportWidth / 2);
-    const maxEvenGap = Math.max(0, halfViewport - (halfViewport % 2));
-    return Math.min(requestedGap, maxEvenGap);
-  }
-
-  private syncRenditionGap(
-    margin: number,
-    viewportWidth = this.viewportSize?.width ?? 0,
-  ): { gap: number; changed: boolean } {
-    const gap = this.resolveColumnGap(margin, viewportWidth);
-    const internalRendition = this.rendition as RenditionWithLayoutManager | null;
-    const previousGap =
-      internalRendition?.manager?.settings?.gap ??
-      internalRendition?.settings?.gap ??
-      this.appliedGap;
-    if (internalRendition?.settings) {
-      internalRendition.settings.gap = gap;
-    }
-    if (internalRendition?.manager?.settings) {
-      internalRendition.manager.settings.gap = gap;
-    }
-    const changed = previousGap !== null && previousGap !== undefined && previousGap !== gap;
-    this.appliedGap = gap;
-    return { gap, changed };
-  }
-
-  private updateRenditionLayout(): void {
-    const internalRendition = this.rendition as RenditionWithLayoutManager | null;
-    if (!internalRendition?.manager?.updateLayout) return;
-    this.displayOperationCount += 1;
-    try {
-      internalRendition.manager.updateLayout();
-    } finally {
-      const container = this.bindEpubContainer();
-      if (container) this.lockedScrollLeft = container.scrollLeft;
-      this.displayOperationCount = Math.max(0, this.displayOperationCount - 1);
-    }
-  }
-
-  private registerTheme(
-    value: Appearance,
-    gap: number,
-    palette: ResolvedReaderPalette = this.resolvePalette(value.mode),
-  ): void {
-    const rendition = this.rendition;
-    if (!rendition) return;
-    if (this.viewportTarget) {
-      this.viewportTarget.style.background = palette.background;
-      this.viewportTarget.style.colorScheme = value.mode;
-    }
-    const loadedContents =
-      typeof (rendition as Partial<Rendition>).getContents === 'function'
-        ? (rendition.getContents() as unknown as Contents | Contents[])
-        : [];
-    for (const content of Array.isArray(loadedContents) ? loadedContents : [loadedContents]) {
-      content?.document?.getElementById('epubjs-inserted-css-turnleaf')?.remove();
-    }
-    const family =
-      value.fontFamily === 'book'
-        ? 'Iowan Old Style, Georgia, serif'
-        : value.fontFamily === 'accessible'
-          ? 'Atkinson Hyperlegible, Verdana, sans-serif'
-          : 'Avenir Next, Segoe UI, sans-serif';
-    const hyphens = value.hyphenation ? 'auto' : 'none';
-    const horizontalMargin = gap / 2;
-    const shouldResetDescendantColors = value.mode === 'dark' || !value.publisherStyles;
-    const darkCalloutTint =
-      value.mode === 'dark' && value.publisherStyles ? palette.calloutTint : null;
-
-    const rules: Record<string, Record<string, string>> = {
-      html: {
-        background: 'transparent !important',
-        'background-color': 'transparent !important',
-        'color-scheme': value.mode,
-        'box-sizing': 'border-box',
-      },
-      body: {
-        color: `${palette.text} !important`,
-        background: 'transparent !important',
-        'background-color': 'transparent !important',
-        'font-family': `${family} !important`,
-        'font-size': `${value.fontSize}px !important`,
-        'line-height': `${value.lineHeight} !important`,
-        'text-align': value.publisherStyles ? value.alignment : `${value.alignment} !important`,
-        'padding-top': '0.5rem !important',
-        'padding-right': `${horizontalMargin}px !important`,
-        'padding-bottom': `max(${value.bottomMargin}px, env(safe-area-inset-bottom)) !important`,
-        'padding-left': `${horizontalMargin}px !important`,
-        'box-sizing': 'border-box',
-      },
-      p: value.publisherStyles
-        ? {
-            'margin-bottom': `${value.paragraphSpacing}em`,
-            hyphens,
-          }
-        : {
-            'margin-bottom': `${value.paragraphSpacing}em !important`,
-            'text-align': `${value.alignment} !important`,
-            hyphens: `${hyphens} !important`,
-          },
-      ...(shouldResetDescendantColors
-        ? {
-            [DESCENDANT_COLOR_RESET_SELECTOR]: {
-              color: `${palette.text} !important`,
-              'background-color': 'transparent !important',
-            },
-          }
-        : {}),
-      ...(darkCalloutTint
-        ? {
-            'blockquote, aside, pre, th': {
-              'background-color': `${darkCalloutTint} !important`,
-            },
-          }
-        : {}),
-      'img, svg, video, canvas, table, pre, blockquote': {
-        'max-width': '100% !important',
-      },
-      img: {
-        height: 'auto !important',
-      },
-      a: {
-        color: `${palette.link} !important`,
-        'text-decoration': 'underline !important',
-        'text-decoration-line': 'underline !important',
-        'text-underline-offset': '0.15em',
-      },
-      'a, a *': {
-        color: `${palette.link} !important`,
-        ...(shouldResetDescendantColors ? { 'background-color': 'transparent !important' } : {}),
-      },
-      'a:link, a:visited, a:hover, a:active': {
-        color: `${palette.link} !important`,
-        'text-decoration': 'underline !important',
-        'text-decoration-line': 'underline !important',
-      },
-      'a:focus-visible': {
-        outline: `3px solid ${palette.focusOuter} !important`,
-        'outline-offset': '2px !important',
-        'box-shadow': `0 0 0 2px ${palette.focusInner} !important`,
-        'border-radius': '2px',
-      },
-      '::selection': { background: `${palette.selection} !important` },
-    };
-
-    rendition.themes.register('turnleaf', rules);
-    rendition.themes.select('turnleaf');
-  }
-
   private measureViewport(target: HTMLElement): { width: number; height: number } {
     const initial = target.getBoundingClientRect();
     return {
@@ -1938,12 +1861,6 @@ export class ReaderSession {
     const rendition = this.rendition;
     if (!rendition) return;
     this.viewportSize = { width, height };
-    if (this.appearance) {
-      const { gap, changed } = this.syncRenditionGap(this.appearance.margin, width);
-      if (changed) {
-        this.registerTheme(this.appearance, gap);
-      }
-    }
     const revisionBefore = this.resizeRevision;
     let emittedResizedEvent: boolean;
     this.displayOperationCount += 1;
@@ -2208,7 +2125,15 @@ export class ReaderSession {
     return resolveDisplayHref(trimmed, this.navigationBasePath(), hrefs, currentHref);
   }
 
-  private pageIndex(page: number): number {
+  private pageIndex(page: number, total: number): number {
+    const container = this.epubContainer;
+    if (total > 1 && container && container.clientWidth > 0 && container.scrollLeft > 0) {
+      const scrolledPage = Math.min(
+        total - 1,
+        Math.round(container.scrollLeft / container.clientWidth),
+      );
+      return Math.max(0, page - 1, scrolledPage);
+    }
     return Math.max(0, page - 1);
   }
 
