@@ -1078,7 +1078,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     });
 
     const { target } = await mountLibrary();
-    await waitForCondition(() => target.querySelectorAll('[data-book-open]').length === 2);
+    await waitForCondition(() => target.querySelectorAll('[data-book-open]').length === 3);
 
     // Initially pendingCount is 0 because removedBook has remoteAvailable=false
     expect(target.textContent).not.toContain('waiting to sync.');

@@ -20,6 +20,7 @@ export class ProgressSyncCoordinator<TBook extends { id: string }> {
   private readonly idleDelayMs: number;
   private readonly guards = new Set<SyncGuard>();
   private readonly lastSpineByBook = new Map<string, number>();
+  private readonly remappedBookIds = new Map<string, string>();
   private writeQueue: Promise<void> = Promise.resolve();
   private pendingWriteCount = 0;
   private writeRevision = 0;
@@ -74,6 +75,29 @@ export class ProgressSyncCoordinator<TBook extends { id: string }> {
       return;
     }
     this.lastSpineByBook.delete(bookId);
+  }
+
+  remapBooks(remapped: ReadonlyMap<string, string>): void {
+    for (const [fromId, toId] of remapped) {
+      if (fromId === toId) continue;
+      for (const [sourceId, currentTarget] of this.remappedBookIds) {
+        if (currentTarget === fromId) {
+          if (sourceId === toId) this.remappedBookIds.delete(sourceId);
+          else this.remappedBookIds.set(sourceId, toId);
+        }
+      }
+      this.remappedBookIds.set(fromId, toId);
+      const spine = this.lastSpineByBook.get(fromId);
+      if (spine === undefined) continue;
+      this.lastSpineByBook.delete(fromId);
+      if (!this.lastSpineByBook.has(toId)) {
+        this.lastSpineByBook.set(toId, spine);
+      }
+    }
+  }
+
+  resolveBookId(bookId: string): string {
+    return this.remappedBookIds.get(bookId) ?? bookId;
   }
 
   enqueueWrite<T>(task: () => Promise<T>): Promise<T> {
@@ -155,6 +179,7 @@ export class ProgressSyncCoordinator<TBook extends { id: string }> {
     this.cancelIdleTimer();
     this.guards.clear();
     this.lastSpineByBook.clear();
+    this.remappedBookIds.clear();
     this.deferredSync = false;
     this.deferredShowFeedback = false;
     this.replayAfterActive = false;

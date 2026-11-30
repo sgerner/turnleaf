@@ -207,4 +207,28 @@ describe('ProgressSyncCoordinator', () => {
     await firstSync;
     expect(runs).toBe(2);
   });
+
+  it('preserves tracked spineIndex across remapBooks so chapter changes flush immediately after lineage remaps', async () => {
+    vi.useFakeTimers();
+    const runSync = vi.fn(async () => {});
+    const coordinator = new ProgressSyncCoordinator({
+      saveLocal: async () => {},
+      runSync,
+    });
+
+    await coordinator.recordRelocation({ id: 'primary:42:100' }, pos('ch1-p1', 0, 0.1));
+    expect(runSync).not.toHaveBeenCalled();
+
+    coordinator.remapBooks(new Map([['primary:42:100', 'primary:42:101']]));
+    expect(coordinator.resolveBookId('primary:42:100')).toBe('primary:42:101');
+    coordinator.remapBooks(new Map([['primary:42:101', 'primary:42:102']]));
+    expect(coordinator.resolveBookId('primary:42:100')).toBe('primary:42:102');
+    expect(coordinator.resolveBookId('primary:42:101')).toBe('primary:42:102');
+
+    await coordinator.recordRelocation({ id: 'primary:42:102' }, pos('ch2-p1', 1, 0.3));
+    expect(coordinator.hasIdleTimer).toBe(false);
+    await vi.waitFor(() => {
+      expect(runSync).toHaveBeenCalledExactlyOnceWith(false);
+    });
+  });
 });
