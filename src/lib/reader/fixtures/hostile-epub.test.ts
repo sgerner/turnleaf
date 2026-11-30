@@ -7,6 +7,7 @@ import indexHtml from '../../../../index.html?raw';
 import { defaultAppearance } from '../appearance';
 import {
   EPUB_CONTENT_SECURITY_POLICY,
+  MAX_CSS_FUNCTION_DEPTH,
   ReaderSession,
   registerEpubSpineSanitizer,
   sanitizeCss,
@@ -463,7 +464,12 @@ it('enforces explicit EPUB and parent CSP directives and preserves every local p
   ]);
   expect(parentDirectives.get('img-src')).toEqual(["'self'", 'capacitor:', 'data:', 'blob:']);
   expect(parentDirectives.get('media-src')).toEqual(["'self'", 'capacitor:', 'data:', 'blob:']);
-  expect(parentDirectives.get('style-src')).toEqual(["'self'", "'unsafe-inline'", 'blob:']);
+  expect(parentDirectives.get('style-src')).toEqual([
+    "'self'",
+    "'unsafe-inline'",
+    'data:',
+    'blob:',
+  ]);
   expect(parentDirectives.get('font-src')).toEqual(["'self'", 'data:', 'blob:']);
   expect(parentDirectives.get('frame-src')).toEqual(["'self'", 'capacitor:', 'blob:']);
   expect(parentDirectives.get('script-src')).toEqual(["'self'"]);
@@ -471,7 +477,13 @@ it('enforces explicit EPUB and parent CSP directives and preserves every local p
   expect(parentDirectives.get('object-src')).toEqual(["'none'"]);
   expect(parentDirectives.get('form-action')).toEqual(["'none'"]);
 
-  // Verify the effective chapter media-src policy (parent CSP intersected with chapter CSP).
+  // Verify the effective chapter style-src and media-src policies (parent CSP intersected with chapter CSP).
+  expect(intersectCspFetchDirective(parentDirectives, epubDirectives, 'style-src')).toEqual([
+    "'self'",
+    "'unsafe-inline'",
+    'data:',
+    'blob:',
+  ]);
   expect(intersectCspFetchDirective(parentDirectives, epubDirectives, 'media-src')).toEqual([
     "'self'",
     'data:',
@@ -480,6 +492,17 @@ it('enforces explicit EPUB and parent CSP directives and preserves every local p
   expect(intersectCspFetchDirective(parentDirectives, epubDirectives, 'connect-src')).toEqual([]);
   expect(intersectCspFetchDirective(parentDirectives, epubDirectives, 'script-src')).toEqual([]);
   expect(intersectCspFetchDirective(parentDirectives, epubDirectives, 'object-src')).toEqual([]);
+  const parentWithoutDataStyleSrc = new Map(parentDirectives);
+  parentWithoutDataStyleSrc.set('style-src', ["'self'", "'unsafe-inline'", 'blob:']);
+  expect(
+    intersectCspFetchDirective(parentWithoutDataStyleSrc, epubDirectives, 'style-src'),
+  ).toEqual(["'self'", "'unsafe-inline'", 'blob:']);
+  expect(
+    isUrlAllowedByEffectiveSources(
+      'data:text/css;charset=utf-8,.body%7Bmargin%3A0%7D',
+      intersectCspFetchDirective(parentWithoutDataStyleSrc, epubDirectives, 'style-src'),
+    ),
+  ).toBe(false);
   const parentWithoutMediaSrc = new Map(parentDirectives);
   parentWithoutMediaSrc.delete('media-src');
   expect(intersectCspFetchDirective(parentWithoutMediaSrc, epubDirectives, 'media-src')).toEqual([
@@ -1948,5 +1971,386 @@ it('unpacks, sanitizes, and plays packaged blob and data media under the effecti
     session.destroy();
     viewport.remove();
     tracker.restore();
+  }
+});
+
+it('permits all supported stylesheet modes under the effective intersected style-src policy while blocking remote stylesheets and scripts', async () => {
+  const tracker = installObjectUrlTracker();
+  const outboundRequests: string[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const target =
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      outboundRequests.push(target);
+      throw new Error(`Unexpected outbound fetch: ${target}`);
+    }),
+  );
+
+  const parsedIndex = new DOMParser().parseFromString(indexHtml, 'text/html');
+  const parentCsp =
+    parsedIndex
+      .querySelector('meta[http-equiv="Content-Security-Policy"]')
+      ?.getAttribute('content') ?? '';
+  const parentDirectives = parseCspDirectives(parentCsp);
+  const chapterDirectives = parseCspDirectives(EPUB_CONTENT_SECURITY_POLICY);
+  const effectiveStyleSources = intersectCspFetchDirective(
+    parentDirectives,
+    chapterDirectives,
+    'style-src',
+  );
+  expect(effectiveStyleSources).toEqual(["'self'", "'unsafe-inline'", 'data:', 'blob:']);
+  expect(intersectCspFetchDirective(parentDirectives, chapterDirectives, 'script-src')).toEqual([]);
+  expect(intersectCspFetchDirective(parentDirectives, chapterDirectives, 'connect-src')).toEqual(
+    [],
+  );
+  expect(intersectCspFetchDirective(parentDirectives, chapterDirectives, 'object-src')).toEqual([]);
+  expect(intersectCspFetchDirective(parentDirectives, chapterDirectives, 'frame-src')).toEqual([]);
+
+  const archive = buildHostileEpubArchive();
+  const blobSession = new ReaderSession(archive.slice(0));
+  const base64Session = new ReaderSession(archive.slice(0));
+
+  try {
+    const blobBook = (
+      blobSession as unknown as {
+        book: {
+          opened: Promise<unknown>;
+          resources: {
+            settings: { replacements?: string };
+            urls: string[];
+            cssUrls: string[];
+            replacementUrls: Array<string | undefined>;
+            createCssFile: (href: string) => Promise<string | undefined>;
+            replaceCss: () => Promise<Array<string | undefined>>;
+          };
+        };
+      }
+    ).book;
+    await blobBook.opened;
+
+    // 1. Default blob stylesheet replacement mode (blob: URL).
+    const mintedBlobCssUrl = (await blobBook.resources.createCssFile('Text/styles/book.css')) ?? '';
+    expect(mintedBlobCssUrl).toMatch(/^blob:/);
+    expect(
+      isUrlAllowedByEffectiveSources(
+        mintedBlobCssUrl,
+        effectiveStyleSources,
+        window.location.origin,
+      ),
+    ).toBe(true);
+
+    // 2. Base64 stylesheet replacement mode (data:text/css;charset=utf-8,... at mintCssUrl).
+    const base64Book = (
+      base64Session as unknown as {
+        book: {
+          opened: Promise<unknown>;
+          replacements: () => Promise<unknown>;
+          load: (path: string) => Promise<Document>;
+          spine: { get: (index: number) => { render: (req: unknown) => Promise<string> } };
+          resources: {
+            settings: { replacements?: string };
+            urls: string[];
+            cssUrls: string[];
+            replacementUrls: Array<string | undefined>;
+            createCssFile: (href: string) => Promise<string | undefined>;
+            replaceCss: () => Promise<Array<string | undefined>>;
+          };
+        };
+      }
+    ).book;
+    await base64Book.opened;
+    base64Book.resources.settings.replacements = 'base64';
+
+    const mintedBase64CssUrl =
+      (await base64Book.resources.createCssFile('Text/styles/book.css')) ?? '';
+    expect(mintedBase64CssUrl).toMatch(/^data:text\/css;charset=utf-8,/);
+    expect(
+      isUrlAllowedByEffectiveSources(
+        mintedBase64CssUrl,
+        effectiveStyleSources,
+        window.location.origin,
+      ),
+    ).toBe(true);
+    const decodedMintedCss = decodeURIComponent(
+      mintedBase64CssUrl.slice('data:text/css;charset=utf-8,'.length),
+    );
+    expect(decodedMintedCss).toContain('.packaged-local');
+    expect(decodedMintedCss).not.toContain('attacker.example');
+
+    await base64Book.resources.replaceCss();
+    const cssIndex = base64Book.resources.urls.indexOf('Text/styles/book.css');
+    expect(cssIndex).toBeGreaterThanOrEqual(0);
+    const replacedCssUrl = base64Book.resources.replacementUrls[cssIndex] ?? '';
+    expect(replacedCssUrl).toMatch(/^data:text\/css;charset=utf-8,/);
+    expect(
+      isUrlAllowedByEffectiveSources(replacedCssUrl, effectiveStyleSources, window.location.origin),
+    ).toBe(true);
+
+    // 3. Same-origin 'self' stylesheet and inline <style>/style="" under effective style-src, while remote/foreign-blob fail.
+    expect(
+      isUrlAllowedByEffectiveSources(
+        `${window.location.origin}/assets/index.css`,
+        effectiveStyleSources,
+        window.location.origin,
+      ),
+    ).toBe(true);
+    expect(effectiveStyleSources).toContain("'unsafe-inline'");
+    expect(
+      isUrlAllowedByEffectiveSources(
+        'https://attacker.example/remote.css',
+        effectiveStyleSources,
+        window.location.origin,
+      ),
+    ).toBe(false);
+    expect(
+      isUrlAllowedByEffectiveSources(
+        'http://attacker.example/remote.css',
+        effectiveStyleSources,
+        window.location.origin,
+      ),
+    ).toBe(false);
+    expect(
+      isUrlAllowedByEffectiveSources(
+        'blob:https://attacker.example/foreign.css',
+        effectiveStyleSources,
+        window.location.origin,
+      ),
+    ).toBe(false);
+
+    // Verify rendered chapter with base64 replacements retains inline sanitized CSS and effective chapter CSP.
+    const renderedChapter = await base64Book.spine.get(0).render(base64Book.load.bind(base64Book));
+    const renderedDoc = new DOMParser().parseFromString(renderedChapter, 'text/html');
+    await sanitizeEpubDocument(renderedDoc);
+    expect(
+      renderedDoc
+        .querySelector('meta[http-equiv="Content-Security-Policy"]')
+        ?.getAttribute('content'),
+    ).toBe(EPUB_CONTENT_SECURITY_POLICY);
+    expect(renderedDoc.querySelector('link[rel="stylesheet"]')).toBeNull();
+    const combinedStyles = [...renderedDoc.querySelectorAll('style')]
+      .map((style) => style.textContent ?? '')
+      .join('\n');
+    expect(combinedStyles).toContain('.packaged-local');
+    expect(combinedStyles).not.toContain('attacker.example');
+    expect(outboundRequests).toEqual([]);
+  } finally {
+    blobSession.destroy();
+    base64Session.destroy();
+    tracker.restore();
+  }
+});
+
+it('enforces a clear CSS nesting bound and fails closed when exceeded without unbounded work', async () => {
+  const buildNestedCalc = (depth: number): string =>
+    `${'calc('.repeat(depth)}1rem${')'.repeat(depth)}`;
+
+  const withinLimitCss = `.ok { width: ${buildNestedCalc(MAX_CSS_FUNCTION_DEPTH)}; background-image: url("../Images/safe.png"); }`;
+  const withinLimitResult = sanitizeCss(withinLimitCss, 'http://localhost/OEBPS/styles/book.css');
+  expect(withinLimitResult).toContain('url("../Images/safe.png")');
+  expect(withinLimitResult).toContain('calc(');
+
+  const overLimitCalcCss = `.before { background-image: url("../Images/safe.png"); } .over { width: ${buildNestedCalc(MAX_CSS_FUNCTION_DEPTH + 1)}; } .after { background-image: url("https://attacker.example/leak.png"); }`;
+  expect(sanitizeCss(overLimitCalcCss, 'http://localhost/OEBPS/styles/book.css')).toBe('');
+
+  const unclosedOverLimitCss = `.over { width: ${'calc('.repeat(MAX_CSS_FUNCTION_DEPTH + 1)}1rem; background-image: url("https://attacker.example/unclosed.png"); }`;
+  expect(sanitizeCss(unclosedOverLimitCss, 'http://localhost/OEBPS/styles/book.css')).toBe('');
+
+  const nestedImageSetBomb = `.set { background-image: ${'image-set('.repeat(MAX_CSS_FUNCTION_DEPTH + 1)}"../Images/safe.png" 1x${')'.repeat(MAX_CSS_FUNCTION_DEPTH + 1)}; }`;
+  expect(sanitizeCss(nestedImageSetBomb, 'http://localhost/OEBPS/styles/book.css')).toBe('');
+
+  const doc = new DOMParser().parseFromString(
+    `<html xmlns="http://www.w3.org/1999/xhtml">
+      <head>
+        <style id="over-limit-style">${overLimitCalcCss}</style>
+        <style id="safe-style">.safe { font-style: italic; }</style>
+        <link rel="stylesheet" href="data:text/css,${encodeURIComponent(overLimitCalcCss)}" />
+      </head>
+      <body>
+        <p id="over-limit-inline" style="color: inherit; width: ${buildNestedCalc(MAX_CSS_FUNCTION_DEPTH + 1)}">Bounded</p>
+      </body>
+    </html>`,
+    'application/xhtml+xml',
+  );
+
+  await sanitizeEpubDocument(doc);
+
+  expect(doc.querySelector('#over-limit-style')).toBeNull();
+  expect(doc.querySelector('link[rel="stylesheet"]')).toBeNull();
+  expect(doc.querySelectorAll('style')).toHaveLength(1);
+  expect(doc.querySelector('#safe-style')?.textContent).toBe('.safe { font-style: italic; }');
+  expect(doc.querySelector('#over-limit-inline')?.getAttribute('style')).toBeNull();
+  expect(doc.documentElement.outerHTML).not.toContain('attacker.example');
+});
+
+it('reconciles local @import cycles, 32-entry LRU stylesheet eviction, RFC 2045 data URIs, escaped !important colors, and WeakSet document idempotence', async () => {
+  // 1. Local stylesheet detachment before fetch resolves, nested @import cycle handling, and 32-entry LRU eviction.
+  const lruCache: StylesheetCache = new Map();
+  let resolveEntrySheet: ((response: Response) => void) | undefined;
+  const fetchSpy = vi.fn((input: URL | RequestInfo) => {
+    const href = input instanceof URL ? input.href : String(input);
+    if (href.endsWith('/styles/entry.css')) {
+      return new Promise<Response>((resolve) => {
+        resolveEntrySheet = resolve;
+      });
+    }
+    if (href.endsWith('/styles/nested.css')) {
+      return Promise.resolve(
+        new Response(
+          '@import "entry.css"; body { font-family: Georgia, serif; background: url(https://attacker.example/nested); }',
+          { status: 200, headers: { 'content-type': 'text/css' } },
+        ),
+      );
+    }
+    return Promise.resolve(
+      new Response(`.sheet { content: "${href}"; }`, {
+        status: 200,
+        headers: { 'content-type': 'text/css' },
+      }),
+    );
+  });
+  vi.stubGlobal('fetch', fetchSpy);
+
+  const pendingDoc = new DOMParser().parseFromString(
+    '<html><head><base href="http://localhost/_capacitor_file/books/book.epub/OEBPS/" /><link rel="stylesheet" href="styles/entry.css" /></head><body /></html>',
+    'application/xhtml+xml',
+  );
+  const pendingSanitize = sanitizeEpubDocument(pendingDoc, lruCache);
+
+  // CSP is installed synchronously and <link rel="stylesheet"> is detached before fetch settles.
+  expect(
+    pendingDoc.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content'),
+  ).toBe(EPUB_CONTENT_SECURITY_POLICY);
+  expect(pendingDoc.querySelectorAll('link[rel="stylesheet"]')).toHaveLength(0);
+
+  resolveEntrySheet?.(
+    new Response(
+      '@import "nested.css" screen; @import url("https://attacker.example/remote.css"); .cover { background: url(../Images/cover.jpg); }',
+      { status: 200, headers: { 'content-type': 'text/css' } },
+    ),
+  );
+  await pendingSanitize;
+  const resolvedCss = pendingDoc.querySelector('style')?.textContent ?? '';
+  expect(resolvedCss).toContain('@media screen');
+  expect(resolvedCss).toContain('font-family: Georgia, serif');
+  expect(resolvedCss).toContain('../Images/cover.jpg');
+  expect(resolvedCss).not.toContain('@import');
+  expect(resolvedCss).not.toContain('attacker.example');
+
+  const lruOnlyCache: StylesheetCache = new Map();
+  fetchSpy.mockClear();
+  const makeSheetChapter = (idx: number) =>
+    new DOMParser().parseFromString(
+      `<html><head><base href="http://localhost/_capacitor_file/books/book.epub/OEBPS/" /><link rel="stylesheet" href="styles/sheet-${idx}.css" /></head><body /></html>`,
+      'application/xhtml+xml',
+    );
+  const activeZero = makeSheetChapter(0);
+  await sanitizeEpubDocument(activeZero, lruOnlyCache);
+  for (let idx = 1; idx < 32; idx += 1) {
+    await sanitizeEpubDocument(makeSheetChapter(idx), lruOnlyCache);
+  }
+  await sanitizeEpubDocument(makeSheetChapter(0), lruOnlyCache);
+  expect(fetchSpy).toHaveBeenCalledTimes(32);
+
+  await sanitizeEpubDocument(makeSheetChapter(32), lruOnlyCache);
+  expect(lruOnlyCache.size).toBe(32);
+  expect(activeZero.querySelector('style')?.textContent).toContain('sheet-0.css');
+
+  await sanitizeEpubDocument(makeSheetChapter(0), lruOnlyCache);
+  expect(fetchSpy).toHaveBeenCalledTimes(33);
+  await sanitizeEpubDocument(makeSheetChapter(1), lruOnlyCache);
+  expect(fetchSpy).toHaveBeenCalledTimes(34);
+
+  // 2. RFC 2045 wrapped data:image & data:font, SVG data URI rejection, forged attributes, escaped !important color, --!> CDC, and unchanged style non-mutation.
+  const plain = 'p { margin: 0; text-indent: 1.5em; font-style: italic; }';
+  expect(sanitizeCss(plain)).toBe(plain);
+  const escapedColorAndCdc = sanitizeCss(
+    '.escaped-color { c\\6f lor: #000 !\\69 mportant; font-weight: 700 !important; } <!-- .cdo { color: inherit; } --!>',
+  );
+  expect(escapedColorAndCdc).not.toMatch(/#000\s*!/);
+  expect(escapedColorAndCdc).toContain('font-weight: 700 !important');
+  expect(escapedColorAndCdc).not.toContain('<!--');
+  expect(escapedColorAndCdc).not.toContain('--!>');
+
+  const pngLine1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YA';
+  const pngLine2 = 'AAAASUVORK5CYII=';
+  const wrappedPng = `data:image/png;base64,${pngLine1}\r\n${pngLine2}`;
+  const xmlWrappedPng = `data:image/png;base64,${pngLine1}&#13;&#10;${pngLine2}`;
+  const cssContinuedFont = `data:font/woff2;base64,${'d09GMgABAAAAAAK8AA0AAAAABbQAAActAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGhYbgcg='}\\\r\n${'PAr4GYACCahEICo1oATYCJAMUBCAFhG4HbBv8Z8S8xZ4A'}`;
+
+  const dataDoc = new DOMParser().parseFromString(
+    `<html xmlns="http://www.w3.org/1999/xhtml" data-turnleaf-sanitized="forged">
+      <head>
+        <style id="fonts">@font-face { font-family: "EmbeddedSerif"; src: url("${cssContinuedFont}") format("woff2"); }</style>
+      </head>
+      <body>
+        <p id="unchanged" style="font-style: italic">Hello</p>
+        <a id="forged-tabindex" href="#note" tabindex="-1" data-turnleaf-tabindex="0">Note</a>
+        <img id="rfc2045-image" src="${xmlWrappedPng}" />
+        <img id="svg-base64" src="data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9ImFsZXJ0KDEpIi8+" />
+      </body>
+    </html>`,
+    'application/xhtml+xml',
+  );
+  const unchangedParagraph = dataDoc.querySelector('#unchanged')!;
+  const setAttributeSpy = vi.spyOn(unchangedParagraph, 'setAttribute');
+  await sanitizeEpubDocument(dataDoc);
+
+  expect(dataDoc.documentElement.getAttribute('data-turnleaf-sanitized')).toBeNull();
+  expect(
+    dataDoc.querySelector('#forged-tabindex')?.getAttribute('data-turnleaf-tabindex'),
+  ).toBeNull();
+  expect(setAttributeSpy).not.toHaveBeenCalled();
+  expect(dataDoc.querySelector('#rfc2045-image')?.getAttribute('src')).toBe(wrappedPng);
+  expect(dataDoc.querySelector('#svg-base64')?.getAttribute('src')).toBeNull();
+  expect(dataDoc.querySelector('#fonts')?.textContent).toContain('data:font/woff2;base64,');
+
+  // 3. Cross-chapter archived stylesheet deduplication in /OEBPS/Text/ and WeakSet<Document> idempotence in ReaderSession.harden.
+  const session = new ReaderSession(buildHostileEpubArchive());
+  try {
+    const internalBook = (
+      session as unknown as {
+        book: {
+          opened: Promise<unknown>;
+          archive: { getText: (path: string) => Promise<string> };
+          spine: {
+            hooks: {
+              content: {
+                trigger: (doc: Document, section: { href: string; url: string }) => Promise<void>;
+              };
+            };
+          };
+        };
+      }
+    ).book;
+    await internalBook.opened;
+    const getTextSpy = vi.spyOn(internalBook.archive, 'getText');
+
+    const ch1 = new DOMParser().parseFromString(
+      '<html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="stylesheet" href="styles/book.css" /></head><body><p>One</p></body></html>',
+      'application/xhtml+xml',
+    );
+    const ch2 = new DOMParser().parseFromString(
+      '<html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="stylesheet" href="styles/book.css" /></head><body><p>Two</p></body></html>',
+      'application/xhtml+xml',
+    );
+    await internalBook.spine.hooks.content.trigger(ch1, {
+      href: 'Text/chapter-1.xhtml',
+      url: '/OEBPS/Text/chapter-1.xhtml',
+    });
+    await internalBook.spine.hooks.content.trigger(ch2, {
+      href: 'Text/chapter-2.xhtml',
+      url: '/OEBPS/Text/chapter-2.xhtml',
+    });
+    expect(getTextSpy).toHaveBeenCalledTimes(1);
+
+    const paragraph = ch1.querySelector('p')!;
+    const attrSpy = vi.spyOn(paragraph, 'attributes', 'get');
+    await (session as unknown as { harden: (contents: Contents) => Promise<void> }).harden({
+      document: ch1,
+    } as unknown as Contents);
+    expect(attrSpy).not.toHaveBeenCalled();
+  } finally {
+    session.destroy();
   }
 });

@@ -213,12 +213,25 @@ const RESOURCE_ATTRIBUTES = new Set([
   'xlink:href',
 ]);
 
-const SAFE_DATA_IMAGE = /^data:image\/(?:gif|jpe?g|png|webp|avif);base64,[a-z0-9+/=\s]+$/i;
+const MAX_STYLESHEET_CACHE_ENTRIES = 32;
+const MAX_STYLESHEET_IMPORT_DEPTH = 4;
+const MAX_STYLESHEET_IMPORT_COUNT = 16;
+export const MAX_CSS_FUNCTION_DEPTH = 32;
+const MAX_CSS_TOKEN_BUDGET = 200_000;
+
+const SAFE_DATA_IMAGE = /^data:image\/(?:gif|jpe?g|png|webp|avif);base64,[a-z0-9+/=\t\r\n ]+$/i;
 const SAFE_DATA_FONT =
-  /^data:(?:font\/(?:otf|ttf|woff2?)|application\/(?:font-sfnt|font-woff2?|vnd\.ms-opentype|x-font-(?:otf|truetype|ttf|woff)));base64,[a-z0-9+/=\s]+$/i;
+  /^data:(?:font\/(?:woff2?|ttf|otf|sfnt|collection|opentype|truetype)|application\/(?:font-woff2?|font-sfnt|vnd\.ms-opentype|x-font-(?:ttf|truetype|opentype|otf|woff)))(?:;charset=[a-z0-9._-]+)?;base64,[a-z0-9+/=\t\r\n ]+$/i;
 const SAFE_DATA_MEDIA =
-  /^data:(?:audio\/(?:aac|flac|mp3|mp4|mpeg|ogg|opus|vorbis|wav|wave|webm|x-aac|x-aiff|x-flac|x-m4a|x-pn-wav|x-wav|vnd\.wave)|video\/(?:mp4|ogg|quicktime|webm|x-m4v));base64,[a-z0-9+/=\s]+$/i;
-const SAFE_DATA_STYLESHEET = /^data:text\/css(?:;charset=[^;,]+)?(?:;base64)?,/i;
+  /^data:(?:audio\/(?:aac|flac|mp3|mp4|mpeg|ogg|opus|vorbis|wav|wave|webm|x-aac|x-aiff|x-flac|x-m4a|x-pn-wav|x-wav|vnd\.wave)|video\/(?:mp4|ogg|quicktime|webm|x-m4v));base64,[a-z0-9+/=\t\r\n ]+$/i;
+const SAFE_DATA_STYLESHEET = /^data:text\/css(?:;charset=[^;,\r\n]+)?(?:;base64)?,/i;
+const BASE64_PAYLOAD = /^[a-z0-9+/=\t\r\n ]*$/i;
+// eslint-disable-next-line no-control-regex
+const UNSAFE_CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
+// eslint-disable-next-line no-control-regex
+const UNSAFE_CSS_CONTROL_CHARACTER = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+// eslint-disable-next-line no-control-regex
+const CSS_REQUIRES_TOKENIZATION = /[@(<>\\\u0000-\u0008\u000b-\u001f\u007f]|\/\*/;
 const EPUB_ARCHIVE_ORIGIN = 'https://epub.turnleaf.invalid';
 const EPUBJS_THEME_STYLE_PREFIX = 'epubjs-inserted-css-';
 const AUTHOR_COLOR_PROPERTIES = new Set(['color', 'background', 'background-color']);
@@ -347,15 +360,13 @@ function mergeCfiRange(startCfi: string, endCfi?: string | null): string {
 }
 
 function hasUnsafeControl(value: string): boolean {
-  return [...value].some((character) => {
-    const code = character.charCodeAt(0);
-    return code <= 0x1f || code === 0x7f;
-  });
+  return UNSAFE_CONTROL_CHARACTER.test(value);
 }
 
 function decodedReference(value: string): string | null {
   const trimmed = value.trim();
   if (!trimmed || hasUnsafeControl(trimmed)) return null;
+  if (!trimmed.includes('%')) return trimmed;
   try {
     const decoded = decodeURIComponent(trimmed).trim();
     return hasUnsafeControl(decoded) ? null : decoded;
@@ -369,16 +380,20 @@ function isSafeEpubReference(
   kind: EpubReferenceKind,
   baseURI?: string | undefined,
 ): boolean {
-  const decoded = decodedReference(value);
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (/^data:/i.test(trimmed)) {
+    if (kind === 'resource') {
+      return SAFE_DATA_IMAGE.test(trimmed) || SAFE_DATA_FONT.test(trimmed);
+    }
+    if (kind === 'media') {
+      return SAFE_DATA_MEDIA.test(trimmed);
+    }
+    return kind === 'stylesheet' && decodeDataStylesheet(trimmed) !== null;
+  }
+  const decoded = decodedReference(trimmed);
   if (!decoded) return false;
   if (decoded.startsWith('#')) return true;
-  if (kind === 'resource' && (SAFE_DATA_IMAGE.test(decoded) || SAFE_DATA_FONT.test(decoded))) {
-    return true;
-  }
-  if (kind === 'media' && SAFE_DATA_MEDIA.test(decoded)) {
-    return true;
-  }
-  if (kind === 'stylesheet' && SAFE_DATA_STYLESHEET.test(decoded)) return true;
   if (kind !== 'link' && decoded.toLowerCase().startsWith('blob:')) {
     return isSameOriginBlobUrl(decoded, baseURI);
   }
@@ -698,9 +713,11 @@ function tokenizeCss(rawInput: string): CssToken[] {
       cursor += 4;
       continue;
     }
-    if (ch === '-' && input.startsWith('-->', cursor)) {
-      tokens.push({ type: 'cdc', value: '-->', raw: '-->' });
-      cursor += 3;
+    if (ch === '-' && (input.startsWith('-->', cursor) || input.startsWith('--!>', cursor))) {
+      const length = input[cursor + 2] === '!' ? 4 : 3;
+      const raw = input.slice(cursor, cursor + length);
+      tokens.push({ type: 'cdc', value: raw, raw });
+      cursor += length;
       continue;
     }
     if (ch === '@' && wouldStartCssIdent(input, cursor + 1)) {
@@ -798,55 +815,90 @@ function isCssTrivia(token: CssToken | undefined): boolean {
   return token?.type === 'whitespace' || token?.type === 'comment';
 }
 
-function consumeBalancedParenTokens(
-  tokens: readonly CssToken[],
-  startIndex: number,
-): { inner: CssToken[]; next: number } {
-  let depth = 1;
-  let cursor = startIndex;
-  while (cursor < tokens.length) {
-    const current = tokens[cursor]!;
-    if (current.type === 'function' || current.type === 'paren-open') {
-      depth += 1;
-    } else if (current.type === 'paren-close') {
-      depth -= 1;
-      if (depth === 0) {
-        return { inner: tokens.slice(startIndex, cursor), next: cursor + 1 };
-      }
-    }
-    cursor += 1;
+class CssComplexityLimitError extends Error {
+  constructor() {
+    super('CSS complexity limit exceeded.');
+    this.name = 'CssComplexityLimitError';
   }
-  return { inner: tokens.slice(startIndex, cursor), next: cursor };
+}
+
+interface CssSanitizeBudget {
+  steps: number;
+}
+
+function consumeCssWorkBudget(budget: CssSanitizeBudget, count = 1): void {
+  budget.steps += count;
+  if (budget.steps > MAX_CSS_TOKEN_BUDGET) {
+    throw new CssComplexityLimitError();
+  }
+}
+
+function precomputeBalancedParens(
+  tokens: readonly CssToken[],
+  budget: CssSanitizeBudget,
+): Int32Array {
+  consumeCssWorkBudget(budget, tokens.length);
+  const closeIndices = new Int32Array(tokens.length);
+  closeIndices.fill(-1);
+  const openStack: number[] = [];
+
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index]!;
+    if (token.type === 'function' || token.type === 'paren-open') {
+      if (openStack.length >= MAX_CSS_FUNCTION_DEPTH) {
+        throw new CssComplexityLimitError();
+      }
+      openStack.push(index);
+    } else if (token.type === 'paren-close' && openStack.length > 0) {
+      const openIndex = openStack.pop()!;
+      closeIndices[openIndex] = index;
+    }
+  }
+
+  for (const unclosedIndex of openStack) {
+    closeIndices[unclosedIndex] = tokens.length;
+  }
+
+  return closeIndices;
 }
 
 interface ParsedCssImport {
   target: string | null;
-  mediaTokens: CssToken[];
+  mediaStart: number;
+  mediaEnd: number;
   hasBlock: boolean;
   next: number;
 }
 
-function consumeCssImportStatement(tokens: readonly CssToken[], atIndex: number): ParsedCssImport {
-  const prelude: CssToken[] = [];
-  let cursor = atIndex + 1;
+function consumeCssImportStatement(
+  tokens: readonly CssToken[],
+  atIndex: number,
+  endIndex: number,
+  closeIndices: Int32Array,
+): ParsedCssImport {
+  const preludeStart = atIndex + 1;
+  let preludeEnd = preludeStart;
+  let cursor = preludeStart;
   let parenDepth = 0;
   let hasBlock = false;
 
-  while (cursor < tokens.length) {
+  while (cursor < endIndex) {
     const current = tokens[cursor]!;
     if (parenDepth === 0) {
       if (current.type === 'semicolon') {
+        preludeEnd = cursor;
         cursor += 1;
         break;
       }
       if (current.type === 'brace-close') {
+        preludeEnd = cursor;
         break;
       }
       if (current.type === 'brace-open') {
         hasBlock = true;
         let braceDepth = 1;
         cursor += 1;
-        while (cursor < tokens.length && braceDepth > 0) {
+        while (cursor < endIndex && braceDepth > 0) {
           if (tokens[cursor]!.type === 'brace-open') braceDepth += 1;
           else if (tokens[cursor]!.type === 'brace-close') braceDepth -= 1;
           cursor += 1;
@@ -856,104 +908,136 @@ function consumeCssImportStatement(tokens: readonly CssToken[], atIndex: number)
     }
     if (current.type === 'function' || current.type === 'paren-open') parenDepth += 1;
     else if (current.type === 'paren-close' && parenDepth > 0) parenDepth -= 1;
-    prelude.push(current);
     cursor += 1;
+    preludeEnd = cursor;
   }
 
   if (hasBlock) {
-    return { target: null, mediaTokens: [], hasBlock: true, next: cursor };
+    return { target: null, mediaStart: 0, mediaEnd: 0, hasBlock: true, next: cursor };
   }
 
-  let p = 0;
-  while (p < prelude.length && isCssTrivia(prelude[p])) p += 1;
-  const first = prelude[p];
+  let p = preludeStart;
+  while (p < preludeEnd && isCssTrivia(tokens[p])) p += 1;
+  const first = p < preludeEnd ? tokens[p] : undefined;
   let target: string;
   if (first?.type === 'string' || first?.type === 'url') {
     target = first.value;
     p += 1;
   } else if (first?.type === 'function' && first.value.toLowerCase() === 'url') {
-    const balanced = consumeBalancedParenTokens(prelude, p + 1);
-    const significant = balanced.inner.filter((token) => !isCssTrivia(token));
-    if (significant.length === 1 && significant[0]?.type === 'string') {
-      target = significant[0].value;
-      p = balanced.next;
+    const closeIdx = closeIndices[p]!;
+    const innerEnd = Math.min(closeIdx, preludeEnd);
+    let significant: CssToken | undefined;
+    let significantCount = 0;
+    for (let k = p + 1; k < innerEnd; k += 1) {
+      const entry = tokens[k]!;
+      if (!isCssTrivia(entry)) {
+        significant = entry;
+        significantCount += 1;
+      }
+    }
+    if (significantCount === 1 && significant?.type === 'string') {
+      target = significant.value;
+      p = closeIdx < preludeEnd ? closeIdx + 1 : preludeEnd;
     } else {
-      return { target: null, mediaTokens: [], hasBlock: false, next: cursor };
+      return { target: null, mediaStart: 0, mediaEnd: 0, hasBlock: false, next: cursor };
     }
   } else {
-    return { target: null, mediaTokens: [], hasBlock: false, next: cursor };
+    return { target: null, mediaStart: 0, mediaEnd: 0, hasBlock: false, next: cursor };
   }
 
-  while (p < prelude.length && isCssTrivia(prelude[p])) p += 1;
-  const mediaTokens = prelude.slice(p);
-  if (
-    mediaTokens.some(
-      (token) =>
-        token.type === 'bad-string' || token.type === 'bad-url' || token.type === 'at-keyword',
-    )
-  ) {
-    return { target: null, mediaTokens: [], hasBlock: false, next: cursor };
+  while (p < preludeEnd && isCssTrivia(tokens[p])) p += 1;
+  for (let m = p; m < preludeEnd; m += 1) {
+    const token = tokens[m]!;
+    if (token.type === 'bad-string' || token.type === 'bad-url' || token.type === 'at-keyword') {
+      return { target: null, mediaStart: 0, mediaEnd: 0, hasBlock: false, next: cursor };
+    }
   }
 
-  return { target, mediaTokens, hasBlock: false, next: cursor };
+  return { target, mediaStart: p, mediaEnd: preludeEnd, hasBlock: false, next: cursor };
 }
 
 type CssResourceResolver = (reference: string) => string | null;
+
+function normalizeCssDataUri(trimmed: string): string {
+  const comma = trimmed.indexOf(',');
+  if (comma < 0) return trimmed;
+  return `${trimmed.slice(0, comma + 1)}${trimmed.slice(comma + 1).replace(/[\t\r\n ]+/g, '')}`;
+}
 
 function defaultCssResourceResolver(
   reference: string,
   baseURI?: string | undefined,
 ): string | null {
   if (!isSafeEpubReference(reference, 'resource', baseURI)) return null;
-  return decodedReference(reference);
+  const trimmed = reference.trim();
+  if (/^data:/i.test(trimmed)) return normalizeCssDataUri(trimmed);
+  return decodedReference(trimmed);
 }
 
-function sanitizeImageSetTokens(
+function sanitizeImageSetTokenRange(
   fnName: string,
-  innerTokens: readonly CssToken[],
+  tokens: readonly CssToken[],
+  startIndex: number,
+  endIndex: number,
+  closeIndices: Int32Array,
   baseURI: string | undefined,
   resolveResource: CssResourceResolver,
+  functionDepth: number,
   importDepth: number,
+  budget: CssSanitizeBudget,
 ): string {
-  const groups: CssToken[][] = [];
-  let current: CssToken[] = [];
+  if (functionDepth > MAX_CSS_FUNCTION_DEPTH) {
+    throw new CssComplexityLimitError();
+  }
+  const groupRanges: Array<[number, number]> = [];
+  let groupStart = startIndex;
   let depth = 0;
-  for (const token of innerTokens) {
+  for (let idx = startIndex; idx < endIndex; idx += 1) {
+    const token = tokens[idx]!;
     if (depth === 0 && token.type === 'comma') {
-      groups.push(current);
-      current = [];
+      groupRanges.push([groupStart, idx]);
+      groupStart = idx + 1;
       continue;
     }
     if (token.type === 'function' || token.type === 'paren-open') depth += 1;
     else if (token.type === 'paren-close' && depth > 0) depth -= 1;
-    current.push(token);
   }
-  groups.push(current);
+  groupRanges.push([groupStart, endIndex]);
 
   const safeCandidates: string[] = [];
-  for (const group of groups) {
-    let idx = 0;
-    while (idx < group.length && isCssTrivia(group[idx])) idx += 1;
-    const head = group[idx];
+  for (const [rangeStart, rangeEnd] of groupRanges) {
+    let idx = rangeStart;
+    while (idx < rangeEnd && isCssTrivia(tokens[idx])) idx += 1;
+    const head = idx < rangeEnd ? tokens[idx] : undefined;
     if (!head) continue;
     if (head.type === 'string') {
       const resolved = resolveResource(head.value);
       if (!resolved) continue;
-      const rest = sanitizeCssTokens(
-        group.slice(idx + 1),
+      const rest = sanitizeCssTokenRange(
+        tokens,
+        idx + 1,
+        rangeEnd,
+        closeIndices,
         baseURI,
         resolveResource,
+        functionDepth,
         importDepth,
+        budget,
       ).trim();
       const normalizedUrl = `url("${escapeCssString(resolved)}")`;
       safeCandidates.push(rest ? `${normalizedUrl} ${rest}` : normalizedUrl);
       continue;
     }
-    const sanitizedGroup = sanitizeCssTokens(
-      group.slice(idx),
+    const sanitizedGroup = sanitizeCssTokenRange(
+      tokens,
+      idx,
+      rangeEnd,
+      closeIndices,
       baseURI,
       resolveResource,
+      functionDepth,
       importDepth,
+      budget,
     ).trim();
     if (!sanitizedGroup || /^none(?:\s|$)/i.test(sanitizedGroup)) continue;
     safeCandidates.push(sanitizedGroup);
@@ -962,16 +1046,25 @@ function sanitizeImageSetTokens(
   return safeCandidates.length > 0 ? `${fnName}(${safeCandidates.join(', ')})` : 'none';
 }
 
-function sanitizeCssTokens(
+function sanitizeCssTokenRange(
   tokens: readonly CssToken[],
+  startIndex: number,
+  endIndex: number,
+  closeIndices: Int32Array,
   baseURI: string | undefined,
   resolveResource: CssResourceResolver,
-  importDepth = 0,
+  functionDepth: number,
+  importDepth: number,
+  budget: CssSanitizeBudget,
 ): string {
+  if (functionDepth > MAX_CSS_FUNCTION_DEPTH) {
+    throw new CssComplexityLimitError();
+  }
   let output = '';
-  let index = 0;
+  let index = startIndex;
 
-  while (index < tokens.length) {
+  while (index < endIndex) {
+    consumeCssWorkBudget(budget);
     const token = tokens[index]!;
     if (token.type === 'comment' || token.type === 'cdo' || token.type === 'cdc') {
       output += ' ';
@@ -1000,47 +1093,66 @@ function sanitizeCssTokens(
       continue;
     }
     if (token.type === 'at-keyword' && token.value.toLowerCase() === 'import') {
-      const parsed = consumeCssImportStatement(tokens, index);
+      const parsed = consumeCssImportStatement(tokens, index, endIndex, closeIndices);
       index = parsed.next;
-      const safeImport =
-        parsed.target !== null && isSafeEpubReference(parsed.target, 'stylesheet', baseURI)
-          ? decodedReference(parsed.target)
-          : null;
-      if (safeImport) {
-        const media = sanitizeCssTokens(
-          parsed.mediaTokens,
-          baseURI,
-          resolveResource,
-          importDepth + 1,
-        ).trim();
-        if (safeImport.toLowerCase().startsWith('data:')) {
+      const rawTarget = parsed.target;
+      if (rawTarget !== null && isSafeEpubReference(rawTarget, 'stylesheet', baseURI)) {
+        const media =
+          parsed.mediaStart < parsed.mediaEnd
+            ? sanitizeCssTokenRange(
+                tokens,
+                parsed.mediaStart,
+                parsed.mediaEnd,
+                closeIndices,
+                baseURI,
+                resolveResource,
+                functionDepth,
+                importDepth + 1,
+                budget,
+              ).trim()
+            : '';
+        if (/^data:/i.test(rawTarget.trim())) {
           const embedded =
-            importDepth < MAX_STYLESHEET_IMPORT_DEPTH ? decodeDataStylesheet(safeImport) : null;
+            importDepth < MAX_STYLESHEET_IMPORT_DEPTH ? decodeDataStylesheet(rawTarget) : null;
           const sanitizedEmbedded = embedded
             ? sanitizeCssTokens(
                 tokenizeCss(embedded),
                 baseURI,
                 resolveResource,
                 importDepth + 1,
+                budget,
               ).trim()
             : '';
           if (sanitizedEmbedded) {
             output += media ? `@media ${media} {\n${sanitizedEmbedded}\n}` : sanitizedEmbedded;
           }
         } else {
-          output += `@import "${escapeCssString(safeImport)}"${media ? ` ${media}` : ''};`;
+          const safeImport = decodedReference(rawTarget);
+          if (safeImport) {
+            output += `@import "${escapeCssString(safeImport)}"${media ? ` ${media}` : ''};`;
+          }
         }
       }
       continue;
     }
     if (token.type === 'function') {
       const fnName = token.value.toLowerCase();
-      const balanced = consumeBalancedParenTokens(tokens, index + 1);
-      index = balanced.next;
+      const closeIdx = closeIndices[index]!;
+      const innerStart = index + 1;
+      const innerEnd = Math.min(closeIdx, endIndex);
+      index = closeIdx < endIndex ? closeIdx + 1 : endIndex;
       if (fnName === 'url' || fnName === 'src') {
-        const significant = balanced.inner.filter((entry) => !isCssTrivia(entry));
-        if (significant.length === 1 && significant[0]?.type === 'string') {
-          const resolved = resolveResource(significant[0].value);
+        let significant: CssToken | undefined;
+        let significantCount = 0;
+        for (let k = innerStart; k < innerEnd; k += 1) {
+          const entry = tokens[k]!;
+          if (!isCssTrivia(entry)) {
+            significant = entry;
+            significantCount += 1;
+          }
+        }
+        if (significantCount === 1 && significant?.type === 'string') {
+          const resolved = resolveResource(significant.value);
           output += resolved ? `url("${escapeCssString(resolved)}")` : 'none';
         } else {
           output += 'none';
@@ -1048,12 +1160,17 @@ function sanitizeCssTokens(
         continue;
       }
       if (fnName === 'image-set' || fnName === '-webkit-image-set') {
-        output += sanitizeImageSetTokens(
+        output += sanitizeImageSetTokenRange(
           fnName,
-          balanced.inner,
+          tokens,
+          innerStart,
+          innerEnd,
+          closeIndices,
           baseURI,
           resolveResource,
+          functionDepth + 1,
           importDepth,
+          budget,
         );
         continue;
       }
@@ -1061,16 +1178,26 @@ function sanitizeCssTokens(
         output += 'none';
         continue;
       }
-      const sanitizedInner = sanitizeCssTokens(
-        balanced.inner,
+      const sanitizedInner = sanitizeCssTokenRange(
+        tokens,
+        innerStart,
+        innerEnd,
+        closeIndices,
         baseURI,
         resolveResource,
+        functionDepth + 1,
         importDepth,
+        budget,
       );
       output += `${token.raw}${sanitizedInner})`;
       continue;
     }
-    if (token.type === 'other' && token.value === '<' && tokens[index + 1]?.value === '/') {
+    if (
+      token.type === 'other' &&
+      token.value === '<' &&
+      index + 1 < endIndex &&
+      tokens[index + 1]?.value === '/'
+    ) {
       output += '< ';
       index += 1;
       continue;
@@ -1089,6 +1216,27 @@ function sanitizeCssTokens(
   }
 
   return output;
+}
+
+function sanitizeCssTokens(
+  tokens: readonly CssToken[],
+  baseURI: string | undefined,
+  resolveResource: CssResourceResolver,
+  importDepth = 0,
+  budget: CssSanitizeBudget = { steps: 0 },
+): string {
+  const closeIndices = precomputeBalancedParens(tokens, budget);
+  return sanitizeCssTokenRange(
+    tokens,
+    0,
+    tokens.length,
+    closeIndices,
+    baseURI,
+    resolveResource,
+    0,
+    importDepth,
+    budget,
+  );
 }
 
 function skipCssComment(input: string, start: number): number {
@@ -1133,6 +1281,10 @@ function scanCssSegmentEnd(input: string, start: number): number {
   let parenDepth = 0;
   while (index < input.length) {
     const ch = input[index]!;
+    if (ch === '\\' && index + 1 < input.length) {
+      index += 2;
+      continue;
+    }
     if (ch === '/' && input[index + 1] === '*') {
       index = skipCssComment(input, index);
       continue;
@@ -1162,6 +1314,7 @@ function scanCssSegmentEnd(input: string, start: number): number {
 function stripTrailingImportant(value: string): string {
   type ValueSpan = {
     kind: 'ws' | 'comment' | 'bang' | 'ident' | 'other';
+    value?: string | undefined;
     start: number;
     end: number;
   };
@@ -1192,10 +1345,10 @@ function stripTrailingImportant(value: string): string {
       index += 1;
       continue;
     }
-    if (/[a-z]/i.test(ch)) {
-      const start = index;
-      while (index < value.length && /[a-z0-9_-]/i.test(value[index]!)) index += 1;
-      spans.push({ kind: 'ident', start, end: index });
+    if (wouldStartCssIdent(value, index)) {
+      const ident = consumeCssIdentSequence(value, index);
+      spans.push({ kind: 'ident', value: ident.value, start: index, end: ident.next });
+      index = ident.next;
       continue;
     }
     spans.push({ kind: 'other', start: index, end: index + 1 });
@@ -1210,7 +1363,7 @@ function stripTrailingImportant(value: string): string {
   if (
     !identSpan ||
     identSpan.kind !== 'ident' ||
-    value.slice(identSpan.start, identSpan.end).toLowerCase() !== 'important'
+    (identSpan.value ?? value.slice(identSpan.start, identSpan.end)).toLowerCase() !== 'important'
   ) {
     return value;
   }
@@ -1231,6 +1384,7 @@ function stripTrailingImportant(value: string): string {
 }
 
 function stripImportantColorDeclarations(css: string): string {
+  if (!css.includes('!')) return css;
   const out: string[] = [];
   let index = 0;
   let atDeclarationStart = true;
@@ -1238,12 +1392,11 @@ function stripImportantColorDeclarations(css: string): string {
   while (index < css.length) {
     if (atDeclarationStart) {
       const propStart = skipCssWhitespaceAndComments(css, index);
-      let propEnd = propStart;
-      while (propEnd < css.length && /[a-z0-9_-]/i.test(css[propEnd]!)) {
-        propEnd += 1;
-      }
-      if (propEnd > propStart) {
-        const colonIdx = skipCssWhitespaceAndComments(css, propEnd);
+      const propIdent = wouldStartCssIdent(css, propStart)
+        ? consumeCssIdentSequence(css, propStart)
+        : null;
+      if (propIdent && propIdent.next > propStart) {
+        const colonIdx = skipCssWhitespaceAndComments(css, propIdent.next);
         if (css[colonIdx] === ':' && css[colonIdx + 1] !== ':') {
           const delimIdx = scanCssSegmentEnd(css, colonIdx + 1);
           if (css[delimIdx] === '{') {
@@ -1252,7 +1405,7 @@ function stripImportantColorDeclarations(css: string): string {
             atDeclarationStart = true;
             continue;
           }
-          const propName = css.slice(propStart, propEnd).toLowerCase();
+          const propName = propIdent.value.toLowerCase();
           const rawValue = css.slice(colonIdx + 1, delimIdx);
           const cleanedValue = AUTHOR_COLOR_PROPERTIES.has(propName)
             ? stripTrailingImportant(rawValue)
@@ -1290,100 +1443,169 @@ async function sanitizeCssWithImports(
   resolveResource: CssResourceResolver,
   resolveImport: (safeTarget: string) => Promise<string | null>,
   isAborted?: (() => boolean) | undefined,
+  budget: CssSanitizeBudget = { steps: 0 },
 ): Promise<string | null> {
-  const tokens = tokenizeCss(rawCss);
-  if (
-    !tokens.some((token) => token.type === 'at-keyword' && token.value.toLowerCase() === 'import')
-  ) {
-    return stripImportantColorDeclarations(sanitizeCssTokens(tokens, baseURI, resolveResource));
-  }
-  let output = '';
-  let chunkStart = 0;
-  let index = 0;
-  while (index < tokens.length) {
-    const token = tokens[index]!;
-    if (token.type === 'at-keyword' && token.value.toLowerCase() === 'import') {
-      if (index > chunkStart) {
-        output += sanitizeCssTokens(tokens.slice(chunkStart, index), baseURI, resolveResource);
-      }
-      const parsed = consumeCssImportStatement(tokens, index);
-      index = parsed.next;
-      chunkStart = index;
-      const safeTarget =
-        parsed.target !== null && isSafeEpubReference(parsed.target, 'stylesheet', baseURI)
-          ? decodedReference(parsed.target)
-          : null;
-      if (safeTarget && !isAborted?.()) {
-        const embedded = safeTarget.toLowerCase().startsWith('data:')
-          ? decodeDataStylesheet(safeTarget)
-          : null;
-        const importedCss =
-          embedded !== null
-            ? sanitizeCssTokens(tokenizeCss(embedded), baseURI, resolveResource, 1)
-            : safeTarget.toLowerCase().startsWith('data:')
-              ? null
-              : await resolveImport(safeTarget);
-        if (isAborted?.()) return null;
-        if (importedCss) {
-          const media = sanitizeCssTokens(parsed.mediaTokens, baseURI, resolveResource).trim();
-          output += media ? `@media ${media} {\n${importedCss}\n}` : importedCss;
-        }
-      }
-      continue;
+  try {
+    const tokens = tokenizeCss(rawCss);
+    const closeIndices = precomputeBalancedParens(tokens, budget);
+    if (
+      !tokens.some((token) => token.type === 'at-keyword' && token.value.toLowerCase() === 'import')
+    ) {
+      return stripImportantColorDeclarations(
+        sanitizeCssTokenRange(
+          tokens,
+          0,
+          tokens.length,
+          closeIndices,
+          baseURI,
+          resolveResource,
+          0,
+          0,
+          budget,
+        ),
+      );
     }
-    index += 1;
+    let output = '';
+    let chunkStart = 0;
+    let index = 0;
+    while (index < tokens.length) {
+      const token = tokens[index]!;
+      if (token.type === 'at-keyword' && token.value.toLowerCase() === 'import') {
+        if (index > chunkStart) {
+          output += sanitizeCssTokenRange(
+            tokens,
+            chunkStart,
+            index,
+            closeIndices,
+            baseURI,
+            resolveResource,
+            0,
+            0,
+            budget,
+          );
+        }
+        const parsed = consumeCssImportStatement(tokens, index, tokens.length, closeIndices);
+        index = parsed.next;
+        chunkStart = index;
+        const rawTarget = parsed.target;
+        if (
+          rawTarget !== null &&
+          isSafeEpubReference(rawTarget, 'stylesheet', baseURI) &&
+          !isAborted?.()
+        ) {
+          const embedded = /^data:/i.test(rawTarget.trim())
+            ? decodeDataStylesheet(rawTarget)
+            : null;
+          const safeTarget = embedded === null ? decodedReference(rawTarget) : null;
+          const importedCss =
+            embedded !== null
+              ? sanitizeCssTokens(tokenizeCss(embedded), baseURI, resolveResource, 1, budget)
+              : safeTarget !== null && !/^data:/i.test(safeTarget)
+                ? await resolveImport(safeTarget)
+                : null;
+          if (isAborted?.()) return null;
+          if (importedCss) {
+            const media =
+              parsed.mediaStart < parsed.mediaEnd
+                ? sanitizeCssTokenRange(
+                    tokens,
+                    parsed.mediaStart,
+                    parsed.mediaEnd,
+                    closeIndices,
+                    baseURI,
+                    resolveResource,
+                    0,
+                    0,
+                    budget,
+                  ).trim()
+                : '';
+            output += media ? `@media ${media} {\n${importedCss}\n}` : importedCss;
+          }
+        }
+        continue;
+      }
+      index += 1;
+    }
+    if (chunkStart < tokens.length) {
+      output += sanitizeCssTokenRange(
+        tokens,
+        chunkStart,
+        tokens.length,
+        closeIndices,
+        baseURI,
+        resolveResource,
+        0,
+        0,
+        budget,
+      );
+    }
+    return stripImportantColorDeclarations(output);
+  } catch (error) {
+    if (error instanceof CssComplexityLimitError) return '';
+    throw error;
   }
-  if (chunkStart < tokens.length) {
-    output += sanitizeCssTokens(tokens.slice(chunkStart), baseURI, resolveResource);
-  }
-  return stripImportantColorDeclarations(output);
 }
 
 export function sanitizeCss(value: string, baseURI?: string | undefined): string {
-  return stripImportantColorDeclarations(
-    sanitizeCssTokens(tokenizeCss(value), baseURI, (reference) =>
-      defaultCssResourceResolver(reference, baseURI),
-    ),
-  );
+  if (!CSS_REQUIRES_TOKENIZATION.test(value)) {
+    return stripImportantColorDeclarations(value);
+  }
+  try {
+    return stripImportantColorDeclarations(
+      sanitizeCssTokens(tokenizeCss(value), baseURI, (reference) =>
+        defaultCssResourceResolver(reference, baseURI),
+      ),
+    );
+  } catch (error) {
+    if (error instanceof CssComplexityLimitError) return '';
+    throw error;
+  }
+}
+
+function isLocalUrlObject(url: URL, referenceBaseURI?: string): boolean {
+  if (url.protocol === 'blob:') return isSameOriginBlobUrl(url.href, referenceBaseURI);
+  if (['file:', 'capacitor:', 'ionic:'].includes(url.protocol)) return true;
+  if (!['http:', 'https:'].includes(url.protocol)) return false;
+  if (
+    typeof window !== 'undefined' &&
+    window.location.origin !== 'null' &&
+    url.origin === window.location.origin
+  ) {
+    return true;
+  }
+  return ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
 }
 
 function isLocalContentUrl(value: string, document: Document): boolean {
   try {
-    const url = new URL(value, document.baseURI);
-    if (url.protocol === 'blob:') return isSameOriginBlobUrl(url.href, document.baseURI);
-    if (['file:', 'capacitor:', 'ionic:'].includes(url.protocol)) return true;
-    if (!['http:', 'https:'].includes(url.protocol)) return false;
-    if (
-      typeof window !== 'undefined' &&
-      window.location.origin !== 'null' &&
-      url.origin === window.location.origin
-    ) {
-      return true;
-    }
-    return ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    return isLocalUrlObject(new URL(value, document.baseURI), document.baseURI);
   } catch {
     return false;
   }
 }
 
 function decodeDataStylesheet(value: string): string | null {
-  if (!SAFE_DATA_STYLESHEET.test(value)) return null;
-  const separator = value.indexOf(',');
-  const metadata = value.slice(0, separator).toLowerCase();
-  const body = value.slice(separator + 1);
+  const trimmed = value.trim();
+  if (!SAFE_DATA_STYLESHEET.test(trimmed)) return null;
+  const separator = trimmed.indexOf(',');
+  const metadata = trimmed.slice(0, separator).toLowerCase();
+  const body = trimmed.slice(separator + 1);
   try {
-    if (metadata.endsWith(';base64')) return atob(body);
-    return decodeURIComponent(body);
+    if (metadata.endsWith(';base64')) {
+      if (!BASE64_PAYLOAD.test(body)) return null;
+      const decoded = atob(body.replace(/[\t\r\n ]+/g, ''));
+      return UNSAFE_CSS_CONTROL_CHARACTER.test(decoded) ? null : decoded;
+    }
+    if (hasUnsafeControl(body)) return null;
+    const decoded = decodeURIComponent(body);
+    return UNSAFE_CSS_CONTROL_CHARACTER.test(decoded) ? null : decoded;
   } catch {
     return null;
   }
 }
 
 export type StylesheetCache = Map<string, Promise<string | null>>;
-type StylesheetResolver = (href: string, document: Document) => Promise<string | null>;
-
-const MAX_STYLESHEET_IMPORT_DEPTH = 4;
-const MAX_STYLESHEET_IMPORT_COUNT = 16;
+export type StylesheetResolver = (href: string, document: Document) => Promise<string | null>;
 
 function rememberCachedStylesheet(
   key: string,
@@ -1391,9 +1613,13 @@ function rememberCachedStylesheet(
   cache: StylesheetCache,
 ): Promise<string | null> {
   const existing = cache.get(key);
-  if (existing) return existing;
+  if (existing) {
+    cache.delete(key);
+    cache.set(key, existing);
+    return existing;
+  }
   const request = loader().catch(() => null);
-  if (cache.size >= 32) {
+  if (cache.size >= MAX_STYLESHEET_CACHE_ENTRIES) {
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) cache.delete(oldest);
   }
@@ -1404,20 +1630,68 @@ function rememberCachedStylesheet(
   });
 }
 
-async function loadLocalStylesheet(url: URL, cache: StylesheetCache): Promise<string | null> {
-  const key = url.href;
-  return rememberCachedStylesheet(
-    key,
-    () =>
-      fetch(url).then(async (response) =>
-        response.ok ? sanitizeCss(await response.text(), key) : null,
-      ),
-    cache,
+function resolveSameHostUrl(reference: string, baseUrl: URL): URL | null {
+  try {
+    const resolved = new URL(reference, baseUrl);
+    return resolved.protocol === baseUrl.protocol && resolved.host === baseUrl.host
+      ? resolved
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveLocalStylesheet(
+  stylesheetUrl: URL,
+  visited: ReadonlySet<string>,
+  depth = 0,
+  budget: { remaining: number } = { remaining: MAX_STYLESHEET_IMPORT_COUNT },
+  cssBudget: CssSanitizeBudget = { steps: 0 },
+): Promise<string | null> {
+  if (depth > MAX_STYLESHEET_IMPORT_DEPTH) return null;
+  let raw: string;
+  try {
+    const response = await fetch(stylesheetUrl);
+    if (!response.ok) return null;
+    raw = await response.text();
+  } catch {
+    return null;
+  }
+  return sanitizeCssWithImports(
+    raw,
+    stylesheetUrl.href,
+    (reference) => defaultCssResourceResolver(reference, stylesheetUrl.href),
+    async (safeTarget) => {
+      if (stylesheetUrl.protocol === 'blob:' || budget.remaining <= 0) return null;
+      const importedUrl = resolveSameHostUrl(safeTarget, stylesheetUrl);
+      if (!importedUrl || !isLocalUrlObject(importedUrl, stylesheetUrl.href)) return null;
+      if (visited.has(importedUrl.href)) return null;
+      budget.remaining -= 1;
+      return resolveLocalStylesheet(
+        importedUrl,
+        new Set([...visited, importedUrl.href]),
+        depth + 1,
+        budget,
+        cssBudget,
+      );
+    },
+    undefined,
+    cssBudget,
   );
 }
 
-function relativeArchivePath(fromPath: string, toPath: string): string {
-  const fromSegments = fromPath.split('/').slice(1, -1);
+async function loadLocalStylesheet(url: URL, cache: StylesheetCache): Promise<string | null> {
+  const key = url.href;
+  return rememberCachedStylesheet(key, () => resolveLocalStylesheet(url, new Set([key])), cache);
+}
+
+function archiveDirectoryOf(pathname: string): string {
+  const slashIndex = pathname.lastIndexOf('/');
+  return slashIndex >= 0 ? pathname.slice(0, slashIndex + 1) : '/';
+}
+
+function relativeArchivePath(fromDirectory: string, toPath: string): string {
+  const fromSegments = fromDirectory.split('/').filter(Boolean);
   const toSegments = toPath.split('/').slice(1);
   const toDirectories = toSegments.slice(0, -1);
   const filename = toSegments.at(-1) ?? '';
@@ -1453,12 +1727,14 @@ function rewriteArchivedCssResource(
   reference: string,
   archive: EpubArchiveLike,
   stylesheetPath: string,
-  sectionPath: string | null,
+  sectionDirectory: string | null,
   options?: ArchivedStylesheetOptions | undefined,
 ): string | null {
   const baseURI = options?.baseURI;
   if (!isSafeEpubReference(reference, 'resource', baseURI)) return null;
-  const decoded = decodedReference(reference);
+  const trimmed = reference.trim();
+  if (/^data:/i.test(trimmed)) return normalizeCssDataUri(trimmed);
+  const decoded = decodedReference(trimmed);
   if (!decoded) return null;
   if (decoded.startsWith('#') || /^[a-z][a-z\d+.-]*:/i.test(decoded)) return decoded;
   const assetUrl = resolveArchiveUrl(decoded, stylesheetPath);
@@ -1470,17 +1746,20 @@ function rewriteArchivedCssResource(
   if (cachedUrl !== undefined) {
     return isSafeEpubReference(cachedUrl, 'resource', baseURI) ? cachedUrl : null;
   }
-  return sectionPath !== null ? relativeArchivePath(sectionPath, assetUrl.pathname) : null;
+  return sectionDirectory !== null
+    ? relativeArchivePath(sectionDirectory, assetUrl.pathname)
+    : null;
 }
 
 async function resolveArchivedStylesheet(
   archive: EpubArchiveLike,
   stylesheetPath: string,
-  sectionPath: string | null,
+  sectionDirectory: string | null,
   visited: ReadonlySet<string>,
   depth = 0,
   budget: { remaining: number } = { remaining: MAX_STYLESHEET_IMPORT_COUNT },
   options?: ArchivedStylesheetOptions | undefined,
+  cssBudget: CssSanitizeBudget = { steps: 0 },
 ): Promise<string | null> {
   if (depth > MAX_STYLESHEET_IMPORT_DEPTH || !archive.getText || options?.isAborted?.()) {
     return null;
@@ -1497,7 +1776,7 @@ async function resolveArchivedStylesheet(
     raw,
     options?.baseURI,
     (reference) =>
-      rewriteArchivedCssResource(reference, archive, stylesheetPath, sectionPath, options),
+      rewriteArchivedCssResource(reference, archive, stylesheetPath, sectionDirectory, options),
     async (safeTarget) => {
       const importedUrl = resolveArchiveUrl(safeTarget, stylesheetPath);
       if (!importedUrl || visited.has(importedUrl.pathname) || budget.remaining <= 0) {
@@ -1507,34 +1786,37 @@ async function resolveArchivedStylesheet(
       return resolveArchivedStylesheet(
         archive,
         importedUrl.pathname,
-        sectionPath,
+        sectionDirectory,
         new Set([...visited, importedUrl.pathname]),
         depth + 1,
         budget,
         options,
+        cssBudget,
       );
     },
     options?.isAborted,
+    cssBudget,
   );
 }
 
 async function loadArchivedStylesheet(
   archive: EpubArchiveLike,
   stylesheetPath: string,
-  sectionPath: string | null,
+  sectionDirectory: string | null,
   cache: StylesheetCache,
   options?: ArchivedStylesheetOptions | undefined,
 ): Promise<string | null> {
   if (!archive.getText || options?.isAborted?.()) return null;
   const hasCachedUrls = Boolean(archive.urlCache && Object.keys(archive.urlCache).length > 0);
-  const key = `archive:${hasCachedUrls ? 'cached' : 'rel'}:${sectionPath ?? 'blob'}->${stylesheetPath}`;
+  const mode = options?.lookupAssetUrl ? 'manifest' : hasCachedUrls ? 'cached' : 'rel';
+  const key = `archive:${mode}:${sectionDirectory ?? 'blob'}->${stylesheetPath}`;
   return rememberCachedStylesheet(
     key,
     () =>
       resolveArchivedStylesheet(
         archive,
         stylesheetPath,
-        sectionPath,
+        sectionDirectory,
         new Set([stylesheetPath]),
         0,
         { remaining: MAX_STYLESHEET_IMPORT_COUNT },
@@ -1633,13 +1915,12 @@ function isStylesheetLink(element: Element): element is HTMLLinkElement {
 
 async function sanitizeStylesheets(
   document: Document,
-  cache: StylesheetCache,
-  resolveStylesheet?: StylesheetResolver | undefined,
+  resolveStylesheet: StylesheetResolver,
 ): Promise<void> {
   const links = [...document.querySelectorAll('*')].filter(isStylesheetLink);
   await Promise.all(
     links.map(async (link) => {
-      const href = getAttributeCaseInsensitive(link, 'href') ?? '';
+      const href = (getAttributeCaseInsensitive(link, 'href') ?? '').trim();
       if (!href) {
         link.remove();
         return;
@@ -1647,13 +1928,10 @@ async function sanitizeStylesheets(
       const placeholder = document.createComment('');
       link.replaceWith(placeholder);
       const embedded = decodeDataStylesheet(href);
-      const stylesheet = embedded
-        ? sanitizeCss(embedded, document.baseURI)
-        : resolveStylesheet
-          ? await resolveStylesheet(href, document)
-          : isLocalContentUrl(href, document)
-            ? await loadLocalStylesheet(new URL(href, document.baseURI), cache)
-            : null;
+      const stylesheet =
+        embedded !== null
+          ? sanitizeCss(embedded, document.baseURI)
+          : await resolveStylesheet(href, document);
       if (stylesheet?.trim()) {
         const style = createEpubElement(document, 'style');
         style.textContent = stylesheet;
@@ -1720,6 +1998,14 @@ export async function sanitizeEpubDocument(
   resolveStylesheet?: StylesheetResolver | undefined,
 ): Promise<void> {
   sanitizeXmlToHtmlHazards(document);
+  if (!document.documentElement) return;
+  const effectiveResolver: StylesheetResolver =
+    resolveStylesheet ??
+    ((href, currentDocument) =>
+      isLocalContentUrl(href, currentDocument)
+        ? loadLocalStylesheet(new URL(href, currentDocument.baseURI), stylesheetCache)
+        : Promise.resolve(null));
+
   let seenSafeBase = false;
   let seenPolicy = false;
   document.querySelectorAll<HTMLElement>('*').forEach((element) => {
@@ -1786,6 +2072,10 @@ export async function sanitizeEpubDocument(
       const name = attribute.name.toLowerCase();
       const localName = attribute.localName.toLowerCase();
       if (
+        name === SAVED_TABINDEX_ATTR ||
+        localName === SAVED_TABINDEX_ATTR ||
+        name === 'data-turnleaf-sanitized' ||
+        localName === 'data-turnleaf-sanitized' ||
         name.startsWith('on') ||
         localName.startsWith('on') ||
         name === 'ping' ||
@@ -1804,14 +2094,14 @@ export async function sanitizeEpubDocument(
         localName === 'imagesrcset'
       ) {
         const safeSrcset = sanitizeSrcset(attribute.value, document.baseURI);
-        if (safeSrcset) element.setAttribute(attribute.name, safeSrcset);
-        else element.removeAttribute(attribute.name);
+        if (!safeSrcset) element.removeAttribute(attribute.name);
+        else if (safeSrcset !== attribute.value) element.setAttribute(attribute.name, safeSrcset);
         continue;
       }
       if (name === 'style' || localName === 'style') {
         const safeStyle = sanitizeCss(attribute.value, document.baseURI);
-        if (safeStyle) element.setAttribute(attribute.name, safeStyle);
-        else element.removeAttribute(attribute.name);
+        if (!safeStyle) element.removeAttribute(attribute.name);
+        else if (safeStyle !== attribute.value) element.setAttribute(attribute.name, safeStyle);
         continue;
       }
       if (!RESOURCE_ATTRIBUTES.has(name) && !RESOURCE_ATTRIBUTES.has(localName)) continue;
@@ -1839,63 +2129,75 @@ export async function sanitizeEpubDocument(
     }
   });
 
+  installEpubContentPolicy(document);
+
   const inlineStyles = [...document.querySelectorAll('*')].filter(
     (element): element is HTMLElement => element.localName.toLowerCase() === 'style',
   );
-  await Promise.all(
-    inlineStyles.map(async (style) => {
-      const currentStyle = style.textContent ?? '';
-      const styleId = getAttributeCaseInsensitive(style, 'id') ?? '';
-      if (styleId.startsWith(EPUBJS_THEME_STYLE_PREFIX) && style.localName === 'style') {
-        if (!currentStyle.trim()) {
-          if (document.contentType !== 'text/html' && style.childNodes.length === 0) {
-            style.textContent = ' ';
+  const stylesheetsTask = sanitizeStylesheets(document, effectiveResolver);
+  if (inlineStyles.length > 0) {
+    await Promise.all(
+      inlineStyles.map(async (style) => {
+        const currentStyle = style.textContent ?? '';
+        const styleId = getAttributeCaseInsensitive(style, 'id') ?? '';
+        if (styleId.startsWith(EPUBJS_THEME_STYLE_PREFIX) && style.localName === 'style') {
+          if (!currentStyle.trim()) {
+            if (document.contentType !== 'text/html' && style.childNodes.length === 0) {
+              style.textContent = ' ';
+            }
+            return;
+          }
+          let safeThemeStyle: string;
+          try {
+            safeThemeStyle = CSS_REQUIRES_TOKENIZATION.test(currentStyle)
+              ? sanitizeCssTokens(tokenizeCss(currentStyle), document.baseURI, (reference) =>
+                  defaultCssResourceResolver(reference, document.baseURI),
+                )
+              : currentStyle;
+          } catch (error) {
+            if (!(error instanceof CssComplexityLimitError)) throw error;
+            safeThemeStyle = '';
+          }
+          if (
+            safeThemeStyle !== currentStyle ||
+            style.childNodes.length !== 1 ||
+            style.firstChild?.nodeType !== Node.TEXT_NODE
+          ) {
+            style.textContent =
+              !safeThemeStyle.trim() && document.contentType !== 'text/html' ? ' ' : safeThemeStyle;
           }
           return;
         }
-        const safeThemeStyle = sanitizeCssTokens(
-          tokenizeCss(currentStyle),
-          document.baseURI,
-          (reference) => defaultCssResourceResolver(reference, document.baseURI),
-        );
-        if (
-          safeThemeStyle !== currentStyle ||
+        const safeStyle = CSS_REQUIRES_TOKENIZATION.test(currentStyle)
+          ? ((await sanitizeCssWithImports(
+              currentStyle,
+              document.baseURI,
+              (reference) => defaultCssResourceResolver(reference, document.baseURI),
+              (safeTarget) => effectiveResolver(safeTarget, document),
+            )) ?? '')
+          : stripImportantColorDeclarations(currentStyle);
+        if (!safeStyle.trim()) {
+          style.remove();
+        } else if (style.localName !== 'style') {
+          const ns = style.namespaceURI;
+          const normalizedStyle = ns
+            ? document.createElementNS(ns, 'style')
+            : createEpubElement(document, 'style');
+          const media = getAttributeCaseInsensitive(style, 'media');
+          if (media) normalizedStyle.setAttribute('media', media);
+          normalizedStyle.textContent = safeStyle;
+          style.replaceWith(normalizedStyle);
+        } else if (
+          safeStyle !== currentStyle ||
           style.childNodes.length !== 1 ||
           style.firstChild?.nodeType !== Node.TEXT_NODE
         ) {
-          style.textContent = safeThemeStyle;
+          style.textContent = safeStyle;
         }
-        return;
-      }
-      const safeStyle = resolveStylesheet
-        ? ((await sanitizeCssWithImports(
-            currentStyle,
-            document.baseURI,
-            (reference) => defaultCssResourceResolver(reference, document.baseURI),
-            (safeTarget) => resolveStylesheet(safeTarget, document),
-          )) ?? '')
-        : sanitizeCss(currentStyle, document.baseURI);
-      if (!safeStyle.trim()) {
-        style.remove();
-      } else if (style.localName !== 'style') {
-        const ns = style.namespaceURI;
-        const normalizedStyle = ns
-          ? document.createElementNS(ns, 'style')
-          : createEpubElement(document, 'style');
-        const media = getAttributeCaseInsensitive(style, 'media');
-        if (media) normalizedStyle.setAttribute('media', media);
-        normalizedStyle.textContent = safeStyle;
-        style.replaceWith(normalizedStyle);
-      } else if (
-        safeStyle !== currentStyle ||
-        style.childNodes.length !== 1 ||
-        style.firstChild?.nodeType !== Node.TEXT_NODE
-      ) {
-        style.textContent = safeStyle;
-      }
-    }),
-  );
-  await sanitizeStylesheets(document, stylesheetCache, resolveStylesheet);
+      }),
+    );
+  }
+  await stylesheetsTask;
   installEpubContentPolicy(document);
 }
 
@@ -1907,10 +2209,11 @@ function normalizeError(error: unknown, fallbackMessage: string): Error {
   return new Error(fallbackMessage);
 }
 
-const asyncSafeSpineHookTasks = new WeakMap<AnySpineHookFn, AnySpineHookFn>();
-
-function toAsyncSafeSpineHookFn(task: AnySpineHookFn): AnySpineHookFn {
-  const existing = asyncSafeSpineHookTasks.get(task);
+function toAsyncSafeSpineHookFn(
+  task: AnySpineHookFn,
+  wrappedMap: WeakMap<AnySpineHookFn, AnySpineHookFn>,
+): AnySpineHookFn {
+  const existing = wrappedMap.get(task);
   if (existing) return existing;
   const wrapped: AnySpineHookFn = function (this: unknown, ...hookArgs: unknown[]): unknown {
     try {
@@ -1919,10 +2222,26 @@ function toAsyncSafeSpineHookFn(task: AnySpineHookFn): AnySpineHookFn {
       return Promise.reject(error);
     }
   };
-  asyncSafeSpineHookTasks.set(task, wrapped);
-  asyncSafeSpineHookTasks.set(wrapped, wrapped);
+  wrappedMap.set(task, wrapped);
+  wrappedMap.set(wrapped, wrapped);
   return wrapped;
 }
+
+interface SpineSanitizerRegistration {
+  task: AnySpineHookFn;
+  rawTask: AnySpineHookFn;
+  sanitizedDocuments: WeakSet<Document>;
+  isAborted?: (() => boolean) | undefined;
+  onError?: ((error: Error) => void) | undefined;
+}
+
+interface SpineHookGuardState {
+  originalRegister: NonNullable<EpubSpineContentHook['register']>;
+  wrappedTasks: WeakMap<AnySpineHookFn, AnySpineHookFn>;
+  sanitizers: Set<SpineSanitizerRegistration>;
+}
+
+const spineHookGuards = new WeakMap<object, SpineHookGuardState>();
 
 export interface EpubSpineSanitizerOptions {
   isAborted?: (() => boolean) | undefined;
@@ -1965,6 +2284,94 @@ export function registerEpubSpineSanitizer(
     throw toRegistrationError(null, 'EPUB spine content hook list is unavailable.');
   }
 
+  let guard = spineHookGuards.get(contentHook);
+  if (!guard) {
+    const originalRegister = contentHook.register;
+    const wrappedTasks = new WeakMap<AnySpineHookFn, AnySpineHookFn>();
+    const sanitizers = new Set<SpineSanitizerRegistration>();
+    try {
+      const existingHooks = contentHook.list();
+      if (!Array.isArray(existingHooks)) {
+        throw new Error('EPUB spine content hook list is invalid.');
+      }
+      for (let index = 0; index < existingHooks.length; index += 1) {
+        const entry = existingHooks[index];
+        if (typeof entry === 'function') {
+          existingHooks[index] = toAsyncSafeSpineHookFn(entry as AnySpineHookFn, wrappedTasks);
+        }
+      }
+    } catch (error) {
+      throw toRegistrationError(error, 'EPUB spine content sanitizer hook registration failed.');
+    }
+
+    guard = { originalRegister, wrappedTasks, sanitizers };
+    spineHookGuards.set(contentHook, guard);
+
+    contentHook.register = function (this: unknown, ...entries: unknown[]): void {
+      const wrappedEntries = entries.map((entry) => {
+        if (typeof entry === 'function') {
+          return toAsyncSafeSpineHookFn(entry as AnySpineHookFn, wrappedTasks);
+        }
+        if (Array.isArray(entry)) {
+          return entry.map((nested) =>
+            typeof nested === 'function'
+              ? toAsyncSafeSpineHookFn(nested as AnySpineHookFn, wrappedTasks)
+              : nested,
+          );
+        }
+        return entry;
+      });
+      (originalRegister as (...registerArgs: unknown[]) => void).apply(this, wrappedEntries);
+    } as EpubSpineContentHook['register'];
+
+    if (typeof contentHook.deregister === 'function') {
+      const originalDeregister = contentHook.deregister;
+      contentHook.deregister = function (this: unknown, fn: AnySpineHookFn): void {
+        for (const entry of sanitizers) {
+          if (fn === entry.rawTask || fn === entry.task) return;
+        }
+        originalDeregister.call(this, wrappedTasks.get(fn) ?? fn);
+      };
+    }
+
+    const originalTrigger = contentHook.trigger;
+    contentHook.trigger = async function (this: unknown, ...args: unknown[]): Promise<unknown> {
+      const activeSanitizers = [...sanitizers].filter((entry) => !entry.isAborted?.());
+      try {
+        if (typeof contentHook.list !== 'function') {
+          throw new Error('EPUB spine content hook list is unavailable.');
+        }
+        const registered = contentHook.list();
+        if (!Array.isArray(registered)) {
+          throw new Error('EPUB spine content hook list is invalid.');
+        }
+        for (const entry of activeSanitizers) {
+          if (!registered.includes(entry.task)) {
+            throw new Error('EPUB spine content sanitizer hook was removed before render.');
+          }
+        }
+        const result = await originalTrigger.apply(this, args);
+        const doc = args[0];
+        if (doc && typeof doc === 'object') {
+          for (const entry of activeSanitizers) {
+            if (!entry.isAborted?.() && !entry.sanitizedDocuments.has(doc as Document)) {
+              throw new Error(
+                'EPUB spine content sanitizer did not complete before serialization.',
+              );
+            }
+          }
+        }
+        return result;
+      } catch (error) {
+        const normalized = normalizeError(error, 'EPUB spine content sanitizer failed.');
+        for (const entry of activeSanitizers) {
+          entry.onError?.(normalized);
+        }
+        throw normalized;
+      }
+    };
+  }
+
   const sanitizedDocuments = options?.sanitizedDocuments ?? new WeakSet<Document>();
 
   const sanitizeSpineContent = async (document: Document, section: SpineSection): Promise<void> => {
@@ -1976,15 +2383,15 @@ export function registerEpubSpineSanitizer(
           ? loadLocalStylesheet(new URL(href), stylesheetCache)
           : null;
       }
-      const sectionPath = section.url ?? section.href;
+      const sectionPath = section?.url ?? section?.href;
       if (book.archive?.getText && sectionPath) {
         const sectionUrl = resolveArchiveUrl(sectionPath, '/');
         const stylesheetUrl = sectionUrl ? resolveArchiveUrl(href, sectionUrl.pathname) : null;
-        if (!stylesheetUrl) return null;
+        if (!stylesheetUrl || !sectionUrl) return null;
         return loadArchivedStylesheet(
           book.archive,
           stylesheetUrl.pathname,
-          sectionUrl!.pathname,
+          archiveDirectoryOf(sectionUrl.pathname),
           stylesheetCache,
           { baseURI: currentDocument.baseURI, isAborted: options?.isAborted },
         );
@@ -2002,21 +2409,17 @@ export function registerEpubSpineSanitizer(
     }
   };
 
-  const wrappedSanitize = toAsyncSafeSpineHookFn(sanitizeSpineContent as AnySpineHookFn);
-  const originalRegister = contentHook.register;
+  const wrappedSanitize = toAsyncSafeSpineHookFn(
+    sanitizeSpineContent as AnySpineHookFn,
+    guard.wrappedTasks,
+  );
 
   try {
-    const existingHooks = contentHook.list();
-    if (!Array.isArray(existingHooks)) {
+    const existingList = contentHook.list();
+    if (!Array.isArray(existingList)) {
       throw new Error('EPUB spine content hook list is invalid.');
     }
-    for (let index = 0; index < existingHooks.length; index += 1) {
-      const entry = existingHooks[index];
-      if (typeof entry === 'function') {
-        existingHooks[index] = toAsyncSafeSpineHookFn(entry as AnySpineHookFn);
-      }
-    }
-    originalRegister.call(
+    guard.originalRegister.call(
       contentHook,
       wrappedSanitize as (document: Document, section: SpineSection) => Promise<void>,
     );
@@ -2028,58 +2431,13 @@ export function registerEpubSpineSanitizer(
     throw toRegistrationError(error, 'EPUB spine content sanitizer hook registration failed.');
   }
 
-  contentHook.register = function (this: unknown, ...entries: unknown[]): void {
-    const wrappedEntries = entries.map((entry) => {
-      if (typeof entry === 'function') {
-        return toAsyncSafeSpineHookFn(entry as AnySpineHookFn);
-      }
-      if (Array.isArray(entry)) {
-        return entry.map((nested) =>
-          typeof nested === 'function' ? toAsyncSafeSpineHookFn(nested as AnySpineHookFn) : nested,
-        );
-      }
-      return entry;
-    });
-    (originalRegister as (...registerArgs: unknown[]) => void).apply(this, wrappedEntries);
-  } as EpubSpineContentHook['register'];
-
-  if (typeof contentHook.deregister === 'function') {
-    const originalDeregister = contentHook.deregister;
-    contentHook.deregister = function (this: unknown, fn: AnySpineHookFn): void {
-      if (fn === (sanitizeSpineContent as AnySpineHookFn) || fn === wrappedSanitize) {
-        return;
-      }
-      originalDeregister.call(this, asyncSafeSpineHookTasks.get(fn) ?? fn);
-    };
-  }
-
-  const originalTrigger = contentHook.trigger;
-  contentHook.trigger = async function (this: unknown, ...args: unknown[]): Promise<unknown> {
-    try {
-      if (typeof contentHook.list !== 'function') {
-        throw new Error('EPUB spine content hook list is unavailable.');
-      }
-      const registered = contentHook.list();
-      if (!Array.isArray(registered) || !registered.includes(wrappedSanitize)) {
-        throw new Error('EPUB spine content sanitizer hook was removed before render.');
-      }
-      const result = await originalTrigger.apply(this, args);
-      const doc = args[0];
-      if (
-        doc &&
-        typeof doc === 'object' &&
-        !options?.isAborted?.() &&
-        !sanitizedDocuments.has(doc as Document)
-      ) {
-        throw new Error('EPUB spine content sanitizer did not complete before serialization.');
-      }
-      return result;
-    } catch (error) {
-      const normalized = normalizeError(error, 'EPUB spine content sanitizer failed.');
-      options?.onError?.(normalized);
-      throw normalized;
-    }
-  };
+  guard.sanitizers.add({
+    task: wrappedSanitize,
+    rawTask: sanitizeSpineContent as AnySpineHookFn,
+    sanitizedDocuments,
+    isAborted: options?.isAborted,
+    onError: options?.onError,
+  });
 
   return { contentHook, hookTask: wrappedSanitize };
 }
@@ -3158,8 +3516,11 @@ export class ReaderSession {
 
   private async harden(contents: Contents): Promise<void> {
     if (this.destroyed) return;
-    await sanitizeEpubDocument(contents.document, this.stylesheetCache);
-    if (this.destroyed) return;
+    if (!this.sanitizedDocuments.has(contents.document)) {
+      await sanitizeEpubDocument(contents.document, this.stylesheetCache);
+      if (this.destroyed) return;
+      this.sanitizedDocuments.add(contents.document);
+    }
     if (this.themeCss) {
       this.applyThemeCssToDocument(contents.document, this.themeCss);
     }
