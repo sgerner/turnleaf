@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: persist cover presence in SQLite and cache 404 cover misses
+- refactor: prune dead code in Android SDK preflight
 - ci: restrict iOS simulator slices and scope Swift caches
 - refactor: consolidate reader preference and bookmark helpers
 - chore(release): v0.4.0
