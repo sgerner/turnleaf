@@ -1417,7 +1417,56 @@ describe('Reader mount lifecycle', () => {
     expect(annotationsDialog?.querySelector('select')?.textContent).toContain(
       'Current page passage',
     );
-    expect(annotationsDialog?.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).toBe(closeNotesButton);
     expect(document.activeElement).not.toBe(target.querySelector('.reader-viewport iframe'));
+
+    // Second excerpt: when focus is inside the unmounting selectedText form, resolving copy moves focus to passage-select.
+    closeNotesButton?.click();
+    await tick();
+    flushSync();
+
+    currentHandlers()?.onSelection({
+      cfi: 'epubcfi(/6/2!/4/6/1:0,/1:0,/1:14)',
+      text: 'Second copied excerpt',
+    });
+    await tick();
+    flushSync();
+
+    const copyButtonAgain = [...target.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent?.trim() === 'Copy text',
+    );
+    expect(copyButtonAgain).toBeDefined();
+    copyButtonAgain?.click();
+    expect(writeTextMock).toHaveBeenLastCalledWith('Second copied excerpt');
+
+    target.querySelector<HTMLButtonElement>('.reader-top-reveal')?.click();
+    await tick();
+    flushSync();
+
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')?.click();
+    await tick();
+    flushSync();
+
+    const reopenedAnnotationsDialog = target.querySelector<HTMLElement>('#reader-annotations');
+    const saveHighlightButton = reopenedAnnotationsDialog?.querySelector<HTMLButtonElement>(
+      'form button[type="submit"]',
+    );
+    expect(saveHighlightButton).not.toBeNull();
+    saveHighlightButton?.focus();
+    expect(document.activeElement).toBe(saveHighlightButton);
+
+    resolveClipboardWrite();
+    await vi.waitFor(() => {
+      expect(visiblePassagesMock).toHaveBeenCalledTimes(2);
+    });
+    await tick();
+    flushSync();
+    await tick();
+
+    const passageSelect = reopenedAnnotationsDialog?.querySelector<HTMLSelectElement>(
+      '[data-reader-focus="passage-select"]',
+    );
+    expect(passageSelect).not.toBeNull();
+    expect(document.activeElement).toBe(passageSelect);
   });
 });

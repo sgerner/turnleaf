@@ -1251,13 +1251,35 @@
     );
     try {
       await navigator.clipboard.writeText(selection.text);
+      if (destroyed) return;
       if (!hasSelectionDraft() && selectedText === selection) {
+        const focusWasInAnnotations = Boolean(
+          annotationsVisible &&
+          annotationsPanel &&
+          document.activeElement &&
+          annotationsPanel.contains(document.activeElement),
+        );
         selectedText = null;
-        if (annotationsVisible) refreshVisiblePassages();
+        if (annotationsVisible) {
+          refreshVisiblePassages();
+          if (focusWasInAnnotations) {
+            void tick().then(() => {
+              if (
+                !destroyed &&
+                annotationsVisible &&
+                annotationsPanel &&
+                (!document.activeElement || !annotationsPanel.contains(document.activeElement))
+              ) {
+                focusReaderTarget(() => annotationsPanel, 'passage-select');
+              }
+            });
+          }
+        }
       }
       selectionMessage = t('reader.annotations.selectionCopied');
       if (restoreFrameFocus && !hasOpenReaderPanel()) restoreViewportFrameFocus();
     } catch {
+      if (destroyed) return;
       selectionMessage = t('reader.annotations.selectionCopyFailed');
     }
   }

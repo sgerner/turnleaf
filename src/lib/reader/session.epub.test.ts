@@ -1520,9 +1520,11 @@ describe('ReaderSession', () => {
     const prepare1Promise = prepareContents(contents1);
     registerSelection(contents1);
 
-    // Syncing while stylesheet hardening is still pending must not cache pre-stylesheet geometry.
+    // Syncing or updating theme mode while stylesheet hardening is pending must wait until sanitize settles.
+    session.applyAppearance({ ...defaultAppearance, mode: 'dark' });
     session.syncVisibleColumnLinks();
     expect(link1Rects).not.toHaveBeenCalled();
+    expect(doc1.getElementById('epubjs-inserted-css-turnleaf')).toBeNull();
 
     link1CurrentRect = new DOMRect(420, 20, 80, 18);
     pendingFetches.shift()?.(new Response('body { line-height: 1.8; }', { status: 200 }));
@@ -1530,6 +1532,9 @@ describe('ReaderSession', () => {
 
     expect(link1Rects).toHaveBeenCalledOnce();
     expect(link1.getAttribute('tabindex')).toBe('-1');
+    expect(doc1.getElementById('epubjs-inserted-css-turnleaf')?.textContent).toContain(
+      'color-scheme: dark;',
+    );
 
     // Chapter 2: destroyed before stylesheet hardening settles must not resurrect into trackedContents.
     const doc2 = document.implementation.createHTMLDocument('chapter-2');
@@ -1567,6 +1572,7 @@ describe('ReaderSession', () => {
     pendingFetches.shift()?.(new Response('body { line-height: 1.6; }', { status: 200 }));
     await prepare2Promise;
 
+    expect(doc2.getElementById('epubjs-inserted-css-turnleaf')).toBeNull();
     session.syncVisibleColumnLinks();
     expect(link2Rects).not.toHaveBeenCalled();
     link2.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));

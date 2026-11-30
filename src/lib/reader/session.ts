@@ -684,6 +684,7 @@ export class ReaderSession {
   private renderedListener: (() => void) | null = null;
   private resizedListener: (() => void) | null = null;
   private unloadedHookRegistered = false;
+  private destroyed = false;
   private layoutRevision = 0;
   private readonly trackedContents = new Set<Contents>();
   private readonly attachedContentFrames = new Set<Contents>();
@@ -733,6 +734,7 @@ export class ReaderSession {
     onSelection?: (selection: ReaderSelection | null) => void,
     onKeyboardNavigation?: (event: KeyboardEvent) => void,
   ): Promise<void> {
+    this.destroyed = false;
     this.viewportTarget = target;
     this.rendition = (
       this.book as Book & {
@@ -931,8 +933,8 @@ export class ReaderSession {
     this.applyAppearance(appearance);
     const restoreGeneration = this.beginLocationOperation(false);
     await this.rendition.started;
-    this.bindEpubContainer();
     if (!this.isCurrentLocationOperation(restoreGeneration)) return;
+    this.bindEpubContainer();
     this.installViewExpansion(this.rendition);
     if (cfi) {
       try {
@@ -1198,6 +1200,7 @@ export class ReaderSession {
 
   async search(query: string, signal?: AbortSignal, limit = 100): Promise<ReaderSearchResult[]> {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (this.destroyed) return [];
     const normalizedQuery = normalizeReaderSearchQuery(query);
     if (!normalizedQuery || !(limit > 0)) return [];
     const results: ReaderSearchResult[] = [];
@@ -1206,12 +1209,14 @@ export class ReaderSession {
 
     for (const section of sections) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (this.destroyed) return results;
       const remaining = limit - results.length;
       if (remaining <= 0) break;
       const wasLoaded = Boolean(section.contents);
       try {
         await section.load(request);
         if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        if (this.destroyed) return results;
         if (!section.document) continue;
         const matches = searchSectionDocument(
           section.document,
@@ -1334,6 +1339,7 @@ export class ReaderSession {
   }
 
   destroy(): void {
+    this.destroyed = true;
     this.locationGeneration += 1;
     for (const abort of [...this.pendingViewWaits]) {
       abort();
@@ -1437,6 +1443,7 @@ export class ReaderSession {
 
   private async harden(contents: Contents): Promise<void> {
     await sanitizeEpubDocument(contents.document, this.stylesheetCache);
+    if (!this.rendition || this.destroyedContents.has(contents)) return;
     if (this.themeCss) {
       this.applyThemeCssToDocument(contents.document, this.themeCss);
     }
@@ -1538,6 +1545,7 @@ export class ReaderSession {
             throw createAbortedViewDisplayError();
           }
           this.expandStyledView(view);
+          this.syncVisibleColumnLinks();
           return displayed;
         } finally {
           displayInFlight = false;
@@ -1601,6 +1609,7 @@ export class ReaderSession {
     if (
       !this.rendition ||
       this.destroyedContents.has(contents) ||
+      this.preparingContents.has(contents) ||
       this.trackedContents.has(contents)
     ) {
       return;
@@ -1768,14 +1777,21 @@ export class ReaderSession {
     if (this.trackedContents.size === 0) return;
     const renditionList = this.getRenditionContentsList();
     const activeSet = renditionList.length > 0 ? new Set(renditionList) : null;
+    const activeDocuments =
+      renditionList.length > 0
+        ? new Set(renditionList.map((entry) => entry?.document).filter(Boolean))
+        : null;
     for (const contents of [...this.trackedContents]) {
       if (this.isContentFrameAttached(contents)) {
         this.attachedContentFrames.add(contents);
       }
-      const omittedFromRendition = activeSet !== null && !activeSet.has(contents);
+      const inRendition =
+        activeSet === null ||
+        activeSet.has(contents) ||
+        Boolean(contents.document && activeDocuments?.has(contents.document));
       const detachedFrame =
         this.attachedContentFrames.has(contents) && !this.isContentFrameAttached(contents);
-      if (omittedFromRendition || detachedFrame) {
+      if (!inRendition || detachedFrame) {
         this.cleanupContents(contents);
       }
     }
@@ -1865,10 +1881,14 @@ export class ReaderSession {
     try {
       return await operation();
     } finally {
-      const container = this.bindEpubContainer();
-      if (container) this.lockedScrollLeft = container.scrollLeft;
-      this.displayOperationCount = Math.max(0, this.displayOperationCount - 1);
-      this.syncVisibleColumnLinks();
+      if (!this.rendition) {
+        this.displayOperationCount = 0;
+      } else {
+        const container = this.bindEpubContainer();
+        if (container) this.lockedScrollLeft = container.scrollLeft;
+        this.displayOperationCount = Math.max(0, this.displayOperationCount - 1);
+        this.syncVisibleColumnLinks();
+      }
     }
   }
 
@@ -2260,6 +2280,13 @@ export class ReaderSession {
       if (this.isCurrentLocationOperation(generation)) {
         this.userNavigationPending = false;
         this.userNavigationStartCfi = null;
+        if (this.reflowPending) {
+          this.reflowPending = false;
+          const currentCfi = this.current?.start.cfi ?? this.rendition?.location?.start.cfi ?? null;
+          if (currentCfi) {
+            this.preserveCfi(currentCfi, generation);
+          }
+        }
       }
       throw error;
     }
@@ -2347,18 +2374,32 @@ export class ReaderSession {
   private syncThemeCss(css: string): void {
     const rawContents = (this.rendition?.getContents?.() ?? []) as unknown;
     const list = Array.isArray(rawContents) ? rawContents : [rawContents];
+    const blockedDocuments = new Set<Document>();
+    for (const pending of this.preparingContents) {
+      if (pending.document) blockedDocuments.add(pending.document);
+    }
+    const canSyncContents = (item: unknown): item is Contents => {
+      if (typeof item !== 'object' || item === null) return false;
+      const candidate = item as Contents;
+      return !this.destroyedContents.has(candidate) && !this.preparingContents.has(candidate);
+    };
     const documents = new Set<Document>();
     const apply = (doc: Document | null | undefined) => {
-      if (doc && !documents.has(doc)) {
+      if (doc && !blockedDocuments.has(doc) && !documents.has(doc)) {
         documents.add(doc);
         this.applyThemeCssToDocument(doc, css);
       }
     };
     for (const item of [...list, ...this.trackedContents]) {
-      apply((item as Contents | null | undefined)?.document);
+      if (canSyncContents(item)) apply(item.document);
     }
     (this.rendition as unknown as ExpandableRendition | null)?.views?.()?.forEach?.((view) => {
-      if (view && typeof view === 'object' && view.displayed !== false) {
+      if (
+        view &&
+        typeof view === 'object' &&
+        view.displayed !== false &&
+        canSyncContents(view.contents)
+      ) {
         apply(view.contents?.document);
       }
     });
