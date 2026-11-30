@@ -1472,4 +1472,177 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     await waitForCondition(() => readerMocks.getLastOpenedCfi() === cfiFinal);
     expect(readerMocks.getLastOpenedCfi()).toBe(cfiFinal);
   });
+
+  it('prevents overlapping rapid turns, coalesced appearance slider reflows, and direct resize gaps from overwriting the final CFI or uploaded progress', async () => {
+    readerMocks.useRealSession(true);
+    epubMocks.reset();
+
+    const cfiOpen = 'epubcfi(/6/2!/4/2/1:0)';
+    const cfiTurn1 = 'epubcfi(/6/2!/4/6/1:0)';
+    const cfiTurn2 = 'epubcfi(/6/4!/4/10/1:0)';
+    const cfiReflowed = 'epubcfi(/6/4!/4/10/1:16)';
+
+    const makeEpubLoc = (
+      cfi: string,
+      href: string,
+      index: number,
+      page: number,
+      total = 4,
+    ): Location =>
+      ({
+        start: {
+          cfi,
+          href,
+          index,
+          percentage: (page - 1) / total,
+          displayed: { page, total },
+        },
+      }) as Location;
+
+    epubMocks.rendition.getRange.mockImplementation((cfi: string) => {
+      const doc = document.implementation.createHTMLDocument('epub');
+      const count = cfi === cfiTurn2 || cfi === cfiReflowed ? 5 : cfi === cfiTurn1 ? 3 : 1;
+      let targetEl: HTMLElement = doc.body;
+      for (let idx = 1; idx <= count; idx += 1) {
+        const p = doc.createElement('p');
+        p.textContent = `Paragraph ${idx}`;
+        doc.body.append(p);
+        targetEl = p;
+      }
+      const range = doc.createRange();
+      range.selectNodeContents(targetEl);
+      return range;
+    });
+
+    const expandableRendition = epubMocks.rendition as typeof epubMocks.rendition & {
+      views?: () => Array<{ displayed: boolean }>;
+    };
+    let displayedViews: Array<{ displayed: boolean }> = [{ displayed: true }];
+    expandableRendition.views = () => displayedViews;
+
+    let liveLocation: Location | undefined = makeEpubLoc(cfiOpen, 'ch1.xhtml', 0, 1, 4);
+    epubMocks.rendition.currentLocation.mockImplementation(() => liveLocation);
+
+    const uploadedPayloads: Array<{ pageNum?: number; bookScrollId?: string | null }> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        uploadedPayloads.push(
+          JSON.parse(String(init?.body ?? '{}')) as {
+            pageNum?: number;
+            bookScrollId?: string | null;
+          },
+        );
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        const latest = uploadedPayloads.at(-1);
+        return jsonResponse({
+          pageNum: latest?.pageNum ?? 0,
+          bookScrollId: latest?.bookScrollId ?? null,
+        });
+      }
+      if (url.pathname === '/api/Series/v2') return jsonResponse([seriesListItem(0)]);
+      if (url.pathname === '/api/Series/series-detail') return jsonResponse(seriesDetailPayload(0));
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    try {
+      const { target } = await mountLibrary();
+      await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+      target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+      await waitForCondition(() =>
+        epubMocks.rendition.on.mock.calls.some(([name]) => name === 'relocated'),
+      );
+
+      const emitRelocated = epubMocks.rendition.on.mock.calls.find(
+        ([name]) => name === 'relocated',
+      )?.[1] as (loc: Location) => void;
+      const emitResized = epubMocks.rendition.on.mock.calls.find(
+        ([name]) => name === 'resized',
+      )?.[1] as () => void;
+
+      epubMocks.rendition.location = liveLocation;
+      emitRelocated(liveLocation!);
+
+      // Queue two overlapping rapid turns: Turn 1 (ch1 p1 -> ch1 p2) emits relocated mid-flight while Turn 2
+      // (ch1 p2 -> ch2 p3) is still awaiting async chapter load.
+      const turn1Gate = deferred<void>();
+      const turn2Gate = deferred<void>();
+      epubMocks.rendition.next
+        .mockImplementationOnce(async () => {
+          await turn1Gate.promise;
+          liveLocation = makeEpubLoc(cfiTurn1, 'ch1.xhtml', 0, 2, 4);
+        })
+        .mockImplementationOnce(async () => {
+          await turn2Gate.promise;
+          liveLocation = makeEpubLoc(cfiTurn2, 'ch2.xhtml', 1, 3, 4);
+        });
+
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+
+      turn1Gate.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      // Intermediate relocated from Turn 1 arrives while Turn 2 is still in flight.
+      epubMocks.rendition.location = makeEpubLoc(cfiTurn1, 'ch1.xhtml', 0, 2, 4);
+      emitRelocated(makeEpubLoc(cfiTurn1, 'ch1.xhtml', 0, 2, 4));
+
+      // Trigger a coalesced font-size slider input while Turn 2 is still pending, then resolve Turn 2.
+      target
+        .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+        .click();
+      flushSync();
+      target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+      flushSync();
+      const sizeSlider = target.querySelector<HTMLInputElement>(
+        'input[type="range"][aria-label="Text size"]',
+      )!;
+      sizeSlider.value = '22';
+      sizeSlider.dispatchEvent(new Event('input', { bubbles: true }));
+      target.querySelector<HTMLElement>('.reader-panel-backdrop')!.click();
+      flushSync();
+
+      turn2Gate.resolve();
+      await waitForCondition(async () => (await getReadingState(seededBook.id))?.cfi === cfiTurn2);
+
+      // Simulate a direct EPUB.js orientation resize emptying views, followed by stale RAFs in the empty-view gap.
+      displayedViews = [];
+      liveLocation = undefined;
+      emitResized();
+      epubMocks.rendition.location = makeEpubLoc(cfiOpen, 'ch1.xhtml', 0, 1, 4);
+      emitRelocated(makeEpubLoc(cfiOpen, 'ch1.xhtml', 0, 1, 4));
+      epubMocks.rendition.location = makeEpubLoc(cfiTurn1, 'ch1.xhtml', 0, 2, 4);
+      emitRelocated(makeEpubLoc(cfiTurn1, 'ch1.xhtml', 0, 2, 4));
+
+      // Complete the resized view display at cfiReflowed (restore origin — does not overwrite user progress with stale data,
+      // while passive restore leaves the saved navigation progress intact or updates cleanly on exit).
+      displayedViews = [{ displayed: true }];
+      liveLocation = makeEpubLoc(cfiReflowed, 'ch2.xhtml', 1, 3, 4);
+      epubMocks.rendition.location = liveLocation;
+      emitRelocated(liveLocation);
+
+      await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+      const saved = await getReadingState(seededBook.id);
+      expect(saved).toEqual(
+        expect.objectContaining({
+          cfi: cfiTurn2,
+          xpath: '//body/DocFragment[2]/body/p[5]',
+          pendingSync: false,
+        }),
+      );
+      expect(uploadedPayloads.at(-1)).toEqual(
+        expect.objectContaining({
+          bookScrollId: '//body/DocFragment[2]/body/p[5]',
+          pageNum: 2,
+        }),
+      );
+    } finally {
+      delete expandableRendition.views;
+    }
+  });
 });

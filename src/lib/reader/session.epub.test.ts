@@ -1735,4 +1735,110 @@ describe('ReaderSession', () => {
 
     session.destroy();
   });
+
+  it('settles the final CFI with navigation origin across overlapping rapid turns even when an earlier turn emits relocated mid-flight or flushes on pause', async () => {
+    mockBook.spine.sections = [
+      { href: 'ch1.xhtml', index: 0 },
+      { href: 'ch2.xhtml', index: 1 },
+    ];
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    const cfi0 = 'epubcfi(/6/2!/4/2/1:0)';
+    const cfi1 = 'epubcfi(/6/2!/4/8/1:0)';
+    const cfi2 = 'epubcfi(/6/4!/4/4/1:0)';
+
+    const makeLoc = (cfi: string, href: string, index: number, page: number): Location =>
+      ({
+        start: {
+          cfi,
+          href,
+          index,
+          percentage: (page - 1) / 4,
+          displayed: { page, total: 4 },
+        },
+      }) as Location;
+
+    let live = makeLoc(cfi0, 'ch1.xhtml', 0, 1);
+    mockRendition.currentLocation.mockImplementation(() => live);
+
+    await session.open(
+      document.createElement('div'),
+      cfi0,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+    const relocated = getRenditionListener('relocated');
+    mockRendition.location = { start: { cfi: cfi0 } };
+    relocated(live);
+    onLocation.mockClear();
+
+    let resolveTurn1!: () => void;
+    let resolveTurn2!: () => void;
+    mockRendition.next
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveTurn1 = () => {
+              live = makeLoc(cfi1, 'ch1.xhtml', 0, 2);
+              resolve();
+            };
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveTurn2 = () => {
+              live = makeLoc(cfi2, 'ch2.xhtml', 1, 1);
+              resolve();
+            };
+          }),
+      );
+
+    // User triggers two turns rapidly (e.g. double ArrowRight / rapid tap) without awaiting turn1.
+    const turn1 = session.next();
+    const turn2 = session.next();
+
+    // Turn 1 finishes on EPUB.js's internal queue and its RAF emits 'relocated' for cfi1 while Turn 2 is still queued.
+    resolveTurn1();
+    await turn1;
+    mockRendition.location = { start: { cfi: cfi1 } };
+    relocated(makeLoc(cfi1, 'ch1.xhtml', 0, 2));
+
+    // Intermediate relocated for cfi1 settles cfi1 without clearing userNavigationPending for Turn 2,
+    // and a pause flush does not duplicate cfi1.
+    expect(onLocation.mock.calls.map(([loc, origin]) => [loc.cfi, origin])).toEqual([
+      [cfi1, 'navigation'],
+    ]);
+    session.flushPendingLocation();
+    expect(onLocation.mock.calls.map(([loc, origin]) => [loc.cfi, origin])).toEqual([
+      [cfi1, 'navigation'],
+    ]);
+
+    // Turn 2 finishes loading chapter 2 and must still settle cfi2 eagerly with 'navigation' origin.
+    resolveTurn2();
+    await turn2;
+    expect(onLocation.mock.calls.map(([loc, origin]) => [loc.cfi, origin])).toEqual([
+      [cfi1, 'navigation'],
+      [cfi2, 'navigation'],
+    ]);
+    expect(mockRendition.location?.start.cfi).toBe(cfi2);
+
+    // Late RAFs for cfi0, cfi1, and cfi2 must never overwrite cfi2 or re-emit duplicate navigations.
+    mockRendition.location = { start: { cfi: cfi0 } };
+    relocated(makeLoc(cfi0, 'ch1.xhtml', 0, 1));
+    mockRendition.location = { start: { cfi: cfi1 } };
+    relocated(makeLoc(cfi1, 'ch1.xhtml', 0, 2));
+    relocated(makeLoc(cfi2, 'ch2.xhtml', 1, 1));
+
+    expect(onLocation.mock.calls.map(([loc, origin]) => [loc.cfi, origin])).toEqual([
+      [cfi1, 'navigation'],
+      [cfi2, 'navigation'],
+    ]);
+    expect(mockRendition.location?.start.cfi).toBe(cfi2);
+
+    session.destroy();
+  });
 });

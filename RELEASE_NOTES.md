@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: preserve final CFI across overlapping turns and direct resizes
 - fix: harden eager location settlement across resize, rapid turns, and flushes
 - fix: settle reader locations eagerly with sync coordinator
 - test: align Library storage and recovery mocks with upstream master

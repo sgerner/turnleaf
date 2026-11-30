@@ -658,6 +658,7 @@ export class ReaderSession {
   private appearance: Appearance | null = null;
   private highlightStyleKey: string | null = null;
   private resizeObserver: ResizeObserver | null = null;
+  private resizingViewport = false;
   private viewportSize: { width: number; height: number } | null = null;
   private viewportTarget: HTMLElement | null = null;
   private epubContainer: HTMLElement | null = null;
@@ -862,8 +863,9 @@ export class ReaderSession {
       this.syncVisibleColumnLinks();
     };
     this.resizedListener = () => {
-      this.resizeRevision += 1;
-      this.settledLocation = null;
+      if (!this.resizingViewport) {
+        this.handleViewportResizeStart();
+      }
       const container = this.bindEpubContainer();
       if (container) this.lockedScrollLeft = container.scrollLeft;
       this.syncVisibleColumnLinks();
@@ -1276,6 +1278,7 @@ export class ReaderSession {
     this.rendition?.destroy();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
+    this.resizingViewport = false;
     this.viewportSize = null;
     this.viewportTarget = null;
     this.lockedScrollLeft = 0;
@@ -1596,7 +1599,24 @@ export class ReaderSession {
 
   private isDisplayInProgress(): boolean {
     const expandable = this.rendition as unknown as ExpandableRendition | null;
-    return Boolean(expandable?.displaying) || this.pendingViewWaits.size > 0;
+    return (
+      Boolean(expandable?.displaying) ||
+      this.pendingViewWaits.size > 0 ||
+      this.hasNoDisplayedViews()
+    );
+  }
+
+  private hasNoDisplayedViews(): boolean {
+    if (!this.current) return false;
+    const views = (this.rendition as unknown as ExpandableRendition | null)?.views?.();
+    if (!views || typeof views.forEach !== 'function') return false;
+    let hasDisplayedView = false;
+    views.forEach((view) => {
+      if (view && typeof view === 'object' && view.displayed !== false) {
+        hasDisplayedView = true;
+      }
+    });
+    return !hasDisplayedView;
   }
 
   private clearStaleDisplayingState(): void {
@@ -1823,23 +1843,13 @@ export class ReaderSession {
       if (!width || !height) return;
       if (this.viewportSize?.width === width && this.viewportSize.height === height) return;
       this.viewportSize = { width, height };
-      this.resizeRevision += 1;
-      this.settledLocation = null;
-      if (!this.activeInitialDisplay) {
-        if (this.displayOperationCount > 0 || this.userNavigationPending) {
-          this.locationGeneration += 1;
-        }
-        this.activeNavigationGeneration = null;
-        this.pendingRelocatedLocation = null;
-        this.clearPendingUserNavigation();
-      }
-      if (this.current) {
-        this.syncRenditionLocation(this.current);
-      }
+      this.handleViewportResizeStart();
+      this.resizingViewport = true;
       this.displayOperationCount += 1;
       try {
         this.rendition.resize(width, height);
       } finally {
+        this.resizingViewport = false;
         const container = this.bindEpubContainer();
         if (container) this.lockedScrollLeft = container.scrollLeft;
         this.displayOperationCount = Math.max(0, this.displayOperationCount - 1);
@@ -1847,6 +1857,25 @@ export class ReaderSession {
       }
     });
     this.resizeObserver.observe(target);
+  }
+
+  private handleViewportResizeStart(): void {
+    if (!this.activeInitialDisplay) {
+      this.flushPendingLocation();
+    }
+    this.resizeRevision += 1;
+    this.settledLocation = null;
+    if (!this.activeInitialDisplay) {
+      if (this.displayOperationCount > 0 || this.userNavigationPending) {
+        this.locationGeneration += 1;
+      }
+      this.activeNavigationGeneration = null;
+      this.pendingRelocatedLocation = null;
+      this.clearPendingUserNavigation();
+    }
+    if (this.current) {
+      this.syncRenditionLocation(this.current);
+    }
   }
 
   private cfiToXPath(cfi: string, spineIndex: number): string | null {
@@ -1998,7 +2027,7 @@ export class ReaderSession {
   private settleNavigationLocation(bufferedLocation: Location | null = null): void {
     if (!this.userNavigationPending) return;
     const liveLocation = this.readCurrentLocation();
-    const location = liveLocation ?? bufferedLocation;
+    const location = liveLocation ?? bufferedLocation ?? this.settledLocation;
     if (!location) return;
     const startCfi = this.userNavigationStartCfi ?? this.current?.start.cfi ?? null;
     const moved = startCfi ? startCfi !== location.start.cfi : !this.reflowPending;
@@ -2043,7 +2072,11 @@ export class ReaderSession {
     this.initialDisplayTarget = null;
     this.settledLocation = eager ? location : null;
     this.syncRenditionLocation(location);
-    if (
+    if (this.activeNavigationGeneration !== null && this.userNavigationOrigin === 'navigation') {
+      this.userNavigationPending = true;
+      this.userNavigationStartCfi = location.start.cfi;
+      this.pendingLinkReturnTarget = null;
+    } else if (
       isUserNavigation ||
       this.userNavigationOrigin === 'link' ||
       this.activeNavigationGeneration === null
@@ -2054,7 +2087,7 @@ export class ReaderSession {
     if (container) this.lockedScrollLeft = container.scrollLeft;
     this.syncVisibleColumnLinks();
     this.reportLocation(location, origin, returnTarget);
-    if (this.reflowPending) {
+    if (this.reflowPending && !this.userNavigationPending) {
       this.reflowPending = false;
       this.preserveCfi(location.start.cfi, this.locationGeneration);
     }

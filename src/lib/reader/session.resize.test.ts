@@ -62,6 +62,14 @@ function getRelocatedListener(): (location: Location) => void {
   return listener;
 }
 
+function getResizedListener(): () => void {
+  const listener = mockRendition.on.mock.calls.find(([name]) => name === 'resized')?.[1];
+  if (typeof listener !== 'function') {
+    throw new Error('Expected resized listener');
+  }
+  return listener;
+}
+
 describe('ReaderSession in-flight display abort during viewport resize', () => {
   let resizeCallbacks: ResizeObserverCallback[] = [];
 
@@ -260,5 +268,93 @@ describe('ReaderSession in-flight display abort during viewport resize', () => {
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(reflowedCfi);
 
     session.destroy();
+  });
+
+  it('handles direct EPUB.js resized events and ignores stale relocations in the empty-view gap after manager.clear()', async () => {
+    const initialCfi = 'epubcfi(/6/2!/4/2/1:0)';
+    const settledCfi = 'epubcfi(/6/2!/4/8/1:0)';
+    const reflowedCfi = 'epubcfi(/6/2!/4/8/1:14)';
+    const abortedTargetCfi = 'epubcfi(/6/4!/4/6/1:0)';
+    const onLocation = vi.fn();
+    const expandableRendition = mockRendition as typeof mockRendition & {
+      currentLocation?: () => Location | Record<string, never>;
+      views?: () => Array<{ displayed: boolean }>;
+    };
+
+    let displayedViews: Array<{ displayed: boolean }> = [{ displayed: true }];
+    let liveLocation: Location | Record<string, never> = makeLocation(initialCfi, 'first.xhtml', 0);
+    expandableRendition.views = () => displayedViews;
+    expandableRendition.currentLocation = () => liveLocation;
+
+    const session = new ReaderSession('book.epub');
+    try {
+      await session.open(
+        createViewport(360, 640),
+        initialCfi,
+        null,
+        null,
+        defaultAppearance,
+        onLocation,
+        vi.fn(),
+      );
+      const relocated = getRelocatedListener();
+      const resized = getResizedListener();
+      mockRendition.location = { start: { cfi: initialCfi } };
+      relocated(makeLocation(initialCfi, 'first.xhtml', 0));
+      onLocation.mockClear();
+      mockRendition.display.mockClear();
+
+      // Settle settledCfi eagerly via displayCfi.
+      mockRendition.display.mockImplementationOnce(async () => {
+        liveLocation = makeLocation(settledCfi, 'first.xhtml', 0);
+      });
+      await expect(session.displayCfi(settledCfi)).resolves.toBe(true);
+      expect(onLocation.mock.calls.map(([loc, origin]) => [loc.cfi, origin])).toEqual([
+        [settledCfi, 'navigation'],
+      ]);
+      onLocation.mockClear();
+
+      // Start an in-flight navigation to chapter 2, then simulate EPUB.js's own window/orientation
+      // resize firing 'resized' directly (without ResizeObserver) and clearing views via manager.clear().
+      let rejectAbortedDisplay!: (reason?: unknown) => void;
+      mockRendition.display.mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectAbortedDisplay = reject;
+          }),
+      );
+      const inFlightDisplay = session.displayCfi(abortedTargetCfi);
+
+      // Simulate manager.clear() emptying views and emitting 'resized' before the replacement view displays.
+      displayedViews = [];
+      liveLocation = {};
+      resized();
+      rejectAbortedDisplay(
+        new DOMException('Display aborted during orientation resize', 'AbortError'),
+      );
+      await expect(inFlightDisplay).resolves.toBe(false);
+
+      // While views are still empty after manager.clear(), a delayed stale RAF from initialCfi must be ignored
+      // and must not clobber rendition.location away from settledCfi.
+      mockRendition.location = { start: { cfi: initialCfi } };
+      relocated(makeLocation(initialCfi, 'first.xhtml', 0));
+      expect(onLocation).not.toHaveBeenCalled();
+      expect(mockRendition.location?.start.cfi).toBe(settledCfi);
+
+      // Once the resized view displays at reflowedCfi, it settles cleanly with 'restore' origin.
+      displayedViews = [{ displayed: true }];
+      liveLocation = makeLocation(reflowedCfi, 'first.xhtml', 0);
+      mockRendition.location = { start: { cfi: reflowedCfi } };
+      relocated(makeLocation(reflowedCfi, 'first.xhtml', 0));
+
+      expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cfi: reflowedCfi, href: 'first.xhtml' }),
+        'restore',
+      );
+    } finally {
+      session.destroy();
+      delete expandableRendition.views;
+      delete expandableRendition.currentLocation;
+    }
   });
 });

@@ -1470,6 +1470,7 @@
     }
     closeSyncConfirmation(false);
     try {
+      reader.flushPendingLocation?.();
       await progress.accept?.();
       if (destroyed || session !== reader) return;
       await displaySyncedLocation(reader, progress);
