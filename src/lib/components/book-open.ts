@@ -33,7 +33,8 @@ export type BookOpenPreparationResult =
 
 export interface PrepareBookOpenOptions {
   preferFurthest?: boolean | undefined;
-  downloadBook: (book: BookRecord) => Promise<DownloadedBookResult | null>;
+  signal?: AbortSignal | undefined;
+  downloadBook: (book: BookRecord, signal?: AbortSignal) => Promise<DownloadedBookResult | null>;
   verifyDownloadedEpub: (relativePath: string) => Promise<DownloadedBookFile | null>;
   checkOpenProgress: (
     book: BookRecord,
@@ -48,23 +49,27 @@ async function settleDownloadedBook(
   downloadPromise: Promise<DownloadedBookResult | null>,
   progressPromise: Promise<OpenProgressCheckResult>,
   probe: AbortController,
-  isDestroyed?: () => boolean,
+  isCancelled: () => boolean,
 ): Promise<BookOpenPreparationResult> {
   const downloaded = await downloadPromise.then(
     (value) => ({ ok: true as const, value }),
     (error: unknown) => ({ ok: false as const, error }),
   );
+  if (isCancelled()) {
+    probe.abort();
+    await progressPromise;
+    return { status: 'cancelled' };
+  }
   if (!downloaded.ok || !downloaded.value) {
     probe.abort();
     await progressPromise;
     return downloaded.ok ? { status: 'download-failed' } : { status: 'read-failed' };
   }
-  if (isDestroyed?.()) {
+  const progress = await progressPromise;
+  if (isCancelled()) {
     probe.abort();
-    await progressPromise;
     return { status: 'cancelled' };
   }
-  const progress = await progressPromise;
   if (!progress.ok) return { status: 'progress-failed' };
   return {
     status: 'ready',
@@ -73,6 +78,14 @@ async function settleDownloadedBook(
     local: progress.local,
     remote: progress.remote,
   };
+}
+
+function invokeSafe<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return fn();
+  } catch (error) {
+    return Promise.reject(error);
+  }
 }
 
 /**
@@ -84,6 +97,7 @@ export async function prepareBookOpen(
   book: BookRecord,
   {
     preferFurthest,
+    signal,
     downloadBook,
     verifyDownloadedEpub,
     checkOpenProgress,
@@ -91,57 +105,96 @@ export async function prepareBookOpen(
     isDestroyed,
   }: PrepareBookOpenOptions,
 ): Promise<BookOpenPreparationResult> {
-  if (!book.downloadPath && book.remoteAvailable === false) {
+  const isCancelled = () => Boolean(signal?.aborted || isDestroyed?.());
+  if (isCancelled() || (!book.downloadPath && book.remoteAvailable === false)) {
     return { status: 'cancelled' };
   }
 
   const probe = new AbortController();
-  const progressPromise = checkOpenProgress(book, preferFurthest, probe);
-
-  if (!book.downloadPath) {
-    return settleDownloadedBook(downloadBook(book), progressPromise, probe, isDestroyed);
+  const abortProbe = () => probe.abort();
+  if (signal) {
+    if (signal.aborted) {
+      probe.abort();
+    } else {
+      signal.addEventListener('abort', abortProbe, { once: true });
+    }
   }
 
-  const verification = await verifyDownloadedEpub(book.downloadPath).then(
-    (verified) => ({ ok: true as const, verified }),
-    (error: unknown) => ({ ok: false as const, error }),
-  );
-  if (!verification.ok) {
-    probe.abort();
-    await progressPromise;
-    return { status: 'read-failed' };
-  }
-  if (isDestroyed?.()) {
-    probe.abort();
-    await progressPromise;
-    return { status: 'cancelled' };
-  }
+  const startDownload = (target: BookRecord) =>
+    invokeSafe(() => (signal ? downloadBook(target, signal) : downloadBook(target)));
 
-  if (verification.verified) {
-    const progress = await progressPromise;
-    if (!progress.ok) return { status: 'progress-failed' };
-    return {
-      status: 'ready',
-      book,
-      file: verification.verified,
-      local: progress.local,
-      remote: progress.remote,
-    };
-  }
+  const progressPromise: Promise<OpenProgressCheckResult> = invokeSafe(() =>
+    checkOpenProgress(book, preferFurthest, probe),
+  ).catch((error: unknown): OpenProgressCheckResult => ({ ok: false, error }));
 
-  let refreshed: BookRecord | null;
+  let completedReady = false;
   try {
-    refreshed = await clearMissingDownload(book);
-  } catch (error) {
-    probe.abort();
-    await progressPromise;
-    throw error;
-  }
-  if (!refreshed || refreshed.remoteAvailable === false || isDestroyed?.()) {
-    probe.abort();
-    await progressPromise;
-    return { status: 'cancelled' };
-  }
+    let result: BookOpenPreparationResult;
+    if (!book.downloadPath) {
+      result = await settleDownloadedBook(startDownload(book), progressPromise, probe, isCancelled);
+    } else {
+      const verification = await invokeSafe(() => verifyDownloadedEpub(book.downloadPath!)).then(
+        (verified) => ({ ok: true as const, verified }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+      if (isCancelled()) {
+        probe.abort();
+        await progressPromise;
+        return { status: 'cancelled' };
+      }
+      if (!verification.ok) {
+        probe.abort();
+        await progressPromise;
+        return { status: 'read-failed' };
+      }
 
-  return settleDownloadedBook(downloadBook(refreshed), progressPromise, probe, isDestroyed);
+      if (verification.verified) {
+        const progress = await progressPromise;
+        if (isCancelled()) {
+          probe.abort();
+          return { status: 'cancelled' };
+        }
+        if (!progress.ok) return { status: 'progress-failed' };
+        completedReady = true;
+        return {
+          status: 'ready',
+          book,
+          file: verification.verified,
+          local: progress.local,
+          remote: progress.remote,
+        };
+      }
+
+      let refreshed: BookRecord | null;
+      try {
+        refreshed = await clearMissingDownload(book);
+      } catch (error) {
+        probe.abort();
+        await progressPromise;
+        if (isCancelled()) return { status: 'cancelled' };
+        throw error;
+      }
+      if (!refreshed || refreshed.remoteAvailable === false || isCancelled()) {
+        probe.abort();
+        await progressPromise;
+        return { status: 'cancelled' };
+      }
+
+      result = await settleDownloadedBook(
+        startDownload(refreshed),
+        progressPromise,
+        probe,
+        isCancelled,
+      );
+    }
+    if (result.status === 'ready') {
+      completedReady = true;
+    }
+    return result;
+  } finally {
+    signal?.removeEventListener('abort', abortProbe);
+    if (!completedReady) {
+      probe.abort();
+    }
+  }
 }
