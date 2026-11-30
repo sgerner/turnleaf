@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,10 +20,29 @@ export function shouldSkipIosSync(environment = process.env) {
   return environment.TURNLEAF_SKIP_IOS_SYNC === 'true';
 }
 
+export function resolveSimulatorArchs({ env = process.env, arch = process.arch } = {}) {
+  const configured = env.TURNLEAF_IOS_SIMULATOR_ARCHS?.trim();
+  if (configured) {
+    return configured;
+  }
+  if (arch === 'arm64') {
+    return 'arm64';
+  }
+  if (arch === 'x64') {
+    return 'x86_64';
+  }
+  throw new Error(
+    `Unsupported host architecture "${arch}" for iOS Simulator build; set TURNLEAF_IOS_SIMULATOR_ARCHS explicitly.`,
+  );
+}
+
 export function buildXcodeSimulatorArgs({
   projectPath = join(projectRoot, 'ios', 'App', 'App.xcodeproj'),
   derivedDataPath = join(projectRoot, 'ios', 'App', 'DerivedData'),
   spmCachePath = defaultSpmCacheDir(),
+  env = process.env,
+  arch = process.arch,
+  archs = resolveSimulatorArchs({ env, arch }),
   clean = false,
 } = {}) {
   return [
@@ -39,6 +58,10 @@ export function buildXcodeSimulatorArgs({
     derivedDataPath,
     '-clonedSourcePackagesDirPath',
     spmCachePath,
+    '-onlyUsePackageVersionsFromResolvedFile',
+    '-disableAutomaticPackageResolution',
+    `ARCHS=${archs}`,
+    'ONLY_ACTIVE_ARCH=YES',
     'CODE_SIGNING_ALLOWED=NO',
     ...(clean ? ['clean', 'build'] : ['build']),
   ];
@@ -175,8 +198,13 @@ export function verifyBuiltSimulatorApp({
 
 export async function main({
   platform = process.platform,
+  arch = process.arch,
   env = process.env,
   rootDir = projectRoot,
+  rmSyncImpl = rmSync,
+  syncIosProjectImpl = syncIosProject,
+  runXcodeBuildImpl = runXcodeBuild,
+  verifyBuiltSimulatorAppImpl = verifyBuiltSimulatorApp,
 } = {}) {
   if (platform !== 'darwin') {
     console.error('Building the iOS Simulator app requires macOS with Xcode installed.');
@@ -198,19 +226,22 @@ export async function main({
 
   try {
     if (!shouldSkipIosSync(env)) {
-      await syncIosProject({ env, rootDir });
+      await syncIosProjectImpl({ env, rootDir });
     }
     const xcodeArgs = buildXcodeSimulatorArgs({
       projectPath,
       derivedDataPath,
       spmCachePath,
+      env,
+      arch,
       clean: shouldCleanXcodeBuild(env),
     });
-    await runXcodeBuild(xcodeArgs, {
+    rmSyncImpl(appBundlePath, { recursive: true, force: true });
+    await runXcodeBuildImpl(xcodeArgs, {
       cwd: rootDir,
       env,
     });
-    verifyBuiltSimulatorApp({ appBundlePath, expectedVersion });
+    verifyBuiltSimulatorAppImpl({ appBundlePath, expectedVersion });
     console.log(
       `Verified iOS Simulator bundle at ${appBundlePath} (version ${expectedVersion}, PrivacyInfo.xcprivacy included).`,
     );
