@@ -743,16 +743,16 @@ describe('native progress transactions against SQLite', () => {
     await database.reconcileBooks(server.id, []);
 
     const saved = await database.getBooks(server.id);
-    expect(saved.map((item) => item.id)).toEqual(['server:9:91', 'server:9:90']);
+    expect(saved.map((item) => item.id)).toEqual(['server:9:90', 'server:9:91']);
     expect(saved).toEqual([
       expect.objectContaining({
-        id: 'server:9:91',
+        id: 'server:9:90',
         remoteAvailable: false,
         downloadPath: null,
         hasLocalData: true,
       }),
       expect.objectContaining({
-        id: 'server:9:90',
+        id: 'server:9:91',
         remoteAvailable: false,
         downloadPath: null,
         hasLocalData: true,
@@ -833,7 +833,7 @@ describe('native progress transactions against SQLite', () => {
     });
   });
 
-  it('passes PRAGMA foreign_key_check with zero errors and user_version = 9 across Migrations 8-9, failed writes, and confirmSync reopen', async () => {
+  it('passes PRAGMA foreign_key_check with zero errors and user_version = 13 across Migrations 8-13, failed writes, and confirmSync reopen', async () => {
     const database = await importDatabase();
     await database.saveServer(server);
     const initial = {
@@ -875,7 +875,7 @@ describe('native progress transactions against SQLite', () => {
       { user_version: number } | undefined;
     const fkErrors = native.database?.prepare('PRAGMA foreign_key_check').all() ?? [];
 
-    expect(versionRow?.user_version).toBe(9);
+    expect(versionRow?.user_version).toBe(13);
     expect(fkErrors).toEqual([]);
     expect(await reopened.getPendingSync(server.id)).toEqual([]);
     expect(await reopened.getReadingState('server:43:102')).toMatchObject({
@@ -1057,7 +1057,7 @@ describe('native progress transactions against SQLite', () => {
     });
   });
 
-  it('migrates version-7 sync_queue through version 9, falls back safely on legacy last_error rows, and persists structured descriptors across reopen', async () => {
+  it('migrates version-7 sync_queue through version 13, falls back safely on legacy last_error rows, and persists structured descriptors across reopen', async () => {
     const updatedAt = '2026-01-01T00:00:00.000Z';
     native.database = new DatabaseSync(native.databasePath);
     native.database.exec(`
@@ -1115,7 +1115,7 @@ describe('native progress transactions against SQLite', () => {
       lastErrorDescriptor: { key: 'kavita.error.syncFailedFallback' },
       lastUpdatedAt: updatedAt,
     });
-    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 });
+    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 13 });
 
     // Persist structured descriptor via markSyncFailure and verify across SQLite reopen
     await database.markSyncFailure(book.id, 'Kavita returned an error (502).', 3, updatedAt, {
@@ -1435,6 +1435,15 @@ describe('native progress transactions against SQLite', () => {
       'downloaded_bytes',
       'downloaded_pages',
       'chapter_key',
+      'file_id',
+      'file_name',
+      'chapter_epub_index',
+      'multi_file_chapter',
+      'sync_progress',
+      'sort_order',
+      'min_number',
+      'volume_number',
+      'writers_json',
     ]);
 
     const rawRow = native.database
@@ -1452,7 +1461,185 @@ describe('native progress transactions against SQLite', () => {
     const versionRow = native.database?.prepare('PRAGMA user_version').get() as {
       user_version: number;
     };
-    expect(versionRow.user_version).toBe(9);
+    expect(versionRow.user_version).toBe(13);
+    expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
+  });
+
+  it('recovers from an on-disk v12 -> v13 second-ALTER rollback during openDatabase, preserves sync_queue payloads/revisions/attempts/legacy errors, and persists typed descriptors after retry', async () => {
+    const { migrations, V12_MIGRATION_VERSION, V13_MIGRATION_VERSION } = await import('./schema');
+    const seeded = new DatabaseSync(native.databasePath);
+    seeded.exec('PRAGMA foreign_keys = ON;');
+    for (const migration of migrations) {
+      if (migration.version > V12_MIGRATION_VERSION) break;
+      seeded.exec(migration.statements);
+      seeded.exec(`PRAGMA user_version = ${migration.version};`);
+    }
+    const ts = '2026-09-10T00:00:00.000Z';
+    const attemptTs = '2026-09-10T01:00:00.000Z';
+    const payloadFailed = JSON.stringify({
+      libraryId: 1,
+      seriesId: 42,
+      volumeId: 10,
+      chapterId: 100,
+      pageNum: 80,
+      bookScrollId: '/body/p[8]',
+    });
+    const payloadPending = JSON.stringify({
+      libraryId: 1,
+      seriesId: 42,
+      volumeId: 10,
+      chapterId: 101,
+      pageNum: 30,
+      bookScrollId: '/body/p[3]',
+    });
+
+    seeded
+      .prepare(
+        `INSERT INTO server_config
+          (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+          VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(server.id, server.displayName, server.baseUrl, server.credentialRef, '0.8.4', ts);
+    seeded
+      .prepare(
+        `INSERT INTO books
+          (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+           description_html, format, metadata_refreshed_at, download_path, download_status, file_size,
+           pages, pages_read, created_at, last_read_at, remote_available, writers_json)
+          VALUES
+          ('server:42:100', ?, 1, 42, 10, 100, 'The Tombs of Atuan', 'Ursula K. Le Guin', 'Earthsea Cycle',
+           NULL, 'epub', ?, 'books/atuan.epub', 'available', 240000, 200, 80, ?, ?, 1, '["Ursula K. Le Guin"]'),
+          ('server:42:101', ?, 1, 42, 10, 101, 'The Other Wind', 'Ursula K. Le Guin', 'Earthsea Cycle',
+           NULL, 'epub', ?, null, 'none', 260000, 220, 30, ?, ?, 1, '["Ursula K. Le Guin"]')`,
+      )
+      .run(server.id, ts, ts, ts, server.id, ts, ts, ts);
+    seeded
+      .prepare(
+        `INSERT INTO reading_state
+          (book_id, cfi, kavita_xpath, percentage, local_updated_at, pending_sync, sync_revision)
+          VALUES
+          ('server:42:100', 'epubcfi(/6/4)', '/body/p[8]', 0.4, ?, 1, 5),
+          ('server:42:101', 'epubcfi(/6/2)', '/body/p[3]', 0.14, ?, 1, 2)`,
+      )
+      .run(ts, ts);
+    seeded
+      .prepare(
+        `INSERT INTO sync_queue
+          (book_id, payload_json, attempt_count, last_attempt_at, last_error, created_at, updated_at, revision)
+          VALUES
+          ('server:42:100', ?, 3, ?, 'Legacy pre-v13 English failure prose', ?, ?, 5),
+          ('server:42:101', ?, 0, NULL, NULL, ?, ?, 2)`,
+      )
+      .run(payloadFailed, attemptTs, ts, attemptTs, payloadPending, ts, ts);
+    seeded.close();
+
+    const database = await importDatabase();
+
+    // Inject second-ALTER failure on first openDatabase() attempt
+    native.failStatementMatching = 'ADD COLUMN last_error_params';
+    await expect(database.getSyncStatus(server.id)).rejects.toThrow(
+      'SQLITE_IOERR: ADD COLUMN last_error_params',
+    );
+
+    const inspectAfterRollback = new DatabaseSync(native.databasePath);
+    expect(
+      (inspectAfterRollback.prepare('PRAGMA user_version').get() as { user_version: number })
+        .user_version,
+    ).toBe(V12_MIGRATION_VERSION);
+    expect(
+      (
+        inspectAfterRollback.prepare("PRAGMA table_info('sync_queue')").all() as Array<{
+          name: string;
+        }>
+      ).map((col) => col.name),
+    ).toEqual([
+      'book_id',
+      'payload_json',
+      'attempt_count',
+      'last_attempt_at',
+      'last_error',
+      'created_at',
+      'updated_at',
+      'revision',
+    ]);
+    inspectAfterRollback.close();
+
+    // Retry openDatabase() via getSyncStatus() -> upgrades cleanly to v13 and maps legacy error to syncFailedFallback
+    const statusAfterRetry = await database.getSyncStatus(server.id);
+    expect(statusAfterRetry).toEqual({
+      pendingCount: 2,
+      failedCount: 1,
+      lastError: 'Legacy pre-v13 English failure prose',
+      lastErrorDescriptor: { key: 'kavita.error.syncFailedFallback' },
+      lastUpdatedAt: attemptTs,
+    });
+
+    const pendingItems = await database.getPendingSync(server.id);
+    expect(pendingItems).toEqual([
+      {
+        bookId: 'server:42:101',
+        payload: payloadPending,
+        revision: 2,
+        updatedAt: ts,
+      },
+      {
+        bookId: 'server:42:100',
+        payload: payloadFailed,
+        revision: 5,
+        updatedAt: attemptTs,
+      },
+    ]);
+    expect(
+      native.database
+        ?.prepare(
+          `SELECT book_id, payload_json, attempt_count, last_attempt_at, last_error, revision,
+                  last_error_key, last_error_params
+           FROM sync_queue ORDER BY book_id`,
+        )
+        .all(),
+    ).toEqual([
+      {
+        book_id: 'server:42:100',
+        payload_json: payloadFailed,
+        attempt_count: 3,
+        last_attempt_at: attemptTs,
+        last_error: 'Legacy pre-v13 English failure prose',
+        revision: 5,
+        last_error_key: null,
+        last_error_params: null,
+      },
+      {
+        book_id: 'server:42:101',
+        payload_json: payloadPending,
+        attempt_count: 0,
+        last_attempt_at: null,
+        last_error: null,
+        revision: 2,
+        last_error_key: null,
+        last_error_params: null,
+      },
+    ]);
+
+    // Persist a new typed descriptor on the upgraded v13 sync_queue
+    await database.markSyncFailure(
+      'server:42:100',
+      'Kavita returned an error (503).',
+      5,
+      attemptTs,
+      {
+        key: 'kavita.error.httpStatus',
+        params: { status: 503 },
+      },
+    );
+    expect(await database.getSyncStatus(server.id)).toMatchObject({
+      pendingCount: 2,
+      failedCount: 1,
+      lastErrorDescriptor: { key: 'kavita.error.httpStatus', params: { status: 503 } },
+    });
+    expect(
+      (native.database?.prepare('PRAGMA user_version').get() as { user_version: number })
+        .user_version,
+    ).toBe(V13_MIGRATION_VERSION);
     expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
 

@@ -4,7 +4,7 @@ import capacitorConfig from '../../../capacitor.config';
 import { createTestBook } from './fixtures/test-records';
 
 const mocks = vi.hoisted(() => {
-  let databaseVersion = 9;
+  let databaseVersion = 13;
   const executeSet = vi.fn<(tasks: capSQLiteSet[]) => Promise<capSQLiteChanges>>(async () => ({
     changes: { changes: 0 },
   }));
@@ -33,7 +33,7 @@ const mocks = vi.hoisted(() => {
     db,
     executeSet,
     reset() {
-      databaseVersion = 9;
+      databaseVersion = 13;
       vi.clearAllMocks();
     },
     setDatabaseVersion(version: number) {
@@ -467,11 +467,11 @@ it('records each migration and its user version in one transactional execute cal
     "PRAGMA table_info('sync_queue');",
     "PRAGMA table_info('reading_state');",
   ]);
-  expect(mocks.db.execute).toHaveBeenCalledTimes(10);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(14);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   const migrationCalls = mocks.db.execute.mock.calls.slice(1);
-  expect(migrationCalls).toHaveLength(9);
-  expect(migrationCalls.map(([, transaction]) => transaction)).toEqual(Array(9).fill(true));
+  expect(migrationCalls).toHaveLength(13);
+  expect(migrationCalls.map(([, transaction]) => transaction)).toEqual(Array(13).fill(true));
   expect(migrationCalls.map(([sql]) => sql)).toEqual([
     expect.stringContaining('CREATE TABLE IF NOT EXISTS server_config'),
     expect.stringContaining('ALTER TABLE books ADD COLUMN pages'),
@@ -481,6 +481,10 @@ it('records each migration and its user version in one transactional execute cal
     expect.stringContaining('ALTER TABLE sync_queue ADD COLUMN revision'),
     expect.stringContaining('ALTER TABLE reading_state ADD COLUMN sync_revision'),
     expect.stringContaining('ALTER TABLE books ADD COLUMN remote_file_size'),
+    expect.stringContaining('ALTER TABLE books ADD COLUMN file_id'),
+    expect.stringContaining('ALTER TABLE books ADD COLUMN sort_order'),
+    expect.stringContaining('CREATE TABLE IF NOT EXISTS annotations'),
+    expect.stringContaining('ALTER TABLE books ADD COLUMN writers_json'),
     expect.stringContaining('ALTER TABLE sync_queue ADD COLUMN last_error_key'),
   ]);
   expect(migrationCalls.map(([sql]) => sql.trim().split('\n').at(-1))).toEqual([
@@ -493,6 +497,10 @@ it('records each migration and its user version in one transactional execute cal
     'PRAGMA user_version = 7;',
     'PRAGMA user_version = 8;',
     'PRAGMA user_version = 9;',
+    'PRAGMA user_version = 10;',
+    'PRAGMA user_version = 11;',
+    'PRAGMA user_version = 12;',
+    'PRAGMA user_version = 13;',
   ]);
 });
 
@@ -556,7 +564,7 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips pre-existin
     "PRAGMA table_info('books');",
     "PRAGMA table_info('sync_queue');",
   ]);
-  expect(mocks.db.execute).toHaveBeenCalledTimes(3);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(7);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
     2,
@@ -568,13 +576,13 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips pre-existin
     true,
   );
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
-    3,
+    7,
     expect.stringContaining('ALTER TABLE sync_queue ADD COLUMN last_error_key TEXT;'),
     true,
   );
 });
 
-it('skips all ALTER TABLE ADD COLUMN statements and advances user_version when all v8 columns already exist at v7', async () => {
+it('skips all ALTER TABLE ADD COLUMN statements and advances user_version when all v8..v13 columns already exist at v7', async () => {
   const { openDatabase, resetLocalDatabase } = await import('./database');
   await resetLocalDatabase();
   mocks.setDatabaseVersion(7);
@@ -590,6 +598,15 @@ it('skips all ALTER TABLE ADD COLUMN statements and advances user_version when a
         { cid: 22, name: 'downloaded_bytes', type: 'INTEGER' },
         { cid: 23, name: 'downloaded_pages', type: 'INTEGER' },
         { cid: 24, name: 'chapter_key', type: 'TEXT' },
+        { cid: 25, name: 'file_id', type: 'INTEGER' },
+        { cid: 26, name: 'file_name', type: 'TEXT' },
+        { cid: 27, name: 'chapter_epub_index', type: 'INTEGER' },
+        { cid: 28, name: 'multi_file_chapter', type: 'INTEGER' },
+        { cid: 29, name: 'sync_progress', type: 'INTEGER' },
+        { cid: 30, name: 'sort_order', type: 'REAL' },
+        { cid: 31, name: 'min_number', type: 'REAL' },
+        { cid: 32, name: 'volume_number', type: 'REAL' },
+        { cid: 33, name: 'writers_json', type: 'TEXT' },
       ],
     })
     .mockResolvedValueOnce({
@@ -608,8 +625,89 @@ it('skips all ALTER TABLE ADD COLUMN statements and advances user_version when a
     "PRAGMA table_info('books');",
     "PRAGMA table_info('sync_queue');",
   ]);
-  expect(mocks.db.execute).toHaveBeenCalledTimes(3);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(7);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(2, 'PRAGMA user_version = 8;', true);
-  expect(mocks.db.execute).toHaveBeenNthCalledWith(3, 'PRAGMA user_version = 9;', true);
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    3,
+    [
+      'CREATE INDEX IF NOT EXISTS books_server_file_idx ON books(server_id, file_id);',
+      'PRAGMA user_version = 9;',
+    ].join('\n'),
+    true,
+  );
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(4, 'PRAGMA user_version = 10;', true);
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    5,
+    expect.stringContaining('CREATE TABLE IF NOT EXISTS annotations'),
+    true,
+  );
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    6,
+    expect.not.stringContaining('ALTER TABLE books ADD COLUMN writers_json'),
+    true,
+  );
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(7, 'PRAGMA user_version = 13;', true);
+});
+
+it('re-queries PRAGMA table_info cleanly when retrying v12 -> v13 after transactional execute failure', async () => {
+  const { migrateDatabase } = await import('./database');
+  let persistedVersion = 12;
+  let syncQueueColumns = ['book_id', 'payload_json', 'last_error', 'revision'];
+  let shouldFailSecondAlter = true;
+
+  const mockConn = {
+    getVersion: vi.fn(async () => ({ version: persistedVersion })),
+    query: vi.fn(async (sql: string) => {
+      if (sql === "PRAGMA table_info('sync_queue');") {
+        return {
+          values: syncQueueColumns.map((name, cid) => ({ cid, name, type: 'TEXT' })),
+        };
+      }
+      return { values: [] };
+    }),
+    execute: vi.fn(async (sql: string, transaction?: boolean) => {
+      expect(transaction).toBe(true);
+      const snapshotColumns = [...syncQueueColumns];
+      const snapshotVersion = persistedVersion;
+      try {
+        for (const stmt of sql
+          .split(';\n')
+          .map((part) => part.trim())
+          .filter(Boolean)) {
+          if (stmt.includes('ADD COLUMN last_error_key')) {
+            syncQueueColumns.push('last_error_key');
+          } else if (stmt.includes('ADD COLUMN last_error_params')) {
+            if (shouldFailSecondAlter) {
+              shouldFailSecondAlter = false;
+              throw new Error('second ALTER failed');
+            }
+            syncQueueColumns.push('last_error_params');
+          } else if (stmt.startsWith('PRAGMA user_version = 13')) {
+            persistedVersion = 13;
+          }
+        }
+        return { changes: { changes: 0 } };
+      } catch (error) {
+        syncQueueColumns = snapshotColumns;
+        persistedVersion = snapshotVersion;
+        throw error;
+      }
+    }),
+  };
+
+  await expect(migrateDatabase(mockConn)).rejects.toThrow('second ALTER failed');
+  expect(persistedVersion).toBe(12);
+  expect(syncQueueColumns).toEqual(['book_id', 'payload_json', 'last_error', 'revision']);
+
+  await migrateDatabase(mockConn);
+  expect(persistedVersion).toBe(13);
+  expect(syncQueueColumns).toEqual([
+    'book_id',
+    'payload_json',
+    'last_error',
+    'revision',
+    'last_error_key',
+    'last_error_params',
+  ]);
 });

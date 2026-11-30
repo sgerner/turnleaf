@@ -59,12 +59,19 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
       }
       const failAt = state.failTransactionAt ?? null;
       state.failTransactionAt = null;
+      const failMatch = state.failStatementMatching ?? null;
       const parts = splitStatements(statements);
       database.exec('BEGIN');
       await Promise.resolve();
       try {
         for (const [index, part] of parts.entries()) {
           if (index === failAt) throw new Error(`injected transaction failure at ${index}`);
+          if (failMatch && part.includes(failMatch)) {
+            state.failStatementMatching = null;
+            throw Object.assign(new Error(`SQLITE_IOERR: ${failMatch}`), {
+              code: 'SQLITE_IOERR',
+            });
+          }
           database.exec(part);
           await Promise.resolve();
           await state.onTransactionTask?.(index);
