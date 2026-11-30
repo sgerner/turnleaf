@@ -167,7 +167,10 @@ it('preserves unpacked blob stylesheets and fonts while recursively sanitizing n
         `.epigraph { font-style: italic; background: url(//attacker.example/leak.png); }`,
       ].join('\n'),
     ],
-    [blobPrintCss, `.running-head { letter-spacing: 0.08em; }`],
+    [
+      blobPrintCss,
+      `.running-head { letter-spacing: 0.08em !important; color: #111111 !important; }`,
+    ],
     [
       `${relativeBase}styles/inline-import.css`,
       `@import "nested/ornament.css";\n.dropcap { font-weight: 700; }`,
@@ -202,7 +205,9 @@ it('preserves unpacked blob stylesheets and fonts while recursively sanitizing n
   expect(combinedCss).toContain(`url("${blobFontUrl}")`);
   expect(combinedCss).toContain('.epigraph { font-style: italic; background: none; }');
   expect(combinedCss).toContain('@media screen and (min-width: 40rem)');
-  expect(combinedCss).toContain('.running-head { letter-spacing: 0.08em; }');
+  expect(combinedCss).toContain(
+    '.running-head { letter-spacing: 0.08em !important; color: #111111; }',
+  );
   expect(combinedCss).toContain('.dropcap { font-weight: 700; }');
   expect(combinedCss).toContain('.ornament { text-align: center; background: none; }');
   expect(combinedCss).not.toContain('@import');
