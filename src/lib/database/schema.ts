@@ -1,5 +1,14 @@
 export const BOOKS_SERVER_FILE_INDEX_NAME = 'books_server_file_idx';
 
+export const V8_MIGRATION_VERSION = 8;
+
+export const V8_BOOK_COLUMNS = [
+  { name: 'remote_file_size', definition: 'INTEGER' },
+  { name: 'downloaded_bytes', definition: 'INTEGER' },
+  { name: 'downloaded_pages', definition: 'INTEGER' },
+  { name: 'chapter_key', definition: 'TEXT' },
+] as const;
+
 export const migrations = [
   {
     version: 1,
@@ -108,7 +117,7 @@ export const migrations = [
     `,
   },
   {
-    version: 8,
+    version: V8_MIGRATION_VERSION,
     statements: `
       ALTER TABLE books ADD COLUMN remote_file_size INTEGER;
       ALTER TABLE books ADD COLUMN downloaded_bytes INTEGER;

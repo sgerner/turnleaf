@@ -14,6 +14,7 @@ export type BookLabelTarget = Pick<
   | 'pages'
   | 'pagesRead'
   | 'downloadPath'
+  | 'downloadOutdated'
   | 'remoteAvailable'
 >;
 
@@ -52,6 +53,8 @@ function statusParts(book: BookLabelTarget, options: BookStatusOptions): string[
   const parts: string[] = [];
   if (book.remoteAvailable === false) {
     parts.push(t('bookLabels.removedFromServer'));
+  } else if (book.downloadPath && book.downloadOutdated) {
+    parts.push(t('bookLabels.updateAvailable'));
   }
   if (options.downloadingBookId === book.id) {
     parts.push(downloadProgressValueText(options.downloadPercent).toLowerCase());

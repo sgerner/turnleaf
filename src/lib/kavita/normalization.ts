@@ -340,6 +340,12 @@ function writerName(value: unknown): string | undefined {
   return isRecord(value) && typeof value.name === 'string' ? value.name : undefined;
 }
 
+function trimmedMarker(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
 function matchesCachedChapter(
   row: Row,
   cached: KavitaChapter,
@@ -355,6 +361,9 @@ function matchesCachedChapter(
     row.summary !== cached.summary ||
     integer(row.pages) !== cached.pages ||
     integer(row.pagesRead) !== cached.pagesRead ||
+    trimmedMarker(row.range) !== cached.range ||
+    trimmedMarker(row.number) !== cached.number ||
+    trimmedMarker(row.isbn) !== cached.isbn ||
     !matchesOptionalNumber(row.sortOrder, cached.sortOrder) ||
     !matchesOptionalNumber(row.minNumber, cached.minNumber) ||
     !matchesOptionalNumber(row.maxNumber, cached.maxNumber) ||
@@ -555,6 +564,9 @@ function chapters(
         true,
         onFallback,
       ) || null;
+    const range = trimmedMarker(row.range);
+    const number = trimmedMarker(row.number);
+    const isbn = trimmedMarker(row.isbn);
 
     const normalized: KavitaChapter = {
       id: chapterId,
@@ -569,6 +581,8 @@ function chapters(
       lastReadingProgressUtc,
     };
     if (pagesRead !== undefined) normalized.pagesRead = pagesRead;
+    if (range !== undefined) normalized.range = range;
+    if (number !== undefined) normalized.number = number;
     if (sortOrder !== undefined) normalized.sortOrder = sortOrder;
     if (minNumber !== undefined) normalized.minNumber = minNumber;
     if (maxNumber !== undefined) normalized.maxNumber = maxNumber;
@@ -576,6 +590,7 @@ function chapters(
     if (volumeTitle !== undefined) normalized.volumeTitle = volumeTitle;
     if (hasCoverImage !== undefined) normalized.hasCoverImage = hasCoverImage;
     if (isSpecial !== undefined) normalized.isSpecial = isSpecial;
+    if (isbn !== undefined) normalized.isbn = isbn;
     if (!hadFallback && !cache.has(chapterId)) {
       cache.set(chapterId, normalized);
     }
