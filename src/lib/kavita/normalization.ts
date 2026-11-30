@@ -310,6 +310,16 @@ function writerName(value: unknown): string | undefined {
   return isRecord(value) && typeof value.name === 'string' ? value.name : undefined;
 }
 
+function trimmedMarker(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
+function booleanMarker(value: unknown): boolean | undefined {
+  return typeof value === 'boolean' ? value : undefined;
+}
+
 function matchesCachedChapter(row: Row, cached: KavitaChapter, parentVolumeId?: number): boolean {
   const volumeId = row.volumeId == null ? parentVolumeId : integer(row.volumeId);
   const volumeTitle = typeof row.volumeTitle === 'string' ? row.volumeTitle : undefined;
@@ -324,7 +334,11 @@ function matchesCachedChapter(row: Row, cached: KavitaChapter, parentVolumeId?: 
     sortOrder !== cached.sortOrder ||
     row.summary !== cached.summary ||
     integer(row.pages) !== cached.pages ||
-    integer(row.pagesRead) !== cached.pagesRead
+    integer(row.pagesRead) !== cached.pagesRead ||
+    trimmedMarker(row.range) !== cached.range ||
+    trimmedMarker(row.number) !== cached.number ||
+    booleanMarker(row.isSpecial) !== cached.isSpecial ||
+    trimmedMarker(row.isbn) !== cached.isbn
   )
     return false;
   if (
@@ -486,6 +500,10 @@ function chapters(
         true,
         onFallback,
       ) || null;
+    const range = trimmedMarker(row.range);
+    const number = trimmedMarker(row.number);
+    const isSpecial = booleanMarker(row.isSpecial);
+    const isbn = trimmedMarker(row.isbn);
 
     const normalized: KavitaChapter = {
       id: chapterId,
@@ -502,6 +520,10 @@ function chapters(
     if (volumeTitle !== undefined) normalized.volumeTitle = volumeTitle;
     if (sortOrder !== undefined) normalized.sortOrder = sortOrder;
     if (pagesRead !== undefined) normalized.pagesRead = pagesRead;
+    if (range !== undefined) normalized.range = range;
+    if (number !== undefined) normalized.number = number;
+    if (isSpecial !== undefined) normalized.isSpecial = isSpecial;
+    if (isbn !== undefined) normalized.isbn = isbn;
     if (!hadFallback && !cache.has(chapterId)) {
       cache.set(chapterId, normalized);
     }

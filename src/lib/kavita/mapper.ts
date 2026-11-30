@@ -161,6 +161,7 @@ function mapChapterToBook(
   file: KavitaFile,
   volume?: KavitaVolume,
 ): BookRecord {
+  const chapterKey = extractChapterKey(chapter);
   const writers = chapter.writers;
   const author =
     writers.length === 0
@@ -203,11 +204,32 @@ function mapChapterToBook(
     downloadPath: null,
     downloadStatus: 'none',
     fileSize: file.bytes,
+    remoteFileSize: file.bytes,
     remoteAvailable: true,
   };
+  if (chapterKey) book.chapterKey = chapterKey;
   if (chapter.pagesRead === undefined) book.remoteProgressKnown = false;
   if (!chapter.lastReadingProgressUtc) book.remoteReadDateKnown = false;
   return book;
+}
+
+function extractChapterKey(chapter: KavitaChapter): string | null {
+  const isbn = chapter.isbn?.replace(/[\s-]+/g, '').toLowerCase();
+  if (isbn) return `isbn:${isbn}`;
+  const number = chapter.number?.trim();
+  if (number && number !== '-100000') return `number:${number.toLowerCase()}`;
+  const range = chapter.range?.trim();
+  if (range && range !== '-100000' && !/\.epub$/i.test(range)) {
+    return `range:${range.toLowerCase()}`;
+  }
+  if (
+    typeof chapter.sortOrder === 'number' &&
+    Number.isFinite(chapter.sortOrder) &&
+    chapter.sortOrder >= 0
+  ) {
+    return `sort:${chapter.sortOrder}`;
+  }
+  return null;
 }
 
 function lastReadAt(chapter: KavitaChapter): string | null {
