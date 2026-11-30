@@ -753,6 +753,39 @@ describe('Android release APK verification', () => {
       });
       expect(verifiedWithAllowAnyCert.versionCode).toBe(282);
 
+      const cliPinnedRejectsEnvOverrides = spawnSync(
+        process.execPath,
+        [
+          join(projectRoot, 'scripts', 'verify-release-apk.mjs'),
+          '--apk',
+          signedApkPath,
+          '--sha256',
+          signedDigest,
+          '--sha256-file',
+          `${signedApkPath}.sha256`,
+          '--min-sdk-version',
+          '24',
+          '--cert-sha256',
+          EXPECTED_RELEASE_CERT_SHA256,
+          '--version-code',
+          '282',
+          '--version-name',
+          '0.4.0+282',
+        ],
+        {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            ANDROID_ALLOW_ANY_CERT: 'true',
+            ANDROID_EXPECTED_CERT_SHA256: testCertColonFingerprint,
+          },
+        },
+      );
+      expect(cliPinnedRejectsEnvOverrides.status).toBe(1);
+      expect(cliPinnedRejectsEnvOverrides.stderr).toContain(
+        'APK signing certificate SHA-256 mismatch',
+      );
+
       const debuggableApkPath = buildAndSignApk('debuggable', { debuggable: true });
       expect(() =>
         verifyReleaseApk({
@@ -864,6 +897,8 @@ describe('Android release APK verification', () => {
     expect(stageReleaseStep?.body).toContain(`--cert-sha256 ${EXPECTED_RELEASE_CERT_SHA256}`);
     expect(stageReleaseStep?.body).toContain('--version-code "$VERSION_CODE"');
     expect(stageReleaseStep?.body).toContain('--version-name "$VERSION_NAME"');
+    expect(stageReleaseStep?.body).not.toContain('--allow-any-cert');
+    expect(stageReleaseStep?.body).not.toContain('ANDROID_ALLOW_ANY_CERT');
 
     for (const step of buildSteps.slice(3)) {
       if (step.name === 'Clean up signing files') {
@@ -923,10 +958,15 @@ describe('Android release APK verification', () => {
       'package.json',
     ]);
 
-    expect(publishSection).toContain('node scripts/verify-release-apk.mjs');
-    expect(publishSection).toContain(`--cert-sha256 ${EXPECTED_RELEASE_CERT_SHA256}`);
-    expect(publishSection).toContain('--version-code "$VERSION_CODE"');
-    expect(publishSection).toContain('--version-name "$VERSION_NAME"');
+    const verifyProvenanceStep = publishStepEntries.find(
+      (step) => step.name === 'Verify release provenance',
+    );
+    expect(verifyProvenanceStep?.body).toContain('node scripts/verify-release-apk.mjs');
+    expect(verifyProvenanceStep?.body).toContain(`--cert-sha256 ${EXPECTED_RELEASE_CERT_SHA256}`);
+    expect(verifyProvenanceStep?.body).toContain('--version-code "$VERSION_CODE"');
+    expect(verifyProvenanceStep?.body).toContain('--version-name "$VERSION_NAME"');
+    expect(verifyProvenanceStep?.body).not.toContain('--allow-any-cert');
+    expect(verifyProvenanceStep?.body).not.toContain('ANDROID_ALLOW_ANY_CERT');
     expect(publishSection).not.toContain('find "$BUILD_TOOLS_DIR"');
 
     const isolatedCheckoutDir = createTempDirectory();

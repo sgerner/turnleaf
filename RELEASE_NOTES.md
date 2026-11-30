@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- test(android): cover CLI cert pin override precedence and CI step flags
 - ci(android): enforce release cert pin and upfront master check on tags
 - ci(android): support Build-Tools 37+ apksigner certificate output formats
 - ci(android): pin release signing certificate and verify APK manifest
