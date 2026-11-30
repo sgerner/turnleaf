@@ -48,6 +48,7 @@ export interface KavitaChapter {
   id: number;
   title: string;
   titleName: string;
+  volumeTitle?: string;
   volumeId: number;
   pages: number;
   pagesRead?: number;
@@ -66,6 +67,8 @@ export interface KavitaChapter {
 
 export interface KavitaVolume {
   id: number;
+  name?: string;
+  minNumber?: number;
   chapters: KavitaChapter[];
 }
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: override dark-mode CSS cascade and underlay SVG highlights
 - fix: stabilize native connectivity transitions and reader navigation flush
 - Map each EPUB file in multi-file Kavita chapters and unwrap outer chapter archives during download
 - refactor: prune dead code in Android SDK preflight
