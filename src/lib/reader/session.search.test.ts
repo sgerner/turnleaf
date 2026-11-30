@@ -315,19 +315,26 @@ describe('ReaderSession search batches and transient highlights', () => {
   });
 
   it('applies a distinct transient search highlight and restores overlapping user highlights on move and clear', async () => {
+    const viewport = document.createElement('div');
+    const epubView = document.createElement('div');
+    epubView.className = 'epub-view';
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const frame = document.createElement('iframe');
+    epubView.append(svg, frame);
+    viewport.append(epubView);
+
     const session = new ReaderSession('book.epub');
-    await session.open(
-      document.createElement('div'),
-      null,
-      null,
-      null,
-      defaultAppearance,
-      vi.fn(),
-      vi.fn(),
-    );
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
 
     const sharedCfi = 'epubcfi(/6/2!/4/2/1:0,/1:0,/1:6)';
     const secondCfi = 'epubcfi(/6/4!/4/2/1:0,/1:4,/1:10)';
+    const annotationsStore = mockRendition.annotations as typeof mockRendition.annotations & {
+      _annotationsBySectionIndex?: Record<string, string[]>;
+    };
+    annotationsStore._annotationsBySectionIndex = {
+      '0': [encodeURI(`${sharedCfi}highlight`)],
+      '1': [encodeURI(`${secondCfi}highlight`)],
+    };
 
     const expectedLightHighlight = expect.objectContaining({
       fill: expect.stringMatching(/^#[0-9a-f]{6}$/),
@@ -405,8 +412,16 @@ describe('ReaderSession search batches and transient highlights', () => {
       secondCfi,
       'highlight',
     );
+    expect(annotationsStore._annotationsBySectionIndex).toEqual({
+      '0': [],
+      '1': [],
+    });
+    expect(svg.style.zIndex).toBe('0');
+    expect(frame.style.zIndex).toBe('1');
+    expect(frame.style.backgroundColor).toBe('transparent');
     expect(mockRendition.annotations.highlight).not.toHaveBeenCalled();
 
+    delete annotationsStore._annotationsBySectionIndex;
     session.destroy();
   });
 
