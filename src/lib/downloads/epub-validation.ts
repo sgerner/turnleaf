@@ -328,6 +328,7 @@ function parseCentralDirectory(
       throw new EpubValidationError('The EPUB central directory is truncated.', 'truncated');
     }
 
+    const versionMadeBy = readUint16(bytes, offset + 4);
     const flags = readUint16(bytes, offset + 8);
     const compressionMethod = readUint16(bytes, offset + 10);
     const rawCompressedSize = readUint32(bytes, offset + 20);
@@ -336,12 +337,19 @@ function parseCentralDirectory(
     const extraLength = readUint16(bytes, offset + 30);
     const commentLength = readUint16(bytes, offset + 32);
     const rawDiskNumber = readUint16(bytes, offset + 34);
+    const externalAttributes = readUint32(bytes, offset + 38);
     const rawLocalHeaderOffset = readUint32(bytes, offset + 42);
     const recordLength = 46 + nameLength + extraLength + commentLength;
     if (offset + recordLength > bytes.length) {
       throw new EpubValidationError('The EPUB central directory entry is truncated.', 'truncated');
     }
-    if (flags & ZIP_ENCRYPTION_FLAGS || (compressionMethod !== 0 && compressionMethod !== 8)) {
+    const unixMode = versionMadeBy >>> 8 === 3 ? (externalAttributes >>> 16) & 0xffff : 0;
+    const isUnixSymlink = (unixMode & 0xf000) === 0xa000;
+    if (
+      flags & ZIP_ENCRYPTION_FLAGS ||
+      isUnixSymlink ||
+      (compressionMethod !== 0 && compressionMethod !== 8)
+    ) {
       throw new EpubValidationError(
         'The EPUB uses an unsupported or encrypted ZIP entry.',
         'unsupported-or-encrypted',
@@ -392,6 +400,16 @@ function parseCentralDirectory(
       validatePath(decodedName);
     }
     const name = !utf8 && unicodePath !== undefined ? unicodePath : decodedName;
+    const isDirectoryAttribute = (externalAttributes & 0x10) !== 0 || (unixMode & 0x4000) !== 0;
+    if (
+      (isDirectoryAttribute && !name.endsWith('/')) ||
+      (name.endsWith('/') && uncompressedSize > 0)
+    ) {
+      throw new EpubValidationError(
+        'The EPUB central directory is malformed.',
+        'corrupted-archive',
+      );
+    }
     if (names.has(name)) {
       throw new EpubValidationError(
         'The EPUB contains duplicate archive paths.',
@@ -584,9 +602,12 @@ function validateContainerXml(bytes: Uint8Array): ContainerRootfile {
 
 function resolvePackageHref(packagePath: string, href: string, names: Set<string>): boolean {
   const trimmed = href.trim();
-  if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('?')) return false;
+  if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('?') || trimmed.includes('\\')) {
+    return false;
+  }
   try {
-    const base = new URL(packagePath, 'https://epub.invalid/');
+    const encodedPackagePath = packagePath.split('/').map(encodeURIComponent).join('/');
+    const base = new URL(encodedPackagePath, 'https://epub.invalid/');
     const url = new URL(trimmed, base);
     if (url.origin !== base.origin || url.pathname.endsWith('/')) return false;
     const rawPath = url.pathname.slice(1);

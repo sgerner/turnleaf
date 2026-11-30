@@ -29,6 +29,8 @@ interface ZipTestEntry {
   centralUncompressedSize?: number;
   centralLocalHeaderOffset?: number;
   centralDiskNumber?: number;
+  versionMadeBy?: number;
+  externalAttributes?: number;
 }
 
 interface Zip64Options {
@@ -97,6 +99,8 @@ function makeZip(entries: ZipTestEntry[], zip64?: Zip64Options): Uint8Array {
     centralUncompressedSize: entry.centralUncompressedSize,
     centralLocalHeaderOffset: entry.centralLocalHeaderOffset,
     centralDiskNumber: entry.centralDiskNumber ?? 0,
+    versionMadeBy: entry.versionMadeBy,
+    externalAttributes: entry.externalAttributes ?? 0,
   }));
   const localSize = normalized.reduce(
     (total, entry) =>
@@ -137,7 +141,7 @@ function makeZip(entries: ZipTestEntry[], zip64?: Zip64Options): Uint8Array {
   const centralOffset = offset;
   normalized.forEach((entry, index) => {
     write32(archive, offset, 0x02014b50);
-    write16(archive, offset + 4, zip64 ? 45 : 20);
+    write16(archive, offset + 4, entry.versionMadeBy ?? (zip64 ? 45 : 20));
     write16(archive, offset + 6, zip64 ? 45 : 20);
     write16(archive, offset + 8, entry.flags);
     write16(archive, offset + 10, entry.compressionMethod);
@@ -146,6 +150,7 @@ function makeZip(entries: ZipTestEntry[], zip64?: Zip64Options): Uint8Array {
     write16(archive, offset + 28, entry.name.length);
     write16(archive, offset + 30, entry.centralExtra.length);
     write16(archive, offset + 34, entry.centralDiskNumber);
+    write32(archive, offset + 38, entry.externalAttributes);
     write32(archive, offset + 42, entry.centralLocalHeaderOffset ?? localOffsets[index]!);
     offset += 46;
     archive.set(entry.name, offset);
@@ -1202,6 +1207,88 @@ describe('EPUB container validation', () => {
       name: 'EpubValidationError',
       code: 'corrupted-archive',
     });
+
+    // 11. DOS/Unix directory attributes on non-slash files, Unix symlinks, and backslash spine hrefs fail closed.
+    await expect(
+      validateEpubArchive(
+        makeZip([mimetype!, { ...container!, externalAttributes: 0x10 }, cover!]).length,
+        async (offset, length) =>
+          makeZip([mimetype!, { ...container!, externalAttributes: 0x10 }, cover!]).slice(
+            offset,
+            offset + length,
+          ),
+      ),
+    ).rejects.toMatchObject({
+      name: 'EpubValidationError',
+      code: 'corrupted-archive',
+    });
+    await expect(
+      validateEpubArchive(
+        makeZip([
+          mimetype!,
+          { ...container!, versionMadeBy: 0x0314, externalAttributes: (0o040755 << 16) >>> 0 },
+          cover!,
+        ]).length,
+        async (offset, length) =>
+          makeZip([
+            mimetype!,
+            { ...container!, versionMadeBy: 0x0314, externalAttributes: (0o040755 << 16) >>> 0 },
+            cover!,
+          ]).slice(offset, offset + length),
+      ),
+    ).rejects.toMatchObject({
+      name: 'EpubValidationError',
+      code: 'corrupted-archive',
+    });
+    await expect(
+      validateEpubArchive(
+        makeZip(
+          validEntries([
+            {
+              name: 'OEBPS/symlink.xhtml',
+              data: new TextEncoder().encode('/etc/passwd'),
+              versionMadeBy: 0x0314,
+              externalAttributes: (0o120777 << 16) >>> 0,
+            },
+          ]),
+        ).length,
+        async (offset, length) =>
+          makeZip(
+            validEntries([
+              {
+                name: 'OEBPS/symlink.xhtml',
+                data: new TextEncoder().encode('/etc/passwd'),
+                versionMadeBy: 0x0314,
+                externalAttributes: (0o120777 << 16) >>> 0,
+              },
+            ]),
+          ).slice(offset, offset + length),
+      ),
+    ).rejects.toMatchObject({
+      name: 'EpubValidationError',
+      code: 'unsupported-or-encrypted',
+    });
+    const backslashHrefOpf = makeZip([
+      {
+        name: 'META-INF/container.xml',
+        data: new TextEncoder().encode(
+          '<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>',
+        ),
+      },
+      {
+        name: 'OEBPS/content.opf',
+        data: new TextEncoder().encode(
+          '<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata/>' +
+            '<manifest><item id="ch1" href="text\\chapter1.xhtml" media-type="application/xhtml+xml"/></manifest>' +
+            '<spine><itemref idref="ch1"/></spine></package>',
+        ),
+      },
+      {
+        name: 'OEBPS/text/chapter1.xhtml',
+        data: new TextEncoder().encode('<html/>'),
+      },
+    ]);
+    await expectInvalid(backslashHrefOpf);
   });
 
   it('validates the bundled Kavita smoke-test EPUB fixture in a single bounded range read', async () => {
