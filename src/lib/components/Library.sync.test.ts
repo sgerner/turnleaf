@@ -79,11 +79,14 @@ const verifyDownloadedEpubMock = vi.fn(async (path: string) => ({
 vi.mock('../downloads/native-download', () => ({
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
   EpubTransferError: class EpubTransferError extends Error {},
+  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
   cacheCover: vi.fn(async () => 'cover'),
   clearCoverCache: vi.fn(async () => {}),
+  clearDownloadedBooks: vi.fn(async () => {}),
   cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
   deleteDownloadedEpub: vi.fn(async () => {}),
   downloadEpub: vi.fn(async () => ({ relativePath: 'books/book-1.epub', size: 1024 })),
+  listDownloadedEpubs: vi.fn(async () => null),
   verifyDownloadedEpub: (path: string) => verifyDownloadedEpubMock(path),
 }));
 
@@ -100,6 +103,18 @@ vi.mock('../themes/themes', async (importOriginal) => {
     loadTheme: vi.fn(async () => true),
   };
 });
+
+vi.mock('../reader/session', () => ({
+  resolveReaderKeyboardAction: vi.fn(() => null),
+  ReaderSession: class MockReaderSession {
+    open = vi.fn(async () => {});
+    tableOfContents = () => [];
+    getVisiblePassages = () => [];
+    clearTextSelection = vi.fn();
+    updateHighlights = vi.fn();
+    destroy = vi.fn();
+  },
+}));
 
 class MemoryStorage implements Storage {
   private readonly values = new Map<string, string>();
@@ -806,5 +821,84 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       nativeRequestSpy.mockRestore();
       nativePlatformSpy.mockRestore();
     }
+  });
+
+  it('aborts in-flight open-progress and reader sync probes on disconnect without offline retries', async () => {
+    const getProgressSignals: AbortSignal[] = [];
+    const offlineRequests: string[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (!networkConnected) {
+        offlineRequests.push(url.pathname);
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        if (init?.signal) getProgressSignals.push(init.signal);
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true },
+          );
+        });
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(0)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(0));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    // Start opening the downloaded book while online; openProgressProbe holds /api/Reader/get-progress
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+    await waitForCondition(() => getProgressSignals.length === 1);
+
+    // Disconnect mid-probe: openProgressProbe aborts without retrying and opens offline
+    networkConnected = false;
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    expect(getProgressSignals[0]?.aborted).toBe(true);
+
+    await waitForCondition(() => Boolean(target.querySelector('.reader-top-reveal')));
+    expect(getProgressSignals).toHaveLength(1);
+    expect(offlineRequests).toEqual([]);
+
+    // Reconnect while Reader is open, reveal toolbar, and trigger manual reader sync
+    networkConnected = true;
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+    flushSync();
+    await waitForCondition(() =>
+      Boolean(target.querySelector('[aria-label="Sync latest reading position"]')),
+    );
+
+    target.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!.click();
+    flushSync();
+    await waitForCondition(() => getProgressSignals.length === 2);
+
+    // Disconnect while reader sync /api/Reader/get-progress is in flight: readerSyncController aborts cleanly
+    networkConnected = false;
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    expect(getProgressSignals[1]?.aborted).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(getProgressSignals).toHaveLength(2);
+    expect(offlineRequests).toEqual([]);
   });
 });
