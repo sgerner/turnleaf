@@ -153,7 +153,7 @@ function extractPropertyFromSelector(css: string, selector: string, property: st
   return found;
 }
 
-function loadThemeMap(theme: SkeletonTheme): Map<string, string> {
+function loadThemeMap(theme: SkeletonTheme, mode: ColorMode = 'light'): Map<string, string> {
   const vars = new Map<string, string>();
   const merge = (source: Map<string, string>) => {
     for (const [key, value] of source) vars.set(key, value);
@@ -177,7 +177,9 @@ function loadThemeMap(theme: SkeletonTheme): Map<string, string> {
     extractRuleDeclarations(themeCss, (sel) => sel.includes(`data-theme`) && sel.includes(theme)),
   );
 
-  merge(extractRuleDeclarations(appCss, (sel) => sel === ':root' || sel === ':root[data-theme]'));
+  merge(extractRuleDeclarations(appCss, (sel) => sel === ':root'));
+  merge(extractRuleDeclarations(appCss, (sel) => sel === `[data-mode='${mode}']`));
+  merge(extractRuleDeclarations(appCss, (sel) => sel === ':root[data-theme]'));
   merge(
     extractRuleDeclarations(
       appCss,
@@ -335,9 +337,8 @@ describe('theme contrast and control boundary normalization', () => {
     const failures: string[] = [];
 
     for (const theme of skeletonThemes) {
-      const vars = loadThemeMap(theme);
-
       for (const mode of ['light', 'dark'] as const) {
+        const vars = loadThemeMap(theme, mode);
         const rootBg = evaluateColor(
           mode === 'light' ? 'var(--color-root-bg-light)' : 'var(--color-root-bg-dark)',
           vars,
@@ -421,9 +422,8 @@ describe('theme contrast and control boundary normalization', () => {
     const failures: string[] = [];
 
     for (const theme of skeletonThemes) {
-      const vars = loadThemeMap(theme);
-
       for (const mode of ['light', 'dark'] as const) {
+        const vars = loadThemeMap(theme, mode);
         const rootBg = evaluateColor(
           mode === 'light' ? 'var(--color-root-bg-light)' : 'var(--color-root-bg-dark)',
           vars,
