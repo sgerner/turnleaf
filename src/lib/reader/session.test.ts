@@ -993,6 +993,8 @@ describe('ReaderSession publisher formatting cascade', () => {
           '--color-surface-50',
           '--color-surface-950',
           '--color-primary-300',
+          '--color-primary-400',
+          '--color-primary-600',
           '--color-primary-700',
           '--color-primary-200',
           '--color-primary-800',
@@ -1116,6 +1118,8 @@ describe('ReaderSession publisher formatting cascade', () => {
         '--color-surface-50',
         '--color-surface-950',
         '--color-primary-300',
+        '--color-primary-400',
+        '--color-primary-600',
         '--color-primary-700',
         '--color-primary-200',
         '--color-primary-800',
@@ -1242,6 +1246,8 @@ describe('ReaderSession publisher formatting cascade', () => {
           '--color-surface-50',
           '--color-surface-950',
           '--color-primary-300',
+          '--color-primary-400',
+          '--color-primary-600',
           '--color-primary-700',
           '--color-primary-200',
           '--color-primary-800',
@@ -1290,20 +1296,30 @@ describe('ReaderSession publisher formatting cascade', () => {
           session.applyAppearance({ ...defaultAppearance, mode, publisherStyles: true });
           const group = epubView.querySelector('g.turnleaf-highlight')!;
           const fill = group.getAttribute('fill')!;
+          const stroke = group.getAttribute('stroke')!;
           const opacity = Number(group.getAttribute('fill-opacity'));
+          expect(group.getAttribute('mix-blend-mode')).toBe('normal');
 
           if (theme === 'eink') {
-            const [r, g, b] = parseHex(fill);
-            expect(r).toBe(g);
-            expect(g).toBe(b);
-          } else {
-            expect(fill).toBe('#facc15');
-            expect(opacity).toBe(mode === 'dark' ? 0.18 : 0.35);
+            const [fr, fg, fb] = parseHex(fill);
+            const [sr, sg, sb] = parseHex(stroke);
+            expect(fr).toBe(fg);
+            expect(fg).toBe(fb);
+            expect(sr).toBe(sg);
+            expect(sg).toBe(sb);
           }
 
           const viewportBgHex = cssColorToHex(
             viewport.style.backgroundColor || viewport.style.background,
           )!;
+          expect(
+            contrastRatio(stroke, viewportBgHex),
+            `${theme} ${mode} highlight stroke contrast`,
+          ).toBeGreaterThanOrEqual(3);
+          expect(
+            contrastRatio(fill, viewportBgHex),
+            `${theme} ${mode} highlight fill contrast`,
+          ).toBeGreaterThanOrEqual(3);
           // Underlay compositing: highlight SVG paints over viewport background, untinted text paints on top.
           const highlightBgHex = compositeHex(fill, opacity, viewportBgHex);
           const textHex = cssColorToHex(styleOf('hl-para').color)!;
@@ -1329,6 +1345,8 @@ describe('ReaderSession publisher formatting cascade', () => {
         '--color-surface-50',
         '--color-surface-950',
         '--color-primary-300',
+        '--color-primary-400',
+        '--color-primary-600',
         '--color-primary-700',
         '--color-primary-200',
         '--color-primary-800',

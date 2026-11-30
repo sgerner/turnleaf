@@ -1,6 +1,6 @@
 import ePub, { type Contents, type Location, type Rendition } from 'epubjs';
-import { cssColorToHex } from '../themes/themes';
-import type { Appearance } from './appearance';
+import type { Appearance, ReadingMode } from './appearance';
+import { resolveReaderPalette, type ResolvedReaderPalette } from './color-contrast';
 import {
   normalizeReaderSearchQuery,
   searchSectionDocument,
@@ -125,22 +125,6 @@ function createAbortedViewDisplayError(): Error {
 function isAbortedViewDisplayError(error: unknown): boolean {
   return error instanceof Error && error.name === ABORTED_VIEW_DISPLAY;
 }
-
-const MODE_COLORS = {
-  light: {
-    background: '--color-surface-50',
-    text: '--color-surface-950',
-    link: '--color-primary-700',
-    selection: '--color-primary-200',
-  },
-  dark: {
-    background: '--color-surface-950',
-    text: '--color-surface-50',
-    link: '--color-primary-300',
-    selection: '--color-primary-800',
-  },
-} as const;
-
 type EpubReferenceKind = 'link' | 'resource' | 'stylesheet';
 
 const RESOURCE_ATTRIBUTES = new Set([
@@ -162,7 +146,6 @@ const SAFE_DATA_STYLESHEET = /^data:text\/css(?:;charset=[^;,]+)?(?:;base64)?,/i
 const AUTHOR_COLOR_PROPERTIES = new Set(['color', 'background', 'background-color']);
 const DESCENDANT_COLOR_RESET_SELECTOR =
   ':where(body *:not(a):not(a *):not(svg):not(svg *):not(img):not(video):not(canvas))';
-const MIN_WCAG_TEXT_CONTRAST = 4.5;
 const PASSAGE_BLOCK_SELECTOR = 'p, li, blockquote, pre, h1, h2, h3, h4, h5, h6, dt, dd, figcaption';
 const FOCUSABLE_LINK_SELECTOR = 'a[href], area[href]';
 const SAVED_TABINDEX_ATTR = 'data-turnleaf-tabindex';
@@ -451,138 +434,6 @@ function stripImportantColorDeclarations(css: string): string {
   return out.join('');
 }
 
-function parseHexRgb(hex: string): [number, number, number] | null {
-  if (!/^#[0-9a-f]{6}$/i.test(hex)) return null;
-  const parsed = Number.parseInt(hex.slice(1), 16);
-  return [(parsed >> 16) & 255, (parsed >> 8) & 255, parsed & 255];
-}
-
-function formatHexRgb(r: number, g: number, b: number): string {
-  const byte = (channel: number) =>
-    Math.max(0, Math.min(255, Math.round(channel)))
-      .toString(16)
-      .padStart(2, '0');
-  return `#${byte(r)}${byte(g)}${byte(b)}`;
-}
-
-function srgbByteToLinear(channel: number): number {
-  const normalized = channel / 255;
-  return normalized <= 0.04045 ? normalized / 12.92 : Math.pow((normalized + 0.055) / 1.055, 2.4);
-}
-
-function relativeLuminance(hex: string): number {
-  const rgb = parseHexRgb(hex);
-  if (!rgb) return 0;
-  return (
-    0.2126 * srgbByteToLinear(rgb[0]) +
-    0.7152 * srgbByteToLinear(rgb[1]) +
-    0.0722 * srgbByteToLinear(rgb[2])
-  );
-}
-
-function wcagContrastRatio(foregroundHex: string, backgroundHex: string): number {
-  const lumA = relativeLuminance(foregroundHex);
-  const lumB = relativeLuminance(backgroundHex);
-  return (Math.max(lumA, lumB) + 0.05) / (Math.min(lumA, lumB) + 0.05);
-}
-
-function compositeHexOver(foregroundHex: string, alpha: number, backgroundHex: string): string {
-  const fg = parseHexRgb(foregroundHex);
-  const bg = parseHexRgb(backgroundHex);
-  if (!fg || !bg) return backgroundHex;
-  return formatHexRgb(
-    fg[0] * alpha + bg[0] * (1 - alpha),
-    fg[1] * alpha + bg[1] * (1 - alpha),
-    fg[2] * alpha + bg[2] * (1 - alpha),
-  );
-}
-
-function isGrayscaleHex(hex: string | null): boolean {
-  if (!hex) return false;
-  const rgb = parseHexRgb(hex);
-  return rgb !== null && rgb[0] === rgb[1] && rgb[1] === rgb[2];
-}
-
-function resolveDarkCalloutTint(backgroundHex: string | null): {
-  css: string;
-  hex: string;
-  alpha: number;
-} {
-  if (backgroundHex && relativeLuminance(backgroundHex) > 0.06) {
-    return { css: 'rgba(0, 0, 0, 0.16)', hex: '#000000', alpha: 0.16 };
-  }
-  return { css: 'rgba(255, 255, 255, 0.05)', hex: '#ffffff', alpha: 0.05 };
-}
-
-function resolveHighlightStyle(
-  mode: Appearance['mode'],
-  isEink: boolean,
-): { fill: string; 'fill-opacity': string } {
-  if (isEink) {
-    return mode === 'dark'
-      ? { fill: '#ffffff', 'fill-opacity': '0.18' }
-      : { fill: '#000000', 'fill-opacity': '0.16' };
-  }
-  return mode === 'dark'
-    ? { fill: '#facc15', 'fill-opacity': '0.18' }
-    : { fill: '#facc15', 'fill-opacity': '0.35' };
-}
-
-function clampLinkColorContrast(
-  rawLink: string,
-  mode: Appearance['mode'],
-  isEink: boolean,
-  rawBackground: string,
-): string {
-  const linkHex = cssColorToHex(rawLink);
-  const backgroundHex = cssColorToHex(rawBackground);
-  if (!linkHex || !backgroundHex) return rawLink;
-
-  const highlightStyle = resolveHighlightStyle(mode, isEink);
-  const highlightBg = compositeHexOver(
-    highlightStyle.fill,
-    Number(highlightStyle['fill-opacity']),
-    backgroundHex,
-  );
-  const surfaces = [backgroundHex, highlightBg];
-  if (mode === 'dark') {
-    const callout = resolveDarkCalloutTint(backgroundHex);
-    surfaces.push(
-      compositeHexOver(callout.hex, callout.alpha, backgroundHex),
-      compositeHexOver(callout.hex, callout.alpha, highlightBg),
-    );
-  }
-
-  if (surfaces.every((bg) => wcagContrastRatio(linkHex, bg) >= MIN_WCAG_TEXT_CONTRAST)) {
-    return rawLink;
-  }
-
-  const startRgb = parseHexRgb(linkHex);
-  const targetHex = mode === 'dark' ? '#ffffff' : '#000000';
-  const targetRgb = parseHexRgb(targetHex);
-  if (!startRgb || !targetRgb) return rawLink;
-
-  const targetRatio = 4.52;
-  let low = 0;
-  let high = 1;
-  let clamped = targetHex;
-  for (let step = 0; step < 24; step += 1) {
-    const mid = (low + high) / 2;
-    const candidate = formatHexRgb(
-      startRgb[0] + (targetRgb[0] - startRgb[0]) * mid,
-      startRgb[1] + (targetRgb[1] - startRgb[1]) * mid,
-      startRgb[2] + (targetRgb[2] - startRgb[2]) * mid,
-    );
-    if (surfaces.every((bg) => wcagContrastRatio(candidate, bg) >= targetRatio)) {
-      clamped = candidate;
-      high = mid;
-    } else {
-      low = mid;
-    }
-  }
-  return clamped;
-}
-
 function sanitizeCss(value: string): string {
   const withoutRemoteImports = value.replace(
     /@import\s+(?:url\(\s*)?(?:'[^']*'|"[^"]*"|[^;\s)]+)\s*\)?\s*;?/gi,
@@ -782,6 +633,7 @@ export class ReaderSession {
   private pendingLinkReturnTarget: ReaderLinkReturnTarget | null = null;
   private reflowPending = false;
   private appearance: Appearance | null = null;
+  private highlightStyleKey: string | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private viewportSize: { width: number; height: number } | null = null;
   private viewportTarget: HTMLElement | null = null;
@@ -796,7 +648,6 @@ export class ReaderSession {
   private readonly contentCleanups = new Map<Contents, Array<() => void>>();
   private highlightCfis = new Set<string>();
   private appliedThemeKey: string | null = null;
-  private appliedHighlightKey: string | null = null;
   private onLocation:
     | ((
         location: ReaderLocation,
@@ -1102,30 +953,31 @@ export class ReaderSession {
     const rendition = this.rendition;
     if (!rendition) return;
 
-    const mode = this.appearance?.mode ?? 'light';
-    const rawLink = this.resolveToken(MODE_COLORS[mode].link);
-    const styles = resolveHighlightStyle(mode, this.isEinkTheme(rawLink));
-    this.appliedHighlightKey = `${styles.fill}|${styles['fill-opacity']}`;
+    const palette = this.resolvePalette(this.appearance?.mode ?? 'light');
+    const highlightStyles = { ...palette.highlight };
+    const styleKey = JSON.stringify(highlightStyles);
+    const styleChanged = this.highlightStyleKey !== null && this.highlightStyleKey !== styleKey;
 
     const next = new Set(annotations.map((annotation) => annotation.cfi));
     for (const cfi of this.highlightCfis) {
-      if (!next.has(cfi)) this.removeHighlightAnnotation(rendition, cfi);
+      if (!next.has(cfi) || styleChanged) this.removeHighlightAnnotation(rendition, cfi);
     }
 
     const applied = new Set<string>();
     for (const cfi of next) {
-      if (this.highlightCfis.has(cfi)) {
+      if (!styleChanged && this.highlightCfis.has(cfi)) {
         applied.add(cfi);
         continue;
       }
       try {
-        rendition.annotations.highlight(cfi, {}, undefined, 'turnleaf-highlight', styles);
+        rendition.annotations.highlight(cfi, {}, undefined, 'turnleaf-highlight', highlightStyles);
         applied.add(cfi);
       } catch {
         // A saved CFI can stop matching after an EPUB is replaced or changed.
       }
     }
     this.highlightCfis = applied;
+    this.highlightStyleKey = applied.size > 0 ? styleKey : null;
     this.syncHighlightUnderlayStacking();
   }
 
@@ -1273,15 +1125,18 @@ export class ReaderSession {
     this.appearance = { ...value };
     const rendition = this.rendition;
     if (!rendition) return;
-    const colors = MODE_COLORS[value.mode];
-    const resolvedBackground = this.resolveToken(colors.background);
-    const resolvedText = this.resolveToken(colors.text);
-    const rawLink = this.resolveToken(colors.link);
-    const resolvedSelection = this.resolveToken(colors.selection);
-    const isEink = this.isEinkTheme(rawLink);
-    const highlightStyle = resolveHighlightStyle(value.mode, isEink);
-    const nextThemeKey = `${value.mode}|${isEink}|${resolvedBackground}|${resolvedText}|${rawLink}|${resolvedSelection}`;
-    const nextHighlightKey = `${highlightStyle.fill}|${highlightStyle['fill-opacity']}`;
+    const palette = this.resolvePalette(value.mode);
+    const nextThemeKey = JSON.stringify({
+      mode: value.mode,
+      background: palette.background,
+      text: palette.text,
+      link: palette.link,
+      selection: palette.selection,
+      focusOuter: palette.focusOuter,
+      focusInner: palette.focusInner,
+      calloutTint: palette.calloutTint,
+      highlight: palette.highlight,
+    });
 
     const layoutChanged =
       previous !== null &&
@@ -1299,15 +1154,10 @@ export class ReaderSession {
       !previous || previous.mode !== value.mode || tokensChanged || layoutChanged;
     if (!themeChanged) return;
 
-    const highlightChanged =
-      this.appliedHighlightKey !== null && this.appliedHighlightKey !== nextHighlightKey;
     this.appliedThemeKey = nextThemeKey;
-    this.appliedHighlightKey = nextHighlightKey;
 
     if (this.viewportTarget) {
-      this.viewportTarget.style.background = resolvedBackground.startsWith('--')
-        ? `var(${resolvedBackground})`
-        : resolvedBackground;
+      this.viewportTarget.style.background = palette.background;
       this.viewportTarget.style.colorScheme = value.mode;
     }
 
@@ -1326,11 +1176,8 @@ export class ReaderSession {
           : 'Avenir Next, Segoe UI, sans-serif';
     const hyphens = value.hyphenation ? 'auto' : 'none';
     const shouldResetDescendantColors = value.mode === 'dark' || !value.publisherStyles;
-    const linkColor = clampLinkColorContrast(rawLink, value.mode, isEink, resolvedBackground);
     const darkCalloutTint =
-      value.mode === 'dark' && value.publisherStyles
-        ? resolveDarkCalloutTint(cssColorToHex(resolvedBackground)).css
-        : null;
+      value.mode === 'dark' && value.publisherStyles ? palette.calloutTint : null;
 
     const rules: Record<string, Record<string, string>> = {
       html: {
@@ -1340,7 +1187,7 @@ export class ReaderSession {
         'box-sizing': 'border-box',
       },
       body: {
-        color: `${resolvedText} !important`,
+        color: `${palette.text} !important`,
         background: 'transparent !important',
         'background-color': 'transparent !important',
         'font-family': `${family} !important`,
@@ -1363,7 +1210,7 @@ export class ReaderSession {
       ...(shouldResetDescendantColors
         ? {
             [DESCENDANT_COLOR_RESET_SELECTOR]: {
-              color: `${resolvedText} !important`,
+              color: `${palette.text} !important`,
               'background-color': 'transparent !important',
             },
           }
@@ -1381,19 +1228,38 @@ export class ReaderSession {
       img: {
         height: 'auto !important',
       },
-      a: { color: `${linkColor} !important` },
-      'a, a *': {
-        color: `${linkColor} !important`,
-        ...(shouldResetDescendantColors ? { 'background-color': 'transparent !important' } : {}),
-        ...(isEink ? { 'text-decoration': 'underline !important' } : {}),
+      a: {
+        color: `${palette.link} !important`,
+        'text-decoration': 'underline !important',
+        'text-decoration-line': 'underline !important',
+        'text-underline-offset': '0.15em',
       },
-      '::selection': { background: `${resolvedSelection} !important` },
+      'a, a *': {
+        color: `${palette.link} !important`,
+        ...(shouldResetDescendantColors ? { 'background-color': 'transparent !important' } : {}),
+      },
+      'a:link, a:visited, a:hover, a:active': {
+        color: `${palette.link} !important`,
+        'text-decoration': 'underline !important',
+        'text-decoration-line': 'underline !important',
+      },
+      'a:focus-visible': {
+        outline: `3px solid ${palette.focusOuter} !important`,
+        'outline-offset': '2px !important',
+        'box-shadow': `0 0 0 2px ${palette.focusInner} !important`,
+        'border-radius': '2px',
+      },
+      '::selection': { background: `${palette.selection} !important` },
     };
 
     rendition.themes.register('turnleaf', rules);
     rendition.themes.select('turnleaf');
-    if (highlightChanged && this.highlightCfis.size > 0) {
-      this.refreshHighlights(highlightStyle);
+    if (
+      previous !== null &&
+      (previous.mode !== value.mode || tokensChanged) &&
+      this.highlightCfis.size > 0
+    ) {
+      this.updateHighlights([...this.highlightCfis].map((cfi) => ({ cfi })));
     }
     this.syncHighlightUnderlayStacking();
     if (!layoutChanged) return;
@@ -1454,7 +1320,7 @@ export class ReaderSession {
     this.userNavigationStartCfi = null;
     this.appearance = null;
     this.appliedThemeKey = null;
-    this.appliedHighlightKey = null;
+    this.highlightStyleKey = null;
     this.highlightCfis.clear();
     this.reflowPending = false;
     this.spine = null;
@@ -2170,15 +2036,11 @@ export class ReaderSession {
     return Math.max(0, page - 1);
   }
 
-  private resolveToken(token: string): string {
-    return getComputedStyle(document.documentElement).getPropertyValue(token).trim() || token;
-  }
-
-  private isEinkTheme(rawLinkColor: string): boolean {
-    if (typeof document !== 'undefined' && document.documentElement.dataset.theme === 'eink') {
-      return true;
-    }
-    return isGrayscaleHex(cssColorToHex(rawLinkColor));
+  private resolvePalette(mode: ReadingMode): ResolvedReaderPalette {
+    const computed = getComputedStyle(document.documentElement);
+    const eink =
+      typeof document !== 'undefined' && document.documentElement.dataset.theme === 'eink';
+    return resolveReaderPalette(mode, (token) => computed.getPropertyValue(token), { eink });
   }
 
   private removeHighlightAnnotation(rendition: Rendition, cfi: string): void {
@@ -2194,22 +2056,6 @@ export class ReaderSession {
         store._annotationsBySectionIndex[key] = existing.filter((entry) => entry !== hash);
       }
     }
-  }
-
-  private refreshHighlights(styles: { fill: string; 'fill-opacity': string }): void {
-    const rendition = this.rendition;
-    if (!rendition || this.highlightCfis.size === 0) return;
-    const refreshed = new Set<string>();
-    for (const cfi of this.highlightCfis) {
-      this.removeHighlightAnnotation(rendition, cfi);
-      try {
-        rendition.annotations.highlight(cfi, {}, undefined, 'turnleaf-highlight', styles);
-        refreshed.add(cfi);
-      } catch {
-        // Skip highlights whose CFI range is no longer resolvable.
-      }
-    }
-    this.highlightCfis = refreshed;
   }
 
   private syncHighlightUnderlayStacking(): void {
