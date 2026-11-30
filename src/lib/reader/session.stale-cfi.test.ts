@@ -1134,4 +1134,80 @@ describe('ReaderSession stale CFI and highlight recovery (real epubjs + marks-pa
       }
     }
   });
+
+  it('updates excerpt-reanchored highlight SVG styles across light and dark reading modes without losing annotation metadata', async () => {
+    books.set(
+      'mode-switch-highlights.epub',
+      buildTestEpub([
+        {
+          id: 'ch1',
+          href: 'chapter-1.xhtml',
+          title: 'Chapter One',
+          body: [
+            '<p data-page="0">Added preface paragraph.</p>',
+            '<p data-page="0">Reanchored light-to-dark highlight in chapter one.</p>',
+          ].join('\n'),
+        },
+        {
+          id: 'ch2',
+          href: 'chapter-2.xhtml',
+          title: 'Chapter Two',
+          body: [
+            '<p data-page="0">Added chapter two intro.</p>',
+            '<p data-page="0">Off-screen excerpt highlight in chapter two.</p>',
+          ].join('\n'),
+        },
+      ]),
+    );
+
+    const viewport = createViewport();
+    const session = trackSession(`${baseUrl}/mode-switch-highlights.epub`);
+    await session.open(
+      viewport,
+      null,
+      null,
+      null,
+      { ...defaultAppearance, mode: 'light' },
+      () => {},
+      () => {},
+    );
+    await flushEpubLocationReport();
+
+    const chapter2Annotation = {
+      id: 'ch2-shifted',
+      cfi: 'epubcfi(/6/4!/4/2,/1:0,/1:44)',
+      excerpt: 'Off-screen excerpt highlight in chapter two.',
+      href: 'chapter-2.xhtml',
+    };
+    session.updateHighlights([
+      {
+        id: 'ch1-shifted',
+        cfi: 'epubcfi(/6/2!/4/2,/1:0,/1:50)',
+        excerpt: 'Reanchored light-to-dark highlight in chapter one.',
+        href: 'chapter-1.xhtml',
+      },
+      chapter2Annotation,
+    ]);
+
+    const lightGroup = viewport.querySelector<SVGGElement>('svg g.turnleaf-highlight');
+    expect(lightGroup).not.toBeNull();
+    const lightFill = lightGroup?.getAttribute('fill');
+    expect(lightFill).toMatch(/^#[0-9a-f]{6}$/);
+
+    session.applyAppearance({ ...defaultAppearance, mode: 'dark' });
+
+    const darkGroup = viewport.querySelector<SVGGElement>('svg g.turnleaf-highlight');
+    expect(darkGroup).not.toBeNull();
+    const darkFill = darkGroup?.getAttribute('fill');
+    expect(darkFill).toMatch(/^#[0-9a-f]{6}$/);
+    expect(darkFill).not.toBe(lightFill);
+
+    // Chapter 2 highlight metadata must remain intact in storedHighlights after switching modes.
+    const jumpResult = await session.displayAnnotation(chapter2Annotation);
+    expect(jumpResult.status).toBe('repaired');
+    if (jumpResult.status === 'repaired') {
+      expect(jumpResult.href).toBe('chapter-2.xhtml');
+      expect(jumpResult.cfi).toContain('/4/4');
+    }
+  });
 });
