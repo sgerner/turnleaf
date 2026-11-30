@@ -283,9 +283,10 @@ export const readerChapterSnapshot = (number) => `(() => {
   const progressValue = Number(
     document.querySelector('.reader-progress')?.getAttribute('aria-valuenow') ?? NaN
   );
+  const docWidth = parseFloat(frame.contentDocument.documentElement?.style?.width ?? '');
   return {
     scrollLeft: Math.round(container.scrollLeft),
-    viewportWidth: Math.floor(viewportRect.width),
+    viewportWidth: Math.round(docWidth || container.clientWidth || viewportRect.width),
     scrollWidth: Math.round(container.scrollWidth),
     progressValue,
     headingVisible,
@@ -305,6 +306,27 @@ const readerPositionState = `(() => {
     height: Math.round(rect.height),
   };
 })()`;
+
+export async function turnUntilChapter(web, number) {
+  const targetChapter = chapter(number);
+  for (let turn = 0; turn < 20; turn += 1) {
+    if (await web.evaluate(targetChapter)) return;
+    const previousProgress = await web.evaluate(
+      "Number(document.querySelector('.reader-progress')?.getAttribute('aria-valuenow'))",
+    );
+    if (!(await web.evaluate(click('[aria-label="Next page"]')))) {
+      throw new Error('The next-page control is unavailable.');
+    }
+    await waitFor(`chapter ${number} page turn`, async () => {
+      if (await web.evaluate(targetChapter)) return true;
+      const nextProgress = await web.evaluate(
+        "Number(document.querySelector('.reader-progress')?.getAttribute('aria-valuenow'))",
+      );
+      return Number.isFinite(previousProgress) && nextProgress > previousProgress;
+    });
+  }
+  throw new Error(`Could not reach chapter ${number} after 20 page turns.`);
+}
 
 const renderedCover = `(() => {
   const image = document.querySelector('[data-book-open]')?.parentElement?.querySelector('img');
@@ -417,6 +439,7 @@ async function run() {
     );
     fixture.setOffline(true);
     const uploadCount = fixture.uploads.length;
+    // The outer reader margins change how many pages a chapter needs on each device.
     const turnNextPage = async (label) => {
       let before = await waitFor(`${label} (before)`, () => web.evaluate(readerPositionState));
       await waitFor(`${label} (click)`, () => web.evaluate(click('[aria-label="Next page"]')));
