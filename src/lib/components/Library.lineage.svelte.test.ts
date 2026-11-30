@@ -3,13 +3,27 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BookRecord, ServerConfig } from '../database/database';
+import type {
+  ReaderLinkReturnTarget,
+  ReaderLocation,
+  ReaderLocationOrigin,
+} from '../reader/session';
 import type * as ThemesModule from '../themes/themes';
 
 const events = vi.hoisted(() => [] as string[]);
 const networkListeners = vi.hoisted(() => [] as Array<(status: { connected: boolean }) => void>);
+const appStateListeners = vi.hoisted(() => [] as Array<(state: { isActive: boolean }) => void>);
 
 const mocks = vi.hoisted(() => ({
   native: false,
+  openRestored: false,
+  onReaderLocation: null as
+    | ((
+        location: ReaderLocation,
+        origin: ReaderLocationOrigin,
+        returnTarget?: ReaderLinkReturnTarget,
+      ) => void)
+    | null,
   networkConnected: true,
   books: [] as BookRecord[],
   preferences: new Map<string, string>(),
@@ -76,7 +90,10 @@ vi.mock('@capacitor/network', () => ({
 
 vi.mock('@capacitor/app', () => ({
   App: {
-    addListener: vi.fn(async () => ({ remove: async () => undefined })),
+    addListener: vi.fn(async (event: string, listener: (state: { isActive: boolean }) => void) => {
+      if (event === 'appStateChange') appStateListeners.push(listener);
+      return { remove: async () => undefined };
+    }),
     exitApp: vi.fn(async () => undefined),
   },
 }));
@@ -184,7 +201,23 @@ vi.mock('../reader/session', async (importOriginal) => {
   return {
     ...actual,
     ReaderSession: class {
-      open = vi.fn(async () => undefined);
+      open = vi.fn(
+        async (
+          _container: HTMLElement,
+          _cfi: string | null,
+          _xpath: string | null,
+          _percentage: number | null,
+          _appearance: unknown,
+          onLocation: (
+            location: ReaderLocation,
+            origin: ReaderLocationOrigin,
+            returnTarget?: ReaderLinkReturnTarget,
+          ) => void,
+        ) => {
+          mocks.onReaderLocation = onLocation;
+          return mocks.openRestored;
+        },
+      );
       destroy = vi.fn();
       tableOfContents = vi.fn(() => []);
       updateHighlights = vi.fn();
@@ -273,7 +306,10 @@ describe('Library and Reader lineage UX', () => {
   beforeEach(() => {
     events.length = 0;
     networkListeners.length = 0;
+    appStateListeners.length = 0;
     mocks.native = false;
+    mocks.openRestored = false;
+    mocks.onReaderLocation = null;
     mocks.networkConnected = true;
     Object.defineProperty(window.navigator, 'onLine', {
       configurable: true,
@@ -458,6 +494,96 @@ describe('Library and Reader lineage UX', () => {
 
     expect(mocks.preferences.has('readerBookmarks:primary:42:100')).toBe(false);
     expect(mocks.preferences.get('readerBookmarks:primary:43:102')).toContain('Chapter 1');
+  });
+
+  it('keeps an intentionally cleared return stack across bookId rekey and skips background resume sync during an active excursion', async () => {
+    mocks.native = true;
+    mocks.openRestored = true;
+    mocks.preferences.set(
+      'readerReturnStack:primary:42:100',
+      '[{"cfi":"epubcfi(/6/4!/4/2)","href":"ch2.xhtml"}]',
+    );
+    const onSyncLatest = vi.fn(async () => ({
+      xpath: '//body/DocFragment[3]/body/p[1]',
+      percentage: 0.85,
+      accept: async () => undefined,
+    }));
+    const { default: Reader } = await import('./Reader.svelte');
+
+    const props = $state({
+      bookUrl: 'blob:book',
+      bookId: 'primary:42:100',
+      title: 'Excursion Rekey Reader Book',
+      initialCfi: null as string | null,
+      initialXPath: '//body/DocFragment[2]/body/p[1]',
+      initialPercentage: 0.35,
+      onBack: () => undefined,
+      onRelocated: () => undefined,
+      onSyncLatest,
+    });
+    instance = mount(Reader, { target, props });
+    await settle();
+
+    mocks.onReaderLocation?.(
+      {
+        cfi: 'epubcfi(/6/4!/4/2)',
+        xpath: '//body/DocFragment[2]/body/p[1]',
+        href: 'ch2.xhtml',
+        percentage: 0.35,
+        spineIndex: 1,
+        pageIndex: 0,
+        pageCount: 4,
+      },
+      'restore',
+    );
+    await settle();
+
+    // Enter a gated excursion via an internal link without committing progress
+    mocks.onReaderLocation?.(
+      {
+        cfi: 'epubcfi(/6/6!/4/2)',
+        xpath: '//body/DocFragment[3]/body/p[1]',
+        href: 'endnotes.xhtml',
+        percentage: 0.9,
+        spineIndex: 2,
+        pageIndex: 0,
+        pageCount: 2,
+      },
+      'link',
+      { cfi: 'epubcfi(/6/4!/4/2)', href: 'ch2.xhtml' },
+    );
+    await settle();
+    expect(target.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+
+    // Native app resume must not run background syncLatestLocation(false) over an active excursion
+    for (const listener of appStateListeners) {
+      listener({ isActive: true });
+    }
+    await settle();
+    expect(onSyncLatest).not.toHaveBeenCalled();
+    expect(target.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+
+    // Clear the return stack via Stay, then remap bookId while DB migrated a stale pre-clear stack
+    const stayBtn = [
+      ...(target
+        .querySelector('[aria-label="Reading excursion controls"]')
+        ?.querySelectorAll('button') ?? []),
+    ].find((btn) => btn.textContent?.includes('Stay'));
+    expect(stayBtn).toBeDefined();
+    stayBtn!.click();
+    await settle();
+    expect(mocks.preferences.get('readerReturnStack:primary:42:100')).toBe('[]');
+
+    mocks.preferences.set(
+      'readerReturnStack:primary:43:102',
+      '[{"cfi":"epubcfi(/6/4!/4/2)","href":"ch2.xhtml"}]',
+    );
+    mocks.preferences.delete('readerReturnStack:primary:42:100');
+    props.bookId = 'primary:43:102';
+    await settle();
+
+    expect(mocks.preferences.get('readerReturnStack:primary:43:102')).toBe('[]');
+    expect(target.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
   });
 
   it('hides a removed-from-server book after deleting its download when no notes or progress remain', async () => {

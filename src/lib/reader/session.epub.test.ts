@@ -1962,4 +1962,58 @@ describe('Reader return stack and excursion gating integration', () => {
     expect(await savedReturnStack()).toEqual([]);
     await unmount(syncReader);
   });
+
+  it('preserves return stack across resize-aborted Return and honors concurrent Stay during in-flight Return', async () => {
+    const chapterCfi = 'epubcfi(/6/4!/4/6)';
+    await saveLocalProgress(testBook, chapterCfi, '//body/DocFragment[2]/body/p[2]', 0.4, 1);
+
+    const reader = mountReader({ initialCfi: chapterCfi, initialPercentage: 0.4 });
+    await settle();
+
+    // Enter a two-level excursion (chapter -> endnotes -> chapter-1)
+    clickInternalLink('endnotes.xhtml#fn1');
+    await mockRendition.display('epubcfi(/6/6!/4/6)');
+    await settle();
+    clickInternalLink('chapter-1.xhtml#ref');
+    await mockRendition.display('epubcfi(/6/2!/4/2)');
+    await settle();
+
+    expect(await savedReturnStack()).toEqual([
+      { cfi: 'epubcfi(/6/6!/4/6)', href: 'endnotes.xhtml' },
+      { cfi: chapterCfi, href: 'chapter-2.xhtml' },
+    ]);
+
+    // 1. Resize-aborted Return does not fall back to target.href page 1, pop the stack, or open an error dialog
+    mockRendition.display.mockClear();
+    mockRendition.display.mockRejectedValueOnce(
+      new DOMException('Display aborted during resize', 'AbortError'),
+    );
+    clickExcursion('Return');
+    await settle();
+
+    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/6!/4/6)');
+    expect(host.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(await savedReturnStack()).toEqual([
+      { cfi: 'epubcfi(/6/6!/4/6)', href: 'endnotes.xhtml' },
+      { cfi: chapterCfi, href: 'chapter-2.xhtml' },
+    ]);
+
+    // 2. Concurrent Stay clicked while Return displayCfi is still in flight is not overwritten by stale remaining stack
+    let resolveInFlightReturn!: () => void;
+    mockRendition.display.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveInFlightReturn = resolve;
+        }),
+    );
+    clickExcursion('Return');
+    clickExcursion('Stay');
+    resolveInFlightReturn();
+    await settle();
+
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
+    expect(await savedReturnStack()).toEqual([]);
+
+    await unmount(reader);
+  });
 });

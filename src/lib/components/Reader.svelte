@@ -203,6 +203,7 @@
   let localNavigationDuringSession = false;
   let hasCommittedPosition = false;
   let returningFromExcursion = false;
+  let returnStackModified = false;
   let activeBookId = untrack(() => bookId);
   const nativeFeatures = Capacitor.isNativePlatform()
     ? createReaderNativeFeatures({
@@ -273,7 +274,7 @@
       initialPercentage,
       appearance,
       (next, origin, returnTarget) => {
-        if (destroyed) return;
+        if (destroyed || session !== nextSession) return;
         const previous = location;
         if (
           previous?.cfi !== next.cfi &&
@@ -295,6 +296,8 @@
           }
           return;
         }
+        seedPendingOnRestore = false;
+        localNavigationDuringSession = true;
         if (origin === 'jump' || origin === 'link') {
           const isUnreadAtStart =
             !hasCommittedPosition &&
@@ -1094,7 +1097,7 @@
         annotations = parseAnnotations(mergedAnnotations);
         session?.updateHighlights(annotations);
       }
-      if (returnStack.length > 0) {
+      if (returnStackModified || returnStack.length > 0) {
         const currentReturnStackJson = JSON.stringify(returnStack);
         if (currentReturnStackJson !== storedReturnStack) {
           queuePreference(targetReturnStackKey, currentReturnStackJson);
@@ -1129,7 +1132,10 @@
       const mergedEntries: Record<string, string> = {};
       for (const [key, value] of snapshot) {
         if (key.startsWith('readerReturnStack:') && key !== returnStackPreferenceKey(currentId)) {
-          mergedEntries[returnStackPreferenceKey(currentId)] = value;
+          const targetReturnKey = returnStackPreferenceKey(currentId);
+          if (!snapshot.has(targetReturnKey) && mergedEntries[targetReturnKey] === undefined) {
+            mergedEntries[targetReturnKey] = value;
+          }
           continue;
         }
         const matchedPrefix = READER_PREFERENCE_PREFIXES.find((prefix) => key.startsWith(prefix));
@@ -1169,8 +1175,9 @@
   }
 
   function setReturnStack(next: StoredReturnLocation[]): void {
+    returnStackModified = true;
     returnStack = next;
-    queuePreference(returnStackPreferenceKey(bookId), JSON.stringify(next));
+    queuePreference(returnStackPreferenceKey(activeBookId), JSON.stringify(next));
   }
 
   function reconcileReturnStackWithLocation(restoredCfi: string): void {
@@ -1439,38 +1446,59 @@
   }
 
   async function openSearchResult(result: ReaderSearchResult): Promise<void> {
-    if (!session) return;
+    const activeSession = session;
+    if (!activeSession) return;
     flushPendingAppearance();
     try {
-      const opened = await session.displayCfi(result.cfi, 'jump');
+      const opened = await activeSession.displayCfi(result.cfi, 'jump');
       if (!opened) {
-        searchError = t('reader.search.resultUnavailable');
+        if (!destroyed && session === activeSession && !activeSession.wasLastDisplayAborted?.()) {
+          searchError = t('reader.search.resultUnavailable');
+        }
         return;
       }
+      if (destroyed || session !== activeSession) return;
       closeSearch();
       showControls();
     } catch {
-      searchError = t('reader.search.resultUnavailable');
+      if (!destroyed && session === activeSession && !activeSession.wasLastDisplayAborted?.()) {
+        searchError = t('reader.search.resultUnavailable');
+      }
     }
   }
 
   async function returnToLocation(saved: StoredReaderLocation): Promise<void> {
-    if (!session) return;
+    const activeSession = session;
+    if (!activeSession) return;
     flushPendingAppearance();
     const opener = activeElement();
     try {
-      const restored = await session.displayCfi(saved.cfi, 'jump');
-      if (!restored && saved.href) await session.display(saved.href, 'jump');
+      const restored = await activeSession.displayCfi(saved.cfi, 'jump');
+      if (!restored) {
+        if (destroyed || session !== activeSession || activeSession.wasLastDisplayAborted?.()) {
+          return;
+        }
+        if (!saved.href) {
+          openReaderError(t('reader.error.savedLocationUnavailable'), opener);
+          return;
+        }
+        await activeSession.display(saved.href, 'jump');
+      }
+      if (destroyed || session !== activeSession) return;
       closeBookmarks();
       showControls();
     } catch {
-      openReaderError(t('reader.error.savedLocationUnavailable'), opener);
+      if (!destroyed && session === activeSession && !activeSession.wasLastDisplayAborted?.()) {
+        openReaderError(t('reader.error.savedLocationUnavailable'), opener);
+      }
     }
   }
 
   async function returnFromExcursion(): Promise<void> {
-    if (!session || returnStack.length === 0 || returningFromExcursion) return;
-    const { target, remaining } = popReturnLocation(returnStack);
+    const activeSession = session;
+    if (!activeSession || returnStack.length === 0 || returningFromExcursion) return;
+    const stackBeforeReturn = returnStack;
+    const { target, remaining } = popReturnLocation(stackBeforeReturn);
     if (!target) return;
     flushPendingAppearance();
     const opener = activeElement();
@@ -1483,8 +1511,16 @@
     );
     returningFromExcursion = true;
     try {
-      const restored = await session.displayCfi(target.cfi, 'return');
+      const restored = await activeSession.displayCfi(target.cfi, 'return');
       if (!restored) {
+        if (
+          destroyed ||
+          session !== activeSession ||
+          returnStack !== stackBeforeReturn ||
+          activeSession.wasLastDisplayAborted?.()
+        ) {
+          return;
+        }
         if (!target.href) {
           openReaderError(
             t('reader.error.previousLocationUnavailable'),
@@ -1493,15 +1529,27 @@
           );
           return;
         }
-        await session.display(target.href, 'return');
+        await activeSession.display(target.href, 'return');
       }
+      if (destroyed || session !== activeSession || returnStack !== stackBeforeReturn) return;
       setReturnStack(remaining);
       showControls();
       if (restoreFocusAfterClear) {
         void tick().then(() => focusFirstElement(readerToolbar));
       }
     } catch {
-      openReaderError(t('reader.error.previousLocationUnavailable'), opener, restoreReturnControl);
+      if (
+        !destroyed &&
+        session === activeSession &&
+        returnStack === stackBeforeReturn &&
+        !activeSession.wasLastDisplayAborted?.()
+      ) {
+        openReaderError(
+          t('reader.error.previousLocationUnavailable'),
+          opener,
+          restoreReturnControl,
+        );
+      }
     } finally {
       returningFromExcursion = false;
     }

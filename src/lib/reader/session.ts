@@ -638,6 +638,7 @@ export class ReaderSession {
   private userNavigationStartCfi: string | null = null;
   private userNavigationOrigin: ReaderLocationOrigin = 'restore';
   private pendingLinkReturnTarget: ReaderLinkReturnTarget | null = null;
+  private lastDisplayAborted = false;
   private readonly paletteCache = new Map<string, ResolvedReaderPalette>();
   private themeCss = '';
   private reflowPending = false;
@@ -1111,24 +1112,54 @@ export class ReaderSession {
     return results;
   }
 
+  wasLastDisplayAborted(): boolean {
+    return this.lastDisplayAborted;
+  }
+
   async display(href: string, origin: 'jump' | 'return' = 'jump'): Promise<void> {
     if (!this.rendition) throw new Error('Reader is not open.');
+    this.lastDisplayAborted = false;
     const target = this.resolveDisplayTarget(href);
-    await this.navigate(() => this.rendition!.display(target), origin);
+    try {
+      await this.navigate(() => this.rendition!.display(target), origin);
+    } catch (error) {
+      if (
+        isAbortedViewDisplayError(error) ||
+        (error instanceof DOMException && error.name === 'AbortError')
+      ) {
+        this.lastDisplayAborted = true;
+      }
+      throw error;
+    }
   }
 
   async displayCfi(cfi: string, origin: 'jump' | 'return' = 'jump'): Promise<boolean> {
-    if (!this.rendition) return false;
+    if (!this.rendition) {
+      this.lastDisplayAborted = true;
+      return false;
+    }
+    this.lastDisplayAborted = false;
     const currentCfi = this.current?.start.cfi ?? this.rendition.location?.start.cfi ?? null;
+    const restoreGeneration = cfi === currentCfi ? this.beginLocationOperation('restore') : null;
     try {
-      if (cfi === currentCfi) {
-        const generation = this.beginLocationOperation('restore');
+      if (restoreGeneration !== null) {
         await this.runDisplayOperation(() => this.rendition!.display(cfi));
-        return this.isCurrentLocationOperation(generation);
+        const isCurrent = this.isCurrentLocationOperation(restoreGeneration);
+        if (!isCurrent) this.lastDisplayAborted = true;
+        return isCurrent;
       }
-      await this.navigate(() => this.rendition!.display(cfi), origin);
-      return true;
-    } catch {
+      const generation = await this.navigate(() => this.rendition!.display(cfi), origin);
+      const isCurrent = this.isCurrentLocationOperation(generation);
+      if (!isCurrent) this.lastDisplayAborted = true;
+      return isCurrent;
+    } catch (error) {
+      if (
+        isAbortedViewDisplayError(error) ||
+        (error instanceof DOMException && error.name === 'AbortError') ||
+        (restoreGeneration !== null && !this.isCurrentLocationOperation(restoreGeneration))
+      ) {
+        this.lastDisplayAborted = true;
+      }
       return false;
     }
   }
@@ -1255,6 +1286,7 @@ export class ReaderSession {
     this.keyboardNavigation = null;
     this.onLocation = null;
     this.current = null;
+    this.lastDisplayAborted = false;
     this.clearPendingUserNavigation();
     this.appearance = null;
     this.themeCss = '';
@@ -1336,6 +1368,7 @@ export class ReaderSession {
     let destroyed = false;
     let displayInFlight = false;
     let callerAwaitsDisplay = false;
+    let viewGeneration = 0;
     let activeDisplaying: ExpandableRendition['displaying'] = undefined;
     let rejectDestroyed: (reason?: unknown) => void = () => {};
     const destroyedPromise = new Promise<never>((_resolve, reject) => {
@@ -1347,6 +1380,9 @@ export class ReaderSession {
       if (destroyed) return;
       destroyed = true;
       if (!displayInFlight) return;
+      if (this.isCurrentLocationOperation(viewGeneration)) {
+        this.clearPendingUserNavigation();
+      }
       const error = createAbortedViewDisplayError();
       const expandableRendition = this.rendition as unknown as ExpandableRendition | null;
       if (expandableRendition && expandableRendition.displaying === activeDisplaying) {
@@ -1373,6 +1409,7 @@ export class ReaderSession {
       const display = view.display.bind(view);
       view.display = async (...args: unknown[]) => {
         callerAwaitsDisplay = this.displayOperationCount > 0;
+        viewGeneration = this.locationGeneration;
         activeDisplaying = (this.rendition as unknown as ExpandableRendition | null)?.displaying;
         displayInFlight = true;
         this.pendingViewWaits.add(abortPendingDisplay);
@@ -1884,13 +1921,16 @@ export class ReaderSession {
   private async navigate(
     display: () => Promise<unknown>,
     origin: 'page' | 'jump' | 'return',
-  ): Promise<void> {
+  ): Promise<number> {
     const generation = this.beginLocationOperation(origin);
     try {
       await this.runDisplayOperation(display);
+      return generation;
     } catch (error) {
       if (this.isCurrentLocationOperation(generation)) {
         this.clearPendingUserNavigation();
+      } else {
+        this.lastDisplayAborted = true;
       }
       throw error;
     }

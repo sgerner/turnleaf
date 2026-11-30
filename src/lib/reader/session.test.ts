@@ -1987,4 +1987,133 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
 
     session.destroy();
   });
+
+  it('clears pending jump and link state synchronously on resize abort even when the resized page shifts CFI', async () => {
+    const initialCfi = 'epubcfi(/6/2!/4/2/16:0)';
+    const shiftedResizedCfi = 'epubcfi(/6/2!/4/2/10:0)';
+    const inFlightJumpCfi = 'epubcfi(/6/4!/4/2/24:0)';
+    const chapter2Css = createDeferred<Response>();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => chapter2Css.promise),
+    );
+
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
+    const harness = createSimulatedEpubHarness([
+      {
+        href: 'chapter-1.xhtml',
+        index: 0,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Chapter one</p></body></html>',
+        pagesAt16: 2,
+        pagesAt18: 6,
+        pagesAt34: 12,
+        cfiTargets: {
+          [initialCfi]: { unthemedPage: 2, pageAt18: 5, pageAt34: 10 },
+          [shiftedResizedCfi]: { unthemedPage: 2, pageAt18: 4, pageAt34: 9 },
+        },
+      },
+      {
+        href: 'chapter-2.xhtml',
+        index: 1,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head><base href="http://localhost/_capacitor_file/books/book.epub/OEBPS/" /><link rel="stylesheet" href="styles/chapter-2.css" /></head><body><p>Chapter two</p></body></html>',
+        pagesAt16: 3,
+        pagesAt18: 9,
+        pagesAt34: 20,
+        cfiTargets: {
+          [inFlightJumpCfi]: { unthemedPage: 3, pageAt18: 8, pageAt34: 17 },
+        },
+      },
+    ]);
+
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 0, 411, 842),
+    );
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, initialCfi, null, null, defaultAppearance, onLocation, vi.fn());
+    onLocation.mockClear();
+
+    // 1. Aborted displayCfi jump whose post-resize relocation resolves to a shifted column CFI
+    const jumpPromise = session.displayCfi(inFlightJumpCfi, 'jump');
+    await vi.waitFor(() => expect(harness.activeViews[0]?.section.index).toBe(1));
+
+    const originalResize = harness.rendition.resize;
+    harness.rendition.resize = vi.fn(() => {
+      harness.rendition.location = {
+        ...harness.rendition.location!,
+        start: {
+          ...harness.rendition.location!.start,
+          cfi: shiftedResizedCfi,
+          href: 'chapter-1.xhtml',
+          index: 0,
+          percentage: 0,
+          displayed: { page: 4, total: 6 },
+        },
+      };
+      originalResize();
+    });
+
+    resizeCallbacks[0]?.(
+      [{ contentRect: { width: 460, height: 900 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
+
+    await expect(jumpPromise).resolves.toBe(false);
+    expect(session.wasLastDisplayAborted()).toBe(true);
+    await vi.waitFor(() => expect(onLocation).toHaveBeenCalledOnce());
+    expect(onLocation.mock.calls[0]?.[1]).toBe('restore');
+    expect(onLocation.mock.calls[0]).toHaveLength(2);
+
+    // 2. Aborted internal EPUB link click whose post-resize relocation resolves to another shifted CFI
+    onLocation.mockClear();
+    const clickListener = harness.rendition.on.mock.calls.find(
+      ([name]) => name === 'click',
+    )?.[1] as ((event: unknown, contents: unknown) => void) | undefined;
+    const anchor = document.createElement('a');
+    anchor.setAttribute('href', 'chapter-2.xhtml');
+    clickListener?.(
+      { target: anchor, clientX: 50 },
+      { window: { getSelection: () => ({ isCollapsed: true }) } },
+    );
+    void harness.rendition.display('chapter-2.xhtml');
+    await vi.waitFor(() => expect(harness.activeViews[0]?.section.index).toBe(1));
+
+    harness.rendition.resize = vi.fn(() => {
+      harness.rendition.location = {
+        ...harness.rendition.location!,
+        start: {
+          ...harness.rendition.location!.start,
+          cfi: initialCfi,
+          href: 'chapter-1.xhtml',
+          index: 0,
+          percentage: 0,
+          displayed: { page: 5, total: 6 },
+        },
+      };
+      originalResize();
+    });
+
+    resizeCallbacks[0]?.(
+      [{ contentRect: { width: 411, height: 842 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
+
+    await vi.waitFor(() => expect(onLocation).toHaveBeenCalledOnce());
+    expect(onLocation.mock.calls[0]?.[1]).toBe('restore');
+    expect(onLocation.mock.calls[0]).toHaveLength(2);
+
+    chapter2Css.resolve(new Response(':root { --chapter-ready: 1; }', { status: 200 }));
+    session.destroy();
+  });
 });
