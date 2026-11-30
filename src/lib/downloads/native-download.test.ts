@@ -28,10 +28,10 @@ vi.mock('@capacitor/filesystem', () => ({
   Filesystem: {
     stat: vi.fn(),
     mkdir: vi.fn(),
-    readdir: vi.fn(),
-    rmdir: vi.fn(),
     getUri: vi.fn(),
     readFile: vi.fn(),
+    readdir: vi.fn(),
+    rmdir: vi.fn(),
     rename: vi.fn(),
     deleteFile: vi.fn(),
   },
@@ -41,11 +41,12 @@ import { FileTransfer } from '@capacitor/file-transfer';
 import { Filesystem } from '@capacitor/filesystem';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
 import {
+  bookDownloadPath,
   cacheCover,
   clearDownloadedBooks,
   deleteDownloadedEpub,
   downloadEpub,
-  listDownloadedEpubFiles,
+  listDownloadedEpubs,
   verifyDownloadedEpub,
 } from './native-download';
 
@@ -385,44 +386,6 @@ describe('native EPUB download boundary', () => {
       path: 'books/book.epub',
       directory: 'DATA',
     });
-  });
-
-  it('lists completed .epub files in Directory.Data/books while ignoring partial transfers and missing directories', async () => {
-    vi.mocked(Filesystem.readdir).mockResolvedValueOnce({
-      files: [
-        { name: 'primary-1-10.epub', type: 'file', size: 1024, mtime: 0, uri: 'file://a' },
-        { name: 'primary-1-11.epub.partial', type: 'file', size: 512, mtime: 0, uri: 'file://b' },
-        { name: 'nested', type: 'directory', size: 0, mtime: 0, uri: 'file://c' },
-        { name: 'PRIMARY-2-20.EPUB', type: 'file', size: 2048, mtime: 0, uri: 'file://d' },
-      ],
-    });
-
-    await expect(listDownloadedEpubFiles()).resolves.toEqual([
-      'books/primary-1-10.epub',
-      'books/PRIMARY-2-20.EPUB',
-    ]);
-    expect(Filesystem.readdir).toHaveBeenCalledWith({ path: 'books', directory: 'DATA' });
-
-    vi.mocked(Filesystem.readdir).mockRejectedValueOnce({ code: 'OS-PLUG-FILE-0008' });
-    await expect(listDownloadedEpubFiles()).resolves.toEqual([]);
-  });
-
-  it('removes Directory.Data/books recursively, ignores missing directories, and propagates real deletion errors', async () => {
-    await expect(clearDownloadedBooks()).resolves.toBeUndefined();
-    expect(Filesystem.rmdir).toHaveBeenCalledWith({
-      path: 'books',
-      directory: 'DATA',
-      recursive: true,
-    });
-
-    vi.mocked(Filesystem.rmdir).mockRejectedValueOnce({ code: 'OS-PLUG-FILE-0008' });
-    await expect(clearDownloadedBooks()).resolves.toBeUndefined();
-
-    vi.mocked(Filesystem.rmdir).mockRejectedValueOnce(new Error('Folder does not exist'));
-    await expect(clearDownloadedBooks()).resolves.toBeUndefined();
-
-    vi.mocked(Filesystem.rmdir).mockRejectedValueOnce(new Error('EACCES: permission denied'));
-    await expect(clearDownloadedBooks()).rejects.toThrow('EACCES: permission denied');
   });
 });
 
@@ -805,5 +768,79 @@ describe('native cover cache', () => {
       to: 'covers/server-1/7.img',
       directory: 'DATA',
     });
+  });
+});
+
+describe('local EPUB directory listing and bulk cleanup', () => {
+  it('derives sanitized book download paths matching downloadEpub naming', () => {
+    expect(bookDownloadPath('server-1:2:42')).toBe('books/server-1-2-42.epub');
+    expect(bookDownloadPath('../escape')).toBeNull();
+    expect(bookDownloadPath('nested/book')).toBeNull();
+  });
+
+  it('lists completed .epub files in Directory.Data/books while skipping partial and non-epub entries', async () => {
+    vi.mocked(Filesystem.readdir).mockResolvedValueOnce({
+      files: [
+        {
+          name: 'server-1-2-42.epub',
+          type: 'file',
+          size: 524_288,
+          mtime: 0,
+          uri: 'file://books/server-1-2-42.epub',
+        },
+        {
+          name: 'server-1-2-43.epub.partial',
+          type: 'file',
+          size: 12_000,
+          mtime: 0,
+          uri: 'file://books/server-1-2-43.epub.partial',
+        },
+        {
+          name: 'notes.txt',
+          type: 'file',
+          size: 128,
+          mtime: 0,
+          uri: 'file://books/notes.txt',
+        },
+        {
+          name: 'nested.epub',
+          type: 'directory',
+          size: 0,
+          mtime: 0,
+          uri: 'file://books/nested.epub',
+        },
+      ],
+    });
+
+    await expect(listDownloadedEpubs()).resolves.toEqual([
+      { relativePath: 'books/server-1-2-42.epub', size: 524_288 },
+    ]);
+    expect(Filesystem.readdir).toHaveBeenCalledExactlyOnceWith({
+      path: 'books',
+      directory: 'DATA',
+    });
+  });
+
+  it('returns an empty list when Directory.Data/books is missing and rethrows storage errors', async () => {
+    vi.mocked(Filesystem.readdir).mockRejectedValueOnce({ code: 'OS-PLUG-FILE-0008' });
+    await expect(listDownloadedEpubs()).resolves.toEqual([]);
+
+    vi.mocked(Filesystem.readdir).mockRejectedValueOnce(new Error('I/O failure'));
+    await expect(listDownloadedEpubs()).rejects.toThrow('I/O failure');
+  });
+
+  it('removes Directory.Data/books recursively, ignores OS-PLUG-FILE-0008, and rethrows storage errors', async () => {
+    await expect(clearDownloadedBooks()).resolves.toBeUndefined();
+    expect(Filesystem.rmdir).toHaveBeenCalledExactlyOnceWith({
+      path: 'books',
+      directory: 'DATA',
+      recursive: true,
+    });
+
+    vi.mocked(Filesystem.rmdir).mockRejectedValueOnce({ code: 'OS-PLUG-FILE-0008' });
+    await expect(clearDownloadedBooks()).resolves.toBeUndefined();
+
+    vi.mocked(Filesystem.rmdir).mockRejectedValueOnce(new Error('Permission denied'));
+    await expect(clearDownloadedBooks()).rejects.toThrow('Permission denied');
   });
 });

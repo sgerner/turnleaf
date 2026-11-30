@@ -132,6 +132,52 @@ export interface DownloadedBookFile {
   transferredSize?: number;
 }
 
+export interface LocalBookFile {
+  relativePath: string;
+  size: number;
+}
+
+export function bookDownloadPath(bookId: string): string | null {
+  const fileId = bookId.replaceAll(':', '-');
+  try {
+    assertSafeBookId(fileId);
+  } catch {
+    return null;
+  }
+  return `${BOOK_DIRECTORY}/${fileId}.epub`;
+}
+
+export async function listDownloadedEpubs(): Promise<LocalBookFile[] | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  try {
+    const { files } = await readdirDataDirectory(BOOK_DIRECTORY);
+    const epubs: LocalBookFile[] = [];
+    for (const file of files) {
+      if (
+        file.type !== 'file' ||
+        file.name.endsWith(PARTIAL_SUFFIX) ||
+        !file.name.toLowerCase().endsWith('.epub')
+      ) {
+        continue;
+      }
+      const relativePath = `${BOOK_DIRECTORY}/${file.name}`;
+      try {
+        assertSafeBookPath(relativePath);
+      } catch {
+        continue;
+      }
+      epubs.push({
+        relativePath,
+        size: Number.isFinite(file.size) && file.size > 0 ? file.size : 0,
+      });
+    }
+    return epubs;
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return [];
+    throw error;
+  }
+}
+
 async function ensureDataDirectory(path: string): Promise<void> {
   const existing = await statDataPath(path).catch(() => null);
   if (existing?.type === 'directory') return;
@@ -401,25 +447,6 @@ export async function verifyDownloadedEpub(
   }
 }
 
-function isMissingFilesystemEntry(error: unknown): boolean {
-  if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return true;
-  const message = error instanceof Error ? error.message : String(error);
-  return /does not exist|no such file/i.test(message);
-}
-
-export async function listDownloadedEpubFiles(): Promise<string[]> {
-  if (!Capacitor.isNativePlatform()) return [];
-  try {
-    const { files } = await readdirDataDirectory(BOOK_DIRECTORY);
-    return files
-      .filter((file) => file.type !== 'directory' && file.name.toLowerCase().endsWith('.epub'))
-      .map((file) => `${BOOK_DIRECTORY}/${file.name}`);
-  } catch (error) {
-    if (isMissingFilesystemEntry(error)) return [];
-    throw error;
-  }
-}
-
 export async function deleteDownloadedEpub(relativePath: string): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
   assertSafeBookPath(relativePath);
@@ -485,7 +512,7 @@ export async function clearDownloadedBooks(): Promise<void> {
   try {
     await rmdirDataDirectory(BOOK_DIRECTORY);
   } catch (error) {
-    if (isMissingFilesystemEntry(error)) return;
+    if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return;
     throw error;
   }
 }

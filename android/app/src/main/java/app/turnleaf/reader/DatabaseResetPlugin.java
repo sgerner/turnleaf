@@ -40,7 +40,7 @@ public class DatabaseResetPlugin extends Plugin {
                 Os.remove(target.getAbsolutePath());
             } catch (ErrnoException error) {
                 if (error.errno != OsConstants.ENOENT) {
-                    call.reject("Could not unlink " + target.getName() + ": " + error.getMessage(), error);
+                    call.reject("Could not unlink " + target.getName() + ".");
                     return;
                 }
             }

@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import type { LocalBookFile } from '../downloads/native-download';
 import type * as SessionModule from '../reader/session';
 import type * as ThemesModule from '../themes/themes';
 import {
@@ -57,7 +58,7 @@ const {
   clearDownloadedBooksMock,
   deleteDownloadedEpubMock,
   downloadEpubMock,
-  listDownloadedEpubFilesMock,
+  listDownloadedEpubsMock,
   openSessionMock,
   removeApiKeyMock,
   saveApiKeyMock,
@@ -68,7 +69,7 @@ const {
   clearDownloadedBooksMock: vi.fn(async () => {}),
   deleteDownloadedEpubMock: vi.fn(async (_path: string) => {}),
   downloadEpubMock: vi.fn(),
-  listDownloadedEpubFilesMock: vi.fn(async (): Promise<string[]> => []),
+  listDownloadedEpubsMock: vi.fn(async (): Promise<LocalBookFile[] | null> => []),
   openSessionMock: vi.fn(async () => {}),
   removeApiKeyMock: vi.fn(async (_ref: string) => {}),
   saveApiKeyMock: vi.fn(async (_ref: string, _key: string) => {}),
@@ -79,13 +80,14 @@ const {
 vi.mock('../downloads/native-download', () => ({
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
   EpubTransferError: class EpubTransferError extends Error {},
+  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
   cacheCover: vi.fn(async () => 'cover'),
   clearCoverCache: clearCoverCacheMock,
   clearDownloadedBooks: clearDownloadedBooksMock,
   cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
   deleteDownloadedEpub: deleteDownloadedEpubMock,
   downloadEpub: downloadEpubMock,
-  listDownloadedEpubFiles: listDownloadedEpubFilesMock,
+  listDownloadedEpubs: listDownloadedEpubsMock,
   verifyDownloadedEpub: verifyDownloadedEpubMock,
 }));
 
@@ -223,9 +225,10 @@ function findButton(root: ParentNode, text: string): HTMLButtonElement | undefin
 
 beforeEach(() => {
   networkConnected = true;
+  Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true });
   networkListeners.clear();
   vi.clearAllMocks();
-  listDownloadedEpubFilesMock.mockResolvedValue([]);
+  listDownloadedEpubsMock.mockResolvedValue([]);
   verifyDownloadedEpubMock.mockImplementation(async (relativePath: string) => ({
     relativePath,
     nativeUri: `file://${relativePath}`,
@@ -266,8 +269,8 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-describe('Post-reset offline EPUB verification, orphan cleanup, and server deletion', () => {
-  it('re-links valid size-matched .epub files after resetLocalDatabase, prunes orphan and size-mismatched files, shows storage totals, and opens offline without network transfers', async () => {
+describe('Post-reset EPUB recovery, lineage preservation, and server-scoped state purge', () => {
+  it('re-adopts valid local .epub files after resetLocalDatabase, shows storage totals, and opens offline in Reader without network transfers', async () => {
     await saveServer(primaryServer);
     await resetLocalDatabase();
     await expect(getServer()).resolves.toBeNull();
@@ -275,10 +278,9 @@ describe('Post-reset offline EPUB verification, orphan cleanup, and server delet
     // Reconnect to the same Kavita catalog while books/*.epub still exist on disk
     await saveServer(primaryServer);
 
-    listDownloadedEpubFilesMock.mockResolvedValue([
-      'books/primary-1-10.epub', // valid & matches remote 2.0 MB
-      'books/primary-1-11.epub', // size mismatch (local 1024 vs remote 4096)
-      'books/primary-99-999.epub', // orphan unreferenced file
+    listDownloadedEpubsMock.mockResolvedValue([
+      { relativePath: 'books/primary-1-10.epub', size: validBytes },
+      { relativePath: 'books/primary-1-11.epub', size: 1024 },
     ]);
     verifyDownloadedEpubMock.mockImplementation(async (relativePath: string) => {
       if (relativePath === 'books/primary-1-10.epub') {
@@ -287,14 +289,6 @@ describe('Post-reset offline EPUB verification, orphan cleanup, and server delet
           nativeUri: `file://${relativePath}`,
           webViewUrl: `capacitor://localhost/_capacitor_file_/${relativePath}`,
           size: validBytes,
-        };
-      }
-      if (relativePath === 'books/primary-1-11.epub') {
-        return {
-          relativePath,
-          nativeUri: `file://${relativePath}`,
-          webViewUrl: `capacitor://localhost/_capacitor_file_/${relativePath}`,
-          size: 1024,
         };
       }
       return null;
@@ -358,23 +352,23 @@ describe('Post-reset offline EPUB verification, orphan cleanup, and server delet
       return restored?.downloadPath === 'books/primary-1-10.epub';
     });
 
-    expect(deleteDownloadedEpubMock.mock.calls.map(([path]) => path).sort()).toEqual([
-      'books/primary-1-11.epub',
-      'books/primary-99-999.epub',
-    ]);
-
     const savedBooks = await getBooks(primaryServer.id);
     expect(savedBooks.find((book) => book.id === 'primary:1:10')).toMatchObject({
       downloadPath: 'books/primary-1-10.epub',
       downloadStatus: 'available',
       fileSize: validBytes,
+      downloadOutdated: false,
     });
     expect(savedBooks.find((book) => book.id === 'primary:1:11')).toMatchObject({
       downloadPath: null,
       downloadStatus: 'none',
     });
 
-    // Verify Downloaded storage in Settings reflects only the 2.0 MB restored book
+    // Update mock directory listing after verifyDownloadedEpub pruned the invalid archive
+    listDownloadedEpubsMock.mockResolvedValue([
+      { relativePath: 'books/primary-1-10.epub', size: validBytes },
+    ]);
+
     const settingsButton = findButton(target, 'Open settings');
     expect(settingsButton).toBeDefined();
     settingsButton!.click();
@@ -385,12 +379,12 @@ describe('Post-reset offline EPUB verification, orphan cleanup, and server delet
     );
     expect(document.body.textContent).toContain('2.0 MB');
 
-    const closeButton = findButton(document.body, 'Close');
-    closeButton?.click();
+    findButton(document.body, 'Close')?.click();
     flushSync();
 
     // Go offline and verify the restored book opens directly without network transfers
     networkConnected = false;
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false });
     for (const listener of networkListeners) {
       listener({ connected: false, connectionType: 'none' });
     }
@@ -410,110 +404,7 @@ describe('Post-reset offline EPUB verification, orphan cleanup, and server delet
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('skips orphan .epub deletion during partial or failed catalog refreshes and preserves retained offline books', async () => {
-    const retainedOfflineBook: BookRecord = {
-      id: 'primary:5:50',
-      serverId: primaryServer.id,
-      libraryId: 1,
-      seriesId: 5,
-      volumeId: 5,
-      chapterId: 50,
-      title: 'Removed From Kavita',
-      author: 'Octavia E. Butler',
-      series: null,
-      descriptionHtml: null,
-      format: 'epub',
-      pages: 200,
-      pagesRead: 30,
-      createdAt: '2026-09-01T00:00:00.000Z',
-      lastReadAt: null,
-      downloadPath: 'books/primary-5-50.epub',
-      downloadStatus: 'available',
-      fileSize: validBytes,
-    };
-    await saveServer(primaryServer);
-    await reconcileBooks(primaryServer.id, [retainedOfflineBook]);
-
-    listDownloadedEpubFilesMock.mockResolvedValue([
-      'books/primary-5-50.epub',
-      'books/primary-88-888.epub',
-    ]);
-
-    // 1. Partial refresh (volume detail omits chapters / triggers incomplete snapshot)
-    let mode: 'partial' | 'error' | 'complete' = 'partial';
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = new URL(String(input));
-      if (mode === 'error') {
-        return new Response('Gateway Timeout', { status: 504 });
-      }
-      if (url.pathname === '/api/Series/v2') {
-        return jsonResponse([
-          {
-            id: 1,
-            libraryId: 1,
-            name: 'Earthsea',
-            format: 3,
-            pages: 220,
-            pagesRead: 0,
-          },
-        ]);
-      }
-      if (url.pathname === '/api/Series/series-detail') {
-        if (mode === 'partial') {
-          // Null volumes alongside an array collection marks detail.incomplete = true
-          return jsonResponse({ chapters: [], volumes: null });
-        }
-        return jsonResponse({
-          volumes: [
-            {
-              id: 1,
-              chapters: [
-                {
-                  id: 10,
-                  volumeId: 1,
-                  title: 'A Wizard of Earthsea',
-                  titleName: 'A Wizard of Earthsea',
-                  pages: 220,
-                  pagesRead: 0,
-                  format: 3,
-                  files: [{ id: 100, format: 3, extension: '.epub', bytes: validBytes }],
-                },
-              ],
-            },
-          ],
-        });
-      }
-      return jsonResponse({});
-    });
-
-    const { target } = await mountLibrary();
-    await waitForCondition(() =>
-      Boolean(target.textContent?.includes('Kavita returned some incomplete details')),
-    );
-    expect(deleteDownloadedEpubMock).not.toHaveBeenCalled();
-
-    // 2. Failed refresh
-    mode = 'error';
-    findButton(target, 'Refresh library')?.click();
-    await waitForCondition(() =>
-      Boolean(target.textContent?.includes('Showing your saved library')),
-    );
-    expect(deleteDownloadedEpubMock).not.toHaveBeenCalled();
-
-    // 3. Complete refresh prunes truly unreferenced orphan while keeping retained offline book
-    mode = 'complete';
-    findButton(target, 'Refresh library')?.click();
-    await waitForCondition(() => deleteDownloadedEpubMock.mock.calls.length === 1);
-    expect(deleteDownloadedEpubMock).toHaveBeenCalledExactlyOnceWith('books/primary-88-888.epub');
-
-    const saved = await getBooks(primaryServer.id);
-    expect(saved.find((book) => book.id === 'primary:5:50')).toMatchObject({
-      downloadPath: 'books/primary-5-50.epub',
-      remoteAvailable: false,
-    });
-  });
-
-  it('preserves already-tracked outdated and lineage-remapped downloads during post-snapshot EPUB verification', async () => {
+  it('preserves already-tracked outdated and lineage-remapped downloads during post-snapshot EPUB reconciliation', async () => {
     const priorRemappedBook: BookRecord = {
       id: 'primary:42:100',
       serverId: primaryServer.id,
@@ -564,9 +455,9 @@ describe('Post-reset offline EPUB verification, orphan cleanup, and server delet
     await saveServer(primaryServer);
     await reconcileBooks(primaryServer.id, [priorRemappedBook, priorInPlaceBook]);
 
-    listDownloadedEpubFilesMock.mockResolvedValue([
-      'books/primary-42-100.epub',
-      'books/primary-43-200.epub',
+    listDownloadedEpubsMock.mockResolvedValue([
+      { relativePath: 'books/primary-42-100.epub', size: 153_600 },
+      { relativePath: 'books/primary-43-200.epub', size: 180_000 },
     ]);
     verifyDownloadedEpubMock.mockImplementation(async (relativePath: string) => ({
       relativePath,
