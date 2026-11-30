@@ -84,6 +84,9 @@ interface EpubTocItem {
   subitems?: EpubTocItem[];
 }
 
+const TURNLEAF_STYLE_ID = 'epubjs-inserted-css-turnleaf';
+const TURNLEAF_MARKS_STYLE_ID = 'epubjs-inserted-css-turnleaf-marks';
+
 type PaginatedRenditionOptions = RenditionOptions & {
   gap?: number;
 };
@@ -1044,6 +1047,9 @@ export class ReaderSession {
   private userNavigationStartCfi: string | null = null;
   private userNavigationOrigin: ReaderLocationOrigin = 'navigation';
   private pendingLinkReturnTarget: ReaderLinkReturnTarget | null = null;
+  private readonly paletteCache = new Map<string, ResolvedReaderPalette>();
+  private themeCss = '';
+  private marksCss = '';
   private reflowPending = false;
   private appearance: Appearance | null = null;
   private resizeObserver: ResizeObserver | null = null;
@@ -1686,8 +1692,15 @@ export class ReaderSession {
         previous.publisherStyles !== value.publisherStyles ||
         previous.hyphenation !== value.hyphenation);
     const tokensChanged = this.appliedThemeKey !== null && this.appliedThemeKey !== nextThemeKey;
+    const nextCss = this.buildThemeCss(value, palette);
+    const nextMarksCss = this.buildMarksCss(palette);
     const themeChanged =
-      !previous || previous.mode !== value.mode || tokensChanged || layoutChanged;
+      !previous ||
+      previous.mode !== value.mode ||
+      tokensChanged ||
+      layoutChanged ||
+      nextCss !== this.themeCss ||
+      nextMarksCss !== this.marksCss;
     if (!themeChanged) return;
 
     this.appliedThemeKey = nextThemeKey;
@@ -1697,169 +1710,9 @@ export class ReaderSession {
       this.viewportTarget.style.colorScheme = value.mode;
     }
 
-    const loadedContents =
-      typeof (rendition as Partial<Rendition>).getContents === 'function'
-        ? (rendition.getContents() as unknown as Contents | Contents[])
-        : [];
-    for (const content of Array.isArray(loadedContents) ? loadedContents : [loadedContents]) {
-      content?.document?.getElementById('epubjs-inserted-css-turnleaf')?.remove();
-    }
-    const highlightFillRgb = parseCssColor(palette.highlight.fill) ?? [250, 204, 21];
-    const highlightBackground = `rgba(${highlightFillRgb[0]}, ${highlightFillRgb[1]}, ${highlightFillRgb[2]}, ${palette.highlight['fill-opacity']})`;
-    const family =
-      value.fontFamily === 'book'
-        ? 'Iowan Old Style, Georgia, serif'
-        : value.fontFamily === 'accessible'
-          ? 'Atkinson Hyperlegible, Verdana, sans-serif'
-          : 'Avenir Next, Segoe UI, sans-serif';
-    const hyphens = value.hyphenation ? 'auto' : 'none';
-    const shouldResetDescendantColors = value.mode === 'dark' || !value.publisherStyles;
-    const darkCalloutTint =
-      value.mode === 'dark' && value.publisherStyles ? palette.calloutTint : null;
-
-    const rules: Record<string, Record<string, string>> = {
-      html: {
-        background: 'transparent !important',
-        'background-color': 'transparent !important',
-        'color-scheme': value.mode,
-        'box-sizing': 'border-box',
-      },
-      body: {
-        color: `${palette.text} !important`,
-        background: 'transparent !important',
-        'background-color': 'transparent !important',
-        'font-family': `${family} !important`,
-        'font-size': `${value.fontSize}px !important`,
-        'line-height': `${value.lineHeight} !important`,
-        'text-align': value.publisherStyles ? value.alignment : `${value.alignment} !important`,
-        padding: `0.5rem 0 ${value.bottomMargin}px 0 !important`,
-        'box-sizing': 'border-box',
-      },
-      p: value.publisherStyles
-        ? {
-            'margin-bottom': `${value.paragraphSpacing}em`,
-            hyphens,
-          }
-        : {
-            'margin-bottom': `${value.paragraphSpacing}em !important`,
-            'text-align': `${value.alignment} !important`,
-            hyphens: `${hyphens} !important`,
-          },
-      ...(shouldResetDescendantColors
-        ? {
-            [DESCENDANT_COLOR_RESET_SELECTOR]: {
-              color: `${palette.text} !important`,
-              'background-color': 'transparent !important',
-            },
-          }
-        : {}),
-      ...(darkCalloutTint
-        ? {
-            'blockquote, aside, pre, th': {
-              'background-color': `${darkCalloutTint} !important`,
-            },
-          }
-        : {}),
-      'img, svg, video, canvas, table, pre, blockquote': {
-        'max-width': '100% !important',
-      },
-      img: {
-        height: 'auto !important',
-      },
-      a: {
-        color: `${palette.link} !important`,
-        'text-decoration': 'underline !important',
-        'text-decoration-line': 'underline !important',
-        'text-underline-offset': '0.15em',
-      },
-      'a, a *': {
-        color: `${palette.link} !important`,
-        ...(shouldResetDescendantColors ? { 'background-color': 'transparent !important' } : {}),
-      },
-      'a:link, a:visited, a:hover, a:active': {
-        color: `${palette.link} !important`,
-        'text-decoration': 'underline !important',
-        'text-decoration-line': 'underline !important',
-      },
-      'a:focus-visible': {
-        outline: `3px solid ${palette.focusOuter} !important`,
-        'outline-offset': '2px !important',
-        'box-shadow': `0 0 0 2px ${palette.focusInner} !important`,
-        'border-radius': '2px',
-      },
-      'mark.turnleaf-dom-mark': {
-        background: `${highlightBackground} !important`,
-        'background-color': `${highlightBackground} !important`,
-        color: `${palette.text} !important`,
-        'box-shadow': `inset 0 0 0 1px ${palette.highlight.stroke}`,
-        'border-radius': '0.125em',
-        padding: '0',
-      },
-      'a mark.turnleaf-dom-mark': {
-        color: `${palette.link} !important`,
-      },
-      'mark.turnleaf-dom-mark[data-has-note="true"]': {
-        'text-decoration-line': 'underline !important',
-        'text-decoration-style': 'dashed !important',
-        'text-decoration-color': `${palette.highlight.stroke} !important`,
-        'text-decoration-thickness': '2px !important',
-        'text-underline-offset': '0.16em !important',
-      },
-      '.turnleaf-inline-note': {
-        display: 'inline-block !important',
-        width: '0 !important',
-        height: '0 !important',
-        overflow: 'hidden !important',
-        padding: '0 !important',
-        margin: '0 !important',
-        border: '0 !important',
-        background: 'transparent !important',
-      },
-      '.turnleaf-note-trigger': {
-        appearance: 'none',
-        display: 'inline-flex',
-        'align-items': 'center',
-        'justify-content': 'center',
-        'vertical-align': 'middle',
-        'min-width': '1.5rem',
-        'min-height': '1.5rem',
-        padding: '0 0.2em',
-        'margin-inline-start': '0.15em',
-        border: `1px solid ${palette.text}`,
-        'border-radius': '9999px',
-        background: `${palette.background} !important`,
-        'background-color': `${palette.background} !important`,
-        color: `${palette.text} !important`,
-        font: 'inherit',
-        'font-size': '0.75em',
-        'line-height': '1',
-        cursor: 'pointer',
-      },
-      '.turnleaf-note-trigger::before': {
-        content: '"✎"; content: "✎" / ""',
-      },
-      '.turnleaf-note-trigger:focus-visible': {
-        outline: `3px solid ${palette.focusOuter} !important`,
-        'outline-width': '3px !important',
-        'outline-style': 'solid !important',
-        'outline-color': `${palette.focusOuter} !important`,
-        'outline-offset': '2px !important',
-        'box-shadow': `0 0 0 2px ${palette.focusInner} !important`,
-      },
-      '[data-turnleaf-target]': {
-        outline: `3px solid ${palette.focusOuter} !important`,
-        'outline-width': '3px !important',
-        'outline-style': 'solid !important',
-        'outline-color': `${palette.focusOuter} !important`,
-        'outline-offset': '2px !important',
-        'box-shadow': `inset 0 0 0 1px ${palette.highlight.stroke}, 0 0 0 2px ${palette.focusInner} !important`,
-        'border-radius': '0.125em',
-      },
-      '::selection': { background: `${palette.selection} !important` },
-    };
-
-    rendition.themes.register('turnleaf', rules);
-    rendition.themes.select('turnleaf');
+    this.themeCss = nextCss;
+    this.marksCss = nextMarksCss;
+    this.syncThemeCss(nextCss, nextMarksCss);
     this.syncHighlightUnderlayStacking();
     if (!layoutChanged) return;
     this.expandActiveViews(rendition);
@@ -1920,7 +1773,10 @@ export class ReaderSession {
     this.current = null;
     this.userNavigationStartCfi = null;
     this.appearance = null;
+    this.themeCss = '';
+    this.marksCss = '';
     this.appliedThemeKey = null;
+    this.paletteCache.clear();
     this.highlights = [];
     this.activeTargetCfi = null;
     this.reflowPending = false;
@@ -1953,8 +1809,11 @@ export class ReaderSession {
     }
   }
 
-  private harden(contents: Contents): Promise<void> {
-    return sanitizeEpubDocument(contents.document, this.stylesheetCache);
+  private async harden(contents: Contents): Promise<void> {
+    await sanitizeEpubDocument(contents.document, this.stylesheetCache);
+    if (this.themeCss || this.marksCss) {
+      this.applyThemeCssToDocument(contents.document, this.themeCss, this.marksCss);
+    }
   }
 
   private getContentReadiness(contents: Contents): ContentReadiness {
@@ -2178,8 +2037,14 @@ export class ReaderSession {
     if (spineIndex !== null) {
       const exact = all.find((item) => item.sectionIndex === spineIndex);
       if (exact) return exact;
-      const untagged = all.find((item) => item.sectionIndex === undefined);
-      return untagged ?? null;
+      const currentIndex =
+        this.current?.start?.index ??
+        (this.rendition?.location?.start as { index?: number } | undefined)?.index;
+      if (currentIndex === undefined ? spineIndex === 0 : currentIndex === spineIndex) {
+        const untagged = all.find((item) => item.sectionIndex === undefined);
+        return untagged ?? null;
+      }
+      return null;
     }
     return this.getActiveContents()[0] ?? all[0] ?? null;
   }
@@ -3046,6 +2911,117 @@ export class ReaderSession {
     });
   }
 
+  private buildThemeCss(value: Appearance, palette: ResolvedReaderPalette): string {
+    const family =
+      value.fontFamily === 'book'
+        ? 'Iowan Old Style, Georgia, serif'
+        : value.fontFamily === 'accessible'
+          ? 'Atkinson Hyperlegible, Verdana, sans-serif'
+          : 'Avenir Next, Segoe UI, sans-serif';
+    const hyphens = value.hyphenation ? 'auto' : 'none';
+    const shouldResetDescendantColors = value.mode === 'dark' || !value.publisherStyles;
+    const darkCalloutTint =
+      value.mode === 'dark' && value.publisherStyles ? palette.calloutTint : null;
+    const bodyTextAlign = value.publisherStyles ? value.alignment : `${value.alignment} !important`;
+    const paragraphRule = value.publisherStyles
+      ? `p { margin-bottom: ${value.paragraphSpacing}em; hyphens: ${hyphens}; }`
+      : `p { margin-bottom: ${value.paragraphSpacing}em !important; text-align: ${value.alignment} !important; hyphens: ${hyphens} !important; }`;
+    const linkSubtreeRule = shouldResetDescendantColors
+      ? `a, a * { color: ${palette.link} !important; background-color: transparent !important; }`
+      : `a, a * { color: ${palette.link} !important; }`;
+    const rules = [
+      `html { background: transparent !important; background-color: transparent !important; color-scheme: ${value.mode}; box-sizing: border-box; }`,
+      `body { color: ${palette.text} !important; background: transparent !important; background-color: transparent !important; font-family: ${family} !important; font-size: ${value.fontSize}px !important; line-height: ${value.lineHeight} !important; text-align: ${bodyTextAlign}; padding: 0.5rem 0 ${value.bottomMargin}px 0 !important; box-sizing: border-box; }`,
+      paragraphRule,
+    ];
+    if (shouldResetDescendantColors) {
+      rules.push(
+        `${DESCENDANT_COLOR_RESET_SELECTOR} { color: ${palette.text} !important; background-color: transparent !important; }`,
+      );
+    }
+    if (darkCalloutTint) {
+      rules.push(`blockquote, aside, pre, th { background-color: ${darkCalloutTint} !important; }`);
+    }
+    rules.push(
+      'img, svg, video, canvas, table, pre, blockquote { max-width: 100% !important; }',
+      'img { height: auto !important; }',
+      `a { color: ${palette.link} !important; text-decoration: underline !important; text-decoration-line: underline !important; text-underline-offset: 0.15em; }`,
+      linkSubtreeRule,
+      `a:link, a:visited, a:hover, a:active { color: ${palette.link} !important; text-decoration: underline !important; text-decoration-line: underline !important; }`,
+      `a:focus-visible { outline: 3px solid ${palette.focusOuter} !important; outline-offset: 2px !important; box-shadow: 0 0 0 2px ${palette.focusInner} !important; border-radius: 2px; }`,
+      `::selection { background: ${palette.selection} !important; }`,
+    );
+    return rules.join('\n');
+  }
+
+  private buildMarksCss(palette: ResolvedReaderPalette): string {
+    const highlightFillRgb = parseCssColor(palette.highlight.fill) ?? [250, 204, 21];
+    const highlightBackground = `rgba(${highlightFillRgb[0]}, ${highlightFillRgb[1]}, ${highlightFillRgb[2]}, ${palette.highlight['fill-opacity']})`;
+    return [
+      `mark.turnleaf-dom-mark { background: ${highlightBackground} !important; background-color: ${highlightBackground} !important; color: ${palette.text} !important; box-shadow: inset 0 0 0 1px ${palette.highlight.stroke}; border-radius: 0.125em; padding: 0; }`,
+      `a mark.turnleaf-dom-mark { color: ${palette.link} !important; }`,
+      `mark.turnleaf-dom-mark[data-has-note="true"] { text-decoration-line: underline !important; text-decoration-style: dashed !important; text-decoration-color: ${palette.highlight.stroke} !important; text-decoration-thickness: 2px !important; text-underline-offset: 0.16em !important; }`,
+      `.turnleaf-inline-note { display: inline-block !important; width: 0 !important; height: 0 !important; overflow: hidden !important; padding: 0 !important; margin: 0 !important; border: 0 !important; background: transparent !important; }`,
+      `.turnleaf-note-trigger { appearance: none; display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; min-width: 1.5rem; min-height: 1.5rem; padding: 0 0.2em; margin-inline-start: 0.15em; border: 1px solid ${palette.text}; border-radius: 9999px; background: ${palette.background} !important; background-color: ${palette.background} !important; color: ${palette.text} !important; font: inherit; font-size: 0.75em; line-height: 1; cursor: pointer; }`,
+      `.turnleaf-note-trigger::before { content: "✎"; content: "✎" / ""; }`,
+      `.turnleaf-note-trigger:focus-visible { outline: 3px solid ${palette.focusOuter} !important; outline-width: 3px !important; outline-style: solid !important; outline-color: ${palette.focusOuter} !important; outline-offset: 2px !important; box-shadow: 0 0 0 2px ${palette.focusInner} !important; }`,
+      `[data-turnleaf-target] { outline: 3px solid ${palette.focusOuter} !important; outline-width: 3px !important; outline-style: solid !important; outline-color: ${palette.focusOuter} !important; outline-offset: 2px !important; box-shadow: inset 0 0 0 1px ${palette.highlight.stroke}, 0 0 0 2px ${palette.focusInner} !important; border-radius: 0.125em; }`,
+    ].join('\n');
+  }
+
+  private syncThemeCss(css: string, marksCss: string): void {
+    const rawContents = (this.rendition?.getContents?.() ?? []) as unknown;
+    const list = Array.isArray(rawContents) ? rawContents : [rawContents];
+    const documents = new Set<Document>();
+    const apply = (doc: Document | null | undefined) => {
+      if (doc && !documents.has(doc)) {
+        documents.add(doc);
+        this.applyThemeCssToDocument(doc, css, marksCss);
+      }
+    };
+    for (const item of [...list, ...this.trackedContents]) {
+      apply((item as Contents | null | undefined)?.document);
+    }
+    (this.rendition as unknown as ExpandableRendition | null)?.views?.()?.forEach?.((view) => {
+      if (view && typeof view === 'object' && view.displayed !== false) {
+        apply(view.contents?.document);
+      }
+    });
+  }
+
+  private applyThemeCssToDocument(
+    document: Document | null | undefined,
+    css: string,
+    marksCss: string,
+  ): void {
+    if (!document || typeof document.getElementById !== 'function') return;
+    if (css) {
+      this.upsertStyleElement(document, TURNLEAF_STYLE_ID, css);
+    }
+    if (marksCss) {
+      this.upsertStyleElement(document, TURNLEAF_MARKS_STYLE_ID, marksCss);
+    }
+  }
+
+  private upsertStyleElement(document: Document, id: string, css: string): void {
+    let style = document.getElementById(id) as HTMLStyleElement | null;
+    if (!style) {
+      const head =
+        document.head ??
+        document.documentElement?.insertBefore(
+          document.createElement('head'),
+          document.documentElement.firstChild,
+        );
+      if (!head) return;
+      style = document.createElement('style');
+      style.id = id;
+      head.appendChild(style);
+    }
+    if (style.textContent !== css) {
+      style.textContent = css;
+    }
+  }
+
   private getSpine(): NonNullable<ReaderSession['spine']> {
     if (this.spine) return this.spine;
     const sections: SpineSection[] = [];
@@ -3104,10 +3080,17 @@ export class ReaderSession {
   }
 
   private resolvePalette(mode: ReadingMode): ResolvedReaderPalette {
-    const computed = getComputedStyle(document.documentElement);
-    const eink =
-      typeof document !== 'undefined' && document.documentElement.dataset.theme === 'eink';
-    return resolveReaderPalette(mode, (token) => computed.getPropertyValue(token), { eink });
+    const root = document.documentElement;
+    const theme = root.dataset.theme ?? '';
+    const cacheKey = `${mode}\0${theme}\0${root.dataset.mode ?? ''}\0${root.getAttribute('style') ?? ''}`;
+    const cached = this.paletteCache.get(cacheKey);
+    if (cached) return cached;
+    const computed = getComputedStyle(root);
+    const resolved = resolveReaderPalette(mode, (token) => computed.getPropertyValue(token), {
+      eink: theme === 'eink',
+    });
+    this.paletteCache.set(cacheKey, resolved);
+    return resolved;
   }
 
   private syncHighlightUnderlayStacking(): void {
