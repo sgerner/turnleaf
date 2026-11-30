@@ -543,7 +543,9 @@ describe('Library local-progress persistence ordering', () => {
       '//body/DocFragment[1]/body/p[35]',
       0.35,
     );
-    kavitaMocks.saveProgress.mockRejectedValueOnce(new Error('temporary upload failure'));
+    kavitaMocks.saveProgress
+      .mockRejectedValueOnce(new Error('temporary upload failure'))
+      .mockRejectedValueOnce(new Error('temporary upload failure'));
     networkState.connected = true;
     kavitaMocks.getProgress.mockResolvedValue({
       libraryId: book.libraryId,
@@ -557,7 +559,7 @@ describe('Library local-progress persistence ordering', () => {
 
     await mountLibrary();
     await vi.waitFor(() => {
-      expect(kavitaMocks.saveProgress).toHaveBeenCalledOnce();
+      expect(kavitaMocks.saveProgress).toHaveBeenCalledTimes(2);
     });
 
     const openCard = [...target.querySelectorAll<HTMLButtonElement>('button')].find((btn) =>

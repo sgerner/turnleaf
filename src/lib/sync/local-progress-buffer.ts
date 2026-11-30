@@ -23,6 +23,7 @@ export interface LocalProgressBuffer {
   queue: (book: BookRecord, location: ReaderLocation) => Promise<void>;
   flush: () => Promise<void>;
   clear: (bookId?: string) => Promise<void>;
+  remap: (remapped: ReadonlyMap<string, string>, updatedBooks?: readonly BookRecord[]) => void;
   runAuthoritative: <T>(bookId: string | undefined, action: () => Promise<T>) => Promise<T>;
   hasPending: (bookId?: string) => boolean;
 }
@@ -86,12 +87,11 @@ export function createLocalProgressBuffer(
   }
 
   async function drain(): Promise<void> {
-    const attempted = new Map<string, number>();
+    const attemptedVersions = new Set<number>();
     while (true) {
       const candidates = [...pending.values()].filter(
         (entry) =>
-          !isInvalidated(entry.book.id, entry.version) &&
-          attempted.get(entry.book.id) !== entry.version,
+          !isInvalidated(entry.book.id, entry.version) && !attemptedVersions.has(entry.version),
       );
       if (candidates.length === 0) break;
 
@@ -100,7 +100,7 @@ export function createLocalProgressBuffer(
         if (
           !queued ||
           isInvalidated(queued.book.id, queued.version) ||
-          attempted.get(queued.book.id) === queued.version
+          attemptedVersions.has(queued.version)
         ) {
           continue;
         }
@@ -109,31 +109,34 @@ export function createLocalProgressBuffer(
           if (
             !current ||
             isInvalidated(current.book.id, current.version) ||
-            attempted.get(current.book.id) === current.version
+            attemptedVersions.has(current.version)
           ) {
             return;
           }
-          attempted.set(current.book.id, current.version);
+          attemptedVersions.add(current.version);
           const controller = new AbortController();
           const { version } = current;
-          const bookId = current.book.id;
+          const flight = { bookId: current.book.id, version, controller };
           const context: LocalProgressWriteContext = {
             signal: controller.signal,
-            isCurrent: () => !isInvalidated(bookId, version) && !controller.signal.aborted,
+            isCurrent: () => !isInvalidated(flight.bookId, version) && !controller.signal.aborted,
           };
-          inFlight = { bookId, version, controller };
+          inFlight = flight;
           try {
             await write(current.book, current.location, context);
-            if (!isInvalidated(bookId, version) && pending.get(bookId)?.version === version) {
-              pending.delete(bookId);
+            if (
+              !isInvalidated(flight.bookId, version) &&
+              pending.get(flight.bookId)?.version === version
+            ) {
+              pending.delete(flight.bookId);
             }
           } catch (error) {
-            const latest = pending.get(bookId);
-            if (!isInvalidated(bookId, version) && latest?.version === version) {
+            const latest = pending.get(flight.bookId);
+            if (!isInvalidated(flight.bookId, version) && latest?.version === version) {
               latest.lastError = error;
             }
           } finally {
-            if (inFlight?.controller === controller) {
+            if (inFlight === flight) {
               inFlight = null;
             }
           }
@@ -185,6 +188,50 @@ export function createLocalProgressBuffer(
     clear(bookId?: string): Promise<void> {
       invalidateSync(bookId);
       return enqueueExclusive(async () => {});
+    },
+
+    remap(remapped: ReadonlyMap<string, string>, updatedBooks?: readonly BookRecord[]): void {
+      if (remapped.size === 0) return;
+      const booksById = updatedBooks ? new Map(updatedBooks.map((item) => [item.id, item])) : null;
+      const resolveTargetId = (startId: string): string => {
+        let current = startId;
+        const seen = new Set<string>();
+        while (remapped.has(current) && !seen.has(current)) {
+          seen.add(current);
+          current = remapped.get(current)!;
+        }
+        return current;
+      };
+
+      for (const [oldId] of remapped) {
+        const newId = resolveTargetId(oldId);
+        if (oldId === newId) continue;
+
+        const oldCleared = clearedVersions.get(oldId);
+        if (oldCleared !== undefined) {
+          clearedVersions.delete(oldId);
+          if (oldCleared > (clearedVersions.get(newId) ?? 0)) {
+            clearedVersions.set(newId, oldCleared);
+          }
+        }
+
+        if (inFlight && inFlight.bookId === oldId) {
+          inFlight.bookId = newId;
+        }
+
+        const oldEntry = pending.get(oldId);
+        if (oldEntry) {
+          pending.delete(oldId);
+          const existingNew = pending.get(newId);
+          if (!existingNew || oldEntry.version > existingNew.version) {
+            const updatedBook = booksById?.get(newId) ?? { ...oldEntry.book, id: newId };
+            pending.set(newId, {
+              ...oldEntry,
+              book: updatedBook,
+            });
+          }
+        }
+      }
     },
 
     runAuthoritative<T>(bookId: string | undefined, action: () => Promise<T>): Promise<T> {

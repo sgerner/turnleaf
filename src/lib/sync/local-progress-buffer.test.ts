@@ -588,4 +588,70 @@ describe('createLocalProgressBuffer', () => {
       pageNum: 78,
     });
   });
+
+  it('rekeys in-flight and buffered entries across lineage remaps so authoritative writes on the new ID invalidate stale writes', async () => {
+    const originalBook: BookRecord = {
+      ...book,
+      id: 'server-1:10:30',
+      chapterKey: 'isbn:9780547773742',
+    };
+    const remappedBook: BookRecord = {
+      ...originalBook,
+      id: 'server-1:11:40',
+      seriesId: 11,
+      volumeId: 21,
+      chapterId: 40,
+      pages: 120,
+    };
+    await saveServer(server);
+    await reconcileBooks(server.id, [originalBook]);
+
+    const inFlightGate = createGate();
+    const buffer = createLocalProgressBuffer(async (target, location, context) => {
+      if (target.id === originalBook.id) {
+        inFlightGate.notifyStarted();
+        await inFlightGate.gate;
+      }
+      await saveLocalProgress(
+        target,
+        location.cfi,
+        location.xpath,
+        location.percentage,
+        location.spineIndex,
+        { shouldCommit: context.isCurrent },
+      );
+    });
+
+    const staleWrite = buffer.queue(originalBook, makeLocation(22));
+    await inFlightGate.started;
+
+    const remapped = await reconcileBooks(server.id, [remappedBook]);
+    expect(remapped).toEqual(new Map([[originalBook.id, remappedBook.id]]));
+    const refreshedBooks = await getBooks(server.id);
+    buffer.remap(remapped, refreshedBooks);
+    expect(buffer.hasPending(originalBook.id)).toBe(false);
+    expect(buffer.hasPending(remappedBook.id)).toBe(true);
+
+    const markComplete = buffer.runAuthoritative(remappedBook.id, () =>
+      markBookCompleted(refreshedBooks[0]!),
+    );
+    inFlightGate.release();
+    await Promise.all([staleWrite, markComplete]);
+
+    expect(await getReadingState(originalBook.id)).toBeNull();
+    expect(await getReadingState(remappedBook.id)).toMatchObject({
+      cfi: '',
+      percentage: 1,
+      pendingSync: true,
+    });
+    expect((await getBooks(server.id))[0]?.pagesRead).toBe(120);
+    const pending = await getPendingSync(server.id);
+    expect(pending).toHaveLength(1);
+    expect(pending[0]?.bookId).toBe(remappedBook.id);
+    expect(JSON.parse(pending[0]!.payload)).toMatchObject({
+      seriesId: 11,
+      chapterId: 40,
+      pageNum: 120,
+    });
+  });
 });
