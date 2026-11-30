@@ -694,6 +694,16 @@ function setInputValue(input: HTMLInputElement, value: string): void {
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 let fixture: KavitaFixture | null = null;
 let mountedComponent: Record<string, unknown> | null = null;
 let container: HTMLDivElement | null = null;
@@ -1758,16 +1768,6 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     const { saveApiKey } = await import('../native/credentials');
     const { default: Library } = await import('./Library.svelte');
 
-    function createDeferred<T>() {
-      let resolve!: (value: T) => void;
-      let reject!: (reason?: unknown) => void;
-      const promise = new Promise<T>((res, rej) => {
-        resolve = res;
-        reject = rej;
-      });
-      return { promise, resolve, reject };
-    }
-
     const server: ServerConfig = {
       id: 'primary',
       displayName: 'Books',
@@ -1975,5 +1975,476 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     expect(fixture.uploads.map((item) => item.chapterId)).toEqual([101, 202]);
     expect(harness.database!.prepare('SELECT * FROM sync_queue').all()).toEqual([]);
     vi.mocked(CapacitorHttp.request).mockImplementation(defaultNativeRequest);
+  });
+
+  it('routes manual Reader sync through generation-bound syncWork, preserves upload failures, and keeps unreachable set across void flushes', async () => {
+    fixture = await startKavitaFixture('lan-key-1', { seriesCount: 3 });
+    harness.networkStatus = { connected: false, connectionType: 'wifi' };
+
+    const { CapacitorHttp } = await import('@capacitor/core');
+    const database = await import('../database/database');
+    const { saveApiKey } = await import('../native/credentials');
+    const { default: Library } = await import('./Library.svelte');
+
+    const server: ServerConfig = {
+      id: 'primary',
+      displayName: 'Books',
+      baseUrl: fixture.baseUrl,
+      credentialRef: 'server_primary_api_key',
+      kavitaVersion: '0.8.4',
+      lastConnectedAt: '2026-01-01T00:00:00.000Z',
+    };
+    await saveApiKey(server.credentialRef, 'lan-key-1');
+    await database.saveServer(server);
+
+    const makeBook = (index: number, chapterId: number, title: string): BookRecord => ({
+      id: `primary:${index}:${chapterId}`,
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: index,
+      volumeId: index * 10,
+      chapterId,
+      title,
+      author: 'Author',
+      series: title,
+      descriptionHtml: null,
+      format: 'epub',
+      pages: 10,
+      pagesRead: 1,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastReadAt: `2026-01-0${index}T00:00:00.000Z`,
+      downloadPath: `books/primary-${index}-${chapterId}.epub`,
+      downloadStatus: 'available',
+      fileSize: epubBytes.byteLength,
+    });
+
+    const bookOne = makeBook(1, 101, 'LAN Odyssey');
+    const bookTwo = makeBook(2, 202, 'Second Shelf');
+    const bookThree = makeBook(3, 303, 'Third Volume');
+    harness.files.set(bookOne.downloadPath!, epubBytes);
+    harness.files.set(bookTwo.downloadPath!, epubBytes);
+    harness.files.set(bookThree.downloadPath!, epubBytes);
+
+    await database.reconcileBooks('primary', [bookOne, bookTwo, bookThree], {
+      snapshotStartedAt: '2026-01-01T00:00:00.000Z',
+    });
+    for (const book of [bookOne, bookTwo, bookThree]) {
+      await database.markDownloaded(book.id, book.downloadPath!, epubBytes.byteLength);
+    }
+
+    mountedComponent = mount(Library, {
+      target: container!,
+      props: {
+        server,
+        apiKey: 'lan-key-1',
+        theme: 'vintage',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onChangeServerAddress: vi.fn(),
+      },
+    });
+
+    await waitForCondition(() =>
+      Boolean(container!.querySelector('[data-book-id="primary:1:101"] [data-book-open]')),
+    );
+    await waitForCondition(() => harness.files.has('covers/primary/1.img'));
+
+    container!
+      .querySelector<HTMLButtonElement>('[data-book-id="primary:1:101"] [data-book-open]')!
+      .click();
+    await waitForCondition(() => harness.readerProps !== null);
+
+    // Queue progress across 3 books and trigger manual Reader sync while holding Item 1 on the bridge.
+    for (const [offset, book] of [bookOne, bookTwo, bookThree].entries()) {
+      await database.saveLocalProgress(
+        book,
+        `epubcfi(/6/4!/4/${offset + 2}:0)`,
+        `/body/DocFragment[${offset + 2}]/body/p[1]`,
+        (offset + 2) / 10,
+        offset + 1,
+      );
+    }
+
+    const defaultNativeRequest = vi.mocked(CapacitorHttp.request).getMockImplementation()!;
+    const firstManualBridgeDispatched = createDeferred<void>();
+    const releaseFirstManualBridge = createDeferred<void>();
+    const reconnectRetryDispatched = createDeferred<void>();
+    const releaseReconnectRetry = createDeferred<void>();
+    let manualWaveProgressCalls = 0;
+
+    try {
+      vi.mocked(CapacitorHttp.request).mockImplementation(async (options) => {
+        if (options.url.includes('/api/Reader/progress')) {
+          manualWaveProgressCalls += 1;
+          if (manualWaveProgressCalls === 1) {
+            firstManualBridgeDispatched.resolve();
+            await releaseFirstManualBridge.promise;
+          } else if (manualWaveProgressCalls === 2) {
+            reconnectRetryDispatched.resolve();
+            await releaseReconnectRetry.promise;
+          }
+        }
+        return defaultNativeRequest(options);
+      });
+
+      const manualSyncPromise = harness.readerProps!.onSyncLatest!(true);
+      await firstManualBridgeDispatched.promise;
+      expect(manualWaveProgressCalls).toBe(1);
+
+      // Disconnect and reconnect while manual Reader sync's Item 1 bridge request is still held:
+      // reconnect must NOT inherit an unguarded flush and must schedule one deferred post-settle retry.
+      harness.emitNetworkChange({ connected: false, connectionType: 'none' });
+      flushSync();
+
+      fixture.requests.length = 0;
+      harness.emitNetworkChange({ connected: false, connectionType: 'wifi' });
+      await waitForCondition(() =>
+        fixture!.requests.some((item) => item.path === '/api/Series/v2'),
+      );
+      expect(manualWaveProgressCalls).toBe(1);
+
+      releaseFirstManualBridge.resolve();
+      await expect(manualSyncPromise).rejects.toThrow(
+        'Reading progress is saved here and still waiting to upload.',
+      );
+
+      await reconnectRetryDispatched.promise;
+      const queuedBeforeReconnectRetryFinishes = harness
+        .database!.prepare(
+          'SELECT book_id, attempt_count, last_error FROM sync_queue ORDER BY book_id',
+        )
+        .all() as Array<{ book_id: string; attempt_count: number; last_error: string | null }>;
+      expect(queuedBeforeReconnectRetryFinishes).toEqual([
+        { book_id: bookTwo.id, attempt_count: 0, last_error: null },
+        { book_id: bookThree.id, attempt_count: 0, last_error: null },
+      ]);
+      expect(manualWaveProgressCalls).toBe(2);
+
+      releaseReconnectRetry.resolve();
+      await waitForCondition(() => fixture!.uploads.length === 3);
+      expect(fixture.uploads.map((item) => item.chapterId)).toEqual([101, 202, 303]);
+      expect(harness.database!.prepare('SELECT * FROM sync_queue').all()).toEqual([]);
+
+      // Next, verify manual Reader sync preserves upload failure outcomes even when joining an
+      // already-in-flight background syncWork.
+      await database.saveLocalProgress(
+        bookOne,
+        'epubcfi(/6/4!/4/8:0)',
+        '/body/DocFragment[8]/body/p[1]',
+        0.8,
+        7,
+      );
+      const sharedBgDispatched = createDeferred<void>();
+      const rejectSharedBg = createDeferred<never>();
+      vi.mocked(CapacitorHttp.request).mockImplementation(async (options) => {
+        if (options.url.includes('/api/Reader/progress')) {
+          sharedBgDispatched.resolve();
+          return await rejectSharedBg.promise;
+        }
+        return defaultNativeRequest(options);
+      });
+
+      harness.emitAppState(false);
+      await sharedBgDispatched.promise;
+
+      const joinedManualSync = harness.readerProps!.onSyncLatest!(true);
+      rejectSharedBg.reject(new Error('Connection reset by peer'));
+      await expect(joinedManualSync).rejects.toThrow(
+        'Reading progress is saved here and still waiting to upload.',
+      );
+    } finally {
+      vi.mocked(CapacitorHttp.request).mockImplementation(defaultNativeRequest);
+    }
+
+    // Clear queued items so subsequent flushes are void (0 uploads) while kavitaUnreachable is true.
+    harness.database!.exec('DELETE FROM sync_queue; UPDATE reading_state SET pending_sync = 0;');
+    fixture.setDropConnections(true);
+    fixture.requests.length = 0;
+
+    // Automatic Reader sync remains paused while kavitaUnreachable is true.
+    await database.setPreference('reader.autoSyncLatest', 'true');
+    harness.emitAppState(true);
+    await expect(harness.readerProps!.onSyncLatest!(false)).resolves.toBeNull();
+    expect(fixture.requests).toHaveLength(0);
+
+    // Manual Reader sync with 0 queued items performs a void flush before getProgress:
+    // when getProgress fails, kavitaUnreachable must never have been cleared by the void flush.
+    await expect(harness.readerProps!.onSyncLatest!(true)).rejects.toThrow(
+      'Kavita could not be reached',
+    );
+    expect(fixture.requests.map((item) => item.path)).toEqual([
+      '/api/Reader/get-progress',
+      '/api/Reader/get-progress',
+    ]);
+
+    fixture.requests.length = 0;
+    await expect(harness.readerProps!.onSyncLatest!(false)).resolves.toBeNull();
+    expect(fixture.requests).toHaveLength(0);
+
+    // Hold getProgress in flight after the void flush completes: kavitaUnreachable must still be
+    // true until getProgress resolves, and clear immediately afterward.
+    fixture.setDropConnections(false);
+    const getProgressInFlight = createDeferred<void>();
+    const releaseGetProgress = createDeferred<void>();
+    try {
+      vi.mocked(CapacitorHttp.request).mockImplementation(async (options) => {
+        if (options.url.includes('/api/Reader/get-progress')) {
+          getProgressInFlight.resolve();
+          await releaseGetProgress.promise;
+        }
+        return defaultNativeRequest(options);
+      });
+
+      const manualRecoverySync = harness.readerProps!.onSyncLatest!(true);
+      await getProgressInFlight.promise;
+
+      // Void flush has completed, getProgress has not yet succeeded -> kavitaUnreachable is STILL true.
+      await expect(harness.readerProps!.onSyncLatest!(false)).resolves.toBeNull();
+      expect(
+        fixture.requests.filter((item) => item.path === '/api/Reader/get-progress'),
+      ).toHaveLength(0);
+
+      releaseGetProgress.resolve();
+      await expect(manualRecoverySync).resolves.toMatchObject({
+        percentage: expect.any(Number),
+      });
+    } finally {
+      vi.mocked(CapacitorHttp.request).mockImplementation(defaultNativeRequest);
+    }
+
+    // Now that getProgress I/O succeeded, kavitaUnreachable is cleared so auto-sync probes again.
+    fixture.requests.length = 0;
+    await harness.readerProps!.onSyncLatest!(false);
+    expect(
+      fixture.requests.filter((item) => item.path === '/api/Reader/get-progress'),
+    ).toHaveLength(1);
+  });
+
+  it('keeps kavitaUnreachable set during bounded reconnect recovery probes and clears it only after retry I/O succeeds', async () => {
+    fixture = await startKavitaFixture('lan-key-1', { seriesCount: 1 });
+    harness.networkStatus = { connected: false, connectionType: 'none' };
+
+    const { CapacitorHttp } = await import('@capacitor/core');
+    const database = await import('../database/database');
+    const { saveApiKey } = await import('../native/credentials');
+    const { default: Library } = await import('./Library.svelte');
+
+    const server: ServerConfig = {
+      id: 'primary',
+      displayName: 'Books',
+      baseUrl: fixture.baseUrl,
+      credentialRef: 'server_primary_api_key',
+      kavitaVersion: '0.8.4',
+      lastConnectedAt: '2026-01-01T00:00:00.000Z',
+    };
+    await saveApiKey(server.credentialRef, 'lan-key-1');
+    await database.saveServer(server);
+
+    const bookOne: BookRecord = {
+      id: 'primary:1:101',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 10,
+      chapterId: 101,
+      title: 'LAN Odyssey',
+      author: 'Author',
+      series: 'LAN Odyssey',
+      descriptionHtml: null,
+      format: 'epub',
+      pages: 10,
+      pagesRead: 2,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastReadAt: '2026-01-02T00:00:00.000Z',
+      downloadPath: 'books/primary-1-101.epub',
+      downloadStatus: 'available',
+      fileSize: epubBytes.byteLength,
+    };
+    harness.files.set(bookOne.downloadPath!, epubBytes);
+    await database.reconcileBooks('primary', [bookOne], {
+      snapshotStartedAt: '2026-01-01T00:00:00.000Z',
+    });
+    await database.markDownloaded(bookOne.id, bookOne.downloadPath!, epubBytes.byteLength);
+
+    const defaultNativeRequest = vi.mocked(CapacitorHttp.request).getMockImplementation()!;
+    const originalSetTimeout = window.setTimeout.bind(window);
+    const scheduledRetryDelays: number[] = [];
+    const pendingRetryCallbacks: Array<() => void> = [];
+    let nextTimerId = 90_000;
+    const activeSyntheticTimers = new Set<number>();
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout').mockImplementation(((
+      handler: TimerHandler,
+      timeout?: number,
+      ...args: unknown[]
+    ) => {
+      if (
+        typeof handler === 'function' &&
+        (timeout === 500 || timeout === 1000 || timeout === 2000)
+      ) {
+        const timerId = ++nextTimerId;
+        activeSyntheticTimers.add(timerId);
+        scheduledRetryDelays.push(timeout);
+        pendingRetryCallbacks.push(() => {
+          if (!activeSyntheticTimers.has(timerId)) return;
+          activeSyntheticTimers.delete(timerId);
+          handler(...args);
+        });
+        return timerId as unknown as ReturnType<typeof setTimeout>;
+      }
+      return originalSetTimeout(handler, timeout, ...args);
+    }) as typeof window.setTimeout);
+    const originalClearTimeout = window.clearTimeout.bind(window);
+    const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout').mockImplementation(((id?: number) => {
+      if (id !== undefined && activeSyntheticTimers.delete(id)) return;
+      originalClearTimeout(id);
+    }) as typeof window.clearTimeout);
+
+    try {
+      mountedComponent = mount(Library, {
+        target: container!,
+        props: {
+          server,
+          apiKey: 'lan-key-1',
+          theme: 'vintage',
+          mode: 'dark',
+          onThemeChange: vi.fn(),
+          onModeChange: vi.fn(),
+          onApiKeyChange: vi.fn(),
+          onServerDeleted: vi.fn(),
+          onChangeServerAddress: vi.fn(),
+        },
+      });
+
+      await waitForCondition(
+        () => container!.textContent?.includes('No network connection') === true,
+      );
+      expect(fixture.requests).toHaveLength(0);
+
+      // Phase 1: Reconnect with an empty sync_queue while Kavita drops connections.
+      // Void progress flushes must NOT clear kavitaUnreachable or cancel bounded recovery probes,
+      // and recovery probes must stop after 3 bounded attempts (500ms, 1000ms, 2000ms).
+      fixture.setDropConnections(true);
+      harness.emitNetworkChange({ connected: false, connectionType: 'wifi' });
+      await waitForCondition(() => scheduledRetryDelays.length === 1);
+      expect(scheduledRetryDelays).toEqual([500]);
+      expect(container!.textContent).toContain('Kavita could not be reached');
+      expect(harness.files.has('covers/primary/1.img')).toBe(false);
+
+      const holdFirstProbeCatalog = createDeferred<void>();
+      const firstProbeCatalogInFlight = createDeferred<void>();
+      vi.mocked(CapacitorHttp.request).mockImplementation(async (options) => {
+        if (options.url.includes('/api/Series/v2')) {
+          firstProbeCatalogInFlight.resolve();
+          await holdFirstProbeCatalog.promise;
+        }
+        return defaultNativeRequest(options);
+      });
+
+      // Fire Retry Probe 1 (500ms) and hold its /api/Series/v2 request in flight:
+      // even after the empty void flush finishes, kavitaUnreachable must still be true!
+      fixture.requests.length = 0;
+      pendingRetryCallbacks.shift()!();
+      await firstProbeCatalogInFlight.promise;
+      await new Promise((resolve) => originalSetTimeout(resolve, 40));
+
+      expect(container!.textContent).toContain('Kavita could not be reached');
+      expect(
+        fixture.requests.filter((item) => item.path === '/api/Image/series-cover'),
+      ).toHaveLength(0);
+
+      holdFirstProbeCatalog.resolve();
+      vi.mocked(CapacitorHttp.request).mockImplementation(defaultNativeRequest);
+      await waitForCondition(() => scheduledRetryDelays.length === 2);
+      expect(scheduledRetryDelays).toEqual([500, 1000]);
+
+      // Fire Retry Probe 2 (1000ms) and Retry Probe 3 (2000ms) while Kavita remains down:
+      // retries stop strictly at 3 attempts and kavitaUnreachable remains true.
+      pendingRetryCallbacks.shift()!();
+      await waitForCondition(() => scheduledRetryDelays.length === 3);
+      expect(scheduledRetryDelays).toEqual([500, 1000, 2000]);
+
+      fixture.requests.length = 0;
+      pendingRetryCallbacks.shift()!();
+      await waitForCondition(
+        () => fixture!.requests.filter((item) => item.path === '/api/Series/v2').length === 1,
+      );
+      await new Promise((resolve) => originalSetTimeout(resolve, 60));
+      expect(scheduledRetryDelays).toEqual([500, 1000, 2000]);
+      expect(pendingRetryCallbacks).toHaveLength(0);
+      expect(harness.files.has('covers/primary/1.img')).toBe(false);
+
+      // Phase 2: Disconnect, queue reading progress, reconnect while Kavita drops connections once,
+      // then recover Kavita on bounded Retry Probe 1 and verify kavitaUnreachable stays true until
+      // retry I/O finishes and clears immediately afterward.
+      harness.emitNetworkChange({ connected: false, connectionType: 'none' });
+      await waitForCondition(
+        () => container!.textContent?.includes('No network connection') === true,
+      );
+      await database.saveLocalProgress(
+        bookOne,
+        'epubcfi(/6/4!/4/4:0)',
+        '/body/DocFragment[4]/body/p[1]',
+        0.4,
+        3,
+      );
+
+      scheduledRetryDelays.length = 0;
+      pendingRetryCallbacks.length = 0;
+
+      harness.emitNetworkChange({ connected: false, connectionType: 'wifi' });
+      await waitForCondition(() => scheduledRetryDelays.length === 1);
+      expect(scheduledRetryDelays).toEqual([500]);
+      expect(harness.files.has('covers/primary/1.img')).toBe(false);
+
+      fixture.setDropConnections(false);
+      const holdRecoveryUpload = createDeferred<void>();
+      const holdRecoveryCatalog = createDeferred<void>();
+      const recoveryProbeInFlight = createDeferred<void>();
+      let seenInFlightCalls = 0;
+      vi.mocked(CapacitorHttp.request).mockImplementation(async (options) => {
+        if (options.url.includes('/api/Reader/progress')) {
+          seenInFlightCalls += 1;
+          if (seenInFlightCalls === 2) recoveryProbeInFlight.resolve();
+          await holdRecoveryUpload.promise;
+        } else if (options.url.includes('/api/Series/v2')) {
+          seenInFlightCalls += 1;
+          if (seenInFlightCalls === 2) recoveryProbeInFlight.resolve();
+          await holdRecoveryCatalog.promise;
+        }
+        return defaultNativeRequest(options);
+      });
+
+      fixture.requests.length = 0;
+      pendingRetryCallbacks.shift()!();
+      await recoveryProbeInFlight.promise;
+      await new Promise((resolve) => originalSetTimeout(resolve, 40));
+
+      // Before retry I/O resolves, kavitaUnreachable is STILL true: zero cover downloads and
+      // unreachable banner still present.
+      expect(container!.textContent).toContain('Kavita could not be reached');
+      expect(
+        fixture.requests.filter((item) => item.path === '/api/Image/series-cover'),
+      ).toHaveLength(0);
+      expect(harness.files.has('covers/primary/1.img')).toBe(false);
+
+      holdRecoveryUpload.resolve();
+      holdRecoveryCatalog.resolve();
+      vi.mocked(CapacitorHttp.request).mockImplementation(defaultNativeRequest);
+
+      await waitForCondition(
+        () =>
+          fixture!.uploads.length === 1 &&
+          harness.files.has('covers/primary/1.img') &&
+          !container!.textContent?.includes('Kavita could not be reached'),
+      );
+      expect(fixture.uploads[0]?.chapterId).toBe(101);
+    } finally {
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+      vi.mocked(CapacitorHttp.request).mockImplementation(defaultNativeRequest);
+    }
   });
 });

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: share generation-bound reader sync and gate recovery reachability on I/O
 - fix: serialize download ownership, handover probes, and offline sync retries
 - fix: ignore superseded offline probe results in networkAvailable
 - test: align Library storage and recovery mocks with upstream master

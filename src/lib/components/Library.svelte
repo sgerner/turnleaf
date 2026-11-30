@@ -318,7 +318,21 @@
   let nativeConnectivityRecheckTimer: number | null = null;
   let reconnectSettleTimer: number | null = null;
   let reconnectSettleChecks = 0;
+  type ProgressSyncOptions = {
+    manual?: boolean;
+    showFeedback?: boolean;
+    recoveryProbe?: boolean;
+  };
+
+  type ProgressSyncOutcome =
+    | { status: 'completed'; uploadedCount: number }
+    | { status: 'unavailable' }
+    | { status: 'abortedByDisconnect'; uploadedCount: number }
+    | { status: 'skipped' }
+    | { status: 'failed'; error: unknown; uploadedCount: number };
+
   let reconnectBringUpActive = false;
+  let reconnectRefreshNeeded = false;
   let reconnectSyncRetryTimer: number | null = null;
   let reconnectSyncRetryCount = 0;
   let message = $state('');
@@ -331,6 +345,9 @@
   });
   let syncing = $state(false);
   let syncWork: Promise<void> | null = null;
+  let syncAttempt: Promise<ProgressSyncOutcome> | null = null;
+  let syncAttemptAllowedProbe = false;
+  let syncAttemptShowFeedback = false;
   let pendingReconnectSync = false;
   let activeSyncStartRevision: number | null = null;
   let resolvingOpenProgress = $state(false);
@@ -1239,6 +1256,7 @@
     }
     pendingReconnectSync = false;
     reconnectBringUpActive = false;
+    reconnectRefreshNeeded = false;
     clearReconnectSyncRetryTimer();
     reconnectSyncRetryCount = 0;
     reachability = state;
@@ -1274,6 +1292,7 @@
       clearReconnectSyncRetryTimer();
       reconnectSyncRetryCount = 0;
       reconnectBringUpActive = Capacitor.isNativePlatform() && recoveringFromOffline;
+      reconnectRefreshNeeded = reconnectBringUpActive;
       initialRefreshPending = true;
       offlineMessage = '';
       launchReconnectSyncAndRefresh();
@@ -1362,22 +1381,104 @@
     }
   }
 
-  function syncProgress(showFeedback = true): Promise<void> {
-    if (syncWork) return syncWork;
-    if (!showFeedback && !canAttemptKavitaRequest(reachability, { manual: false })) {
-      return Promise.resolve();
+  function hasSyncAuthFailure(error: unknown): boolean {
+    return (
+      error instanceof AggregateError &&
+      error.errors.some((cause) => cause instanceof KavitaError && cause.kind === 'authentication')
+    );
+  }
+
+  function startSingleProgressSync(options: ProgressSyncOptions): Promise<ProgressSyncOutcome> {
+    if (syncAttempt) return syncAttempt;
+    const showFeedback = options.showFeedback ?? false;
+    const manual = options.manual ?? showFeedback;
+    const recoveryProbe = options.recoveryProbe ?? false;
+    const allowUnreachableProbe = manual || recoveryProbe;
+
+    if (!allowUnreachableProbe && !canAttemptKavitaRequest(reachability, { manual: false })) {
+      return Promise.resolve({ status: 'unavailable' });
     }
     if (destroyed || conflict || resolvingOpenProgress || acceptingRemoteProgress) {
-      return Promise.resolve();
+      return Promise.resolve({ status: 'skipped' });
     }
-    syncWork = runProgressSync(showFeedback).finally(() => {
-      syncWork = null;
-      if (pendingReconnectSync && !destroyed) {
-        pendingReconnectSync = false;
-        void syncProgress(false);
+
+    syncAttemptAllowedProbe = allowUnreachableProbe;
+    syncAttemptShowFeedback = showFeedback;
+    const attempt = runProgressSync({ showFeedback, allowUnreachableProbe });
+    syncAttempt = attempt;
+    const work = attempt
+      .then(() => undefined)
+      .finally(() => {
+        if (syncAttempt === attempt) {
+          syncAttempt = null;
+          syncAttemptAllowedProbe = false;
+          syncAttemptShowFeedback = false;
+        }
+        if (syncWork === work) {
+          syncWork = null;
+        }
+        if (pendingReconnectSync && !destroyed) {
+          pendingReconnectSync = false;
+          void syncProgress({
+            showFeedback: false,
+            recoveryProbe: reconnectBringUpActive,
+          });
+        }
+      });
+    syncWork = work;
+    return attempt;
+  }
+
+  async function runSharedProgressSync(
+    options: ProgressSyncOptions = {},
+  ): Promise<ProgressSyncOutcome> {
+    const showFeedback = options.showFeedback ?? false;
+    const manual = options.manual ?? showFeedback;
+    const recoveryProbe = options.recoveryProbe ?? false;
+    const allowUnreachableProbe = manual || recoveryProbe;
+
+    if (syncAttempt) {
+      const inFlightAttempt = syncAttempt;
+      const inFlightWork = syncWork;
+      const inFlightAllowedProbe = syncAttemptAllowedProbe;
+      const inFlightShowFeedback = syncAttemptShowFeedback;
+      const outcome = await inFlightAttempt;
+      if (inFlightWork) await inFlightWork;
+      if (
+        outcome.status === 'unavailable' &&
+        !inFlightAllowedProbe &&
+        allowUnreachableProbe &&
+        !destroyed &&
+        !reachability.offline
+      ) {
+        return startSingleProgressSync({ manual, showFeedback, recoveryProbe });
       }
-    });
-    return syncWork;
+      if (showFeedback && !inFlightShowFeedback && !destroyed) {
+        if (
+          outcome.status === 'completed' &&
+          syncStatus.pendingCount === 0 &&
+          (outcome.uploadedCount > 0 || !reachability.kavitaUnreachable)
+        ) {
+          setMessage(t('library.msg.progressSynced'));
+        } else if (outcome.status === 'failed' && !hasSyncAuthFailure(outcome.error)) {
+          setMessage(t('library.msg.syncWaiting'));
+        } else if (
+          outcome.status === 'unavailable' ||
+          (outcome.status === 'abortedByDisconnect' && syncStatus.pendingCount > 0)
+        ) {
+          setMessage(t('library.msg.syncOffline'));
+        }
+      }
+      return outcome;
+    }
+
+    return startSingleProgressSync({ manual, showFeedback, recoveryProbe });
+  }
+
+  function syncProgress(options: boolean | ProgressSyncOptions = true): Promise<void> {
+    const resolved: ProgressSyncOptions =
+      typeof options === 'boolean' ? { manual: options, showFeedback: options } : options;
+    return runSharedProgressSync(resolved).then(() => undefined);
   }
 
   function setMessage(next: string): void {
@@ -1386,6 +1487,7 @@
   }
 
   function scheduleReconnectSyncRetry(forceRefresh = false): void {
+    if (forceRefresh) reconnectRefreshNeeded = true;
     if (
       !reconnectBringUpActive ||
       !Capacitor.isNativePlatform() ||
@@ -1393,42 +1495,50 @@
       destroyed ||
       reconnectSyncRetryCount >= 3
     ) {
-      if (reconnectSyncRetryCount >= 3) reconnectBringUpActive = false;
+      if (reconnectSyncRetryCount >= 3) {
+        reconnectBringUpActive = false;
+        reconnectRefreshNeeded = false;
+      }
       return;
     }
-    clearReconnectSyncRetryTimer();
+    if (reconnectSyncRetryTimer !== null) return;
     const delayMs = 500 * 2 ** reconnectSyncRetryCount;
     reconnectSyncRetryCount += 1;
     reconnectSyncRetryTimer = window.setTimeout(() => {
       reconnectSyncRetryTimer = null;
-      if (destroyed || offline) return;
-      if (forceRefresh || reachability.kavitaUnreachable) {
-        reachability = applyKavitaSuccess(reachability);
-        void syncAndRefresh().catch(() => {});
+      if (destroyed || offline || !reconnectBringUpActive) return;
+      if (reconnectRefreshNeeded) {
+        void syncAndRefresh(false, { recoveryProbe: true }).catch(() => {});
       } else {
-        void syncProgress(false);
+        void syncProgress({ showFeedback: false, recoveryProbe: true });
       }
     }, delayMs);
   }
 
-  async function runProgressSync(showFeedback: boolean): Promise<void> {
+  async function runProgressSync(options: {
+    showFeedback: boolean;
+    allowUnreachableProbe: boolean;
+  }): Promise<ProgressSyncOutcome> {
+    const { showFeedback, allowUnreachableProbe } = options;
     syncing = true;
     activeSyncStartRevision = messageRevision;
     let disconnectAtFlushStart = disconnectRevision;
+    let uploadedCount = 0;
+    let stoppedByTransport = false;
     try {
       const available = Capacitor.isNativePlatform()
-        ? await networkAvailable({ manual: showFeedback })
-        : webNetworkAvailable({ manual: showFeedback });
+        ? await networkAvailable({ manual: allowUnreachableProbe })
+        : webNetworkAvailable({ manual: allowUnreachableProbe });
       if (!available) {
         if (showFeedback) setMessage(t('library.msg.syncOffline'));
         if (reconnectBringUpActive && Capacitor.isNativePlatform() && !offline && !destroyed) {
           scheduleNativeConnectivityRecheck(++networkStatusRevision);
           scheduleReconnectSyncRetry(true);
         }
-        return;
+        return { status: 'unavailable' };
       }
       disconnectAtFlushStart = disconnectRevision;
-      const flushClient = Capacitor.isNativePlatform()
+      const baseFlushClient = Capacitor.isNativePlatform()
         ? new KavitaClient(
             server.baseUrl,
             activeApiKey,
@@ -1437,21 +1547,64 @@
               (await ensureClientTransport(signal)),
           )
         : client;
+      const flushClient = Object.create(baseFlushClient, {
+        saveProgress: {
+          value: async (progress: KavitaProgress) => {
+            if (
+              !Capacitor.isNativePlatform() &&
+              (disconnectRevision !== disconnectAtFlushStart ||
+                !webNetworkAvailable({ manual: true }))
+            ) {
+              stoppedByTransport = true;
+              throw new KavitaError('No network connection.', 'network', undefined, true);
+            }
+            try {
+              await baseFlushClient.saveProgress(progress);
+              uploadedCount += 1;
+            } catch (cause) {
+              if (cause instanceof KavitaError && cause.transportDenied) {
+                stoppedByTransport = true;
+              }
+              throw cause;
+            }
+          },
+        },
+      }) as KavitaClient;
       pendingReconnectSync = false;
       await flushProgress(flushClient, server.id);
       const remaining = await getSyncStatus(server.id).catch(() => null);
       if (!destroyed && remaining) syncStatus = remaining;
-      if (disconnectRevision === disconnectAtFlushStart && !reachability.offline) {
-        clearReconnectSyncRetryTimer();
-        reconnectSyncRetryCount = 0;
-        if (!refreshWork) reconnectBringUpActive = false;
-        markKavitaReachable();
-        if (showFeedback && (remaining?.pendingCount ?? 0) === 0) {
+      if (
+        disconnectRevision === disconnectAtFlushStart &&
+        !stoppedByTransport &&
+        !reachability.offline
+      ) {
+        if (uploadedCount > 0) {
+          markKavitaReachable();
+        }
+        if (
+          !reachability.kavitaUnreachable &&
+          !refreshWork &&
+          !reconnectRefreshNeeded &&
+          (remaining?.pendingCount ?? 0) === 0
+        ) {
+          clearReconnectSyncRetryTimer();
+          reconnectSyncRetryCount = 0;
+          reconnectBringUpActive = false;
+        }
+        if (
+          showFeedback &&
+          (remaining?.pendingCount ?? 0) === 0 &&
+          (uploadedCount > 0 || !reachability.kavitaUnreachable)
+        ) {
           setMessage(t('library.msg.progressSynced'));
         }
-      } else if (showFeedback && (remaining?.pendingCount ?? 0) > 0) {
+        return { status: 'completed', uploadedCount };
+      }
+      if (showFeedback && (remaining?.pendingCount ?? 0) > 0) {
         setMessage(t('library.msg.syncOffline'));
       }
+      return { status: 'abortedByDisconnect', uploadedCount };
     } catch (error) {
       const networkFailure = isKavitaNetworkFailure(error);
       if (
@@ -1461,11 +1614,7 @@
       ) {
         markKavitaUnreachable();
       }
-      const hasAuthFailure =
-        error instanceof AggregateError &&
-        error.errors.some(
-          (cause) => cause instanceof KavitaError && cause.kind === 'authentication',
-        );
+      const hasAuthFailure = hasSyncAuthFailure(error);
       if (hasAuthFailure) {
         setMessage(t('library.msg.syncAuthRejected'));
       } else if (showFeedback) {
@@ -1474,6 +1623,7 @@
       if (!hasAuthFailure && reconnectBringUpActive && networkFailure) {
         scheduleReconnectSyncRetry(false);
       }
+      return { status: 'failed', error, uploadedCount };
     } finally {
       await refreshSyncStatus();
       activeSyncStartRevision = null;
@@ -1501,17 +1651,23 @@
     cleanups.forEach((remove) => void remove());
   });
 
-  async function syncAndRefresh(preserveMessage = false): Promise<void> {
+  async function syncAndRefresh(
+    preserveMessage = false,
+    options: { recoveryProbe?: boolean } = {},
+  ): Promise<void> {
+    const recoveryProbe = options.recoveryProbe ?? false;
     const baselineRevision = activeSyncStartRevision ?? messageRevision;
     const baselineMessage = activeSyncStartRevision !== null ? '' : message;
     await Promise.all([
-      syncProgress(false),
+      syncProgress({ showFeedback: false, recoveryProbe: recoveryProbe || reconnectBringUpActive }),
       startRefresh(preserveMessage, baselineRevision, baselineMessage),
     ]);
     if (destroyed || offline || reachability.kavitaUnreachable) return;
     await syncProgress(false);
     if (reconnectSyncRetryTimer === null && !offline && !reachability.kavitaUnreachable) {
       reconnectBringUpActive = false;
+      reconnectRefreshNeeded = false;
+      reconnectSyncRetryCount = 0;
     }
   }
 
@@ -1620,9 +1776,14 @@
       }
       retainCoversFor(books);
       initialRefreshPending = false;
+      reconnectRefreshNeeded = false;
       reachability = applyKavitaSuccess(reachability);
       offlineMessage = '';
       coverReloadRequest += 1;
+      if (!syncWork && reconnectSyncRetryTimer === null) {
+        reconnectBringUpActive = false;
+        reconnectSyncRetryCount = 0;
+      }
       void refreshSyncStatus();
       if (downloadNeedsRefresh && downloadFailureBook) {
         const refreshedFailure = resolveRefreshedBook(downloadFailureBook.id);
@@ -2239,19 +2400,31 @@
     accept?: () => Promise<void>;
   } | null> {
     if (!manual && !pendingAutoSync) return null;
-    if (book.remoteAvailable === false || !(await networkAvailable({ manual }))) {
+    if (book.remoteAvailable === false) {
       if (manual) throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
       return null;
     }
+    if (!manual && !(await networkAvailable({ manual: false }))) {
+      return null;
+    }
     if (manual) {
-      try {
-        await flushProgress(client, server.id);
-        markKavitaReachable();
-      } catch (cause) {
-        if (isKavitaNetworkFailure(cause)) markKavitaUnreachable();
-        throw new Error(t('library.msg.progressWaitingToUpload'), { cause });
-      } finally {
-        void refreshSyncStatus();
+      const syncOutcome = await runSharedProgressSync({
+        manual: true,
+        showFeedback: false,
+      });
+      if (syncOutcome.status === 'failed') {
+        throw new Error(t('library.msg.progressWaitingToUpload'), {
+          cause: syncOutcome.error,
+        });
+      }
+      if (syncOutcome.status === 'unavailable' || (syncOutcome.status === 'skipped' && destroyed)) {
+        throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
+      }
+      if (syncOutcome.status === 'abortedByDisconnect') {
+        if (reachability.offline) {
+          throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
+        }
+        throw new Error(t('library.msg.progressWaitingToUpload'));
       }
     }
     const local = await getReadingState(book.id);
@@ -2576,6 +2749,7 @@
       await saveServer(updatedServer);
       // An upload started with the previous key may still be finishing.
       reconnectBringUpActive = false;
+      reconnectRefreshNeeded = false;
       clearReconnectSyncRetryTimer();
       reconnectSyncRetryCount = 0;
       while (syncWork) {
