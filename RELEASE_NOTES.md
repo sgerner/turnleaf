@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(reader): cancel and guard session.display and underlying rendition ops
 - fix(reader): guard rendition displays against late completion after abort
 - feat: validate CFIs and restore highlights by excerpt
 - test: align Library storage and recovery mocks with upstream master

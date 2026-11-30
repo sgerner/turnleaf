@@ -1630,4 +1630,204 @@ describe('ReaderSession', () => {
 
     session.destroy();
   });
+
+  it('cancels and guards session.display(href, signal) across standalone abort, same-chapter fragment resize abort, and delayed manager.display', async () => {
+    mockBook.spine.sections = [
+      { index: 0, href: 'first.xhtml' },
+      { index: 1, href: 'second.xhtml' },
+      { index: 2, href: 'third.xhtml' },
+    ];
+    mockBook.navigation.toc = [
+      { label: 'First', href: 'first.xhtml', subitems: [] },
+      { label: 'First Part 2', href: 'first.xhtml#part-2', subitems: [] },
+      { label: 'Second', href: 'second.xhtml', subitems: [] },
+      { label: 'Third', href: 'third.xhtml', subitems: [] },
+    ];
+
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          resizeCallbacks.push(callback);
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+
+    const displayedListeners = new Set<() => void>();
+    const errorListeners = new Set<(err: unknown) => void>();
+    mockRendition.on.mockImplementation((event: string, cb: (...args: unknown[]) => void) => {
+      if (event === 'displayed') displayedListeners.add(cb as () => void);
+      if (event === 'displayError') errorListeners.add(cb);
+    });
+    mockRendition.off.mockImplementation((event: string, cb: (...args: unknown[]) => void) => {
+      if (event === 'displayed') displayedListeners.delete(cb as () => void);
+      if (event === 'displayError') errorListeners.delete(cb);
+    });
+
+    const reportLocationSpy = vi.fn();
+    let completeSlowManagerDisplay: (() => void) | undefined;
+    const manager = {
+      display: vi.fn((_section?: unknown, target?: unknown) => {
+        if (target === 'third.xhtml' || _section === 'third.xhtml') {
+          return new Promise<void>((resolve) => {
+            completeSlowManagerDisplay = resolve;
+          });
+        }
+        return Promise.resolve();
+      }),
+      clear: vi.fn(),
+    };
+    const extraRenditionProps = mockRendition as unknown as {
+      reportLocation?: unknown;
+      manager?: unknown;
+    };
+    extraRenditionProps.reportLocation = reportLocationSpy;
+    extraRenditionProps.manager = manager;
+
+    try {
+      const initialLoc = {
+        start: {
+          cfi: 'epubcfi(/6/2!/4/2/1:0)',
+          href: 'first.xhtml',
+          index: 0,
+          percentage: 0.05,
+          displayed: { page: 1, total: 4 },
+        },
+        end: {
+          cfi: 'epubcfi(/6/2!/4/8/1:40)',
+          href: 'first.xhtml',
+          index: 0,
+          percentage: 0.15,
+          displayed: { page: 1, total: 4 },
+        },
+      } as Location;
+
+      const onLocation = vi.fn();
+      const viewport = document.createElement('div');
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 800));
+
+      const session = new ReaderSession('book.epub');
+      await session.open(viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
+      const relocated = getRenditionListener('relocated');
+      mockRendition.location = initialLoc;
+      relocated(initialLoc);
+      onLocation.mockClear();
+      mockRendition.display.mockClear();
+
+      // 1. Same-chapter fragment jump via session.display('first.xhtml#part-2') aborted by resize, then completing late.
+      let completeSameChapterFragment: (() => void) | undefined;
+      mockRendition.display.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            completeSameChapterFragment = () => {
+              const staleSameChapterLoc = {
+                start: {
+                  cfi: 'epubcfi(/6/2!/4/30/1:0)',
+                  href: 'first.xhtml',
+                  index: 0,
+                  percentage: 0.2,
+                  displayed: { page: 3, total: 4 },
+                },
+                end: {
+                  cfi: 'epubcfi(/6/2!/4/36/1:50)',
+                  href: 'first.xhtml',
+                  index: 0,
+                  percentage: 0.25,
+                  displayed: { page: 3, total: 4 },
+                },
+              } as Location;
+              mockRendition.location = staleSameChapterLoc;
+              relocated(staleSameChapterLoc);
+              resolve();
+            };
+          }),
+      );
+
+      const fragmentNav = session.display('first.xhtml#part-2');
+      resizeCallbacks[0]?.(
+        [{ contentRect: { width: 520, height: 760 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+      await expect(fragmentNav).resolves.toBeUndefined();
+
+      mockRendition.display.mockClear();
+      completeSameChapterFragment?.();
+      await Promise.resolve();
+
+      expect(onLocation).not.toHaveBeenCalled();
+      expect(mockRendition.location).toEqual(initialLoc);
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/2!/4/2/1:0)');
+
+      // 2. Early rawPromise resolution (simulating epubjs Rendition.display resolving this.displaying early)
+      // while underlying manager.display('third.xhtml') finishes AFTER session.display('second.xhtml', signal) settles.
+      mockRendition.display.mockClear();
+      reportLocationSpy.mockClear();
+      let resolveRawThirdDisplay: (() => void) | null = null;
+      mockRendition.display.mockImplementationOnce((displayTarget?: string) => {
+        const mgrPromise = (
+          extraRenditionProps.manager as { display: (target?: unknown) => Promise<unknown> }
+        ).display(displayTarget);
+        void mgrPromise.then(() => {
+          for (const listener of [...displayedListeners]) listener();
+          (extraRenditionProps.reportLocation as () => void)();
+        });
+        return new Promise<void>((resolve) => {
+          resolveRawThirdDisplay = resolve;
+        });
+      });
+
+      const thirdAbort = new AbortController();
+      const slowThird = session.display('third.xhtml', thirdAbort.signal);
+      const secondLoc = {
+        start: {
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          href: 'second.xhtml',
+          index: 1,
+          percentage: 0.5,
+          displayed: { page: 1, total: 2 },
+        },
+        end: {
+          cfi: 'epubcfi(/6/4!/4/8/1:20)',
+          href: 'second.xhtml',
+          index: 1,
+          percentage: 0.6,
+          displayed: { page: 1, total: 2 },
+        },
+      } as Location;
+      mockRendition.display.mockImplementationOnce(async () => {
+        resolveRawThirdDisplay?.();
+        mockRendition.location = secondLoc;
+        relocated(secondLoc);
+      });
+
+      const winningSecond = session.display('second.xhtml');
+      await expect(slowThird).resolves.toBeUndefined();
+      await expect(winningSecond).resolves.toBeUndefined();
+      expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cfi: 'epubcfi(/6/4!/4/2/1:0)', href: 'second.xhtml' }),
+        'navigation',
+      );
+
+      // Underlying manager.display('third.xhtml') finishes late — reportLocation must still be suppressed!
+      onLocation.mockClear();
+      reportLocationSpy.mockClear();
+      completeSlowManagerDisplay?.();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(reportLocationSpy).not.toHaveBeenCalled();
+      expect(onLocation).not.toHaveBeenCalled();
+      expect(mockRendition.location).toEqual(secondLoc);
+
+      session.destroy();
+    } finally {
+      delete extraRenditionProps.reportLocation;
+      delete extraRenditionProps.manager;
+      mockRendition.on.mockReset();
+      mockRendition.off.mockReset();
+    }
+  });
 });

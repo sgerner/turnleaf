@@ -1306,6 +1306,13 @@
     navigationController = null;
   }
 
+  function openTocHref(href: string): void {
+    flushPendingAppearance();
+    const signal = beginNavigationRequest();
+    void session?.display(href, signal);
+    closeToc();
+  }
+
   async function tryDisplayCfi(
     reader: ReaderSession,
     cfi: string,
@@ -1336,7 +1343,7 @@
           ? 'displayed'
           : 'missing';
     }
-    await reader.display(href);
+    await reader.display(href, signal);
     return signal.aborted || destroyed || session !== reader ? 'aborted' : 'displayed';
   }
 
@@ -1651,7 +1658,11 @@
       Number.isFinite(progress.percentage) &&
       progress.percentage > 0
     ) {
-      await reader.displayServerPercentage(progress.percentage);
+      if (typeof reader.displayServerPercentageStatus === 'function') {
+        await reader.displayServerPercentageStatus(progress.percentage, signal);
+      } else {
+        await reader.displayServerPercentage(progress.percentage);
+      }
     }
   }
 
@@ -2452,11 +2463,7 @@
                     class="btn btn-multiline preset-tonal-surface min-w-0 w-full justify-start whitespace-normal text-left"
                     aria-current={isCurrent ? 'location' : undefined}
                     type="button"
-                    onclick={() => {
-                      cancelNavigationRequest();
-                      void session?.display(item.href);
-                      closeToc();
-                    }}
+                    onclick={() => openTocHref(item.href)}
                   >
                     {item.label}
                   </button>
@@ -2506,11 +2513,7 @@
                           data-toc-index={row.index}
                           type="button"
                           onkeydown={(event) => void continueTocTabbing(event, row.index)}
-                          onclick={() => {
-                            cancelNavigationRequest();
-                            void session?.display(row.href);
-                            closeToc();
-                          }}
+                          onclick={() => openTocHref(row.href)}
                         >
                           <span class="truncate">{row.label}</span>
                         </button>

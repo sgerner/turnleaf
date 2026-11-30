@@ -601,17 +601,14 @@ describe('Reader.svelte stale bookmark and highlight recovery (real epubjs + mar
       expect(stateAfterLateCompletion?.xpath).toBe(committedXPath);
       expect(stateAfterLateCompletion?.percentage).toBe(committedPercentage);
 
-      // Case B: Standalone AbortSignal cancellation followed by late completion.
+      // Case B: Standalone AbortSignal cancellation on session.display() followed by late completion.
       releaseDelayedCh3 = null;
       delayedCh3Promise = null;
       const controller = new AbortController();
-      const pendingStandalone = activeSession.displayHrefStatus(
-        'chapter-3.xhtml',
-        controller.signal,
-      );
+      const pendingStandalone = activeSession.display('chapter-3.xhtml', controller.signal);
       await waitForCondition(() => releaseDelayedCh3 !== null);
       controller.abort();
-      await expect(pendingStandalone).resolves.toBe('aborted');
+      await expect(pendingStandalone).resolves.toBeUndefined();
 
       releaseDelayedCh3!();
       await delayedCh3Promise;
@@ -621,6 +618,86 @@ describe('Reader.svelte stale bookmark and highlight recovery (real epubjs + mar
       expect(stateAfterLateCompletion?.cfi).toBe(committedCfi);
       expect(stateAfterLateCompletion?.xpath).toBe(committedXPath);
       expect(stateAfterLateCompletion?.percentage).toBe(committedPercentage);
+
+      // Case C: Real underlying epubjs section.render / IframeView.display in flight during TOC session.display(),
+      // aborted via cancelNavigationRequest (turn) and via superseding TOC click while section.render resolves late.
+      vi.mocked(internalRendition.display).mockRestore();
+      const spineCh3 = (
+        internalRendition as unknown as {
+          book: {
+            spine: {
+              get: (target: string) => {
+                render: (request?: unknown) => Promise<string>;
+              };
+            };
+          };
+        }
+      ).book.spine.get('chapter-3.xhtml');
+      const realSectionRender = spineCh3.render.bind(spineCh3);
+      let releaseSectionRender: (() => void) | null = null;
+      let delayedSectionRenderPromise: Promise<string> | null = null;
+      const renderSpy = vi.spyOn(spineCh3, 'render').mockImplementation((request?: unknown) => {
+        delayedSectionRenderPromise = new Promise<void>((resolve) => {
+          releaseSectionRender = resolve;
+        }).then(() => realSectionRender(request));
+        return delayedSectionRenderPromise;
+      });
+
+      try {
+        // Trigger TOC jump (Reader.svelte openTocHref -> session.display(href, signal)) then supersede with Chapter Two.
+        if (!host.querySelector('button[aria-controls="reader-contents"]')) {
+          host
+            .querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')
+            ?.click();
+        }
+        await waitForCondition(() =>
+          Boolean(host.querySelector('button[aria-controls="reader-contents"]')),
+        );
+        host.querySelector<HTMLButtonElement>('button[aria-controls="reader-contents"]')?.click();
+        await waitForCondition(() => Boolean(host.querySelector('#reader-contents')));
+        const tocCh3Btn = [
+          ...host.querySelectorAll<HTMLButtonElement>('#reader-contents button'),
+        ].find((btn) => btn.textContent?.includes('Chapter Three'))!;
+        tocCh3Btn.click();
+
+        await waitForCondition(() => releaseSectionRender !== null);
+        // Supersede the in-flight Chapter Three TOC display with Chapter Two (which resolves rendition.displaying early in epubjs).
+        await activeSession.display('chapter-2.xhtml');
+        await waitForCondition(() => {
+          const frameDoc = host.querySelector('iframe')?.contentDocument;
+          return Boolean(frameDoc?.body?.textContent?.includes('Committed chapter two'));
+        });
+
+        // Now let Chapter Three's slow section.render resolve AFTER Chapter Two is already displayed and persisted.
+        releaseSectionRender!();
+        await delayedSectionRenderPromise;
+        await new Promise<void>((resolve) => setTimeout(resolve, 80));
+
+        stateAfterLateCompletion = await getReadingState(bookId);
+        expect(stateAfterLateCompletion?.cfi).toBe(committedCfi);
+        expect(stateAfterLateCompletion?.xpath).toBe(committedXPath);
+        expect(stateAfterLateCompletion?.percentage).toBe(committedPercentage);
+
+        // Also verify standalone AbortSignal on session.display() while section.render is in flight restores view & keeps persisted CFI.
+        releaseSectionRender = null;
+        delayedSectionRenderPromise = null;
+        const midRenderAbort = new AbortController();
+        const midRenderDisplay = activeSession.display('chapter-3.xhtml', midRenderAbort.signal);
+        await waitForCondition(() => releaseSectionRender !== null);
+        midRenderAbort.abort();
+        await expect(midRenderDisplay).resolves.toBeUndefined();
+
+        releaseSectionRender!();
+        await delayedSectionRenderPromise;
+        await new Promise<void>((resolve) => setTimeout(resolve, 80));
+
+        stateAfterLateCompletion = await getReadingState(bookId);
+        expect(stateAfterLateCompletion?.cfi).toBe(committedCfi);
+        expect(stateAfterLateCompletion?.xpath).toBe(committedXPath);
+        expect(stateAfterLateCompletion?.percentage).toBe(committedPercentage);
+      } finally {
+        renderSpy.mockRestore();
+      }
 
       const prefsAfter = await getPreferences([`readerHistory:${bookId}`]);
       const historyAfter = parseLocationHistory(prefsAfter.get(`readerHistory:${bookId}`) ?? null);
