@@ -722,10 +722,25 @@ describe('Reader alert modals and focus containment', () => {
     expect(passageSelect).not.toBeNull();
     expect(passageSelect!.value).toBe('0');
 
-    // Choose Passage 2 and switch across Marks, Contents, and Text before typing a note
+    // Choose Passage 2, survive a soft-keyboard restore reflow while Notes is open, and switch across Marks, Contents, and Text before typing a note
     passageSelect!.value = '1';
     passageSelect!.dispatchEvent(new Event('change', { bubbles: true }));
     await settle();
+
+    mocks.getHandlers()?.onRelocated(
+      {
+        cfi: 'epubcfi(/6/2!/4/2/1:4)',
+        xpath: '/body/DocFragment[1]/body/p[1]',
+        href: 'ch1.xhtml',
+        percentage: 0.1,
+        spineIndex: 0,
+        pageIndex: 0,
+        pageCount: 4,
+      },
+      'restore',
+    );
+    await settle();
+    expect(passageSelect!.value).toBe('1');
 
     target.querySelector<HTMLButtonElement>('[aria-controls="reader-bookmarks"]')!.click();
     await settle();
