@@ -742,17 +742,19 @@ describe('native progress transactions against SQLite', () => {
 
     await database.reconcileBooks(server.id, []);
 
-    const saved = await database.getBooks(server.id);
-    expect(saved.map((item) => item.id)).toEqual(['server:9:91', 'server:9:90']);
+    const saved = [...(await database.getBooks(server.id))].sort((a, b) =>
+      a.id.localeCompare(b.id),
+    );
+    expect(saved.map((item) => item.id)).toEqual(['server:9:90', 'server:9:91']);
     expect(saved).toEqual([
       expect.objectContaining({
-        id: 'server:9:91',
+        id: 'server:9:90',
         remoteAvailable: false,
         downloadPath: null,
         hasLocalData: true,
       }),
       expect.objectContaining({
-        id: 'server:9:90',
+        id: 'server:9:91',
         remoteAvailable: false,
         downloadPath: null,
         hasLocalData: true,
@@ -833,7 +835,7 @@ describe('native progress transactions against SQLite', () => {
     });
   });
 
-  it('passes PRAGMA foreign_key_check with zero errors and user_version = 9 across migrations, failed writes, and confirmSync reopen', async () => {
+  it('passes PRAGMA foreign_key_check with zero errors and user_version = 15 across migrations, failed writes, and confirmSync reopen', async () => {
     const database = await importDatabase();
     await database.saveServer(server);
     const initial = {
@@ -875,7 +877,7 @@ describe('native progress transactions against SQLite', () => {
       { user_version: number } | undefined;
     const fkErrors = native.database?.prepare('PRAGMA foreign_key_check').all() ?? [];
 
-    expect(versionRow?.user_version).toBe(9);
+    expect(versionRow?.user_version).toBe(15);
     expect(fkErrors).toEqual([]);
     expect(await reopened.getPendingSync(server.id)).toEqual([]);
     expect(await reopened.getReadingState('server:43:102')).toMatchObject({
@@ -1057,7 +1059,7 @@ describe('native progress transactions against SQLite', () => {
     });
   });
 
-  it.each([7, 8])(
+  it.each([7, 8, 9, 10, 11, 12, 13, 14])(
     'upgrades version-%i reading_state with local_synced_at backfilled from synced_local_updated_at instead of skewed server_updated_at',
     async (startVersion) => {
       const { migrations } = await import('./schema');
@@ -1074,12 +1076,21 @@ describe('native progress transactions against SQLite', () => {
         INSERT INTO books (
           id,server_id,library_id,series_id,volume_id,chapter_id,title,format,
           metadata_refreshed_at,pages,pages_read,last_read_at,remote_available
-        ) VALUES ('server:1:10','server',1,1,10,10,'Book','epub','${clientSyncedAt}',100,30,'${skewedServerAt}',1);
+        ) VALUES
+          ('server:1:10','server',1,1,10,10,'Book','epub','${clientSyncedAt}',100,30,'${skewedServerAt}',1),
+          ('server:1:11','server',1,1,10,11,'Pending Book','epub','${clientSyncedAt}',100,15,'${clientSyncedAt}',1);
         INSERT INTO reading_state (
           book_id,cfi,kavita_xpath,percentage,local_updated_at,synced_local_updated_at,
           server_page_num,server_xpath,server_updated_at,pending_sync,sync_revision
-        ) VALUES ('server:1:10','','/remote',0.3,'${clientSyncedAt}','${clientSyncedAt}',30,'/remote','${skewedServerAt}',0,1);
+        ) VALUES
+          ('server:1:10','','/remote',0.3,'${clientSyncedAt}','${clientSyncedAt}',30,'/remote','${skewedServerAt}',0,1),
+          ('server:1:11','epubcfi(/6/2)','/local',0.15,'${clientSyncedAt}',NULL,NULL,NULL,NULL,1,1);
       `);
+      if (startVersion >= 14) {
+        native.database.exec(
+          "UPDATE books SET has_cover_image = 1 WHERE id IN ('server:1:10', 'server:1:11');",
+        );
+      }
 
       const database = await importDatabase();
       const upgraded = await database.getReadingState(book.id);
@@ -1088,10 +1099,16 @@ describe('native progress transactions against SQLite', () => {
         serverUpdatedAt: skewedServerAt,
         pendingSync: false,
       });
+      const pendingState = await database.getReadingState('server:1:11');
+      expect(pendingState).toMatchObject({
+        localSyncedAt: null,
+        syncedLocalUpdatedAt: null,
+        pendingSync: true,
+      });
       const versionRow = native.database.prepare('PRAGMA user_version').get() as {
         user_version?: number;
       };
-      expect(versionRow.user_version).toBe(9);
+      expect(versionRow.user_version).toBe(15);
 
       await database.reconcileBooks(server.id, [{ ...book, pagesRead: 75 }], {
         snapshotStartedAt: '2026-01-01T12:00:10.000Z',
@@ -1177,6 +1194,11 @@ describe('native progress transactions against SQLite', () => {
     });
 
     await database.markSyncFailure(book.id, 'HTTP 400', queued.revision, queued.updatedAt);
+    native.database
+      ?.prepare(
+        "UPDATE sync_queue SET last_error_key='sync.error.serverStatus', last_error_params='{\"status\":400}' WHERE book_id=?",
+      )
+      .run(book.id);
     expect(await database.getSyncStatus(server.id)).toMatchObject({
       failedCount: 1,
       lastError: 'HTTP 400',
@@ -1195,6 +1217,14 @@ describe('native progress transactions against SQLite', () => {
       pendingCount: 1,
       failedCount: 0,
       lastError: null,
+    });
+    expect(
+      native.database
+        ?.prepare('SELECT last_error_key, last_error_params FROM sync_queue WHERE book_id=?')
+        .get(book.id),
+    ).toEqual({
+      last_error_key: null,
+      last_error_params: null,
     });
     const onNoopReconcile = vi.fn();
     await database.reconcileBooks(
@@ -1377,7 +1407,7 @@ describe('native progress transactions against SQLite', () => {
     expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
 
-  it('upgrades a populated v7 SQLite file (including pre-existing remote_file_size) idempotently to v8 during openDatabase and syncs remapped progress', async () => {
+  it('upgrades a populated v7 SQLite file (including pre-existing remote_file_size) idempotently to v15 during openDatabase and syncs remapped progress', async () => {
     const { migrations } = await import('./schema');
     const seeded = new DatabaseSync(native.databasePath);
     seeded.exec('PRAGMA foreign_keys = ON;');
@@ -1502,6 +1532,16 @@ describe('native progress transactions against SQLite', () => {
       'downloaded_bytes',
       'downloaded_pages',
       'chapter_key',
+      'file_id',
+      'file_name',
+      'chapter_epub_index',
+      'multi_file_chapter',
+      'sync_progress',
+      'sort_order',
+      'min_number',
+      'volume_number',
+      'writers_json',
+      'has_cover_image',
     ]);
 
     const rawRow = native.database
@@ -1519,7 +1559,7 @@ describe('native progress transactions against SQLite', () => {
     const versionRow = native.database?.prepare('PRAGMA user_version').get() as {
       user_version: number;
     };
-    expect(versionRow.user_version).toBe(9);
+    expect(versionRow.user_version).toBe(15);
     expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
 });

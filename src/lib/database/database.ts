@@ -1306,7 +1306,7 @@ export async function reconcileBooksInTransaction(
     for (const bookId of reroutedBookIds) {
       tasks.push({
         statement:
-          'UPDATE sync_queue SET attempt_count=0, last_attempt_at=NULL, last_error=NULL WHERE book_id=?',
+          'UPDATE sync_queue SET attempt_count=0, last_attempt_at=NULL, last_error=NULL, last_error_key=NULL, last_error_params=NULL WHERE book_id=?',
         values: [bookId],
       });
     }
@@ -1332,7 +1332,7 @@ export async function reconcileBooksInTransaction(
         });
         tasks.push({
           statement: `UPDATE OR REPLACE sync_queue
-            SET book_id=?, payload_json=?, attempt_count=0, last_attempt_at=NULL, last_error=NULL
+            SET book_id=?, payload_json=?, attempt_count=0, last_attempt_at=NULL, last_error=NULL, last_error_key=NULL, last_error_params=NULL
             WHERE book_id=?`,
           values: [newId, rewrittenPayload, oldId],
         });
@@ -1637,7 +1637,7 @@ const syncQueueUpsertStatement = `INSERT INTO sync_queue
   (book_id,payload_json,created_at,updated_at,revision)
   VALUES (?,?,?,?,COALESCE((SELECT sync_revision FROM reading_state WHERE book_id=?),1))
   ON CONFLICT(book_id) DO UPDATE SET payload_json=excluded.payload_json,
-  attempt_count=0,last_attempt_at=NULL,last_error=NULL,
+  attempt_count=0,last_attempt_at=NULL,last_error=NULL,last_error_key=NULL,last_error_params=NULL,
   updated_at=excluded.updated_at,revision=excluded.revision`;
 
 function createReadingStateTask(
