@@ -70,6 +70,10 @@ describe('ReaderSession in-flight display abort during viewport resize', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resizeCallbacks = [];
+    mockRendition.display.mockReset();
+    mockRendition.next.mockReset();
+    mockRendition.prev.mockReset();
+    mockRendition.resize.mockReset();
     mockRendition.display.mockImplementation(async () => {});
     mockRendition.next.mockImplementation(async () => {});
     mockRendition.prev.mockImplementation(async () => {});
@@ -403,12 +407,249 @@ describe('ReaderSession in-flight display abort during viewport resize', () => {
     session.destroy();
   });
 
-  it('clears pending navigation when a boundary page step settles without movement so subsequent resizes preserve the active CFI', async () => {
+  it('settles same-CFI chapter-boundary steps only after the final relocation-report window before viewport resizes and #291 appearance reflows', async () => {
     const firstCfi = 'epubcfi(/6/2!/4/2/1:0)';
+    const firstResizedCfi = 'epubcfi(/6/2!/4/2/1:4)';
+    const firstReflowedCfi = 'epubcfi(/6/2!/4/2/1:8)';
     const lastCfi = 'epubcfi(/6/4!/4/8/1:0)';
+    const lastResizedCfi = 'epubcfi(/6/4!/4/8/1:6)';
+    const lastReflowedCfi = 'epubcfi(/6/4!/4/8/1:12)';
+
+    const frame = document.createElement('iframe');
+    document.body.append(frame);
+    const chapterDoc = frame.contentDocument!;
+    chapterDoc.open();
+    chapterDoc.write('<!doctype html><html><head></head><body><p>Boundary prose</p></body></html>');
+    chapterDoc.close();
+    mockRendition.getContents.mockReturnValue([{ document: chapterDoc }]);
+
+    const rafCallbacks: FrameRequestCallback[] = [];
+    let nextRafId = 1;
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return nextRafId++;
+    });
+    const flushMicrotasks = async (): Promise<void> => {
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+    };
+    const flushAnimationFrame = async (): Promise<void> => {
+      await flushMicrotasks();
+      const pending = rafCallbacks.splice(0);
+      for (const cb of pending) {
+        cb(16);
+      }
+      await flushMicrotasks();
+    };
+
+    try {
+      const onLocation = vi.fn();
+      const session = new ReaderSession('book.epub');
+
+      await session.open(
+        createViewport(412, 867),
+        firstCfi,
+        null,
+        null,
+        defaultAppearance,
+        onLocation,
+        vi.fn(),
+      );
+      const relocated = getRelocatedListener();
+      mockRendition.location = { start: { cfi: firstCfi } };
+      relocated(makeLocation(firstCfi, 'first.xhtml', 0));
+      onLocation.mockClear();
+      mockRendition.display.mockClear();
+
+      const queuedRendition = mockRendition as typeof mockRendition & {
+        q?: object;
+        manager?: { rendered?: boolean };
+      };
+      queuedRendition.q = {};
+      queuedRendition.manager = { rendered: true };
+
+      // 1. First-chapter start boundary (previous() at firstCfi):
+      // First attempt hits a concurrent resize in the reportLocation window, so it retries instead
+      // of settling; second attempt settles only after the final no-op relocation-report window.
+      mockRendition.prev
+        .mockImplementationOnce(async () => {
+          window.requestAnimationFrame(() => {
+            triggerResize(412, 915);
+            relocated(makeLocation(firstCfi, 'first.xhtml', 0));
+          });
+        })
+        .mockImplementationOnce(async () => {
+          window.requestAnimationFrame(() => {
+            relocated(makeLocation(firstCfi, 'first.xhtml', 0));
+          });
+        });
+
+      let previousSettled = false;
+      const previousPromise = session.previous().then(() => {
+        previousSettled = true;
+      });
+      await flushMicrotasks();
+      expect(mockRendition.prev).toHaveBeenCalledTimes(1);
+      expect(previousSettled).toBe(false);
+
+      // Flush intermediate resize window -> retries prev() without settling yet.
+      await flushAnimationFrame();
+      expect(mockRendition.prev).toHaveBeenCalledTimes(2);
+      expect(previousSettled).toBe(false);
+
+      // A #291 appearance update arriving before the final relocation-report window finishes
+      // updates #epubjs-inserted-css-turnleaf in place and defers preserveCfi until settlement.
+      mockRendition.display.mockClear();
+      session.applyAppearance({ ...defaultAppearance, fontSize: 20 });
+      expect(chapterDoc.querySelectorAll('#epubjs-inserted-css-turnleaf')).toHaveLength(1);
+      expect(chapterDoc.getElementById('epubjs-inserted-css-turnleaf')?.textContent).toContain(
+        'font-size: 20px !important;',
+      );
+      expect(mockRendition.display).not.toHaveBeenCalled();
+
+      // Flush the final no-op relocation-report window -> settles generation and flushes reflow.
+      onLocation.mockClear();
+      await flushAnimationFrame();
+      await previousPromise;
+      expect(previousSettled).toBe(true);
+      expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cfi: firstCfi, href: 'first.xhtml' }),
+        'restore',
+      );
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(firstCfi);
+
+      // Start boundary -> viewport resize preserves active CFI and labels shifted CFI as 'restore'.
+      onLocation.mockClear();
+      mockRendition.resize.mockClear();
+      mockRendition.display.mockClear();
+      triggerResize(504, 720);
+      expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(504, 720);
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(firstCfi);
+
+      mockRendition.location = { start: { cfi: firstResizedCfi } };
+      relocated(makeLocation(firstResizedCfi, 'first.xhtml', 0));
+      expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cfi: firstResizedCfi, href: 'first.xhtml' }),
+        'restore',
+      );
+
+      // Start boundary -> #291 appearance reflow replaces CSS in place, preserves CFI, and labels 'restore'.
+      onLocation.mockClear();
+      mockRendition.display.mockClear();
+      session.applyAppearance({ ...defaultAppearance, fontSize: 22, lineHeight: 1.8 });
+      expect(chapterDoc.querySelectorAll('#epubjs-inserted-css-turnleaf')).toHaveLength(1);
+      expect(chapterDoc.getElementById('epubjs-inserted-css-turnleaf')?.textContent).toContain(
+        'font-size: 22px !important;',
+      );
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(firstResizedCfi);
+
+      mockRendition.location = { start: { cfi: firstReflowedCfi } };
+      relocated(makeLocation(firstReflowedCfi, 'first.xhtml', 0));
+      expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cfi: firstReflowedCfi, href: 'first.xhtml' }),
+        'restore',
+      );
+
+      // 2. Last-chapter end boundary (next() at lastCfi on second.xhtml):
+      // Settles only after the final no-op relocation-report window, then preserves CFI and
+      // 'restore' labeling across both viewport resize and #291 appearance reflow.
+      mockRendition.location = { start: { cfi: lastCfi } };
+      relocated(makeLocation(lastCfi, 'second.xhtml', 1));
+      onLocation.mockClear();
+      mockRendition.resize.mockClear();
+      mockRendition.display.mockClear();
+
+      mockRendition.next.mockImplementationOnce(async () => {
+        window.requestAnimationFrame(() => {
+          relocated(makeLocation(lastCfi, 'second.xhtml', 1));
+        });
+      });
+
+      let nextSettled = false;
+      const nextPromise = session.next().then(() => {
+        nextSettled = true;
+      });
+      await flushMicrotasks();
+      expect(mockRendition.next).toHaveBeenCalledTimes(1);
+      expect(nextSettled).toBe(false);
+
+      await flushAnimationFrame();
+      await nextPromise;
+      expect(nextSettled).toBe(true);
+      expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cfi: lastCfi, href: 'second.xhtml' }),
+        'restore',
+      );
+
+      // End boundary -> viewport resize preserves active CFI and labels shifted CFI as 'restore'.
+      onLocation.mockClear();
+      mockRendition.resize.mockClear();
+      mockRendition.display.mockClear();
+      triggerResize(360, 640);
+      expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(360, 640);
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(lastCfi);
+
+      mockRendition.location = { start: { cfi: lastResizedCfi } };
+      relocated(makeLocation(lastResizedCfi, 'second.xhtml', 1));
+      expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cfi: lastResizedCfi, href: 'second.xhtml' }),
+        'restore',
+      );
+
+      // End boundary -> #291 appearance reflow replaces CSS in place, preserves CFI, and labels 'restore'.
+      onLocation.mockClear();
+      mockRendition.display.mockClear();
+      session.applyAppearance({ ...defaultAppearance, fontSize: 24, paragraphSpacing: 0.9 });
+      expect(chapterDoc.querySelectorAll('#epubjs-inserted-css-turnleaf')).toHaveLength(1);
+      expect(chapterDoc.getElementById('epubjs-inserted-css-turnleaf')?.textContent).toContain(
+        'font-size: 24px !important;',
+      );
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(lastResizedCfi);
+
+      mockRendition.location = { start: { cfi: lastReflowedCfi } };
+      relocated(makeLocation(lastReflowedCfi, 'second.xhtml', 1));
+      expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cfi: lastReflowedCfi, href: 'second.xhtml' }),
+        'restore',
+      );
+
+      // Silent end-boundary step without a relocated callback also settles after its window.
+      onLocation.mockClear();
+      mockRendition.resize.mockClear();
+      mockRendition.display.mockClear();
+      const silentNext = session.next();
+      await Promise.resolve();
+      await flushAnimationFrame();
+      await silentNext;
+      expect(onLocation).not.toHaveBeenCalled();
+
+      triggerResize(480, 700);
+      expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(480, 700);
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(lastReflowedCfi);
+
+      mockRendition.display.mockClear();
+      session.applyAppearance({ ...defaultAppearance, fontSize: 26 });
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(lastReflowedCfi);
+
+      session.destroy();
+    } finally {
+      frame.remove();
+    }
+  });
+
+  it('does not clear a newer navigation generation when a superseded boundary step or stale same-CFI relocation settles', async () => {
+    const firstCfi = 'epubcfi(/6/2!/4/2/1:0)';
+    const targetCfi = 'epubcfi(/6/4!/4/6/1:0)';
+    const rafCallbacks: FrameRequestCallback[] = [];
+    let nextRafId = 1;
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return nextRafId++;
+    });
+
     const onLocation = vi.fn();
     const session = new ReaderSession('book.epub');
-
     await session.open(
       createViewport(412, 915),
       firstCfi,
@@ -424,58 +665,214 @@ describe('ReaderSession in-flight display abort during viewport resize', () => {
     onLocation.mockClear();
     mockRendition.display.mockClear();
 
-    // 1. Start-of-book boundary step on a queued rendition: prev() emits relocated at the same
-    // start CFI after requestAnimationFrame without moving pages, then a viewport resize follows.
     const queuedRendition = mockRendition as typeof mockRendition & {
       q?: object;
       manager?: { rendered?: boolean };
     };
     queuedRendition.q = {};
     queuedRendition.manager = { rendered: true };
-    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb: FrameRequestCallback) => {
-      queueMicrotask(() => cb(16));
-      return 1;
-    });
+
     mockRendition.prev.mockImplementationOnce(async () => {
       window.requestAnimationFrame(() => {
         relocated(makeLocation(firstCfi, 'first.xhtml', 0));
       });
     });
+    mockRendition.display.mockImplementationOnce(async () => {
+      window.requestAnimationFrame(() => {
+        mockRendition.location = { start: { cfi: targetCfi } };
+        relocated(makeLocation(targetCfi, 'second.xhtml', 1));
+      });
+    });
 
-    await session.previous();
+    const supersededBoundaryStep = session.previous();
+    for (let i = 0; i < 4; i += 1) {
+      await Promise.resolve();
+    }
 
-    expect(mockRendition.prev).toHaveBeenCalledTimes(1);
-    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ cfi: firstCfi, href: 'first.xhtml' }),
-      'restore',
-    );
+    // Supersede the pending boundary step with an explicit CFI jump whose display() resolves
+    // before the animation frame emits both relocations.
+    const jumpResult = await session.displayCfi(targetCfi);
+    expect(jumpResult).toBe(true);
 
-    triggerResize(504, 720);
+    for (const cb of rafCallbacks.splice(0)) {
+      cb(16);
+    }
+    await supersededBoundaryStep;
 
-    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(504, 720);
-    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(firstCfi);
-
-    // 2. End-of-book boundary step without emitting relocated: next() resolves at lastCfi without
-    // movement, then both a viewport resize and an appearance reflow still preserve lastCfi.
-    delete queuedRendition.q;
-    mockRendition.location = { start: { cfi: lastCfi } };
-    relocated(makeLocation(lastCfi, 'second.xhtml', 1));
-    onLocation.mockClear();
-    mockRendition.resize.mockClear();
-    mockRendition.display.mockClear();
-
-    await session.next();
-    expect(mockRendition.next).toHaveBeenCalledTimes(1);
-    expect(onLocation).not.toHaveBeenCalled();
-
-    triggerResize(360, 640);
-    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(360, 640);
-    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(lastCfi);
-
-    mockRendition.display.mockClear();
-    session.applyAppearance({ ...defaultAppearance, fontSize: 22 });
-    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(lastCfi);
+    expect(onLocation.mock.calls).toEqual([
+      [expect.objectContaining({ cfi: firstCfi, href: 'first.xhtml' }), 'restore'],
+      [expect.objectContaining({ cfi: targetCfi, href: 'second.xhtml' }), 'navigation'],
+    ]);
 
     session.destroy();
+  });
+
+  it('distinguishes changed-CFI resize restores from page-step completion before the actual step settles', async () => {
+    const firstCfi = 'epubcfi(/6/2!/4/2/10:0)';
+    const resizedOriginCfi = 'epubcfi(/6/2!/4/2/8:0)';
+    const secondCfi = 'epubcfi(/6/4!/4/2/1:0)';
+    const prePrevResizedCfi = 'epubcfi(/6/4!/4/2/3:0)';
+
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const chapterDoc = frame.contentDocument!;
+    chapterDoc.open();
+    chapterDoc.write('<!doctype html><html><head></head><body><p>Reflow prose</p></body></html>');
+    chapterDoc.close();
+    mockRendition.getContents.mockReturnValue([{ document: chapterDoc }]);
+
+    try {
+      const onLocation = vi.fn();
+      const session = new ReaderSession('book.epub');
+      await session.open(
+        createViewport(412, 867),
+        firstCfi,
+        null,
+        null,
+        defaultAppearance,
+        onLocation,
+        vi.fn(),
+      );
+      const relocated = getRelocatedListener();
+      const displayed = mockRendition.on.mock.calls.find(([name]) => name === 'displayed')?.[1] as
+        (() => void) | undefined;
+      expect(typeof displayed).toBe('function');
+
+      mockRendition.location = { start: { cfi: firstCfi } };
+      relocated(makeLocation(firstCfi, 'first.xhtml', 0));
+      onLocation.mockClear();
+      mockRendition.display.mockClear();
+
+      // 1. Mid-step viewport resize re-displays the pre-step passage at a CHANGED start CFI
+      // before the actual step completes; it must report 'restore', keep navigation pending
+      // (without prematurely flushing #291 reflowPending), retry next(), and report 'navigation'
+      // only when the retried step settles on secondCfi.
+      let resolveAbortedNext!: () => void;
+      let resolveRetriedNext!: () => void;
+      mockRendition.next
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              resolveAbortedNext = resolve;
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              resolveRetriedNext = () => {
+                mockRendition.location = { start: { cfi: secondCfi } };
+                relocated(makeLocation(secondCfi, 'second.xhtml', 1));
+                resolve();
+              };
+            }),
+        );
+      mockRendition.resize.mockImplementationOnce(() => {
+        mockRendition.location = { start: { cfi: resizedOriginCfi } };
+        relocated(makeLocation(resizedOriginCfi, 'first.xhtml', 0));
+        resolveAbortedNext();
+      });
+
+      const stepNext = session.next();
+      expect(mockRendition.next).toHaveBeenCalledTimes(1);
+
+      // Queue a #291 appearance reflow while the page step is pending.
+      session.applyAppearance({ ...defaultAppearance, fontSize: 20 });
+      expect(chapterDoc.querySelectorAll('#epubjs-inserted-css-turnleaf')).toHaveLength(1);
+      expect(mockRendition.display).not.toHaveBeenCalled();
+
+      // Trigger viewport resize that shifts firstCfi -> resizedOriginCfi before the step completes.
+      triggerResize(412, 915);
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+
+      expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cfi: resizedOriginCfi, href: 'first.xhtml' }),
+        'restore',
+      );
+      expect(mockRendition.display).not.toHaveBeenCalled();
+      expect(mockRendition.next).toHaveBeenCalledTimes(2);
+
+      // Now complete the retried page step -> classified as 'navigation' and flushes #291 reflow.
+      onLocation.mockClear();
+      resolveRetriedNext();
+      await stepNext;
+
+      expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cfi: secondCfi, href: 'second.xhtml' }),
+        'navigation',
+      );
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(secondCfi);
+
+      // 2. A resize-driven display queued just before previous() whose changed-CFI relocation
+      // arrives after previous() starts (before previous() emits its own step relocation) must
+      // also report 'restore' without consuming the pending previous() step.
+      onLocation.mockClear();
+      mockRendition.display.mockClear();
+      mockRendition.resize.mockClear();
+
+      let finishQueuedResizeDisplay!: () => void;
+      mockRendition.display.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            finishQueuedResizeDisplay = () => {
+              displayed?.();
+              resolve();
+              queueMicrotask(() => {
+                mockRendition.location = { start: { cfi: prePrevResizedCfi } };
+                relocated(makeLocation(prePrevResizedCfi, 'second.xhtml', 1));
+              });
+            };
+          }),
+      );
+
+      triggerResize(504, 720);
+      expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(504, 720);
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(secondCfi);
+
+      let finishPreviousStep!: () => void;
+      mockRendition.prev.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            finishPreviousStep = () => {
+              mockRendition.location = { start: { cfi: firstCfi } };
+              relocated(makeLocation(firstCfi, 'first.xhtml', 0));
+              resolve();
+            };
+          }),
+      );
+
+      const stepPrev = session.previous();
+      expect(mockRendition.prev).toHaveBeenCalledTimes(1);
+
+      // Deliver the queued resize display's changed-CFI relocation first.
+      finishQueuedResizeDisplay();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cfi: prePrevResizedCfi, href: 'second.xhtml' }),
+        'restore',
+      );
+
+      // Deliver the actual previous() step relocation next -> classified as 'navigation'.
+      onLocation.mockClear();
+      finishPreviousStep();
+      await stepPrev;
+
+      expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cfi: firstCfi, href: 'first.xhtml' }),
+        'navigation',
+      );
+
+      // Subsequent #291 appearance reflow still preserves firstCfi cleanly.
+      mockRendition.display.mockClear();
+      session.applyAppearance({ ...defaultAppearance, fontSize: 22 });
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(firstCfi);
+
+      session.destroy();
+    } finally {
+      frame.remove();
+    }
   });
 });
