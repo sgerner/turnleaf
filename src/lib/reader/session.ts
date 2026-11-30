@@ -138,6 +138,8 @@ interface EpubTocItem {
   subitems?: EpubTocItem[];
 }
 
+const TURNLEAF_STYLE_ID = 'epubjs-inserted-css-turnleaf';
+
 type PaginatedRenditionOptions = RenditionOptions & {
   gap?: number;
 };
@@ -2160,6 +2162,8 @@ export class ReaderSession {
   private userNavigationStartCfi: string | null = null;
   private userNavigationOrigin: ReaderLocationOrigin = 'navigation';
   private pendingLinkReturnTarget: ReaderLinkReturnTarget | null = null;
+  private readonly paletteCache = new Map<string, ResolvedReaderPalette>();
+  private themeCss = '';
   private reflowPending = false;
   private appearance: Appearance | null = null;
   private highlightStyleKey: string | null = null;
@@ -2976,9 +2980,20 @@ export class ReaderSession {
         previous.publisherStyles !== value.publisherStyles ||
         previous.hyphenation !== value.hyphenation);
     const tokensChanged = this.appliedThemeKey !== null && this.appliedThemeKey !== nextThemeKey;
+    const nextCss = this.buildThemeCss(value, palette);
+    const highlightsNeedUpdate =
+      previous !== null &&
+      this.highlightCfis.size > 0 &&
+      (previous.mode !== value.mode ||
+        tokensChanged ||
+        this.highlightStyleKey !== JSON.stringify(palette.highlight));
     const themeChanged =
-      !previous || previous.mode !== value.mode || tokensChanged || layoutChanged;
-    if (!themeChanged) return;
+      !previous ||
+      previous.mode !== value.mode ||
+      tokensChanged ||
+      layoutChanged ||
+      nextCss !== this.themeCss;
+    if (!themeChanged && !highlightsNeedUpdate) return;
 
     this.appliedThemeKey = nextThemeKey;
 
@@ -2987,124 +3002,11 @@ export class ReaderSession {
       this.viewportTarget.style.colorScheme = value.mode;
     }
 
-    const rawContents =
-      typeof (rendition as Partial<Rendition>).getContents === 'function'
-        ? (rendition.getContents() as unknown as Contents | Contents[])
-        : [];
-    const renderedContents = Array.isArray(rawContents)
-      ? rawContents
-      : rawContents
-        ? [rawContents]
-        : [];
-    for (const content of renderedContents) {
-      content?.document?.getElementById('epubjs-inserted-css-turnleaf')?.remove();
+    this.themeCss = nextCss;
+    if (themeChanged) {
+      this.syncThemeCss(nextCss, value.publisherStyles, layoutChanged);
     }
-    const family =
-      value.fontFamily === 'book'
-        ? 'Iowan Old Style, Georgia, serif'
-        : value.fontFamily === 'accessible'
-          ? 'Atkinson Hyperlegible, Verdana, sans-serif'
-          : 'Avenir Next, Segoe UI, sans-serif';
-    const hyphens = value.hyphenation ? 'auto' : 'none';
-    const shouldResetDescendantColors = value.mode === 'dark' || !value.publisherStyles;
-    const darkCalloutTint =
-      value.mode === 'dark' && value.publisherStyles ? palette.calloutTint : null;
-    const bodyRules: Record<string, string> = {
-      color: `${palette.text} !important`,
-      background: 'transparent !important',
-      'background-color': 'transparent !important',
-      'font-size': `${value.fontSize}px !important`,
-      'line-height': `${value.lineHeight} !important`,
-      'text-align': value.publisherStyles ? value.alignment : `${value.alignment} !important`,
-      padding: `0.5rem 0 ${value.bottomMargin}px 0 !important`,
-      'box-sizing': 'border-box',
-    };
-    if (!value.publisherStyles || value.fontFamily !== 'book') {
-      bodyRules['font-family'] = `${family} !important`;
-    }
-    const paragraphRules: Record<string, string> = value.publisherStyles
-      ? {
-          'margin-bottom': `${value.paragraphSpacing}em`,
-          hyphens,
-        }
-      : {
-          'margin-bottom': `${value.paragraphSpacing}em !important`,
-          'text-align': `${value.alignment} !important`,
-          hyphens: `${hyphens} !important`,
-        };
-
-    const rules: Record<string, Record<string, string>> = {
-      html: {
-        background: 'transparent !important',
-        'background-color': 'transparent !important',
-        'color-scheme': value.mode,
-        'box-sizing': 'border-box',
-      },
-      ...(value.publisherStyles && value.fontFamily === 'book'
-        ? { ':where(body)': { 'font-family': family } }
-        : {}),
-      body: bodyRules,
-      [value.publisherStyles ? ':where(p)' : 'p']: paragraphRules,
-      ...(shouldResetDescendantColors
-        ? {
-            [DESCENDANT_COLOR_RESET_SELECTOR]: {
-              color: `${palette.text} !important`,
-              'background-color': 'transparent !important',
-            },
-          }
-        : {}),
-      ...(darkCalloutTint
-        ? {
-            'blockquote, aside, pre, th': {
-              'background-color': `${darkCalloutTint} !important`,
-            },
-          }
-        : {}),
-      'img, svg, video, canvas, table, pre, blockquote': {
-        'max-width': '100% !important',
-      },
-      img: {
-        height: 'auto !important',
-      },
-      a: {
-        color: `${palette.link} !important`,
-        'text-decoration': 'underline !important',
-        'text-decoration-line': 'underline !important',
-        'text-underline-offset': '0.15em',
-      },
-      'a, a *': {
-        color: `${palette.link} !important`,
-        ...(shouldResetDescendantColors ? { 'background-color': 'transparent !important' } : {}),
-      },
-      'a:link, a:visited, a:hover, a:active': {
-        color: `${palette.link} !important`,
-        'text-decoration': 'underline !important',
-        'text-decoration-line': 'underline !important',
-      },
-      'a:focus-visible': {
-        outline: `3px solid ${palette.focusOuter} !important`,
-        'outline-offset': '2px !important',
-        'box-shadow': `0 0 0 2px ${palette.focusInner} !important`,
-        'border-radius': '2px',
-      },
-      '::selection': { background: `${palette.selection} !important` },
-    };
-
-    rendition.themes.register('turnleaf', rules);
-    rendition.themes.select('turnleaf');
-    for (const contents of renderedContents) {
-      if (contents?.document) {
-        this.syncPublisherStyles(contents.document, value.publisherStyles);
-      }
-      if (layoutChanged) {
-        (contents as unknown as { expand?: () => void } | undefined)?.expand?.();
-      }
-    }
-    if (
-      previous !== null &&
-      (previous.mode !== value.mode || tokensChanged) &&
-      this.highlightCfis.size > 0
-    ) {
+    if (highlightsNeedUpdate) {
       this.updateHighlights([...this.highlightCfis].map((cfi) => ({ cfi })));
     }
     this.syncHighlightUnderlayStacking();
@@ -3176,7 +3078,9 @@ export class ReaderSession {
     this.userNavigationOrigin = 'navigation';
     this.pendingLinkReturnTarget = null;
     this.appearance = null;
+    this.themeCss = '';
     this.appliedThemeKey = null;
+    this.paletteCache.clear();
     this.highlightStyleKey = null;
     this.highlightCfis.clear();
     this.reflowPending = false;
@@ -3256,6 +3160,9 @@ export class ReaderSession {
     if (this.destroyed) return;
     await sanitizeEpubDocument(contents.document, this.stylesheetCache);
     if (this.destroyed) return;
+    if (this.themeCss) {
+      this.applyThemeCssToDocument(contents.document, this.themeCss);
+    }
     const publisherStyles = this.appearance?.publisherStyles !== false;
     this.syncPublisherStyles(contents.document, publisherStyles);
     if (!publisherStyles) {
@@ -4351,6 +4258,99 @@ export class ReaderSession {
     });
   }
 
+  private buildThemeCss(value: Appearance, palette: ResolvedReaderPalette): string {
+    const family =
+      value.fontFamily === 'book'
+        ? 'Iowan Old Style, Georgia, serif'
+        : value.fontFamily === 'accessible'
+          ? 'Atkinson Hyperlegible, Verdana, sans-serif'
+          : 'Avenir Next, Segoe UI, sans-serif';
+    const hyphens = value.hyphenation ? 'auto' : 'none';
+    const shouldResetDescendantColors = value.mode === 'dark' || !value.publisherStyles;
+    const darkCalloutTint =
+      value.mode === 'dark' && value.publisherStyles ? palette.calloutTint : null;
+    const bodyTextAlign = value.publisherStyles ? value.alignment : `${value.alignment} !important`;
+    const paragraphRule = value.publisherStyles
+      ? `p { margin-bottom: ${value.paragraphSpacing}em; hyphens: ${hyphens}; }`
+      : `p { margin-bottom: ${value.paragraphSpacing}em !important; text-align: ${value.alignment} !important; hyphens: ${hyphens} !important; }`;
+    const linkSubtreeRule = shouldResetDescendantColors
+      ? `a, a * { color: ${palette.link} !important; background-color: transparent !important; }`
+      : `a, a * { color: ${palette.link} !important; }`;
+    const rules = [
+      `html { background: transparent !important; background-color: transparent !important; color-scheme: ${value.mode}; box-sizing: border-box; }`,
+      `body { color: ${palette.text} !important; background: transparent !important; background-color: transparent !important; font-family: ${family} !important; font-size: ${value.fontSize}px !important; line-height: ${value.lineHeight} !important; text-align: ${bodyTextAlign}; padding: 0.5rem 0 ${value.bottomMargin}px 0 !important; box-sizing: border-box; }`,
+      paragraphRule,
+    ];
+    if (shouldResetDescendantColors) {
+      rules.push(
+        `${DESCENDANT_COLOR_RESET_SELECTOR} { color: ${palette.text} !important; background-color: transparent !important; }`,
+      );
+    }
+    if (darkCalloutTint) {
+      rules.push(`blockquote, aside, pre, th { background-color: ${darkCalloutTint} !important; }`);
+    }
+    rules.push(
+      'img, svg, video, canvas, table, pre, blockquote { max-width: 100% !important; }',
+      'img { height: auto !important; }',
+      `a { color: ${palette.link} !important; text-decoration: underline !important; text-decoration-line: underline !important; text-underline-offset: 0.15em; }`,
+      linkSubtreeRule,
+      `a:link, a:visited, a:hover, a:active { color: ${palette.link} !important; text-decoration: underline !important; text-decoration-line: underline !important; }`,
+      `a:focus-visible { outline: 3px solid ${palette.focusOuter} !important; outline-offset: 2px !important; box-shadow: 0 0 0 2px ${palette.focusInner} !important; border-radius: 2px; }`,
+      `::selection { background: ${palette.selection} !important; }`,
+    );
+    return rules.join('\n');
+  }
+
+  private syncThemeCss(
+    css: string,
+    publisherStyles = this.appearance?.publisherStyles !== false,
+    expandContents = false,
+  ): void {
+    const rawContents = (this.rendition?.getContents?.() ?? []) as unknown;
+    const list = Array.isArray(rawContents) ? rawContents : rawContents ? [rawContents] : [];
+    const documents = new Set<Document>();
+    const expanded = new Set<object>();
+    const apply = (item: unknown, doc: Document | null | undefined) => {
+      if (doc && !documents.has(doc)) {
+        documents.add(doc);
+        this.applyThemeCssToDocument(doc, css);
+        this.syncPublisherStyles(doc, publisherStyles);
+      }
+      if (expandContents && item && typeof item === 'object' && !expanded.has(item)) {
+        expanded.add(item);
+        (item as { expand?: () => void }).expand?.();
+      }
+    };
+    for (const item of [...list, ...this.trackedContents]) {
+      apply(item, (item as Contents | null | undefined)?.document);
+    }
+    (this.rendition as unknown as ExpandableRendition | null)?.views?.()?.forEach?.((view) => {
+      if (view && typeof view === 'object' && view.displayed !== false) {
+        apply(view.contents, view.contents?.document);
+      }
+    });
+  }
+
+  private applyThemeCssToDocument(document: Document | null | undefined, css: string): void {
+    if (!document) return;
+    let style = document.getElementById(TURNLEAF_STYLE_ID) as HTMLStyleElement | null;
+    if (!style) {
+      const head =
+        document.head ??
+        document.documentElement?.insertBefore(
+          document.createElement('head'),
+          document.documentElement.firstChild,
+        );
+      if (!head) return;
+      style = document.createElement('style');
+      style.id = TURNLEAF_STYLE_ID;
+      head.appendChild(style);
+    }
+    if (style.textContent !== css) {
+      style.textContent = css;
+    }
+  }
+
   private getSpine(): NonNullable<ReaderSession['spine']> {
     if (this.spine) return this.spine;
     const sections: SpineSection[] = [];
@@ -4410,10 +4410,17 @@ export class ReaderSession {
   }
 
   private resolvePalette(mode: ReadingMode): ResolvedReaderPalette {
-    const computed = getComputedStyle(document.documentElement);
-    const eink =
-      typeof document !== 'undefined' && document.documentElement.dataset.theme === 'eink';
-    return resolveReaderPalette(mode, (token) => computed.getPropertyValue(token), { eink });
+    const root = document.documentElement;
+    const theme = root.dataset.theme ?? '';
+    const cacheKey = `${mode}\0${theme}\0${root.dataset.mode ?? ''}\0${root.getAttribute('style') ?? ''}`;
+    const cached = this.paletteCache.get(cacheKey);
+    if (cached) return cached;
+    const computed = getComputedStyle(root);
+    const resolved = resolveReaderPalette(mode, (token) => computed.getPropertyValue(token), {
+      eink: theme === 'eink',
+    });
+    this.paletteCache.set(cacheKey, resolved);
+    return resolved;
   }
 
   private removeHighlightAnnotation(rendition: Rendition, cfi: string): void {

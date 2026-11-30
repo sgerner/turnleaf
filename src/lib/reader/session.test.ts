@@ -236,7 +236,10 @@ function createSimulatedEpubHarness(sections: SimulatedSection[]) {
 
   const measurePages = (doc: Document, section: SimulatedSection): number => {
     const themeStyle = doc.getElementById('epubjs-inserted-css-turnleaf');
-    const fontSizeAttr = themeStyle?.dataset.fontSize ?? '';
+    const fontSizeAttr =
+      themeStyle?.dataset.fontSize ||
+      themeStyle?.textContent?.match(/font-size:\s*([^;!]+)/)?.[1]?.trim() ||
+      '';
     const hasLinkPending = doc.querySelector('link[rel="stylesheet"]') !== null;
     const sanitizedStyles = [...doc.querySelectorAll('style:not([id])')].some((node) =>
       (node.textContent ?? '').includes('--chapter-ready'),
