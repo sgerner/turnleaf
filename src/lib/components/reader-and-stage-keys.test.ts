@@ -3,6 +3,7 @@
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DatabaseModule from '../database/database';
+import type * as NativeDownloadModule from '../downloads/native-download';
 import type * as ReaderSessionModule from '../reader/session';
 import type * as ThemesModule from '../themes/themes';
 
@@ -184,16 +185,20 @@ vi.mock('../themes/themes', async (importOriginal) => {
   };
 });
 
-vi.mock('../downloads/native-download', () => ({
-  cacheCover: vi.fn(async () => ''),
-  clearCoverCache: vi.fn(async () => undefined),
-  cleanupInterruptedEpubDownloads: vi.fn(async () => undefined),
-  deleteDownloadedEpub: vi.fn(async () => undefined),
-  downloadEpub: vi.fn(),
-  EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
-  EpubTransferError: class extends Error {},
-  verifyDownloadedEpub: vi.fn(),
-}));
+vi.mock('../downloads/native-download', async (importOriginal) => {
+  const actual = await importOriginal<typeof NativeDownloadModule>();
+  return {
+    ...actual,
+    cacheCover: vi.fn(async () => ''),
+    clearCoverCache: vi.fn(async () => undefined),
+    clearDownloadedBooks: vi.fn(async () => undefined),
+    cleanupInterruptedEpubDownloads: vi.fn(async () => undefined),
+    deleteDownloadedEpub: vi.fn(async () => undefined),
+    downloadEpub: vi.fn(),
+    listDownloadedEpubs: vi.fn(async () => null),
+    verifyDownloadedEpub: vi.fn(),
+  };
+});
 
 vi.mock('../reader/session', async (importOriginal) => {
   const actual = await importOriginal<typeof ReaderSessionModule>();
