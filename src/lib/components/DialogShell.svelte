@@ -81,6 +81,18 @@
 </div>
 
 <style>
+  .dialog-backdrop {
+    --dialog-inset-top: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+    --dialog-inset-right: max(env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
+    --dialog-inset-bottom: max(
+      env(safe-area-inset-bottom, 0px),
+      var(--safe-area-inset-bottom, 0px)
+    );
+    --dialog-inset-left: max(env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
+    padding: max(16px, var(--dialog-inset-top)) max(16px, var(--dialog-inset-right))
+      max(16px, var(--dialog-inset-bottom)) max(16px, var(--dialog-inset-left));
+  }
+
   .dialog-card {
     max-height: 88vh;
     max-height: 88dvh;
@@ -94,9 +106,10 @@
     flex-direction: column;
     align-items: center;
     justify-content: flex-end;
-    padding-top: max(16px, env(safe-area-inset-top, 0px));
-    padding-inline: 16px;
-    padding-bottom: max(56px, calc(env(safe-area-inset-bottom, 0px) + 44px));
+    padding-top: max(16px, var(--dialog-inset-top));
+    padding-inline-start: max(16px, var(--dialog-inset-left));
+    padding-inline-end: max(16px, var(--dialog-inset-right));
+    padding-bottom: max(56px, calc(var(--dialog-inset-bottom) + 44px));
     background: hsl(0 0% 0% / 0.24);
     pointer-events: auto;
   }
@@ -146,12 +159,13 @@
 
   @media (max-width: 25rem) {
     .dialog-backdrop {
-      padding-inline: 12px;
+      padding-inline-start: max(12px, var(--dialog-inset-left));
+      padding-inline-end: max(12px, var(--dialog-inset-right));
     }
 
     .dialog-backdrop-reader-sheet {
-      padding-top: max(12px, env(safe-area-inset-top, 0px));
-      padding-bottom: max(48px, calc(env(safe-area-inset-bottom, 0px) + 36px));
+      padding-top: max(12px, var(--dialog-inset-top));
+      padding-bottom: max(48px, calc(var(--dialog-inset-bottom) + 36px));
     }
 
     .dialog-header {
@@ -166,7 +180,8 @@
   @media (max-height: 30rem) {
     .dialog-backdrop,
     .dialog-backdrop-reader-sheet {
-      padding: 6px 12px;
+      padding: max(6px, var(--dialog-inset-top)) max(12px, var(--dialog-inset-right))
+        max(6px, var(--dialog-inset-bottom)) max(12px, var(--dialog-inset-left));
     }
 
     .dialog-card,
@@ -191,7 +206,8 @@
   @media (max-height: 24rem) {
     .dialog-backdrop,
     .dialog-backdrop-reader-sheet {
-      padding: 4px 8px;
+      padding: max(4px, var(--dialog-inset-top)) max(8px, var(--dialog-inset-right))
+        max(4px, var(--dialog-inset-bottom)) max(8px, var(--dialog-inset-left));
     }
 
     .dialog-card,

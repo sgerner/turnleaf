@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRawSnippet, mount, unmount } from 'svelte';
 import DialogShell from './DialogShell.svelte';
+import dialogShellSource from './DialogShell.svelte?raw';
 import { focusFirstElement } from '../a11y/modal-focus';
 
 describe('DialogShell', () => {
@@ -198,6 +199,17 @@ describe('DialogShell', () => {
 
     backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     expect(onClose).toHaveBeenCalledTimes(1);
+
+    const normalizedCss = dialogShellSource.replace(/\s+/g, ' ');
+    for (const edge of ['top', 'right', 'bottom', 'left'] as const) {
+      expect(normalizedCss).toMatch(
+        new RegExp(
+          `--dialog-inset-${edge}:\\s*max\\(\\s*env\\(safe-area-inset-${edge},\\s*0px\\),\\s*var\\(--safe-area-inset-${edge},\\s*0px\\)\\s*\\)`,
+        ),
+      );
+    }
+    expect(normalizedCss).toContain('padding-inline-start: max(16px, var(--dialog-inset-left))');
+    expect(normalizedCss).toContain('padding-inline-end: max(16px, var(--dialog-inset-right))');
   });
 
   it('wraps forward Tab and backward Shift+Tab between header and scrollable body controls', () => {
