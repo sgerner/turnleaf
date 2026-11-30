@@ -19,19 +19,19 @@ export interface ResolvedReaderPalette {
   selection: string;
   focusOuter: string;
   focusInner: string;
+  calloutTint: string | null;
   highlight: HighlightSvgStyles;
 }
 
-const FALLBACK_COLORS: Record<
-  ReadingMode,
-  {
-    background: RgbColor;
-    text: RgbColor;
-    link: RgbColor;
-    accent: RgbColor;
-    selection: RgbColor;
-  }
-> = {
+type ModeFallbackColors = {
+  background: RgbColor;
+  text: RgbColor;
+  link: RgbColor;
+  accent: RgbColor;
+  selection: RgbColor;
+};
+
+const FALLBACK_COLORS: Record<ReadingMode, ModeFallbackColors> = {
   light: {
     background: [255, 255, 255],
     text: [17, 24, 39],
@@ -45,6 +45,23 @@ const FALLBACK_COLORS: Record<
     link: [147, 197, 253],
     accent: [251, 191, 36],
     selection: [30, 58, 138],
+  },
+};
+
+const EINK_FALLBACK_COLORS: Record<ReadingMode, ModeFallbackColors> = {
+  light: {
+    background: [255, 255, 255],
+    text: [0, 0, 0],
+    link: [51, 51, 51],
+    accent: [82, 82, 82],
+    selection: [209, 209, 209],
+  },
+  dark: {
+    background: [0, 0, 0],
+    text: [255, 255, 255],
+    link: [186, 186, 186],
+    accent: [163, 163, 163],
+    selection: [59, 59, 59],
   },
 };
 
@@ -234,11 +251,47 @@ export function computeHighlightSvgStyles(
   };
 }
 
+export function clampRgbContrastAgainstSurfaces(
+  foreground: RgbColor,
+  surfaces: readonly RgbColor[],
+  minRatio: number,
+): RgbColor {
+  if (surfaces.every((bg) => contrastRatio(foreground, bg) >= minRatio)) return foreground;
+  const primaryBg = surfaces[0] ?? [255, 255, 255];
+  const target: RgbColor = relativeLuminance(primaryBg) > 0.179 ? [0, 0, 0] : [255, 255, 255];
+  let low = 0;
+  let high = 1;
+  let best: RgbColor = target;
+  for (let step = 0; step < 24; step += 1) {
+    const mid = (low + high) / 2;
+    const candidate = blendRgb(target, foreground, mid);
+    if (surfaces.every((bg) => contrastRatio(candidate, bg) >= minRatio)) {
+      best = candidate;
+      high = mid;
+    } else {
+      low = mid;
+    }
+  }
+  return best;
+}
+
+export function resolveDarkCalloutTint(background: RgbColor): {
+  css: string;
+  rgb: RgbColor;
+  alpha: number;
+} {
+  if (relativeLuminance(background) > 0.06) {
+    return { css: 'rgba(0, 0, 0, 0.16)', rgb: [0, 0, 0], alpha: 0.16 };
+  }
+  return { css: 'rgba(255, 255, 255, 0.05)', rgb: [255, 255, 255], alpha: 0.05 };
+}
+
 export function resolveReaderPalette(
   mode: ReadingMode,
   getPropertyValue: (token: string) => string,
+  options?: { eink?: boolean },
 ): ResolvedReaderPalette {
-  const defaults = FALLBACK_COLORS[mode];
+  const defaults = options?.eink ? EINK_FALLBACK_COLORS[mode] : FALLBACK_COLORS[mode];
   const background = readTokenColor(
     getPropertyValue,
     mode === 'light' ? '--color-surface-50' : '--color-surface-950',
@@ -249,18 +302,34 @@ export function resolveReaderPalette(
     mode === 'light' ? '--color-surface-950' : '--color-surface-50',
     defaults.text,
   );
-  const text = clampRgbContrast(rawText, background, 4.6);
+  const initialText = clampRgbContrast(rawText, background, 4.6);
   const rawLink = readTokenColor(
     getPropertyValue,
     mode === 'light' ? '--color-primary-700' : '--color-primary-300',
     defaults.link,
   );
-  const link = clampRgbContrast(rawLink, background, 4.6);
   const rawAccent = readTokenColor(
     getPropertyValue,
     mode === 'light' ? '--color-primary-600' : '--color-primary-400',
-    rawLink,
+    defaults.accent,
   );
+  const highlight = computeHighlightSvgStyles(background, initialText, rawAccent);
+  const highlightFill = parseCssColor(highlight.fill) ?? rawAccent;
+  const highlightPage = blendRgb(
+    highlightFill,
+    background,
+    Number.parseFloat(highlight['fill-opacity']),
+  );
+  const surfaces: RgbColor[] = [background, highlightPage];
+  const darkCallout = mode === 'dark' ? resolveDarkCalloutTint(background) : null;
+  if (darkCallout) {
+    surfaces.push(
+      blendRgb(darkCallout.rgb, background, darkCallout.alpha),
+      blendRgb(darkCallout.rgb, highlightPage, darkCallout.alpha),
+    );
+  }
+  const text = clampRgbContrastAgainstSurfaces(initialText, surfaces, 4.6);
+  const link = clampRgbContrastAgainstSurfaces(rawLink, surfaces, 4.55);
   const selection = readTokenColor(
     getPropertyValue,
     mode === 'light' ? '--color-primary-200' : '--color-primary-800',
@@ -274,6 +343,7 @@ export function resolveReaderPalette(
     selection: formatHexColor(selection),
     focusOuter: formatHexColor(focusOuter),
     focusInner: formatHexColor(background),
-    highlight: computeHighlightSvgStyles(background, text, rawAccent),
+    calloutTint: darkCallout?.css ?? null,
+    highlight,
   };
 }

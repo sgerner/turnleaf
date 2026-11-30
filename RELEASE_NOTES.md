@@ -2,7 +2,12 @@
 
 ## Unreleased
 
-- Preserve keyboard focus across view switches, conditional controls, and modals, and stop queued progress uploads between requests when offline.
+- fix: serialize generation-bound progress sync and native connectivity transitions
+- Preserve keyboard focus across view switches, conditional controls, and modals, and serialize progress flushes and native connectivity transitions across offline and unvalidated LAN reconnects.
+- test: align Library storage and recovery mocks with upstream master
+- fix: serialize local EPUB adoption and download cleanup boundary
+- fix: reconcile local EPUBs and gate server deletion on file cleanup
+- fix: override dark-mode CSS cascade and underlay SVG highlights
 - refactor: prune dead code in Android SDK preflight
 - ci: restrict iOS simulator slices and scope Swift caches
 - refactor: consolidate reader preference and bookmark helpers

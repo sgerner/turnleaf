@@ -29,6 +29,7 @@ export class EpubTransferError extends Error {
   constructor(
     readonly status: number | undefined,
     readonly connectionFailed: boolean,
+    readonly transportDenied = false,
   ) {
     super('The EPUB transfer failed.');
   }
@@ -129,6 +130,53 @@ export interface DownloadedBookFile {
   nativeUri: string;
   webViewUrl: string;
   size: number;
+  transferredSize?: number;
+}
+
+export interface LocalBookFile {
+  relativePath: string;
+  size: number;
+}
+
+export function bookDownloadPath(bookId: string): string | null {
+  const fileId = bookId.replaceAll(':', '-');
+  try {
+    assertSafeBookId(fileId);
+  } catch {
+    return null;
+  }
+  return `${BOOK_DIRECTORY}/${fileId}.epub`;
+}
+
+export async function listDownloadedEpubs(): Promise<LocalBookFile[] | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  try {
+    const { files } = await readdirDataDirectory(BOOK_DIRECTORY);
+    const epubs: LocalBookFile[] = [];
+    for (const file of files) {
+      if (
+        file.type !== 'file' ||
+        file.name.endsWith(PARTIAL_SUFFIX) ||
+        !file.name.toLowerCase().endsWith('.epub')
+      ) {
+        continue;
+      }
+      const relativePath = `${BOOK_DIRECTORY}/${file.name}`;
+      try {
+        assertSafeBookPath(relativePath);
+      } catch {
+        continue;
+      }
+      epubs.push({
+        relativePath,
+        size: Number.isFinite(file.size) && file.size > 0 ? file.size : 0,
+      });
+    }
+    return epubs;
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return [];
+    throw error;
+  }
 }
 
 async function ensureDataDirectory(path: string): Promise<void> {
@@ -230,6 +278,7 @@ async function downloadFileWithRedirects(options: {
   connectTimeout?: number;
   readTimeout?: number;
   signal?: AbortSignal | undefined;
+  beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined;
   onHop?: ((url: string) => void) | undefined;
 }): Promise<void> {
   const redirects = createRedirectState(
@@ -240,6 +289,11 @@ async function downloadFileWithRedirects(options: {
   );
   while (true) {
     if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (options.beforeTransfer) {
+      const allowed = await options.beforeTransfer(options.signal);
+      if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (!allowed) throw new EpubTransferError(undefined, true, true);
+    }
     options.onHop?.(redirects.currentUrl);
     try {
       await FileTransfer.downloadFile({
@@ -271,6 +325,7 @@ export async function downloadEpub(
   bookId: string,
   onProgress?: (percent: number) => void,
   serverOrigin?: string,
+  beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
 ): Promise<DownloadedBookFile> {
   if (!Capacitor.isNativePlatform()) throw new Error('Downloads require the native application.');
   const target = assertSafeTransferTarget(
@@ -314,13 +369,14 @@ export async function downloadEpub(
               path: temporaryUri,
               apiKey,
               progress: Boolean(listener),
+              beforeTransfer,
               onHop: (url) => {
                 activeHopUrl = url;
               },
             });
             break;
           } catch (error) {
-            if (error instanceof KavitaError) throw error;
+            if (error instanceof KavitaError || error instanceof EpubTransferError) throw error;
             const { code, status } = readTransferFailure(error);
             const connectionFailed = code === 'OS-PLUG-FLTR-0008';
             const retryable =
@@ -365,6 +421,7 @@ export async function downloadEpub(
         nativeUri,
         webViewUrl,
         size: repaired?.length ?? stat.size,
+        transferredSize: stat.size,
       };
     },
   });
@@ -413,6 +470,7 @@ export async function cacheCover(
   cacheNamespace = 'default',
   allowDownload: boolean | (() => boolean | Promise<boolean>) = true,
   serverOrigin?: string,
+  beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
 ): Promise<string> {
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   const target = assertSafeTransferTarget(
@@ -443,6 +501,7 @@ export async function cacheCover(
           connectTimeout: 5_000,
           readTimeout: 5_000,
           signal,
+          beforeTransfer,
         });
       },
       verify: (downloaded) => {
@@ -457,6 +516,16 @@ export async function cacheCover(
   }
   const { webViewUrl } = await resolveDataFileUrls(path);
   return webViewUrl;
+}
+
+export async function clearDownloadedBooks(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await rmdirDataDirectory(BOOK_DIRECTORY);
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return;
+    throw error;
+  }
 }
 
 export async function clearCoverCache(): Promise<void> {

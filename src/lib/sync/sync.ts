@@ -7,20 +7,35 @@ import {
 import { KavitaError, type KavitaClient } from '../kavita/client';
 import type { KavitaProgress } from '../kavita/types';
 
-const flushing = new Map<string, Promise<void>>();
+interface ActiveFlush {
+  promise: Promise<void>;
+  signal: AbortSignal | undefined;
+}
+
+const flushing = new Map<string, ActiveFlush>();
 
 export function flushProgress(
   client: KavitaClient,
   serverId: string,
   signal?: AbortSignal,
+  onUploaded?: () => void,
 ): Promise<void> {
-  const pending = flushing.get(serverId);
-  if (pending) return pending;
-  const current = run(client, serverId, signal).finally(() => {
-    if (flushing.get(serverId) === current) flushing.delete(serverId);
-  });
-  flushing.set(serverId, current);
-  return current;
+  const existing = flushing.get(serverId);
+  if (existing && !existing.signal?.aborted) return existing.promise;
+
+  const start = () => run(client, serverId, signal, onUploaded);
+  const entry: ActiveFlush = {
+    promise: Promise.resolve(),
+    signal,
+  };
+  const promise = (existing ? existing.promise.catch(() => {}).then(start) : start()).finally(
+    () => {
+      if (flushing.get(serverId) === entry) flushing.delete(serverId);
+    },
+  );
+  entry.promise = promise;
+  flushing.set(serverId, entry);
+  return promise;
 }
 
 function isAbortError(error: unknown): boolean {
@@ -30,7 +45,13 @@ function isAbortError(error: unknown): boolean {
   );
 }
 
-async function run(client: KavitaClient, serverId: string, signal?: AbortSignal): Promise<void> {
+async function run(
+  client: KavitaClient,
+  serverId: string,
+  signal?: AbortSignal,
+  onUploaded?: () => void,
+): Promise<void> {
+  if (signal?.aborted) return;
   const failures: unknown[] = [];
   const attempted = new Map<string, PendingSyncItem>();
   cancelled: while (!signal?.aborted) {
@@ -44,6 +65,7 @@ async function run(client: KavitaClient, serverId: string, signal?: AbortSignal)
       attempted.set(item.bookId, item);
       try {
         await client.saveProgress(JSON.parse(item.payload) as KavitaProgress);
+        onUploaded?.();
         await confirmSync(item.bookId, new Date().toISOString(), item.revision, item.updatedAt);
       } catch (error) {
         if (

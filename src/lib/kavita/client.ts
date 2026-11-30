@@ -389,11 +389,18 @@ export class KavitaClient {
       let response: HttpResponse;
       while (true) {
         if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        const browserOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+        const networkStatus = this.beforeNativeRequest
+          ? null
+          : await Network.getStatus().catch(() => null);
         const allowed = this.beforeNativeRequest
           ? await this.beforeNativeRequest(init.signal ?? undefined)
-          : (await Network.getStatus().catch(() => null))?.connected === true;
+          : networkStatus != null &&
+            (typeof networkStatus.connectionType === 'string'
+              ? networkStatus.connectionType !== 'none'
+              : networkStatus.connected === true);
         if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-        if (!allowed || navigator.onLine === false) {
+        if (!allowed || !browserOnline) {
           throw new KavitaError(
             'Kavita could not be reached while offline.',
             'network',

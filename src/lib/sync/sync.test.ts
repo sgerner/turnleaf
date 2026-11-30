@@ -321,3 +321,91 @@ it('stops between queued uploads when transport drops or signal aborts without m
     lastError: null,
   });
 });
+
+it('reports onUploaded only after confirmed saveProgress calls and chains behind an aborted flush', async () => {
+  const emptyUploads = vi.fn();
+  const unusedSave = vi.fn();
+  await flushProgress({ saveProgress: unusedSave } as never, 'server', undefined, emptyUploads);
+  expect(unusedSave).not.toHaveBeenCalled();
+  expect(emptyUploads).not.toHaveBeenCalled();
+
+  type PendingFixture = ReturnType<typeof pendingState>;
+  type ExpandableFixture = Omit<PendingFixture, 'readingState' | 'syncQueue'> & {
+    readingState: Record<string, PendingFixture['readingState']['book-1']>;
+    syncQueue: Record<string, PendingFixture['syncQueue']['book-1']>;
+  };
+  const state = pendingState('2026-09-07T00:00:00.000Z', '{"pageNum":1}') as ExpandableFixture;
+  state.books.push({ ...book, id: 'book-2' });
+  state.readingState['book-2'] = {
+    ...state.readingState['book-1']!,
+    localUpdatedAt: '2026-09-07T00:00:01.000Z',
+  };
+  state.syncQueue['book-2'] = {
+    ...state.syncQueue['book-1']!,
+    bookId: 'book-2',
+    serverId: 'server',
+    payloadJson: '{"pageNum":2}',
+    createdAt: '2026-09-07T00:00:01.000Z',
+    updatedAt: '2026-09-07T00:00:01.000Z',
+    revision: 1,
+  };
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+
+  const deniedUploads = vi.fn();
+  const deniedSave = vi.fn(async () => {
+    throw new KavitaError('Kavita could not be reached while offline.', 'network', undefined, true);
+  });
+  await flushProgress({ saveProgress: deniedSave } as never, 'server', undefined, deniedUploads);
+  expect(deniedUploads).not.toHaveBeenCalled();
+
+  let releaseFirstItem!: () => void;
+  const firstItemGate = new Promise<void>((resolve) => {
+    releaseFirstItem = resolve;
+  });
+  let markFirstStarted!: () => void;
+  const firstStarted = new Promise<void>((resolve) => {
+    markFirstStarted = resolve;
+  });
+
+  const firstGenSignal = new AbortController();
+  const firstGenUploads = vi.fn();
+  const secondGenUploads = vi.fn();
+  const saveOrder: number[] = [];
+
+  const firstClient = {
+    saveProgress: vi.fn(async (payload: { pageNum: number }) => {
+      saveOrder.push(payload.pageNum);
+      markFirstStarted();
+      await firstItemGate;
+    }),
+  };
+  const secondClient = {
+    saveProgress: vi.fn(async (payload: { pageNum: number }) => {
+      saveOrder.push(payload.pageNum);
+    }),
+  };
+
+  const firstFlush = flushProgress(
+    firstClient as never,
+    'server',
+    firstGenSignal.signal,
+    firstGenUploads,
+  );
+  await firstStarted;
+
+  // Abort generation 1 while item 1 is still in flight, then start generation 2 before item 1 settles.
+  firstGenSignal.abort();
+  const secondFlush = flushProgress(secondClient as never, 'server', undefined, secondGenUploads);
+  expect(secondFlush).not.toBe(firstFlush);
+  expect(secondClient.saveProgress).not.toHaveBeenCalled();
+
+  releaseFirstItem();
+  await Promise.all([firstFlush, secondFlush]);
+
+  expect(firstGenUploads).toHaveBeenCalledTimes(1);
+  expect(secondGenUploads).toHaveBeenCalledTimes(1);
+  expect(saveOrder).toEqual([1, 2]);
+  const finalState = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof state;
+  expect(finalState.syncQueue['book-1']).toBeUndefined();
+  expect(finalState.syncQueue['book-2']).toBeUndefined();
+});
