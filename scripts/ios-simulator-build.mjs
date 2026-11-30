@@ -58,6 +58,8 @@ export function buildXcodeSimulatorArgs({
     derivedDataPath,
     '-clonedSourcePackagesDirPath',
     spmCachePath,
+    '-onlyUsePackageVersionsFromResolvedFile',
+    '-disableAutomaticPackageResolution',
     `ARCHS=${archs}`,
     'ONLY_ACTIVE_ARCH=YES',
     'CODE_SIGNING_ALLOWED=NO',
