@@ -4,6 +4,7 @@
 
 - fix(reader): merge master and guard concurrent ReaderChrome resize races
 - fix: run reader chrome concurrently and reflow EPUB columns in place
+- fix: override dark-mode CSS cascade and underlay SVG highlights
 - refactor: prune dead code in Android SDK preflight
 - ci: restrict iOS simulator slices and scope Swift caches
 - refactor: consolidate reader preference and bookmark helpers
