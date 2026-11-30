@@ -2008,7 +2008,9 @@
       const savedBooks = await getBooks(server.id, { includeDescription: false }).catch(() => null);
       if (Array.isArray(savedBooks)) {
         books = savedBooks;
-        await restoreCatalogFocusIfDetached(indexBefore);
+        if (!allowDuringCleanup) {
+          await restoreCatalogFocusIfDetached(indexBefore);
+        }
         return true;
       }
     }
@@ -2027,7 +2029,9 @@
         },
       ];
     });
-    await restoreCatalogFocusIfDetached(indexBefore);
+    if (!allowDuringCleanup) {
+      await restoreCatalogFocusIfDetached(indexBefore);
+    }
     return true;
   }
 

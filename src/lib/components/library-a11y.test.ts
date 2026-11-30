@@ -67,6 +67,7 @@ vi.mock('../database/database', () => ({
   })),
   getReadingState: vi.fn(async () => mocks.localReadingState),
   acceptRemoteProgress: vi.fn(async () => true),
+  isBookDownloadOutdated: vi.fn(() => false),
   markDownloaded: vi.fn(async () => {}),
   markBookCompleted: vi.fn(async () => {}),
   removeDownload: vi.fn(async () => {}),
@@ -100,12 +101,19 @@ vi.mock('../github/releases', () => ({
 vi.mock('../downloads/native-download', () => ({
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
   EpubTransferError: class EpubTransferError extends Error {},
+  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
   cacheCover: vi.fn(async () => ''),
   clearCoverCache: vi.fn(async () => {}),
+  clearDownloadedBooks: vi.fn(async () => {}),
   cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
   deleteDownloadedEpub: vi.fn(async () => {}),
-  downloadEpub: vi.fn(async () => ({ path: 'book.epub', size: 1024 })),
-  verifyDownloadedEpub: vi.fn(async () => ({ webViewUrl: 'blob:test-book' })),
+  downloadEpub: vi.fn(async () => ({ relativePath: 'books/book.epub', size: 1024 })),
+  listDownloadedEpubs: vi.fn(async () => null),
+  verifyDownloadedEpub: vi.fn(async () => ({
+    relativePath: 'books/book.epub',
+    size: 1024,
+    webViewUrl: 'blob:test-book',
+  })),
 }));
 
 vi.mock('../kavita/client', () => ({
@@ -198,7 +206,7 @@ function mountLibrary(target: HTMLElement): Record<string, unknown> {
 }
 
 async function settle(): Promise<void> {
-  for (let i = 0; i < 6; i += 1) {
+  for (let i = 0; i < 10; i += 1) {
     await Promise.resolve();
     await tick();
   }

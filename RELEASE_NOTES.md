@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- test: align library-a11y mocks and bulk cleanup focus guard with #409
 - test: align Library storage and recovery mocks with upstream master
 - fix: serialize local EPUB adoption and download cleanup boundary
 - fix: reconcile local EPUBs and gate server deletion on file cleanup
