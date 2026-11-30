@@ -449,9 +449,7 @@ describe('Android release APK verification', () => {
       ).toContain("steps.release_preflight.outputs.already_released != 'true'");
     }
 
-    expect(publishSection).toContain(
-      "if: needs.build-release-apk.outputs.already_released != 'true'",
-    );
+    expect(publishSection).toContain("needs.build-release-apk.outputs.already_released != 'true'");
     expect(publishSection).toContain('contents: write');
     expect(publishSection).toContain('attestations: read');
 

@@ -1,0 +1,992 @@
+import { parsers } from 'prettier/plugins/yaml';
+
+const ANDROID_RELEASE_WORKFLOW_PATTERN = /(?:^|[\\/])android-release\.ya?ml$/;
+const SCALAR_NODE_TYPES = new Set([
+  'plain',
+  'quoteSingle',
+  'quoteDouble',
+  'blockLiteral',
+  'blockFolded',
+]);
+const INLINE_SCALAR_NODE_TYPES = new Set(['plain', 'quoteSingle', 'quoteDouble']);
+const BLOCK_SCALAR_NODE_TYPES = new Set(['blockLiteral', 'blockFolded']);
+
+export function isAndroidReleaseWorkflowPath(filePath) {
+  return typeof filePath === 'string' && ANDROID_RELEASE_WORKFLOW_PATTERN.test(filePath);
+}
+
+function getNodeLine(node, fallback = 1) {
+  return node?.position?.start?.line ?? fallback;
+}
+
+function isMappingNode(node) {
+  return node?.type === 'mapping' || node?.type === 'flowMapping';
+}
+
+function isSequenceNode(node) {
+  return node?.type === 'sequence' || node?.type === 'flowSequence';
+}
+
+function buildAliasContext(documentNode, filePath, violations, reportUnresolvedAliases) {
+  const anchors = [];
+  const resolvedAliases = new Map();
+  const invalidAliases = new Set();
+
+  function walk(node) {
+    if (!node || typeof node !== 'object') return;
+
+    if (node.anchor?.value) {
+      const anchorStart = node.anchor.position?.start?.offset ?? node.position?.start?.offset ?? 0;
+      const nodeEnd = node.position?.end?.offset ?? anchorStart;
+      anchors.push({
+        name: node.anchor.value,
+        endOffset: nodeEnd,
+        node,
+      });
+    }
+
+    if (node.type === 'alias') {
+      const aliasOffset = node.position?.start?.offset ?? 0;
+      let matched = null;
+      for (let index = anchors.length - 1; index >= 0; index -= 1) {
+        const candidate = anchors[index];
+        if (candidate.name === node.value && candidate.endOffset <= aliasOffset) {
+          matched = candidate;
+          break;
+        }
+      }
+
+      if (!matched) {
+        invalidAliases.add(node);
+        if (reportUnresolvedAliases) {
+          violations.push({
+            filePath,
+            line: getNodeLine(node),
+            reason: `unresolved YAML alias "*${node.value}"`,
+          });
+        }
+      } else {
+        resolvedAliases.set(node, matched.node);
+      }
+    }
+
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) {
+        walk(child);
+      }
+    }
+  }
+
+  walk(documentNode);
+  return { resolvedAliases, invalidAliases };
+}
+
+function unwrapNode(node, aliasCtx) {
+  let current = node;
+  const visited = new Set();
+
+  while (current?.type === 'alias') {
+    if (aliasCtx.invalidAliases.has(current) || visited.has(current)) {
+      return { node: null, invalidAlias: true };
+    }
+    visited.add(current);
+    current = aliasCtx.resolvedAliases.get(current) ?? null;
+  }
+
+  return { node: current ?? null, invalidAlias: false };
+}
+
+function getKeyName(mappingKeyNode, aliasCtx) {
+  const rawKey = mappingKeyNode?.children?.[0] ?? null;
+  if (!rawKey) return null;
+  const { node, invalidAlias } = unwrapNode(rawKey, aliasCtx);
+  if (invalidAlias || !node) return null;
+  if (INLINE_SCALAR_NODE_TYPES.has(node.type) && typeof node.value === 'string') {
+    return node.value;
+  }
+  return null;
+}
+
+function collectMappingEntries(mapNode, aliasCtx, originLine = null, visitedMaps = new Set()) {
+  if (!isMappingNode(mapNode) || visitedMaps.has(mapNode)) {
+    return [];
+  }
+  visitedMaps.add(mapNode);
+
+  const ownEntries = [];
+  const ownKeyNames = new Set();
+  const mergeSources = [];
+
+  for (const itemNode of mapNode.children ?? []) {
+    const keyWrapper = itemNode.children?.[0] ?? null;
+    const valueWrapper = itemNode.children?.[1] ?? null;
+    const rawKey = keyWrapper?.children?.[0] ?? null;
+
+    if (rawKey?.type === 'plain' && rawKey.value === '<<') {
+      const rawMergeVal = valueWrapper?.children?.[0] ?? null;
+      const mergeLine = originLine ?? getNodeLine(keyWrapper, getNodeLine(itemNode));
+      const unwrappedMerge = unwrapNode(rawMergeVal, aliasCtx);
+      if (!unwrappedMerge.invalidAlias && unwrappedMerge.node) {
+        if (isMappingNode(unwrappedMerge.node)) {
+          mergeSources.push({ map: unwrappedMerge.node, line: mergeLine });
+        } else if (isSequenceNode(unwrappedMerge.node)) {
+          for (const seqItem of unwrappedMerge.node.children ?? []) {
+            const rawItem = seqItem.children?.[0] ?? null;
+            const unwrappedItem = unwrapNode(rawItem, aliasCtx);
+            if (!unwrappedItem.invalidAlias && isMappingNode(unwrappedItem.node)) {
+              mergeSources.push({ map: unwrappedItem.node, line: mergeLine });
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    const keyName = getKeyName(keyWrapper, aliasCtx);
+    if (keyName === null) continue;
+
+    ownKeyNames.add(keyName);
+    ownEntries.push({
+      keyName,
+      keyWrapper,
+      valueWrapper,
+      itemNode,
+      originLine,
+    });
+  }
+
+  const mergedEntries = [];
+  const mergedKeyNames = new Set(ownKeyNames);
+  for (const source of mergeSources) {
+    const nested = collectMappingEntries(source.map, aliasCtx, source.line, new Set(visitedMaps));
+    for (const entry of nested) {
+      if (!mergedKeyNames.has(entry.keyName)) {
+        mergedKeyNames.add(entry.keyName);
+        mergedEntries.push(entry);
+      }
+    }
+  }
+
+  return [...ownEntries, ...mergedEntries];
+}
+
+function getEntryMap(entries) {
+  const byKey = new Map();
+  for (const entry of entries) {
+    if (!byKey.has(entry.keyName)) {
+      byKey.set(entry.keyName, entry);
+    }
+  }
+  return byKey;
+}
+
+function getEntryLine(entry, fallback = 1) {
+  return (
+    entry?.originLine ??
+    getNodeLine(
+      entry?.keyWrapper,
+      getNodeLine(entry?.valueWrapper, getNodeLine(entry?.itemNode, fallback)),
+    )
+  );
+}
+
+function readScalarValue(entry, aliasCtx) {
+  const rawValueNode = entry?.valueWrapper?.children?.[0] ?? null;
+  if (!rawValueNode) return null;
+  const { node, invalidAlias } = unwrapNode(rawValueNode, aliasCtx);
+  if (
+    invalidAlias ||
+    !node ||
+    !SCALAR_NODE_TYPES.has(node.type) ||
+    typeof node.value !== 'string'
+  ) {
+    return null;
+  }
+  return {
+    value: node.value,
+    node,
+    rawValueNode,
+    line: getEntryLine(entry, getNodeLine(node)),
+  };
+}
+
+function readStringMap(entry, aliasCtx) {
+  const rawNode = entry?.valueWrapper?.children?.[0] ?? null;
+  if (!rawNode) return new Map();
+  const { node, invalidAlias } = unwrapNode(rawNode, aliasCtx);
+  if (invalidAlias || !isMappingNode(node)) return new Map();
+
+  const originLine = rawNode.type === 'alias' ? getEntryLine(entry) : (entry?.originLine ?? null);
+  const result = new Map();
+  for (const childEntry of collectMappingEntries(node, aliasCtx, originLine)) {
+    const scalar = readScalarValue(childEntry, aliasCtx);
+    if (scalar !== null && !result.has(childEntry.keyName)) {
+      result.set(childEntry.keyName, scalar.value.trim());
+    }
+  }
+  return result;
+}
+
+function normalizeGitHubExpression(rawExpression) {
+  return rawExpression
+    .replace(/^\$\{\{\s*/, '')
+    .replace(/\s*\}\}$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function splitTopLevelOrClauses(expression) {
+  const clauses = [];
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let start = 0;
+
+  for (let i = 0; i < expression.length; i += 1) {
+    const ch = expression[i];
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle && expression[i - 1] !== '\\') {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (inSingle || inDouble) continue;
+
+    if (ch === '(') {
+      depth += 1;
+    } else if (ch === ')') {
+      depth -= 1;
+      if (depth < 0) return null;
+    } else if (ch === '|' && expression[i + 1] === '|' && depth === 0) {
+      clauses.push(expression.slice(start, i).trim());
+      start = i + 2;
+      i += 1;
+    }
+  }
+
+  if (depth !== 0 || inSingle || inDouble) return null;
+  clauses.push(expression.slice(start).trim());
+  return clauses.filter(Boolean);
+}
+
+function unwrapOuterParens(clause) {
+  let current = clause.trim();
+  while (current.startsWith('(') && current.endsWith(')')) {
+    let depth = 0;
+    let inSingle = false;
+    let inDouble = false;
+    let wrapsWhole = true;
+    for (let i = 0; i < current.length; i += 1) {
+      const ch = current[i];
+      if (ch === "'" && !inDouble) inSingle = !inSingle;
+      else if (ch === '"' && !inSingle && current[i - 1] !== '\\') inDouble = !inDouble;
+      else if (!inSingle && !inDouble) {
+        if (ch === '(') depth += 1;
+        else if (ch === ')') {
+          depth -= 1;
+          if (depth === 0 && i < current.length - 1) {
+            wrapsWhole = false;
+            break;
+          }
+        }
+      }
+    }
+    if (!wrapsWhole) break;
+    current = current.slice(1, -1).trim();
+  }
+  return current;
+}
+
+function parseTriggers(onEntry, aliasCtx) {
+  const triggers = new Set();
+  const rawNode = onEntry?.valueWrapper?.children?.[0] ?? null;
+  if (!rawNode) return triggers;
+  const { node, invalidAlias } = unwrapNode(rawNode, aliasCtx);
+  if (invalidAlias || !node) return triggers;
+
+  if (INLINE_SCALAR_NODE_TYPES.has(node.type) && typeof node.value === 'string') {
+    triggers.add(node.value.trim());
+    return triggers;
+  }
+
+  if (isSequenceNode(node)) {
+    for (const seqItem of node.children ?? []) {
+      const rawItem = seqItem.children?.[0] ?? null;
+      const unwrappedItem = unwrapNode(rawItem, aliasCtx);
+      if (
+        !unwrappedItem.invalidAlias &&
+        unwrappedItem.node &&
+        INLINE_SCALAR_NODE_TYPES.has(unwrappedItem.node.type) &&
+        typeof unwrappedItem.node.value === 'string'
+      ) {
+        triggers.add(unwrappedItem.node.value.trim());
+      }
+    }
+    return triggers;
+  }
+
+  if (isMappingNode(node)) {
+    for (const entry of collectMappingEntries(node, aliasCtx)) {
+      triggers.add(entry.keyName);
+    }
+  }
+
+  return triggers;
+}
+
+function parseConcurrency(concurrencyEntry, aliasCtx) {
+  if (!concurrencyEntry) return null;
+  const line = getEntryLine(concurrencyEntry);
+  const rawNode = concurrencyEntry.valueWrapper?.children?.[0] ?? null;
+  if (!rawNode) {
+    return { line, group: '', cancelInProgress: null };
+  }
+
+  const { node, invalidAlias } = unwrapNode(rawNode, aliasCtx);
+  if (invalidAlias || !node) {
+    return { line, group: '', cancelInProgress: null };
+  }
+
+  if (SCALAR_NODE_TYPES.has(node.type) && typeof node.value === 'string') {
+    return { line, group: node.value.trim(), cancelInProgress: null };
+  }
+
+  if (isMappingNode(node)) {
+    const map = readStringMap(concurrencyEntry, aliasCtx);
+    return {
+      line,
+      group: map.get('group') ?? '',
+      cancelInProgress: map.get('cancel-in-progress') ?? null,
+    };
+  }
+
+  return { line, group: '', cancelInProgress: null };
+}
+
+function parseSteps(stepsEntry, aliasCtx) {
+  const rawStepsNode = stepsEntry?.valueWrapper?.children?.[0] ?? null;
+  if (!rawStepsNode) return [];
+  const { node: resolvedStepsNode, invalidAlias } = unwrapNode(rawStepsNode, aliasCtx);
+  if (invalidAlias || !isSequenceNode(resolvedStepsNode)) return [];
+
+  const stepsOriginLine =
+    rawStepsNode.type === 'alias'
+      ? getEntryLine(stepsEntry, getNodeLine(rawStepsNode))
+      : (stepsEntry?.originLine ?? null);
+
+  const parsedSteps = [];
+  for (const seqItemNode of resolvedStepsNode.children ?? []) {
+    const rawStepNode = seqItemNode.children?.[0] ?? null;
+    if (!rawStepNode) continue;
+
+    const stepOriginLine =
+      rawStepNode.type === 'alias' ? getNodeLine(rawStepNode) : stepsOriginLine;
+    const { node: resolvedStepNode, invalidAlias: invalidStepAlias } = unwrapNode(
+      rawStepNode,
+      aliasCtx,
+    );
+    if (invalidStepAlias || !isMappingNode(resolvedStepNode)) continue;
+
+    const entries = collectMappingEntries(resolvedStepNode, aliasCtx, stepOriginLine);
+    const byKey = getEntryMap(entries);
+    const nameScalar = readScalarValue(byKey.get('name'), aliasCtx);
+    const idScalar = readScalarValue(byKey.get('id'), aliasCtx);
+    const usesScalar = readScalarValue(byKey.get('uses'), aliasCtx);
+    const ifScalar = readScalarValue(byKey.get('if'), aliasCtx);
+    const runScalar = readScalarValue(byKey.get('run'), aliasCtx);
+    const envMap = readStringMap(byKey.get('env'), aliasCtx);
+    const withMap = readStringMap(byKey.get('with'), aliasCtx);
+
+    parsedSteps.push({
+      line: stepOriginLine ?? getNodeLine(seqItemNode, getNodeLine(resolvedStepNode)),
+      name: nameScalar ? nameScalar.value.trim() : '',
+      id: idScalar ? idScalar.value.trim() : null,
+      uses: usesScalar ? usesScalar.value.trim() : null,
+      ifCondition: ifScalar ? normalizeGitHubExpression(ifScalar.value) : null,
+      ifLine: ifScalar ? ifScalar.line : null,
+      run: runScalar ? runScalar.value : null,
+      runNode: runScalar ? runScalar.node : null,
+      runLine: runScalar ? runScalar.line : null,
+      env: envMap,
+      with: withMap,
+    });
+  }
+
+  return parsedSteps;
+}
+
+function extractShellCommands(step) {
+  if (!step.run) return [];
+  const isBlock = BLOCK_SCALAR_NODE_TYPES.has(step.runNode?.type);
+  const baseLine = isBlock
+    ? (step.runNode?.position?.start?.line ?? step.runLine ?? step.line) + 1
+    : (step.runLine ?? step.line);
+
+  if (!isBlock && !/[\r\n]/.test(step.run)) {
+    return [{ line: baseLine, command: step.run.trim() }];
+  }
+
+  const lines = step.run.split(/\r?\n/);
+  const commands = [];
+  let pending = '';
+  let pendingLine = baseLine;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+    if (!pending && trimmed.startsWith('#')) continue;
+
+    if (!pending) {
+      pendingLine = baseLine + i;
+    }
+
+    if (trimmed.endsWith('\\')) {
+      pending += `${trimmed.slice(0, -1).trimEnd()} `;
+    } else {
+      pending += trimmed;
+      commands.push({ line: pendingLine, command: pending.trim() });
+      pending = '';
+    }
+  }
+
+  if (pending) {
+    commands.push({ line: pendingLine, command: pending.trim() });
+  }
+
+  return commands;
+}
+
+export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', options = {}) {
+  const { ast: providedAst = null, skipAliasDiagnostics = false } = options;
+  const violations = [];
+
+  let ast = providedAst;
+  if (!ast) {
+    try {
+      ast = parsers.yaml.parse(content);
+    } catch (error) {
+      const line = error?.loc?.start?.line ?? error?.position?.start?.line ?? 1;
+      const message = error instanceof Error ? error.message : String(error);
+      return [
+        {
+          filePath,
+          line,
+          reason: `YAML syntax error: ${message}`,
+        },
+      ];
+    }
+  }
+
+  const documentNode = ast?.children?.[0] ?? null;
+  if (!documentNode) {
+    return [
+      {
+        filePath,
+        line: 1,
+        reason: 'android-release.yml must define a valid YAML document',
+      },
+    ];
+  }
+
+  const aliasCtx = buildAliasContext(
+    documentNode,
+    filePath,
+    violations,
+    !skipAliasDiagnostics && !providedAst,
+  );
+  const bodyNode = documentNode.children?.find((child) => child.type === 'documentBody');
+  const rawRootContent = bodyNode?.children?.[0] ?? null;
+  const { node: rootMap, invalidAlias: invalidRootAlias } = unwrapNode(rawRootContent, aliasCtx);
+  if (invalidRootAlias || !isMappingNode(rootMap)) {
+    violations.push({
+      filePath,
+      line: 1,
+      reason: 'android-release.yml root must be a YAML mapping',
+    });
+    return violations;
+  }
+
+  const rootEntries = collectMappingEntries(
+    rootMap,
+    aliasCtx,
+    rawRootContent?.type === 'alias' ? getNodeLine(rawRootContent) : null,
+  );
+  const rootByKey = getEntryMap(rootEntries);
+
+  const triggers = parseTriggers(rootByKey.get('on'), aliasCtx);
+  const hasWorkflowDispatch = triggers.has('workflow_dispatch');
+  const hasWorkflowRun = triggers.has('workflow_run');
+  const hasPushTrigger = triggers.has('push');
+
+  const jobsEntry = rootByKey.get('jobs');
+  const rawJobsNode = jobsEntry?.valueWrapper?.children?.[0] ?? null;
+  const unwrappedJobs = unwrapNode(rawJobsNode, aliasCtx);
+  if (!jobsEntry || unwrappedJobs.invalidAlias || !isMappingNode(unwrappedJobs.node)) {
+    violations.push({
+      filePath,
+      line: getEntryLine(jobsEntry, 1),
+      reason: 'android-release.yml must define the build-release-apk job',
+    });
+    return violations;
+  }
+
+  const jobsOriginLine =
+    rawJobsNode?.type === 'alias' ? getNodeLine(rawJobsNode) : jobsEntry.originLine;
+  const jobEntries = collectMappingEntries(unwrappedJobs.node, aliasCtx, jobsOriginLine);
+  const jobsByKey = getEntryMap(jobEntries);
+
+  const buildJobEntry = jobsByKey.get('build-release-apk');
+  const rawBuildJobNode = buildJobEntry?.valueWrapper?.children?.[0] ?? null;
+  const unwrappedBuildJob = unwrapNode(rawBuildJobNode, aliasCtx);
+  if (!buildJobEntry || unwrappedBuildJob.invalidAlias || !isMappingNode(unwrappedBuildJob.node)) {
+    violations.push({
+      filePath,
+      line: getEntryLine(buildJobEntry, 1),
+      reason: 'android-release.yml must define the build-release-apk job',
+    });
+    return violations;
+  }
+
+  const buildJobLine = getEntryLine(buildJobEntry);
+  const buildJobOriginLine =
+    rawBuildJobNode?.type === 'alias' ? getNodeLine(rawBuildJobNode) : buildJobEntry.originLine;
+  const buildJobFields = getEntryMap(
+    collectMappingEntries(unwrappedBuildJob.node, aliasCtx, buildJobOriginLine),
+  );
+
+  const buildIfScalar = readScalarValue(buildJobFields.get('if'), aliasCtx);
+  if (!buildIfScalar || !buildIfScalar.value.trim()) {
+    violations.push({
+      filePath,
+      line: buildJobLine,
+      reason: 'build-release-apk must define a job-level if guard',
+    });
+  } else {
+    const normalizedExpr = normalizeGitHubExpression(buildIfScalar.value);
+    const rawClauses = splitTopLevelOrClauses(normalizedExpr);
+
+    if (!rawClauses || rawClauses.length === 0) {
+      violations.push({
+        filePath,
+        line: buildIfScalar.line,
+        reason: 'build-release-apk job-level if guard has unbalanced parentheses or quotes',
+      });
+    } else {
+      let sawDispatchGuard = false;
+      let sawWorkflowRunGuard = false;
+      let sawPushTagGuard = false;
+
+      for (const rawClause of rawClauses) {
+        const clause = unwrapOuterParens(rawClause);
+        const innerOr = splitTopLevelOrClauses(clause);
+        if (!innerOr || innerOr.length !== 1) {
+          violations.push({
+            filePath,
+            line: buildIfScalar.line,
+            reason: `build-release-apk if clause "${rawClause}" must not contain unguarded nested || branches`,
+          });
+          continue;
+        }
+
+        if (clause.includes('workflow_dispatch')) {
+          sawDispatchGuard = true;
+          const hasEventCheck = /github\.event_name\s*==\s*'workflow_dispatch'/.test(clause);
+          const hasMasterRef = /github\.ref\s*==\s*'refs\/heads\/master'/.test(clause);
+          if (!hasEventCheck || !hasMasterRef) {
+            violations.push({
+              filePath,
+              line: buildIfScalar.line,
+              reason:
+                "build-release-apk workflow_dispatch guard must require github.ref == 'refs/heads/master'",
+            });
+          }
+        } else if (clause.includes('workflow_run')) {
+          sawWorkflowRunGuard = true;
+          const hasMasterRef = /github\.ref\s*==\s*'refs\/heads\/master'/.test(clause);
+          const hasHeadShaMatch =
+            /github\.sha\s*==\s*github\.event\.workflow_run\.head_sha/.test(clause) ||
+            /github\.event\.workflow_run\.head_sha\s*==\s*github\.sha/.test(clause);
+          if (!hasMasterRef || !hasHeadShaMatch) {
+            violations.push({
+              filePath,
+              line: buildIfScalar.line,
+              reason:
+                "build-release-apk workflow_run guard must require github.ref == 'refs/heads/master' and github.sha == github.event.workflow_run.head_sha",
+            });
+          }
+        } else if (clause.includes("'tag'") || clause.includes("'push'")) {
+          sawPushTagGuard = true;
+          const hasPushEvent = /github\.event_name\s*==\s*'push'/.test(clause);
+          const hasTagRefType = /github\.ref_type\s*==\s*'tag'/.test(clause);
+          const hasSemverPrefix = /startsWith\(\s*github\.ref\s*,\s*'refs\/tags\/v'\s*\)/.test(
+            clause,
+          );
+          if (!hasPushEvent || !hasTagRefType || !hasSemverPrefix) {
+            violations.push({
+              filePath,
+              line: buildIfScalar.line,
+              reason:
+                "build-release-apk tag guard must require github.event_name == 'push', github.ref_type == 'tag', and startsWith(github.ref, 'refs/tags/v')",
+            });
+          }
+        } else {
+          violations.push({
+            filePath,
+            line: buildIfScalar.line,
+            reason: `build-release-apk has unguarded job-level if condition "${rawClause}"`,
+          });
+        }
+      }
+
+      if (hasWorkflowDispatch && !sawDispatchGuard) {
+        violations.push({
+          filePath,
+          line: buildIfScalar.line,
+          reason:
+            "build-release-apk must guard workflow_dispatch with github.ref == 'refs/heads/master'",
+        });
+      }
+      if (hasWorkflowRun && !sawWorkflowRunGuard) {
+        violations.push({
+          filePath,
+          line: buildIfScalar.line,
+          reason:
+            "build-release-apk must guard workflow_run with github.ref == 'refs/heads/master' and github.sha == github.event.workflow_run.head_sha",
+        });
+      }
+      if (hasPushTrigger && !sawPushTagGuard) {
+        violations.push({
+          filePath,
+          line: buildIfScalar.line,
+          reason:
+            "build-release-apk must guard push triggers with github.event_name == 'push', github.ref_type == 'tag', and startsWith(github.ref, 'refs/tags/v')",
+        });
+      }
+    }
+  }
+
+  const buildOutputs = readStringMap(buildJobFields.get('outputs'), aliasCtx);
+  const buildSteps = parseSteps(buildJobFields.get('steps'), aliasCtx);
+  const attestIndex = buildSteps.findIndex((step) =>
+    step.uses?.startsWith('actions/attest-build-provenance@'),
+  );
+  const uploadIndex = buildSteps.findIndex(
+    (step) =>
+      step.uses?.startsWith('actions/upload-artifact@') &&
+      step.with.get('path') === 'release-payload',
+  );
+
+  if (attestIndex === -1) {
+    violations.push({
+      filePath,
+      line: buildJobLine,
+      reason: 'build-release-apk must run actions/attest-build-provenance',
+    });
+  } else {
+    const attestStep = buildSteps[attestIndex];
+    if (!attestStep.id) {
+      violations.push({
+        filePath,
+        line: attestStep.line,
+        reason:
+          'actions/attest-build-provenance step must set an id so outputs.bundle-path can be staged',
+      });
+    } else {
+      const bundleOutputExpr = `steps.${attestStep.id}.outputs.bundle-path`;
+      const endSearch = uploadIndex === -1 ? buildSteps.length : uploadIndex;
+      const stageBundleStep =
+        uploadIndex !== -1 && uploadIndex > attestIndex
+          ? buildSteps.slice(attestIndex + 1, endSearch).find((step) => {
+              const referencesBundleOutput =
+                [...step.env.values()].some((val) => val.includes(bundleOutputExpr)) ||
+                Boolean(step.run?.includes(bundleOutputExpr));
+              const copiesBundle = Boolean(
+                step.run &&
+                /\b(?:cp|install)\b[^\n]*release-payload\/app-release\.apk\.intoto\.jsonl/.test(
+                  step.run,
+                ),
+              );
+              return referencesBundleOutput && copiesBundle;
+            })
+          : null;
+
+      if (!stageBundleStep) {
+        violations.push({
+          filePath,
+          line: attestStep.line,
+          reason: `build-release-apk must copy ${bundleOutputExpr} to release-payload/app-release.apk.intoto.jsonl before uploading release-payload`,
+        });
+      } else {
+        const uploadStep = buildSteps[uploadIndex];
+        if (
+          !stageBundleStep.ifCondition ||
+          stageBundleStep.ifCondition !== attestStep.ifCondition ||
+          (uploadStep?.ifCondition && stageBundleStep.ifCondition !== uploadStep.ifCondition)
+        ) {
+          violations.push({
+            filePath,
+            line: stageBundleStep.ifLine ?? stageBundleStep.line,
+            reason:
+              'Stage provenance attestation bundle must use the exact same step if guard as Attest release APK build provenance and Upload release artifacts',
+          });
+        }
+
+        const bundleShaOutput = buildOutputs.get('bundle_sha256') ?? '';
+        if (
+          !stageBundleStep.id ||
+          !bundleShaOutput.includes(`steps.${stageBundleStep.id}.outputs.bundle_sha256`)
+        ) {
+          violations.push({
+            filePath,
+            line: stageBundleStep.line,
+            reason:
+              'build-release-apk must export bundle_sha256 from the Stage provenance attestation bundle step',
+          });
+        }
+      }
+    }
+  }
+
+  const publishJobEntry = jobsByKey.get('publish-github-release');
+  const rawPublishJobNode = publishJobEntry?.valueWrapper?.children?.[0] ?? null;
+  const unwrappedPublishJob = unwrapNode(rawPublishJobNode, aliasCtx);
+  if (
+    !publishJobEntry ||
+    unwrappedPublishJob.invalidAlias ||
+    !isMappingNode(unwrappedPublishJob.node)
+  ) {
+    violations.push({
+      filePath,
+      line: getEntryLine(publishJobEntry, 1),
+      reason: 'android-release.yml must define the publish-github-release job',
+    });
+    return violations;
+  }
+
+  const publishJobLine = getEntryLine(publishJobEntry);
+  const publishJobOriginLine =
+    rawPublishJobNode?.type === 'alias'
+      ? getNodeLine(rawPublishJobNode)
+      : publishJobEntry.originLine;
+  const publishJobFields = getEntryMap(
+    collectMappingEntries(unwrappedPublishJob.node, aliasCtx, publishJobOriginLine),
+  );
+
+  // Concurrency reconciliation across root concurrency (#384) and per-job concurrency (#385).
+  const rootConcurrency = parseConcurrency(rootByKey.get('concurrency'), aliasCtx);
+  const buildConcurrency = parseConcurrency(buildJobFields.get('concurrency'), aliasCtx);
+  const publishConcurrency = parseConcurrency(publishJobFields.get('concurrency'), aliasCtx);
+
+  if (rootConcurrency) {
+    if (
+      !rootConcurrency.group ||
+      rootConcurrency.cancelInProgress === 'true' ||
+      buildConcurrency?.cancelInProgress === 'true' ||
+      publishConcurrency?.cancelInProgress === 'true'
+    ) {
+      violations.push({
+        filePath,
+        line: rootConcurrency.line,
+        reason:
+          'android-release.yml concurrency must specify a group with cancel-in-progress: false',
+      });
+    }
+  } else if (
+    !buildConcurrency?.group ||
+    buildConcurrency.cancelInProgress !== 'false' ||
+    !publishConcurrency?.group ||
+    publishConcurrency.cancelInProgress !== 'false'
+  ) {
+    violations.push({
+      filePath,
+      line: buildConcurrency?.line ?? publishConcurrency?.line ?? buildJobLine,
+      reason:
+        'when workflow-root concurrency is omitted, both build-release-apk and publish-github-release must define job-level concurrency with cancel-in-progress: false',
+    });
+  }
+
+  const publishIfScalar = readScalarValue(publishJobFields.get('if'), aliasCtx);
+  if (!publishIfScalar || !publishIfScalar.value.trim()) {
+    violations.push({
+      filePath,
+      line: publishJobLine,
+      reason:
+        "publish-github-release must guard job execution with needs.build-release-apk.outputs.already_released != 'true'",
+    });
+  } else {
+    const normalizedPublishIf = normalizeGitHubExpression(publishIfScalar.value);
+    const publishOrClauses = splitTopLevelOrClauses(normalizedPublishIf);
+    if (
+      !publishOrClauses ||
+      publishOrClauses.length !== 1 ||
+      !/needs\.build-release-apk\.outputs\.already_released\s*!=\s*'true'/.test(normalizedPublishIf)
+    ) {
+      violations.push({
+        filePath,
+        line: publishIfScalar.line,
+        reason:
+          "publish-github-release if guard must require needs.build-release-apk.outputs.already_released != 'true' without unguarded || branches",
+      });
+    }
+  }
+
+  const publishSteps = parseSteps(publishJobFields.get('steps'), aliasCtx);
+  const verifySteps = publishSteps.filter((step) => step.run?.includes('gh attestation verify'));
+
+  if (verifySteps.length === 0) {
+    violations.push({
+      filePath,
+      line: publishJobLine,
+      reason: 'publish-github-release must run gh attestation verify',
+    });
+    return violations;
+  }
+
+  const firstVerifyIndex = publishSteps.indexOf(verifySteps[0]);
+  const verifiesBundleDigest = publishSteps.slice(0, firstVerifyIndex).some((step) => {
+    const expectedBundleEnv = step.env.get('EXPECTED_BUNDLE_SHA256') ?? '';
+    return (
+      expectedBundleEnv.includes('needs.build-release-apk.outputs.bundle_sha256') &&
+      Boolean(step.run?.includes('release-payload/app-release.apk.intoto.jsonl'))
+    );
+  });
+  if (!verifiesBundleDigest) {
+    violations.push({
+      filePath,
+      line: publishJobLine,
+      reason:
+        'publish-github-release must verify EXPECTED_BUNDLE_SHA256 against release-payload/app-release.apk.intoto.jsonl before gh attestation verify',
+    });
+  }
+
+  let hasOnlineVerify = false;
+  let hasBundleVerify = false;
+
+  for (const step of verifySteps) {
+    const testedRevisionEnv = step.env.get('TESTED_REVISION') ?? '';
+    const hasTestedRevisionEnv =
+      /^\$\{\{\s*needs\.build-release-apk\.outputs\.tested_revision\s*\}\}$/.test(
+        testedRevisionEnv,
+      );
+    if (!hasTestedRevisionEnv) {
+      violations.push({
+        filePath,
+        line: step.line,
+        reason:
+          'Verify APK provenance attestation step must pass TESTED_REVISION from needs.build-release-apk.outputs.tested_revision',
+      });
+    }
+
+    const runSource = step.run ?? '';
+    const definesMasterWorkflowPin =
+      /\.github\/workflows\/android-release\.yml@refs\/heads\/master\b/.test(runSource);
+    const hasUnpinnedWorkflowAssignment = /\.github\/workflows\/android-release\.yml["'\s]*$/m.test(
+      runSource,
+    );
+
+    const commands = extractShellCommands(step);
+    for (const { line, command } of commands) {
+      if (!/\bgh\s+attestation\s+verify\b/.test(command)) continue;
+
+      const isBundleCall = /--bundle(?:=|\s+)/.test(command);
+      if (isBundleCall) {
+        if (/release-payload\/app-release\.apk\.intoto\.jsonl/.test(command)) {
+          hasBundleVerify = true;
+        } else {
+          violations.push({
+            filePath,
+            line,
+            reason:
+              'offline gh attestation verify --bundle call must target release-payload/app-release.apk.intoto.jsonl',
+          });
+        }
+      } else {
+        hasOnlineVerify = true;
+      }
+
+      const signerMatch = /--signer-workflow(?:=|\s+)("[^"]+"|'[^']+'|\S+)/.exec(command);
+      const signerValue = signerMatch ? signerMatch[1].replace(/^['"]|['"]$/g, '') : '';
+      const hasDirectPinnedRef =
+        /\.github\/workflows\/android-release\.yml@(?:refs\/heads\/master|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)$/.test(
+          signerValue,
+        );
+      const hasVarPinnedRef =
+        /^\$\{?SIGNER_WORKFLOW\}?$/.test(signerValue) &&
+        definesMasterWorkflowPin &&
+        !hasUnpinnedWorkflowAssignment;
+
+      if (!signerMatch || (!hasDirectPinnedRef && !hasVarPinnedRef)) {
+        violations.push({
+          filePath,
+          line,
+          reason:
+            'gh attestation verify must pin --signer-workflow to .github/workflows/android-release.yml@refs/heads/master (and verified release refs)',
+        });
+      } else if (hasDirectPinnedRef && !definesMasterWorkflowPin) {
+        violations.push({
+          filePath,
+          line,
+          reason:
+            'Verify APK provenance attestation must pin @refs/heads/master for master release verification',
+        });
+      }
+
+      const sourceRefMatch = /--source-ref(?:=|\s+)("[^"]+"|'[^']+'|\S+)/.exec(command);
+      const sourceRefValue = sourceRefMatch ? sourceRefMatch[1].replace(/^['"]|['"]$/g, '') : '';
+      const validSourceRef =
+        sourceRefValue === 'refs/heads/master' ||
+        (/^\$\{?SOURCE_REF\}?$/.test(sourceRefValue) &&
+          /SOURCE_REF=["']?refs\/heads\/master["']?/.test(runSource));
+
+      if (!validSourceRef) {
+        violations.push({
+          filePath,
+          line,
+          reason:
+            'gh attestation verify must pin --source-ref to refs/heads/master (or verified SOURCE_REF)',
+        });
+      }
+
+      const sourceDigestMatch = /--source-digest(?:=|\s+)("[^"]+"|'[^']+'|\S+)/.exec(command);
+      const sourceDigestValue = sourceDigestMatch
+        ? sourceDigestMatch[1].replace(/^['"]|['"]$/g, '')
+        : '';
+      if (!/^\$\{?TESTED_REVISION\}?$/.test(sourceDigestValue)) {
+        violations.push({
+          filePath,
+          line,
+          reason: 'gh attestation verify must pin --source-digest to $TESTED_REVISION',
+        });
+      }
+
+      if (!/--deny-self-hosted-runners\b/.test(command)) {
+        violations.push({
+          filePath,
+          line,
+          reason: 'gh attestation verify must pass --deny-self-hosted-runners',
+        });
+      }
+    }
+  }
+
+  if (!hasOnlineVerify) {
+    violations.push({
+      filePath,
+      line: verifySteps[0].line,
+      reason: 'publish-github-release must run online gh attestation verify against GitHub API',
+    });
+  }
+
+  if (!hasBundleVerify) {
+    violations.push({
+      filePath,
+      line: verifySteps[0].line,
+      reason:
+        'publish-github-release must run offline gh attestation verify --bundle against release-payload/app-release.apk.intoto.jsonl',
+    });
+  }
+
+  return violations;
+}
