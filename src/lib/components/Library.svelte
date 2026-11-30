@@ -144,6 +144,7 @@
         server.id,
         networkAvailable,
         serverOrigin,
+        ensureClientTransport,
       );
     }
     if (offline) throw new Error('Offline');
@@ -1132,7 +1133,7 @@
       return error.kind === 'network' && !error.transportDenied;
     }
     if (error instanceof EpubTransferError) {
-      return error.connectionFailed;
+      return error.connectionFailed && !error.transportDenied;
     }
     if (error instanceof AggregateError) {
       return error.errors.some((cause) => isKavitaWireNetworkError(cause));
@@ -1794,6 +1795,7 @@
           if (downloadingBookId === book.id) downloadPercent = percent;
         },
         serverOrigin,
+        ensureClientTransport,
       );
       const downloadedBytes = book.remoteFileSize ?? file.transferredSize ?? file.size;
       const downloadedPages = book.pages > 0 ? book.pages : null;
@@ -1890,7 +1892,11 @@
       if (error instanceof EpubTransferError) {
         status = error.status;
         detail = error.connectionFailed ? 'download-connection' : 'download-transfer';
-        if (error.connectionFailed && getNativeDisconnectGeneration() === downloadGeneration) {
+        if (
+          error.connectionFailed &&
+          !error.transportDenied &&
+          getNativeDisconnectGeneration() === downloadGeneration
+        ) {
           markKavitaUnreachable();
         }
         if (status === 401) {
@@ -2233,7 +2239,9 @@
       };
     }
     if (syncTimer !== null) window.clearTimeout(syncTimer);
-    syncTimer = window.setTimeout(() => void syncProgress(false), 2_500);
+    if (!offline && !kavitaUnreachable) {
+      syncTimer = window.setTimeout(() => void syncProgress(false), 2_500);
+    }
   }
 
   async function syncLatestForReader(

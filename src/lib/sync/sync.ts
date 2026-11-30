@@ -12,20 +12,41 @@ export interface FlushProgressOptions {
   onUploaded?: (() => void) | undefined;
 }
 
-const flushing = new Map<string, Promise<void>>();
+interface ActiveFlush {
+  promise: Promise<void>;
+  signal: AbortSignal | undefined;
+}
+
+const flushing = new Map<string, ActiveFlush>();
 
 export function flushProgress(
   client: KavitaClient,
   serverId: string,
   options?: FlushProgressOptions,
 ): Promise<void> {
-  const pending = flushing.get(serverId);
-  if (pending) return pending;
-  const current = run(client, serverId, options).finally(() => {
-    if (flushing.get(serverId) === current) flushing.delete(serverId);
-  });
-  flushing.set(serverId, current);
-  return current;
+  const existing = flushing.get(serverId);
+  if (existing && !existing.signal?.aborted) return existing.promise;
+
+  const start = () => run(client, serverId, options);
+  const entry: ActiveFlush = {
+    promise: Promise.resolve(),
+    signal: options?.signal,
+  };
+  const promise = (existing ? existing.promise.catch(() => {}).then(start) : start()).finally(
+    () => {
+      if (flushing.get(serverId) === entry) flushing.delete(serverId);
+    },
+  );
+  entry.promise = promise;
+  flushing.set(serverId, entry);
+  return promise;
+}
+
+function isAbortError(error: unknown): boolean {
+  return (
+    (error instanceof DOMException && error.name === 'AbortError') ||
+    (error instanceof Error && error.name === 'AbortError')
+  );
 }
 
 async function run(
@@ -33,6 +54,7 @@ async function run(
   serverId: string,
   options?: FlushProgressOptions,
 ): Promise<void> {
+  if (options?.signal?.aborted) return;
   const failures: unknown[] = [];
   const attempted = new Map<string, PendingSyncItem>();
   let stoppedByTransport = false;
@@ -41,7 +63,7 @@ async function run(
       const previous = attempted.get(item.bookId);
       return previous?.revision !== item.revision || previous.updatedAt !== item.updatedAt;
     });
-    if (pending.length === 0) break;
+    if (pending.length === 0 || options?.signal?.aborted) break;
     for (const item of pending) {
       if (options?.signal?.aborted) {
         stoppedByTransport = true;
@@ -54,8 +76,9 @@ async function run(
         await confirmSync(item.bookId, new Date().toISOString(), item.revision, item.updatedAt);
       } catch (error) {
         if (
-          (error instanceof KavitaError && error.transportDenied) ||
-          (error instanceof DOMException && error.name === 'AbortError')
+          options?.signal?.aborted ||
+          isAbortError(error) ||
+          (error instanceof KavitaError && error.transportDenied)
         ) {
           stoppedByTransport = true;
           break;

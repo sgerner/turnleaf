@@ -286,4 +286,34 @@ it('stops at a denied transport or aborted signal boundary without calling markS
     }),
   ).resolves.toBeUndefined();
   expect(abortedSave).not.toHaveBeenCalled();
+
+  let releaseInFlight!: () => void;
+  const inFlightGate = new Promise<void>((resolve) => {
+    releaseInFlight = resolve;
+  });
+  let inFlightStarted!: () => void;
+  const startedGate = new Promise<void>((resolve) => {
+    inFlightStarted = resolve;
+  });
+  const firstController = new AbortController();
+  const stalledSave = vi.fn(async () => {
+    inFlightStarted();
+    await inFlightGate;
+    throw new KavitaError('Kavita could not be reached while offline.', 'network', undefined, true);
+  });
+  const firstRun = flushProgress({ saveProgress: stalledSave } as never, 'server', {
+    signal: firstController.signal,
+  });
+  await startedGate;
+  firstController.abort();
+
+  const postReconnectSave = vi.fn().mockResolvedValue(undefined);
+  const secondRun = flushProgress({ saveProgress: postReconnectSave } as never, 'server', {
+    signal: new AbortController().signal,
+  });
+  expect(postReconnectSave).not.toHaveBeenCalled();
+  releaseInFlight();
+  await Promise.all([firstRun, secondRun]);
+  expect(stalledSave).toHaveBeenCalledTimes(1);
+  expect(postReconnectSave).toHaveBeenCalledTimes(1);
 });
