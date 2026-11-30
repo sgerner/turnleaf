@@ -633,7 +633,6 @@ export class ReaderSession {
   } | null = null;
   private locationGeneration = 0;
   private userNavigationPending = false;
-  private pendingNavigationSettled = false;
   private userNavigationStartCfi: string | null = null;
   private userNavigationOrigin: ReaderLocationOrigin = 'restore';
   private pendingLinkReturnTarget: ReaderLinkReturnTarget | null = null;
@@ -803,24 +802,16 @@ export class ReaderSession {
     this.onLocation = onLocation;
     this.relocated = (location) => {
       const startCfi = this.userNavigationStartCfi ?? this.current?.start.cfi ?? null;
-      const moved = startCfi ? startCfi !== location.start.cfi : !this.reflowPending;
       const isUserNavigation =
         this.userNavigationPending &&
-        (moved ||
-          (this.userNavigationOrigin === 'return' &&
-            this.pendingNavigationSettled &&
-            !this.reflowPending));
+        (startCfi ? startCfi !== location.start.cfi : !this.reflowPending);
       const origin = isUserNavigation ? this.userNavigationOrigin : 'restore';
       const returnTarget =
         origin === 'link' || origin === 'jump' ? this.pendingLinkReturnTarget : null;
       if (startCfi !== location.start.cfi) onSelection?.(null);
       this.current = location;
       this.initialDisplayTarget = null;
-      if (
-        isUserNavigation ||
-        this.userNavigationOrigin === 'link' ||
-        (this.userNavigationPending && this.pendingNavigationSettled)
-      ) {
+      if (isUserNavigation || this.userNavigationOrigin === 'link') {
         this.clearPendingUserNavigation();
       }
       const container = this.bindEpubContainer();
@@ -1124,7 +1115,13 @@ export class ReaderSession {
 
   async displayCfi(cfi: string, origin: 'jump' | 'return' = 'jump'): Promise<boolean> {
     if (!this.rendition) return false;
+    const currentCfi = this.current?.start.cfi ?? this.rendition.location?.start.cfi ?? null;
     try {
+      if (cfi === currentCfi) {
+        const generation = this.beginLocationOperation('restore');
+        await this.runDisplayOperation(() => this.rendition!.display(cfi));
+        return this.isCurrentLocationOperation(generation);
+      }
       await this.navigate(() => this.rendition!.display(cfi), origin);
       return true;
     } catch {
@@ -1962,22 +1959,14 @@ export class ReaderSession {
     origin: 'page' | 'jump' | 'return',
   ): Promise<void> {
     const generation = this.beginLocationOperation(origin);
-    await this.runDisplayOperation(() =>
-      display().then(
-        (result) => {
-          if (this.isCurrentLocationOperation(generation)) {
-            this.pendingNavigationSettled = true;
-          }
-          return result;
-        },
-        (error: unknown) => {
-          if (this.isCurrentLocationOperation(generation)) {
-            this.clearPendingUserNavigation();
-          }
-          throw error;
-        },
-      ),
-    );
+    try {
+      await this.runDisplayOperation(display);
+    } catch (error) {
+      if (this.isCurrentLocationOperation(generation)) {
+        this.clearPendingUserNavigation();
+      }
+      throw error;
+    }
   }
 
   private beginLocationOperation(origin: 'restore' | 'page' | 'jump' | 'return'): number {
@@ -1985,7 +1974,6 @@ export class ReaderSession {
     const start = userNavigation ? (this.current?.start ?? this.rendition?.location?.start) : null;
     this.locationGeneration += 1;
     this.userNavigationPending = userNavigation;
-    this.pendingNavigationSettled = false;
     this.userNavigationOrigin = origin;
     this.pendingLinkReturnTarget =
       origin === 'jump' && start ? { cfi: start.cfi, href: start.href } : null;
@@ -1998,7 +1986,6 @@ export class ReaderSession {
     if (!start) return;
     this.locationGeneration += 1;
     this.userNavigationPending = true;
-    this.pendingNavigationSettled = false;
     this.userNavigationStartCfi = start.cfi;
     this.userNavigationOrigin = 'link';
     this.pendingLinkReturnTarget = { cfi: start.cfi, href: start.href };
@@ -2006,7 +1993,6 @@ export class ReaderSession {
 
   private clearPendingUserNavigation(): void {
     this.userNavigationPending = false;
-    this.pendingNavigationSettled = false;
     this.userNavigationStartCfi = null;
     this.userNavigationOrigin = 'restore';
     this.pendingLinkReturnTarget = null;

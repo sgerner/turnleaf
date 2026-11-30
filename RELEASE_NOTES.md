@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(reader): coordinate return-stack origins through shared session lifecycle
 - test: align Library storage and recovery mocks with upstream master
 - fix: serialize local EPUB adoption and download cleanup boundary
 - fix: reconcile local EPUBs and gate server deletion on file cleanup
