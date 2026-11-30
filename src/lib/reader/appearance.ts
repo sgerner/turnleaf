@@ -32,22 +32,16 @@ export const defaultAppearance: Appearance = {
   volumeButtons: false,
 };
 
-export function serializeAppearance(value: Appearance): string {
-  return JSON.stringify(value);
+function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' && typeof value !== 'string') return fallback;
+  if (typeof value === 'string' && value.trim() === '') return fallback;
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return fallback;
+  return Math.min(max, Math.max(min, numeric));
 }
 
-function clampFinite(value: unknown, min: number, max: number, fallback: number): number {
-  if (value === null || value === undefined || typeof value === 'boolean') {
-    return fallback;
-  }
-  if (typeof value === 'string' && value.trim() === '') {
-    return fallback;
-  }
-  const numeric = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(numeric)) {
-    return fallback;
-  }
-  return Math.min(max, Math.max(min, numeric));
+export function serializeAppearance(value: Appearance): string {
+  return JSON.stringify(value);
 }
 
 export function parseAppearance(value: string): Appearance {
@@ -72,16 +66,16 @@ export function parseAppearance(value: string): Appearance {
   return {
     mode,
     fontFamily,
-    fontSize: clampFinite(parsed.fontSize, 14, 34, defaultAppearance.fontSize),
-    lineHeight: clampFinite(parsed.lineHeight, 1.2, 2, defaultAppearance.lineHeight),
-    paragraphSpacing: clampFinite(
+    fontSize: clampNumber(parsed.fontSize, 14, 34, defaultAppearance.fontSize),
+    lineHeight: clampNumber(parsed.lineHeight, 1.2, 2, defaultAppearance.lineHeight),
+    paragraphSpacing: clampNumber(
       parsed.paragraphSpacing,
       0,
       1.5,
       defaultAppearance.paragraphSpacing,
     ),
-    margin: clampFinite(parsed.margin, 8, 56, defaultAppearance.margin),
-    bottomMargin: clampFinite(parsed.bottomMargin, 0, 64, defaultAppearance.bottomMargin),
+    margin: clampNumber(parsed.margin, 8, 56, defaultAppearance.margin),
+    bottomMargin: clampNumber(parsed.bottomMargin, 0, 64, defaultAppearance.bottomMargin),
     alignment,
     publisherStyles:
       typeof parsed.publisherStyles === 'boolean'

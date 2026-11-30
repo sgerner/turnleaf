@@ -1029,10 +1029,7 @@ export class ReaderSession {
     const sectionIndex = indexes.get(matchedHref) ?? 0;
     const divisor = this.activeSpreadDivisor(location);
     const pageCount = Math.max(1, Math.ceil(start.displayed.total / divisor));
-    const pageIndex = Math.min(
-      pageCount - 1,
-      Math.max(0, Math.floor(this.pageIndex(start.displayed.page) / divisor)),
-    );
+    const pageIndex = this.pageIndex(start.displayed.page, pageCount, divisor);
     const sectionProgress = pageIndex / pageCount;
     const semanticPercentage = (sectionIndex + sectionProgress) / sectionCount;
     const reported: ReaderLocation = {
@@ -2358,8 +2355,20 @@ export class ReaderSession {
     return resolveDisplayHref(trimmed, this.navigationBasePath(), hrefs, currentHref);
   }
 
-  private pageIndex(page: number): number {
-    return Math.max(0, page - 1);
+  private pageIndex(displayedPage: number, pageCount: number, divisor: number): number {
+    const displayedIndex = Math.min(
+      pageCount - 1,
+      Math.max(0, Math.floor((displayedPage - 1) / divisor)),
+    );
+    const container = this.epubContainer;
+    if (pageCount > 1 && container && container.clientWidth > 0 && container.scrollLeft > 0) {
+      const scrolledIndex = Math.min(
+        pageCount - 1,
+        Math.round(container.scrollLeft / container.clientWidth),
+      );
+      return Math.max(displayedIndex, scrolledIndex);
+    }
+    return displayedIndex;
   }
 
   private resolvePalette(mode: ReadingMode): ResolvedReaderPalette {
