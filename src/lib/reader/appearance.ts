@@ -32,17 +32,16 @@ export const defaultAppearance: Appearance = {
   volumeButtons: false,
 };
 
-export function serializeAppearance(value: Appearance): string {
-  return JSON.stringify(value);
-}
-
-function boundedNumber(value: unknown, fallback: number, min: number, max: number): number {
-  if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
-    return fallback;
-  }
+function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' && typeof value !== 'string') return fallback;
+  if (typeof value === 'string' && value.trim() === '') return fallback;
   const numeric = Number(value);
   if (!Number.isFinite(numeric)) return fallback;
   return Math.min(max, Math.max(min, numeric));
+}
+
+export function serializeAppearance(value: Appearance): string {
+  return JSON.stringify(value);
 }
 
 export function parseAppearance(value: string): Appearance {
@@ -70,16 +69,16 @@ export function parseAppearance(value: string): Appearance {
   return {
     mode,
     fontFamily,
-    fontSize: boundedNumber(parsed.fontSize, defaultAppearance.fontSize, 14, 34),
-    lineHeight: boundedNumber(parsed.lineHeight, defaultAppearance.lineHeight, 1.2, 2),
-    paragraphSpacing: boundedNumber(
+    fontSize: clampNumber(parsed.fontSize, 14, 34, defaultAppearance.fontSize),
+    lineHeight: clampNumber(parsed.lineHeight, 1.2, 2, defaultAppearance.lineHeight),
+    paragraphSpacing: clampNumber(
       parsed.paragraphSpacing,
-      defaultAppearance.paragraphSpacing,
       0,
       1.5,
+      defaultAppearance.paragraphSpacing,
     ),
-    margin: boundedNumber(parsed.margin, defaultAppearance.margin, 8, 56),
-    bottomMargin: boundedNumber(parsed.bottomMargin, defaultAppearance.bottomMargin, 0, 64),
+    margin: clampNumber(parsed.margin, 8, 56, defaultAppearance.margin),
+    bottomMargin: clampNumber(parsed.bottomMargin, 0, 64, defaultAppearance.bottomMargin),
     alignment,
     publisherStyles: parsed.publisherStyles !== false,
     hyphenation: parsed.hyphenation === true,
