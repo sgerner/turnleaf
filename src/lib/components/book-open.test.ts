@@ -739,7 +739,35 @@ describe('prepareBookOpen', () => {
       fileSize: downloadedFileFixture.size,
     };
 
-    // Order A: Cancel happens while native download is still pending -> probe aborts immediately before download settles.
+    // Order A1: Progress resolves first with remote progress while native download is still pending,
+    // then cancel fires before delayed download resolves with a validated file.
+    const cancelControllerA1 = new AbortController();
+    const downloadGateA1 = deferred<{ book: BookRecord; file: DownloadedBookFile } | null>();
+    const progressGateA1 = deferred<OpenProgressCheckResult>();
+    let probeA1: AbortController | undefined;
+
+    const openingA1 = prepareBookOpen(undownloadedBook, {
+      signal: cancelControllerA1.signal,
+      downloadBook: () => downloadGateA1.promise,
+      verifyDownloadedEpub: vi.fn(),
+      checkOpenProgress: (_book, _force, probe) => {
+        probeA1 = probe;
+        return progressGateA1.promise;
+      },
+      clearMissingDownload: vi.fn(),
+    });
+
+    await waitForCondition(() => Boolean(probeA1));
+    progressGateA1.resolve({ ok: true, local: localStateFixture, remote: remoteProgressFixture });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(probeA1?.signal.aborted).toBe(false);
+
+    cancelControllerA1.abort();
+    expect(probeA1?.signal.aborted).toBe(true);
+    downloadGateA1.resolve({ book: refreshedBook, file: downloadedFileFixture });
+    await expect(openingA1).resolves.toEqual({ status: 'cancelled' });
+
+    // Order A2: Cancel happens while both native download and progress probe are still pending -> probe aborts synchronously.
     const cancelControllerA = new AbortController();
     const downloadGateA = deferred<{ book: BookRecord; file: DownloadedBookFile } | null>();
     const progressGateA = deferred<OpenProgressCheckResult>();
@@ -1271,29 +1299,25 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
   it('does not leave a probe running or update reader/book state when unmounted before delayed download or progress completes (both completion orders)', async () => {
     await reconcileBooks(server.id, [undownloadedBook]);
 
-    // Order 1: Unmount while both downloadEpub and get-progress are pending; get-progress settles first, delayed downloadEpub settles second.
-    const downloadStarted1 = deferred<void>();
-    const downloadGate1 = deferred<DownloadedBookFile>();
-    const progressStarted1 = deferred<void>();
-    const progressSignals1: AbortSignal[] = [];
+    // Order 1A: Both downloadEpub and get-progress are pending when unmounted -> probe aborts synchronously,
+    // and delayed native progress + download completion cannot open Reader or leave unrecorded files.
+    const downloadStarted1A = deferred<void>();
+    const downloadGate1A = deferred<DownloadedBookFile>();
+    const progressStarted1A = deferred<void>();
+    const progressResponseGate1A = deferred<Response>();
+    const progressSignals1A: AbortSignal[] = [];
 
     downloadEpubMock.mockImplementationOnce(async () => {
-      downloadStarted1.resolve();
-      return downloadGate1.promise;
+      downloadStarted1A.resolve();
+      return downloadGate1A.promise;
     });
 
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = new URL(String(input));
       if (url.pathname === '/api/Reader/get-progress') {
-        if (init?.signal) progressSignals1.push(init.signal);
-        progressStarted1.resolve();
-        return new Promise<Response>((_resolve, reject) => {
-          init?.signal?.addEventListener(
-            'abort',
-            () => reject(new DOMException('Aborted', 'AbortError')),
-            { once: true },
-          );
-        });
+        if (init?.signal) progressSignals1A.push(init.signal);
+        progressStarted1A.resolve();
+        return progressResponseGate1A.promise;
       }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([seriesListItem(undownloadedBook)]);
@@ -1307,26 +1331,77 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
       return jsonResponse({});
     });
 
-    const { target: target1, instance: instance1 } = await mountLibrary();
-    await waitForCondition(() => Boolean(target1.querySelector('[data-book-open]')));
+    const { target: target1A, instance: instance1A } = await mountLibrary();
+    await waitForCondition(() => Boolean(target1A.querySelector('[data-book-open]')));
 
-    target1.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
-    await Promise.all([downloadStarted1.promise, progressStarted1.promise]);
-    expect(progressSignals1[0]?.aborted).toBe(false);
+    target1A.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await Promise.all([downloadStarted1A.promise, progressStarted1A.promise]);
+    expect(progressSignals1A[0]?.aborted).toBe(false);
 
-    // Destroy component while native downloadEpub is still pending -> probe aborts immediately.
-    await unmount(instance1);
+    // Destroy component while both native downloadEpub and get-progress are pending -> probe aborts immediately.
+    await unmount(instance1A);
     mountedInstances.pop();
-    expect(progressSignals1[0]?.aborted).toBe(true);
+    expect(progressSignals1A[0]?.aborted).toBe(true);
 
-    // Delayed native download completion after destroy must clean up unrecorded file and never open Reader or markDownloaded.
-    downloadGate1.resolve(downloadedFileFixture);
+    // Delayed native get-progress + downloadEpub completions after destroy must clean up and never mutate state.
+    progressResponseGate1A.resolve(jsonResponse(remoteProgressFixture));
+    downloadGate1A.resolve(downloadedFileFixture);
     await waitForCondition(() => deleteDownloadedEpubMock.mock.calls.length === 1);
     expect(deleteDownloadedEpubMock).toHaveBeenCalledWith(downloadedFileFixture.relativePath);
     expect(openedBookUrls).toEqual([]);
     expect((await getBooks(server.id))[0]?.downloadPath).toBeNull();
+    expect((await getBooks(server.id))[0]?.pagesRead).toBe(0);
 
-    // Order 2: Native downloadEpub finishes first while active, then unmount occurs while get-progress is still pending, followed by delayed progress completion.
+    // Order 1B (Progress settles BEFORE unmount, delayed downloadEpub settles AFTER unmount):
+    deleteDownloadedEpubMock.mockClear();
+    const downloadStarted1B = deferred<void>();
+    const downloadGate1B = deferred<DownloadedBookFile>();
+    const progressStarted1B = deferred<void>();
+    const progressResponseGate1B = deferred<Response>();
+
+    downloadEpubMock.mockImplementationOnce(async () => {
+      downloadStarted1B.resolve();
+      return downloadGate1B.promise;
+    });
+    fetchSpy.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/get-progress') {
+        progressStarted1B.resolve();
+        return progressResponseGate1B.promise;
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(undownloadedBook)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(undownloadedBook));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target: target1B, instance: instance1B } = await mountLibrary();
+    await waitForCondition(() => Boolean(target1B.querySelector('[data-book-open]')));
+
+    target1B.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await Promise.all([downloadStarted1B.promise, progressStarted1B.promise]);
+
+    // Settle get-progress first while active, before downloadEpub finishes.
+    progressResponseGate1B.resolve(jsonResponse(remoteProgressFixture));
+    await new Promise((resolve) => setTimeout(resolve, 15));
+
+    // Unmount while downloadEpub is still pending, then settle delayed downloadEpub.
+    await unmount(instance1B);
+    mountedInstances.pop();
+    downloadGate1B.resolve(downloadedFileFixture);
+    await waitForCondition(() => deleteDownloadedEpubMock.mock.calls.length === 1);
+    expect(deleteDownloadedEpubMock).toHaveBeenCalledWith(downloadedFileFixture.relativePath);
+    expect(openedBookUrls).toEqual([]);
+    expect((await getBooks(server.id))[0]?.downloadPath).toBeNull();
+    expect((await getBooks(server.id))[0]?.pagesRead).toBe(0);
+
+    // Order 2 (Download settles BEFORE unmount, delayed get-progress settles AFTER unmount):
     deleteDownloadedEpubMock.mockClear();
     const downloadGate2 = deferred<DownloadedBookFile>();
     const progressStarted2 = deferred<void>();
@@ -1375,6 +1450,7 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
     progressResponseGate2.resolve(jsonResponse(remoteProgressFixture));
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(openedBookUrls).toEqual([]);
+    expect((await getBooks(server.id))[0]?.pagesRead).toBe(0);
   });
 
   it('cancels an in-flight open immediately when Remove download is triggered across both verify/progress completion orders', async () => {
@@ -1394,7 +1470,7 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
 
     verifyDownloadedEpubMock.mockImplementationOnce(() => verifyGate1.promise);
 
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = new URL(String(input));
       if (url.pathname === '/api/Reader/get-progress') {
         if (init?.signal) progressSignals.push(init.signal);
@@ -1421,6 +1497,7 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
     verifyGate1.resolve(downloadedFileFixture);
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(progressSignals[0]?.aborted).toBe(false);
+    expect(target.textContent).toContain('Opening downloaded book…');
 
     // Trigger Remove download from action menu while get-progress is still pending.
     target.querySelector<HTMLButtonElement>('[data-book-actions]')!.click();
@@ -1433,6 +1510,7 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
 
     await waitForCondition(async () => (await getBooks(server.id))[0]?.downloadPath === null);
     expect(progressSignals[0]?.aborted).toBe(true);
+    expect(target.textContent).not.toContain('Opening downloaded book…');
 
     // Delayed progress response after cancel must not open Reader or update book progress.
     progressGate1.resolve(jsonResponse(remoteProgressFixture));
@@ -1440,20 +1518,15 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
     expect(openedBookUrls).toEqual([]);
     expect((await getBooks(server.id))[0]?.pagesRead).toBe(0);
 
-    // Order 2: Re-seed downloaded book; Remove download cancels open while verifyDownloadedEpub is still pending,
-    // and delayed verifyDownloadedEpub returning null must not trigger missing-download re-download.
-    await reconcileBooks(server.id, [downloadedBook]);
-    const refreshButton = target.querySelector<HTMLButtonElement>(
-      'button[aria-label="Refresh library"]',
-    );
-    // Mark downloaded in SQLite and refresh UI state via reconcile + remount for clean second check.
+    // Order 2: get-progress resolves first with remote progress while verifyDownloadedEpub is still pending,
+    // then Remove download cancels open before delayed verifyDownloadedEpub settles.
     const DatabaseActual = await vi.importActual<typeof DatabaseModule>('../database/database');
     await DatabaseActual.markDownloaded(
       downloadedBook.id,
       downloadedFileFixture.relativePath,
       downloadedFileFixture.size,
     );
-    refreshButton?.click();
+    target.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')?.click();
     await waitForCondition(() =>
       Boolean(target.querySelector('button[aria-label*="downloaded for offline reading"]')),
     );
@@ -1461,22 +1534,17 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
     const verifyStarted2 = deferred<void>();
     const verifyGate2 = deferred<DownloadedBookFile | null>();
     const progressStarted2 = deferred<void>();
+    const progressGate2 = deferred<Response>();
     verifyDownloadedEpubMock.mockImplementationOnce(async () => {
       verifyStarted2.resolve();
       return verifyGate2.promise;
     });
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    fetchSpy.mockImplementation(async (input, init) => {
       const url = new URL(String(input));
       if (url.pathname === '/api/Reader/get-progress') {
         if (init?.signal) progressSignals.push(init.signal);
         progressStarted2.resolve();
-        return new Promise<Response>((_resolve, reject) => {
-          init?.signal?.addEventListener(
-            'abort',
-            () => reject(new DOMException('Aborted', 'AbortError')),
-            { once: true },
-          );
-        });
+        return progressGate2.promise;
       }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([seriesListItem(downloadedBook)]);
@@ -1493,8 +1561,13 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
     downloadEpubMock.mockClear();
     target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
     await Promise.all([verifyStarted2.promise, progressStarted2.promise]);
-    expect(progressSignals[1]?.aborted).toBe(false);
 
+    // Settle get-progress FIRST while verifyDownloadedEpub is still pending.
+    progressGate2.resolve(jsonResponse(remoteProgressFixture));
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(target.textContent).toContain('Opening downloaded book…');
+
+    // Cancel via Remove download while verifyDownloadedEpub is still pending -> banner hides immediately.
     target.querySelector<HTMLButtonElement>('[data-book-actions]')!.click();
     flushSync();
     const removeButton2 = [...target.querySelectorAll<HTMLButtonElement>('button')].find((btn) =>
@@ -1504,12 +1577,75 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
     removeButton2!.click();
 
     await waitForCondition(async () => (await getBooks(server.id))[0]?.downloadPath === null);
-    expect(progressSignals[1]?.aborted).toBe(true);
+    expect(target.textContent).not.toContain('Opening downloaded book…');
 
-    // Delayed verifyDownloadedEpub resolving null after removal must NOT show missing-file message or re-download.
-    verifyGate2.resolve(null);
+    // Delayed verifyDownloadedEpub resolving with file after removal must NOT open Reader or update progress.
+    verifyGate2.resolve(downloadedFileFixture);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(downloadEpubMock).not.toHaveBeenCalled();
     expect(openedBookUrls).toEqual([]);
+    expect((await getBooks(server.id))[0]?.pagesRead).toBe(0);
+
+    // Order 2B: Both verifyDownloadedEpub and get-progress pending at Remove download -> probe aborts immediately,
+    // and delayed verifyDownloadedEpub resolving null must NOT trigger missing-download re-download.
+    await DatabaseActual.markDownloaded(
+      downloadedBook.id,
+      downloadedFileFixture.relativePath,
+      downloadedFileFixture.size,
+    );
+    target.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')?.click();
+    await waitForCondition(() =>
+      Boolean(target.querySelector('button[aria-label*="downloaded for offline reading"]')),
+    );
+
+    const verifyStarted3 = deferred<void>();
+    const verifyGate3 = deferred<DownloadedBookFile | null>();
+    const progressStarted3 = deferred<void>();
+    const progressGate3 = deferred<Response>();
+    verifyDownloadedEpubMock.mockImplementationOnce(async () => {
+      verifyStarted3.resolve();
+      return verifyGate3.promise;
+    });
+    fetchSpy.mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/get-progress') {
+        if (init?.signal) progressSignals.push(init.signal);
+        progressStarted3.resolve();
+        return progressGate3.promise;
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(downloadedBook)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(downloadedBook));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await Promise.all([verifyStarted3.promise, progressStarted3.promise]);
+    expect(progressSignals[2]?.aborted).toBe(false);
+
+    target.querySelector<HTMLButtonElement>('[data-book-actions]')!.click();
+    flushSync();
+    const removeButton3 = [...target.querySelectorAll<HTMLButtonElement>('button')].find((btn) =>
+      btn.textContent?.includes('Remove download'),
+    );
+    expect(removeButton3).toBeDefined();
+    removeButton3!.click();
+
+    await waitForCondition(async () => (await getBooks(server.id))[0]?.downloadPath === null);
+    expect(progressSignals[2]?.aborted).toBe(true);
+    expect(target.textContent).not.toContain('Opening downloaded book…');
+
+    progressGate3.resolve(jsonResponse(remoteProgressFixture));
+    verifyGate3.resolve(null);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(downloadEpubMock).not.toHaveBeenCalled();
+    expect(openedBookUrls).toEqual([]);
+    expect((await getBooks(server.id))[0]?.pagesRead).toBe(0);
   });
 });

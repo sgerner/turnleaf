@@ -1307,6 +1307,8 @@
     activeOpenController?.abort();
     activeOpenController = null;
     openProgressProbe?.abort();
+    openProgressProbe = null;
+    resolvingOpenProgress = false;
   }
 
   onDestroy(() => {
@@ -1430,6 +1432,9 @@
         const targetId = remapped?.get(id) ?? id;
         return books.find((item) => item.id === targetId) ?? null;
       };
+      if (openingBookId) {
+        openingBookId = remapped?.get(openingBookId) ?? openingBookId;
+      }
       if (reading) {
         const refreshedReading = resolveRefreshedBook(reading.book.id);
         if (refreshedReading) reading = { ...reading, book: refreshedReading };
@@ -1572,7 +1577,15 @@
   ): Promise<DownloadedBookResult | null> {
     const isCancelled = () => destroyed || Boolean(openSignal?.aborted);
     if (isCancelled()) return null;
-    if (downloadingBookId || cleanupInProgress || deletingServer) {
+    const isActiveOpenDownload = Boolean(
+      openSignal && activeOpenController && openSignal === activeOpenController.signal,
+    );
+    if (
+      downloadingBookId ||
+      cleanupInProgress ||
+      deletingServer ||
+      (resolvingOpenProgress && !isActiveOpenDownload)
+    ) {
       message = t('library.msg.downloadBusy');
       return null;
     }
@@ -1581,7 +1594,13 @@
     downloadFailureBook = null;
     failedDownloadCleanupPath = null;
     downloadNeedsRefresh = false;
-    message = t('library.msg.downloadingBook', { title: book.title });
+    const downloadingMessage = t('library.msg.downloadingBook', { title: book.title });
+    message = downloadingMessage;
+    const clearCancelledMessage = () => {
+      if (!destroyed && message === downloadingMessage) {
+        message = '';
+      }
+    };
     const previousPath = book.downloadPath;
     let downloadedFile: DownloadedBookFile | null = null;
     try {
@@ -1595,6 +1614,7 @@
         serverOrigin,
       );
       if (isCancelled()) {
+        clearCancelledMessage();
         if (previousPath !== file.relativePath) {
           await deleteDownloadedEpub(file.relativePath).catch(() => {});
           if (!destroyed) forgetLocalEpubFile(file.relativePath);
@@ -1611,6 +1631,7 @@
       });
       downloadedFile = null;
       if (isCancelled()) {
+        clearCancelledMessage();
         if (!destroyed && previousPath !== file.relativePath) {
           await deleteDownloadedEpub(file.relativePath).catch(() => {});
           forgetLocalEpubFile(file.relativePath);
@@ -1628,6 +1649,7 @@
         }
       }
       if (isCancelled()) {
+        clearCancelledMessage();
         if (!destroyed && previousPath !== file.relativePath) {
           await deleteDownloadedEpub(file.relativePath).catch(() => {});
           forgetLocalEpubFile(file.relativePath);
@@ -1640,6 +1662,7 @@
           () => null,
         );
         if (isCancelled()) {
+          clearCancelledMessage();
           if (!destroyed && previousPath !== file.relativePath) {
             await deleteDownloadedEpub(file.relativePath).catch(() => {});
             forgetLocalEpubFile(file.relativePath);
@@ -1652,6 +1675,9 @@
           const persisted =
             savedBooks.find((item) => item.downloadPath === file.relativePath) ?? null;
           if (persisted) {
+            if (openingBookId === book.id) {
+              openingBookId = persisted.id;
+            }
             if (actionMenuBook?.id === book.id || actionMenuBook?.id === persisted.id) {
               actionMenuBook = persisted;
             }
@@ -1681,12 +1707,20 @@
       return { book: refreshed, file };
     } catch (error) {
       if (isCancelled()) {
+        clearCancelledMessage();
         if (downloadedFile && previousPath !== downloadedFile.relativePath) {
           const cleanupPath = downloadedFile.relativePath;
-          await deleteDownloadedEpub(cleanupPath).catch(() => {});
-          if (!destroyed) {
-            forgetLocalEpubFile(cleanupPath);
-            await removeDownload(book.id).catch(() => {});
+          const savedBook = await getBookById(book.id, { includeDescription: false }).catch(
+            () => null,
+          );
+          if (!destroyed || savedBook?.downloadPath !== cleanupPath) {
+            await deleteDownloadedEpub(cleanupPath).catch(() => {});
+            if (!destroyed) {
+              forgetLocalEpubFile(cleanupPath);
+            }
+            if (!destroyed || savedBook?.downloadPath === cleanupPath) {
+              await removeDownload(book.id).catch(() => {});
+            }
           }
         }
         return null;
@@ -1701,10 +1735,13 @@
           () => ({ ok: false as const, savedBook: null }),
         );
         if (isCancelled()) {
+          clearCancelledMessage();
           if (previousPath !== downloadedPath && (!destroyed || !lookup.savedBook?.downloadPath)) {
             await deleteDownloadedEpub(downloadedPath).catch(() => {});
             if (!destroyed) {
               forgetLocalEpubFile(downloadedPath);
+            }
+            if (!destroyed || lookup.savedBook?.downloadPath === downloadedPath) {
               await removeDownload(book.id).catch(() => {});
             }
           }
@@ -1722,7 +1759,18 @@
               forgetLocalEpubFile(previousPath);
             }
           }
-          if (isCancelled()) return null;
+          if (isCancelled()) {
+            clearCancelledMessage();
+            if (!destroyed && previousPath !== downloadedPath) {
+              await deleteDownloadedEpub(downloadedPath).catch(() => {});
+              forgetLocalEpubFile(downloadedPath);
+              await removeDownload(persistedBook.id).catch(() => {});
+            }
+            return null;
+          }
+          if (openingBookId === book.id) {
+            openingBookId = persistedBook.id;
+          }
           books = books.some((item) => item.id === persistedBook.id)
             ? books.map((item) => (item.id === persistedBook.id ? persistedBook : item))
             : [...books, persistedBook];
@@ -1748,7 +1796,10 @@
           if (!destroyed) downloadNeedsRefresh = true;
         }
       }
-      if (isCancelled()) return null;
+      if (isCancelled()) {
+        clearCancelledMessage();
+        return null;
+      }
 
       if (error instanceof EpubTransferError) {
         status = error.status;
@@ -1992,11 +2043,15 @@
         return;
       }
 
-      const { book: resolvedBook, file, remote } = prepared;
+      const { file, remote } = prepared;
+      const latestInLibrary =
+        prepared.book === book && openingBookId
+          ? (books.find((item) => item.id === openingBookId) ?? null)
+          : null;
+      const resolvedBook = latestInLibrary?.downloadPath ? latestInLibrary : prepared.book;
       openingBookId = resolvedBook.id;
       const local =
-        prepared.local ??
-        (resolvedBook.id !== book.id ? await getReadingState(resolvedBook.id) : null);
+        resolvedBook.id !== book.id ? await getReadingState(resolvedBook.id) : prepared.local;
       if (isOpenCancelled()) return;
       const preferFurthest = shouldPreferFurthest(pendingAutoSync, options.preferFurthest);
       const openProgress = chooseOpenProgress(local, remote, resolvedBook.pages, preferFurthest);
@@ -2055,7 +2110,7 @@
         activeOpenController = null;
         openingBookId = null;
       }
-      if (currentOpenGeneration === openGeneration || !activeOpenController) {
+      if (currentOpenGeneration === openGeneration) {
         resolvingOpenProgress = false;
       }
     }
@@ -3434,7 +3489,7 @@
         <button
           class="btn btn-multiline min-h-11 preset-tonal-warning justify-start text-left"
           type="button"
-          disabled={Boolean(downloadingBookId) || offline}
+          disabled={Boolean(downloadingBookId) || resolvingOpenProgress || offline}
           onclick={() => {
             const book = actionMenuBook;
             closeMenu();
@@ -3452,6 +3507,7 @@
           class="btn btn-multiline min-h-11 preset-tonal-surface justify-start text-left"
           type="button"
           disabled={Boolean(downloadingBookId) ||
+            resolvingOpenProgress ||
             offline ||
             actionMenuBook.remoteAvailable === false}
           onclick={() => {
