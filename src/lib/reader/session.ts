@@ -1,7 +1,8 @@
 import ePub, { type Contents, type Location, type Rendition } from 'epubjs';
 import { t } from '../i18n/index.svelte';
 import type { StoredAnnotation } from './annotations';
-import type { Appearance } from './appearance';
+import type { Appearance, ReadingMode } from './appearance';
+import { parseCssColor, resolveReaderPalette, type ResolvedReaderPalette } from './color-contrast';
 import {
   normalizeReaderSearchQuery,
   searchSectionDocument,
@@ -134,22 +135,6 @@ function createAbortedViewDisplayError(): Error {
 function isAbortedViewDisplayError(error: unknown): boolean {
   return error instanceof Error && error.name === ABORTED_VIEW_DISPLAY;
 }
-
-const MODE_COLORS = {
-  light: {
-    background: '--color-surface-50',
-    text: '--color-surface-950',
-    link: '--color-primary-700',
-    selection: '--color-primary-200',
-  },
-  dark: {
-    background: '--color-surface-950',
-    text: '--color-surface-50',
-    link: '--color-primary-300',
-    selection: '--color-primary-800',
-  },
-} as const;
-
 type EpubReferenceKind = 'link' | 'resource' | 'stylesheet';
 
 const RESOURCE_ATTRIBUTES = new Set([
@@ -1486,7 +1471,9 @@ export class ReaderSession {
     for (const content of Array.isArray(loadedContents) ? loadedContents : [loadedContents]) {
       content?.document?.getElementById('epubjs-inserted-css-turnleaf')?.remove();
     }
-    const colors = MODE_COLORS[value.mode];
+    const palette = this.resolvePalette(value.mode);
+    const highlightFillRgb = parseCssColor(palette.highlight.fill) ?? [250, 204, 21];
+    const highlightBackground = `rgba(${highlightFillRgb[0]}, ${highlightFillRgb[1]}, ${highlightFillRgb[2]}, ${palette.highlight['fill-opacity']})`;
     const family =
       value.fontFamily === 'book'
         ? 'Iowan Old Style, Georgia, serif'
@@ -1496,12 +1483,13 @@ export class ReaderSession {
     const hyphens = value.hyphenation ? 'auto' : 'none';
     rendition.themes.register('turnleaf', {
       html: {
-        background: `${this.resolveToken(colors.background)} !important`,
+        background: `${palette.background} !important`,
+        'color-scheme': value.mode,
         'box-sizing': 'border-box',
       },
       body: {
-        color: `${this.resolveToken(colors.text)} !important`,
-        background: `${this.resolveToken(colors.background)} !important`,
+        color: `${palette.text} !important`,
+        background: `${palette.background} !important`,
         'font-family': `${family} !important`,
         'font-size': `${value.fontSize}px !important`,
         'line-height': `${value.lineHeight} !important`,
@@ -1525,19 +1513,34 @@ export class ReaderSession {
       img: {
         height: 'auto !important',
       },
-      a: { color: `${this.resolveToken(colors.link)} !important` },
+      a: {
+        color: `${palette.link} !important`,
+        'text-decoration': 'underline !important',
+        'text-decoration-line': 'underline !important',
+        'text-underline-offset': '0.15em',
+      },
+      'a:link, a:visited, a:hover, a:active': {
+        color: `${palette.link} !important`,
+        'text-decoration': 'underline !important',
+        'text-decoration-line': 'underline !important',
+      },
+      'a:focus-visible': {
+        outline: `3px solid ${palette.focusOuter} !important`,
+        'outline-offset': '2px !important',
+        'box-shadow': `0 0 0 2px ${palette.focusInner} !important`,
+        'border-radius': '2px',
+      },
       'mark.turnleaf-dom-mark': {
-        background:
-          value.mode === 'dark'
-            ? 'rgba(250, 204, 21, 0.28) !important'
-            : 'rgba(250, 204, 21, 0.38) !important',
-        color: 'inherit !important',
+        background: `${highlightBackground} !important`,
+        color: `${palette.text} !important`,
+        'box-shadow': `inset 0 0 0 1px ${palette.highlight.stroke}`,
         'border-radius': '0.125em',
         padding: '0',
       },
       'mark.turnleaf-dom-mark[data-has-note="true"]': {
         'text-decoration-line': 'underline !important',
         'text-decoration-style': 'dashed !important',
+        'text-decoration-color': `${palette.highlight.stroke} !important`,
         'text-decoration-thickness': '2px !important',
         'text-underline-offset': '0.16em !important',
       },
@@ -1561,10 +1564,10 @@ export class ReaderSession {
         'min-height': '1.5rem',
         padding: '0 0.2em',
         'margin-inline-start': '0.15em',
-        border: '1px solid currentColor',
+        border: `1px solid ${palette.text}`,
         'border-radius': '9999px',
-        background: 'transparent !important',
-        color: 'inherit !important',
+        background: `${palette.background} !important`,
+        color: `${palette.text} !important`,
         font: 'inherit',
         'font-size': '0.75em',
         'line-height': '1',
@@ -1574,19 +1577,23 @@ export class ReaderSession {
         content: '"✎"; content: "✎" / ""',
       },
       '.turnleaf-note-trigger:focus-visible': {
-        'outline-width': '2px !important',
+        outline: `3px solid ${palette.focusOuter} !important`,
+        'outline-width': '3px !important',
         'outline-style': 'solid !important',
-        'outline-color': `${this.resolveToken(colors.link)} !important`,
-        'outline-offset': '2px',
+        'outline-color': `${palette.focusOuter} !important`,
+        'outline-offset': '2px !important',
+        'box-shadow': `0 0 0 2px ${palette.focusInner} !important`,
       },
       '[data-turnleaf-target]': {
-        'outline-width': '2px !important',
+        outline: `3px solid ${palette.focusOuter} !important`,
+        'outline-width': '3px !important',
         'outline-style': 'solid !important',
-        'outline-color': `${this.resolveToken(colors.link)} !important`,
-        'outline-offset': '2px',
+        'outline-color': `${palette.focusOuter} !important`,
+        'outline-offset': '2px !important',
+        'box-shadow': `inset 0 0 0 1px ${palette.highlight.stroke}, 0 0 0 2px ${palette.focusInner} !important`,
         'border-radius': '0.125em',
       },
-      '::selection': { background: `${this.resolveToken(colors.selection)} !important` },
+      '::selection': { background: `${palette.selection} !important` },
     });
     rendition.themes.select('turnleaf');
     if (!layoutChanged) return;
@@ -2822,7 +2829,8 @@ export class ReaderSession {
     return Math.max(0, page - 1);
   }
 
-  private resolveToken(token: string): string {
-    return getComputedStyle(document.documentElement).getPropertyValue(token).trim() || token;
+  private resolvePalette(mode: ReadingMode): ResolvedReaderPalette {
+    const computed = getComputedStyle(document.documentElement);
+    return resolveReaderPalette(mode, (token) => computed.getPropertyValue(token));
   }
 }
