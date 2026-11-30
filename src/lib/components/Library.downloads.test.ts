@@ -94,6 +94,9 @@ vi.mock('../downloads/native-download', () => {
   return {
     EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
     EpubTransferError,
+    bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
+    listDownloadedEpubs: vi.fn(async () => null),
+    clearDownloadedBooks: vi.fn(async () => {}),
     downloadEpub: mocks.downloadEpub,
     verifyDownloadedEpub: mocks.verifyDownloadedEpub,
     deleteDownloadedEpub: mocks.deleteDownloadedEpub,

@@ -126,6 +126,54 @@ describe('createSharedCoverLoader', () => {
     expect(aborted).toBe(true);
   });
 
+  it('starts a fresh request after cancel and waits for unwinding cleanup before rerunning the same series', async () => {
+    const events: string[] = [];
+    let releaseCancelledCleanup: (() => void) | undefined;
+    let attempt = 0;
+
+    const shared = createSharedCoverLoader<string>(async (seriesId, signal) => {
+      const currentAttempt = ++attempt;
+      events.push(`start:${seriesId}:${currentAttempt}`);
+      if (currentAttempt === 1) {
+        await new Promise<void>((resolve) => {
+          signal.addEventListener('abort', () => {
+            events.push(`abort:${seriesId}:${currentAttempt}`);
+            resolve();
+          });
+        });
+        await new Promise<void>((resolve) => {
+          releaseCancelledCleanup = resolve;
+        });
+        events.push(`cleanup-done:${seriesId}:${currentAttempt}`);
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      events.push(`loaded:${seriesId}:${currentAttempt}`);
+      return `cover-${seriesId}-${currentAttempt}`;
+    }, 6);
+
+    const first = shared.load(1);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    shared.cancel();
+    const replacement = shared.load(1);
+    expect(replacement).not.toBe(first);
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(events).toEqual(['start:1:1', 'abort:1:1']);
+
+    releaseCancelledCleanup?.();
+    await expect(replacement).resolves.toBe('cover-1-2');
+    await shared.waitForIdle();
+    expect(events).toEqual([
+      'start:1:1',
+      'abort:1:1',
+      'cleanup-done:1:1',
+      'start:1:2',
+      'loaded:1:2',
+    ]);
+  });
+
   it('drops queued requests outside the latest viewport and keeps active work', async () => {
     const started: number[] = [];
     const releases = new Map<number, () => void>();

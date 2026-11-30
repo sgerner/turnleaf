@@ -43,6 +43,7 @@ const mocks = vi.hoisted(() => ({
   })),
   deleteDownloadedEpub: vi.fn(async () => undefined),
   markDownloaded: vi.fn(async () => undefined),
+  cacheCover: vi.fn(async () => 'blob:cover'),
 }));
 
 vi.mock('@capacitor/core', async (importOriginal) => {
@@ -101,11 +102,14 @@ vi.mock('../downloads/native-download', () => ({
     status?: number;
     connectionFailed = false;
   },
-  cacheCover: vi.fn(async () => 'blob:cover'),
+  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
+  cacheCover: (...args: unknown[]) => mocks.cacheCover(...(args as [])),
   clearCoverCache: vi.fn(async () => undefined),
+  clearDownloadedBooks: vi.fn(async () => undefined),
   cleanupInterruptedEpubDownloads: vi.fn(async () => undefined),
   deleteDownloadedEpub: (...args: unknown[]) => mocks.deleteDownloadedEpub(...(args as [])),
   downloadEpub: (...args: unknown[]) => mocks.downloadEpub(...(args as [])),
+  listDownloadedEpubs: vi.fn(async () => null),
   verifyDownloadedEpub: vi.fn(async () => ({ webViewUrl: 'blob:epub', size: 153_600 })),
 }));
 
@@ -290,6 +294,7 @@ describe('Library and Reader lineage UX', () => {
       events.push('reconcileBooks');
       return new Map<string, string>();
     });
+    mocks.cacheCover.mockImplementation(async () => 'blob:cover');
     if (!Element.prototype.animate) {
       Element.prototype.animate = () =>
         ({
@@ -750,5 +755,123 @@ describe('Library and Reader lineage UX', () => {
     window.dispatchEvent(new Event('online'));
     await vi.advanceTimersByTimeAsync(50);
     expect(events).toEqual(['flushProgress', 'getBookSeries', 'reconcileBooks', 'flushProgress']);
+  });
+
+  it('keeps in-flight cover transfers alive on unconfirmed Android disconnect callbacks', async () => {
+    mocks.native = true;
+    mocks.networkConnected = true;
+    mocks.books = [{ ...baseBook, downloadOutdated: false }];
+
+    let capturedCoverSignal: AbortSignal | undefined;
+    let resolveCover: ((value: string) => void) | undefined;
+    mocks.cacheCover.mockImplementation((...args: unknown[]) => {
+      capturedCoverSignal = args[3] as AbortSignal | undefined;
+      return new Promise<string>((resolve) => {
+        resolveCover = resolve;
+      });
+    });
+
+    const { default: Library } = await import('./Library.svelte');
+    instance = mount(Library, {
+      target,
+      props: {
+        server,
+        apiKey: 'secret-key',
+        theme: 'vintage',
+        mode: 'dark',
+        onThemeChange: () => undefined,
+        onModeChange: () => undefined,
+        onApiKeyChange: () => undefined,
+        onServerDeleted: () => undefined,
+        onChangeServerAddress: () => undefined,
+      },
+    });
+    await vi.waitFor(() => expect(mocks.cacheCover).toHaveBeenCalledTimes(1));
+
+    // Spurious Android ConnectivityCallback.onLost event while Wi-Fi remains connected.
+    networkListeners[0]?.({ connected: false });
+    await settle();
+
+    expect(capturedCoverSignal?.aborted).toBe(false);
+    resolveCover?.('web://covers/primary/42.img');
+    await vi.waitFor(() =>
+      expect(target.querySelector(`[data-book-id="${baseBook.id}"] img`)?.getAttribute('src')).toBe(
+        'web://covers/primary/42.img',
+      ),
+    );
+    expect(mocks.cacheCover).toHaveBeenCalledTimes(1);
+  });
+
+  it('reloads cached covers after confirmed disconnect and preserves local cover reads across redundant offline events', async () => {
+    mocks.native = true;
+    mocks.networkConnected = true;
+    mocks.books = [{ ...baseBook, downloadOutdated: false }];
+
+    let releaseAbortedRemoteAttempt: (() => void) | undefined;
+    let offlineDiskSignal: AbortSignal | undefined;
+    let resolveOfflineDiskCover: ((value: string) => void) | undefined;
+    let coverCalls = 0;
+
+    mocks.cacheCover.mockImplementation((...args: unknown[]) => {
+      const call = ++coverCalls;
+      const signal = args[3] as AbortSignal | undefined;
+      if (call === 1) {
+        return new Promise<string>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            void new Promise<void>((resolve) => {
+              releaseAbortedRemoteAttempt = resolve;
+            }).then(() => reject(new DOMException('Aborted', 'AbortError')));
+          });
+        });
+      }
+      offlineDiskSignal = signal;
+      return new Promise<string>((resolve) => {
+        resolveOfflineDiskCover = resolve;
+      });
+    });
+
+    const { default: Library } = await import('./Library.svelte');
+    instance = mount(Library, {
+      target,
+      props: {
+        server,
+        apiKey: 'secret-key',
+        theme: 'vintage',
+        mode: 'dark',
+        onThemeChange: () => undefined,
+        onModeChange: () => undefined,
+        onApiKeyChange: () => undefined,
+        onServerDeleted: () => undefined,
+        onChangeServerAddress: () => undefined,
+      },
+    });
+    await vi.waitFor(() => expect(mocks.cacheCover).toHaveBeenCalledTimes(1));
+
+    // Confirmed transition from online -> offline aborts the stalled remote cover attempt
+    // and schedules a fresh local-cache cover load behind the unwinding cleanup.
+    mocks.networkConnected = false;
+    Object.defineProperty(window.navigator, 'onLine', {
+      configurable: true,
+      value: false,
+    });
+    networkListeners[0]?.({ connected: false });
+    await settle();
+    releaseAbortedRemoteAttempt?.();
+    await vi.waitFor(() => expect(mocks.cacheCover).toHaveBeenCalledTimes(2));
+
+    // Redundant offline events (e.g. WebView 'offline' or native recheck while already offline)
+    // must not abort the local cached cover read from disk.
+    window.dispatchEvent(new Event('offline'));
+    networkListeners[0]?.({ connected: false });
+    await settle();
+
+    expect(offlineDiskSignal?.aborted).toBe(false);
+    resolveOfflineDiskCover?.('web://covers/primary/42.img');
+    await vi.waitFor(() =>
+      expect(target.querySelector(`[data-book-id="${baseBook.id}"] img`)?.getAttribute('src')).toBe(
+        'web://covers/primary/42.img',
+      ),
+    );
+    expect(mocks.cacheCover).toHaveBeenCalledTimes(2);
   });
 });

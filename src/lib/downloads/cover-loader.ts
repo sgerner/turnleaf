@@ -35,6 +35,7 @@ export function createSharedCoverLoader<T>(
     reject: (reason?: unknown) => void;
   };
   const requests = new Map<number, Request>();
+  const settling = new Map<number, Promise<void>>();
   const pending: Array<{ seriesId: number; request: Request }> = [];
   const maxConcurrency = Math.max(1, Math.floor(Number.isFinite(concurrency) ? concurrency : 1));
   let active = 0;
@@ -56,13 +57,21 @@ export function createSharedCoverLoader<T>(
         continue;
       }
       active += 1;
-      void Promise.resolve()
-        .then(() => {
-          if (request.controller.signal.aborted) throw new DOMException('Aborted', 'AbortError');
-          return load(seriesId, request.controller.signal);
-        })
-        .then(request.resolve, request.reject)
-        .finally(() => finish(seriesId, request));
+      const prior = settling.get(seriesId);
+      const run = Promise.resolve().then(async () => {
+        if (prior) await prior;
+        if (request.controller.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+        return load(seriesId, request.controller.signal);
+      });
+      const settled = run.then(
+        () => undefined,
+        () => undefined,
+      );
+      settling.set(seriesId, settled);
+      void run.then(request.resolve, request.reject).finally(() => {
+        if (settling.get(seriesId) === settled) settling.delete(seriesId);
+        finish(seriesId, request);
+      });
     }
   }
 
@@ -84,18 +93,17 @@ export function createSharedCoverLoader<T>(
       return promise;
     },
     async waitForIdle() {
-      await Promise.allSettled([...requests.values()].map(({ promise }) => promise));
+      await Promise.allSettled([
+        ...[...requests.values()].map(({ promise }) => promise),
+        ...settling.values(),
+      ]);
     },
     cancel() {
-      const queuedRequests = new Set(pending.map(({ request }) => request));
-      for (const [seriesId, request] of requests) {
-        const { controller, reject } = request;
-        controller.abort();
-        reject(new DOMException('Aborted', 'AbortError'));
-        if (queuedRequests.has(request) && requests.get(seriesId) === request) {
-          requests.delete(seriesId);
-        }
+      for (const request of requests.values()) {
+        request.controller.abort();
+        request.reject(new DOMException('Aborted', 'AbortError'));
       }
+      requests.clear();
       pending.length = 0;
     },
     retain(seriesIds) {
