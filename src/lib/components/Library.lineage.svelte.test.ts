@@ -628,4 +628,127 @@ describe('Library and Reader lineage UX', () => {
       'flushProgress',
     ]);
   });
+
+  it('ignores spurious Android onLost disconnect callbacks when another network remains active during cellular-to-wifi handoff', async () => {
+    mocks.native = true;
+    mocks.networkConnected = false;
+    Object.defineProperty(window.navigator, 'onLine', {
+      configurable: true,
+      value: false,
+    });
+
+    const { KavitaError } = await import('../kavita/client');
+    const { default: Library } = await import('./Library.svelte');
+
+    instance = mount(Library, {
+      target,
+      props: {
+        server,
+        apiKey: 'secret-key',
+        theme: 'vintage',
+        mode: 'dark',
+        onThemeChange: () => undefined,
+        onModeChange: () => undefined,
+        onApiKeyChange: () => undefined,
+        onServerDeleted: () => undefined,
+        onChangeServerAddress: () => undefined,
+      },
+    });
+    await settle();
+    expect(events).toEqual([]);
+
+    vi.useFakeTimers();
+
+    // 1) Cellular connects while WebView navigator.onLine is still false, then Wi-Fi takes over
+    // and Android fires onLost(cellular) -> { connected: false } while Network.getStatus() is true
+    mocks.networkConnected = true;
+    networkListeners[0]?.({ connected: true });
+    networkListeners[0]?.({ connected: false });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(events).toEqual([]);
+
+    // 2) First progress upload over cellular resets mid-handoff right as another spurious onLost fires
+    let failFirstUpload = true;
+    mocks.flushProgress.mockImplementation(async () => {
+      events.push('flushProgress');
+      if (failFirstUpload) {
+        failFirstUpload = false;
+        throw new AggregateError([new KavitaError('Cellular socket reset', 'network')]);
+      }
+    });
+
+    Object.defineProperty(window.navigator, 'onLine', {
+      configurable: true,
+      value: true,
+    });
+    window.dispatchEvent(new Event('online'));
+    networkListeners[0]?.({ connected: false });
+    await vi.advanceTimersByTimeAsync(50);
+
+    // Refresh completed without being aborted and retry flushed progress on Wi-Fi
+    await vi.advanceTimersByTimeAsync(500);
+    expect(events).toEqual(['flushProgress', 'getBookSeries', 'reconcileBooks', 'flushProgress']);
+  });
+
+  it('keeps polling native WebView navigator.onLine beyond 5 seconds and recovers stale pluginConnected on window online', async () => {
+    mocks.native = true;
+    mocks.networkConnected = false;
+    Object.defineProperty(window.navigator, 'onLine', {
+      configurable: true,
+      value: false,
+    });
+
+    const { default: Library } = await import('./Library.svelte');
+
+    instance = mount(Library, {
+      target,
+      props: {
+        server,
+        apiKey: 'secret-key',
+        theme: 'vintage',
+        mode: 'dark',
+        onThemeChange: () => undefined,
+        onModeChange: () => undefined,
+        onApiKeyChange: () => undefined,
+        onServerDeleted: () => undefined,
+        onChangeServerAddress: () => undefined,
+      },
+    });
+    await settle();
+    expect(events).toEqual([]);
+
+    vi.useFakeTimers();
+
+    // Native plugin connects, but WebView takes 8 seconds to flip navigator.onLine without firing window 'online'
+    mocks.networkConnected = true;
+    networkListeners[0]?.({ connected: true });
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(events).toEqual([]);
+
+    Object.defineProperty(window.navigator, 'onLine', {
+      configurable: true,
+      value: true,
+    });
+    await vi.advanceTimersByTimeAsync(600);
+    expect(events).toEqual(['flushProgress', 'getBookSeries', 'reconcileBooks', 'flushProgress']);
+
+    // Go genuinely offline, then recover via window 'online' even if NetworkPlugin callback has not fired yet
+    events.length = 0;
+    mocks.networkConnected = false;
+    Object.defineProperty(window.navigator, 'onLine', {
+      configurable: true,
+      value: false,
+    });
+    networkListeners[0]?.({ connected: false });
+    await vi.advanceTimersByTimeAsync(350);
+
+    mocks.networkConnected = true;
+    Object.defineProperty(window.navigator, 'onLine', {
+      configurable: true,
+      value: true,
+    });
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(50);
+    expect(events).toEqual(['flushProgress', 'getBookSeries', 'reconcileBooks', 'flushProgress']);
+  });
 });

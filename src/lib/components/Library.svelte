@@ -250,8 +250,12 @@
   let downloadFailureBook = $state<BookRecord | null>(null);
   let failedDownloadCleanupPath = $state<string | null>(null);
   let downloadNeedsRefresh = $state(false);
+  const RECONNECT_FAST_POLL_CHECKS = 30;
+  const MAX_RECONNECT_SETTLE_CHECKS = 84;
   let offline = $state(false);
   let pluginConnected = true;
+  let connectivityEventSeq = 0;
+  let nativeConnectivityRecheckTimer: number | null = null;
   let reconnectSettleTimer: number | null = null;
   let reconnectSettleChecks = 0;
   let reconnectSyncRetryTimer: number | null = null;
@@ -826,7 +830,7 @@
     cleanups.push(
       await registerListener(
         await Network.addListener('networkStatusChange', ({ connected }) => {
-          applyConnectivityState(connected);
+          handlePluginConnectivityEvent(connected);
         }),
       ),
     );
@@ -877,6 +881,13 @@
     return !connected || isNativeWebViewOffline();
   }
 
+  function clearNativeConnectivityRecheckTimer(): void {
+    if (nativeConnectivityRecheckTimer !== null) {
+      window.clearTimeout(nativeConnectivityRecheckTimer);
+      nativeConnectivityRecheckTimer = null;
+    }
+  }
+
   function clearReconnectSettleTimer(): void {
     if (reconnectSettleTimer !== null) {
       window.clearTimeout(reconnectSettleTimer);
@@ -897,10 +908,11 @@
       destroyed ||
       !pluginConnected ||
       !isNativeWebViewOffline() ||
-      reconnectSettleChecks >= 50
+      reconnectSettleChecks >= MAX_RECONNECT_SETTLE_CHECKS
     ) {
       return;
     }
+    const delayMs = reconnectSettleChecks < RECONNECT_FAST_POLL_CHECKS ? 100 : 500;
     reconnectSettleTimer = window.setTimeout(() => {
       reconnectSettleTimer = null;
       reconnectSettleChecks += 1;
@@ -910,11 +922,57 @@
       } else {
         scheduleWebViewOnlineCheck();
       }
-    }, 100);
+    }, delayMs);
+  }
+
+  function scheduleNativeConnectivityRecheck(seq: number, delayMs = 300): void {
+    if (!Capacitor.isNativePlatform() || destroyed) return;
+    clearNativeConnectivityRecheckTimer();
+    nativeConnectivityRecheckTimer = window.setTimeout(() => {
+      nativeConnectivityRecheckTimer = null;
+      if (destroyed || seq !== connectivityEventSeq) return;
+      void Network.getStatus()
+        .catch(() => null)
+        .then((status) => {
+          if (destroyed || seq !== connectivityEventSeq) return;
+          applyConnectivityState(Boolean(status?.connected));
+        });
+    }, delayMs);
+  }
+
+  function handlePluginConnectivityEvent(connected: boolean): void {
+    if (destroyed) return;
+    const seq = ++connectivityEventSeq;
+    clearNativeConnectivityRecheckTimer();
+    if (!Capacitor.isNativePlatform() || connected) {
+      applyConnectivityState(connected);
+      return;
+    }
+    // On Android, @capacitor/network emits { connected: false } unconditionally from
+    // ConnectivityCallback.onLost even when another validated network (e.g. Wi-Fi replacing
+    // cellular) remains active. Confirm against Network.getStatus() before going offline.
+    void Network.getStatus()
+      .catch(() => null)
+      .then((status) => {
+        if (destroyed || seq !== connectivityEventSeq) return;
+        applyConnectivityState(Boolean(status?.connected));
+        scheduleNativeConnectivityRecheck(seq);
+      });
   }
 
   function handleWindowConnectivityEvent(): void {
     if (!Capacitor.isNativePlatform() || destroyed) return;
+    if (!isNativeWebViewOffline() && !pluginConnected) {
+      const seq = ++connectivityEventSeq;
+      clearNativeConnectivityRecheckTimer();
+      void Network.getStatus()
+        .catch(() => null)
+        .then((status) => {
+          if (destroyed || seq !== connectivityEventSeq) return;
+          applyConnectivityState(Boolean(status?.connected));
+        });
+      return;
+    }
     applyConnectivityState(pluginConnected);
   }
 
@@ -982,6 +1040,24 @@
     message = next;
   }
 
+  function scheduleReconnectSyncRetry(forceRefresh = false): void {
+    if (!Capacitor.isNativePlatform() || offline || destroyed || reconnectSyncRetryCount >= 3) {
+      return;
+    }
+    clearReconnectSyncRetryTimer();
+    const delayMs = 500 * 2 ** reconnectSyncRetryCount;
+    reconnectSyncRetryCount += 1;
+    reconnectSyncRetryTimer = window.setTimeout(() => {
+      reconnectSyncRetryTimer = null;
+      if (destroyed || offline) return;
+      if (forceRefresh || kavitaUnreachable) {
+        void syncAndRefresh().catch(() => {});
+      } else {
+        void syncProgress(false);
+      }
+    }, delayMs);
+  }
+
   async function runProgressSync(showFeedback: boolean): Promise<void> {
     syncing = true;
     activeSyncStartRevision = messageRevision;
@@ -991,6 +1067,10 @@
         : !offline && !destroyed;
       if (!available) {
         if (showFeedback) setMessage(t('library.msg.syncOffline'));
+        if (Capacitor.isNativePlatform() && !offline && !destroyed) {
+          scheduleNativeConnectivityRecheck(++connectivityEventSeq);
+          scheduleReconnectSyncRetry(true);
+        }
         return;
       }
       await flushProgress(client, server.id);
@@ -1010,25 +1090,10 @@
       }
       if (
         !hasAuthFailure &&
-        Capacitor.isNativePlatform() &&
-        !offline &&
-        !destroyed &&
         error instanceof AggregateError &&
-        error.errors.some((cause) => cause instanceof KavitaError && cause.kind === 'network') &&
-        reconnectSyncRetryCount < 3
+        error.errors.some((cause) => cause instanceof KavitaError && cause.kind === 'network')
       ) {
-        clearReconnectSyncRetryTimer();
-        const delayMs = 500 * 2 ** reconnectSyncRetryCount;
-        reconnectSyncRetryCount += 1;
-        reconnectSyncRetryTimer = window.setTimeout(() => {
-          reconnectSyncRetryTimer = null;
-          if (destroyed || offline) return;
-          if (kavitaUnreachable) {
-            void syncAndRefresh().catch(() => {});
-          } else {
-            void syncProgress(false);
-          }
-        }, delayMs);
+        scheduleReconnectSyncRetry(false);
       }
     } finally {
       await refreshSyncStatus();
@@ -1041,6 +1106,7 @@
     destroyed = true;
     onReaderOpenChange?.(false);
     if (syncTimer !== null) window.clearTimeout(syncTimer);
+    clearNativeConnectivityRecheckTimer();
     clearReconnectSettleTimer();
     clearReconnectSyncRetryTimer();
     if (virtualizationFrame !== null) window.cancelAnimationFrame(virtualizationFrame);
