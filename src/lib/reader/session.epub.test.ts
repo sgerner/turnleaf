@@ -16,42 +16,80 @@ import {
 type TestTocItem = { label: string; href: string; subitems?: TestTocItem[] };
 type TestSpineSection = { href: string; index: number };
 
-const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
-  const defaultSpineSections: TestSpineSection[] = [
-    { href: 'first.xhtml', index: 0 },
-    { href: 'second.xhtml', index: 1 },
-  ];
-  const rendition = {
-    hooks: { content: { register: vi.fn() } },
-    on: vi.fn(),
-    off: vi.fn(),
-    started: Promise.resolve(),
-    location: undefined as { start: { cfi: string } } | undefined,
-    themes: { register: vi.fn(), select: vi.fn() },
-    annotations: { highlight: vi.fn(), remove: vi.fn() },
-    display: vi.fn(async () => {}),
-    getContents: vi.fn((): unknown[] => []),
-    resize: vi.fn(),
-    destroy: vi.fn(),
-  };
-  const spine = {
-    hooks: { content: { register: vi.fn() } },
-    sections: [...defaultSpineSections],
-    each: vi.fn((visit: (section: TestSpineSection) => void) => {
-      for (const section of spine.sections) {
-        visit(section);
-      }
-    }),
-  };
-  const book = {
-    renderTo: vi.fn(() => rendition),
-    destroy: vi.fn(),
-    packaging: { navPath: '' as string | false, ncxPath: '' as string | false },
-    spine,
-    navigation: { toc: [] as TestTocItem[] },
-  };
-  return { defaultSpineSections, mockBook: book, mockRendition: rendition };
-});
+const { defaultSpineSections, mockBook, mockRendition, createMockSpineContentHook } = vi.hoisted(
+  () => {
+    const createSpineContentHook = () => {
+      const tasks: Array<(...args: unknown[]) => unknown> = [];
+      return {
+        register: vi.fn((...entries: unknown[]) => {
+          for (const entry of entries) {
+            if (typeof entry === 'function') {
+              tasks.push(entry as (...args: unknown[]) => unknown);
+            } else if (Array.isArray(entry)) {
+              for (const nested of entry) {
+                if (typeof nested === 'function') {
+                  tasks.push(nested as (...args: unknown[]) => unknown);
+                }
+              }
+            }
+          }
+        }),
+        deregister: vi.fn((fn: (...args: unknown[]) => unknown) => {
+          const index = tasks.indexOf(fn);
+          if (index >= 0) tasks.splice(index, 1);
+        }),
+        list: vi.fn(() => tasks),
+        trigger: vi.fn(async (...args: unknown[]) => {
+          for (const task of [...tasks]) {
+            await task(...args);
+          }
+        }),
+        clear: vi.fn(() => {
+          tasks.length = 0;
+        }),
+      };
+    };
+    const defaultSpineSections: TestSpineSection[] = [
+      { href: 'first.xhtml', index: 0 },
+      { href: 'second.xhtml', index: 1 },
+    ];
+    const rendition = {
+      hooks: { content: { register: vi.fn() } },
+      on: vi.fn(),
+      off: vi.fn(),
+      started: Promise.resolve(),
+      location: undefined as { start: { cfi: string } } | undefined,
+      themes: { register: vi.fn(), select: vi.fn() },
+      annotations: { highlight: vi.fn(), remove: vi.fn() },
+      display: vi.fn(async () => {}),
+      getContents: vi.fn((): unknown[] => []),
+      resize: vi.fn(),
+      destroy: vi.fn(),
+    };
+    const spine = {
+      hooks: { content: createSpineContentHook() },
+      sections: [...defaultSpineSections],
+      each: vi.fn((visit: (section: TestSpineSection) => void) => {
+        for (const section of spine.sections) {
+          visit(section);
+        }
+      }),
+    };
+    const book = {
+      renderTo: vi.fn(() => rendition),
+      destroy: vi.fn(),
+      packaging: { navPath: '' as string | false, ncxPath: '' as string | false },
+      spine,
+      navigation: { toc: [] as TestTocItem[] },
+    };
+    return {
+      defaultSpineSections,
+      mockBook: book,
+      mockRendition: rendition,
+      createMockSpineContentHook: createSpineContentHook,
+    };
+  },
+);
 
 vi.mock('epubjs', () => ({ default: vi.fn(() => mockBook) }));
 
@@ -82,6 +120,7 @@ function location(cfi: string): Location {
 describe('ReaderSession', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockBook.spine.hooks.content = createMockSpineContentHook();
     mockRendition.getContents.mockReturnValue([]);
     mockBook.packaging = { navPath: '', ncxPath: '' };
     mockBook.navigation.toc = [];

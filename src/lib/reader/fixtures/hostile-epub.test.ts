@@ -6,6 +6,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { defaultAppearance } from '../appearance';
 import {
   EPUB_CONTENT_SECURITY_POLICY,
+  MAX_CSS_NESTING_DEPTH,
+  MAX_CSS_PARSE_STEPS,
   ReaderSession,
   registerEpubSpineSanitizer,
   sanitizeCss,
@@ -185,6 +187,7 @@ it('normalizes CSS hex escapes, comments, image-set, and legacy expression() tok
 
   const obfuscated = sanitizeCss(`
     @\\69 mport "https://attacker.example/escaped.css";
+    @\\69 mport "typography.css" screen and (min-width: 20em);
     .escaped-fn { background-image: \\75 rl("ht\\74ps\\3a //attacker.example/exfil.png"); }
     .escaped-safe { background-image: \\75 rl("../Images/safe.png"); }
     .set {
@@ -205,12 +208,88 @@ it('normalizes CSS hex escapes, comments, image-set, and legacy expression() tok
   expect(obfuscated).not.toContain('<!--');
   expect(obfuscated).not.toContain('--!>');
   expect(obfuscated).toContain('\\3c /style>');
-  expect(obfuscated).not.toContain('@import');
+  expect(obfuscated).toContain('@import "typography.css" screen and (min-width: 20em);');
   expect(obfuscated).not.toContain('expression(');
   expect(obfuscated).not.toMatch(/#000\s*!/);
   expect(obfuscated).toContain('font-weight: 700 !important');
   expect(obfuscated).toContain('url("../Images/safe.png")');
   expect(obfuscated).toContain('image-set(url("../Images/cover-2x.png") 2x)');
+});
+
+it('bounds nested CSS parsing and parse steps, failing closed when limits are exceeded', async () => {
+  const buildNestedFunctions = (depth: number) =>
+    `width: ${'calc('.repeat(depth)}1px${')'.repeat(depth)};`;
+  const buildNestedParens = (depth: number) =>
+    `width: calc(${'('.repeat(depth - 1)}1px${')'.repeat(depth - 1)});`;
+  const buildNestedImageSet = (depth: number) =>
+    `background-image: ${'image-set('.repeat(depth)}"../Images/safe.png" 1x${')'.repeat(depth)};`;
+  const buildNestedBraces = (depth: number) => `${'a{'.repeat(depth)}margin:0${'}'.repeat(depth)}`;
+  const buildNestedBrackets = (depth: number) =>
+    `a${'['.repeat(depth)}data-x${']'.repeat(depth)} { margin: 0; }`;
+
+  // Exactly MAX_CSS_NESTING_DEPTH levels are permitted across functions, parens, image-set, braces, and brackets.
+  expect(sanitizeCss(buildNestedFunctions(MAX_CSS_NESTING_DEPTH))).toContain('calc(');
+  expect(sanitizeCss(buildNestedParens(MAX_CSS_NESTING_DEPTH))).toContain('1px');
+  expect(sanitizeCss(buildNestedImageSet(MAX_CSS_NESTING_DEPTH))).toContain(
+    'url("../Images/safe.png")',
+  );
+  expect(sanitizeCss(buildNestedBraces(MAX_CSS_NESTING_DEPTH))).toContain('margin:0');
+  expect(sanitizeCss(buildNestedBrackets(MAX_CSS_NESTING_DEPTH))).toContain('margin: 0');
+
+  // Exceeding MAX_CSS_NESTING_DEPTH by 1 fails closed to '' (dropping even preceding declarations).
+  const overDepthCalc = buildNestedFunctions(MAX_CSS_NESTING_DEPTH + 1);
+  expect(sanitizeCss(`font-weight: 700; ${overDepthCalc}`)).toBe('');
+  expect(sanitizeCss(buildNestedParens(MAX_CSS_NESTING_DEPTH + 1))).toBe('');
+  expect(sanitizeCss(buildNestedImageSet(MAX_CSS_NESTING_DEPTH + 1))).toBe('');
+  expect(sanitizeCss(buildNestedBraces(MAX_CSS_NESTING_DEPTH + 1))).toBe('');
+  expect(sanitizeCss(`/*x*/${buildNestedBraces(MAX_CSS_NESTING_DEPTH + 1)}`)).toBe('');
+  expect(sanitizeCss(buildNestedBrackets(MAX_CSS_NESTING_DEPTH + 1))).toBe('');
+  expect(sanitizeCss(`/*x*/${buildNestedBrackets(MAX_CSS_NESTING_DEPTH + 1)}`)).toBe('');
+  expect(
+    sanitizeCss(`font-weight: 700; @import "data:text/css,${encodeURIComponent(overDepthCalc)}";`),
+  ).toBe('');
+
+  // Bounded step limit: 4 tokens per ".a{}" rule ("." "a" "{" "}").
+  const rulesAtLimit = Math.floor((MAX_CSS_PARSE_STEPS - 4) / 4);
+  const atStepLimitCss = `/*ok*/${'.a{}'.repeat(rulesAtLimit)}p{}`;
+  expect(sanitizeCss(atStepLimitCss)).toContain('p{}');
+  const overStepLimitCss = `${atStepLimitCss};;`;
+  expect(sanitizeCss(overStepLimitCss)).toBe('');
+
+  // DOM & stylesheet integration: inline style, <style>, data: @import, and linked stylesheet all fail closed.
+  const stylesheetCache: StylesheetCache = new Map();
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(
+      async () =>
+        new Response(`body { font-size: 18px; ${overDepthCalc} }`, {
+          status: 200,
+          headers: { 'content-type': 'text/css' },
+        }),
+    ),
+  );
+
+  const chapter = new DOMParser().parseFromString(
+    `<html xmlns="http://www.w3.org/1999/xhtml">
+      <head>
+        <base href="http://localhost/_capacitor_file/books/book.epub/OEBPS/" />
+        <link rel="stylesheet" href="styles/over-depth.css" />
+        <style id="over-depth-block">p { margin: 0; ${overDepthCalc} }</style>
+        <style id="over-depth-import">@import "data:text/css,${encodeURIComponent(overDepthCalc)}"; p { margin: 0; }</style>
+      </head>
+      <body>
+        <p id="over-depth-inline" style="font-style: italic; ${overDepthCalc}">Bounded</p>
+      </body>
+    </html>`,
+    'application/xhtml+xml',
+  );
+
+  await sanitizeEpubDocument(chapter, stylesheetCache);
+
+  expect(chapter.querySelectorAll('link[rel="stylesheet"]')).toHaveLength(0);
+  expect(chapter.querySelectorAll('style')).toHaveLength(0);
+  expect(chapter.querySelector('#over-depth-inline')?.hasAttribute('style')).toBe(false);
+  expect(stylesheetCache.size).toBe(0);
 });
 
 it('preserves RFC 2045 wrapped data:image and data:font assets while rejecting SVG data URIs and skipping unchanged style mutations', async () => {
@@ -277,6 +356,75 @@ it('preserves RFC 2045 wrapped data:image and data:font assets while rejecting S
   );
 });
 
+it('neutralizes XHTML-to-srcdoc parser differentials and scopes data: media URIs to audio/video sources', async () => {
+  const audioDataUri =
+    'data:audio/mp3;base64,SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjU4Ljc2LjEwMAAAAAAAAAAAAAAA';
+  const videoDataUri =
+    'data:video/mp4;base64,AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAAIZnJlZQ==';
+  const document = new DOMParser().parseFromString(
+    `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html [
+  <!ENTITY leak "x">
+]>
+<?xml-stylesheet type="text/xsl" href="https://attacker.example/evil.xsl"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <head>
+    <title></title>
+    <meta name="referrer" content="unsafe-url" />
+    <link rel="prefetch" href="chapter-2.xhtml" />
+    <STYLE>p { font-weight: 600; }</STYLE>
+  </head>
+  <body xml:base="https://attacker.example/">
+    <!-- <script>window.__commentLeak = true;</script> -->
+    <p id="cdata"><![CDATA[<script>window.__cdataLeak = true;</script>]]></p>
+    <noscript><img src="https://attacker.example/noscript.png" /></noscript>
+    <template><script>window.__templateLeak = true;</script></template>
+    <textarea>&lt;/textarea&gt;&lt;script&gt;window.__ta=1&lt;/script&gt;</textarea>
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <set attributeName="onload" to="alert(1)" />
+      <foreignObject><iframe srcdoc="&lt;script&gt;alert(1)&lt;/script&gt;" /></foreignObject>
+    </svg>
+    <audio id="safe-audio" src="${audioDataUri}">
+      <source id="safe-source" src="${audioDataUri}" />
+    </audio>
+    <video id="safe-video" src="${videoDataUri}" poster="${videoDataUri}" />
+    <img id="rejected-media-img" src="${audioDataUri}" srcdoc="forged" />
+  </body>
+</html>`,
+    'application/xhtml+xml',
+  );
+
+  await sanitizeEpubDocument(document);
+  const serialized = new XMLSerializer().serializeToString(document);
+
+  expect(
+    (document.doctype as (DocumentType & { internalSubset?: string | null }) | null)
+      ?.internalSubset ?? '',
+  ).toBe('');
+  expect(serialized).not.toContain('ENTITY');
+  expect(serialized).not.toContain('xml-stylesheet');
+  expect(serialized).not.toContain('__commentLeak');
+  expect(serialized).not.toContain('<![CDATA[');
+  expect(document.querySelector('title')).toBeNull();
+  expect(document.querySelector('meta[name="referrer"]')).toBeNull();
+  expect(document.querySelector('link')).toBeNull();
+  expect(document.querySelector('style')?.localName).toBe('style');
+  expect(document.body?.hasAttribute('xml:base')).toBe(false);
+  expect(
+    document.querySelector('noscript, template, textarea, set, foreignObject, script'),
+  ).toBeNull();
+  expect(document.querySelector('#cdata')?.textContent).toContain('__cdataLeak');
+  expect(document.querySelector('#safe-audio')?.getAttribute('src')).toBe(audioDataUri);
+  expect(document.querySelector('#safe-source')?.getAttribute('src')).toBe(audioDataUri);
+  expect(document.querySelector('#safe-video')?.getAttribute('src')).toBe(videoDataUri);
+  expect(document.querySelector('#safe-video')?.hasAttribute('poster')).toBe(false);
+  expect(document.querySelector('#rejected-media-img')?.hasAttribute('src')).toBe(false);
+  expect(document.querySelector('#rejected-media-img')?.hasAttribute('srcdoc')).toBe(false);
+
+  const reparsedAsHtml = new DOMParser().parseFromString(serialized, 'text/html');
+  expect(reparsedAsHtml.querySelector('script, iframe')).toBeNull();
+});
+
 it('evicts least-recently-used stylesheets past 32 entries without breaking styles in active chapters', async () => {
   const stylesheetCache: StylesheetCache = new Map();
   const fetchSpy = vi.fn(
@@ -327,6 +475,21 @@ it('fails closed when the epub.js pre-serialization spine content hook is absent
       spine: { hooks: { content: {} } },
     } as EpubBookLike),
   ).toThrow(/spine content sanitizer hook is unavailable/i);
+  expect(() =>
+    registerEpubSpineSanitizer({
+      spine: { hooks: { content: { register: vi.fn(), list: () => [] } } },
+    } as EpubBookLike),
+  ).toThrow(/spine content sanitizer hook is unavailable/i);
+  expect(() =>
+    registerEpubSpineSanitizer({
+      spine: { hooks: { content: { register: vi.fn(), trigger: vi.fn() } } },
+    } as EpubBookLike),
+  ).toThrow(/spine content sanitizer hook is unavailable/i);
+  expect(() =>
+    registerEpubSpineSanitizer({
+      spine: { hooks: { content: { register: vi.fn(), trigger: vi.fn(), list: () => [] } } },
+    } as EpubBookLike),
+  ).toThrow(/failed to register/i);
 
   const epubBytes = await buildPackagedEpub({
     chapters: [
