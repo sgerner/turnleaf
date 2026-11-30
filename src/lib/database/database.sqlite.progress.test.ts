@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -16,6 +16,7 @@ const native = vi.hoisted(() => ({
   failTransactionAt: null as number | null,
   failStatementMatching: null as string | null,
   onTransactionTask: null as ((index: number) => void | Promise<void>) | null,
+  beforeDeleteDatabase: null as (() => void | Promise<void>) | null,
   createAdapter: null as (() => unknown) | null,
 }));
 
@@ -28,6 +29,7 @@ vi.mock('@capacitor/core', () => ({
 vi.mock('@capacitor-community/sqlite', () => ({
   CapacitorSQLite: {
     deleteDatabase: async () => {
+      await native.beforeDeleteDatabase?.();
       if (native.database) native.database.close();
       native.database = null;
       native.isOpen = false;
@@ -88,6 +90,7 @@ describe('native progress transactions against SQLite', () => {
     native.failTransactionAt = null;
     native.failStatementMatching = null;
     native.onTransactionTask = null;
+    native.beforeDeleteDatabase = null;
     native.createAdapter = () => createSqliteTestAdapter(native);
   });
 
@@ -98,6 +101,7 @@ describe('native progress transactions against SQLite', () => {
     native.failTransactionAt = null;
     native.failStatementMatching = null;
     native.onTransactionTask = null;
+    native.beforeDeleteDatabase = null;
     native.createAdapter = () => createSqliteTestAdapter(native);
     rmSync(directory, { recursive: true, force: true });
   });
@@ -1206,6 +1210,203 @@ describe('native progress transactions against SQLite', () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
 
     expect(await database.getPreferences(['readerBookmarks:server:1:10'])).toEqual(new Map());
+  });
+
+  it('pauses deletion during resetLocalDatabase, gates new opens and writes, and persists only to the recreated SQLite database', async () => {
+    const database = await importDatabase();
+    await seedDatabase(database);
+    await database.setPreferences(
+      new Map([
+        ['uiTheme', 'eink'],
+        ['readerAnnotations:server:1:10', '[{"id":"pre-reset-note"}]'],
+      ]),
+    );
+    expect(existsSync(native.databasePath)).toBe(true);
+    expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
+
+    let markDeleteEntered!: () => void;
+    let releaseDelete!: () => void;
+    const deleteEntered = new Promise<void>((resolve) => {
+      markDeleteEntered = resolve;
+    });
+    const deleteGate = new Promise<void>((resolve) => {
+      releaseDelete = resolve;
+    });
+    native.beforeDeleteDatabase = async () => {
+      native.beforeDeleteDatabase = null;
+      markDeleteEntered();
+      await deleteGate;
+    };
+
+    const resetting = database.resetLocalDatabase();
+    await deleteEntered;
+
+    // Connection has been checkpointed, reverted from WAL, and closed, while the old file is still awaiting deletion
+    expect(native.isOpen).toBe(false);
+    expect(native.database).toBeNull();
+    expect(existsSync(native.databasePath)).toBe(true);
+    expect(existsSync(`${native.databasePath}-wal`)).toBe(false);
+    expect(existsSync(`${native.databasePath}-shm`)).toBe(false);
+
+    const freshServer = {
+      ...server,
+      id: 'fresh-server',
+      displayName: 'Fresh Server',
+      baseUrl: 'https://fresh.example.com',
+    };
+    const freshBook = {
+      ...book,
+      id: 'fresh-server:2:20',
+      serverId: freshServer.id,
+      libraryId: 2,
+      seriesId: 2,
+      volumeId: 20,
+      chapterId: 20,
+      title: 'Recreated Database Book',
+    };
+
+    let openSettled = false;
+    let prefWriteSettled = false;
+    let serverWriteSettled = false;
+    const reopenDuringDelete = database.openDatabase().then((conn) => {
+      openSettled = true;
+      return conn;
+    });
+    const prefWrite1 = database
+      .setPreferences(
+        new Map([
+          ['uiTheme', 'fennec'],
+          ['readerAnnotations:fresh-server:2:20', '[{"id":"post-reset-note"}]'],
+        ]),
+      )
+      .then(() => {
+        prefWriteSettled = true;
+      });
+    const prefWrite2 = database.setPreferences(new Map([['uiMode', 'dark']]));
+    const serverWrite = database.saveServer(freshServer).then(() => {
+      serverWriteSettled = true;
+    });
+    const booksWrite = database.reconcileBooks(freshServer.id, [freshBook]);
+    const progressWrite = database.saveLocalProgress(
+      freshBook,
+      'post-reset-cfi',
+      '/post-reset',
+      0.65,
+    );
+    const prefsRead = database.getPreferences([
+      'uiTheme',
+      'uiMode',
+      'readerAnnotations:server:1:10',
+      'readerAnnotations:fresh-server:2:20',
+    ]);
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(native.isOpen).toBe(false);
+    expect(native.database).toBeNull();
+    expect(openSettled).toBe(false);
+    expect(prefWriteSettled).toBe(false);
+    expect(serverWriteSettled).toBe(false);
+
+    releaseDelete();
+    const [, reopenedConn, , , , , , resolvedPrefs] = await Promise.all([
+      resetting,
+      reopenDuringDelete,
+      prefWrite1,
+      prefWrite2,
+      serverWrite,
+      booksWrite,
+      progressWrite,
+      prefsRead,
+    ]);
+
+    expect(native.isOpen).toBe(true);
+    expect(native.database).not.toBeNull();
+    expect(await reopenedConn.getVersion()).toEqual({ version: 8 });
+
+    const expectedPrefs = new Map([
+      ['uiTheme', 'fennec'],
+      ['uiMode', 'dark'],
+      ['readerAnnotations:fresh-server:2:20', '[{"id":"post-reset-note"}]'],
+    ]);
+    expect(resolvedPrefs).toEqual(expectedPrefs);
+    expect(await database.getServer()).toEqual(freshServer);
+    expect(await database.getBooks(server.id)).toEqual([]);
+    expect(await database.getReadingState(book.id)).toBeNull();
+    expect(await database.getReadingState(freshBook.id)).toMatchObject({
+      cfi: 'post-reset-cfi',
+      xpath: '/post-reset',
+      percentage: 0.65,
+      pendingSync: true,
+    });
+
+    // Reopen from disk to prove all writes persisted to the recreated SQLite file and pre-reset data is gone
+    const reopened = await reopenDatabase(database);
+    expect(await reopened.getServer()).toEqual(freshServer);
+    expect(await reopened.getBooks(server.id)).toEqual([]);
+    expect(await reopened.getBooks(freshServer.id)).toMatchObject([
+      { id: freshBook.id, pagesRead: 65 },
+    ]);
+    expect(await reopened.getReadingState(freshBook.id)).toMatchObject({
+      cfi: 'post-reset-cfi',
+      xpath: '/post-reset',
+      percentage: 0.65,
+      pendingSync: true,
+    });
+    expect(
+      await reopened.getPreferences([
+        'uiTheme',
+        'uiMode',
+        'readerAnnotations:server:1:10',
+        'readerAnnotations:fresh-server:2:20',
+      ]),
+    ).toEqual(expectedPrefs);
+
+    // Partial mid-migration failure after WAL creation also cleans up -wal/-shm and gates concurrent writes
+    await reopened.resetLocalDatabase();
+    expect(readdirSync(directory)).toEqual([]);
+
+    let migrationSteps = 0;
+    native.onTransactionTask = () => {
+      migrationSteps += 1;
+      if (migrationSteps === 3) {
+        native.onTransactionTask = null;
+        throw new Error('injected mid-migration failure');
+      }
+    };
+    await expect(reopened.openDatabase()).rejects.toThrow('injected mid-migration failure');
+    expect(native.isOpen).toBe(true);
+    expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
+
+    let markPartialDeleteEntered!: () => void;
+    let releasePartialDelete!: () => void;
+    const partialDeleteEntered = new Promise<void>((resolve) => {
+      markPartialDeleteEntered = resolve;
+    });
+    const partialDeleteGate = new Promise<void>((resolve) => {
+      releasePartialDelete = resolve;
+    });
+    native.beforeDeleteDatabase = async () => {
+      native.beforeDeleteDatabase = null;
+      markPartialDeleteEntered();
+      await partialDeleteGate;
+    };
+
+    const partialReset = reopened.resetLocalDatabase();
+    await partialDeleteEntered;
+    expect(native.isOpen).toBe(false);
+    expect(existsSync(`${native.databasePath}-wal`)).toBe(false);
+
+    const postPartialPref = reopened.setPreferences(new Map([['afterPartialReset', 'persisted']]));
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(native.isOpen).toBe(false);
+
+    releasePartialDelete();
+    await Promise.all([partialReset, postPartialPref]);
+
+    const afterPartialReopen = await reopenDatabase(reopened);
+    expect(await afterPartialReopen.getPreferences(['afterPartialReset'])).toEqual(
+      new Map([['afterPartialReset', 'persisted']]),
+    );
   });
 
   it('drops exhausted SQLITE_BUSY revisions from getPreferences and does not commit them on a later unrelated write', async () => {

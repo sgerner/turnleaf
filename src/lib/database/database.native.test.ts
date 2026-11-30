@@ -5,6 +5,7 @@ import { createTestBook } from './fixtures/test-records';
 
 const mocks = vi.hoisted(() => {
   let databaseVersion = 8;
+  const deleteDatabase = vi.fn(async () => undefined);
   const executeSet = vi.fn<(tasks: capSQLiteSet[]) => Promise<capSQLiteChanges>>(async () => ({
     changes: { changes: 0 },
   }));
@@ -31,10 +32,12 @@ const mocks = vi.hoisted(() => {
   };
   return {
     db,
+    deleteDatabase,
     executeSet,
     reset() {
       databaseVersion = 8;
       vi.clearAllMocks();
+      deleteDatabase.mockImplementation(async () => undefined);
       executeSet.mockImplementation(async () => ({ changes: { changes: 0 } }));
       db.close.mockImplementation(async () => undefined);
       db.execute.mockImplementation(async () => ({ changes: { changes: 0 } }));
@@ -42,6 +45,10 @@ const mocks = vi.hoisted(() => {
       db.open.mockImplementation(async () => undefined);
       db.query.mockImplementation(async () => ({ values: [] }));
       db.run.mockImplementation(async () => ({ changes: { changes: 1 } }));
+      sqlite.checkConnectionsConsistency.mockImplementation(async () => ({ result: true }));
+      sqlite.createConnection.mockImplementation(async () => db);
+      sqlite.isConnection.mockImplementation(async () => ({ result: false }));
+      sqlite.retrieveConnection.mockImplementation(async () => db);
     },
     setDatabaseVersion(version: number) {
       databaseVersion = version;
@@ -58,7 +65,7 @@ vi.mock('@capacitor/core', () => ({
 
 vi.mock('@capacitor-community/sqlite', () => ({
   CapacitorSQLite: {
-    deleteDatabase: vi.fn(async () => undefined),
+    deleteDatabase: mocks.deleteDatabase,
   },
   SQLiteConnection: class {
     constructor() {
@@ -536,13 +543,226 @@ it('mirrors native SQLite theme and mode preferences to browser localStorage and
   }
 });
 
+it('serializes resetLocalDatabase and new-generation opens/writes through one lifecycle gate while deletion is paused', async () => {
+  const { getPreferences, openDatabase, resetLocalDatabase, saveLocalProgress, setPreferences } =
+    await import('./database');
+  await openDatabase();
+  mocks.reset();
+
+  const events: string[] = [];
+  let releaseWrite!: () => void;
+  let markWriteStarted!: () => void;
+  const writeStarted = new Promise<void>((resolve) => {
+    markWriteStarted = resolve;
+  });
+  let releaseDelete!: () => void;
+  let markDeleteStarted!: () => void;
+  const deleteStarted = new Promise<void>((resolve) => {
+    markDeleteStarted = resolve;
+  });
+
+  const makeConn = (label: string) => ({
+    ...mocks.db,
+    close: vi.fn(async () => void events.push(`${label}:close`)),
+    execute: vi.fn<(statements: string, transaction?: boolean) => Promise<capSQLiteChanges>>(
+      async (statement, transaction) => {
+        events.push(`${label}:execute:${String(transaction)}:${statement}`);
+        return { changes: { changes: 0 } };
+      },
+    ),
+    executeSet: vi.fn<(tasks: capSQLiteSet[]) => Promise<capSQLiteChanges>>(async (tasks) => {
+      events.push(`${label}:executeSet`);
+      return { changes: { changes: tasks.length } };
+    }),
+    getVersion: vi.fn(async () => {
+      events.push(`${label}:getVersion`);
+      return { version: 8 };
+    }),
+    open: vi.fn(async () => void events.push(`${label}:open`)),
+    query: vi.fn<
+      (statement: string, values?: unknown[]) => Promise<{ values: Record<string, unknown>[] }>
+    >(async (statement, values) => {
+      events.push(`${label}:query:${statement}`);
+      if (statement.startsWith('SELECT key, value FROM preferences')) {
+        return {
+          values: (values ?? []).map((key) => ({ key: String(key), value: `db:${String(key)}` })),
+        };
+      }
+      return { values: [] };
+    }),
+    run: vi.fn<
+      (statement: string, values?: unknown[]) => Promise<{ changes: { changes: number } }>
+    >(async (_statement, values) => {
+      events.push(`${label}:run:${JSON.stringify(values?.filter((_, idx) => idx % 3 < 2))}`);
+      return { changes: { changes: 1 } };
+    }),
+  });
+
+  // Start an in-flight write on the active pre-reset connection, then trigger resetLocalDatabase
+  mocks.executeSet.mockImplementationOnce(async () => {
+    events.push('old:write:start');
+    markWriteStarted();
+    await new Promise<void>((resolve) => {
+      releaseWrite = resolve;
+    });
+    events.push('old:write:done');
+    return { changes: { changes: 3 } };
+  });
+  mocks.db.query.mockImplementation(async (statement: string) => {
+    events.push(`old:query:${statement}`);
+    return { values: [] };
+  });
+  mocks.db.close.mockImplementationOnce(async () => void events.push('old:close'));
+  mocks.deleteDatabase.mockImplementationOnce(async () => {
+    events.push('deleteDatabase:start');
+    markDeleteStarted();
+    await new Promise<void>((resolve) => {
+      releaseDelete = resolve;
+    });
+    events.push('deleteDatabase:done');
+  });
+
+  const freshDb = makeConn('recreated');
+  mocks.sqlite.createConnection.mockImplementation(async () => {
+    events.push('recreated:createConnection');
+    return freshDb;
+  });
+
+  const inFlightPreResetWrite = saveLocalProgress(book, readingState.cfi, readingState.xpath, 0.25);
+  await writeStarted;
+  const resetting = resetLocalDatabase();
+  await Promise.resolve();
+  expect(events).toEqual(['old:write:start']);
+
+  releaseWrite();
+  await inFlightPreResetWrite;
+  await deleteStarted;
+
+  expect(events).toEqual([
+    'old:write:start',
+    'old:write:done',
+    'old:query:PRAGMA wal_checkpoint(TRUNCATE);',
+    'old:query:PRAGMA journal_mode = DELETE;',
+    'old:close',
+    'deleteDatabase:start',
+  ]);
+
+  // While deletion is paused, start new-generation opens, coalesced preference writes, progress writes, and reads
+  let openSettled = false;
+  let prefSettled = false;
+  let progressSettled = false;
+  let readSettled = false;
+
+  const reopenDuringDelete = openDatabase().then((db) => {
+    openSettled = true;
+    return db;
+  });
+  const prefWrite1 = setPreferences(new Map([['uiTheme', 'fennec']])).then(() => {
+    prefSettled = true;
+  });
+  const prefWrite2 = setPreferences(new Map([['uiMode', 'dark']]));
+  const progressDuringDelete = saveLocalProgress(
+    book,
+    readingState.cfi,
+    readingState.xpath,
+    0.75,
+  ).then(() => {
+    progressSettled = true;
+  });
+  const readDuringDelete = getPreferences(['uiTheme', 'uiMode']).then((values) => {
+    readSettled = true;
+    return values;
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  expect(openSettled).toBe(false);
+  expect(prefSettled).toBe(false);
+  expect(progressSettled).toBe(false);
+  expect(readSettled).toBe(false);
+  expect(mocks.sqlite.createConnection).not.toHaveBeenCalled();
+  expect(freshDb.open).not.toHaveBeenCalled();
+  expect(freshDb.run).not.toHaveBeenCalled();
+  expect(freshDb.executeSet).not.toHaveBeenCalled();
+
+  releaseDelete();
+  const [, resolvedConn, , , readPrefs] = await Promise.all([
+    resetting,
+    reopenDuringDelete,
+    prefWrite1,
+    prefWrite2,
+    readDuringDelete,
+    progressDuringDelete,
+  ]);
+
+  expect(resolvedConn).toBe(freshDb);
+  expect(freshDb.open).toHaveBeenCalledOnce();
+  expect(freshDb.run).toHaveBeenCalledOnce();
+  expect(freshDb.executeSet).toHaveBeenCalledOnce();
+  expect(readPrefs).toEqual(
+    new Map([
+      ['uiTheme', 'db:uiTheme'],
+      ['uiMode', 'db:uiMode'],
+    ]),
+  );
+  expect(events.slice(6)).toEqual([
+    'deleteDatabase:done',
+    'recreated:createConnection',
+    'recreated:open',
+    'recreated:query:PRAGMA journal_mode = WAL;',
+    'recreated:execute:false:PRAGMA synchronous = NORMAL;',
+    'recreated:getVersion',
+    'recreated:run:["uiTheme","fennec","uiMode","dark"]',
+    'recreated:executeSet',
+    'recreated:query:SELECT key, value FROM preferences WHERE key IN (?, ?)',
+  ]);
+
+  // Partial startup PRAGMA failure after db.open() also cleans up openConnection and gates concurrent opens/writes
+  await resetLocalDatabase();
+  mocks.reset();
+
+  let releasePartialDelete!: () => void;
+  let markPartialDeleteStarted!: () => void;
+  const partialDeleteStarted = new Promise<void>((resolve) => {
+    markPartialDeleteStarted = resolve;
+  });
+  mocks.db.execute.mockImplementationOnce(async () => {
+    throw new Error('pragma synchronous failed');
+  });
+  mocks.deleteDatabase.mockImplementationOnce(async () => {
+    markPartialDeleteStarted();
+    await new Promise<void>((resolve) => {
+      releasePartialDelete = resolve;
+    });
+  });
+
+  await expect(openDatabase()).rejects.toThrow('pragma synchronous failed');
+  mocks.db.open.mockClear();
+  mocks.db.close.mockClear();
+
+  const partialReset = resetLocalDatabase();
+  await partialDeleteStarted;
+  expect(mocks.db.close).toHaveBeenCalledOnce();
+
+  const writeAfterPartialReset = setPreferences(new Map([['postPartialKey', 'saved']]));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(mocks.db.open).not.toHaveBeenCalled();
+
+  releasePartialDelete();
+  await Promise.all([partialReset, writeAfterPartialReset]);
+  expect(mocks.db.open).toHaveBeenCalledOnce();
+  expect(mocks.db.run).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining('INSERT INTO preferences'),
+    ['postPartialKey', 'saved', expect.any(String)],
+  );
+});
+
 it('keeps deferred open continuations isolated across reset without mutating the current generation', async () => {
   const { resetLocalDatabase, setPreferences } = await import('./database');
   await resetLocalDatabase();
   mocks.reset();
 
-  // 1. A pre-reset deferred open that settles when no post-reset open is active closes cleanly
-  //    without mutating current-generation state or running post-open SQL/migrations.
+  // 1. A pre-reset deferred open holds reset deletion until it settles, closes cleanly without
+  //    mutating current-generation state or running post-open SQL/migrations, and leaves no open handle.
   let resolveIsolatedPreResetOpen!: () => void;
   mocks.db.open.mockImplementationOnce(
     () =>
@@ -553,8 +773,9 @@ it('keeps deferred open continuations isolated across reset without mutating the
 
   const isolatedPreResetWrite = setPreferences(new Map([['isolatedStaleKey', 'stale']]));
   await vi.waitFor(() => expect(mocks.db.open).toHaveBeenCalledTimes(1));
-  await resetLocalDatabase();
+  const isolatedReset = resetLocalDatabase();
   await isolatedPreResetWrite;
+  expect(mocks.deleteDatabase).not.toHaveBeenCalled();
   mocks.db.close.mockClear();
   mocks.sqlite.createConnection.mockClear();
   mocks.db.query.mockClear();
@@ -563,17 +784,21 @@ it('keeps deferred open continuations isolated across reset without mutating the
   mocks.db.run.mockClear();
 
   resolveIsolatedPreResetOpen();
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await isolatedReset;
 
   expect(mocks.db.close).toHaveBeenCalledOnce();
+  expect(mocks.deleteDatabase).toHaveBeenCalledOnce();
   expect(mocks.sqlite.createConnection).not.toHaveBeenCalled();
-  expect(mocks.db.query).not.toHaveBeenCalled();
+  expect(mocks.db.query.mock.calls.map(([sql]) => sql)).toEqual([
+    'PRAGMA wal_checkpoint(TRUNCATE);',
+    'PRAGMA journal_mode = DELETE;',
+  ]);
   expect(mocks.db.execute).not.toHaveBeenCalled();
   expect(mocks.executeSet).not.toHaveBeenCalled();
   expect(mocks.db.run).not.toHaveBeenCalled();
 
-  // 2. A pre-reset deferred open that settles while a post-reset deferred open is pending returns
-  //    without clearing the current generation's scheduling flag, preserving coalescing.
+  // 2. A pre-reset deferred open + paused reset deletion gates post-reset opens while keeping
+  //    the current generation's scheduling flag intact so post-reset writes coalesce into one batch.
   mocks.reset();
   let resolvePreResetOpen!: () => void;
   let resolvePostResetOpen!: () => void;
@@ -593,18 +818,21 @@ it('keeps deferred open continuations isolated across reset without mutating the
 
   const preResetWrite = setPreferences(new Map([['preResetKey', 'stale']]));
   await vi.waitFor(() => expect(mocks.db.open).toHaveBeenCalledTimes(1));
-  await resetLocalDatabase();
+  const gatedReset = resetLocalDatabase();
   await preResetWrite;
   mocks.sqlite.createConnection.mockClear();
 
   const postResetWrite1 = setPreferences(new Map([['postResetKey1', 'first']]));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  expect(mocks.sqlite.createConnection).not.toHaveBeenCalled();
+  expect(mocks.db.open).toHaveBeenCalledTimes(1);
+
+  resolvePreResetOpen();
+  await gatedReset;
   await vi.waitFor(() => expect(mocks.db.open).toHaveBeenCalledTimes(2));
   expect(mocks.sqlite.createConnection).toHaveBeenCalledTimes(1);
 
-  resolvePreResetOpen();
-  await new Promise((resolve) => setTimeout(resolve, 5));
-
-  // Stale open continuation ran while postResetWrite1's open is still deferred; postResetWrite2
+  // Stale open continuation ran and postResetWrite1's open is still deferred; postResetWrite2
   // must coalesce into that same scheduled flush without starting a second open or run.
   const postResetWrite2 = setPreferences(new Map([['postResetKey2', 'second']]));
   expect(mocks.sqlite.createConnection).toHaveBeenCalledTimes(1);
