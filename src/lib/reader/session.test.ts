@@ -1513,4 +1513,485 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
 
     session.destroy();
   });
+
+  it('arms navigation origin on the rendition queue so a queued open reportLocation does not steal next-page persistence', async () => {
+    const harness = createSimulatedEpubHarness([
+      {
+        href: 'chapter-1.xhtml',
+        index: 0,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Chapter one</p></body></html>',
+        pagesAt16: 1,
+        pagesAt18: 1,
+        pagesAt34: 1,
+        cfiTargets: {},
+      },
+      {
+        href: 'chapter-2.xhtml',
+        index: 1,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Chapter two</p></body></html>',
+        pagesAt16: 1,
+        pagesAt18: 1,
+        pagesAt34: 1,
+        cfiTargets: {},
+      },
+    ]);
+
+    const queuedTasks: Array<() => Promise<unknown>> = [];
+    let draining = false;
+    const drainQueue = async () => {
+      if (draining) return;
+      draining = true;
+      try {
+        while (queuedTasks.length > 0) {
+          const nextTask = queuedTasks.shift()!;
+          await nextTask();
+        }
+      } finally {
+        draining = false;
+      }
+    };
+    const enqueue = <T>(task: () => T | Promise<T>): Promise<T> =>
+      new Promise((resolve, reject) => {
+        queuedTasks.push(async () => {
+          try {
+            resolve(await task());
+          } catch (error) {
+            reject(error);
+          }
+        });
+        queueMicrotask(() => {
+          void drainQueue();
+        });
+      });
+
+    let activeIndex = 0;
+    const listeners = (harness.rendition.on as Mock).mock.calls;
+    const emitRelocated = (index: number, href: string) => {
+      const loc = {
+        start: {
+          cfi: `epubcfi(/6/${(index + 1) * 2}!/4/2/2:0)`,
+          href,
+          index,
+          percentage: index / 2,
+          displayed: { page: 1, total: 1 },
+        },
+      } as Location;
+      harness.rendition.location = loc;
+      for (const [event, handler] of listeners) {
+        if (event === 'relocated') (handler as (value: Location) => void)(loc);
+      }
+    };
+
+    const queuedRendition = harness.rendition as typeof harness.rendition & {
+      q: { enqueue: typeof enqueue };
+      currentLocation: () => Location | undefined;
+      next: () => Promise<unknown>;
+    };
+    queuedRendition.q = { enqueue };
+    queuedRendition.currentLocation = () => ({
+      start: {
+        cfi: `epubcfi(/6/${(activeIndex + 1) * 2}!/4/2/2:0)`,
+        href: `chapter-${activeIndex + 1}.xhtml`,
+        index: activeIndex,
+        location: activeIndex,
+        percentage: activeIndex / 2,
+        displayed: { page: 1, total: 1 },
+      },
+      end: {
+        cfi: `epubcfi(/6/${(activeIndex + 1) * 2}!/4/2/2:0)`,
+        href: `chapter-${activeIndex + 1}.xhtml`,
+        index: activeIndex,
+        location: activeIndex,
+        percentage: activeIndex / 2,
+        displayed: { page: 1, total: 1 },
+      },
+      atStart: activeIndex === 0,
+      atEnd: activeIndex === 1,
+    });
+
+    let releaseChapter1Report = () => {};
+    const chapter1ReportGate = new Promise<void>((resolve) => {
+      releaseChapter1Report = resolve;
+    });
+
+    harness.rendition.display = vi.fn(() =>
+      enqueue(async () => {
+        activeIndex = 0;
+        // Match epub.js _display: resolves displaying before reportLocation runs on q + rAF.
+        void enqueue(async () => {
+          await chapter1ReportGate;
+          emitRelocated(0, 'chapter-1.xhtml');
+        });
+      }),
+    );
+    queuedRendition.next = vi.fn(() =>
+      enqueue(async () => {
+        activeIndex = 1;
+      }).then(() =>
+        enqueue(() => {
+          emitRelocated(1, 'chapter-2.xhtml');
+        }),
+      ),
+    );
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+
+    // User clicks Next page before Chapter 1's queued reportLocation has fired.
+    const nextPromise = session.next();
+    releaseChapter1Report();
+    await nextPromise;
+    await vi.waitFor(() => expect(onLocation).toHaveBeenCalledTimes(2));
+
+    expect(onLocation.mock.calls[0]).toEqual([
+      expect.objectContaining({ cfi: 'epubcfi(/6/2!/4/2/2:0)', href: 'chapter-1.xhtml' }),
+      'restore',
+    ]);
+    expect(onLocation.mock.calls[1]).toEqual([
+      expect.objectContaining({ cfi: 'epubcfi(/6/4!/4/2/2:0)', href: 'chapter-2.xhtml' }),
+      'navigation',
+    ]);
+
+    session.destroy();
+  });
+
+  it('retries an in-flight next-page turn when a viewport resize clears views and restores the previous chapter', async () => {
+    const chapter2Css = createDeferred<Response>();
+    let chapter2FetchCount = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => {
+        chapter2FetchCount += 1;
+        if (chapter2FetchCount === 1) return chapter2Css.promise;
+        return Promise.resolve(new Response(':root { --chapter-ready: 1; }', { status: 200 }));
+      }),
+    );
+
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
+    const harness = createSimulatedEpubHarness([
+      {
+        href: 'chapter-1.xhtml',
+        index: 0,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Chapter one</p></body></html>',
+        pagesAt16: 1,
+        pagesAt18: 1,
+        pagesAt34: 1,
+        cfiTargets: {
+          'epubcfi(/6/2!/4/2/2:0)': { unthemedPage: 1, pageAt18: 1, pageAt34: 1 },
+        },
+      },
+      {
+        href: 'chapter-2.xhtml',
+        index: 1,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head><base href="http://localhost/_capacitor_file/books/book.epub/OEBPS/" /><link rel="stylesheet" href="styles/chapter-2.css" /></head><body><p>Chapter two</p></body></html>',
+        pagesAt16: 1,
+        pagesAt18: 1,
+        pagesAt34: 1,
+        cfiTargets: {
+          'epubcfi(/6/4!/4/2/2:0)': { unthemedPage: 1, pageAt18: 1, pageAt34: 1 },
+        },
+      },
+    ]);
+
+    const queuedTasks: Array<() => Promise<unknown>> = [];
+    let draining = false;
+    const drainQueue = async () => {
+      if (draining) return;
+      draining = true;
+      try {
+        while (queuedTasks.length > 0) {
+          const task = queuedTasks.shift()!;
+          await task();
+        }
+      } finally {
+        draining = false;
+      }
+    };
+    const enqueue = <T>(task: () => T | Promise<T>): Promise<T> =>
+      new Promise((resolve, reject) => {
+        queuedTasks.push(async () => {
+          try {
+            resolve(await task());
+          } catch (error) {
+            reject(error);
+          }
+        });
+        queueMicrotask(() => {
+          void drainQueue();
+        });
+      });
+
+    const baseDisplay = harness.rendition.display;
+    harness.rendition.display = vi.fn((target?: string) => enqueue(() => baseDisplay(target)));
+    harness.rendition.resize = vi.fn((width?: number, height?: number) => {
+      harness.manager.clear();
+      for (const [event, handler] of (harness.rendition.on as Mock).mock.calls) {
+        if (event === 'resized') {
+          (handler as (size: { width: number; height: number }) => void)({
+            width: width ?? PAGE_WIDTH,
+            height: height ?? 400,
+          });
+        }
+      }
+      if (harness.rendition.location?.start?.cfi) {
+        void harness.rendition.display(harness.rendition.location.start.cfi);
+      }
+    });
+
+    const expandable = harness.rendition as typeof harness.rendition & {
+      q: { enqueue: typeof enqueue };
+      next: () => Promise<unknown>;
+    };
+    expandable.q = { enqueue };
+    expandable.next = vi.fn(() =>
+      enqueue(async () => {
+        if (harness.activeViews.length === 0) return;
+        // Match epub.js DefaultViewManager.next: swallows view display rejection on clear().
+        await baseDisplay('chapter-2.xhtml').catch((err: unknown) => err);
+      }),
+    );
+
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 0, 412, 843),
+    );
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
+    expect(harness.rendition.location?.start.href).toBe('chapter-1.xhtml');
+    onLocation.mockClear();
+
+    const nextPromise = session.next();
+    await vi.waitFor(() => expect(harness.activeViews[0]?.section.index).toBe(1));
+
+    // ReaderChrome hides system bars asynchronously while Chapter 2 is loading.
+    resizeCallbacks[0]?.(
+      [{ contentRect: { width: 412, height: 915 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
+    chapter2Css.resolve(new Response(':root { --chapter-ready: 1; }', { status: 200 }));
+
+    await nextPromise;
+    await vi.waitFor(() =>
+      expect(onLocation).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          cfi: 'epubcfi(/6/4!/4/2/2:0)',
+          href: 'chapter-2.xhtml',
+        }),
+        'navigation',
+      ),
+    );
+    expect(onLocation.mock.calls.filter(([, origin]) => origin === 'navigation')).toEqual([
+      [
+        expect.objectContaining({
+          cfi: 'epubcfi(/6/4!/4/2/2:0)',
+          href: 'chapter-2.xhtml',
+        }),
+        'navigation',
+      ],
+    ]);
+
+    session.destroy();
+  });
+
+  it('retries a page turn when a resize clears views during reportLocation animation-frame deferral', async () => {
+    const rafCallbacks: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      rafCallbacks.push(callback);
+      return rafCallbacks.length;
+    });
+
+    const harness = createSimulatedEpubHarness([
+      {
+        href: 'chapter-1.xhtml',
+        index: 0,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Chapter one</p></body></html>',
+        pagesAt16: 1,
+        pagesAt18: 1,
+        pagesAt34: 1,
+        cfiTargets: {
+          'epubcfi(/6/2!/4/2/2:0)': { unthemedPage: 1, pageAt18: 1, pageAt34: 1 },
+        },
+      },
+      {
+        href: 'chapter-2.xhtml',
+        index: 1,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Chapter two</p></body></html>',
+        pagesAt16: 1,
+        pagesAt18: 1,
+        pagesAt34: 1,
+        cfiTargets: {
+          'epubcfi(/6/4!/4/2/2:0)': { unthemedPage: 1, pageAt18: 1, pageAt34: 1 },
+        },
+      },
+    ]);
+
+    const flushRaf = () => {
+      const pending = rafCallbacks.splice(0, rafCallbacks.length);
+      for (const cb of pending) cb(16);
+    };
+
+    const queuedTasks: Array<() => Promise<unknown>> = [];
+    let draining = false;
+    const drainQueue = async () => {
+      if (draining) return;
+      draining = true;
+      try {
+        while (queuedTasks.length > 0) {
+          const task = queuedTasks.shift()!;
+          await task();
+        }
+      } finally {
+        draining = false;
+      }
+    };
+    const enqueue = <T>(task: () => T | Promise<T>): Promise<T> =>
+      new Promise((resolve, reject) => {
+        queuedTasks.push(async () => {
+          try {
+            resolve(await task());
+          } catch (error) {
+            reject(error);
+          }
+        });
+        queueMicrotask(() => {
+          void drainQueue();
+        });
+      });
+
+    let activeSection: { index: number; href: string } | null = null;
+    const listeners = (harness.rendition.on as Mock).mock.calls;
+    const scheduleReportLocation = () =>
+      enqueue(() => {
+        // Match epub.js Rendition.reportLocation: schedules rAF without awaiting it.
+        requestAnimationFrame(() => {
+          if (!activeSection) return;
+          const loc = {
+            start: {
+              cfi: `epubcfi(/6/${(activeSection.index + 1) * 2}!/4/2/2:0)`,
+              href: activeSection.href,
+              index: activeSection.index,
+              location: activeSection.index,
+              percentage: activeSection.index / 2,
+              displayed: { page: 1, total: 1 },
+            },
+          } as Location;
+          harness.rendition.location = loc;
+          for (const [event, handler] of listeners) {
+            if (event === 'relocated') (handler as (value: Location) => void)(loc);
+          }
+        });
+      });
+
+    harness.rendition.display = vi.fn((target?: string) =>
+      enqueue(async () => {
+        const isCh2 = target === 'chapter-2.xhtml' || target === 'epubcfi(/6/4!/4/2/2:0)';
+        activeSection = isCh2
+          ? { index: 1, href: 'chapter-2.xhtml' }
+          : { index: 0, href: 'chapter-1.xhtml' };
+        void scheduleReportLocation();
+      }),
+    );
+
+    const expandable = harness.rendition as typeof harness.rendition & {
+      q: { enqueue: typeof enqueue };
+      next: () => Promise<unknown>;
+    };
+    expandable.q = { enqueue };
+    expandable.next = vi.fn(() =>
+      enqueue(async () => {
+        if (!activeSection) return;
+        activeSection = { index: 1, href: 'chapter-2.xhtml' };
+      }).then(() => scheduleReportLocation()),
+    );
+
+    const simulateWindowResize = () => {
+      activeSection = null;
+      for (const [event, handler] of listeners) {
+        if (event === 'resized') {
+          (handler as (size: { width: number; height: number }) => void)({
+            width: 412,
+            height: 915,
+          });
+        }
+      }
+      if (harness.rendition.location?.start?.cfi) {
+        void harness.rendition.display(harness.rendition.location.start.cfi);
+      }
+    };
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+    await vi.waitFor(() => expect(rafCallbacks.length).toBeGreaterThan(0));
+    flushRaf();
+    expect(harness.rendition.location?.start.href).toBe('chapter-1.xhtml');
+    onLocation.mockClear();
+
+    const nextPromise = session.next();
+    // Wait until rendition.next() has queued its rAF reportLocation (activeSection is Chapter 2,
+    // but harness.rendition.location is still Chapter 1).
+    await vi.waitFor(() => expect(rafCallbacks.length).toBeGreaterThanOrEqual(2));
+
+    // DefaultViewManager's window resize listener clears views and restores Chapter 1 before rAF runs.
+    simulateWindowResize();
+    flushRaf();
+
+    // Flush the retry's rAF callbacks until nextPromise settles.
+    await vi.waitFor(() => {
+      flushRaf();
+      expect(onLocation).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cfi: 'epubcfi(/6/4!/4/2/2:0)',
+          href: 'chapter-2.xhtml',
+        }),
+        'navigation',
+      );
+    });
+    await nextPromise;
+    expect(onLocation.mock.calls.at(-1)?.[0]).toEqual(
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/4!/4/2/2:0)',
+        href: 'chapter-2.xhtml',
+      }),
+    );
+    expect(onLocation.mock.calls.filter(([, origin]) => origin === 'navigation')).toEqual([
+      [
+        expect.objectContaining({
+          cfi: 'epubcfi(/6/4!/4/2/2:0)',
+          href: 'chapter-2.xhtml',
+        }),
+        'navigation',
+      ],
+    ]);
+
+    session.destroy();
+  });
 });

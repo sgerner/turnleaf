@@ -94,8 +94,13 @@ interface RenditionViewCollection {
   forEach?: ((callback: (view: ExpandableView) => void) => void) | undefined;
 }
 
+interface RenditionQueue {
+  enqueue?: ((task: () => unknown) => Promise<unknown>) | undefined;
+}
+
 interface ExpandableRendition {
-  q?: unknown;
+  q?: RenditionQueue | undefined;
+  currentLocation?: (() => Location | Promise<Location> | undefined) | undefined;
   displaying?:
     | {
         promise?: Promise<unknown> | undefined;
@@ -742,12 +747,12 @@ export class ReaderSession {
 
   async next(): Promise<void> {
     if (!this.rendition) throw new Error('Reader is not open.');
-    await this.navigate(() => this.rendition!.next());
+    await this.navigatePageTurn(() => this.rendition!.next());
   }
 
   async previous(): Promise<void> {
     if (!this.rendition) throw new Error('Reader is not open.');
-    await this.navigate(() => this.rendition!.prev());
+    await this.navigatePageTurn(() => this.rendition!.prev());
   }
 
   tableOfContents(): TocItem[] {
@@ -1127,6 +1132,7 @@ export class ReaderSession {
     let destroyed = false;
     let displayInFlight = false;
     let callerAwaitsDisplay = false;
+    let displayGeneration = 0;
     let activeDisplaying: ExpandableRendition['displaying'] = undefined;
     let rejectDestroyed: (reason?: unknown) => void = () => {};
     const destroyedPromise = new Promise<never>((_resolve, reject) => {
@@ -1138,6 +1144,12 @@ export class ReaderSession {
       if (destroyed) return;
       destroyed = true;
       if (!displayInFlight) return;
+      if (displayGeneration === this.locationGeneration) {
+        this.userNavigationPending = false;
+        this.userNavigationStartCfi = null;
+        this.userNavigationOrigin = 'navigation';
+        this.pendingLinkReturnTarget = null;
+      }
       const error = createAbortedViewDisplayError();
       const expandableRendition = this.rendition as unknown as ExpandableRendition | null;
       if (expandableRendition && expandableRendition.displaying === activeDisplaying) {
@@ -1164,6 +1176,7 @@ export class ReaderSession {
       const display = view.display.bind(view);
       view.display = async (...args: unknown[]) => {
         callerAwaitsDisplay = this.displayOperationCount > 0;
+        displayGeneration = this.locationGeneration;
         activeDisplaying = (this.rendition as unknown as ExpandableRendition | null)?.displaying;
         displayInFlight = true;
         this.pendingViewWaits.add(abortPendingDisplay);
@@ -1539,6 +1552,24 @@ export class ReaderSession {
       if (!width || !height) return;
       if (this.viewportSize?.width === width && this.viewportSize.height === height) return;
       this.viewportSize = { width, height };
+      const pendingNavigation =
+        this.userNavigationPending && this.displayOperationCount === 0
+          ? {
+              generation: this.locationGeneration,
+              origin:
+                this.userNavigationOrigin === 'link' ? ('link' as const) : ('navigation' as const),
+              returnTarget: this.pendingLinkReturnTarget,
+              startCfi: this.userNavigationStartCfi,
+              targetCfi: this.peekRenditionStartCfi(),
+            }
+          : null;
+      if (pendingNavigation?.targetCfi) {
+        this.initialDisplayTarget = null;
+        this.userNavigationPending = false;
+        this.userNavigationStartCfi = null;
+        this.userNavigationOrigin = 'navigation';
+        this.pendingLinkReturnTarget = null;
+      }
       this.resizeRevision += 1;
       this.displayOperationCount += 1;
       try {
@@ -1548,6 +1579,20 @@ export class ReaderSession {
         if (container) this.lockedScrollLeft = container.scrollLeft;
         this.displayOperationCount = Math.max(0, this.displayOperationCount - 1);
         this.syncVisibleColumnLinks();
+      }
+      if (
+        pendingNavigation?.targetCfi &&
+        this.rendition &&
+        this.isCurrentLocationOperation(pendingNavigation.generation)
+      ) {
+        const targetCfi = pendingNavigation.targetCfi;
+        this.enqueueNavigationArm(
+          pendingNavigation.generation,
+          pendingNavigation.origin,
+          pendingNavigation.returnTarget,
+          pendingNavigation.startCfi,
+        );
+        void this.runDisplayOperation(() => this.rendition!.display(targetCfi)).catch(() => {});
       }
     });
     this.resizeObserver.observe(target);
@@ -1673,7 +1718,8 @@ export class ReaderSession {
   }
 
   private async navigate(display: () => Promise<unknown>): Promise<void> {
-    const generation = this.beginLocationOperation(true);
+    const generation = this.reserveLocationGeneration();
+    this.enqueueNavigationArm(generation, 'navigation', null);
     try {
       await this.runDisplayOperation(display);
     } catch (error) {
@@ -1685,25 +1731,121 @@ export class ReaderSession {
     }
   }
 
+  private async navigatePageTurn(step: () => Promise<unknown>): Promise<void> {
+    const generation = this.reserveLocationGeneration();
+    while (this.isCurrentLocationOperation(generation)) {
+      const resizeRevisionBefore = this.resizeRevision;
+      this.enqueueNavigationArm(generation, 'navigation', null);
+      try {
+        await this.runDisplayOperation(async () => {
+          await step();
+          const queue = (this.rendition as unknown as ExpandableRendition | null)?.q;
+          if (
+            this.isCurrentLocationOperation(generation) &&
+            this.userNavigationPending &&
+            this.resizeRevision === resizeRevisionBefore &&
+            queue &&
+            typeof requestAnimationFrame === 'function'
+          ) {
+            await new Promise<void>((resolve) => {
+              requestAnimationFrame(() => resolve());
+            });
+          }
+        });
+      } catch (error) {
+        if (!this.isCurrentLocationOperation(generation)) return;
+        if (isAbortedViewDisplayError(error) && this.resizeRevision !== resizeRevisionBefore) {
+          this.userNavigationPending = false;
+          this.userNavigationStartCfi = null;
+          continue;
+        }
+        this.userNavigationPending = false;
+        this.userNavigationStartCfi = null;
+        throw error;
+      }
+      if (
+        this.isCurrentLocationOperation(generation) &&
+        this.resizeRevision !== resizeRevisionBefore
+      ) {
+        this.userNavigationPending = false;
+        this.userNavigationStartCfi = null;
+        continue;
+      }
+      return;
+    }
+  }
+
   private beginLocationOperation(userNavigation: boolean): number {
-    this.locationGeneration += 1;
-    this.userNavigationPending = userNavigation;
-    this.userNavigationOrigin = userNavigation ? 'navigation' : 'restore';
-    this.pendingLinkReturnTarget = null;
-    this.userNavigationStartCfi = userNavigation
-      ? (this.current?.start.cfi ?? this.rendition?.location?.start.cfi ?? null)
-      : null;
-    return this.locationGeneration;
+    const generation = this.reserveLocationGeneration();
+    if (userNavigation) {
+      this.armLocationOperation(generation, 'navigation', null);
+    }
+    return generation;
   }
 
   private beginLinkedNavigation(): void {
     const start = this.current?.start ?? this.rendition?.location?.start;
     if (!start) return;
+    const generation = this.reserveLocationGeneration();
+    this.enqueueNavigationArm(generation, 'link', { cfi: start.cfi, href: start.href }, start.cfi);
+  }
+
+  private reserveLocationGeneration(): number {
     this.locationGeneration += 1;
+    this.userNavigationPending = false;
+    this.userNavigationOrigin = 'restore';
+    this.pendingLinkReturnTarget = null;
+    this.userNavigationStartCfi = null;
+    return this.locationGeneration;
+  }
+
+  private enqueueNavigationArm(
+    generation: number,
+    origin: 'navigation' | 'link',
+    returnTarget: ReaderLinkReturnTarget | null,
+    explicitStartCfi?: string | null,
+  ): void {
+    const queue = (this.rendition as unknown as ExpandableRendition | null)?.q;
+    if (queue && typeof queue.enqueue === 'function') {
+      void queue
+        .enqueue(() => {
+          this.armLocationOperation(generation, origin, returnTarget, explicitStartCfi);
+        })
+        .catch(() => {});
+      return;
+    }
+    this.armLocationOperation(generation, origin, returnTarget, explicitStartCfi);
+  }
+
+  private armLocationOperation(
+    generation: number,
+    origin: 'navigation' | 'link',
+    returnTarget: ReaderLinkReturnTarget | null,
+    explicitStartCfi?: string | null,
+  ): void {
+    if (!this.isCurrentLocationOperation(generation)) return;
     this.userNavigationPending = true;
-    this.userNavigationStartCfi = start.cfi;
-    this.userNavigationOrigin = 'link';
-    this.pendingLinkReturnTarget = { cfi: start.cfi, href: start.href };
+    this.userNavigationOrigin = origin;
+    this.pendingLinkReturnTarget = returnTarget;
+    this.userNavigationStartCfi =
+      explicitStartCfi !== undefined
+        ? explicitStartCfi
+        : (returnTarget?.cfi ??
+          this.current?.start.cfi ??
+          this.rendition?.location?.start.cfi ??
+          this.peekRenditionStartCfi());
+  }
+
+  private peekRenditionStartCfi(): string | null {
+    const rendition = this.rendition as unknown as ExpandableRendition | null;
+    if (!rendition || typeof rendition.currentLocation !== 'function') return null;
+    try {
+      const located = rendition.currentLocation();
+      if (!located || typeof located !== 'object' || 'then' in located) return null;
+      return located.start?.cfi ?? null;
+    } catch {
+      return null;
+    }
   }
 
   private isCurrentLocationOperation(generation: number): boolean {
