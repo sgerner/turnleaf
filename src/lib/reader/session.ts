@@ -1,5 +1,6 @@
 import ePub, { type Contents, type Location, type Rendition } from 'epubjs';
-import type { Appearance } from './appearance';
+import type { Appearance, ReadingMode } from './appearance';
+import { resolveReaderPalette, type ResolvedReaderPalette } from './color-contrast';
 import {
   DEFAULT_SEARCH_CHAPTER_LIMIT,
   DEFAULT_SEARCH_MATCH_LIMIT,
@@ -133,33 +134,13 @@ function createAbortedViewDisplayError(): Error {
 function isAbortedViewDisplayError(error: unknown): boolean {
   return error instanceof Error && error.name === ABORTED_VIEW_DISPLAY;
 }
-
-const MODE_COLORS = {
-  light: {
-    background: '--color-surface-50',
-    text: '--color-surface-950',
-    link: '--color-primary-700',
-    selection: '--color-primary-200',
-  },
-  dark: {
-    background: '--color-surface-950',
-    text: '--color-surface-50',
-    link: '--color-primary-300',
-    selection: '--color-primary-800',
-  },
-} as const;
-
-const USER_HIGHLIGHT_STYLES = {
-  fill: '#facc15',
-  'fill-opacity': '0.38',
-};
-
 const SEARCH_HIGHLIGHT_STYLES = {
   fill: '#0ea5e9',
   'fill-opacity': '0.32',
   stroke: '#0284c7',
   'stroke-opacity': '0.85',
   'stroke-width': '1.5',
+  'mix-blend-mode': 'normal',
 };
 
 type EpubReferenceKind = 'link' | 'resource' | 'stylesheet';
@@ -472,6 +453,7 @@ export class ReaderSession {
   private pendingLinkReturnTarget: ReaderLinkReturnTarget | null = null;
   private reflowPending = false;
   private appearance: Appearance | null = null;
+  private highlightStyleKey: string | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private viewportSize: { width: number; height: number } | null = null;
   private activeDisplayCount = 0;
@@ -643,8 +625,10 @@ export class ReaderSession {
       const returnTarget = origin === 'link' ? this.pendingLinkReturnTarget : null;
       if (startCfi !== location.start.cfi) onSelection?.(null);
       this.current = location;
-      this.lastDisplayedTarget = location.start.cfi;
-      this.hasDisplayedTarget = true;
+      if (isUserNavigation || this.activeDisplayCount === 0 || !this.hasDisplayedTarget) {
+        this.lastDisplayedTarget = location.start.cfi;
+        this.hasDisplayedTarget = true;
+      }
       this.initialDisplayTarget = null;
       if (isUserNavigation || this.userNavigationOrigin === 'link') {
         this.userNavigationPending = false;
@@ -798,24 +782,33 @@ export class ReaderSession {
     const rendition = this.rendition;
     if (!rendition) return;
 
+    const highlightStyles = this.resolveUserHighlightStyles();
+    const styleKey = JSON.stringify(highlightStyles);
+    const styleChanged = this.highlightStyleKey !== null && this.highlightStyleKey !== styleKey;
+
     const next = new Set(annotations.map((annotation) => annotation.cfi));
     for (const cfi of this.highlightCfis) {
-      if (!next.has(cfi) && cfi !== this.activeSearchCfi) {
+      if ((!next.has(cfi) || styleChanged) && cfi !== this.activeSearchCfi) {
         rendition.annotations.remove(cfi, 'highlight');
       }
     }
 
     const applied = new Set<string>();
     for (const cfi of next) {
-      if (this.highlightCfis.has(cfi) || cfi === this.activeSearchCfi) {
+      if (cfi === this.activeSearchCfi) {
         applied.add(cfi);
         continue;
       }
-      if (this.applyUserHighlight(cfi)) {
+      if (!styleChanged && this.highlightCfis.has(cfi)) {
+        applied.add(cfi);
+        continue;
+      }
+      if (this.applyUserHighlight(cfi, highlightStyles)) {
         applied.add(cfi);
       }
     }
     this.highlightCfis = applied;
+    this.highlightStyleKey = applied.size > 0 ? styleKey : null;
   }
 
   getVisiblePassages(): ReaderSelection[] {
@@ -933,7 +926,15 @@ export class ReaderSession {
     }
   }
 
-  private applyUserHighlight(cfi: string): boolean {
+  private resolveUserHighlightStyles(): Record<string, string> {
+    const palette = this.resolvePalette(this.appearance?.mode ?? 'light');
+    return { ...palette.highlight };
+  }
+
+  private applyUserHighlight(
+    cfi: string,
+    highlightStyles = this.resolveUserHighlightStyles(),
+  ): boolean {
     if (!this.rendition) return false;
     try {
       this.rendition.annotations.highlight(
@@ -941,7 +942,7 @@ export class ReaderSession {
         {},
         undefined,
         'turnleaf-highlight',
-        USER_HIGHLIGHT_STYLES,
+        highlightStyles,
       );
       return true;
     } catch {
@@ -1126,7 +1127,7 @@ export class ReaderSession {
     for (const content of Array.isArray(loadedContents) ? loadedContents : [loadedContents]) {
       content?.document?.getElementById('epubjs-inserted-css-turnleaf')?.remove();
     }
-    const colors = MODE_COLORS[value.mode];
+    const palette = this.resolvePalette(value.mode);
     const family =
       value.fontFamily === 'book'
         ? 'Iowan Old Style, Georgia, serif'
@@ -1136,12 +1137,13 @@ export class ReaderSession {
     const hyphens = value.hyphenation ? 'auto' : 'none';
     rendition.themes.register('turnleaf', {
       html: {
-        background: `${this.resolveToken(colors.background)} !important`,
+        background: `${palette.background} !important`,
+        'color-scheme': value.mode,
         'box-sizing': 'border-box',
       },
       body: {
-        color: `${this.resolveToken(colors.text)} !important`,
-        background: `${this.resolveToken(colors.background)} !important`,
+        color: `${palette.text} !important`,
+        background: `${palette.background} !important`,
         'font-family': `${family} !important`,
         'font-size': `${value.fontSize}px !important`,
         'line-height': `${value.lineHeight} !important`,
@@ -1165,10 +1167,29 @@ export class ReaderSession {
       img: {
         height: 'auto !important',
       },
-      a: { color: `${this.resolveToken(colors.link)} !important` },
-      '::selection': { background: `${this.resolveToken(colors.selection)} !important` },
+      a: {
+        color: `${palette.link} !important`,
+        'text-decoration': 'underline !important',
+        'text-decoration-line': 'underline !important',
+        'text-underline-offset': '0.15em',
+      },
+      'a:link, a:visited, a:hover, a:active': {
+        color: `${palette.link} !important`,
+        'text-decoration': 'underline !important',
+        'text-decoration-line': 'underline !important',
+      },
+      'a:focus-visible': {
+        outline: `3px solid ${palette.focusOuter} !important`,
+        'outline-offset': '2px !important',
+        'box-shadow': `0 0 0 2px ${palette.focusInner} !important`,
+        'border-radius': '2px',
+      },
+      '::selection': { background: `${palette.selection} !important` },
     });
     rendition.themes.select('turnleaf');
+    if (previous !== null && previous.mode !== value.mode && this.highlightCfis.size > 0) {
+      this.updateHighlights([...this.highlightCfis].map((cfi) => ({ cfi })));
+    }
     if (!layoutChanged) return;
     this.syncVisibleColumnLinks();
     const cfi = this.current?.start.cfi ?? rendition.location?.start.cfi ?? null;
@@ -1229,6 +1250,7 @@ export class ReaderSession {
     this.current = null;
     this.userNavigationStartCfi = null;
     this.appearance = null;
+    this.highlightStyleKey = null;
     this.highlightCfis.clear();
     this.activeSearchCfi = null;
     this.reflowPending = false;
@@ -1903,12 +1925,9 @@ export class ReaderSession {
   private async reconcileSupersededDisplay(staleTarget?: string): Promise<void> {
     const rendition = this.rendition;
     if (!rendition || this.activeDisplayCount > 1 || !this.hasDisplayedTarget) return;
-    const activeTarget = this.current?.start.cfi ?? this.lastDisplayedTarget;
-    if (
-      activeTarget === undefined ||
-      activeTarget === staleTarget ||
-      rendition.location?.start?.cfi === activeTarget
-    ) {
+    const activeTarget = this.lastDisplayedTarget ?? this.current?.start.cfi;
+    const liveCfi = this.current?.start.cfi ?? rendition.location?.start?.cfi ?? null;
+    if (activeTarget === undefined || activeTarget === staleTarget || liveCfi === activeTarget) {
       return;
     }
     try {
@@ -2003,7 +2022,8 @@ export class ReaderSession {
     return Math.max(0, page - 1);
   }
 
-  private resolveToken(token: string): string {
-    return getComputedStyle(document.documentElement).getPropertyValue(token).trim() || token;
+  private resolvePalette(mode: ReadingMode): ResolvedReaderPalette {
+    const computed = getComputedStyle(document.documentElement);
+    return resolveReaderPalette(mode, (token) => computed.getPropertyValue(token));
   }
 }

@@ -329,14 +329,26 @@ describe('ReaderSession search batches and transient highlights', () => {
     const sharedCfi = 'epubcfi(/6/2!/4/2/1:0,/1:0,/1:6)';
     const secondCfi = 'epubcfi(/6/4!/4/2/1:0,/1:4,/1:10)';
 
+    const expectedLightHighlight = expect.objectContaining({
+      fill: expect.stringMatching(/^#[0-9a-f]{6}$/),
+      'fill-opacity': expect.stringMatching(/^0\.\d{2}$/),
+      stroke: expect.stringMatching(/^#[0-9a-f]{6}$/),
+      'stroke-opacity': '1',
+      'stroke-width': '1.5',
+      'mix-blend-mode': 'normal',
+    });
+
     session.updateHighlights([{ cfi: sharedCfi }]);
     expect(mockRendition.annotations.highlight).toHaveBeenLastCalledWith(
       sharedCfi,
       {},
       undefined,
       'turnleaf-highlight',
-      { fill: '#facc15', 'fill-opacity': '0.38' },
+      expectedLightHighlight,
     );
+    const lightHighlightFill = (
+      mockRendition.annotations.highlight.mock.calls.at(-1)?.[4] as { fill: string }
+    ).fill;
 
     mockRendition.annotations.highlight.mockClear();
     mockRendition.annotations.remove.mockClear();
@@ -349,13 +361,18 @@ describe('ReaderSession search batches and transient highlights', () => {
       {},
       undefined,
       'turnleaf-search-highlight',
-      expect.objectContaining({ fill: '#0ea5e9' }),
+      expect.objectContaining({ fill: '#0ea5e9', 'mix-blend-mode': 'normal' }),
     );
 
     mockRendition.annotations.highlight.mockClear();
     mockRendition.annotations.remove.mockClear();
 
-    // Stepping to another match restores the overlapping user highlight on sharedCfi.
+    // Switching reading mode while search highlight overlaps sharedCfi must not clobber turnleaf-search-highlight.
+    session.applyAppearance({ ...defaultAppearance, mode: 'dark' });
+    expect(mockRendition.annotations.remove).not.toHaveBeenCalledWith(sharedCfi, 'highlight');
+    expect(mockRendition.annotations.highlight).not.toHaveBeenCalled();
+
+    // Stepping to another match restores the overlapping user highlight on sharedCfi using the active dark palette.
     session.setSearchHighlight(secondCfi);
     expect(mockRendition.annotations.remove).toHaveBeenCalledWith(sharedCfi, 'highlight');
     expect(mockRendition.annotations.highlight).toHaveBeenNthCalledWith(
@@ -364,15 +381,19 @@ describe('ReaderSession search batches and transient highlights', () => {
       {},
       undefined,
       'turnleaf-highlight',
-      { fill: '#facc15', 'fill-opacity': '0.38' },
+      expectedLightHighlight,
     );
+    const darkHighlightFill = (
+      mockRendition.annotations.highlight.mock.calls[0]?.[4] as { fill: string }
+    ).fill;
+    expect(darkHighlightFill).not.toBe(lightHighlightFill);
     expect(mockRendition.annotations.highlight).toHaveBeenNthCalledWith(
       2,
       secondCfi,
       {},
       undefined,
       'turnleaf-search-highlight',
-      expect.objectContaining({ fill: '#0ea5e9' }),
+      expect.objectContaining({ fill: '#0ea5e9', 'mix-blend-mode': 'normal' }),
     );
 
     mockRendition.annotations.highlight.mockClear();
