@@ -18,6 +18,7 @@
     tone = 'danger',
     busy = false,
     busyLabel,
+    confirmDisabled = false,
     opener = undefined,
     fallbackFocus = undefined,
     inert = false,
@@ -34,6 +35,7 @@
     tone?: 'danger' | 'primary';
     busy?: boolean;
     busyLabel?: string | undefined;
+    confirmDisabled?: boolean | undefined;
     opener?: HTMLElement | null | undefined;
     fallbackFocus?: HTMLElement | null | (() => HTMLElement | null) | undefined;
     inert?: boolean | undefined;
@@ -73,7 +75,7 @@
   }
 
   async function handleConfirm(): Promise<void> {
-    if (isBusy) return;
+    if (isBusy || confirmDisabled) return;
     confirmed = true;
     submitting = true;
     confirmationFailed = false;
@@ -136,7 +138,7 @@
           ? 'preset-filled-primary-700-300'
           : 'preset-filled-error-700-300'}"
         type="button"
-        disabled={isBusy}
+        disabled={isBusy || confirmDisabled}
         onclick={() => void handleConfirm()}
       >
         {isBusy && busyLabel ? busyLabel : confirmLabel}

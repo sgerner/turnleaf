@@ -264,4 +264,32 @@ describe('ConfirmDialog', () => {
       '无法完成该操作，请重试。',
     );
   });
+
+  it('disables only the confirm button when confirmDisabled is true while keeping Cancel active', async () => {
+    const onConfirm = vi.fn();
+    const onCancel = vi.fn();
+    mounted = mount(ConfirmDialog, {
+      target: host,
+      props: {
+        title: 'Delete this server?',
+        description: 'This clears downloaded books and saved credentials.',
+        confirmLabel: 'Delete now',
+        confirmDisabled: true,
+        onConfirm,
+        onCancel,
+      },
+    });
+    await tick();
+
+    const dialog = host.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    const [cancelButton, confirmButton] = Array.from(dialog.querySelectorAll('button'));
+    expect(cancelButton?.disabled).toBe(false);
+    expect(confirmButton?.disabled).toBe(true);
+
+    confirmButton!.click();
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    cancelButton!.click();
+    expect(onCancel).toHaveBeenCalledOnce();
+  });
 });
