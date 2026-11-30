@@ -63,6 +63,11 @@ export interface KavitaChapter {
   coverImageLocked?: boolean | null;
   lastModifiedUtc?: string | null;
   lastFolderScanned?: string | null;
+  range?: string | null;
+  number?: string | null;
+  sortOrder?: number | null;
+  isSpecial?: boolean | null;
+  isbn?: string | null;
 }
 
 export interface KavitaVolume {
