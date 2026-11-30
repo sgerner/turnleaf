@@ -905,6 +905,8 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
 
   it('rebinds reading.book during open Reader.svelte refreshes and preserves non-zero pages_read on page turns', async () => {
     networkConnected = false;
+    window.localStorage.clear();
+    await saveServer(server);
     const zeroPageUnavailableBook: BookRecord = {
       ...seededBook,
       pages: 0,
