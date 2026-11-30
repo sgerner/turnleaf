@@ -1177,4 +1177,79 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
 
     session.destroy();
   });
+
+  it('completes cross-chapter next() navigation when Android immersive chrome triggers Stage window resize and ResizeObserver mid-turn', async () => {
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    const PreviousResizeObserver = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class CaptureResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    } as unknown as typeof ResizeObserver;
+
+    try {
+      const { book } = createRealRenditionBook([
+        { href: 'chapter-1.xhtml', paragraphs: 5 },
+        { href: 'chapter-2.xhtml', paragraphs: 5 },
+      ]);
+      activeBookRef.current = book;
+
+      let currentHeight = 843;
+      vi.spyOn(viewport, 'getBoundingClientRect').mockImplementation(
+        () => new DOMRect(0, 0, VIEWPORT_WIDTH, currentHeight),
+      );
+
+      const session = new ReaderSession('book.epub');
+      const events: Array<{ spineIndex: number; origin: ReaderLocationOrigin }> = [];
+      await runWithFrames(
+        session.open(
+          viewport,
+          null,
+          null,
+          null,
+          defaultAppearance,
+          (location, origin) => events.push({ spineIndex: location.spineIndex, origin }),
+          vi.fn(),
+        ),
+      );
+      await settleQueueAndFrames();
+      expect(events.at(-1)).toEqual({ spineIndex: 0, origin: 'restore' });
+      events.length = 0;
+
+      const rendition = (
+        session as unknown as {
+          rendition: Rendition & {
+            manager: {
+              resize: (width?: number, height?: number) => void;
+              _stageSize?: { width: number; height: number };
+            };
+          };
+        }
+      ).rendition;
+
+      // Start advancing from single-page Chapter 1 to Chapter 2, then fire both Stage window resize (manager.resize()) and ResizeObserver before reportLocation settles
+      const nextPromise = session.next();
+      currentHeight = 915;
+      rendition.manager.resize();
+      resizeCallbacks[0]?.(
+        [{ contentRect: { width: VIEWPORT_WIDTH, height: 915 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+
+      await runWithFrames(nextPromise);
+      await settleQueueAndFrames();
+
+      const navEvent = events.find((entry) => entry.origin === 'navigation');
+      expect(navEvent).toEqual({ spineIndex: 1, origin: 'navigation' });
+      expect(events.at(-1)?.spineIndex).toBe(1);
+      expect(rendition.manager._stageSize).toEqual({ width: VIEWPORT_WIDTH, height: 915 });
+
+      session.destroy();
+    } finally {
+      globalThis.ResizeObserver = PreviousResizeObserver;
+    }
+  });
 });

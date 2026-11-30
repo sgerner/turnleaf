@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(reader): defer viewport resize across pending page turns
 - fix(reader): optimize pagination hooks, binary-search CFI mapping, and burst turns
 - ci: restrict iOS simulator slices and scope Swift caches
 - refactor: consolidate reader preference and bookmark helpers

@@ -18,6 +18,8 @@ const { mockBook, mockRendition } = vi.hoisted(() => {
     themes: { register: vi.fn(), select: vi.fn() },
     annotations: { highlight: vi.fn(), remove: vi.fn() },
     display: vi.fn(async () => {}),
+    next: vi.fn(async () => {}),
+    prev: vi.fn(async () => {}),
     getContents: vi.fn((): unknown[] => []),
     resize: vi.fn(),
     destroy: vi.fn(),
@@ -69,6 +71,8 @@ describe('ReaderSession in-flight display abort during viewport resize', () => {
     vi.clearAllMocks();
     resizeCallbacks = [];
     mockRendition.display.mockImplementation(async () => {});
+    mockRendition.next.mockImplementation(async () => {});
+    mockRendition.prev.mockImplementation(async () => {});
     mockRendition.getContents.mockReturnValue([]);
     mockRendition.location = undefined;
 
@@ -205,6 +209,59 @@ describe('ReaderSession in-flight display abort during viewport resize', () => {
     mockRendition.display.mockClear();
     session.applyAppearance({ ...defaultAppearance, fontSize: 22 });
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(finalCfi);
+
+    session.destroy();
+  });
+
+  it('defers viewport resize while a relative page turn is pending so next() advances instead of reverting to the previous chapter', async () => {
+    const firstChapterCfi = 'epubcfi(/6/2!/4/2/1:0)';
+    const secondChapterCfi = 'epubcfi(/6/4!/4/2/1:0)';
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+
+    await session.open(
+      createViewport(412, 843),
+      firstChapterCfi,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+    const relocated = getRelocatedListener();
+    mockRendition.location = { start: { cfi: firstChapterCfi } };
+    relocated(makeLocation(firstChapterCfi, 'first.xhtml', 0));
+    onLocation.mockClear();
+    mockRendition.resize.mockClear();
+
+    let finishNextTurn!: () => void;
+    mockRendition.next.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishNextTurn = resolve;
+        }),
+    );
+
+    const turnPromise = session.next();
+    expect(mockRendition.next).toHaveBeenCalledTimes(1);
+
+    // System-bar hide resizes the viewport while next() is still loading Chapter 2
+    triggerResize(412, 915);
+    expect(mockRendition.resize).not.toHaveBeenCalled();
+
+    finishNextTurn();
+    await turnPromise;
+    // Resize remains deferred until reportLocation / relocated updates location to Chapter 2
+    expect(mockRendition.resize).not.toHaveBeenCalled();
+
+    mockRendition.location = { start: { cfi: secondChapterCfi } };
+    relocated(makeLocation(secondChapterCfi, 'second.xhtml', 1));
+
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: secondChapterCfi, href: 'second.xhtml', spineIndex: 1 }),
+      'navigation',
+    );
+    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(412, 915);
 
     session.destroy();
   });
