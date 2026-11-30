@@ -694,19 +694,26 @@ describe('EPUB container validation', () => {
       ),
     ).resolves.toBeUndefined();
 
-    // Streaming ZIP64 where EOCD keeps non-sentinel counts/sizes alongside ZIP64 end records.
-    const nonSentinelZip64 = makeZip(validEntries(), {});
+    // Partial-sentinel ZIP64 (like Info-ZIP `zip -fz`, where EOCD keeps non-sentinel counts/sizes
+    // alongside sentinel centralDirOffset = 0xffffffff) is accepted and matches JSZip; completely
+    // non-sentinel EOCDs with extra 76-byte ZIP64 records are rejected to block JSZip reader.zero shifts.
+    const partialSentinelZip64 = makeZip(validEntries(), { eocdCentralOffset: 0xffffffff });
     await expect(
-      validateEpubArchive(nonSentinelZip64.length, async (offset, length) =>
-        nonSentinelZip64.slice(offset, offset + length),
+      validateEpubArchive(partialSentinelZip64.length, async (offset, length) =>
+        partialSentinelZip64.slice(offset, offset + length),
       ),
     ).resolves.toBeUndefined();
+    await expectInvalid(makeZip(validEntries(), {}));
   });
 
   it('rejects multi-disk ZIP64 records, truncated 0x0001 fields, and ZIP64 zip-bomb bounds', async () => {
     // Multi-disk ZIP64 end records and 0x0001 disk start numbers.
-    await expectInvalid(makeZip(validEntries(), { locatorDiskNumber: 1 }));
-    await expectInvalid(makeZip(validEntries(), { locatorTotalDisks: 2 }));
+    await expectInvalid(
+      makeZip(validEntries(), { eocdCentralOffset: 0xffffffff, locatorDiskNumber: 1 }),
+    );
+    await expectInvalid(
+      makeZip(validEntries(), { eocdCentralOffset: 0xffffffff, locatorTotalDisks: 2 }),
+    );
     await expectInvalid(makeZip(validEntries(), { eocdDiskNumber: 0xffff, zip64DiskNumber: 1 }));
     await expectInvalid(makeZip(validEntries(), { eocdCentralDisk: 0xffff, zip64CentralDisk: 1 }));
     await expectInvalid(
@@ -839,7 +846,10 @@ describe('EPUB container validation', () => {
       ]),
       'not-epub',
     );
-    await expectCode(makeZip(validEntries(), { locatorTotalDisks: 2 }), 'unsupported-or-encrypted');
+    await expectCode(
+      makeZip(validEntries(), { eocdCentralOffset: 0xffffffff, locatorTotalDisks: 2 }),
+      'unsupported-or-encrypted',
+    );
     await expectCode(
       makeZip(validEntries([{ name: '../escape.xhtml', data: new Uint8Array([1]) }])),
       'unsafe-path',
@@ -1006,7 +1016,7 @@ describe('EPUB container validation', () => {
       ),
     ).rejects.toThrow('The EPUB container local header is malformed.');
 
-    // 6. Self-referential fragment href in missing-mimetype .opf spine.
+    // 6. Self-referential fragment or container.xml href in missing-mimetype .opf spine.
     const selfRefOpf = makeZip([
       {
         name: 'META-INF/container.xml',
@@ -1024,6 +1034,174 @@ describe('EPUB container validation', () => {
       },
     ]);
     await expectInvalid(selfRefOpf);
+
+    const containerSpineOpf = makeZip([
+      {
+        name: 'META-INF/container.xml',
+        data: new TextEncoder().encode(
+          '<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>',
+        ),
+      },
+      {
+        name: 'OEBPS/content.opf',
+        data: new TextEncoder().encode(
+          '<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata/>' +
+            '<manifest><item id="c" href="../META-INF/container.xml" media-type="application/xhtml+xml"/></manifest>' +
+            '<spine><itemref idref="c"/></spine></package>',
+        ),
+      },
+    ]);
+    await expectInvalid(containerSpineOpf);
+
+    // 7. EOCD comment smuggling PK\x05\x06 or PK\x06\x07 signatures (JSZip lastIndexOfSignature differential).
+    const cleanZip = makeZip(validEntries());
+    const fakeEocdComment = new Uint8Array(24);
+    write32(fakeEocdComment, 4, 0x06054b50);
+    const withFakeEocdComment = concatBytes(cleanZip, fakeEocdComment);
+    write16(withFakeEocdComment, cleanZip.length - 2, fakeEocdComment.length);
+    await expectInvalid(withFakeEocdComment);
+
+    const cleanZip64 = makeZip(validEntries(), { eocdCentralOffset: 0xffffffff });
+    const fakeLocatorComment = new Uint8Array(24);
+    write32(fakeLocatorComment, 2, 0x07064b50);
+    const withFakeLocatorComment = concatBytes(cleanZip64, fakeLocatorComment);
+    write16(withFakeLocatorComment, cleanZip64.length - 2, fakeLocatorComment.length);
+    await expectInvalid(withFakeLocatorComment);
+
+    // 8. 0x7075 Info-ZIP Unicode Path extra field traversal, shadowing, and CRC mismatch.
+    const testCrc32 = (input: Uint8Array): number => {
+      let crc = 0xffffffff;
+      for (const byte of input) {
+        crc ^= byte;
+        for (let bit = 0; bit < 8; bit += 1) {
+          crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+        }
+      }
+      return (crc ^ 0xffffffff) >>> 0;
+    };
+    const makeUnicodePathField = (rawName: string, unicodePath: string, crcOverride?: number) => {
+      const rawBytes = new TextEncoder().encode(rawName);
+      const unicodeBytes = new TextEncoder().encode(unicodePath);
+      const payload = new Uint8Array(5 + unicodeBytes.length);
+      payload[0] = 1;
+      write32(payload, 1, crcOverride ?? testCrc32(rawBytes));
+      payload.set(unicodeBytes, 5);
+      return makeExtraField(0x7075, payload);
+    };
+
+    // Traversal via 0x7075 fails closed with 'unsafe-path'.
+    const traversalUpath = makeZip(
+      validEntries([
+        {
+          name: 'OEBPS/safe.xhtml',
+          data: new Uint8Array([1]),
+          centralExtra: makeUnicodePathField('OEBPS/safe.xhtml', '../../evil.xhtml'),
+        },
+      ]),
+    );
+    await expect(
+      validateEpubArchive(traversalUpath.length, async (offset, length) =>
+        traversalUpath.slice(offset, offset + length),
+      ),
+    ).rejects.toMatchObject({ code: 'unsafe-path' });
+
+    // Shadowing META-INF/container.xml via 0x7075 fails closed as duplicate path.
+    const shadowedContainerUpath = makeZip(
+      validEntries([
+        {
+          name: 'OEBPS/safe.xml',
+          data: new TextEncoder().encode('<malicious/>'),
+          centralExtra: makeUnicodePathField('OEBPS/safe.xml', 'META-INF/container.xml'),
+        },
+      ]),
+    );
+    await expect(
+      validateEpubArchive(shadowedContainerUpath.length, async (offset, length) =>
+        shadowedContainerUpath.slice(offset, offset + length),
+      ),
+    ).rejects.toThrow('The EPUB contains duplicate archive paths.');
+
+    // Mismatched 0x7075 CRC or UTF-8 flag mismatch fails closed.
+    await expectInvalid(
+      makeZip(
+        validEntries([
+          {
+            name: 'OEBPS/safe.xhtml',
+            data: new Uint8Array([1]),
+            centralExtra: makeUnicodePathField('OEBPS/safe.xhtml', 'OEBPS/safe.xhtml', 0xdeadbeef),
+          },
+        ]),
+      ),
+    );
+    await expectInvalid(
+      makeZip(
+        validEntries([
+          {
+            name: 'OEBPS/safe.xhtml',
+            flags: 0x800,
+            data: new Uint8Array([1]),
+            centralExtra: makeUnicodePathField('OEBPS/safe.xhtml', 'OEBPS/other.xhtml'),
+          },
+        ]),
+      ),
+    );
+
+    // Valid 0x7075 UTF-8 path (e.g. non-ASCII chapter without 0x800) is accepted.
+    const validUpath = makeZip(
+      validEntries([
+        {
+          name: 'OEBPS/ch1.xhtml',
+          data: new TextEncoder().encode('<html/>'),
+          centralExtra: makeUnicodePathField('OEBPS/ch1.xhtml', 'OEBPS/第1章.xhtml'),
+        },
+      ]),
+    );
+    await expect(
+      validateEpubArchive(validUpath.length, async (offset, length) =>
+        validUpath.slice(offset, offset + length),
+      ),
+    ).resolves.toBeUndefined();
+
+    // 9. Deflate bomb in META-INF/container.xml (> 1 MiB inflated despite small declared size) preserves 'too-large'.
+    vi.stubGlobal('Blob', NodeBlob);
+    const oversizedDeflatedXml = deflateRawSync(new Uint8Array(1024 * 1024 + 64).fill(0x61));
+    const deflateBombContainer = makeZip([
+      mimetype!,
+      {
+        name: 'META-INF/container.xml',
+        data: new Uint8Array(oversizedDeflatedXml),
+        declaredSize: 128,
+        compressionMethod: 8,
+      },
+    ]);
+    await expect(
+      validateEpubArchive(deflateBombContainer.length, async (offset, length) =>
+        deflateBombContainer.slice(offset, offset + length),
+      ),
+    ).rejects.toMatchObject({
+      name: 'EpubValidationError',
+      code: 'too-large',
+    });
+
+    // 10. <!DOCTYPE entity-expansion declarations in META-INF/container.xml fail closed.
+    const doctypeContainer = makeZip([
+      mimetype!,
+      {
+        name: 'META-INF/container.xml',
+        data: new TextEncoder().encode(
+          '<!DOCTYPE container [<!ENTITY x "boom">]><container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>',
+        ),
+      },
+      cover!,
+    ]);
+    await expect(
+      validateEpubArchive(doctypeContainer.length, async (offset, length) =>
+        doctypeContainer.slice(offset, offset + length),
+      ),
+    ).rejects.toMatchObject({
+      name: 'EpubValidationError',
+      code: 'corrupted-archive',
+    });
   });
 
   it('validates the bundled Kavita smoke-test EPUB fixture in a single bounded range read', async () => {
