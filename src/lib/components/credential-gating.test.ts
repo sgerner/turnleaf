@@ -210,7 +210,9 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
     ...actual,
     cleanupInterruptedEpubDownloads: vi.fn(async () => undefined),
     clearCoverCache: vi.fn(async () => undefined),
+    clearDownloadedBooks: vi.fn(async () => undefined),
     deleteDownloadedEpub: vi.fn(async () => undefined),
+    listDownloadedEpubs: vi.fn(async () => null),
     verifyDownloadedEpub: vi.fn(async () => nativeDownloadMock.verifiedFile),
     downloadEpub: vi.fn(
       async (
