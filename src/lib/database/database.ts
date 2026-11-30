@@ -292,7 +292,7 @@ function clearServerLineageRemaps(serverId?: string): void {
   }
 }
 
-function resolveRemappedBookId(bookId: string): string {
+export function resolveRemappedBookId(bookId: string): string {
   let current = bookId;
   const seen = new Set<string>();
   while (recentLineageRemaps.has(current) && !seen.has(current)) {
@@ -836,16 +836,36 @@ export async function reconcileBooks(
         const previous = existingById.get(sourceOldId ?? book.id);
         const incomingRemoteSize = book.remoteFileSize ?? book.fileSize;
         const queueRow = state.syncQueue[book.id];
+        const reconciledPagesRead = previous
+          ? previous.pages > 0 &&
+            previous.pagesRead >= previous.pages &&
+            book.pages > previous.pages
+            ? book.pages
+            : previous.pagesRead
+          : book.pagesRead;
         if (queueRow && (queueRow.serverId === serverId || !queueRow.serverId)) {
           queueRow.serverId = serverId;
           const availabilityRestored = !previous || previous.remoteAvailable === false;
           const routingChanged = previous ? hasBookRoutingChanged(previous, book) : false;
-          if (routingChanged) {
+          const previousEffectivePayload = previous
+            ? updatePendingProgressRouting(queueRow.payloadJson, previous)
+            : queueRow.payloadJson;
+          const nextEffectivePayload = updatePendingProgressRouting(queueRow.payloadJson, {
+            libraryId: book.libraryId,
+            seriesId: book.seriesId,
+            volumeId: book.volumeId,
+            chapterId: book.chapterId,
+            pages: book.pages,
+            pagesRead: reconciledPagesRead,
+          });
+          const payloadChanged = previousEffectivePayload !== nextEffectivePayload;
+          if (routingChanged || payloadChanged) {
+            queueRow.payloadJson = nextEffectivePayload;
             queueRow.attemptCount = 0;
             queueRow.lastAttemptAt = null;
             queueRow.lastError = null;
           }
-          if (availabilityRestored || routingChanged) {
+          if (availabilityRestored || routingChanged || payloadChanged) {
             unlockedSync = true;
           }
         }
@@ -1096,7 +1116,11 @@ export async function reconcileBooksInTransaction(
   return enqueueNativeWrite(async () => {
     let remapped = new Map<string, string>();
     let unlockedSync = false;
-    const reroutedBookIds: string[] = [];
+    const reroutedQueueUpdates: Array<{
+      bookId: string;
+      payloadJson: string;
+      rawPayload: string;
+    }> = [];
     const existingById = new Map<string, ExistingBookSnapshot>();
     const readingByBookId = new Map<
       string,
@@ -1110,15 +1134,16 @@ export async function reconcileBooksInTransaction(
       queuedRows =
         (
           await db.query(
-            `SELECT sync_queue.book_id, sync_queue.payload_json, books.server_id, books.remote_available,
-              books.library_id, books.series_id, books.volume_id, books.chapter_id
+            `SELECT books.*,
+              sync_queue.book_id AS sync_book_id,
+              sync_queue.payload_json AS sync_payload_json
             FROM sync_queue LEFT JOIN books ON books.id=sync_queue.book_id
             WHERE books.server_id=? OR books.id IS NULL`,
             [serverId],
           )
         ).values ?? [];
       for (const row of queuedRows) {
-        syncPayloadByBookId.set(String(row.book_id), String(row.payload_json));
+        syncPayloadByBookId.set(String(row.sync_book_id), String(row.sync_payload_json));
       }
     }
 
@@ -1207,7 +1232,7 @@ export async function reconcileBooksInTransaction(
     for (const [oldId, newId] of remapped) remappedFromNewId.set(newId, oldId);
     const incomingById = new Map<string, BookRecord>(books.map((book) => [book.id, book]));
     for (const row of queuedRows) {
-      const bookId = String(row.book_id);
+      const bookId = String(row.sync_book_id);
       if (remapped.has(bookId)) {
         unlockedSync = true;
         continue;
@@ -1216,6 +1241,32 @@ export async function reconcileBooksInTransaction(
       if (!incoming) continue;
       const hadBook = row.server_id != null;
       const availabilityRestored = !hadBook || Number(row.remote_available ?? 1) === 0;
+      const prevPages = Number(row.pages ?? 0);
+      const prevPagesRead = Number(row.pages_read ?? 0);
+      const nextPagesRead = hadBook
+        ? prevPages > 0 && prevPagesRead >= prevPages && incoming.pages > prevPages
+          ? incoming.pages
+          : prevPagesRead
+        : incoming.pagesRead;
+      const rawPayload = String(row.sync_payload_json);
+      const previousEffectivePayload = hadBook
+        ? updatePendingProgressRouting(rawPayload, {
+            libraryId: Number(row.library_id),
+            seriesId: Number(row.series_id),
+            volumeId: Number(row.volume_id),
+            chapterId: Number(row.chapter_id),
+            pages: prevPages,
+            pagesRead: prevPagesRead,
+          })
+        : rawPayload;
+      const nextEffectivePayload = updatePendingProgressRouting(rawPayload, {
+        libraryId: incoming.libraryId,
+        seriesId: incoming.seriesId,
+        volumeId: incoming.volumeId,
+        chapterId: incoming.chapterId,
+        pages: incoming.pages,
+        pagesRead: nextPagesRead,
+      });
       const routingChanged =
         hadBook &&
         hasBookRoutingChanged(
@@ -1227,8 +1278,11 @@ export async function reconcileBooksInTransaction(
           },
           incoming,
         );
-      if (routingChanged) reroutedBookIds.push(bookId);
-      if (availabilityRestored || routingChanged) unlockedSync = true;
+      const payloadChanged = previousEffectivePayload !== nextEffectivePayload;
+      if (routingChanged || payloadChanged) {
+        reroutedQueueUpdates.push({ bookId, payloadJson: nextEffectivePayload, rawPayload });
+      }
+      if (availabilityRestored || routingChanged || payloadChanged) unlockedSync = true;
     }
     const began = snapshotStartedAt ? Date.parse(snapshotStartedAt) : Infinity;
 
@@ -1303,11 +1357,11 @@ export async function reconcileBooksInTransaction(
       );
     }
 
-    for (const bookId of reroutedBookIds) {
+    for (const { bookId, payloadJson, rawPayload } of reroutedQueueUpdates) {
       tasks.push({
         statement:
-          'UPDATE sync_queue SET attempt_count=0, last_attempt_at=NULL, last_error=NULL, last_error_key=NULL, last_error_params=NULL WHERE book_id=?',
-        values: [bookId],
+          'UPDATE sync_queue SET payload_json=?, attempt_count=0, last_attempt_at=NULL, last_error=NULL, last_error_key=NULL, last_error_params=NULL WHERE book_id=? AND payload_json=?',
+        values: [payloadJson, bookId, rawPayload],
       });
     }
 
@@ -2014,6 +2068,28 @@ export interface SyncStatus {
   lastUpdatedAt: string | null;
 }
 
+function getBrowserEffectiveSyncPayload(
+  state: BrowserDatabaseState,
+  bookId: string,
+  row: BrowserSyncQueueRow,
+): string {
+  const book = state.books.find((item) => item.id === bookId);
+  return book ? updatePendingProgressRouting(row.payloadJson, book) : row.payloadJson;
+}
+
+function getNativeEffectiveSyncPayload(row: Record<string, unknown>): string {
+  const rawPayload = String(row.sync_payload_json);
+  if (row.library_id == null) return rawPayload;
+  return updatePendingProgressRouting(rawPayload, {
+    libraryId: Number(row.library_id),
+    seriesId: Number(row.series_id),
+    volumeId: Number(row.volume_id),
+    chapterId: Number(row.chapter_id),
+    pages: Number(row.pages ?? 0),
+    pagesRead: Number(row.pages_read ?? 0),
+  });
+}
+
 export async function getPendingSync(serverId: string): Promise<PendingSyncItem[]> {
   if (!Capacitor.isNativePlatform()) {
     const state = readBrowserState();
@@ -2029,24 +2105,22 @@ export async function getPendingSync(serverId: string): Promise<PendingSyncItem[
   const db = await openDatabase();
   const result = await executeNativeQuery(
     db,
-    `SELECT sync_queue.book_id,sync_queue.payload_json,sync_queue.updated_at,sync_queue.revision,
-      books.library_id,books.series_id,books.volume_id,books.chapter_id
+    `SELECT books.*,
+      sync_queue.book_id AS sync_book_id,
+      sync_queue.payload_json AS sync_payload_json,
+      sync_queue.updated_at AS sync_updated_at,
+      sync_queue.revision AS sync_revision
     FROM sync_queue CROSS JOIN books ON books.id=sync_queue.book_id
     WHERE books.server_id=? AND books.remote_available=1 ORDER BY sync_queue.updated_at`,
     [serverId],
   );
   return (result.values ?? []).map((row) => {
-    const bookId = String(row.book_id);
+    const bookId = String(row.sync_book_id);
     return {
       bookId,
-      payload: updatePendingProgressRouting(String(row.payload_json), {
-        libraryId: Number(row.library_id),
-        seriesId: Number(row.series_id),
-        volumeId: Number(row.volume_id),
-        chapterId: Number(row.chapter_id),
-      }),
-      updatedAt: String(row.updated_at),
-      revision: Number(row.revision),
+      payload: getNativeEffectiveSyncPayload(row),
+      updatedAt: String(row.sync_updated_at),
+      revision: Number(row.sync_revision),
     };
   });
 }
@@ -2301,13 +2375,17 @@ export async function confirmSync(
   serverUpdatedAt: string,
   expectedRevision: number,
   expectedUpdatedAt: string,
+  expectedPayload?: string,
   localSyncedAt = serverUpdatedAt,
-): Promise<void> {
+): Promise<boolean> {
   if (!Capacitor.isNativePlatform()) {
-    updateBrowserState((state) => {
+    return updateBrowserState((state) => {
+      const row = state.syncQueue[bookId];
       if (
-        state.syncQueue[bookId]?.revision !== expectedRevision ||
-        state.syncQueue[bookId]?.updatedAt !== expectedUpdatedAt
+        row?.revision !== expectedRevision ||
+        row.updatedAt !== expectedUpdatedAt ||
+        (expectedPayload !== undefined &&
+          getBrowserEffectiveSyncPayload(state, bookId, row) !== expectedPayload)
       ) {
         return false;
       }
@@ -2323,30 +2401,78 @@ export async function confirmSync(
         };
       }
     });
-    return;
   }
   const db = await openDatabase();
-  await executeNativeTransaction(db, [
-    {
-      statement: `UPDATE reading_state SET pending_sync=0,synced_local_updated_at=?,
-        local_synced_at=?,server_updated_at=? WHERE book_id=? AND local_updated_at=?
-        AND EXISTS (SELECT 1 FROM sync_queue WHERE book_id=? AND updated_at=? AND revision=?)`,
-      values: [
-        expectedUpdatedAt,
-        localSyncedAt,
-        serverUpdatedAt,
-        bookId,
-        expectedUpdatedAt,
-        bookId,
-        expectedUpdatedAt,
-        expectedRevision,
-      ],
-    },
-    {
-      statement: 'DELETE FROM sync_queue WHERE book_id=? AND updated_at=? AND revision=?',
-      values: [bookId, expectedUpdatedAt, expectedRevision],
-    },
-  ]);
+  if (expectedPayload === undefined) {
+    await executeNativeTransaction(db, [
+      {
+        statement: `UPDATE reading_state SET pending_sync=0,synced_local_updated_at=?,
+          local_synced_at=?,server_updated_at=? WHERE book_id=? AND local_updated_at=?
+          AND EXISTS (SELECT 1 FROM sync_queue WHERE book_id=? AND updated_at=? AND revision=?)`,
+        values: [
+          expectedUpdatedAt,
+          localSyncedAt,
+          serverUpdatedAt,
+          bookId,
+          expectedUpdatedAt,
+          bookId,
+          expectedUpdatedAt,
+          expectedRevision,
+        ],
+      },
+      {
+        statement: 'DELETE FROM sync_queue WHERE book_id=? AND updated_at=? AND revision=?',
+        values: [bookId, expectedUpdatedAt, expectedRevision],
+      },
+    ]);
+    return true;
+  }
+  return enqueueNativeWrite(async () => {
+    const row = (
+      await db.query(
+        `SELECT books.*,
+          sync_queue.payload_json AS sync_payload_json,
+          sync_queue.updated_at AS sync_updated_at,
+          sync_queue.revision AS sync_revision
+        FROM sync_queue LEFT JOIN books ON books.id=sync_queue.book_id
+        WHERE sync_queue.book_id=? LIMIT 1`,
+        [bookId],
+      )
+    ).values?.[0];
+    if (
+      !row ||
+      Number(row.sync_revision) !== expectedRevision ||
+      String(row.sync_updated_at) !== expectedUpdatedAt ||
+      getNativeEffectiveSyncPayload(row) !== expectedPayload
+    ) {
+      return false;
+    }
+    const rawPayload = String(row.sync_payload_json);
+    await runNativeStatementSet(db, [
+      {
+        statement: `UPDATE reading_state SET pending_sync=0,synced_local_updated_at=?,
+          local_synced_at=?,server_updated_at=? WHERE book_id=? AND local_updated_at=?
+          AND EXISTS (SELECT 1 FROM sync_queue WHERE book_id=? AND updated_at=? AND revision=? AND payload_json=?)`,
+        values: [
+          expectedUpdatedAt,
+          localSyncedAt,
+          serverUpdatedAt,
+          bookId,
+          expectedUpdatedAt,
+          bookId,
+          expectedUpdatedAt,
+          expectedRevision,
+          rawPayload,
+        ],
+      },
+      {
+        statement:
+          'DELETE FROM sync_queue WHERE book_id=? AND updated_at=? AND revision=? AND payload_json=?',
+        values: [bookId, expectedUpdatedAt, expectedRevision, rawPayload],
+      },
+    ]);
+    return true;
+  });
 }
 
 export async function markSyncFailure(
@@ -2354,24 +2480,69 @@ export async function markSyncFailure(
   error: string,
   expectedRevision: number,
   expectedUpdatedAt: string,
-): Promise<void> {
+  expectedPayload?: string,
+): Promise<boolean> {
   if (!Capacitor.isNativePlatform()) {
-    updateBrowserState((state) => {
+    return updateBrowserState((state) => {
       const row = state.syncQueue[bookId];
-      if (row?.revision !== expectedRevision || row.updatedAt !== expectedUpdatedAt) return false;
+      if (
+        row?.revision !== expectedRevision ||
+        row.updatedAt !== expectedUpdatedAt ||
+        (expectedPayload !== undefined &&
+          getBrowserEffectiveSyncPayload(state, bookId, row) !== expectedPayload)
+      ) {
+        return false;
+      }
       row.attemptCount += 1;
       row.lastAttemptAt = new Date().toISOString();
       row.lastError = error.slice(0, 240);
     });
-    return;
   }
   const db = await openDatabase();
-  await executeNativeRun(
-    db,
-    `UPDATE sync_queue SET attempt_count=attempt_count+1,last_attempt_at=?,last_error=?
-    WHERE book_id=? AND updated_at=? AND revision=?`,
-    [new Date().toISOString(), error.slice(0, 240), bookId, expectedUpdatedAt, expectedRevision],
-  );
+  if (expectedPayload === undefined) {
+    await executeNativeRun(
+      db,
+      `UPDATE sync_queue SET attempt_count=attempt_count+1,last_attempt_at=?,last_error=?
+      WHERE book_id=? AND updated_at=? AND revision=?`,
+      [new Date().toISOString(), error.slice(0, 240), bookId, expectedUpdatedAt, expectedRevision],
+    );
+    return true;
+  }
+  return enqueueNativeWrite(async () => {
+    const row = (
+      await db.query(
+        `SELECT books.*,
+          sync_queue.payload_json AS sync_payload_json,
+          sync_queue.updated_at AS sync_updated_at,
+          sync_queue.revision AS sync_revision
+        FROM sync_queue LEFT JOIN books ON books.id=sync_queue.book_id
+        WHERE sync_queue.book_id=? LIMIT 1`,
+        [bookId],
+      )
+    ).values?.[0];
+    if (
+      !row ||
+      Number(row.sync_revision) !== expectedRevision ||
+      String(row.sync_updated_at) !== expectedUpdatedAt ||
+      getNativeEffectiveSyncPayload(row) !== expectedPayload
+    ) {
+      return false;
+    }
+    const rawPayload = String(row.sync_payload_json);
+    await db.run(
+      `UPDATE sync_queue SET attempt_count=attempt_count+1,last_attempt_at=?,last_error=?
+      WHERE book_id=? AND updated_at=? AND revision=? AND payload_json=?`,
+      [
+        new Date().toISOString(),
+        error.slice(0, 240),
+        bookId,
+        expectedUpdatedAt,
+        expectedRevision,
+        rawPayload,
+      ],
+    );
+    return true;
+  });
 }
 
 export async function removeDownload(bookId: string): Promise<void> {

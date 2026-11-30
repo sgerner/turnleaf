@@ -1,7 +1,15 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { getSyncStatus, reconcileBooks, saveLocalProgress } from '../database/database';
+import {
+  getPendingSync,
+  getReadingState,
+  getSyncStatus,
+  markBookCompleted,
+  reconcileBooks,
+  saveLocalProgress,
+} from '../database/database';
+import type { KavitaProgress } from '../kavita/types';
 import { flushProgress } from './sync';
 
 const STORAGE_KEY = 'turnleaf_browser_database_v1';
@@ -262,4 +270,157 @@ it('retries queued progress when catalog reconciliation updates routing IDs mid-
     failedCount: 0,
     lastError: null,
   });
+});
+
+it('preserves and sends updated target progress when a paused successful upload finishes after reconciliation changes routing or completed pages', async () => {
+  const completedBook = {
+    ...book,
+    id: 'book-2',
+    chapterId: 2,
+    pages: 100,
+    pagesRead: 0,
+  };
+  await reconcileBooks('server', [book, completedBook]);
+  await saveLocalProgress(book, 'cfi-40', '/html/body/p[4]', 0.4);
+  await markBookCompleted(completedBook);
+
+  let releaseStaleBook!: () => void;
+  const staleBookGate = new Promise<void>((resolve) => {
+    releaseStaleBook = resolve;
+  });
+  let resolveStaleBookStarted!: () => void;
+  const staleBookStarted = new Promise<void>((resolve) => {
+    resolveStaleBookStarted = resolve;
+  });
+
+  let releaseStaleCompleted!: () => void;
+  const staleCompletedGate = new Promise<void>((resolve) => {
+    releaseStaleCompleted = resolve;
+  });
+  let resolveStaleCompletedStarted!: () => void;
+  const staleCompletedStarted = new Promise<void>((resolve) => {
+    resolveStaleCompletedStarted = resolve;
+  });
+
+  let releaseUpdatedWave!: () => void;
+  const updatedWaveGate = new Promise<void>((resolve) => {
+    releaseUpdatedWave = resolve;
+  });
+  let resolveUpdatedStarted!: () => void;
+  const updatedStarted = new Promise<void>((resolve) => {
+    resolveUpdatedStarted = resolve;
+  });
+
+  const sentPayloads: KavitaProgress[] = [];
+  const saveProgress = vi.fn(async (progress: KavitaProgress) => {
+    sentPayloads.push(progress);
+    if (progress.chapterId === 1 && progress.libraryId === 1) {
+      resolveStaleBookStarted();
+      await staleBookGate;
+      return;
+    }
+    if (progress.chapterId === 2 && progress.pageNum === 100) {
+      resolveStaleCompletedStarted();
+      await staleCompletedGate;
+      return;
+    }
+    resolveUpdatedStarted();
+    await updatedWaveGate;
+  });
+
+  const flush = flushProgress({ saveProgress } as never, 'server');
+
+  // 1. Pause initial upload for book-1, reroute book-1 during reconciliation, then let initial upload succeed
+  await staleBookStarted;
+  await reconcileBooks('server', [{ ...book, libraryId: 2, volumeId: 22 }, completedBook]);
+  releaseStaleBook();
+
+  // 2. Next item in batch (completedBook at pageNum=100) starts; book-1 must STILL be pendingSync=true!
+  await staleCompletedStarted;
+  await expect(getReadingState(book.id)).resolves.toMatchObject({ pendingSync: true });
+
+  // Expand completedBook pages during reconciliation while its pageNum=100 upload is paused, then let it succeed
+  await reconcileBooks('server', [
+    { ...book, libraryId: 2, volumeId: 22 },
+    { ...completedBook, pages: 160 },
+  ]);
+  releaseStaleCompleted();
+
+  // 3. Second flush iteration starts with both updated payloads still pending rather than acknowledged away
+  await updatedStarted;
+  await expect(getReadingState(book.id)).resolves.toMatchObject({ pendingSync: true });
+  await expect(getReadingState(completedBook.id)).resolves.toMatchObject({ pendingSync: true });
+  expect(await getPendingSync('server')).toHaveLength(2);
+
+  releaseUpdatedWave();
+  await flush;
+
+  expect(sentPayloads).toEqual([
+    expect.objectContaining({ chapterId: 1, libraryId: 1, volumeId: 1, pageNum: 40 }),
+    expect.objectContaining({ chapterId: 2, pageNum: 100 }),
+    expect.objectContaining({ chapterId: 1, libraryId: 2, volumeId: 22, pageNum: 40 }),
+    expect.objectContaining({ chapterId: 2, pageNum: 160 }),
+  ]);
+  await expect(getPendingSync('server')).resolves.toEqual([]);
+  await expect(getReadingState(book.id)).resolves.toMatchObject({ pendingSync: false });
+  await expect(getReadingState(completedBook.id)).resolves.toMatchObject({ pendingSync: false });
+});
+
+it('persists rerouted progress instead of acknowledging it away when the updated target goes unavailable before follow-up upload', async () => {
+  await reconcileBooks('server', [book]);
+  await saveLocalProgress(book, 'cfi-65', '/html/body/p[65]', 0.65);
+
+  let releaseInitialUpload!: () => void;
+  const initialUpload = new Promise<void>((resolve) => {
+    releaseInitialUpload = resolve;
+  });
+  let resolveInitialStarted!: () => void;
+  const initialStarted = new Promise<void>((resolve) => {
+    resolveInitialStarted = resolve;
+  });
+
+  const sentPayloads: KavitaProgress[] = [];
+  const saveProgress = vi.fn(async (progress: KavitaProgress) => {
+    sentPayloads.push(progress);
+    if (progress.libraryId === 1) {
+      resolveInitialStarted();
+      await initialUpload;
+    }
+  });
+
+  const flush = flushProgress({ saveProgress } as never, 'server');
+  await initialStarted;
+
+  await reconcileBooks('server', [{ ...book, libraryId: 3, volumeId: 33 }]);
+  await reconcileBooks('server', []);
+
+  releaseInitialUpload();
+  await flush;
+
+  expect(sentPayloads).toEqual([
+    expect.objectContaining({ libraryId: 1, volumeId: 1, pageNum: 65 }),
+  ]);
+  await expect(getReadingState(book.id)).resolves.toMatchObject({
+    cfi: 'cfi-65',
+    pendingSync: true,
+  });
+  const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as {
+    syncQueue: Record<string, { payloadJson: string }>;
+  };
+  expect(JSON.parse(stored.syncQueue[book.id]?.payloadJson ?? '{}')).toMatchObject({
+    libraryId: 3,
+    volumeId: 33,
+    pageNum: 65,
+    bookScrollId: '/html/body/p[65]',
+  });
+
+  await reconcileBooks('server', [{ ...book, libraryId: 3, volumeId: 33 }]);
+  await flushProgress({ saveProgress } as never, 'server');
+
+  expect(sentPayloads).toEqual([
+    expect.objectContaining({ libraryId: 1, volumeId: 1, pageNum: 65 }),
+    expect.objectContaining({ libraryId: 3, volumeId: 33, pageNum: 65 }),
+  ]);
+  await expect(getPendingSync('server')).resolves.toEqual([]);
+  await expect(getReadingState(book.id)).resolves.toMatchObject({ pendingSync: false });
 });

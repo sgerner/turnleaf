@@ -1786,3 +1786,98 @@ it('disqualifies title fallback for conflicting chapter numbers, redirects stale
   await removeDownload('primary:99:900');
   expect((await getBooks('primary')).some((b) => b.id === 'primary:99:900')).toBe(false);
 });
+
+it('guards browser confirmSync and markSyncFailure against stale payloads after routing or completed-page reconciliation', async () => {
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: new MemoryStorage(),
+  });
+  const completedBook: BookRecord = {
+    ...existingBook,
+    id: 'book-completed',
+    chapterId: 2,
+    pages: 100,
+    pagesRead: 0,
+  };
+  await reconcileBooks('server', [existingBook, completedBook]);
+  await saveLocalProgress(existingBook, 'cfi-40', '/body/p[4]', 0.4);
+  await markBookCompleted(completedBook);
+
+  const initialPending = await getPendingSync('server');
+  const staleRouted = initialPending.find((item) => item.bookId === existingBook.id)!;
+  const staleCompleted = initialPending.find((item) => item.bookId === completedBook.id)!;
+
+  await reconcileBooks('server', [
+    { ...existingBook, libraryId: 9, volumeId: 99 },
+    { ...completedBook, pages: 160 },
+  ]);
+
+  await expect(
+    markSyncFailure(
+      existingBook.id,
+      'stale HTTP 400',
+      staleRouted.revision,
+      staleRouted.updatedAt,
+      staleRouted.payload,
+    ),
+  ).resolves.toBe(false);
+  await expect(getSyncStatus('server')).resolves.toMatchObject({
+    pendingCount: 2,
+    failedCount: 0,
+    lastError: null,
+  });
+
+  await expect(
+    confirmSync(
+      existingBook.id,
+      '2026-09-07T00:01:00.000Z',
+      staleRouted.revision,
+      staleRouted.updatedAt,
+      staleRouted.payload,
+    ),
+  ).resolves.toBe(false);
+  await expect(
+    confirmSync(
+      completedBook.id,
+      '2026-09-07T00:01:00.000Z',
+      staleCompleted.revision,
+      staleCompleted.updatedAt,
+      staleCompleted.payload,
+    ),
+  ).resolves.toBe(false);
+
+  await expect(getReadingState(existingBook.id)).resolves.toMatchObject({ pendingSync: true });
+  await expect(getReadingState(completedBook.id)).resolves.toMatchObject({ pendingSync: true });
+
+  const refreshedPending = await getPendingSync('server');
+  const nextRouted = refreshedPending.find((item) => item.bookId === existingBook.id)!;
+  const nextCompleted = refreshedPending.find((item) => item.bookId === completedBook.id)!;
+  expect(JSON.parse(nextRouted.payload)).toMatchObject({
+    libraryId: 9,
+    volumeId: 99,
+    pageNum: 40,
+  });
+  expect(JSON.parse(nextCompleted.payload)).toMatchObject({
+    pageNum: 160,
+  });
+
+  await expect(
+    confirmSync(
+      existingBook.id,
+      '2026-09-07T00:01:05.000Z',
+      nextRouted.revision,
+      nextRouted.updatedAt,
+      nextRouted.payload,
+    ),
+  ).resolves.toBe(true);
+  await expect(
+    confirmSync(
+      completedBook.id,
+      '2026-09-07T00:01:05.000Z',
+      nextCompleted.revision,
+      nextCompleted.updatedAt,
+      nextCompleted.payload,
+    ),
+  ).resolves.toBe(true);
+  await expect(getPendingSync('server')).resolves.toEqual([]);
+});

@@ -2,6 +2,7 @@ import {
   confirmSync,
   getPendingSync,
   markSyncFailure,
+  resolveRemappedBookId,
   type PendingSyncItem,
 } from '../database/database';
 import type { KavitaClient } from '../kavita/client';
@@ -17,6 +18,21 @@ export function flushProgress(client: KavitaClient, serverId: string): Promise<v
   });
   flushing.set(serverId, current);
   return current;
+}
+
+function clearMatchingFailures(
+  failures: Map<string, unknown>,
+  bookId: string,
+  includeDirectMatch: boolean,
+): void {
+  for (const failedBookId of failures.keys()) {
+    if (
+      (includeDirectMatch && failedBookId === bookId) ||
+      (failedBookId !== bookId && resolveRemappedBookId(failedBookId) === bookId)
+    ) {
+      failures.delete(failedBookId);
+    }
+  }
 }
 
 async function run(client: KavitaClient, serverId: string): Promise<void> {
@@ -36,16 +52,26 @@ async function run(client: KavitaClient, serverId: string): Promise<void> {
       attempted.set(item.bookId, item);
       try {
         await client.saveProgress(JSON.parse(item.payload) as KavitaProgress);
-        await confirmSync(item.bookId, new Date().toISOString(), item.revision, item.updatedAt);
-        failures.delete(item.bookId);
+        await confirmSync(
+          item.bookId,
+          new Date().toISOString(),
+          item.revision,
+          item.updatedAt,
+          item.payload,
+        );
+        clearMatchingFailures(failures, item.bookId, true);
       } catch (error) {
-        await markSyncFailure(
+        const recorded = await markSyncFailure(
           item.bookId,
           error instanceof Error ? error.message : 'Sync failed',
           item.revision,
           item.updatedAt,
+          item.payload,
         );
-        failures.set(item.bookId, error);
+        if (recorded) {
+          clearMatchingFailures(failures, item.bookId, false);
+          failures.set(item.bookId, error);
+        }
       }
     }
   }

@@ -1125,4 +1125,84 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       expect.objectContaining({ libraryId: 2, volumeId: 22, pageNum: 200 }),
     );
   });
+
+  it('preserves and sends progress to the updated target when a paused 204 upload finishes after refreshCatalog changes routing IDs', async () => {
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/4)', '//body/p[4]', 0.4);
+
+    const initialUploadStarted = deferred<void>();
+    const releaseInitialUpload = deferred<void>();
+    const catalogDetailCompleted = deferred<void>();
+    const uploadedPayloads: Array<{ libraryId: number; volumeId: number; pageNum: number }> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          libraryId: number;
+          volumeId: number;
+          pageNum: number;
+        };
+        uploadedPayloads.push(body);
+        if (body.libraryId === 1 && body.volumeId === 1) {
+          initialUploadStarted.resolve();
+          await releaseInitialUpload.promise;
+        }
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([{ ...seriesListItem(0), libraryId: 2 }]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const response = jsonResponse({
+          volumes: [
+            {
+              id: 22,
+              chapters: [
+                {
+                  id: 10,
+                  volumeId: 22,
+                  title: seededBook.title,
+                  titleName: seededBook.title,
+                  pages: 100,
+                  pagesRead: 0,
+                  format: 3,
+                  files: [{ id: 1, format: 3, extension: '.epub', bytes: 2048 }],
+                },
+              ],
+            },
+          ],
+        });
+        catalogDetailCompleted.resolve();
+        return response;
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    await mountLibrary();
+    await initialUploadStarted.promise;
+    await catalogDetailCompleted.promise;
+    await waitForCondition(async () => (await getBooks(server.id))[0]?.volumeId === 22);
+
+    // Complete the paused stale upload with HTTP 204 after reconciliation updated libraryId=2, volumeId=22
+    releaseInitialUpload.resolve();
+    await waitForCondition(
+      () =>
+        uploadedPayloads.some((item) => item.libraryId === 2 && item.volumeId === 22) &&
+        uploadedPayloads.length === 2,
+    );
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+
+    expect(uploadedPayloads).toEqual([
+      expect.objectContaining({ libraryId: 1, volumeId: 1, pageNum: 40 }),
+      expect.objectContaining({ libraryId: 2, volumeId: 22, pageNum: 40 }),
+    ]);
+    await expect(getSyncStatus(server.id)).resolves.toMatchObject({
+      pendingCount: 0,
+      failedCount: 0,
+      lastError: null,
+    });
+  });
 });

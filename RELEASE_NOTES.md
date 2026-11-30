@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(sync): guard sync acknowledgement against reconciled payload changes
 - fix(database): move local_synced_at migration to v15 after ordered v8-v14 predecessors
 - test: align Library storage and recovery mocks with upstream master
 - fix: serialize local EPUB adoption and download cleanup boundary
