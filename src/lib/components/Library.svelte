@@ -76,6 +76,7 @@
   } from '../themes/themes';
   import {
     bookActionsLabel,
+    distinctBookSeries,
     downloadProgressLabel,
     downloadProgressValueText,
     openBookLabel,
@@ -1659,26 +1660,11 @@
         resolvingOpenProgress = false;
       }
       if (destroyed) return;
-      const completed = book.pages > 0 && remote.pageNum >= book.pages;
-      reading = {
-        book,
-        url: file.webViewUrl,
-        cfi: null,
-        pageNum: resolveKavitaPageNumber(remote.pageNum, remote.bookScrollId, book.pages),
-        xpath: completed ? null : (remote.bookScrollId ?? null),
-        percentage: remotePercentage(remote, book),
-      };
+      reading = buildRemoteReading(book, file.webViewUrl, remote);
       return;
     }
     if (openProgress === 'local') {
-      reading = {
-        book,
-        url: file.webViewUrl,
-        cfi: local?.cfi || null,
-        pageNum: local?.pageNum ?? null,
-        xpath: local?.xpath ?? null,
-        percentage: local?.percentage ?? null,
-      };
+      reading = buildLocalReading(book, file.webViewUrl, local);
       if (preferFurthest) void syncProgress(false);
       return;
     }
@@ -1686,6 +1672,7 @@
       openConflict({ book, url: file.webViewUrl, local, remote });
       return;
     }
+    const remoteCompleted = Boolean(remote && book.pages > 0 && remote.pageNum >= book.pages);
     reading = {
       book,
       url: file.webViewUrl,
@@ -1697,7 +1684,7 @@
           : book.pagesRead > 0
             ? book.pagesRead
             : null,
-      xpath: local ? null : (remote?.bookScrollId ?? null),
+      xpath: local || remoteCompleted ? null : (remote?.bookScrollId ?? null),
       percentage:
         !local && remote
           ? remotePercentage(remote, book)
@@ -1720,15 +1707,45 @@
   function remotePercentage(remote: KavitaProgress, book: BookRecord): number | null {
     if (!book.pages) return null;
     if (remote.pageNum >= book.pages) return 1;
-    const pageNum =
-      resolveKavitaPageNumber(remote.pageNum, remote.bookScrollId, book.pages) ?? remote.pageNum;
-    if (pageNum <= 0 && !remote.bookScrollId?.trim()) return null;
+    const pageNum = resolveKavitaPageNumber(remote.pageNum, remote.bookScrollId, book.pages);
+    if (pageNum === null || (pageNum === 0 && !remote.bookScrollId?.trim())) return null;
     return Math.max(0, pageNum / book.pages);
   }
 
   function metadataPercentage(book: BookRecord): number | null {
     if (!book.pages || book.pagesRead <= 0) return null;
     return book.pagesRead >= book.pages ? 1 : Math.max(0, book.pagesRead / book.pages);
+  }
+
+  function buildRemoteReading(
+    book: BookRecord,
+    url: string,
+    remote: KavitaProgress,
+  ): NonNullable<typeof reading> {
+    const completed = book.pages > 0 && remote.pageNum >= book.pages;
+    return {
+      book,
+      url,
+      cfi: null,
+      pageNum: resolveKavitaPageNumber(remote.pageNum, remote.bookScrollId, book.pages),
+      xpath: completed ? null : (remote.bookScrollId ?? null),
+      percentage: remotePercentage(remote, book),
+    };
+  }
+
+  function buildLocalReading(
+    book: BookRecord,
+    url: string,
+    local: StoredReadingState | null,
+  ): NonNullable<typeof reading> {
+    return {
+      book,
+      url,
+      cfi: local?.cfi || null,
+      pageNum: local?.pageNum ?? null,
+      xpath: local?.xpath ?? null,
+      percentage: local?.percentage ?? null,
+    };
   }
 
   async function relocated(book: BookRecord, location: ReaderLocation): Promise<void> {
@@ -1828,8 +1845,7 @@
       const resolvedPage =
         resolveKavitaPageNumber(remote.pageNum, remote.bookScrollId, book.pages) ??
         Math.max(0, remote.pageNum);
-      savedBook.pagesRead =
-        book.pages > 0 ? Math.max(0, Math.min(book.pages, resolvedPage)) : resolvedPage;
+      savedBook.pagesRead = Math.max(0, Math.min(book.pages, resolvedPage));
       savedBook.lastReadAt = remote.lastModifiedUtc ?? new Date().toISOString();
     }
   }
@@ -1924,29 +1940,8 @@
         return;
       }
 
-      const lastReadAt = current.remote.lastModifiedUtc ?? new Date().toISOString();
-      const completed = current.book.pages > 0 && current.remote.pageNum >= current.book.pages;
-      const resolvedPage =
-        resolveKavitaPageNumber(
-          current.remote.pageNum,
-          current.remote.bookScrollId,
-          current.book.pages,
-        ) ?? Math.max(0, current.remote.pageNum);
-      const pagesRead =
-        current.book.pages > 0
-          ? Math.max(0, Math.min(current.book.pages, resolvedPage))
-          : resolvedPage;
-      books = books.map((book) =>
-        book.id === current.book.id ? { ...book, pagesRead, lastReadAt } : book,
-      );
-      reading = {
-        book: current.book,
-        url: current.url,
-        cfi: null,
-        pageNum: resolvedPage,
-        xpath: completed ? null : (current.remote.bookScrollId ?? null),
-        percentage: remotePercentage(current.remote, current.book),
-      };
+      updateRemoteBookProgress(current.book, current.remote);
+      reading = buildRemoteReading(current.book, current.url, current.remote);
       dismissConflict();
       void refreshSyncStatus();
     } catch {
@@ -2233,6 +2228,7 @@
     </header>
 
     {#if continueBook}
+      {@const continueSeries = distinctBookSeries(continueBook)}
       <button
         class="card preset-tonal-surface mt-6 flex w-full cursor-pointer flex-wrap items-center gap-4 p-3 text-left sm:gap-5 sm:p-4"
         type="button"
@@ -2265,6 +2261,9 @@
           <p class="mt-0.5 truncate text-sm text-surface-700-300">
             {continueBook.author ?? t('library.unknownAuthor')}
           </p>
+          {#if continueSeries}
+            <p class="mt-0.5 truncate text-xs text-surface-700-300">{continueSeries}</p>
+          {/if}
           <div class="mt-2 flex items-center gap-2">
             <div
               class="h-2 flex-1 overflow-hidden rounded-full preset-filled-surface-200-800"
@@ -2778,6 +2777,7 @@
           >
             {#each visibleBooks.slice(rowStart, rowEnd) as book, bookOffset (book.id)}
               {@const bookIndex = rowStart + bookOffset}
+              {@const bookSeries = distinctBookSeries(book)}
               <article
                 use:observeBookCard
                 class="relative min-w-0 text-left"
@@ -2814,8 +2814,8 @@
                         <p class="mt-1 truncate text-sm text-surface-700-300">
                           {book.author ?? t('library.unknownAuthor')}
                         </p>
-                        {#if book.series}
-                          <p class="mt-1 truncate text-xs text-surface-700-300">{book.series}</p>
+                        {#if bookSeries}
+                          <p class="mt-1 truncate text-xs text-surface-700-300">{bookSeries}</p>
                         {/if}
                         {#if book.remoteAvailable === false}
                           <p class="mt-1 truncate text-xs text-warning-700-300">
@@ -2890,6 +2890,9 @@
                       <p class="mt-1 truncate text-sm text-surface-700-300">
                         {book.author ?? t('library.unknownAuthor')}
                       </p>
+                      {#if bookSeries}
+                        <p class="mt-1 truncate text-xs text-surface-700-300">{bookSeries}</p>
+                      {/if}
                       {#if book.remoteAvailable === false}
                         <p class="mt-1 truncate text-xs text-warning-700-300">
                           {book.downloadPath
@@ -2926,6 +2929,7 @@
   onAfterClose={ensureLibraryFocusAfterMenuClose}
 >
   {#if actionMenuBook}
+    {@const actionMenuSeries = distinctBookSeries(actionMenuBook)}
     <div class="flex items-start justify-between gap-3">
       <div class="min-w-0 flex-1">
         <p class="text-xs uppercase tracking-wider text-surface-700-300">
@@ -2940,6 +2944,9 @@
         <p class="truncate text-sm text-surface-700-300">
           {actionMenuBook.author ?? t('library.unknownAuthor')}
         </p>
+        {#if actionMenuSeries}
+          <p class="mt-0.5 truncate text-xs text-surface-700-300">{actionMenuSeries}</p>
+        {/if}
       </div>
       <button
         class="btn btn-sm h-11 w-11 shrink-0 !p-0"
@@ -3152,14 +3159,7 @@
         type="button"
         disabled={acceptingRemoteProgress}
         onclick={() => {
-          reading = {
-            book: conflict!.book,
-            url: conflict!.url,
-            cfi: conflict!.local.cfi || null,
-            pageNum: conflict!.local.pageNum ?? null,
-            xpath: conflict!.local.xpath,
-            percentage: conflict!.local.percentage,
-          };
+          reading = buildLocalReading(conflict!.book, conflict!.url, conflict!.local);
           closeConflict();
           void syncProgress(false);
         }}
