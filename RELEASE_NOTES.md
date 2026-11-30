@@ -7,6 +7,10 @@
 - Stop in-flight Kavita sync and transfer requests when connectivity drops
 - Replace regex HTML tag stripping in annotation comment normalization
 - Sync annotations and bookmarks with Kavita and isolate study data per server
+- test: align Library storage and recovery mocks with upstream master
+- fix: serialize local EPUB adoption and download cleanup boundary
+- fix: reconcile local EPUBs and gate server deletion on file cleanup
+- fix: override dark-mode CSS cascade and underlay SVG highlights
 - refactor: prune dead code in Android SDK preflight
 - ci: restrict iOS simulator slices and scope Swift caches
 - refactor: consolidate reader preference and bookmark helpers

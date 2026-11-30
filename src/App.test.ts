@@ -120,13 +120,16 @@ vi.mock('./lib/downloads/native-download', async (importOriginal) => {
   const actual = await importOriginal<typeof NativeDownloadModule>();
   return {
     ...actual,
+    bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
     cacheCover: vi.fn(),
     clearCoverCache: clearCoverCacheMock,
+    clearDownloadedBooks: vi.fn().mockResolvedValue(undefined),
     cleanupInterruptedEpubDownloads: cleanupInterruptedEpubDownloadsMock,
     deleteDownloadedEpub: vi.fn().mockResolvedValue(undefined),
     downloadEpub: vi.fn(),
     EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
     EpubTransferError: class EpubTransferError extends Error {},
+    listDownloadedEpubs: vi.fn().mockResolvedValue(null),
     verifyDownloadedEpub: verifyDownloadedEpubMock,
   };
 });
@@ -527,5 +530,35 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
     flushSync();
 
     expect(target.textContent).not.toContain('Static Glows Handbook');
+  });
+
+  it('prompts before resetting local data that valid downloaded EPUB files remain and reconnect after sync', async () => {
+    getServerMock.mockRejectedValueOnce(new Error('corrupt database'));
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    try {
+      mounted = mount(App, { target });
+
+      const findResetButton = () =>
+        [...target.querySelectorAll<HTMLButtonElement>('button')].find(
+          (btn) => btn.textContent?.trim() === 'Reset local data',
+        ) ?? null;
+
+      await vi.waitFor(() => {
+        expect(findResetButton()).not.toBeNull();
+      });
+
+      findResetButton()?.click();
+      flushSync();
+
+      expect(confirmSpy).toHaveBeenCalledWith(
+        'Reset local data? This clears saved reading progress, settings, and server configuration. Valid downloaded EPUB files stay on this device and reconnect after library sync.',
+      );
+      await vi.waitFor(() => {
+        expect(resetLocalDatabaseMock).toHaveBeenCalledOnce();
+      });
+    } finally {
+      confirmSpy.mockRestore();
+    }
   });
 });
