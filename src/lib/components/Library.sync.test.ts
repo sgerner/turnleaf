@@ -6,6 +6,7 @@ import type * as ThemesModule from '../themes/themes';
 import {
   getBooks,
   getPendingSync,
+  getSyncStatus,
   reconcileBooks,
   saveLocalProgress,
   saveServer,
@@ -664,23 +665,51 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(progressSaveCount).toBe(0);
   });
 
-  it('waits for WebView navigator.onLine before syncing and refreshing after native Network reconnects', async () => {
+  it('stops queued progress uploads between requests on disconnect without marking remaining items as failures', async () => {
     networkConnected = false;
-    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
-    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/8)', '//body/p[8]', 0.5, 2);
+    const secondBook: BookRecord = {
+      ...seededBook,
+      id: 'server-1:1:11',
+      chapterId: 11,
+      title: 'The Dispossessed',
+    };
+    const thirdBook: BookRecord = {
+      ...seededBook,
+      id: 'server-1:1:12',
+      chapterId: 12,
+      title: 'The Lathe of Heaven',
+    };
+    await reconcileBooks(server.id, [seededBook, secondBook, thirdBook]);
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/2)', '//body/p[2]', 0.2, 1);
+    await saveLocalProgress(secondBook, 'epubcfi(/6/6!/4/4)', '//body/p[4]', 0.4, 2);
+    await saveLocalProgress(thirdBook, 'epubcfi(/6/8!/4/6)', '//body/p[6]', 0.6, 3);
 
-    const observedPaths: string[] = [];
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const firstUploadStarted = deferred<void>();
+    const firstUploadGate = deferred<void>();
+    let uploadCalls = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = new URL(String(input));
-      observedPaths.push(url.pathname);
       if (url.pathname === '/api/Reader/progress') {
+        uploadCalls += 1;
+        if (uploadCalls === 1) {
+          firstUploadStarted.resolve();
+          await firstUploadGate.promise;
+        }
         return new Response(null, { status: 204 });
       }
       if (url.pathname === '/api/Series/v2') {
-        return jsonResponse([seriesListItem(50)]);
-      }
-      if (url.pathname === '/api/Series/series-detail') {
-        return jsonResponse(seriesDetailPayload(50));
+        return new Promise<Response>((_resolve, reject) => {
+          if (init?.signal?.aborted) {
+            reject(new DOMException('Aborted', 'AbortError'));
+            return;
+          }
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true },
+          );
+        });
       }
       if (url.pathname === '/api/Image/series-cover') {
         return new Response(new Blob(['cover']), { status: 200 });
@@ -690,23 +719,27 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
 
     await mountLibrary();
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(observedPaths).toEqual([]);
+    expect(uploadCalls).toBe(0);
 
-    // Native Network plugin reports connected before Chromium WebView updates navigator.onLine.
     networkConnected = true;
     for (const listener of networkListeners) {
       listener({ connected: true, connectionType: 'wifi' });
     }
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(observedPaths).toEqual([]);
-    expect((await getPendingSync(server.id)).length).toBe(1);
+    await firstUploadStarted.promise;
 
-    // WebView finishes updating navigator.onLine and dispatches window 'online'.
-    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
-    window.dispatchEvent(new Event('online'));
+    // Transport drops while first upload is in flight: syncController aborts so books 2 & 3 are not started
+    networkConnected = false;
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    firstUploadGate.resolve();
 
-    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
-    await waitForCondition(() => observedPaths.includes('/api/Series/v2'));
-    expect(observedPaths).toContain('/api/Reader/progress');
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 2);
+    expect(uploadCalls).toBe(1);
+    expect(await getSyncStatus(server.id)).toMatchObject({
+      pendingCount: 2,
+      failedCount: 0,
+      lastError: null,
+    });
   });
 });
