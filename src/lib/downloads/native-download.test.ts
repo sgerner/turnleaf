@@ -530,6 +530,150 @@ describe('native EPUB download boundary', () => {
       delete fsRecord.readdir;
     }
   });
+
+  it.each([
+    { mode: 'direct', lateOutcome: 'resolve' },
+    { mode: 'session', lateOutcome: 'reject' },
+  ] as const)(
+    'isolates per-attempt partial paths when a timed-out attempt writes late ($mode / $lateOutcome) without corrupting, deleting, or orphaning files',
+    async ({ mode, lateOutcome }) => {
+      vi.useFakeTimers();
+      const validEpub = new Uint8Array(readFileSync('dev/kavita/data/Books/lorem-ipsum.epub'));
+      const filesByPath = new Map<string, Uint8Array>();
+      const bookId = `timeout-race-${mode}-${lateOutcome}`;
+      const finalPath = `books/${bookId}.epub`;
+      const toDataPath = (uri: string): string =>
+        uri.startsWith('file://') ? uri.slice('file://'.length) : uri;
+
+      const fsRecord = Filesystem as unknown as Record<string, unknown>;
+      fsRecord.readdir = vi.fn(async ({ path: dir }: { path: string }) => {
+        const prefix = `${dir}/`;
+        const files = Array.from(filesByPath.entries())
+          .filter(([key]) => key.startsWith(prefix) && !key.slice(prefix.length).includes('/'))
+          .map(([key, bytes]) => ({
+            name: key.slice(prefix.length),
+            type: 'file' as const,
+            size: bytes.byteLength,
+            mtime: 0,
+            uri: `file://${key}`,
+          }));
+        return { files };
+      });
+
+      vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+        if (path === 'books') {
+          return { type: 'directory', size: 0, name: 'books', mtime: 0, uri: 'file://books' };
+        }
+        const bytes = filesByPath.get(path);
+        if (!bytes) throw { code: 'OS-PLUG-FILE-0008' };
+        return {
+          type: 'file',
+          size: bytes.byteLength,
+          name: path.split('/').at(-1) ?? path,
+          mtime: 0,
+          uri: `file://${path}`,
+        };
+      });
+      vi.mocked(Filesystem.readFile).mockImplementation(
+        async ({ path, offset = 0, length = -1 }) => {
+          const bytes = filesByPath.get(path);
+          if (!bytes) throw { code: 'OS-PLUG-FILE-0008' };
+          return {
+            data: encoded(bytes.slice(offset, length > 0 ? offset + length : undefined)),
+          };
+        },
+      );
+      vi.mocked(Filesystem.rename).mockImplementation(async ({ from, to }) => {
+        const bytes = filesByPath.get(from);
+        if (!bytes) throw { code: 'OS-PLUG-FILE-0008' };
+        filesByPath.set(to, bytes);
+        filesByPath.delete(from);
+        native.renamed = true;
+      });
+      vi.mocked(Filesystem.deleteFile).mockImplementation(async ({ path }) => {
+        native.deleted.push(path);
+        filesByPath.delete(path);
+      });
+
+      let attempt0Path = '';
+      let attempt1Path = '';
+      let writeLateFromAttempt0!: (payload: string) => void;
+      let settleAttempt0!: () => void;
+
+      vi.mocked(FileTransfer.downloadFile)
+        .mockImplementationOnce(({ path }) => {
+          attempt0Path = toDataPath(path);
+          filesByPath.set(
+            attempt0Path,
+            new TextEncoder().encode('attempt-0-stalled-partial-bytes'),
+          );
+          writeLateFromAttempt0 = (payload: string) => {
+            filesByPath.set(attempt0Path, new TextEncoder().encode(payload));
+          };
+          return new Promise((resolve, reject) => {
+            settleAttempt0 = () => {
+              if (lateOutcome === 'resolve') {
+                resolve({} as never);
+              } else {
+                reject({ code: 'OS-PLUG-FLTR-0008' });
+              }
+            };
+          });
+        })
+        .mockImplementationOnce(async ({ path }) => {
+          attempt1Path = toDataPath(path);
+          expect(attempt1Path).not.toBe(attempt0Path);
+          expect(filesByPath.has(attempt0Path)).toBe(true);
+          expect(native.deleted).not.toContain(attempt0Path);
+
+          filesByPath.set(attempt1Path, validEpub.slice());
+          // Attempt 0 writes late garbage while Attempt 1 is completing and validating.
+          writeLateFromAttempt0('<html>late timed-out overwrite during retry</html>');
+          return {} as never;
+        });
+
+      try {
+        const pendingResult =
+          mode === 'session'
+            ? startEpubDownload('https://books.example.com/download', 'secret', bookId).result
+            : downloadEpub('https://books.example.com/download', 'secret', bookId);
+
+        // Advance past Attempt 0 watchdog (12,000 + 15,000 = 27,000 ms) and 750 ms retry delay.
+        await vi.advanceTimersByTimeAsync(27_000);
+        expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(750);
+        expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(2);
+
+        const downloaded = await pendingResult;
+        expect(downloaded).toMatchObject({
+          relativePath: finalPath,
+          size: validEpub.byteLength,
+        });
+        expect(filesByPath.get(finalPath)).toEqual(validEpub);
+        expect(filesByPath.has(attempt1Path)).toBe(false);
+
+        // Attempt 0 writes another late chunk after the retry already succeeded, then settles.
+        writeLateFromAttempt0('<html>late timed-out write after retry completed</html>');
+        expect(filesByPath.has(attempt0Path)).toBe(true);
+        settleAttempt0();
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(filesByPath.has(finalPath)).toBe(true);
+        expect(filesByPath.get(finalPath)).toEqual(validEpub);
+        expect(native.deleted).toContain(attempt0Path);
+        expect(native.deleted).not.toContain(finalPath);
+        expect(Array.from(filesByPath.keys())).toEqual([finalPath]);
+
+        await expect(verifyDownloadedEpub(finalPath)).resolves.toMatchObject({
+          relativePath: finalPath,
+          size: validEpub.byteLength,
+        });
+      } finally {
+        delete fsRecord.readdir;
+      }
+    },
+  );
 });
 
 describe('native cover cache', () => {
