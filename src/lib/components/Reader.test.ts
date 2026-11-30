@@ -8,6 +8,7 @@ import {
   serializeAnnotations,
   type StoredAnnotation,
 } from '../reader/annotations';
+import { defaultAppearance } from '../reader/appearance';
 import {
   MAX_BOOKMARKS,
   parseBookmarks,
@@ -36,176 +37,182 @@ type CapturedSessionCallbacks = {
   onKeyboardNavigation: ((event: KeyboardEvent) => void) | undefined;
 };
 
-const { getPreferencesMock, setPreferencesMock } = vi.hoisted(() => ({
-  getPreferencesMock: vi.fn(async (_keys: readonly string[]) => new Map<string, string>()),
-  setPreferencesMock: vi.fn(async (_entries: ReadonlyMap<string, string>) => {}),
-}));
+const { getPreferencesMock, setPreferencesMock, applyAppearanceMock, sessionState } = vi.hoisted(
+  () => {
+    const getPreferencesMock = vi.fn(async (_keys: readonly string[]) => new Map<string, string>());
+    const setPreferencesMock = vi.fn(async (_entries: ReadonlyMap<string, string>) => {});
+    const applyAppearanceMock = vi.fn();
 
-const sessionState = vi.hoisted(() => {
-  type OpenHandlers = {
-    onRelocated: (
-      location: ReaderLocation,
-      origin: ReaderLocationOrigin,
-      returnTarget?: ReaderLinkReturnTarget,
-    ) => void;
-    onZoneTap: (zone: 'previous' | 'center' | 'next') => void;
-    onSelection: (selection: ReaderSelection | null) => void;
-    onKeydown: (event: KeyboardEvent) => void;
-  };
+    type OpenHandlers = {
+      onRelocated: (
+        location: ReaderLocation,
+        origin: ReaderLocationOrigin,
+        returnTarget?: ReaderLinkReturnTarget,
+      ) => void;
+      onZoneTap: (zone: 'previous' | 'center' | 'next') => void;
+      onSelection: (selection: ReaderSelection | null) => void;
+      onKeydown: (event: KeyboardEvent) => void;
+    };
 
-  let onLocation: OpenHandlers['onRelocated'] | null = null;
-  let onTap: OpenHandlers['onZoneTap'] | null = null;
-  let onSelection: OpenHandlers['onSelection'] | null = null;
-  let onKeyboardNavigation: OpenHandlers['onKeydown'] | null = null;
-  let latestHandlers: OpenHandlers | null = null;
-  let toc: TocItem[] = [{ label: 'Chapter 1', href: 'ch1.xhtml', children: [] }];
+    let onLocation: OpenHandlers['onRelocated'] | null = null;
+    let onTap: OpenHandlers['onZoneTap'] | null = null;
+    let onSelection: OpenHandlers['onSelection'] | null = null;
+    let onKeyboardNavigation: OpenHandlers['onKeydown'] | null = null;
+    let latestHandlers: OpenHandlers | null = null;
+    let toc: TocItem[] = [{ label: 'Chapter 1', href: 'ch1.xhtml', children: [] }];
 
-  const defaultOpenHook = async (
-    _target: HTMLElement,
-    _cfi: string | null,
-    _xpath: string | null,
-    _percentage: number | null,
-    _appearance: unknown,
-    locationCb: OpenHandlers['onRelocated'],
-    _tapCb: OpenHandlers['onZoneTap'],
-    _selectionCb?: OpenHandlers['onSelection'],
-    _keyCb?: OpenHandlers['onKeydown'],
-  ) => {
-    locationCb(
-      {
-        cfi: 'epubcfi(/6/2!/4/2/1:0)',
-        xpath: '//body/DocFragment[1]/body/p[1]',
-        href: 'ch1.xhtml',
-        percentage: 0.25,
-        spineIndex: 0,
-        pageIndex: 0,
-        pageCount: 4,
-      },
-      'restore',
-    );
-  };
-
-  const openSessionMock = vi.fn(defaultOpenHook);
-
-  const state = {
-    callbacks: null as CapturedSessionCallbacks | null,
-    mockSession: {
-      open: vi.fn(
-        async (
-          target: HTMLElement,
-          cfi: string | null,
-          xpath: string | null,
-          percentage: number | null,
-          appearance: unknown,
-          locationCb: OpenHandlers['onRelocated'],
-          tapCb: OpenHandlers['onZoneTap'],
-          selectionCb?: OpenHandlers['onSelection'],
-          keyCb?: OpenHandlers['onKeydown'],
-        ) => {
-          const frame = document.createElement('iframe');
-          target.replaceChildren(frame);
-          onLocation = locationCb;
-          onTap = tapCb;
-          onSelection = selectionCb ?? null;
-          onKeyboardNavigation = keyCb ?? null;
-          latestHandlers = {
-            onRelocated: locationCb,
-            onZoneTap: tapCb,
-            onSelection: selectionCb ?? (() => {}),
-            onKeydown: keyCb ?? (() => {}),
-          };
-          state.callbacks = {
-            onLocation: locationCb,
-            onTap: tapCb,
-            onSelection: selectionCb,
-            onKeyboardNavigation: keyCb,
-          };
-          await openSessionMock(
-            target,
-            cfi,
-            xpath,
-            percentage,
-            appearance,
-            locationCb,
-            tapCb,
-            selectionCb,
-            keyCb,
-          );
-        },
-      ),
-      next: vi.fn(async () => {}),
-      previous: vi.fn(async () => {}),
-      display: vi.fn(async (href: string) => {
-        onLocation?.(
-          {
-            cfi: `epubcfi(${href})`,
-            xpath: '//body/DocFragment[1]/body/p[2]',
-            href,
-            percentage: 0.5,
-            spineIndex: 0,
-            pageIndex: 1,
-            pageCount: 4,
-          },
-          'jump',
-        );
-      }),
-      displayCfi: vi.fn(async (cfi: string) => {
-        onLocation?.(
-          {
-            cfi,
-            xpath: '//body/DocFragment[1]/body/p[2]',
-            href: 'ch1.xhtml',
-            percentage: 0.5,
-            spineIndex: 0,
-            pageIndex: 1,
-            pageCount: 4,
-          },
-          'jump',
-        );
-        return true;
-      }),
-      displayServerLocation: vi.fn(async () => true),
-      displayServerPercentage: vi.fn(async () => true),
-      tableOfContents: vi.fn(() => toc),
-      updateHighlights: vi.fn(),
-      getVisiblePassages: vi.fn((): ReaderSelection[] => []),
-      clearSelection: vi.fn(),
-      clearTextSelection: vi.fn(),
-      search: vi.fn(async () => [
+    const defaultOpenHook = async (
+      _target: HTMLElement,
+      _cfi: string | null,
+      _xpath: string | null,
+      _percentage: number | null,
+      _appearance: unknown,
+      locationCb: OpenHandlers['onRelocated'],
+      _tapCb: OpenHandlers['onZoneTap'],
+      _selectionCb?: OpenHandlers['onSelection'],
+      _keyCb?: OpenHandlers['onKeydown'],
+    ) => {
+      locationCb(
         {
-          cfi: 'epubcfi(/6/2!/4/2/8:0)',
-          excerpt: 'Matching excerpt',
+          cfi: 'epubcfi(/6/2!/4/2/1:0)',
+          xpath: '//body/DocFragment[1]/body/p[1]',
           href: 'ch1.xhtml',
+          percentage: 0.25,
           spineIndex: 0,
+          pageIndex: 0,
+          pageCount: 4,
         },
-      ]),
-      applyAppearance: vi.fn(),
-      destroy: vi.fn(),
-    },
-    openSessionMock,
-    getHandlers: () => latestHandlers,
-    resetHandlers: () => {
-      latestHandlers = null;
-      state.callbacks = null;
-    },
-    resetOpenImplementation: () => {
-      openSessionMock.mockImplementation(defaultOpenHook);
-    },
-    emitLocation: (
-      location: ReaderLocation,
-      origin: ReaderLocationOrigin,
-      returnTarget?: ReaderLinkReturnTarget,
-    ) => onLocation?.(location, origin, returnTarget),
-    emitTap: (zone: 'previous' | 'center' | 'next') => onTap?.(zone),
-    emitSelection: (selection: ReaderSelection | null) => onSelection?.(selection),
-    emitIframeKeydown: (event: KeyboardEvent) => onKeyboardNavigation?.(event),
-    setToc: (items: TocItem[]) => {
-      toc = items;
-    },
-  };
+        'restore',
+      );
+    };
 
-  return state;
-});
+    const openSessionMock = vi.fn(defaultOpenHook);
+
+    const state = {
+      callbacks: null as CapturedSessionCallbacks | null,
+      mockSession: {
+        open: vi.fn(
+          async (
+            target: HTMLElement,
+            cfi: string | null,
+            xpath: string | null,
+            percentage: number | null,
+            appearance: unknown,
+            locationCb: OpenHandlers['onRelocated'],
+            tapCb: OpenHandlers['onZoneTap'],
+            selectionCb?: OpenHandlers['onSelection'],
+            keyCb?: OpenHandlers['onKeydown'],
+          ) => {
+            const frame = document.createElement('iframe');
+            target.replaceChildren(frame);
+            onLocation = locationCb;
+            onTap = tapCb;
+            onSelection = selectionCb ?? null;
+            onKeyboardNavigation = keyCb ?? null;
+            latestHandlers = {
+              onRelocated: locationCb,
+              onZoneTap: tapCb,
+              onSelection: selectionCb ?? (() => {}),
+              onKeydown: keyCb ?? (() => {}),
+            };
+            state.callbacks = {
+              onLocation: locationCb,
+              onTap: tapCb,
+              onSelection: selectionCb,
+              onKeyboardNavigation: keyCb,
+            };
+            await openSessionMock(
+              target,
+              cfi,
+              xpath,
+              percentage,
+              appearance,
+              locationCb,
+              tapCb,
+              selectionCb,
+              keyCb,
+            );
+          },
+        ),
+        next: vi.fn(async () => {}),
+        previous: vi.fn(async () => {}),
+        display: vi.fn(async (href: string) => {
+          onLocation?.(
+            {
+              cfi: `epubcfi(${href})`,
+              xpath: '//body/DocFragment[1]/body/p[2]',
+              href,
+              percentage: 0.5,
+              spineIndex: 0,
+              pageIndex: 1,
+              pageCount: 4,
+            },
+            'jump',
+          );
+        }),
+        displayCfi: vi.fn(async (cfi: string) => {
+          onLocation?.(
+            {
+              cfi,
+              xpath: '//body/DocFragment[1]/body/p[2]',
+              href: 'ch1.xhtml',
+              percentage: 0.5,
+              spineIndex: 0,
+              pageIndex: 1,
+              pageCount: 4,
+            },
+            'jump',
+          );
+          return true;
+        }),
+        displayServerLocation: vi.fn(async () => true),
+        displayServerPercentage: vi.fn(async () => true),
+        tableOfContents: vi.fn(() => toc),
+        updateHighlights: vi.fn(),
+        getVisiblePassages: vi.fn((): ReaderSelection[] => []),
+        clearSelection: vi.fn(),
+        clearTextSelection: vi.fn(),
+        search: vi.fn(async () => [
+          {
+            cfi: 'epubcfi(/6/2!/4/2/8:0)',
+            excerpt: 'Matching excerpt',
+            href: 'ch1.xhtml',
+            spineIndex: 0,
+          },
+        ]),
+        applyAppearance: applyAppearanceMock,
+        destroy: vi.fn(),
+      },
+      openSessionMock,
+      getHandlers: () => latestHandlers,
+      resetHandlers: () => {
+        latestHandlers = null;
+        state.callbacks = null;
+      },
+      resetOpenImplementation: () => {
+        openSessionMock.mockImplementation(defaultOpenHook);
+      },
+      emitLocation: (
+        location: ReaderLocation,
+        origin: ReaderLocationOrigin,
+        returnTarget?: ReaderLinkReturnTarget,
+      ) => onLocation?.(location, origin, returnTarget),
+      emitTap: (zone: 'previous' | 'center' | 'next') => onTap?.(zone),
+      emitSelection: (selection: ReaderSelection | null) => onSelection?.(selection),
+      emitIframeKeydown: (event: KeyboardEvent) => onKeyboardNavigation?.(event),
+      setToc: (items: TocItem[]) => {
+        toc = items;
+      },
+    };
+
+    return {
+      getPreferencesMock,
+      setPreferencesMock,
+      applyAppearanceMock,
+      sessionState: state,
+    };
+  },
+);
 
 vi.mock('svelte/transition', () => ({
   fade: () => ({ duration: 0 }),
@@ -884,6 +891,152 @@ describe('Reader mount lifecycle', () => {
     await unmount(mounted);
     mounted = null;
     expect(destroySessionMock).toHaveBeenCalledOnce();
+  });
+
+  it('batches slider input via requestAnimationFrame and flushes combined state when toggling publisher formatting', async () => {
+    const rafCallbacks: FrameRequestCallback[] = [];
+    let nextRafId = 1;
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((callback: FrameRequestCallback) => {
+        const id = nextRafId++;
+        rafCallbacks.push(callback);
+        return id;
+      });
+    const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {
+      rafCallbacks.length = 0;
+    });
+
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:appearance-book',
+          bookId: 'book-4',
+          title: 'Appearance Book',
+          initialCfi: 'epubcfi(/6/2!/4/2/10:0)',
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+        },
+      });
+      flushSync();
+
+      await vi.waitFor(() => {
+        expect(openSessionMock).toHaveBeenCalledOnce();
+      });
+
+      const showControlsBtn = target.querySelector<HTMLButtonElement>(
+        'button[aria-label="Show reading controls"]',
+      );
+      expect(showControlsBtn).not.toBeNull();
+      showControlsBtn!.click();
+      flushSync();
+
+      const openAppearanceBtn = target.querySelector<HTMLButtonElement>(
+        'button[aria-label="Text, reading appearance"]',
+      );
+      expect(openAppearanceBtn).not.toBeNull();
+      openAppearanceBtn!.click();
+      flushSync();
+
+      applyAppearanceMock.mockClear();
+      rafCallbacks.length = 0;
+
+      const fontSizeInput = target.querySelector<HTMLInputElement>(
+        '#reader-appearance input[aria-label="Text size"]',
+      );
+      const lineHeightInput = target.querySelector<HTMLInputElement>(
+        '#reader-appearance input[aria-label="Line height"]',
+      );
+      const marginInput = target.querySelector<HTMLInputElement>(
+        '#reader-appearance input[aria-label="Page margins"]',
+      );
+      const bottomMarginInput = target.querySelector<HTMLInputElement>(
+        '#reader-appearance input[aria-label="Bottom margin"]',
+      );
+      const paragraphSpacingInput = target.querySelector<HTMLInputElement>(
+        '#reader-appearance input[aria-label="Paragraph spacing"]',
+      );
+      expect(fontSizeInput).not.toBeNull();
+      expect(lineHeightInput).not.toBeNull();
+      expect(marginInput).not.toBeNull();
+      expect(bottomMarginInput).not.toBeNull();
+      expect(paragraphSpacingInput).not.toBeNull();
+
+      // 1. 30-step slider burst across all 5 range sliders coalesces into a single rAF applyAppearance call
+      for (let step = 1; step <= 30; step += 1) {
+        fontSizeInput!.value = String(16 + (step % 9));
+        fontSizeInput!.dispatchEvent(new Event('input', { bubbles: true }));
+        if (step % 5 === 0) {
+          lineHeightInput!.value = (1.4 + (step / 5) * 0.1).toFixed(1);
+          lineHeightInput!.dispatchEvent(new Event('input', { bubbles: true }));
+          marginInput!.value = String(16 + step);
+          marginInput!.dispatchEvent(new Event('input', { bubbles: true }));
+          bottomMarginInput!.value = String((step % 8) * 4);
+          bottomMarginInput!.dispatchEvent(new Event('input', { bubbles: true }));
+          paragraphSpacingInput!.value = ((step % 11) * 0.1).toFixed(1);
+          paragraphSpacingInput!.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      }
+      flushSync();
+
+      // Labels and aria-valuetext update immediately while session.applyAppearance is deferred to one rAF
+      expect(fontSizeInput!.getAttribute('aria-valuetext')).toBe('19 pixels');
+      expect(lineHeightInput!.getAttribute('aria-valuetext')).toBe('2.0');
+      expect(marginInput!.getAttribute('aria-valuetext')).toBe('46 pixels');
+      expect(bottomMarginInput!.getAttribute('aria-valuetext')).toBe('24 pixels');
+      expect(paragraphSpacingInput!.getAttribute('aria-valuetext')).toBe('0.8 em');
+      expect(applyAppearanceMock).not.toHaveBeenCalled();
+      expect(rafCallbacks).toHaveLength(1);
+
+      const frameCallback = rafCallbacks.shift()!;
+      frameCallback(16);
+      expect(applyAppearanceMock).toHaveBeenCalledExactlyOnceWith({
+        ...defaultAppearance,
+        fontSize: 19,
+        lineHeight: 2,
+        margin: 46,
+        bottomMargin: 24,
+        paragraphSpacing: 0.8,
+      });
+
+      // 2. Subsequent slider input followed immediately by toggling "Respect publisher formatting"
+      // cancels the pending slider rAF and flushes both updates synchronously.
+      applyAppearanceMock.mockClear();
+      fontSizeInput!.value = '24';
+      fontSizeInput!.dispatchEvent(new Event('input', { bubbles: true }));
+      paragraphSpacingInput!.value = '1';
+      paragraphSpacingInput!.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+      expect(applyAppearanceMock).not.toHaveBeenCalled();
+      expect(rafCallbacks).toHaveLength(1);
+
+      const publisherCheckbox = Array.from(
+        target.querySelectorAll<HTMLLabelElement>('#reader-appearance label'),
+      )
+        .find((label) => label.textContent?.includes('Respect publisher formatting'))
+        ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+      expect(publisherCheckbox).not.toBeNull();
+      expect(publisherCheckbox!.checked).toBe(true);
+
+      publisherCheckbox!.checked = false;
+      publisherCheckbox!.dispatchEvent(new Event('change', { bubbles: true }));
+      flushSync();
+
+      expect(cancelRafSpy).toHaveBeenCalledOnce();
+      expect(applyAppearanceMock).toHaveBeenCalledExactlyOnceWith({
+        ...defaultAppearance,
+        fontSize: 24,
+        lineHeight: 2,
+        margin: 46,
+        bottomMargin: 24,
+        paragraphSpacing: 1,
+        publisherStyles: false,
+      });
+    } finally {
+      rafSpy.mockRestore();
+      cancelRafSpy.mockRestore();
+    }
   });
 
   it('loads and persists bookmarks, history, and annotations using readerPreferenceKeys', async () => {
