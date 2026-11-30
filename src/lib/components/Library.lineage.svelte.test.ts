@@ -343,15 +343,17 @@ describe('Library and Reader lineage UX', () => {
     const settingsButton = target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]');
     expect(settingsButton).not.toBeNull();
     settingsButton!.click();
-    await settle();
-
-    const keyInput = target.querySelector<HTMLInputElement>('#replacement-api-key');
-    expect(keyInput).not.toBeNull();
-    keyInput!.value = 'replacement-key';
-    keyInput!.dispatchEvent(new Event('input', { bubbles: true }));
+    const keyInput = await vi.waitFor(() => {
+      flushSync();
+      const input = target.querySelector<HTMLInputElement>('#replacement-api-key');
+      expect(input).not.toBeNull();
+      return input!;
+    });
+    keyInput.value = 'replacement-key';
+    keyInput.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
 
-    const form = keyInput!.closest('form');
+    const form = keyInput.closest('form');
     expect(form).not.toBeNull();
     form!.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
     await settle();
