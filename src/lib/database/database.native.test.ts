@@ -4,7 +4,7 @@ import capacitorConfig from '../../../capacitor.config';
 import { createTestBook } from './fixtures/test-records';
 
 const mocks = vi.hoisted(() => {
-  let databaseVersion = 9;
+  let databaseVersion = 14;
   const executeSet = vi.fn<(tasks: capSQLiteSet[]) => Promise<capSQLiteChanges>>(async () => ({
     changes: { changes: 0 },
   }));
@@ -33,7 +33,7 @@ const mocks = vi.hoisted(() => {
     db,
     executeSet,
     reset() {
-      databaseVersion = 9;
+      databaseVersion = 14;
       vi.clearAllMocks();
     },
     setDatabaseVersion(version: number) {
@@ -467,11 +467,11 @@ it('records each migration and its user version in one transactional execute cal
     "PRAGMA table_info('sync_queue');",
     "PRAGMA table_info('reading_state');",
   ]);
-  expect(mocks.db.execute).toHaveBeenCalledTimes(10);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(15);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   const migrationCalls = mocks.db.execute.mock.calls.slice(1);
-  expect(migrationCalls).toHaveLength(9);
-  expect(migrationCalls.map(([, transaction]) => transaction)).toEqual(Array(9).fill(true));
+  expect(migrationCalls).toHaveLength(14);
+  expect(migrationCalls.map(([, transaction]) => transaction)).toEqual(Array(14).fill(true));
   expect(migrationCalls.map(([sql]) => sql)).toEqual([
     expect.stringContaining('CREATE TABLE IF NOT EXISTS server_config'),
     expect.stringContaining('ALTER TABLE books ADD COLUMN pages'),
@@ -481,6 +481,11 @@ it('records each migration and its user version in one transactional execute cal
     expect.stringContaining('ALTER TABLE sync_queue ADD COLUMN revision'),
     expect.stringContaining('ALTER TABLE reading_state ADD COLUMN sync_revision'),
     expect.stringContaining('ALTER TABLE books ADD COLUMN remote_file_size'),
+    expect.stringContaining('ALTER TABLE books ADD COLUMN file_id'),
+    expect.stringContaining('ALTER TABLE books ADD COLUMN sort_order'),
+    expect.stringContaining('CREATE TABLE IF NOT EXISTS annotations'),
+    expect.stringContaining('CREATE TABLE IF NOT EXISTS shelves'),
+    expect.stringContaining('ALTER TABLE sync_queue ADD COLUMN last_error_key'),
     expect.stringContaining('ALTER TABLE books ADD COLUMN has_cover_image'),
   ]);
   expect(migrationCalls.map(([sql]) => sql.trim().split('\n').at(-1))).toEqual([
@@ -493,13 +498,18 @@ it('records each migration and its user version in one transactional execute cal
     'PRAGMA user_version = 7;',
     'PRAGMA user_version = 8;',
     'PRAGMA user_version = 9;',
+    'PRAGMA user_version = 10;',
+    'PRAGMA user_version = 11;',
+    'PRAGMA user_version = 12;',
+    'PRAGMA user_version = 13;',
+    'PRAGMA user_version = 14;',
   ]);
 });
 
-it('upgrades a v8 database with only migration v9 and maps has_cover_image in getBooks and getBookById', async () => {
+it('upgrades a v13 database with only migration v14 and maps has_cover_image in getBooks and getBookById', async () => {
   const { getBookById, getBooks, openDatabase, resetLocalDatabase } = await import('./database');
   await resetLocalDatabase();
-  mocks.setDatabaseVersion(8);
+  mocks.setDatabaseVersion(13);
   mocks.db.execute.mockClear();
   mocks.db.query.mockClear();
   mocks.executeSet.mockClear();
@@ -511,7 +521,7 @@ it('upgrades a v8 database with only migration v9 and maps has_cover_image in ge
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
     2,
-    'ALTER TABLE books ADD COLUMN has_cover_image INTEGER;\nPRAGMA user_version = 9;',
+    'ALTER TABLE books ADD COLUMN has_cover_image INTEGER;\nPRAGMA user_version = 14;',
     true,
   );
 
@@ -657,8 +667,9 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips pre-existin
   expect(mocks.db.query.mock.calls.map(([sql]) => sql)).toEqual([
     'PRAGMA journal_mode = WAL;',
     "PRAGMA table_info('books');",
+    "PRAGMA table_info('sync_queue');",
   ]);
-  expect(mocks.db.execute).toHaveBeenCalledTimes(3);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(8);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
     2,
@@ -670,8 +681,8 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips pre-existin
     true,
   );
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
-    3,
-    'ALTER TABLE books ADD COLUMN has_cover_image INTEGER;\nPRAGMA user_version = 9;',
+    8,
+    'ALTER TABLE books ADD COLUMN has_cover_image INTEGER;\nPRAGMA user_version = 14;',
     true,
   );
 });
@@ -701,13 +712,14 @@ it('skips all ALTER TABLE ADD COLUMN statements and advances user_version when a
   expect(mocks.db.query.mock.calls.map(([sql]) => sql)).toEqual([
     'PRAGMA journal_mode = WAL;',
     "PRAGMA table_info('books');",
+    "PRAGMA table_info('sync_queue');",
   ]);
-  expect(mocks.db.execute).toHaveBeenCalledTimes(3);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(8);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(2, 'PRAGMA user_version = 8;', true);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
-    3,
-    'ALTER TABLE books ADD COLUMN has_cover_image INTEGER;\nPRAGMA user_version = 9;',
+    8,
+    'ALTER TABLE books ADD COLUMN has_cover_image INTEGER;\nPRAGMA user_version = 14;',
     true,
   );
 });
