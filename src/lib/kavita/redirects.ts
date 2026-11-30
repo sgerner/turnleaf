@@ -12,6 +12,7 @@ export type KavitaErrorCode =
   | 'invalid-payload'
   | 'malformed-json'
   | 'invalid-progress'
+  | 'incomplete-series-page'
   | 'oversized-series-page'
   | 'repeated-series-page'
   | 'too-many-series'

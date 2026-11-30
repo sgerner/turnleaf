@@ -186,6 +186,19 @@ describe('i18n locale resolution and fallback', () => {
       text: translate('ja', 'error.kavita.httpStatus', { status: 502 }),
     });
 
+    const kavitaIncompletePageErr = new KavitaError(
+      'Kavita returned an incomplete series page.',
+      'invalid-response',
+      undefined,
+      'incomplete-series-page',
+    );
+    expect(localizeError(kavitaIncompletePageErr, 'library.msg.refreshFailed', 'es')).toEqual({
+      text: es['error.kavita.incompleteSeriesPage']!,
+    });
+    expect(localizeStoredSyncError('Kavita returned an incomplete series page.', 'de')).toEqual({
+      text: de['error.kavita.incompleteSeriesPage']!,
+    });
+
     const epubErr = new EpubValidationError('The downloaded EPUB is truncated.', 'truncated');
     expect(epubErr.message).toBe('The downloaded EPUB is truncated.');
     expect(localizeError(epubErr, 'library.msg.downloadSaveFailed', 'de')).toEqual({

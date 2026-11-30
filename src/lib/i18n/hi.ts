@@ -499,6 +499,7 @@ export const hi: PartialMessages = {
   'error.kavita.invalidPayload': '{target} पर Kavita प्रतिक्रिया पढ़ी नहीं जा सकी।',
   'error.kavita.malformedJson': 'Kavita ने {endpoint} पर विकृत JSON लौटाया।',
   'error.kavita.invalidProgress': 'Kavita ने अमान्य पठन प्रगति प्रतिक्रिया लौटाई।',
+  'error.kavita.incompleteSeriesPage': 'Kavita ने अधूरा सीरीज़ पृष्ठ लौटाया।',
   'error.kavita.oversizedSeriesPage': 'Kavita ने अत्यधिक बड़ा सीरीज़ पृष्ठ लौटाया।',
   'error.kavita.repeatedSeriesPage': 'Kavita ने दोहराया गया सीरीज़ पृष्ठ लौटाया।',
   'error.kavita.tooManySeries': 'Kavita ने बहुत अधिक सीरीज़ लौटाईं।',

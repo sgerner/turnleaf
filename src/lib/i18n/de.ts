@@ -537,6 +537,7 @@ export const de: PartialMessages = {
   'error.kavita.malformedJson': 'Kavita hat unter {endpoint} ungültiges JSON zurückgegeben.',
   'error.kavita.invalidProgress':
     'Kavita hat eine ungültige Lesefortschritts-Antwort zurückgegeben.',
+  'error.kavita.incompleteSeriesPage': 'Kavita hat eine unvollständige Serienseite zurückgegeben.',
   'error.kavita.oversizedSeriesPage': 'Kavita hat eine übergroße Serienseite zurückgegeben.',
   'error.kavita.repeatedSeriesPage': 'Kavita hat eine doppelte Serienseite zurückgegeben.',
   'error.kavita.tooManySeries': 'Kavita hat zu viele Serien zurückgegeben.',

@@ -523,6 +523,7 @@ export const es: PartialMessages = {
   'error.kavita.invalidPayload': 'No se pudo leer la respuesta de Kavita en {target}.',
   'error.kavita.malformedJson': 'Kavita devolvió JSON con formato incorrecto en {endpoint}.',
   'error.kavita.invalidProgress': 'Kavita devolvió una respuesta de progreso de lectura no válida.',
+  'error.kavita.incompleteSeriesPage': 'Kavita devolvió una página de series incompleta.',
   'error.kavita.oversizedSeriesPage': 'Kavita devolvió una página de series demasiado grande.',
   'error.kavita.repeatedSeriesPage': 'Kavita devolvió una página de series repetida.',
   'error.kavita.tooManySeries': 'Kavita devolvió demasiadas series.',

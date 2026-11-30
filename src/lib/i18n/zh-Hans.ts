@@ -467,6 +467,7 @@ export const zhHans: PartialMessages = {
   'error.kavita.invalidPayload': '无法读取 {target} 处的 Kavita 响应。',
   'error.kavita.malformedJson': 'Kavita 在 {endpoint} 返回了格式错误的 JSON。',
   'error.kavita.invalidProgress': 'Kavita 返回了无效的阅读进度响应。',
+  'error.kavita.incompleteSeriesPage': 'Kavita 返回了不完整的系列分页。',
   'error.kavita.oversizedSeriesPage': 'Kavita 返回了超出大小限制的系列分页。',
   'error.kavita.repeatedSeriesPage': 'Kavita 返回了重复的系列分页。',
   'error.kavita.tooManySeries': 'Kavita 返回了过多系列。',

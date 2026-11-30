@@ -530,6 +530,7 @@ export const fr: PartialMessages = {
   'error.kavita.malformedJson': 'Kavita a renvoyé un JSON mal formé à {endpoint}.',
   'error.kavita.invalidProgress':
     'Kavita a renvoyé une réponse de progression de lecture non valide.',
+  'error.kavita.incompleteSeriesPage': 'Kavita a renvoyé une page de séries incomplète.',
   'error.kavita.oversizedSeriesPage': 'Kavita a renvoyé une page de séries surdimensionnée.',
   'error.kavita.repeatedSeriesPage': 'Kavita a renvoyé une page de séries en double.',
   'error.kavita.tooManySeries': 'Kavita a renvoyé trop de séries.',

@@ -526,6 +526,7 @@ export const ja: PartialMessages = {
   'error.kavita.invalidPayload': '{target} の Kavita レスポンスを読み取れませんでした。',
   'error.kavita.malformedJson': 'Kavita が {endpoint} で不正な JSON を返しました。',
   'error.kavita.invalidProgress': 'Kavita が無効な読書進捗レスポンスを返しました。',
+  'error.kavita.incompleteSeriesPage': 'Kavita が不完全なシリーズページを返しました。',
   'error.kavita.oversizedSeriesPage': 'Kavita が上限を超えるシリーズページを返しました。',
   'error.kavita.repeatedSeriesPage': 'Kavita が重複したシリーズページを返しました。',
   'error.kavita.tooManySeries': 'Kavita が返すシリーズ数が多すぎます。',

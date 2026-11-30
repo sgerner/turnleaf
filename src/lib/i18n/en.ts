@@ -512,6 +512,7 @@ export const en = {
   'error.kavita.invalidPayload': 'Kavita response at {target} could not be read.',
   'error.kavita.malformedJson': 'Kavita returned malformed JSON at {endpoint}.',
   'error.kavita.invalidProgress': 'Kavita returned an invalid reading progress response.',
+  'error.kavita.incompleteSeriesPage': 'Kavita returned an incomplete series page.',
   'error.kavita.oversizedSeriesPage': 'Kavita returned an oversized series page.',
   'error.kavita.repeatedSeriesPage': 'Kavita returned a repeated series page.',
   'error.kavita.tooManySeries': 'Kavita returned too many series.',

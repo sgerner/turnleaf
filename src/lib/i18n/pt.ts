@@ -526,6 +526,7 @@ export const pt: PartialMessages = {
   'error.kavita.malformedJson': 'O Kavita retornou JSON malformado em {endpoint}.',
   'error.kavita.invalidProgress':
     'O Kavita retornou uma resposta de progresso de leitura inválida.',
+  'error.kavita.incompleteSeriesPage': 'O Kavita retornou uma página de séries incompleta.',
   'error.kavita.oversizedSeriesPage': 'O Kavita retornou uma página de séries grande demais.',
   'error.kavita.repeatedSeriesPage': 'O Kavita retornou uma página de séries repetida.',
   'error.kavita.tooManySeries': 'O Kavita retornou séries demais.',
