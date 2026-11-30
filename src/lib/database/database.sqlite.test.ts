@@ -12,9 +12,16 @@ import {
 import {
   createMemorySqliteDatabase,
   createSqliteTestAdapter,
+  type SqliteTestConnectionState,
 } from './fixtures/sqlite-test-adapter';
 import { createTestBook, testServer } from './fixtures/test-records';
-import { BOOKS_SERVER_FILE_INDEX_NAME, migrations, V8_BOOK_COLUMNS } from './schema';
+import {
+  BOOKS_SERVER_FILE_INDEX_NAME,
+  migrations,
+  V8_BOOK_COLUMNS,
+  V9_BOOK_COLUMNS,
+  V10_BOOK_COLUMNS,
+} from './schema';
 
 const baseBook = createTestBook({
   author: 'Author',
@@ -1513,6 +1520,17 @@ describe('idempotent v10 schema upgrades across earlier versions', () => {
       for (const v8Col of V8_BOOK_COLUMNS) {
         expect(booksColumns).toContain(v8Col.name);
       }
+      for (const v9Col of V9_BOOK_COLUMNS) {
+        expect(booksColumns).toContain(v9Col.name);
+      }
+      for (const v10Col of V10_BOOK_COLUMNS) {
+        expect(booksColumns).toContain(v10Col.name);
+      }
+      const indexNames = (
+        db.prepare("PRAGMA index_list('books')").all() as Array<{ name: string }>
+      ).map((idx) => idx.name);
+      expect(indexNames).toContain('books_server_title_idx');
+      expect(indexNames).toContain(BOOKS_SERVER_FILE_INDEX_NAME);
       expect(readTableColumnNames(db, 'reading_state')).toEqual(EXPECTED_READING_STATE_COLUMNS);
       expect(readTableColumnNames(db, 'sync_queue')).toEqual(EXPECTED_SYNC_QUEUE_COLUMNS);
       expect(readTableColumnNames(db, 'preferences')).toEqual(['key', 'value', 'updated_at']);
@@ -1615,4 +1633,380 @@ describe('idempotent v10 schema upgrades across earlier versions', () => {
     ).toEqual({ remote_file_size: 512000 });
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
+
+  function readNormalizedColumnSpecs(target: DatabaseSync, table: string) {
+    return (
+      target.prepare(`PRAGMA table_info('${table}')`).all() as Array<{
+        name: string;
+        type: string;
+        notnull: number;
+        dflt_value: string | null;
+        pk: number;
+      }>
+    )
+      .map(({ name, type, notnull, dflt_value, pk }) => ({
+        name,
+        type,
+        notnull,
+        dflt_value,
+        pk,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  function readBookIndexNames(target: DatabaseSync): string[] {
+    return (target.prepare("PRAGMA index_list('books')").all() as Array<{ name: string }>)
+      .map((row) => row.name)
+      .filter((name) => !name.startsWith('sqlite_autoindex_'))
+      .sort();
+  }
+
+  function createPredecessorV8Database(predecessor: 'pr330' | 'pr328'): DatabaseSync {
+    const target = createDatabaseAtVersion(7);
+    if (predecessor === 'pr330') {
+      target.exec(migrations[7]!.statements);
+      target.exec('PRAGMA user_version = 8;');
+      target
+        .prepare(
+          `UPDATE books
+            SET remote_file_size=512000, downloaded_bytes=512000, downloaded_pages=200,
+                chapter_key='isbn:9780441172719'
+            WHERE id='primary:42:100'`,
+        )
+        .run();
+    } else {
+      target.exec(`
+        ALTER TABLE books ADD COLUMN file_id INTEGER;
+        ALTER TABLE books ADD COLUMN file_name TEXT;
+        ALTER TABLE books ADD COLUMN remote_file_size INTEGER;
+        ALTER TABLE books ADD COLUMN chapter_epub_index INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE books ADD COLUMN multi_file_chapter INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE books ADD COLUMN sync_progress INTEGER NOT NULL DEFAULT 1;
+        CREATE INDEX IF NOT EXISTS books_server_file_idx ON books(server_id, file_id);
+        PRAGMA user_version = 8;
+      `);
+      target
+        .prepare(
+          `UPDATE books
+            SET file_id=2114, file_name='dune-v1.epub', remote_file_size=512000,
+                chapter_epub_index=0, multi_file_chapter=1, sync_progress=1
+            WHERE id='primary:42:100'`,
+        )
+        .run();
+      target
+        .prepare(
+          `INSERT INTO books
+            (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+             description_html, format, metadata_refreshed_at, download_path, download_status,
+             file_size, pages, pages_read, created_at, last_read_at, remote_available,
+             file_id, file_name, remote_file_size, chapter_epub_index, multi_file_chapter, sync_progress)
+            VALUES ('primary:42:100:2115', 'primary', 1, 42, 10, 100, 'Dune (Appendix)', 'Frank Herbert',
+             'Dune Chronicles', '<p>Appendix</p>', 'epub', '2026-08-01T00:00:00.000Z', NULL, 'none',
+             128000, 48, 0, '2026-08-01T00:00:00.000Z', NULL, 1,
+             2115, 'dune-appendix.epub', 128000, 1, 1, 0)`,
+        )
+        .run();
+    }
+    return target;
+  }
+
+  it.each(['pr330', 'pr328'] as const)(
+    'upgrades populated %s v8 -> v9 -> v10 with exact schema, preserved values, and downstream v11-v14 compatibility',
+    async (predecessor) => {
+      const referenceDb = createDatabaseAtVersion(10);
+      const expectedSpecs = readNormalizedColumnSpecs(referenceDb, 'books');
+      referenceDb.close();
+
+      db = createPredecessorV8Database(predecessor);
+
+      if (predecessor === 'pr330') {
+        // Step through #328's v9 first, populate v9 multi-file columns, then upgrade v9 -> v10
+        db.exec(migrations[8]!.statements);
+        db.exec('PRAGMA user_version = 9;');
+        db.prepare(
+          `UPDATE books
+            SET file_id=2114, file_name='dune-v1.epub', chapter_epub_index=0,
+                multi_file_chapter=1, sync_progress=1
+            WHERE id='primary:42:100'`,
+        ).run();
+      }
+
+      const adapter = createSqliteTestAdapter(db);
+      await migrateDatabase(adapter);
+      await migrateDatabase(adapter);
+
+      const userVersion = Number(
+        (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
+      );
+      expect(userVersion).toBe(10);
+
+      const booksColumns = readTableColumnNames(db, 'books');
+      expect(booksColumns).toHaveLength(EXPECTED_FINAL_BOOK_COLUMNS.length);
+      expect(booksColumns.filter((col) => col === 'remote_file_size')).toHaveLength(1);
+      if (predecessor === 'pr330') {
+        expect(booksColumns).toEqual(EXPECTED_FINAL_BOOK_COLUMNS);
+      } else {
+        expect([...booksColumns].sort()).toEqual([...EXPECTED_FINAL_BOOK_COLUMNS].sort());
+      }
+      expect(readNormalizedColumnSpecs(db, 'books')).toEqual(expectedSpecs);
+      expect(readBookIndexNames(db)).toEqual(['books_server_file_idx', 'books_server_title_idx']);
+      expect(readTableColumnNames(db, 'reading_state')).toEqual(EXPECTED_READING_STATE_COLUMNS);
+      expect(readTableColumnNames(db, 'sync_queue')).toEqual(EXPECTED_SYNC_QUEUE_COLUMNS);
+      expect(readTableColumnNames(db, 'preferences')).toEqual(['key', 'value', 'updated_at']);
+
+      const primaryRow = db
+        .prepare(
+          `SELECT title, author, series, pages, pages_read, download_path, download_status,
+                  file_size, remote_file_size, downloaded_bytes, downloaded_pages, chapter_key,
+                  file_id, file_name, chapter_epub_index, multi_file_chapter, sync_progress,
+                  sort_order, min_number, volume_number
+           FROM books WHERE id='primary:42:100'`,
+        )
+        .get();
+      expect(primaryRow).toEqual({
+        title: 'Dune',
+        author: 'Frank Herbert',
+        series: 'Dune Chronicles',
+        pages: 200,
+        pages_read: 120,
+        download_path: 'books/dune-1.epub',
+        download_status: 'available',
+        file_size: 512000,
+        remote_file_size: 512000,
+        downloaded_bytes: predecessor === 'pr330' ? 512000 : null,
+        downloaded_pages: predecessor === 'pr330' ? 200 : null,
+        chapter_key: predecessor === 'pr330' ? 'isbn:9780441172719' : null,
+        file_id: 2114,
+        file_name: 'dune-v1.epub',
+        chapter_epub_index: 0,
+        multi_file_chapter: 1,
+        sync_progress: 1,
+        sort_order: null,
+        min_number: null,
+        volume_number: null,
+      });
+
+      if (predecessor === 'pr328') {
+        expect(
+          db
+            .prepare(
+              `SELECT file_id, file_name, remote_file_size, chapter_epub_index, multi_file_chapter, sync_progress
+               FROM books WHERE id='primary:42:100:2115'`,
+            )
+            .get(),
+        ).toEqual({
+          file_id: 2115,
+          file_name: 'dune-appendix.epub',
+          remote_file_size: 128000,
+          chapter_epub_index: 1,
+          multi_file_chapter: 1,
+          sync_progress: 0,
+        });
+      }
+
+      expect(
+        db
+          .prepare(
+            'SELECT cfi, kavita_xpath, percentage, pending_sync, sync_revision FROM reading_state WHERE book_id=?',
+          )
+          .get('primary:42:100'),
+      ).toEqual({
+        cfi: 'epubcfi(/6/4!/4/2)',
+        kavita_xpath: '/body/p[4]',
+        percentage: 0.6,
+        pending_sync: 1,
+        sync_revision: 3,
+      });
+      expect(
+        db.prepare('SELECT revision FROM sync_queue WHERE book_id=?').get('primary:42:100'),
+      ).toEqual({ revision: 3 });
+      expect(
+        db.prepare('SELECT key FROM preferences WHERE key=?').get('readerBookmarks:primary:42:100'),
+      ).toEqual({ key: 'readerBookmarks:primary:42:100' });
+
+      // Persist v10 sequence metadata through reconcileBooksInTransaction and verify round-trip
+      await reconcileBooksInTransaction(
+        adapter,
+        'primary',
+        [
+          {
+            id: 'primary:42:100',
+            serverId: 'primary',
+            libraryId: 1,
+            seriesId: 42,
+            volumeId: 10,
+            chapterId: 100,
+            title: 'Dune',
+            author: 'Frank Herbert',
+            series: 'Dune Chronicles',
+            descriptionHtml: '<p>Arrakis</p>',
+            format: 'epub',
+            pages: 200,
+            pagesRead: 120,
+            createdAt: '2026-08-01T00:00:00.000Z',
+            lastReadAt: '2026-08-01T00:00:00.000Z',
+            downloadPath: null,
+            downloadStatus: 'none',
+            fileSize: 512000,
+            remoteFileSize: 512000,
+            chapterKey: 'isbn:9780441172719',
+            sortOrder: 1,
+            minNumber: 1,
+            volumeNumber: 1,
+          },
+        ],
+        '2026-08-02T00:00:00.000Z',
+      );
+      expect(
+        db
+          .prepare(
+            'SELECT sort_order, min_number, volume_number, download_path, download_status FROM books WHERE id=?',
+          )
+          .get('primary:42:100'),
+      ).toEqual({
+        sort_order: 1,
+        min_number: 1,
+        volume_number: 1,
+        download_path: 'books/dune-1.epub',
+        download_status: 'available',
+      });
+
+      // Verify clean downstream schedule compatibility (#345 v11 -> #432 v12 -> #447 v13 -> #393 v14 has_cover_image)
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS reader_annotations (id TEXT PRIMARY KEY NOT NULL, book_id TEXT NOT NULL);
+        PRAGMA user_version = 11;
+        CREATE TABLE IF NOT EXISTS shelves (id TEXT PRIMARY KEY NOT NULL, server_id TEXT NOT NULL);
+        PRAGMA user_version = 12;
+        ALTER TABLE sync_queue ADD COLUMN last_error_code TEXT;
+        PRAGMA user_version = 13;
+        ALTER TABLE books ADD COLUMN has_cover_image INTEGER;
+        PRAGMA user_version = 14;
+      `);
+      expect(readTableColumnNames(db, 'books')).toContain('has_cover_image');
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    },
+  );
+
+  it('reconciles missing v8 and v9 columns and books_server_file_idx when upgrading non-#328 v9 predecessors to v10', async () => {
+    db = createDatabaseAtVersion(8);
+    // Simulate a database previously migrated to user_version = 9 with v10 sequence columns instead of #328's v9
+    db.exec(`
+      ALTER TABLE books ADD COLUMN sort_order REAL;
+      ALTER TABLE books ADD COLUMN min_number REAL;
+      ALTER TABLE books ADD COLUMN volume_number REAL;
+      PRAGMA user_version = 9;
+    `);
+    db.prepare(
+      "UPDATE books SET sort_order=2.5, min_number=2, volume_number=2 WHERE id='primary:42:100'",
+    ).run();
+
+    const adapter = createSqliteTestAdapter(db);
+    await migrateDatabase(adapter);
+
+    const userVersion = Number(
+      (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
+    );
+    expect(userVersion).toBe(10);
+    const booksColumns = readTableColumnNames(db, 'books');
+    expect(booksColumns).toHaveLength(EXPECTED_FINAL_BOOK_COLUMNS.length);
+    expect([...booksColumns].sort()).toEqual([...EXPECTED_FINAL_BOOK_COLUMNS].sort());
+    expect(readBookIndexNames(db)).toEqual(['books_server_file_idx', 'books_server_title_idx']);
+    expect(
+      db
+        .prepare(
+          `SELECT remote_file_size, downloaded_bytes, downloaded_pages, chapter_key,
+                  file_id, file_name, chapter_epub_index, multi_file_chapter, sync_progress,
+                  sort_order, min_number, volume_number
+           FROM books WHERE id='primary:42:100'`,
+        )
+        .get(),
+    ).toEqual({
+      remote_file_size: 512000,
+      downloaded_bytes: 512000,
+      downloaded_pages: 200,
+      chapter_key: 'isbn:9780441172719',
+      file_id: null,
+      file_name: null,
+      chapter_epub_index: 0,
+      multi_file_chapter: 0,
+      sync_progress: 1,
+      sort_order: 2.5,
+      min_number: 2,
+      volume_number: 2,
+    });
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+
+  it.each(['pr330', 'pr328'] as const)(
+    'rolls back failed v9 and v10 migration transactions cleanly for %s v8 predecessors and completes on retry',
+    async (predecessor) => {
+      db = createPredecessorV8Database(predecessor);
+      const initialColumns = readTableColumnNames(db, 'books');
+      const state: SqliteTestConnectionState = {
+        databasePath: ':memory:',
+        database: db,
+        isOpen: true,
+        // Fail mid-v9 transaction after the first ALTER TABLE statement
+        failTransactionAt: 1,
+      };
+      const adapter = createSqliteTestAdapter(state);
+
+      await expect(migrateDatabase(adapter)).rejects.toThrow('injected transaction failure at 1');
+
+      expect(
+        Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
+      ).toBe(8);
+      expect(readTableColumnNames(db, 'books')).toEqual(initialColumns);
+
+      // Now let v9 commit, then fail mid-v10 transaction after adding sort_order
+      let executeCalls = 0;
+      const baseExecute = adapter.execute.bind(adapter);
+      const failingV10Adapter: Parameters<typeof migrateDatabase>[0] = {
+        ...adapter,
+        async execute(statements, transaction) {
+          executeCalls += 1;
+          if (executeCalls === 2) {
+            state.failTransactionAt = 1;
+          }
+          return baseExecute(statements, transaction);
+        },
+      };
+
+      await expect(migrateDatabase(failingV10Adapter)).rejects.toThrow(
+        'injected transaction failure at 1',
+      );
+
+      expect(
+        Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
+      ).toBe(9);
+      const v9Columns = readTableColumnNames(db, 'books');
+      expect(v9Columns).not.toContain('sort_order');
+      expect(v9Columns).not.toContain('min_number');
+      expect(v9Columns).not.toContain('volume_number');
+      for (const col of [...V8_BOOK_COLUMNS, ...V9_BOOK_COLUMNS]) {
+        expect(v9Columns).toContain(col.name);
+      }
+
+      // Retry migrateDatabase with healthy adapter: resumes cleanly from v9 -> v10
+      await migrateDatabase(adapter);
+
+      expect(
+        Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
+      ).toBe(10);
+      const finalColumns = readTableColumnNames(db, 'books');
+      expect(finalColumns).toHaveLength(EXPECTED_FINAL_BOOK_COLUMNS.length);
+      expect([...finalColumns].sort()).toEqual([...EXPECTED_FINAL_BOOK_COLUMNS].sort());
+      expect(readBookIndexNames(db)).toEqual(['books_server_file_idx', 'books_server_title_idx']);
+      expect(
+        db
+          .prepare('SELECT title, remote_file_size, pages_read FROM books WHERE id=?')
+          .get('primary:42:100'),
+      ).toEqual({
+        title: 'Dune',
+        remote_file_size: 512000,
+        pages_read: 120,
+      });
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    },
+  );
 });

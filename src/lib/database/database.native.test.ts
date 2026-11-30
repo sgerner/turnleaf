@@ -682,3 +682,80 @@ it('skips all ALTER TABLE ADD COLUMN statements for v8 and advances user_version
   expect(mocks.db.execute.mock.calls[2]?.[0]).toContain('PRAGMA user_version = 9;');
   expect(mocks.db.execute.mock.calls[3]?.[0]).toContain('PRAGMA user_version = 10;');
 });
+
+it('reconciles missing v8 and v9 predecessor columns and books_server_file_idx when upgrading existing v8 or v9 schemas', async () => {
+  const { migrateDatabase } = await import('./database');
+  const { migrations } = await import('./schema');
+
+  // Predecessor #328 v8 shape: has v9 multi-file columns + remote_file_size, missing #330's remaining v8 columns
+  mocks.setDatabaseVersion(8);
+  mocks.db.execute.mockClear();
+  mocks.db.query.mockClear();
+  mocks.db.query.mockResolvedValueOnce({
+    values: [
+      'id',
+      'server_id',
+      'remote_file_size',
+      'file_id',
+      'file_name',
+      'chapter_epub_index',
+      'multi_file_chapter',
+      'sync_progress',
+    ].map((name) => ({ name })),
+  });
+
+  await migrateDatabase(mocks.db);
+
+  expect(mocks.db.query).toHaveBeenCalledExactlyOnceWith("PRAGMA table_info('books');");
+  expect(mocks.db.execute).toHaveBeenCalledTimes(2);
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    1,
+    [
+      'ALTER TABLE books ADD COLUMN downloaded_bytes INTEGER;',
+      'ALTER TABLE books ADD COLUMN downloaded_pages INTEGER;',
+      'ALTER TABLE books ADD COLUMN chapter_key TEXT;',
+      'CREATE INDEX IF NOT EXISTS books_server_file_idx ON books(server_id, file_id);',
+      'PRAGMA user_version = 9;',
+    ].join('\n'),
+    true,
+  );
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    2,
+    `${migrations[9]!.statements.trim()}\nPRAGMA user_version = 10;`,
+    true,
+  );
+
+  // Non-#328 v9 shape: has #330 v8 + v10 columns at user_version = 9, missing #328 v9 columns and index
+  mocks.setDatabaseVersion(9);
+  mocks.db.execute.mockClear();
+  mocks.db.query.mockClear();
+  mocks.db.query.mockResolvedValueOnce({
+    values: [
+      'id',
+      'server_id',
+      'remote_file_size',
+      'downloaded_bytes',
+      'downloaded_pages',
+      'chapter_key',
+      'sort_order',
+      'min_number',
+      'volume_number',
+    ].map((name) => ({ name })),
+  });
+
+  await migrateDatabase(mocks.db);
+
+  expect(mocks.db.query).toHaveBeenCalledExactlyOnceWith("PRAGMA table_info('books');");
+  expect(mocks.db.execute).toHaveBeenCalledExactlyOnceWith(
+    [
+      'ALTER TABLE books ADD COLUMN file_id INTEGER;',
+      'ALTER TABLE books ADD COLUMN file_name TEXT;',
+      'ALTER TABLE books ADD COLUMN chapter_epub_index INTEGER NOT NULL DEFAULT 0;',
+      'ALTER TABLE books ADD COLUMN multi_file_chapter INTEGER NOT NULL DEFAULT 0;',
+      'ALTER TABLE books ADD COLUMN sync_progress INTEGER NOT NULL DEFAULT 1;',
+      'CREATE INDEX IF NOT EXISTS books_server_file_idx ON books(server_id, file_id);',
+      'PRAGMA user_version = 10;',
+    ].join('\n'),
+    true,
+  );
+});

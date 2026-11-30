@@ -1,4 +1,5 @@
 export const BOOKS_SERVER_FILE_INDEX_NAME = 'books_server_file_idx';
+export const BOOKS_SERVER_FILE_INDEX_SQL = `CREATE INDEX IF NOT EXISTS ${BOOKS_SERVER_FILE_INDEX_NAME} ON books(server_id, file_id);`;
 
 export const V8_MIGRATION_VERSION = 8;
 
@@ -7,6 +8,24 @@ export const V8_BOOK_COLUMNS = [
   { name: 'downloaded_bytes', definition: 'INTEGER' },
   { name: 'downloaded_pages', definition: 'INTEGER' },
   { name: 'chapter_key', definition: 'TEXT' },
+] as const;
+
+export const V9_MIGRATION_VERSION = 9;
+
+export const V9_BOOK_COLUMNS = [
+  { name: 'file_id', definition: 'INTEGER' },
+  { name: 'file_name', definition: 'TEXT' },
+  { name: 'chapter_epub_index', definition: 'INTEGER NOT NULL DEFAULT 0' },
+  { name: 'multi_file_chapter', definition: 'INTEGER NOT NULL DEFAULT 0' },
+  { name: 'sync_progress', definition: 'INTEGER NOT NULL DEFAULT 1' },
+] as const;
+
+export const V10_MIGRATION_VERSION = 10;
+
+export const V10_BOOK_COLUMNS = [
+  { name: 'sort_order', definition: 'REAL' },
+  { name: 'min_number', definition: 'REAL' },
+  { name: 'volume_number', definition: 'REAL' },
 ] as const;
 
 export const migrations = [
@@ -126,7 +145,7 @@ export const migrations = [
     `,
   },
   {
-    version: 9,
+    version: V9_MIGRATION_VERSION,
     statements: `
       ALTER TABLE books ADD COLUMN file_id INTEGER;
       ALTER TABLE books ADD COLUMN file_name TEXT;
@@ -137,7 +156,7 @@ export const migrations = [
     `,
   },
   {
-    version: 10,
+    version: V10_MIGRATION_VERSION,
     statements: `
       ALTER TABLE books ADD COLUMN sort_order REAL;
       ALTER TABLE books ADD COLUMN min_number REAL;

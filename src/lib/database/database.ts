@@ -16,7 +16,15 @@ import {
   type ReaderPreferencePrefix,
 } from '../reader/bookmarks';
 import { clearBootThemeCache, mirrorBootThemePreferences } from '../themes/themes';
-import { migrations } from './schema';
+import {
+  BOOKS_SERVER_FILE_INDEX_NAME,
+  BOOKS_SERVER_FILE_INDEX_SQL,
+  migrations,
+  V8_BOOK_COLUMNS,
+  V9_BOOK_COLUMNS,
+  V9_MIGRATION_VERSION,
+  V10_MIGRATION_VERSION,
+} from './schema';
 
 export { mergeReaderPreferenceValue, READER_PREFERENCE_PREFIXES, type ReaderPreferencePrefix };
 
@@ -524,6 +532,8 @@ export async function resetLocalDatabase(): Promise<void> {
   }
 }
 
+const SAFE_SQL_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
 const ALTER_TABLE_ADD_COLUMN_PATTERN =
   /^ALTER\s+TABLE\s+["'`]?([A-Za-z_][A-Za-z0-9_]*)["'`]?\s+ADD\s+(?:COLUMN\s+)?["'`]?([A-Za-z_][A-Za-z0-9_]*)["'`]?\s+[\s\S]+$/i;
 
@@ -558,6 +568,9 @@ async function queryExistingTableColumns(
   db: Pick<SQLiteDBConnection, 'query'>,
   table: string,
 ): Promise<Set<string>> {
+  if (!SAFE_SQL_IDENTIFIER.test(table)) {
+    throw new Error(`Invalid SQLite table identifier: ${table}`);
+  }
   const result = await executeNativeQuery(
     { query: db.query.bind(db) },
     `PRAGMA table_info('${table}');`,
@@ -571,14 +584,43 @@ async function queryExistingTableColumns(
   return columns;
 }
 
+async function hasExistingTableIndex(
+  db: Pick<SQLiteDBConnection, 'query'>,
+  table: string,
+  indexName: string,
+): Promise<boolean> {
+  if (!SAFE_SQL_IDENTIFIER.test(table)) {
+    throw new Error(`Invalid SQLite table identifier: ${table}`);
+  }
+  const result = await executeNativeQuery(
+    { query: db.query.bind(db) },
+    `PRAGMA index_list('${table}');`,
+  );
+  const normalizedTarget = indexName.toLowerCase();
+  return (result.values ?? []).some(
+    (row) => typeof row.name === 'string' && row.name.toLowerCase() === normalizedTarget,
+  );
+}
+
 async function buildIdempotentMigrationSql(
   db: Partial<Pick<SQLiteDBConnection, 'query'>>,
+  migrationVersion: number,
   statements: string,
   columnsByTable: Map<string, Set<string>>,
-): Promise<{ sql: string; pendingAdditions: Array<{ table: string; column: string }> }> {
+  ensuredV9BookIndex: boolean,
+): Promise<{
+  sql: string;
+  pendingAdditions: Array<{ table: string; column: string }>;
+  createsV9BookIndex: boolean;
+}> {
   if (typeof db.query !== 'function') {
-    return { sql: statements.trim(), pendingAdditions: [] };
+    return {
+      sql: statements.trim(),
+      pendingAdditions: [],
+      createsV9BookIndex: migrationVersion === V9_MIGRATION_VERSION,
+    };
   }
+  const queryDb = { query: db.query.bind(db) };
   const parsed = splitSqlStatements(statements).map((statement) => {
     const match = ALTER_TABLE_ADD_COLUMN_PATTERN.exec(statement);
     return match
@@ -601,23 +643,61 @@ async function buildIdempotentMigrationSql(
       tablesToInspect.set(item.table, item.rawTable);
     }
   }
+  if (
+    (migrationVersion === V9_MIGRATION_VERSION || migrationVersion === V10_MIGRATION_VERSION) &&
+    !columnsByTable.has('books') &&
+    !tablesToInspect.has('books')
+  ) {
+    tablesToInspect.set('books', 'books');
+  }
   for (const [normalizedTable, rawTable] of tablesToInspect) {
-    columnsByTable.set(
-      normalizedTable,
-      await queryExistingTableColumns({ query: db.query.bind(db) }, rawTable),
-    );
+    columnsByTable.set(normalizedTable, await queryExistingTableColumns(queryDb, rawTable));
   }
 
-  let skippedColumn = false;
-  const kept: string[] = [];
+  let modified = false;
+  let createsV9BookIndex = migrationVersion === V9_MIGRATION_VERSION;
+  const reconciledPrefix: string[] = [];
   const addedInMigration = new Set<string>();
   const pendingAdditions: Array<{ table: string; column: string }> = [];
+
+  const existingBooksColumns = columnsByTable.get('books');
+  if (existingBooksColumns?.has('server_id')) {
+    const predecessorBookColumns =
+      migrationVersion === V9_MIGRATION_VERSION
+        ? V8_BOOK_COLUMNS
+        : migrationVersion === V10_MIGRATION_VERSION
+          ? [...V8_BOOK_COLUMNS, ...V9_BOOK_COLUMNS]
+          : [];
+    let addedMissingV9Column = false;
+    for (const column of predecessorBookColumns) {
+      if (existingBooksColumns.has(column.name)) continue;
+      modified = true;
+      reconciledPrefix.push(`ALTER TABLE books ADD COLUMN ${column.name} ${column.definition};`);
+      addedInMigration.add(`books.${column.name}`);
+      pendingAdditions.push({ table: 'books', column: column.name });
+      if (V9_BOOK_COLUMNS.some((v9Col) => v9Col.name === column.name)) {
+        addedMissingV9Column = true;
+      }
+    }
+    if (migrationVersion === V10_MIGRATION_VERSION && !ensuredV9BookIndex) {
+      const hasV9Index = addedMissingV9Column
+        ? false
+        : await hasExistingTableIndex(queryDb, 'books', BOOKS_SERVER_FILE_INDEX_NAME);
+      if (!hasV9Index) {
+        modified = true;
+        reconciledPrefix.push(BOOKS_SERVER_FILE_INDEX_SQL);
+        createsV9BookIndex = true;
+      }
+    }
+  }
+
+  const kept: string[] = [];
   for (const item of parsed) {
     if (item.table && item.column) {
       const existing = columnsByTable.get(item.table);
       const migrationKey = `${item.table}.${item.column}`;
       if (existing?.has(item.column) || addedInMigration.has(migrationKey)) {
-        skippedColumn = true;
+        modified = true;
         continue;
       }
       addedInMigration.add(migrationKey);
@@ -626,8 +706,9 @@ async function buildIdempotentMigrationSql(
     kept.push(`${item.statement};`);
   }
   return {
-    sql: skippedColumn ? kept.join('\n') : statements.trim(),
+    sql: modified ? [...reconciledPrefix, ...kept].join('\n') : statements.trim(),
     pendingAdditions,
+    createsV9BookIndex,
   };
 }
 
@@ -638,12 +719,19 @@ export async function migrateDatabase(
   const current = await db.getVersion();
   const currentVersion = current.version ?? 0;
   const columnsByTable = new Map<string, Set<string>>();
+  let ensuredV9BookIndex = false;
   for (const migration of migrations) {
     if (migration.version <= currentVersion) continue;
-    const { sql: migrationSql, pendingAdditions } = await buildIdempotentMigrationSql(
+    const {
+      sql: migrationSql,
+      pendingAdditions,
+      createsV9BookIndex,
+    } = await buildIdempotentMigrationSql(
       db,
+      migration.version,
       migration.statements,
       columnsByTable,
+      ensuredV9BookIndex,
     );
     const fullSql = migrationSql
       ? `${migrationSql}\nPRAGMA user_version = ${migration.version};`
@@ -651,6 +739,9 @@ export async function migrateDatabase(
     await executeNativeStatement(db, fullSql, true);
     for (const { table, column } of pendingAdditions) {
       columnsByTable.get(table)?.add(column);
+    }
+    if (createsV9BookIndex) {
+      ensuredV9BookIndex = true;
     }
   }
 }

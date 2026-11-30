@@ -1575,4 +1575,120 @@ describe('native progress transactions against SQLite', () => {
     expect(versionRow.user_version).toBe(10);
     expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
+
+  it('rolls back an interrupted on-disk v8 -> v9 -> v10 openDatabase upgrade and preserves populated books and state on retry', async () => {
+    const { migrations } = await import('./schema');
+    const seeded = new DatabaseSync(native.databasePath);
+    seeded.exec('PRAGMA foreign_keys = ON;');
+    for (const migration of migrations.slice(0, 8)) {
+      seeded.exec(migration.statements);
+      seeded.exec(`PRAGMA user_version = ${migration.version};`);
+    }
+    const ts = '2026-08-20T00:00:00.000Z';
+    seeded
+      .prepare(
+        `INSERT INTO server_config
+          (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+          VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(server.id, server.displayName, server.baseUrl, server.credentialRef, '0.8.5', ts);
+    seeded
+      .prepare(
+        `INSERT INTO books
+          (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+           description_html, format, metadata_refreshed_at, download_path, download_status, file_size,
+           pages, pages_read, created_at, last_read_at, remote_available,
+           remote_file_size, downloaded_bytes, downloaded_pages, chapter_key)
+          VALUES ('server:42:100', ?, 1, 42, 10, 100, 'A Wizard of Earthsea', 'Ursula K. Le Guin',
+           'Earthsea Cycle', '<p>Gont</p>', 'epub', ?, 'books/earthsea-1.epub', 'available', 240000,
+           210, 105, ?, ?, 1,
+           240000, 240000, 210, 'isbn:9780547773742')`,
+      )
+      .run(server.id, ts, ts, ts);
+    seeded
+      .prepare(
+        `INSERT INTO reading_state
+          (book_id, cfi, kavita_xpath, percentage, local_updated_at, pending_sync, sync_revision)
+          VALUES ('server:42:100', 'epubcfi(/6/6)', '/body/p[12]', 0.5, ?, 1, 4)`,
+      )
+      .run(ts);
+    seeded
+      .prepare(
+        `INSERT INTO preferences (key, value, updated_at)
+          VALUES ('readerBookmarks:server:42:100', '[{"id":"bm-1"}]', ?)`,
+      )
+      .run(ts);
+    seeded.close();
+
+    const database = await importDatabase();
+    // Inject a failure during the first migration transaction (v9) on initial openDatabase()
+    native.failTransactionAt = 1;
+    await expect(database.getBooks(server.id)).rejects.toThrow('injected transaction failure at 1');
+
+    const afterRollback = new DatabaseSync(native.databasePath);
+    expect(
+      Number(
+        (afterRollback.prepare('PRAGMA user_version').get() as { user_version: number })
+          .user_version,
+      ),
+    ).toBe(8);
+    afterRollback.close();
+
+    // Retry via getBooks() -> openDatabase(): runs v9 and v10 cleanly and preserves all populated state
+    const upgradedBooks = await database.getBooks(server.id);
+    expect(upgradedBooks).toHaveLength(1);
+    expect(upgradedBooks[0]).toMatchObject({
+      id: 'server:42:100',
+      title: 'A Wizard of Earthsea',
+      series: 'Earthsea Cycle',
+      pages: 210,
+      pagesRead: 105,
+      downloadPath: 'books/earthsea-1.epub',
+      downloadStatus: 'available',
+      fileSize: 240000,
+      remoteFileSize: 240000,
+      downloadedBytes: 240000,
+      downloadedPages: 210,
+      chapterKey: 'isbn:9780547773742',
+      sortOrder: null,
+      minNumber: null,
+      volumeNumber: null,
+    });
+    expect(
+      native.database
+        ?.prepare(
+          `SELECT file_id, file_name, chapter_epub_index, multi_file_chapter, sync_progress,
+                  sort_order, min_number, volume_number
+           FROM books WHERE id = ?`,
+        )
+        .get('server:42:100'),
+    ).toEqual({
+      file_id: null,
+      file_name: null,
+      chapter_epub_index: 0,
+      multi_file_chapter: 0,
+      sync_progress: 1,
+      sort_order: null,
+      min_number: null,
+      volume_number: null,
+    });
+    expect(await database.getReadingState('server:42:100')).toMatchObject({
+      cfi: 'epubcfi(/6/6)',
+      xpath: '/body/p[12]',
+      percentage: 0.5,
+      pendingSync: true,
+      syncRevision: 4,
+    });
+    expect(
+      (await database.getPreferences(['readerBookmarks:server:42:100'])).get(
+        'readerBookmarks:server:42:100',
+      ),
+    ).toBe('[{"id":"bm-1"}]');
+
+    const versionRow = native.database?.prepare('PRAGMA user_version').get() as {
+      user_version: number;
+    };
+    expect(versionRow.user_version).toBe(10);
+    expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
+  });
 });
