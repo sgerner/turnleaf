@@ -356,6 +356,10 @@
     color-mix(in oklab, var(--color-surface-950) 55%, oklch(0 0 0)),
     color-mix(in oklab, var(--color-surface-50) 75%, oklch(1 0 0))
   );
+  --turnleaf-text-warning: light-dark(
+    color-mix(in oklab, var(--color-warning-700) 40%, oklch(0 0 0)),
+    color-mix(in oklab, var(--color-warning-300) 55%, oklch(1 0 0))
+  );
   --turnleaf-text-error: light-dark(
     color-mix(in oklab, var(--color-error-700) 45%, oklch(0 0 0)),
     color-mix(in oklab, var(--color-error-300) 55%, oklch(1 0 0))
@@ -677,6 +681,10 @@ html[data-theme='vintage'] {
 .preset-tonal-surface {
   background-color: var(--color-surface-50-950);
   color: var(--turnleaf-text-strong);
+}
+
+.text-warning-700-300 {
+  color: var(--turnleaf-text-warning);
 }
 
 .text-error-700-300 {

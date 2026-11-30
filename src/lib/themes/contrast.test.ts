@@ -311,6 +311,7 @@ describe('theme contrast and control boundary normalization', () => {
       '.text-surface-800-200',
       '.text-surface-900-100',
       '.text-surface-950-50',
+      '.text-warning-700-300',
       '.text-error-700-300',
       '.text-primary-950-50',
       '.text-tertiary-700-300',
