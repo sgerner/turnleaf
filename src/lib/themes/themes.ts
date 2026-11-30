@@ -288,10 +288,20 @@ export function getThemeRootBackground(theme: string, mode: UiMode): string {
   return mode === 'light' ? tokens.rootBgLight : tokens.rootBgDark;
 }
 
-export function readBootThemeCache(): BootThemeCache | null {
-  if (typeof window === 'undefined' || !window.localStorage) return null;
+function getBootThemeStorage(): Storage | null {
+  if (typeof window === 'undefined') return null;
   try {
-    const raw = window.localStorage.getItem(BOOT_THEME_STORAGE_KEY);
+    return window.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function readBootThemeCache(): BootThemeCache | null {
+  try {
+    const storage = getBootThemeStorage();
+    if (!storage) return null;
+    const raw = storage.getItem(BOOT_THEME_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<BootThemeCache>;
     if (typeof parsed.theme !== 'string' || !isSkeletonTheme(parsed.theme)) return null;
@@ -323,7 +333,8 @@ export function readBootThemeCache(): BootThemeCache | null {
 }
 
 export function writeBootThemeCache(theme: string, mode: UiMode): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
+  const storage = getBootThemeStorage();
+  if (!storage) return;
   const resolvedTheme = isSkeletonTheme(theme) ? theme : DEFAULT_THEME;
   const resolvedMode = normalizeUiMode(mode);
   const surfaces = themeTokens[resolvedTheme];
@@ -336,7 +347,7 @@ export function writeBootThemeCache(theme: string, mode: UiMode): void {
     surfaceDark: surfaces.surfaceDark,
   };
   try {
-    window.localStorage.setItem(BOOT_THEME_STORAGE_KEY, JSON.stringify(payload));
+    storage.setItem(BOOT_THEME_STORAGE_KEY, JSON.stringify(payload));
   } catch {
     // Boot cache is an optional startup optimization and must not block persistence.
   }
@@ -356,9 +367,10 @@ export function mirrorBootThemePreferences(
 }
 
 export function clearBootThemeCache(): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    window.localStorage.removeItem(BOOT_THEME_STORAGE_KEY);
+    const storage = getBootThemeStorage();
+    if (!storage) return;
+    storage.removeItem(BOOT_THEME_STORAGE_KEY);
   } catch {
     // Ignore storage cleanup failures in restricted environments.
   }

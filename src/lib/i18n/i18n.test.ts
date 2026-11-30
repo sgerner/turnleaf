@@ -2,7 +2,7 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EpubValidationError } from '../downloads/epub-validation';
 import { KavitaError } from '../kavita/redirects';
 import { ServerUrlError } from '../kavita/url';
@@ -36,6 +36,7 @@ import {
 } from './index.svelte';
 
 const originalLanguagesDescriptor = Object.getOwnPropertyDescriptor(window.navigator, 'languages');
+const originalLocalStorageDescriptor = Object.getOwnPropertyDescriptor(window, 'localStorage');
 
 function mockNavigatorLanguages(languages: readonly string[]): void {
   Object.defineProperty(window.navigator, 'languages', {
@@ -49,6 +50,9 @@ function extractPlaceholders(value: string): string[] {
 }
 
 afterEach(() => {
+  if (originalLocalStorageDescriptor) {
+    Object.defineProperty(window, 'localStorage', originalLocalStorageDescriptor);
+  }
   if (originalLanguagesDescriptor) {
     Object.defineProperty(window.navigator, 'languages', originalLanguagesDescriptor);
   }
@@ -209,6 +213,36 @@ describe('i18n locale resolution and fallback', () => {
 
     clearBootLocaleCache();
     expect(readBootLocaleCache()).toBeNull();
+  });
+
+  it('falls back to system locale without throwing when window.localStorage getter throws SecurityError', async () => {
+    mockNavigatorLanguages(['hi-IN', 'en-US']);
+    setLocalePreference('ja');
+
+    let storageGetterCalls = 0;
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      get() {
+        storageGetterCalls += 1;
+        throw new DOMException('The operation is insecure.', 'SecurityError');
+      },
+    });
+
+    expect(() => readBootLocaleCache()).not.toThrow();
+    expect(readBootLocaleCache()).toBeNull();
+    expect(() => writeBootLocaleCache('fr')).not.toThrow();
+    expect(() => mirrorBootLocalePreferences(new Map([['uiLocale', 'fr']]))).not.toThrow();
+    expect(() => clearBootLocaleCache()).not.toThrow();
+    expect(applyCachedBootLocale()).toBe('hi');
+    expect(getLocalePreference()).toBe('system');
+    expect(getResolvedLocale()).toBe('hi');
+    expect(document.documentElement.lang).toBe('hi');
+    expect(storageGetterCalls).toBeGreaterThanOrEqual(5);
+
+    vi.resetModules();
+    const freshModule = await import('./index.svelte');
+    expect(freshModule.getLocalePreference()).toBe('system');
+    expect(freshModule.getResolvedLocale()).toBe('hi');
   });
 
   it('formats coded errors and sync descriptors dynamically across locale switches', () => {

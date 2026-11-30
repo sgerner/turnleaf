@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(i18n): guard boot storage access against restricted-storage SecurityError
 - feat(i18n): add reactive locales, script search, localized errors, and data selectors
 - fix: override dark-mode CSS cascade and underlay SVG highlights
 - refactor: prune dead code in Android SDK preflight

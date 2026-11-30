@@ -94,10 +94,20 @@ export function resolveLocale(
   return preference === 'system' ? resolveSystemLocale(languages) : preference;
 }
 
-export function readBootLocaleCache(): LocalePreference | null {
-  if (typeof window === 'undefined' || !window.localStorage) return null;
+function getBootLocaleStorage(): Storage | null {
+  if (typeof window === 'undefined') return null;
   try {
-    const raw = window.localStorage.getItem(BOOT_LOCALE_STORAGE_KEY);
+    return window.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function readBootLocaleCache(): LocalePreference | null {
+  try {
+    const storage = getBootLocaleStorage();
+    if (!storage) return null;
+    const raw = storage.getItem(BOOT_LOCALE_STORAGE_KEY);
     if (!raw) return null;
     if (raw === 'system' || isLocaleCode(raw)) return raw;
     return null;
@@ -107,18 +117,20 @@ export function readBootLocaleCache(): LocalePreference | null {
 }
 
 export function writeBootLocaleCache(preference: string | null | undefined): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    window.localStorage.setItem(BOOT_LOCALE_STORAGE_KEY, normalizeLocalePreference(preference));
+    const storage = getBootLocaleStorage();
+    if (!storage) return;
+    storage.setItem(BOOT_LOCALE_STORAGE_KEY, normalizeLocalePreference(preference));
   } catch {
     // Boot cache is an optional startup optimization and must not block persistence.
   }
 }
 
 export function clearBootLocaleCache(): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    window.localStorage.removeItem(BOOT_LOCALE_STORAGE_KEY);
+    const storage = getBootLocaleStorage();
+    if (!storage) return;
+    storage.removeItem(BOOT_LOCALE_STORAGE_KEY);
   } catch {
     // Ignore storage cleanup failures in restricted environments.
   }
