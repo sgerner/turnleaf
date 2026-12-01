@@ -107,6 +107,8 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
   let coverRedirects = 0;
   let downloadRedirects = 0;
   let foreignAuthHeaders = 0;
+  let requestCount = 0;
+  let inFlightRequests = 0;
   let offline = false;
   let redirectCrossOrigin = crossOriginRedirects;
   const offlineRequests = [];
@@ -133,6 +135,16 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
       response.writeHead(503).end();
       return;
     }
+    requestCount += 1;
+    inFlightRequests += 1;
+    let settled = false;
+    const onDone = () => {
+      if (settled) return;
+      settled = true;
+      inFlightRequests -= 1;
+    };
+    response.once('finish', onDone);
+    response.once('close', onDone);
     if (request.headers['x-api-key'] !== key) {
       response.writeHead(401).end();
       return;
@@ -255,6 +267,12 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
     get foreignAuthHeaders() {
       return foreignAuthHeaders;
     },
+    get requestCount() {
+      return requestCount;
+    },
+    get inFlightRequests() {
+      return inFlightRequests;
+    },
     offlineRequests,
     notFoundPaths,
     foreignRequests,
@@ -359,12 +377,25 @@ const webViewDiagnosticExpression = `(async () => {
   };
 })()`;
 
-export async function setEmulatorOffline({ adbRunner = adb, web, waitForImpl = waitFor }) {
+export async function setEmulatorOffline({ adbRunner = adb, web, fixture, waitForImpl = waitFor }) {
   await adbRunner('shell', 'svc', 'data', 'disable');
   await adbRunner('shell', 'svc', 'wifi', 'disable');
+  let previousRequestCount = -1;
   await waitForImpl('disconnected state', async () => {
     const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
-    return status?.connected === false && status?.connectionType === 'none';
+    if (status?.connected !== false || status?.connectionType !== 'none') {
+      previousRequestCount = -1;
+      return false;
+    }
+    if (!fixture) return true;
+    if (fixture.inFlightRequests > 0) {
+      previousRequestCount = -1;
+      return false;
+    }
+    const currentRequestCount = fixture.requestCount;
+    const settled = currentRequestCount === previousRequestCount;
+    previousRequestCount = currentRequestCount;
+    return settled;
   });
 }
 
@@ -559,7 +590,7 @@ async function run() {
     if (fixture.downloads !== 1) throw new Error('Expected one EPUB transfer.');
 
     disabledNetwork = true;
-    await setEmulatorOffline({ adbRunner: adb, web, waitForImpl: waitFor });
+    await setEmulatorOffline({ adbRunner: adb, web, fixture, waitForImpl: waitFor });
     fixture.setOffline(true);
     const uploadCount = fixture.uploads.length;
     // The outer reader margins change how many pages a chapter needs on each device.
