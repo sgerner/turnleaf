@@ -9,6 +9,7 @@ export interface SqliteTestConnectionState {
   databasePath: string;
   database: DatabaseSync | null;
   isOpen: boolean;
+  failPragmaContains?: string | null;
   failTransactionAt?: number | null;
   failStatementMatching?: string | null;
   onTransactionTask?: ((index: number) => void | Promise<void>) | null;
@@ -55,6 +56,11 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
     ): Promise<{ changes: { changes: number } }> {
       const database = state.database;
       if (!database) throw new Error('database is not open');
+      if (state.failPragmaContains && statements.includes(state.failPragmaContains)) {
+        const match = state.failPragmaContains;
+        state.failPragmaContains = null;
+        throw new Error(`injected pragma failure for ${match}`);
+      }
       if (!transaction) {
         database.exec(statements);
         return { changes: { changes: 0 } };
@@ -91,6 +97,11 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
       statement: string,
       values: unknown[] = [],
     ): Promise<{ values: Record<string, unknown>[] }> {
+      if (state.failPragmaContains && statement.includes(state.failPragmaContains)) {
+        const match = state.failPragmaContains;
+        state.failPragmaContains = null;
+        throw new Error(`injected pragma failure for ${match}`);
+      }
       const rows = state.database?.prepare(statement).all(...(values as SQLInputValue[])) as
         Record<string, unknown>[] | undefined;
       return { values: rows ?? [] };

@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -10,12 +10,21 @@ import { createSqliteTestAdapter } from './fixtures/sqlite-test-adapter';
 import { createTestBook, testServer } from './fixtures/test-records';
 
 const native = vi.hoisted(() => ({
+  platform: 'android' as 'android' | 'ios',
+  enforceNativePluginContracts: false,
+  hasRegisteredConnection: false,
+  createConnectionCalls: 0,
+  retrieveConnectionCalls: 0,
+  closeConnectionCalls: 0,
+  deletedIosSidecars: [] as string[],
   databasePath: '',
   database: null as DatabaseSync | null,
   isOpen: false,
+  failPragmaContains: null as string | null,
   failTransactionAt: null as number | null,
   failStatementMatching: null as string | null,
   onTransactionTask: null as ((index: number) => void | Promise<void>) | null,
+  beforeCreateConnection: null as (() => void | Promise<void>) | null,
   beforeOpenDatabase: null as (() => void | Promise<void>) | null,
   beforeDeleteDatabase: null as (() => void | Promise<void>) | null,
   createAdapter: null as (() => unknown) | null,
@@ -23,35 +32,84 @@ const native = vi.hoisted(() => ({
 
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
+    getPlatform: () => native.platform,
     isNativePlatform: () => true,
+  },
+}));
+
+vi.mock('@capacitor/filesystem', () => ({
+  Directory: {
+    Data: 'DATA',
+    Documents: 'DOCUMENTS',
+  },
+  Filesystem: {
+    deleteFile: async ({ path, directory }: { path: string; directory?: string }) => {
+      if (directory !== 'DOCUMENTS') {
+        throw new Error(`Unexpected directory ${String(directory)}`);
+      }
+      native.deletedIosSidecars.push(path);
+      const suffix = path.startsWith('turnleafSQLite.db')
+        ? path.slice('turnleafSQLite.db'.length)
+        : null;
+      const targetPath = suffix !== null ? `${native.databasePath}${suffix}` : path;
+      if (!existsSync(targetPath)) {
+        throw Object.assign(new Error('File does not exist'), { code: 'OS-PLUG-FILE-0008' });
+      }
+      rmSync(targetPath, { force: true });
+    },
   },
 }));
 
 vi.mock('@capacitor-community/sqlite', () => ({
   CapacitorSQLite: {
     deleteDatabase: async () => {
+      if (native.enforceNativePluginContracts && !native.hasRegisteredConnection) {
+        throw new Error(
+          native.platform === 'ios'
+            ? 'Connection to turnleaf not available'
+            : 'No available connection for database turnleaf',
+        );
+      }
       await native.beforeDeleteDatabase?.();
       if (native.database) native.database.close();
       native.database = null;
       native.isOpen = false;
       rmSync(native.databasePath, { force: true });
+      if (native.enforceNativePluginContracts && native.platform === 'android') {
+        for (const suffix of ['-wal', '-shm', '-journal']) {
+          rmSync(`${native.databasePath}${suffix}`, { force: true });
+        }
+      }
     },
   },
   SQLiteConnection: class {
     async checkConnectionsConsistency(): Promise<{ result: boolean }> {
-      return { result: true };
+      return { result: native.hasRegisteredConnection && native.isOpen };
     }
 
     async isConnection(): Promise<{ result: boolean }> {
-      return { result: native.isOpen };
+      return { result: native.hasRegisteredConnection && native.isOpen };
     }
 
     async retrieveConnection(): Promise<unknown> {
+      native.retrieveConnectionCalls += 1;
+      await native.beforeCreateConnection?.();
       return native.createAdapter?.();
     }
 
     async createConnection(): Promise<unknown> {
+      native.createConnectionCalls += 1;
+      await native.beforeCreateConnection?.();
+      native.hasRegisteredConnection = true;
       return native.createAdapter?.();
+    }
+
+    async closeConnection(): Promise<void> {
+      native.closeConnectionCalls += 1;
+      if (native.database) native.database.close();
+      native.database = null;
+      native.isOpen = false;
+      native.hasRegisteredConnection = false;
     }
   },
 }));
@@ -83,12 +141,21 @@ describe('native progress transactions against SQLite', () => {
 
   beforeEach(() => {
     directory = mkdtempSync(join(tmpdir(), 'turnleaf-r2-'));
+    native.platform = 'android';
+    native.enforceNativePluginContracts = false;
+    native.hasRegisteredConnection = false;
+    native.createConnectionCalls = 0;
+    native.retrieveConnectionCalls = 0;
+    native.closeConnectionCalls = 0;
+    native.deletedIosSidecars = [];
     native.databasePath = join(directory, 'turnleaf.sqlite');
     native.database = null;
     native.isOpen = false;
+    native.failPragmaContains = null;
     native.failTransactionAt = null;
     native.failStatementMatching = null;
     native.onTransactionTask = null;
+    native.beforeCreateConnection = null;
     native.beforeOpenDatabase = null;
     native.beforeDeleteDatabase = null;
     native.createAdapter = () => createSqliteTestAdapter(native);
@@ -98,9 +165,15 @@ describe('native progress transactions against SQLite', () => {
     if (native.database) native.database.close();
     native.database = null;
     native.isOpen = false;
+    native.hasRegisteredConnection = false;
+    native.enforceNativePluginContracts = false;
+    native.platform = 'android';
+    native.deletedIosSidecars = [];
+    native.failPragmaContains = null;
     native.failTransactionAt = null;
     native.failStatementMatching = null;
     native.onTransactionTask = null;
+    native.beforeCreateConnection = null;
     native.beforeOpenDatabase = null;
     native.beforeDeleteDatabase = null;
     native.createAdapter = () => createSqliteTestAdapter(native);
@@ -634,6 +707,110 @@ describe('native progress transactions against SQLite', () => {
     const reopened = await importDatabase();
     await expect(reopened.openDatabase()).resolves.toBeDefined();
     await expect(reopened.saveServer(server)).resolves.toBeUndefined();
+  });
+
+  it('enables WAL, NORMAL sync, foreign keys, and busy timeout outside transactions on open', async () => {
+    const database = await importDatabase();
+    await seedDatabase(database);
+
+    expect(native.database?.prepare('PRAGMA journal_mode').get()).toEqual({
+      journal_mode: 'wal',
+    });
+    expect(native.database?.prepare('PRAGMA synchronous').get()).toEqual({
+      synchronous: 1,
+    });
+    expect(native.database?.prepare('PRAGMA foreign_keys').get()).toEqual({
+      foreign_keys: 1,
+    });
+    expect(native.database?.prepare('PRAGMA busy_timeout').get()).toEqual({
+      timeout: 5000,
+    });
+
+    await database.removeServer(server.id);
+    expect(await database.getBooks(server.id)).toEqual([]);
+    expect(await database.getReadingState(book.id)).toBeNull();
+    expect(await database.getPendingSync(server.id)).toEqual([]);
+  });
+
+  it('allows concurrent getBooks, getReadingState, and getPreferences reads during writes without SQLITE_BUSY', async () => {
+    const database = await importDatabase();
+    await seedDatabase(database);
+    await database.setPreferences(
+      new Map([
+        ['uiTheme', 'eink'],
+        ['uiMode', 'dark'],
+      ]),
+    );
+
+    const reader = new DatabaseSync(native.databasePath, { timeout: 0 });
+    try {
+      const operations: Promise<unknown>[] = [];
+      for (let step = 1; step <= 10; step += 1) {
+        const percentage = step / 20;
+        operations.push(
+          database.saveLocalProgress(book, `cfi-${step}`, `/p[${step}]`, percentage),
+          database.getBooks(server.id),
+          database.getReadingState(book.id),
+          database.getPreferences(['uiTheme', 'uiMode']),
+        );
+      }
+      await Promise.all(operations);
+
+      const pending = (await database.getPendingSync(server.id))[0];
+      expect(pending).toBeDefined();
+
+      const [, booksSnapshot, readingSnapshot, preferencesSnapshot] = await Promise.all([
+        database.confirmSync(
+          book.id,
+          '2026-01-03T00:00:00.000Z',
+          pending!.revision,
+          pending!.updatedAt,
+        ),
+        database.getBooks(server.id),
+        database.getReadingState(book.id),
+        database.getPreferences(['uiTheme', 'uiMode']),
+      ]);
+
+      expect(booksSnapshot).toHaveLength(1);
+      expect(readingSnapshot?.cfi).toBe('cfi-10');
+      expect(preferencesSnapshot.get('uiTheme')).toBe('eink');
+
+      // Verify a separate connection with zero busy timeout can read a WAL snapshot mid-write.
+      native.database?.exec('BEGIN IMMEDIATE');
+      native.database?.prepare('UPDATE books SET pages_read=? WHERE id=?').run(99, book.id);
+      expect(
+        reader.prepare('SELECT id, pages_read FROM books WHERE server_id=?').all(server.id),
+      ).toEqual([{ id: book.id, pages_read: 50 }]);
+      expect(reader.prepare('SELECT cfi FROM reading_state WHERE book_id=?').get(book.id)).toEqual({
+        cfi: 'cfi-10',
+      });
+      expect(reader.prepare("SELECT value FROM preferences WHERE key='uiTheme'").get()).toEqual({
+        value: 'eink',
+      });
+      native.database?.exec('COMMIT');
+    } finally {
+      reader.close();
+    }
+  });
+
+  it('checkpoints WAL, reverts journal mode to DELETE, and leaves no -wal or -shm files on reset', async () => {
+    const database = await importDatabase();
+    await seedDatabase(database);
+    expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
+    expect(existsSync(`${native.databasePath}-shm`)).toBe(true);
+
+    await Promise.all([
+      database.saveLocalProgress(book, 'final-cfi', '/final', 0.9),
+      database.resetLocalDatabase(),
+    ]);
+
+    expect(readdirSync(directory)).toEqual([]);
+
+    await database.saveServer(server);
+    expect(await database.getServer()).toEqual(server);
+    expect(native.database?.prepare('PRAGMA journal_mode').get()).toEqual({
+      journal_mode: 'wal',
+    });
   });
 
   it('routes queued progress across changing book.id values and uploads replacement seriesId and chapterId via saveProgress', async () => {
@@ -1380,8 +1557,10 @@ describe('native progress transactions against SQLite', () => {
       }
     };
     await expect(reopened.openDatabase()).rejects.toThrow('injected mid-migration failure');
-    expect(native.isOpen).toBe(true);
-    expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
+    expect(native.isOpen).toBe(false);
+    expect(native.database).toBeNull();
+    expect(native.hasRegisteredConnection).toBe(false);
+    expect(existsSync(`${native.databasePath}-wal`)).toBe(false);
 
     let markPartialDeleteEntered!: () => void;
     let releasePartialDelete!: () => void;
@@ -1415,48 +1594,250 @@ describe('native progress transactions against SQLite', () => {
     );
   });
 
-  it('drops deferred pre-reset non-preference writes racing mid-reset writes and persists only mid-reset state to recreated SQLite', async () => {
+  function pauseNextHook(
+    key: 'beforeCreateConnection' | 'beforeDeleteDatabase' | 'beforeOpenDatabase',
+  ) {
+    let markEntered!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      markEntered = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    native[key] = async () => {
+      native[key] = null;
+      markEntered();
+      await gate;
+    };
+    return { entered, release };
+  }
+
+  it('gates concurrent SQLite opens and writes while resetLocalDatabase is paused, including partial open failures', async () => {
     const database = await importDatabase();
+    await seedDatabase(database);
+    expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
 
-    let markPreResetOpenEntered!: () => void;
-    let releasePreResetOpen!: () => void;
-    const preResetOpenEntered = new Promise<void>((resolve) => {
-      markPreResetOpenEntered = resolve;
-    });
-    const preResetOpenGate = new Promise<void>((resolve) => {
-      releasePreResetOpen = resolve;
-    });
-    native.beforeOpenDatabase = async () => {
-      native.beforeOpenDatabase = null;
-      markPreResetOpenEntered();
-      await preResetOpenGate;
-    };
+    const deletePause = pauseNextHook('beforeDeleteDatabase');
+    const otherServer = { ...server, id: 'fresh-server', displayName: 'Fresh server' };
+    const resetting = database.resetLocalDatabase();
+    await deletePause.entered;
 
-    let markDeleteEntered!: () => void;
-    let releaseDelete!: () => void;
-    const deleteEntered = new Promise<void>((resolve) => {
-      markDeleteEntered = resolve;
-    });
-    const deleteGate = new Promise<void>((resolve) => {
-      releaseDelete = resolve;
-    });
-    native.beforeDeleteDatabase = async () => {
-      native.beforeDeleteDatabase = null;
-      markDeleteEntered();
-      await deleteGate;
-    };
+    expect(native.isOpen).toBe(false);
+    expect(native.database).toBeNull();
+    expect(existsSync(`${native.databasePath}-wal`)).toBe(false);
+    expect(existsSync(`${native.databasePath}-shm`)).toBe(false);
 
-    const freshServer = {
-      ...server,
-      id: 'fresh-server',
-      displayName: 'Fresh Mid-Reset Kavita',
-      baseUrl: 'https://fresh.example.com',
+    const pendingSave = database.saveServer(otherServer);
+    const pendingBooks = database.getBooks(server.id);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(native.isOpen).toBe(false);
+    expect(native.database).toBeNull();
+
+    deletePause.release();
+    const [, , oldBooks] = await Promise.all([resetting, pendingSave, pendingBooks]);
+    expect(oldBooks).toEqual([]);
+    expect(await database.getServer()).toEqual(otherServer);
+    expect(native.database?.prepare('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' });
+
+    // Partial startup PRAGMA failure after db.open() also cleans up and gates concurrent opens.
+    await database.resetLocalDatabase();
+    expect(readdirSync(directory)).toEqual([]);
+
+    native.failPragmaContains = 'PRAGMA synchronous';
+    await expect(database.openDatabase()).rejects.toThrow('injected pragma failure');
+    expect(native.isOpen).toBe(false);
+    expect(native.database).toBeNull();
+    expect(native.hasRegisteredConnection).toBe(false);
+
+    const partialDelete = pauseNextHook('beforeDeleteDatabase');
+    const partialReset = database.resetLocalDatabase();
+    await partialDelete.entered;
+    expect(native.isOpen).toBe(false);
+    expect(existsSync(`${native.databasePath}-wal`)).toBe(false);
+
+    const postPartialSave = database.saveServer(server);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(native.isOpen).toBe(false);
+
+    partialDelete.release();
+    await Promise.all([partialReset, postPartialSave]);
+    expect(await database.getServer()).toEqual(server);
+
+    // Partial mid-migration failure closes the handle deterministically and reset cleans up all files.
+    await database.resetLocalDatabase();
+    let migrationCount = 0;
+    native.onTransactionTask = () => {
+      migrationCount += 1;
+      if (migrationCount === 3) {
+        native.onTransactionTask = null;
+        throw new Error('injected migration failure after WAL write');
+      }
     };
-    const staleOverwriteServer = {
-      ...freshServer,
-      displayName: 'Stale Pre-Reset Overwrite',
-      baseUrl: 'https://stale-overwrite.example.com',
-    };
+    await expect(database.openDatabase()).rejects.toThrow(
+      'injected migration failure after WAL write',
+    );
+    expect(native.isOpen).toBe(false);
+    expect(native.database).toBeNull();
+    await database.resetLocalDatabase();
+    expect(readdirSync(directory)).toEqual([]);
+  });
+
+  it('interleaves write paths with clear and reset so no stale row survives and nothing is lost', async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('window', {
+      localStorage: {
+        clear: () => store.clear(),
+        getItem: (key: string) => store.get(key) ?? null,
+        removeItem: (key: string) => void store.delete(key),
+        setItem: (key: string, value: string) => void store.set(key, value),
+      },
+    });
+    try {
+      const database = await importDatabase();
+      const { BOOT_THEME_STORAGE_KEY } = await import('../themes/themes');
+
+      // Phase 1: Interleave writes with server/cache clear (removeServer + localStorage.clear).
+      await seedDatabase(database);
+      const freshServer = {
+        ...server,
+        id: 'fresh-server',
+        displayName: 'Fresh Kavita',
+        baseUrl: 'https://fresh.example.com',
+      };
+      const freshBook = {
+        ...book,
+        id: 'fresh-server:2:20',
+        serverId: freshServer.id,
+        libraryId: 2,
+        volumeId: 20,
+        chapterId: 20,
+        title: 'Fresh Book',
+      };
+
+      await Promise.all([
+        database.saveLocalProgress(book, 'pre-clear-cfi', '/pre-clear', 0.45),
+        database.setPreferences(new Map([['uiTheme', 'eink']])),
+        database.removeServer(server.id),
+        database.saveLocalProgress(book, 'post-clear-orphan-cfi', '/orphan', 0.9),
+        database.markBookCompleted(book),
+        database.saveServer(freshServer),
+        database.reconcileBooks(freshServer.id, [freshBook]),
+        database.saveLocalProgress(freshBook, 'after-clear-cfi', '/after-clear', 0.35),
+      ]);
+      window.localStorage.clear();
+      await database.setPreferences(
+        new Map([
+          ['uiTheme', 'fennec'],
+          ['uiMode', 'dark'],
+        ]),
+      );
+
+      expect(await database.getBooks(server.id)).toEqual([]);
+      expect(await database.getReadingState(book.id)).toBeNull();
+      expect(await database.getPendingSync(server.id)).toEqual([]);
+      expect(await database.getServer()).toEqual(freshServer);
+      expect(await database.getReadingState(freshBook.id)).toMatchObject({
+        cfi: 'after-clear-cfi',
+        percentage: 0.35,
+        pendingSync: true,
+      });
+
+      // Phase 2: Cold-open pre-reset writes + reset + mid-reset writes + post-reset writes.
+      await database.resetLocalDatabase();
+      expect(readdirSync(directory)).toEqual([]);
+      expect(store.has(BOOT_THEME_STORAGE_KEY)).toBe(false);
+
+      const coldOpenPause = pauseNextHook('beforeOpenDatabase');
+      const deletePause = pauseNextHook('beforeDeleteDatabase');
+
+      const coldStaleServer = database.saveServer(server);
+      const coldStaleProgress = database.saveLocalProgress(book, 'cold-stale-cfi', '/stale', 0.5);
+      const coldStaleTheme = database.setPreferences(
+        new Map([
+          ['uiTheme', 'eink'],
+          ['uiMode', 'light'],
+        ]),
+      );
+      await coldOpenPause.entered;
+
+      const resetting = database.resetLocalDatabase();
+      const midResetServer = database.saveServer(freshServer);
+      const midResetBooks = database.reconcileBooks(freshServer.id, [freshBook]);
+      const midResetProgress = database.saveLocalProgress(freshBook, 'mid-reset-cfi', '/mid', 0.55);
+
+      coldOpenPause.release();
+      await deletePause.entered;
+      deletePause.release();
+
+      await Promise.all([
+        coldStaleServer,
+        coldStaleProgress,
+        coldStaleTheme,
+        resetting,
+        midResetServer,
+        midResetBooks,
+        midResetProgress,
+      ]);
+
+      await Promise.all([
+        database.saveLocalProgress(book, 'late-stale-cfi', '/late-stale', 0.8),
+        database.saveLocalProgress(freshBook, 'post-reset-cfi', '/post', 0.75),
+        database.setPreferences(
+          new Map([
+            ['uiTheme', 'fennec'],
+            ['uiMode', 'dark'],
+          ]),
+        ),
+      ]);
+
+      const reopened = await reopenDatabase(database);
+      expect(await reopened.getServer()).toEqual(freshServer);
+      expect(await reopened.getBooks(server.id)).toEqual([]);
+      expect(await reopened.getReadingState(book.id)).toBeNull();
+      expect(await reopened.getBooks(freshServer.id)).toMatchObject([
+        { id: freshBook.id, pagesRead: 75 },
+      ]);
+      expect(await reopened.getReadingState(freshBook.id)).toMatchObject({
+        cfi: 'post-reset-cfi',
+        xpath: '/post',
+        percentage: 0.75,
+        pendingSync: true,
+        syncRevision: 2,
+      });
+      expect(await reopened.getPendingSync(freshServer.id)).toMatchObject([
+        { bookId: freshBook.id, revision: 2 },
+      ]);
+      expect(await reopened.getPreferences(['uiTheme', 'uiMode'])).toEqual(
+        new Map([
+          ['uiTheme', 'fennec'],
+          ['uiMode', 'dark'],
+        ]),
+      );
+      expect(JSON.parse(store.get(BOOT_THEME_STORAGE_KEY) ?? '{}')).toMatchObject({
+        theme: 'fennec',
+        mode: 'dark',
+      });
+      expect(
+        native.database
+          ?.prepare(
+            `SELECT
+              (SELECT COUNT(*) FROM server_config) AS servers,
+              (SELECT COUNT(*) FROM books) AS books,
+              (SELECT COUNT(*) FROM reading_state) AS reading_states,
+              (SELECT COUNT(*) FROM sync_queue) AS sync_rows`,
+          )
+          .get(),
+      ).toEqual({ servers: 1, books: 1, reading_states: 1, sync_rows: 1 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('holds pre-reset non-preference writes awaiting a populated old SQLite database across reset, deletion, and new-generation writes without restoring stale state or affecting the new connection', async () => {
+    // Seed a populated pre-reset SQLite database on disk, then reopen cold so pre-reset
+    // non-preference writes must open the old database file.
+    const initial = await importDatabase();
     const staleDistinctServer = {
       ...server,
       id: 'stale-server',
@@ -1469,6 +1850,30 @@ describe('native progress transactions against SQLite', () => {
       serverId: staleDistinctServer.id,
       title: 'Stale Pre-Reset Book',
     };
+    await initial.saveServer(staleDistinctServer);
+    await initial.reconcileBooks(staleDistinctServer.id, [staleBook]);
+    await initial.saveLocalProgress(staleBook, 'seeded-old-cfi', '/seeded-old', 0.25);
+    await initial.setPreferences(new Map([['uiTheme', 'eink']]));
+    expect(existsSync(native.databasePath)).toBe(true);
+
+    const database = await reopenDatabase(initial);
+    expect(native.isOpen).toBe(false);
+    expect(existsSync(native.databasePath)).toBe(true);
+
+    const preResetConnect = pauseNextHook('beforeCreateConnection');
+    const deletePause = pauseNextHook('beforeDeleteDatabase');
+
+    const freshServer = {
+      ...server,
+      id: 'fresh-server',
+      displayName: 'Fresh Mid-Reset Kavita',
+      baseUrl: 'https://fresh.example.com',
+    };
+    const staleOverwriteServer = {
+      ...freshServer,
+      displayName: 'Stale Pre-Reset Overwrite',
+      baseUrl: 'https://stale-overwrite.example.com',
+    };
     const freshBook = {
       ...book,
       id: 'fresh-server:2:20',
@@ -1479,8 +1884,6 @@ describe('native progress transactions against SQLite', () => {
       chapterId: 20,
       title: 'Fresh Mid-Reset Book',
     };
-
-    // Start deferred pre-reset non-preference writes while openDatabase() is paused
     const staleRemote = {
       libraryId: 1,
       seriesId: 1,
@@ -1490,70 +1893,182 @@ describe('native progress transactions against SQLite', () => {
       bookScrollId: '/stale-remote',
       lastModifiedUtc: '2026-09-01T00:00:00.000Z',
     };
+
+    // 1. Hold pre-reset non-preference writes while they await opening the populated old database.
     const staleWrites = Promise.all([
       database.saveServer(staleOverwriteServer),
       database.saveServer(staleDistinctServer),
-      database.reconcileBooks(staleDistinctServer.id, [staleBook]),
+      database.reconcileBooks(staleDistinctServer.id, [
+        { ...staleBook, title: 'Updated Stale Pre-Reset Book' },
+      ]),
       database.saveLocalProgress(staleBook, 'stale-cfi', '/stale', 0.4),
+      database.markBookCompleted(staleBook),
       database.saveRemoteProgress(staleBook, staleRemote, null),
     ]);
-    await preResetOpenEntered;
+    await preResetConnect.entered;
 
-    // Start reset and mid-reset writes before releasing preResetOpenGate so stale writes wake up
-    // after mid-reset writes have already queued behind resetting
+    // 2. Begin reset and deletion while the pre-reset writes are STILL held awaiting the old DB.
     const resetting = database.resetLocalDatabase();
-    const midResetWrites = Promise.all([
+    await deletePause.entered;
+    expect(native.isOpen).toBe(false);
+
+    // 3. Issue new-generation writes, finish deletion, and commit the new generation on a fresh
+    //    SQLite connection while the pre-reset writes remain held.
+    const newGenWrites = Promise.all([
       database.saveServer(freshServer),
       database.reconcileBooks(freshServer.id, [freshBook]),
       database.saveLocalProgress(freshBook, 'mid-reset-cfi', '/mid-reset', 0.7),
       database.setPreferences(new Map([['uiTheme', 'fennec']])),
     ]);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(native.isOpen).toBe(false);
 
-    releasePreResetOpen();
-    const [[, , staleRemap, , staleRemoteSaved]] = await Promise.all([staleWrites, deleteEntered]);
+    deletePause.release();
+    await Promise.all([resetting, newGenWrites]);
+
+    const liveNewDb = native.database;
+    expect(liveNewDb?.isOpen).toBe(true);
+    const closeCallsBeforeRelease = native.closeConnectionCalls;
+    const createCallsBeforeRelease = native.createConnectionCalls;
+
+    // 4. Release the held pre-reset writes and prove they cannot restore stale state or
+    //    close/replace/affect the live new SQLite connection.
+    preResetConnect.release();
+    const [, , staleRemap, , , staleRemoteSaved] = await staleWrites;
     expect(staleRemap).toEqual(new Map());
     expect(staleRemoteSaved).toBe(false);
-    expect(native.isOpen).toBe(false);
-    expect(existsSync(`${native.databasePath}-wal`)).toBe(false);
-    expect(existsSync(`${native.databasePath}-shm`)).toBe(false);
+    expect(native.database).toBe(liveNewDb);
+    expect(liveNewDb?.isOpen).toBe(true);
+    expect(native.closeConnectionCalls).toBe(closeCallsBeforeRelease);
+    expect(native.createConnectionCalls).toBe(createCallsBeforeRelease);
 
-    releaseDelete();
-    await Promise.all([resetting, midResetWrites]);
+    // Prove the live new connection continues executing writes without reopening.
+    await database.saveLocalProgress(freshBook, 'after-release-cfi', '/after-release', 0.85);
+    expect(native.database).toBe(liveNewDb);
+    expect(native.createConnectionCalls).toBe(createCallsBeforeRelease);
 
-    // A post-reset saveRemoteProgress for the vanished pre-reset book also affects zero rows and returns false
+    // A post-reset saveRemoteProgress for the vanished pre-reset book also affects zero rows and returns false.
     expect(await database.saveRemoteProgress(staleBook, staleRemote, null)).toBe(false);
     expect(await database.getServer()).toEqual(freshServer);
     expect(await database.getBooks(staleDistinctServer.id)).toEqual([]);
     expect(await database.getReadingState(staleBook.id)).toBeNull();
+    expect(await database.getPendingSync(staleDistinctServer.id)).toEqual([]);
     expect(await database.getBooks(freshServer.id)).toMatchObject([
-      { id: freshBook.id, pagesRead: 70 },
+      { id: freshBook.id, pagesRead: 85 },
     ]);
     expect(await database.getReadingState(freshBook.id)).toMatchObject({
-      cfi: 'mid-reset-cfi',
-      xpath: '/mid-reset',
-      percentage: 0.7,
+      cfi: 'after-release-cfi',
+      xpath: '/after-release',
+      percentage: 0.85,
       pendingSync: true,
+      syncRevision: 2,
     });
     expect(native.database?.prepare('SELECT id, display_name FROM server_config').all()).toEqual([
       { id: freshServer.id, display_name: freshServer.displayName },
     ]);
+    expect(native.database?.prepare('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' });
+    expect(native.database?.prepare('PRAGMA busy_timeout').get()).toEqual({ timeout: 5000 });
+    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
+    expect(native.database?.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 
     const reopened = await reopenDatabase(database);
     expect(await reopened.getServer()).toEqual(freshServer);
     expect(await reopened.getBooks(staleDistinctServer.id)).toEqual([]);
+    expect(await reopened.getReadingState(staleBook.id)).toBeNull();
     expect(await reopened.getBooks(freshServer.id)).toMatchObject([
-      { id: freshBook.id, pagesRead: 70 },
+      { id: freshBook.id, pagesRead: 85 },
     ]);
     expect(await reopened.getReadingState(freshBook.id)).toMatchObject({
-      cfi: 'mid-reset-cfi',
-      xpath: '/mid-reset',
-      percentage: 0.7,
+      cfi: 'after-release-cfi',
+      xpath: '/after-release',
+      percentage: 0.85,
       pendingSync: true,
+      syncRevision: 2,
     });
     expect(await reopened.getPreferences(['uiTheme'])).toEqual(new Map([['uiTheme', 'fennec']]));
 
-    // Direct openDatabase() retry without resetLocalDatabase() after a mid-migration failure closes the partial handle cleanly
-    await reopened.resetLocalDatabase();
+    // Phase 2: Shared-open resolution on a populated SQLite database where reset + deletion begin
+    // and new-generation writes queue right before held pre-reset non-preference writes resume,
+    // plus direct retired-handle transaction calls after the new connection is active.
+    const coldPopulated = await reopenDatabase(reopened);
+    const sharedOpenPause = pauseNextHook('beforeOpenDatabase');
+    const sharedDeletePause = pauseNextHook('beforeDeleteDatabase');
+
+    const warmOpen = coldPopulated.openDatabase();
+    await sharedOpenPause.entered;
+    const heldSharedStaleWrites = Promise.all([
+      coldPopulated.saveServer(staleOverwriteServer),
+      coldPopulated.saveServer(staleDistinctServer),
+      coldPopulated.reconcileBooks(staleDistinctServer.id, [staleBook]),
+      coldPopulated.saveLocalProgress(staleBook, 'shared-stale-cfi', '/shared-stale', 0.55),
+      coldPopulated.markBookCompleted(staleBook),
+      coldPopulated.saveRemoteProgress(staleBook, staleRemote, null),
+    ]);
+
+    const nextServer = {
+      ...server,
+      id: 'next-gen-server',
+      displayName: 'Next Generation Kavita',
+      baseUrl: 'https://next-gen.example.com',
+    };
+    const nextBook = {
+      ...book,
+      id: 'next-gen-server:3:30',
+      serverId: nextServer.id,
+      libraryId: 3,
+      seriesId: 3,
+      volumeId: 30,
+      chapterId: 30,
+      title: 'Next Generation Book',
+    };
+    let retiredHandle!: Awaited<ReturnType<typeof coldPopulated.openDatabase>>;
+    let sharedReset!: Promise<void>;
+    let sharedNextGenWrites!: Promise<[void, Map<string, string>, void]>;
+    const triggerSharedReset = warmOpen.then((openedHandle) => {
+      retiredHandle = openedHandle;
+      sharedReset = coldPopulated.resetLocalDatabase();
+      sharedNextGenWrites = Promise.all([
+        coldPopulated.saveServer(nextServer),
+        coldPopulated.reconcileBooks(nextServer.id, [nextBook]),
+        coldPopulated.saveLocalProgress(nextBook, 'next-gen-cfi', '/next-gen', 0.8),
+      ]);
+    });
+
+    sharedOpenPause.release();
+    await triggerSharedReset;
+    await sharedDeletePause.entered;
+    const [, , sharedStaleRemap, , , sharedStaleRemote] = await heldSharedStaleWrites;
+    expect(sharedStaleRemap).toEqual(new Map());
+    expect(sharedStaleRemote).toBe(false);
+    expect(native.isOpen).toBe(false);
+
+    sharedDeletePause.release();
+    await Promise.all([sharedReset, sharedNextGenWrites]);
+
+    // Retired pre-reset connection handle cannot restore stale rows or touch the new connection.
+    await coldPopulated.replaceBooksInTransaction(retiredHandle, staleDistinctServer.id, [
+      staleBook,
+    ]);
+    expect(
+      await coldPopulated.reconcileBooksInTransaction(retiredHandle, staleDistinctServer.id, [
+        staleBook,
+      ]),
+    ).toEqual(new Map());
+    expect(await coldPopulated.getServer()).toEqual(nextServer);
+    expect(await coldPopulated.getBooks(freshServer.id)).toEqual([]);
+    expect(await coldPopulated.getBooks(staleDistinctServer.id)).toEqual([]);
+    expect(await coldPopulated.getBooks(nextServer.id)).toMatchObject([
+      { id: nextBook.id, pagesRead: 80 },
+    ]);
+    expect(await coldPopulated.getReadingState(nextBook.id)).toMatchObject({
+      cfi: 'next-gen-cfi',
+      xpath: '/next-gen',
+      percentage: 0.8,
+      pendingSync: true,
+    });
+
+    // Direct openDatabase() retry without resetLocalDatabase() after a mid-migration failure closes the partial handle cleanly.
+    await coldPopulated.resetLocalDatabase();
     let migrationCount = 0;
     native.onTransactionTask = () => {
       migrationCount += 1;
@@ -1562,14 +2077,14 @@ describe('native progress transactions against SQLite', () => {
         throw new Error('injected startup migration failure before direct retry');
       }
     };
-    await expect(reopened.openDatabase()).rejects.toThrow(
+    await expect(coldPopulated.openDatabase()).rejects.toThrow(
       'injected startup migration failure before direct retry',
     );
-    const failedDbInstance = native.database;
-    expect(failedDbInstance?.isOpen).toBe(true);
+    expect(native.database).toBeNull();
+    expect(native.isOpen).toBe(false);
 
-    const recoveredConn = await reopened.openDatabase();
-    expect(failedDbInstance?.isOpen).toBe(false);
+    const recoveredConn = await coldPopulated.openDatabase();
+    expect(native.isOpen).toBe(true);
     expect(await recoveredConn.getVersion()).toEqual({ version: 8 });
   });
 
@@ -2156,4 +2671,362 @@ describe('native progress transactions against SQLite', () => {
     expect(versionRow.user_version).toBe(8);
     expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
+
+  it('rolls back failed populated v6-to-v8 upgrades cleanly, succeeds on in-process and reopened retries, and cleans up WAL files on reset after migration-setup failure', async () => {
+    const { migrations } = await import('./schema');
+    const ts = '2026-08-20T00:00:00.000Z';
+    const bookmarkValue = JSON.stringify([
+      {
+        id: 'bm-1',
+        cfi: 'epubcfi(/6/4)',
+        href: 'ch1.xhtml',
+        percentage: 0.45,
+        label: '45%',
+        savedAt: ts,
+      },
+    ]);
+
+    function writePopulatedV6File(): void {
+      const seeded = new DatabaseSync(native.databasePath);
+      seeded.exec('PRAGMA foreign_keys = ON;');
+      for (const migration of migrations.slice(0, 6)) {
+        seeded.exec(migration.statements);
+        seeded.exec(`PRAGMA user_version = ${migration.version};`);
+      }
+      seeded
+        .prepare(
+          `INSERT INTO server_config
+            (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+            VALUES (?, ?, ?, ?, '0.8.4', ?)`,
+        )
+        .run(server.id, server.displayName, server.baseUrl, server.credentialRef, ts);
+      seeded
+        .prepare(
+          `INSERT INTO books
+            (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+             description_html, format, metadata_refreshed_at, download_path, download_status, file_size,
+             pages, pages_read, created_at, last_read_at, remote_available)
+            VALUES ('server:42:100', ?, 1, 42, 10, 100, 'Left Hand of Darkness', 'Ursula K. Le Guin',
+             'Hainish Cycle', '<p>Gethen</p>', 'epub', ?, 'books/gethen.epub', 'available', 220000,
+             200, 90, ?, ?, 1)`,
+        )
+        .run(server.id, ts, ts, ts);
+      seeded
+        .prepare(
+          `INSERT INTO reading_state
+            (book_id, cfi, kavita_xpath, percentage, local_updated_at, pending_sync)
+            VALUES ('server:42:100', 'epubcfi(/6/4)', '/body/p[9]', 0.45, ?, 1)`,
+        )
+        .run(ts);
+      seeded
+        .prepare(
+          `INSERT INTO sync_queue
+            (book_id, payload_json, created_at, updated_at, revision)
+            VALUES ('server:42:100', ?, ?, ?, 5)`,
+        )
+        .run(
+          JSON.stringify({
+            libraryId: 1,
+            seriesId: 42,
+            volumeId: 10,
+            chapterId: 100,
+            pageNum: 90,
+            bookScrollId: '/body/p[9]',
+          }),
+          ts,
+          ts,
+        );
+      const insertPref = seeded.prepare(
+        'INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)',
+      );
+      insertPref.run('readerBookmarks:server:42:100', bookmarkValue, ts);
+      insertPref.run('uiTheme', 'eink', ts);
+      seeded.close();
+    }
+
+    writePopulatedV6File();
+    const database = await importDatabase();
+
+    function inspectDiskDatabase<T>(inspect: (inspector: DatabaseSync) => T): T {
+      const inspector = new DatabaseSync(native.databasePath);
+      try {
+        return inspect(inspector);
+      } finally {
+        inspector.close();
+      }
+    }
+
+    // Step 1: Migration setup (PRAGMA table_info) fails after WAL is enabled; partial handle closes and v6 data stays untouched.
+    native.failPragmaContains = 'PRAGMA table_info';
+    await expect(database.openDatabase()).rejects.toThrow(
+      'injected pragma failure for PRAGMA table_info',
+    );
+    expect(native.isOpen).toBe(false);
+    expect(native.database).toBeNull();
+    expect(native.hasRegisteredConnection).toBe(false);
+    expect(inspectDiskDatabase((db) => db.prepare('PRAGMA user_version').get())).toEqual({
+      user_version: 6,
+    });
+
+    // Step 2: Retry opens a fresh connection, advances v6 -> v7, fails mid-v8 DDL, closes handle, and rolls back v8 atomically.
+    let taskCount = 0;
+    native.onTransactionTask = () => {
+      taskCount += 1;
+      if (taskCount === 5) {
+        native.onTransactionTask = null;
+        throw new Error('injected mid-v8 DDL failure');
+      }
+    };
+    await expect(database.openDatabase()).rejects.toThrow('injected mid-v8 DDL failure');
+    expect(native.isOpen).toBe(false);
+    expect(native.database).toBeNull();
+    expect(native.hasRegisteredConnection).toBe(false);
+    expect(native.retrieveConnectionCalls).toBe(0);
+    expect(inspectDiskDatabase((db) => db.prepare('PRAGMA user_version').get())).toEqual({
+      user_version: 7,
+    });
+    const v7BookCols = inspectDiskDatabase(
+      (db) => db.prepare("PRAGMA table_info('books')").all() as Array<{ name: string }>,
+    ).map((col) => col.name);
+    expect(v7BookCols).not.toContain('remote_file_size');
+    expect(v7BookCols).not.toContain('downloaded_bytes');
+    expect(inspectDiskDatabase((db) => db.prepare('PRAGMA foreign_key_check').all())).toEqual([]);
+
+    // Step 3: In-process retry completes v7 -> v8 on a fresh connection and preserves all populated state across reopen.
+    await expect(database.openDatabase()).resolves.toBeDefined();
+    expect(native.createConnectionCalls).toBe(3);
+    const reopened = await reopenDatabase(database);
+    expect(await reopened.getServer()).toMatchObject({ id: server.id, kavitaVersion: '0.8.4' });
+    expect(await reopened.getBooks(server.id)).toEqual([
+      expect.objectContaining({
+        id: 'server:42:100',
+        pages: 200,
+        pagesRead: 90,
+        downloadPath: 'books/gethen.epub',
+        downloadedBytes: 220000,
+        downloadedPages: 200,
+        hasLocalData: true,
+      }),
+    ]);
+    expect(await reopened.getReadingState('server:42:100')).toMatchObject({
+      cfi: 'epubcfi(/6/4)',
+      xpath: '/body/p[9]',
+      percentage: 0.45,
+      pendingSync: true,
+      syncRevision: 5,
+    });
+    expect(await reopened.getPendingSync(server.id)).toMatchObject([
+      { bookId: 'server:42:100', revision: 5 },
+    ]);
+    expect(await reopened.getPreferences(['readerBookmarks:server:42:100', 'uiTheme'])).toEqual(
+      new Map([
+        ['readerBookmarks:server:42:100', bookmarkValue],
+        ['uiTheme', 'eink'],
+      ]),
+    );
+    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
+    expect(native.database?.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+
+    // Step 4: Reset after a populated migration-setup failure cleans up storage while gating opens.
+    await reopened.resetLocalDatabase();
+    expect(readdirSync(directory)).toEqual([]);
+    writePopulatedV6File();
+
+    native.failPragmaContains = 'PRAGMA table_info';
+    await expect(reopened.openDatabase()).rejects.toThrow(
+      'injected pragma failure for PRAGMA table_info',
+    );
+    expect(native.isOpen).toBe(false);
+
+    const deletePause = pauseNextHook('beforeDeleteDatabase');
+    const freshServer = { ...server, id: 'post-reset-server', displayName: 'Post Reset' };
+    const resetting = reopened.resetLocalDatabase();
+    await deletePause.entered;
+    expect(native.isOpen).toBe(false);
+    expect(existsSync(`${native.databasePath}-wal`)).toBe(false);
+    expect(existsSync(`${native.databasePath}-shm`)).toBe(false);
+
+    const gatedWrite = reopened.saveServer(freshServer);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(native.isOpen).toBe(false);
+
+    deletePause.release();
+    await Promise.all([resetting, gatedWrite]);
+    expect(await reopened.getServer()).toEqual(freshServer);
+    expect(await reopened.getBooks(server.id)).toEqual([]);
+    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
+  });
+
+  it('returns false from saveRemoteProgress when the book has vanished and expected state is null', async () => {
+    const database = await importDatabase();
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [book]);
+    const remote = {
+      libraryId: book.libraryId,
+      seriesId: book.seriesId,
+      volumeId: book.volumeId,
+      chapterId: book.chapterId,
+      pageNum: 55,
+      bookScrollId: '/vanished-remote',
+      lastModifiedUtc: '2026-02-01T00:00:00.000Z',
+    };
+
+    const missingBook = { ...book, id: 'server:99:999', seriesId: 99, chapterId: 999 };
+    expect(await database.saveRemoteProgress(missingBook, remote, null)).toBe(false);
+    expect(await database.getReadingState(missingBook.id)).toBeNull();
+
+    await database.reconcileBooks(server.id, []);
+    expect(await database.getBooks(server.id)).toEqual([]);
+    expect(await database.saveRemoteProgress(book, remote, null)).toBe(false);
+    expect(await database.getReadingState(book.id)).toBeNull();
+    expect(await database.getPendingSync(server.id)).toEqual([]);
+    expect(
+      native.database
+        ?.prepare(
+          'SELECT (SELECT COUNT(*) FROM books) AS books_count, (SELECT COUNT(*) FROM reading_state) AS reading_count',
+        )
+        .get(),
+    ).toEqual({ books_count: 0, reading_count: 0 });
+  });
+
+  it('aborts resetLocalDatabase without unlinking main DB when an active SQLite reader blocks WAL checkpoint/transition, then succeeds once released', async () => {
+    const database = await importDatabase();
+    await seedDatabase(database);
+    expect(existsSync(native.databasePath)).toBe(true);
+    expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
+
+    // Hold a real SQLite read snapshot on an older WAL frame, then commit a newer WAL frame so
+    // PRAGMA wal_checkpoint(TRUNCATE) genuinely returns busy=1 in C SQLite.
+    const reader = new DatabaseSync(native.databasePath, { timeout: 0 });
+    try {
+      reader.exec('BEGIN');
+      expect(reader.prepare('SELECT COUNT(*) AS count FROM books').get()).toEqual({ count: 1 });
+
+      await database.saveLocalProgress(book, 'uncheckpointed-cfi', '/uncheckpointed', 0.85);
+
+      await expect(database.resetLocalDatabase()).rejects.toThrow(
+        /Could not reset local storage:.*(WAL checkpoint busy|journal_mode=DELETE|locked)/,
+      );
+      expect(native.isOpen).toBe(false);
+      expect(existsSync(native.databasePath)).toBe(true);
+      expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
+    } finally {
+      try {
+        reader.exec('ROLLBACK');
+      } catch {
+        // Already ended.
+      }
+      reader.close();
+    }
+
+    expect(await database.getReadingState(book.id)).toMatchObject({
+      cfi: 'uncheckpointed-cfi',
+      percentage: 0.85,
+      pendingSync: true,
+    });
+    await expect(database.resetLocalDatabase()).resolves.toBeUndefined();
+    expect(readdirSync(directory)).toEqual([]);
+  }, 15_000);
+
+  it.each(['android', 'ios'] as const)(
+    'upgrades populated v6 storage to v8 and removes all SQLite sidecars across active, failed-startup, corrupt, and crashed-WAL resets on %s',
+    async (platform) => {
+      native.platform = platform;
+      native.enforceNativePluginContracts = true;
+      const { migrations } = await import('./schema');
+      const ts = '2026-09-01T00:00:00.000Z';
+
+      const seeded = new DatabaseSync(native.databasePath);
+      seeded.exec('PRAGMA foreign_keys = ON;');
+      for (const migration of migrations.slice(0, 6)) {
+        seeded.exec(migration.statements);
+        seeded.exec(`PRAGMA user_version = ${migration.version};`);
+      }
+      seeded
+        .prepare(
+          `INSERT INTO server_config
+            (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+            VALUES (?, ?, ?, ?, '0.8.4', ?)`,
+        )
+        .run(server.id, server.displayName, server.baseUrl, server.credentialRef, ts);
+      seeded
+        .prepare(
+          `INSERT INTO books
+            (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+             description_html, format, metadata_refreshed_at, download_path, download_status, file_size,
+             pages, pages_read, created_at, last_read_at, remote_available)
+            VALUES (?, ?, 1, 1, 10, 10, ?, 'Ursula K. Le Guin', 'Hainish Cycle',
+             NULL, 'epub', ?, 'books/dispossessed.epub', 'available', 180000,
+             100, 40, ?, ?, 1)`,
+        )
+        .run(book.id, server.id, book.title, ts, ts, ts);
+      seeded
+        .prepare(
+          `INSERT INTO reading_state
+            (book_id, cfi, kavita_xpath, percentage, local_updated_at, pending_sync)
+            VALUES (?, 'epubcfi(/6/8)', '/body/p[4]', 0.4, ?, 1)`,
+        )
+        .run(book.id, ts);
+      seeded
+        .prepare(
+          `INSERT INTO sync_queue
+            (book_id, payload_json, created_at, updated_at, revision)
+            VALUES (?, '{"pageNum":40}', ?, ?, 3)`,
+        )
+        .run(book.id, ts, ts);
+      seeded.close();
+
+      // 1. Populated v6 -> v8 upgrade in WAL mode + active reset.
+      const database = await importDatabase();
+      expect(await database.getReadingState(book.id)).toMatchObject({
+        cfi: 'epubcfi(/6/8)',
+        syncRevision: 3,
+        pendingSync: true,
+      });
+      expect(await database.getBooks(server.id)).toMatchObject([
+        {
+          id: book.id,
+          downloadedBytes: 180000,
+          downloadedPages: 100,
+        },
+      ]);
+      expect(native.database?.prepare('PRAGMA journal_mode').get()).toEqual({
+        journal_mode: 'wal',
+      });
+      expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
+      expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
+
+      await database.resetLocalDatabase();
+      expect(readdirSync(directory)).toEqual([]);
+      expect(native.hasRegisteredConnection).toBe(false);
+
+      // 2. Cold-boot / post-crash reset when RW_turnleaf is unregistered and orphaned -wal/-shm/-journal exist on disk.
+      writeFileSync(native.databasePath, 'corrupt-or-crashed-db');
+      writeFileSync(`${native.databasePath}-wal`, 'orphaned-wal-frames');
+      writeFileSync(`${native.databasePath}-shm`, 'orphaned-shm-index');
+      writeFileSync(`${native.databasePath}-journal`, 'orphaned-rollback-journal');
+      native.deletedIosSidecars = [];
+
+      await database.resetLocalDatabase();
+      expect(readdirSync(directory)).toEqual([]);
+      expect(native.hasRegisteredConnection).toBe(false);
+      if (platform === 'ios') {
+        expect(native.deletedIosSidecars).toEqual([
+          'turnleafSQLite.db-wal',
+          'turnleafSQLite.db-shm',
+          'turnleafSQLite.db-journal',
+        ]);
+      } else {
+        expect(native.deletedIosSidecars).toEqual([]);
+      }
+
+      // 3. Reopen after reset creates a clean v8 WAL database ready for writes.
+      await database.saveServer(server);
+      expect(await database.getServer()).toEqual(server);
+      expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
+      expect(native.database?.prepare('PRAGMA journal_mode').get()).toEqual({
+        journal_mode: 'wal',
+      });
+    },
+  );
 });
