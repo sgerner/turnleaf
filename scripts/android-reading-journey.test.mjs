@@ -137,6 +137,7 @@ describe('Android reading journey fixture', () => {
 
     await waitForOfflineState({ evaluate }, { settleMs: 350, now: () => clock });
     expect(evaluations[0]).not.toContain('navigator.onLine');
+    expect(evaluations[0]).toContain("connectionType === 'none'");
     expect(evaluate).toHaveBeenCalledTimes(6);
   });
 

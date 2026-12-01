@@ -798,6 +798,7 @@ export class ReaderSession {
   private appearance: Appearance | null = null;
   private themeAppliedToRendition = false;
   private serializeHook: SpineSerializeCallback | null = null;
+  private bookOpenedSettled = false;
   private destroyed = false;
   private highlightStyleKey: string | null = null;
   private resizeObserver: ResizeObserver | null = null;
@@ -863,6 +864,7 @@ export class ReaderSession {
     onKeyboardNavigation?: (event: KeyboardEvent) => void,
   ): Promise<void> {
     this.destroyed = false;
+    this.bookOpenedSettled = false;
     if (this.teardownController.signal.aborted) {
       this.teardownController = new AbortController();
     }
@@ -1093,10 +1095,11 @@ export class ReaderSession {
     const restoreGeneration = this.beginLocationOperation(false);
     await this.raceUntilDestroyed(Promise.resolve(this.rendition.started), undefined);
     if (this.destroyed || !this.rendition) return;
-    if (!this.getSerializeHookRegistry() && bookOpened && typeof bookOpened.then === 'function') {
+    if (bookOpened && typeof bookOpened.then === 'function') {
       await this.raceUntilDestroyed(bookOpened, undefined);
       if (this.destroyed || !this.rendition) return;
     }
+    this.bookOpenedSettled = true;
     this.ensureSerializeHookRegistered();
     this.installViewExpansion(this.rendition);
     this.bindEpubContainer();
@@ -1506,6 +1509,7 @@ export class ReaderSession {
     this.appearance = null;
     this.themeCss = '';
     this.themeAppliedToRendition = false;
+    this.bookOpenedSettled = false;
     this.appliedThemeKey = null;
     this.paletteCache.clear();
     this.highlightStyleKey = null;
@@ -1602,10 +1606,20 @@ export class ReaderSession {
     if (!Array.isArray(existingHooks)) {
       throw createSanitizerHookError('EPUB chapter sanitizer hook list is invalid.');
     }
-    if (this.serializeHook && existingHooks.includes(this.serializeHook)) {
+    if (
+      this.serializeHook &&
+      existingHooks.length > 0 &&
+      existingHooks[existingHooks.length - 1] === this.serializeHook
+    ) {
       return;
     }
-    if (this.serializeHook) {
+    if (this.serializeHook && existingHooks.includes(this.serializeHook)) {
+      if (typeof serializeHooks.deregister !== 'function') {
+        throw createSanitizerHookError('Failed to reorder EPUB chapter sanitizer hook.');
+      }
+      serializeHooks.deregister(this.serializeHook);
+      this.serializeHook = null;
+    } else if (this.serializeHook) {
       serializeHooks.deregister?.(this.serializeHook);
       this.serializeHook = null;
     }
@@ -1613,7 +1627,11 @@ export class ReaderSession {
       this.serializeSection(output, section);
     serializeHooks.register(hook);
     const registeredHooks = serializeHooks.list();
-    if (!Array.isArray(registeredHooks) || !registeredHooks.includes(hook)) {
+    if (
+      !Array.isArray(registeredHooks) ||
+      registeredHooks.length === 0 ||
+      registeredHooks[registeredHooks.length - 1] !== hook
+    ) {
       serializeHooks.deregister?.(hook);
       throw createSanitizerHookError('Failed to register EPUB chapter sanitizer hook.');
     }
@@ -1624,19 +1642,21 @@ export class ReaderSession {
     if (this.destroyed || this.rendition !== rendition) {
       return Promise.reject(createAbortedViewDisplayError());
     }
-    if (!this.serializeHook && !this.getSerializeHookRegistry()) {
+    if (!this.bookOpenedSettled) {
       const bookOpened = (this.book as { opened?: Promise<unknown> }).opened;
       if (bookOpened && typeof bookOpened.then === 'function') {
         return this.rejectUntilDestroyed(bookOpened).then(() => {
           if (this.destroyed || this.rendition !== rendition) {
             throw createAbortedViewDisplayError();
           }
+          this.bookOpenedSettled = true;
           this.ensureSerializeHookRegistered();
           const delayedDisplay =
             target === undefined ? rendition.display() : rendition.display(target);
           return this.rejectUntilDestroyed(Promise.resolve(delayedDisplay));
         });
       }
+      this.bookOpenedSettled = true;
     }
     this.ensureSerializeHookRegistered();
     const displayed = target === undefined ? rendition.display() : rendition.display(target);

@@ -1540,6 +1540,54 @@ describe('ReaderSession', () => {
     expect(mockRendition.next).not.toHaveBeenCalled();
 
     activeSession.destroy();
+
+    // 4. Awaits book.opened even when spine.hooks.serialize already exists and reorders sanitizer hook to the tail.
+    const orderedHook = createMockSerializeHook();
+    mockBook.spine.hooks = { serialize: orderedHook };
+    let resolveBookOpened!: () => void;
+    const bookWithOpened = mockBook as typeof mockBook & { opened?: Promise<void> };
+    bookWithOpened.opened = new Promise<void>((resolve) => {
+      resolveBookOpened = () => {
+        orderedHook.register((output: unknown, section: unknown) => {
+          (section as { output: string }).output = String(output);
+        });
+        resolve();
+      };
+    });
+    try {
+      const orderedSession = new ReaderSession('book.epub');
+      const openOrdered = orderedSession.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+      await Promise.resolve();
+      expect(orderedHook.list()).toHaveLength(0);
+      resolveBookOpened();
+      await openOrdered;
+      expect(orderedHook.list()).toHaveLength(2);
+
+      // Registering another replacement hook later reorders the sanitizer hook back to the tail before display.
+      orderedHook.register((output: unknown, section: unknown) => {
+        (section as { output: string }).output = String(output);
+      });
+      await orderedSession.display('second.xhtml');
+      const section = { output: '' };
+      await orderedHook.trigger(
+        '<html><head></head><body><script>window.__x=1</script><p>Safe</p></body></html>',
+        section,
+      );
+      expect(section.output).toContain('Content-Security-Policy');
+      expect(section.output).not.toContain('<script');
+      expect(section.output).toContain('<p>Safe</p>');
+      orderedSession.destroy();
+    } finally {
+      delete bookWithOpened.opened;
+    }
   });
 
   it('scopes injected theme CSS to an app-created head style so book IDs cannot hijack insertion or bypass sanitizeCss', async () => {
