@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(downloads): fence deferred renames, preserve prior copies, and clean up late listeners
 - chore(release): v0.4.1
 
 ## 0.4.1

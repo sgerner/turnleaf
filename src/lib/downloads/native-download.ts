@@ -28,9 +28,11 @@ const RETRYABLE_HTTP_STATUSES = new Set([408, 500, 502, 503, 504]);
 let interruptedDownloadCleanup: Promise<void> | undefined;
 let transferAttemptCounter = 0;
 let pathOwnerCounter = 0;
+let clearedIntentWatermark = 0;
 const latestIntentByPath = new Map<string, number>();
 const committedOwnerByPath = new Map<string, number>();
 const bookFileLocks = new Map<string, Promise<void>>();
+let activeBulkClear: Promise<void> | null = null;
 
 interface AttemptState {
   readonly id: number;
@@ -40,7 +42,16 @@ interface AttemptState {
   committed: boolean;
 }
 
-function withBookFileLock<T>(path: string, work: () => Promise<T>): Promise<T> {
+async function waitForBookFileLocks(): Promise<void> {
+  while (bookFileLocks.size > 0) {
+    await Promise.all([...bookFileLocks.values()]);
+  }
+}
+
+async function withBookFileLock<T>(path: string, work: () => Promise<T>): Promise<T> {
+  while (activeBulkClear) {
+    await activeBulkClear.catch(() => {});
+  }
   const previous = bookFileLocks.get(path) ?? Promise.resolve();
   const result = previous.then(work, work);
   const settled = result.then(
@@ -277,6 +288,10 @@ export function bookDownloadPath(bookId: string): string | null {
 
 export async function listDownloadedEpubs(): Promise<LocalBookFile[] | null> {
   if (!Capacitor.isNativePlatform()) return null;
+  while (activeBulkClear) {
+    await activeBulkClear.catch(() => {});
+  }
+  await waitForBookFileLocks();
   try {
     const { files } = await readdirDataDirectory(BOOK_DIRECTORY);
     const epubs: LocalBookFile[] = [];
@@ -476,7 +491,9 @@ export async function downloadEpub(
   pathOwnerCounter += 1;
   const ownerToken = pathOwnerCounter;
   latestIntentByPath.set(finalPath, ownerToken);
-  const isCurrentIntent = () => latestIntentByPath.get(finalPath) === ownerToken;
+  const isClearedIntent = () => ownerToken < clearedIntentWatermark;
+  const isCurrentIntent = () =>
+    !isClearedIntent() && latestIntentByPath.get(finalPath) === ownerToken;
   const throwIfCancelled = () => {
     if (signal?.aborted || !isCurrentIntent()) throw createAbortError();
   };
@@ -484,6 +501,7 @@ export async function downloadEpub(
   let currentAttempt: AttemptState | null = null;
   let activeHopUrl = target.url;
   let listener: { remove: () => Promise<void> } | null = null;
+  let listenerDisposed = false;
 
   try {
     await raceWithAbort(cleanupInterruptedEpubDownloads(), signal);
@@ -491,29 +509,38 @@ export async function downloadEpub(
     await raceWithAbort(ensureDataDirectory(BOOK_DIRECTORY), signal);
     throwIfCancelled();
 
-    listener =
-      onProgress && typeof FileTransfer.addListener === 'function'
-        ? await raceWithAbort(
-            FileTransfer.addListener('progress', (event) => {
-              if (
-                !signal?.aborted &&
-                isCurrentIntent() &&
-                currentAttempt !== null &&
-                !currentAttempt.disposed &&
-                event.type === 'download' &&
-                event.url === activeHopUrl &&
-                event.lengthComputable &&
-                event.contentLength > 0 &&
-                Number.isFinite(event.bytes)
-              ) {
-                onProgress(
-                  Math.max(0, Math.min(100, Math.floor((event.bytes / event.contentLength) * 100))),
-                );
-              }
-            }).catch(() => null),
-            signal,
-          )
-        : null;
+    if (onProgress && typeof FileTransfer.addListener === 'function') {
+      const registration = FileTransfer.addListener('progress', (event) => {
+        if (
+          !listenerDisposed &&
+          !signal?.aborted &&
+          isCurrentIntent() &&
+          currentAttempt !== null &&
+          !currentAttempt.disposed &&
+          event.type === 'download' &&
+          event.url === activeHopUrl &&
+          event.lengthComputable &&
+          event.contentLength > 0 &&
+          Number.isFinite(event.bytes)
+        ) {
+          onProgress(
+            Math.max(0, Math.min(100, Math.floor((event.bytes / event.contentLength) * 100))),
+          );
+        }
+      }).then(
+        async (handle) => {
+          if (listenerDisposed || signal?.aborted || !isCurrentIntent()) {
+            await handle.remove().catch(() => {});
+            return null;
+          }
+          listener = handle;
+          return handle;
+        },
+        () => null,
+      );
+      listener = await raceWithAbort(registration, signal);
+      throwIfCancelled();
+    }
 
     for (let attempt = 0; ; attempt += 1) {
       throwIfCancelled();
@@ -618,17 +645,80 @@ export async function downloadEpub(
       throwIfCancelled();
       const { nativeUri, webViewUrl } = await resolveDataFileUrls(finalPath);
       throwIfCancelled();
-      await renameDataPath(verifiedPath, finalPath);
+
+      const previousCommittedOwner = committedOwnerByPath.get(finalPath);
+      const backupPath = options?.preserveExistingOnAbort
+        ? `${BOOK_DIRECTORY}/${bookId}.${ownerToken}.backup.epub${PARTIAL_SUFFIX}`
+        : null;
+      let backedUp = false;
+
+      const restoreOrClearBackup = async (): Promise<void> => {
+        if (!backupPath || !backedUp) return;
+        backedUp = false;
+        if (isClearedIntent()) {
+          await deleteDataFileQuietly(finalPath);
+          await deleteDataFileQuietly(backupPath);
+          if (committedOwnerByPath.get(finalPath) === ownerToken) {
+            committedOwnerByPath.delete(finalPath);
+          }
+          return;
+        }
+        await deleteDataFileQuietly(finalPath);
+        try {
+          await renameDataPath(backupPath, finalPath);
+          if (previousCommittedOwner !== undefined) {
+            committedOwnerByPath.set(finalPath, previousCommittedOwner);
+          } else {
+            committedOwnerByPath.delete(finalPath);
+          }
+        } catch {
+          await deleteDataFileQuietly(backupPath);
+        }
+      };
+
+      if (backupPath) {
+        const existing = await statDataPath(finalPath).catch(() => null);
+        if (existing?.type === 'file') {
+          throwIfCancelled();
+          try {
+            await renameDataPath(finalPath, backupPath);
+            backedUp = true;
+          } catch (error) {
+            if ((error as { code?: unknown } | null)?.code !== 'OS-PLUG-FILE-0008') {
+              throw error;
+            }
+          }
+          if (signal?.aborted || !isCurrentIntent()) {
+            await restoreOrClearBackup();
+            throw createAbortError();
+          }
+        }
+      }
+
+      try {
+        await renameDataPath(verifiedPath, finalPath);
+      } catch (error) {
+        await restoreOrClearBackup();
+        throw error;
+      }
       verifiedAttempt.committed = true;
-      committedOwnerByPath.set(finalPath, ownerToken);
+
       if (signal?.aborted || !isCurrentIntent()) {
-        if (!options?.preserveExistingOnAbort) {
+        if (backedUp) {
+          await restoreOrClearBackup();
+        } else {
           await deleteDataFileQuietly(finalPath);
           if (committedOwnerByPath.get(finalPath) === ownerToken) {
             committedOwnerByPath.delete(finalPath);
           }
         }
         throw createAbortError();
+      }
+
+      committedOwnerByPath.set(finalPath, ownerToken);
+      if (backupPath && backedUp) {
+        backedUp = false;
+        await deleteDataFileQuietly(backupPath);
       }
       return {
         relativePath: finalPath,
@@ -651,6 +741,7 @@ export async function downloadEpub(
     }
     throw error;
   } finally {
+    listenerDisposed = true;
     await listener?.remove().catch(() => {});
   }
 }
@@ -774,16 +865,32 @@ export async function cacheCover(
 
 export async function clearDownloadedBooks(): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
+  while (activeBulkClear) {
+    await activeBulkClear.catch(() => {});
+  }
+  pathOwnerCounter += 1;
+  clearedIntentWatermark = pathOwnerCounter;
   for (const path of new Set([...committedOwnerByPath.keys(), ...latestIntentByPath.keys()])) {
     pathOwnerCounter += 1;
     latestIntentByPath.set(path, pathOwnerCounter);
   }
-  committedOwnerByPath.clear();
+  const clearOp = (async () => {
+    await waitForBookFileLocks();
+    committedOwnerByPath.clear();
+    try {
+      await rmdirDataDirectory(BOOK_DIRECTORY);
+    } catch (error) {
+      if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return;
+      throw error;
+    }
+  })();
+  activeBulkClear = clearOp;
   try {
-    await rmdirDataDirectory(BOOK_DIRECTORY);
-  } catch (error) {
-    if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return;
-    throw error;
+    await clearOp;
+  } finally {
+    if (activeBulkClear === clearOp) {
+      activeBulkClear = null;
+    }
   }
 }
 
