@@ -6,6 +6,14 @@
 - fix: avoid unsolicited requests and preserve recheck on native onLost
 - fix: scope pre-download transport check to native platforms
 - fix: coordinate OS transport availability and Kavita server reachability
+- refactor: remove unreachable guards in Kavita module
+- test(android): cover CLI cert pin override precedence and CI step flags
+- ci(android): enforce release cert pin and upfront master check on tags
+- ci(android): support Build-Tools 37+ apksigner certificate output formats
+- ci(android): pin release signing certificate and verify APK manifest
+- ci: validate Capacitor manifests statically in verify and enforce clean Android sync
+- ci: add retarget-aware master CodeQL triggers and execution guards
+- ci: include manifest validator helpers in release provenance checkout
 - chore(deps): patch transitive npm audit advisories
 - fix: share generation-bound reader sync and gate recovery reachability on I/O
 - fix: serialize download ownership, handover probes, and offline sync retries
