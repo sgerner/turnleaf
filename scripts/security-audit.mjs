@@ -15,7 +15,14 @@ export function auditArguments(userConfigPath, includeDev = false) {
   return ['audit', ...scope, '--ignore-scripts', '--userconfig', userConfigPath];
 }
 
-export async function runAudit({ spawnImpl, cwd = projectRoot } = {}) {
+export const AUDIT_TIMEOUT_MS = 120_000;
+
+export async function runAudit({
+  spawnImpl,
+  cwd = projectRoot,
+  run = runCommand,
+  timeoutMs = AUDIT_TIMEOUT_MS,
+} = {}) {
   const tempDirectory = await mkdtemp(join(tmpdir(), 'turnleaf-npm-audit-'));
   const userConfigPath = join(tempDirectory, 'empty.npmrc');
   await writeFile(userConfigPath, '');
@@ -26,11 +33,12 @@ export async function runAudit({ spawnImpl, cwd = projectRoot } = {}) {
 
   try {
     for (const includeDev of [false, true]) {
-      await runCommand(npmExecutable(), auditArguments(userConfigPath, includeDev), {
+      await run(npmExecutable(), auditArguments(userConfigPath, includeDev), {
         cwd,
         env,
         label: includeDev ? 'npm audit all dependencies' : 'npm audit production dependencies',
         spawnImpl,
+        timeoutMs,
       });
     }
   } finally {
