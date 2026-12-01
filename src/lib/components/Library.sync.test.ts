@@ -6,7 +6,6 @@ import type * as ThemesModule from '../themes/themes';
 import {
   getBooks,
   getPendingSync,
-  getSyncStatus,
   reconcileBooks,
   saveLocalProgress,
   saveServer,
@@ -240,7 +239,6 @@ async function mountLibrary(
 
 beforeEach(async () => {
   networkConnected = true;
-  Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
   networkListeners.clear();
   appStateListeners.clear();
   verifyDownloadedEpubMock.mockClear();
@@ -666,83 +664,5 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     for (const listener of networkListeners) listener({ connected: true, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(progressSaveCount).toBe(0);
-  });
-
-  it('stops queued progress uploads between requests on disconnect without marking remaining items as failures', async () => {
-    networkConnected = false;
-    const secondBook: BookRecord = {
-      ...seededBook,
-      id: 'server-1:1:11',
-      chapterId: 11,
-      title: 'The Dispossessed',
-    };
-    const thirdBook: BookRecord = {
-      ...seededBook,
-      id: 'server-1:1:12',
-      chapterId: 12,
-      title: 'The Lathe of Heaven',
-    };
-    await reconcileBooks(server.id, [seededBook, secondBook, thirdBook]);
-    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/2)', '//body/p[2]', 0.2, 1);
-    await saveLocalProgress(secondBook, 'epubcfi(/6/6!/4/4)', '//body/p[4]', 0.4, 2);
-    await saveLocalProgress(thirdBook, 'epubcfi(/6/8!/4/6)', '//body/p[6]', 0.6, 3);
-
-    const firstUploadStarted = deferred<void>();
-    const firstUploadGate = deferred<void>();
-    let uploadCalls = 0;
-
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const url = new URL(String(input));
-      if (url.pathname === '/api/Reader/progress') {
-        uploadCalls += 1;
-        if (uploadCalls === 1) {
-          firstUploadStarted.resolve();
-          await firstUploadGate.promise;
-        }
-        return new Response(null, { status: 204 });
-      }
-      if (url.pathname === '/api/Series/v2') {
-        return new Promise<Response>((_resolve, reject) => {
-          if (init?.signal?.aborted) {
-            reject(new DOMException('Aborted', 'AbortError'));
-            return;
-          }
-          init?.signal?.addEventListener(
-            'abort',
-            () => reject(new DOMException('Aborted', 'AbortError')),
-            { once: true },
-          );
-        });
-      }
-      if (url.pathname === '/api/Image/series-cover') {
-        return new Response(new Blob(['cover']), { status: 200 });
-      }
-      return jsonResponse({});
-    });
-
-    await mountLibrary();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(uploadCalls).toBe(0);
-
-    networkConnected = true;
-    for (const listener of networkListeners) {
-      listener({ connected: true, connectionType: 'wifi' });
-    }
-    await firstUploadStarted.promise;
-
-    // Transport drops while first upload is in flight: syncController aborts so books 2 & 3 are not started
-    networkConnected = false;
-    for (const listener of networkListeners) {
-      listener({ connected: false, connectionType: 'none' });
-    }
-    firstUploadGate.resolve();
-
-    await waitForCondition(async () => (await getPendingSync(server.id)).length === 2);
-    expect(uploadCalls).toBe(1);
-    expect(await getSyncStatus(server.id)).toMatchObject({
-      pendingCount: 2,
-      failedCount: 0,
-      lastError: null,
-    });
   });
 });

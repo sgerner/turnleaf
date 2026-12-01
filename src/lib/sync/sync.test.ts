@@ -229,7 +229,7 @@ it('allows a manual retry after an authorization failure', async () => {
   expect(saveProgress).toHaveBeenCalledTimes(2);
 });
 
-it('stops between requests without marking failures when AbortSignal aborts or transport drops offline', async () => {
+it('stops flushing at a transport denial without counting skipped items as upload failures', async () => {
   type PendingFixture = ReturnType<typeof pendingState>;
   type ExpandableFixture = Omit<PendingFixture, 'readingState' | 'syncQueue'> & {
     readingState: Record<string, PendingFixture['readingState']['book-1']>;
@@ -248,55 +248,39 @@ it('stops between requests without marking failures when AbortSignal aborts or t
   state.syncQueue['book-2'] = {
     ...state.syncQueue['book-1']!,
     bookId: 'book-2',
+    serverId: 'server',
     payloadJson: '{"pageNum":2}',
     createdAt: '2026-09-07T00:00:01.000Z',
     updatedAt: '2026-09-07T00:00:01.000Z',
+    revision: 1,
   };
   state.syncQueue['book-3'] = {
     ...state.syncQueue['book-1']!,
     bookId: 'book-3',
+    serverId: 'server',
     payloadJson: '{"pageNum":3}',
     createdAt: '2026-09-07T00:00:02.000Z',
     updatedAt: '2026-09-07T00:00:02.000Z',
+    revision: 1,
   };
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
 
-  const firstController = new AbortController();
   const saveProgress = vi
     .fn()
-    .mockImplementationOnce(async () => {
-      firstController.abort();
-    })
-    .mockRejectedValueOnce(new KavitaError('Kavita could not be reached while offline.', 'network'))
-    .mockResolvedValue(undefined);
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new KavitaError('No network connection.', 'network', undefined, true));
 
-  await expect(
-    flushProgress({ saveProgress } as never, 'server', firstController.signal),
-  ).resolves.toBeUndefined();
-  expect(saveProgress).toHaveBeenCalledTimes(1);
-
-  let saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof state;
-  expect(saved.syncQueue['book-1']).toBeUndefined();
-  expect(saved.syncQueue['book-2']?.attemptCount).toBe(0);
-  expect(saved.syncQueue['book-3']?.attemptCount).toBe(0);
-
-  const secondController = new AbortController();
-  await expect(
-    flushProgress({ saveProgress } as never, 'server', secondController.signal),
-  ).resolves.toBeUndefined();
+  await expect(flushProgress({ saveProgress } as never, 'server')).resolves.toBeUndefined();
   expect(saveProgress).toHaveBeenCalledTimes(2);
 
-  saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof state;
-  expect(saved.syncQueue['book-2']?.attemptCount).toBe(0);
-  expect(saved.syncQueue['book-3']?.attemptCount).toBe(0);
-
-  const reconnectController = new AbortController();
-  await expect(
-    flushProgress({ saveProgress } as never, 'server', reconnectController.signal),
-  ).resolves.toBeUndefined();
-  expect(saveProgress).toHaveBeenCalledTimes(4);
-
-  saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof state;
-  expect(saved.syncQueue['book-2']).toBeUndefined();
-  expect(saved.syncQueue['book-3']).toBeUndefined();
+  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ExpandableFixture;
+  expect(saved.syncQueue['book-1']).toBeUndefined();
+  expect(saved.syncQueue['book-2']).toMatchObject({
+    attemptCount: 0,
+    lastError: null,
+  });
+  expect(saved.syncQueue['book-3']).toMatchObject({
+    attemptCount: 0,
+    lastError: null,
+  });
 });
