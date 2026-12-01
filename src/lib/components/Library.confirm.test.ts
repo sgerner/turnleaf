@@ -2,16 +2,23 @@
 
 import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ConnectionStatus } from '@capacitor/network';
+import type * as NativeDownloadModule from '../downloads/native-download';
 import type * as ThemesModule from '../themes/themes';
 
 const {
   backListeners,
+  mockGetNetworkStatus,
   mockDownloadEpub,
   mockDeleteDownloadedEpub,
   mockClearCoverCache,
   mockRemoveApiKey,
 } = vi.hoisted(() => ({
   backListeners: [] as Array<() => void>,
+  mockGetNetworkStatus: vi.fn<() => Promise<ConnectionStatus>>(async () => ({
+    connected: false,
+    connectionType: 'none',
+  })),
   mockDownloadEpub: vi.fn(),
   mockDeleteDownloadedEpub: vi.fn(async () => {}),
   mockClearCoverCache: vi.fn(async () => {}),
@@ -20,7 +27,7 @@ const {
 
 vi.mock('@capacitor/network', () => ({
   Network: {
-    getStatus: vi.fn(async () => ({ connected: false, connectionType: 'none' })),
+    getStatus: mockGetNetworkStatus,
     addListener: vi.fn(async () => ({ remove: vi.fn(async () => {}) })),
   },
 }));
@@ -40,22 +47,20 @@ vi.mock('@capacitor/app', () => ({
   },
 }));
 
-vi.mock('../downloads/native-download', () => ({
-  EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
-  EpubTransferError: class EpubTransferError extends Error {
-    status?: number;
-    connectionFailed?: boolean;
-  },
-  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
-  cacheCover: vi.fn(),
-  clearCoverCache: mockClearCoverCache,
-  clearDownloadedBooks: vi.fn(async () => {}),
-  cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
-  deleteDownloadedEpub: mockDeleteDownloadedEpub,
-  downloadEpub: mockDownloadEpub,
-  listDownloadedEpubs: vi.fn(async () => null),
-  verifyDownloadedEpub: vi.fn(),
-}));
+vi.mock('../downloads/native-download', async (importOriginal) => {
+  const actual = await importOriginal<typeof NativeDownloadModule>();
+  return {
+    ...actual,
+    cacheCover: vi.fn(),
+    clearCoverCache: mockClearCoverCache,
+    clearDownloadedBooks: vi.fn(async () => {}),
+    cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
+    deleteDownloadedEpub: mockDeleteDownloadedEpub,
+    downloadEpub: mockDownloadEpub,
+    listDownloadedEpubs: vi.fn(async () => null),
+    verifyDownloadedEpub: vi.fn(),
+  };
+});
 
 vi.mock('../native/credentials', () => ({
   removeApiKey: mockRemoveApiKey,
@@ -178,6 +183,7 @@ describe('Library destructive action confirmations', () => {
     vi.stubGlobal('localStorage', new MemoryStorage());
     await resetLocalDatabase();
     vi.clearAllMocks();
+    mockGetNetworkStatus.mockResolvedValue({ connected: false, connectionType: 'none' });
     backListeners.length = 0;
 
     await saveServer(server);
@@ -592,7 +598,10 @@ describe('Library destructive action confirmations', () => {
     expect(document.activeElement?.id).toBe('library-results');
   });
 
-  it('guards Remove download and Remove all downloaded books while downloadingBookId or cleanupInProgress is active', async () => {
+  it('guards Remove download and Remove all downloaded books while downloadActive or cleanupInProgress is active', async () => {
+    mockGetNetworkStatus.mockResolvedValue({ connected: true, connectionType: 'wifi' });
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'));
+
     const undownloadedBook: BookRecord = {
       ...activeBook,
       id: 'primary:3:30',
