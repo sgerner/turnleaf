@@ -3,6 +3,7 @@
 import { types } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CapacitorHttp, type HttpOptions, type HttpResponse } from '@capacitor/core';
+import type * as CapacitorCoreModule from '@capacitor/core';
 import { flushSync, mount, unmount } from 'svelte';
 import type * as DatabaseModule from '../database/database';
 import type * as NativeDownloadModule from '../downloads/native-download';
@@ -23,17 +24,30 @@ const nativeRuntime = vi.hoisted(() => ({
   enabled: false,
   inDatabase: false,
   getSyncStatusGate: null as (() => Promise<void>) | null,
+  saveLocalProgressHook: null as
+    | ((
+        runBase: () => Promise<void>,
+        args: Parameters<typeof DatabaseModule.saveLocalProgress>,
+      ) => Promise<void>)
+    | null,
 }));
 
-vi.mock('@capacitor/core', () => ({
-  Capacitor: {
-    isNativePlatform: () => nativeRuntime.enabled && !nativeRuntime.inDatabase,
-  },
-  CapacitorHttp: {
-    get: vi.fn(),
-    request: vi.fn(),
-  },
-}));
+vi.mock('@capacitor/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof CapacitorCoreModule>();
+  return {
+    ...actual,
+    Capacitor: {
+      ...actual.Capacitor,
+      isNativePlatform: () => nativeRuntime.enabled && !nativeRuntime.inDatabase,
+      getPlatform: () => (nativeRuntime.enabled && !nativeRuntime.inDatabase ? 'android' : 'web'),
+    },
+    CapacitorHttp: {
+      ...actual.CapacitorHttp,
+      get: vi.fn(),
+      request: vi.fn(),
+    },
+  };
+});
 
 vi.mock('../database/database', async (importOriginal) => {
   const actual = await importOriginal<typeof DatabaseModule>();
@@ -60,6 +74,16 @@ vi.mock('../database/database', async (importOriginal) => {
     return (wrapped.getSyncStatusBase as typeof actual.getSyncStatus)(serverId);
   };
   wrapped.getSyncStatusBase = wrap(actual.getSyncStatus);
+  wrapped.saveLocalProgressBase = wrap(actual.saveLocalProgress);
+  wrapped.saveLocalProgress = async (...args: Parameters<typeof actual.saveLocalProgress>) => {
+    const runBase = () =>
+      (wrapped.saveLocalProgressBase as typeof actual.saveLocalProgress)(...args);
+    if (nativeRuntime.saveLocalProgressHook) {
+      await nativeRuntime.saveLocalProgressHook(runBase, args);
+      return;
+    }
+    await runBase();
+  };
   return wrapped;
 });
 
@@ -352,6 +376,7 @@ async function mountLibrary(
 beforeEach(async () => {
   nativeRuntime.enabled = false;
   nativeRuntime.getSyncStatusGate = null;
+  nativeRuntime.saveLocalProgressHook = null;
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
   vi.mocked(CapacitorHttp.request).mockReset();
   vi.mocked(CapacitorHttp.get).mockReset();
@@ -396,6 +421,7 @@ afterEach(async () => {
     container.remove();
   }
   nativeRuntime.getSyncStatusGate = null;
+  nativeRuntime.saveLocalProgressHook = null;
   nativeRuntime.enabled = false;
   nativeRuntime.inDatabase = false;
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
@@ -1167,5 +1193,424 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(
       target.querySelector('article [role="progressbar"]')?.getAttribute('aria-valuenow'),
     ).toBe('80');
+  });
+
+  it('ignores a held relocated write across close, catalog remap, and reopen and never falls back to another open reader', async () => {
+    networkConnected = false;
+    const secondBook: BookRecord = {
+      ...seededBook,
+      id: 'server-1:2:99',
+      seriesId: 2,
+      volumeId: 2,
+      chapterId: 99,
+      title: 'The Tombs of Atuan',
+      pages: 100,
+      pagesRead: 10,
+      lastReadAt: '2026-09-01T12:00:00.000Z',
+      downloadPath: 'books/book-2.epub',
+    };
+    await reconcileBooks(server.id, [seededBook, secondBook]);
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() =>
+      Boolean(target.querySelector('article[data-book-id="server-1:1:10"] [data-book-open]')),
+    );
+
+    target
+      .querySelector<HTMLButtonElement>('article[data-book-id="server-1:1:10"] [data-book-open]')!
+      .click();
+    flushSync();
+    await waitForCondition(() => latestReaderSession !== null);
+    const staleSessionRelocated = latestReaderSession!.onRelocated;
+
+    const saveCalls: string[] = [];
+    const writeStarted = deferred<void>();
+    const releaseHeldWrite = deferred<void>();
+    nativeRuntime.saveLocalProgressHook = async (runBase, [book]) => {
+      saveCalls.push(book.id);
+      await runBase();
+      writeStarted.resolve();
+      await releaseHeldWrite.promise;
+    };
+
+    staleSessionRelocated(
+      {
+        cfi: 'epubcfi(/6/4!/4/6)',
+        xpath: '//body/DocFragment[25]/body/p[1]',
+        href: 'ch1.xhtml',
+        percentage: 0.25,
+        spineIndex: 24,
+        pageIndex: 1,
+        pageCount: 4,
+      },
+      'navigation',
+    );
+    await writeStarted.promise;
+
+    nativeRuntime.saveLocalProgressHook = async (runBase, [book]) => {
+      saveCalls.push(book.id);
+      await runBase();
+    };
+
+    // 1. Close the original reader session while its saveLocalProgress write is still held
+    for (const listener of backButtonListeners) listener();
+    await waitForCondition(() =>
+      Boolean(target.querySelector('article[data-book-id="server-1:1:10"] [data-book-open]')),
+    );
+
+    // 2. Online catalog refresh remaps server-1:1:10 -> server-1:1:20 (retaining books/book-1.epub)
+    let progressUploadsAfterReopen = 0;
+    let reopened = false;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        if (reopened) progressUploadsAfterReopen += 1;
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([
+          seriesListItem(80),
+          {
+            id: 2,
+            libraryId: 1,
+            name: secondBook.title,
+            format: 3,
+            pages: 100,
+            pagesRead: 10,
+          },
+        ]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        if (seriesId === 2) {
+          return jsonResponse({
+            volumes: [
+              {
+                id: 2,
+                chapters: [
+                  {
+                    id: 99,
+                    volumeId: 2,
+                    title: secondBook.title,
+                    titleName: secondBook.title,
+                    writers: [{ name: secondBook.author! }],
+                    pages: 100,
+                    pagesRead: 10,
+                    format: 3,
+                    files: [{ id: 2, format: 3, extension: '.epub', bytes: 2048 }],
+                  },
+                ],
+              },
+            ],
+          });
+        }
+        return jsonResponse({
+          volumes: [
+            {
+              id: 1,
+              chapters: [
+                {
+                  id: 20,
+                  volumeId: 1,
+                  title: seededBook.title,
+                  titleName: seededBook.title,
+                  writers: [{ name: seededBook.author! }],
+                  pages: 100,
+                  pagesRead: 80,
+                  lastReadingProgressUtc: '2026-09-20T00:00:00.000Z',
+                  format: 3,
+                  files: [{ id: 1, format: 3, extension: '.epub', bytes: 2048 }],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        const chapterId = Number(url.searchParams.get('chapterId'));
+        if (chapterId === 99) {
+          return jsonResponse({
+            libraryId: 1,
+            seriesId: 2,
+            volumeId: 2,
+            chapterId: 99,
+            pageNum: 10,
+            bookScrollId: '//body/DocFragment[10]/body/p[1]',
+            lastModifiedUtc: '2026-09-01T12:00:00.000Z',
+          });
+        }
+        return jsonResponse({
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: 20,
+          pageNum: 80,
+          bookScrollId: '//body/DocFragment[80]/body/p[1]',
+          lastModifiedUtc: '2026-09-20T00:00:00.000Z',
+        });
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    networkConnected = true;
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+    await waitForCondition(
+      async () =>
+        Boolean(target.querySelector('article[data-book-id="server-1:1:20"] [data-book-open]')) &&
+        (await getPendingSync(server.id)).length === 0,
+    );
+    flushSync();
+    expect(target.querySelector('article[data-book-id="server-1:1:10"]')).toBeNull();
+    expect((await getBooks(server.id)).map((item) => item.id).sort()).toEqual([
+      'server-1:1:20',
+      'server-1:2:99',
+    ]);
+
+    // 3. Reopen the remapped replacement book (sharing the exact same blob:books/book-1.epub URL)
+    verifyDownloadedEpubMock.mockClear();
+    latestReaderSession = null;
+    target
+      .querySelector<HTMLButtonElement>('article[data-book-id="server-1:1:20"] [data-book-open]')!
+      .click();
+    flushSync();
+    await waitForCondition(() => getLatestReaderSession() !== null);
+    expect(verifyDownloadedEpubMock).toHaveBeenCalledWith('books/book-1.epub');
+    expect(getLatestReaderSession()?.initialXPath).toBe('//body/DocFragment[80]/body/p[1]');
+    expect(getLatestReaderSession()?.initialPercentage).toBeCloseTo(0.8);
+    expect((await getBooks(server.id)).find((item) => item.id === 'server-1:1:20')?.pagesRead).toBe(
+      80,
+    );
+    reopened = true;
+
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+    setTimeoutSpy.mockClear();
+
+    // 4. Settle the held write from the closed session: it must not touch server-1:1:20, reading, or syncTimer
+    releaseHeldWrite.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    flushSync();
+
+    expect(setTimeoutSpy.mock.calls.some(([, delay]) => delay === 2_500)).toBe(false);
+    expect(progressUploadsAfterReopen).toBe(0);
+
+    // Invoking the stale session callback after server-1:1:10 disappeared is also rejected immediately
+    staleSessionRelocated(
+      {
+        cfi: 'epubcfi(/6/4!/4/8)',
+        xpath: '//body/p[30]',
+        href: 'ch1.xhtml',
+        percentage: 0.3,
+        spineIndex: 29,
+        pageIndex: 1,
+        pageCount: 4,
+      },
+      'navigation',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(saveCalls).toEqual(['server-1:1:10']);
+
+    for (const listener of backButtonListeners) listener();
+    await waitForCondition(() =>
+      Boolean(target.querySelector('article[data-book-id="server-1:1:20"] [data-book-open]')),
+    );
+    flushSync();
+    expect(
+      target
+        .querySelector('article[data-book-id="server-1:1:20"] [role="progressbar"]')
+        ?.getAttribute('aria-valuenow'),
+    ).toBe('80');
+
+    // 5. Open a completely different book and invoke the stale callback: never falls back to open reader
+    latestReaderSession = null;
+    target
+      .querySelector<HTMLButtonElement>('article[data-book-id="server-1:2:99"] [data-book-open]')!
+      .click();
+    flushSync();
+    await waitForCondition(() => getLatestReaderSession() !== null);
+
+    staleSessionRelocated(
+      {
+        cfi: 'epubcfi(/6/4!/4/12)',
+        xpath: '//body/p[40]',
+        href: 'ch1.xhtml',
+        percentage: 0.4,
+        spineIndex: 39,
+        pageIndex: 1,
+        pageCount: 4,
+      },
+      'navigation',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(saveCalls).toEqual(['server-1:1:10']);
+
+    for (const listener of backButtonListeners) listener();
+    await waitForCondition(() =>
+      Boolean(target.querySelector('article[data-book-id="server-1:2:99"] [data-book-open]')),
+    );
+    flushSync();
+    expect(
+      target
+        .querySelector('article[data-book-id="server-1:2:99"] [role="progressbar"]')
+        ?.getAttribute('aria-valuenow'),
+    ).toBe('10');
+  });
+
+  it('resolves remaps within an open reader session lineage and drops held relocated writes on destroy', async () => {
+    networkConnected = false;
+    const { target, instance } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+    await waitForCondition(() => latestReaderSession !== null);
+
+    const inSessionWriteStarted = deferred<void>();
+    const releaseInSessionWrite = deferred<void>();
+    nativeRuntime.saveLocalProgressHook = async (runBase) => {
+      inSessionWriteStarted.resolve();
+      await releaseInSessionWrite.promise;
+      await runBase();
+    };
+
+    latestReaderSession!.onRelocated(
+      {
+        cfi: 'epubcfi(/6/4!/4/14)',
+        xpath: '//body/p[55]',
+        href: 'ch1.xhtml',
+        percentage: 0.55,
+        spineIndex: 54,
+        pageIndex: 2,
+        pageCount: 4,
+      },
+      'navigation',
+    );
+    await inSessionWriteStarted.promise;
+
+    let catalogRemapped = false;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(0)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        catalogRemapped = true;
+        return jsonResponse({
+          volumes: [
+            {
+              id: 1,
+              chapters: [
+                {
+                  id: 20,
+                  volumeId: 1,
+                  title: seededBook.title,
+                  titleName: seededBook.title,
+                  writers: [{ name: seededBook.author! }],
+                  pages: 100,
+                  pagesRead: 0,
+                  format: 3,
+                  files: [{ id: 1, format: 3, extension: '.epub', bytes: 2048 }],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse({
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: 20,
+          pageNum: 55,
+          bookScrollId: '//body/p[55]',
+          lastModifiedUtc: '2026-09-20T00:00:00.000Z',
+        });
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    // Remap happens while the same reader session stays open and saveLocalProgress is still held
+    networkConnected = true;
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+    await waitForCondition(async () => {
+      const stored = await getBooks(server.id);
+      return catalogRemapped && stored.length === 1 && stored[0]?.id === 'server-1:1:20';
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect((await getBooks(server.id))[0]?.pagesRead).toBe(0);
+
+    nativeRuntime.saveLocalProgressHook = null;
+    releaseInSessionWrite.resolve();
+    await waitForCondition(async () => (await getBooks(server.id))[0]?.pagesRead === 55);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    for (const listener of backButtonListeners) listener();
+    await waitForCondition(() =>
+      Boolean(target.querySelector('article[data-book-id="server-1:1:20"] [data-book-open]')),
+    );
+    flushSync();
+
+    expect(target.querySelector('article[data-book-id="server-1:1:10"]')).toBeNull();
+    expect(target.textContent).toContain('55%');
+    expect(
+      target
+        .querySelector('article[data-book-id="server-1:1:20"] [role="progressbar"]')
+        ?.getAttribute('aria-valuenow'),
+    ).toBe('55');
+
+    // Reopen and hold a relocated write across component destroy (unmount)
+    latestReaderSession = null;
+    const destroyWriteStarted = deferred<void>();
+    const releaseDestroyWrite = deferred<void>();
+    nativeRuntime.saveLocalProgressHook = async (runBase) => {
+      await runBase();
+      destroyWriteStarted.resolve();
+      await releaseDestroyWrite.promise;
+    };
+
+    target
+      .querySelector<HTMLButtonElement>('article[data-book-id="server-1:1:20"] [data-book-open]')!
+      .click();
+    flushSync();
+    await waitForCondition(() => getLatestReaderSession() !== null);
+
+    getLatestReaderSession()!.onRelocated(
+      {
+        cfi: 'epubcfi(/6/6!/4/18)',
+        xpath: '//body/p[90]',
+        href: 'ch2.xhtml',
+        percentage: 0.9,
+        spineIndex: 89,
+        pageIndex: 3,
+        pageCount: 4,
+      },
+      'navigation',
+    );
+    await destroyWriteStarted.promise;
+
+    const instanceIndex = mountedInstances.indexOf(instance);
+    if (instanceIndex >= 0) mountedInstances.splice(instanceIndex, 1);
+    await unmount(instance);
+
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+    setTimeoutSpy.mockClear();
+
+    releaseDestroyWrite.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(setTimeoutSpy.mock.calls.some(([, delay]) => delay === 2_500)).toBe(false);
   });
 });

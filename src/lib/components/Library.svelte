@@ -264,13 +264,33 @@
     }
     return latest;
   });
-  let reading = $state<{
+  type ReaderSessionLineage = {
+    readonly id: number;
+    bookId: string;
+    closed: boolean;
+    superseded: boolean;
+    latestWriteId: number;
+  };
+  type SyncedReaderLocation = {
+    xpath: string | null;
+    percentage: number | null;
+    accept?: () => Promise<void>;
+  };
+  type ReadingSession = {
+    readonly lineage: ReaderSessionLineage;
     book: BookRecord;
     url: string;
     cfi: string | null;
     xpath: string | null;
     percentage: number | null;
-  } | null>(null);
+    readonly onBack: () => void;
+    readonly onRelocated: (location: ReaderLocation) => void;
+    readonly onSyncLatest: (manual: boolean) => Promise<SyncedReaderLocation | null>;
+    readonly onRetryDownload: () => Promise<void>;
+  };
+  let reading = $state.raw<ReadingSession | null>(null);
+  let readerSessionSequence = 0;
+  let currentReaderLineage: ReaderSessionLineage | null = null;
   let readerBackHandler: (() => boolean) | null = null;
   let conflict = $state<{
     book: BookRecord;
@@ -1661,6 +1681,7 @@
 
   onDestroy(() => {
     destroyed = true;
+    supersedeReaderLineage();
     cancelActiveOpen();
     onReaderOpenChange?.(false);
     if (syncTimer !== null) window.clearTimeout(syncTimer);
@@ -1774,12 +1795,24 @@
         snapshotStartedAt,
       });
       if (destroyed) return;
+      if (reading && !reading.lineage.closed) {
+        const mappedId = remapped?.get(reading.lineage.bookId) ?? remapped?.get(reading.book.id);
+        if (mappedId) {
+          reading.lineage.bookId = mappedId;
+        }
+      } else if (currentReaderLineage && remapped?.has(currentReaderLineage.bookId)) {
+        supersedeClosedReaderLineage();
+      }
       const refreshCleanupRevision = cleanupRevision;
+      const refreshWriteGeneration = localProgressWriteGeneration;
       const savedBooks = await getBooks(server.id, { includeDescription: false });
       if (destroyed) return;
       let reconciledBooks = await reconcileLocalDownloads(savedBooks);
       if (destroyed) return;
-      if (cleanupRevision !== refreshCleanupRevision) {
+      if (
+        cleanupRevision !== refreshCleanupRevision ||
+        localProgressWriteGeneration !== refreshWriteGeneration
+      ) {
         await localReconcileWork;
         if (destroyed) return;
         reconciledBooks = await getBooks(server.id, { includeDescription: false });
@@ -1794,8 +1827,19 @@
         openingBookId = remapped?.get(openingBookId) ?? openingBookId;
       }
       if (reading) {
-        const refreshedReading = resolveRefreshedBook(reading.book.id);
-        if (refreshedReading) reading = { ...reading, book: refreshedReading };
+        const currentId = reading.lineage.bookId;
+        const targetId = remapped?.get(currentId) ?? remapped?.get(reading.book.id) ?? currentId;
+        const refreshedReading = books.find((item) => item.id === targetId) ?? null;
+        if (refreshedReading) {
+          reading.lineage.bookId = refreshedReading.id;
+          reading = { ...reading, book: refreshedReading };
+        }
+      } else if (
+        currentReaderLineage &&
+        (remapped?.has(currentReaderLineage.bookId) ||
+          !books.some((item) => item.id === currentReaderLineage!.bookId))
+      ) {
+        supersedeClosedReaderLineage();
       }
       if (conflict) {
         const refreshedConflict = resolveRefreshedBook(conflict.book.id);
@@ -2100,8 +2144,20 @@
             if (actionMenuBook?.id === book.id || actionMenuBook?.id === persisted.id) {
               actionMenuBook = persisted;
             }
-            if (reading?.book.id === book.id || reading?.book.id === persisted.id) {
+            if (
+              reading &&
+              !reading.lineage.closed &&
+              (reading.lineage.bookId === book.id ||
+                reading.book.id === book.id ||
+                reading.lineage.bookId === persisted.id)
+            ) {
+              reading.lineage.bookId = persisted.id;
               reading = { ...reading, book: persisted };
+            } else if (
+              currentReaderLineage?.closed &&
+              !savedBooks.some((item) => item.id === currentReaderLineage!.bookId)
+            ) {
+              supersedeClosedReaderLineage();
             }
             message = t('library.msg.bookReadyOffline', { title: persisted.title });
             return { book: persisted, file };
@@ -2130,7 +2186,10 @@
         hasLocalData: true,
       };
       if (actionMenuBook?.id === book.id) actionMenuBook = refreshed;
-      if (reading?.book.id === book.id) reading = { ...reading, book: refreshed };
+      if (reading && !reading.lineage.closed && reading.book.id === book.id) {
+        reading.lineage.bookId = refreshed.id;
+        reading = { ...reading, book: refreshed };
+      }
       message = t('library.msg.bookReadyOffline', { title: book.title });
       return { book: refreshed, file };
     } catch (error) {
@@ -2195,7 +2254,14 @@
           if (actionMenuBook?.id === book.id || actionMenuBook?.id === persistedBook.id) {
             actionMenuBook = persistedBook;
           }
-          if (reading?.book.id === book.id || reading?.book.id === persistedBook.id) {
+          if (
+            reading &&
+            !reading.lineage.closed &&
+            (reading.lineage.bookId === book.id ||
+              reading.book.id === book.id ||
+              reading.lineage.bookId === persistedBook.id)
+          ) {
+            reading.lineage.bookId = persistedBook.id;
             reading = { ...reading, book: persistedBook };
           }
           message = t('library.msg.bookReadyOffline', { title: book.title });
@@ -2317,6 +2383,9 @@
         : t('library.msg.removeFailed', { title: book.title, detail });
       return false;
     }
+    if (currentReaderLineage?.closed && currentReaderLineage.bookId === book.id) {
+      supersedeClosedReaderLineage();
+    }
     if (book.remoteAvailable === false) {
       const savedBooks = await getBooks(server.id, { includeDescription: false }).catch(() => null);
       if (Array.isArray(savedBooks)) {
@@ -2432,6 +2501,7 @@
     } else if (cleanupInProgress) {
       return;
     }
+    supersedeClosedReaderLineage();
     const openController = new AbortController();
     const currentOpenGeneration = ++openGeneration;
     const openLocalProgressGeneration = localProgressWriteGeneration;
@@ -2547,7 +2617,7 @@
         openConflict({ book: resolvedBook, url: file.webViewUrl, local, remote });
         return;
       }
-      reading = {
+      reading = openReadingSession({
         book: resolvedBook,
         url: file.webViewUrl,
         cfi: local?.cfi ?? null,
@@ -2558,7 +2628,7 @@
             : !local
               ? pageRatio(resolvedBook, resolvedBook.pagesRead)
               : null,
-      };
+      });
     } catch {
       if (!isOpenCancelled()) {
         message = t('library.msg.openProgressFailed');
@@ -2575,15 +2645,83 @@
     }
   }
 
-  async function retryReaderDownload(): Promise<void> {
-    const current = reading;
-    if (!current || offline || current.book.remoteAvailable === false) {
+  function supersedeClosedReaderLineage(): void {
+    if (currentReaderLineage?.closed) {
+      currentReaderLineage.superseded = true;
+      currentReaderLineage = null;
+    }
+  }
+
+  function supersedeReaderLineage(): void {
+    if (currentReaderLineage) {
+      currentReaderLineage.closed = true;
+      currentReaderLineage.superseded = true;
+      currentReaderLineage = null;
+    }
+  }
+
+  function isActiveReadingLineage(lineage: ReaderSessionLineage): boolean {
+    return (
+      !destroyed &&
+      !deletingServer &&
+      !lineage.closed &&
+      !lineage.superseded &&
+      reading?.lineage.id === lineage.id
+    );
+  }
+
+  function resolveLineageBook(
+    lineage: ReaderSessionLineage,
+    fallbackBook?: BookRecord,
+  ): BookRecord | null {
+    const inCatalog = books.find((item) => item.id === lineage.bookId) ?? null;
+    if (inCatalog) return inCatalog;
+    if (isActiveReadingLineage(lineage) && reading) {
+      return reading.book;
+    }
+    return fallbackBook && fallbackBook.id === lineage.bookId ? fallbackBook : null;
+  }
+
+  function openReadingSession(init: {
+    book: BookRecord;
+    url: string;
+    cfi: string | null;
+    xpath: string | null;
+    percentage: number | null;
+  }): ReadingSession {
+    supersedeReaderLineage();
+    const lineage: ReaderSessionLineage = {
+      id: ++readerSessionSequence,
+      bookId: init.book.id,
+      closed: false,
+      superseded: false,
+      latestWriteId: 0,
+    };
+    const initialBook = init.book;
+    currentReaderLineage = lineage;
+    return {
+      ...init,
+      lineage,
+      onBack: () => void closeReader(lineage),
+      onRelocated: (location) => void relocated(lineage, initialBook, location),
+      onSyncLatest: (manual) => syncLatestForReader(lineage, manual),
+      onRetryDownload: () => retryReaderDownload(lineage),
+    };
+  }
+
+  async function retryReaderDownload(lineage: ReaderSessionLineage): Promise<void> {
+    if (!isActiveReadingLineage(lineage) || !reading) {
       throw new Error(t('library.msg.bookUnavailableFromKavita'));
     }
-    const refreshed = await download(current.book);
+    const currentBook = resolveLineageBook(lineage) ?? reading.book;
+    if (offline || currentBook.remoteAvailable === false) {
+      throw new Error(t('library.msg.bookUnavailableFromKavita'));
+    }
+    const refreshed = await download(currentBook);
     if (!refreshed) throw new Error(t('library.msg.couldNotDownloadBook'));
-    if (!destroyed && reading?.book.id === current.book.id) {
-      reading = { ...current, book: refreshed };
+    if (isActiveReadingLineage(lineage) && reading) {
+      lineage.bookId = refreshed.id;
+      reading = { ...reading, book: refreshed };
     }
   }
 
@@ -2596,28 +2734,28 @@
     book: BookRecord,
     url: string,
     remote: KavitaProgress,
-  ): NonNullable<typeof reading> {
-    return {
+  ): ReadingSession {
+    return openReadingSession({
       book,
       url,
       cfi: null,
       xpath: remote.bookScrollId ?? null,
       percentage: pageRatio(book, remote.pageNum),
-    };
+    });
   }
 
   function buildLocalReading(
     book: BookRecord,
     url: string,
     local: StoredReadingState | null,
-  ): NonNullable<typeof reading> {
-    return {
+  ): ReadingSession {
+    return openReadingSession({
       book,
       url,
       cfi: local?.cfi || null,
       xpath: local?.xpath ?? null,
       percentage: local?.percentage ?? null,
-    };
+    });
   }
 
   function replaceBookById(
@@ -2632,17 +2770,15 @@
     return updatedBook;
   }
 
-  async function relocated(book: BookRecord, location: ReaderLocation): Promise<void> {
-    const activeBook =
-      books.find((item) => item.id === book.id) ??
-      (reading
-        ? (books.find((item) => item.id === reading?.book.id) ?? reading.book)
-        : undefined) ??
-      book;
-    const readingSessionUrl =
-      reading && (reading.book.id === book.id || reading.book.id === activeBook.id)
-        ? reading.url
-        : null;
+  async function relocated(
+    lineage: ReaderSessionLineage,
+    fallbackBook: BookRecord,
+    location: ReaderLocation,
+  ): Promise<void> {
+    if (!isActiveReadingLineage(lineage) || !reading) return;
+    const activeBook = resolveLineageBook(lineage, fallbackBook) ?? reading.book;
+    const writeId = ++lineage.latestWriteId;
+    localProgressWriteGeneration += 1;
     await saveLocalProgress(
       activeBook,
       location.cfi,
@@ -2650,13 +2786,13 @@
       location.percentage,
       location.spineIndex,
     );
+    localProgressWriteGeneration += 1;
+    if (destroyed || deletingServer || lineage.superseded || writeId !== lineage.latestWriteId) {
+      return;
+    }
+    const targetBook = resolveLineageBook(lineage);
+    if (!targetBook) return;
     void refreshSyncStatus();
-    const targetBook =
-      books.find((item) => item.id === activeBook.id) ??
-      (readingSessionUrl !== null && reading?.url === readingSessionUrl
-        ? (books.find((item) => item.id === reading?.book.id) ?? reading.book)
-        : undefined) ??
-      activeBook;
     const pagesRead = toKavitaPageNumber(
       location.percentage,
       targetBook.pages,
@@ -2670,10 +2806,17 @@
       lastReadAt,
       hasLocalData: true,
     }));
-    if (reading?.book.id === targetBook.id) {
+    if (isActiveReadingLineage(lineage) && reading) {
+      const nextBook = updatedBook ?? {
+        ...reading.book,
+        pagesRead,
+        lastReadAt,
+        hasLocalData: true,
+      };
+      lineage.bookId = nextBook.id;
       reading = {
         ...reading,
-        book: updatedBook ?? { ...reading.book, pagesRead, lastReadAt, hasLocalData: true },
+        book: nextBook,
       };
     }
     if (syncTimer !== null) window.clearTimeout(syncTimer);
@@ -2681,13 +2824,14 @@
   }
 
   async function syncLatestForReader(
-    book: BookRecord,
+    lineage: ReaderSessionLineage,
     manual: boolean,
-  ): Promise<{
-    xpath: string | null;
-    percentage: number | null;
-    accept?: () => Promise<void>;
-  } | null> {
+  ): Promise<SyncedReaderLocation | null> {
+    if (!isActiveReadingLineage(lineage) || !reading) {
+      if (manual && destroyed) throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
+      return null;
+    }
+    const book = resolveLineageBook(lineage) ?? reading.book;
     if (!manual && !pendingAutoSync) return null;
     if (book.remoteAvailable === false) {
       if (manual) throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
@@ -2716,32 +2860,49 @@
         throw new Error(t('library.msg.progressWaitingToUpload'));
       }
     }
-    const local = await getReadingState(book.id);
+    if (!isActiveReadingLineage(lineage) || !reading) {
+      if (manual && destroyed) throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
+      return null;
+    }
+    const currentBook = resolveLineageBook(lineage) ?? reading.book;
+    if (currentBook.remoteAvailable === false) {
+      if (manual) throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
+      return null;
+    }
+    const local = await getReadingState(currentBook.id);
     if (local?.pendingSync) {
       if (manual) throw new Error(t('library.msg.newerPositionSavedHere'));
       return null;
     }
     let remote: KavitaProgress;
     try {
-      remote = await client.getProgress(book.chapterId);
+      remote = await client.getProgress(currentBook.chapterId);
       markKavitaReachable();
     } catch (cause) {
       if (isKavitaNetworkFailure(cause)) markKavitaUnreachable();
       throw cause;
     }
-    if (!manual && chooseOpenProgress(local, remote, book.pages, true) !== 'remote') return null;
+    if (!isActiveReadingLineage(lineage) || !reading) return null;
+    const latestBook = resolveLineageBook(lineage) ?? reading.book;
+    if (!manual && chooseOpenProgress(local, remote, latestBook.pages, true) !== 'remote')
+      return null;
     return {
       xpath: remote.bookScrollId ?? null,
-      percentage: pageRatio(book, remote.pageNum),
+      percentage: pageRatio(latestBook, remote.pageNum),
       accept: async () => {
         acceptingRemoteProgress = true;
         try {
           // An upload cannot race with deletion of the exact revision it is sending.
           await syncWork;
-          const accepted = await saveRemoteProgress(book, remote, local);
+          if (!isActiveReadingLineage(lineage) || !reading) return;
+          const targetBook = resolveLineageBook(lineage) ?? reading.book;
+          const accepted = await saveRemoteProgress(targetBook, remote, local);
           if (!accepted) throw new Error(t('library.msg.savedPositionChangedResync'));
-          const updatedBook = updateRemoteBookProgress(book, remote);
-          if (reading?.book.id === updatedBook.id) {
+          lineage.latestWriteId += 1;
+          localProgressWriteGeneration += 1;
+          const updatedBook = updateRemoteBookProgress(targetBook, remote);
+          if (isActiveReadingLineage(lineage) && reading) {
+            lineage.bookId = updatedBook.id;
             reading = { ...reading, book: updatedBook };
           }
           void refreshSyncStatus();
@@ -2774,6 +2935,12 @@
     if (openingBookId === book.id && !downloadActive) {
       cancelActiveOpen();
     }
+    if (currentReaderLineage?.bookId === book.id) {
+      currentReaderLineage.latestWriteId += 1;
+      if (currentReaderLineage.closed) {
+        supersedeClosedReaderLineage();
+      }
+    }
     localProgressWriteGeneration += 1;
     await markBookCompleted(book);
     void refreshSyncStatus();
@@ -2794,8 +2961,12 @@
     await open(book, { preferFurthest: true });
   }
 
-  async function closeReader(): Promise<void> {
-    const bookId = reading?.book.id;
+  async function closeReader(expectedLineage?: ReaderSessionLineage): Promise<void> {
+    if (expectedLineage && reading?.lineage.id !== expectedLineage.id) return;
+    const active = reading;
+    if (!active) return;
+    active.lineage.closed = true;
+    const bookId = active.lineage.bookId;
     reading = null;
     await tick();
     if (reading || !libraryMain) return;
@@ -2830,6 +3001,7 @@
   }
 
   function openConflict(next: NonNullable<typeof conflict>): void {
+    supersedeClosedReaderLineage();
     conflictError = '';
     conflict = next;
   }
@@ -2910,6 +3082,7 @@
     if (downloadActive || cleanupInProgress || deletingServer) return;
     cleanupInProgress = true;
     cleanupRevision += 1;
+    supersedeClosedReaderLineage();
     cancelActiveOpen();
     try {
       await enqueueLocalReconcileWork(async () => {
@@ -3017,11 +3190,6 @@
     await setPreference('syncFurthest', String(next));
   }
 
-  function handleRelocated(location: ReaderLocation): void {
-    if (!reading) return;
-    void relocated(reading.book, location);
-  }
-
   function registerReaderBackHandler(handler: () => boolean): () => void {
     readerBackHandler = handler;
     return () => {
@@ -3089,6 +3257,7 @@
     deletingServer = true;
     cleanupInProgress = true;
     cleanupRevision += 1;
+    supersedeReaderLineage();
     cancelActiveOpen();
     try {
       await enqueueLocalReconcileWork(async () => {
@@ -3144,36 +3313,38 @@
 </script>
 
 {#if reading}
-  {#await import('./Reader.svelte')}
-    <p class="m-8" role="status">{t('library.openingReader')}</p>
-  {:then { default: Reader }}
-    <Reader
-      bookUrl={reading.url}
-      bookId={reading.book.id}
-      title={reading.book.title}
-      defaultMode={mode}
-      initialCfi={reading.cfi}
-      initialXPath={reading.xpath}
-      initialPercentage={reading.percentage}
-      onBack={() => void closeReader()}
-      onRelocated={handleRelocated}
-      onSyncLatest={offline || reading.book.remoteAvailable === false
-        ? undefined
-        : (manual) => syncLatestForReader(reading!.book, manual)}
-      onRetryDownload={offline || reading.book.remoteAvailable === false
-        ? undefined
-        : retryReaderDownload}
-      onMountChange={onReaderOpenChange}
-      registerBackHandler={registerReaderBackHandler}
-    />
-  {:catch}
-    <div class="m-8 grid justify-items-start gap-3">
-      <p role="alert">{t('library.readerLoadError')}</p>
-      <button class="btn preset-tonal-surface" type="button" onclick={() => void closeReader()}>
-        {t('library.backToLibrary')}
-      </button>
-    </div>
-  {/await}
+  {#key reading.lineage.id}
+    {#await import('./Reader.svelte')}
+      <p class="m-8" role="status">{t('library.openingReader')}</p>
+    {:then { default: Reader }}
+      <Reader
+        bookUrl={reading.url}
+        bookId={reading.book.id}
+        title={reading.book.title}
+        defaultMode={mode}
+        initialCfi={reading.cfi}
+        initialXPath={reading.xpath}
+        initialPercentage={reading.percentage}
+        onBack={reading.onBack}
+        onRelocated={reading.onRelocated}
+        onSyncLatest={offline || reading.book.remoteAvailable === false
+          ? undefined
+          : reading.onSyncLatest}
+        onRetryDownload={offline || reading.book.remoteAvailable === false
+          ? undefined
+          : reading.onRetryDownload}
+        onMountChange={onReaderOpenChange}
+        registerBackHandler={registerReaderBackHandler}
+      />
+    {:catch}
+      <div class="m-8 grid justify-items-start gap-3">
+        <p role="alert">{t('library.readerLoadError')}</p>
+        <button class="btn preset-tonal-surface" type="button" onclick={reading.onBack}>
+          {t('library.backToLibrary')}
+        </button>
+      </div>
+    {/await}
+  {/key}
 {:else}
   <main
     bind:this={libraryMain}
