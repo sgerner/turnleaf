@@ -556,11 +556,7 @@ public class AppPrivateTransferPlugin extends Plugin {
             NetworkCapabilities capabilities = connectivityManager.getNetworkCapabilities(
                 activeNetwork
             );
-            return (
-                capabilities != null &&
-                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-            );
+            return capabilities != null;
         } catch (RuntimeException error) {
             return false;
         }

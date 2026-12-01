@@ -961,7 +961,33 @@ describe('Android private transfer boundary and manifest permissions', () => {
     expect(mainActivity).toContain('registerPlugin(AppPrivateTransferPlugin.class);');
   });
 
-  it('blocks Android EPUB and cover dispatches when disconnected before dispatch or between redirect hops', async () => {
+  it('blocks Android EPUB and cover dispatches when disconnected before dispatch or between redirect hops while allowing unvalidated LAN Wi-Fi', async () => {
+    // 0. Unvalidated LAN Wi-Fi (connected=false, connectionType='wifi') remains an active transport
+    vi.mocked(Network.getStatus).mockResolvedValueOnce({
+      connected: false,
+      connectionType: 'wifi',
+    });
+    vi.mocked(Network.getStatus).mockResolvedValueOnce({
+      connected: false,
+      connectionType: 'wifi',
+    });
+    native.privateDownloadFile.mockImplementationOnce(async () => {
+      native.body = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
+      return { path: 'file://books/lan-book.epub.partial' };
+    });
+    await expect(
+      downloadEpub(
+        'https://books.example.com/api/Download/chapter?chapterId=9',
+        'secret',
+        'lan-book',
+        undefined,
+        'https://books.example.com',
+      ),
+    ).resolves.toMatchObject({ relativePath: 'books/lan-book.epub' });
+    native.privateDownloadFile.mockClear();
+    vi.mocked(Filesystem.getUri).mockClear();
+    native.renamed = false;
+
     // 1. Offline via Network.getStatus() before EPUB dispatch
     native.connected = false;
     await expect(
@@ -972,7 +998,7 @@ describe('Android private transfer boundary and manifest permissions', () => {
         undefined,
         'https://books.example.com',
       ),
-    ).rejects.toEqual(new EpubTransferError(undefined, true));
+    ).rejects.toEqual(new EpubTransferError(undefined, true, true));
     expect(native.privateDownloadFile).not.toHaveBeenCalled();
     expect(Filesystem.getUri).not.toHaveBeenCalled();
     expect(native.renamed).toBe(false);
@@ -988,7 +1014,7 @@ describe('Android private transfer boundary and manifest permissions', () => {
         undefined,
         'https://books.example.com',
       ),
-    ).rejects.toEqual(new EpubTransferError(undefined, true));
+    ).rejects.toEqual(new EpubTransferError(undefined, true, true));
     expect(native.privateDownloadFile).not.toHaveBeenCalled();
     Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
 
@@ -1010,7 +1036,7 @@ describe('Android private transfer boundary and manifest permissions', () => {
         allowDownload,
         'https://books.example.com',
       ),
-    ).rejects.toThrow('Offline');
+    ).rejects.toEqual(new EpubTransferError(undefined, true, true));
     expect(allowDownload).toHaveBeenCalledOnce();
     expect(native.privateDownloadFile).not.toHaveBeenCalled();
     expect(native.deleted).toContain('covers/server-android/15.img.partial');
@@ -1034,7 +1060,7 @@ describe('Android private transfer boundary and manifest permissions', () => {
         undefined,
         'https://books.example.com',
       ),
-    ).rejects.toEqual(new EpubTransferError(undefined, true));
+    ).rejects.toEqual(new EpubTransferError(undefined, true, true));
     expect(native.privateDownloadFile).toHaveBeenCalledOnce();
     expect(native.deleted).toContain('books/redirect-drop-book.epub.partial');
     expect(native.renamed).toBe(false);
@@ -1060,7 +1086,7 @@ describe('Android private transfer boundary and manifest permissions', () => {
         undefined,
         'https://books.example.com',
       ),
-    ).rejects.toEqual(new EpubTransferError(undefined, true));
+    ).rejects.toEqual(new EpubTransferError(undefined, true, true));
     expect(native.privateDownloadFile).toHaveBeenCalledOnce();
     expect(exportDiagnostics({ appVersion: 'test', platform: 'android' })).not.toContain(
       'detail=download-retry',
@@ -1080,7 +1106,7 @@ describe('Android private transfer boundary and manifest permissions', () => {
         undefined,
         'https://books.example.com',
       ),
-    ).rejects.toEqual(new EpubTransferError(undefined, true));
+    ).rejects.toEqual(new EpubTransferError(undefined, true, true));
 
     await vi.advanceTimersByTimeAsync(200);
     native.connected = false;
@@ -1106,6 +1132,7 @@ describe('Android private transfer boundary and manifest permissions', () => {
         'cancel-pre-dispatch',
         undefined,
         'https://books.example.com',
+        undefined,
         preDispatchController.signal,
       ),
     ).rejects.toMatchObject({ name: 'AbortError' });
@@ -1138,6 +1165,7 @@ describe('Android private transfer boundary and manifest permissions', () => {
       'cancel-in-flight',
       undefined,
       'https://books.example.com',
+      undefined,
       inFlightController.signal,
     );
     await transferStarted;
@@ -1163,6 +1191,7 @@ describe('Android private transfer boundary and manifest permissions', () => {
       'cancel-backoff',
       undefined,
       'https://books.example.com',
+      undefined,
       backoffController.signal,
     );
     await vi.advanceTimersByTimeAsync(100);
