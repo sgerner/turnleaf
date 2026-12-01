@@ -34,6 +34,7 @@ export class EpubTransferError extends Error {
   constructor(
     readonly status: number | undefined,
     readonly connectionFailed: boolean,
+    readonly transportDenied = false,
   ) {
     super('The EPUB transfer failed.');
   }
@@ -235,6 +236,7 @@ async function downloadWithSafeRedirects(options: {
   transferId?: string;
   signal?: AbortSignal | undefined;
   onHopTransferId?: ((hopTransferId: string) => void) | undefined;
+  beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined;
 }): Promise<PrivateDownloadResult> {
   const redirects = createRedirectState(
     options.initialUrl,
@@ -252,13 +254,43 @@ async function downloadWithSafeRedirects(options: {
   try {
     while (true) {
       if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      const networkStatus = await Network.getStatus().catch(() => null);
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw new KavitaError(
+          'Kavita could not be reached while offline.',
+          'network',
+          undefined,
+          true,
+        );
+      }
+      if (options.beforeTransfer) {
+        if (!(await options.beforeTransfer(options.signal))) {
+          if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+          throw new EpubTransferError(undefined, true, true);
+        }
+      } else {
+        const networkStatus = await Network.getStatus().catch(() => null);
+        if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        if (
+          networkStatus == null ||
+          networkStatus.connectionType === 'none' ||
+          (typeof navigator !== 'undefined' && navigator.onLine === false)
+        ) {
+          throw new KavitaError(
+            'Kavita could not be reached while offline.',
+            'network',
+            undefined,
+            true,
+          );
+        }
+      }
       if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      if (
-        networkStatus?.connected !== true ||
-        (typeof navigator !== 'undefined' && navigator.onLine === false)
-      ) {
-        throw new KavitaError('Kavita could not be reached while offline.', 'network');
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw new KavitaError(
+          'Kavita could not be reached while offline.',
+          'network',
+          undefined,
+          true,
+        );
       }
       activeHopTransferId = `${baseTransferId}-hop-${redirects.redirectCount}`;
       options.onHopTransferId?.(activeHopTransferId);
@@ -305,6 +337,7 @@ export async function downloadEpub(
   bookId: string,
   onProgress?: (percent: number) => void,
   serverOrigin?: string,
+  beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
 ): Promise<DownloadedBookFile> {
   if (!Capacitor.isNativePlatform()) throw new Error('Downloads require the native application.');
   const target = assertSafeTransferTarget(
@@ -351,6 +384,7 @@ export async function downloadEpub(
               onHopTransferId: (hopTransferId) => {
                 activeHopTransferId = hopTransferId;
               },
+              beforeTransfer,
               ...(listener ? { progress: true } : {}),
             });
             const status =
@@ -362,7 +396,12 @@ export async function downloadEpub(
             }
             throw new EpubTransferError(status, false);
           } catch (error) {
-            if (error instanceof KavitaError) throw error;
+            if (
+              error instanceof KavitaError ||
+              (error instanceof EpubTransferError && error.transportDenied)
+            ) {
+              throw error;
+            }
             const status = error instanceof EpubTransferError ? error.status : undefined;
             const code = (error as { code?: unknown } | null)?.code;
             const connectionFailed =
@@ -460,6 +499,7 @@ export async function cacheCover(
   cacheNamespace = 'default',
   allowDownload: boolean | (() => boolean | Promise<boolean>) = true,
   serverOrigin?: string,
+  beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
 ): Promise<string> {
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   if (!Number.isInteger(seriesId) || seriesId <= 0) {
@@ -492,7 +532,8 @@ export async function cacheCover(
           apiKey,
           connectTimeout: 5_000,
           readTimeout: 5_000,
-          ...(signal ? { signal } : {}),
+          signal,
+          beforeTransfer,
         });
         if (response.status < 200 || response.status >= 300) {
           throw new EpubTransferError(response.status, false);

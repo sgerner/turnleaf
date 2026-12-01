@@ -44,7 +44,7 @@ describe('Android reading journey WebView expressions', () => {
       ['selectChapterHeading', journeyExpressions.selectChapterHeading(1)],
       ['hasMarkdownCopyFallback', journeyExpressions.hasMarkdownCopyFallback('Turnleaf CI EPUB')],
       ['hasSavedNoteExportConfirmation', journeyExpressions.hasSavedNoteExportConfirmation()],
-      ['isNetworkConnected', journeyExpressions.isNetworkConnected()],
+      ['networkStatus', journeyExpressions.networkStatus()],
       ['readerProgressValue', journeyExpressions.readerProgressValue()],
       ['hasReaderProgressAtLeast', journeyExpressions.hasReaderProgressAtLeast(50)],
       [

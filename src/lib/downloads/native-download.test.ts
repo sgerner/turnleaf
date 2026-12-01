@@ -894,9 +894,41 @@ describe('native cover cache', () => {
       downloadEpub('https://books.example.com/book.epub', 'secret', 'book-1', undefined),
     ).rejects.toMatchObject({
       kind: 'network',
+      transportDenied: true,
       message: 'Kavita could not be reached while offline.',
     });
     expect(PrivateTransfer.downloadFile).not.toHaveBeenCalled();
+
+    const deniedBeforeTransfer = vi.fn(async () => false);
+    await expect(
+      downloadEpub(
+        'https://books.example.com/book.epub',
+        'secret',
+        'book-1',
+        undefined,
+        'https://books.example.com',
+        deniedBeforeTransfer,
+      ),
+    ).rejects.toMatchObject({
+      connectionFailed: true,
+      transportDenied: true,
+    });
+    expect(deniedBeforeTransfer).toHaveBeenCalledOnce();
+    expect(PrivateTransfer.downloadFile).not.toHaveBeenCalled();
+
+    vi.mocked(Network.getStatus).mockResolvedValueOnce({
+      connected: false,
+      connectionType: 'wifi',
+    });
+    vi.mocked(PrivateTransfer.downloadFile).mockImplementationOnce(async () => {
+      native.body = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
+      return { status: 200, bytesWritten: native.body.length };
+    });
+    await expect(
+      downloadEpub('https://books.example.com/book.epub', 'secret', 'lan-book'),
+    ).resolves.toMatchObject({ relativePath: 'books/lan-book.epub' });
+    expect(PrivateTransfer.downloadFile).toHaveBeenCalledTimes(1);
+    vi.mocked(PrivateTransfer.downloadFile).mockClear();
 
     Object.defineProperty(globalThis.navigator, 'onLine', { configurable: true, value: false });
     await expect(
