@@ -230,6 +230,13 @@ function computeRangeRect(range: Range): DOMRect {
     const startElement = startNode as Element;
     const tag = startElement.localName.toLowerCase();
     if (tag === 'html' || tag === 'body') {
+      if (
+        range.endContainer === startElement &&
+        range.endOffset - range.startOffset === 1 &&
+        startElement.childNodes[range.startOffset]?.nodeType === Node.ELEMENT_NODE
+      ) {
+        return computeContentElementRect(startElement.childNodes[range.startOffset] as Element);
+      }
       return computeContentElementRect(startElement);
     }
   }

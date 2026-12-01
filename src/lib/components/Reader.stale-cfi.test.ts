@@ -1124,4 +1124,321 @@ describe('Reader.svelte stale bookmark and highlight recovery (real epubjs + mar
       openSpy.mockRestore();
     }
   });
+
+  it('guards pending reportedLocation rAF callbacks, same-chapter fragment aborts before page turns, and superseded mid-render page turns through final persisted CFI', async () => {
+    books.set(
+      'reader-raf-and-turn-guards.epub',
+      buildTestEpub([
+        {
+          id: 'ch1',
+          href: 'chapter-1.xhtml',
+          title: 'Chapter One',
+          body: [
+            '<p id="p0" data-page="0">Chapter one page zero baseline.</p>',
+            '<p id="p1" data-page="1">Chapter one page one expected turn target.</p>',
+            '<p id="p2" data-page="2">Chapter one page two aborted fragment target.</p>',
+          ].join('\n'),
+        },
+        {
+          id: 'ch2',
+          href: 'chapter-2.xhtml',
+          title: 'Chapter Two',
+          body: '<p data-page="0">Chapter two active chapter.</p>',
+        },
+        {
+          id: 'ch3',
+          href: 'chapter-3.xhtml',
+          title: 'Chapter Three',
+          body: '<p data-page="0">Chapter three slow next render.</p>',
+        },
+        {
+          id: 'ch4',
+          href: 'chapter-4.xhtml',
+          title: 'Chapter Four',
+          body: '<p data-page="0">Chapter four rAF aborted target.</p>',
+        },
+      ]),
+    );
+
+    const bookId = 'book-raf-turn-guards-1';
+    const bookRecord: BookRecord = {
+      id: bookId,
+      serverId: 'srv-1',
+      libraryId: 1,
+      seriesId: 10,
+      volumeId: 20,
+      chapterId: 32,
+      title: 'RAF and Turn Guards Book',
+      author: 'Test Author',
+      series: null,
+      descriptionHtml: null,
+      format: 'EPUB',
+      pages: 40,
+      pagesRead: 0,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastReadAt: null,
+      downloadPath: '/books/raf-turn-guards.epub',
+      downloadStatus: 'downloaded',
+      fileSize: 4096,
+    };
+
+    const sessions: ReaderSession[] = [];
+    const relocatedEvents: ReaderLocation[] = [];
+    const origOpen = ReaderSession.prototype.open;
+    const openSpy = vi.spyOn(ReaderSession.prototype, 'open').mockImplementation(function (
+      this: ReaderSession,
+      ...args
+    ) {
+      sessions.push(this);
+      return origOpen.apply(this, args);
+    });
+
+    try {
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const instance = mount(Reader, {
+        target: host,
+        props: {
+          bookUrl: `${baseUrl}/reader-raf-and-turn-guards.epub`,
+          bookId,
+          title: bookRecord.title,
+          onBack: () => {},
+          onRelocated: (loc: ReaderLocation) => {
+            relocatedEvents.push(loc);
+            void saveLocalProgress(bookRecord, loc.cfi, loc.xpath, loc.percentage, loc.spineIndex);
+          },
+        },
+      });
+      mountedComponents.push(instance);
+
+      await waitForCondition(() => {
+        const frameDoc = host.querySelector('iframe')?.contentDocument;
+        return Boolean(frameDoc?.body?.textContent?.includes('Chapter one page zero baseline'));
+      });
+
+      const activeSession = sessions[0]!;
+      // Commit baseline Chapter 1 page 0 ('/6/2!/4/2') into persisted reading_state via user navigation.
+      await activeSession.next();
+      await activeSession.previous();
+      await vi.waitFor(async () => {
+        const saved = await getReadingState(bookId);
+        expect(saved?.cfi).toContain('/6/2!/4/2');
+      });
+
+      const internalRendition = (
+        activeSession as unknown as {
+          rendition: {
+            q: { _q: Array<{ task?: (...args: unknown[]) => unknown }> };
+            book: {
+              spine: {
+                get: (target: string) => {
+                  render: (request?: unknown) => Promise<string>;
+                };
+              };
+            };
+          };
+        }
+      ).rendition;
+
+      // 1. Hold window.requestAnimationFrame callbacks so Chapter 4's reportedLocation dequeues from
+      // rendition.q._q and queues reportedLocationAfterRAF in heldRafCallbacks while manager shows Chapter 4.
+      // Then supersede with display('chapter-2.xhtml') and fire Chapter 4's stale rAF callback FIRST
+      // while manager STILL shows Chapter 4 before rendition.q dequeues Chapter 2.
+      const realRaf = window.requestAnimationFrame.bind(window);
+      const heldRafCallbacks: FrameRequestCallback[] = [];
+      let holdRaf = true;
+      const rafSpy = vi
+        .spyOn(window, 'requestAnimationFrame')
+        .mockImplementation((cb: FrameRequestCallback) => {
+          if (holdRaf) {
+            heldRafCallbacks.push(cb);
+            return heldRafCallbacks.length;
+          }
+          return realRaf(cb);
+        });
+
+      try {
+        relocatedEvents.length = 0;
+        await activeSession.display('chapter-4.xhtml');
+
+        // Wait until rendition.q has dequeued reportedLocation so reportedLocationAfterRAF is sitting
+        // in heldRafCallbacks while the iframe currently holds Chapter 4.
+        await waitForCondition(
+          () =>
+            Boolean(
+              host
+                .querySelector('iframe')
+                ?.contentDocument?.body?.textContent?.includes('Chapter four rAF aborted target'),
+            ) &&
+            internalRendition.q._q.length === 0 &&
+            heldRafCallbacks.length > 0,
+        );
+
+        // Supersede with Chapter 2 BEFORE Chapter 4's pending reportedLocationAfterRAF fires.
+        // At this instant, Chapter 2 is still queued on rendition.q._q and manager STILL shows Chapter 4!
+        const jumpToCh2 = activeSession.display('chapter-2.xhtml');
+        expect(
+          host
+            .querySelector('iframe')
+            ?.contentDocument?.body?.textContent?.includes('Chapter four rAF aborted target'),
+        ).toBe(true);
+
+        // Fire Chapter 4's already-scheduled reportedLocationAfterRAF callback FIRST while manager still
+        // shows Chapter 4 — it must be suppressed and must not consume Chapter 2's userNavigationPending!
+        holdRaf = false;
+        for (const cb of heldRafCallbacks.splice(0, heldRafCallbacks.length)) {
+          cb(performance.now());
+        }
+        await jumpToCh2;
+      } finally {
+        holdRaf = false;
+        rafSpy.mockRestore();
+      }
+
+      await waitForCondition(() =>
+        Boolean(
+          host
+            .querySelector('iframe')
+            ?.contentDocument?.body?.textContent?.includes('Chapter two active chapter'),
+        ),
+      );
+      await vi.waitFor(async () => {
+        const saved = await getReadingState(bookId);
+        expect(saved?.cfi).toContain('/6/4!');
+      });
+      expect(relocatedEvents.some((loc) => loc.href.includes('chapter-4'))).toBe(false);
+
+      // Return cleanly to Chapter 1 page 0 for test 2.
+      await activeSession.display('chapter-1.xhtml');
+      await waitForCondition(() =>
+        Boolean(
+          host
+            .querySelector('iframe')
+            ?.contentDocument?.body?.textContent?.includes('Chapter one page zero baseline'),
+        ),
+      );
+      await vi.waitFor(async () => {
+        const saved = await getReadingState(bookId);
+        expect(saved?.cfi).toContain('/6/2!/4/2');
+      });
+
+      // 2. Same-chapter #fragment jump ('chapter-1.xhtml#p2') scrolls manager to page 2 (scrollLeft = 1200)
+      // while manager.display is still in flight, then aborts and immediately calls next() BEFORE preserveCfi dequeues.
+      // Must restore baseline page 0 before turning forward to page 1 (/6/2!/4/4), NOT Chapter 2!
+      const internalManager = (
+        internalRendition as unknown as {
+          manager: { display: (section: unknown, target?: unknown) => Promise<unknown> };
+        }
+      ).manager;
+      const realManagerDisplay = internalManager.display.bind(internalManager);
+      let releaseFragManagerDisplay: (() => void) | null = null;
+      let delayedFragManagerPromise: Promise<unknown> | null = null;
+      let interceptNextFrag = true;
+      const managerDisplaySpy = vi
+        .spyOn(internalManager, 'display')
+        .mockImplementation((section: unknown, target?: unknown) => {
+          const raw = realManagerDisplay(section, target);
+          if (interceptNextFrag && typeof target === 'string' && target.includes('#p2')) {
+            interceptNextFrag = false;
+            delayedFragManagerPromise = new Promise<void>((resolve) => {
+              releaseFragManagerDisplay = resolve;
+            }).then(() => raw);
+            return delayedFragManagerPromise;
+          }
+          return raw;
+        });
+
+      try {
+        relocatedEvents.length = 0;
+        const abortFrag = new AbortController();
+        const jumpFrag = activeSession.display('chapter-1.xhtml#p2', abortFrag.signal);
+
+        await waitForCondition(
+          () =>
+            releaseFragManagerDisplay !== null &&
+            ((host.querySelector('.epub-container') as HTMLElement | null)?.scrollLeft ?? 0) >=
+              1200,
+        );
+
+        // Abort while in flight after scrollLeft already moved to 1200, flush microtask so preserveCfi
+        // queues on rendition.q._q, and immediately start next() BEFORE preserveCfi dequeues.
+        abortFrag.abort();
+        await expect(jumpFrag).resolves.toBeUndefined();
+        await Promise.resolve();
+        const turnFromRestoredPageZero = activeSession.next();
+
+        releaseFragManagerDisplay!();
+        await delayedFragManagerPromise;
+        await turnFromRestoredPageZero;
+      } finally {
+        managerDisplaySpy.mockRestore();
+      }
+
+      await vi.waitFor(async () => {
+        const saved = await getReadingState(bookId);
+        expect(saved?.cfi).toContain('/6/2!/4/4');
+      });
+      expect((host.querySelector('.epub-container') as HTMLElement | null)?.scrollLeft).toBe(600);
+      expect(relocatedEvents.some((loc) => loc.href.includes('chapter-2'))).toBe(false);
+
+      // 3. Supersede an in-flight session.next() (rendering Chapter 3) with session.display('chapter-1.xhtml'),
+      // then let Chapter 3's delayed section.render resolve late — Chapter 1 must remain visible and persisted.
+      await activeSession.display('chapter-2.xhtml');
+      await waitForCondition(() =>
+        Boolean(
+          host
+            .querySelector('iframe')
+            ?.contentDocument?.body?.textContent?.includes('Chapter two active chapter'),
+        ),
+      );
+
+      const spineCh3 = internalRendition.book.spine.get('chapter-3.xhtml');
+      const realRenderCh3 = spineCh3.render.bind(spineCh3);
+      let releaseCh3Render: (() => void) | null = null;
+      let delayedCh3Promise: Promise<string> | null = null;
+      const renderCh3Spy = vi.spyOn(spineCh3, 'render').mockImplementation((request?: unknown) => {
+        delayedCh3Promise = new Promise<void>((resolve) => {
+          releaseCh3Render = resolve;
+        }).then(() => realRenderCh3(request));
+        return delayedCh3Promise;
+      });
+
+      try {
+        relocatedEvents.length = 0;
+        const supersededNext = activeSession.next();
+        await waitForCondition(() => releaseCh3Render !== null);
+
+        await activeSession.display('chapter-1.xhtml');
+        await expect(supersededNext).resolves.toBeUndefined();
+        await waitForCondition(() =>
+          Boolean(
+            host
+              .querySelector('iframe')
+              ?.contentDocument?.body?.textContent?.includes('Chapter one page zero baseline'),
+          ),
+        );
+        await vi.waitFor(async () => {
+          const saved = await getReadingState(bookId);
+          expect(saved?.cfi).toContain('/6/2!/4/2');
+        });
+
+        releaseCh3Render!();
+        await delayedCh3Promise;
+        await new Promise<void>((resolve) => setTimeout(resolve, 80));
+
+        expect(
+          host
+            .querySelector('iframe')
+            ?.contentDocument?.body?.textContent?.includes('Chapter one page zero baseline'),
+        ).toBe(true);
+        const finalPersisted = await getReadingState(bookId);
+        expect(finalPersisted?.cfi).toContain('/6/2!/4/2');
+        expect(relocatedEvents.some((loc) => loc.href.includes('chapter-3'))).toBe(false);
+      } finally {
+        renderCh3Spy.mockRestore();
+      }
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
 });

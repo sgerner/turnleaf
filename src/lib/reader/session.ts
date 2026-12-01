@@ -184,6 +184,8 @@ interface ExpandableRendition {
   q?: { _q?: QueuedRenditionTask[] | undefined } | undefined;
   _display?: ((...args: unknown[]) => unknown) | undefined;
   reportLocation?: ((...args: unknown[]) => unknown) | undefined;
+  located?: ((location: unknown) => Location | undefined) | undefined;
+  emit?: ((event: string, ...args: unknown[]) => unknown) | undefined;
   displaying?:
     | {
         promise?: Promise<unknown> | undefined;
@@ -793,7 +795,9 @@ export class ReaderSession {
   private displayOperationCount = 0;
   private internalDisplayDepth = 0;
   private executingRenditionDisplay: ActiveRenditionDisplay | null = null;
+  private reportingLocationOwner: ActiveRenditionDisplay | null = null;
   private readonly pendingInternalDisplayCancels = new Set<() => void>();
+  private readonly pendingPageTurnCancels = new Set<() => void>();
   private pendingAbortRestoreCfi: string | null = null;
   private inFlightDisplayCount = 0;
   private activeDisplayAbort: AbortController | null = null;
@@ -1637,7 +1641,9 @@ export class ReaderSession {
     this.displayOperationCount = 0;
     this.internalDisplayDepth = 0;
     this.executingRenditionDisplay = null;
+    this.reportingLocationOwner = null;
     this.pendingInternalDisplayCancels.clear();
+    this.pendingPageTurnCancels.clear();
     this.pendingAbortRestoreCfi = null;
     this.inFlightDisplayCount = 0;
     this.standaloneAbortGeneration = null;
@@ -1763,7 +1769,79 @@ export class ReaderSession {
         if (this.suppressAbortedReportLocation) {
           return Promise.resolve();
         }
-        return reportLocation(...args);
+        const ownerOp = this.reportingLocationOwner;
+        if (ownerOp?.shouldSuppressReportLocation()) {
+          return Promise.resolve();
+        }
+        const expectedGeneration = ownerOp ? ownerOp.generation : this.locationGeneration;
+        if (!this.isCurrentLocationOperation(expectedGeneration)) {
+          return Promise.resolve();
+        }
+        const queueList = this.getRenditionQueueList(rendition);
+        const lengthBefore = queueList ? queueList.length : 0;
+        const result = reportLocation(...args);
+        if (queueList && queueList.length > lengthBefore) {
+          const entry = queueList[queueList.length - 1];
+          const originalTask = entry?.task;
+          if (entry && typeof originalTask === 'function') {
+            const canGuardRaf =
+              originalTask.name === 'reportedLocation' &&
+              typeof expandableRendition.manager?.currentLocation === 'function' &&
+              typeof expandableRendition.located === 'function' &&
+              typeof expandableRendition.emit === 'function';
+            const isStaleReport = () =>
+              this.destroying ||
+              this.rendition !== rendition ||
+              Boolean(ownerOp?.shouldSuppressReportLocation()) ||
+              !this.isCurrentLocationOperation(expectedGeneration);
+            entry.task = function reportedLocation(...taskArgs: unknown[]) {
+              if (isStaleReport()) {
+                return undefined;
+              }
+              if (!canGuardRaf) {
+                return originalTask.apply(rendition, taskArgs);
+              }
+              const scheduleFrame =
+                typeof requestAnimationFrame === 'function'
+                  ? requestAnimationFrame
+                  : (cb: FrameRequestCallback) => setTimeout(() => cb(0), 0);
+              scheduleFrame(() => {
+                if (isStaleReport()) {
+                  return;
+                }
+                const applyLocated = (rawLocation: unknown) => {
+                  if (!rawLocation || isStaleReport()) {
+                    return;
+                  }
+                  const located = expandableRendition.located!(rawLocation);
+                  if (!located || !located.start || !located.end) {
+                    return;
+                  }
+                  (rendition as { location?: Location }).location = located;
+                  expandableRendition.emit!('locationChanged', {
+                    index: located.start.index,
+                    href: located.start.href,
+                    start: located.start.cfi,
+                    end: located.end.cfi,
+                    percentage: located.start.percentage,
+                  });
+                  expandableRendition.emit!('relocated', located);
+                };
+                const rawLocation = expandableRendition.manager!.currentLocation!();
+                if (
+                  rawLocation &&
+                  typeof (rawLocation as PromiseLike<unknown>).then === 'function'
+                ) {
+                  void (rawLocation as PromiseLike<unknown>).then(applyLocated);
+                } else {
+                  applyLocated(rawLocation);
+                }
+              });
+              return undefined;
+            };
+          }
+        }
+        return result;
       };
     }
     if (typeof expandableRendition._display === 'function') {
@@ -1802,10 +1880,18 @@ export class ReaderSession {
           activeOp.managerPromises.push(tracked);
           tracked.then(
             () => {
-              if (!activeOp.shouldSuppressReportLocation()) return;
-              this.suppressAbortedReportLocation = true;
+              if (activeOp.shouldSuppressReportLocation()) {
+                this.suppressAbortedReportLocation = true;
+                queueMicrotask(() => {
+                  this.suppressAbortedReportLocation = false;
+                });
+                return;
+              }
+              this.reportingLocationOwner = activeOp;
               queueMicrotask(() => {
-                this.suppressAbortedReportLocation = false;
+                if (this.reportingLocationOwner === activeOp) {
+                  this.reportingLocationOwner = null;
+                }
               });
             },
             () => {},
@@ -2368,6 +2454,7 @@ export class ReaderSession {
     this.userNavigationOrigin = 'navigation';
     this.pendingLinkReturnTarget = null;
     this.cancelPendingInternalDisplays();
+    this.cancelPendingPageTurns();
     previousAbort?.abort();
   }
 
@@ -2381,6 +2468,7 @@ export class ReaderSession {
     const previousAbort = this.activeDisplayAbort;
     this.activeDisplayAbort = null;
     const generation = this.beginLocationOperation(userNavigation);
+    this.cancelPendingPageTurns();
     previousAbort?.abort();
     const controller = new AbortController();
     this.activeDisplayAbort = controller;
@@ -2393,6 +2481,7 @@ export class ReaderSession {
         this.userNavigationOrigin = 'navigation';
         this.pendingLinkReturnTarget = null;
         this.cancelPendingInternalDisplays();
+        this.cancelPendingPageTurns();
       }
       controller.abort();
     };
@@ -2571,8 +2660,18 @@ export class ReaderSession {
         return guard;
       }
 
+      const baselineSpineIndex =
+        this.current?.start.index ?? guard.preDisplayLocation?.start.index ?? null;
+      const incomingSpineIndex = location.start?.index;
+      const plausiblePageTurnTarget =
+        activePageTurnOrLink &&
+        (this.userNavigationOrigin === 'link' ||
+          typeof baselineSpineIndex !== 'number' ||
+          typeof incomingSpineIndex !== 'number' ||
+          Math.abs(incomingSpineIndex - baselineSpineIndex) <= 1);
+
       if (
-        !activePageTurnOrLink &&
+        !plausiblePageTurnTarget &&
         guard.targetSectionHref &&
         incomingHref &&
         incomingHref === normalizeSpineHref(guard.targetSectionHref) &&
@@ -2753,8 +2852,7 @@ export class ReaderSession {
       }
       if (this.rendition === rendition) {
         const shouldClearManager =
-          (standaloneAbort && this.pendingViewWaits.size > 0) ||
-          (opState.pendingViews.size > 0 && this.getRenderedViews().length === 0);
+          (standaloneAbort && this.pendingViewWaits.size > 0) || opState.pendingViews.size > 0;
         if (shouldClearManager) {
           (rendition as unknown as ExpandableRendition).manager?.clear?.();
         }
@@ -3074,6 +3172,7 @@ export class ReaderSession {
     const hasViewsFunction =
       rendition !== null &&
       typeof (rendition as unknown as ExpandableRendition).views === 'function';
+    const hadPendingAbortRestore = this.pendingAbortRestoreCfi !== null;
     const restoreBeforeTurn =
       this.pendingAbortRestoreCfi ??
       (this.userNavigationStartCfi && hasViewsFunction && this.getRenderedViews().length === 0
@@ -3081,8 +3180,12 @@ export class ReaderSession {
         : null);
     try {
       if (restoreBeforeTurn && rendition) {
+        const managerStart = this.getManagerLocationStart();
         const needsRestore =
           (hasViewsFunction && this.getRenderedViews().length === 0) ||
+          (hadPendingAbortRestore &&
+            managerStart !== null &&
+            managerStart.cfi !== restoreBeforeTurn) ||
           this.isManagerShowingAbortedDisplay(restoreBeforeTurn);
         this.pendingAbortRestoreCfi = null;
         if (needsRestore) {
@@ -3095,11 +3198,116 @@ export class ReaderSession {
           }
         }
       }
-      if (!this.isCurrentLocationOperation(generation)) {
+      if (!this.isCurrentLocationOperation(generation) || !rendition) {
         return;
       }
-      await this.runDisplayOperation(display);
+      let turnCancelled = false;
+      let turnTaskStarted = false;
+      let queuedTurnEntry: QueuedRenditionTask | null = null;
+      let turnQueueList: QueuedRenditionTask[] | null = null;
+      const turnOpState: ActiveRenditionDisplay = {
+        target: undefined,
+        generation,
+        isAborted: () => turnCancelled || this.destroying || this.rendition !== rendition,
+        shouldSuppressReportLocation: () =>
+          turnTaskStarted &&
+          (turnCancelled ||
+            this.destroying ||
+            this.rendition !== rendition ||
+            !this.isCurrentLocationOperation(generation)),
+        managerPromises: [],
+        pendingViews: new Set(),
+      };
+      const cancelTurn = () => {
+        if (turnCancelled) return;
+        turnCancelled = true;
+        this.pendingPageTurnCancels.delete(cancelTurn);
+        if (turnQueueList && queuedTurnEntry && !turnTaskStarted) {
+          const index = turnQueueList.indexOf(queuedTurnEntry);
+          if (index >= 0) {
+            turnQueueList.splice(index, 1);
+            queuedTurnEntry.deferred?.resolve?.(undefined);
+          }
+        }
+        if (turnQueueList && turnTaskStarted) {
+          for (let i = turnQueueList.length - 1; i >= 0; i -= 1) {
+            const item = turnQueueList[i];
+            if (item?.task?.name === 'reportedLocation') {
+              turnQueueList.splice(i, 1);
+              item.deferred?.resolve?.(undefined);
+            }
+          }
+        }
+        if (this.rendition === rendition) {
+          if (turnOpState.pendingViews.size > 0) {
+            (rendition as unknown as ExpandableRendition).manager?.clear?.();
+          }
+          for (const abortView of [...turnOpState.pendingViews]) {
+            abortView();
+          }
+        }
+      };
+      this.pendingPageTurnCancels.add(cancelTurn);
+      try {
+        await this.runDisplayOperation(async () => {
+          turnQueueList = this.getRenditionQueueList(rendition);
+          const lengthBefore = turnQueueList ? turnQueueList.length : 0;
+          const priorExecuting = this.executingRenditionDisplay;
+          this.executingRenditionDisplay = turnOpState;
+          let turnPromise: Promise<unknown>;
+          try {
+            turnPromise = display();
+          } finally {
+            this.executingRenditionDisplay = priorExecuting;
+          }
+          if (turnQueueList && turnQueueList.length > lengthBefore) {
+            queuedTurnEntry = turnQueueList[turnQueueList.length - 1] ?? null;
+            const originalTask = queuedTurnEntry?.task;
+            if (queuedTurnEntry && typeof originalTask === 'function') {
+              queuedTurnEntry.task = (...args: unknown[]) => {
+                if (turnOpState.isAborted()) {
+                  return undefined;
+                }
+                turnTaskStarted = true;
+                const attachOwnerForReport = () => {
+                  this.reportingLocationOwner = turnOpState;
+                  queueMicrotask(() => {
+                    queueMicrotask(() => {
+                      if (this.reportingLocationOwner === turnOpState) {
+                        this.reportingLocationOwner = null;
+                      }
+                    });
+                  });
+                };
+                const prevExec = this.executingRenditionDisplay;
+                this.executingRenditionDisplay = turnOpState;
+                try {
+                  const taskResult = originalTask.apply(rendition, args);
+                  if (
+                    taskResult &&
+                    typeof (taskResult as PromiseLike<unknown>).then === 'function'
+                  ) {
+                    return (taskResult as Promise<unknown>).finally(attachOwnerForReport);
+                  }
+                  attachOwnerForReport();
+                  return taskResult;
+                } finally {
+                  this.executingRenditionDisplay = prevExec;
+                }
+              };
+            }
+          } else {
+            turnTaskStarted = true;
+          }
+          await turnPromise;
+        });
+      } finally {
+        this.pendingPageTurnCancels.delete(cancelTurn);
+      }
     } catch (error) {
+      if (isAbortedViewDisplayError(error) && !this.isCurrentLocationOperation(generation)) {
+        return;
+      }
       if (this.isCurrentLocationOperation(generation)) {
         this.userNavigationPending = false;
         this.userNavigationStartCfi = null;
@@ -3162,6 +3370,7 @@ export class ReaderSession {
     this.standaloneAbortGeneration = null;
     this.pendingAbortRestoreCfi = null;
     this.cancelPendingInternalDisplays();
+    this.cancelPendingPageTurns();
     this.activePageTurnGeneration = this.locationGeneration;
     this.initialDisplayTarget = null;
     this.userNavigationPending = true;
@@ -3181,6 +3390,14 @@ export class ReaderSession {
       cancel();
     }
     this.pendingInternalDisplayCancels.clear();
+  }
+
+  private cancelPendingPageTurns(): void {
+    if (this.pendingPageTurnCancels.size === 0) return;
+    for (const cancel of [...this.pendingPageTurnCancels]) {
+      cancel();
+    }
+    this.pendingPageTurnCancels.clear();
   }
 
   private runInternalRenditionDisplay<T>(work: () => Promise<T>): Promise<T> {
@@ -3255,7 +3472,7 @@ export class ReaderSession {
         }
       }
       if (this.rendition === rendition) {
-        if (opState.pendingViews.size > 0 && this.getRenderedViews().length === 0) {
+        if (opState.pendingViews.size > 0) {
           (rendition as unknown as ExpandableRendition).manager?.clear?.();
         }
         for (const abortView of [...opState.pendingViews]) {
