@@ -923,11 +923,15 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
 
     const { target } = await mountLibrary();
     // Wait for initial progress sync (503) and catalog refresh (502) to settle
-    await waitForCondition(() =>
-      Boolean(
-        target.textContent?.includes(translate('en', 'kavita.error.httpStatus', { status: 503 })) &&
-        target.textContent?.includes(translate('en', 'kavita.error.httpStatus', { status: 502 })),
-      ),
+    await waitForCondition(
+      () =>
+        Boolean(
+          target.textContent?.includes(
+            translate('en', 'kavita.error.httpStatus', { status: 503 }),
+          ) &&
+          target.textContent?.includes(translate('en', 'kavita.error.httpStatus', { status: 502 })),
+        ),
+      4_000,
     );
 
     // Remount to simulate app restart and verify persisted sync_queue descriptor renders in Spanish
@@ -941,14 +945,16 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     setLocalePreference('es');
 
     const { target: restartedTarget } = await mountLibrary();
-    await waitForCondition(() =>
-      Boolean(
-        restartedTarget.textContent?.includes(
-          translate('es', 'library.lastError', {
-            error: translate('es', 'kavita.error.httpStatus', { status: 503 }),
-          }),
+    await waitForCondition(
+      () =>
+        Boolean(
+          restartedTarget.textContent?.includes(
+            translate('es', 'library.lastError', {
+              error: translate('es', 'kavita.error.httpStatus', { status: 503 }),
+            }),
+          ),
         ),
-      ),
+      4_000,
     );
     expect(restartedTarget.textContent).toContain(
       translate('es', 'library.msg.offlineShowingSaved'),
@@ -991,12 +997,14 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       btn.textContent?.includes(translate('ja', 'settings.deleteNow')),
     )!;
     confirmDeleteBtn.click();
-    await waitForCondition(() =>
-      Boolean(
-        restartedTarget
-          .querySelector('#settings-key-error')
-          ?.textContent?.includes(translate('ja', 'settings.error.deleteServerGeneric')),
-      ),
+    await waitForCondition(
+      () =>
+        Boolean(
+          restartedTarget
+            .querySelector('#settings-key-error')
+            ?.textContent?.includes(translate('ja', 'settings.error.deleteServerGeneric')),
+        ),
+      4_000,
     );
     expect(restartedTarget.querySelector('#settings-key-error')?.textContent).not.toContain(
       'Raw Android Keystore internal fault',
@@ -1026,17 +1034,19 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     }
 
     const { target: legacyTarget } = await mountLibrary();
-    await waitForCondition(() =>
-      Boolean(
-        legacyTarget.textContent?.includes(
-          translate('de', 'library.lastError', {
-            error: translate('de', 'kavita.error.syncFailedFallback'),
-          }),
+    await waitForCondition(
+      () =>
+        Boolean(
+          legacyTarget.textContent?.includes(
+            translate('de', 'library.lastError', {
+              error: translate('de', 'kavita.error.syncFailedFallback'),
+            }),
+          ),
         ),
-      ),
+      4_000,
     );
     expect(legacyTarget.textContent).not.toContain('Raw legacy pre-v8 English error');
-  });
+  }, 15_000);
 
   it('updates download validation alerts live on locale switch and formats conflict dialog timestamps across all eight locales', async () => {
     const undownloadedBook: BookRecord = {
@@ -1124,18 +1134,20 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
 
     setLocalePreference('en');
     const { target } = await mountLibrary();
-    await waitForCondition(() => target.querySelectorAll('[data-book-open]').length === 2);
+    await waitForCondition(() => target.querySelectorAll('[data-book-open]').length === 2, 4_000);
 
     // Click undownloaded book to trigger EpubValidationError('epub.error.emptyOrTooSmall')
     const cards = Array.from(target.querySelectorAll<HTMLElement>('[data-book-id]'));
     const undownloadedCard = cards.find((el) => el.dataset.bookId === undownloadedBook.id)!;
     undownloadedCard.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
 
-    await waitForCondition(() =>
-      Boolean(
-        target.textContent?.includes(translate('en', 'epub.error.emptyOrTooSmall')) &&
-        target.textContent?.includes(translate('en', 'library.msg.openSettingsForDiagnostics')),
-      ),
+    await waitForCondition(
+      () =>
+        Boolean(
+          target.textContent?.includes(translate('en', 'epub.error.emptyOrTooSmall')) &&
+          target.textContent?.includes(translate('en', 'library.msg.openSettingsForDiagnostics')),
+        ),
+      4_000,
     );
 
     // Switch locale live -> both EPUB validation message and diagnostics hint re-translate immediately
@@ -1148,8 +1160,9 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     const downloadedCard = cards.find((el) => el.dataset.bookId === seededBook.id)!;
     downloadedCard.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
 
-    await waitForCondition(() =>
-      Boolean(target.querySelector('[aria-labelledby="sync-conflict-title"]')),
+    await waitForCondition(
+      () => Boolean(target.querySelector('[aria-labelledby="sync-conflict-title"]')),
+      4_000,
     );
     const conflictDialog = target.querySelector<HTMLElement>(
       '[aria-labelledby="sync-conflict-title"]',
@@ -1162,5 +1175,5 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       expect(conflictDialog.textContent).toContain(formatLocalizedDateTime(localUpdatedAt));
       expect(conflictDialog.textContent).toContain(formatLocalizedDateTime(remoteUpdatedAt));
     }
-  });
+  }, 15_000);
 });

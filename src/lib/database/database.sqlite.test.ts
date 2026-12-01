@@ -1904,8 +1904,17 @@ describe('idempotent v13 schema upgrades, data preservation, and rollback recove
       },
     ]);
 
-    // Retrying migrateDatabase on the rolled-back v12 database succeeds cleanly.
+    // Retrying migrateDatabase on the rolled-back v12 database succeeds cleanly, and a subsequent reopen is a no-op.
     await migrateDatabase(adapter);
+    const reopenQueries: string[] = [];
+    await migrateDatabase({
+      ...adapter,
+      query(statement, values) {
+        reopenQueries.push(statement);
+        return adapter.query(statement, values);
+      },
+    });
+    expect(reopenQueries).toEqual([]);
 
     const upgradedVersion = Number(
       (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
