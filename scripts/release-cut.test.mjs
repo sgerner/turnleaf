@@ -17,6 +17,7 @@ import {
   bumpSemver,
   compareSemver,
   hasOnlyExpectedPreCommitChanges,
+  inspectRemoteReleaseState,
   main,
   validateUnreleasedNotes,
 } from './release-cut.mjs';
@@ -282,6 +283,79 @@ describe('bumpSemver and compareSemver', () => {
     expect(hasOnlyExpectedPreCommitChanges('?? notes.txt\0')).toBe(false);
     expect(hasOnlyExpectedPreCommitChanges(' D package.json\0')).toBe(false);
     expect(hasOnlyExpectedPreCommitChanges('R  package.json\0pkg.json\0')).toBe(false);
+  });
+
+  it('classifies remote master and tag state conservatively after push failure', () => {
+    const baseSha = '1'.repeat(40);
+    const verifiedCommitSha = '2'.repeat(40);
+    const createdTagObjectSha = '3'.repeat(40);
+    const otherSha = '4'.repeat(40);
+
+    expect(
+      inspectRemoteReleaseState({
+        exec: () =>
+          [
+            `${verifiedCommitSha}\trefs/heads/master`,
+            `${createdTagObjectSha}\trefs/tags/v0.5.0`,
+            `${verifiedCommitSha}\trefs/tags/v0.5.0^{}`,
+            '',
+          ].join('\n'),
+        tag: 'v0.5.0',
+        verifiedCommitSha,
+        createdTagObjectSha,
+      }),
+    ).toEqual({
+      status: 'published',
+      remoteMasterSha: verifiedCommitSha,
+      remoteTagObjectSha: createdTagObjectSha,
+    });
+
+    expect(
+      inspectRemoteReleaseState({
+        exec: () => `${baseSha}\trefs/heads/master\n`,
+        tag: 'v0.5.0',
+        verifiedCommitSha,
+        createdTagObjectSha,
+      }),
+    ).toEqual({
+      status: 'not_published',
+      remoteMasterSha: baseSha,
+      remoteTagObjectSha: null,
+    });
+
+    expect(
+      inspectRemoteReleaseState({
+        exec: () => {
+          throw new Error('fatal: unable to access origin');
+        },
+        tag: 'v0.5.0',
+        verifiedCommitSha,
+        createdTagObjectSha,
+      }),
+    ).toMatchObject({
+      status: 'unavailable',
+      reason: 'fatal: unable to access origin',
+    });
+
+    for (const indeterminateOutput of [
+      '',
+      'malformed-line\n',
+      `${'Z'.repeat(40)}\trefs/heads/master\n`,
+      `${verifiedCommitSha}\trefs/heads/master\n`,
+      `${baseSha}\trefs/heads/master\n${createdTagObjectSha}\trefs/tags/v0.5.0\n`,
+      `${verifiedCommitSha}\trefs/heads/master\n${verifiedCommitSha}\trefs/tags/v0.5.0\n`,
+      `${verifiedCommitSha}\trefs/heads/master\n${createdTagObjectSha}\trefs/tags/v0.5.0\n${otherSha}\trefs/tags/v0.5.0^{}\n`,
+      `${baseSha}\trefs/heads/master\n${otherSha}\trefs/tags/v0.5.0\n${verifiedCommitSha}\trefs/tags/v0.5.0^{}\n`,
+    ]) {
+      expect(
+        inspectRemoteReleaseState({
+          exec: () => indeterminateOutput,
+          tag: 'v0.5.0',
+          verifiedCommitSha,
+          createdTagObjectSha,
+        }).status,
+      ).toBe('indeterminate');
+    }
   });
 });
 
@@ -1351,6 +1425,156 @@ describe('release-cut main() integration with bare remote', { timeout: 45_000 },
 
       expect(git(worktree, ['rev-parse', 'refs/tags/v0.5.0']).trim()).toBe(initialHead);
       expect(git(worktree, ['rev-parse', 'HEAD']).trim()).toBe(initialHead);
+      expect(git(worktree, ['status', '--porcelain']).trim()).toBe('');
+    }
+  });
+
+  it('preserves local release commit and tag when git push fails after origin accepts both refs or when remote state is unavailable or indeterminate', () => {
+    // 1. Fixture remote accepts both refs on disk via real git-receive-pack and then returns a transport error before report-status
+    {
+      const { sandbox, worktree, remoteDir } = setupReleaseRepoFixture();
+      const dropAfterAcceptScript = join(sandbox, 'drop-after-accept-receive-pack.mjs');
+      writeFileSync(
+        dropAfterAcceptScript,
+        [
+          '#!/usr/bin/env node',
+          "import { spawn } from 'node:child_process';",
+          'const repoPath = process.argv[2];',
+          "const child = spawn('git', ['receive-pack', repoPath], {",
+          "  stdio: ['pipe', 'pipe', 'inherit'],",
+          '});',
+          'process.stdin.pipe(child.stdin);',
+          'let forwardingAdvertisement = true;',
+          'let pending = Buffer.alloc(0);',
+          "child.stdout.on('data', (chunk) => {",
+          '  if (!forwardingAdvertisement) return;',
+          '  pending = Buffer.concat([pending, chunk]);',
+          '  while (forwardingAdvertisement && pending.length >= 4) {',
+          "    const hex = pending.subarray(0, 4).toString('ascii');",
+          '    const pktLen = Number.parseInt(hex, 16);',
+          '    if (!Number.isFinite(pktLen) || pktLen < 0) {',
+          '      forwardingAdvertisement = false;',
+          '      return;',
+          '    }',
+          '    if (pktLen === 0) {',
+          '      process.stdout.write(pending.subarray(0, 4));',
+          '      forwardingAdvertisement = false;',
+          '      pending = Buffer.alloc(0);',
+          '      return;',
+          '    }',
+          '    if (pktLen < 4) {',
+          '      process.stdout.write(pending.subarray(0, 4));',
+          '      pending = pending.subarray(4);',
+          '      continue;',
+          '    }',
+          '    if (pending.length < pktLen) break;',
+          '    process.stdout.write(pending.subarray(0, pktLen));',
+          '    pending = pending.subarray(pktLen);',
+          '  }',
+          '});',
+          "child.on('close', (code) => {",
+          '  process.stderr.write(`fatal: simulated transport error after receive-pack (status ${code})\\n`);',
+          '  process.exit(128);',
+          '});',
+        ].join('\n'),
+      );
+      chmodSync(dropAfterAcceptScript, 0o755);
+      git(worktree, ['config', 'remote.origin.receivepack', dropAfterAcceptScript]);
+
+      expect(() =>
+        main(['minor'], {
+          root: worktree,
+          stdio: 'pipe',
+          log: () => {},
+        }),
+      ).toThrow(/Remote origin already accepted master .* and v0\.5\.0 .* preserved local release/);
+
+      const localHead = git(worktree, ['rev-parse', 'HEAD']).trim();
+      const localMaster = git(worktree, ['rev-parse', 'refs/heads/master']).trim();
+      const localTagObject = git(worktree, ['rev-parse', '--verify', 'refs/tags/v0.5.0']).trim();
+      const localTagType = git(worktree, ['cat-file', '-t', localTagObject]).trim();
+      const localTaggedCommit = git(worktree, ['rev-parse', 'refs/tags/v0.5.0^{commit}']).trim();
+      const remoteMaster = git(remoteDir, ['rev-parse', 'refs/heads/master']).trim();
+      const remoteTagObject = git(remoteDir, ['rev-parse', 'refs/tags/v0.5.0']).trim();
+      const remoteTaggedCommit = git(remoteDir, ['rev-parse', 'refs/tags/v0.5.0^{commit}']).trim();
+
+      expect(localHead).toBe(localMaster);
+      expect(localTagType).toBe('tag');
+      expect(localTaggedCommit).toBe(localHead);
+      expect(remoteMaster).toBe(localHead);
+      expect(remoteTagObject).toBe(localTagObject);
+      expect(remoteTaggedCommit).toBe(localHead);
+      expect(JSON.parse(readFileSync(join(worktree, 'package.json'), 'utf8')).version).toBe(
+        '0.5.0',
+      );
+      expect(readFileSync(join(worktree, 'RELEASE_NOTES.md'), 'utf8')).toContain('## 0.5.0');
+      expect(git(worktree, ['status', '--porcelain']).trim()).toBe('');
+    }
+
+    // 2. Push fails AND remote state is unavailable (post-push ls-remote fails) -> preserves local release commit and tag
+    {
+      const { worktree, remoteDir } = setupReleaseRepoFixture();
+      const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
+      let pushFailed = false;
+
+      expect(() =>
+        main(['minor'], {
+          root: worktree,
+          stdio: 'pipe',
+          execFileSyncImpl: (command, args, options) => {
+            if (command === 'git' && args[0] === 'push') {
+              pushFailed = true;
+              throw new Error('fatal: the remote end hung up unexpectedly');
+            }
+            if (pushFailed && command === 'git' && args[0] === 'ls-remote') {
+              throw new Error('fatal: unable to connect to origin');
+            }
+            return execFileSync(command, args, options);
+          },
+          log: () => {},
+        }),
+      ).toThrow(/Remote release state is unavailable .* preserved local release commit and tag/);
+
+      const localHead = git(worktree, ['rev-parse', 'HEAD']).trim();
+      expect(localHead).not.toBe(initialHead);
+      expect(git(worktree, ['rev-parse', 'refs/heads/master']).trim()).toBe(localHead);
+      expect(git(worktree, ['cat-file', '-t', 'refs/tags/v0.5.0']).trim()).toBe('tag');
+      expect(git(worktree, ['rev-parse', 'refs/tags/v0.5.0^{commit}']).trim()).toBe(localHead);
+      expect(git(remoteDir, ['rev-parse', 'refs/heads/master']).trim()).toBe(initialHead);
+      expect(git(worktree, ['status', '--porcelain']).trim()).toBe('');
+    }
+
+    // 3. Push fails AND remote state is indeterminate (e.g. partial remote ref state) -> preserves local release commit and tag
+    {
+      const { worktree, remoteDir } = setupReleaseRepoFixture();
+      const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
+      let pushFailed = false;
+
+      expect(() =>
+        main(['minor'], {
+          root: worktree,
+          stdio: 'pipe',
+          execFileSyncImpl: (command, args, options) => {
+            if (command === 'git' && args[0] === 'push') {
+              pushFailed = true;
+              throw new Error('fatal: RPC failed; HTTP 502');
+            }
+            if (pushFailed && command === 'git' && args[0] === 'ls-remote') {
+              const localHead = git(worktree, ['rev-parse', 'HEAD']).trim();
+              return `${localHead}\trefs/heads/master\n`;
+            }
+            return execFileSync(command, args, options);
+          },
+          log: () => {},
+        }),
+      ).toThrow(/Remote release state is indeterminate .* preserved local release commit and tag/);
+
+      const localHead = git(worktree, ['rev-parse', 'HEAD']).trim();
+      expect(localHead).not.toBe(initialHead);
+      expect(git(worktree, ['rev-parse', 'refs/heads/master']).trim()).toBe(localHead);
+      expect(git(worktree, ['cat-file', '-t', 'refs/tags/v0.5.0']).trim()).toBe('tag');
+      expect(git(worktree, ['rev-parse', 'refs/tags/v0.5.0^{commit}']).trim()).toBe(localHead);
+      expect(git(remoteDir, ['rev-parse', 'refs/heads/master']).trim()).toBe(initialHead);
       expect(git(worktree, ['status', '--porcelain']).trim()).toBe('');
     }
   });

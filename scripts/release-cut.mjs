@@ -163,6 +163,126 @@ function sameFileStat(left, right) {
   );
 }
 
+export function inspectRemoteReleaseState({ exec, tag, verifiedCommitSha, createdTagObjectSha }) {
+  let rawLsRemote;
+  try {
+    rawLsRemote = exec('git', ['ls-remote', 'origin', 'refs/heads/master', `refs/tags/${tag}`], {
+      capture: true,
+    });
+  } catch (lsError) {
+    const detail = lsError instanceof Error ? lsError.message.trim() : String(lsError).trim();
+    return {
+      status: 'unavailable',
+      reason: detail || 'git ls-remote failed',
+    };
+  }
+
+  if (typeof rawLsRemote !== 'string') {
+    return {
+      status: 'indeterminate',
+      reason: 'unexpected non-string output from git ls-remote',
+    };
+  }
+
+  const masterRef = 'refs/heads/master';
+  const tagRef = `refs/tags/${tag}`;
+  const peeledTagRef = `${tagRef}^{}`;
+
+  let remoteMasterSha = null;
+  let remoteTagObjectSha = null;
+  let remoteTagPeeledSha = null;
+
+  for (const line of rawLsRemote.split(/\r?\n/).filter(Boolean)) {
+    const tabIndex = line.indexOf('\t');
+    if (tabIndex !== 40) {
+      return {
+        status: 'indeterminate',
+        reason: 'malformed ref line from git ls-remote',
+      };
+    }
+    const sha = line.slice(0, 40);
+    const refName = line.slice(41);
+    if (!OBJECT_SHA_PATTERN.test(sha)) {
+      return {
+        status: 'indeterminate',
+        reason: 'invalid object SHA from git ls-remote',
+      };
+    }
+    if (refName === masterRef) {
+      if (remoteMasterSha !== null) {
+        return {
+          status: 'indeterminate',
+          reason: 'duplicate refs/heads/master entry from git ls-remote',
+        };
+      }
+      remoteMasterSha = sha;
+    } else if (refName === tagRef) {
+      if (remoteTagObjectSha !== null) {
+        return {
+          status: 'indeterminate',
+          reason: `duplicate ${tagRef} entry from git ls-remote`,
+        };
+      }
+      remoteTagObjectSha = sha;
+    } else if (refName === peeledTagRef) {
+      if (remoteTagPeeledSha !== null) {
+        return {
+          status: 'indeterminate',
+          reason: `duplicate ${peeledTagRef} entry from git ls-remote`,
+        };
+      }
+      remoteTagPeeledSha = sha;
+    } else {
+      return {
+        status: 'indeterminate',
+        reason: `unexpected ref "${refName}" from git ls-remote`,
+      };
+    }
+  }
+
+  if (remoteMasterSha === null) {
+    return {
+      status: 'indeterminate',
+      reason: 'refs/heads/master was not reported by origin',
+    };
+  }
+  if (remoteTagPeeledSha !== null && remoteTagObjectSha === null) {
+    return {
+      status: 'indeterminate',
+      reason: `${peeledTagRef} was reported without ${tagRef}`,
+    };
+  }
+
+  if (
+    remoteMasterSha === verifiedCommitSha &&
+    remoteTagObjectSha === createdTagObjectSha &&
+    (remoteTagPeeledSha === null || remoteTagPeeledSha === verifiedCommitSha)
+  ) {
+    return {
+      status: 'published',
+      remoteMasterSha,
+      remoteTagObjectSha,
+    };
+  }
+
+  if (
+    remoteMasterSha !== verifiedCommitSha &&
+    remoteTagObjectSha !== createdTagObjectSha &&
+    remoteTagPeeledSha !== verifiedCommitSha
+  ) {
+    return {
+      status: 'not_published',
+      remoteMasterSha,
+      remoteTagObjectSha,
+    };
+  }
+
+  return {
+    status: 'indeterminate',
+    reason: `partial or mismatched remote refs (master=${remoteMasterSha.slice(0, 7)}, ${tag}=${remoteTagObjectSha ? remoteTagObjectSha.slice(0, 7) : 'absent'})`,
+  };
+}
+
 function tryRollbackPostCommit({
   exec,
   tag,
@@ -720,6 +840,7 @@ export function main(
   let releaseTreeSha = null;
   let verifiedCommitSha;
   let createdTagObjectSha = null;
+  let preserveLocalReleaseState = false;
 
   try {
     pkg.version = nextVersion;
@@ -861,16 +982,45 @@ export function main(
       );
     }
 
-    exec('git', [
-      'push',
-      '--atomic',
-      `--force-with-lease=refs/heads/master:${baseHeadSha}`,
-      `--force-with-lease=refs/tags/${tag}:`,
-      'origin',
-      `${verifiedCommitSha}:refs/heads/master`,
-      `${createdTagObjectSha}:refs/tags/${tag}`,
-    ]);
+    try {
+      exec('git', [
+        'push',
+        '--atomic',
+        `--force-with-lease=refs/heads/master:${baseHeadSha}`,
+        `--force-with-lease=refs/tags/${tag}:`,
+        'origin',
+        `${verifiedCommitSha}:refs/heads/master`,
+        `${createdTagObjectSha}:refs/tags/${tag}`,
+      ]);
+    } catch (pushError) {
+      const remoteState = inspectRemoteReleaseState({
+        exec,
+        tag,
+        verifiedCommitSha,
+        createdTagObjectSha,
+      });
+      if (remoteState.status === 'published') {
+        preserveLocalReleaseState = true;
+        const baseMessage = pushError instanceof Error ? pushError.message : String(pushError);
+        throw new Error(
+          `${baseMessage} Remote origin already accepted master (${verifiedCommitSha.slice(0, 7)}) and ${tag} (${createdTagObjectSha.slice(0, 7)}); preserved local release commit and tag without rollback.`,
+          { cause: pushError },
+        );
+      }
+      if (remoteState.status !== 'not_published') {
+        preserveLocalReleaseState = true;
+        const baseMessage = pushError instanceof Error ? pushError.message : String(pushError);
+        throw new Error(
+          `${baseMessage} Remote release state is ${remoteState.status} (${remoteState.reason}); preserved local release commit and tag without rollback.`,
+          { cause: pushError },
+        );
+      }
+      throw pushError;
+    }
   } catch (error) {
+    if (preserveLocalReleaseState) {
+      throw error;
+    }
     if (createdTagObjectSha !== null) {
       try {
         exec('git', ['update-ref', '-d', `refs/tags/${tag}`, createdTagObjectSha], {
