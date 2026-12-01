@@ -12,6 +12,7 @@ export class KavitaError extends Error {
     descriptor: MessageDescriptor | MessageKey,
     readonly kind: 'network' | 'authentication' | 'server' | 'invalid-response',
     readonly status?: number | undefined,
+    readonly transportDenied = false,
   ) {
     const resolved = typeof descriptor === 'string' ? { key: descriptor } : descriptor;
     super(translate('en', resolved.key, resolved.params));

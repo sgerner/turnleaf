@@ -17,7 +17,15 @@ import {
   type ReaderPreferencePrefix,
 } from '../reader/bookmarks';
 import { clearBootThemeCache, mirrorBootThemePreferences } from '../themes/themes';
-import { migrations } from './schema';
+import {
+  BOOKS_SERVER_FILE_INDEX_SQL,
+  migrations,
+  V8_BOOK_COLUMNS,
+  V9_BOOK_COLUMNS,
+  V9_MIGRATION_VERSION,
+  V10_BOOK_COLUMNS,
+  V12_MIGRATION_VERSION,
+} from './schema';
 
 export { mergeReaderPreferenceValue, READER_PREFERENCE_PREFIXES, type ReaderPreferencePrefix };
 
@@ -625,6 +633,12 @@ async function buildIdempotentMigrationSql(
   return { sql: kept.join('\n'), addedColumns };
 }
 
+const COORDINATED_PREDECESSOR_BOOK_COLUMNS = [
+  ...V8_BOOK_COLUMNS,
+  ...V9_BOOK_COLUMNS,
+  ...V10_BOOK_COLUMNS,
+] as const;
+
 export async function migrateDatabase(
   db: Pick<SQLiteDBConnection, 'execute' | 'getVersion'> &
     Partial<Pick<SQLiteDBConnection, 'query'>>,
@@ -634,9 +648,40 @@ export async function migrateDatabase(
   const columnsByTable = new Map<string, Set<string>>();
   for (const migration of migrations) {
     if (migration.version <= currentVersion) continue;
+    let candidateStatements: string = migration.statements;
+    if (
+      migration.version === V12_MIGRATION_VERSION &&
+      currentVersion >= V9_MIGRATION_VERSION &&
+      typeof db.query === 'function'
+    ) {
+      if (!columnsByTable.has('books')) {
+        columnsByTable.set(
+          'books',
+          await queryExistingTableColumns({ query: db.query.bind(db) }, 'books'),
+        );
+      }
+      const existingBooksColumns = columnsByTable.get('books');
+      if (existingBooksColumns?.has('server_id')) {
+        const missingPredecessorColumns = COORDINATED_PREDECESSOR_BOOK_COLUMNS.filter(
+          (column) => !existingBooksColumns.has(column.name.toLowerCase()),
+        );
+        if (missingPredecessorColumns.length > 0) {
+          const missingFileColumn = V9_BOOK_COLUMNS.some(
+            (column) => !existingBooksColumns.has(column.name.toLowerCase()),
+          );
+          const reconcilePrefix = [
+            ...missingPredecessorColumns.map(
+              (column) => `ALTER TABLE books ADD COLUMN ${column.name} ${column.definition};`,
+            ),
+            ...(missingFileColumn ? [BOOKS_SERVER_FILE_INDEX_SQL] : []),
+          ].join('\n');
+          candidateStatements = `${reconcilePrefix}\n${migration.statements}`;
+        }
+      }
+    }
     const { sql: migrationSql, addedColumns } = await buildIdempotentMigrationSql(
       db,
-      migration.statements,
+      candidateStatements,
       columnsByTable,
     );
     const fullSql = migrationSql

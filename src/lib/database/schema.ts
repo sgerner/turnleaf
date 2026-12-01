@@ -2,8 +2,15 @@ export const V8_MIGRATION_VERSION = 8;
 export const V9_MIGRATION_VERSION = 9;
 export const V10_MIGRATION_VERSION = 10;
 export const STUDY_STORAGE_MIGRATION_VERSION = 11;
+export const V11_MIGRATION_VERSION = STUDY_STORAGE_MIGRATION_VERSION;
 export const V12_MIGRATION_VERSION = 12;
+export const SHELVES_MIGRATION_VERSION = V12_MIGRATION_VERSION;
 export const V13_MIGRATION_VERSION = 13;
+
+export const BOOKS_SERVER_FILE_INDEX_NAME = 'books_server_file_idx';
+export const BOOKS_SERVER_FILE_INDEX_SQL = `CREATE INDEX IF NOT EXISTS ${BOOKS_SERVER_FILE_INDEX_NAME} ON books(server_id, file_id);`;
+export const SHELVES_SERVER_KIND_INDEX_SQL =
+  'CREATE INDEX IF NOT EXISTS shelves_server_kind_idx ON shelves(server_id, kind, sort_order);';
 
 export const V8_BOOK_COLUMNS = [
   { name: 'remote_file_size', definition: 'INTEGER' },
@@ -157,7 +164,7 @@ export const migrations = [
       ALTER TABLE books ADD COLUMN chapter_epub_index INTEGER NOT NULL DEFAULT 0;
       ALTER TABLE books ADD COLUMN multi_file_chapter INTEGER NOT NULL DEFAULT 0;
       ALTER TABLE books ADD COLUMN sync_progress INTEGER NOT NULL DEFAULT 1;
-      CREATE INDEX IF NOT EXISTS books_server_file_idx ON books(server_id, file_id);
+      ${BOOKS_SERVER_FILE_INDEX_SQL}
     `,
   },
   {
@@ -286,7 +293,7 @@ export const migrations = [
         FOREIGN KEY(shelf_id) REFERENCES shelves(id) ON DELETE CASCADE
       );
 
-      CREATE INDEX IF NOT EXISTS shelves_server_kind_idx ON shelves(server_id, kind, sort_order);
+      ${SHELVES_SERVER_KIND_INDEX_SQL}
     `,
   },
   {

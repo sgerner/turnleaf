@@ -209,6 +209,8 @@ export const pt: PartialMessages = {
   'library.msg.refreshFailed': 'Não foi possível atualizar a biblioteca do Kavita. {savedBooks}',
   'library.msg.downloadBusy':
     'Um livro já está sendo baixado ou limpo. Tente novamente quando terminar.',
+  'library.msg.downloadOffline':
+    'Sem conexão de rede. Conecte-se ao Kavita para baixar este livro.',
   'library.msg.downloadingBook': 'Baixando {title}…',
   'library.msg.downloadAuthRejected':
     'O Kavita rejeitou a autenticação para este download. Verifique sua chave de API.',
@@ -336,6 +338,8 @@ export const pt: PartialMessages = {
   'settings.testing': 'Testando…',
   'settings.newKeyHelp': 'A nova chave é testada antes de ser salva.',
   'settings.error.enterNewKey': 'Insira uma nova chave de autenticação do Kavita.',
+  'settings.error.updateApiKeyOffline':
+    'Sem conexão de rede. Conecte-se ao Kavita para atualizar a chave de API.',
   'settings.error.noBookLibraries':
     'Esta conta não tem bibliotecas de livros ou light novels. Apenas livros EPUB são suportados.',
   'settings.error.updateApiKeyFailed': 'O Turnleaf não conseguiu atualizar a chave de API.',
@@ -561,6 +565,7 @@ export const pt: PartialMessages = {
   'kavita.error.timeout': 'O Kavita não respondeu a tempo.',
   'kavita.error.unreachable': 'Não foi possível conectar ao Kavita. Verifique o endereço e a rede.',
   'kavita.error.offline': 'Não foi possível conectar ao Kavita enquanto offline.',
+  'kavita.error.noNetworkConnection': 'Sem conexão de rede.',
   'kavita.error.malformedJson': 'O Kavita retornou JSON malformado em {endpoint}.',
   'kavita.error.authRejected': 'O Kavita rejeitou esta chave de autenticação.',
   'kavita.error.httpStatus': 'O Kavita retornou um erro ({status}).',
