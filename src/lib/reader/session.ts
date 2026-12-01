@@ -692,6 +692,7 @@ export class ReaderSession {
   private selectionActive = false;
   private suppressClickUntil = 0;
   private cancelMouseClickUntil = 0;
+  private readonly suppressedClicks = new WeakSet<object>();
   private current: Location | null = null;
   private spine: {
     sections: SpineSection[];
@@ -922,6 +923,7 @@ export class ReaderSession {
     this.rendition.on('displayed', this.renderedListener);
     this.rendition.on('resized', this.resizedListener);
     this.contentTouchStart = (event, contents) => {
+      if (contents?.document) this.registerContentFocusAndLinks(contents);
       const touches = event.touches;
       if (!touches || touches.length !== 1) {
         if (this.touchGesture) this.touchGesture.aborted = true;
@@ -1040,6 +1042,7 @@ export class ReaderSession {
       if (action) onTap(action);
     };
     this.contentMouseDown = (event, contents) => {
+      if (contents?.document) this.registerContentFocusAndLinks(contents);
       if (typeof event.button === 'number' && event.button !== 0) return;
       this.cancelMouseClickUntil = 0;
       const point = this.getEventViewportPoint(event, contents);
@@ -1082,14 +1085,7 @@ export class ReaderSession {
       }
     };
     this.contentClick = (event, contents) => {
-      const now = Date.now();
-      const draggedMouse =
-        now < this.cancelMouseClickUntil ||
-        Boolean(this.mouseGesture?.aborted) ||
-        (this.mouseGesture?.maxTravel ?? 0) > POINTER_DRAG_SLOP_PX;
-      this.cancelMouseClickUntil = 0;
-      this.mouseGesture = null;
-      if (now < this.suppressClickUntil || draggedMouse) return;
+      if (this.consumeSuppressedClick(event)) return;
       const eventTarget = event.target as Element | null;
       if (this.hasNonCollapsedSelection(contents)) return;
       const link = eventTarget?.closest?.('a') as HTMLAnchorElement | null;
@@ -1569,8 +1565,8 @@ export class ReaderSession {
   private async prepareContents(contents: Contents): Promise<void> {
     const readiness = this.getContentReadiness(contents);
     try {
-      await this.harden(contents);
       this.registerContentFocusAndLinks(contents);
+      await this.harden(contents);
       this.syncVisibleColumnLinks();
     } finally {
       readiness.resolve();
@@ -1766,10 +1762,40 @@ export class ReaderSession {
       this.suppressClickUntil = Date.now() + TOUCH_CLICK_SUPPRESS_MS;
     };
 
+    const handleCaptureClick = (event: MouseEvent) => {
+      this.consumeSuppressedClick(event);
+    };
+
+    const handleDragStart = () => {
+      if (this.mouseGesture) {
+        this.mouseGesture.aborted = true;
+      }
+      this.cancelMouseClickUntil = Date.now() + TOUCH_CLICK_SUPPRESS_MS;
+    };
+
+    const handleDragEnd = () => {
+      this.mouseGesture = null;
+      this.cancelMouseClickUntil = Date.now() + TOUCH_CLICK_SUPPRESS_MS;
+    };
+
+    const handleActivationKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        this.mouseGesture = null;
+      }
+    };
+
+    doc.addEventListener('click', handleCaptureClick, true);
+    doc.addEventListener('dragstart', handleDragStart);
+    doc.addEventListener('dragend', handleDragEnd);
+    doc.addEventListener('keydown', handleActivationKeyDown, true);
     doc.addEventListener('focusin', handleFocusIn);
     doc.addEventListener('selectionchange', handleSelectionGuard);
     doc.addEventListener('touchcancel', handleTouchCancel);
     this.addContentCleanup(contents, () => {
+      doc.removeEventListener('click', handleCaptureClick, true);
+      doc.removeEventListener('dragstart', handleDragStart);
+      doc.removeEventListener('dragend', handleDragEnd);
+      doc.removeEventListener('keydown', handleActivationKeyDown, true);
       doc.removeEventListener('focusin', handleFocusIn);
       doc.removeEventListener('selectionchange', handleSelectionGuard);
       doc.removeEventListener('touchcancel', handleTouchCancel);
@@ -1779,6 +1805,32 @@ export class ReaderSession {
         }
       }
     });
+  }
+
+  private consumeSuppressedClick(event?: Partial<Event> | null): boolean {
+    if (event && typeof event === 'object' && this.suppressedClicks.has(event)) {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      return true;
+    }
+    const now = Date.now();
+    const draggedMouse =
+      now < this.cancelMouseClickUntil ||
+      Boolean(this.mouseGesture?.aborted) ||
+      (this.mouseGesture?.maxTravel ?? 0) > POINTER_DRAG_SLOP_PX;
+    this.cancelMouseClickUntil = 0;
+    this.mouseGesture = null;
+    if (now >= this.suppressClickUntil && !draggedMouse) {
+      return false;
+    }
+    if (event && typeof event === 'object') {
+      this.suppressedClicks.add(event);
+    }
+    event?.preventDefault?.();
+    event?.stopPropagation?.();
+    event?.stopImmediatePropagation?.();
+    return true;
   }
 
   private hasNonCollapsedSelection(contents?: Contents): boolean {

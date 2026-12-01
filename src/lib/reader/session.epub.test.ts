@@ -35,7 +35,7 @@ const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
       loadedContents = next;
       rendition.getContents.mockImplementation(() => loadedContents);
     },
-    display: vi.fn(async () => {}),
+    display: vi.fn<(target?: string) => Promise<void>>(async () => {}),
     resize: vi.fn(),
     destroy: vi.fn(),
   };
@@ -1476,6 +1476,214 @@ describe('ReaderSession', () => {
     expect(onTap).toHaveBeenCalledExactlyOnceWith('center');
 
     session.destroy();
+  });
+
+  it('consumes iframe clicks after gestures starting on an EPUB link while preserving normal tap and keyboard activation', async () => {
+    vi.useFakeTimers();
+    try {
+      mockBook.spine.sections = [{ href: 'chapter.xhtml', index: 0 }];
+      const viewport = document.createElement('div');
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
+      const frame = document.createElement('iframe');
+      vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
+      const doc = document.implementation.createHTMLDocument('chapter');
+      const link = doc.createElement('a');
+      link.setAttribute('href', '#footnote');
+      link.textContent = 'Footnote 1';
+      doc.body.append(link);
+
+      const contents = {
+        document: doc,
+        sectionIndex: 0,
+        window: {
+          frameElement: frame,
+          getSelection: () => ({ isCollapsed: true }),
+        },
+        cfiFromRange: () => 'cfi',
+      } as unknown as Contents;
+
+      const onLocation = vi.fn();
+      const onTap = vi.fn();
+      const session = new ReaderSession('book.epub');
+      await session.open(viewport, null, null, null, defaultAppearance, onLocation, onTap);
+
+      // Mirror epub.js Contents.linksHandler() + addEventListeners() order on the iframe document.
+      const click = getRenditionListener('click');
+      link.onclick = () => {
+        void mockRendition.display('chapter.xhtml#footnote');
+        return false;
+      };
+      doc.addEventListener('click', (event) => click(event, contents), { passive: true });
+
+      const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+      await prepareContents(contents);
+
+      const relocated = getRenditionListener('relocated');
+      const touchstart = getRenditionListener('touchstart');
+      const touchmove = getRenditionListener('touchmove');
+      const touchend = getRenditionListener('touchend');
+      const mousedown = getRenditionListener('mousedown');
+      const mousemove = getRenditionListener('mousemove');
+      const mouseup = getRenditionListener('mouseup');
+
+      relocated(location('source-cfi'));
+      mockRendition.display.mockClear();
+      onLocation.mockClear();
+
+      // 1. Touch swipe starting on an EPUB link turns the page and consumes the trailing click.
+      touchstart(
+        { target: link, touches: [{ identifier: 1, clientX: 240, clientY: 300 }] },
+        contents,
+      );
+      touchmove(
+        { target: link, touches: [{ identifier: 1, clientX: 160, clientY: 300 }] },
+        contents,
+      );
+      touchend(
+        {
+          target: link,
+          touches: [],
+          changedTouches: [{ identifier: 1, clientX: 160, clientY: 300 }],
+        },
+        contents,
+      );
+      expect(onTap).toHaveBeenCalledExactlyOnceWith('next');
+
+      const swipeClick = new MouseEvent('click', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 160,
+        clientY: 300,
+      });
+      link.dispatchEvent(swipeClick);
+      expect(swipeClick.defaultPrevented).toBe(true);
+      expect(mockRendition.display).not.toHaveBeenCalled();
+      expect(onTap).toHaveBeenCalledTimes(1);
+      relocated(location('after-swipe-cfi'));
+      expect(onLocation.mock.calls.at(-1)?.[1]).toBe('restore');
+
+      // 2. Sub-swipe touch drag (>10px slop) starting on an EPUB link also consumes the click without navigating.
+      vi.advanceTimersByTime(450);
+      onTap.mockClear();
+      touchstart(
+        { target: link, touches: [{ identifier: 2, clientX: 200, clientY: 300 }] },
+        contents,
+      );
+      touchmove(
+        { target: link, touches: [{ identifier: 2, clientX: 200, clientY: 320 }] },
+        contents,
+      );
+      touchend(
+        {
+          target: link,
+          touches: [],
+          changedTouches: [{ identifier: 2, clientX: 200, clientY: 320 }],
+        },
+        contents,
+      );
+      const touchDragClick = new MouseEvent('click', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 200,
+        clientY: 320,
+      });
+      link.dispatchEvent(touchDragClick);
+      expect(touchDragClick.defaultPrevented).toBe(true);
+      expect(mockRendition.display).not.toHaveBeenCalled();
+      expect(onTap).not.toHaveBeenCalled();
+
+      // 3. Mouse drag (>10px slop) starting on an EPUB link consumes the click without navigating.
+      vi.advanceTimersByTime(450);
+      doc.addEventListener('mousedown', (event) => mousedown(event, contents), { passive: true });
+      doc.addEventListener('mousemove', (event) => mousemove(event, contents), { passive: true });
+      doc.addEventListener('mouseup', (event) => mouseup(event, contents), { passive: true });
+      link.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, clientX: 220, clientY: 300, button: 0 }),
+      );
+      link.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, clientX: 195, clientY: 300 }),
+      );
+      link.dispatchEvent(
+        new MouseEvent('mouseup', { bubbles: true, clientX: 195, clientY: 300, button: 0 }),
+      );
+      const mouseDragClick = new MouseEvent('click', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 195,
+        clientY: 300,
+      });
+      link.dispatchEvent(mouseDragClick);
+      expect(mouseDragClick.defaultPrevented).toBe(true);
+      expect(mockRendition.display).not.toHaveBeenCalled();
+      expect(onTap).not.toHaveBeenCalled();
+      relocated(location('after-drag-cfi'));
+      expect(onLocation.mock.calls.at(-1)?.[1]).toBe('restore');
+
+      // 4. Normal tap (<=10px slop) on the EPUB link still navigates and records the return target.
+      touchstart(
+        { target: link, touches: [{ identifier: 3, clientX: 200, clientY: 300 }] },
+        contents,
+      );
+      touchend(
+        {
+          target: link,
+          touches: [],
+          changedTouches: [{ identifier: 3, clientX: 203, clientY: 302 }],
+        },
+        contents,
+      );
+      const tapClick = new MouseEvent('click', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 203,
+        clientY: 302,
+      });
+      link.dispatchEvent(tapClick);
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('chapter.xhtml#footnote');
+      expect(onTap).not.toHaveBeenCalled();
+      relocated(location('footnote-cfi'));
+      expect(onLocation.mock.calls.at(-1)?.[1]).toBe('link');
+      expect(onLocation.mock.calls.at(-1)?.[2]).toEqual({
+        cfi: 'after-drag-cfi',
+        href: 'chapter.xhtml',
+      });
+
+      // 5. Keyboard activation (Enter -> detail=0 click without mousedown, even after an out-of-iframe drag release) still navigates the link.
+      mockRendition.display.mockClear();
+      link.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, clientX: 220, clientY: 300, button: 0 }),
+      );
+      link.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, clientX: 180, clientY: 300 }),
+      );
+      link.dispatchEvent(new Event('dragstart', { bubbles: true }));
+      vi.advanceTimersByTime(450);
+      const enterEvent = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      });
+      link.dispatchEvent(enterEvent);
+      expect(resolveReaderKeyboardAction(enterEvent)).toBeNull();
+      const keyboardClick = new MouseEvent('click', {
+        bubbles: true,
+        cancelable: true,
+        detail: 0,
+      });
+      link.dispatchEvent(keyboardClick);
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('chapter.xhtml#footnote');
+      expect(onTap).not.toHaveBeenCalled();
+      relocated(location('footnote-2-cfi'));
+      expect(onLocation.mock.calls.at(-1)?.[1]).toBe('link');
+      expect(onLocation.mock.calls.at(-1)?.[2]).toEqual({
+        cfi: 'footnote-cfi',
+        href: 'chapter.xhtml',
+      });
+
+      session.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('applies theme CSS on initial mount and mode updates without reflowing the CFI', async () => {
