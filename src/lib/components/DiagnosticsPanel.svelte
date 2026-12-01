@@ -161,8 +161,12 @@
 {/snippet}
 
 {#snippet fallbackViewer()}
-  {#if diagnosticsVisible}
-    <div id={resolvedPanelId} class="mt-3 grid gap-2">
+  <div
+    id={resolvedPanelId}
+    class={diagnosticsVisible ? 'mt-3 grid gap-2' : 'hidden'}
+    hidden={!diagnosticsVisible}
+  >
+    {#if diagnosticsVisible}
       <p class={compact ? 'text-xs text-surface-700-300' : 'text-sm text-surface-700-300'}>
         {t('diagnostics.manualCopyHint')}
       </p>
@@ -183,8 +187,8 @@
           : settingsButtonClass,
         selectDiagnostics,
       )}
-    </div>
-  {/if}
+    {/if}
+  </div>
 {/snippet}
 
 {#snippet statusNotice()}

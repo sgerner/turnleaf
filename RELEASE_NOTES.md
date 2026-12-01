@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: keep diagnostics disclosure target mounted when collapsed
 - fix: expose diagnostics disclosure state and scope startup alerts
 - chore(deps): patch transitive npm audit advisories
 - fix: share generation-bound reader sync and gate recovery reachability on I/O

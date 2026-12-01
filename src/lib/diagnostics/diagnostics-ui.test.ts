@@ -157,6 +157,31 @@ function buttonByText(root: ParentNode, label: string): HTMLButtonElement {
   return match;
 }
 
+function assertControlsReferencesResolve(root: ParentNode): HTMLElement[] {
+  const controllers = Array.from(root.querySelectorAll<HTMLElement>('[aria-controls]'));
+  expect(controllers.length).toBeGreaterThan(0);
+
+  const doc = root instanceof Document ? root : (root.ownerDocument ?? document);
+  const targets: HTMLElement[] = [];
+
+  for (const controller of controllers) {
+    const rawValue = controller.getAttribute('aria-controls') ?? '';
+    const targetIds = rawValue.trim().split(/\s+/).filter(Boolean);
+    expect(targetIds.length).toBeGreaterThan(0);
+
+    for (const id of targetIds) {
+      const target = doc.getElementById(id);
+      expect(target).not.toBeNull();
+      if (root instanceof Element || root instanceof DocumentFragment) {
+        expect(root.contains(target)).toBe(true);
+      }
+      targets.push(target!);
+    }
+  }
+
+  return targets;
+}
+
 describe('shared diagnostics across onboarding and startup', () => {
   beforeEach(async () => {
     env.native = false;
@@ -256,7 +281,10 @@ describe('shared diagnostics across onboarding and startup', () => {
     const panelId = viewButton.getAttribute('aria-controls');
     expect(panelId).toBeTruthy();
     expect(viewButton.getAttribute('aria-expanded')).toBe('false');
-    expect(document.getElementById(panelId!)).toBeNull();
+    const [collapsedPanel] = assertControlsReferencesResolve(container);
+    expect(collapsedPanel?.id).toBe(panelId);
+    expect(collapsedPanel?.hidden).toBe(true);
+    expect(collapsedPanel?.querySelector('textarea')).toBeNull();
 
     const copyButton = buttonByText(container, 'Copy diagnostics');
     copyButton.click();
@@ -281,7 +309,10 @@ describe('shared diagnostics across onboarding and startup', () => {
       return field!;
     });
     expect(buttonByText(container, 'Hide diagnostics').getAttribute('aria-expanded')).toBe('true');
-    expect(document.getElementById(panelId!)?.contains(textarea)).toBe(true);
+    const [expandedPanel] = assertControlsReferencesResolve(container);
+    expect(expandedPanel?.id).toBe(panelId);
+    expect(expandedPanel?.hidden).toBe(false);
+    expect(expandedPanel?.contains(textarea)).toBe(true);
     expect(textarea.readOnly).toBe(true);
     expect(textarea.value).toContain('endpoint=/api/Library/libraries status=401');
     expect(textarea.value).not.toContain('super-secret-api-key-999');
@@ -359,7 +390,10 @@ describe('shared diagnostics across onboarding and startup', () => {
     const panelId = viewButton.getAttribute('aria-controls');
     expect(panelId).toBeTruthy();
     expect(viewButton.getAttribute('aria-expanded')).toBe('false');
-    expect(document.getElementById(panelId!)).toBeNull();
+    const [collapsedOnboardingPanel] = assertControlsReferencesResolve(container);
+    expect(collapsedOnboardingPanel?.id).toBe(panelId);
+    expect(collapsedOnboardingPanel?.hidden).toBe(true);
+    expect(collapsedOnboardingPanel?.querySelector('textarea')).toBeNull();
 
     const statusRegion = container.querySelector<HTMLElement>('[role="status"]');
     expect(statusRegion).not.toBeNull();
@@ -372,8 +406,9 @@ describe('shared diagnostics across onboarding and startup', () => {
     expect(hideButton.getAttribute('aria-expanded')).toBe('true');
     expect(hideButton.getAttribute('aria-controls')).toBe(panelId);
 
-    const panel = document.getElementById(panelId!);
-    expect(panel).not.toBeNull();
+    const [panel] = assertControlsReferencesResolve(container);
+    expect(panel?.id).toBe(panelId);
+    expect(panel?.hidden).toBe(false);
     const textarea = panel!.querySelector<HTMLTextAreaElement>(
       'textarea[aria-label="Turnleaf diagnostics log"]',
     )!;
@@ -481,7 +516,10 @@ describe('shared diagnostics across onboarding and startup', () => {
     const panelId = toggleButton.getAttribute('aria-controls');
     expect(panelId).toBeTruthy();
     expect(toggleButton.getAttribute('aria-expanded')).toBe('false');
-    expect(document.getElementById(panelId!)).toBeNull();
+    const [collapsedStartupPanel] = assertControlsReferencesResolve(main);
+    expect(collapsedStartupPanel?.id).toBe(panelId);
+    expect(collapsedStartupPanel?.hidden).toBe(true);
+    expect(collapsedStartupPanel?.querySelector('textarea')).toBeNull();
 
     // Native export succeeds and writes sanitized log to Directory.Documents while announcing outside role="alert".
     const downloadButton = buttonByText(main, 'Download log');
@@ -525,7 +563,10 @@ describe('shared diagnostics across onboarding and startup', () => {
       return field!;
     });
     expect(buttonByText(main, 'Hide diagnostics').getAttribute('aria-expanded')).toBe('true');
-    expect(document.getElementById(panelId!)?.contains(textarea)).toBe(true);
+    const [expandedStartupPanel] = assertControlsReferencesResolve(main);
+    expect(expandedStartupPanel?.id).toBe(panelId);
+    expect(expandedStartupPanel?.hidden).toBe(false);
+    expect(expandedStartupPanel?.contains(textarea)).toBe(true);
     expect(textarea.value).toContain('detail=database-open-failed');
 
     // Resetting local data clears both in-memory and persisted Directory.Data diagnostics.
@@ -562,7 +603,16 @@ describe('shared diagnostics across onboarding and startup', () => {
     expect(customToggle.getAttribute('aria-controls')).toBe('custom-settings-diagnostics');
 
     expect(firstToggle.getAttribute('aria-expanded')).toBe('false');
-    expect(document.getElementById('custom-settings-diagnostics')).toBeNull();
+    const [firstCollapsedTarget] = assertControlsReferencesResolve(first.container);
+    const [secondCollapsedTarget] = assertControlsReferencesResolve(second.container);
+    const [customCollapsedTarget] = assertControlsReferencesResolve(custom.container);
+    expect(firstCollapsedTarget?.id).toBe(firstPanelId);
+    expect(firstCollapsedTarget?.hidden).toBe(true);
+    expect(secondCollapsedTarget?.id).toBe(secondPanelId);
+    expect(secondCollapsedTarget?.hidden).toBe(true);
+    expect(customCollapsedTarget?.id).toBe('custom-settings-diagnostics');
+    expect(customCollapsedTarget?.hidden).toBe(true);
+    expect(customCollapsedTarget?.querySelector('textarea')).toBeNull();
 
     customToggle.click();
     flushSync();
@@ -570,8 +620,9 @@ describe('shared diagnostics across onboarding and startup', () => {
     expect(buttonByText(custom.container, 'Hide diagnostics').getAttribute('aria-expanded')).toBe(
       'true',
     );
-    const customPanel = document.getElementById('custom-settings-diagnostics');
-    expect(customPanel).not.toBeNull();
+    const [customPanel] = assertControlsReferencesResolve(custom.container);
+    expect(customPanel?.id).toBe('custom-settings-diagnostics');
+    expect(customPanel?.hidden).toBe(false);
     expect(
       customPanel?.querySelector('textarea[aria-label="Turnleaf diagnostics log"]'),
     ).not.toBeNull();
@@ -644,8 +695,17 @@ describe('shared diagnostics across onboarding and startup', () => {
     const compactStatus = compactRoot.querySelector<HTMLElement>('[role="status"]')!;
     expect(compactStatus.className).toBe('mt-2 break-words text-xs text-surface-800-200');
 
+    const [compactCollapsedTarget] = assertControlsReferencesResolve(compactRoot);
+    expect(compactCollapsedTarget?.hidden).toBe(true);
+    expect(compactCollapsedTarget?.className).toBe('hidden');
+
     buttonByText(compactRoot, 'View diagnostics').click();
     flushSync();
+
+    const [compactExpandedTarget] = assertControlsReferencesResolve(compactRoot);
+    expect(compactExpandedTarget).toBe(compactCollapsedTarget);
+    expect(compactExpandedTarget?.hidden).toBe(false);
+    expect(compactExpandedTarget?.className).toBe('mt-3 grid gap-2');
 
     const compactButtonsOpen = Array.from(compactRoot.querySelectorAll('button')).map((b) =>
       b.textContent?.trim(),
@@ -705,8 +765,17 @@ describe('shared diagnostics across onboarding and startup', () => {
       'btn btn-multiline min-h-11 preset-tonal-surface mt-2 w-full',
     );
 
+    const [settingsCollapsedTarget] = assertControlsReferencesResolve(settingsRoot);
+    expect(settingsCollapsedTarget?.hidden).toBe(true);
+    expect(settingsCollapsedTarget?.className).toBe('hidden');
+
     buttonByText(settingsRoot, 'View diagnostics').click();
     flushSync();
+
+    const [settingsExpandedTarget] = assertControlsReferencesResolve(settingsRoot);
+    expect(settingsExpandedTarget).toBe(settingsCollapsedTarget);
+    expect(settingsExpandedTarget?.hidden).toBe(false);
+    expect(settingsExpandedTarget?.className).toBe('mt-3 grid gap-2');
 
     // In settings mode, Clear diagnostics stays below the open fallback viewer.
     const settingsButtonsOpen = Array.from(settingsRoot.querySelectorAll('button')).map((b) =>
@@ -744,6 +813,50 @@ describe('shared diagnostics across onboarding and startup', () => {
       expect(settingsStatus.className).toBe('mt-2 break-words text-sm text-surface-700-300');
       expect(settingsStatus.textContent).toBe('Diagnostics cleared.');
     });
+  });
+
+  it('resolves every rendered aria-controls reference before and after expansion in compact and full variants', () => {
+    recordDiagnostic({
+      category: 'request',
+      endpoint: '/api/Health',
+      detail: 'network-error',
+    });
+
+    for (const compact of [true, false]) {
+      const { container } = renderComponent(DiagnosticsPanel, { compact });
+
+      // Before expansion: aria-controls resolves to a mounted, hidden wrapper with no rendered textarea.
+      const viewButton = buttonByText(container, 'View diagnostics');
+      expect(viewButton.getAttribute('aria-expanded')).toBe('false');
+      const [beforeTarget] = assertControlsReferencesResolve(container);
+      expect(beforeTarget?.hidden).toBe(true);
+      expect(beforeTarget?.querySelector('textarea')).toBeNull();
+
+      // After expansion: aria-controls resolves to the same wrapper, now unhidden and containing the log viewer.
+      viewButton.click();
+      flushSync();
+
+      const hideButton = buttonByText(container, 'Hide diagnostics');
+      expect(hideButton.getAttribute('aria-expanded')).toBe('true');
+      const [expandedTarget] = assertControlsReferencesResolve(container);
+      expect(expandedTarget).toBe(beforeTarget);
+      expect(expandedTarget?.hidden).toBe(false);
+      expect(
+        expandedTarget?.querySelector('textarea[aria-label="Turnleaf diagnostics log"]'),
+      ).not.toBeNull();
+
+      // After collapsing again: aria-controls continues to resolve to the mounted hidden wrapper.
+      hideButton.click();
+      flushSync();
+
+      expect(buttonByText(container, 'View diagnostics').getAttribute('aria-expanded')).toBe(
+        'false',
+      );
+      const [collapsedAgainTarget] = assertControlsReferencesResolve(container);
+      expect(collapsedAgainTarget).toBe(beforeTarget);
+      expect(collapsedAgainTarget?.hidden).toBe(true);
+      expect(collapsedAgainTarget?.querySelector('textarea')).toBeNull();
+    }
   });
 
   it('refreshes the open viewer when kavitaVersion or log entries change without redundant exportDiagnostics calls', async () => {
