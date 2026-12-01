@@ -430,7 +430,9 @@ export class KavitaClient {
           const networkStatus = await Network.getStatus().catch(() => null);
           if (init.signal?.aborted) throw abortError();
           if (
-            networkStatus?.connected !== true ||
+            networkStatus == null ||
+            networkStatus.connectionType === 'none' ||
+            (networkStatus.connectionType === undefined && !networkStatus.connected) ||
             (typeof navigator !== 'undefined' && navigator.onLine === false)
           ) {
             throw new KavitaError(

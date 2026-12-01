@@ -1,5 +1,7 @@
 import { Capacitor } from '@capacitor/core';
-import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
+import { Directory, Filesystem, type Encoding } from '@capacitor/filesystem';
+
+const UTF8 = 'utf8' as Encoding;
 
 export const UNCONFIRMED_SYNC_STORAGE_KEY = 'turnleaf_unconfirmed_sync_v1';
 export const UNCONFIRMED_SYNC_DIRECTORY = 'sync';
@@ -75,7 +77,7 @@ async function ensureNativeJournal(): Promise<Map<string, UnconfirmedUpload>> {
       const file = await Filesystem.readFile({
         path: UNCONFIRMED_SYNC_FILE_PATH,
         directory: Directory.Data,
-        encoding: Encoding.UTF8,
+        encoding: UTF8,
       });
       nativeJournal = parseUnconfirmedRecord(typeof file.data === 'string' ? file.data : null);
     } catch {
@@ -106,7 +108,7 @@ async function persistNativeJournal(
     await Filesystem.writeFile({
       path: UNCONFIRMED_SYNC_FILE_PATH,
       directory: Directory.Data,
-      encoding: Encoding.UTF8,
+      encoding: UTF8,
       data: JSON.stringify(snapshot),
     }).catch(() => {});
   });

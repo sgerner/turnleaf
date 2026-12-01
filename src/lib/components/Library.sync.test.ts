@@ -935,9 +935,19 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(progressSignals[0]?.aborted).toBe(true);
 
     releaseStalledManualUpload.reject(new DOMException('Aborted', 'AbortError'));
+    await waitForCondition(() =>
+      Boolean(
+        target.textContent?.includes('Reading progress is saved here and still waiting to upload.'),
+      ),
+    );
     await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
-    await waitForCondition(() => Boolean(target.textContent?.includes('Reading progress synced.')));
     expect(uploadAttempt).toBe(2);
+
+    // Subsequent manual Reader sync once online succeeds cleanly.
+    target
+      .querySelector<HTMLButtonElement>('button[aria-label="Sync latest reading position"]')!
+      .click();
+    await waitForCondition(() => Boolean(target.textContent?.includes('Reading progress synced.')));
 
     // Server error during manual Reader sync still reports progressWaitingToUpload.
     failUploads = true;
