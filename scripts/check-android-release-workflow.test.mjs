@@ -300,7 +300,7 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
       )
       .replace(
         "  publish-github-release:\n    needs: build-release-apk\n    if: needs.build-release-apk.outputs.already_released != 'true'\n    runs-on: ubuntu-latest",
-        "  publish-github-release:\n    needs: build-release-apk\n    if: >-\n      needs.build-release-apk.outputs.already_released != 'true' &&\n      needs.build-release-apk.result == 'success' &&\n      needs.build-release-apk.outputs.should_publish == 'true'\n    concurrency:\n      group: android-apk-release-publish\n      cancel-in-progress: false\n    runs-on: ubuntu-latest",
+        "  publish-github-release:\n    needs: build-release-apk\n    if: needs.build-release-apk.outputs.already_released != 'true' && needs.build-release-apk.result == 'success' && needs.build-release-apk.outputs.should_publish == 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') || (github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')))\n    concurrency:\n      group: android-apk-release-publish\n      cancel-in-progress: false\n    runs-on: ubuntu-latest",
       );
 
     expect(
@@ -340,38 +340,12 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
     const validRelease = await readFile(releaseWorkflowPath, 'utf8');
     const certPin = '062acb01b22c972bdfe81f224131eb0ea186c1493d046f6dff1ae64f77903e6c';
 
-    const combinedWith388 = validRelease
-      .replace(
-        '      version_base: ${{ steps.release_version.outputs.version_base }}',
-        '      version_base: ${{ steps.release_version.outputs.version_base }}\n      version_code: ${{ steps.release_version.outputs.version_code }}\n      version_name: ${{ steps.release_version.outputs.version_name }}',
-      )
-      .replace(
-        '          echo "version_base=${BASE_VERSION}" >> "$GITHUB_OUTPUT"',
-        '          echo "version_base=${BASE_VERSION}" >> "$GITHUB_OUTPUT"\n          echo "version_code=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"\n          echo "version_name=${RELEASE_VERSION}" >> "$GITHUB_OUTPUT"',
-      )
-      .replace(
-        '        id: stage_release\n        env:\n          TESTED_REVISION: ${{ steps.release_version.outputs.tested_revision }}',
-        '        id: stage_release\n        env:\n          TESTED_REVISION: ${{ steps.release_version.outputs.tested_revision }}\n          VERSION_CODE: ${{ steps.release_version.outputs.version_code }}\n          VERSION_NAME: ${{ steps.release_version.outputs.version_name }}',
-      )
-      .replace(
-        '          npm run android:verify-release -- release-payload/app-release.apk',
-        `          npm run android:verify-release -- \\\n            --apk release-payload/app-release.apk \\\n            --sha256 "$APK_SHA256" \\\n            --sha256-file release-payload/app-release.apk.sha256 \\\n            --min-sdk-version "$MIN_SDK_VERSION" \\\n            --cert-sha256 ${certPin} \\\n            --version-code "$VERSION_CODE" \\\n            --version-name "$VERSION_NAME"`,
-      )
-      .replace(
-        '          sparse-checkout: |\n            scripts/github-release.mjs',
-        '          sparse-checkout: |\n            scripts/github-release.mjs\n            scripts/verify-release-apk.mjs\n            scripts/android-build.mjs\n            scripts/check-android-sdk.mjs\n            scripts/run-command.mjs\n            android/variables.gradle\n            package.json',
-      )
-      .replace(
-        '          MIN_SDK_VERSION: ${{ needs.build-release-apk.outputs.min_sdk_version }}',
-        '          MIN_SDK_VERSION: ${{ needs.build-release-apk.outputs.min_sdk_version }}\n          VERSION_CODE: ${{ needs.build-release-apk.outputs.version_code }}\n          VERSION_NAME: ${{ needs.build-release-apk.outputs.version_name }}',
-      )
-      .replace(
-        / {10}SDK_ROOT="\$[\s\S]*?"\$APKSIGNER" verify --min-sdk-version "\$MIN_SDK_VERSION" --print-certs release-payload\/app-release\.apk/,
-        `          node scripts/verify-release-apk.mjs \\\n            --apk release-payload/app-release.apk \\\n            --sha256 "$EXPECTED_APK_SHA256" \\\n            --sha256-file release-payload/app-release.apk.sha256 \\\n            --min-sdk-version "$MIN_SDK_VERSION" \\\n            --cert-sha256 ${certPin} \\\n            --version-code "$VERSION_CODE" \\\n            --version-name "$VERSION_NAME"`,
-      );
-
-    expect(combinedWith388).toContain('--bundle "release-payload/app-release.apk.intoto.jsonl"');
-    expect(auditWorkflowContent(combinedWith388, '.github/workflows/android-release.yml')).toEqual({
+    expect(validRelease).toContain(`--cert-sha256 ${certPin}`);
+    expect(validRelease).toContain('npm run android:verify-release -- \\');
+    expect(validRelease).toContain('node scripts/verify-release-apk.mjs \\');
+    expect(validRelease).toContain('until gh attestation verify "release-payload/app-release.apk"');
+    expect(validRelease).toContain('--bundle "release-payload/app-release.apk.intoto.jsonl"');
+    expect(auditWorkflowContent(validRelease, '.github/workflows/android-release.yml')).toEqual({
       checkedCount: 12,
       violations: [],
     });
