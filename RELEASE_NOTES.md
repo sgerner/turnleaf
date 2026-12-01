@@ -3,6 +3,7 @@
 ## Unreleased
 
 - feat(sync): add incremental delta sync with progressive batch persistence
+- chore(deps): patch transitive npm audit advisories
 - fix: share generation-bound reader sync and gate recovery reachability on I/O
 - fix: serialize download ownership, handover probes, and offline sync retries
 - fix: ignore superseded offline probe results in networkAvailable
