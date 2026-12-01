@@ -506,7 +506,6 @@ export class KavitaClient {
         }
       }
       this.assertStatus(response.status, path);
-      if (canSettleInFlight && init.signal?.aborted) throw abortError();
       const headers = response.headers ?? {};
       const getHeader = (name: string): string | null => nativeHeader(headers, name);
       if (typeof response.data === 'string') {
