@@ -47,7 +47,7 @@ The single contributor command is:
 npm run verify
 ```
 
-It runs workflow action SHA pin verification (`npm run workflow:check`), the production dependency audit, formatting check, lint, type check, unit tests, and web build. Run `npm run format` only when you intend to rewrite formatting.
+It runs workflow action SHA pin verification (`npm run workflow:check`), read-only static iOS and Android Capacitor manifest validation (`npm run cap:check`), the production dependency audit, formatting check, lint, type check, unit tests, and web build. Run `npm run format` only when you intend to rewrite formatting.
 
 ## Android validation
 
@@ -71,12 +71,12 @@ To open Android Studio or Xcode, use `npm run android:open` or `npm run ios:open
 1. Create a branch from the current `master` branch with a short `feature/` or `fix/` name.
 2. Keep the PR narrow. Separate UI, data, native, documentation, and dependency changes when they can be reviewed independently.
 3. Add or update a focused test for behavior that can be exercised in Node or the browser.
-4. Run `npm run verify` and `npm run ios:check` (`npm run ios:sync` updates iOS manifests when Capacitor packages or `package.json` versions change); run `npm run android:debug`, `npm run android:lint`, `npm run android:smoke`, and `npm run android:journey` on Android and `npm run ios:simulator` on macOS for native or Capacitor changes when the toolchains and emulator are available.
+4. Run `npm run verify` (which includes `npm run cap:check` for read-only iOS and Android Capacitor manifest validation) and `npm run ios:check` (`npm run cap:sync` updates both Android and iOS Capacitor manifests when Capacitor packages, `capacitor.config.ts`, or `package.json` versions change, while `npm run ios:sync` updates iOS only); run `npm run android:debug`, `npm run android:lint`, `npm run android:smoke`, and `npm run android:journey` on Android and `npm run ios:simulator` on macOS for native or Capacitor changes when the toolchains and emulator are available.
 5. For UI changes, test at narrow and large viewport sizes and attach a screenshot or short recording.
 6. For Android behavior, record the device/emulator, OS version, commit, and manual results using [DEVICE_VALIDATION.md](DEVICE_VALIDATION.md); for iOS device checks, use [IOS_BUILD.md](IOS_BUILD.md).
 7. Describe the user-visible behavior, test commands, and any platform limitation in the PR body. The pull-request template includes the expected checks.
 
-GitHub Actions runs the web quality gates, iOS Capacitor sync and manifest checks on Linux (`npm run ios:check`), Android debug build, Android lint, Android emulator reading journey, and an `ubuntu-latest` `ci-gate` check on every push and pull request, while gating the unsigned iPhone Simulator build (`ios-simulator-build`) and Swift CodeQL (`analyze (swift)`) on `macos-latest` to changes touching `ios/`, `capacitor.config.ts`, iOS scripts, workflows, or Capacitor versions (plus manual `workflow_dispatch` and weekly scheduled CodeQL runs). Closing or merging a pull request cancels queued CI and CodeQL runs for that PR without allocating runners. The release workflow triggers on SemVer tags (`vX.Y.Z`) or manual `workflow_dispatch`, verifies the tag matches `package.json`, and smoke-tests the signed APK before publishing. Dependency review and Linux CodeQL (JavaScript/TypeScript and Java/Kotlin) run on every pull request.
+GitHub Actions runs the web quality gates, iOS Capacitor sync and manifest checks on Linux (`npm run ios:check`), Android debug build and lint with clean `git status --porcelain -- android` verification after Capacitor sync, Android emulator reading journey, and an `ubuntu-latest` `ci-gate` check on every push and pull request, while gating the unsigned iPhone Simulator build (`ios-simulator-build`) and Swift CodeQL (`analyze (swift)`) on `macos-latest` to changes touching `ios/`, `capacitor.config.ts`, iOS scripts, workflows, or Capacitor versions (plus manual `workflow_dispatch` and weekly scheduled CodeQL runs). Closing or merging a pull request cancels queued CI and CodeQL runs for that PR without allocating runners. The release workflow triggers on SemVer tags (`vX.Y.Z`) or manual `workflow_dispatch`, verifies the tag matches `package.json`, and smoke-tests the signed APK before publishing. Dependency review and Linux CodeQL (JavaScript/TypeScript and Java/Kotlin) run on every pull request.
 
 ## Translations
 
