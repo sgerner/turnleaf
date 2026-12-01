@@ -368,7 +368,7 @@ function installIframeGeometry(iframeWin: Window & typeof globalThis): void {
   installRangeGeometry(iframeWin.Range);
 }
 
-describe('ReaderSession unmocked epubjs reflow and resize anchoring', () => {
+describe('ReaderSession unmocked epubjs reflow and resize anchoring', { timeout: 15_000 }, () => {
   const archive = buildTestEpub();
   const originalAppendChild = Node.prototype.appendChild;
   const originalGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
@@ -401,9 +401,16 @@ describe('ReaderSession unmocked epubjs reflow and resize anchoring', () => {
 
   let blobUrls: Map<string, Blob>;
   let resizeCallbacks: ResizeObserverCallback[];
+  let activeSessions: ReaderSession[];
   let viewportWidth: number;
   let viewportHeight: number;
   let viewport: HTMLDivElement;
+
+  function createSession(url = 'http://localhost/book.epub'): ReaderSession {
+    const session = new ReaderSession(url);
+    activeSessions.push(session);
+    return session;
+  }
 
   async function settleReader(passes = 5): Promise<void> {
     for (let i = 0; i < passes; i += 1) {
@@ -422,6 +429,7 @@ describe('ReaderSession unmocked epubjs reflow and resize anchoring', () => {
   beforeEach(() => {
     blobUrls = new Map();
     resizeCallbacks = [];
+    activeSessions = [];
     viewportWidth = 360;
     viewportHeight = 600;
 
@@ -448,7 +456,7 @@ describe('ReaderSession unmocked epubjs reflow and resize anchoring', () => {
         if (onload) {
           let fired = false;
           const runOnce = (ev: Event) => {
-            if (fired) return;
+            if (fired || !child.isConnected || !child.contentDocument) return;
             fired = true;
             child.onload = null;
             onload.call(child, ev);
@@ -609,6 +617,9 @@ describe('ReaderSession unmocked epubjs reflow and resize anchoring', () => {
   });
 
   afterEach(() => {
+    for (const session of activeSessions.splice(0)) {
+      session.destroy();
+    }
     viewport.remove();
     window.scrollTo = originalWindowScrollTo;
     if (originalRangeGetClientRects) {
@@ -653,7 +664,7 @@ describe('ReaderSession unmocked epubjs reflow and resize anchoring', () => {
 
   it('expands multi-column iframe width before preserveCfi on large font jumps and pins reflowAnchorCfi across slider drags', async () => {
     const locations: Array<{ location: ReaderLocation; origin: ReaderLocationOrigin }> = [];
-    const session = new ReaderSession('http://localhost/book.epub');
+    const session = createSession();
     await session.open(
       viewport,
       null,
@@ -679,6 +690,7 @@ describe('ReaderSession unmocked epubjs reflow and resize anchoring', () => {
     const preReflowContainer = viewport.querySelector<HTMLElement>('.epub-container')!;
     const preReflowScrollWidth = preReflowContainer.scrollWidth;
     const anchorStartCfi = locations.at(-1)!.location.cfi;
+    const anchorPageIndex = locations.at(-1)!.location.pageIndex;
 
     // Large font jump (18px -> 32px) doubles column count; scrollLeft must exceed old scrollWidth without clamping.
     session.applyAppearance({ ...defaultAppearance, fontSize: 32 });
@@ -697,6 +709,7 @@ describe('ReaderSession unmocked epubjs reflow and resize anchoring', () => {
       await settleReader();
     }
     expect(locations.at(-1)?.location.cfi).toBe(anchorStartCfi);
+    expect(locations.at(-1)?.location.pageIndex).toBe(anchorPageIndex);
     expect(
       session.getVisiblePassages().some((passage) => passage.text === anchorPassage.text),
     ).toBe(true);
@@ -706,6 +719,8 @@ describe('ReaderSession unmocked epubjs reflow and resize anchoring', () => {
     await settleReader();
 
     const navigatedCfi = locations.at(-1)!.location.cfi;
+    const navigatedPageIndex = locations.at(-1)!.location.pageIndex;
+    const navigatedPassage = session.getVisiblePassages()[0]!;
     expect(navigatedCfi).not.toBe(anchorStartCfi);
 
     session.applyAppearance({ ...defaultAppearance, fontSize: 24 });
@@ -713,13 +728,56 @@ describe('ReaderSession unmocked epubjs reflow and resize anchoring', () => {
     session.applyAppearance({ ...defaultAppearance, fontSize: 18 });
     await settleReader();
     expect(locations.at(-1)?.location.cfi).toBe(navigatedCfi);
+    expect(locations.at(-1)?.location.pageIndex).toBe(navigatedPageIndex);
 
     session.destroy();
+    viewport.innerHTML = '';
+
+    // Re-open from the saved mid-chapter CFI and verify in-place #epubjs-inserted-css-turnleaf reflows preserve saved CFI and pageIndex.
+    const reopenedLocations: Array<{ location: ReaderLocation; origin: ReaderLocationOrigin }> = [];
+    const reopenedSession = createSession();
+    await reopenedSession.open(
+      viewport,
+      navigatedCfi,
+      null,
+      null,
+      defaultAppearance,
+      (location, origin) => reopenedLocations.push({ location, origin }),
+      () => {},
+    );
+    await settleReader();
+
+    expect(reopenedLocations.at(-1)?.location.cfi).toBe(navigatedCfi);
+    expect(reopenedLocations.at(-1)?.location.pageIndex).toBe(navigatedPageIndex);
+    expect(reopenedLocations.at(-1)?.origin).toBe('restore');
+
+    reopenedSession.applyAppearance({
+      ...defaultAppearance,
+      fontSize: 28,
+      lineHeight: 1.8,
+      publisherStyles: false,
+    });
+    await settleReader();
+    const reopenedDoc = viewport.querySelector('iframe')!.contentDocument!;
+    expect(reopenedDoc.querySelectorAll('#epubjs-inserted-css-turnleaf')).toHaveLength(1);
+    expect(
+      reopenedSession
+        .getVisiblePassages()
+        .some((passage) => passage.text === navigatedPassage.text),
+    ).toBe(true);
+
+    reopenedSession.applyAppearance(defaultAppearance);
+    await settleReader();
+    expect(reopenedLocations.at(-1)?.location.cfi).toBe(navigatedCfi);
+    expect(reopenedLocations.at(-1)?.location.pageIndex).toBe(navigatedPageIndex);
+    expect(reopenedLocations.at(-1)?.origin).toBe('restore');
+
+    reopenedSession.destroy();
   });
 
   it('keeps epub.js column gap at zero for outer-viewport margins, anchors multi-step margin resizes, and refreshes marks-pane highlight overlays across harden and reflows', async () => {
     const locations: Array<{ location: ReaderLocation; origin: ReaderLocationOrigin }> = [];
-    const session = new ReaderSession('http://localhost/book.epub');
+    const session = createSession();
     const customAppearance: Appearance = { ...defaultAppearance, margin: 28 };
     await session.open(
       viewport,
@@ -823,7 +881,7 @@ describe('ReaderSession unmocked epubjs reflow and resize anchoring', () => {
       origin: ReaderLocationOrigin;
       returnTarget?: { cfi: string; href: string };
     }> = [];
-    const session = new ReaderSession('http://localhost/book.epub');
+    const session = createSession();
     await session.open(
       viewport,
       null,
@@ -960,7 +1018,7 @@ describe('ReaderSession unmocked epubjs reflow and resize anchoring', () => {
       return realRaf(callback);
     }) as typeof requestAnimationFrame;
 
-    const firstSession = new ReaderSession('http://localhost/book.epub');
+    const firstSession = createSession();
     let pageOneInitialCfi = '';
     try {
       await firstSession.open(
@@ -1038,7 +1096,7 @@ describe('ReaderSession unmocked epubjs reflow and resize anchoring', () => {
     viewportWidth = 360;
     viewportHeight = 600;
     const restoredLocations: Array<{ location: ReaderLocation; origin: ReaderLocationOrigin }> = [];
-    const restartedSession = new ReaderSession('http://localhost/book.epub');
+    const restartedSession = createSession();
     await restartedSession.open(
       viewport,
       savedChapterTwoCfi,

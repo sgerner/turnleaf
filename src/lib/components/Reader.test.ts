@@ -8,6 +8,7 @@ import {
   serializeAnnotations,
   type StoredAnnotation,
 } from '../reader/annotations';
+import { defaultAppearance } from '../reader/appearance';
 import {
   MAX_BOOKMARKS,
   parseBookmarks,
@@ -320,111 +321,146 @@ describe('Reader mount lifecycle', () => {
     expect(destroySessionMock).toHaveBeenCalledOnce();
   });
 
-  it('batches all five range sliders with requestAnimationFrame while updating labels and aria-valuetext synchronously', async () => {
-    const rafCallbacks = new Map<number, FrameRequestCallback>();
+  it('batches slider input via requestAnimationFrame and flushes combined state when toggling publisher formatting', async () => {
+    const rafCallbacks: FrameRequestCallback[] = [];
     let nextRafId = 1;
-    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
-      const id = nextRafId++;
-      rafCallbacks.set(id, callback);
-      return id;
-    });
-    const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
-      rafCallbacks.delete(id);
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((callback: FrameRequestCallback) => {
+        const id = nextRafId++;
+        rafCallbacks.push(callback);
+        return id;
+      });
+    const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {
+      rafCallbacks.length = 0;
     });
 
     try {
       mounted = mount(Reader, {
         target,
         props: {
-          bookUrl: 'blob:slider-book',
-          bookId: 'book-sliders',
-          title: 'Slider Coalesce Book',
+          bookUrl: 'blob:appearance-book',
+          bookId: 'book-4',
+          title: 'Appearance Book',
+          initialCfi: 'epubcfi(/6/2!/4/2/10:0)',
           onBack: vi.fn(),
           onRelocated: vi.fn(),
         },
       });
       flushSync();
+
       await vi.waitFor(() => {
         expect(openSessionMock).toHaveBeenCalledOnce();
       });
 
-      target
-        .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
-        .click();
-      flushSync();
-      target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
-      flushSync();
-
-      const panel = target.querySelector<HTMLElement>('#reader-appearance')!;
-      expect(panel).not.toBeNull();
-
-      const dragSlider = (ariaLabel: string, values: string[]): HTMLInputElement => {
-        const input = panel.querySelector<HTMLInputElement>(
-          `input[type="range"][aria-label="${ariaLabel}"]`,
-        )!;
-        expect(input).not.toBeNull();
-        for (const value of values) {
-          input.value = value;
-          input.dispatchEvent(new Event('input', { bubbles: true }));
-          flushSync();
-        }
-        return input;
-      };
-
-      const fontSizeInput = dragSlider('Text size', ['20', '24', '28']);
-      expect(fontSizeInput.getAttribute('aria-valuetext')).toBe('28 pixels');
-      expect(fontSizeInput.closest('label')?.textContent).toContain('28 pixels');
-
-      const lineHeightInput = dragSlider('Line height', ['1.7', '1.9']);
-      expect(lineHeightInput.getAttribute('aria-valuetext')).toBe('1.9');
-      expect(lineHeightInput.closest('label')?.textContent).toContain('1.9');
-
-      const marginInput = dragSlider('Page margins', ['24', '36']);
-      expect(marginInput.getAttribute('aria-valuetext')).toBe('36 pixels');
-      expect(marginInput.closest('label')?.textContent).toContain('36 pixels');
-
-      const bottomMarginInput = dragSlider('Bottom margin', ['12', '28']);
-      expect(bottomMarginInput.getAttribute('aria-valuetext')).toBe('28 pixels');
-      expect(bottomMarginInput.closest('label')?.textContent).toContain('28 pixels');
-
-      const spacingInput = dragSlider('Paragraph spacing', ['0.8', '1.2']);
-      expect(spacingInput.getAttribute('aria-valuetext')).toBe('1.2 em');
-      expect(spacingInput.closest('label')?.textContent).toContain('1.2');
-
-      // All 11 input events across the 5 sliders are coalesced into a single pending animation frame.
-      expect(applyAppearanceMock).not.toHaveBeenCalled();
-      expect(rafCallbacks.size).toBe(1);
-
-      const [[rafId, callback]] = [...rafCallbacks.entries()] as [[number, FrameRequestCallback]];
-      rafCallbacks.delete(rafId);
-      callback(16);
-
-      expect(applyAppearanceMock).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          fontSize: 28,
-          lineHeight: 1.9,
-          margin: 36,
-          bottomMargin: 28,
-          paragraphSpacing: 1.2,
-        }),
+      const showControlsBtn = target.querySelector<HTMLButtonElement>(
+        'button[aria-label="Show reading controls"]',
       );
+      expect(showControlsBtn).not.toBeNull();
+      showControlsBtn!.click();
+      flushSync();
 
-      // Discrete controls still apply synchronously and cancel any pending slider frame.
+      const openAppearanceBtn = target.querySelector<HTMLButtonElement>(
+        'button[aria-label="Text, reading appearance"]',
+      );
+      expect(openAppearanceBtn).not.toBeNull();
+      openAppearanceBtn!.click();
+      flushSync();
+
       applyAppearanceMock.mockClear();
-      dragSlider('Text size', ['30']);
-      expect(rafCallbacks.size).toBe(1);
+      rafCallbacks.length = 0;
 
-      const darkButton = Array.from(panel.querySelectorAll('button')).find((btn) =>
-        btn.textContent?.includes('Dark'),
-      )!;
-      darkButton.click();
+      const fontSizeInput = target.querySelector<HTMLInputElement>(
+        '#reader-appearance input[aria-label="Text size"]',
+      );
+      const lineHeightInput = target.querySelector<HTMLInputElement>(
+        '#reader-appearance input[aria-label="Line height"]',
+      );
+      const marginInput = target.querySelector<HTMLInputElement>(
+        '#reader-appearance input[aria-label="Page margins"]',
+      );
+      const bottomMarginInput = target.querySelector<HTMLInputElement>(
+        '#reader-appearance input[aria-label="Bottom margin"]',
+      );
+      const paragraphSpacingInput = target.querySelector<HTMLInputElement>(
+        '#reader-appearance input[aria-label="Paragraph spacing"]',
+      );
+      expect(fontSizeInput).not.toBeNull();
+      expect(lineHeightInput).not.toBeNull();
+      expect(marginInput).not.toBeNull();
+      expect(bottomMarginInput).not.toBeNull();
+      expect(paragraphSpacingInput).not.toBeNull();
+
+      // 1. 30-step slider burst across all 5 range sliders coalesces into a single rAF applyAppearance call
+      for (let step = 1; step <= 30; step += 1) {
+        fontSizeInput!.value = String(16 + (step % 9));
+        fontSizeInput!.dispatchEvent(new Event('input', { bubbles: true }));
+        if (step % 5 === 0) {
+          lineHeightInput!.value = (1.4 + (step / 5) * 0.1).toFixed(1);
+          lineHeightInput!.dispatchEvent(new Event('input', { bubbles: true }));
+          marginInput!.value = String(16 + step);
+          marginInput!.dispatchEvent(new Event('input', { bubbles: true }));
+          bottomMarginInput!.value = String((step % 8) * 4);
+          bottomMarginInput!.dispatchEvent(new Event('input', { bubbles: true }));
+          paragraphSpacingInput!.value = ((step % 11) * 0.1).toFixed(1);
+          paragraphSpacingInput!.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      }
       flushSync();
 
-      expect(cancelRafSpy).toHaveBeenCalled();
-      expect(rafCallbacks.size).toBe(0);
-      expect(applyAppearanceMock).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ fontSize: 30, mode: 'dark' }),
-      );
+      // Labels and aria-valuetext update immediately while session.applyAppearance is deferred to one rAF
+      expect(fontSizeInput!.getAttribute('aria-valuetext')).toBe('19 pixels');
+      expect(lineHeightInput!.getAttribute('aria-valuetext')).toBe('2.0');
+      expect(marginInput!.getAttribute('aria-valuetext')).toBe('46 pixels');
+      expect(bottomMarginInput!.getAttribute('aria-valuetext')).toBe('24 pixels');
+      expect(paragraphSpacingInput!.getAttribute('aria-valuetext')).toBe('0.8 em');
+      expect(applyAppearanceMock).not.toHaveBeenCalled();
+      expect(rafCallbacks).toHaveLength(1);
+
+      const frameCallback = rafCallbacks.shift()!;
+      frameCallback(16);
+      expect(applyAppearanceMock).toHaveBeenCalledExactlyOnceWith({
+        ...defaultAppearance,
+        fontSize: 19,
+        lineHeight: 2,
+        margin: 46,
+        bottomMargin: 24,
+        paragraphSpacing: 0.8,
+      });
+
+      // 2. Subsequent slider input followed immediately by toggling "Respect publisher formatting"
+      // cancels the pending slider rAF and flushes both updates synchronously.
+      applyAppearanceMock.mockClear();
+      fontSizeInput!.value = '24';
+      fontSizeInput!.dispatchEvent(new Event('input', { bubbles: true }));
+      paragraphSpacingInput!.value = '1';
+      paragraphSpacingInput!.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+      expect(applyAppearanceMock).not.toHaveBeenCalled();
+      expect(rafCallbacks).toHaveLength(1);
+
+      const publisherCheckbox = Array.from(
+        target.querySelectorAll<HTMLLabelElement>('#reader-appearance label'),
+      )
+        .find((label) => label.textContent?.includes('Respect publisher formatting'))
+        ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+      expect(publisherCheckbox).not.toBeNull();
+      expect(publisherCheckbox!.checked).toBe(true);
+
+      publisherCheckbox!.checked = false;
+      publisherCheckbox!.dispatchEvent(new Event('change', { bubbles: true }));
+      flushSync();
+
+      expect(cancelRafSpy).toHaveBeenCalledOnce();
+      expect(applyAppearanceMock).toHaveBeenCalledExactlyOnceWith({
+        ...defaultAppearance,
+        fontSize: 24,
+        lineHeight: 2,
+        margin: 46,
+        bottomMargin: 24,
+        paragraphSpacing: 1,
+        publisherStyles: false,
+      });
     } finally {
       rafSpy.mockRestore();
       cancelRafSpy.mockRestore();

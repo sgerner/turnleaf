@@ -188,9 +188,8 @@
   let hideTimer: number | null = null;
   let footerVisible = $state(false);
   let bottomSwipeStart: { id: number; x: number; y: number } | null = null;
-  let saveTimer: number | null = null;
   let appearanceFrame: number | null = null;
-  let appearanceDirty = false;
+  let saveTimer: number | null = null;
   let resumeHandle: PluginListenerHandle | null = null;
   let removeBackHandler: (() => void) | null = null;
   let syncingLatest = $state(false);
@@ -332,7 +331,10 @@
       const handle = await App.addListener('appStateChange', ({ isActive }) => {
         if (destroyed) return;
         if (isActive) void syncLatestLocation(false);
-        else flushPendingPreferences();
+        else {
+          flushPendingAppearance();
+          flushPendingPreferences();
+        }
       });
       if (destroyed) {
         await handle.remove();
@@ -402,6 +404,7 @@
   }
 
   onDestroy(() => {
+    flushPendingAppearance();
     destroyed = true;
     onMountChange?.(false);
     removeBackHandler?.();
@@ -410,7 +413,6 @@
     document.title = previousDocumentTitle;
     if (hideTimer !== null) window.clearTimeout(hideTimer);
     if (tocVirtualizationFrame !== null) window.cancelAnimationFrame(tocVirtualizationFrame);
-    flushAppearanceUpdate();
     flushPendingPreferences();
     searchController?.abort();
     const handle = resumeHandle;
@@ -534,7 +536,7 @@
   }
 
   function closeSettings(): void {
-    flushAppearanceUpdate();
+    flushPendingAppearance();
     settingsVisible = false;
     const opener = settingsOpener;
     settingsOpener = null;
@@ -543,6 +545,7 @@
   }
 
   function openToc(): void {
+    flushPendingAppearance();
     pauseChromeHide();
     tocOpener = activeElement();
     tocVisible = true;
@@ -572,6 +575,7 @@
   }
 
   function openBookmarks(): void {
+    flushPendingAppearance();
     pauseChromeHide();
     bookmarksOpener = activeElement();
     bookmarksVisible = true;
@@ -611,6 +615,7 @@
   }
 
   function openAnnotations(focusAnnotationId?: string): void {
+    flushPendingAppearance();
     controlsVisible = true;
     pauseChromeHide();
     annotationsOpener = activeElement();
@@ -660,6 +665,7 @@
   }
 
   function openSearch(): void {
+    flushPendingAppearance();
     pauseChromeHide();
     searchOpener = activeElement();
     searchVisible = true;
@@ -687,7 +693,7 @@
   }
 
   function closeOpenSubpanels(): void {
-    flushAppearanceUpdate();
+    flushPendingAppearance();
     settingsVisible = false;
     tocVisible = false;
     focusedTocIndex = -1;
@@ -907,32 +913,24 @@
     }, 5_000);
   }
 
-  function flushAppearanceUpdate(): void {
-    if (appearanceFrame !== null) {
-      window.cancelAnimationFrame(appearanceFrame);
-      appearanceFrame = null;
-    }
-    if (!appearanceDirty) return;
-    appearanceDirty = false;
-    session?.applyAppearance(appearance);
+  function flushPendingAppearance(): void {
+    if (appearanceFrame === null) return;
+    window.cancelAnimationFrame(appearanceFrame);
+    appearanceFrame = null;
+    if (!destroyed) session?.applyAppearance(appearance);
   }
 
-  function updateAppearance(patch: Partial<Appearance>, coalesce = false): void {
+  function updateAppearance(patch: Partial<Appearance>, deferSessionUpdate = false): void {
     appearance = { ...appearance, ...patch };
     if (
-      coalesce &&
+      deferSessionUpdate &&
       typeof window !== 'undefined' &&
       typeof window.requestAnimationFrame === 'function'
     ) {
-      appearanceDirty = true;
       if (appearanceFrame === null) {
         appearanceFrame = window.requestAnimationFrame(() => {
           appearanceFrame = null;
-          if (destroyed) {
-            appearanceDirty = false;
-            return;
-          }
-          flushAppearanceUpdate();
+          if (!destroyed) session?.applyAppearance(appearance);
         });
       }
     } else {
@@ -940,7 +938,6 @@
         window.cancelAnimationFrame(appearanceFrame);
         appearanceFrame = null;
       }
-      appearanceDirty = false;
       session?.applyAppearance(appearance);
     }
     if (patch.keepAwake !== undefined) {
@@ -949,6 +946,14 @@
     if (saveTimer !== null) window.clearTimeout(saveTimer);
     saveTimer = window.setTimeout(flushPendingPreferences, 500);
     showControls();
+  }
+
+  function commitSliderAppearance(patch: Partial<Appearance>): void {
+    const changed = (Object.keys(patch) as Array<keyof Appearance>).some(
+      (key) => appearance[key] !== patch[key],
+    );
+    if (changed) updateAppearance(patch);
+    else flushPendingAppearance();
   }
 
   function readerLocation(
@@ -1079,7 +1084,7 @@
   }
 
   function flushPendingPreferences(): void {
-    flushAppearanceUpdate();
+    flushPendingAppearance();
     if (saveTimer !== null) {
       window.clearTimeout(saveTimer);
       saveTimer = null;
@@ -1337,6 +1342,7 @@
 
   async function openSearchResult(result: ReaderSearchResult): Promise<void> {
     if (!session) return;
+    flushPendingAppearance();
     try {
       await session.displayCfi(result.cfi);
       closeSearch();
@@ -1348,6 +1354,7 @@
 
   async function returnToLocation(saved: StoredReaderLocation): Promise<void> {
     if (!session) return;
+    flushPendingAppearance();
     const opener = activeElement();
     try {
       const restored = await session.displayCfi(saved.cfi);
@@ -1361,6 +1368,7 @@
 
   async function returnToLink(): Promise<void> {
     if (!session || !linkReturnTarget) return;
+    flushPendingAppearance();
     const opener = activeElement();
     const restoreLink = opener === returnToLinkButton;
     const target = linkReturnTarget;
@@ -1378,6 +1386,7 @@
     if (!session || Boolean(error)) return;
     const opener = activeElement();
     try {
+      flushPendingAppearance();
       if (direction === 'next') await session.next();
       else await session.previous();
     } catch (cause) {
@@ -2038,6 +2047,8 @@
               value={appearance.fontSize}
               oninput={(event) =>
                 updateAppearance({ fontSize: Number(event.currentTarget.value) }, true)}
+              onchange={(event) =>
+                commitSliderAppearance({ fontSize: Number(event.currentTarget.value) })}
             />
           </label>
           <label class="label mt-4">
@@ -2056,6 +2067,8 @@
               value={appearance.lineHeight}
               oninput={(event) =>
                 updateAppearance({ lineHeight: Number(event.currentTarget.value) }, true)}
+              onchange={(event) =>
+                commitSliderAppearance({ lineHeight: Number(event.currentTarget.value) })}
             />
           </label>
           <label class="label mt-4">
@@ -2075,6 +2088,8 @@
               value={appearance.margin}
               oninput={(event) =>
                 updateAppearance({ margin: Number(event.currentTarget.value) }, true)}
+              onchange={(event) =>
+                commitSliderAppearance({ margin: Number(event.currentTarget.value) })}
             />
           </label>
           <label class="label mt-4">
@@ -2095,6 +2110,8 @@
               value={appearance.bottomMargin}
               oninput={(event) =>
                 updateAppearance({ bottomMargin: Number(event.currentTarget.value) }, true)}
+              onchange={(event) =>
+                commitSliderAppearance({ bottomMargin: Number(event.currentTarget.value) })}
             />
           </label>
           <label class="label mt-4">
@@ -2115,6 +2132,8 @@
               value={appearance.paragraphSpacing}
               oninput={(event) =>
                 updateAppearance({ paragraphSpacing: Number(event.currentTarget.value) }, true)}
+              onchange={(event) =>
+                commitSliderAppearance({ paragraphSpacing: Number(event.currentTarget.value) })}
             />
           </label>
           <label class="label mt-4">
