@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(reader): drain queued resize restores before page steps
 - feat: cap single-column reader viewport width on wide screens
 - fix: share generation-bound reader sync and gate recovery reachability on I/O
 - fix: serialize download ownership, handover probes, and offline sync retries

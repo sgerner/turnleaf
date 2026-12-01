@@ -17,7 +17,7 @@ const { mockBook, mockRendition } = vi.hoisted(() => {
     location: undefined as { start: { cfi: string } } | undefined,
     themes: { register: vi.fn(), select: vi.fn() },
     annotations: { highlight: vi.fn(), remove: vi.fn() },
-    display: vi.fn(async () => {}),
+    display: vi.fn(async (_target?: string): Promise<unknown> => undefined),
     next: vi.fn(async () => {}),
     prev: vi.fn(async () => {}),
     getContents: vi.fn((): unknown[] => []),
@@ -74,7 +74,7 @@ describe('ReaderSession in-flight display abort during viewport resize', () => {
     mockRendition.next.mockReset();
     mockRendition.prev.mockReset();
     mockRendition.resize.mockReset();
-    mockRendition.display.mockImplementation(async () => {});
+    mockRendition.display.mockImplementation(async () => undefined);
     mockRendition.next.mockImplementation(async () => {});
     mockRendition.prev.mockImplementation(async () => {});
     mockRendition.getContents.mockReturnValue([]);
@@ -874,5 +874,242 @@ describe('ReaderSession in-flight display abort during viewport resize', () => {
     } finally {
       frame.remove();
     }
+  });
+
+  it('preserves navigation origin across EPUB.js queued onResized restores, dropped reportLocation frames, and no-op ResizeObserver callbacks', async () => {
+    const firstCfi = 'epubcfi(/6/2!/4/2/1:0)';
+    const resizedFirstCfi = 'epubcfi(/6/2!/4/2/1:6)';
+    const secondCfi = 'epubcfi(/6/4!/4/2/1:0)';
+    const thirdCfi = 'epubcfi(/6/6!/4/2/1:0)';
+
+    const rafCallbacks: FrameRequestCallback[] = [];
+    let nextRafId = 1;
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return nextRafId++;
+    });
+
+    const flushMicrotasks = async (): Promise<void> => {
+      for (let i = 0; i < 20; i += 1) {
+        await Promise.resolve();
+      }
+    };
+    const flushAnimationFrames = async (maxFrames = 24): Promise<void> => {
+      for (let frame = 0; frame < maxFrames; frame += 1) {
+        await flushMicrotasks();
+        if (rafCallbacks.length === 0) break;
+        const pending = rafCallbacks.splice(0);
+        for (const cb of pending) {
+          cb(16 * (frame + 1));
+        }
+      }
+      await flushMicrotasks();
+    };
+
+    // Minimal faithful model of EPUB.js Queue + Rendition.onResized + Rendition.reportLocation.
+    const queueTasks: Array<{
+      run: () => unknown;
+      resolve: (value: unknown) => void;
+      reject: (reason?: unknown) => void;
+    }> = [];
+    let queueRunning = false;
+    const pumpQueue = (): void => {
+      if (queueRunning) return;
+      queueRunning = true;
+      const stepQueue = () => {
+        window.requestAnimationFrame(() => {
+          const nextTask = queueTasks.shift();
+          if (!nextTask) {
+            queueRunning = false;
+            return;
+          }
+          Promise.resolve()
+            .then(() => nextTask.run())
+            .then(
+              (value) => {
+                nextTask.resolve(value);
+                stepQueue();
+              },
+              (error) => {
+                nextTask.reject(error);
+                stepQueue();
+              },
+            );
+        });
+      };
+      stepQueue();
+    };
+    const enqueue = <T>(run: () => T | Promise<T>): Promise<T> =>
+      new Promise<T>((resolve, reject) => {
+        queueTasks.push({
+          run,
+          resolve: resolve as (value: unknown) => void,
+          reject,
+        });
+        pumpQueue();
+      });
+
+    let liveSection: { cfi: string; href: string; index: number } | null = {
+      cfi: firstCfi,
+      href: 'first.xhtml',
+      index: 0,
+    };
+    let stageSize = { width: 412, height: 867 };
+
+    const onLocation = vi.fn();
+    const queuedRendition = mockRendition as typeof mockRendition & {
+      q?: { enqueue: typeof enqueue };
+      manager?: { rendered?: boolean };
+      onResized?: (size: { width: number; height: number }, epubcfi?: string) => void;
+      reportLocation?: () => Promise<void>;
+    };
+
+    let realRelocated!: (location: Location) => void;
+    let realDisplayed: (() => void) | undefined;
+    let realResized: ((size: { width: number; height: number }) => void) | undefined;
+    mockRendition.on.mockImplementation((name: string, handler: (...args: unknown[]) => void) => {
+      if (name === 'relocated') realRelocated = handler as (location: Location) => void;
+      if (name === 'displayed') realDisplayed = handler as () => void;
+      if (name === 'resized') {
+        realResized = handler as (size: { width: number; height: number }) => void;
+      }
+    });
+
+    queuedRendition.q = { enqueue };
+    queuedRendition.manager = { rendered: true };
+    queuedRendition.reportLocation = () =>
+      enqueue(() => {
+        window.requestAnimationFrame(() => {
+          if (!liveSection) return;
+          mockRendition.location = { start: { cfi: liveSection.cfi } };
+          realRelocated(makeLocation(liveSection.cfi, liveSection.href, liveSection.index));
+        });
+      });
+    queuedRendition.onResized = (size, epubcfi) => {
+      realResized?.(size);
+      const target = epubcfi ?? mockRendition.location?.start.cfi;
+      if (target) {
+        void mockRendition.display(target);
+      }
+    };
+
+    mockRendition.display.mockImplementation((target?: string) =>
+      enqueue(async () => {
+        if (target === firstCfi && stageSize.height === 915) {
+          liveSection = { cfi: resizedFirstCfi, href: 'first.xhtml', index: 0 };
+        } else if (target) {
+          liveSection = {
+            cfi: target,
+            href: target === secondCfi ? 'second.xhtml' : 'first.xhtml',
+            index: target === secondCfi ? 1 : 0,
+          };
+        }
+        const section = { href: liveSection?.href ?? 'first.xhtml' };
+        realDisplayed?.();
+        void queuedRendition.reportLocation!();
+        return section;
+      }),
+    );
+    mockRendition.resize.mockImplementation((width: number, height: number) => {
+      if (stageSize.width === width && stageSize.height === height) {
+        return;
+      }
+      stageSize = { width, height };
+      liveSection = null;
+      queuedRendition.onResized?.({ width, height });
+    });
+
+    const realQueueSession = new ReaderSession('book.epub');
+    const openPromise = realQueueSession.open(
+      createViewport(412, 867),
+      firstCfi,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+    await flushAnimationFrames();
+    await openPromise;
+    await flushAnimationFrames();
+    expect(mockRendition.location?.start.cfi).toBe(firstCfi);
+    onLocation.mockClear();
+
+    // 1. Dropped reportLocation RAF: Stage.onResize clears views right after _display emits
+    // 'displayed' (so relocated never fires for the first resize), followed by a second resize
+    // queued immediately before session.next().
+    mockRendition.resize(412, 900);
+    await flushAnimationFrames(1);
+    mockRendition.resize(412, 915);
+
+    mockRendition.next.mockImplementationOnce(() =>
+      enqueue(async () => {
+        liveSection = { cfi: secondCfi, href: 'second.xhtml', index: 1 };
+      }).then(() => queuedRendition.reportLocation!()),
+    );
+
+    const nextPromise = realQueueSession.next();
+    await flushAnimationFrames();
+    await nextPromise;
+
+    expect(onLocation.mock.calls).toEqual([
+      [expect.objectContaining({ cfi: resizedFirstCfi, href: 'first.xhtml' }), 'restore'],
+      [expect.objectContaining({ cfi: secondCfi, href: 'second.xhtml' }), 'navigation'],
+    ]);
+
+    // 2. Mid-step resize after manager.next resolves (before reportLocation's RAF fires) clears
+    // views and queues onResized display(secondCfi); retry drains restore first, then steps.
+    onLocation.mockClear();
+    mockRendition.next
+      .mockImplementationOnce(() =>
+        enqueue(async () => {
+          liveSection = { cfi: thirdCfi, href: 'second.xhtml', index: 1 };
+        }).then(() => {
+          const pendingReport = queuedRendition.reportLocation!();
+          // Resize arrives before reportedLocationAfterRAF runs, clearing views and queuing restore.
+          mockRendition.resize(412, 880);
+          return pendingReport;
+        }),
+      )
+      .mockImplementationOnce(() =>
+        enqueue(async () => {
+          liveSection = { cfi: thirdCfi, href: 'second.xhtml', index: 1 };
+        }).then(() => queuedRendition.reportLocation!()),
+      );
+
+    const midStepResizePromise = realQueueSession.next();
+    await flushAnimationFrames();
+    await midStepResizePromise;
+
+    expect(mockRendition.next).toHaveBeenCalledTimes(3);
+    expect(onLocation.mock.calls).toEqual([
+      [expect.objectContaining({ cfi: secondCfi, href: 'second.xhtml' }), 'restore'],
+      [expect.objectContaining({ cfi: thirdCfi, href: 'second.xhtml' }), 'navigation'],
+    ]);
+
+    // 3. Redundant ResizeObserver callback matching the already-applied 412x880 stageSize during
+    // a subsequent page turn must not misclassify the step as 'restore' or double-step.
+    onLocation.mockClear();
+    mockRendition.prev.mockImplementationOnce(() =>
+      enqueue(async () => {
+        liveSection = { cfi: secondCfi, href: 'second.xhtml', index: 1 };
+        triggerResize(412, 880);
+      }).then(() => queuedRendition.reportLocation!()),
+    );
+
+    const prevStepPromise = realQueueSession.previous();
+    await flushAnimationFrames();
+    await prevStepPromise;
+
+    expect(mockRendition.prev).toHaveBeenCalledTimes(1);
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: secondCfi, href: 'second.xhtml' }),
+      'navigation',
+    );
+
+    delete queuedRendition.q;
+    delete queuedRendition.onResized;
+    delete queuedRendition.reportLocation;
+    realQueueSession.destroy();
   });
 });
