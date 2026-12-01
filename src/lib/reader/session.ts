@@ -1021,6 +1021,8 @@ export class ReaderSession {
       const nonCollapsed = this.hasNonCollapsedSelection(contents);
       if (maxTravel > POINTER_DRAG_SLOP_PX || gesture.aborted || nonCollapsed) {
         this.suppressClickUntil = now + TOUCH_CLICK_SUPPRESS_MS;
+      } else if (point && !event.defaultPrevented) {
+        this.suppressClickUntil = 0;
       }
       if (!point || gesture.aborted || nonCollapsed || event.defaultPrevented) {
         return;
@@ -1781,6 +1783,8 @@ export class ReaderSession {
     const handleActivationKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Enter' || event.key === ' ') {
         this.mouseGesture = null;
+        this.cancelMouseClickUntil = 0;
+        this.suppressClickUntil = 0;
       }
     };
 

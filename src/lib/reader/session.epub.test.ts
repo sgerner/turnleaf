@@ -1619,7 +1619,21 @@ describe('ReaderSession', () => {
       relocated(location('after-drag-cfi'));
       expect(onLocation.mock.calls.at(-1)?.[1]).toBe('restore');
 
-      // 4. Normal tap (<=10px slop) on the EPUB link still navigates and records the return target.
+      // 4. Normal tap (<=10px slop) on the EPUB link immediately (<400ms) after a touch swipe still navigates and records the return target.
+      touchstart(
+        { target: link, touches: [{ identifier: 10, clientX: 240, clientY: 300 }] },
+        contents,
+      );
+      touchend(
+        {
+          target: link,
+          touches: [],
+          changedTouches: [{ identifier: 10, clientX: 180, clientY: 300 }],
+        },
+        contents,
+      );
+      onTap.mockClear();
+      vi.advanceTimersByTime(50);
       touchstart(
         { target: link, touches: [{ identifier: 3, clientX: 200, clientY: 300 }] },
         contents,
@@ -1639,6 +1653,7 @@ describe('ReaderSession', () => {
         clientY: 302,
       });
       link.dispatchEvent(tapClick);
+      expect(tapClick.defaultPrevented).toBe(true);
       expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('chapter.xhtml#footnote');
       expect(onTap).not.toHaveBeenCalled();
       relocated(location('footnote-cfi'));
@@ -1648,8 +1663,21 @@ describe('ReaderSession', () => {
         href: 'chapter.xhtml',
       });
 
-      // 5. Keyboard activation (Enter -> detail=0 click without mousedown, even after an out-of-iframe drag release) still navigates the link.
+      // 5. Keyboard activation (Enter -> detail=0 click without mousedown, even <400ms after a swipe or out-of-iframe dragstart) still navigates the link.
       mockRendition.display.mockClear();
+      touchstart(
+        { target: link, touches: [{ identifier: 11, clientX: 240, clientY: 300 }] },
+        contents,
+      );
+      touchend(
+        {
+          target: link,
+          touches: [],
+          changedTouches: [{ identifier: 11, clientX: 180, clientY: 300 }],
+        },
+        contents,
+      );
+      onTap.mockClear();
       link.dispatchEvent(
         new MouseEvent('mousedown', { bubbles: true, clientX: 220, clientY: 300, button: 0 }),
       );
@@ -1657,7 +1685,7 @@ describe('ReaderSession', () => {
         new MouseEvent('mousemove', { bubbles: true, clientX: 180, clientY: 300 }),
       );
       link.dispatchEvent(new Event('dragstart', { bubbles: true }));
-      vi.advanceTimersByTime(450);
+      vi.advanceTimersByTime(50);
       const enterEvent = new KeyboardEvent('keydown', {
         key: 'Enter',
         bubbles: true,
@@ -1679,6 +1707,32 @@ describe('ReaderSession', () => {
         cfi: 'footnote-cfi',
         href: 'chapter.xhtml',
       });
+
+      // 6. External EPUB <a target="_blank"> link also has default navigation prevented after a gesture.
+      const externalLink = doc.createElement('a');
+      externalLink.setAttribute('href', 'https://example.org/notes');
+      externalLink.setAttribute('target', '_blank');
+      doc.body.append(externalLink);
+      touchstart(
+        { target: externalLink, touches: [{ identifier: 12, clientX: 240, clientY: 300 }] },
+        contents,
+      );
+      touchend(
+        {
+          target: externalLink,
+          touches: [],
+          changedTouches: [{ identifier: 12, clientX: 180, clientY: 300 }],
+        },
+        contents,
+      );
+      const externalSwipeClick = new MouseEvent('click', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 180,
+        clientY: 300,
+      });
+      externalLink.dispatchEvent(externalSwipeClick);
+      expect(externalSwipeClick.defaultPrevented).toBe(true);
 
       session.destroy();
     } finally {
