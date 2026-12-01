@@ -451,4 +451,163 @@ describe('ReaderSession in-flight display abort during viewport resize', () => {
       delete (mockRendition as typeof mockRendition & { manager?: unknown }).manager;
     }
   });
+
+  it('retires same-CFI settled navigations and async boundary steps so deferred appearance reflow flushes', async () => {
+    const initialCfi = 'epubcfi(/6/2!/4/2/1:0)';
+    const onLocation = vi.fn();
+    const prevMock = vi.fn<() => Promise<void>>();
+    (mockRendition as typeof mockRendition & { prev?: typeof prevMock }).prev = prevMock;
+
+    try {
+      const session = new ReaderSession('book.epub');
+      await session.open(
+        createViewport(360, 640),
+        initialCfi,
+        null,
+        null,
+        defaultAppearance,
+        onLocation,
+        vi.fn(),
+      );
+      const relocated = getRelocatedListener();
+      mockRendition.location = { start: { cfi: initialCfi } };
+      relocated(makeLocation(initialCfi, 'first.xhtml', 0));
+      onLocation.mockClear();
+      mockRendition.display.mockClear();
+
+      // 1. Navigating to the already-displayed CFI emits a same-CFI relocated event; deferred reflow must flush.
+      let settleSameCfiDisplay!: () => void;
+      mockRendition.display.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            settleSameCfiDisplay = resolve;
+          }),
+      );
+
+      const samePageJump = session.displayCfi(initialCfi);
+      session.applyAppearance({ ...defaultAppearance, fontSize: 22 });
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(initialCfi);
+
+      settleSameCfiDisplay();
+      await expect(samePageJump).resolves.toBe(true);
+      mockRendition.display.mockClear();
+
+      relocated(makeLocation(initialCfi, 'first.xhtml', 0));
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(initialCfi);
+
+      // 2. Async start-of-book boundary previous() emitting same-CFI relocated also retires pending navigation.
+      mockRendition.display.mockClear();
+      prevMock.mockImplementationOnce(async () => {
+        setTimeout(() => {
+          relocated(makeLocation(initialCfi, 'first.xhtml', 0));
+        }, 0);
+      });
+
+      const boundaryPrev = session.previous();
+      session.applyAppearance({ ...defaultAppearance, fontSize: 24 });
+      await boundaryPrev;
+      await vi.waitFor(() => {
+        expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(initialCfi);
+      });
+
+      session.destroy();
+    } finally {
+      delete (mockRendition as typeof mockRendition & { prev?: unknown }).prev;
+    }
+  });
+
+  it('preserves post-open chapter target before relocated and reports pre-step resize anchor as restore', async () => {
+    const ch1Cfi = 'epubcfi(/6/2!/4/2/1:0)';
+    const ch1ShiftedAnchorCfi = 'epubcfi(/6/2!/4/4/1:0)';
+    const ch1NextPageCfi = 'epubcfi(/6/2!/4/8/1:0)';
+    const simulatedViews: unknown[] = [{ id: 'chapter-1' }];
+    const manager = {
+      isRendered: () => true,
+      views: simulatedViews,
+    };
+    const nextMock = vi.fn<() => Promise<void>>();
+    (
+      mockRendition as typeof mockRendition & { manager?: unknown; next?: typeof nextMock }
+    ).manager = manager;
+    (mockRendition as typeof mockRendition & { manager?: unknown; next?: typeof nextMock }).next =
+      nextMock;
+
+    const onLocation = vi.fn();
+    try {
+      const session = new ReaderSession('book.epub');
+      await session.open(
+        createViewport(400, 800),
+        ch1Cfi,
+        null,
+        null,
+        defaultAppearance,
+        onLocation,
+        vi.fn(),
+      );
+      const relocated = getRelocatedListener();
+      mockRendition.location = { start: { cfi: ch1Cfi } };
+      relocated(makeLocation(ch1Cfi, 'first.xhtml', 0));
+
+      // 1. Post-open jump to Chapter 2 before relocated fires: resize clearing views must re-display 'second.xhtml', not revert to ch1Cfi.
+      mockRendition.display.mockClear();
+      mockRendition.resize.mockClear();
+      mockRendition.display.mockImplementation(async () => {
+        simulatedViews.splice(0, simulatedViews.length, { id: 'chapter-2' });
+      });
+      mockRendition.resize.mockImplementationOnce(() => {
+        simulatedViews.length = 0;
+      });
+
+      await expect(session.displayServerPercentage(0.5)).resolves.toBe(true);
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('second.xhtml');
+
+      mockRendition.display.mockClear();
+      triggerResize(420, 820);
+      await vi.waitFor(() => {
+        expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('second.xhtml');
+      });
+
+      // Settle back on ch1Cfi, then trigger a view-clearing resize mid-next() so navigateStep's
+      // restoreStepAnchorAfterResize reports 'restore' without consuming userNavigationPending before next() finishes.
+      mockRendition.location = { start: { cfi: ch1Cfi } };
+      relocated(makeLocation(ch1Cfi, 'first.xhtml', 0));
+      onLocation.mockClear();
+      mockRendition.display.mockClear();
+
+      mockRendition.resize.mockImplementationOnce(() => {
+        simulatedViews.length = 0;
+      });
+      mockRendition.display.mockImplementation(async (target?: string) => {
+        simulatedViews.splice(0, simulatedViews.length, { id: 'chapter-1' });
+        if (target === ch1Cfi) {
+          mockRendition.location = { start: { cfi: ch1ShiftedAnchorCfi } };
+          relocated(makeLocation(ch1ShiftedAnchorCfi, 'first.xhtml', 0));
+        }
+      });
+      nextMock
+        .mockImplementationOnce(async () => {
+          triggerResize(440, 820);
+        })
+        .mockImplementationOnce(async () => {
+          mockRendition.location = { start: { cfi: ch1NextPageCfi } };
+          relocated(makeLocation(ch1NextPageCfi, 'first.xhtml', 0));
+        });
+
+      const stepPromise = session.next();
+      session.applyAppearance({ ...defaultAppearance, fontSize: 26 });
+      await stepPromise;
+
+      expect(onLocation.mock.calls).toEqual([
+        [expect.objectContaining({ cfi: ch1ShiftedAnchorCfi }), 'restore'],
+        [expect.objectContaining({ cfi: ch1NextPageCfi }), 'navigation'],
+      ]);
+      expect(mockRendition.display.mock.calls).toEqual([[ch1Cfi], [ch1NextPageCfi]]);
+
+      session.destroy();
+    } finally {
+      delete (mockRendition as typeof mockRendition & { manager?: unknown; next?: unknown })
+        .manager;
+      delete (mockRendition as typeof mockRendition & { manager?: unknown; next?: unknown }).next;
+    }
+  });
 });

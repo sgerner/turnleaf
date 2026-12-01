@@ -30,6 +30,10 @@ interface SettleableQueue {
   context?: unknown;
   enqueue?: (...args: unknown[]) => Promise<unknown>;
   dequeue?: () => Promise<unknown>;
+  run?: () => Promise<unknown>;
+  flush?: () => Promise<unknown>;
+  clear?: () => void;
+  stop?: () => void;
 }
 
 interface PatchedManager extends DefaultViewManager {
@@ -56,6 +60,8 @@ interface PatchedRendition extends InternalRendition {
   _settleReportLocationFrame?: (() => void) | undefined;
   _reportLocationHasNavigation?: boolean | undefined;
   _emittingResizeRelocation?: boolean | undefined;
+  _nextDisplayIsResizeRestore?: boolean | undefined;
+  _resizeDisplayEpoch?: number | undefined;
   _lastStepMoved?: boolean | undefined;
 }
 
@@ -204,21 +210,35 @@ export function didRenditionDirectionalStepMove(
   return internal._lastStepMoved;
 }
 
-function settleAndStopQueue(queue: unknown): void {
-  const q = queue as SettleableQueue | null | undefined;
-  if (!q || typeof q !== 'object') return;
+export function markNextRenditionDisplayAsResizeRestore(
+  rendition: Rendition | InternalRendition | null | undefined,
+): void {
+  const internal = rendition as unknown as PatchedRendition | null | undefined;
+  if (!internal || typeof internal !== 'object') return;
+  internal._nextDisplayIsResizeRestore = true;
+}
+
+function settleQueueItems(q: SettleableQueue): void {
   const active = q._activeDeferred;
   q._activeDeferred = undefined;
   const pending = Array.isArray(q._q) ? q._q.splice(0) : [];
-  q.paused = true;
-  q.running = false;
-  q.enqueue = () => Promise.resolve(undefined);
-  q.dequeue = () => Promise.resolve(undefined);
   active?.resolve?.(undefined);
   for (const item of pending) {
     item?.deferred?.resolve?.(undefined);
   }
   q.defered?.resolve?.(undefined);
+}
+
+function settleAndStopQueue(queue: unknown): void {
+  const q = queue as SettleableQueue | null | undefined;
+  if (!q || typeof q !== 'object') return;
+  q.paused = true;
+  q.running = false;
+  q.enqueue = () => Promise.resolve(undefined);
+  q.dequeue = () => Promise.resolve(undefined);
+  q.run = () => Promise.resolve(undefined);
+  q.flush = () => Promise.resolve(undefined);
+  settleQueueItems(q);
   if ('context' in q) {
     q.context = undefined;
   }
@@ -250,6 +270,8 @@ export function cleanupEpubjsRendition(
     internal._reportLocationPromise = undefined;
     internal._reportLocationHasNavigation = false;
     internal._emittingResizeRelocation = false;
+    internal._nextDisplayIsResizeRestore = false;
+    internal._resizeDisplayEpoch = undefined;
     internal._lastStepMoved = undefined;
     internal._settleReportLocationFrame?.();
     internal._settleReportLocationFrame = undefined;
@@ -321,6 +343,16 @@ export function installEpubjsPatches(): void {
   if (patchesInstalled) return;
   patchesInstalled = true;
 
+  Queue.prototype.clear = function patchedQueueClear(this: SettleableQueue): void {
+    settleQueueItems(this);
+  };
+
+  Queue.prototype.stop = function patchedQueueStop(this: SettleableQueue): void {
+    this.running = false;
+    this.paused = true;
+    settleQueueItems(this);
+  };
+
   Queue.prototype.dequeue = function patchedQueueDequeue(this: SettleableQueue): Promise<unknown> {
     if (Array.isArray(this._q) && this._q.length > 0 && !this.paused) {
       const inwait = this._q.shift();
@@ -340,10 +372,10 @@ export function installEpubjsPatches(): void {
         } catch (error) {
           clearActive();
           inwait.deferred?.reject?.(error);
-          return Promise.reject(error);
+          return Promise.resolve(undefined);
         }
         if (result && typeof (result as { then?: unknown }).then === 'function') {
-          return (result as Promise<unknown>).then(
+          const taskSettled = (result as Promise<unknown>).then(
             (...args: unknown[]) => {
               clearActive();
               inwait.deferred?.resolve?.(...args);
@@ -353,6 +385,16 @@ export function installEpubjsPatches(): void {
               inwait.deferred?.reject?.(reason);
             },
           );
+          if (inwait.promise) {
+            return Promise.race([
+              taskSettled,
+              inwait.promise.then(
+                () => undefined,
+                () => undefined,
+              ),
+            ]);
+          }
+          return taskSettled;
         }
         clearActive();
         inwait.deferred?.resolve?.(result);
@@ -728,6 +770,7 @@ export function installEpubjsPatches(): void {
         displayedViews.some((view) => cfiMatchesSection(targetCfi, view.section?.cfiBase));
 
       if (!matchesMountedSection && targetCfi) {
+        this._nextDisplayIsResizeRestore = true;
         void this.display(targetCfi);
         return;
       }
@@ -737,6 +780,7 @@ export function installEpubjsPatches(): void {
     }
 
     if (targetCfi) {
+      this._nextDisplayIsResizeRestore = true;
       void this.display(targetCfi);
     }
   };
@@ -755,7 +799,11 @@ export function installEpubjsPatches(): void {
     this: PatchedRendition,
     target?: string | number,
   ): Promise<unknown> {
-    this._locationEpoch = (this._locationEpoch ?? 0) + 1;
+    const isResizeRestore = Boolean(this._nextDisplayIsResizeRestore);
+    this._nextDisplayIsResizeRestore = false;
+    const nextEpoch = (this._locationEpoch ?? 0) + 1;
+    this._locationEpoch = nextEpoch;
+    this._resizeDisplayEpoch = isResizeRestore ? nextEpoch : undefined;
     resetPendingReportLocation(this);
     return originalRenditionDisplay.call(this, target);
   };
@@ -767,6 +815,8 @@ export function installEpubjsPatches(): void {
     if (rendition._destroyed || !rendition.q) {
       return Promise.resolve();
     }
+    rendition._nextDisplayIsResizeRestore = false;
+    rendition._resizeDisplayEpoch = undefined;
     rendition._locationEpoch = (rendition._locationEpoch ?? 0) + 1;
     resetPendingReportLocation(rendition);
     rendition._navigationCount = (rendition._navigationCount ?? 0) + 1;
@@ -827,7 +877,11 @@ export function installEpubjsPatches(): void {
   InternalRendition.prototype.reportLocation = function patchedReportLocation(
     this: PatchedRendition,
   ): Promise<unknown> {
-    return requestReportLocation(this, 'navigation');
+    const source =
+      this._resizeDisplayEpoch !== undefined && this._resizeDisplayEpoch === this._locationEpoch
+        ? 'resize'
+        : 'navigation';
+    return requestReportLocation(this, source);
   };
 
   DefaultViewManager.prototype.addEventListeners = function patchedManagerAddListeners(

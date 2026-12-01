@@ -10,6 +10,7 @@ import {
   installEpubjsPatches,
   isRenditionNavigationInFlight,
   isRenditionResizeRelocation,
+  markNextRenditionDisplayAsResizeRestore,
   setRenditionResizeTargetCfi,
 } from './epubjs-patches';
 import { installEpubjsResourcePatches } from './epubjs-resources';
@@ -695,6 +696,7 @@ export class ReaderSession {
   private lockedScrollLeft = 0;
   private displayOperationCount = 0;
   private resizingViewport = false;
+  private restoringStepAnchor = false;
   private directionalStepExecuting = false;
   private aligningFocusTarget: Element | null = null;
   private renderedListener: (() => void) | null = null;
@@ -864,7 +866,9 @@ export class ReaderSession {
     this.onLocation = onLocation;
     this.relocated = (location) => {
       const isResizeOnlyRelocation =
-        isRenditionResizeRelocation(this.rendition) || this.resizingViewport;
+        isRenditionResizeRelocation(this.rendition) ||
+        this.resizingViewport ||
+        this.restoringStepAnchor;
       const startCfi = this.userNavigationStartCfi ?? this.current?.start.cfi ?? null;
       const isUserNavigation =
         !isResizeOnlyRelocation &&
@@ -878,14 +882,19 @@ export class ReaderSession {
       if (!isResizeOnlyRelocation || !this.activeInitialDisplay) {
         this.initialDisplayTarget = null;
       }
-      if (this.displayOperationCount === 0 && !this.directionalStepExecuting) {
+      const noActiveNavigation =
+        this.displayOperationCount === 0 &&
+        !this.directionalStepExecuting &&
+        !isRenditionNavigationInFlight(this.rendition);
+      if (noActiveNavigation) {
         this.pendingTargetCfi = null;
       }
       if (isResizeOnlyRelocation && this.userNavigationPending) {
         this.userNavigationStartCfi = location.start.cfi;
       } else if (
-        isUserNavigation ||
-        (!isResizeOnlyRelocation && this.userNavigationOrigin === 'link')
+        this.userNavigationPending &&
+        (isUserNavigation ||
+          (!isResizeOnlyRelocation && (this.userNavigationOrigin === 'link' || noActiveNavigation)))
       ) {
         this.clearPendingUserNavigation();
       }
@@ -1326,6 +1335,7 @@ export class ReaderSession {
     this.lockedScrollLeft = 0;
     this.displayOperationCount = 0;
     this.resizingViewport = false;
+    this.restoringStepAnchor = false;
     this.directionalStepExecuting = false;
     this.resizeRevision = 0;
     this.activeInitialDisplay = false;
@@ -1865,6 +1875,7 @@ export class ReaderSession {
       !isRenditionNavigationInFlight(this.rendition)
     ) {
       const fallbackTarget = this.initialDisplayTarget;
+      markNextRenditionDisplayAsResizeRestore(this.rendition);
       void this.runDisplayOperation(() =>
         fallbackTarget ? this.rendition!.display(fallbackTarget) : this.rendition!.display(),
       ).catch(() => {});
@@ -2038,9 +2049,6 @@ export class ReaderSession {
           retries += 1;
           continue;
         }
-        if (this.hasOpenedInitialLocation) {
-          this.initialDisplayTarget = null;
-        }
         return true;
       } catch (error) {
         if (!this.isCurrentLocationOperation(generation)) return false;
@@ -2124,6 +2132,7 @@ export class ReaderSession {
     const generation = this.beginLocationOperation(true);
     const rendition = this.rendition;
     if (!rendition) return;
+    this.initialDisplayTarget = target;
     this.pendingTargetCfi = explicitCfi;
     this.exactTargetCfi = explicitCfi;
     try {
@@ -2134,10 +2143,21 @@ export class ReaderSession {
         throw error;
       }
       this.clearPendingUserNavigation();
+      this.initialDisplayTarget = null;
       this.pendingTargetCfi = null;
       this.exactTargetCfi = null;
       this.drainPendingAppearanceReflow(generation);
       throw error;
+    }
+  }
+
+  private async restoreStepAnchorAfterResize(anchor: string, generation: number): Promise<void> {
+    this.restoringStepAnchor = true;
+    try {
+      markNextRenditionDisplayAsResizeRestore(this.rendition);
+      await this.displayAtGeneration(anchor, generation);
+    } finally {
+      this.restoringStepAnchor = false;
     }
   }
 
@@ -2163,7 +2183,7 @@ export class ReaderSession {
             retries += 1;
             const anchor = this.userNavigationStartCfi;
             if (anchor) {
-              await this.displayAtGeneration(anchor, generation);
+              await this.restoreStepAnchorAfterResize(anchor, generation);
             }
             continue;
           }
@@ -2181,11 +2201,12 @@ export class ReaderSession {
             retries += 1;
             const anchor = this.userNavigationStartCfi;
             if (anchor) {
-              await this.displayAtGeneration(anchor, generation);
+              await this.restoreStepAnchorAfterResize(anchor, generation);
             }
             continue;
           }
           this.clearPendingUserNavigation();
+          this.initialDisplayTarget = null;
           this.pendingTargetCfi = null;
           this.exactTargetCfi = null;
           this.drainPendingAppearanceReflow(generation);
@@ -2198,12 +2219,17 @@ export class ReaderSession {
 
     if (!this.isCurrentLocationOperation(generation)) return;
     const didMove = didRenditionDirectionalStepMove(this.rendition);
-    if (
-      (didMove === false || (didMove === null && this.userNavigationPending)) &&
-      this.userNavigationPending
-    ) {
+    if (didMove === false && this.userNavigationPending) {
       this.clearPendingUserNavigation();
       this.drainPendingAppearanceReflow(generation);
+      return;
+    }
+    if (didMove === null && this.userNavigationPending) {
+      await Promise.resolve();
+      if (this.isCurrentLocationOperation(generation) && this.userNavigationPending) {
+        this.clearPendingUserNavigation();
+        this.drainPendingAppearanceReflow(generation);
+      }
     }
   }
 
@@ -2247,6 +2273,7 @@ export class ReaderSession {
     }
     this.expandActiveViews(rendition);
     this.pendingTargetCfi = cfi;
+    markNextRenditionDisplayAsResizeRestore(rendition);
     void this.displayAtGeneration(cfi, generation).catch(() => {
       if (this.isCurrentLocationOperation(generation)) {
         this.pendingTargetCfi = null;

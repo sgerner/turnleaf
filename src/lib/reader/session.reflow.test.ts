@@ -1195,16 +1195,46 @@ describe('ReaderSession concurrent inset resize, in-place column reflow, large-f
 
     const { rendition, book } = session as unknown as {
       rendition: {
-        q: { enqueue: (task: () => unknown) => Promise<unknown> };
+        q: {
+          enqueue: (task: () => unknown) => Promise<unknown>;
+          flush: () => Promise<void>;
+          clear: () => void;
+        };
         manager: { q: { enqueue: (task: () => unknown) => Promise<unknown> } };
       };
       book: {
-        locations: { q: { enqueue: (task: () => unknown) => Promise<unknown> } };
+        locations: {
+          q: { enqueue: (task: () => unknown) => Promise<unknown>; stop: () => void };
+        };
       };
     };
 
-    // Block the head of rendition.q with a never-resolving promise so both the active head task
-    // and subsequent queued promises must be settled by session.destroy() itself.
+    // Synchronous throws inside Queue.dequeue reject the caller promise without stalling subsequent queue items.
+    await expect(
+      rendition.q.enqueue(() => {
+        throw new Error('sync-queue-failure');
+      }),
+    ).rejects.toThrow('sync-queue-failure');
+    await expect(rendition.q.enqueue(() => 'recovered-after-throw')).resolves.toBe(
+      'recovered-after-throw',
+    );
+
+    // Direct Queue.clear() settles queued items instead of orphaning promises.
+    let releaseClearHead!: () => void;
+    const clearHeadStarted = new Promise<void>((resolve) => {
+      releaseClearHead = resolve;
+    });
+    const preClearHead = rendition.q.enqueue(() => {
+      releaseClearHead();
+      return new Promise<void>(() => {});
+    });
+    await clearHeadStarted;
+    const clearedItem = rendition.q.enqueue(() => 'cleared');
+    rendition.q.clear();
+    await expect(Promise.all([preClearHead, clearedItem])).resolves.toEqual([undefined, undefined]);
+
+    // Block the head of rendition.q with a never-resolving promise so active head, flush(),
+    // and subsequent queued promises must all be settled by session.destroy() itself.
     let headStarted!: () => void;
     const blockerStarted = new Promise<void>((resolve) => {
       headStarted = resolve;
@@ -1215,6 +1245,7 @@ describe('ReaderSession concurrent inset resize, in-place column reflow, large-f
     });
     await blockerStarted;
 
+    const flushPromise = rendition.q.flush();
     const queuedDisplay = session.display('ch2.xhtml');
     const queuedNext = session.next();
     const queuedRenditionTask = rendition.q.enqueue(() => 'after-destroy');
@@ -1227,6 +1258,7 @@ describe('ReaderSession concurrent inset resize, in-place column reflow, large-f
     const result = await Promise.race([
       Promise.all([
         inFlightHeadTask,
+        flushPromise,
         queuedDisplay,
         queuedNext,
         queuedRenditionTask,
@@ -1289,6 +1321,17 @@ describe('ReaderSession concurrent inset resize, in-place column reflow, large-f
     expect(relocations.every((entry) => entry.origin === 'restore')).toBe(true);
     expect(relocations.at(-1)?.loc.spineIndex).toBe(0);
     expect(relocations.at(-1)?.loc.pageIndex).toBe(0);
+
+    // 1b. Same-CFI explicit jump (display('ch1.xhtml') while already on Chapter 1 Page 1) retires pending navigation.
+    const sameChapterJump = session.display('ch1.xhtml');
+    session.applyAppearance({ ...defaultAppearance, fontSize: 30 });
+    await sameChapterJump;
+    await vi.waitFor(() => {
+      const style = viewport
+        .querySelector('iframe')
+        ?.contentDocument?.getElementById('epubjs-inserted-css-turnleaf');
+      expect(style?.textContent).toContain('font-size: 30px !important;');
+    });
 
     // 2. End-of-book boundary: jump to the end of Chapter 2, then call next() with a deferred appearance reflow.
     await session.display('ch2.xhtml');
