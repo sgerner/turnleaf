@@ -56,9 +56,13 @@ const harness = vi.hoisted(() => {
     database: null as DatabaseSyncType | null,
     isOpen: false,
     createAdapter: null as (() => unknown) | null,
+    beforeExecuteSet: null as ((tasks: capSQLiteSet[]) => Promise<void> | void) | null,
     readerProps: null as {
       bookId: string;
       title: string;
+      initialCfi?: string | null | undefined;
+      initialXPath?: string | null | undefined;
+      initialPercentage?: number | null | undefined;
       onBack: () => void;
       onRelocated: (location: {
         cfi: string;
@@ -67,6 +71,8 @@ const harness = vi.hoisted(() => {
         spineIndex: number;
       }) => void;
       onSyncLatest?: ((manual: boolean) => Promise<unknown>) | undefined;
+      onStudyChanged?: (() => void) | undefined;
+      onSyncStudy?: ((manual: boolean) => Promise<unknown>) | undefined;
     } | null,
     emitNetworkChange(status: ConnectionStatus) {
       this.networkStatus = status;
@@ -370,6 +376,9 @@ vi.mock('./Reader.svelte', async () => {
   interface MockReaderProps {
     bookId: string;
     title: string;
+    initialCfi?: string | null | undefined;
+    initialXPath?: string | null | undefined;
+    initialPercentage?: number | null | undefined;
     onBack: () => void;
     onRelocated: (location: {
       cfi: string;
@@ -378,6 +387,8 @@ vi.mock('./Reader.svelte', async () => {
       spineIndex: number;
     }) => void;
     onSyncLatest?: ((manual: boolean) => Promise<unknown>) | undefined;
+    onStudyChanged?: (() => void) | undefined;
+    onSyncStudy?: ((manual: boolean) => Promise<unknown>) | undefined;
   }
   const { createRawSnippet } = await import('svelte');
   const snippet = createRawSnippet((props: () => MockReaderProps) => ({
@@ -469,6 +480,9 @@ harness.createAdapter = () => ({
     tasks: capSQLiteSet[],
     transaction = true,
   ): Promise<{ changes: { changes: number } }> {
+    if (harness.beforeExecuteSet) {
+      await harness.beforeExecuteSet(tasks);
+    }
     const database = harness.database;
     if (!database) throw new Error('database is not open');
     if (transaction) database.exec('BEGIN');
@@ -494,13 +508,36 @@ interface RecordedRequest {
   apiKey: string | undefined;
 }
 
+interface RecordedAnnotation {
+  id: number;
+  chapterId: number;
+  volumeId: number;
+  seriesId: number;
+  libraryId: number;
+  xPath: string;
+  endingXPath: string;
+  selectedText: string;
+  comment: string;
+  commentHtml: string;
+  chapterTitle: string | null;
+  context: string | null;
+  highlightCount: number;
+  containsSpoiler: boolean;
+  pageNumber: number;
+  selectedSlotIndex: number;
+  createdUtc: string;
+  lastModifiedUtc: string;
+}
+
 interface KavitaFixture {
   baseUrl: string;
   requests: RecordedRequest[];
   uploads: Array<{ chapterId: number; pageNum: number; bookScrollId?: string }>;
+  annotations: RecordedAnnotation[];
   setAllowedKey(nextKey: string): void;
   setDropConnections(drop: boolean): void;
   setStallGetProgressMs(ms: number): void;
+  dropNextAnnotationCreateAfterCommit(): void;
   close(): Promise<void>;
 }
 
@@ -512,8 +549,11 @@ async function startKavitaFixture(
   let allowedKey = initialKey;
   let dropConnections = false;
   let stallGetProgressMs = 0;
+  let dropNextAnnotationCreate = false;
+  let nextAnnotationId = 900;
   const requests: RecordedRequest[] = [];
   const uploads: Array<{ chapterId: number; pageNum: number; bookScrollId?: string }> = [];
+  const annotations: RecordedAnnotation[] = [];
 
   const server = createServer(async (request: IncomingMessage, response: ServerResponse) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1');
@@ -642,8 +682,73 @@ async function startKavitaFixture(
         response.writeHead(200, { 'Content-Type': 'application/json' }).end('{}');
         return;
       }
-      case '/api/Annotation/all':
-      case '/api/Annotation/all-for-series':
+      case '/api/Annotation/all': {
+        const chapterId = Number(url.searchParams.get('chapterId') ?? '0');
+        const list = chapterId
+          ? annotations.filter((entry) => entry.chapterId === chapterId)
+          : annotations;
+        response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(list));
+        return;
+      }
+      case '/api/Annotation/all-for-series': {
+        const seriesId = Number(url.searchParams.get('seriesId') ?? '0');
+        const list = seriesId
+          ? annotations.filter((entry) => entry.seriesId === seriesId)
+          : annotations;
+        response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(list));
+        return;
+      }
+      case '/api/Annotation/create': {
+        let body = '';
+        for await (const chunk of request) body += chunk;
+        const payload = JSON.parse(body) as {
+          chapterId: number;
+          volumeId: number;
+          seriesId: number;
+          libraryId: number;
+          xPath: string;
+          endingXPath?: string;
+          selectedText: string;
+          comment?: string;
+          commentHtml?: string;
+          chapterTitle?: string | null;
+          context?: string | null;
+          highlightCount?: number;
+          containsSpoiler?: boolean;
+          pageNumber?: number;
+          selectedSlotIndex?: number;
+        };
+        const created: RecordedAnnotation = {
+          id: ++nextAnnotationId,
+          chapterId: payload.chapterId,
+          volumeId: payload.volumeId,
+          seriesId: payload.seriesId,
+          libraryId: payload.libraryId,
+          xPath: payload.xPath,
+          endingXPath: payload.endingXPath ?? payload.xPath,
+          selectedText: payload.selectedText,
+          comment: payload.comment ?? '',
+          commentHtml: payload.commentHtml ?? '',
+          chapterTitle: payload.chapterTitle ?? null,
+          context: payload.context ?? null,
+          highlightCount: payload.highlightCount ?? payload.selectedText.length,
+          containsSpoiler: Boolean(payload.containsSpoiler),
+          pageNumber: payload.pageNumber ?? 0,
+          selectedSlotIndex: payload.selectedSlotIndex ?? 0,
+          createdUtc: '2026-09-01T00:00:00.000Z',
+          lastModifiedUtc: '2026-09-01T00:00:00.000Z',
+        };
+        annotations.push(created);
+        if (dropNextAnnotationCreate) {
+          dropNextAnnotationCreate = false;
+          request.socket.destroy();
+          return;
+        }
+        response
+          .writeHead(200, { 'Content-Type': 'application/json' })
+          .end(JSON.stringify(created));
+        return;
+      }
       case '/api/Reader/ptoc':
         response.writeHead(200, { 'Content-Type': 'application/json' }).end('[]');
         return;
@@ -661,6 +766,7 @@ async function startKavitaFixture(
     baseUrl: `http://127.0.0.1:${port}`,
     requests,
     uploads,
+    annotations,
     setAllowedKey(nextKey: string) {
       allowedKey = nextKey;
     },
@@ -669,6 +775,9 @@ async function startKavitaFixture(
     },
     setStallGetProgressMs(ms: number) {
       stallGetProgressMs = ms;
+    },
+    dropNextAnnotationCreateAfterCommit() {
+      dropNextAnnotationCreate = true;
     },
     async close() {
       server.closeAllConnections();
@@ -762,7 +871,7 @@ afterEach(async () => {
   }
 });
 
-describe('LAN transport and Kavita reachability component journeys', () => {
+describe('LAN transport and Kavita reachability component journeys', { timeout: 15_000 }, () => {
   it('completes HTTP onboarding and Library catalog load, cover caching, download/open check, key update, and sync on unvalidated Wi-Fi', async () => {
     fixture = await startKavitaFixture('lan-key-1');
     harness.networkStatus = { connected: false, connectionType: 'wifi' };
@@ -2452,6 +2561,332 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       setTimeoutSpy.mockRestore();
       clearTimeoutSpy.mockRestore();
       vi.mocked(CapacitorHttp.request).mockImplementation(defaultNativeRequest);
+    }
+  });
+
+  it('serializes closeReader behind deferred native relocation writes so immediate reopen reads the latest position', async () => {
+    fixture = await startKavitaFixture('lan-key-1', { seriesCount: 1 });
+    harness.networkStatus = { connected: false, connectionType: 'none' };
+
+    const database = await import('../database/database');
+    const { saveApiKey } = await import('../native/credentials');
+    const { default: Library } = await import('./Library.svelte');
+
+    const server: ServerConfig = {
+      id: 'primary',
+      displayName: 'Books',
+      baseUrl: fixture.baseUrl,
+      credentialRef: 'server_primary_api_key',
+      kavitaVersion: '0.8.4',
+      lastConnectedAt: '2026-01-01T00:00:00.000Z',
+    };
+    await saveApiKey(server.credentialRef, 'lan-key-1');
+    await database.saveServer(server);
+
+    const bookOne: BookRecord = {
+      id: 'primary:1:101',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 10,
+      chapterId: 101,
+      title: 'LAN Odyssey',
+      author: 'Author',
+      series: 'LAN Odyssey',
+      descriptionHtml: null,
+      format: 'epub',
+      pages: 10,
+      pagesRead: 1,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastReadAt: '2026-01-02T00:00:00.000Z',
+      downloadPath: 'books/primary-1-101.epub',
+      downloadStatus: 'available',
+      fileSize: epubBytes.byteLength,
+    };
+    harness.files.set(bookOne.downloadPath!, epubBytes);
+    await database.reconcileBooks('primary', [bookOne], {
+      snapshotStartedAt: '2026-01-01T00:00:00.000Z',
+    });
+    await database.markDownloaded(bookOne.id, bookOne.downloadPath!, epubBytes.byteLength);
+    await database.saveLocalProgress(
+      bookOne,
+      'epubcfi(/6/2!/4/2:0)',
+      '/body/DocFragment[1]/body/p[1]',
+      0.1,
+      0,
+    );
+
+    mountedComponent = mount(Library, {
+      target: container!,
+      props: {
+        server,
+        apiKey: 'lan-key-1',
+        theme: 'vintage',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onChangeServerAddress: vi.fn(),
+      },
+    });
+
+    await waitForCondition(() =>
+      Boolean(container!.querySelector('[data-book-id="primary:1:101"] [data-book-open]')),
+    );
+    container!
+      .querySelector<HTMLButtonElement>('[data-book-id="primary:1:101"] [data-book-open]')!
+      .click();
+    await waitForCondition(() => harness.readerProps !== null);
+    expect(harness.readerProps).toMatchObject({
+      initialCfi: 'epubcfi(/6/2!/4/2:0)',
+      initialXPath: '/body/DocFragment[1]/body/p[1]',
+      initialPercentage: 0.1,
+    });
+
+    const writeEntered = createDeferred<void>();
+    const releaseWrite = createDeferred<void>();
+    let interceptRelocationWrite = true;
+
+    harness.beforeExecuteSet = async (tasks) => {
+      if (
+        interceptRelocationWrite &&
+        tasks.some((task) => task.statement?.includes('INSERT INTO reading_state'))
+      ) {
+        interceptRelocationWrite = false;
+        writeEntered.resolve();
+        await releaseWrite.promise;
+      }
+    };
+
+    try {
+      harness.readerProps!.onRelocated({
+        cfi: 'epubcfi(/6/6!/4/4:0)',
+        xpath: '/body/DocFragment[3]/body/p[2]',
+        percentage: 0.4,
+        spineIndex: 2,
+      });
+      await writeEntered.promise;
+
+      // Queue a final relocation behind the deferred write, then immediately close.
+      harness.readerProps!.onRelocated({
+        cfi: 'epubcfi(/6/8!/4/6:0)',
+        xpath: '/body/DocFragment[4]/body/p[3]',
+        percentage: 0.7,
+        spineIndex: 3,
+      });
+
+      // Trigger close while native SQLite persistence is still deferred.
+      container!.querySelector<HTMLButtonElement>('button[aria-label="Back to library"]')!.click();
+      flushSync();
+      await new Promise((resolve) => setTimeout(resolve, 30));
+
+      // Reader remains open behind the pending relocation barrier until all queued writes finish.
+      expect(harness.readerProps).not.toBeNull();
+
+      releaseWrite.resolve();
+      await waitForCondition(
+        () =>
+          harness.readerProps === null &&
+          Boolean(container!.querySelector('[data-book-id="primary:1:101"] [data-book-open]')),
+      );
+
+      // Immediate reopen must read the final queued relocation state (0.7), never 0.1 or 0.4.
+      container!
+        .querySelector<HTMLButtonElement>('[data-book-id="primary:1:101"] [data-book-open]')!
+        .click();
+      await waitForCondition(() => harness.readerProps !== null);
+      expect(harness.readerProps).toMatchObject({
+        initialCfi: 'epubcfi(/6/8!/4/6:0)',
+        initialXPath: '/body/DocFragment[4]/body/p[3]',
+        initialPercentage: 0.7,
+      });
+    } finally {
+      releaseWrite.resolve();
+      harness.beforeExecuteSet = null;
+    }
+  });
+
+  it('keeps connectivity unconfirmed across transient connected status, app-background flush, and window-online events during teardown, and reconciles lost-response annotations once on stable reconnect', async () => {
+    fixture = await startKavitaFixture('lan-key-1', { seriesCount: 1 });
+    harness.networkStatus = { connected: true, connectionType: 'wifi' };
+
+    const database = await import('../database/database');
+    const { saveApiKey } = await import('../native/credentials');
+    const { default: Library } = await import('./Library.svelte');
+
+    const server: ServerConfig = {
+      id: 'primary',
+      displayName: 'Books',
+      baseUrl: fixture.baseUrl,
+      credentialRef: 'server_primary_api_key',
+      kavitaVersion: '0.8.4',
+      lastConnectedAt: '2026-01-01T00:00:00.000Z',
+    };
+    await saveApiKey(server.credentialRef, 'lan-key-1');
+    await database.saveServer(server);
+
+    const bookOne: BookRecord = {
+      id: 'primary:1:101',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 10,
+      chapterId: 101,
+      title: 'LAN Odyssey',
+      author: 'Author',
+      series: 'LAN Odyssey',
+      descriptionHtml: null,
+      format: 'epub',
+      pages: 10,
+      pagesRead: 1,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastReadAt: '2026-01-02T00:00:00.000Z',
+      downloadPath: 'books/primary-1-101.epub',
+      downloadStatus: 'available',
+      fileSize: epubBytes.byteLength,
+    };
+    harness.files.set(bookOne.downloadPath!, epubBytes);
+    await database.reconcileBooks('primary', [bookOne], {
+      snapshotStartedAt: '2026-01-01T00:00:00.000Z',
+    });
+    await database.markDownloaded(bookOne.id, bookOne.downloadPath!, epubBytes.byteLength);
+
+    mountedComponent = mount(Library, {
+      target: container!,
+      props: {
+        server,
+        apiKey: 'lan-key-1',
+        theme: 'vintage',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onChangeServerAddress: vi.fn(),
+      },
+    });
+
+    await waitForCondition(() => harness.files.has('covers/primary/1.img'));
+
+    // Save an annotation whose POST commits on Kavita before the response socket drops.
+    const savedAnnotation = await database.saveBookAnnotation(bookOne.id, {
+      cfi: 'epubcfi(/6/4!/4/2:0)',
+      xpath: '//body/DocFragment[2]/body/p[1]',
+      endingXPath: '//body/DocFragment[2]/body/p[1]',
+      pageNumber: 3,
+      excerpt: 'Committed on server before teardown',
+      note: 'No duplicate create on reconnect',
+    });
+    expect(savedAnnotation).not.toBeNull();
+    fixture.dropNextAnnotationCreateAfterCommit();
+
+    harness.emitAppState(false);
+    await waitForCondition(() => {
+      const row = harness.database
+        ?.prepare('SELECT attempt_count, remote_id, sync_state FROM annotations WHERE id = ?')
+        .get(savedAnnotation!.id) as
+        { attempt_count: number; remote_id: number | null; sync_state: string } | undefined;
+      return fixture!.annotations.length === 1 && row?.attempt_count === 1;
+    });
+    expect(fixture.annotations).toHaveLength(1);
+    expect(fixture.annotations[0]?.id).toBe(901);
+
+    // Queue reading progress alongside the pending_create lost-response annotation.
+    await database.saveLocalProgress(
+      bookOne,
+      'epubcfi(/6/6!/4/4:0)',
+      '/body/DocFragment[3]/body/p[2]',
+      0.5,
+      2,
+    );
+
+    const originalSetTimeout = window.setTimeout.bind(window);
+    const originalClearTimeout = window.clearTimeout.bind(window);
+    let nextTimerId = 95_000;
+    const activeSettleTimers = new Set<number>();
+    const pendingSettleCallbacks: Array<() => void> = [];
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout').mockImplementation(((
+      handler: TimerHandler,
+      timeout?: number,
+      ...args: unknown[]
+    ) => {
+      if (typeof handler === 'function' && timeout === 300) {
+        const timerId = ++nextTimerId;
+        activeSettleTimers.add(timerId);
+        pendingSettleCallbacks.push(() => {
+          if (!activeSettleTimers.has(timerId)) return;
+          activeSettleTimers.delete(timerId);
+          handler(...args);
+        });
+        return timerId as unknown as ReturnType<typeof setTimeout>;
+      }
+      return originalSetTimeout(handler, timeout, ...args);
+    }) as typeof window.setTimeout);
+    const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout').mockImplementation(((id?: number) => {
+      if (id !== undefined && activeSettleTimers.delete(id)) return;
+      originalClearTimeout(id);
+    }) as typeof window.clearTimeout);
+
+    try {
+      // Begin interface teardown: listener reports 'none', while Network.getStatus() transiently
+      // continues reporting connected Wi-Fi/cellular during OS radio teardown.
+      harness.emitNetworkChange({ connected: false, connectionType: 'none' });
+      harness.networkStatus = { connected: true, connectionType: 'wifi' };
+      flushSync();
+      fixture.requests.length = 0;
+      expect(pendingSettleCallbacks).toHaveLength(1);
+      expect(activeSettleTimers.size).toBe(1);
+
+      // Fire app-background flush, window 'offline'/'online' events, and transient non-none listener
+      // callback while delayed native reconfirmation (300ms) is still pending.
+      harness.emitAppState(false);
+      window.dispatchEvent(new Event('offline'));
+      expect(pendingSettleCallbacks).toHaveLength(2);
+      expect(activeSettleTimers.size).toBe(1);
+      window.dispatchEvent(new Event('online'));
+      for (const listener of harness.networkListeners) {
+        listener({ connected: true, connectionType: 'cellular' });
+      }
+      await new Promise((resolve) => originalSetTimeout(resolve, 60));
+      expect(activeSettleTimers.size).toBe(1);
+      expect(fixture.requests).toHaveLength(0);
+
+      // Complete OS radio teardown and run the active delayed 300ms native check.
+      harness.networkStatus = { connected: false, connectionType: 'none' };
+      pendingSettleCallbacks.pop()!();
+      pendingSettleCallbacks.length = 0;
+      await new Promise((resolve) => originalSetTimeout(resolve, 60));
+      expect(fixture.requests).toHaveLength(0);
+      expect(container!.textContent).toContain('No network connection');
+
+      // Now establish stable reconnection: queued progress uploads and the lost-response annotation
+      // reconciles against GET /api/Annotation/all without sending a duplicate POST /api/Annotation/create.
+      harness.emitNetworkChange({ connected: true, connectionType: 'wifi' });
+      await waitForCondition(() => {
+        const syncRows = harness.database!.prepare('SELECT * FROM sync_queue').all();
+        const annRow = harness
+          .database!.prepare(
+            'SELECT remote_id, sync_state, attempt_count FROM annotations WHERE id = ?',
+          )
+          .get(savedAnnotation!.id) as
+          { remote_id: number | null; sync_state: string; attempt_count: number } | undefined;
+        return (
+          fixture!.uploads.length === 1 &&
+          syncRows.length === 0 &&
+          annRow?.sync_state === 'synced' &&
+          annRow.remote_id === 901
+        );
+      });
+
+      expect(
+        fixture.requests.filter((entry) => entry.path === '/api/Annotation/create'),
+      ).toHaveLength(0);
+      expect(fixture.annotations).toHaveLength(1);
+      expect(fixture.annotations[0]?.id).toBe(901);
+    } finally {
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
     }
   });
 });

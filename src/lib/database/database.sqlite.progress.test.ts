@@ -1477,6 +1477,8 @@ describe('native progress transactions against SQLite', () => {
       createdSiblingBookmark,
     ]);
 
+    await new Promise((resolve) => setTimeout(resolve, 2));
+
     // Second local-only bookmark exercises non-empty existingRows branch and removes cleanly.
     const secondSiblingBookmark = await database.saveBookBookmark(siblingEpub.id, {
       cfi: 'epubcfi(/6/4!/4/4/1:0)',

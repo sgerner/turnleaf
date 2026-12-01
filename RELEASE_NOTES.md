@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: serialize reader close/reopen writes, hold native settling guard, and reconcile lost-response annotations
 - fix: align returned and persisted syncState in native study mutation helpers
 - fix: harden syncProgress study/progress parity and v10->v11 sibling migration
 - fix: scope study pulls, reconciliations, and uploads to sync-eligible EPUBs

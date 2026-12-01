@@ -7,6 +7,7 @@ import {
   getBookAnnotations,
   getBookBookmarks,
   getSyncStatus,
+  reconcileBookAnnotations,
   reconcileBooks,
   renameBookBookmark,
   saveBookAnnotation,
@@ -15,6 +16,7 @@ import {
   updateBookAnnotationNote,
 } from '../database/database';
 import { KavitaError } from '../kavita/client';
+import type { KavitaAnnotation } from '../kavita/types';
 import { flushProgress, syncBookStudyData, syncLibraryAnnotations } from './sync';
 
 const STORAGE_KEY = 'turnleaf_browser_database_v1';
@@ -734,4 +736,201 @@ it('stops flushing at a transport denial without counting skipped items as uploa
     attemptCount: 0,
     lastError: null,
   });
+});
+
+it('reconciles a server-committed annotation POST whose response was lost without creating duplicates on retry', async () => {
+  await reconcileBooks('server', [book]);
+
+  const preExistingRemote: KavitaAnnotation = {
+    id: 400,
+    chapterId: 1,
+    volumeId: 1,
+    seriesId: 1,
+    libraryId: 1,
+    ownerUserId: 1,
+    xPath: '//body/DocFragment[1]/body/p[2]',
+    endingXPath: '//body/DocFragment[1]/body/p[2]',
+    selectedText: 'Shared passage quote',
+    comment: '',
+    commentHtml: '<p>Existing note</p>',
+    commentPlainText: 'Existing note',
+    chapterTitle: 'Chapter 1',
+    context: 'Shared passage quote',
+    highlightCount: 20,
+    containsSpoiler: false,
+    pageNumber: 0,
+    selectedSlotIndex: 0,
+    createdUtc: '2026-09-07T00:00:00Z',
+    lastModifiedUtc: '2026-09-07T00:00:00Z',
+  };
+  await reconcileBookAnnotations(book.id, [preExistingRemote]);
+
+  const lostResponseAnnotation = await saveBookAnnotation(book.id, {
+    cfi: 'epubcfi(/6/2!/4/6/1:0)',
+    xpath: '//body/DocFragment[1]/body/p[3]',
+    endingXPath: '//body/DocFragment[1]/body/p[3]',
+    pageNumber: 2,
+    excerpt: 'Committed before socket drop',
+    note: 'Keep single remote copy',
+  });
+  expect(lostResponseAnnotation).not.toBeNull();
+
+  const remoteStore: KavitaAnnotation[] = [preExistingRemote];
+  let nextRemoteId = 500;
+  const client = {
+    saveProgress: vi.fn().mockResolvedValue(undefined),
+    getAnnotations: vi.fn(async () => [...remoteStore]),
+    createAnnotation: vi.fn(
+      async (input: {
+        chapterId: number;
+        volumeId: number;
+        seriesId: number;
+        libraryId: number;
+        xPath: string;
+        endingXPath: string;
+        selectedText: string;
+        note: string;
+        chapterTitle: string | null;
+        context: string | null;
+        pageNumber: number;
+        selectedSlotIndex: number;
+        containsSpoiler: boolean;
+      }) => {
+        const committed = {
+          id: ++nextRemoteId,
+          chapterId: input.chapterId,
+          volumeId: input.volumeId,
+          seriesId: input.seriesId,
+          libraryId: input.libraryId,
+          ownerUserId: 1,
+          xPath: input.xPath,
+          endingXPath: input.endingXPath,
+          selectedText: input.selectedText,
+          comment: '',
+          commentHtml: `<p>${input.note}</p>`,
+          commentPlainText: input.note,
+          chapterTitle: input.chapterTitle,
+          context: input.context,
+          highlightCount: input.selectedText.length,
+          containsSpoiler: input.containsSpoiler,
+          pageNumber: input.pageNumber,
+          selectedSlotIndex: input.selectedSlotIndex,
+          createdUtc: '2026-09-07T01:00:00Z',
+          lastModifiedUtc: '2026-09-07T01:00:00Z',
+        };
+        remoteStore.push(committed);
+        if (committed.id === 501) {
+          throw new KavitaError('Socket closed after server commit', 'network');
+        }
+        return committed;
+      },
+    ),
+    updateAnnotation: vi.fn(async (input: { id: number; note: string }) => {
+      const existing = remoteStore.find((entry) => entry.id === input.id)!;
+      const updated = {
+        ...existing,
+        commentHtml: `<p>${input.note}</p>`,
+        commentPlainText: input.note,
+        lastModifiedUtc: '2026-09-07T02:00:00Z',
+      };
+      const index = remoteStore.findIndex((entry) => entry.id === input.id);
+      remoteStore[index] = updated;
+      return updated;
+    }),
+    deleteAnnotation: vi.fn().mockResolvedValue(undefined),
+    getPersonalToc: vi.fn().mockResolvedValue([]),
+  };
+
+  // Attempt 1 commits id=501 on server, then loses the HTTP response.
+  await expect(flushProgress(client as never, 'server')).rejects.toThrow(
+    '1 study item failed to sync.',
+  );
+  expect(client.createAnnotation).toHaveBeenCalledTimes(1);
+  expect(remoteStore.map((entry) => entry.id)).toEqual([400, 501]);
+  await expect(getSyncStatus('server')).resolves.toMatchObject({
+    pendingCount: 1,
+    failedCount: 1,
+  });
+
+  // Attempt 2 reconciles id=501 via getAnnotations and confirms sync without a second POST.
+  await expect(flushProgress(client as never, 'server')).resolves.toBeUndefined();
+  expect(client.createAnnotation).toHaveBeenCalledTimes(1);
+  expect(client.updateAnnotation).not.toHaveBeenCalled();
+  expect(remoteStore.map((entry) => entry.id)).toEqual([400, 501]);
+  await expect(getSyncStatus('server')).resolves.toMatchObject({
+    pendingCount: 0,
+    failedCount: 0,
+  });
+  await expect(getBookAnnotations(book.id)).resolves.toEqual([
+    expect.objectContaining({ remoteId: 400, syncState: 'synced' }),
+    expect.objectContaining({
+      id: lostResponseAnnotation!.id,
+      remoteId: 501,
+      note: 'Keep single remote copy',
+      syncState: 'synced',
+    }),
+  ]);
+
+  // Also test local note edit after a committed lost-response POST followed by syncBookStudyData:
+  // retry adopts id=502 and updates its note in place instead of creating a duplicate id=503.
+  const editedAfterLostCreate = await saveBookAnnotation(book.id, {
+    cfi: 'epubcfi(/6/2!/4/8/1:0)',
+    xpath: '//body/DocFragment[1]/body/p[4]',
+    endingXPath: '//body/DocFragment[1]/body/p[4]',
+    pageNumber: 3,
+    excerpt: 'Edited before retry',
+    note: 'Draft note',
+  });
+  client.createAnnotation.mockImplementationOnce(async (input) => {
+    const committed = {
+      id: ++nextRemoteId,
+      chapterId: input.chapterId,
+      volumeId: input.volumeId,
+      seriesId: input.seriesId,
+      libraryId: input.libraryId,
+      ownerUserId: 1,
+      xPath: input.xPath,
+      endingXPath: input.endingXPath,
+      selectedText: input.selectedText,
+      comment: '',
+      commentHtml: `<p>${input.note}</p>`,
+      commentPlainText: input.note,
+      chapterTitle: input.chapterTitle,
+      context: input.context,
+      highlightCount: input.selectedText.length,
+      containsSpoiler: input.containsSpoiler,
+      pageNumber: input.pageNumber,
+      selectedSlotIndex: input.selectedSlotIndex,
+      createdUtc: '2026-09-07T03:00:00Z',
+      lastModifiedUtc: '2026-09-07T03:00:00Z',
+    };
+    remoteStore.push(committed);
+    throw new KavitaError('Response timed out after server commit', 'network');
+  });
+
+  await expect(flushProgress(client as never, 'server')).rejects.toThrow(
+    '1 study item failed to sync.',
+  );
+  expect(client.createAnnotation).toHaveBeenCalledTimes(2);
+  expect(remoteStore.map((entry) => entry.id)).toEqual([400, 501, 502]);
+
+  await updateBookAnnotationNote(book.id, editedAfterLostCreate!.id, 'Revised note');
+  const syncedStudy = await syncBookStudyData(client as never, book);
+  expect(client.createAnnotation).toHaveBeenCalledTimes(2);
+  expect(client.updateAnnotation).toHaveBeenCalledTimes(1);
+  expect(client.updateAnnotation).toHaveBeenCalledWith(
+    expect.objectContaining({ id: 502, note: 'Revised note' }),
+  );
+  expect(remoteStore.map((entry) => entry.id)).toEqual([400, 501, 502]);
+  expect(
+    [...syncedStudy.annotations].sort((a, b) => (a.remoteId ?? 0) - (b.remoteId ?? 0)),
+  ).toEqual([
+    expect.objectContaining({ remoteId: 400, syncState: 'synced' }),
+    expect.objectContaining({
+      remoteId: 501,
+      note: 'Keep single remote copy',
+      syncState: 'synced',
+    }),
+    expect.objectContaining({ remoteId: 502, note: 'Revised note', syncState: 'synced' }),
+  ]);
 });

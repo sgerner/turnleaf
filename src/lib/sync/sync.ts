@@ -5,6 +5,7 @@ import {
   getBookAnnotations,
   getBookBookmarks,
   getBookById,
+  getBookClaimedAnnotationRemoteIds,
   getBooks,
   getPendingAnnotationSync,
   getPendingBookmarkSync,
@@ -22,8 +23,9 @@ import {
   type PendingBookmarkSyncItem,
   type PendingSyncItem,
 } from '../database/database';
+import { findMatchingRemoteAnnotation } from '../database/study-records';
 import { KavitaError, type KavitaClient } from '../kavita/client';
-import type { KavitaProgress } from '../kavita/types';
+import type { KavitaAnnotation, KavitaProgress } from '../kavita/types';
 import type { StoredAnnotation } from '../reader/annotations';
 import type { StoredReaderLocation } from '../reader/bookmarks';
 
@@ -62,9 +64,70 @@ function isNotFoundOrAbsentError(error: unknown): error is KavitaError {
   return error instanceof KavitaError && (error.status === 404 || error.status === 400);
 }
 
+interface AnnotationFlushContext {
+  chapterAnnotations: Map<number, KavitaAnnotation[]>;
+  claimedRemoteIdsByBook: Map<string, Set<number>>;
+}
+
+async function loadChapterAnnotationsForCreate(
+  client: KavitaClient,
+  chapterId: number,
+  context: AnnotationFlushContext,
+): Promise<KavitaAnnotation[]> {
+  const cached = context.chapterAnnotations.get(chapterId);
+  if (cached) return cached;
+  if (typeof client.getAnnotations !== 'function') return [];
+  const fetched = await client.getAnnotations(chapterId);
+  const copy = [...fetched];
+  context.chapterAnnotations.set(chapterId, copy);
+  return copy;
+}
+
+async function loadClaimedRemoteIdsForBook(
+  bookId: string,
+  context: AnnotationFlushContext,
+): Promise<Set<number>> {
+  const cached = context.claimedRemoteIdsByBook.get(bookId);
+  if (cached) return cached;
+  const claimed = await getBookClaimedAnnotationRemoteIds(bookId);
+  context.claimedRemoteIdsByBook.set(bookId, claimed);
+  return claimed;
+}
+
+async function finalizeCreatedOrAdoptedAnnotation(
+  client: KavitaClient,
+  item: PendingAnnotationSyncItem,
+  remote: KavitaAnnotation,
+  context: AnnotationFlushContext,
+): Promise<void> {
+  const confirmation = await confirmAnnotationSync({
+    id: item.id,
+    bookId: item.bookId,
+    expectedState: item.syncState,
+    expectedRevision: item.syncRevision,
+    remote,
+  });
+  if (confirmation.deletedDuringCreate && remote.id > 0) {
+    context.claimedRemoteIdsByBook.get(item.bookId)?.delete(remote.id);
+    const cachedChapter = context.chapterAnnotations.get(item.chapterId);
+    if (cachedChapter) {
+      context.chapterAnnotations.set(
+        item.chapterId,
+        cachedChapter.filter((entry) => entry.id !== remote.id),
+      );
+    }
+    try {
+      await client.deleteAnnotation(remote.id);
+    } catch {
+      // Best-effort orphan cleanup; next reconciliation will stay clean locally.
+    }
+  }
+}
+
 async function syncPendingAnnotation(
   client: KavitaClient,
   item: PendingAnnotationSyncItem,
+  context: AnnotationFlushContext,
 ): Promise<void> {
   if (item.syncState === 'pending_delete') {
     if (item.remoteId !== null) {
@@ -73,7 +136,16 @@ async function syncPendingAnnotation(
       } catch (error) {
         if (!isNotFoundOrAbsentError(error)) throw error;
         const remaining = await client.getAnnotations(item.chapterId);
+        context.chapterAnnotations.set(item.chapterId, [...remaining]);
         if (remaining.some((remote) => remote.id === item.remoteId)) throw error;
+      }
+      context.claimedRemoteIdsByBook.get(item.bookId)?.delete(item.remoteId);
+      const cachedChapter = context.chapterAnnotations.get(item.chapterId);
+      if (cachedChapter) {
+        context.chapterAnnotations.set(
+          item.chapterId,
+          cachedChapter.filter((entry) => entry.id !== item.remoteId),
+        );
       }
     }
     await confirmAnnotationSync({
@@ -85,6 +157,7 @@ async function syncPendingAnnotation(
     return;
   }
 
+  let unclaimStaleRemoteId: number | null = null;
   if (item.syncState === 'pending_update' && item.remoteId !== null) {
     try {
       const updated = await client.updateAnnotation({
@@ -114,40 +187,82 @@ async function syncPendingAnnotation(
     } catch (error) {
       if (!isNotFoundOrAbsentError(error)) throw error;
       const remoteList = await client.getAnnotations(item.chapterId);
+      context.chapterAnnotations.set(item.chapterId, [...remoteList]);
       if (remoteList.some((remote) => remote.id === item.remoteId)) throw error;
+      unclaimStaleRemoteId = item.remoteId;
       // Annotation was deleted remotely; fall through to re-create so local edits aren't lost.
     }
   }
 
-  const created = await client.createAnnotation({
-    libraryId: item.libraryId,
-    seriesId: item.seriesId,
-    volumeId: item.volumeId,
-    chapterId: item.chapterId,
-    xPath: item.xpath,
-    endingXPath: item.endingXPath ?? item.xpath,
-    selectedText: item.excerpt,
-    note: item.note,
-    context: item.context,
-    chapterTitle: item.chapterTitle,
-    pageNumber: item.pageNumber,
-    selectedSlotIndex: item.slotIndex,
-    containsSpoiler: item.containsSpoiler,
-  });
-  const confirmation = await confirmAnnotationSync({
-    id: item.id,
-    bookId: item.bookId,
-    expectedState: item.syncState,
-    expectedRevision: item.syncRevision,
-    remote: created,
-  });
-  if (confirmation.deletedDuringCreate && created.id > 0) {
-    try {
-      await client.deleteAnnotation(created.id);
-    } catch {
-      // Best-effort orphan cleanup; next reconciliation will stay clean locally.
-    }
+  const [existingRemote, claimedRemoteIds] = await Promise.all([
+    loadChapterAnnotationsForCreate(client, item.chapterId, context),
+    loadClaimedRemoteIdsForBook(item.bookId, context),
+  ]);
+  if (unclaimStaleRemoteId !== null) {
+    claimedRemoteIds.delete(unclaimStaleRemoteId);
   }
+  const matched = findMatchingRemoteAnnotation(item, existingRemote, claimedRemoteIds);
+  if (matched) {
+    claimedRemoteIds.add(matched.id);
+    const remoteMatchesPayload =
+      matched.commentPlainText.trim() === item.note.trim() &&
+      matched.selectedSlotIndex === item.slotIndex &&
+      matched.containsSpoiler === item.containsSpoiler;
+    if (remoteMatchesPayload) {
+      await finalizeCreatedOrAdoptedAnnotation(client, item, matched, context);
+      return;
+    }
+    const updated = await client.updateAnnotation({
+      id: matched.id,
+      libraryId: item.libraryId,
+      seriesId: item.seriesId,
+      volumeId: item.volumeId,
+      chapterId: item.chapterId,
+      xPath: item.xpath,
+      endingXPath: item.endingXPath ?? item.xpath,
+      selectedText: item.excerpt,
+      note: item.note,
+      context: item.context,
+      chapterTitle: item.chapterTitle,
+      pageNumber: item.pageNumber,
+      selectedSlotIndex: item.slotIndex,
+      containsSpoiler: item.containsSpoiler,
+    });
+    const cachedChapter = context.chapterAnnotations.get(item.chapterId);
+    if (cachedChapter) {
+      context.chapterAnnotations.set(
+        item.chapterId,
+        cachedChapter.map((entry) => (entry.id === updated.id ? updated : entry)),
+      );
+    }
+    await finalizeCreatedOrAdoptedAnnotation(client, item, updated, context);
+    return;
+  }
+
+  let created: KavitaAnnotation;
+  try {
+    created = await client.createAnnotation({
+      libraryId: item.libraryId,
+      seriesId: item.seriesId,
+      volumeId: item.volumeId,
+      chapterId: item.chapterId,
+      xPath: item.xpath,
+      endingXPath: item.endingXPath ?? item.xpath,
+      selectedText: item.excerpt,
+      note: item.note,
+      context: item.context,
+      chapterTitle: item.chapterTitle,
+      pageNumber: item.pageNumber,
+      selectedSlotIndex: item.slotIndex,
+      containsSpoiler: item.containsSpoiler,
+    });
+  } catch (error) {
+    context.chapterAnnotations.delete(item.chapterId);
+    throw error;
+  }
+  claimedRemoteIds.add(created.id);
+  context.chapterAnnotations.get(item.chapterId)?.push(created);
+  await finalizeCreatedOrAdoptedAnnotation(client, item, created, context);
 }
 
 async function deleteRemoteBookmarkIdempotent(
@@ -321,6 +436,11 @@ async function run(
       break;
     }
 
+    const annotationContext: AnnotationFlushContext = {
+      chapterAnnotations: new Map(),
+      claimedRemoteIdsByBook: new Map(),
+    };
+
     for (const item of nextAnnotations) {
       const online = checkOnline();
       if (!(typeof online === 'boolean' ? online : await online)) {
@@ -329,7 +449,7 @@ async function run(
       }
       attemptedAnnotations.set(item.id, `${item.syncState}:${item.syncRevision}:${item.updatedAt}`);
       try {
-        await syncPendingAnnotation(client, item);
+        await syncPendingAnnotation(client, item, annotationContext);
       } catch (error) {
         if (error instanceof KavitaError && error.transportDenied) {
           stoppedByTransport = true;

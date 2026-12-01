@@ -3580,6 +3580,25 @@ describe('idempotent v8 schema upgrades across earlier versions', () => {
           )
           .run();
       }
+      if (version >= 9) {
+        target
+          .prepare(
+            `UPDATE books
+              SET file_id=1000, file_name='dune-1.epub', chapter_epub_index=0,
+                  multi_file_chapter=0, sync_progress=1
+              WHERE id='primary:42:100'`,
+          )
+          .run();
+      }
+      if (version >= 10) {
+        target
+          .prepare(
+            `UPDATE books
+              SET sort_order=1, min_number=1, volume_number=1
+              WHERE id='primary:42:100'`,
+          )
+          .run();
+      }
     }
     return target;
   }
@@ -3726,6 +3745,197 @@ describe('idempotent v8 schema upgrades across earlier versions', () => {
     expect(
       db.prepare("SELECT remote_file_size FROM books WHERE id='primary:42:100'").get(),
     ).toEqual({ remote_file_size: 512000 });
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+
+  it('upgrades a populated v9 database through v10 to v11 while preserving #328 multi-EPUB fields and isolating secondary sibling study data', async () => {
+    db = createDatabaseAtVersion(9);
+    const ts = '2026-08-15T12:00:00.000Z';
+
+    db.prepare(
+      `INSERT INTO books
+        (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+         description_html, format, pages, pages_read, created_at, last_read_at, metadata_refreshed_at,
+         download_path, download_status, file_size, remote_file_size, downloaded_bytes, downloaded_pages,
+         chapter_key, file_id, file_name, chapter_epub_index, multi_file_chapter, sync_progress)
+       VALUES
+        ('primary:42:200', 'primary', 1, 42, 20, 200, 'Dune Messiah', 'Frank Herbert',
+         'Dune Chronicles', '<p>Primary omnibus</p>', 'epub', 320, 40, ?, ?, ?,
+         'books/dune-messiah.epub', 'available', 640000, 640000, 640000, 320,
+         'number:2', 2001, 'dune-messiah.epub', 0, 1, 1),
+        ('primary:42:200:file:2002', 'primary', 1, 42, 20, 200, 'Dune Messiah — Appendix', 'Frank Herbert',
+         'Dune Chronicles', '<p>Secondary sibling</p>', 'epub', 80, 10, ?, ?, ?,
+         'books/dune-appendix.epub', 'available', 180000, 180000, 180000, 80,
+         'number:2', 2002, 'dune-appendix.epub', 1, 1, 0)`,
+    ).run(ts, ts, ts, ts, ts, ts);
+
+    const insertPref = db.prepare(
+      'INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)',
+    );
+    insertPref.run(
+      'readerAnnotations:primary:42:200',
+      JSON.stringify([
+        {
+          id: 'ann-primary-v9',
+          cfi: 'epubcfi(/6/6!/4/2:0)',
+          xpath: '//body/DocFragment[2]/body/p[1]',
+          excerpt: 'Primary v9 highlight',
+          note: 'Upload after upgrade',
+          createdAt: ts,
+          updatedAt: ts,
+        },
+      ]),
+      ts,
+    );
+    insertPref.run(
+      'readerAnnotations:primary:42:200:file:2002',
+      JSON.stringify([
+        {
+          id: 'ann-sibling-v9',
+          cfi: 'epubcfi(/6/2!/4/2:0)',
+          xpath: '//body/DocFragment[1]/body/p[1]',
+          excerpt: 'Secondary sibling highlight',
+          note: 'Keep strictly local',
+          createdAt: ts,
+          updatedAt: ts,
+        },
+        {
+          id: 'ann-sibling-tombstone',
+          remoteId: 999,
+          cfi: 'epubcfi(/6/2!/4/4:0)',
+          xpath: '//body/DocFragment[1]/body/p[2]',
+          excerpt: 'Deleted tombstone',
+          note: '',
+          syncState: 'pending_delete',
+          createdAt: ts,
+          updatedAt: ts,
+        },
+      ]),
+      ts,
+    );
+    insertPref.run(
+      'readerBookmarks:primary:42:200:file:2002',
+      JSON.stringify([
+        {
+          id: 'bm-sibling-v9',
+          cfi: 'epubcfi(/6/2!/4/6:0)',
+          href: 'appendix.xhtml',
+          percentage: 0.25,
+          label: 'Appendix Map',
+          savedAt: ts,
+        },
+      ]),
+      ts,
+    );
+    insertPref.run(
+      'readerHistory:primary:42:200:file:2002',
+      JSON.stringify([
+        {
+          id: 'hist-sibling-v9',
+          cfi: 'epubcfi(/6/2!/4/6:0)',
+          href: 'appendix.xhtml',
+          percentage: 0.25,
+          label: 'Appendix Jump',
+          savedAt: ts,
+        },
+      ]),
+      ts,
+    );
+    insertPref.run(
+      'readerAnnotations:other-server:9:9',
+      JSON.stringify([{ id: 'keep-other' }]),
+      ts,
+    );
+    insertPref.run('readerBookmarks:primary:42:200', '{broken-json', ts);
+
+    const adapter = createSqliteTestAdapter(db);
+    await migrateDatabase(adapter);
+
+    const userVersion = Number(
+      (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
+    );
+    expect(userVersion).toBe(STUDY_STORAGE_MIGRATION_VERSION);
+    expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_FINAL_BOOK_COLUMNS);
+    expect(
+      db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type='index' AND name='books_server_file_idx'",
+        )
+        .get(),
+    ).toEqual({ name: 'books_server_file_idx' });
+
+    expect(
+      db
+        .prepare(
+          `SELECT id, file_id, file_name, chapter_epub_index, multi_file_chapter, sync_progress,
+                  remote_file_size, downloaded_bytes, downloaded_pages, sort_order, min_number, volume_number
+           FROM books WHERE id IN ('primary:42:200', 'primary:42:200:file:2002') ORDER BY id`,
+        )
+        .all(),
+    ).toEqual([
+      {
+        id: 'primary:42:200',
+        file_id: 2001,
+        file_name: 'dune-messiah.epub',
+        chapter_epub_index: 0,
+        multi_file_chapter: 1,
+        sync_progress: 1,
+        remote_file_size: 640000,
+        downloaded_bytes: 640000,
+        downloaded_pages: 320,
+        sort_order: null,
+        min_number: null,
+        volume_number: null,
+      },
+      {
+        id: 'primary:42:200:file:2002',
+        file_id: 2002,
+        file_name: 'dune-appendix.epub',
+        chapter_epub_index: 1,
+        multi_file_chapter: 1,
+        sync_progress: 0,
+        remote_file_size: 180000,
+        downloaded_bytes: 180000,
+        downloaded_pages: 80,
+        sort_order: null,
+        min_number: null,
+        volume_number: null,
+      },
+    ]);
+
+    expect(db.prepare('SELECT id, book_id, sync_state FROM annotations ORDER BY id').all()).toEqual(
+      [
+        {
+          id: 'primary:42:200:ann-primary-v9',
+          book_id: 'primary:42:200',
+          sync_state: 'pending_create',
+        },
+        {
+          id: 'primary:42:200:file:2002:ann-sibling-v9',
+          book_id: 'primary:42:200:file:2002',
+          sync_state: 'synced',
+        },
+      ],
+    );
+    expect(db.prepare('SELECT id, book_id, sync_state FROM bookmarks ORDER BY id').all()).toEqual([
+      {
+        id: 'primary:42:100:bm-dune',
+        book_id: 'primary:42:100',
+        sync_state: 'pending_create',
+      },
+      {
+        id: 'primary:42:200:file:2002:bm-sibling-v9',
+        book_id: 'primary:42:200:file:2002',
+        sync_state: 'synced',
+      },
+    ]);
+    expect(db.prepare('SELECT id, book_id FROM reading_history').all()).toEqual([
+      { id: 'hist-sibling-v9', book_id: 'primary:42:200:file:2002' },
+    ]);
+    expect(db.prepare('SELECT key FROM preferences ORDER BY key').all()).toEqual([
+      { key: 'readerAnnotations:other-server:9:9' },
+      { key: 'readerBookmarks:primary:42:200' },
+    ]);
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 });

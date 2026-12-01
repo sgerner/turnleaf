@@ -3264,6 +3264,8 @@ export interface PendingAnnotationSyncItem {
   note: string;
   syncState: Exclude<StudySyncState, 'synced'>;
   syncRevision: number;
+  attemptCount: number;
+  lastAttemptAt: string | null;
   updatedAt: string;
 }
 
@@ -4371,6 +4373,8 @@ export async function getPendingAnnotationSync(
           note: record.note,
           syncState: record.syncState,
           syncRevision: record.syncRevision,
+          attemptCount: record.attemptCount,
+          lastAttemptAt: record.lastAttemptAt,
           updatedAt: record.updatedAt,
         });
       }
@@ -4411,10 +4415,38 @@ export async function getPendingAnnotationSync(
         note: record.note,
         syncState: record.syncState,
         syncRevision: record.syncRevision,
+        attemptCount: record.attemptCount,
+        lastAttemptAt: record.lastAttemptAt,
         updatedAt: record.updatedAt,
       },
     ];
   });
+}
+
+export async function getBookClaimedAnnotationRemoteIds(bookId: string): Promise<Set<number>> {
+  if (!Capacitor.isNativePlatform()) {
+    const state = readBrowserState();
+    const targetId = resolveBrowserBookId(state, bookId);
+    const records = state.annotations[targetId] ?? [];
+    return new Set(
+      records.flatMap((record) => (record.remoteId !== null ? [record.remoteId] : [])),
+    );
+  }
+  const db = await openDatabase();
+  const targetId = await resolveNativeRemappedBookId(db, bookId);
+  const result = await executeNativeQuery(
+    db,
+    'SELECT remote_id FROM annotations WHERE book_id = ? AND remote_id IS NOT NULL',
+    [targetId],
+  );
+  const ids = new Set<number>();
+  for (const raw of result.values ?? []) {
+    const remoteId = Number((raw as Record<string, unknown>).remote_id);
+    if (Number.isInteger(remoteId) && remoteId > 0) {
+      ids.add(remoteId);
+    }
+  }
+  return ids;
 }
 
 export async function confirmAnnotationSync(params: {

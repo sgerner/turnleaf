@@ -385,6 +385,37 @@ export function toStoredBookmark(record: StoredBookmarkRecord): StoredReaderLoca
   };
 }
 
+export function findMatchingRemoteAnnotation(
+  target: {
+    xpath: string;
+    endingXPath: string | null;
+    excerpt: string;
+    pageNumber: number;
+  },
+  remote: readonly KavitaAnnotation[],
+  claimedRemoteIds: ReadonlySet<number>,
+): KavitaAnnotation | undefined {
+  const expectedEndingXPath = target.endingXPath || target.xpath;
+  const expectedText = target.excerpt.trim();
+  return (
+    remote.find(
+      (candidate) =>
+        !claimedRemoteIds.has(candidate.id) &&
+        candidate.xPath === target.xpath &&
+        (candidate.endingXPath || candidate.xPath) === expectedEndingXPath &&
+        candidate.selectedText.trim() === expectedText &&
+        candidate.pageNumber === target.pageNumber,
+    ) ??
+    remote.find(
+      (candidate) =>
+        !claimedRemoteIds.has(candidate.id) &&
+        candidate.xPath === target.xpath &&
+        (candidate.endingXPath || candidate.xPath) === expectedEndingXPath &&
+        candidate.selectedText.trim() === expectedText,
+    )
+  );
+}
+
 export function reconcileAnnotationRecords(
   bookId: string,
   local: readonly StoredAnnotationRecord[],
@@ -392,13 +423,20 @@ export function reconcileAnnotationRecords(
   now = new Date().toISOString(),
 ): StoredAnnotationRecord[] {
   const remoteById = new Map(remote.map((item) => [item.id, item]));
+  const preBoundRemoteIds = new Set<number>(
+    local.flatMap((record) =>
+      record.remoteId !== null && remoteById.has(record.remoteId) ? [record.remoteId] : [],
+    ),
+  );
   const matchedRemoteIds = new Set<number>();
+  const unavailableRemoteIds = new Set<number>(preBoundRemoteIds);
   const next: StoredAnnotationRecord[] = [];
 
   for (const record of local) {
     if (record.syncState === 'pending_delete') {
       if (record.remoteId !== null && remoteById.has(record.remoteId)) {
         matchedRemoteIds.add(record.remoteId);
+        unavailableRemoteIds.add(record.remoteId);
         next.push(record);
       }
       continue;
@@ -407,6 +445,7 @@ export function reconcileAnnotationRecords(
     if (record.syncState === 'pending_update') {
       if (record.remoteId !== null && remoteById.has(record.remoteId)) {
         matchedRemoteIds.add(record.remoteId);
+        unavailableRemoteIds.add(record.remoteId);
         next.push(record);
       } else {
         next.push({
@@ -419,20 +458,22 @@ export function reconcileAnnotationRecords(
     }
 
     if (record.syncState === 'pending_create') {
-      const match = remote.find(
-        (candidate) =>
-          !matchedRemoteIds.has(candidate.id) &&
-          candidate.xPath === record.xpath &&
-          candidate.selectedText.trim() === record.excerpt.trim(),
-      );
+      const match = findMatchingRemoteAnnotation(record, remote, unavailableRemoteIds);
       if (match) {
         matchedRemoteIds.add(match.id);
-        const sameNote = record.note.trim() === match.commentPlainText.trim();
+        unavailableRemoteIds.add(match.id);
+        const remoteMatchesPayload =
+          record.note.trim() === match.commentPlainText.trim() &&
+          record.slotIndex === match.selectedSlotIndex &&
+          record.containsSpoiler === match.containsSpoiler;
         next.push({
           ...record,
           remoteId: match.id,
           remoteUpdatedAt: match.lastModifiedUtc || null,
-          syncState: sameNote ? 'synced' : 'pending_update',
+          syncState: remoteMatchesPayload ? 'synced' : 'pending_update',
+          attemptCount: remoteMatchesPayload ? 0 : record.attemptCount,
+          lastAttemptAt: remoteMatchesPayload ? null : record.lastAttemptAt,
+          lastError: remoteMatchesPayload ? null : record.lastError,
         });
       } else {
         next.push(record);
@@ -444,6 +485,7 @@ export function reconcileAnnotationRecords(
       const remoteItem = remoteById.get(record.remoteId);
       if (!remoteItem) continue;
       matchedRemoteIds.add(remoteItem.id);
+      unavailableRemoteIds.add(remoteItem.id);
       const sameAnchor =
         record.xpath === remoteItem.xPath &&
         (record.endingXPath ?? record.xpath) === (remoteItem.endingXPath ?? remoteItem.xPath) &&
