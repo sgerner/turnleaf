@@ -1,23 +1,28 @@
 // @vitest-environment jsdom
 
-import type { Location } from 'epubjs';
+import type { Contents, Location } from 'epubjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultAppearance } from './appearance';
 
 const { mockBook, mockRendition } = vi.hoisted(() => {
-  const sections = [
+  const defaultSections = [
     { href: 'first.xhtml', index: 0 },
     { href: 'second.xhtml', index: 1 },
+    { href: 'third.xhtml', index: 2 },
   ];
   const rendition = {
     hooks: { content: { register: vi.fn() } },
     on: vi.fn(),
     off: vi.fn(),
     started: Promise.resolve(),
-    location: undefined as { start: { cfi: string } } | undefined,
+    location: undefined as { start: { cfi: string; href?: string } } | undefined,
+    manager: undefined as unknown,
+    views: undefined as (() => unknown[]) | undefined,
     themes: { register: vi.fn(), select: vi.fn() },
     annotations: { highlight: vi.fn(), remove: vi.fn() },
     display: vi.fn(async () => {}),
+    next: vi.fn(async () => {}),
+    prev: vi.fn(async () => {}),
     getContents: vi.fn((): unknown[] => []),
     resize: vi.fn(),
     destroy: vi.fn(),
@@ -27,8 +32,9 @@ const { mockBook, mockRendition } = vi.hoisted(() => {
     destroy: vi.fn(),
     packaging: { navPath: '', ncxPath: '' },
     spine: {
+      sections: [...defaultSections],
       each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
-        for (const section of sections) {
+        for (const section of book.spine.sections) {
           visit(section);
         }
       }),
@@ -68,9 +74,17 @@ describe('ReaderSession in-flight display abort during viewport resize', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resizeCallbacks = [];
+    mockBook.spine.sections = [
+      { href: 'first.xhtml', index: 0 },
+      { href: 'second.xhtml', index: 1 },
+    ];
     mockRendition.display.mockImplementation(async () => {});
+    mockRendition.next.mockImplementation(async () => {});
+    mockRendition.prev.mockImplementation(async () => {});
     mockRendition.getContents.mockReturnValue([]);
     mockRendition.location = undefined;
+    mockRendition.manager = undefined;
+    mockRendition.views = undefined;
 
     class TestResizeObserver {
       constructor(callback: ResizeObserverCallback) {
@@ -205,6 +219,264 @@ describe('ReaderSession in-flight display abort during viewport resize', () => {
     mockRendition.display.mockClear();
     session.applyAppearance({ ...defaultAppearance, fontSize: 22 });
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(finalCfi);
+
+    session.destroy();
+  });
+
+  it('bounds repeated resize-aborted navigation retries and lets a newer navigation supersede an old one', async () => {
+    mockBook.spine.sections = [
+      { href: 'first.xhtml', index: 0 },
+      { href: 'second.xhtml', index: 1 },
+      { href: 'third.xhtml', index: 2 },
+    ];
+
+    const initialCfi = 'epubcfi(/6/2!/4/2/1:0)';
+    const thirdCfi = 'epubcfi(/6/6!/4/2/1:0)';
+
+    type ActiveTestView = {
+      contents: { document: Document };
+      displayed: boolean;
+      section: { href: string; next?: () => { href: string } | undefined };
+      display: (...args: unknown[]) => Promise<void>;
+      destroy: () => void;
+    };
+
+    const activeViews: ActiveTestView[] = [];
+    const attemptedTargets: string[] = [];
+    const pendingAttemptResolvers = new Map<string, Array<() => void>>();
+    let onAttemptStarted: ((target: string, countForTarget: number) => void) | null = null;
+    let relocated: ((loc: Location) => void) | null = null;
+
+    const makeSectionLocation = (cfi: string, href: string, index: number): Location =>
+      ({
+        start: {
+          cfi,
+          href,
+          index,
+          percentage: index / 3,
+          displayed: { page: 1, total: 3 },
+        },
+      }) as Location;
+
+    const manager = {
+      rendered: true,
+      views: activeViews,
+      clear: vi.fn(() => {
+        for (const view of activeViews.splice(0)) {
+          view.displayed = false;
+          view.destroy();
+        }
+      }),
+      createView: vi.fn((section: ActiveTestView['section']) => {
+        const doc = document.implementation.createHTMLDocument(section.href);
+        const view: ActiveTestView = {
+          contents: { document: doc },
+          displayed: false,
+          section,
+          display: () =>
+            new Promise<void>((resolve) => {
+              const list = pendingAttemptResolvers.get(section.href) ?? [];
+              list.push(() => {
+                view.displayed = true;
+                resolve();
+              });
+              pendingAttemptResolvers.set(section.href, list);
+              const count = attemptedTargets.filter((item) => item === section.href).length;
+              onAttemptStarted?.(section.href, count);
+            }),
+          destroy: () => {},
+        };
+        return view;
+      }),
+    };
+    mockRendition.manager = manager;
+    mockRendition.views = () => activeViews;
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+
+    await session.open(
+      createViewport(360, 640),
+      initialCfi,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+    relocated = getRelocatedListener();
+    const contentHook = mockRendition.hooks.content.register.mock.calls[0]?.[0] as
+      ((contents: Contents) => Promise<void>) | undefined;
+    mockRendition.location = { start: { cfi: initialCfi, href: 'first.xhtml' } };
+    relocated(makeSectionLocation(initialCfi, 'first.xhtml', 0));
+    onLocation.mockClear();
+    mockRendition.display.mockClear();
+    mockRendition.resize.mockClear();
+
+    mockRendition.display.mockImplementation(async (rawTarget?: unknown) => {
+      const target = typeof rawTarget === 'string' ? rawTarget : 'first.xhtml';
+      if (target === initialCfi) {
+        mockRendition.location = { start: { cfi: initialCfi, href: 'first.xhtml' } };
+        relocated?.(makeSectionLocation(initialCfi, 'first.xhtml', 0));
+        return;
+      }
+      attemptedTargets.push(target);
+      manager.clear();
+      const view = manager.createView({ href: target });
+      activeViews.push(view);
+      void contentHook?.(view.contents as unknown as Contents);
+      await view.display();
+      if (target === 'third.xhtml') {
+        mockRendition.location = { start: { cfi: thirdCfi, href: 'third.xhtml' } };
+        relocated?.(makeSectionLocation(thirdCfi, 'third.xhtml', 2));
+      }
+    });
+
+    mockRendition.next.mockImplementation(async () => {
+      attemptedTargets.push('second.xhtml');
+      manager.clear();
+      const view = manager.createView({ href: 'second.xhtml' });
+      activeViews.push(view);
+      void contentHook?.(view.contents as unknown as Contents);
+      await view.display();
+    });
+
+    mockRendition.resize.mockImplementation(
+      (_width?: unknown, _height?: unknown, epubcfi?: unknown) => {
+        manager.clear();
+        if (!epubcfi && mockRendition.location?.start.cfi === initialCfi) {
+          relocated?.(makeSectionLocation(initialCfi, 'first.xhtml', 0));
+        }
+      },
+    );
+
+    const waitForAttempt = (expectedTarget: string, expectedCount: number) =>
+      new Promise<void>((resolve) => {
+        const currentCount = attemptedTargets.filter((item) => item === expectedTarget).length;
+        if (currentCount >= expectedCount) {
+          resolve();
+          return;
+        }
+        onAttemptStarted = (target, count) => {
+          if (target === expectedTarget && count >= expectedCount) {
+            onAttemptStarted = null;
+            resolve();
+          }
+        };
+      });
+
+    // 1. Sustained viewport changes aborting all display() attempts stop after MAX_RESIZE_ABORT_RETRIES (1 + 3 = 4 attempts).
+    const firstAttemptReady = waitForAttempt('second.xhtml', 1);
+    const sustainedNav = session.display('second.xhtml');
+    await firstAttemptReady;
+
+    for (const [index, width] of [400, 420, 440].entries()) {
+      const nextAttemptReady = waitForAttempt('second.xhtml', index + 2);
+      triggerResize(width, 640);
+      expect(mockRendition.resize).toHaveBeenLastCalledWith(width, 640, 'second.xhtml');
+      await nextAttemptReady;
+    }
+    expect(attemptedTargets).toEqual([
+      'second.xhtml',
+      'second.xhtml',
+      'second.xhtml',
+      'second.xhtml',
+    ]);
+
+    // 4th resize exhausts retries: resize falls back to 2-arg restore and navigation settles cleanly.
+    triggerResize(460, 640);
+    await expect(sustainedNav).resolves.toBeUndefined();
+    expect(mockRendition.resize).toHaveBeenLastCalledWith(460, 640);
+    expect(attemptedTargets).toHaveLength(4);
+    expect(onLocation.mock.calls.at(-1)?.[0]).toEqual(
+      expect.objectContaining({ cfi: initialCfi, href: 'first.xhtml' }),
+    );
+    expect(onLocation.mock.calls.at(-1)?.[1]).toBe('restore');
+
+    // Further sustained resizes do not trigger any additional retries, and reflow preserves initialCfi.
+    triggerResize(480, 640);
+    triggerResize(500, 640);
+    await Promise.resolve();
+    expect(attemptedTargets).toHaveLength(4);
+
+    mockRendition.display.mockClear();
+    session.applyAppearance({ ...defaultAppearance, fontSize: 22 });
+    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(initialCfi);
+
+    // 2. Repeated resize aborts followed by a newer navigation superseding the old one.
+    attemptedTargets.length = 0;
+    pendingAttemptResolvers.clear();
+    onLocation.mockClear();
+    mockRendition.resize.mockClear();
+
+    const staleAttempt1 = waitForAttempt('second.xhtml', 1);
+    const supersededNav = session.display('second.xhtml');
+    await staleAttempt1;
+
+    const staleAttempt2 = waitForAttempt('second.xhtml', 2);
+    triggerResize(520, 640);
+    await staleAttempt2;
+
+    const staleAttempt3 = waitForAttempt('second.xhtml', 3);
+    triggerResize(540, 640);
+    await staleAttempt3;
+
+    // Supersede in-flight 'second.xhtml' retry with a newer navigation to 'third.xhtml'.
+    const freshAttempt1 = waitForAttempt('third.xhtml', 1);
+    const supersedingNav = session.display('third.xhtml');
+    await expect(supersededNav).resolves.toBeUndefined();
+    await freshAttempt1;
+    expect(attemptedTargets.filter((item) => item === 'second.xhtml')).toHaveLength(3);
+
+    // Trigger 2 resize aborts on 'third.xhtml' as well (4 total aborts across both navigations > retry cap 3).
+    const freshAttempt2 = waitForAttempt('third.xhtml', 2);
+    triggerResize(560, 640);
+    expect(mockRendition.resize).toHaveBeenLastCalledWith(560, 640, 'third.xhtml');
+    await freshAttempt2;
+
+    const freshAttempt3 = waitForAttempt('third.xhtml', 3);
+    triggerResize(580, 640);
+    expect(mockRendition.resize).toHaveBeenLastCalledWith(580, 640, 'third.xhtml');
+    await freshAttempt3;
+
+    // Viewport stabilizes: resolve 'third.xhtml' attempt 3 and verify navigation lands cleanly.
+    pendingAttemptResolvers.get('third.xhtml')?.at(-1)?.();
+    await expect(supersedingNav).resolves.toBeUndefined();
+
+    expect(attemptedTargets.filter((item) => item === 'second.xhtml')).toHaveLength(3);
+    expect(attemptedTargets.filter((item) => item === 'third.xhtml')).toHaveLength(3);
+    expect(
+      onLocation.mock.calls.some(
+        ([loc]) => (loc as { href?: string } | undefined)?.href === 'second.xhtml',
+      ),
+    ).toBe(false);
+    expect(onLocation.mock.calls.at(-1)?.[0]).toEqual(
+      expect.objectContaining({ cfi: thirdCfi, href: 'third.xhtml' }),
+    );
+    expect(onLocation.mock.calls.at(-1)?.[1]).toBe('navigation');
+
+    // 3. Sustained resize aborts on next() page turns also bound retries at MAX_RESIZE_ABORT_RETRIES.
+    mockRendition.location = { start: { cfi: initialCfi, href: 'first.xhtml' } };
+    relocated(makeSectionLocation(initialCfi, 'first.xhtml', 0));
+    attemptedTargets.length = 0;
+    pendingAttemptResolvers.clear();
+    onLocation.mockClear();
+
+    const turnAttempt1 = waitForAttempt('second.xhtml', 1);
+    const sustainedTurn = session.next();
+    await turnAttempt1;
+
+    for (const [index, width] of [600, 620, 640].entries()) {
+      const nextTurnReady = waitForAttempt('second.xhtml', index + 2);
+      triggerResize(width, 640);
+      await nextTurnReady;
+    }
+    expect(attemptedTargets).toHaveLength(4);
+
+    triggerResize(660, 640);
+    await expect(sustainedTurn).resolves.toBeUndefined();
+    expect(attemptedTargets).toHaveLength(4);
+    expect(onLocation.mock.calls.at(-1)?.[1]).toBe('restore');
 
     session.destroy();
   });

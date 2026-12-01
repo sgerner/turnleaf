@@ -1174,4 +1174,129 @@ describe('ReaderSession unmocked epubjs reflow and resize anchoring', { timeout:
 
     restartedSession.destroy();
   });
+
+  it('bounds repeated mid-load resize aborts and settles cleanly when superseded by a newer navigation', async () => {
+    const locations: Array<{ location: ReaderLocation; origin: ReaderLocationOrigin }> = [];
+    const session = createSession();
+    await session.open(
+      viewport,
+      null,
+      null,
+      null,
+      defaultAppearance,
+      (location, origin) => locations.push({ location, origin }),
+      () => {},
+    );
+    await settleReader();
+
+    // Advance to page 2 of Chapter 1 so we have a distinct target CFI for superseding navigation.
+    await session.next();
+    await settleReader();
+    const chapterOnePageTwoCfi = locations.at(-1)!.location.cfi;
+    await session.previous();
+    await settleReader();
+    const chapterOneStartCfi = locations.at(-1)!.location.cfi;
+    expect(chapterOnePageTwoCfi).not.toBe(chapterOneStartCfi);
+
+    const sessionInternal = session as unknown as {
+      harden: (contents: { document: Document }) => Promise<void>;
+      queuedAbortableDisplayDepth: number;
+    };
+    const originalHarden = sessionInternal.harden.bind(session);
+
+    let chapterTwoHardenCalls = 0;
+    const heldHardenGates: Array<() => void> = [];
+    let notifyChapterTwoHarden: ((count: number) => void) | null = null;
+    let holdChapterTwoHarden = true;
+
+    const waitForChapterTwoHarden = (expectedCount: number) =>
+      new Promise<void>((resolve) => {
+        if (chapterTwoHardenCalls >= expectedCount) {
+          resolve();
+          return;
+        }
+        notifyChapterTwoHarden = (count) => {
+          if (count >= expectedCount) {
+            notifyChapterTwoHarden = null;
+            resolve();
+          }
+        };
+      });
+
+    vi.spyOn(sessionInternal, 'harden').mockImplementation(async (contents) => {
+      const isChapterTwo = contents.document.getElementById('c2-p1') !== null;
+      if (isChapterTwo && holdChapterTwoHarden && sessionInternal.queuedAbortableDisplayDepth > 0) {
+        chapterTwoHardenCalls += 1;
+        const count = chapterTwoHardenCalls;
+        await new Promise<void>((resolve) => {
+          heldHardenGates.push(resolve);
+          notifyChapterTwoHarden?.(count);
+        });
+      }
+      return originalHarden(contents);
+    });
+
+    // 1. Repeated resize aborts during sustained viewport changes settle deterministically after 1 + 3 attempts.
+    locations.length = 0;
+    const attempt1 = waitForChapterTwoHarden(1);
+    const boundedNav = session.display('chapter-2.xhtml');
+    await attempt1;
+
+    for (const [idx, width] of [400, 430, 460].entries()) {
+      const nextAttempt = waitForChapterTwoHarden(idx + 2);
+      triggerViewportResize(width, 620);
+      heldHardenGates.splice(0).forEach((release) => release());
+      await nextAttempt;
+    }
+    expect(chapterTwoHardenCalls).toBe(4);
+
+    // 4th resize abort hits MAX_RESIZE_ABORT_RETRIES and restores Chapter 1 instead of looping unboundedly.
+    triggerViewportResize(490, 620);
+    heldHardenGates.splice(0).forEach((release) => release());
+    await expect(boundedNav).resolves.toBeUndefined();
+    await settleReader(6);
+
+    expect(chapterTwoHardenCalls).toBe(4);
+    expect(locations.at(-1)?.location.href).toContain('chapter-1.xhtml');
+    expect(locations.at(-1)?.origin).toBe('restore');
+
+    // Additional viewport resize does not restart Chapter 2 navigation.
+    triggerViewportResize(510, 620);
+    await settleReader(6);
+    expect(chapterTwoHardenCalls).toBe(4);
+
+    // 2. Repeated resize aborts followed by a newer navigation superseding the old one.
+    chapterTwoHardenCalls = 0;
+    locations.length = 0;
+
+    const staleAttempt1 = waitForChapterTwoHarden(1);
+    const staleNav = session.display('chapter-2.xhtml');
+    await staleAttempt1;
+
+    const staleAttempt2 = waitForChapterTwoHarden(2);
+    triggerViewportResize(480, 620);
+    heldHardenGates.splice(0).forEach((release) => release());
+    await staleAttempt2;
+
+    const staleAttempt3 = waitForChapterTwoHarden(3);
+    triggerViewportResize(360, 600);
+    heldHardenGates.splice(0).forEach((release) => release());
+    await staleAttempt3;
+
+    // Supersede 'chapter-2.xhtml' with displayCfi(chapterOnePageTwoCfi) while attempt 3 is in flight.
+    holdChapterTwoHarden = false;
+    const supersedingNav = session.displayCfi(chapterOnePageTwoCfi);
+    await expect(staleNav).resolves.toBeUndefined();
+    heldHardenGates.splice(0).forEach((release) => release());
+
+    await expect(supersedingNav).resolves.toBe(true);
+    await settleReader(6);
+
+    expect(chapterTwoHardenCalls).toBe(3);
+    expect(locations.some((entry) => entry.location.href.includes('chapter-2.xhtml'))).toBe(false);
+    expect(locations.at(-1)?.location.cfi).toBe(chapterOnePageTwoCfi);
+    expect(locations.at(-1)?.origin).toBe('navigation');
+
+    session.destroy();
+  });
 });
