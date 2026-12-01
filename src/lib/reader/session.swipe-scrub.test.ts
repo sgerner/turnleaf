@@ -254,7 +254,10 @@ describe('ReaderSession swipe navigation and intra-chapter percentage targeting'
     const viewport = document.createElement('div');
     const dialog = document.createElement('div');
     dialog.setAttribute('role', 'dialog');
-    shell.append(viewport, dialog);
+    const revealBtn = document.createElement('button');
+    const onRevealClick = vi.fn();
+    revealBtn.addEventListener('click', onRevealClick);
+    shell.append(viewport, dialog, revealBtn);
     const onSwipe = vi.fn();
     const session = new ReaderSession('book.epub');
     await session.open(
@@ -319,6 +322,8 @@ describe('ReaderSession swipe navigation and intra-chapter percentage targeting'
     }
     expect(onSwipe).toHaveBeenCalledExactlyOnceWith('next');
     onSwipe.mockClear();
+    revealBtn.click();
+    expect(onRevealClick).toHaveBeenCalledOnce();
 
     const paragraph = document.createElement('p');
     const link = document.createElement('a');

@@ -272,6 +272,11 @@ export function attachSwipeGestureListeners(
     listen(
       'click',
       (event) => {
+        const el =
+          event.target && typeof (event.target as Element).closest === 'function'
+            ? (event.target as Element)
+            : null;
+        if (el?.closest(INTERACTIVE_SWIPE_SELECTOR)) return;
         if (!tracker.consumeSuppressedClick()) return;
         event.preventDefault();
         event.stopPropagation();
