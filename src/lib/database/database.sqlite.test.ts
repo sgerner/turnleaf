@@ -1273,6 +1273,127 @@ describe('idempotent v14 schema upgrades across populated predecessor versions',
     'last_error_params',
   ];
 
+  const EXPECTED_SERVER_CONFIG_COLUMNS = [
+    'id',
+    'display_name',
+    'base_url',
+    'credential_ref',
+    'kavita_version',
+    'last_connected_at',
+  ];
+
+  const EXPECTED_ANNOTATIONS_COLUMNS = [
+    'id',
+    'book_id',
+    'remote_id',
+    'cfi',
+    'xpath',
+    'ending_xpath',
+    'page_number',
+    'slot_index',
+    'contains_spoiler',
+    'context',
+    'chapter_title',
+    'excerpt',
+    'note',
+    'created_at',
+    'updated_at',
+    'remote_updated_at',
+    'sync_state',
+    'sync_revision',
+    'attempt_count',
+    'last_attempt_at',
+    'last_error',
+  ];
+
+  const EXPECTED_BOOKMARKS_COLUMNS = [
+    'id',
+    'book_id',
+    'remote_id',
+    'cfi',
+    'xpath',
+    'href',
+    'percentage',
+    'page_number',
+    'label',
+    'excerpt',
+    'remote_title',
+    'remote_page_number',
+    'saved_at',
+    'updated_at',
+    'sync_state',
+    'sync_revision',
+    'attempt_count',
+    'last_attempt_at',
+    'last_error',
+  ];
+
+  const EXPECTED_READING_HISTORY_COLUMNS = [
+    'book_id',
+    'id',
+    'cfi',
+    'href',
+    'percentage',
+    'label',
+    'saved_at',
+  ];
+
+  const EXPECTED_SHELVES_COLUMNS = [
+    'id',
+    'server_id',
+    'kind',
+    'remote_id',
+    'title',
+    'promoted',
+    'sort_order',
+    'updated_at',
+  ];
+
+  const EXPECTED_USER_TABLES = [
+    'annotations',
+    'bookmarks',
+    'books',
+    'preferences',
+    'reading_history',
+    'reading_state',
+    'server_config',
+    'server_libraries',
+    'shelf_items',
+    'shelves',
+    'sync_queue',
+  ];
+
+  const EXPECTED_EXPLICIT_INDEXES = [
+    'annotations_book_created_idx',
+    'annotations_sync_state_idx',
+    'bookmarks_book_saved_idx',
+    'bookmarks_sync_state_idx',
+    BOOKS_SERVER_FILE_INDEX_NAME,
+    'books_server_title_idx',
+    'reading_history_book_saved_idx',
+    'shelves_server_kind_idx',
+  ];
+
+  function readUserTableNames(target: DatabaseSync): string[] {
+    return (
+      target
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .all() as Array<{ name: string }>
+    ).map((row) => row.name);
+  }
+
+  function readExplicitIndexNames(target: DatabaseSync): string[] {
+    return (
+      target
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .all() as Array<{ name: string }>
+    ).map((row) => row.name);
+  }
+
   function readTableColumnNames(target: DatabaseSync, table: string): string[] {
     return (target.prepare(`PRAGMA table_info('${table}')`).all() as Array<{ name: string }>).map(
       (col) => col.name,
@@ -1534,6 +1655,9 @@ describe('idempotent v14 schema upgrades across populated predecessor versions',
         expect(firstRunQueries).toEqual([]);
       }
 
+      expect(readUserTableNames(target)).toEqual(EXPECTED_USER_TABLES);
+      expect(readExplicitIndexNames(target)).toEqual(EXPECTED_EXPLICIT_INDEXES);
+      expect(readTableColumnNames(target, 'server_config')).toEqual(EXPECTED_SERVER_CONFIG_COLUMNS);
       const booksColumns = readTableColumnNames(target, 'books');
       expect(booksColumns).toEqual(EXPECTED_V14_BOOK_COLUMNS);
       expect(new Set(booksColumns).size).toBe(EXPECTED_V14_BOOK_COLUMNS.length);
@@ -1553,16 +1677,18 @@ describe('idempotent v14 schema upgrades across populated predecessor versions',
         expect(syncQueueColumns).toContain(col.name);
       }
       expect(readTableColumnNames(target, 'preferences')).toEqual(['key', 'value', 'updated_at']);
-      expect(readTableColumnNames(target, 'annotations')).toContain('excerpt');
-      expect(readTableColumnNames(target, 'bookmarks')).toContain('label');
-      expect(readTableColumnNames(target, 'reading_history')).toContain('saved_at');
+      expect(readTableColumnNames(target, 'annotations')).toEqual(EXPECTED_ANNOTATIONS_COLUMNS);
+      expect(readTableColumnNames(target, 'bookmarks')).toEqual(EXPECTED_BOOKMARKS_COLUMNS);
+      expect(readTableColumnNames(target, 'reading_history')).toEqual(
+        EXPECTED_READING_HISTORY_COLUMNS,
+      );
       expect(readTableColumnNames(target, 'server_libraries')).toEqual([
         'server_id',
         'library_id',
         'name',
         'library_type',
       ]);
-      expect(readTableColumnNames(target, 'shelves')).toContain('promoted');
+      expect(readTableColumnNames(target, 'shelves')).toEqual(EXPECTED_SHELVES_COLUMNS);
       expect(readTableColumnNames(target, 'shelf_items')).toEqual([
         'shelf_id',
         'item_order',
@@ -1849,6 +1975,45 @@ describe('idempotent v14 schema upgrades across populated predecessor versions',
       has_cover_image: null,
       writers_json: '["Frank Herbert"]',
     });
+    expect(target.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+
+  it('rolls back a multi-ALTER predecessor step without poisoning staged column tracking and completes to v14 on retry', async () => {
+    const target = createDatabaseAtVersion(12);
+    db = target;
+    const baseAdapter = createSqliteTestAdapter(target);
+    let failSecondAlterOnce = true;
+    const flakyAdapter: Parameters<typeof migrateDatabase>[0] = {
+      ...baseAdapter,
+      execute(statements, transaction) {
+        if (failSecondAlterOnce && statements.includes('last_error_params')) {
+          failSecondAlterOnce = false;
+          target.exec('BEGIN');
+          try {
+            target.exec('ALTER TABLE sync_queue ADD COLUMN last_error_key TEXT;');
+            throw new Error('simulated second ALTER failure');
+          } catch (error) {
+            target.exec('ROLLBACK');
+            throw error;
+          }
+        }
+        return baseAdapter.execute(statements, transaction);
+      },
+    };
+
+    await expect(migrateDatabase(flakyAdapter)).rejects.toThrow('simulated second ALTER failure');
+    expect(
+      (target.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
+    ).toBe(12);
+    expect(readTableColumnNames(target, 'sync_queue')).not.toContain('last_error_key');
+    expect(readTableColumnNames(target, 'books')).not.toContain('has_cover_image');
+
+    await migrateDatabase(flakyAdapter);
+    expect(
+      (target.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
+    ).toBe(V14_MIGRATION_VERSION);
+    expect(readTableColumnNames(target, 'sync_queue')).toEqual(EXPECTED_SYNC_QUEUE_COLUMNS);
+    expect(readTableColumnNames(target, 'books')).toEqual(EXPECTED_V14_BOOK_COLUMNS);
     expect(target.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 });

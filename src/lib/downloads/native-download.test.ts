@@ -773,6 +773,49 @@ describe('native cover cache', () => {
     },
   );
 
+  it('throws CoverTransferError with transportDenied when beforeTransfer denies the hop and cleans up partial files', async () => {
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === 'covers/server-1' || path === 'covers/server-1/7.img') {
+        throw new Error('uncached');
+      }
+      return {
+        type: 'file',
+        size: 0,
+        name: path,
+        mtime: 0,
+        uri: `file://${path}`,
+      };
+    });
+    const beforeTransfer = vi.fn(async () => false);
+
+    let caught: unknown;
+    try {
+      await cacheCover(
+        'https://books.example.com/api/Image/series-cover?seriesId=7',
+        'secret',
+        7,
+        undefined,
+        'server-1',
+        true,
+        'https://books.example.com',
+        beforeTransfer,
+      );
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(CoverTransferError);
+    expect(caught).toMatchObject({
+      status: undefined,
+      connectionFailed: true,
+      transportDenied: true,
+    });
+    expect(beforeTransfer).toHaveBeenCalledOnce();
+    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+    expect(native.renamed).toBe(false);
+    expect(native.deleted).toContain('covers/server-1/7.img.partial');
+  });
+
   it('deletes the partial file without renaming when Kavita returns an empty cover', async () => {
     vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
       if (path === 'covers/server-1' || path === 'covers/server-1/7.img') {

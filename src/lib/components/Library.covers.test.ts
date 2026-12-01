@@ -96,21 +96,34 @@ const cacheCoverMock = vi.fn<
     serverId?: string,
     allowNetwork?: boolean | (() => boolean | Promise<boolean>),
     serverOrigin?: string,
+    beforeTransfer?: (signal?: AbortSignal) => Promise<boolean> | boolean,
   ) => Promise<string>
 >(async (_url, _apiKey, seriesId) => `native-cover:${seriesId}`);
 const clearCoverCacheMock = vi.fn(async () => {});
 
 vi.mock('../downloads/native-download', () => ({
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
-  EpubTransferError: class EpubTransferError extends Error {},
+  EpubTransferError: class EpubTransferError extends Error {
+    readonly status: number | undefined;
+    readonly connectionFailed: boolean;
+    readonly transportDenied: boolean;
+    constructor(status?: number, connectionFailed = false, transportDenied = false) {
+      super('The EPUB transfer failed.');
+      this.status = status;
+      this.connectionFailed = connectionFailed;
+      this.transportDenied = transportDenied;
+    }
+  },
   CoverTransferError: class CoverTransferError extends Error {
     readonly status: number | undefined;
     readonly connectionFailed: boolean;
-    constructor(status?: number, connectionFailed = false) {
+    readonly transportDenied: boolean;
+    constructor(status?: number, connectionFailed = false, transportDenied = false) {
       super(status !== undefined ? `Kavita returned HTTP ${status}.` : 'Cover transfer failed.');
       this.name = 'CoverTransferError';
       this.status = status;
       this.connectionFailed = connectionFailed;
+      this.transportDenied = transportDenied;
     }
   },
   bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
@@ -122,7 +135,18 @@ vi.mock('../downloads/native-download', () => ({
     serverId?: string,
     allowNetwork?: boolean | (() => boolean | Promise<boolean>),
     serverOrigin?: string,
-  ) => cacheCoverMock(url, apiKey, seriesId, signal, serverId, allowNetwork, serverOrigin),
+    beforeTransfer?: (signal?: AbortSignal) => Promise<boolean> | boolean,
+  ) =>
+    cacheCoverMock(
+      url,
+      apiKey,
+      seriesId,
+      signal,
+      serverId,
+      allowNetwork,
+      serverOrigin,
+      beforeTransfer,
+    ),
   clearCoverCache: () => clearCoverCacheMock(),
   clearDownloadedBooks: vi.fn(async () => {}),
   cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
@@ -356,14 +380,17 @@ describe('Library cover presence persistence and HTTP 404 negative caching', () 
       makeBook(4),
     ]);
 
-    const releaseCatalog = deferred<void>();
+    let failCatalogOnce = true;
     let series1HasCover = false;
     const coverRequests: number[] = [];
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = new URL(String(input));
       if (url.pathname === '/api/Series/v2') {
-        await releaseCatalog.promise;
+        if (failCatalogOnce) {
+          failCatalogOnce = false;
+          return new Response(null, { status: 503 });
+        }
         return jsonResponse([
           seriesItem(1, series1HasCover),
           seriesItem(2, false),
@@ -387,11 +414,12 @@ describe('Library cover presence persistence and HTTP 404 negative caching', () 
     await waitForCondition(() => coverRequests.includes(3) && coverRequests.includes(4));
     await new Promise((resolve) => setTimeout(resolve, 25));
 
-    // Verify continueBook banner rendered for series 1 without triggering any cover request for series 1 or 2.
+    // Verify continueBook banner rendered for series 1 from persisted storage without triggering any cover request for series 1 or 2.
     expect(target.textContent).toContain('Continue reading');
     expect(coverRequests.sort((a, b) => a - b)).toEqual([3, 4]);
 
-    releaseCatalog.resolve();
+    target.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')?.click();
+    flushSync();
     await waitForCondition(
       () => !target.querySelector('button[aria-label="Refresh library"]')?.hasAttribute('disabled'),
     );
@@ -419,26 +447,33 @@ describe('Library cover presence persistence and HTTP 404 negative caching', () 
     });
     await reconcileBooks(server.id, seeded);
 
-    // Keep catalog refresh paused so scroll passes exercise cold-start + negative-cache behavior directly.
-    const holdRefresh = deferred<void>();
+    // Return 503 on catalog refresh so cold-start persisted books remain unmodified while initialRefreshPending clears.
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = new URL(String(input));
       if (url.pathname === '/api/Series/v2') {
-        await holdRefresh.promise;
-        return jsonResponse([]);
+        return new Response(null, { status: 503 });
       }
       return jsonResponse({});
     });
 
     const bridgeCalls = new Map<number, number>();
-    cacheCoverMock.mockImplementation(async (_url, _key, seriesId) => {
-      bridgeCalls.set(seriesId, (bridgeCalls.get(seriesId) ?? 0) + 1);
-      if (seriesId % 5 === 0) {
-        const { CoverTransferError } = await import('../downloads/native-download');
-        throw new CoverTransferError(404);
-      }
-      return `native-cover:${seriesId}`;
-    });
+    cacheCoverMock.mockImplementation(
+      async (_url, _key, seriesId, signal, _serverId, allowNetwork, _origin, beforeTransfer) => {
+        const canDownload =
+          typeof allowNetwork === 'function' ? await allowNetwork() : (allowNetwork ?? true);
+        if (!canDownload) throw new Error('Offline');
+        if (beforeTransfer && !(await beforeTransfer(signal))) {
+          const { CoverTransferError } = await import('../downloads/native-download');
+          throw new CoverTransferError(undefined, true, true);
+        }
+        bridgeCalls.set(seriesId, (bridgeCalls.get(seriesId) ?? 0) + 1);
+        if (seriesId % 5 === 0) {
+          const { CoverTransferError } = await import('../downloads/native-download');
+          throw new CoverTransferError(404);
+        }
+        return `native-cover:${seriesId}`;
+      },
+    );
 
     const { target } = await mountLibrary();
     await waitForCondition(() => bridgeCalls.size > 0);
@@ -471,15 +506,20 @@ describe('Library cover presence persistence and HTTP 404 negative caching', () 
       makeBook(30), // fails offline initially, then 200 on reconnect
     ]);
 
-    const holdInitialRefresh = deferred<void>();
+    let catalogAttempt = 0;
     let allow404SeriesToLoad = false;
     let transientHealthy = false;
+    const firstTwoCoversSettled = deferred<void>();
     const coverCalls = new Map<number, number>();
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = new URL(String(input));
       if (url.pathname === '/api/Series/v2') {
-        await holdInitialRefresh.promise;
+        catalogAttempt += 1;
+        if (catalogAttempt === 2) {
+          // On reconnect, return 503 so cover retries run before any successful catalog refresh clears missing covers.
+          return new Response(null, { status: 503 });
+        }
         return jsonResponse([seriesItem(10), seriesItem(20), seriesItem(30)]);
       }
       if (url.pathname === '/api/Series/series-detail') {
@@ -490,12 +530,16 @@ describe('Library cover presence persistence and HTTP 404 negative caching', () 
         const seriesId = Number(url.searchParams.get('seriesId'));
         coverCalls.set(seriesId, (coverCalls.get(seriesId) ?? 0) + 1);
         if (seriesId === 10 && !allow404SeriesToLoad) {
+          if (coverCalls.get(20) === 1) firstTwoCoversSettled.resolve();
           return new Response(null, { status: 404 });
         }
         if (seriesId === 20 && !transientHealthy) {
+          if (coverCalls.get(10) === 1) firstTwoCoversSettled.resolve();
           return new Response(null, { status: 503 });
         }
         if (seriesId === 30 && !transientHealthy) {
+          await firstTwoCoversSettled.promise;
+          await new Promise((resolve) => setTimeout(resolve, 10));
           throw new TypeError('Failed to fetch');
         }
         return new Response(new Blob(['cover']), { status: 200 });
@@ -508,7 +552,7 @@ describe('Library cover presence persistence and HTTP 404 negative caching', () 
       () => coverCalls.get(10) === 1 && coverCalls.get(20) === 1 && coverCalls.get(30) === 1,
     );
 
-    // Simulate offline -> online reconnect before catalog refresh completes.
+    // Simulate offline -> online reconnect.
     networkConnected = false;
     for (const listener of networkListeners) {
       listener({ connected: false, connectionType: 'none' });
@@ -525,13 +569,9 @@ describe('Library cover presence persistence and HTTP 404 negative caching', () 
     await waitForCondition(() => coverCalls.get(20) === 2 && coverCalls.get(30) === 2);
     expect(coverCalls.get(10)).toBe(1);
 
-    // Completing/running catalog refresh clears the 404 negative cache so series 10 retries.
-    holdInitialRefresh.resolve();
-    await waitForCondition(
-      () => !target.querySelector('button[aria-label="Refresh library"]')?.hasAttribute('disabled'),
-    );
-
-    // Trigger manual refresh after series 10 still returned 404 once more, then flip allow404SeriesToLoad = true for clearCache.
+    // Manual catalog refresh succeeds and clears the 404 negative cache so series 10 retries.
+    target.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')?.click();
+    flushSync();
     await waitForCondition(() => (coverCalls.get(10) ?? 0) >= 2);
     const countAfterRefresh404 = coverCalls.get(10)!;
 
