@@ -566,11 +566,20 @@ it('scopes chapter-level study pulls, reconciliations, and uploads to sync-eligi
   expect(lookedUpSiblingSync.annotations.map((item) => item.excerpt)).toEqual([
     'Sibling local-only highlight',
   ]);
+  const staleCopyWithTrueFlag = { ...secondarySibling, syncProgress: true };
+  const staleTrueSiblingSync = await syncBookStudyData(client as never, staleCopyWithTrueFlag);
+  expect(staleTrueSiblingSync.annotations.map((item) => item.excerpt)).toEqual([
+    'Sibling local-only highlight',
+  ]);
   expect(client.getAnnotations).not.toHaveBeenCalled();
   expect(client.getPersonalToc).not.toHaveBeenCalled();
 
-  // Series with only syncProgress: false books does not fetch remote series annotations.
+  // Series with only syncProgress: false books does not fetch remote series annotations,
+  // even when a caller passes a stale BookRecord snapshot claiming syncProgress: true.
   await syncLibraryAnnotations(client as never, 'server', [secondaryOnlySeriesBook]);
+  await syncLibraryAnnotations(client as never, 'server', [
+    { ...secondaryOnlySeriesBook, syncProgress: true },
+  ]);
   expect(client.getSeriesAnnotations).not.toHaveBeenCalled();
 
   // Series sync reconciles chapter annotations onto primaryBook only, leaving secondarySibling untouched,

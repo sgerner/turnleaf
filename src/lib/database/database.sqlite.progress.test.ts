@@ -1500,7 +1500,8 @@ describe('native progress transactions against SQLite', () => {
       expect.objectContaining({ label: 'SQLite sibling bookmark' }),
     ]);
 
-    // Caller passing a BookRecord copy without syncProgress still skips remote fetches via SQLite lookup.
+    // Caller passing a BookRecord copy without syncProgress or with stale syncProgress: true
+    // still skips remote fetches via SQLite lookup.
     const siblingWithoutFlag = { ...siblingEpub };
     delete (siblingWithoutFlag as { syncProgress?: boolean }).syncProgress;
     const siblingStudy = await syncBookStudyData(client, siblingWithoutFlag);
@@ -1508,6 +1509,13 @@ describe('native progress transactions against SQLite', () => {
       'SQLite sibling highlight',
     ]);
     expect(siblingStudy.bookmarks.map((item) => item.label)).toEqual(['SQLite sibling bookmark']);
+    const siblingStaleTrue = await syncBookStudyData(client, {
+      ...siblingEpub,
+      syncProgress: true,
+    });
+    expect(siblingStaleTrue.annotations.map((item) => item.excerpt)).toEqual([
+      'SQLite sibling highlight',
+    ]);
     expect(client.getAnnotations).not.toHaveBeenCalled();
     expect(client.getPersonalToc).not.toHaveBeenCalled();
 

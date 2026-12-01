@@ -1397,4 +1397,25 @@ describe('Reader mount lifecycle', () => {
       emptyPassagesDialog.querySelector('[aria-label="Close highlights and notes"]'),
     );
   });
+
+  it('omits the toolbar sync button for local-only books without onSyncLatest while keeping bookmarks and notes controls', async () => {
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:local-only-sibling',
+        bookId: 'book-local-only',
+        title: 'Local Sibling EPUB',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+    await settle();
+
+    expect(target.querySelector('[aria-label="Sync latest reading position"]')).toBeNull();
+    expect(target.querySelector('[aria-controls="reader-bookmarks"]')).not.toBeNull();
+    expect(target.querySelector('[aria-controls="reader-annotations"]')).not.toBeNull();
+  });
 });

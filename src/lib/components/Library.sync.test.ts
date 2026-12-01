@@ -665,4 +665,106 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(progressSaveCount).toBe(0);
   });
+
+  it('skips open-progress probes and hides Sync furthest read for syncProgress: false sibling EPUBs', async () => {
+    const siblingBook: BookRecord = {
+      ...seededBook,
+      id: 'server-1:1:10:2',
+      title: 'The Left Hand of Darkness (Bonus Appendix)',
+      downloadPath: 'books/book-1-bonus.epub',
+      downloadStatus: 'available',
+      syncProgress: false,
+    };
+    await reconcileBooks(server.id, [siblingBook]);
+    await saveLocalProgress(siblingBook, 'epubcfi(/6/2!/4/2)', '//body/p[1]', 0.2, 1);
+
+    let getProgressCount = 0;
+    let saveProgressCount = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/get-progress') {
+        getProgressCount += 1;
+        return jsonResponse({
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: 10,
+          pageNum: 80,
+          bookScrollId: '//body/p[80]',
+          lastModifiedUtc: '2026-09-09T00:00:00.000Z',
+        });
+      }
+      if (url.pathname === '/api/Reader/progress') {
+        saveProgressCount += 1;
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(0)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse({
+          volumes: [
+            {
+              id: 1,
+              chapters: [
+                {
+                  id: 10,
+                  volumeId: 1,
+                  title: siblingBook.title,
+                  titleName: siblingBook.title,
+                  pages: 100,
+                  pagesRead: 0,
+                  format: 3,
+                  files: [{ id: 2, format: 3, extension: '.epub', bytes: 2048 }],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    // Keep offline during initial mount so catalog refresh does not overwrite the seeded syncProgress: false fixture,
+    // then go online before opening the action menu and opening the sibling EPUB.
+    networkConnected = false;
+    const { target } = await mountLibrary();
+    await waitForCondition(() =>
+      [...target.querySelectorAll<HTMLButtonElement>('[data-book-actions]')].some((button) =>
+        button.getAttribute('aria-label')?.includes(siblingBook.title),
+      ),
+    );
+
+    networkConnected = true;
+    const actionsButton = [
+      ...target.querySelectorAll<HTMLButtonElement>('[data-book-actions]'),
+    ].find((button) => button.getAttribute('aria-label')?.includes(siblingBook.title));
+    expect(actionsButton).toBeDefined();
+    actionsButton!.click();
+    flushSync();
+
+    // Secondary local-only sibling EPUB must not offer "Sync furthest read"
+    expect(document.body.textContent).not.toContain('Sync furthest read');
+    expect(document.body.textContent).toContain('Mark as read');
+
+    // Close menu and open the sibling book while online: must not probe /api/Reader/get-progress or upload progress
+    const closeBackdrop = document.querySelector<HTMLButtonElement>('[aria-label="Close"]');
+    closeBackdrop?.click();
+    flushSync();
+
+    const openButton = [...target.querySelectorAll<HTMLButtonElement>('[data-book-open]')].find(
+      (button) => button.getAttribute('aria-label')?.includes(siblingBook.title),
+    );
+    expect(openButton).toBeDefined();
+    openButton!.click();
+    flushSync();
+
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(getProgressCount).toBe(0);
+    expect(saveProgressCount).toBe(0);
+    expect(document.body.textContent).not.toContain('Continue from Kavita');
+  });
 });

@@ -396,11 +396,9 @@ export async function syncBookStudyData(
     return loadLocalStudyData();
   }
 
-  if (book.syncProgress === undefined) {
-    const storedBook = await getBookById(book.id, { includeDescription: false });
-    if (storedBook && (storedBook.remoteAvailable === false || storedBook.syncProgress === false)) {
-      return loadLocalStudyData();
-    }
+  const storedBook = await getBookById(book.id, { includeDescription: false });
+  if (storedBook && (storedBook.remoteAvailable === false || storedBook.syncProgress === false)) {
+    return loadLocalStudyData();
   }
 
   if (signal?.aborted || (canSync && !(await canSync()))) {
@@ -449,7 +447,9 @@ export async function syncLibraryAnnotations(
     throw new DOMException('Aborted', 'AbortError');
   }
 
-  const catalog = books ?? (await getBooks(serverId, { includeDescription: false }));
+  const storedBooks = await getBooks(serverId, { includeDescription: false });
+  const storedById = new Map(storedBooks.map((item) => [item.id, item]));
+  const catalog = books ?? storedBooks;
   if (signal?.aborted || (canSync && !(await canSync()))) {
     throw new DOMException('Aborted', 'AbortError');
   }
@@ -457,12 +457,17 @@ export async function syncLibraryAnnotations(
   const seriesIds = [
     ...new Set(
       catalog
-        .filter(
-          (book) =>
-            book.serverId === serverId &&
-            book.remoteAvailable !== false &&
-            book.syncProgress !== false,
-        )
+        .filter((book) => {
+          if (
+            book.serverId !== serverId ||
+            book.remoteAvailable === false ||
+            book.syncProgress === false
+          ) {
+            return false;
+          }
+          const stored = storedById.get(book.id);
+          return !stored || (stored.remoteAvailable !== false && stored.syncProgress !== false);
+        })
         .map((book) => book.seriesId),
     ),
   ];

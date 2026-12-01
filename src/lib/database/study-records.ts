@@ -92,6 +92,7 @@ function parseStrictLegacyArray<T>(
 export function migrateLegacyPreferenceEntries(
   entries: Iterable<[string, unknown]>,
   activeBookIds: ReadonlySet<string>,
+  localOnlyBookIds?: ReadonlySet<string>,
 ): {
   annotations: StoredAnnotationRecord[];
   bookmarks: StoredBookmarkRecord[];
@@ -124,11 +125,13 @@ export function migrateLegacyPreferenceEntries(
     const prefix = key.slice(0, separator);
     const bookId = key.slice(separator + 1);
     if (!bookId || !activeBookIds.has(bookId)) continue;
+    const isLocalOnly = localOnlyBookIds?.has(bookId) === true;
 
     if (prefix === 'readerAnnotations') {
       const items = parseStrictLegacyArray(raw, isStoredAnnotation);
       if (items === null) continue;
       for (const item of items) {
+        if (isLocalOnly && item.syncState === 'pending_delete') continue;
         const id = `${bookId}:${item.id}`;
         if (seenAnnotationIds.has(id)) continue;
         seenAnnotationIds.add(id);
@@ -170,7 +173,7 @@ export function migrateLegacyPreferenceEntries(
           updatedAt:
             typeof item.updatedAt === 'string' && item.updatedAt ? item.updatedAt : item.createdAt,
           remoteUpdatedAt: null,
-          syncState: normalizeSyncState(item.syncState),
+          syncState: isLocalOnly ? 'synced' : normalizeSyncState(item.syncState),
           syncRevision: 1,
           attemptCount: 0,
           lastAttemptAt: null,
@@ -183,6 +186,7 @@ export function migrateLegacyPreferenceEntries(
       if (items === null) continue;
       const bookBookmarks: StoredBookmarkRecord[] = [];
       for (const item of items) {
+        if (isLocalOnly && item.syncState === 'pending_delete') continue;
         const id = `${bookId}:${item.id}`;
         if (seenBookmarkIds.has(id)) continue;
         seenBookmarkIds.add(id);
@@ -219,7 +223,7 @@ export function migrateLegacyPreferenceEntries(
           savedAt: item.savedAt,
           updatedAt:
             typeof item.updatedAt === 'string' && item.updatedAt ? item.updatedAt : item.savedAt,
-          syncState: normalizeSyncState(item.syncState),
+          syncState: isLocalOnly ? 'synced' : normalizeSyncState(item.syncState),
           syncRevision: 1,
           attemptCount: 0,
           lastAttemptAt: null,

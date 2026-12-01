@@ -1999,27 +1999,29 @@
               </svg>
               <span class="reader-toolbar-label">{t('reader.toolbar.search')}</span>
             </button>
-            <button
-              class="btn preset-tonal-surface min-h-12"
-              type="button"
-              onclick={() => syncLatestLocation()}
-              aria-label={t('reader.toolbar.syncTitle')}
-              title={t('reader.toolbar.syncTitle')}
-              disabled={syncingLatest}
-            >
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 24 24"
-                class:animate-spin={syncingLatest}
-                class="reader-toolbar-icon reader-toolbar-icon-always"
+            {#if onSyncLatest}
+              <button
+                class="btn preset-tonal-surface min-h-12"
+                type="button"
+                onclick={() => syncLatestLocation()}
+                aria-label={t('reader.toolbar.syncTitle')}
+                title={t('reader.toolbar.syncTitle')}
+                disabled={syncingLatest}
               >
-                <path
-                  fill="currentColor"
-                  d="M17.7 6.3A8 8 0 0 0 4.3 10H2l3.5 3.5L9 10H6.4a5.8 5.8 0 0 1 9.8-2.2l1.5-1.5ZM18.5 10.5 15 14h2.6a5.8 5.8 0 0 1-9.8 2.2l-1.5 1.5A8 8 0 0 0 19.7 14H22l-3.5-3.5Z"
-                />
-              </svg>
-              <span class="reader-toolbar-label">{t('reader.toolbar.sync')}</span>
-            </button>
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 24 24"
+                  class:animate-spin={syncingLatest}
+                  class="reader-toolbar-icon reader-toolbar-icon-always"
+                >
+                  <path
+                    fill="currentColor"
+                    d="M17.7 6.3A8 8 0 0 0 4.3 10H2l3.5 3.5L9 10H6.4a5.8 5.8 0 0 1 9.8-2.2l1.5-1.5ZM18.5 10.5 15 14h2.6a5.8 5.8 0 0 1-9.8 2.2l-1.5 1.5A8 8 0 0 0 19.7 14H22l-3.5-3.5Z"
+                  />
+                </svg>
+                <span class="reader-toolbar-label">{t('reader.toolbar.sync')}</span>
+              </button>
+            {/if}
           </div>
           <p class="reader-toolbar-title rounded-md preset-filled-surface-50-950 px-3 py-1.5">
             {title}

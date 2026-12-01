@@ -633,12 +633,18 @@ function readBrowserState(): BrowserDatabaseState {
     };
 
     if (Object.keys(preferences).some(isLegacyStudyPreferenceKey)) {
-      const activeBookIds = new Set(
-        serverConfig
-          ? books.filter((book) => book.serverId === serverConfig.id).map((book) => book.id)
-          : [],
+      const activeServerBooks = serverConfig
+        ? books.filter((book) => book.serverId === serverConfig.id)
+        : [];
+      const activeBookIds = new Set(activeServerBooks.map((book) => book.id));
+      const localOnlyBookIds = new Set(
+        activeServerBooks.filter((book) => book.syncProgress === false).map((book) => book.id),
       );
-      const migrated = migrateLegacyPreferenceEntries(Object.entries(preferences), activeBookIds);
+      const migrated = migrateLegacyPreferenceEntries(
+        Object.entries(preferences),
+        activeBookIds,
+        localOnlyBookIds,
+      );
       if (migrated.keysToRemove.length > 0) {
         const nextAnnotations: Record<string, StoredAnnotationRecord[]> = Object.fromEntries(
           Object.entries(state.annotations).map(([bookId, list]) => [
@@ -880,6 +886,7 @@ function buildDeleteLegacyPreferencesTasks(keysToRemove: readonly string[]): cap
 
 async function buildLegacyStudyMigrationTasks(
   db: Pick<SQLiteDBConnection, 'query'>,
+  hasSyncProgressColumn = false,
 ): Promise<{ insertTasks: capTask[]; deleteTasks: capTask[] }> {
   let preferencesRows: Record<string, unknown>[];
   try {
@@ -919,9 +926,23 @@ async function buildLegacyStudyMigrationTasks(
   }
   const activeBookIds = new Set(bookRows.map((row) => String(row.id)));
   if (activeBookIds.size === 0) return { insertTasks: [], deleteTasks: [] };
+  let localOnlyBookIds: ReadonlySet<string> | undefined;
+  if (hasSyncProgressColumn) {
+    const localOnlyRows =
+      (
+        await executeNativeQuery(
+          db,
+          `SELECT books.id FROM books
+           WHERE books.sync_progress = 0 AND books.server_id = (
+             SELECT id FROM server_config ORDER BY last_connected_at DESC LIMIT 1
+           )`,
+        )
+      ).values ?? [];
+    localOnlyBookIds = new Set(localOnlyRows.map((row) => String(row.id)));
+  }
 
   const entries = preferencesRows.map((row) => [String(row.key), row.value] as [string, unknown]);
-  const migrated = migrateLegacyPreferenceEntries(entries, activeBookIds);
+  const migrated = migrateLegacyPreferenceEntries(entries, activeBookIds, localOnlyBookIds);
   if (migrated.keysToRemove.length === 0) return { insertTasks: [], deleteTasks: [] };
 
   const insertTasks: capTask[] = [];
@@ -977,10 +998,12 @@ export async function migrateDatabase(
         (await executeNativeQuery(queryDb, "PRAGMA table_info('books')")).values ?? [];
       let missingBookColumns: Array<{ name: string; definition: string }> = [];
       let missingBooksServerFileIndex = false;
+      let hasSyncProgressColumn = false;
       if (bookInfoRows.length > 0) {
         const existingBookColumns = new Set(
           bookInfoRows.map((row) => String(row.name).toLowerCase()),
         );
+        hasSyncProgressColumn = existingBookColumns.has('sync_progress');
         missingBookColumns = COORDINATED_BOOK_COLUMNS.filter(
           (column) => !existingBookColumns.has(column.name.toLowerCase()),
         );
@@ -991,7 +1014,7 @@ export async function migrateDatabase(
       }
       const legacyMigration =
         currentVersion >= 3
-          ? await buildLegacyStudyMigrationTasks(queryDb)
+          ? await buildLegacyStudyMigrationTasks(queryDb, hasSyncProgressColumn)
           : { insertTasks: [], deleteTasks: [] };
       await executeNativeTransaction({ executeSet: db.executeSet.bind(db) }, [
         ...missingBookColumns.map((column) => ({
@@ -1227,11 +1250,14 @@ export async function reconcileBooks(
         const oldBook = existingById.get(oldId);
         if (!newBook || !oldBook) continue;
         if (state.readingState[oldId]) {
-          state.readingState[newId] = state.readingState[oldId];
+          state.readingState[newId] =
+            newBook.syncProgress === false
+              ? { ...state.readingState[oldId], pendingSync: false }
+              : state.readingState[oldId];
           delete state.readingState[oldId];
         }
         const oldQueue = state.syncQueue[oldId];
-        if (oldQueue) {
+        if (oldQueue && newBook.syncProgress !== false) {
           const oldCompleted = oldBook.pages > 0 && oldBook.pagesRead >= oldBook.pages;
           const nextPagesRead =
             oldCompleted && newBook.pages > oldBook.pages ? newBook.pages : oldBook.pagesRead;
@@ -1251,6 +1277,11 @@ export async function reconcileBooks(
             lastAttemptAt: null,
             lastError: null,
           };
+          delete state.syncQueue[oldId];
+        } else {
+          if (newBook.syncProgress === false) {
+            delete state.syncQueue[newId];
+          }
           delete state.syncQueue[oldId];
         }
         for (const prefix of READER_PREFERENCE_PREFIXES) {
@@ -1810,10 +1841,18 @@ export async function reconcileBooksInTransaction(
       const newBook = incomingById.get(newId);
       if (!newBook) continue;
       if (readingByBookId.has(oldId)) {
-        tasks.push({
-          statement: 'UPDATE OR REPLACE reading_state SET book_id=? WHERE book_id=?',
-          values: [newId, oldId],
-        });
+        tasks.push(
+          newBook.syncProgress === false
+            ? {
+                statement:
+                  'UPDATE OR REPLACE reading_state SET book_id=?, pending_sync=0 WHERE book_id=?',
+                values: [newId, oldId],
+              }
+            : {
+                statement: 'UPDATE OR REPLACE reading_state SET book_id=? WHERE book_id=?',
+                values: [newId, oldId],
+              },
+        );
       }
       const oldPayloadJson = syncPayloadByBookId.get(oldId);
       if (oldPayloadJson !== undefined && newBook.syncProgress !== false) {
@@ -1830,6 +1869,11 @@ export async function reconcileBooksInTransaction(
             SET book_id=?, payload_json=?, attempt_count=0, last_attempt_at=NULL, last_error=NULL
             WHERE book_id=?`,
           values: [newId, rewrittenPayload, oldId],
+        });
+      } else if (newBook.syncProgress === false) {
+        tasks.push({
+          statement: 'DELETE FROM sync_queue WHERE book_id IN (?, ?)',
+          values: [oldId, newId],
         });
       }
       let hadOldPreference = false;

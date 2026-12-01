@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: harden syncProgress study/progress parity and v10->v11 sibling migration
 - fix: scope study pulls, reconciliations, and uploads to sync-eligible EPUBs
 - fix: preserve malformed, unmatched, and no-active-book preference entries in v11 migration
 - test: avoid timestamp collision in log redaction test and align v11 test labels

@@ -3192,6 +3192,226 @@ describe('coordinated schema v8-v11 migrations and legacy study-data rollback ag
       }
     }
   });
+
+  it('keeps v10->v11 migrated annotations and bookmarks local-only for sync_progress=0 sibling EPUBs with exact SQLite and browser parity', async () => {
+    const BROWSER_STORAGE_KEY = 'turnleaf_browser_database_v1';
+    const previousWindow = (globalThis as { window?: unknown }).window;
+    const map = new Map<string, string>();
+    const storage: Storage = {
+      get length() {
+        return map.size;
+      },
+      clear: () => map.clear(),
+      getItem: (key) => map.get(key) ?? null,
+      key: (index) => [...map.keys()][index] ?? null,
+      removeItem: (key) => {
+        map.delete(key);
+      },
+      setItem: (key, value) => {
+        map.set(key, value);
+      },
+    };
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: { localStorage: storage },
+    });
+
+    const serverConfig = {
+      id: 'srv_active',
+      displayName: 'Active Kavita',
+      baseUrl: 'https://active.example',
+      credentialRef: 'server_srv_active_api_key',
+      kavitaVersion: '0.8.8',
+      lastConnectedAt: '2026-02-01T00:00:00.000Z',
+    };
+    const primaryBook: BookRecord = {
+      ...baseBook,
+      id: 'srv_active:1:11',
+      serverId: 'srv_active',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 11,
+      chapterId: 11,
+      title: 'Book Eleven (Part 1)',
+      syncProgress: true,
+    };
+    const siblingBook: BookRecord = {
+      ...baseBook,
+      id: 'srv_active:1:11:2115',
+      serverId: 'srv_active',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 11,
+      chapterId: 11,
+      title: 'Book Eleven (Part 2)',
+      syncProgress: false,
+    };
+    const legacyPreferences: Record<string, string> = {
+      'readerAnnotations:srv_active:1:11': JSON.stringify([
+        {
+          id: 'ann-primary',
+          cfi: 'epubcfi(/6/2!/4/2/1:0)',
+          excerpt: 'Primary quote',
+          note: 'Needs remote upload',
+          createdAt: '2026-01-02T00:00:00.000Z',
+        },
+      ]),
+      'readerAnnotations:srv_active:1:11:2115': JSON.stringify([
+        {
+          id: 'ann-sibling',
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          excerpt: 'Sibling local quote',
+          note: 'Stays local',
+          createdAt: '2026-01-03T00:00:00.000Z',
+        },
+        {
+          id: 'ann-sibling-deleted',
+          cfi: 'epubcfi(/6/4!/4/4/1:0)',
+          excerpt: 'Deleted local tombstone',
+          note: '',
+          createdAt: '2026-01-03T01:00:00.000Z',
+          syncState: 'pending_delete',
+        },
+      ]),
+      'readerBookmarks:srv_active:1:11:2115': JSON.stringify([
+        {
+          id: 'bm-sibling',
+          cfi: 'epubcfi(/6/4!/4/2)',
+          href: 'Text/part2.xhtml',
+          percentage: 0.5,
+          label: 'Sibling Bookmark',
+          savedAt: '2026-01-03T02:00:00.000Z',
+        },
+        {
+          id: 'bm-sibling-deleted',
+          cfi: 'epubcfi(/6/4!/4/6)',
+          href: 'Text/part2.xhtml',
+          percentage: 0.6,
+          label: 'Deleted Sibling Bookmark',
+          savedAt: '2026-01-03T03:00:00.000Z',
+          syncState: 'pending_delete',
+        },
+      ]),
+    };
+
+    try {
+      db = createActualV10Database();
+      db.prepare(
+        `INSERT INTO server_config
+          (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+          VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(
+        serverConfig.id,
+        serverConfig.displayName,
+        serverConfig.baseUrl,
+        serverConfig.credentialRef,
+        serverConfig.kavitaVersion,
+        serverConfig.lastConnectedAt,
+      );
+      const insBook = db.prepare(
+        `INSERT INTO books
+          (id, server_id, library_id, series_id, volume_id, chapter_id, title, format, metadata_refreshed_at, download_status, pages, pages_read, created_at, sync_progress)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 'epub', '2026-02-01T00:00:00.000Z', 'none', 100, 0, '2026-02-01T00:00:00.000Z', ?)`,
+      );
+      insBook.run(
+        primaryBook.id,
+        primaryBook.serverId,
+        primaryBook.libraryId,
+        primaryBook.seriesId,
+        primaryBook.volumeId,
+        primaryBook.chapterId,
+        primaryBook.title,
+        1,
+      );
+      insBook.run(
+        siblingBook.id,
+        siblingBook.serverId,
+        siblingBook.libraryId,
+        siblingBook.seriesId,
+        siblingBook.volumeId,
+        siblingBook.chapterId,
+        siblingBook.title,
+        0,
+      );
+      const insPref = db.prepare(
+        'INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)',
+      );
+      for (const [key, value] of Object.entries(legacyPreferences)) {
+        insPref.run(key, value, '2026-02-01T00:00:00.000Z');
+      }
+
+      await migrateDatabase(createMigrationAdapter(db));
+
+      expect(
+        db.prepare('SELECT id, book_id, sync_state FROM annotations ORDER BY id ASC').all(),
+      ).toEqual([
+        {
+          id: 'srv_active:1:11:2115:ann-sibling',
+          book_id: siblingBook.id,
+          sync_state: 'synced',
+        },
+        {
+          id: 'srv_active:1:11:ann-primary',
+          book_id: primaryBook.id,
+          sync_state: 'pending_create',
+        },
+      ]);
+      expect(
+        db.prepare('SELECT id, book_id, sync_state FROM bookmarks ORDER BY id ASC').all(),
+      ).toEqual([
+        {
+          id: 'srv_active:1:11:2115:bm-sibling',
+          book_id: siblingBook.id,
+          sync_state: 'synced',
+        },
+      ]);
+
+      storage.setItem(
+        BROWSER_STORAGE_KEY,
+        JSON.stringify({
+          serverConfig,
+          books: [primaryBook, siblingBook],
+          readingState: {},
+          syncQueue: {},
+          preferences: legacyPreferences,
+        }),
+      );
+
+      const browserPrimaryAnnotations = await getBookAnnotations(primaryBook.id);
+      const browserSiblingAnnotations = await getBookAnnotations(siblingBook.id);
+      const browserSiblingBookmarks = await getBookBookmarks(siblingBook.id);
+      const nativePrimaryAnnotations = (
+        db
+          .prepare('SELECT * FROM annotations WHERE book_id=? ORDER BY created_at ASC, id ASC')
+          .all(primaryBook.id) as Array<Record<string, unknown>>
+      ).map((row) => toStoredAnnotation(mapAnnotationRow(row)));
+      const nativeSiblingAnnotations = (
+        db
+          .prepare('SELECT * FROM annotations WHERE book_id=? ORDER BY created_at ASC, id ASC')
+          .all(siblingBook.id) as Array<Record<string, unknown>>
+      ).map((row) => toStoredAnnotation(mapAnnotationRow(row)));
+      const nativeSiblingBookmarks = (
+        db
+          .prepare('SELECT * FROM bookmarks WHERE book_id=? ORDER BY saved_at DESC, id ASC')
+          .all(siblingBook.id) as Array<Record<string, unknown>>
+      ).map((row) => toStoredBookmark(mapBookmarkRow(row)));
+
+      expect(browserPrimaryAnnotations).toEqual(nativePrimaryAnnotations);
+      expect(browserSiblingAnnotations).toEqual(nativeSiblingAnnotations);
+      expect(browserSiblingBookmarks).toEqual(nativeSiblingBookmarks);
+      expect(browserSiblingAnnotations[0]?.syncState).toBe('synced');
+      expect(browserSiblingBookmarks[0]?.syncState).toBe('synced');
+    } finally {
+      if (previousWindow === undefined) {
+        Reflect.deleteProperty(globalThis, 'window');
+      } else {
+        Object.defineProperty(globalThis, 'window', {
+          configurable: true,
+          value: previousWindow,
+        });
+      }
+    }
+  });
 });
 
 describe('idempotent v8 schema upgrades across earlier versions', () => {
