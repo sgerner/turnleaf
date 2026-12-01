@@ -6,6 +6,8 @@ import {
   DEFAULT_SEARCH_CHAPTER_LIMIT,
   DEFAULT_SEARCH_MATCH_LIMIT,
   clipReaderSearchExcerpt,
+  createReaderSearchCursor,
+  getReaderSectionSearchCursor,
   normalizeReaderSearchQuery,
   searchSectionMatches,
   splitReaderSearchExcerpt,
@@ -128,6 +130,14 @@ interface ExpandableRendition {
       }
     | undefined;
   views?: (() => RenditionViewCollection | null | undefined) | undefined;
+}
+
+interface ActiveLocationOperation {
+  generation: number;
+  target: string | undefined;
+  hasTarget: boolean;
+  settledViewportCfi: string | null;
+  settledSeq: number;
 }
 
 const ABORTED_VIEW_DISPLAY = 'TurnleafViewDisplayAborted';
@@ -664,8 +674,19 @@ export class ReaderSession {
   private resizeObserver: ResizeObserver | null = null;
   private viewportSize: { width: number; height: number } | null = null;
   private activeDisplayCount = 0;
-  private lastDisplayedTarget: string | undefined = undefined;
-  private hasDisplayedTarget = false;
+  private displayCompletionSeq = 0;
+  private supersededCompletionSeq = 0;
+  private supersededViewportCfi: string | null = null;
+  private lastSettledTarget: string | undefined = undefined;
+  private lastSettledViewportCfi: string | null = null;
+  private lastSettledSeq = 0;
+  private activeLocationOperation: ActiveLocationOperation = {
+    generation: 0,
+    target: undefined,
+    hasTarget: false,
+    settledViewportCfi: null,
+    settledSeq: 0,
+  };
   private viewportTarget: HTMLElement | null = null;
   private epubContainer: HTMLElement | null = null;
   private lockedScrollLeft = 0;
@@ -720,8 +741,19 @@ export class ReaderSession {
   ): Promise<void> {
     this.viewportTarget = target;
     this.activeDisplayCount = 0;
-    this.lastDisplayedTarget = undefined;
-    this.hasDisplayedTarget = false;
+    this.displayCompletionSeq = 0;
+    this.supersededCompletionSeq = 0;
+    this.supersededViewportCfi = null;
+    this.lastSettledTarget = undefined;
+    this.lastSettledViewportCfi = null;
+    this.lastSettledSeq = 0;
+    this.activeLocationOperation = {
+      generation: 0,
+      target: undefined,
+      hasTarget: false,
+      settledViewportCfi: null,
+      settledSeq: 0,
+    };
     this.rendition = (
       this.book as Book & {
         renderTo: (element: Element | string, options?: PaginatedRenditionOptions) => Rendition;
@@ -830,6 +862,27 @@ export class ReaderSession {
     }
     this.onLocation = onLocation;
     this.relocated = (location) => {
+      const liveViewport = this.readLiveRenditionCfi();
+      if (
+        liveViewport.known &&
+        liveViewport.cfi !== null &&
+        liveViewport.cfi !== location.start.cfi
+      ) {
+        return;
+      }
+      const ownerOp =
+        this.activeLocationOperation.generation === this.locationGeneration
+          ? this.activeLocationOperation
+          : null;
+      if (
+        this.activeDisplayCount > 0 &&
+        ownerOp !== null &&
+        ownerOp.settledSeq > 0 &&
+        ownerOp.settledViewportCfi !== null &&
+        location.start.cfi !== ownerOp.settledViewportCfi
+      ) {
+        return;
+      }
       const startCfi = this.userNavigationStartCfi ?? this.current?.start.cfi ?? null;
       const isUserNavigation =
         this.userNavigationPending &&
@@ -838,9 +891,20 @@ export class ReaderSession {
       const returnTarget = origin === 'link' ? this.pendingLinkReturnTarget : null;
       if (startCfi !== location.start.cfi) onSelection?.(null);
       this.current = location;
-      if (isUserNavigation || this.activeDisplayCount === 0 || !this.hasDisplayedTarget) {
-        this.lastDisplayedTarget = location.start.cfi;
-        this.hasDisplayedTarget = true;
+      if (this.activeDisplayCount === 0 || !ownerOp?.hasTarget) {
+        const seq = ++this.displayCompletionSeq;
+        this.lastSettledTarget = location.start.cfi;
+        this.lastSettledViewportCfi = location.start.cfi;
+        this.lastSettledSeq = seq;
+        if (ownerOp) {
+          ownerOp.target = location.start.cfi;
+          ownerOp.hasTarget = true;
+          ownerOp.settledViewportCfi = location.start.cfi;
+          ownerOp.settledSeq = seq;
+        }
+      } else if (ownerOp) {
+        ownerOp.settledViewportCfi ??= location.start.cfi;
+        this.lastSettledViewportCfi = location.start.cfi;
       }
       this.initialDisplayTarget = null;
       if (isUserNavigation || this.userNavigationOrigin === 'link') {
@@ -916,7 +980,7 @@ export class ReaderSession {
       this.rendition.on('keydown', this.keyboardNavigation);
     }
     this.applyAppearance(appearance);
-    const restoreGeneration = this.beginLocationOperation(false);
+    const restoreGeneration = this.beginLocationOperation(false, cfi ?? undefined);
     await this.rendition.started;
     this.bindEpubContainer();
     if (!this.isCurrentLocationOperation(restoreGeneration)) return;
@@ -1223,7 +1287,13 @@ export class ReaderSession {
         if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
         scannedChapters += 1;
         const matchOffset = sectionPosition === startSection ? initialMatchIndex : 0;
-        const { matches, hasMore } = section.document
+        const sectionCursor =
+          sectionPosition === startSection ? getReaderSectionSearchCursor(cursor) : null;
+        const {
+          matches,
+          hasMore,
+          nextCursor: nextSectionCursor,
+        } = section.document
           ? searchSectionMatches(
               section.document,
               normalizedQuery,
@@ -1231,10 +1301,11 @@ export class ReaderSession {
               {
                 limit: remaining,
                 offset: matchOffset,
+                cursor: sectionCursor,
                 signal,
               },
             )
-          : { matches: [], hasMore: false };
+          : { matches: [], hasMore: false, nextCursor: null };
 
         for (const match of matches) {
           if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -1251,9 +1322,13 @@ export class ReaderSession {
         if (results.length >= limit) {
           const hasMoreSections = sectionPosition + 1 < totalChapters;
           const nextCursor: ReaderSearchCursor | null = hasMore
-            ? { sectionIndex: sectionPosition, matchIndex: matchOffset + matches.length }
+            ? createReaderSearchCursor(
+                sectionPosition,
+                matchOffset + matches.length,
+                nextSectionCursor,
+              )
             : hasMoreSections
-              ? { sectionIndex: sectionPosition + 1, matchIndex: 0 }
+              ? createReaderSearchCursor(sectionPosition + 1, 0)
               : null;
           return {
             results,
@@ -1270,7 +1345,7 @@ export class ReaderSession {
             scannedChapters,
             skippedChapters: totalChapters - (sectionPosition + 1),
             totalChapters,
-            nextCursor: { sectionIndex: sectionPosition + 1, matchIndex: 0 },
+            nextCursor: createReaderSearchCursor(sectionPosition + 1, 0),
           };
         }
       } finally {
@@ -1291,6 +1366,36 @@ export class ReaderSession {
     return this.locationGeneration;
   }
 
+  cancelLocationOperation(generation?: number): boolean {
+    const rendition = this.rendition;
+    if (!rendition) return false;
+    if (generation !== undefined && !this.isCurrentLocationOperation(generation)) {
+      return false;
+    }
+    const fallbackTarget =
+      this.lastSettledTarget ?? this.current?.start.cfi ?? rendition.location?.start?.cfi;
+    const fallbackViewportCfi =
+      this.lastSettledViewportCfi ??
+      this.current?.start.cfi ??
+      rendition.location?.start?.cfi ??
+      (fallbackTarget?.startsWith('epubcfi(') ? fallbackTarget : null);
+    const nextGeneration = this.beginLocationOperation(false, fallbackTarget);
+    this.activeLocationOperation.settledViewportCfi = fallbackViewportCfi;
+    this.activeLocationOperation.settledSeq = this.lastSettledSeq;
+    if (this.activeDisplayCount === 0 && fallbackTarget !== undefined) {
+      const liveViewport = this.readLiveRenditionCfi();
+      if (
+        liveViewport.known &&
+        liveViewport.cfi !== null &&
+        fallbackViewportCfi !== null &&
+        liveViewport.cfi !== fallbackViewportCfi
+      ) {
+        void this.displayAtGeneration(fallbackTarget, nextGeneration);
+      }
+    }
+    return true;
+  }
+
   async display(href: string, userNavigation = true): Promise<void> {
     if (!this.rendition) throw new Error('Reader is not open.');
     const target = this.resolveDisplayTarget(href);
@@ -1298,7 +1403,7 @@ export class ReaderSession {
       await this.navigate(() => this.rendition!.display(target), target);
       return;
     }
-    const generation = this.beginLocationOperation(false);
+    const generation = this.beginLocationOperation(false, target);
     await this.displayAtGeneration(target, generation);
   }
 
@@ -1308,7 +1413,7 @@ export class ReaderSession {
       if (userNavigation) {
         return await this.navigate(() => this.rendition!.display(cfi), cfi);
       }
-      return await this.displayAtGeneration(cfi, this.beginLocationOperation(false));
+      return await this.displayAtGeneration(cfi, this.beginLocationOperation(false, cfi));
     } catch {
       return false;
     }
@@ -1421,8 +1526,19 @@ export class ReaderSession {
     this.resizeObserver = null;
     this.viewportSize = null;
     this.activeDisplayCount = 0;
-    this.lastDisplayedTarget = undefined;
-    this.hasDisplayedTarget = false;
+    this.displayCompletionSeq = 0;
+    this.supersededCompletionSeq = 0;
+    this.supersededViewportCfi = null;
+    this.lastSettledTarget = undefined;
+    this.lastSettledViewportCfi = null;
+    this.lastSettledSeq = 0;
+    this.activeLocationOperation = {
+      generation: 0,
+      target: undefined,
+      hasTarget: false,
+      settledViewportCfi: null,
+      settledSeq: 0,
+    };
     this.viewportTarget = null;
     this.lockedScrollLeft = 0;
     this.displayOperationCount = 0;
@@ -1703,7 +1819,7 @@ export class ReaderSession {
   ): Promise<void> {
     if (!this.rendition) return;
     try {
-      await this.navigate(() => this.rendition!.display(cfi));
+      await this.navigate(() => this.rendition!.display(cfi), cfi);
       const container = this.bindEpubContainer(contents);
       if (container) this.lockedScrollLeft = container.scrollLeft;
       this.syncVisibleColumnLinks();
@@ -1983,10 +2099,12 @@ export class ReaderSession {
     while (this.isCurrentLocationOperation(generation)) {
       const rendition = this.rendition;
       if (!rendition) return false;
+      this.setOperationTarget(generation, target);
       if (!rendition.location?.start?.cfi) {
         this.initialDisplayTarget = target ?? '';
       }
       const resizeRevisionBefore = this.resizeRevision;
+      const operationStartSeq = this.displayCompletionSeq;
       this.activeInitialDisplay = true;
       this.activeDisplayCount += 1;
       try {
@@ -1995,15 +2113,42 @@ export class ReaderSession {
           else await rendition.display(target);
         });
         if (this.isCurrentLocationOperation(generation)) {
-          this.lastDisplayedTarget = target;
-          this.hasDisplayedTarget = true;
+          if (this.shouldReplayAfterConcurrentSupersede(operationStartSeq, target)) {
+            await this.runDisplayOperation(() => rendition.display(target!));
+            if (!this.isCurrentLocationOperation(generation)) {
+              const completionSeq = this.recordSupersededCompletion(resizeRevisionBefore);
+              await this.reconcileOperationDisplay(
+                this.locationGeneration,
+                target,
+                completionSeq,
+                true,
+                resizeRevisionBefore,
+              );
+              return false;
+            }
+          }
+          this.markOperationSettled(generation, target);
           return true;
         }
-        await this.reconcileSupersededDisplay(target);
+        const completionSeq = this.recordSupersededCompletion(resizeRevisionBefore);
+        await this.reconcileOperationDisplay(
+          this.locationGeneration,
+          target,
+          completionSeq,
+          true,
+          resizeRevisionBefore,
+        );
         return false;
       } catch (error) {
         if (!this.isCurrentLocationOperation(generation)) {
-          await this.reconcileSupersededDisplay(target);
+          const completionSeq = ++this.displayCompletionSeq;
+          await this.reconcileOperationDisplay(
+            this.locationGeneration,
+            target,
+            completionSeq,
+            false,
+            resizeRevisionBefore,
+          );
           return false;
         }
         if (isAbortedViewDisplayError(error)) {
@@ -2028,15 +2173,24 @@ export class ReaderSession {
     if (!target) return false;
     const section = this.getSpine().sections[target.spineIndex];
     if (!section) return false;
+    const resizeRevisionBefore = this.resizeRevision;
+    let stepTarget: string = section.href;
+    this.setOperationTarget(generation, stepTarget);
     this.activeDisplayCount += 1;
     try {
       await this.runDisplayOperation(() => rendition.display(section.href));
       if (!this.isCurrentLocationOperation(generation)) {
-        await this.reconcileSupersededDisplay(section.href);
+        const completionSeq = this.recordSupersededCompletion(resizeRevisionBefore);
+        await this.reconcileOperationDisplay(
+          this.locationGeneration,
+          section.href,
+          completionSeq,
+          true,
+          resizeRevisionBefore,
+        );
         return false;
       }
-      this.lastDisplayedTarget = section.href;
-      this.hasDisplayedTarget = true;
+      this.markOperationSettled(generation, section.href);
       if (target.contentXPath === '/html/body') return true;
       const contents = (rendition.getContents() as unknown as Contents[]).find(
         (item) => item.sectionIndex === target.spineIndex,
@@ -2046,15 +2200,48 @@ export class ReaderSession {
       if (!node) return false;
       const cfi = this.cfiFromXPathNode(contents, node);
       if (!(contents.range(cfi) as Range | null)) return false;
+      stepTarget = cfi;
+      this.setOperationTarget(generation, cfi);
+      const cfiStartSeq = this.displayCompletionSeq;
       await this.runDisplayOperation(() => rendition.display(cfi));
       if (this.isCurrentLocationOperation(generation)) {
-        this.lastDisplayedTarget = cfi;
-        this.hasDisplayedTarget = true;
+        if (this.shouldReplayAfterConcurrentSupersede(cfiStartSeq, cfi)) {
+          await this.runDisplayOperation(() => rendition.display(cfi));
+          if (!this.isCurrentLocationOperation(generation)) {
+            const completionSeq = this.recordSupersededCompletion(resizeRevisionBefore);
+            await this.reconcileOperationDisplay(
+              this.locationGeneration,
+              cfi,
+              completionSeq,
+              true,
+              resizeRevisionBefore,
+            );
+            return false;
+          }
+        }
+        this.markOperationSettled(generation, cfi);
         return true;
       }
-      await this.reconcileSupersededDisplay(cfi);
+      const completionSeq = this.recordSupersededCompletion(resizeRevisionBefore);
+      await this.reconcileOperationDisplay(
+        this.locationGeneration,
+        cfi,
+        completionSeq,
+        true,
+        resizeRevisionBefore,
+      );
       return false;
     } catch {
+      if (!this.isCurrentLocationOperation(generation)) {
+        const completionSeq = ++this.displayCompletionSeq;
+        await this.reconcileOperationDisplay(
+          this.locationGeneration,
+          stepTarget,
+          completionSeq,
+          false,
+          resizeRevisionBefore,
+        );
+      }
       // A server XPath from a changed EPUB is not safe to guess around.
       return false;
     } finally {
@@ -2092,25 +2279,54 @@ export class ReaderSession {
   }
 
   private async navigate(display: () => Promise<unknown>, target?: string): Promise<boolean> {
-    const generation = this.beginLocationOperation(true);
+    const generation = this.beginLocationOperation(true, target);
+    const resizeRevisionBefore = this.resizeRevision;
+    const operationStartSeq = this.displayCompletionSeq;
     this.activeDisplayCount += 1;
     try {
       await this.runDisplayOperation(display);
       if (this.isCurrentLocationOperation(generation)) {
-        if (target !== undefined) {
-          this.lastDisplayedTarget = target;
-          this.hasDisplayedTarget = true;
+        const resolvedTarget =
+          target ?? this.readLiveRenditionCfi().cfi ?? this.current?.start.cfi ?? undefined;
+        if (this.shouldReplayAfterConcurrentSupersede(operationStartSeq, resolvedTarget)) {
+          await this.runDisplayOperation(() => this.rendition!.display(resolvedTarget!));
+          if (!this.isCurrentLocationOperation(generation)) {
+            const completionSeq = this.recordSupersededCompletion(resizeRevisionBefore);
+            await this.reconcileOperationDisplay(
+              this.locationGeneration,
+              resolvedTarget,
+              completionSeq,
+              true,
+              resizeRevisionBefore,
+            );
+            return false;
+          }
         }
+        this.markOperationSettled(generation, resolvedTarget);
         return true;
       }
-      await this.reconcileSupersededDisplay(target);
+      const completionSeq = this.recordSupersededCompletion(resizeRevisionBefore);
+      await this.reconcileOperationDisplay(
+        this.locationGeneration,
+        target,
+        completionSeq,
+        true,
+        resizeRevisionBefore,
+      );
       return false;
     } catch (error) {
       if (this.isCurrentLocationOperation(generation)) {
         this.userNavigationPending = false;
         this.userNavigationStartCfi = null;
       } else {
-        await this.reconcileSupersededDisplay(target);
+        const completionSeq = ++this.displayCompletionSeq;
+        await this.reconcileOperationDisplay(
+          this.locationGeneration,
+          target,
+          completionSeq,
+          false,
+          resizeRevisionBefore,
+        );
         return false;
       }
       throw error;
@@ -2119,22 +2335,162 @@ export class ReaderSession {
     }
   }
 
-  private async reconcileSupersededDisplay(staleTarget?: string): Promise<void> {
-    const rendition = this.rendition;
-    if (!rendition || this.activeDisplayCount > 1 || !this.hasDisplayedTarget) return;
-    const activeTarget = this.lastDisplayedTarget ?? this.current?.start.cfi;
-    const liveCfi = this.current?.start.cfi ?? rendition.location?.start?.cfi ?? null;
-    if (activeTarget === undefined || activeTarget === staleTarget || liveCfi === activeTarget) {
-      return;
+  private readLiveRenditionCfi(): { known: boolean; cfi: string | null } {
+    const rendition = this.rendition as (Rendition & { currentLocation?: () => unknown }) | null;
+    if (!rendition || typeof rendition.currentLocation !== 'function') {
+      return { known: false, cfi: null };
     }
     try {
-      await this.runDisplayOperation(() => rendition.display(activeTarget));
+      const current = rendition.currentLocation();
+      if (
+        !current ||
+        typeof current !== 'object' ||
+        ('then' in current && typeof (current as { then?: unknown }).then === 'function')
+      ) {
+        return { known: false, cfi: null };
+      }
+      const startCfi = (current as { start?: { cfi?: unknown } }).start?.cfi;
+      if (typeof startCfi === 'string' && startCfi.length > 0) {
+        return { known: true, cfi: startCfi };
+      }
+      const directCfi = (current as { cfi?: unknown }).cfi;
+      if (typeof directCfi === 'string' && directCfi.length > 0) {
+        return { known: true, cfi: directCfi };
+      }
+      return { known: false, cfi: null };
     } catch {
-      // Keep the session stable if the active target cannot be re-displayed during teardown.
+      return { known: false, cfi: null };
     }
   }
 
-  private beginLocationOperation(userNavigation: boolean): number {
+  private setOperationTarget(generation: number, target: string | undefined): void {
+    if (this.activeLocationOperation.generation !== generation) return;
+    this.activeLocationOperation.target = target;
+    this.activeLocationOperation.hasTarget = target !== undefined;
+  }
+
+  private recordSupersededCompletion(resizeRevisionBefore: number): number {
+    const completionSeq = ++this.displayCompletionSeq;
+    if (resizeRevisionBefore === this.resizeRevision) {
+      const liveViewport = this.readLiveRenditionCfi();
+      this.supersededCompletionSeq = completionSeq;
+      this.supersededViewportCfi = liveViewport.known ? liveViewport.cfi : null;
+    }
+    return completionSeq;
+  }
+
+  private shouldReplayAfterConcurrentSupersede(
+    operationStartSeq: number,
+    target: string | undefined,
+  ): boolean {
+    if (
+      this.supersededCompletionSeq <= operationStartSeq ||
+      this.activeDisplayCount !== 1 ||
+      target === undefined
+    ) {
+      return false;
+    }
+    const liveViewport = this.readLiveRenditionCfi();
+    if (liveViewport.known) {
+      if (liveViewport.cfi === null) return true;
+      return this.supersededViewportCfi === null || liveViewport.cfi === this.supersededViewportCfi;
+    }
+    const cachedCfi = this.current?.start.cfi ?? this.rendition?.location?.start?.cfi ?? null;
+    return cachedCfi !== target;
+  }
+
+  private markOperationSettled(generation: number, target: string | undefined): void {
+    if (this.activeLocationOperation.generation !== generation) return;
+    const liveViewport = this.readLiveRenditionCfi();
+    const resolvedTarget = target ?? liveViewport.cfi ?? this.current?.start.cfi ?? undefined;
+    const viewportCfi = liveViewport.known
+      ? liveViewport.cfi
+      : this.activeLocationOperation.settledViewportCfi;
+    const seq = ++this.displayCompletionSeq;
+    this.activeLocationOperation.target = resolvedTarget;
+    this.activeLocationOperation.hasTarget = resolvedTarget !== undefined;
+    this.activeLocationOperation.settledViewportCfi = viewportCfi;
+    this.activeLocationOperation.settledSeq = seq;
+    if (resolvedTarget !== undefined) {
+      this.lastSettledTarget = resolvedTarget;
+      this.lastSettledViewportCfi =
+        viewportCfi ?? this.current?.start.cfi ?? this.rendition?.location?.start?.cfi ?? null;
+      this.lastSettledSeq = seq;
+    }
+  }
+
+  private async reconcileOperationDisplay(
+    initialOwnerGeneration: number,
+    initialStaleTarget: string | undefined,
+    initialCompletionSeq: number,
+    initialDidComplete: boolean,
+    initialResizeRevisionBefore: number,
+  ): Promise<void> {
+    let ownerGeneration = initialOwnerGeneration;
+    let staleTarget = initialStaleTarget;
+    let completionSeq = initialCompletionSeq;
+    let didCompleteDisplay = initialDidComplete;
+    let resizeRevisionBefore = initialResizeRevisionBefore;
+
+    while (this.isCurrentLocationOperation(ownerGeneration)) {
+      const rendition = this.rendition;
+      if (!rendition || this.activeDisplayCount > 1) return;
+      const ownerOp =
+        this.activeLocationOperation.generation === ownerGeneration
+          ? this.activeLocationOperation
+          : null;
+      const activeTarget = ownerOp?.hasTarget
+        ? ownerOp.target
+        : (this.lastSettledTarget ?? this.current?.start.cfi);
+      if (activeTarget === undefined || activeTarget === staleTarget) {
+        return;
+      }
+
+      const settledSeq = ownerOp?.settledSeq ?? 0;
+      const supersededAfterOwnerSettled =
+        settledSeq === 0 || (didCompleteDisplay && completionSeq > settledSeq);
+      const liveViewport = this.readLiveRenditionCfi();
+      const expectedViewportCfi =
+        ownerOp?.settledViewportCfi ?? (activeTarget.startsWith('epubcfi(') ? activeTarget : null);
+
+      if (liveViewport.known) {
+        if (expectedViewportCfi !== null && liveViewport.cfi === expectedViewportCfi) {
+          return;
+        }
+        if (expectedViewportCfi === null && !supersededAfterOwnerSettled) {
+          return;
+        }
+      } else {
+        const cachedCfi = this.current?.start.cfi ?? rendition.location?.start?.cfi ?? null;
+        const abortedByResize = resizeRevisionBefore !== this.resizeRevision;
+        if (cachedCfi === activeTarget && (!supersededAfterOwnerSettled || abortedByResize)) {
+          return;
+        }
+      }
+
+      const repairResizeRevision = this.resizeRevision;
+      try {
+        await this.runDisplayOperation(() => rendition.display(activeTarget));
+      } catch {
+        // Keep the session stable if the active target cannot be re-displayed during teardown.
+        return;
+      }
+
+      if (this.isCurrentLocationOperation(ownerGeneration)) {
+        this.markOperationSettled(ownerGeneration, activeTarget);
+        return;
+      }
+
+      ownerGeneration = this.locationGeneration;
+      staleTarget = activeTarget;
+      completionSeq = ++this.displayCompletionSeq;
+      this.supersededCompletionSeq = completionSeq;
+      didCompleteDisplay = true;
+      resizeRevisionBefore = repairResizeRevision;
+    }
+  }
+
+  private beginLocationOperation(userNavigation: boolean, target?: string): number {
     this.locationGeneration += 1;
     this.userNavigationPending = userNavigation;
     this.userNavigationOrigin = userNavigation ? 'navigation' : 'restore';
@@ -2142,6 +2498,13 @@ export class ReaderSession {
     this.userNavigationStartCfi = userNavigation
       ? (this.current?.start.cfi ?? this.rendition?.location?.start.cfi ?? null)
       : null;
+    this.activeLocationOperation = {
+      generation: this.locationGeneration,
+      target,
+      hasTarget: target !== undefined,
+      settledViewportCfi: null,
+      settledSeq: 0,
+    };
     return this.locationGeneration;
   }
 
@@ -2153,6 +2516,13 @@ export class ReaderSession {
     this.userNavigationStartCfi = start.cfi;
     this.userNavigationOrigin = 'link';
     this.pendingLinkReturnTarget = { cfi: start.cfi, href: start.href };
+    this.activeLocationOperation = {
+      generation: this.locationGeneration,
+      target: undefined,
+      hasTarget: false,
+      settledViewportCfi: null,
+      settledSeq: 0,
+    };
   }
 
   private isCurrentLocationOperation(generation: number): boolean {

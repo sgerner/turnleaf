@@ -32,15 +32,51 @@ export interface ReaderSectionSearchMatch {
   excerpt: string;
 }
 
+export interface ReaderSectionSearchCursor {
+  query: string;
+  matchIndex: number;
+  lowerOffset: number;
+  segmentIndex: number;
+}
+
 export interface ReaderSectionSearchOptions {
   limit?: number | undefined;
   offset?: number | undefined;
+  cursor?: ReaderSectionSearchCursor | null | undefined;
   signal?: AbortSignal | undefined;
 }
 
 export interface ReaderSectionSearchBatch {
   matches: ReaderSectionSearchMatch[];
   hasMore: boolean;
+  nextCursor: ReaderSectionSearchCursor | null;
+}
+
+interface IndexedSectionDocument {
+  segments: TextSegment[];
+  blocks: string[];
+  sectionLower: string;
+}
+
+const searchCursorStates = new WeakMap<ReaderSearchCursor, ReaderSectionSearchCursor>();
+const documentIndexCache = new WeakMap<Document, IndexedSectionDocument>();
+
+export function createReaderSearchCursor(
+  sectionIndex: number,
+  matchIndex: number,
+  sectionCursor?: ReaderSectionSearchCursor | null,
+): ReaderSearchCursor {
+  const cursor: ReaderSearchCursor = { sectionIndex, matchIndex };
+  if (sectionCursor) {
+    searchCursorStates.set(cursor, sectionCursor);
+  }
+  return cursor;
+}
+
+export function getReaderSectionSearchCursor(
+  cursor: ReaderSearchCursor | null | undefined,
+): ReaderSectionSearchCursor | null {
+  return cursor ? (searchCursorStates.get(cursor) ?? null) : null;
 }
 
 function escapeSearchPattern(value: string): string {
@@ -306,35 +342,11 @@ export function splitReaderSearchExcerpt(
   return segments.length > 0 ? segments : [{ text: excerpt, match: false }];
 }
 
-export function searchSectionMatches(
+function indexSectionDocument(
   document: Document,
-  query: string,
-  cfiFromRange: (range: Range) => string,
-  options: ReaderSectionSearchOptions = {},
-): ReaderSectionSearchBatch {
-  const { signal, limit = Number.POSITIVE_INFINITY, offset: rawOffset = 0 } = options;
-  throwIfAborted(signal);
-
-  const normalizedQuery = normalizeReaderSearchQuery(query);
-  if (
-    !normalizedQuery ||
-    normalizedQuery.includes(BLOCK_SEPARATOR) ||
-    !(limit > 0) ||
-    rawOffset < 0 ||
-    Number.isNaN(rawOffset)
-  ) {
-    return { matches: [], hasMore: false };
-  }
-  const offset = Math.trunc(rawOffset);
-
-  const root = document.body ?? document.querySelector?.('body') ?? document.documentElement;
-  if (!root || root.localName?.toLowerCase() === 'head') {
-    return { matches: [], hasMore: false };
-  }
-
-  const queryLower = normalizedQuery.toLowerCase();
-  if (!queryLower) return { matches: [], hasMore: false };
-
+  root: Element,
+  signal: AbortSignal | undefined,
+): IndexedSectionDocument {
   const segments: TextSegment[] = [];
   const blocks: string[] = [];
   const lowerChunks: string[] = [];
@@ -395,13 +407,73 @@ export function searchSectionMatches(
     });
   }
 
-  if (segments.length === 0) return { matches: [], hasMore: false };
+  return {
+    segments,
+    blocks,
+    sectionLower: segments.length > 0 ? lowerChunks.join('') : '',
+  };
+}
 
-  const sectionLower = lowerChunks.join('');
+export function searchSectionMatches(
+  document: Document,
+  query: string,
+  cfiFromRange: (range: Range) => string,
+  options: ReaderSectionSearchOptions = {},
+): ReaderSectionSearchBatch {
+  const {
+    signal,
+    limit = Number.POSITIVE_INFINITY,
+    offset: rawOffset = 0,
+    cursor: resumeCursor = null,
+  } = options;
+  throwIfAborted(signal);
+
+  const normalizedQuery = normalizeReaderSearchQuery(query);
+  if (
+    !normalizedQuery ||
+    normalizedQuery.includes(BLOCK_SEPARATOR) ||
+    !(limit > 0) ||
+    rawOffset < 0 ||
+    Number.isNaN(rawOffset)
+  ) {
+    return { matches: [], hasMore: false, nextCursor: null };
+  }
+  const offset = Math.trunc(rawOffset);
+
+  const root = document.body ?? document.querySelector?.('body') ?? document.documentElement;
+  if (!root || root.localName?.toLowerCase() === 'head') {
+    return { matches: [], hasMore: false, nextCursor: null };
+  }
+
+  const queryLower = normalizedQuery.toLowerCase();
+  if (!queryLower) return { matches: [], hasMore: false, nextCursor: null };
+
+  const cachedIndex = resumeCursor ? documentIndexCache.get(document) : undefined;
+  const index = cachedIndex ?? indexSectionDocument(document, root, signal);
+  const { segments, blocks, sectionLower } = index;
+  if (segments.length === 0) return { matches: [], hasMore: false, nextCursor: null };
+
+  const canResumeFromCursor =
+    resumeCursor !== null &&
+    resumeCursor.query === normalizedQuery &&
+    (options.offset === undefined || offset === resumeCursor.matchIndex) &&
+    Number.isFinite(resumeCursor.lowerOffset) &&
+    resumeCursor.lowerOffset >= 0 &&
+    resumeCursor.lowerOffset <= sectionLower.length;
+
+  const effectiveOffset = canResumeFromCursor ? resumeCursor.matchIndex : offset;
   const matches: ReaderSectionSearchMatch[] = [];
-  let skipped = 0;
-  let searchFrom = 0;
+  let skipped = canResumeFromCursor ? effectiveOffset : 0;
+  let searchFrom = canResumeFromCursor ? Math.trunc(resumeCursor.lowerOffset) : 0;
   let minSegmentIndex = 0;
+  if (
+    canResumeFromCursor &&
+    resumeCursor.segmentIndex > 0 &&
+    resumeCursor.segmentIndex < segments.length &&
+    segments[resumeCursor.segmentIndex]!.lowerStart <= searchFrom
+  ) {
+    minSegmentIndex = Math.trunc(resumeCursor.segmentIndex);
+  }
 
   while (searchFrom <= sectionLower.length - queryLower.length) {
     throwIfAborted(signal);
@@ -451,7 +523,7 @@ export function searchSectionMatches(
     throwIfAborted(signal);
     if (!cfi) continue;
 
-    if (skipped < offset) {
+    if (skipped < effectiveOffset) {
       skipped += 1;
       continue;
     }
@@ -468,11 +540,22 @@ export function searchSectionMatches(
       const hasMore =
         searchFrom <= sectionLower.length - queryLower.length &&
         sectionLower.indexOf(queryLower, searchFrom) !== -1;
-      return { matches, hasMore };
+      const nextCursor: ReaderSectionSearchCursor | null = hasMore
+        ? {
+            query: normalizedQuery,
+            matchIndex: effectiveOffset + matches.length,
+            lowerOffset: searchFrom,
+            segmentIndex: minSegmentIndex,
+          }
+        : null;
+      if (hasMore) {
+        documentIndexCache.set(document, index);
+      }
+      return { matches, hasMore, nextCursor };
     }
   }
 
-  return { matches, hasMore: false };
+  return { matches, hasMore: false, nextCursor: null };
 }
 
 export function searchSectionDocument(

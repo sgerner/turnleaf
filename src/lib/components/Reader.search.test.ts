@@ -21,11 +21,29 @@ const { sessionMock, getPreferencesMock, setPreferencesMock } = vi.hoisted(() =>
         ) => void)
       | null,
     onTap: null as ((zone: 'previous' | 'center' | 'next') => void) | null,
+    onSelection: null as ((selection: { cfi: string; text: string } | null) => void) | null,
+    onKeyboardNavigation: null as ((event: KeyboardEvent) => void) | null,
     toc: [] as TocItem[],
+    locationGeneration: 0,
+    settledCfi: 'origin-cfi',
+    viewportCfi: 'origin-cfi',
+    activeHighlightCfi: null as string | null,
     open: vi.fn(),
     tableOfContents: vi.fn(() => sessionMock.toc),
     updateHighlights: vi.fn(),
-    setSearchHighlight: vi.fn(),
+    setSearchHighlight: vi.fn((cfi: string | null) => {
+      sessionMock.activeHighlightCfi = cfi;
+    }),
+    clearTextSelection: vi.fn(),
+    currentLocationGeneration: vi.fn(() => sessionMock.locationGeneration),
+    cancelLocationOperation: vi.fn((generation?: number) => {
+      if (generation !== undefined && generation !== sessionMock.locationGeneration) {
+        return false;
+      }
+      sessionMock.locationGeneration += 1;
+      sessionMock.viewportCfi = sessionMock.settledCfi;
+      return true;
+    }),
     search: vi.fn(),
     displayCfi: vi.fn<(_cfi: string, _userNavigation?: boolean) => Promise<boolean>>(
       async () => true,
@@ -61,14 +79,21 @@ vi.mock('../reader/session', async (importOriginal) => {
         _appearance: unknown,
         onLocation: NonNullable<typeof sessionMock.onLocation>,
         onTap: NonNullable<typeof sessionMock.onTap>,
+        onSelection?: NonNullable<typeof sessionMock.onSelection>,
+        onKeyboardNavigation?: NonNullable<typeof sessionMock.onKeyboardNavigation>,
       ): Promise<void> {
         sessionMock.onLocation = onLocation;
         sessionMock.onTap = onTap;
+        sessionMock.onSelection = onSelection ?? null;
+        sessionMock.onKeyboardNavigation = onKeyboardNavigation ?? null;
         return sessionMock.open();
       }
       tableOfContents = sessionMock.tableOfContents;
       updateHighlights = sessionMock.updateHighlights;
       setSearchHighlight = sessionMock.setSearchHighlight;
+      clearTextSelection = sessionMock.clearTextSelection;
+      currentLocationGeneration = sessionMock.currentLocationGeneration;
+      cancelLocationOperation = sessionMock.cancelLocationOperation;
       search = sessionMock.search;
       displayCfi = sessionMock.displayCfi;
       display = sessionMock.display;
@@ -136,13 +161,34 @@ describe('Reader search workflow and floating match bar', () => {
     }
     sessionMock.onLocation = null;
     sessionMock.onTap = null;
+    sessionMock.onSelection = null;
+    sessionMock.onKeyboardNavigation = null;
+    sessionMock.locationGeneration = 0;
+    sessionMock.settledCfi = 'origin-cfi';
+    sessionMock.viewportCfi = 'origin-cfi';
+    sessionMock.activeHighlightCfi = null;
     sessionMock.toc = [
       { label: 'Chapter 1', href: 'chapter-1.xhtml', children: [] },
       { label: 'Chapter 2', href: 'chapter-2.xhtml', children: [] },
       { label: 'Chapter 3', href: 'chapter-3.xhtml', children: [] },
     ];
     sessionMock.open.mockResolvedValue(undefined);
+    sessionMock.setSearchHighlight.mockImplementation((cfi: string | null) => {
+      sessionMock.activeHighlightCfi = cfi;
+    });
+    sessionMock.currentLocationGeneration.mockImplementation(() => sessionMock.locationGeneration);
+    sessionMock.cancelLocationOperation.mockImplementation((generation?: number) => {
+      if (generation !== undefined && generation !== sessionMock.locationGeneration) {
+        return false;
+      }
+      sessionMock.locationGeneration += 1;
+      sessionMock.viewportCfi = sessionMock.settledCfi;
+      return true;
+    });
     sessionMock.displayCfi.mockImplementation(async (cfi: string, userNavigation = true) => {
+      sessionMock.locationGeneration += 1;
+      sessionMock.settledCfi = cfi;
+      sessionMock.viewportCfi = cfi;
       sessionMock.onLocation?.(
         makeLocation(cfi, 'chapter-2.xhtml', 1),
         userNavigation ? 'navigation' : 'restore',
@@ -150,10 +196,20 @@ describe('Reader search workflow and floating match bar', () => {
       return true;
     });
     sessionMock.display.mockImplementation(async (href: string, userNavigation = true) => {
+      sessionMock.locationGeneration += 1;
+      const nextCfi = `fallback-${href}`;
+      sessionMock.settledCfi = nextCfi;
+      sessionMock.viewportCfi = nextCfi;
       sessionMock.onLocation?.(
-        makeLocation(`fallback-${href}`, href, 0),
+        makeLocation(nextCfi, href, 0),
         userNavigation ? 'navigation' : 'restore',
       );
+    });
+    sessionMock.next.mockImplementation(async () => {
+      sessionMock.locationGeneration += 1;
+    });
+    sessionMock.previous.mockImplementation(async () => {
+      sessionMock.locationGeneration += 1;
     });
 
     target = document.createElement('div');
@@ -907,5 +963,384 @@ describe('Reader search workflow and floating match bar', () => {
       matchBar?.querySelector<HTMLButtonElement>('button[aria-label="返回搜索前的阅读位置"]')
         ?.textContent,
     ).toContain('返回原处');
+  });
+
+  it('cancels pending search result navigation on close, query replacement, and match-bar dismiss across viewport, highlight, match bar, and focus', async () => {
+    const onRelocated = vi.fn();
+    const backHandlers: Array<() => boolean> = [];
+    const harborResults = [
+      makeResult(0, 'Harbor', 1),
+      makeResult(1, 'Harbor', 1),
+      makeResult(2, 'Harbor', 2),
+    ];
+    const beaconResults = [makeResult(0, 'Beacon', 2)];
+
+    const deferDisplayCfi = () => {
+      let finish!: () => void;
+      sessionMock.displayCfi.mockImplementationOnce((cfi: string, userNavigation = true) => {
+        sessionMock.locationGeneration += 1;
+        const opGen = sessionMock.locationGeneration;
+        return new Promise<boolean>((resolve) => {
+          finish = () => {
+            // Simulate deferred physical scroll followed by ReaderSession's operation-bound check/repair.
+            sessionMock.viewportCfi = cfi;
+            if (sessionMock.locationGeneration !== opGen) {
+              sessionMock.viewportCfi = sessionMock.settledCfi;
+              resolve(false);
+              return;
+            }
+            sessionMock.settledCfi = cfi;
+            sessionMock.onLocation?.(
+              makeLocation(cfi, 'chapter-2.xhtml', 1),
+              userNavigation ? 'navigation' : 'restore',
+            );
+            resolve(true);
+          };
+        });
+      });
+      return () => finish();
+    };
+
+    sessionMock.search
+      .mockResolvedValueOnce({
+        results: harborResults,
+        scannedChapters: 3,
+        skippedChapters: 0,
+        totalChapters: 3,
+        nextCursor: null,
+      } satisfies ReaderSearchBatch)
+      .mockResolvedValueOnce({
+        results: beaconResults,
+        scannedChapters: 3,
+        skippedChapters: 0,
+        totalChapters: 3,
+        nextCursor: null,
+      } satisfies ReaderSearchBatch);
+
+    component = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'book.epub',
+        bookId: 'book-cancel-pending',
+        title: 'Cancel Pending Navigation Book',
+        initialCfi: 'origin-cfi',
+        onBack: vi.fn(),
+        onRelocated,
+        registerBackHandler: (handler: () => boolean) => {
+          backHandlers.push(handler);
+          return () => {
+            const idx = backHandlers.indexOf(handler);
+            if (idx >= 0) backHandlers.splice(idx, 1);
+          };
+        },
+      },
+    });
+    await flushAsync();
+
+    sessionMock.settledCfi = 'origin-cfi';
+    sessionMock.viewportCfi = 'origin-cfi';
+    sessionMock.onLocation?.(makeLocation('origin-cfi', 'chapter-1.xhtml', 0), 'restore');
+    flushSync();
+
+    // 1. Closing Search while a result jump is pending cancels the viewport operation and must not reopen the match bar or steal focus.
+    await openSearchPanel();
+    const input = target.querySelector<HTMLInputElement>('#reader-search-query')!;
+    const form = target.querySelector<HTMLFormElement>('#reader-search form')!;
+    input.value = 'Harbor';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flushAsync();
+
+    const finishPendingJumpOnClose = deferDisplayCfi();
+    target.querySelectorAll<HTMLButtonElement>('[data-reader-focus="search-result"]')[0]?.click();
+    flushSync();
+    const closeGen = sessionMock.locationGeneration;
+
+    target.querySelector<HTMLButtonElement>('#reader-search button[title="Close"]')?.click();
+    await flushAsync();
+
+    expect(sessionMock.cancelLocationOperation).toHaveBeenCalledWith(closeGen);
+    const searchToolbarBtn = target.querySelector<HTMLButtonElement>(
+      '[aria-controls="reader-search"]',
+    )!;
+    expect(document.activeElement).toBe(searchToolbarBtn);
+
+    finishPendingJumpOnClose();
+    await flushAsync();
+
+    expect(sessionMock.viewportCfi).toBe('origin-cfi');
+    expect(sessionMock.activeHighlightCfi).toBeNull();
+    expect(target.querySelector('[data-reader-search-bar]')).toBeNull();
+    expect(document.activeElement).toBe(searchToolbarBtn);
+    expect(onRelocated).not.toHaveBeenCalled();
+
+    // 2. Replacing the query while a result jump is pending cancels the viewport operation and preserves the replacement query dialog & focus.
+    searchToolbarBtn.click();
+    await flushAsync();
+
+    const finishPendingJumpOnReplace = deferDisplayCfi();
+    target.querySelectorAll<HTMLButtonElement>('[data-reader-focus="search-result"]')[0]?.click();
+    flushSync();
+    const replaceGen = sessionMock.locationGeneration;
+
+    const reopenedInput = target.querySelector<HTMLInputElement>('#reader-search-query')!;
+    const reopenedForm = target.querySelector<HTMLFormElement>('#reader-search form')!;
+    reopenedInput.focus();
+    reopenedInput.value = 'Beacon';
+    reopenedInput.dispatchEvent(new Event('input', { bubbles: true }));
+    reopenedForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flushAsync();
+
+    expect(sessionMock.cancelLocationOperation).toHaveBeenCalledWith(replaceGen);
+    expect(target.querySelector('#reader-search')).not.toBeNull();
+
+    finishPendingJumpOnReplace();
+    await flushAsync();
+
+    expect(target.querySelector('#reader-search')).not.toBeNull();
+    expect(target.querySelector('[data-reader-search-bar]')).toBeNull();
+    expect(sessionMock.viewportCfi).toBe('origin-cfi');
+    expect(sessionMock.activeHighlightCfi).toBeNull();
+    expect(
+      target.querySelector('#reader-search mark.reader-search-excerpt-match')?.textContent,
+    ).toBe('Beacon');
+    expect(target.querySelector('#reader-search')?.contains(document.activeElement)).toBe(true);
+
+    // Also verify clearing the query while a result jump is pending cancels the pending jump cleanly.
+    sessionMock.search.mockResolvedValueOnce({
+      results: harborResults,
+      scannedChapters: 3,
+      skippedChapters: 0,
+      totalChapters: 3,
+      nextCursor: null,
+    } satisfies ReaderSearchBatch);
+    reopenedInput.value = 'Harbor';
+    reopenedInput.dispatchEvent(new Event('input', { bubbles: true }));
+    reopenedForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flushAsync();
+
+    const finishPendingJumpOnClear = deferDisplayCfi();
+    target.querySelectorAll<HTMLButtonElement>('[data-reader-focus="search-result"]')[0]?.click();
+    flushSync();
+    const clearGen = sessionMock.locationGeneration;
+
+    reopenedInput.focus();
+    reopenedInput.value = '   ';
+    reopenedInput.dispatchEvent(new Event('input', { bubbles: true }));
+    reopenedForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flushAsync();
+
+    expect(sessionMock.cancelLocationOperation).toHaveBeenCalledWith(clearGen);
+    finishPendingJumpOnClear();
+    await flushAsync();
+    expect(sessionMock.viewportCfi).toBe('origin-cfi');
+    expect(sessionMock.activeHighlightCfi).toBeNull();
+    expect(target.querySelector('[data-reader-search-bar]')).toBeNull();
+
+    // 3. Dismissing the floating match bar (via Close button and via Escape) while a Next/Previous match step is pending
+    // cancels the pending viewport operation and keeps viewport, highlight, match bar, and focus settled.
+    sessionMock.search.mockResolvedValueOnce({
+      results: harborResults,
+      scannedChapters: 3,
+      skippedChapters: 0,
+      totalChapters: 3,
+      nextCursor: null,
+    } satisfies ReaderSearchBatch);
+    reopenedInput.value = 'Harbor';
+    reopenedInput.dispatchEvent(new Event('input', { bubbles: true }));
+    reopenedForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flushAsync();
+
+    // Land on match #1 normally.
+    target.querySelectorAll<HTMLButtonElement>('[data-reader-focus="search-result"]')[0]?.click();
+    await flushAsync();
+    expect(sessionMock.viewportCfi).toBe(harborResults[0]!.cfi);
+    expect(sessionMock.activeHighlightCfi).toBe(harborResults[0]!.cfi);
+    expect(target.querySelector('[data-reader-search-bar]')).not.toBeNull();
+
+    // Start a slow step to match #2, then dismiss the match bar via Close button before match #2 finishes.
+    const finishPendingStep = deferDisplayCfi();
+    target.querySelector<HTMLButtonElement>('[aria-label="Next search match"]')?.click();
+    flushSync();
+    const stepGen = sessionMock.locationGeneration;
+
+    const closeBarBtn = target.querySelector<HTMLButtonElement>(
+      '[aria-label="Close search match bar"]',
+    )!;
+    closeBarBtn.focus();
+    closeBarBtn.click();
+    await flushAsync();
+
+    expect(sessionMock.cancelLocationOperation).toHaveBeenCalledWith(stepGen);
+    expect(target.querySelector('[data-reader-search-bar]')).toBeNull();
+    expect(sessionMock.activeHighlightCfi).toBeNull();
+    const topRevealBtn = target.querySelector<HTMLButtonElement>('.reader-top-reveal')!;
+    expect(document.activeElement).toBe(topRevealBtn);
+
+    finishPendingStep();
+    await flushAsync();
+
+    expect(sessionMock.viewportCfi).toBe(harborResults[0]!.cfi);
+    expect(sessionMock.activeHighlightCfi).toBeNull();
+    expect(target.querySelector('[data-reader-search-bar]')).toBeNull();
+    expect(document.activeElement).toBe(topRevealBtn);
+
+    // Reopen Search, land on match #1, start a slow step to match #2, and dismiss via Escape / hardware Back.
+    await openSearchPanel();
+    target.querySelectorAll<HTMLButtonElement>('[data-reader-focus="search-result"]')[0]?.click();
+    await flushAsync();
+
+    const finishEscapeStep = deferDisplayCfi();
+    target.querySelector<HTMLButtonElement>('[aria-label="Next search match"]')?.click();
+    flushSync();
+    const escapeStepGen = sessionMock.locationGeneration;
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await flushAsync();
+
+    expect(sessionMock.cancelLocationOperation).toHaveBeenCalledWith(escapeStepGen);
+    expect(target.querySelector('[data-reader-search-bar]')).toBeNull();
+    expect(sessionMock.activeHighlightCfi).toBeNull();
+
+    finishEscapeStep();
+    await flushAsync();
+
+    expect(sessionMock.viewportCfi).toBe(harborResults[0]!.cfi);
+    expect(sessionMock.activeHighlightCfi).toBeNull();
+    expect(target.querySelector('[data-reader-search-bar]')).toBeNull();
+
+    // Also check hardware Back while Search dialog has a pending jump.
+    await openSearchPanel();
+    const finishBackStep = deferDisplayCfi();
+    target.querySelectorAll<HTMLButtonElement>('[data-reader-focus="search-result"]')[1]?.click();
+    flushSync();
+    const backStepGen = sessionMock.locationGeneration;
+
+    expect(backHandlers.at(-1)?.()).toBe(true);
+    await flushAsync();
+    expect(sessionMock.cancelLocationOperation).toHaveBeenCalledWith(backStepGen);
+
+    finishBackStep();
+    await flushAsync();
+    expect(sessionMock.viewportCfi).toBe(harborResults[0]!.cfi);
+    expect(sessionMock.activeHighlightCfi).toBeNull();
+    expect(target.querySelector('[data-reader-search-bar]')).toBeNull();
+  });
+
+  it('composes teardown progress (#311), Back/keyboard/gutters (#313/#318), link return & resize abort (#319), and modal inertness in de (#320)', async () => {
+    setLocalePreference('de');
+    const onRelocated = vi.fn();
+    const results = [makeResult(0, 'Harbor', 1), { ...makeResult(1, 'Harbor', 1), href: '' }];
+    sessionMock.search.mockResolvedValueOnce({
+      results,
+      scannedChapters: 3,
+      skippedChapters: 0,
+      totalChapters: 3,
+      nextCursor: null,
+    } satisfies ReaderSearchBatch);
+
+    component = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'book.epub',
+        bookId: 'book-compose',
+        title: 'Composed Guardrails Book',
+        initialCfi: 'origin-cfi',
+        onBack: vi.fn(),
+        onRelocated,
+      },
+    });
+    await flushAsync();
+
+    sessionMock.settledCfi = 'origin-cfi';
+    sessionMock.viewportCfi = 'origin-cfi';
+    sessionMock.onLocation?.(makeLocation('origin-cfi', 'chapter-1.xhtml', 0), 'restore');
+    flushSync();
+
+    // #319: Internal EPUB link jump establishes .reader-link-return independently of Search.
+    sessionMock.settledCfi = 'linked-cfi';
+    sessionMock.viewportCfi = 'linked-cfi';
+    sessionMock.onLocation?.(makeLocation('linked-cfi', 'chapter-2.xhtml', 1), 'link', {
+      cfi: 'origin-cfi',
+      href: 'chapter-1.xhtml',
+    });
+    flushSync();
+    expect(target.querySelector('.reader-link-return')).not.toBeNull();
+    onRelocated.mockClear();
+
+    // #320: Opening Search in German marks background reader regions inert and traps Tab focus inside #reader-search.
+    await openSearchPanel();
+    const searchDialog = target.querySelector<HTMLElement>('#reader-search')!;
+    expect(searchDialog.getAttribute('aria-modal')).toBe('true');
+    expect(target.querySelector<HTMLElement>('.reader-viewport')?.inert).toBe(true);
+    expect(target.querySelector<HTMLElement>('.tap-zones')?.inert).toBe(true);
+    expect(target.querySelector<HTMLElement>('.reader-top')?.inert).toBe(true);
+
+    const input = target.querySelector<HTMLInputElement>('#reader-search-query')!;
+    const form = target.querySelector<HTMLFormElement>('#reader-search form')!;
+    input.value = 'Harbor';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flushAsync();
+
+    const focusables = Array.from(
+      searchDialog.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)'),
+    );
+    const firstFocusable = focusables[0]!;
+    const lastFocusable = focusables.at(-1)!;
+    lastFocusable.focus();
+    const tabForward = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    lastFocusable.dispatchEvent(tabForward);
+    expect(tabForward.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(firstFocusable);
+
+    // #319: Resize-aborted displayCfi (resolves false with no href fallback) keeps searchReturnTarget, highlight, and match bar untouched.
+    sessionMock.displayCfi.mockImplementationOnce(async () => false);
+    target.querySelectorAll<HTMLButtonElement>('[data-reader-focus="search-result"]')[1]?.click();
+    await flushAsync();
+    expect(target.querySelector('#reader-search')).not.toBeNull();
+    expect(target.querySelector('[data-reader-search-bar]')).toBeNull();
+    expect(sessionMock.activeHighlightCfi).toBeNull();
+
+    // Selecting valid result #1 closes #reader-search, clears inert, and shows .reader-search-bar alongside .reader-link-return.
+    target.querySelectorAll<HTMLButtonElement>('[data-reader-focus="search-result"]')[0]?.click();
+    await flushAsync();
+    expect(target.querySelector<HTMLElement>('.reader-viewport')?.inert).toBe(false);
+    expect(target.querySelector<HTMLElement>('.tap-zones')?.inert).toBe(false);
+    expect(target.querySelector('[data-reader-search-bar]')).not.toBeNull();
+    expect(
+      target
+        .querySelector<HTMLElement>('.reader-link-return')
+        ?.classList.contains('reader-above-search-bar'),
+    ).toBe(true);
+
+    // #318 & #313: Top/bottom reveal gutters remain mounted while chrome is hidden and match bar is visible;
+    // pressing Space or ArrowRight while a match-bar button is focused must not turn pages.
+    expect(target.querySelector('.reader-top-reveal')).not.toBeNull();
+    expect(target.querySelector('.reader-bottom-reveal')).not.toBeNull();
+    const counterBtn = target.querySelector<HTMLButtonElement>('.reader-search-bar-counter')!;
+    expect(document.activeElement).toBe(counterBtn);
+    sessionMock.next.mockClear();
+    counterBtn.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    counterBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    expect(sessionMock.next).not.toHaveBeenCalled();
+
+    // #313: Escape clears an active text selection before dismissing the floating match bar.
+    sessionMock.onSelection?.({ cfi: results[0]!.cfi, text: 'Harbor' });
+    flushSync();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await flushAsync();
+    expect(sessionMock.clearTextSelection).toHaveBeenCalledOnce();
+    expect(target.querySelector('[data-reader-search-bar]')).not.toBeNull();
+
+    // #311: Unmounting while on a transient search location must NOT persist transient search CFI via onRelocated.
+    expect(onRelocated).not.toHaveBeenCalled();
+    unmount(component);
+    component = null;
+    expect(onRelocated).not.toHaveBeenCalled();
   });
 });

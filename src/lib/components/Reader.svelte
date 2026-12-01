@@ -188,7 +188,8 @@
   let searchReturnTarget = $state<ReaderLinkReturnTarget | null>(null);
   let matchBarCounterButton = $state<HTMLButtonElement | null>(null);
   let searchOpenedFromMatchBar = false;
-  let searchNavigationDepth = 0;
+  let activeSearchStepId: number | null = null;
+  let pendingSearchLocationGeneration: number | null = null;
   let searchStepGeneration = 0;
   let readerNavigationGeneration = 0;
   let searching = $state(false);
@@ -287,11 +288,11 @@
         location = next;
         if (annotationsVisible) refreshVisiblePassages();
         updateDocumentTitle();
-        const transientSearch = searchBarVisible || searchNavigationDepth > 0;
+        const transientSearch = searchBarVisible || activeSearchStepId !== null;
         if (origin === 'link') {
           readerNavigationGeneration += 1;
-          if (!searchBarVisible && searchNavigationDepth > 0) {
-            searchStepGeneration += 1;
+          if (!searchBarVisible && activeSearchStepId !== null) {
+            cancelPendingSearchNavigation();
           }
           linkReturnTarget = returnTarget ?? null;
         } else if (origin === 'navigation' && !transientSearch) {
@@ -549,13 +550,30 @@
     searching = false;
   }
 
+  function cancelPendingSearchNavigation(): void {
+    searchStepGeneration += 1;
+    activeSearchStepId = null;
+    if (pendingSearchLocationGeneration !== null) {
+      const pendingGeneration = pendingSearchLocationGeneration;
+      pendingSearchLocationGeneration = null;
+      session?.cancelLocationOperation?.(pendingGeneration);
+    }
+    if (!searchBarVisible) {
+      searchReturnTarget = null;
+    }
+  }
+
   function advanceReaderNavigation(clearTransientSearch = false): void {
     readerNavigationGeneration += 1;
     searchStepGeneration += 1;
+    activeSearchStepId = null;
+    pendingSearchLocationGeneration = null;
     if (clearTransientSearch && (searchBarVisible || searchReturnTarget !== null)) {
       session?.setSearchHighlight(null);
       searchBarVisible = false;
       activeSearchIndex = null;
+      searchReturnTarget = null;
+    } else if (!searchBarVisible) {
       searchReturnTarget = null;
     }
   }
@@ -574,6 +592,7 @@
     annotationsOpener = null;
     searchOpener = null;
     cancelActiveSearchRequest();
+    cancelPendingSearchNavigation();
     focusModal(() => settingsPanel);
   }
 
@@ -601,6 +620,7 @@
     annotationsOpener = null;
     searchOpener = null;
     cancelActiveSearchRequest();
+    cancelPendingSearchNavigation();
     focusedTocIndex = -1;
     void initializeTocDialog();
   }
@@ -633,6 +653,7 @@
     annotationsOpener = null;
     searchOpener = null;
     cancelActiveSearchRequest();
+    cancelPendingSearchNavigation();
     focusModal(() => bookmarksPanel);
   }
 
@@ -678,6 +699,7 @@
     bookmarksOpener = null;
     searchOpener = null;
     cancelActiveSearchRequest();
+    cancelPendingSearchNavigation();
     if (focusAnnotationId) {
       focusReaderTarget(() => annotationsPanel, 'annotation-editor', focusAnnotationId);
     } else {
@@ -753,6 +775,7 @@
   function closeSearch(): void {
     searchVisible = false;
     cancelActiveSearchRequest();
+    cancelPendingSearchNavigation();
     const hideChrome = searchOpenedFromMatchBar;
     searchOpenedFromMatchBar = false;
     if (hideChrome) {
@@ -762,7 +785,12 @@
     const opener = searchOpener;
     searchOpener = null;
     restoreModalFocus(opener, () =>
-      searchBarVisible ? matchBarCounterButton : (readerToolbar ?? topRevealButton),
+      searchBarVisible
+        ? matchBarCounterButton
+        : controlsVisible
+          ? (readerToolbar?.querySelector<HTMLElement>('[aria-controls="reader-search"]') ??
+            readerToolbar)
+          : topRevealButton,
     );
     resumeChromeHide();
   }
@@ -798,6 +826,7 @@
     exportFallback = '';
     exportMessage = '';
     cancelActiveSearchRequest();
+    cancelPendingSearchNavigation();
   }
 
   function openSyncConfirmation(
@@ -1371,6 +1400,7 @@
 
   async function runSearch(): Promise<void> {
     const query = searchQuery.trim();
+    cancelPendingSearchNavigation();
     if (!session || !query) {
       searched = false;
       searchedQuery = '';
@@ -1417,9 +1447,19 @@
       if (searchController === controller) {
         searching = false;
         searchController = null;
-        if (searchVisible && searchPanel && !searchPanel.contains(document.activeElement)) {
+        if (
+          searchVisible &&
+          !hasTopLevelAlert() &&
+          searchPanel &&
+          !searchPanel.contains(document.activeElement)
+        ) {
           void tick().then(() => {
-            if (searchVisible && searchPanel && !searchPanel.contains(document.activeElement)) {
+            if (
+              searchVisible &&
+              !hasTopLevelAlert() &&
+              searchPanel &&
+              !searchPanel.contains(document.activeElement)
+            ) {
               (
                 searchPanel.querySelector<HTMLElement>('button[type="submit"]') ?? searchPanel
               ).focus();
@@ -1493,8 +1533,8 @@
     flushPendingAppearance();
     const opener = activeElement();
     const stepId = ++searchStepGeneration;
+    activeSearchStepId = stepId;
     const navGen = readerNavigationGeneration;
-    const previousReturnTarget = searchReturnTarget;
     const originTarget =
       searchReturnTarget ??
       (location
@@ -1502,44 +1542,61 @@
         : initialCfi
           ? { cfi: initialCfi, href: '' }
           : null);
-    searchReturnTarget = originTarget;
-    searchNavigationDepth += 1;
+    let trackedGeneration: number | null = null;
 
     try {
       const genBeforeCfi = session.currentLocationGeneration?.();
-      const displayed = await session.displayCfi(result.cfi, false);
+      const cfiDisplay = session.displayCfi(result.cfi, false);
+      const genDuringCfi = session.currentLocationGeneration?.();
+      const cfiOperationGen =
+        genBeforeCfi !== undefined && genDuringCfi !== undefined && genDuringCfi !== genBeforeCfi
+          ? genDuringCfi
+          : null;
+      if (cfiOperationGen !== null) {
+        trackedGeneration = cfiOperationGen;
+        pendingSearchLocationGeneration = cfiOperationGen;
+      }
+      const displayed = await cfiDisplay;
       const cfiSuperseded =
-        genBeforeCfi !== undefined && session.currentLocationGeneration?.() !== genBeforeCfi + 1;
+        cfiOperationGen !== null && session.currentLocationGeneration?.() !== cfiOperationGen;
       if (
         destroyed ||
         stepId !== searchStepGeneration ||
         navGen !== readerNavigationGeneration ||
-        cfiSuperseded
+        cfiSuperseded ||
+        (closeDialog ? !searchVisible : !searchBarVisible || hasOpenReaderPanel())
       ) {
-        if (stepId === searchStepGeneration && !searchBarVisible) {
-          searchReturnTarget = previousReturnTarget;
-        }
         return;
       }
       if (!displayed) {
         if (!result.href) throw new Error('Unavailable search result');
         const genBeforeHref = session.currentLocationGeneration?.();
-        await session.display(result.href, false);
-        const hrefSuperseded =
+        const hrefDisplay = session.display(result.href, false);
+        const genDuringHref = session.currentLocationGeneration?.();
+        const hrefOperationGen =
           genBeforeHref !== undefined &&
-          session.currentLocationGeneration?.() !== genBeforeHref + 1;
+          genDuringHref !== undefined &&
+          genDuringHref !== genBeforeHref
+            ? genDuringHref
+            : null;
+        if (hrefOperationGen !== null) {
+          trackedGeneration = hrefOperationGen;
+          pendingSearchLocationGeneration = hrefOperationGen;
+        }
+        await hrefDisplay;
+        const hrefSuperseded =
+          hrefOperationGen !== null && session.currentLocationGeneration?.() !== hrefOperationGen;
         if (
           destroyed ||
           stepId !== searchStepGeneration ||
           navGen !== readerNavigationGeneration ||
-          hrefSuperseded
+          hrefSuperseded ||
+          (closeDialog ? !searchVisible : !searchBarVisible || hasOpenReaderPanel())
         ) {
-          if (stepId === searchStepGeneration && !searchBarVisible) {
-            searchReturnTarget = previousReturnTarget;
-          }
           return;
         }
       }
+      searchReturnTarget = originTarget;
       activeSearchIndex = index;
       searchBarVisible = true;
       session.setSearchHighlight(result.cfi);
@@ -1554,17 +1611,24 @@
         restoreModalFocus(null, () => matchBarCounterButton);
       }
     } catch {
-      if (destroyed || stepId !== searchStepGeneration || navGen !== readerNavigationGeneration) {
+      if (
+        destroyed ||
+        stepId !== searchStepGeneration ||
+        navGen !== readerNavigationGeneration ||
+        (closeDialog ? !searchVisible : !searchBarVisible)
+      ) {
         return;
-      }
-      if (!searchBarVisible) {
-        searchReturnTarget = previousReturnTarget;
       }
       const message = t('reader.search.resultUnavailable');
       if (searchVisible) searchError = message;
       else openReaderError(message, opener);
     } finally {
-      searchNavigationDepth = Math.max(0, searchNavigationDepth - 1);
+      if (activeSearchStepId === stepId) {
+        activeSearchStepId = null;
+      }
+      if (trackedGeneration !== null && pendingSearchLocationGeneration === trackedGeneration) {
+        pendingSearchLocationGeneration = null;
+      }
     }
   }
 
@@ -1583,8 +1647,8 @@
   }
 
   function dismissSearchBar(): void {
-    searchStepGeneration += 1;
     const focusWasInMatchBar = Boolean(activeElement()?.closest('[data-reader-search-bar]'));
+    cancelPendingSearchNavigation();
     session?.setSearchHighlight(null);
     searchBarVisible = false;
     activeSearchIndex = null;
@@ -1607,10 +1671,9 @@
       Boolean(opener?.closest('[data-reader-search-bar]')) ||
       opener === null ||
       opener === document.body;
-    const stepId = ++searchStepGeneration;
-    const navGen = readerNavigationGeneration;
     const target = searchReturnTarget;
     if (!target) {
+      cancelPendingSearchNavigation();
       session.setSearchHighlight(null);
       searchBarVisible = false;
       activeSearchIndex = null;
@@ -1627,14 +1690,27 @@
       }
       return;
     }
-    searchNavigationDepth += 1;
+    const stepId = ++searchStepGeneration;
+    activeSearchStepId = stepId;
+    const navGen = readerNavigationGeneration;
+    let trackedGeneration: number | null = null;
     try {
       let restored = false;
       if (target.cfi) {
         const genBeforeCfi = session.currentLocationGeneration?.();
-        restored = await session.displayCfi(target.cfi, false);
+        const cfiDisplay = session.displayCfi(target.cfi, false);
+        const genDuringCfi = session.currentLocationGeneration?.();
+        const cfiOperationGen =
+          genBeforeCfi !== undefined && genDuringCfi !== undefined && genDuringCfi !== genBeforeCfi
+            ? genDuringCfi
+            : null;
+        if (cfiOperationGen !== null) {
+          trackedGeneration = cfiOperationGen;
+          pendingSearchLocationGeneration = cfiOperationGen;
+        }
+        restored = await cfiDisplay;
         const cfiSuperseded =
-          genBeforeCfi !== undefined && session.currentLocationGeneration?.() !== genBeforeCfi + 1;
+          cfiOperationGen !== null && session.currentLocationGeneration?.() !== cfiOperationGen;
         if (
           destroyed ||
           stepId !== searchStepGeneration ||
@@ -1652,10 +1728,21 @@
       }
       if (!restored && target.href) {
         const genBeforeHref = session.currentLocationGeneration?.();
-        await session.display(target.href, false);
-        const hrefSuperseded =
+        const hrefDisplay = session.display(target.href, false);
+        const genDuringHref = session.currentLocationGeneration?.();
+        const hrefOperationGen =
           genBeforeHref !== undefined &&
-          session.currentLocationGeneration?.() !== genBeforeHref + 1;
+          genDuringHref !== undefined &&
+          genDuringHref !== genBeforeHref
+            ? genDuringHref
+            : null;
+        if (hrefOperationGen !== null) {
+          trackedGeneration = hrefOperationGen;
+          pendingSearchLocationGeneration = hrefOperationGen;
+        }
+        await hrefDisplay;
+        const hrefSuperseded =
+          hrefOperationGen !== null && session.currentLocationGeneration?.() !== hrefOperationGen;
         if (
           destroyed ||
           stepId !== searchStepGeneration ||
@@ -1691,7 +1778,12 @@
       }
       openReaderError(t('reader.error.searchLocationUnavailable'), opener);
     } finally {
-      searchNavigationDepth = Math.max(0, searchNavigationDepth - 1);
+      if (activeSearchStepId === stepId) {
+        activeSearchStepId = null;
+      }
+      if (trackedGeneration !== null && pendingSearchLocationGeneration === trackedGeneration) {
+        pendingSearchLocationGeneration = null;
+      }
     }
   }
 
@@ -1731,8 +1823,10 @@
     if (!session || Boolean(error)) return;
     const opener = activeElement();
     readerNavigationGeneration += 1;
-    if (!searchBarVisible && searchNavigationDepth > 0) {
+    if (!searchBarVisible && activeSearchStepId !== null) {
+      activeSearchStepId = null;
       searchStepGeneration += 1;
+      pendingSearchLocationGeneration = null;
     }
     try {
       flushPendingAppearance();

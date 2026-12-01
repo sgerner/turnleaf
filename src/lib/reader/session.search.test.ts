@@ -15,9 +15,23 @@ type MockSpineSection = {
   unload: ReturnType<typeof vi.fn>;
 };
 
+type MockRenditionState = {
+  hooks: { content: { register: ReturnType<typeof vi.fn> } };
+  on: ReturnType<typeof vi.fn>;
+  off: ReturnType<typeof vi.fn>;
+  started: Promise<void>;
+  themes: { register: ReturnType<typeof vi.fn>; select: ReturnType<typeof vi.fn> };
+  annotations: { highlight: ReturnType<typeof vi.fn>; remove: ReturnType<typeof vi.fn> };
+  display: ReturnType<typeof vi.fn>;
+  resize: ReturnType<typeof vi.fn>;
+  destroy: ReturnType<typeof vi.fn>;
+  location?: { start: { cfi: string; href: string; index: number } } | undefined;
+  currentLocation?: (() => unknown) | undefined;
+};
+
 const { mockBook, mockRendition, setSections } = vi.hoisted(() => {
   let sections: MockSpineSection[] = [];
-  const rendition = {
+  const rendition: MockRenditionState = {
     hooks: { content: { register: vi.fn() } },
     on: vi.fn(),
     off: vi.fn(),
@@ -70,23 +84,27 @@ function makeSection(
     `<html xmlns="http://www.w3.org/1999/xhtml"><body>${paragraphs}</body></html>`,
     'application/xhtml+xml',
   );
-  let cfiIndex = 0;
+  const paragraphElements = Array.from(parsedDoc.getElementsByTagName('p'));
   const section: MockSpineSection = {
     href: `chapter-${index + 1}.xhtml`,
     index,
     document: options.wasLoaded ? parsedDoc : undefined,
     contents: options.wasLoaded ? parsedDoc.documentElement : undefined,
     load: vi.fn(async () => {
-      cfiIndex = 0;
       section.document = parsedDoc;
       section.contents = parsedDoc.documentElement;
       options.onLoad?.();
     }),
-    cfiFromRange: vi.fn(() => {
+    cfiFromRange: vi.fn((range: Range) => {
       options.onMatch?.();
-      const match = matches[cfiIndex];
-      cfiIndex += 1;
-      return match ? match.cfi : `cfi-${index}-${cfiIndex}`;
+      const parent =
+        range.startContainer.nodeType === Node.ELEMENT_NODE
+          ? (range.startContainer as Element)
+          : range.startContainer.parentElement;
+      const paragraph = parent?.closest('p') ?? null;
+      const matchIdx = paragraph ? paragraphElements.indexOf(paragraph) : -1;
+      const match = matchIdx >= 0 ? matches[matchIdx] : undefined;
+      return match ? match.cfi : `cfi-${index}-${matchIdx}`;
     }),
     unload: vi.fn(() => {
       section.document = undefined;
@@ -99,6 +117,9 @@ function makeSection(
 describe('ReaderSession search batches and transient highlights', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    delete mockRendition.location;
+    delete mockRendition.currentLocation;
+    mockRendition.display.mockImplementation(async () => {});
     setSections([]);
   });
 
@@ -449,43 +470,307 @@ describe('ReaderSession search batches and transient highlights', () => {
     session.destroy();
   });
 
-  it('prevents a stale search displayCfi completion from overwriting a newer reader navigation', async () => {
+  it('repairs deferred same-spine search displays against rendition.currentLocation and eventual relocated state even when cached CFI equals the newer target', async () => {
     setSections([makeSection(0, []), makeSection(1, []), makeSection(2, [])]);
 
+    type DisplayedLocation = {
+      start: {
+        cfi: string;
+        href: string;
+        index: number;
+        displayed: { page: number; total: number };
+        percentage: number;
+      };
+      end: { cfi: string };
+    };
+
+    const page0 = 'epubcfi(/6/2!/4/2/1:0)';
+    const matchA = 'epubcfi(/6/2!/4/18/1:14)';
+    const pageA = 'epubcfi(/6/2!/4/16/1:0)';
+    const matchB = 'epubcfi(/6/2!/4/42/1:6)';
+    const pageB = 'epubcfi(/6/2!/4/40/1:0)';
+    const chapter3Start = 'epubcfi(/6/6!/4/2/1:0)';
+
+    const targetMap = new Map<string, DisplayedLocation>([
+      [
+        page0,
+        {
+          start: {
+            cfi: page0,
+            href: 'chapter-1.xhtml',
+            index: 0,
+            displayed: { page: 1, total: 8 },
+            percentage: 0,
+          },
+          end: { cfi: page0 },
+        },
+      ],
+      [
+        matchA,
+        {
+          start: {
+            cfi: pageA,
+            href: 'chapter-1.xhtml',
+            index: 0,
+            displayed: { page: 3, total: 8 },
+            percentage: 0.25,
+          },
+          end: { cfi: pageA },
+        },
+      ],
+      [
+        matchB,
+        {
+          start: {
+            cfi: pageB,
+            href: 'chapter-1.xhtml',
+            index: 0,
+            displayed: { page: 6, total: 8 },
+            percentage: 0.625,
+          },
+          end: { cfi: pageB },
+        },
+      ],
+      [
+        pageB,
+        {
+          start: {
+            cfi: pageB,
+            href: 'chapter-1.xhtml',
+            index: 0,
+            displayed: { page: 6, total: 8 },
+            percentage: 0.625,
+          },
+          end: { cfi: pageB },
+        },
+      ],
+      [
+        'chapter-3.xhtml',
+        {
+          start: {
+            cfi: chapter3Start,
+            href: 'chapter-3.xhtml',
+            index: 2,
+            displayed: { page: 1, total: 4 },
+            percentage: 0,
+          },
+          end: { cfi: chapter3Start },
+        },
+      ],
+      [
+        chapter3Start,
+        {
+          start: {
+            cfi: chapter3Start,
+            href: 'chapter-3.xhtml',
+            index: 2,
+            displayed: { page: 1, total: 4 },
+            percentage: 0,
+          },
+          end: { cfi: chapter3Start },
+        },
+      ],
+    ]);
+
+    let physicalLocation: DisplayedLocation = targetMap.get(page0)!;
+    const queuedRelocations: Array<() => void> = [];
+    const getRelocatedListener = (): ((loc: DisplayedLocation) => void) => {
+      const entry = mockRendition.on.mock.calls.find(([event]) => event === 'relocated');
+      if (!entry) throw new Error('Expected relocated listener');
+      return entry[1] as (loc: DisplayedLocation) => void;
+    };
+
+    const moveAndQueueRelocation = (target?: string) => {
+      const resolved = (target ? targetMap.get(target) : undefined) ?? targetMap.get(page0)!;
+      // Paginated EPUB.js moves the physical rendition synchronously in display(),
+      // while updating rendition.location and emitting relocated later on RAF.
+      physicalLocation = resolved;
+      const snapshot = resolved;
+      queuedRelocations.push(() => {
+        mockRendition.location = {
+          start: {
+            cfi: snapshot.start.cfi,
+            href: snapshot.start.href,
+            index: snapshot.start.index,
+          },
+        };
+        getRelocatedListener()(snapshot);
+      });
+    };
+
+    const flushQueuedRelocations = () => {
+      while (queuedRelocations.length > 0) {
+        queuedRelocations.shift()?.();
+      }
+    };
+
+    mockRendition.currentLocation = () => physicalLocation;
+    mockRendition.display.mockImplementation(async (target?: string) => {
+      moveAndQueueRelocation(target);
+    });
+
+    const onLocation = vi.fn();
     const session = new ReaderSession('book.epub');
     await session.open(
       document.createElement('div'),
-      null,
+      page0,
       null,
       null,
       defaultAppearance,
-      vi.fn(),
+      onLocation,
       vi.fn(),
     );
+    flushQueuedRelocations();
+    expect(onLocation).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cfi: page0, href: 'chapter-1.xhtml', pageIndex: 0 }),
+      'restore',
+    );
+    onLocation.mockClear();
     mockRendition.display.mockClear();
 
-    let resolveStaleSearchDisplay!: () => void;
+    // Case 1: Same-spine search result A is deferred; newer search result B (even when B's target === B's column CFI)
+    // settles first AND updates cached rendition.location / session.current to pageB.
+    // Then older A resolves late, physically scrolling the rendition back to pageA before A's delayed relocated fires.
+    let finishDeferredA!: () => void;
+    mockRendition.display.mockImplementationOnce(
+      (target?: string) =>
+        new Promise<void>((resolve) => {
+          finishDeferredA = () => {
+            moveAndQueueRelocation(target);
+            resolve();
+          };
+        }),
+    );
+
+    const jumpA = session.displayCfi(matchA, false);
+    const jumpB = session.displayCfi(pageB, false);
+    await expect(jumpB).resolves.toBe(true);
+    // Flush B's relocation so cached this.current.start.cfi and rendition.location.start.cfi BOTH equal pageB!
+    flushQueuedRelocations();
+    expect(mockRendition.location?.start.cfi).toBe(pageB);
+    expect((mockRendition.currentLocation() as DisplayedLocation).start.cfi).toBe(pageB);
+    expect(onLocation).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cfi: pageB, pageIndex: 5 }),
+      'restore',
+    );
+
+    // Now older A finishes and moves the physical viewport to pageA while cached location still equals pageB.
+    finishDeferredA();
+    await expect(jumpA).resolves.toBe(false);
+
+    // Operation-bound reconciliation must repair the physical rendition back to pageB immediately.
+    expect((mockRendition.currentLocation() as DisplayedLocation).start.cfi).toBe(pageB);
+
+    // Flushing A's delayed relocation followed by the repair's relocation must never report pageA.
+    onLocation.mockClear();
+    flushQueuedRelocations();
+    expect((mockRendition.currentLocation() as DisplayedLocation).start.cfi).toBe(pageB);
+    expect(mockRendition.location?.start.cfi).toBe(pageB);
+    expect(onLocation.mock.calls.some(([loc]) => (loc as { cfi: string }).cfi === pageA)).toBe(
+      false,
+    );
+    expect(onLocation).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cfi: pageB, pageIndex: 5 }),
+      'restore',
+    );
+
+    // Case 2: Mid-column matchB (target matchB !== column start pageB) interleaved where B scrolls first,
+    // older A scrolls to pageA before B finishes awaiting readiness, and B completes afterward.
+    onLocation.mockClear();
+    let resolveDeferredA2!: () => void;
+    let resolveDeferredB2!: () => void;
     mockRendition.display
       .mockImplementationOnce(
-        () =>
+        (target?: string) =>
           new Promise<void>((resolve) => {
-            resolveStaleSearchDisplay = resolve;
+            resolveDeferredA2 = () => {
+              moveAndQueueRelocation(target);
+              resolve();
+            };
           }),
       )
-      .mockImplementation(async () => {});
+      .mockImplementationOnce((target?: string) => {
+        moveAndQueueRelocation(target);
+        return new Promise<void>((resolve) => {
+          resolveDeferredB2 = resolve;
+        });
+      });
 
-    const staleSearchJump = session.displayCfi('epubcfi(/6/2!/4/2/1:0)', false);
+    const jumpA2 = session.displayCfi(matchA, false);
+    const jumpB2 = session.displayCfi(matchB, false);
+    expect((mockRendition.currentLocation() as DisplayedLocation).start.cfi).toBe(pageB);
+
+    // Older A2 resolves while B2 is still awaiting readiness, overwriting physical scroll to pageA.
+    resolveDeferredA2();
+    await expect(jumpA2).resolves.toBe(false);
+    resolveDeferredB2();
+    await expect(jumpB2).resolves.toBe(true);
+
+    expect((mockRendition.currentLocation() as DisplayedLocation).start.cfi).toBe(pageB);
+    flushQueuedRelocations();
+    expect((mockRendition.currentLocation() as DisplayedLocation).start.cfi).toBe(pageB);
+    expect(mockRendition.location?.start.cfi).toBe(pageB);
+    expect(onLocation.mock.calls.some(([loc]) => (loc as { cfi: string }).cfi === pageA)).toBe(
+      false,
+    );
+
+    // Case 3: Cross-spine user navigation supersedes a deferred search displayCfi.
+    onLocation.mockClear();
+    let finishDeferredA3!: () => void;
+    mockRendition.display.mockImplementationOnce(
+      (target?: string) =>
+        new Promise<void>((resolve) => {
+          finishDeferredA3 = () => {
+            moveAndQueueRelocation(target);
+            resolve();
+          };
+        }),
+    );
+
+    const staleSearchJump = session.displayCfi(matchA, false);
     const staleGen = session.currentLocationGeneration();
-
-    // User jumps to chapter 3 before the older search display finishes.
     await session.display('chapter-3.xhtml', true);
     expect(session.currentLocationGeneration()).toBeGreaterThan(staleGen);
-    expect(mockRendition.display).toHaveBeenLastCalledWith('chapter-3.xhtml');
+    flushQueuedRelocations();
+    expect((mockRendition.currentLocation() as DisplayedLocation).start.cfi).toBe(chapter3Start);
 
-    // Now the stale search display finishes late; it must return false and restore chapter-3.xhtml.
-    resolveStaleSearchDisplay();
+    finishDeferredA3();
     await expect(staleSearchJump).resolves.toBe(false);
-    expect(mockRendition.display).toHaveBeenLastCalledWith('chapter-3.xhtml');
+    expect((mockRendition.currentLocation() as DisplayedLocation).start.cfi).toBe(chapter3Start);
+    flushQueuedRelocations();
+    expect(mockRendition.location?.start.cfi).toBe(chapter3Start);
+    expect(onLocation.mock.calls.some(([loc]) => (loc as { cfi: string }).cfi === pageA)).toBe(
+      false,
+    );
+
+    // Case 4: cancelLocationOperation invalidates an in-flight search displayCfi and repairs back to the settled location.
+    onLocation.mockClear();
+    let finishCanceledJump!: () => void;
+    mockRendition.display.mockImplementationOnce(
+      (target?: string) =>
+        new Promise<void>((resolve) => {
+          finishCanceledJump = () => {
+            moveAndQueueRelocation(target);
+            resolve();
+          };
+        }),
+    );
+
+    const canceledJump = session.displayCfi(matchA, false);
+    const canceledGen = session.currentLocationGeneration();
+    expect(session.cancelLocationOperation(canceledGen)).toBe(true);
+    expect(session.cancelLocationOperation(canceledGen)).toBe(false);
+
+    finishCanceledJump();
+    await expect(canceledJump).resolves.toBe(false);
+    expect((mockRendition.currentLocation() as DisplayedLocation).start.cfi).toBe(chapter3Start);
+
+    flushQueuedRelocations();
+    expect((mockRendition.currentLocation() as DisplayedLocation).start.cfi).toBe(chapter3Start);
+    expect(mockRendition.location?.start.cfi).toBe(chapter3Start);
+    expect(onLocation.mock.calls.some(([loc]) => (loc as { cfi: string }).cfi === pageA)).toBe(
+      false,
+    );
 
     session.destroy();
   });
