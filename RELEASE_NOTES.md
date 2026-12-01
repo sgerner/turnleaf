@@ -3,6 +3,9 @@
 ## Unreleased
 
 - fix: gate APK update banner to online Android and persist dismissals
+- fix: share generation-bound reader sync and gate recovery reachability on I/O
+- fix: serialize download ownership, handover probes, and offline sync retries
+- fix: ignore superseded offline probe results in networkAvailable
 - test: align Library storage and recovery mocks with upstream master
 - fix: serialize local EPUB adoption and download cleanup boundary
 - fix: reconcile local EPUBs and gate server deletion on file cleanup
