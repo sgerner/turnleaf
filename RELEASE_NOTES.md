@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: bypass download queue for locally cached covers
 - chore(release): v0.4.1
 
 ## 0.4.1

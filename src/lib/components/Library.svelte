@@ -140,42 +140,76 @@
   let activeApiKey = $derived(apiKey);
   const client = $derived(new KavitaClient(server.baseUrl, activeApiKey, ensureClientTransport));
   const serverOrigin = $derived(new URL(server.baseUrl).origin);
-  const sharedCoverLoader = createSharedCoverLoader<string | Blob>(async (seriesId, signal) => {
-    const allowCoverDownload = async (): Promise<boolean> =>
-      !initialRefreshPending &&
-      (await networkAvailable({ manual: false })) &&
-      !initialRefreshPending;
-    if (Capacitor.isNativePlatform()) {
+  const COVER_LOAD_CONCURRENCY = 6;
+  const sharedCoverLoader = createSharedCoverLoader<string | Blob>(
+    async (seriesId, signal) => {
+      const allowCoverDownload = async (): Promise<boolean> =>
+        !initialRefreshPending &&
+        (await networkAvailable({ manual: false })) &&
+        !initialRefreshPending;
+      if (Capacitor.isNativePlatform()) {
+        try {
+          return await cacheCover(
+            client.coverUrl(seriesId),
+            activeApiKey,
+            seriesId,
+            signal,
+            server.id,
+            allowCoverDownload,
+            serverOrigin,
+            {
+              offlineFallback: !initialRefreshPending,
+              beforeTransfer: (transferSignal) =>
+                !transferSignal?.aborted &&
+                !initialRefreshPending &&
+                networkAvailable({ manual: false }),
+            },
+          );
+        } catch (error) {
+          if (!signal.aborted && isKavitaNetworkFailure(error)) {
+            markKavitaUnreachable();
+          }
+          throw error;
+        }
+      }
+      if (!(await allowCoverDownload())) throw new Error('Offline');
       try {
-        return await cacheCover(
-          client.coverUrl(seriesId),
-          activeApiKey,
-          seriesId,
-          signal,
-          server.id,
-          allowCoverDownload,
-          serverOrigin,
-          (transferSignal) => !transferSignal?.aborted && networkAvailable({ manual: false }),
-        );
+        const blob = await client.getCover(seriesId, signal);
+        if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+        return blob;
       } catch (error) {
         if (!signal.aborted && isKavitaNetworkFailure(error)) {
           markKavitaUnreachable();
         }
         throw error;
       }
-    }
-    if (!(await allowCoverDownload())) throw new Error('Offline');
-    try {
-      const blob = await client.getCover(seriesId, signal);
-      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-      return blob;
-    } catch (error) {
-      if (!signal.aborted && isKavitaNetworkFailure(error)) {
-        markKavitaUnreachable();
-      }
-      throw error;
-    }
-  });
+    },
+    {
+      concurrency: COVER_LOAD_CONCURRENCY,
+      readCached: (seriesId, signal) => {
+        if (!Capacitor.isNativePlatform()) return null;
+        return (async () => {
+          try {
+            return await cacheCover(
+              client.coverUrl(seriesId),
+              activeApiKey,
+              seriesId,
+              signal,
+              server.id,
+              false,
+              serverOrigin,
+              { offlineFallback: !canAttemptKavitaRequest(reachability, { manual: false }) },
+            );
+          } catch (error) {
+            if (signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
+              throw error;
+            }
+            return null;
+          }
+        })();
+      },
+    },
+  );
   let books = $state<BookRecord[]>([]);
   let displayableBooks = $derived(
     books.filter(
@@ -423,7 +457,6 @@
   const cleanups: Array<() => Promise<void>> = [];
   const SERIES_DETAIL_BATCH_SIZE = 8;
   const VIRTUALIZATION_OVERSCAN_ROWS = 2;
-  const COVER_LOAD_CONCURRENCY = 6;
   const OFFSCREEN_COVER_LIMIT = 48;
   let destroyed = false;
   let coverLoadController: AbortController | null = null;
@@ -1926,7 +1959,7 @@
     try {
       await loadCoversWithConcurrency(items, {
         signal: controller.signal,
-        concurrency: COVER_LOAD_CONCURRENCY,
+        concurrency: Math.max(COVER_LOAD_CONCURRENCY, items.length),
         hasCover: (seriesId) => Boolean(covers.get(seriesId)),
         load: (seriesId) => sharedCoverLoader.load(seriesId),
         onLoaded: (seriesId, cover) => {
@@ -3065,6 +3098,8 @@
       cleanupInProgress = false;
       refreshController?.abort();
       cancelCoverLoading();
+      sharedCoverLoader.retain(new Set());
+      await sharedCoverLoader.waitForIdle();
       await clearCoverCache().catch(() => {});
       clearCovers();
       if (!credentialCleanupComplete) {
