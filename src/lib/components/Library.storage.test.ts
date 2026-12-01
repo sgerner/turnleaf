@@ -450,6 +450,7 @@ import { Filesystem } from '@capacitor/filesystem';
 import {
   getBooks,
   getPendingSync,
+  getPreferences,
   getServer,
   markDownloaded,
   reconcileBooks,
@@ -461,6 +462,8 @@ import {
 } from '../database/database';
 import {
   createLibraryFingerprint,
+  parsePendingCleanupJournal,
+  parsePendingServerIdentityGate,
   serializePendingServerIdentityGate,
   serializeServerIdentityBinding,
 } from '../kavita/connection';
@@ -1483,7 +1486,7 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     expect(harness.files.has(newCoverPath)).toBe(true);
   });
 
-  it('fails closed and rotates namespace when reading local SQLite catalog fails during pending gate resolution', async () => {
+  it('fails closed without rotating namespace when reading local SQLite catalog fails during pending gate resolution', async () => {
     const book = createCatalogBook(1, 'The Tombs of Atuan');
     const libraries = [{ id: 1, name: 'Books', type: 2 }];
     await saveServer(server, {
@@ -1572,19 +1575,477 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     };
 
     const onServerChange = vi.fn();
-    await mountLibrary({ onServerChange });
+    const { target } = await mountLibrary({ onServerChange });
 
+    await vi.waitFor(() => {
+      expect(target.textContent).toContain('The Kavita library could not be refreshed.');
+    });
+    // Transient SQLite read failure during gate resolution must NOT rotate or wipe queued progress
+    expect(onServerChange).not.toHaveBeenCalled();
+    expect((await getServer())?.id).toBe(server.id);
+    expect((await getBooks(server.id)).length).toBe(1);
+    expect((await getPendingSync(server.id)).length).toBe(1);
+    expect(progressRequests).toEqual([]);
+    const prefsWhileBlocked = await getPreferences(['pendingServerIdentityGate']);
+    expect(prefsWhileBlocked.get('pendingServerIdentityGate')).toContain(server.id);
+
+    // Once transient SQLite reads recover, manual refresh clears the gate and syncs queued progress
+    harness.httpHandler = async ({ url }) => {
+      const parsed = new URL(url);
+      if (parsed.pathname === '/api/Reader/progress') {
+        progressRequests.push(url);
+        return { status: 204, headers: {}, data: '' };
+      }
+      if (parsed.pathname === '/api/Account/refresh-account') {
+        return { status: 200, headers: {}, data: { id: 1, username: 'alice' } };
+      }
+      if (parsed.pathname === '/api/Series/v2') {
+        return {
+          status: 200,
+          headers: {},
+          data: [
+            {
+              id: book.seriesId,
+              libraryId: book.libraryId,
+              name: book.title,
+              format: 3,
+              pages: book.pages,
+              pagesRead: 0,
+            },
+          ],
+        };
+      }
+      if (parsed.pathname === '/api/Series/series-detail') {
+        return {
+          status: 200,
+          headers: {},
+          data: {
+            volumes: [
+              {
+                id: book.volumeId,
+                chapters: [
+                  {
+                    id: book.chapterId,
+                    volumeId: book.volumeId,
+                    title: book.title,
+                    titleName: book.title,
+                    pages: book.pages,
+                    pagesRead: 0,
+                    format: 3,
+                    files: [{ id: 1, format: 3, extension: '.epub', bytes: 4096 }],
+                  },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      return { status: 200, headers: {}, data: {} };
+    };
+
+    const refreshBtn = target.querySelector<HTMLButtonElement>(
+      'button[aria-label="Refresh library"]',
+    );
+    expect(refreshBtn).not.toBeNull();
+    refreshBtn?.click();
+    flushSync();
+
+    await vi.waitFor(async () => {
+      const prefsAfterRetry = await getPreferences(['pendingServerIdentityGate']);
+      expect(prefsAfterRetry.has('pendingServerIdentityGate')).toBe(false);
+    });
+    expect(onServerChange).not.toHaveBeenCalled();
+    expect((await getBooks(server.id)).length).toBe(1);
+  });
+
+  it('keeps pendingServerIdentityGate closed without rotating or wiping saved books when transport drops mid-refresh before account verification', async () => {
+    const book = createCatalogBook(1, 'A Wizard of Earthsea');
+    const oldEpubPath = `books/${book.id.replaceAll(':', '-')}.epub`;
+    harness.files.set(oldEpubPath, validEpubBytes);
+
+    const libraries = [{ id: 1, name: 'Books', type: 2 }];
+    await saveServer(server, {
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: server.id,
+        accountKey: '1:alice',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        libraries,
+        verifiedAt: '2026-09-01T00:00:00.000Z',
+      }),
+      pendingIdentityGate: serializePendingServerIdentityGate({
+        serverId: server.id,
+        expectedAccountKey: '1:alice',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        createdAt: '2026-09-02T00:00:00.000Z',
+      }),
+    });
+    await reconcileBooks(server.id, [book]);
+    await markDownloaded(book.id, oldEpubPath, validEpubBytes.byteLength);
+    await saveLocalProgress(book, 'epubcfi(/6/4!/4/4)', '//body/p[4]', 0.45, 1);
+
+    const progressRequests: string[] = [];
+    let droppedOfflineDuringRefresh = false;
+
+    harness.httpHandler = async ({ url }) => {
+      const parsed = new URL(url);
+      if (parsed.pathname === '/api/Reader/progress') {
+        progressRequests.push(url);
+        return { status: 204, headers: {}, data: '' };
+      }
+      if (parsed.pathname === '/api/Series/v2') {
+        return {
+          status: 200,
+          headers: {},
+          data: [
+            {
+              id: book.seriesId,
+              libraryId: book.libraryId,
+              name: book.title,
+              format: 3,
+              pages: book.pages,
+              pagesRead: 0,
+            },
+          ],
+        };
+      }
+      if (parsed.pathname === '/api/Series/series-detail') {
+        if (!droppedOfflineDuringRefresh) {
+          harness.setNetworkStatusSilent(false);
+          droppedOfflineDuringRefresh = true;
+        }
+        return {
+          status: 200,
+          headers: {},
+          data: {
+            volumes: [
+              {
+                id: book.volumeId,
+                chapters: [
+                  {
+                    id: book.chapterId,
+                    volumeId: book.volumeId,
+                    title: book.title,
+                    titleName: book.title,
+                    pages: book.pages,
+                    pagesRead: 0,
+                    format: 3,
+                    files: [{ id: 1, format: 3, extension: '.epub', bytes: 4096 }],
+                  },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      if (parsed.pathname === '/api/Account/refresh-account') {
+        return { status: 200, headers: {}, data: { id: 1, username: 'alice' } };
+      }
+      return { status: 200, headers: {}, data: {} };
+    };
+
+    const onServerChange = vi.fn();
+    const { target } = await mountLibrary({ onServerChange });
+
+    await vi.waitFor(() => {
+      expect(droppedOfflineDuringRefresh).toBe(true);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(onServerChange).not.toHaveBeenCalled();
+    expect((await getServer())?.id).toBe(server.id);
+    const prefsWhileOffline = await getPreferences(['pendingServerIdentityGate']);
+    expect(prefsWhileOffline.get('pendingServerIdentityGate')).toContain(server.id);
+    expect(harness.files.has(oldEpubPath)).toBe(true);
+    expect((await getPendingSync(server.id)).length).toBe(1);
+    expect(progressRequests).toEqual([]);
+    expect(target.textContent).not.toContain('A Wizard of Earthsea');
+
+    harness.setNetworkStatusSilent(true);
+    for (const listener of harness.networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+
+    await vi.waitFor(async () => {
+      const prefsAfterReconnect = await getPreferences(['pendingServerIdentityGate']);
+      expect(prefsAfterReconnect.has('pendingServerIdentityGate')).toBe(false);
+      expect(progressRequests.length).toBe(1);
+      expect(await getPendingSync(server.id)).toEqual([]);
+    });
+    expect(target.textContent).toContain('A Wizard of Earthsea');
+  });
+
+  it('retains data across restart on ambiguous proof failures (unavailable refresh-account or incomplete catalog) and rotates only on confirmed account mismatch', async () => {
+    const book = createCatalogBook(1, 'The Tombs of Atuan');
+    const oldEpubPath = `books/${book.id.replaceAll(':', '-')}.epub`;
+    const foreignPath = 'books/foreign-server-9-99.epub';
+    harness.files.set(oldEpubPath, validEpubBytes);
+    harness.files.set(foreignPath, validEpubBytes);
+
+    const libraries = [{ id: 1, name: 'Books', type: 2 }];
+    await saveServer(server, {
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: server.id,
+        accountKey: '1:alice',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        libraries,
+        verifiedAt: '2026-09-01T00:00:00.000Z',
+      }),
+      pendingIdentityGate: serializePendingServerIdentityGate({
+        serverId: server.id,
+        expectedAccountKey: '1:alice',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        createdAt: '2026-09-02T00:00:00.000Z',
+      }),
+    });
+    await reconcileBooks(server.id, [book]);
+    await markDownloaded(book.id, oldEpubPath, validEpubBytes.byteLength);
+    await saveLocalProgress(book, 'epubcfi(/6/4!/4/6)', '//body/p[6]', 0.6, 1);
+
+    let accountMode: 'unavailable' | 'incomplete-catalog' | 'bob' = 'unavailable';
+    const progressRequests: string[] = [];
+
+    harness.httpHandler = async ({ url }) => {
+      const parsed = new URL(url);
+      if (parsed.pathname === '/api/Reader/progress') {
+        progressRequests.push(url);
+        return { status: 204, headers: {}, data: '' };
+      }
+      if (parsed.pathname === '/api/Library/libraries') {
+        return { status: 200, headers: {}, data: libraries };
+      }
+      if (parsed.pathname === '/api/Plugin/version') {
+        return { status: 200, headers: {}, data: '0.8.8' };
+      }
+      if (parsed.pathname === '/api/Account/refresh-account') {
+        if (accountMode === 'unavailable') {
+          return { status: 501, headers: {}, data: {} };
+        }
+        if (accountMode === 'bob') {
+          return { status: 200, headers: {}, data: { id: 2, username: 'bob' } };
+        }
+        return { status: 200, headers: {}, data: { id: 1, username: 'alice' } };
+      }
+      if (parsed.pathname === '/api/Series/v2') {
+        return {
+          status: 200,
+          headers: {},
+          data: [
+            {
+              id: book.seriesId,
+              libraryId: book.libraryId,
+              name: book.title,
+              format: 3,
+              pages: book.pages,
+              pagesRead: 0,
+            },
+          ],
+        };
+      }
+      if (parsed.pathname === '/api/Series/series-detail') {
+        return {
+          status: 200,
+          headers: {},
+          data: {
+            specials: accountMode === 'incomplete-catalog' ? null : [],
+            volumes: [
+              {
+                id: book.volumeId,
+                chapters: [
+                  {
+                    id: book.chapterId,
+                    volumeId: book.volumeId,
+                    title: book.title,
+                    titleName: book.title,
+                    pages: book.pages,
+                    pagesRead: 0,
+                    format: 3,
+                    files: [{ id: 1, format: 3, extension: '.epub', bytes: 4096 }],
+                  },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      return { status: 200, headers: {}, data: {} };
+    };
+
+    // 1. Unavailable /api/Account/refresh-account (returns null): retains data & keeps gate closed
+    const onServerChange = vi.fn();
+    const first = await mountLibrary({ onServerChange });
+    await vi.waitFor(() => {
+      expect(first.target.textContent).toContain('The Kavita library could not be refreshed.');
+    });
+    expect(onServerChange).not.toHaveBeenCalled();
+    expect(harness.files.has(oldEpubPath)).toBe(true);
+    expect((await getPendingSync(server.id)).length).toBe(1);
+    expect(progressRequests).toEqual([]);
+    await unmount(mountedInstances.pop()!);
+
+    // 2. Restart with partial catalog (specials: null -> incomplete: true): still retains data & keeps gate closed
+    accountMode = 'incomplete-catalog';
+    const second = await mountLibrary({ onServerChange });
+    await vi.waitFor(() => {
+      expect(second.target.textContent).toContain('Kavita returned some incomplete details.');
+    });
+    expect(onServerChange).not.toHaveBeenCalled();
+    expect(harness.files.has(oldEpubPath)).toBe(true);
+    expect((await getPendingSync(server.id)).length).toBe(1);
+    expect(progressRequests).toEqual([]);
+    await unmount(mountedInstances.pop()!);
+
+    // 3. Restart when confirmed different account (2:bob vs 1:alice) responds: rotates & purges old namespace only
+    accountMode = 'bob';
+    await mountLibrary({ onServerChange });
     await vi.waitFor(() => {
       expect(onServerChange).toHaveBeenCalledOnce();
     });
     const [rotatedServer] = onServerChange.mock.calls[0] as [ServerConfig, string];
     expect(rotatedServer.id).not.toBe(server.id);
+    await vi.waitFor(() => {
+      expect(harness.files.has(oldEpubPath)).toBe(false);
+    });
+    expect(harness.files.has(foreignPath)).toBe(true);
+    expect(await getPendingSync(server.id)).toEqual([]);
+    expect(progressRequests).toEqual([]);
+  });
+
+  it('fails closed on corrupt gates/bindings without purging and never backfills serverIdentityBinding onto an unbound legacy namespace', async () => {
+    const book = createCatalogBook(1, 'Tehanu');
+    installCatalogHttp([book]);
+
+    // 1. Unbound legacy namespace with existing books & progress: normal refresh must NOT backfill serverIdentityBinding
+    await saveServer(server);
+    await reconcileBooks(server.id, [book]);
+    await saveLocalProgress(book, 'epubcfi(/6/4!/4/2)', '//body/p[2]', 0.35, 1);
+
+    const legacyMount = await mountLibrary();
+    await vi.waitFor(() => {
+      expect(legacyMount.target.textContent).toContain('Tehanu');
+    });
+    const legacyPrefs = await getPreferences([
+      'serverIdentityBinding',
+      'pendingServerIdentityGate',
+    ]);
+    expect(legacyPrefs.has('serverIdentityBinding')).toBe(false);
+    expect(legacyPrefs.has('pendingServerIdentityGate')).toBe(false);
+    await unmount(mountedInstances.pop()!);
+
+    // 2. Persisted corrupt gate ('null' or wrong serverId) blocks access without rotating or destroying saved books
+    await saveServer(server, {
+      pendingIdentityGate: 'null',
+    });
+    const onServerChange = vi.fn();
+    const corruptMount = await mountLibrary({ onServerChange });
+    await vi.waitFor(() => {
+      expect(corruptMount.target.textContent).toContain(
+        'The Kavita library could not be refreshed.',
+      );
+    });
+    expect(onServerChange).not.toHaveBeenCalled();
+    expect(corruptMount.target.textContent).not.toContain('Tehanu');
+    expect((await getBooks(server.id)).length).toBe(1);
+    const afterCorruptPrefs = await getPreferences(['pendingServerIdentityGate']);
+    expect(
+      parsePendingServerIdentityGate(afterCorruptPrefs.get('pendingServerIdentityGate'), server.id)
+        ?.corrupted,
+    ).toBe(true);
+    await unmount(mountedInstances.pop()!);
+
+    // 3. Failed preference read during mount and gate check also fails closed without rotating or purging
+    await saveServer(server, { pendingIdentityGate: null });
+    let failPrefRead = true;
+    const origQuery = harness.dbConnection.query.getMockImplementation()!;
+    harness.dbConnection.query.mockImplementation(async (statement, values) => {
+      if (failPrefRead && statement.includes('FROM preferences')) {
+        throw new Error('SQLITE_IOERR: failed reading preferences');
+      }
+      return origQuery(statement, values);
+    });
+    const failedPrefMount = await mountLibrary({ onServerChange });
+    await vi.waitFor(() => {
+      expect(failedPrefMount.target.textContent).toContain(
+        'The Kavita library could not be refreshed.',
+      );
+    });
+    expect(onServerChange).not.toHaveBeenCalled();
+    expect(failedPrefMount.target.textContent).not.toContain('Tehanu');
+    failPrefRead = false;
+    expect((await getBooks(server.id)).length).toBe(1);
+  });
+
+  it('journals failed namespace file cleanup on rotation and completes it on manual Retry cleanup', async () => {
+    const book = createCatalogBook(1, 'The Farthest Shore');
+    const oldEpubPath = `books/${book.id.replaceAll(':', '-')}.epub`;
+    harness.files.set(oldEpubPath, validEpubBytes);
+
+    const libraries = [{ id: 1, name: 'Books', type: 2 }];
+    await saveServer(server, {
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: server.id,
+        accountKey: '1:alice',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        libraries,
+        verifiedAt: '2026-09-01T00:00:00.000Z',
+      }),
+      pendingIdentityGate: serializePendingServerIdentityGate({
+        serverId: server.id,
+        expectedAccountKey: '1:alice',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        createdAt: '2026-09-02T00:00:00.000Z',
+      }),
+    });
+    await reconcileBooks(server.id, [book]);
+    await markDownloaded(book.id, oldEpubPath, validEpubBytes.byteLength);
+
+    // Inject file deletion failure during confirmed account-mismatch rotation
+    harness.deleteFileError = new Error('EBUSY: epub file locked');
+    harness.httpHandler = async ({ url }) => {
+      const parsed = new URL(url);
+      if (parsed.pathname === '/api/Library/libraries') {
+        return { status: 200, headers: {}, data: libraries };
+      }
+      if (parsed.pathname === '/api/Plugin/version') {
+        return { status: 200, headers: {}, data: '0.8.8' };
+      }
+      if (parsed.pathname === '/api/Account/refresh-account') {
+        return { status: 200, headers: {}, data: { id: 2, username: 'bob' } };
+      }
+      if (parsed.pathname === '/api/Series/v2') {
+        return { status: 200, headers: {}, data: [] };
+      }
+      return { status: 200, headers: {}, data: {} };
+    };
+
+    const onServerChange = vi.fn();
+    const { target } = await mountLibrary({ onServerChange });
+    await vi.waitFor(() => {
+      expect(onServerChange).toHaveBeenCalledOnce();
+    });
+    await vi.waitFor(() => {
+      expect(findButton(target, 'Retry cleanup')).not.toBeNull();
+    });
+
+    // Old EPUB still on disk and durably recorded in pendingCleanupJournal
+    expect(harness.files.has(oldEpubPath)).toBe(true);
+    const prefsDuringFailure = await getPreferences(['pendingCleanupJournal']);
+    expect(parsePendingCleanupJournal(prefsDuringFailure.get('pendingCleanupJournal'))).toEqual({
+      credentialRefs: [],
+      rotatedNamespaces: [{ serverId: server.id, trackedPaths: [oldEpubPath] }],
+    });
+
+    // Clear fault and click Retry cleanup -> deletes old EPUB and clears journal
+    harness.deleteFileError = null;
+    findButton(target, 'Retry cleanup')!.click();
+    flushSync();
 
     await vi.waitFor(async () => {
-      expect((await getBooks(rotatedServer.id)).length).toBe(1);
+      expect(harness.files.has(oldEpubPath)).toBe(false);
+      const prefsAfterRetry = await getPreferences(['pendingCleanupJournal']);
+      expect(parsePendingCleanupJournal(prefsAfterRetry.get('pendingCleanupJournal'))).toEqual({
+        credentialRefs: [],
+        rotatedNamespaces: [],
+      });
     });
-    expect(progressRequests).toEqual([]);
-    expect(await getPendingSync(server.id)).toEqual([]);
-    expect(await getPendingSync(rotatedServer.id)).toEqual([]);
   });
 });

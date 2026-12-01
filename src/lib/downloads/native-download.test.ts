@@ -889,14 +889,20 @@ describe('local EPUB directory listing and bulk cleanup', () => {
 
     await clearDownloadedBooks({
       serverId: 'server-1',
-      trackedPaths: ['books/custom-legacy-book.epub'],
+      trackedPaths: [
+        'books/server-1-9-99.epub',
+        'books/custom-legacy-book.epub',
+        'books/server-1-next-2-42.epub',
+        'books/server_rotated-1-10.epub',
+        '../outside.epub',
+      ],
     });
 
     expect(Filesystem.rmdir).not.toHaveBeenCalled();
     expect(native.deleted.sort()).toEqual([
-      'books/custom-legacy-book.epub',
       'books/server-1-2-42.epub',
       'books/server-1-2-43.epub.partial',
+      'books/server-1-9-99.epub',
     ]);
 
     await clearCoverCache('server-1');
@@ -905,5 +911,8 @@ describe('local EPUB directory listing and bulk cleanup', () => {
       directory: 'DATA',
       recursive: true,
     });
+
+    vi.mocked(Filesystem.rmdir).mockRejectedValueOnce(new Error('EACCES: cover dir busy'));
+    await expect(clearCoverCache('server-1')).rejects.toThrow('EACCES: cover dir busy');
   });
 });

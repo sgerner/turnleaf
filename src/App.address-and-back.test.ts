@@ -28,6 +28,23 @@ const mocks = vi.hoisted(() => {
     loadTheme: vi.fn(),
     clearCoverCache: vi.fn(async () => {}),
     clearDownloadedBooks: vi.fn(async () => {}),
+    getReadingState: vi.fn(async () => null),
+    saveLocalProgress: vi.fn(async () => {}),
+    verifyDownloadedEpub: vi.fn(async (path: string) => ({
+      relativePath: path,
+      webViewUrl: `blob:${path}`,
+    })),
+    readerProps: null as {
+      bookId: string;
+      title: string;
+      onBack: () => void;
+      onRelocated: (location: {
+        cfi: string;
+        xpath: string | null;
+        percentage: number;
+        spineIndex: number;
+      }) => void;
+    } | null,
     networkConnected: true,
   };
 });
@@ -86,13 +103,19 @@ vi.mock('@capacitor/network', () => ({
 }));
 
 vi.mock('./lib/database/database', () => ({
+  ServerCasMismatchError: class ServerCasMismatchError extends Error {
+    constructor(message = 'Server configuration changed concurrently.') {
+      super(message);
+      this.name = 'ServerCasMismatchError';
+    }
+  },
   getServer: mocks.getServer,
   saveServer: mocks.saveServer,
   removeServer: mocks.removeServer,
   getPreferences: mocks.getPreferences,
   setPreference: mocks.setPreference,
   getBooks: mocks.getBooks,
-  getReadingState: vi.fn(async () => null),
+  getReadingState: mocks.getReadingState,
   getSyncStatus: mocks.getSyncStatus,
   acceptRemoteProgress: vi.fn(async () => {}),
   isBookDownloadOutdated: vi.fn(() => false),
@@ -100,7 +123,7 @@ vi.mock('./lib/database/database', () => ({
   markBookCompleted: vi.fn(async () => {}),
   removeDownload: vi.fn(async () => {}),
   reconcileBooks: mocks.reconcileBooks,
-  saveLocalProgress: vi.fn(async () => {}),
+  saveLocalProgress: mocks.saveLocalProgress,
   saveRemoteProgress: vi.fn(async () => {}),
   resetLocalDatabase: vi.fn(async () => {}),
 }));
@@ -139,8 +162,45 @@ vi.mock('./lib/downloads/native-download', () => ({
   deleteDownloadedEpub: vi.fn(async () => {}),
   downloadEpub: vi.fn(async () => ''),
   listDownloadedEpubs: vi.fn(async () => null),
-  verifyDownloadedEpub: vi.fn(async () => {}),
+  verifyDownloadedEpub: mocks.verifyDownloadedEpub,
 }));
+
+vi.mock('./lib/components/Reader.svelte', async () => {
+  interface MockReaderProps {
+    bookId: string;
+    title: string;
+    onBack: () => void;
+    onRelocated: (location: {
+      cfi: string;
+      xpath: string | null;
+      percentage: number;
+      spineIndex: number;
+    }) => void;
+  }
+  const { createRawSnippet } = await import('svelte');
+  const snippet = createRawSnippet((props: () => MockReaderProps) => {
+    const initialProps = props();
+    const initialTitle = initialProps.title;
+    return {
+      render: () => `<section data-testid="mock-reader"><h1>${initialTitle}</h1></section>`,
+      setup: () => {
+        mocks.readerProps = initialProps;
+        return () => {
+          if (mocks.readerProps === initialProps) mocks.readerProps = null;
+        };
+      },
+    };
+  });
+  const renderSnippet = snippet as unknown as (
+    anchor: Comment,
+    getProps: () => MockReaderProps,
+  ) => void;
+  return {
+    default: function MockReader(anchor: Comment, props: MockReaderProps) {
+      return renderSnippet(anchor, () => props);
+    },
+  };
+});
 
 import App from './App.svelte';
 import { clearDiagnostics, exportDiagnostics } from './lib/diagnostics/log';
@@ -211,6 +271,13 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     mocks.loadTheme.mockReset().mockResolvedValue(true);
     mocks.clearCoverCache.mockReset().mockResolvedValue(undefined);
     mocks.clearDownloadedBooks.mockReset().mockResolvedValue(undefined);
+    mocks.getReadingState.mockReset().mockResolvedValue(null);
+    mocks.saveLocalProgress.mockReset().mockResolvedValue(undefined);
+    mocks.verifyDownloadedEpub.mockReset().mockImplementation(async (path: string) => ({
+      relativePath: path,
+      webViewUrl: `blob:${path}`,
+    }));
+    mocks.readerProps = null;
     syncMocks.flushProgress.mockReset().mockResolvedValue(undefined);
     mocks.networkConnected = true;
 
@@ -843,7 +910,7 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     expect(document.activeElement).not.toBe(document.body);
   });
 
-  it('persists a failed credential cleanup reference before waiting for an in-flight progress sync', async () => {
+  it('drains an in-flight progress sync before persisting replacement credentials and records failed cleanup before post-rotate sync', async () => {
     mocks.getServer.mockResolvedValue({
       id: 'primary',
       displayName: 'Books',
@@ -854,14 +921,17 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     });
     mocks.getApiKey.mockResolvedValue('saved-active-key');
 
-    let finishSync: (() => void) | undefined;
-    syncMocks.flushProgress.mockImplementationOnce(
-      () => new Promise<void>((resolve) => (finishSync = resolve)),
-    );
+    let finishOldSync: (() => void) | undefined;
+    let finishPostRotateSync: (() => void) | undefined;
+    syncMocks.flushProgress
+      .mockImplementationOnce(() => new Promise<void>((resolve) => (finishOldSync = resolve)))
+      .mockImplementationOnce(
+        () => new Promise<void>((resolve) => (finishPostRotateSync = resolve)),
+      );
 
     instance = mount(App, { target });
     await settle();
-    expect(finishSync).toBeDefined();
+    expect(finishOldSync).toBeDefined();
 
     target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
     await settle();
@@ -886,6 +956,16 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
       .click();
     await settle();
 
+    // Replacement credentials and server_config MUST NOT be persisted while old sync is still draining
+    expect(mocks.saveApiKey).not.toHaveBeenCalled();
+    expect(mocks.saveServer).not.toHaveBeenCalled();
+
+    // Once old sync drains, credentials rotate and staleCredentialRefs is persisted even while post-rotate sync is still pending
+    finishOldSync!();
+    await settle();
+
+    expect(mocks.saveApiKey).toHaveBeenCalledOnce();
+    expect(mocks.saveServer).toHaveBeenCalledOnce();
     expect(mocks.setPreference).toHaveBeenCalledWith(
       'staleCredentialRefs',
       JSON.stringify(['server_primary_api_key']),
@@ -893,12 +973,8 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     expect(target.querySelector('#settings-credential-cleanup-warning')?.textContent).toContain(
       'previous auth key could not be removed from this device',
     );
-    expect(
-      target.querySelector<HTMLButtonElement>('#settings-credential-cleanup-warning button')
-        ?.disabled,
-    ).toBe(true);
 
-    finishSync!();
+    finishPostRotateSync?.();
     await settle();
     expect(target.querySelector('#settings-credential-cleanup-warning')?.textContent).toContain(
       'previous auth key could not be removed from this device',
@@ -987,7 +1063,13 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
       'https://old.example.com/kavita',
     );
     mocks.removeApiKey.mockRejectedValueOnce(new Error('Keystore locked'));
-    mocks.setPreference.mockRejectedValueOnce(new Error('SQLite write failed'));
+    let failNextStalePersist = true;
+    mocks.setPreference.mockImplementation(async (key: string) => {
+      if (key === 'staleCredentialRefs' && failNextStalePersist) {
+        failNextStalePersist = false;
+        throw new Error('SQLite write failed');
+      }
+    });
 
     target
       .querySelector<HTMLInputElement>('#settings-server-url')!
@@ -1004,7 +1086,7 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     );
 
     // Next retry removes the key, but clearing local status in preferences rejects once
-    mocks.setPreference.mockRejectedValueOnce(new Error('SQLite busy'));
+    failNextStalePersist = true;
     target.querySelector<HTMLButtonElement>('#settings-credential-cleanup-warning button')!.click();
     await settle();
 
@@ -1554,5 +1636,279 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     expect(target.querySelector('#settings-address-error')?.textContent).toContain(
       'No network connection.',
     );
+  });
+
+  it('fences and drains old refresh, EPUB open, late Reader relocation, and overlapping second connection updates without leaking stale state or progress', async () => {
+    const oldBook = {
+      id: 'primary:1:10',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 1,
+      chapterId: 10,
+      title: 'Old Account Book',
+      author: 'Author',
+      series: null,
+      descriptionHtml: null,
+      format: 'epub' as const,
+      pages: 100,
+      pagesRead: 20,
+      createdAt: '2026-09-01T00:00:00.000Z',
+      lastReadAt: '2026-09-01T00:00:00.000Z',
+      downloadPath: 'books/primary-1-10.epub',
+      downloadStatus: 'available' as const,
+      fileSize: 4096,
+      hasLocalData: true,
+    };
+    mocks.getServer.mockResolvedValue({
+      id: 'primary',
+      displayName: 'Books',
+      baseUrl: 'https://old.example.com',
+      credentialRef: 'server_primary_api_key',
+      kavitaVersion: '0.8.5',
+      lastConnectedAt: '2026-09-01T00:00:00.000Z',
+    });
+    mocks.getApiKey.mockResolvedValue('old-key');
+    mocks.getBooks.mockImplementation(async (serverId: string) =>
+      serverId === 'primary' ? [oldBook] : [],
+    );
+
+    instance = mount(App, { target });
+    await settle();
+    expect(target.textContent).toContain('Old Account Book');
+
+    // 1. Open Reader on Old Account Book and capture its generation-bound onRelocated callback
+    const openBtn = target.querySelector<HTMLButtonElement>('[data-book-open]')!;
+    openBtn.click();
+    await settle();
+    expect(target.querySelector('[data-testid="mock-reader"]')).not.toBeNull();
+    const staleReaderCallback = mocks.readerProps!.onRelocated;
+
+    // Close Reader, then start a second open() suspended inside getReadingState AND an old refresh suspended inside /api/Series/v2
+    mocks.readerProps!.onBack();
+    await settle();
+
+    let releaseOpenReadingState!: (val: null) => void;
+    mocks.getReadingState.mockImplementationOnce(
+      () => new Promise((resolve) => (releaseOpenReadingState = resolve)),
+    );
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await settle();
+
+    let releaseOldRefresh!: (res: unknown) => void;
+    let releaseServerARefresh!: (res: unknown) => void;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const signal = init?.signal;
+        if (url.startsWith('https://old.example.com/api/Series/v2')) {
+          return new Promise((resolve, reject) => {
+            releaseOldRefresh = resolve;
+            signal?.addEventListener('abort', () =>
+              reject(new DOMException('Aborted', 'AbortError')),
+            );
+          });
+        }
+        if (url.startsWith('https://server-a.example.com/api/Series/v2')) {
+          return new Promise((resolve, reject) => {
+            releaseServerARefresh = resolve;
+            signal?.addEventListener('abort', () =>
+              reject(new DOMException('Aborted', 'AbortError')),
+            );
+          });
+        }
+        if (url.endsWith('/api/Library/libraries')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: async () => [{ id: 1, name: 'Books', type: 2 }],
+          };
+        }
+        if (url.endsWith('/api/Health')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: async () => ({ version: '0.8.8' }),
+          };
+        }
+        if (url.endsWith('/api/Account/refresh-account')) {
+          const username = url.startsWith('https://server-a.example.com') ? 'bob' : 'carol';
+          const id = url.startsWith('https://server-a.example.com') ? 2 : 3;
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: async () => ({ id, username }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          json: async () => [],
+        };
+      }) as unknown as typeof fetch,
+    );
+
+    // Kick off old refresh so both old open() and old refreshCatalog() are in flight
+    target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')!.click();
+    await settle();
+    expect(releaseOldRefresh).toBeDefined();
+
+    // Open Settings and submit Change #1 -> https://server-a.example.com
+    target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
+    await settle();
+    Array.from(target.querySelectorAll('button'))
+      .find((btn) => btn.textContent?.trim() === 'Change server address')!
+      .click();
+    await settle();
+
+    setInputValue(
+      target.querySelector<HTMLInputElement>('#settings-server-url')!,
+      'https://server-a.example.com',
+    );
+    setInputValue(target.querySelector<HTMLInputElement>('#replacement-api-key')!, 'key-a');
+    target
+      .querySelector<HTMLInputElement>('#settings-server-url')!
+      .closest('form')!
+      .querySelector<HTMLButtonElement>('button[type="submit"]')!
+      .click();
+    await settle();
+
+    // While in-flight open() is still awaiting getReadingState, saveApiKey/saveServer must NOT have run yet!
+    expect(mocks.saveApiKey).not.toHaveBeenCalled();
+    expect(mocks.saveServer).not.toHaveBeenCalled();
+
+    // Release suspended getReadingState; open() is fenced and discarded without mounting Reader
+    releaseOpenReadingState(null);
+    await settle();
+    expect(target.querySelector('[data-testid="mock-reader"]')).toBeNull();
+    expect(mocks.saveServer).toHaveBeenCalledTimes(1);
+    const serverA = mocks.saveServer.mock.calls[0]?.[0] as { id: string; baseUrl: string };
+    expect(serverA.baseUrl).toBe('https://server-a.example.com');
+
+    // Late Reader relocation callback from the closed old generation must NOT save progress or sync to primary or serverA
+    syncMocks.flushProgress.mockClear();
+    mocks.saveLocalProgress.mockClear();
+    staleReaderCallback({
+      cfi: 'epubcfi(/6/8!/4/2)',
+      xpath: '//body/p[9]',
+      percentage: 0.9,
+      spineIndex: 2,
+    });
+    await settle();
+    expect(mocks.saveLocalProgress).not.toHaveBeenCalled();
+    expect(syncMocks.flushProgress).not.toHaveBeenCalledWith(expect.anything(), 'primary');
+
+    // Overlapping Change #2 -> https://server-b.example.com while serverA's post-rotate refresh is still suspended
+    expect(releaseServerARefresh).toBeDefined();
+    Array.from(target.querySelectorAll('button'))
+      .find((btn) => btn.textContent?.trim() === 'Change server address')!
+      .click();
+    await settle();
+    setInputValue(
+      target.querySelector<HTMLInputElement>('#settings-server-url')!,
+      'https://server-b.example.com',
+    );
+    setInputValue(target.querySelector<HTMLInputElement>('#replacement-api-key')!, 'key-b');
+    target
+      .querySelector<HTMLInputElement>('#settings-server-url')!
+      .closest('form')!
+      .querySelector<HTMLButtonElement>('button[type="submit"]')!
+      .click();
+    await settle();
+
+    const serverB = mocks.saveServer.mock.calls.at(-1)?.[0] as { id: string; baseUrl: string };
+    expect(serverB.baseUrl).toBe('https://server-b.example.com');
+    expect(serverB.id).not.toBe(serverA.id);
+    expect(target.textContent).toContain('https://server-b.example.com');
+    expect(target.textContent).not.toContain('Old Account Book');
+  });
+
+  it('honors browser offline transport gate across Onboarding verification, account probe, and Library catalog load with zero authenticated fetches while offline', async () => {
+    const offlineAuthenticatedUrls: string[] = [];
+    let dropOfflineAfterVerify = false;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const headers = init?.headers as Record<string, string> | undefined;
+        if (window.navigator.onLine === false && headers?.['x-api-key']) {
+          offlineAuthenticatedUrls.push(url);
+        }
+        if (url.endsWith('/api/Library/libraries')) {
+          if (dropOfflineAfterVerify) {
+            Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false });
+          }
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: async () => [{ id: 1, name: 'Books', type: 2 }],
+          };
+        }
+        if (url.endsWith('/api/Health')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: async () => ({ version: '0.8.8' }),
+          };
+        }
+        if (url.endsWith('/api/Account/refresh-account')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: async () => ({ id: 1, username: 'alice' }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          json: async () => [],
+        };
+      }) as unknown as typeof fetch,
+    );
+
+    try {
+      instance = mount(App, { target });
+      await settle();
+
+      const urlInput = target.querySelector<HTMLInputElement>('input[type="url"]')!;
+      const keyInput = target.querySelector<HTMLInputElement>('#kavita-auth-key')!;
+      setInputValue(urlInput, 'https://books.example.com');
+      setInputValue(keyInput, 'onboarding-key');
+
+      // 1. Offline before submit -> zero fetches
+      Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false });
+      vi.mocked(fetch).mockClear();
+      target.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+      await settle();
+      expect(fetch).not.toHaveBeenCalled();
+      expect(mocks.saveServer).not.toHaveBeenCalled();
+
+      // 2. Drops offline between verifyKavitaConnection and probeKavitaAccountIdentity -> aborts before refresh-account fetch
+      Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true });
+      dropOfflineAfterVerify = true;
+      vi.mocked(fetch).mockClear();
+      target.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+      await settle();
+
+      expect(offlineAuthenticatedUrls).toEqual([]);
+      expect(
+        vi
+          .mocked(fetch)
+          .mock.calls.some(([u]) => String(u).includes('/api/Account/refresh-account')),
+      ).toBe(false);
+      expect(mocks.saveServer).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true });
+    }
   });
 });

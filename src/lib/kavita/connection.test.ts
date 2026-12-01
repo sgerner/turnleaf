@@ -4,18 +4,23 @@ import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
 import { KavitaError } from './client';
 import {
   classifyConnectionError,
+  cleanupPendingNamespaceFiles,
   cleanupStaleCredentials,
   createLibraryFingerprint,
   doesCatalogMatchSavedServer,
   evaluateServerContinuity,
   formatAccountIdentityKey,
   hasIncompatibleLibraries,
+  hasPendingServerIdentityGate,
   INITIAL_SETUP_MESSAGES,
+  parsePendingCleanupJournal,
   parsePendingServerIdentityGate,
   parseServerIdentityBinding,
   parseStaleCredentialRefs,
+  PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
   rotateServerConnection,
   saveConnection,
+  serializePendingServerIdentityGate,
   serializeServerIdentityBinding,
   STALE_CREDENTIAL_CLEANUP_WARNING,
   STALE_CREDENTIAL_PERSIST_FAILED_WARNING,
@@ -146,10 +151,18 @@ describe('connection helpers', () => {
     expect(rotation.server.credentialRef).not.toBe(existingServer.credentialRef);
     expect(rotation.staleCredentialRefs).toEqual([]);
     expect(rotation.cleanupWarning).toBeNull();
+    expect(mocks.setPreference).toHaveBeenCalledWith(
+      PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
+      JSON.stringify({ credentialRefs: [rotation.server.credentialRef], rotatedNamespaces: [] }),
+    );
     expect(mocks.saveApiKey).toHaveBeenCalledWith(rotation.server.credentialRef, 'active-key');
     expect(mocks.saveServer).toHaveBeenCalledWith(rotation.server, {
       staleCredentialRefs: [existingServer.credentialRef],
       replaceServerId: existingServer.id,
+      pendingCleanupJournal: JSON.stringify({
+        credentialRefs: [],
+        rotatedNamespaces: [{ serverId: existingServer.id, trackedPaths: [] }],
+      }),
     });
     expect(mocks.removeApiKey).toHaveBeenCalledWith(existingServer.credentialRef);
   });
@@ -190,7 +203,11 @@ describe('connection helpers', () => {
 
   it('records diagnostics and surfaces an explicit warning when persisting failed cleanup references rejects', async () => {
     mocks.removeApiKey.mockRejectedValueOnce(new Error('Keystore locked'));
-    mocks.setPreference.mockRejectedValueOnce(new Error('SQLite disk full'));
+    mocks.setPreference.mockImplementation(async (key: string) => {
+      if (key === STALE_CREDENTIAL_REFS_PREFERENCE_KEY) {
+        throw new Error('SQLite disk full');
+      }
+    });
 
     const rotation = await rotateServerConnection(
       existingServer,
@@ -213,7 +230,11 @@ describe('connection helpers', () => {
   });
 
   it('retains retryable references and surfaces status persistence failure when clearing previous stale refs fails', async () => {
-    mocks.setPreference.mockRejectedValueOnce(new Error('SQLite busy'));
+    mocks.setPreference.mockImplementation(async (key: string) => {
+      if (key === STALE_CREDENTIAL_REFS_PREFERENCE_KEY) {
+        throw new Error('SQLite busy');
+      }
+    });
 
     const rotation = await rotateServerConnection(
       existingServer,
@@ -295,8 +316,15 @@ describe('connection helpers', () => {
     expect(committedOptions).toEqual({
       staleCredentialRefs: ['server_older_api_key', existingServer.credentialRef],
       replaceServerId: existingServer.id,
+      pendingCleanupJournal: JSON.stringify({
+        credentialRefs: [],
+        rotatedNamespaces: [{ serverId: existingServer.id, trackedPaths: [] }],
+      }),
     });
-    expect(mocks.setPreference).not.toHaveBeenCalled();
+    expect(mocks.setPreference).toHaveBeenCalledExactlyOnceWith(
+      PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
+      JSON.stringify({ credentialRefs: [committedServer.credentialRef], rotatedNamespaces: [] }),
+    );
 
     releaseRemoveApiKey();
     const completed = await pendingRotation;
@@ -315,6 +343,10 @@ describe('connection helpers', () => {
     expect(mocks.saveServer).toHaveBeenLastCalledWith(crossOrigin.server, {
       staleCredentialRefs: [existingServer.credentialRef],
       replaceServerId: existingServer.id,
+      pendingCleanupJournal: JSON.stringify({
+        credentialRefs: [],
+        rotatedNamespaces: [{ serverId: existingServer.id, trackedPaths: [] }],
+      }),
     });
 
     const sameOrigin = await rotateServerConnection(
@@ -326,6 +358,7 @@ describe('connection helpers', () => {
     expect(sameOrigin.server.id).toBe(existingServer.id);
     expect(mocks.saveServer).toHaveBeenLastCalledWith(sameOrigin.server, {
       staleCredentialRefs: [existingServer.credentialRef],
+      pendingCleanupJournal: null,
     });
 
     const forcedRotation = await rotateServerConnection(
@@ -341,6 +374,10 @@ describe('connection helpers', () => {
     expect(mocks.saveServer).toHaveBeenLastCalledWith(forcedRotation.server, {
       staleCredentialRefs: [existingServer.credentialRef],
       replaceServerId: existingServer.id,
+      pendingCleanupJournal: JSON.stringify({
+        credentialRefs: [],
+        rotatedNamespaces: [{ serverId: existingServer.id, trackedPaths: [] }],
+      }),
     });
   });
 
@@ -485,7 +522,7 @@ describe('connection helpers', () => {
       expectedAccountKey: '1:alice',
     });
 
-    // 3. Failed local read fails closed and rotates even when account and URL match
+    // 3. Failed local read keeps old namespace durably gated and retryable without rotating or destroying data
     const failedLocalRead = evaluateServerContinuity({
       savedServerId: 'primary',
       previousBaseUrl: 'https://books.example.com',
@@ -499,9 +536,10 @@ describe('connection helpers', () => {
       previousPendingGate: null,
       nextAccountIdentity: { userId: 1, username: 'alice', oidcId: null },
     });
-    expect(failedLocalRead.rotateIdentity).toBe(true);
+    expect(failedLocalRead.rotateIdentity).toBe(false);
+    expect(failedLocalRead.requiresCatalogGate).toBe(true);
 
-    // 4. Unprovable account identity on same-origin address change rotates
+    // 4. Unprovable account identity on same-origin address change keeps old namespace durably gated rather than destroying data
     const unprovableEndpointAccount = evaluateServerContinuity({
       savedServerId: 'primary',
       previousBaseUrl: 'https://books.example.com',
@@ -515,6 +553,251 @@ describe('connection helpers', () => {
       previousPendingGate: null,
       nextAccountIdentity: null,
     });
-    expect(unprovableEndpointAccount.rotateIdentity).toBe(true);
+    expect(unprovableEndpointAccount.rotateIdentity).toBe(false);
+    expect(unprovableEndpointAccount.requiresCatalogGate).toBe(true);
+
+    // 5. Confirmed different account on same-origin reconnect rotates and purges old namespace
+    const confirmedDifferentAccount = evaluateServerContinuity({
+      savedServerId: 'primary',
+      previousBaseUrl: 'https://books.example.com',
+      nextBaseUrl: 'https://books.example.com/kavita',
+      keyChanged: true,
+      localStateReadFailed: false,
+      existingBooks: [{ libraryId: 1, downloadPath: null }],
+      pendingSyncCount: 1,
+      bookLibraries: libraries,
+      previousBinding: verifiedBinding,
+      previousPendingGate: null,
+      nextAccountIdentity: { userId: 2, username: 'bob', oidcId: null },
+    });
+    expect(confirmedDifferentAccount.rotateIdentity).toBe(true);
+
+    // 6. Unbound legacy namespace with existing books/progress stays durably gated (unbound-legacy) and does not overwrite binding
+    const unboundLegacy = evaluateServerContinuity({
+      savedServerId: 'primary',
+      previousBaseUrl: 'https://books.example.com',
+      nextBaseUrl: 'https://books.example.com/kavita',
+      keyChanged: true,
+      localStateReadFailed: false,
+      existingBooks: [{ libraryId: 1, downloadPath: 'books/primary-1-10.epub' }],
+      pendingSyncCount: 1,
+      hasLocalDownloads: true,
+      bookLibraries: libraries,
+      previousBinding: null,
+      previousPendingGate: null,
+      nextAccountIdentity: { userId: 1, username: 'alice', oidcId: null },
+    });
+    expect(unboundLegacy.rotateIdentity).toBe(false);
+    expect(unboundLegacy.requiresCatalogGate).toBe(true);
+    const unboundSave = unboundLegacy.buildSaveOptions('primary');
+    expect(unboundSave.serverIdentityBinding).toBeUndefined();
+    expect(
+      parsePendingServerIdentityGate(unboundSave.pendingIdentityGate ?? undefined, 'primary'),
+    ).toMatchObject({
+      serverId: 'primary',
+      expectedAccountKey: null,
+      reason: 'unbound-legacy',
+    });
+  });
+
+  it('strictly marks empty, null, malformed, incomplete, tampered, or wrong-serverId gates and bindings as corrupted', () => {
+    const libraries = [{ id: 1, name: 'Books', type: 2 }];
+    const fingerprint = createLibraryFingerprint(libraries);
+
+    expect(parsePendingServerIdentityGate(undefined, 'primary')).toBeNull();
+    expect(parseServerIdentityBinding(undefined, 'primary')).toBeNull();
+
+    for (const badGate of [
+      '',
+      'null',
+      '{not-json',
+      '{}',
+      JSON.stringify({
+        serverId: 'other',
+        expectedAccountKey: '1:alice',
+        libraryFingerprint: fingerprint,
+        createdAt: '2026-09-01T00:00:00Z',
+      }),
+      JSON.stringify({
+        serverId: 'primary',
+        expectedAccountKey: '',
+        libraryFingerprint: fingerprint,
+        createdAt: '2026-09-01T00:00:00Z',
+      }),
+      JSON.stringify({
+        serverId: 'primary',
+        expectedAccountKey: null,
+        libraryFingerprint: fingerprint,
+        createdAt: '2026-09-01T00:00:00Z',
+      }),
+      JSON.stringify({
+        serverId: 'primary',
+        expectedAccountKey: '1:alice',
+        libraryFingerprint: '',
+        createdAt: '2026-09-01T00:00:00Z',
+      }),
+      JSON.stringify({
+        serverId: 'primary',
+        expectedAccountKey: null,
+        libraryFingerprint: fingerprint,
+        createdAt: '2026-09-01T00:00:00Z',
+        reason: 'unknown',
+      }),
+    ]) {
+      const parsed = parsePendingServerIdentityGate(badGate, 'primary');
+      expect(parsed?.corrupted).toBe(true);
+      expect(hasPendingServerIdentityGate(badGate, 'primary')).toBe(true);
+    }
+
+    for (const badBinding of [
+      '',
+      'null',
+      '{not-json',
+      '{}',
+      JSON.stringify({
+        serverId: 'other',
+        accountKey: '1:alice',
+        libraryFingerprint: fingerprint,
+        libraries,
+        verifiedAt: '2026-09-01T00:00:00Z',
+      }),
+      JSON.stringify({
+        serverId: 'primary',
+        accountKey: '1:alice',
+        libraryFingerprint: 'tampered',
+        libraries,
+        verifiedAt: '2026-09-01T00:00:00Z',
+      }),
+      JSON.stringify({
+        serverId: 'primary',
+        accountKey: '1:alice',
+        libraryFingerprint: fingerprint,
+        libraries: [{ id: 'bad' }],
+        verifiedAt: '2026-09-01T00:00:00Z',
+      }),
+      JSON.stringify({
+        serverId: 'primary',
+        accountKey: '1:alice',
+        libraryFingerprint: fingerprint,
+        libraries,
+        verifiedAt: '',
+      }),
+    ]) {
+      const parsed = parseServerIdentityBinding(badBinding, 'primary');
+      expect(parsed?.corrupted).toBe(true);
+      expect(hasPendingServerIdentityGate(undefined, 'primary', badBinding)).toBe(true);
+    }
+
+    const corruptedContinuity = evaluateServerContinuity({
+      savedServerId: 'primary',
+      previousBaseUrl: 'https://books.example.com',
+      nextBaseUrl: 'https://books.example.com',
+      keyChanged: true,
+      localStateReadFailed: false,
+      existingBooks: [],
+      pendingSyncCount: 0,
+      bookLibraries: libraries,
+      previousBinding: parseServerIdentityBinding('null', 'primary'),
+      previousPendingGate: parsePendingServerIdentityGate('', 'primary'),
+      nextAccountIdentity: { userId: 1, username: 'alice', oidcId: null },
+    });
+    expect(corruptedContinuity.rotateIdentity).toBe(false);
+    expect(corruptedContinuity.requiresCatalogGate).toBe(true);
+    const corruptedSave = corruptedContinuity.buildSaveOptions('primary');
+    expect(
+      parsePendingServerIdentityGate(corruptedSave.pendingIdentityGate ?? undefined, 'primary'),
+    ).toMatchObject({
+      reason: 'corrupted-state',
+      corrupted: true,
+    });
+    expect(
+      serializePendingServerIdentityGate({
+        serverId: 'primary',
+        expectedAccountKey: null,
+        libraryFingerprint: fingerprint,
+        createdAt: '2026-09-01T00:00:00.000Z',
+        reason: 'recover-binding',
+      }),
+    ).toContain('recover-binding');
+  });
+
+  it('journals new credentials before saveApiKey and recovers across force-stop and storage failures', async () => {
+    // (a) Journal write failure aborts before writing secret to secure storage
+    mocks.setPreference.mockRejectedValueOnce(new Error('SQLite locked'));
+    await expect(saveConnection(existingServer, 'secret', INITIAL_SETUP_MESSAGES)).rejects.toThrow(
+      INITIAL_SETUP_MESSAGES.saveFailed,
+    );
+    expect(mocks.saveApiKey).not.toHaveBeenCalled();
+    expect(mocks.saveServer).not.toHaveBeenCalled();
+
+    // (b) Force-stop after saveApiKey before saveServer leaves credentialRef recorded in pendingCleanupJournal
+    let journalBeforeSaveServer: string | undefined;
+    mocks.setPreference.mockImplementation(async (key: string, value: string) => {
+      if (key === PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY) {
+        journalBeforeSaveServer = value;
+      }
+    });
+    let releaseSaveServer!: () => void;
+    const pausedAtSaveServer = new Promise<void>((resolve) => {
+      mocks.saveServer.mockImplementationOnce(
+        () =>
+          new Promise<void>((done) => {
+            releaseSaveServer = done;
+            resolve();
+          }),
+      );
+    });
+    const inFlightSave = rotateServerConnection(
+      existingServer,
+      'https://books.example.com',
+      'next-secret',
+      '0.8.5',
+      undefined,
+      [],
+      { trackedPaths: ['books/primary-1-10.epub', 'books/foreign-2-99.epub'] },
+    );
+    await pausedAtSaveServer;
+    const newRef = mocks.saveApiKey.mock.calls[0]?.[0] as string;
+    expect(newRef).toBeTruthy();
+    expect(
+      parsePendingCleanupJournal(journalBeforeSaveServer, {
+        activeServerId: existingServer.id,
+        activeCredentialRef: existingServer.credentialRef,
+      }),
+    ).toEqual({
+      credentialRefs: [newRef],
+      rotatedNamespaces: [],
+    });
+
+    releaseSaveServer();
+    const finished = await inFlightSave;
+    // Foreign trackedPaths are stripped from rotatedNamespaces journal entry
+    expect(finished.pendingCleanupJournal).toEqual({
+      credentialRefs: [],
+      rotatedNamespaces: [
+        { serverId: existingServer.id, trackedPaths: ['books/primary-1-10.epub'] },
+      ],
+    });
+
+    // (c) cleanupPendingNamespaceFiles retains failed namespaces for retry while stripping foreign paths
+    const clearCovers = vi
+      .fn<(serverId?: string) => Promise<void>>()
+      .mockRejectedValueOnce(new Error('cover rmdir failed'))
+      .mockResolvedValueOnce(undefined);
+    const clearBooks = vi.fn().mockResolvedValue(undefined);
+    const remainingFirst = await cleanupPendingNamespaceFiles(
+      finished.pendingCleanupJournal.rotatedNamespaces,
+      finished.server.id,
+      { clearCoverCache: clearCovers, clearDownloadedBooks: clearBooks },
+    );
+    expect(remainingFirst).toEqual([
+      { serverId: existingServer.id, trackedPaths: ['books/primary-1-10.epub'] },
+    ]);
+
+    const remainingRetry = await cleanupPendingNamespaceFiles(remainingFirst, finished.server.id, {
+      clearCoverCache: clearCovers,
+      clearDownloadedBooks: clearBooks,
+    });
+    expect(remainingRetry).toEqual([]);
   });
 });

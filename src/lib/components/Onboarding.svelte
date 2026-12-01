@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { Capacitor } from '@capacitor/core';
+  import { Network } from '@capacitor/network';
   import { onMount, tick } from 'svelte';
   import { fade, fly } from 'svelte/transition';
   import { focusFirstElement, restoreFocus } from '../a11y/modal-focus';
@@ -10,32 +12,37 @@
     type ServerConfig,
   } from '../database/database';
   import { getDiagnosticCount, recordDiagnostic, subscribeDiagnostics } from '../diagnostics/log';
-  import {
-    clearCoverCache,
-    clearDownloadedBooks,
-    isServerBookDownloadPath,
-    listDownloadedEpubs,
-  } from '../downloads/native-download';
+  import { isServerBookDownloadPath, listDownloadedEpubs } from '../downloads/native-download';
   import { t } from '../i18n/index.svelte';
   import { KavitaError } from '../kavita/client';
   import {
     classifyConnectionError,
+    cleanupPendingNamespaceFiles,
+    cleanupStaleCredentials,
+    createEmptyPendingCleanupJournal,
     createLibraryFingerprint,
     evaluateServerContinuity,
     formatAccountIdentityKey,
+    hasPendingCleanupWork,
+    parsePendingCleanupJournal,
     parsePendingServerIdentityGate,
     parseServerIdentityBinding,
+    PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
     PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
     probeKavitaAccountIdentity,
     rotateServerConnection,
     saveConnection,
+    savePendingCleanupJournal,
+    saveStaleCredentialRefs,
     serializeServerIdentityBinding,
     SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
     verifyKavitaConnection,
     type InvalidConnectionField,
+    type PendingCleanupJournal,
     type PendingServerIdentityGate,
     type ServerIdentityBinding,
   } from '../kavita/connection';
+  import { hasActiveTransport } from '../kavita/reachability';
   import { extractPastedOpdsUrl, normalizeServerUrl, ServerUrlError } from '../kavita/url';
   import { handleOnboardingBack, type RegisterBackHandler } from '../native/back-button';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
@@ -45,12 +52,14 @@
     savedServer = null,
     autoFocus = false,
     previousStaleCredentialRefs = [],
+    previousCleanupJournal = createEmptyPendingCleanupJournal(),
     registerBackHandler,
     onConnected,
   }: {
     savedServer?: ServerConfig | null;
     autoFocus?: boolean;
     previousStaleCredentialRefs?: readonly string[];
+    previousCleanupJournal?: PendingCleanupJournal;
     registerBackHandler?: RegisterBackHandler | undefined;
     onConnected: (
       server: ServerConfig,
@@ -58,6 +67,7 @@
       staleCredentialRefs?: string[],
       cleanupWarning?: string | null,
       verifyServerIdentity?: boolean,
+      pendingCleanupJournal?: PendingCleanupJournal,
     ) => void;
   } = $props();
 
@@ -121,6 +131,21 @@
     invalidField = null;
   }
 
+  async function ensureOnboardingTransport(signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) return false;
+    const browserOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+    if (!Capacitor.isNativePlatform()) {
+      return browserOnline;
+    }
+    if (!browserOnline) return false;
+    const status = await Network.getStatus().catch(() => null);
+    if (signal?.aborted) return false;
+    return hasActiveTransport(status, {
+      native: true,
+      browserOnline: typeof navigator === 'undefined' || navigator.onLine !== false,
+    });
+  }
+
   async function connect(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     error = '';
@@ -160,8 +185,23 @@
         throw new Error(t('onboarding.error.missingAuthKey'));
       }
 
-      const result = await verifyKavitaConnection(normalized.baseUrl, key);
-      const nextAccountIdentity = await probeKavitaAccountIdentity(normalized.baseUrl, key);
+      if (!(await ensureOnboardingTransport())) {
+        throw new KavitaError(t('library.msg.offlineConnectToLoad'), 'network', undefined, true);
+      }
+
+      const result = await verifyKavitaConnection(
+        normalized.baseUrl,
+        key,
+        undefined,
+        undefined,
+        ensureOnboardingTransport,
+      );
+      const nextAccountIdentity = await probeKavitaAccountIdentity(
+        normalized.baseUrl,
+        key,
+        undefined,
+        ensureOnboardingTransport,
+      );
 
       if (savedServer) {
         let existingBooks: BookRecord[] = [];
@@ -170,50 +210,90 @@
         let hasLocalDownloads = false;
         let previousBinding: ServerIdentityBinding | null = null;
         let previousPendingGate: PendingServerIdentityGate | null = null;
+        let loadedCleanupJournal: PendingCleanupJournal = previousCleanupJournal;
         let localStateReadFailed = false;
-        try {
-          const [persistedBooks, preferences, status, localFiles] = await Promise.all([
-            getBooks(savedServer.id, { includeDescription: false }),
-            getPreferences([
-              SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
-              PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
-            ]),
-            getSyncStatus(savedServer.id),
-            listDownloadedEpubs(),
-          ]);
-          if (
-            !Array.isArray(persistedBooks) ||
-            !status ||
-            typeof status.pendingCount !== 'number'
-          ) {
-            localStateReadFailed = true;
-          } else {
-            existingBooks = persistedBooks;
-            trackedPaths = [
-              ...new Set(
-                persistedBooks
-                  .map((book) => book.downloadPath)
-                  .filter((path): path is string => Boolean(path)),
-              ),
-            ];
-            pendingSyncCount = status.pendingCount + (status.failedCount ?? 0);
-            hasLocalDownloads =
-              trackedPaths.length > 0 ||
-              Boolean(
-                localFiles?.some((file) =>
-                  isServerBookDownloadPath(file.relativePath, savedServer.id),
+        let preferencesReadFailed = false;
+
+        const [booksResult, prefsResult, statusResult, filesResult] = await Promise.allSettled([
+          getBooks(savedServer.id, { includeDescription: false }),
+          getPreferences([
+            SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+            PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
+            PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
+          ]),
+          getSyncStatus(savedServer.id),
+          listDownloadedEpubs(),
+        ]);
+
+        if (booksResult.status === 'fulfilled' && Array.isArray(booksResult.value)) {
+          existingBooks = booksResult.value;
+          trackedPaths = [
+            ...new Set(
+              booksResult.value
+                .map((book) => book.downloadPath)
+                .filter(
+                  (path): path is string =>
+                    typeof path === 'string' &&
+                    Boolean(path) &&
+                    isServerBookDownloadPath(path, savedServer.id),
                 ),
-              );
-            previousBinding = parseServerIdentityBinding(
-              preferences.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY),
-              savedServer.id,
+            ),
+          ];
+        } else {
+          localStateReadFailed = true;
+        }
+
+        if (
+          statusResult.status === 'fulfilled' &&
+          statusResult.value &&
+          typeof statusResult.value.pendingCount === 'number'
+        ) {
+          pendingSyncCount =
+            statusResult.value.pendingCount + (statusResult.value.failedCount ?? 0);
+        } else {
+          localStateReadFailed = true;
+        }
+
+        if (filesResult.status === 'fulfilled') {
+          hasLocalDownloads =
+            trackedPaths.length > 0 ||
+            Boolean(
+              filesResult.value?.some((file) =>
+                isServerBookDownloadPath(file.relativePath, savedServer.id),
+              ),
             );
-            previousPendingGate = parsePendingServerIdentityGate(
-              preferences.get(PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY),
-              savedServer.id,
-            );
-          }
-        } catch {
+        } else {
+          hasLocalDownloads = trackedPaths.length > 0;
+          localStateReadFailed = true;
+        }
+
+        if (prefsResult.status === 'fulfilled' && prefsResult.value instanceof Map) {
+          const preferences = prefsResult.value;
+          previousBinding = parseServerIdentityBinding(
+            preferences.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY),
+            savedServer.id,
+          );
+          previousPendingGate = parsePendingServerIdentityGate(
+            preferences.get(PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY),
+            savedServer.id,
+          );
+          const storedJournal = parsePendingCleanupJournal(
+            preferences.get(PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY),
+          );
+          loadedCleanupJournal = {
+            credentialRefs: [
+              ...new Set([
+                ...previousCleanupJournal.credentialRefs,
+                ...storedJournal.credentialRefs,
+              ]),
+            ],
+            rotatedNamespaces: [
+              ...previousCleanupJournal.rotatedNamespaces,
+              ...storedJournal.rotatedNamespaces,
+            ],
+          };
+        } else {
+          preferencesReadFailed = true;
           localStateReadFailed = true;
         }
 
@@ -223,6 +303,7 @@
           nextBaseUrl: normalized.baseUrl,
           keyChanged: true,
           localStateReadFailed,
+          preferencesReadFailed,
           existingBooks,
           pendingSyncCount,
           hasLocalDownloads,
@@ -232,7 +313,6 @@
           nextAccountIdentity,
         });
 
-        const previousServerId = savedServer.id;
         const rotation = await rotateServerConnection(
           savedServer,
           normalized.baseUrl,
@@ -246,24 +326,48 @@
           {
             rotateIdentity: continuity.rotateIdentity,
             identitySaveOptions: continuity.buildSaveOptions,
+            previousCleanupJournal: loadedCleanupJournal,
+            trackedPaths,
           },
         );
-        if (rotation.server.id !== previousServerId) {
-          await Promise.all([
-            clearCoverCache(previousServerId),
-            clearDownloadedBooks({ serverId: previousServerId, trackedPaths }).catch(() => {}),
-          ]);
+        let nextJournal = rotation.pendingCleanupJournal;
+        let nextWarning = rotation.cleanupWarning;
+        if (hasPendingCleanupWork(nextJournal)) {
+          const remainingNamespaces = await cleanupPendingNamespaceFiles(
+            nextJournal.rotatedNamespaces,
+            rotation.server.id,
+          );
+          const persistedJournal = await savePendingCleanupJournal(
+            { credentialRefs: [], rotatedNamespaces: remainingNamespaces },
+            {
+              previousJournal: nextJournal,
+              activeServerId: rotation.server.id,
+              activeCredentialRef: rotation.server.credentialRef,
+            },
+          );
+          nextJournal = persistedJournal.journal;
+          if (remainingNamespaces.length > 0) {
+            nextWarning =
+              nextWarning ??
+              (persistedJournal.persisted
+                ? t('settings.warning.staleCredentialCleanup')
+                : t('settings.warning.staleCredentialPersistFailed'));
+          } else if (!persistedJournal.persisted) {
+            nextWarning = nextWarning ?? t('settings.warning.staleCredentialStatusPersistFailed');
+          }
         }
         if (changingServerAddress) {
           serverUrl = normalized.baseUrl;
         }
         apiKey = '';
+        unsubscribe();
         onConnected(
           rotation.server,
           key,
           rotation.staleCredentialRefs,
-          rotation.cleanupWarning,
+          nextWarning,
           continuity.requiresCatalogGate,
+          nextJournal,
         );
         return;
       }
@@ -287,7 +391,10 @@
         verifiedAt: connectedAt,
       });
 
-      await saveConnection(
+      const staleCandidates = [
+        ...new Set([...previousStaleCredentialRefs, ...previousCleanupJournal.credentialRefs]),
+      ].filter((ref) => Boolean(ref) && ref !== credentialRef);
+      const postJournal = await saveConnection(
         server,
         key,
         {
@@ -295,13 +402,64 @@
           cleanupFailed: t('onboarding.error.setupCleanupFailed'),
         },
         {
+          ...(staleCandidates.length > 0 ? { staleCredentialRefs: staleCandidates } : {}),
           serverIdentityBinding: initialBinding,
           pendingIdentityGate: null,
         },
+        {
+          previousCleanupJournal: {
+            credentialRefs: [],
+            rotatedNamespaces: previousCleanupJournal.rotatedNamespaces,
+          },
+        },
       );
+      let nextStaleRefs: string[] = [];
+      let nextCleanupWarning: string | null = null;
+      let nextJournal = postJournal;
+      if (staleCandidates.length > 0) {
+        const remaining = await cleanupStaleCredentials(staleCandidates, credentialRef);
+        const persistedState = await saveStaleCredentialRefs(remaining, {
+          previousRefs: staleCandidates,
+          activeCredentialRef: credentialRef,
+        });
+        nextStaleRefs = persistedState.refs;
+        if (remaining.length > 0) {
+          nextCleanupWarning = persistedState.persisted
+            ? t('settings.warning.staleCredentialCleanup')
+            : t('settings.warning.staleCredentialPersistFailed');
+        } else if (!persistedState.persisted) {
+          nextCleanupWarning = t('settings.warning.staleCredentialStatusPersistFailed');
+        }
+      }
+      if (hasPendingCleanupWork(nextJournal)) {
+        const remainingNamespaces = await cleanupPendingNamespaceFiles(
+          nextJournal.rotatedNamespaces,
+          server.id,
+        );
+        const persistedJournal = await savePendingCleanupJournal(
+          { credentialRefs: [], rotatedNamespaces: remainingNamespaces },
+          {
+            previousJournal: nextJournal,
+            activeServerId: server.id,
+            activeCredentialRef: server.credentialRef,
+          },
+        );
+        nextJournal = persistedJournal.journal;
+        if (remainingNamespaces.length > 0) {
+          nextCleanupWarning =
+            nextCleanupWarning ??
+            (persistedJournal.persisted
+              ? t('settings.warning.staleCredentialCleanup')
+              : t('settings.warning.staleCredentialPersistFailed'));
+        } else if (!persistedJournal.persisted) {
+          nextCleanupWarning =
+            nextCleanupWarning ?? t('settings.warning.staleCredentialStatusPersistFailed');
+        }
+      }
       serverUrl = normalized.baseUrl;
       apiKey = '';
-      onConnected(server, key);
+      unsubscribe();
+      onConnected(server, key, nextStaleRefs, nextCleanupWarning, false, nextJournal);
     } catch (cause) {
       if (cause instanceof ServerUrlError) {
         recordDiagnostic({
@@ -310,7 +468,9 @@
           detail: 'invalid-server-url',
         });
       } else if (eventsRecorded === 0) {
-        if (cause instanceof KavitaError) {
+        if (cause instanceof KavitaError && cause.transportDenied) {
+          // Offline transport check denied the connection attempt before sending credentials.
+        } else if (cause instanceof KavitaError) {
           recordDiagnostic({
             category: cause.kind === 'invalid-response' ? 'response' : 'request',
             endpoint: '/api/Library/libraries',

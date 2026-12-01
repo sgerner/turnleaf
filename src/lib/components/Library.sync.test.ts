@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CapacitorHttp, type HttpOptions, type HttpResponse } from '@capacitor/core';
 import { flushSync, mount, unmount } from 'svelte';
+import type * as DatabaseModule from '../database/database';
+import type * as NativeDownloadModule from '../downloads/native-download';
 import type * as ThemesModule from '../themes/themes';
 import { createLibraryFingerprint, serializeServerIdentityBinding } from '../kavita/connection';
 import {
@@ -14,6 +17,50 @@ import {
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
+
+const nativeRuntime = vi.hoisted(() => ({
+  enabled: false,
+  inDatabase: false,
+  getSyncStatusGate: null as (() => Promise<void>) | null,
+}));
+
+vi.mock('@capacitor/core', () => ({
+  Capacitor: {
+    isNativePlatform: () => nativeRuntime.enabled && !nativeRuntime.inDatabase,
+  },
+  CapacitorHttp: {
+    get: vi.fn(),
+    request: vi.fn(),
+  },
+}));
+
+vi.mock('../database/database', async (importOriginal) => {
+  const actual = await importOriginal<typeof DatabaseModule>();
+  const wrap = <Args extends unknown[], Result>(
+    fn: (...args: Args) => Result,
+  ): ((...args: Args) => Result) => {
+    return (...args: Args): Result => {
+      const previous = nativeRuntime.inDatabase;
+      nativeRuntime.inDatabase = true;
+      try {
+        return fn(...args);
+      } finally {
+        nativeRuntime.inDatabase = previous;
+      }
+    };
+  };
+  const wrapped: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(actual)) {
+    wrapped[key] =
+      typeof value === 'function' ? wrap(value as (...args: unknown[]) => unknown) : value;
+  }
+  wrapped.getSyncStatus = async (serverId: string) => {
+    await nativeRuntime.getSyncStatusGate?.();
+    return (wrapped.getSyncStatusBase as typeof actual.getSyncStatus)(serverId);
+  };
+  wrapped.getSyncStatusBase = wrap(actual.getSyncStatus);
+  return wrapped;
+});
 
 const networkListeners = new Set<
   (status: { connected: boolean; connectionType: string }) => void
@@ -65,21 +112,20 @@ const verifyDownloadedEpubMock = vi.fn(async (path: string) => ({
 const clearCoverCacheMock = vi.fn(async () => {});
 const clearDownloadedBooksMock = vi.fn(async () => {});
 
-vi.mock('../downloads/native-download', () => ({
-  EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
-  EpubTransferError: class EpubTransferError extends Error {},
-  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
-  isServerBookDownloadPath: (path: string, serverId: string) =>
-    path.startsWith(`books/${serverId.replaceAll(':', '-')}-`),
-  cacheCover: vi.fn(async () => 'cover'),
-  clearCoverCache: (...args: unknown[]) => clearCoverCacheMock(...(args as [])),
-  clearDownloadedBooks: (...args: unknown[]) => clearDownloadedBooksMock(...(args as [])),
-  cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
-  deleteDownloadedEpub: vi.fn(async () => {}),
-  downloadEpub: vi.fn(async () => ({ relativePath: 'books/book-1.epub', size: 1024 })),
-  listDownloadedEpubs: vi.fn(async () => null),
-  verifyDownloadedEpub: (path: string) => verifyDownloadedEpubMock(path),
-}));
+vi.mock('../downloads/native-download', async (importOriginal) => {
+  const actual = await importOriginal<typeof NativeDownloadModule>();
+  return {
+    ...actual,
+    cacheCover: vi.fn(async () => 'cover'),
+    clearCoverCache: (...args: unknown[]) => clearCoverCacheMock(...(args as [])),
+    clearDownloadedBooks: (...args: unknown[]) => clearDownloadedBooksMock(...(args as [])),
+    cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
+    deleteDownloadedEpub: vi.fn(async () => {}),
+    downloadEpub: vi.fn(async () => ({ relativePath: 'books/server-1-1-10.epub', size: 1024 })),
+    listDownloadedEpubs: vi.fn(async () => null),
+    verifyDownloadedEpub: (path: string) => verifyDownloadedEpubMock(path),
+  };
+});
 
 vi.mock('../native/credentials', () => ({
   saveApiKey: vi.fn(async () => {}),
@@ -148,7 +194,7 @@ const seededBook: BookRecord = {
   pagesRead: 0,
   createdAt: '2026-09-01T00:00:00.000Z',
   lastReadAt: null,
-  downloadPath: 'books/book-1.epub',
+  downloadPath: 'books/server-1-1-10.epub',
   downloadStatus: 'available',
   fileSize: 2048,
 };
@@ -246,6 +292,11 @@ async function mountLibrary(
 }
 
 beforeEach(async () => {
+  nativeRuntime.enabled = false;
+  nativeRuntime.getSyncStatusGate = null;
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+  vi.mocked(CapacitorHttp.request).mockReset();
+  vi.mocked(CapacitorHttp.get).mockReset();
   networkConnected = true;
   networkListeners.clear();
   appStateListeners.clear();
@@ -257,13 +308,16 @@ beforeEach(async () => {
     value: new MemoryStorage(),
   });
   if (!Element.prototype.animate) {
-    Element.prototype.animate = () =>
-      ({
-        cancel: () => {},
-        finish: () => {},
-        onfinish: null,
+    Element.prototype.animate = () => {
+      const animation = {
+        cancel: () => undefined,
+        finish: () => undefined,
+        onfinish: null as ((event: AnimationPlaybackEvent) => void) | null,
         finished: Promise.resolve(),
-      }) as unknown as Animation;
+      };
+      queueMicrotask(() => animation.onfinish?.(new Event('finish') as AnimationPlaybackEvent));
+      return animation as unknown as Animation;
+    };
   }
   const initialLibraries = [{ id: 1, name: 'Books', type: 2 }];
   await saveServer(server, {
@@ -286,6 +340,10 @@ afterEach(async () => {
   for (const container of containers.splice(0)) {
     container.remove();
   }
+  nativeRuntime.getSyncStatusGate = null;
+  nativeRuntime.enabled = false;
+  nativeRuntime.inDatabase = false;
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -998,7 +1056,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(clearCoverCacheMock).toHaveBeenCalledWith(server.id);
     expect(clearDownloadedBooksMock).toHaveBeenCalledWith({
       serverId: server.id,
-      trackedPaths: ['books/book-1.epub'],
+      trackedPaths: ['books/server-1-1-10.epub'],
     });
   });
 
@@ -1082,5 +1140,172 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(progressUploads).toEqual([]);
     await expect(getPendingSync(server.id)).resolves.toEqual([]);
     await expect(getPendingSync(rotated.id)).resolves.toEqual([]);
+  });
+
+  it('waits for WebView online state when native Network reconnects before navigator.onLine flips', async () => {
+    nativeRuntime.enabled = true;
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/8)', '//body/DocFragment[2]/p[1]', 0.5, 1);
+
+    networkConnected = false;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+
+    const nativePaths: string[] = [];
+    vi.mocked(CapacitorHttp.request).mockImplementation(
+      async (options: HttpOptions): Promise<HttpResponse> => {
+        const url = new URL(options.url);
+        nativePaths.push(url.pathname);
+        if (url.pathname === '/api/Reader/progress') {
+          return { data: {}, status: 204, headers: {}, url: options.url };
+        }
+        if (url.pathname === '/api/Series/v2') {
+          return { data: [seriesListItem(50)], status: 200, headers: {}, url: options.url };
+        }
+        if (url.pathname === '/api/Series/series-detail') {
+          return { data: seriesDetailPayload(50), status: 200, headers: {}, url: options.url };
+        }
+        return { data: {}, status: 200, headers: {}, url: options.url };
+      },
+    );
+
+    await mountLibrary();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(nativePaths).toEqual([]);
+
+    // Native Network plugin reports connected before Chromium flips navigator.onLine to true
+    networkConnected = true;
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(nativePaths).toEqual([]);
+    expect((await getPendingSync(server.id)).length).toBe(1);
+
+    // Chromium updates navigator.onLine and dispatches window 'online'
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+    window.dispatchEvent(new Event('online'));
+
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+    await waitForCondition(() => nativePaths.includes('/api/Series/v2'));
+    expect(nativePaths).toContain('/api/Reader/progress');
+  });
+
+  it('recovers from transient native disconnect events when the recheck sees Network.getStatus still active', async () => {
+    nativeRuntime.enabled = true;
+
+    let seriesRequests = 0;
+    const seriesGate = deferred<HttpResponse>();
+    const seriesStarted = deferred<void>();
+    vi.mocked(CapacitorHttp.request).mockImplementation(
+      async (options: HttpOptions): Promise<HttpResponse> => {
+        const url = new URL(options.url);
+        if (url.pathname === '/api/Series/v2') {
+          seriesRequests += 1;
+          if (seriesRequests === 1) {
+            seriesStarted.resolve();
+            return seriesGate.promise;
+          }
+          return { data: [seriesListItem(0)], status: 200, headers: {}, url: options.url };
+        }
+        if (url.pathname === '/api/Series/series-detail') {
+          return { data: seriesDetailPayload(0), status: 200, headers: {}, url: options.url };
+        }
+        return { data: {}, status: 200, headers: {}, url: options.url };
+      },
+    );
+
+    const { target } = await mountLibrary();
+    await seriesStarted.promise;
+
+    // Lingering cellular onLost fires connectionType: 'none' while Wi-Fi remains active in getStatus():
+    // Library fail-closes immediately and recovers via the scheduled native connectivity recheck.
+    networkConnected = true;
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    seriesGate.resolve({
+      data: [seriesListItem(0)],
+      status: 200,
+      headers: {},
+      url: `${server.baseUrl}/api/Series/v2`,
+    });
+
+    await waitForCondition(
+      () =>
+        seriesRequests >= 2 &&
+        !target.textContent?.includes('No network connection. Showing your saved library.'),
+    );
+
+    // Real disconnect where getStatus() also reports connectionType: 'none' stays offline past recheck
+    networkConnected = false;
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    await waitForCondition(() =>
+      Boolean(target.textContent?.includes('No network connection. Showing your saved library.')),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(target.textContent).toContain('No network connection. Showing your saved library.');
+  });
+
+  it('retries syncProgress when a reconnect arrives while an earlier syncWork is unwinding getSyncStatus', async () => {
+    let allowUpload = false;
+    let uploaded = false;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        if (!allowUpload) {
+          throw new TypeError('Failed to fetch');
+        }
+        uploaded = true;
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(45)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(45));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/4)', '//body/p[4]', 0.45, 1);
+
+    // Hold getSyncStatus inside runProgressSync's finally block after an upload attempt drops offline
+    const unwindStarted = deferred<void>();
+    const releaseUnwind = deferred<void>();
+    nativeRuntime.getSyncStatusGate = async () => {
+      unwindStarted.resolve();
+      await releaseUnwind.promise;
+    };
+
+    for (const listener of appStateListeners) {
+      listener({ isActive: false });
+    }
+    await unwindStarted.promise;
+
+    // Network drops and reconnects while the failed syncWork is still unwinding getSyncStatus
+    networkConnected = false;
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    nativeRuntime.getSyncStatusGate = null;
+    allowUpload = true;
+    networkConnected = true;
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+    expect(uploaded).toBe(false);
+
+    // Release the unwinding syncWork; queued reconnect retry immediately flushes progress
+    releaseUnwind.resolve();
+    await waitForCondition(() => uploaded);
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
   });
 });

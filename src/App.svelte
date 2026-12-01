@@ -1,6 +1,7 @@
 <script lang="ts">
   import { App } from '@capacitor/app';
   import { Capacitor } from '@capacitor/core';
+  import { Network } from '@capacitor/network';
   import { onDestroy, onMount, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
   import Onboarding from './lib/components/Onboarding.svelte';
@@ -8,11 +9,16 @@
   import DiagnosticsPanel from './lib/components/DiagnosticsPanel.svelte';
   import TurnleafLogo from './lib/components/TurnleafLogo.svelte';
   import { clearDiagnostics, hydrateDiagnostics, recordDiagnostic } from './lib/diagnostics/log';
-  import { fetchLatestGithubRelease, type ReleaseBanner } from './lib/github/releases';
+  import {
+    fetchLatestGithubRelease,
+    isReleaseDismissed,
+    type ReleaseBanner,
+  } from './lib/github/releases';
   import {
     getPreferences,
     getServer,
     resetLocalDatabase,
+    setPreference,
     type ServerConfig,
   } from './lib/database/database';
   import {
@@ -23,10 +29,20 @@
     t,
   } from './lib/i18n/index.svelte';
   import {
+    cleanupPendingNamespaceFiles,
+    cleanupStaleCredentials,
+    createEmptyPendingCleanupJournal,
+    hasPendingCleanupWork,
     hasPendingServerIdentityGate,
+    parsePendingCleanupJournal,
     parseStaleCredentialRefs,
+    PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
     PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
+    savePendingCleanupJournal,
+    saveStaleCredentialRefs,
+    SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
     STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
+    type PendingCleanupJournal,
   } from './lib/kavita/connection';
   import { createBackButtonStack } from './lib/native/back-button';
   import { getApiKey } from './lib/native/credentials';
@@ -45,6 +61,7 @@
 
   const themePreferenceKey = 'uiTheme';
   const modePreferenceKey = 'uiMode';
+  const dismissedReleasePreferenceKey = 'dismissedReleaseVersion';
 
   let {
     initialTheme,
@@ -77,6 +94,7 @@
   let autoFocusOnboarding = $state(false);
   let apiKey = $state<string | null>(null);
   let staleCredentialRefs = $state<string[]>([]);
+  let pendingCleanupJournal = $state<PendingCleanupJournal>(createEmptyPendingCleanupJournal());
   let credentialCleanupWarning = $state<string | null>(null);
   let verifyServerIdentity = $state(false);
   let uiTheme = $state<SkeletonTheme>(untrack(() => initialTheme ?? bootAppearance.theme));
@@ -84,6 +102,9 @@
   let readerOpen = $state(false);
   let releaseBanner = $state<ReleaseBanner | null>(null);
   let stageOverlayActive = $state(false);
+  let mounted = true;
+  let releaseCheckRevision = 0;
+  let dismissedReleaseVersion: string | null = null;
   const backStack = createBackButtonStack({
     exitApp: () => {
       void Promise.resolve()
@@ -99,21 +120,28 @@
     server = null;
     apiKey = null;
     staleCredentialRefs = [];
+    pendingCleanupJournal = createEmptyPendingCleanupJournal();
     credentialCleanupWarning = null;
     verifyServerIdentity = false;
     readerOpen = false;
-    void checkForRelease();
+    const checkRevision = ++releaseCheckRevision;
+    const preferencesPromise = getPreferences([
+      themePreferenceKey,
+      modePreferenceKey,
+      LOCALE_PREFERENCE_KEY,
+      dismissedReleasePreferenceKey,
+      STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
+      PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
+      PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
+      SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+    ]);
+    void checkForRelease(preferencesPromise, checkRevision);
     try {
-      const [saved, preferences] = await Promise.all([
-        getServer(),
-        getPreferences([
-          themePreferenceKey,
-          modePreferenceKey,
-          LOCALE_PREFERENCE_KEY,
-          STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
-          PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
-        ]),
-      ]);
+      const [saved, preferences] = await Promise.all([getServer(), preferencesPromise]);
+      const savedDismissedRelease = preferences.get(dismissedReleasePreferenceKey);
+      if (savedDismissedRelease && !dismissedReleaseVersion) {
+        dismissedReleaseVersion = savedDismissedRelease;
+      }
       initLocale(preferences.get(LOCALE_PREFERENCE_KEY));
       const savedTheme = preferences.get(themePreferenceKey);
       const savedMode = preferences.get(modePreferenceKey);
@@ -127,15 +155,82 @@
       if (savedTheme !== undefined || savedMode !== undefined) {
         writeBootThemeCache(resolvedTheme, resolvedMode);
       }
-      staleCredentialRefs = parseStaleCredentialRefs(
+      const savedStaleRefs = parseStaleCredentialRefs(
         preferences.get(STALE_CREDENTIAL_REFS_PREFERENCE_KEY),
         saved?.credentialRef,
       );
+      const loadedJournal = parsePendingCleanupJournal(
+        preferences.get(PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY),
+        {
+          ...(saved?.id !== undefined ? { activeServerId: saved.id } : {}),
+          ...(saved?.credentialRef !== undefined
+            ? { activeCredentialRef: saved.credentialRef }
+            : {}),
+        },
+      );
+      const candidateRefs = [
+        ...new Set([...savedStaleRefs, ...loadedJournal.credentialRefs]),
+      ].filter((ref) => Boolean(ref) && ref !== saved?.credentialRef);
+
+      let nextStaleRefs = savedStaleRefs;
+      let nextJournal = loadedJournal;
+      let nextWarning: string | null = null;
+
+      if (candidateRefs.length > 0) {
+        const remainingRefs = await cleanupStaleCredentials(candidateRefs, saved?.credentialRef);
+        const persistedRefs = await saveStaleCredentialRefs(remainingRefs, {
+          previousRefs: savedStaleRefs,
+          ...(saved?.credentialRef !== undefined
+            ? { activeCredentialRef: saved.credentialRef }
+            : {}),
+        });
+        nextStaleRefs = persistedRefs.refs;
+        if (remainingRefs.length > 0) {
+          nextWarning = persistedRefs.persisted
+            ? t('settings.warning.staleCredentialCleanup')
+            : t('settings.warning.staleCredentialPersistFailed');
+        } else if (!persistedRefs.persisted) {
+          nextWarning = t('settings.warning.staleCredentialStatusPersistFailed');
+        }
+      }
+
+      if (hasPendingCleanupWork(loadedJournal)) {
+        const remainingNamespaces = await cleanupPendingNamespaceFiles(
+          loadedJournal.rotatedNamespaces,
+          saved?.id,
+        );
+        const persistedJournal = await savePendingCleanupJournal(
+          { credentialRefs: [], rotatedNamespaces: remainingNamespaces },
+          {
+            previousJournal: loadedJournal,
+            ...(saved?.id !== undefined ? { activeServerId: saved.id } : {}),
+            ...(saved?.credentialRef !== undefined
+              ? { activeCredentialRef: saved.credentialRef }
+              : {}),
+          },
+        );
+        nextJournal = persistedJournal.journal;
+        if (remainingNamespaces.length > 0) {
+          nextWarning =
+            nextWarning ??
+            (persistedJournal.persisted
+              ? t('settings.warning.staleCredentialCleanup')
+              : t('settings.warning.staleCredentialPersistFailed'));
+        } else if (!persistedJournal.persisted) {
+          nextWarning = nextWarning ?? t('settings.warning.staleCredentialStatusPersistFailed');
+        }
+      }
+
+      staleCredentialRefs = nextStaleRefs;
+      pendingCleanupJournal = nextJournal;
+      credentialCleanupWarning = nextWarning;
+
       if (saved) {
         server = saved;
         verifyServerIdentity = hasPendingServerIdentityGate(
           preferences.get(PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY),
           saved.id,
+          preferences.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY),
         );
         try {
           apiKey = await getApiKey(saved.credentialRef);
@@ -164,6 +259,7 @@
   let backListenerHandle: { remove: () => Promise<void> } | null = null;
 
   onMount(() => {
+    mounted = true;
     void App.addListener('backButton', () => {
       if (destroyed || booting || repairing) return;
       backStack.dispatch();
@@ -176,6 +272,9 @@
 
     void hydrateDiagnostics();
     void loadLocalData();
+    return () => {
+      mounted = false;
+    };
   });
 
   onDestroy(() => {
@@ -188,6 +287,8 @@
     repairing = true;
     try {
       await resetLocalDatabase();
+      dismissedReleaseVersion = null;
+      releaseBanner = null;
       await clearDiagnostics();
       await loadLocalData();
     } catch {
@@ -203,13 +304,65 @@
     }
   }
 
-  async function checkForRelease(): Promise<void> {
-    const latest = await fetchLatestGithubRelease(__APP_VERSION__);
-    if (latest) releaseBanner = latest;
+  async function checkForRelease(
+    preferencesPromise: Promise<Map<string, string>>,
+    checkRevision: number,
+  ): Promise<void> {
+    if (Capacitor.getPlatform() !== 'android') return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const status = await Network.getStatus().catch(() => null);
+    if (
+      !mounted ||
+      checkRevision !== releaseCheckRevision ||
+      status?.connected !== true ||
+      (typeof navigator !== 'undefined' && navigator.onLine === false)
+    ) {
+      return;
+    }
+    const [latest, savedPreferences] = await Promise.all([
+      fetchLatestGithubRelease(__APP_VERSION__),
+      preferencesPromise.catch(() => null),
+    ]);
+    if (!mounted || checkRevision !== releaseCheckRevision || !latest) return;
+    const savedDismissed = savedPreferences?.get(dismissedReleasePreferenceKey) ?? null;
+    if (savedDismissed && !dismissedReleaseVersion) {
+      dismissedReleaseVersion = savedDismissed;
+    }
+    if (isReleaseDismissed(latest.version, dismissedReleaseVersion ?? savedDismissed)) {
+      return;
+    }
+    releaseBanner = latest;
+  }
+
+  function dismissReleaseBanner(): void {
+    if (!releaseBanner) return;
+    const version = releaseBanner.version;
+    dismissedReleaseVersion = version;
+    releaseBanner = null;
+    void setPreference(dismissedReleasePreferenceKey, version).catch(() => undefined);
   }
 
   function displayVersion(version: string): string {
     return version.split('+', 1)[0] ?? version;
+  }
+
+  function normalizeReleaseTitle(version: string, title: string | null): string | null {
+    const trimmed = title?.trim();
+    if (!trimmed) return null;
+    const normalizedTitle = trimmed.replace(/\s+/g, ' ').toLowerCase();
+    const rawVersion = version.trim().replace(/^v/i, '').toLowerCase();
+    const baseVersion = displayVersion(rawVersion);
+    const redundantTitles = [
+      baseVersion,
+      `v${baseVersion}`,
+      rawVersion,
+      `v${rawVersion}`,
+      `turnleaf ${baseVersion}`,
+      `turnleaf v${baseVersion}`,
+      `turnleaf ${rawVersion}`,
+      `turnleaf v${rawVersion}`,
+    ];
+    return redundantTitles.includes(normalizedTitle) ? null : trimmed;
   }
 
   $effect(() => {
@@ -231,6 +384,7 @@
   {/if}
 
   {#if releaseBanner}
+    {@const bannerTitle = normalizeReleaseTitle(releaseBanner.version, releaseBanner.title)}
     <div class="release-banner" inert={stageOverlayActive} transition:fade>
       <div class="mx-auto w-full max-w-4xl px-4 pb-2 pt-[max(1rem,env(safe-area-inset-top))]">
         <div
@@ -241,8 +395,8 @@
               {t('app.updateAvailable')}
             </p>
             <p class="mt-1 break-words font-medium text-surface-950-50">
-              Turnleaf {displayVersion(releaseBanner.version)}{releaseBanner.title
-                ? ` · ${releaseBanner.title}`
+              Turnleaf {displayVersion(releaseBanner.version)}{bannerTitle
+                ? ` · ${bannerTitle}`
                 : ''}
             </p>
             <p class="text-sm text-surface-700-300">{t('app.updateFoundAtStartup')}</p>
@@ -269,7 +423,7 @@
             <button
               class="btn btn-sm btn-multiline min-h-11 preset-tonal-error !text-sm"
               type="button"
-              onclick={() => (releaseBanner = null)}
+              onclick={dismissReleaseBanner}
             >
               {t('common.dismiss')}
             </button>
@@ -305,16 +459,19 @@
           readerOpen = false;
           autoFocusOnboarding = true;
           staleCredentialRefs = [];
+          pendingCleanupJournal = createEmptyPendingCleanupJournal();
           credentialCleanupWarning = null;
           verifyServerIdentity = false;
           server = null;
           apiKey = null;
         }}
         initialStaleCredentialRefs={staleCredentialRefs}
+        initialPendingCleanupJournal={pendingCleanupJournal}
         initialCleanupWarning={credentialCleanupWarning}
         initialVerifyServerIdentity={verifyServerIdentity}
         onServerIdentityVerified={() => (verifyServerIdentity = false)}
         onStaleCredentialRefsChange={(refs) => (staleCredentialRefs = refs)}
+        onPendingCleanupJournalChange={(journal) => (pendingCleanupJournal = journal)}
         {registerBackHandler}
         onOverlayActiveChange={(active) => (stageOverlayActive = active)}
       />
@@ -366,6 +523,7 @@
         savedServer={server}
         autoFocus={autoFocusOnboarding}
         previousStaleCredentialRefs={staleCredentialRefs}
+        previousCleanupJournal={pendingCleanupJournal}
         {registerBackHandler}
         onConnected={(
           connected,
@@ -373,9 +531,11 @@
           nextStaleRefs = [],
           nextCleanupWarning = null,
           nextVerifyIdentity = false,
+          nextCleanupJournal = createEmptyPendingCleanupJournal(),
         ) => {
           autoFocusOnboarding = false;
           staleCredentialRefs = [...nextStaleRefs];
+          pendingCleanupJournal = nextCleanupJournal;
           credentialCleanupWarning = nextCleanupWarning;
           verifyServerIdentity = nextVerifyIdentity;
           apiKey = key;

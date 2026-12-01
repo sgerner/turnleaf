@@ -18,6 +18,9 @@ import {
   nativeHeader,
 } from '../kavita/redirects';
 import { EpubValidationError, validateEpubArchive } from './epub-validation';
+import { assertSafeBookFileId, isServerBookDownloadPath, isServerBookFileName } from './book-paths';
+
+export { isServerBookDownloadPath, isServerBookFileName };
 
 const BOOK_DIRECTORY = 'books';
 const PARTIAL_SUFFIX = '.partial';
@@ -103,9 +106,7 @@ async function readNativeRange(path: string, offset: number, length: number): Pr
 }
 
 function assertSafeBookId(bookId: string): void {
-  if (!bookId || bookId === '.' || bookId === '..' || /[\\/\0]/.test(bookId)) {
-    throw new Error('Invalid EPUB file name.');
-  }
+  assertSafeBookFileId(bookId);
 }
 
 function assertSafeBookPath(path: string): void {
@@ -523,27 +524,6 @@ export interface ClearDownloadedBooksOptions {
   trackedPaths?: readonly string[];
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-export function isServerBookFileName(fileName: string, serverId: string): boolean {
-  const namespacePrefix = serverId.replaceAll(':', '-');
-  assertSafeBookId(namespacePrefix);
-  const pattern = new RegExp(
-    `^${escapeRegExp(namespacePrefix)}-\\d+-\\d+\\.epub(?:${escapeRegExp(PARTIAL_SUFFIX)})?$`,
-    'i',
-  );
-  return pattern.test(fileName);
-}
-
-export function isServerBookDownloadPath(relativePath: string, serverId: string): boolean {
-  if (!relativePath.startsWith(`${BOOK_DIRECTORY}/`)) return false;
-  const fileName = relativePath.slice(BOOK_DIRECTORY.length + 1);
-  if (!fileName || fileName.includes('/') || fileName.includes('\\')) return false;
-  return isServerBookFileName(fileName, serverId);
-}
-
 export async function clearDownloadedBooks(options?: ClearDownloadedBooksOptions): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
   if (!options?.serverId) {
@@ -560,6 +540,7 @@ export async function clearDownloadedBooks(options?: ClearDownloadedBooksOptions
   assertSafeBookId(namespacePrefix);
   const targets = new Set<string>();
   for (const trackedPath of options.trackedPaths ?? []) {
+    if (!isServerBookDownloadPath(trackedPath, options.serverId)) continue;
     try {
       assertSafeBookPath(trackedPath);
       targets.add(trackedPath);
@@ -595,5 +576,10 @@ export async function clearDownloadedBooks(options?: ClearDownloadedBooksOptions
 export async function clearCoverCache(serverId?: string): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
   const targetDirectory = serverId ? `covers/${safeCoverNamespace(serverId)}` : 'covers';
-  await rmdirDataDirectory(targetDirectory).catch(() => {});
+  try {
+    await rmdirDataDirectory(targetDirectory);
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return;
+    if (serverId !== undefined) throw error;
+  }
 }

@@ -251,6 +251,8 @@ function withoutRemoteProgressMarkers(book: BookRecord): BookRecord {
 let connection: SQLiteDBConnection | null = null;
 let opening: Promise<SQLiteDBConnection> | null = null;
 let nativeTransactionQueue: Promise<void> = Promise.resolve();
+let databaseEpoch = 0;
+const connectionEpochs = new WeakMap<object, number>();
 const recentLineageRemaps = new Map<string, string>();
 
 function recordLineageRemaps(
@@ -324,8 +326,14 @@ interface BrowserSyncQueueRow {
 
 const BROWSER_STORAGE_KEY = 'turnleaf_browser_database_v1';
 
-function enqueueNativeWrite<T>(operation: () => Promise<T>): Promise<T> {
-  const next = nativeTransactionQueue.then(operation);
+function enqueueNativeWrite<T>(operation: () => Promise<T>, db?: object): Promise<T> {
+  const expectedEpoch = db ? connectionEpochs.get(db) : undefined;
+  const next = nativeTransactionQueue.then(() => {
+    if (expectedEpoch !== undefined && databaseEpoch !== expectedEpoch) {
+      throw new Error('Local database connection was reset.');
+    }
+    return operation();
+  });
   nativeTransactionQueue = next.then(
     () => undefined,
     () => undefined,
@@ -351,7 +359,7 @@ async function executeNativeTransaction(
   db: Pick<SQLiteDBConnection, 'executeSet'>,
   tasks: readonly capTask[],
 ): Promise<void> {
-  await enqueueNativeWrite(() => runNativeStatementSet(db, tasks));
+  await enqueueNativeWrite(() => runNativeStatementSet(db, tasks), db);
 }
 
 async function executeNativeRun(
@@ -359,7 +367,7 @@ async function executeNativeRun(
   statement: string,
   values: unknown[] = [],
 ): Promise<void> {
-  await enqueueNativeWrite(() => db.run(statement, values).then(() => undefined));
+  await enqueueNativeWrite(() => db.run(statement, values).then(() => undefined), db);
 }
 
 async function executeNativeStatement(
@@ -367,7 +375,7 @@ async function executeNativeStatement(
   statement: string,
   transaction = true,
 ): Promise<void> {
-  await enqueueNativeWrite(() => db.execute(statement, transaction).then(() => undefined));
+  await enqueueNativeWrite(() => db.execute(statement, transaction).then(() => undefined), db);
 }
 
 async function executeNativeQuery(
@@ -375,8 +383,9 @@ async function executeNativeQuery(
   statement: string,
   values?: unknown[],
 ): Promise<DBSQLiteValues> {
-  return enqueueNativeWrite(() =>
-    values === undefined ? db.query(statement) : db.query(statement, values),
+  return enqueueNativeWrite(
+    () => (values === undefined ? db.query(statement) : db.query(statement, values)),
+    db,
   );
 }
 
@@ -471,16 +480,26 @@ export async function openDatabase(): Promise<SQLiteDBConnection> {
   if (connection) return connection;
 
   if (opening) return opening;
-  opening = openNativeDatabase();
+  const epochAtOpen = databaseEpoch;
+  const currentOpening = openNativeDatabase(epochAtOpen);
+  opening = currentOpening;
   try {
-    connection = await opening;
-    return connection;
+    const db = await currentOpening;
+    if (databaseEpoch !== epochAtOpen) {
+      connectionEpochs.delete(db);
+      await db.close().catch(() => {});
+      throw new Error('Local database connection was reset.');
+    }
+    connection = db;
+    return db;
   } finally {
-    opening = null;
+    if (opening === currentOpening) {
+      opening = null;
+    }
   }
 }
 
-async function openNativeDatabase(): Promise<SQLiteDBConnection> {
+async function openNativeDatabase(epochAtOpen: number): Promise<SQLiteDBConnection> {
   const sqlite = new SQLiteConnection(CapacitorSQLite);
   const consistency = await sqlite.checkConnectionsConsistency();
   const existing = (await sqlite.isConnection('turnleaf', false)).result;
@@ -488,14 +507,21 @@ async function openNativeDatabase(): Promise<SQLiteDBConnection> {
     consistency.result && existing
       ? await sqlite.retrieveConnection('turnleaf', false)
       : await sqlite.createConnection('turnleaf', false, 'no-encryption', 1, false);
-  await db.open();
-  await executeNativeQuery(db, 'PRAGMA journal_mode = WAL;');
-  await executeNativeStatement(db, 'PRAGMA synchronous = NORMAL;', false);
-  await migrateDatabase(db);
-  return db;
+  connectionEpochs.set(db, epochAtOpen);
+  try {
+    await db.open();
+    await executeNativeQuery(db, 'PRAGMA journal_mode = WAL;');
+    await executeNativeStatement(db, 'PRAGMA synchronous = NORMAL;', false);
+    await migrateDatabase(db);
+    return db;
+  } catch (error) {
+    connectionEpochs.delete(db);
+    throw error;
+  }
 }
 
 export async function resetLocalDatabase(): Promise<void> {
+  databaseEpoch += 1;
   if (!Capacitor.isNativePlatform()) {
     writeBrowserState(createBrowserState());
     clearServerLineageRemaps();
@@ -503,22 +529,27 @@ export async function resetLocalDatabase(): Promise<void> {
     return;
   }
 
-  try {
-    if (connection) {
-      try {
-        await connection.close();
-      } catch {
-        // Best effort only; a broken connection can still be removed.
+  const pendingOpening = opening;
+  opening = null;
+  await enqueueNativeWrite(async () => {
+    try {
+      const opened = pendingOpening ? await pendingOpening.catch(() => null) : null;
+      const handleToClose = connection ?? opened;
+      connection = null;
+      if (handleToClose) {
+        try {
+          await handleToClose.close();
+        } catch {
+          // Best effort only; a broken connection can still be removed.
+        }
       }
+      await CapacitorSQLite.deleteDatabase({ database: 'turnleaf', readonly: false });
+      clearServerLineageRemaps();
+      clearBootThemeCache();
+    } catch (error) {
+      throw new Error(`Could not reset local storage: ${String(error)}`, { cause: error });
     }
-    connection = null;
-    opening = null;
-    await CapacitorSQLite.deleteDatabase({ database: 'turnleaf', readonly: false });
-    clearServerLineageRemaps();
-    clearBootThemeCache();
-  } catch (error) {
-    throw new Error(`Could not reset local storage: ${String(error)}`, { cause: error });
-  }
+  });
 }
 
 const ALTER_TABLE_ADD_COLUMN_PATTERN =
@@ -628,11 +659,21 @@ export async function migrateDatabase(
   }
 }
 
+export class ServerCasMismatchError extends Error {
+  constructor() {
+    super('Concurrent server update superseded saveServer.');
+    this.name = 'ServerCasMismatchError';
+  }
+}
+
 export interface SaveServerOptions {
   staleCredentialRefs?: readonly string[];
   replaceServerId?: string;
   serverIdentityBinding?: string | null;
   pendingIdentityGate?: string | null;
+  pendingCleanupJournal?: string | null;
+  expectedCurrentServerId?: string;
+  expectedCurrentCredentialRef?: string;
 }
 
 function purgeBrowserServerData(
@@ -707,9 +748,25 @@ export async function saveServer(config: ServerConfig, options?: SaveServerOptio
       : undefined;
   const serverIdentityBinding = options?.serverIdentityBinding;
   const pendingIdentityGate = options?.pendingIdentityGate;
+  const pendingCleanupJournal = options?.pendingCleanupJournal;
+  const expectedCurrentServerId = options?.expectedCurrentServerId;
+  const expectedCurrentCredentialRef = options?.expectedCurrentCredentialRef;
+  const hasCasExpectation =
+    expectedCurrentServerId !== undefined || expectedCurrentCredentialRef !== undefined;
 
   if (!Capacitor.isNativePlatform()) {
-    updateBrowserState((state) => {
+    const committed = updateBrowserState((state) => {
+      if (hasCasExpectation) {
+        const current = state.serverConfig;
+        if (
+          !current ||
+          (expectedCurrentServerId !== undefined && current.id !== expectedCurrentServerId) ||
+          (expectedCurrentCredentialRef !== undefined &&
+            current.credentialRef !== expectedCurrentCredentialRef)
+        ) {
+          return false;
+        }
+      }
       if (replacedServerId) {
         purgeBrowserServerData(state, replacedServerId, false);
       }
@@ -731,7 +788,17 @@ export async function saveServer(config: ServerConfig, options?: SaveServerOptio
           state.preferences.pendingServerIdentityGate = pendingIdentityGate;
         }
       }
+      if (pendingCleanupJournal !== undefined) {
+        if (pendingCleanupJournal === null) {
+          delete state.preferences.pendingCleanupJournal;
+        } else {
+          state.preferences.pendingCleanupJournal = pendingCleanupJournal;
+        }
+      }
     });
+    if (!committed) {
+      throw new ServerCasMismatchError();
+    }
     if (replacedServerId) {
       clearServerLineageRemaps(replacedServerId);
     }
@@ -756,10 +823,12 @@ export async function saveServer(config: ServerConfig, options?: SaveServerOptio
     config.lastConnectedAt,
   ];
   if (
+    !hasCasExpectation &&
     normalizedStaleRefs === undefined &&
     !replacedServerId &&
     serverIdentityBinding === undefined &&
-    pendingIdentityGate === undefined
+    pendingIdentityGate === undefined &&
+    pendingCleanupJournal === undefined
   ) {
     await executeNativeRun(db, serverStatement, serverValues);
     return;
@@ -804,7 +873,38 @@ export async function saveServer(config: ServerConfig, options?: SaveServerOptio
       });
     }
   }
-  await executeNativeTransaction(db, tasks);
+  if (pendingCleanupJournal !== undefined) {
+    if (pendingCleanupJournal === null) {
+      tasks.push({
+        statement: 'DELETE FROM preferences WHERE key=?',
+        values: ['pendingCleanupJournal'],
+      });
+    } else {
+      tasks.push({
+        statement: upsertPreferenceSql,
+        values: ['pendingCleanupJournal', pendingCleanupJournal, now],
+      });
+    }
+  }
+  await enqueueNativeWrite(async () => {
+    if (hasCasExpectation) {
+      const currentResult = await db.query(
+        `SELECT id, credential_ref
+         FROM server_config ORDER BY last_connected_at DESC LIMIT 1`,
+      );
+      const currentRow = currentResult.values?.[0] as Record<string, unknown> | undefined;
+      if (
+        !currentRow ||
+        (expectedCurrentServerId !== undefined &&
+          String(currentRow.id) !== expectedCurrentServerId) ||
+        (expectedCurrentCredentialRef !== undefined &&
+          String(currentRow.credential_ref) !== expectedCurrentCredentialRef)
+      ) {
+        throw new ServerCasMismatchError();
+      }
+    }
+    await runNativeStatementSet(db, tasks);
+  }, db);
   if (replacedServerId) {
     clearServerLineageRemaps(replacedServerId);
   }
@@ -1454,7 +1554,7 @@ export async function reconcileBooksInTransaction(
     }
     recordLineageRemaps(serverId, books, remapped);
     return remapped;
-  });
+  }, db);
 }
 
 function formatBrowserBook(
@@ -1656,7 +1756,7 @@ export async function markDownloaded(
       WHERE id=?`,
       [path, size, baselineBytes, baseline?.downloadedPages ?? null, effectiveId],
     );
-  });
+  }, db);
 }
 
 export interface StoredReadingState {
@@ -1813,6 +1913,9 @@ export async function saveLocalProgress(
         ? book.id
         : resolveRemappedBookId(book.id);
       const stored = state.books.find((item) => item.id === candidateId);
+      if (!stored && state.serverConfig !== null && state.serverConfig.id !== book.serverId) {
+        return false;
+      }
       const effectiveId = stored ? stored.id : book.id;
       const target = stored ?? book;
       const hasDownload = Boolean(target.downloadPath) || target.downloadStatus === 'available';
@@ -1900,7 +2003,7 @@ export async function saveLocalProgress(
         values: [pagesRead, now, targetBook.id],
       },
     ]);
-  });
+  }, db);
 }
 
 export async function markBookCompleted(book: BookRecord): Promise<void> {
@@ -1911,6 +2014,9 @@ export async function markBookCompleted(book: BookRecord): Promise<void> {
         ? book.id
         : resolveRemappedBookId(book.id);
       const stored = state.books.find((item) => item.id === candidateId);
+      if (!stored && state.serverConfig !== null && state.serverConfig.id !== book.serverId) {
+        return false;
+      }
       const effectiveId = stored ? stored.id : book.id;
       const target = stored ?? book;
       const completedPages = Math.max(book.pages, stored?.pages ?? 0);
@@ -1972,7 +2078,7 @@ export async function markBookCompleted(book: BookRecord): Promise<void> {
     tasks.push(createReadingStateTask(targetBook.id, '', null, 1, now));
     tasks.push(createSyncQueueTask(targetBook.id, payload, now));
     await runNativeStatementSet(db, tasks);
-  });
+  }, db);
 }
 
 export interface PendingSyncItem {
@@ -2219,7 +2325,7 @@ export async function saveRemoteProgress(
       },
     ]);
     return true;
-  });
+  }, db);
 }
 
 /**
@@ -2313,7 +2419,7 @@ export async function acceptRemoteProgress(
       Number(adopted.pending_sync) === 0 &&
       String(adopted.server_updated_at) === normalized.serverUpdatedAt,
     );
-  });
+  }, db);
 }
 
 export async function confirmSync(
@@ -2448,7 +2554,7 @@ export async function removeDownload(bookId: string): Promise<void> {
         values: [effectiveId],
       },
     ]);
-  });
+  }, db);
 }
 
 export async function getPreferences(keys: readonly string[]): Promise<Map<string, string>> {

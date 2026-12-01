@@ -123,6 +123,7 @@ export class KavitaClient {
     } catch (error) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       if (error instanceof DOMException && error.name === 'AbortError') throw error;
+      if (error instanceof KavitaError && error.transportDenied) throw error;
       return null;
     }
   }
@@ -306,7 +307,6 @@ export class KavitaClient {
     return this.withBrowserTimeout(signal, async (combined) => {
       const response = await this.browserFetchWithRedirects(url, {
         signal: combined,
-        headers: { 'x-api-key': this.apiKey },
       });
       this.assertStatus(response.status);
       return await response.blob();
@@ -374,7 +374,6 @@ export class KavitaClient {
           headers: {
             Accept: 'application/json',
             'Content-Type': 'application/json',
-            'x-api-key': this.apiKey,
             ...init.headers,
           },
         });
@@ -410,14 +409,14 @@ export class KavitaClient {
   ): Promise<KavitaResponse<T>> {
     if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const method = init.method ?? 'GET';
+    const baseHeaders = {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    };
     const options: HttpOptions = {
       url: this.resolveUrl(path),
       method,
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        'x-api-key': this.apiKey,
-      },
+      headers: baseHeaders,
       connectTimeout: REQUEST_TIMEOUT_MS,
       readTimeout: REQUEST_TIMEOUT_MS,
       disableRedirects: true,
@@ -466,7 +465,14 @@ export class KavitaClient {
             true,
           );
         }
-        response = await CapacitorHttp.request({ ...options, url: redirects.currentUrl });
+        response = await CapacitorHttp.request({
+          ...options,
+          url: redirects.currentUrl,
+          headers: {
+            ...baseHeaders,
+            'x-api-key': this.apiKey,
+          },
+        });
         if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
         if (
           !advanceRedirect(redirects, response.status, nativeHeader(response.headers, 'location'))
@@ -475,7 +481,6 @@ export class KavitaClient {
         }
       }
       this.assertStatus(response.status, recordErrors ? path : undefined);
-      if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       const headers = response.headers ?? {};
       const getHeader = (name: string): string | null => nativeHeader(headers, name);
       if (typeof response.data === 'string') {
@@ -500,10 +505,53 @@ export class KavitaClient {
     }
   }
 
+  private assertBrowserTransportActive(signal?: AbortSignal | null): void {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new KavitaError(
+        'Kavita could not be reached while offline.',
+        'network',
+        undefined,
+        true,
+      );
+    }
+  }
+
+  private attachBrowserAuthHeaders(headersInit?: HeadersInit): Record<string, string> {
+    const headers: Record<string, string> = {};
+    if (headersInit instanceof Headers) {
+      headersInit.forEach((value, key) => {
+        headers[key] = value;
+      });
+    } else if (Array.isArray(headersInit)) {
+      for (const [key, value] of headersInit) {
+        headers[key] = value;
+      }
+    } else if (headersInit) {
+      Object.assign(headers, headersInit);
+    }
+    headers['x-api-key'] = this.apiKey;
+    return headers;
+  }
+
   private async browserFetchWithRedirects(url: string, init: RequestInit): Promise<Response> {
     const redirects = createRedirectState(url, new URL(this.baseUrl).origin, init.method ?? 'GET');
     while (true) {
-      const response = await fetch(redirects.currentUrl, { ...init, redirect: 'manual' });
+      this.assertBrowserTransportActive(init.signal);
+      if (this.beforeNativeRequest) {
+        const pendingCheck = this.beforeNativeRequest(init.signal ?? undefined);
+        const allowed = pendingCheck instanceof Promise ? await pendingCheck : pendingCheck;
+        if (!allowed) {
+          if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+          throw new KavitaError('No network connection.', 'network', undefined, true);
+        }
+        this.assertBrowserTransportActive(init.signal);
+      }
+      const response = await fetch(redirects.currentUrl, {
+        ...init,
+        headers: this.attachBrowserAuthHeaders(init.headers),
+        redirect: 'manual',
+      });
       if (
         !advanceRedirect(
           redirects,

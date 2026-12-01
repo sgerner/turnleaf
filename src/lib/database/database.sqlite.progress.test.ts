@@ -1459,4 +1459,71 @@ describe('native progress transactions against SQLite', () => {
     ).toBe(0);
     expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
+
+  it('enforces saveServer CAS against stale writers and fences resetLocalDatabase through nativeTransactionQueue and databaseEpoch', async () => {
+    const database = await importDatabase();
+    await seedDatabase(database);
+
+    const replacementServer = {
+      ...server,
+      id: 'server_next',
+      baseUrl: 'https://next.example.com',
+      credentialRef: 'cred-next',
+    };
+    await database.saveServer(replacementServer, {
+      replaceServerId: server.id,
+      expectedCurrentServerId: server.id,
+      expectedCurrentCredentialRef: server.credentialRef,
+    });
+    expect(await database.getServer()).toEqual(replacementServer);
+
+    // Stale refresh writer targeting the superseded server/credential must reject with ServerCasMismatchError
+    await expect(
+      database.saveServer(server, {
+        serverIdentityBinding: '{"serverId":"server","accountKey":"1:alice"}',
+        pendingIdentityGate: null,
+        expectedCurrentServerId: server.id,
+        expectedCurrentCredentialRef: server.credentialRef,
+      }),
+    ).rejects.toBeInstanceOf(database.ServerCasMismatchError);
+    expect(await database.getServer()).toEqual(replacementServer);
+
+    // Fence resetLocalDatabase against a queued native write holding an older connection epoch
+    let releaseBlockingTask!: () => void;
+    const enteredBlockingTask = new Promise<void>((resolve) => {
+      native.onTransactionTask = async (index) => {
+        if (index === 0) {
+          native.onTransactionTask = null;
+          resolve();
+          await new Promise<void>((done) => {
+            releaseBlockingTask = done;
+          });
+        }
+      };
+    });
+
+    const replacementBook = {
+      ...book,
+      id: `${replacementServer.id}:1:10`,
+      serverId: replacementServer.id,
+    };
+    const blockingReconcile = database.reconcileBooks(replacementServer.id, [replacementBook]);
+    await enteredBlockingTask;
+
+    // Queue a second write BEFORE resetLocalDatabase starts, plus resetLocalDatabase itself
+    const staleWriteAfterBlocking = database.setPreference('staleEpochPref', 'must-not-land');
+    const resetPromise = database.resetLocalDatabase();
+
+    releaseBlockingTask();
+    await blockingReconcile;
+    await resetPromise;
+
+    // Wait if staleWriteAfterBlocking ran before reset (in queue order) vs a write captured on old db handle after reset
+    await staleWriteAfterBlocking.catch(() => {});
+
+    // Fresh database opened after resetLocalDatabase is completely empty
+    expect(await database.getServer()).toBeNull();
+    expect(await database.getBooks(replacementServer.id)).toEqual([]);
+    expect((await database.getPreferences(['staleEpochPref'])).has('staleEpochPref')).toBe(false);
+  });
 });
