@@ -3,7 +3,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import type * as DatabaseModule from '../database/database';
-import type * as KavitaClientModule from '../kavita/client';
 import type * as ThemesModule from '../themes/themes';
 import type { BookRecord, ServerConfig } from '../database/database';
 
@@ -31,29 +30,10 @@ const {
 
 vi.mock('@capacitor/network', () => ({
   Network: {
-    getStatus: vi.fn(async () => ({ connected: true, connectionType: 'wifi' })),
+    getStatus: vi.fn(async () => ({ connected: false, connectionType: 'wifi' })),
     addListener: vi.fn(async () => ({ remove: async () => {} })),
   },
 }));
-
-vi.mock('../kavita/client', async (importOriginal) => {
-  const actual = await importOriginal<typeof KavitaClientModule>();
-  return {
-    ...actual,
-    KavitaClient: class MockKavitaClient {
-      getBookSeries = vi.fn(async () => {
-        throw new actual.KavitaError('Kavita unreachable', 'network');
-      });
-      getSeriesDetail = vi.fn(async () => ({ volumes: [], specials: [], incomplete: false }));
-      getProgress = vi.fn(async () => null);
-      saveProgress = vi.fn(async () => {});
-      coverUrl = (seriesId: number) =>
-        `https://kavita.example/api/Image/series-cover?seriesId=${seriesId}`;
-      downloadUrl = (chapterId: number) =>
-        `https://kavita.example/api/Download/chapter?chapterId=${chapterId}`;
-    },
-  };
-});
 
 vi.mock('@capacitor/app', () => ({
   App: {
@@ -246,6 +226,7 @@ beforeEach(async () => {
     configurable: true,
     value: true,
   });
+  vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'));
   if (!Element.prototype.animate) {
     Element.prototype.animate = () =>
       ({

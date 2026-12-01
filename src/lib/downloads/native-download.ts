@@ -31,7 +31,7 @@ let activePartialSweep: Promise<void> | null = null;
 let downloadRunSequence = 0;
 
 interface NetworkStatusPlugin {
-  getStatus: () => Promise<{ connected: boolean }>;
+  getStatus: () => Promise<{ connected: boolean; connectionType?: string }>;
 }
 
 const networkPluginReady: Promise<NetworkStatusPlugin | null> = (async () => {
@@ -73,7 +73,7 @@ async function assertTransferOnline(signal?: AbortSignal): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
   const network = await resolveNetworkPlugin();
   if (!network) return;
-  let status: { connected: boolean };
+  let status: { connected: boolean; connectionType?: string };
   try {
     status = await network.getStatus();
   } catch (error) {
@@ -86,14 +86,15 @@ async function assertTransferOnline(signal?: AbortSignal): Promise<void> {
       return;
     }
     if (signal?.aborted) throw createAbortError();
-    throw new KavitaError('Kavita could not be reached while offline.', 'network');
+    throw new KavitaError('Kavita could not be reached while offline.', 'network', undefined, true);
   }
   if (signal?.aborted) throw createAbortError();
-  if (
-    status.connected !== true ||
-    (typeof navigator !== 'undefined' && navigator.onLine === false)
-  ) {
-    throw new KavitaError('Kavita could not be reached while offline.', 'network');
+  const hasTransport =
+    status.connectionType === undefined
+      ? Boolean(status.connected)
+      : status.connectionType !== 'none';
+  if (!hasTransport || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+    throw new KavitaError('Kavita could not be reached while offline.', 'network', undefined, true);
   }
 }
 
@@ -116,6 +117,7 @@ export class EpubTransferError extends Error {
   constructor(
     readonly status: number | undefined,
     readonly connectionFailed: boolean,
+    readonly transportDenied = false,
   ) {
     super('The EPUB transfer failed.');
   }
@@ -281,11 +283,14 @@ function assertSafeRunId(runId: string): void {
   }
 }
 
+export type BeforeTransferCheck = (signal?: AbortSignal) => Promise<boolean> | boolean;
+
 export interface EpubDownloadOptions {
   onProgress?: ((percent: number) => void) | undefined;
   serverOrigin?: string | undefined;
   signal?: AbortSignal | undefined;
   runId?: string | undefined;
+  beforeTransfer?: BeforeTransferCheck | undefined;
 }
 
 export interface EpubDownloadSession {
@@ -512,6 +517,7 @@ async function downloadFileWithRedirects(options: {
   onHop?: ((url: string) => void) | undefined;
   registerActivityReset?: ((reset: (() => void) | null) => void) | undefined;
   onTransferSpawned?: ((transfer: SpawnedTransferHandle) => void) | undefined;
+  beforeTransfer?: BeforeTransferCheck | undefined;
 }): Promise<void> {
   const redirects = createRedirectState(
     options.initialUrl,
@@ -520,7 +526,19 @@ async function downloadFileWithRedirects(options: {
     options.normalizedInitialUrl,
   );
   while (true) {
-    await assertTransferOnline(options.signal);
+    if (options.signal?.aborted) throw createAbortError();
+    if (options.beforeTransfer) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw new EpubTransferError(undefined, true, true);
+      }
+      if (!(await options.beforeTransfer(options.signal))) {
+        if (options.signal?.aborted) throw createAbortError();
+        throw new EpubTransferError(undefined, true, true);
+      }
+    } else {
+      await assertTransferOnline(options.signal);
+    }
+    if (options.signal?.aborted) throw createAbortError();
     options.onHop?.(redirects.currentUrl);
     try {
       await runBoundedTransfer(
@@ -610,13 +628,22 @@ export async function downloadEpub(
   bookId: string,
   onProgress?: (percent: number) => void,
   serverOrigin?: string,
-  options?: {
-    signal?: AbortSignal | undefined;
-    runId?: string | undefined;
-  },
+  optionsOrBeforeTransfer?:
+    | {
+        signal?: AbortSignal | undefined;
+        runId?: string | undefined;
+        beforeTransfer?: BeforeTransferCheck | undefined;
+      }
+    | BeforeTransferCheck
+    | undefined,
 ): Promise<DownloadedBookFile> {
   if (!Capacitor.isNativePlatform()) throw new Error('Downloads require the native application.');
+  const options =
+    typeof optionsOrBeforeTransfer === 'function'
+      ? { beforeTransfer: optionsOrBeforeTransfer }
+      : optionsOrBeforeTransfer;
   const signal = options?.signal;
+  const beforeTransfer = options?.beforeTransfer;
   if (signal?.aborted) throw createAbortError();
   const target = assertSafeTransferTarget(
     downloadUrl,
@@ -625,7 +652,18 @@ export async function downloadEpub(
   );
   assertSafeBookId(bookId);
   if (options?.runId !== undefined) assertSafeRunId(options.runId);
-  await assertTransferOnline(signal);
+  if (beforeTransfer) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new KavitaError(
+        'Kavita could not be reached while offline.',
+        'network',
+        undefined,
+        true,
+      );
+    }
+  } else {
+    await assertTransferOnline(signal);
+  }
 
   await cleanupInterruptedEpubDownloads();
   await ensureDataDirectory(BOOK_DIRECTORY);
@@ -681,12 +719,13 @@ export async function downloadEpub(
               onTransferSpawned: (transfer) => {
                 attemptTransfers.push(transfer);
               },
+              beforeTransfer,
             });
             return { attemptPath, attemptTransfers };
           } catch (error) {
             await releaseFailedAttemptPartial(attemptPath, attemptTransfers);
             if (signal?.aborted || isDownloadAbortError(error)) throw createAbortError();
-            if (error instanceof KavitaError) throw error;
+            if (error instanceof KavitaError || error instanceof EpubTransferError) throw error;
             const { code, status } = readTransferFailure(error);
             const connectionFailed = code === 'OS-PLUG-FLTR-0008';
             const retryable =
@@ -785,6 +824,7 @@ export function startEpubDownload(
     {
       signal: controller.signal,
       runId,
+      beforeTransfer: options.beforeTransfer,
     },
   ).finally(() => {
     detachParent?.();
@@ -842,6 +882,7 @@ export async function cacheCover(
   cacheNamespace = 'default',
   allowDownload: boolean | (() => boolean | Promise<boolean>) = true,
   serverOrigin?: string,
+  beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
 ): Promise<string> {
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   const target = assertSafeTransferTarget(
@@ -872,6 +913,7 @@ export async function cacheCover(
           connectTimeout: 5_000,
           readTimeout: 5_000,
           signal,
+          beforeTransfer,
         });
       },
       verify: (downloaded) => {

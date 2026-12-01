@@ -39,6 +39,7 @@ const {
     constructor(
       readonly status: number | undefined,
       readonly connectionFailed: boolean,
+      readonly transportDenied = false,
     ) {
       super('The EPUB transfer failed.');
     }
@@ -507,19 +508,19 @@ describe('Library abortable downloads, card cancel, sticky tray, and modal guard
     const alphaOpen = target.querySelector<HTMLButtonElement>(
       '[data-book-id="server-1:101:101"] [data-book-open]',
     )!;
-    expect(alphaOpen.getAttribute('aria-disabled')).toBe('true');
+    expect(alphaOpen.disabled).toBe(true);
     expect(alphaOpen.getAttribute('aria-label')).toContain('unavailable offline');
 
-    alphaOpen.focus();
-    alphaOpen.click();
-    await flushAsync(2);
-    expect(downloadCalls).toHaveLength(0);
-    expect(document.activeElement).toBe(alphaOpen);
-
-    // Book actions for undownloaded book disables Download and open, Download for offline, and Sync furthest read
+    // Book actions for undownloaded book remains focusable while open is disabled, and disables network actions
     const alphaActions = target.querySelector<HTMLButtonElement>(
       '[data-book-id="server-1:101:101"] [data-book-actions]',
     )!;
+    alphaActions.focus();
+    alphaOpen.click();
+    await flushAsync(2);
+    expect(downloadCalls).toHaveLength(0);
+    expect(document.activeElement).toBe(alphaActions);
+
     expect(alphaActions.getAttribute('aria-label')).toContain('unavailable offline');
     alphaActions.click();
     await flushAsync(2);

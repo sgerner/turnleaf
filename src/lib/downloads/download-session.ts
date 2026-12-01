@@ -1,4 +1,9 @@
-import { downloadEpub, type DownloadedBookFile, type EpubDownloadSession } from './native-download';
+import {
+  downloadEpub,
+  type BeforeTransferCheck,
+  type DownloadedBookFile,
+  type EpubDownloadSession,
+} from './native-download';
 
 let sessionSequence = 0;
 
@@ -24,6 +29,7 @@ export function beginEpubDownloadSession(options: {
   onProgress?: ((percent: number) => void) | undefined;
   serverOrigin?: string | undefined;
   signal?: AbortSignal | undefined;
+  beforeTransfer?: BeforeTransferCheck | undefined;
 }): EpubDownloadSession {
   const runId = `${Date.now().toString(36)}-${++sessionSequence}`;
   const temporaryPath = `books/${options.bookId}.${runId}.epub.partial`;
@@ -62,6 +68,7 @@ export function beginEpubDownloadSession(options: {
     {
       signal: controller.signal,
       runId,
+      ...(options.beforeTransfer ? { beforeTransfer: options.beforeTransfer } : {}),
     },
   );
   // Prevent unhandled rejection when abortRace wins before a mocked downloadEpub settles.
