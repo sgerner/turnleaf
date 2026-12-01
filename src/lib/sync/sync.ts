@@ -7,7 +7,7 @@ import {
   markSyncFailure,
   type PendingSyncItem,
 } from '../database/database';
-import type { KavitaClient } from '../kavita/client';
+import { KavitaError, type KavitaClient } from '../kavita/client';
 import type { KavitaProgress } from '../kavita/types';
 import { bodyContentSteps, parseKavitaXPath } from '../reader/kavita-xpath';
 
@@ -78,8 +78,9 @@ async function saveProgressWithBootstrap(
 async function run(client: KavitaClient, serverId: string, generation: number): Promise<void> {
   const failures: unknown[] = [];
   const attempted = new Map<string, PendingSyncItem>();
+  let stoppedByTransport = false;
 
-  while (getSyncGeneration() === generation) {
+  while (!stoppedByTransport && getSyncGeneration() === generation) {
     const pending = (await getPendingSync(serverId)).filter((item) => {
       const previous = attempted.get(item.bookId);
       return !previous || previous.revision !== item.revision;
@@ -104,6 +105,10 @@ async function run(client: KavitaClient, serverId: string, generation: number): 
           generation,
         );
       } catch (error) {
+        if (error instanceof KavitaError && error.transportDenied) {
+          stoppedByTransport = true;
+          break;
+        }
         await markSyncFailure(
           item.bookId,
           error instanceof Error ? error.message : String(error),
