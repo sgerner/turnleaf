@@ -41,6 +41,7 @@ const {
         bookId: string,
         onProgress?: (percent: number) => void,
         serverOrigin?: string,
+        beforeTransfer?: (signal?: AbortSignal) => Promise<boolean> | boolean,
       ) => Promise<DownloadedBookFile>
     >(),
   verifyDownloadedEpubMock: vi.fn<(path: string) => Promise<DownloadedBookFile | null>>(),
@@ -131,6 +132,7 @@ vi.mock('../downloads/native-download', () => ({
     constructor(
       readonly status: number | undefined,
       readonly connectionFailed: boolean,
+      readonly transportDenied = false,
     ) {
       super('The EPUB transfer failed.');
     }
@@ -147,7 +149,8 @@ vi.mock('../downloads/native-download', () => ({
     bookId: string,
     onProgress?: (percent: number) => void,
     serverOrigin?: string,
-  ) => downloadEpubMock(downloadUrl, apiKey, bookId, onProgress, serverOrigin),
+    beforeTransfer?: (signal?: AbortSignal) => Promise<boolean> | boolean,
+  ) => downloadEpubMock(downloadUrl, apiKey, bookId, onProgress, serverOrigin, beforeTransfer),
   listDownloadedEpubs: vi.fn(async () => null),
   verifyDownloadedEpub: (path: string) => verifyDownloadedEpubMock(path),
 }));
@@ -1374,8 +1377,10 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
     expect(openedBookUrls).toEqual([]);
     expect(target.textContent).toContain('Unavailable on Kavita · Notes saved');
 
-    // 2) Clicking open again now that downloadPath is null immediately shows removedNotesRetained.
-    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    // 2) Now that downloadPath is null, the open button is disabled for the removed-from-server book.
+    const removedOpenButton = target.querySelector<HTMLButtonElement>('[data-book-open]')!;
+    expect(removedOpenButton.disabled).toBe(true);
+    removedOpenButton.click();
     flushSync();
     expect(downloadEpubMock).not.toHaveBeenCalled();
     expect(verifyDownloadedEpubMock).toHaveBeenCalledTimes(1);
