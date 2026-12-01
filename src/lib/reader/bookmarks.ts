@@ -35,7 +35,13 @@ const MAX_HISTORY = MAX_LOCATION_HISTORY;
 
 const CFI_STEP_PATTERN = /^[1-9]\d*(?:\[[^[\]!,:]*\])?$/;
 const CFI_TERMINAL_PATTERN = /^\d+(?:\[[^[\]!,:]*\])?$/;
-const epubCfi = new EpubCFI();
+let epubCfiInstance: EpubCFI | null = null;
+
+function getEpubCfi(): EpubCFI | null {
+  if (typeof EpubCFI !== 'function') return null;
+  epubCfiInstance ??= new EpubCFI();
+  return epubCfiInstance;
+}
 
 type ParsedCfiStep = {
   type: 'element' | 'text';
@@ -139,6 +145,10 @@ function isZeroStartExtension(shorter: ParsedEpubCfi, longer: ParsedEpubCfi): bo
 }
 
 function compareValidEpubCfis(cfiA: string, cfiB: string): number {
+  const epubCfi = getEpubCfi();
+  if (!epubCfi) {
+    throw new Error('EpubCFI unavailable');
+  }
   const parsedA = new EpubCFI(cfiA) as ParsedEpubCfi;
   const parsedB = new EpubCFI(cfiB) as ParsedEpubCfi;
   if (parsedA.spinePos === parsedB.spinePos) {

@@ -1731,11 +1731,60 @@ describe('ReaderSession', () => {
     onLocation.mockClear();
 
     // Coalesced rAF: next() resolves without firing relocated yet, displayCfi(bookmarkCfi) runs,
-    // and both rAF callbacks read the final bookmarkCfi.
+    // and both rAF callbacks read the final bookmarkCfi (including mid-page CFIs where start.cfi
+    // is the top-of-page CFI rather than the exact mid-page bookmark/highlight CFI).
+    const midPageBookmarkCfi = 'epubcfi(/6/4!/4/8/1:15)';
+    const bookmarkPageLocation = {
+      start: {
+        href: 'second.xhtml',
+        index: 1,
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        displayed: { page: 1, total: 3 },
+      },
+      end: {
+        href: 'second.xhtml',
+        index: 1,
+        cfi: 'epubcfi(/6/4!/4/12/1:30)',
+        displayed: { page: 1, total: 3 },
+      },
+    } as Location;
     await session.next();
-    await session.displayCfi(bookmarkCfi);
-    relocated(location(bookmarkCfi));
-    relocated(location(bookmarkCfi));
+    await session.displayCfi(midPageBookmarkCfi);
+    relocated(bookmarkPageLocation);
+    relocated(bookmarkPageLocation);
+    expect(onLocation.mock.calls.map(([, origin]) => origin)).toEqual(['jump', 'restore']);
+
+    // Coalesced rAF for sequential turn + 3-part search/highlight range CFI jump.
+    onLocation.mockClear();
+    relocated(location('epubcfi(/6/2!/4/2/1:0)'));
+    onLocation.mockClear();
+    await session.next();
+    await session.displayCfi('epubcfi(/6/4!/4/8,/1:5,/1:20)');
+    relocated(bookmarkPageLocation);
+    relocated(bookmarkPageLocation);
+    expect(onLocation.mock.calls.map(([, origin]) => origin)).toEqual(['jump', 'restore']);
+
+    // Coalesced rAF for sequential turn + cross-section TOC display(href) jump.
+    onLocation.mockClear();
+    relocated({
+      start: {
+        href: 'first.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        displayed: { page: 1, total: 4 },
+      },
+      end: {
+        href: 'first.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/4/1:20)',
+        displayed: { page: 1, total: 4 },
+      },
+    } as Location);
+    onLocation.mockClear();
+    await session.next();
+    await session.display('second.xhtml#part2');
+    relocated(bookmarkPageLocation);
+    relocated(bookmarkPageLocation);
     expect(onLocation.mock.calls.map(([, origin]) => origin)).toEqual(['jump', 'restore']);
 
     // Deferred page turn followed by internal link click preserves 'navigation' then 'link' + returnTarget.
@@ -1755,7 +1804,7 @@ describe('ReaderSession', () => {
       [
         expect.objectContaining({ cfi: 'epubcfi(/6/2!/4/12/1:0)' }),
         'link',
-        { cfi: bookmarkCfi, href: 'chapter.xhtml' },
+        { cfi: 'epubcfi(/6/4!/4/2/1:0)', href: 'second.xhtml' },
       ],
     ]);
 

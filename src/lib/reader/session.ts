@@ -1,6 +1,7 @@
 import ePub, { type Book, type Contents, type Location, type Rendition } from 'epubjs';
 import type { RenditionOptions } from 'epubjs/types/rendition';
 import type { Appearance, ReadingMode } from './appearance';
+import { isBookmarkInRange } from './bookmarks';
 import { resolveReaderPalette, type ResolvedReaderPalette } from './color-contrast';
 import {
   normalizeReaderSearchQuery,
@@ -37,7 +38,9 @@ type PendingUserNavigation = {
   generation: number;
   origin: Exclude<ReaderLocationOrigin, 'restore'>;
   startCfi: string | null;
+  startHref: string | null;
   targetCfi?: string;
+  targetHref?: string;
   returnTarget: ReaderLinkReturnTarget | null;
 };
 
@@ -864,7 +867,7 @@ export class ReaderSession {
       const link = eventTarget?.closest?.('a') as HTMLAnchorElement | null;
       if (link) {
         const href = link.getAttribute('href') ?? '';
-        if (isSafeEpubReference(href, 'link')) this.beginLinkedNavigation();
+        if (isSafeEpubReference(href, 'link')) this.beginLinkedNavigation(href);
         return;
       }
       if (
@@ -1117,13 +1120,13 @@ export class ReaderSession {
   async display(href: string): Promise<void> {
     if (!this.rendition) throw new Error('Reader is not open.');
     const target = this.resolveDisplayTarget(href);
-    await this.navigate(() => this.rendition!.display(target), 'jump');
+    await this.navigate(() => this.rendition!.display(target), 'jump', { targetHref: target });
   }
 
   async displayCfi(cfi: string): Promise<boolean> {
     if (!this.rendition) return false;
     try {
-      await this.navigate(() => this.rendition!.display(cfi), 'jump', cfi);
+      await this.navigate(() => this.rendition!.display(cfi), 'jump', { targetCfi: cfi });
       return true;
     } catch {
       return false;
@@ -1516,7 +1519,7 @@ export class ReaderSession {
   ): Promise<void> {
     if (!this.rendition) return;
     try {
-      await this.navigate(() => this.rendition!.display(cfi), 'navigation', cfi);
+      await this.navigate(() => this.rendition!.display(cfi), 'navigation', { targetCfi: cfi });
       const container = this.bindEpubContainer(contents);
       if (container) this.lockedScrollLeft = container.scrollLeft;
       this.syncVisibleColumnLinks();
@@ -1885,12 +1888,45 @@ export class ReaderSession {
     return this.pendingUserNavigations.length > 0;
   }
 
+  private canonicalSpineHref(href: string): string {
+    const withoutFragment = href.split('#', 1)[0]?.trim() ?? '';
+    if (!withoutFragment) return '';
+    const { indexes, hrefs } = this.getSpine();
+    if (indexes.has(withoutFragment)) return withoutFragment;
+    return matchSpineHref(withoutFragment, hrefs) ?? withoutFragment;
+  }
+
+  private matchesPendingNavigationTarget(
+    entry: PendingUserNavigation,
+    location: Location,
+  ): boolean {
+    if (entry.targetCfi !== undefined) {
+      return isBookmarkInRange(
+        { id: '', cfi: entry.targetCfi, href: '' },
+        {
+          cfi: location.start.cfi,
+          endCfi: location.end?.cfi ?? location.start.cfi,
+          href: '',
+        },
+      );
+    }
+    if (entry.targetHref !== undefined) {
+      const targetSection = this.canonicalSpineHref(entry.targetHref);
+      const locationSection = this.canonicalSpineHref(location.start.href);
+      const startSection = entry.startHref ? this.canonicalSpineHref(entry.startHref) : '';
+      return (
+        targetSection !== '' && targetSection === locationSection && targetSection !== startSection
+      );
+    }
+    return false;
+  }
+
   private consumeRelocationNavigation(location: Location): PendingUserNavigation | null {
     if (this.resizingViewport || this.pendingUserNavigations.length === 0) {
       return null;
     }
-    const targetMatchIndex = this.pendingUserNavigations.findIndex(
-      (entry) => entry.targetCfi !== undefined && entry.targetCfi === location.start.cfi,
+    const targetMatchIndex = this.pendingUserNavigations.findIndex((entry) =>
+      this.matchesPendingNavigationTarget(entry, location),
     );
     if (targetMatchIndex > 0) {
       const consumed = this.pendingUserNavigations.splice(0, targetMatchIndex + 1);
@@ -1912,14 +1948,17 @@ export class ReaderSession {
   private async navigate(
     display: () => Promise<unknown>,
     origin: 'jump' | 'navigation' = 'navigation',
-    targetCfi?: string,
+    target: { targetCfi?: string; targetHref?: string } = {},
   ): Promise<void> {
+    const start = this.current?.start ?? this.rendition?.location?.start ?? null;
     this.locationGeneration += 1;
     const entry: PendingUserNavigation = {
       generation: this.locationGeneration,
       origin,
-      startCfi: this.current?.start.cfi ?? this.rendition?.location?.start.cfi ?? null,
-      ...(targetCfi !== undefined ? { targetCfi } : {}),
+      startCfi: start?.cfi ?? null,
+      startHref: start?.href ?? null,
+      ...(target.targetCfi !== undefined ? { targetCfi: target.targetCfi } : {}),
+      ...(target.targetHref !== undefined ? { targetHref: target.targetHref } : {}),
       returnTarget: null,
     };
     this.pendingUserNavigations.push(entry);
@@ -1940,14 +1979,21 @@ export class ReaderSession {
     return this.locationGeneration;
   }
 
-  private beginLinkedNavigation(): void {
+  private beginLinkedNavigation(href = ''): void {
     const start = this.current?.start ?? this.rendition?.location?.start;
     if (!start) return;
+    const trimmedHref = href.trim();
+    const targetHref =
+      trimmedHref && !trimmedHref.startsWith('#')
+        ? resolveDisplayHref(trimmedHref, start.href, this.getSpine().hrefs, start.href)
+        : undefined;
     this.locationGeneration += 1;
     this.pendingUserNavigations.push({
       generation: this.locationGeneration,
       origin: 'link',
       startCfi: start.cfi,
+      startHref: start.href,
+      ...(targetHref !== undefined ? { targetHref } : {}),
       returnTarget: { cfi: start.cfi, href: start.href },
     });
   }
