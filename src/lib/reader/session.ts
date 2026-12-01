@@ -236,8 +236,8 @@ const RESOURCE_ATTRIBUTES = new Set([
 ]);
 
 const MAX_STYLESHEET_CACHE_ENTRIES = 32;
-const MAX_STYLESHEET_IMPORT_DEPTH = 4;
-const MAX_STYLESHEET_IMPORT_COUNT = 16;
+export const MAX_STYLESHEET_IMPORT_DEPTH = 4;
+export const MAX_STYLESHEET_IMPORT_COUNT = 16;
 export const MAX_CSS_INPUT_LENGTH = 512 * 1024;
 export const MAX_CSS_FUNCTION_DEPTH = 32;
 export const MAX_CSS_TOKEN_BUDGET = 200_000;
@@ -851,13 +851,14 @@ class CssComplexityLimitError extends Error {
   }
 }
 
-interface CssSanitizeBudget {
+export interface CssSanitizeBudget {
   chars: number;
   steps: number;
+  imports: number;
 }
 
 function createCssSanitizeBudget(): CssSanitizeBudget {
-  return { chars: 0, steps: 0 };
+  return { chars: 0, steps: 0, imports: 0 };
 }
 
 function consumeCssInputBudget(rawInput: string, budget: CssSanitizeBudget): void {
@@ -873,6 +874,16 @@ function consumeCssInputBudget(rawInput: string, budget: CssSanitizeBudget): voi
 function consumeCssWorkBudget(budget: CssSanitizeBudget, count = 1): void {
   budget.steps += count;
   if (budget.steps > MAX_CSS_TOKEN_BUDGET) {
+    throw new CssComplexityLimitError();
+  }
+}
+
+function consumeCssImportBudget(budget: CssSanitizeBudget, nextDepth: number): void {
+  if (nextDepth > MAX_STYLESHEET_IMPORT_DEPTH) {
+    throw new CssComplexityLimitError();
+  }
+  budget.imports += 1;
+  if (budget.imports > MAX_STYLESHEET_IMPORT_COUNT) {
     throw new CssComplexityLimitError();
   }
 }
@@ -1149,6 +1160,8 @@ function sanitizeCssTokenRange(
         throw new CssComplexityLimitError();
       }
       if (rawTarget !== null && isSafeEpubReference(rawTarget, 'stylesheet', baseURI)) {
+        const nextImportDepth = importDepth + 1;
+        consumeCssImportBudget(budget, nextImportDepth);
         const media =
           parsed.mediaStart < parsed.mediaEnd
             ? sanitizeCssTokenRange(
@@ -1159,22 +1172,23 @@ function sanitizeCssTokenRange(
                 baseURI,
                 resolveResource,
                 functionDepth,
-                importDepth + 1,
+                nextImportDepth,
                 budget,
               ).trim()
             : '';
         if (/^data:/i.test(trimmedTarget)) {
-          const embedded =
-            importDepth < MAX_STYLESHEET_IMPORT_DEPTH ? decodeDataStylesheet(rawTarget) : null;
-          const sanitizedEmbedded = embedded
-            ? sanitizeCssTokens(
-                tokenizeCss(embedded, budget),
-                baseURI,
-                resolveResource,
-                importDepth + 1,
-                budget,
-              ).trim()
-            : '';
+          const embedded = decodeDataStylesheet(rawTarget);
+          const sanitizedEmbedded =
+            embedded !== null
+              ? sanitizePlainOrTokenizedCss(
+                  embedded,
+                  baseURI,
+                  resolveResource,
+                  false,
+                  budget,
+                  nextImportDepth,
+                ).trim()
+              : '';
           if (sanitizedEmbedded) {
             output += media ? `@media ${media} {\n${sanitizedEmbedded}\n}` : sanitizedEmbedded;
           }
@@ -1502,7 +1516,11 @@ async function sanitizeCssWithImports(
   rawCss: string,
   baseURI: string | undefined,
   resolveResource: CssResourceResolver,
-  resolveImport: (safeTarget: string) => Promise<string | null>,
+  resolveImport: (
+    safeTarget: string,
+    nextDepth: number,
+    budget: CssSanitizeBudget,
+  ) => Promise<string | null>,
   isAborted?: (() => boolean) | undefined,
   budget: CssSanitizeBudget = createCssSanitizeBudget(),
   importDepth = 0,
@@ -1510,7 +1528,7 @@ async function sanitizeCssWithImports(
   if (isAborted?.()) {
     throw createAbortedSpineSanitizeError();
   }
-  if (rawCss.length > MAX_CSS_INPUT_LENGTH) {
+  if (importDepth > MAX_STYLESHEET_IMPORT_DEPTH || rawCss.length > MAX_CSS_INPUT_LENGTH) {
     throw new CssComplexityLimitError();
   }
   if (!CSS_REQUIRES_TOKENIZATION.test(rawCss)) {
@@ -1572,26 +1590,28 @@ async function sanitizeCssWithImports(
         throw createAbortedSpineSanitizeError();
       }
       if (rawTarget !== null && isSafeEpubReference(rawTarget, 'stylesheet', baseURI)) {
-        const embedded = /^data:/i.test(trimmedTarget)
-          ? importDepth < MAX_STYLESHEET_IMPORT_DEPTH
-            ? decodeDataStylesheet(rawTarget)
-            : null
-          : null;
-        const safeTarget = embedded === null ? decodedReference(rawTarget) : null;
-        const importedCss =
-          embedded !== null
-            ? await sanitizeCssWithImports(
-                embedded,
-                baseURI,
-                resolveResource,
-                resolveImport,
-                isAborted,
-                budget,
-                importDepth + 1,
-              )
-            : safeTarget !== null && !/^data:/i.test(safeTarget)
-              ? await resolveImport(safeTarget)
-              : null;
+        const nextImportDepth = importDepth + 1;
+        consumeCssImportBudget(budget, nextImportDepth);
+        let importedCss: string | null = null;
+        if (/^data:/i.test(trimmedTarget)) {
+          const embedded = decodeDataStylesheet(rawTarget);
+          if (embedded !== null) {
+            importedCss = await sanitizeCssWithImports(
+              embedded,
+              baseURI,
+              resolveResource,
+              resolveImport,
+              isAborted,
+              budget,
+              nextImportDepth,
+            );
+          }
+        } else {
+          const safeTarget = decodedReference(rawTarget);
+          if (safeTarget !== null && !/^data:/i.test(safeTarget)) {
+            importedCss = await resolveImport(safeTarget, nextImportDepth, budget);
+          }
+        }
         if (isAborted?.()) {
           throw createAbortedSpineSanitizeError();
         }
@@ -1606,7 +1626,7 @@ async function sanitizeCssWithImports(
                   baseURI,
                   resolveResource,
                   0,
-                  importDepth,
+                  nextImportDepth,
                   budget,
                 ).trim()
               : '';
@@ -1639,8 +1659,9 @@ function sanitizePlainOrTokenizedCss(
   resolveResource: CssResourceResolver,
   stripImportantColors = true,
   budget: CssSanitizeBudget = createCssSanitizeBudget(),
+  importDepth = 0,
 ): string {
-  if (value.length > MAX_CSS_INPUT_LENGTH) {
+  if (importDepth > MAX_STYLESHEET_IMPORT_DEPTH || value.length > MAX_CSS_INPUT_LENGTH) {
     throw new CssComplexityLimitError();
   }
   if (!CSS_REQUIRES_TOKENIZATION.test(value)) {
@@ -1657,7 +1678,7 @@ function sanitizePlainOrTokenizedCss(
     tokenizeCss(value, budget),
     baseURI,
     resolveResource,
-    0,
+    importDepth,
     budget,
   );
   return stripImportantColors ? stripImportantColorDeclarations(sanitized, budget) : sanitized;
@@ -1718,8 +1739,16 @@ function decodeDataStylesheet(value: string): string | null {
   }
 }
 
+export interface StylesheetResolveContext {
+  depth?: number | undefined;
+  budget?: CssSanitizeBudget | undefined;
+}
 export type StylesheetCache = Map<string, Promise<string | null>>;
-export type StylesheetResolver = (href: string, document: Document) => Promise<string | null>;
+export type StylesheetResolver = (
+  href: string,
+  document: Document,
+  context?: StylesheetResolveContext | undefined,
+) => Promise<string | null>;
 
 function rememberCachedStylesheet(
   key: string,
@@ -1732,7 +1761,16 @@ function rememberCachedStylesheet(
     cache.set(key, existing);
     return existing;
   }
-  const request = loader().then(
+  let rawRequest: Promise<string | null>;
+  try {
+    rawRequest = loader();
+  } catch (error) {
+    if (error instanceof CssComplexityLimitError || isAbortedSpineSanitizeError(error)) {
+      return Promise.reject(error);
+    }
+    return Promise.resolve(null);
+  }
+  const request = rawRequest.then(
     (stylesheet) => {
       if (stylesheet === null && cache.get(key) === request) {
         cache.delete(key);
@@ -1772,10 +1810,11 @@ async function resolveLocalStylesheet(
   stylesheetUrl: URL,
   visited: ReadonlySet<string>,
   depth = 0,
-  budget: { remaining: number } = { remaining: MAX_STYLESHEET_IMPORT_COUNT },
   cssBudget: CssSanitizeBudget = createCssSanitizeBudget(),
 ): Promise<string | null> {
-  if (depth > MAX_STYLESHEET_IMPORT_DEPTH) return null;
+  if (depth > MAX_STYLESHEET_IMPORT_DEPTH) {
+    throw new CssComplexityLimitError();
+  }
   let raw: string;
   try {
     const response = await fetch(stylesheetUrl);
@@ -1788,18 +1827,22 @@ async function resolveLocalStylesheet(
     raw,
     stylesheetUrl.href,
     (reference) => defaultCssResourceResolver(reference, stylesheetUrl.href),
-    async (safeTarget) => {
-      if (stylesheetUrl.protocol === 'blob:' || budget.remaining <= 0) return null;
+    async (safeTarget, nextDepth, nextBudget) => {
+      if (
+        nextDepth > MAX_STYLESHEET_IMPORT_DEPTH ||
+        nextBudget.imports > MAX_STYLESHEET_IMPORT_COUNT
+      ) {
+        throw new CssComplexityLimitError();
+      }
+      if (stylesheetUrl.protocol === 'blob:') return null;
       const importedUrl = resolveSameHostUrl(safeTarget, stylesheetUrl);
       if (!importedUrl || !isLocalUrlObject(importedUrl, stylesheetUrl.href)) return null;
       if (visited.has(importedUrl.href)) return null;
-      budget.remaining -= 1;
       return resolveLocalStylesheet(
         importedUrl,
         new Set([...visited, importedUrl.href]),
-        depth + 1,
-        budget,
-        cssBudget,
+        nextDepth,
+        nextBudget,
       );
     },
     undefined,
@@ -1885,14 +1928,16 @@ async function resolveArchivedStylesheet(
   sectionDirectory: string | null,
   visited: ReadonlySet<string>,
   depth = 0,
-  budget: { remaining: number } = { remaining: MAX_STYLESHEET_IMPORT_COUNT },
   options?: ArchivedStylesheetOptions | undefined,
   cssBudget: CssSanitizeBudget = createCssSanitizeBudget(),
 ): Promise<string | null> {
   if (options?.isAborted?.()) {
     throw createAbortedSpineSanitizeError();
   }
-  if (depth > MAX_STYLESHEET_IMPORT_DEPTH || !archive.getText) {
+  if (depth > MAX_STYLESHEET_IMPORT_DEPTH) {
+    throw new CssComplexityLimitError();
+  }
+  if (!archive.getText) {
     return null;
   }
   let raw: string | undefined;
@@ -1911,24 +1956,28 @@ async function resolveArchivedStylesheet(
     options?.baseURI,
     (reference) =>
       rewriteArchivedCssResource(reference, archive, stylesheetPath, sectionDirectory, options),
-    async (safeTarget) => {
+    async (safeTarget, nextDepth, nextBudget) => {
       if (options?.isAborted?.()) {
         throw createAbortedSpineSanitizeError();
       }
+      if (
+        nextDepth > MAX_STYLESHEET_IMPORT_DEPTH ||
+        nextBudget.imports > MAX_STYLESHEET_IMPORT_COUNT
+      ) {
+        throw new CssComplexityLimitError();
+      }
       const importedUrl = resolveArchiveUrl(safeTarget, stylesheetPath);
-      if (!importedUrl || visited.has(importedUrl.pathname) || budget.remaining <= 0) {
+      if (!importedUrl || visited.has(importedUrl.pathname)) {
         return null;
       }
-      budget.remaining -= 1;
       return resolveArchivedStylesheet(
         archive,
         importedUrl.pathname,
         sectionDirectory,
         new Set([...visited, importedUrl.pathname]),
-        depth + 1,
-        budget,
+        nextDepth,
         options,
-        cssBudget,
+        nextBudget,
       );
     },
     options?.isAborted,
@@ -1960,7 +2009,6 @@ async function loadArchivedStylesheet(
         sectionDirectory,
         new Set([stylesheetPath]),
         0,
-        { remaining: MAX_STYLESHEET_IMPORT_COUNT },
         options,
       ),
     cache,
@@ -2181,7 +2229,11 @@ async function sanitizeStylesheets(
                 embedded,
                 document.baseURI,
                 (reference) => defaultCssResourceResolver(reference, document.baseURI),
-                (safeTarget) => resolveStylesheet(safeTarget, document),
+                (safeTarget, nextDepth, nextBudget) =>
+                  resolveStylesheet(safeTarget, document, {
+                    depth: nextDepth,
+                    budget: nextBudget,
+                  }),
               )
             : await resolveStylesheet(href, document);
       } catch (error) {
@@ -2400,10 +2452,21 @@ export async function sanitizeEpubDocument(
   }
   const effectiveResolver: StylesheetResolver =
     resolveStylesheet ??
-    ((href, currentDocument) =>
-      isLocalContentUrl(href, currentDocument)
-        ? loadLocalStylesheet(new URL(href, currentDocument.baseURI), stylesheetCache)
-        : Promise.resolve(null));
+    ((href, currentDocument, context) => {
+      if (!isLocalContentUrl(href, currentDocument)) {
+        return Promise.resolve(null);
+      }
+      const targetUrl = new URL(href, currentDocument.baseURI);
+      if (context?.depth !== undefined || context?.budget !== undefined) {
+        return resolveLocalStylesheet(
+          targetUrl,
+          new Set([targetUrl.href]),
+          context.depth ?? 0,
+          context.budget,
+        );
+      }
+      return loadLocalStylesheet(targetUrl, stylesheetCache);
+    });
 
   let seenSafeBase = false;
   let seenPolicy = false;
@@ -2575,7 +2638,11 @@ export async function sanitizeEpubDocument(
               currentStyle,
               document.baseURI,
               (reference) => defaultCssResourceResolver(reference, document.baseURI),
-              (safeTarget) => effectiveResolver(safeTarget, document),
+              (safeTarget, nextDepth, nextBudget) =>
+                effectiveResolver(safeTarget, document, {
+                  depth: nextDepth,
+                  budget: nextBudget,
+                }),
             )) ?? '';
         } catch (error) {
           if (!(error instanceof CssComplexityLimitError)) throw error;
@@ -3018,36 +3085,66 @@ export function registerEpubSpineSanitizer(
     }
     try {
       stripReservedEpubStyleIds(document);
-      await sanitizeEpubDocument(document, stylesheetCache, async (href, currentDocument) => {
-        if (options?.isAborted?.()) {
-          throw createAbortedSpineSanitizeError();
-        }
-        if (href.toLowerCase().startsWith('blob:')) {
-          return isSameOriginBlobUrl(href, currentDocument.baseURI)
-            ? loadLocalStylesheet(new URL(href), stylesheetCache)
-            : null;
-        }
-        const sectionPath = section?.url ?? section?.href;
-        if (book.archive?.getText && sectionPath) {
-          const sectionUrl = resolveArchiveUrl(sectionPath, '/');
-          const stylesheetUrl = sectionUrl ? resolveArchiveUrl(href, sectionUrl.pathname) : null;
-          if (!stylesheetUrl || !sectionUrl) return null;
-          return loadArchivedStylesheet(
-            book.archive,
-            stylesheetUrl.pathname,
-            archiveDirectoryOf(sectionUrl.pathname),
-            stylesheetCache,
-            { baseURI: currentDocument.baseURI, isAborted: options?.isAborted },
-          );
-        }
-        if (book.archived) {
+      await sanitizeEpubDocument(
+        document,
+        stylesheetCache,
+        async (href, currentDocument, context) => {
+          if (options?.isAborted?.()) {
+            throw createAbortedSpineSanitizeError();
+          }
+          const isNestedImport = context?.depth !== undefined || context?.budget !== undefined;
+          if (href.toLowerCase().startsWith('blob:')) {
+            if (!isSameOriginBlobUrl(href, currentDocument.baseURI)) return null;
+            const blobUrl = new URL(href);
+            return isNestedImport
+              ? resolveLocalStylesheet(
+                  blobUrl,
+                  new Set([blobUrl.href]),
+                  context.depth ?? 0,
+                  context.budget,
+                )
+              : loadLocalStylesheet(blobUrl, stylesheetCache);
+          }
+          const sectionPath = section?.url ?? section?.href;
+          if (book.archive?.getText && sectionPath) {
+            const sectionUrl = resolveArchiveUrl(sectionPath, '/');
+            const stylesheetUrl = sectionUrl ? resolveArchiveUrl(href, sectionUrl.pathname) : null;
+            if (!stylesheetUrl || !sectionUrl) return null;
+            return isNestedImport
+              ? resolveArchivedStylesheet(
+                  book.archive,
+                  stylesheetUrl.pathname,
+                  archiveDirectoryOf(sectionUrl.pathname),
+                  new Set([stylesheetUrl.pathname]),
+                  context.depth ?? 0,
+                  { baseURI: currentDocument.baseURI, isAborted: options?.isAborted },
+                  context.budget,
+                )
+              : loadArchivedStylesheet(
+                  book.archive,
+                  stylesheetUrl.pathname,
+                  archiveDirectoryOf(sectionUrl.pathname),
+                  stylesheetCache,
+                  { baseURI: currentDocument.baseURI, isAborted: options?.isAborted },
+                );
+          }
+          if (book.archived) {
+            return null;
+          }
+          if (isLocalContentUrl(href, currentDocument)) {
+            const localUrl = new URL(href, currentDocument.baseURI);
+            return isNestedImport
+              ? resolveLocalStylesheet(
+                  localUrl,
+                  new Set([localUrl.href]),
+                  context.depth ?? 0,
+                  context.budget,
+                )
+              : loadLocalStylesheet(localUrl, stylesheetCache);
+          }
           return null;
-        }
-        if (isLocalContentUrl(href, currentDocument)) {
-          return loadLocalStylesheet(new URL(href, currentDocument.baseURI), stylesheetCache);
-        }
-        return null;
-      });
+        },
+      );
     } catch (error) {
       clearSpineSectionState(section);
       throw error;
@@ -4386,7 +4483,11 @@ export class ReaderSession {
       }
       const sanitizedUrl = URL.createObjectURL(new Blob([sanitized], { type: 'text/css' }));
       if (!this.trackCreatedBlobUrl(sanitizedUrl)) return undefined;
-      this.stylesheetCache.set(sanitizedUrl, Promise.resolve(sanitized));
+      void rememberCachedStylesheet(
+        sanitizedUrl,
+        () => Promise.resolve(sanitized),
+        this.stylesheetCache,
+      );
       return sanitizedUrl;
     };
 
@@ -4487,6 +4588,9 @@ export class ReaderSession {
               throw createAbortedSpineSanitizeError();
             }
             if (typeof rawText !== 'string') return null;
+            if (rawText.length > MAX_CSS_INPUT_LENGTH) {
+              throw new CssComplexityLimitError();
+            }
             const substituted = substituteFn(rawText, absolute);
             return sanitizePlainOrTokenizedCss(substituted, baseOrigin(), (reference) =>
               defaultCssResourceResolver(reference, baseOrigin()),

@@ -10,6 +10,8 @@ import {
   MAX_CSS_FUNCTION_DEPTH,
   MAX_CSS_INPUT_LENGTH,
   MAX_CSS_TOKEN_BUDGET,
+  MAX_STYLESHEET_IMPORT_COUNT,
+  MAX_STYLESHEET_IMPORT_DEPTH,
   ReaderSession,
   registerEpubSpineSanitizer,
   sanitizeCss,
@@ -702,11 +704,25 @@ it('fails closed on cyclic, diamond, media-scoped, and excessive packaged @impor
   });
   vi.stubGlobal('fetch', fetchSpy);
 
+  const validChainEntries: Array<[string, string]> = Array.from(
+    { length: MAX_STYLESHEET_IMPORT_DEPTH + 1 },
+    (_, idx) => {
+      const nextImport =
+        idx < MAX_STYLESHEET_IMPORT_DEPTH ? `@import "valid-chain-${idx + 1}.css";\n` : '';
+      return [
+        `OEBPS/Text/styles/valid-chain-${idx}.css`,
+        `${nextImport}.valid-step-${idx} { z-index: ${idx}; }`,
+      ];
+    },
+  );
   const fanoutEntries: Array<[string, string]> = Array.from({ length: 22 }, (_, idx) => {
     const nextImport = idx < 21 ? `@import "chain-${idx + 1}.css";\n` : '';
-    return [`OEBPS/Text/styles/chain-${idx}.css`, `${nextImport}.step-${idx} { z-index: ${idx}; }`];
+    return [
+      `OEBPS/Text/styles/chain-${idx}.css`,
+      `.before-step-${idx} { opacity: 1; }\n${nextImport}.step-${idx} { z-index: ${idx}; }`,
+    ];
   });
-  const fanoutManifest = fanoutEntries
+  const fanoutManifest = [...validChainEntries, ...fanoutEntries]
     .map(
       ([path], idx) =>
         `<item id="chain-${idx}" href="${path.replace(/^OEBPS\//, '')}" media-type="text/css" />`,
@@ -719,10 +735,23 @@ it('fails closed on cyclic, diamond, media-scoped, and excessive packaged @impor
     <title>Complex Imports</title>
     <link rel="stylesheet" href="styles/a.css" />
     <link rel="stylesheet" href="styles/diamond.css" />
+    <link rel="stylesheet" href="styles/valid-chain-0.css" />
     <link rel="stylesheet" href="styles/chain-0.css" />
   </head>
   <body>
     <p class="cycle-a cycle-b shared">Complex stylesheet chapter</p>
+  </body>
+</html>`;
+  const cachedChapter = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <head>
+    <title>Cached Imports</title>
+    <link rel="stylesheet" href="styles/a.css" />
+    <link rel="stylesheet" href="styles/diamond.css" />
+    <link rel="stylesheet" href="styles/valid-chain-0.css" />
+  </head>
+  <body>
+    <p class="cycle-a cycle-b shared">Cached stylesheet chapter</p>
   </body>
 </html>`;
   const cssA = `
@@ -762,6 +791,7 @@ it('fails closed on cyclic, diamond, media-scoped, and excessive packaged @impor
   </metadata>
   <manifest>
     <item id="chapter-1" href="Text/chapter-1.xhtml" media-type="application/xhtml+xml" />
+    <item id="chapter-2" href="Text/chapter-2.xhtml" media-type="application/xhtml+xml" />
     <item id="css-a" href="Text/styles/a.css" media-type="text/css" />
     <item id="css-b" href="Text/styles/nested/b.css" media-type="text/css" />
     <item id="css-diamond" href="Text/styles/diamond.css" media-type="text/css" />
@@ -773,6 +803,7 @@ it('fails closed on cyclic, diamond, media-scoped, and excessive packaged @impor
   </manifest>
   <spine>
     <itemref idref="chapter-1" />
+    <itemref idref="chapter-2" />
   </spine>
 </package>`;
 
@@ -784,11 +815,13 @@ it('fails closed on cyclic, diamond, media-scoped, and excessive packaged @impor
     ],
     ['OEBPS/content.opf', opf],
     ['OEBPS/Text/chapter-1.xhtml', chapter],
+    ['OEBPS/Text/chapter-2.xhtml', cachedChapter],
     ['OEBPS/Text/styles/a.css', cssA],
     ['OEBPS/Text/styles/nested/b.css', cssB],
     ['OEBPS/Text/styles/diamond.css', diamondCss],
     ['OEBPS/Text/styles/theme.css', themeCss],
     ['OEBPS/Text/styles/shared.css', sharedCss],
+    ...validChainEntries,
     ...fanoutEntries,
     ['OEBPS/Images/cover.jpg', ONE_PIXEL_PNG],
     ['OEBPS/Images/paper.png', ONE_PIXEL_PNG],
@@ -829,24 +862,30 @@ it('fails closed on cyclic, diamond, media-scoped, and excessive packaged @impor
     expect(combinedStyles).toContain('.shared { letter-spacing: 0.05em; }');
     expect(combinedStyles).toContain('@media screen');
     expect(combinedStyles).toContain('.theme-only { font-variant: small-caps; }');
-    // Depth/fanout budget caps deep chain imports cleanly without throwing or hanging.
-    expect(combinedStyles).toContain('.step-0 { z-index: 0; }');
-    expect(combinedStyles).toContain('.step-4 { z-index: 4; }');
+    // Valid chains up to MAX_STYLESHEET_IMPORT_DEPTH succeed; over-depth chain-0.css fails closed with zero partial rules and zero cache entry.
+    expect(combinedStyles).toContain('.valid-step-0 { z-index: 0; }');
+    expect(combinedStyles).toContain(
+      `.valid-step-${MAX_STYLESHEET_IMPORT_DEPTH} { z-index: ${MAX_STYLESHEET_IMPORT_DEPTH}; }`,
+    );
+    expect(combinedStyles).not.toContain('.before-step-0');
+    expect(combinedStyles).not.toContain('.step-0');
+    expect(combinedStyles).not.toContain('.step-4');
     expect(combinedStyles).not.toContain('.step-10');
     expect(combinedStyles).toMatch(/url\(['"]?blob:/);
     expect(combinedStyles).not.toContain('attacker.example');
+    expect([...stylesheetCache.keys()].some((key) => key.includes('/chain-'))).toBe(false);
 
-    // Re-rendering the chapter hits stylesheetCache with zero additional CSS archive.getText reads.
+    // Rendering chapter 2 (which references only the valid a.css, diamond.css, and valid-chain-0.css sheets) hits stylesheetCache with zero additional CSS archive.getText reads.
     const cssCallsAfterFirstRender = getTextSpy.mock.calls.filter(([path]) =>
       path.endsWith('.css'),
     ).length;
-    section.unload();
-    const renderedAgain = await section.render(book.load.bind(book));
+    const sectionTwo = book.spine.get(1);
+    const renderedTwo = await sectionTwo.render(book.load.bind(book));
     const cssCallsAfterSecondRender = getTextSpy.mock.calls.filter(([path]) =>
       path.endsWith('.css'),
     ).length;
     expect(cssCallsAfterSecondRender).toBe(cssCallsAfterFirstRender);
-    expect(renderedAgain).toContain('color: rgb(11, 22, 33)');
+    expect(renderedTwo).toContain('color: rgb(11, 22, 33)');
   } finally {
     book.destroy();
     for (const url of tracker.createdUrls) URL.revokeObjectURL(url);
@@ -2732,7 +2771,68 @@ it('enforces CSS input and token limits across all paths with zero partial rules
     expect(compactImportantFlood.length).toBeLessThan(MAX_CSS_INPUT_LENGTH);
     expect(sanitizeCss(compactImportantFlood)).toBe('');
 
-    // 3. Nested @import limit failures (depth limit, nested input limit, cumulative @import input limit, and data:text/css limit) reject the ENTIRE root stylesheet with zero partial rules and zero cache entries.
+    // 3. Direct sanitizeCss data: and relative @import depth & count bounds.
+    const buildNestedDataImportCss = (hops: number): string => {
+      let current = `.data-leaf { z-index: ${hops}; }`;
+      for (let level = hops - 1; level >= 0; level -= 1) {
+        current = `.data-before-${level} { margin: ${level}px; }\n@import "data:text/css,${encodeURIComponent(current)}";\n.data-after-${level} { padding: ${level}px; }`;
+      }
+      return current;
+    };
+    const exactDepthDataCss = buildNestedDataImportCss(MAX_STYLESHEET_IMPORT_DEPTH);
+    const exactDepthSanitized = sanitizeCss(
+      exactDepthDataCss,
+      'https://epub.local/OEBPS/Text/ch1.xhtml',
+    );
+    expect(exactDepthSanitized).toContain('.data-before-0');
+    expect(exactDepthSanitized).toContain(
+      `.data-leaf { z-index: ${MAX_STYLESHEET_IMPORT_DEPTH}; }`,
+    );
+
+    const overDepthDataCss = buildNestedDataImportCss(MAX_STYLESHEET_IMPORT_DEPTH + 1);
+    expect(sanitizeCss(overDepthDataCss, 'https://epub.local/OEBPS/Text/ch1.xhtml')).toBe('');
+
+    const exactCountDataCss = [
+      '.count-before { margin: 1px; }',
+      ...Array.from(
+        { length: MAX_STYLESHEET_IMPORT_COUNT },
+        (_, idx) =>
+          `@import "data:text/css,${encodeURIComponent(`.count-item-${idx} { padding: 1px; }`)}";`,
+      ),
+      '.count-after { margin: 2px; }',
+    ].join('\n');
+    const exactCountSanitized = sanitizeCss(
+      exactCountDataCss,
+      'https://epub.local/OEBPS/Text/ch1.xhtml',
+    );
+    expect(exactCountSanitized).toContain('.count-before');
+    expect(exactCountSanitized).toContain(
+      `.count-item-${MAX_STYLESHEET_IMPORT_COUNT - 1} { padding: 1px; }`,
+    );
+    expect(exactCountSanitized).toContain('.count-after');
+
+    const overCountDataCss = [
+      '.count-before { margin: 1px; }',
+      ...Array.from(
+        { length: MAX_STYLESHEET_IMPORT_COUNT + 1 },
+        (_, idx) =>
+          `@import "data:text/css,${encodeURIComponent(`.count-item-${idx} { padding: 1px; }`)}";`,
+      ),
+      '.count-after { margin: 2px; }',
+    ].join('\n');
+    expect(sanitizeCss(overCountDataCss, 'https://epub.local/OEBPS/Text/ch1.xhtml')).toBe('');
+
+    const overCountRelativeCss = [
+      '.rel-before { margin: 1px; }',
+      ...Array.from(
+        { length: MAX_STYLESHEET_IMPORT_COUNT + 1 },
+        (_, idx) => `@import "part-${idx}.css";`,
+      ),
+      '.rel-after { margin: 2px; }',
+    ].join('\n');
+    expect(sanitizeCss(overCountRelativeCss, 'https://epub.local/OEBPS/Text/ch1.xhtml')).toBe('');
+
+    // 4. Nested @import limit failures (function depth, nested input size, cumulative @import input size, data:text/css import depth & count, and local @import depth & count) reject the ENTIRE root stylesheet with zero partial rules and zero cache entries.
     let deepExpr = '1px';
     for (let idx = 0; idx < MAX_CSS_FUNCTION_DEPTH + 4; idx += 1) {
       deepExpr = `calc(${deepExpr})`;
@@ -2743,6 +2843,28 @@ it('enforces CSS input and token limits across all paths with zero partial rules
     );
 
     const localOrigin = window.location.origin;
+    const localImportDepthSheets: Record<string, string> = {};
+    for (let idx = 0; idx <= MAX_STYLESHEET_IMPORT_DEPTH + 1; idx += 1) {
+      const nextImport =
+        idx <= MAX_STYLESHEET_IMPORT_DEPTH ? `\n@import "local-imp-d${idx + 1}.css";\n` : '\n';
+      localImportDepthSheets[`${localOrigin}/OEBPS/Text/styles/local-imp-d${idx}.css`] =
+        `.local-depth-before-${idx} { opacity: 1; }${nextImport}.local-depth-after-${idx} { opacity: 1; }`;
+    }
+    const localImportCountSheets: Record<string, string> = {
+      [`${localOrigin}/OEBPS/Text/styles/local-imp-count-root.css`]: [
+        '.local-count-before { font-weight: 700; }',
+        ...Array.from(
+          { length: MAX_STYLESHEET_IMPORT_COUNT + 1 },
+          (_, idx) => `@import "local-imp-c${idx}.css";`,
+        ),
+        '.local-count-after { font-style: italic; }',
+      ].join('\n'),
+    };
+    for (let idx = 0; idx <= MAX_STYLESHEET_IMPORT_COUNT; idx += 1) {
+      localImportCountSheets[`${localOrigin}/OEBPS/Text/styles/local-imp-c${idx}.css`] =
+        `.local-count-item-${idx} { padding: 2px; }`;
+    }
+
     const stylesheets: Record<string, string> = {
       [`${localOrigin}/OEBPS/Text/styles/parent-depth.css`]:
         '.before-parent { font-weight: 700; }\n@import "nested-over-depth.css";\n.after-parent { font-style: italic; }',
@@ -2755,6 +2877,10 @@ it('enforces CSS input and token limits across all paths with zero partial rules
       [`${localOrigin}/OEBPS/Text/styles/half-a.css`]: halfBudgetCss,
       [`${localOrigin}/OEBPS/Text/styles/half-b.css`]: halfBudgetCss,
       [`${localOrigin}/OEBPS/Text/styles/parent-data.css`]: `.before-data { font-variant: small-caps; }\n@import "data:text/css,${encodeURIComponent(overDepthChildCss)}";\n.after-data { font-weight: 600; }`,
+      [`${localOrigin}/OEBPS/Text/styles/parent-data-import-depth.css`]: `.before-data-depth { font-variant: small-caps; }\n@import "data:text/css,${encodeURIComponent(buildNestedDataImportCss(MAX_STYLESHEET_IMPORT_DEPTH))}";\n.after-data-depth { font-weight: 600; }`,
+      [`${localOrigin}/OEBPS/Text/styles/parent-data-import-count.css`]: `.before-data-count { font-variant: small-caps; }\n${overCountDataCss}\n.after-data-count { font-weight: 600; }`,
+      ...localImportDepthSheets,
+      ...localImportCountSheets,
     };
 
     const fetchCounts = new Map<string, number>();
@@ -2777,6 +2903,12 @@ it('enforces CSS input and token limits across all paths with zero partial rules
       'styles/parent-size.css',
       'styles/parent-cumulative.css',
       'styles/parent-data.css',
+      'styles/parent-data-import-depth.css',
+      'styles/parent-data-import-count.css',
+      'styles/local-imp-d0.css',
+      'styles/local-imp-count-root.css',
+      `data:text/css,${encodeURIComponent(overDepthDataCss)}`,
+      `data:text/css,${encodeURIComponent(overCountDataCss)}`,
     ]) {
       const cache: StylesheetCache = new Map();
       const doc = new DOMParser().parseFromString(
@@ -2804,30 +2936,124 @@ it('enforces CSS input and token limits across all paths with zero partial rules
       expect(serialized).not.toContain('after-cum');
       expect(serialized).not.toContain('before-data');
       expect(serialized).not.toContain('after-data');
+      expect(serialized).not.toContain('local-depth-before');
+      expect(serialized).not.toContain('local-depth-after');
+      expect(serialized).not.toContain('local-count-before');
+      expect(serialized).not.toContain('local-count-item');
+      expect(serialized).not.toContain('local-count-after');
+      expect(serialized).not.toContain('data-before-0');
+      expect(serialized).not.toContain('count-before');
       expect(serialized).not.toContain('inline-before');
       expect(serialized).not.toContain('inline-after');
       expect(cache.size).toBe(0);
+    }
+
+    // Inline <style> directly exceeding MAX_STYLESHEET_IMPORT_COUNT leaf local imports must also leave zero rules and zero cache entries.
+    {
+      const inlineCountCache: StylesheetCache = new Map();
+      const inlineOverCountCss = [
+        '.inline-direct-before { margin: 3px; }',
+        ...Array.from(
+          { length: MAX_STYLESHEET_IMPORT_COUNT + 1 },
+          (_, idx) => `@import "styles/local-imp-c${idx}.css";`,
+        ),
+        '.inline-direct-after { padding: 3px; }',
+      ].join('\n');
+      const inlineCountDoc = new DOMParser().parseFromString(
+        `<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><head><base href="${localOrigin}/OEBPS/Text/chapter-1.xhtml" /><style>${inlineOverCountCss}</style></head><body><p>Inline count</p></body></html>`,
+        'application/xhtml+xml',
+      );
+      await sanitizeEpubDocument(inlineCountDoc, inlineCountCache);
+      expect(inlineCountDoc.querySelectorAll('style')).toHaveLength(0);
+      expect(inlineCountCache.size).toBe(0);
     }
 
     // Re-running with the same cache must re-fetch rather than serving a cached empty string.
     const sharedCache: StylesheetCache = new Map();
     const makeDepthDoc = () =>
       new DOMParser().parseFromString(
-        `<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><head><base href="${localOrigin}/OEBPS/Text/chapter-1.xhtml" /><link rel="stylesheet" href="styles/parent-depth.css" /></head><body><p>Retry</p></body></html>`,
+        `<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><head><base href="${localOrigin}/OEBPS/Text/chapter-1.xhtml" /><link rel="stylesheet" href="styles/local-imp-d0.css" /></head><body><p>Retry</p></body></html>`,
         'application/xhtml+xml',
       );
     fetchCounts.clear();
     await sanitizeEpubDocument(makeDepthDoc(), sharedCache);
     expect(sharedCache.size).toBe(0);
-    expect(fetchCounts.get(`${localOrigin}/OEBPS/Text/styles/parent-depth.css`)).toBe(1);
-    expect(fetchCounts.get(`${localOrigin}/OEBPS/Text/styles/nested-over-depth.css`)).toBe(1);
+    expect(fetchCounts.get(`${localOrigin}/OEBPS/Text/styles/local-imp-d0.css`)).toBe(1);
+    expect(
+      fetchCounts.get(
+        `${localOrigin}/OEBPS/Text/styles/local-imp-d${MAX_STYLESHEET_IMPORT_DEPTH}.css`,
+      ),
+    ).toBe(1);
+    expect(
+      fetchCounts.get(
+        `${localOrigin}/OEBPS/Text/styles/local-imp-d${MAX_STYLESHEET_IMPORT_DEPTH + 1}.css`,
+      ) ?? 0,
+    ).toBe(0);
 
     await sanitizeEpubDocument(makeDepthDoc(), sharedCache);
     expect(sharedCache.size).toBe(0);
-    expect(fetchCounts.get(`${localOrigin}/OEBPS/Text/styles/parent-depth.css`)).toBe(2);
-    expect(fetchCounts.get(`${localOrigin}/OEBPS/Text/styles/nested-over-depth.css`)).toBe(2);
+    expect(fetchCounts.get(`${localOrigin}/OEBPS/Text/styles/local-imp-d0.css`)).toBe(2);
+    expect(
+      fetchCounts.get(
+        `${localOrigin}/OEBPS/Text/styles/local-imp-d${MAX_STYLESHEET_IMPORT_DEPTH}.css`,
+      ),
+    ).toBe(2);
 
-    // 4. Archived EPUB resources.createCssFile & resources.replaceCss also reject nested limit failures with zero partial CSS and zero minted blob:/data: URLs.
+    // 5. Archived EPUB resources.createCssFile, resources.replaceCss, and Section.render reject archived and data: @import depth & count overflows with zero partial CSS, zero cache entries, and zero minted blob:/data: URLs.
+    const archiveDepthEntries: Array<[string, string]> = Array.from(
+      { length: MAX_STYLESHEET_IMPORT_DEPTH + 2 },
+      (_, idx) => {
+        const nextImport =
+          idx <= MAX_STYLESHEET_IMPORT_DEPTH ? `\n@import "arch-d${idx + 1}.css";\n` : '\n';
+        return [
+          `OEBPS/Text/styles/arch-d${idx}.css`,
+          `.arch-depth-before-${idx} { font-weight: 700; }${nextImport}.arch-depth-after-${idx} { font-style: italic; }`,
+        ];
+      },
+    );
+    const archiveCountChildEntries: Array<[string, string]> = Array.from(
+      { length: MAX_STYLESHEET_IMPORT_COUNT + 1 },
+      (_, idx) => [
+        `OEBPS/Text/styles/arch-c${idx}.css`,
+        `.arch-count-item-${idx} { letter-spacing: 1px; }`,
+      ],
+    );
+    const archiveCountRootCss = [
+      '.arch-count-before { font-weight: 700; }',
+      ...Array.from(
+        { length: MAX_STYLESHEET_IMPORT_COUNT + 1 },
+        (_, idx) => `@import "arch-c${idx}.css";`,
+      ),
+      '.arch-count-after { font-style: italic; }',
+    ].join('\n');
+    const archiveDataDepthRootCss = `.arch-data-before { font-weight: 700; }\n@import "data:text/css,${encodeURIComponent(buildNestedDataImportCss(MAX_STYLESHEET_IMPORT_DEPTH))}";\n.arch-data-after { font-style: italic; }`;
+    const archiveMixedCountRootCss = [
+      '.arch-mixed-before { font-weight: 700; }',
+      ...Array.from({ length: 10 }, (_, idx) => `@import "arch-c${idx}.css";`),
+      ...Array.from(
+        { length: MAX_STYLESHEET_IMPORT_COUNT - 9 },
+        (_, idx) =>
+          `@import "data:text/css,${encodeURIComponent(`.arch-mixed-data-${idx} { margin: 1px; }`)}";`,
+      ),
+      '.arch-mixed-after { font-style: italic; }',
+    ].join('\n');
+
+    const extraArchiveCssEntries: Array<[string, string]> = [
+      ...archiveDepthEntries,
+      ['OEBPS/Text/styles/arch-count-root.css', archiveCountRootCss],
+      ...archiveCountChildEntries,
+      ['OEBPS/Text/styles/arch-data-depth.css', archiveDataDepthRootCss],
+      ['OEBPS/Text/styles/arch-mixed-count.css', archiveMixedCountRootCss],
+    ];
+    const extraArchiveManifest = [
+      'Text/styles/arch-d0.css',
+      'Text/styles/arch-count-root.css',
+      'Text/styles/arch-data-depth.css',
+      'Text/styles/arch-mixed-count.css',
+    ]
+      .map((href, idx) => `    <item id="extra-${idx}" href="${href}" media-type="text/css"/>`)
+      .join('\n');
+
     const limitArchive = buildEpubArchive([
       ['mimetype', 'application/epub+zip'],
       [
@@ -2852,6 +3078,7 @@ it('enforces CSS input and token limits across all paths with zero partial rules
     <item id="ch1" href="Text/chapter-1.xhtml" media-type="application/xhtml+xml"/>
     <item id="parentcss" href="Text/styles/parent.css" media-type="text/css"/>
     <item id="childcss" href="Text/styles/nested-over-depth.css" media-type="text/css"/>
+${extraArchiveManifest}
   </manifest>
   <spine><itemref idref="ch1"/></spine>
 </package>`,
@@ -2861,9 +3088,17 @@ it('enforces CSS input and token limits across all paths with zero partial rules
         '.archive-before { font-weight: 700; }\n@import "nested-over-depth.css";\n.archive-after { font-style: italic; }',
       ],
       ['OEBPS/Text/styles/nested-over-depth.css', overDepthChildCss],
+      ...extraArchiveCssEntries,
       [
         'OEBPS/Text/chapter-1.xhtml',
-        '<html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="stylesheet" href="styles/parent.css"/></head><body><p>Chapter text</p></body></html>',
+        `<html xmlns="http://www.w3.org/1999/xhtml"><head>
+          <link rel="stylesheet" href="styles/parent.css"/>
+          <link rel="stylesheet" href="styles/arch-d0.css"/>
+          <link rel="stylesheet" href="styles/arch-count-root.css"/>
+          <link rel="stylesheet" href="styles/arch-data-depth.css"/>
+          <link rel="stylesheet" href="styles/arch-mixed-count.css"/>
+          <style>.arch-inline-before { padding: 4px; } @import "styles/arch-d0.css"; .arch-inline-after { margin: 4px; }</style>
+        </head><body><p>Chapter text</p></body></html>`,
       ],
     ]);
 
@@ -2875,6 +3110,7 @@ it('enforces CSS input and token limits across all paths with zero partial rules
           opened: Promise<unknown>;
           archive: { getText: (path: string) => Promise<string> };
           resources: {
+            cssUrls: string[];
             urls: string[];
             replacementUrls: Array<string | undefined>;
             createCssFile: (href: string) => Promise<string | undefined>;
@@ -2890,15 +3126,27 @@ it('enforces CSS input and token limits across all paths with zero partial rules
       await internal.book.opened;
       tracker.createdUrls.length = 0;
 
-      const createdCssUrl = await internal.book.resources.createCssFile('Text/styles/parent.css');
-      expect(createdCssUrl).toBeUndefined();
-      expect(internal.stylesheetCache.size).toBe(0);
-      expect(tracker.createdUrls).toEqual([]);
+      const rootOverflowHrefs = [
+        'Text/styles/parent.css',
+        'Text/styles/arch-d0.css',
+        'Text/styles/arch-count-root.css',
+        'Text/styles/arch-data-depth.css',
+        'Text/styles/arch-mixed-count.css',
+      ];
+      for (const href of rootOverflowHrefs) {
+        const createdCssUrl = await internal.book.resources.createCssFile(href);
+        expect(createdCssUrl).toBeUndefined();
+        expect(internal.stylesheetCache.size).toBe(0);
+        expect(tracker.createdUrls).toEqual([]);
+      }
 
-      internal.book.resources.urls = ['Text/styles/parent.css'];
-      internal.book.resources.replacementUrls = ['blob:https://stale.example/should-be-cleared'];
+      internal.book.resources.cssUrls = [...rootOverflowHrefs];
+      internal.book.resources.urls = [...rootOverflowHrefs];
+      internal.book.resources.replacementUrls = rootOverflowHrefs.map(
+        (_, idx) => `blob:https://stale.example/should-be-cleared-${idx}`,
+      );
       await internal.book.resources.replaceCss();
-      expect(internal.book.resources.replacementUrls[0]).toBe('');
+      expect(internal.book.resources.replacementUrls).toEqual(rootOverflowHrefs.map(() => ''));
       expect(internal.stylesheetCache.size).toBe(0);
       expect(tracker.createdUrls).toEqual([]);
 
@@ -2908,6 +3156,18 @@ it('enforces CSS input and token limits across all paths with zero partial rules
       });
       expect(rendered).not.toContain('archive-before');
       expect(rendered).not.toContain('archive-after');
+      expect(rendered).not.toContain('arch-depth-before');
+      expect(rendered).not.toContain('arch-depth-after');
+      expect(rendered).not.toContain('arch-count-before');
+      expect(rendered).not.toContain('arch-count-item');
+      expect(rendered).not.toContain('arch-count-after');
+      expect(rendered).not.toContain('arch-data-before');
+      expect(rendered).not.toContain('arch-data-after');
+      expect(rendered).not.toContain('arch-mixed-before');
+      expect(rendered).not.toContain('arch-mixed-data');
+      expect(rendered).not.toContain('arch-mixed-after');
+      expect(rendered).not.toContain('arch-inline-before');
+      expect(rendered).not.toContain('arch-inline-after');
       expect(internal.stylesheetCache.size).toBe(0);
     } finally {
       session.destroy();
