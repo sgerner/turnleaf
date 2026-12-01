@@ -12,6 +12,10 @@
 - Stop in-flight Kavita sync and transfer requests when connectivity drops
 - Replace regex HTML tag stripping in annotation comment normalization
 - Sync annotations and bookmarks with Kavita and isolate study data per server
+- test(android): cover CLI cert pin override precedence and CI step flags
+- ci(android): enforce release cert pin and upfront master check on tags
+- ci(android): support Build-Tools 37+ apksigner certificate output formats
+- ci(android): pin release signing certificate and verify APK manifest
 - chore(deps): patch transitive npm audit advisories
 - fix: share generation-bound reader sync and gate recovery reachability on I/O
 - fix: serialize download ownership, handover probes, and offline sync retries
