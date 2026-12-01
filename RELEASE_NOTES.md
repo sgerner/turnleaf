@@ -5,6 +5,7 @@
 - fix(library): serialize reader close progress writes and guard native settling
 - feat(library): replay v10 series metadata atop v9 per-file EPUB mapping
 - fix(database): reconcile v8 and v9 predecessor columns during v10 upgrade
+- chore(deps): patch transitive npm audit advisories
 - fix: share generation-bound reader sync and gate recovery reachability on I/O
 - fix: serialize download ownership, handover probes, and offline sync retries
 - fix: ignore superseded offline probe results in networkAvailable
