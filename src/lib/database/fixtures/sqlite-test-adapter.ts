@@ -13,6 +13,7 @@ export interface SqliteTestConnectionState {
   failTransactionAt?: number | null;
   failStatementMatching?: string | null;
   onTransactionTask?: ((index: number) => void | Promise<void>) | null;
+  onOpenDatabase?: ((database: DatabaseSync) => void | Promise<void>) | null;
   beforeOpenDatabase?: (() => void | Promise<void>) | null;
 }
 
@@ -36,14 +37,37 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
 
   return {
     async open(): Promise<void> {
+      const created = !state.database;
       if (!state.database) state.database = new DatabaseSync(state.databasePath);
-      state.isOpen = true;
-      await state.beforeOpenDatabase?.();
+      try {
+        await state.onOpenDatabase?.(state.database);
+        state.isOpen = true;
+        await state.beforeOpenDatabase?.();
+      } catch (error) {
+        if (created && state.database) {
+          try {
+            state.database.close();
+          } catch {
+            // Best effort cleanup for broken test handles.
+          }
+          state.database = null;
+        }
+        state.isOpen = false;
+        throw error;
+      }
     },
     async close(): Promise<void> {
       if (state.database) state.database.close();
       state.database = null;
       state.isOpen = false;
+    },
+    async getUrl(): Promise<{ url: string }> {
+      return {
+        url:
+          state.databasePath && state.databasePath !== ':memory:'
+            ? `file://${state.databasePath}`
+            : '',
+      };
     },
     async getVersion(): Promise<{ version: number }> {
       const row = state.database?.prepare('PRAGMA user_version').get() as

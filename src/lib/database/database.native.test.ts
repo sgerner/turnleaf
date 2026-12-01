@@ -5,11 +5,14 @@ import { createTestBook, testServer } from './fixtures/test-records';
 
 const mocks = vi.hoisted(() => {
   let databaseVersion = 8;
+  let databaseFileExists = false;
+  let dbUrl = '';
   let nativePlatform = true;
   let platform: 'android' | 'ios' | 'web' = 'android';
   function defaultPragmaRows(statement: string): Record<string, unknown>[] {
     if (statement === 'PRAGMA journal_mode = WAL;') return [{ journal_mode: 'wal' }];
     if (statement === 'PRAGMA busy_timeout = 5000;') return [{ timeout: 5000 }];
+    if (statement === 'PRAGMA busy_timeout = 100;') return [{ timeout: 100 }];
     if (statement === 'PRAGMA wal_checkpoint(TRUNCATE);') {
       return [{ busy: 0, log: 0, checkpointed: 0 }];
     }
@@ -17,6 +20,7 @@ const mocks = vi.hoisted(() => {
     return [];
   }
   const deleteDatabase = vi.fn(async () => undefined);
+  const isDatabase = vi.fn(async () => ({ result: databaseFileExists }));
   const deleteFile = vi.fn<(options: { path: string; directory?: string }) => Promise<void>>(
     async () => undefined,
   );
@@ -29,6 +33,7 @@ const mocks = vi.hoisted(() => {
       async () => ({ changes: { changes: 0 } }),
     ),
     executeSet,
+    getUrl: vi.fn(async () => ({ url: dbUrl })),
     getVersion: vi.fn(async () => ({ version: databaseVersion })),
     open: vi.fn(async () => undefined),
     query: vi.fn<
@@ -52,17 +57,22 @@ const mocks = vi.hoisted(() => {
     deleteFile,
     executeSet,
     getPlatform: () => platform,
+    isDatabase,
     isNativePlatform: () => nativePlatform,
     reset() {
       databaseVersion = 8;
+      databaseFileExists = false;
+      dbUrl = '';
       nativePlatform = true;
       platform = 'android';
       vi.clearAllMocks();
       deleteDatabase.mockImplementation(async () => undefined);
+      isDatabase.mockImplementation(async () => ({ result: databaseFileExists }));
       deleteFile.mockImplementation(async () => undefined);
       executeSet.mockImplementation(async () => ({ changes: { changes: 0 } }));
       db.close.mockImplementation(async () => undefined);
       db.execute.mockImplementation(async () => ({ changes: { changes: 0 } }));
+      db.getUrl.mockImplementation(async () => ({ url: dbUrl }));
       db.getVersion.mockImplementation(async () => ({ version: databaseVersion }));
       db.open.mockImplementation(async () => undefined);
       db.query.mockImplementation(async (statement: string) => ({
@@ -74,6 +84,12 @@ const mocks = vi.hoisted(() => {
       sqlite.createConnection.mockImplementation(async () => db);
       sqlite.isConnection.mockImplementation(async () => ({ result: false }));
       sqlite.retrieveConnection.mockImplementation(async () => db);
+    },
+    setDatabaseFileExists(value: boolean) {
+      databaseFileExists = value;
+    },
+    setDatabaseUrl(value: string) {
+      dbUrl = value;
     },
     setDatabaseVersion(version: number) {
       databaseVersion = version;
@@ -110,6 +126,7 @@ vi.mock('@capacitor/filesystem', () => ({
 vi.mock('@capacitor-community/sqlite', () => ({
   CapacitorSQLite: {
     deleteDatabase: mocks.deleteDatabase,
+    isDatabase: mocks.isDatabase,
   },
   SQLiteConnection: class {
     constructor() {
@@ -657,6 +674,7 @@ it('drains queued writes and reverts WAL mode before closing and deleting on res
   expect(events).toEqual([
     'write:start',
     'write:done',
+    'query:PRAGMA busy_timeout = 100;',
     'query:PRAGMA wal_checkpoint(TRUNCATE);',
     'query:PRAGMA journal_mode = DELETE;',
     'close',
@@ -669,9 +687,17 @@ it('drains queued writes and reverts WAL mode before closing and deleting on res
 
   await openDatabase();
   mocks.reset();
-  mocks.db.query.mockRejectedValue(new Error('database disk image is malformed'));
+  mocks.db.query.mockImplementation(async (statement: string) => {
+    if (statement === 'PRAGMA wal_checkpoint(TRUNCATE);') {
+      throw new Error('database disk image is malformed');
+    }
+    return { values: mocks.defaultPragmaRows(statement) };
+  });
   await expect(resetLocalDatabase()).resolves.toBeUndefined();
-  expect(mocks.db.query.mock.calls).toEqual([['PRAGMA wal_checkpoint(TRUNCATE);']]);
+  expect(mocks.db.query.mock.calls).toEqual([
+    ['PRAGMA busy_timeout = 100;'],
+    ['PRAGMA wal_checkpoint(TRUNCATE);'],
+  ]);
   expect(mocks.db.close).toHaveBeenCalledOnce();
   expect(mocks.deleteDatabase).toHaveBeenCalledOnce();
 });
@@ -762,7 +788,10 @@ it('gates concurrent openDatabase, reads, and writes until resetLocalDatabase fi
     0.5,
   );
   await new Promise((resolve) => setTimeout(resolve, 5));
-  expect(events).toEqual(['query:PRAGMA wal_checkpoint(TRUNCATE);']);
+  expect(events).toEqual([
+    'query:PRAGMA busy_timeout = 100;',
+    'query:PRAGMA wal_checkpoint(TRUNCATE);',
+  ]);
 
   checkpoint.release();
   await deleting.entered;
@@ -771,6 +800,7 @@ it('gates concurrent openDatabase, reads, and writes until resetLocalDatabase fi
   await new Promise((resolve) => setTimeout(resolve, 5));
   expect(mocks.db.open).not.toHaveBeenCalled();
   expect(events).toEqual([
+    'query:PRAGMA busy_timeout = 100;',
     'query:PRAGMA wal_checkpoint(TRUNCATE);',
     'query:PRAGMA journal_mode = DELETE;',
     'close',
@@ -785,7 +815,7 @@ it('gates concurrent openDatabase, reads, and writes until resetLocalDatabase fi
   ]);
 
   expect(prefs.get('uiTheme')).toBe('eink');
-  expect(events.slice(4)).toEqual([
+  expect(events.slice(5)).toEqual([
     'deleteDatabase:done',
     'createConnection',
     'open',
@@ -1293,45 +1323,89 @@ it('verifies checkpoint busy status, refused journal_mode transitions, missing n
   expect(deleteModeCalls).toBe(2);
   expect(mocks.deleteDatabase).toHaveBeenCalledOnce();
 
-  // 2. Persistent checkpoint busy refuses reset before unlinking the main database file.
+  // 2. Persistent checkpoint busy preserves handle + refusal state across consecutive resets without unlinking.
   await openDatabase();
   mocks.reset();
+  let readerPinned = true;
   mocks.db.query.mockImplementation(async (statement: string) => {
     if (statement === 'PRAGMA wal_checkpoint(TRUNCATE);') {
-      return { values: [{ busy: 1, log: 3, checkpointed: 0 }] };
+      return readerPinned
+        ? { values: [{ busy: 1, log: 3, checkpointed: 0 }] }
+        : { values: [{ busy: 0, log: 3, checkpointed: 3 }] };
     }
     return { values: mocks.defaultPragmaRows(statement) };
   });
 
   await expect(resetLocalDatabase()).rejects.toThrow('WAL checkpoint busy or incomplete');
-  expect(mocks.db.close).toHaveBeenCalledOnce();
-  expect(mocks.sqlite.closeConnection).toHaveBeenCalledOnce();
+  expect(mocks.db.close).not.toHaveBeenCalled();
+  expect(mocks.sqlite.closeConnection).not.toHaveBeenCalled();
   expect(mocks.deleteDatabase).not.toHaveBeenCalled();
 
-  // 3. Persistent refused journal_mode=DELETE transition also aborts before deleteDatabase.
-  await openDatabase();
-  mocks.reset();
-  mocks.db.query.mockImplementation(async (statement: string) => {
-    if (statement === 'PRAGMA journal_mode = DELETE;') {
-      return { values: [{ journal_mode: 'wal' }] };
-    }
-    return { values: mocks.defaultPragmaRows(statement) };
-  });
-
-  await expect(resetLocalDatabase()).rejects.toThrow('SQLite refused journal_mode=DELETE');
-  expect(mocks.db.close).toHaveBeenCalledOnce();
-  expect(mocks.sqlite.closeConnection).toHaveBeenCalledOnce();
+  await expect(resetLocalDatabase()).rejects.toThrow('WAL checkpoint busy or incomplete');
+  expect(mocks.db.close).not.toHaveBeenCalled();
+  expect(mocks.sqlite.closeConnection).not.toHaveBeenCalled();
   expect(mocks.deleteDatabase).not.toHaveBeenCalled();
 
-  // 4. Already-closed Android _db handle returning empty selectSQL values=[] proceeds cleanly to deleteDatabase.
-  await openDatabase();
-  mocks.reset();
-  mocks.db.query.mockResolvedValueOnce({ values: [] });
+  readerPinned = false;
   await expect(resetLocalDatabase()).resolves.toBeUndefined();
   expect(mocks.db.close).toHaveBeenCalledOnce();
   expect(mocks.deleteDatabase).toHaveBeenCalledOnce();
 
-  // 5. Cold-boot / post-close iOS reset registers missing RW_turnleaf connection and removes -wal/-shm/-journal sidecars.
+  // 3. Persistent refused journal_mode=DELETE transition also preserves handle across repeated resets before deleteDatabase.
+  await openDatabase();
+  mocks.reset();
+  let refuseDeleteMode = true;
+  mocks.db.query.mockImplementation(async (statement: string) => {
+    if (statement === 'PRAGMA journal_mode = DELETE;') {
+      return refuseDeleteMode
+        ? { values: [{ journal_mode: 'wal' }] }
+        : { values: [{ journal_mode: 'delete' }] };
+    }
+    return { values: mocks.defaultPragmaRows(statement) };
+  });
+
+  const queuedRefusals = await Promise.allSettled([resetLocalDatabase(), resetLocalDatabase()]);
+  expect(queuedRefusals).toEqual([
+    expect.objectContaining({
+      status: 'rejected',
+      reason: expect.objectContaining({
+        message: expect.stringContaining('SQLite refused journal_mode=DELETE'),
+      }),
+    }),
+    expect.objectContaining({
+      status: 'rejected',
+      reason: expect.objectContaining({
+        message: expect.stringContaining('SQLite refused journal_mode=DELETE'),
+      }),
+    }),
+  ]);
+  expect(mocks.db.close).not.toHaveBeenCalled();
+  expect(mocks.sqlite.closeConnection).not.toHaveBeenCalled();
+  expect(mocks.deleteDatabase).not.toHaveBeenCalled();
+
+  refuseDeleteMode = false;
+  await expect(resetLocalDatabase()).resolves.toBeUndefined();
+  expect(mocks.db.close).toHaveBeenCalledOnce();
+  expect(mocks.deleteDatabase).toHaveBeenCalledOnce();
+
+  // 4. Already-closed Android _db handle returning empty selectSQL values=[] probes on-disk DB when present before deleteDatabase.
+  await openDatabase();
+  mocks.reset();
+  mocks.setDatabaseFileExists(true);
+  let emptyFirstQuery = true;
+  mocks.db.query.mockImplementation(async (statement: string) => {
+    if (statement === 'PRAGMA wal_checkpoint(TRUNCATE);' && emptyFirstQuery) {
+      emptyFirstQuery = false;
+      return { values: [] };
+    }
+    return { values: mocks.defaultPragmaRows(statement) };
+  });
+  await expect(resetLocalDatabase()).resolves.toBeUndefined();
+  expect(mocks.db.open).toHaveBeenCalledOnce();
+  expect(mocks.db.close).toHaveBeenCalledTimes(2);
+  expect(mocks.deleteDatabase).toHaveBeenCalledOnce();
+
+  // 5. Cold-boot / post-close iOS reset registers missing RW_turnleaf connection and removes -wal/-shm/-journal/backup- sidecars.
   mocks.reset();
   mocks.setPlatform('ios');
   mocks.deleteDatabase
@@ -1351,5 +1425,110 @@ it('verifies checkpoint busy status, refused journal_mode transitions, missing n
     [{ path: 'turnleafSQLite.db-wal', directory: 'DOCUMENTS' }],
     [{ path: 'turnleafSQLite.db-shm', directory: 'DOCUMENTS' }],
     [{ path: 'turnleafSQLite.db-journal', directory: 'DOCUMENTS' }],
+    [{ path: 'backup-turnleafSQLite.db', directory: 'DOCUMENTS' }],
   ]);
+});
+
+it('verifies cold-reset WAL locks and recovers from Android/iOS open-level corruption with locked-file retries and sidecar cleanup', async () => {
+  const { openDatabase, resetLocalDatabase } = await import('./database');
+  await resetLocalDatabase();
+  mocks.reset();
+
+  // 1. Cold reset with an existing on-disk DB probes WAL transition and refuses consecutive resets while reader is pinned.
+  mocks.setDatabaseFileExists(true);
+  mocks.setDatabaseUrl('file:///data/user/0/com.turnleaf.app/databases/turnleafSQLite.db');
+  let coldPinned = true;
+  mocks.db.query.mockImplementation(async (statement: string) => {
+    if (statement === 'PRAGMA wal_checkpoint(TRUNCATE);') {
+      return coldPinned
+        ? { values: [{ busy: 1, log: 2, checkpointed: 1 }] }
+        : { values: [{ busy: 0, log: 2, checkpointed: 2 }] };
+    }
+    return { values: mocks.defaultPragmaRows(statement) };
+  });
+
+  await expect(resetLocalDatabase()).rejects.toThrow('WAL checkpoint busy or incomplete');
+  await expect(resetLocalDatabase()).rejects.toThrow('WAL checkpoint busy or incomplete');
+  expect(mocks.deleteDatabase).not.toHaveBeenCalled();
+  expect(mocks.deleteFile).not.toHaveBeenCalled();
+
+  coldPinned = false;
+  let transientPluginLocks = 2;
+  mocks.deleteDatabase.mockImplementation(async () => {
+    if (transientPluginLocks > 0) {
+      transientPluginLocks -= 1;
+      throw new Error('Failed in deleteDB Failed in deleteDB ');
+    }
+  });
+  await expect(resetLocalDatabase()).resolves.toBeUndefined();
+  expect(mocks.deleteDatabase).toHaveBeenCalledTimes(3);
+
+  // 2. Open-level corruption on Android and iOS bypasses Database.deleteDB's reopen trap, retries locked unlinks, and cleans all sidecars.
+  for (const [platform, dbUrl, openError] of [
+    [
+      'android',
+      'file:///data/user/0/com.turnleaf.app/databases/turnleafSQLite.db',
+      'Error in creating the database file is not a database (code 26 SQLITE_NOTADB)',
+    ],
+    [
+      'ios',
+      'file:///var/mobile/Containers/Data/Application/APP/Documents/turnleafSQLite.db',
+      'Failed in openOrCreateDatabase Cannot open the DB',
+    ],
+  ] as const) {
+    mocks.reset();
+    mocks.setPlatform(platform);
+    mocks.setDatabaseFileExists(true);
+    mocks.setDatabaseUrl(dbUrl);
+    mocks.db.open.mockRejectedValue(new Error(openError));
+    mocks.deleteDatabase.mockRejectedValue(new Error(`Failed in deleteDB ${openError}`));
+
+    const transientLockCounts = new Map<string, number>([
+      [dbUrl, 2],
+      [`${dbUrl}-wal`, 1],
+    ]);
+    mocks.deleteFile.mockImplementation(async ({ path }) => {
+      const remaining = transientLockCounts.get(path) ?? 0;
+      if (remaining > 0) {
+        transientLockCounts.set(path, remaining - 1);
+        throw Object.assign(new Error(`EBUSY: resource busy or locked, unlink '${path}'`), {
+          code: 'EBUSY',
+        });
+      }
+      if (path.endsWith('-journal')) {
+        throw Object.assign(new Error('File does not exist'), { code: 'OS-PLUG-FILE-0008' });
+      }
+    });
+
+    await expect(openDatabase()).rejects.toThrow(openError);
+    await expect(resetLocalDatabase()).resolves.toBeUndefined();
+    expect(mocks.deleteDatabase).not.toHaveBeenCalled();
+
+    const parentUrl = dbUrl.slice(0, dbUrl.lastIndexOf('/'));
+    expect(new Set(mocks.deleteFile.mock.calls.map(([arg]) => arg.path))).toEqual(
+      new Set([
+        dbUrl,
+        `${dbUrl}-wal`,
+        `${dbUrl}-shm`,
+        `${dbUrl}-journal`,
+        `${parentUrl}/backup-turnleafSQLite.db`,
+      ]),
+    );
+    expect(mocks.deleteFile.mock.calls.filter(([arg]) => arg.path === dbUrl)).toHaveLength(3);
+    expect(mocks.deleteFile.mock.calls.filter(([arg]) => arg.path === `${dbUrl}-wal`)).toHaveLength(
+      2,
+    );
+  }
+
+  // 3. Persistent locked file errors surface deterministically after bounded retries.
+  mocks.reset();
+  mocks.setPlatform('android');
+  mocks.setDatabaseFileExists(true);
+  mocks.setDatabaseUrl('file:///data/user/0/com.turnleaf.app/databases/turnleafSQLite.db');
+  mocks.db.open.mockRejectedValue(new Error('SQLITE_CORRUPT: database disk image is malformed'));
+  mocks.deleteFile.mockRejectedValue(
+    Object.assign(new Error('EBUSY: permanently locked'), { code: 'EBUSY' }),
+  );
+  await expect(resetLocalDatabase()).rejects.toThrow('EBUSY: permanently locked');
+  expect(mocks.deleteFile).toHaveBeenCalledTimes(3);
 });
