@@ -2,18 +2,22 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
+import { Network } from '@capacitor/network';
 import { flushSync, mount, unmount } from 'svelte';
 import type * as CapacitorCoreModule from '@capacitor/core';
 import type * as ThemesModule from '../themes/themes';
 import {
   getBooks,
   getPendingSync,
+  getReadingState,
+  getServer,
   reconcileBooks,
   saveLocalProgress,
   saveServer,
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
+import { saveApiKey } from '../native/credentials';
 
 const networkListeners = new Set<
   (status: { connected: boolean; connectionType: string }) => void
@@ -119,6 +123,8 @@ vi.mock('../reader/session', () => ({
     getVisiblePassages = () => [];
     clearTextSelection = vi.fn();
     updateHighlights = vi.fn();
+    displayServerLocation = vi.fn(async () => true);
+    displayServerPercentage = vi.fn(async () => {});
     destroy = vi.fn();
   },
 }));
@@ -1079,6 +1085,682 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
       expect(offlineRequests).toEqual([]);
     } finally {
+      nativeRequestSpy.mockRestore();
+      nativePlatformSpy.mockRestore();
+    }
+  });
+
+  it('prevents older confirmation probes, aborted caller probes, and stale redirect-hop snapshots from mutating reachability or authorizing requests', async () => {
+    const nativePlatformSpy = vi
+      .spyOn(Capacitor, 'isNativePlatform')
+      .mockImplementation(() => !new Error().stack?.includes('database.ts'));
+    const dispatchedUrls: string[] = [];
+    const statusQueue: Array<
+      () => Promise<{ connected: boolean; connectionType: 'wifi' | 'cellular' | 'none' }>
+    > = [];
+
+    const getStatusSpy = vi.spyOn(Network, 'getStatus').mockImplementation(async () => {
+      const next = statusQueue.shift();
+      if (next) return next();
+      return {
+        connected: networkConnected,
+        connectionType: networkConnected ? 'wifi' : 'none',
+      };
+    });
+
+    const nativeRequestSpy = vi
+      .spyOn(CapacitorHttp, 'request')
+      .mockImplementation(async (options) => {
+        dispatchedUrls.push(options.url);
+        const url = new URL(options.url);
+        if (url.pathname === '/api/Series/v2') {
+          return {
+            status: 200,
+            headers: {},
+            url: options.url,
+            data: [seriesListItem(0)],
+          };
+        }
+        if (url.pathname === '/api/Series/series-detail') {
+          return {
+            status: 200,
+            headers: {},
+            url: options.url,
+            data: seriesDetailPayload(0),
+          };
+        }
+        if (url.pathname === '/api/Reader/get-progress' && !url.searchParams.has('redirected')) {
+          return {
+            status: 302,
+            headers: { location: '/api/Reader/get-progress?chapterId=10&redirected=1' },
+            url: options.url,
+            data: '',
+          };
+        }
+        return { status: 200, headers: {}, url: options.url, data: {} };
+      });
+
+    try {
+      const { target } = await mountLibrary();
+      await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+      dispatchedUrls.length = 0;
+
+      // 1) Older confirmation probe must not overwrite newer cached native status:
+      // Queue deferred confirmation probe #1 (stale validated wifi), emit connected event,
+      // then run a newer refresh probe #2 returning unvalidated wifi ({ connected: false, connectionType: 'wifi' })
+      // that fails with network error to set kavitaUnreachable = true.
+      const staleConfirmation = deferred<{
+        connected: boolean;
+        connectionType: 'wifi' | 'cellular' | 'none';
+      }>();
+      statusQueue.push(() => staleConfirmation.promise);
+      for (const listener of networkListeners) {
+        listener({ connected: true, connectionType: 'wifi' });
+      }
+
+      statusQueue.push(async () => ({ connected: false, connectionType: 'wifi' }));
+      statusQueue.push(async () => ({ connected: false, connectionType: 'wifi' }));
+      nativeRequestSpy.mockImplementationOnce(async (options) => {
+        dispatchedUrls.push(options.url);
+        throw new Error('LAN server unreachable');
+      });
+
+      target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')!.click();
+      flushSync();
+      await waitForCondition(() => dispatchedUrls.length === 1);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+
+      // Resolve older confirmation with validated wifi: must NOT overwrite lastKnownNativeStatus
+      // or clear kavitaUnreachable when WebView connectivity events replay lastKnownNativeStatus.
+      staleConfirmation.resolve({ connected: true, connectionType: 'wifi' });
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      dispatchedUrls.length = 0;
+      window.dispatchEvent(new Event('online'));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(dispatchedUrls).toEqual([]);
+
+      // 2) Aborted caller's deferred probe on a 302 redirect hop and pre-disconnect/superseded
+      // status snapshot must neither mutate reachability nor authorize redirect hop dispatch:
+      target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')!.click();
+      flushSync();
+      await waitForCondition(() => dispatchedUrls.length >= 2);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      dispatchedUrls.length = 0;
+
+      const redirectHopGateEntered = deferred<void>();
+      const redirectHopProbe = deferred<{
+        connected: boolean;
+        connectionType: 'wifi' | 'cellular' | 'none';
+      }>();
+      // Open-progress initial networkAvailable + Hop 1 ensureClientTransport succeed,
+      // Hop 1 returns 302, then Hop 2 ensureClientTransport enters deferred redirectHopProbe.
+      statusQueue.push(
+        async () => ({ connected: true, connectionType: 'wifi' }),
+        async () => ({ connected: true, connectionType: 'wifi' }),
+        () => {
+          redirectHopGateEntered.resolve();
+          return redirectHopProbe.promise;
+        },
+      );
+
+      target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+      flushSync();
+      await redirectHopGateEntered.promise;
+      expect(dispatchedUrls).toEqual([`${server.baseUrl}/api/Reader/get-progress?chapterId=10`]);
+
+      // Disconnect while Hop 2's status probe is deferred (aborts openProgressProbe and increments disconnectRevision)
+      networkConnected = false;
+      for (const listener of networkListeners) {
+        listener({ connected: false, connectionType: 'none' });
+      }
+      await waitForCondition(() => Boolean(target.querySelector('.reader-top-reveal')));
+
+      // Resolve Hop 2's pre-disconnect/aborted probe with a stale online snapshot while still offline:
+      // must NOT clear offline state, must NOT start reconnect refreshes, and must NOT dispatch Hop 2.
+      redirectHopProbe.resolve({ connected: true, connectionType: 'wifi' });
+      await new Promise((resolve) => setTimeout(resolve, 25));
+
+      expect(dispatchedUrls).toEqual([`${server.baseUrl}/api/Reader/get-progress?chapterId=10`]);
+
+      // Close Reader back to Library and verify reachability remained offline
+      target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+      flushSync();
+      await waitForCondition(() => Boolean(target.querySelector('[aria-label="Back to library"]')));
+      target.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
+      flushSync();
+      await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+      expect(target.textContent).toContain('No network connection. Showing your saved library.');
+
+      // 3) Stale pre-event snapshot when networkStatusChange fires mid-probe must re-probe and block dispatch:
+      dispatchedUrls.length = 0;
+      networkConnected = true;
+      for (const listener of networkListeners) {
+        listener({ connected: true, connectionType: 'wifi' });
+      }
+      await waitForCondition(
+        () =>
+          dispatchedUrls.some((url) => url.includes('/api/Series/series-detail')) &&
+          !target
+            .querySelector('p.sr-only[role="status"]')
+            ?.textContent?.includes('No network connection. Showing your saved library.'),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      dispatchedUrls.length = 0;
+
+      const preEventProbeEntered = deferred<void>();
+      const preEventProbe = deferred<{
+        connected: boolean;
+        connectionType: 'wifi' | 'cellular' | 'none';
+      }>();
+      const confirmLossProbe = deferred<{
+        connected: boolean;
+        connectionType: 'wifi' | 'cellular' | 'none';
+      }>();
+      statusQueue.push(
+        // refreshCatalog initial networkAvailable
+        async () => ({ connected: true, connectionType: 'wifi' }),
+        // getBookSeries beforeNativeRequest captures stale online snapshot before untyped loss event
+        () => {
+          preEventProbeEntered.resolve();
+          return preEventProbe.promise;
+        },
+        // confirmNativeNetworkStatus started by untyped loss event (held so stale probe resolves first)
+        () => confirmLossProbe.promise,
+        // re-probe inside networkAvailable after detecting networkStatusRevision changed
+        async () => ({ connected: false, connectionType: 'none' }),
+      );
+
+      target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')!.click();
+      flushSync();
+      await preEventProbeEntered.promise;
+
+      // Untyped connectivity change increments networkStatusRevision while confirmLossProbe is still pending
+      networkConnected = false;
+      for (const listener of networkListeners) {
+        listener({ connected: false, connectionType: 'wifi' });
+      }
+
+      // Resolve stale pre-event probe with online wifi FIRST: must discard stale snapshot, re-probe none, and block request
+      preEventProbe.resolve({ connected: true, connectionType: 'wifi' });
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(dispatchedUrls).toEqual([]);
+
+      confirmLossProbe.resolve({ connected: false, connectionType: 'none' });
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      expect(dispatchedUrls).toEqual([]);
+    } finally {
+      getStatusSpy.mockRestore();
+      nativeRequestSpy.mockRestore();
+      nativePlatformSpy.mockRestore();
+    }
+  });
+
+  it('prevents closed/reopened or disconnected reader sessions from starting fallback shared uploads or committing detached confirmations across upload waits', async () => {
+    const secondBook: BookRecord = {
+      ...seededBook,
+      id: 'server-1:1:11',
+      chapterId: 11,
+      title: 'The Dispossessed',
+    };
+    await reconcileBooks(server.id, [seededBook, secondBook]);
+
+    const nativePlatformSpy = vi
+      .spyOn(Capacitor, 'isNativePlatform')
+      .mockImplementation(() => !new Error().stack?.includes('database.ts'));
+    const statusQueue: Array<
+      () => Promise<{ connected: boolean; connectionType: 'wifi' | 'cellular' | 'none' }>
+    > = [];
+    const getStatusSpy = vi.spyOn(Network, 'getStatus').mockImplementation(async () => {
+      const next = statusQueue.shift();
+      if (next) return next();
+      return {
+        connected: networkConnected,
+        connectionType: networkConnected ? 'wifi' : 'none',
+      };
+    });
+
+    let progressUploadCalls = 0;
+    let holdUpload = false;
+    let uploadStarted = deferred<void>();
+    let releaseUpload = deferred<void>();
+    let failNextRefresh = false;
+
+    const nativeRequestSpy = vi
+      .spyOn(CapacitorHttp, 'request')
+      .mockImplementation(async (options) => {
+        const pathname = new URL(options.url).pathname;
+        if (pathname === '/api/Series/v2') {
+          if (failNextRefresh) {
+            failNextRefresh = false;
+            throw new Error('Temporary Kavita outage');
+          }
+          return {
+            status: 200,
+            headers: {},
+            url: options.url,
+            data: [seriesListItem(0)],
+          };
+        }
+        if (pathname === '/api/Series/series-detail') {
+          const base = seriesDetailPayload(0);
+          return {
+            status: 200,
+            headers: {},
+            url: options.url,
+            data: {
+              volumes: [
+                {
+                  ...base.volumes[0]!,
+                  chapters: [
+                    ...base.volumes[0]!.chapters,
+                    {
+                      ...base.volumes[0]!.chapters[0]!,
+                      id: 11,
+                      title: secondBook.title,
+                      titleName: secondBook.title,
+                    },
+                  ],
+                },
+              ],
+            },
+          };
+        }
+        if (pathname === '/api/Reader/progress') {
+          progressUploadCalls += 1;
+          if (holdUpload) {
+            uploadStarted.resolve();
+            await releaseUpload.promise;
+          }
+          return { status: 204, headers: {}, url: options.url, data: '' };
+        }
+        if (pathname === '/api/Reader/get-progress') {
+          return {
+            status: 200,
+            headers: {},
+            url: options.url,
+            data: {
+              libraryId: 1,
+              seriesId: 1,
+              volumeId: 1,
+              chapterId: 10,
+              pageNum: 75,
+              bookScrollId: '//body/p[75]',
+              lastModifiedUtc: '2026-09-09T00:00:00.000Z',
+            },
+          };
+        }
+        return { status: 200, headers: {}, url: options.url, data: {} };
+      });
+
+    try {
+      const { target } = await mountLibrary();
+      await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+      // Open seededBook in Session 1
+      target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+      flushSync();
+      await waitForCondition(() => Boolean(target.querySelector('.reader-top-reveal')));
+
+      // Part A: Queue progress on secondBook, hold automatic background sync's Network.getStatus(),
+      // mark Kavita unreachable so the automatic sync resolves 'unavailable', join from manual
+      // reader sync, then close + reopen seededBook BEFORE automatic sync settles.
+      await saveLocalProgress(secondBook, 'epubcfi(/6/6!/4/4)', '//body/p[4]', 0.3, 1);
+      const autoSyncProbeEntered = deferred<void>();
+      const autoSyncProbe = deferred<{
+        connected: boolean;
+        connectionType: 'wifi' | 'cellular' | 'none';
+      }>();
+      statusQueue.push(() => {
+        autoSyncProbeEntered.resolve();
+        return autoSyncProbe.promise;
+      });
+
+      // Trigger automatic non-manual sync via app backgrounding
+      for (const listener of appStateListeners) {
+        listener({ isActive: false });
+      }
+      await autoSyncProbeEntered.promise;
+
+      // Mark Kavita unreachable via a failed refresh while auto-sync probe is still pending
+      failNextRefresh = true;
+      // Trigger manual reader sync: joins inFlightAttempt at runSharedProgressSync (1450-1459)
+      target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+      flushSync();
+      await waitForCondition(() =>
+        Boolean(target.querySelector('[aria-label="Sync latest reading position"]')),
+      );
+      target
+        .querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!
+        .click();
+      flushSync();
+
+      // Close Session 1 and reopen seededBook in Session 2 while autoSyncProbe is still pending
+      target.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
+      flushSync();
+      await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+      failNextRefresh = true;
+      target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')!.click();
+      flushSync();
+      await new Promise((resolve) => setTimeout(resolve, 15));
+
+      target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+      flushSync();
+      await waitForCondition(() => Boolean(target.querySelector('.reader-top-reveal')));
+
+      progressUploadCalls = 0;
+      // Resolve autoSyncProbe while kavitaUnreachable is true -> auto-sync returns 'unavailable'.
+      // Closed Session 1's manual sync MUST NOT start a fallback shared upload!
+      autoSyncProbe.resolve({ connected: false, connectionType: 'wifi' });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(progressUploadCalls).toBe(0);
+      expect((await getPendingSync(server.id)).length).toBe(1);
+
+      // Flush secondBook cleanly so seededBook can prompt with remote confirmation (pageNum: 75)
+      target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+      flushSync();
+      await waitForCondition(() =>
+        Boolean(target.querySelector('[aria-label="Sync latest reading position"]')),
+      );
+      target
+        .querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!
+        .click();
+      flushSync();
+      await waitForCondition(() => Boolean(target.querySelector('#reader-sync-confirm-title')));
+      expect((await getPendingSync(server.id)).length).toBe(0);
+
+      // Part B1: Start a held upload on secondBook so syncWork is active, confirm Session 2's
+      // remote position (accept() waits on syncWork), then close Session 2 and reopen Session 3
+      // BEFORE syncWork finishes -> detached confirmation MUST NOT commit!
+      await saveLocalProgress(secondBook, 'epubcfi(/6/6!/4/8)', '//body/p[8]', 0.45, 2);
+      holdUpload = true;
+      uploadStarted = deferred<void>();
+      releaseUpload = deferred<void>();
+      for (const listener of appStateListeners) {
+        listener({ isActive: false });
+      }
+      await uploadStarted.promise;
+
+      const confirmMoveButtons = [
+        ...target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+      ];
+      const acceptButton =
+        confirmMoveButtons.find((btn) => btn.textContent?.includes('Use Kavita')) ??
+        confirmMoveButtons[confirmMoveButtons.length - 1]!;
+      acceptButton.click();
+      flushSync();
+
+      // Close Session 2 and reopen Session 3 while syncWork is still held
+      if (!target.querySelector('[aria-label="Back to library"]')) {
+        target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+        flushSync();
+      }
+      await waitForCondition(() => Boolean(target.querySelector('[aria-label="Back to library"]')));
+      target.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
+      flushSync();
+      await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+      target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+      flushSync();
+      await waitForCondition(() => Boolean(target.querySelector('.reader-top-reveal')));
+
+      holdUpload = false;
+      releaseUpload.resolve();
+      await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+
+      expect(await getReadingState(seededBook.id)).toBeNull();
+      expect((await getBooks(server.id)).find((b) => b.id === seededBook.id)?.pagesRead).toBe(0);
+
+      // Part B2: Obtain remote confirmation in Session 3, hold syncWork on secondBook, click accept(),
+      // then disconnect while accept() is waiting on syncWork -> must reject without committing!
+      target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+      flushSync();
+      await waitForCondition(() =>
+        Boolean(target.querySelector('[aria-label="Sync latest reading position"]')),
+      );
+      target
+        .querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!
+        .click();
+      flushSync();
+      await waitForCondition(() => Boolean(target.querySelector('#reader-sync-confirm-title')));
+
+      await saveLocalProgress(secondBook, 'epubcfi(/6/6!/4/12)', '//body/p[12]', 0.6, 3);
+      holdUpload = true;
+      uploadStarted = deferred<void>();
+      releaseUpload = deferred<void>();
+      for (const listener of appStateListeners) {
+        listener({ isActive: false });
+      }
+      await uploadStarted.promise;
+
+      const session3Buttons = [
+        ...target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+      ];
+      const session3Accept =
+        session3Buttons.find((btn) => btn.textContent?.includes('Use Kavita')) ??
+        session3Buttons[session3Buttons.length - 1]!;
+      session3Accept.click();
+      flushSync();
+
+      // Disconnect while accept() is waiting on syncWork
+      networkConnected = false;
+      for (const listener of networkListeners) {
+        listener({ connected: false, connectionType: 'none' });
+      }
+      await waitForCondition(() =>
+        Boolean(
+          target.textContent?.includes(
+            'Kavita is unavailable. Your reading position is saved here.',
+          ),
+        ),
+      );
+
+      holdUpload = false;
+      releaseUpload.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+
+      expect(await getReadingState(seededBook.id)).toBeNull();
+      expect((await getBooks(server.id)).find((b) => b.id === seededBook.id)?.pagesRead).toBe(0);
+    } finally {
+      getStatusSpy.mockRestore();
+      nativeRequestSpy.mockRestore();
+      nativePlatformSpy.mockRestore();
+    }
+  });
+
+  it('preserves API-key operation ownership across overlapping initial probes, testConnection errors, upload waits, and storage writes', async () => {
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/10)', '//body/p[10]', 0.5, 2);
+
+    const nativePlatformSpy = vi
+      .spyOn(Capacitor, 'isNativePlatform')
+      .mockImplementation(() => !new Error().stack?.includes('database.ts'));
+    const statusQueue: Array<
+      () => Promise<{ connected: boolean; connectionType: 'wifi' | 'cellular' | 'none' }>
+    > = [];
+    const getStatusSpy = vi.spyOn(Network, 'getStatus').mockImplementation(async () => {
+      const next = statusQueue.shift();
+      if (next) return next();
+      return {
+        connected: networkConnected,
+        connectionType: networkConnected ? 'wifi' : 'none',
+      };
+    });
+
+    const savedCredentialHistory: string[] = [];
+    let latestStoredSecret = 'initial-key';
+    const holdKey4Save = deferred<void>();
+    const key4SaveEntered = deferred<void>();
+    vi.mocked(saveApiKey).mockImplementation(async (_ref, key) => {
+      savedCredentialHistory.push(key);
+      if (key === 'write-race-key-4') {
+        key4SaveEntered.resolve();
+        await holdKey4Save.promise;
+      }
+      latestStoredSecret = key;
+    });
+
+    const initialUploadStarted = deferred<void>();
+    const releaseInitialUpload = deferred<void>();
+    const key2TestEntered = deferred<void>();
+    const releaseKey2Test = deferred<void>();
+    const staleSuccessKeyEntered = deferred<void>();
+    const releaseStaleSuccessKey = deferred<void>();
+    const key3TestDone = deferred<void>();
+    const versionByKey: Record<string, string> = {
+      'stale-probe-key-1': '0.8.1',
+      'stale-error-key-2': '0.8.2',
+      'stale-success-key-2b': '0.7.9',
+      'upload-wait-key-3': '0.8.3',
+      'write-race-key-4': '0.8.4',
+      'final-winner-key-5': '0.8.5',
+    };
+    const testedKeys: string[] = [];
+    let holdFirstUpload = true;
+
+    const nativeRequestSpy = vi
+      .spyOn(CapacitorHttp, 'request')
+      .mockImplementation(async (options) => {
+        const pathname = new URL(options.url).pathname;
+        const apiKey = options.headers?.['x-api-key'] ?? '';
+        if (pathname === '/api/Reader/progress') {
+          if (holdFirstUpload) {
+            holdFirstUpload = false;
+            initialUploadStarted.resolve();
+            await releaseInitialUpload.promise;
+          }
+          return { status: 204, headers: {}, url: options.url, data: '' };
+        }
+        if (pathname === '/api/Library/libraries') {
+          testedKeys.push(apiKey);
+          if (apiKey === 'stale-error-key-2') {
+            key2TestEntered.resolve();
+            await releaseKey2Test.promise;
+            return { status: 401, headers: {}, url: options.url, data: '' };
+          }
+          if (apiKey === 'stale-success-key-2b') {
+            staleSuccessKeyEntered.resolve();
+            await releaseStaleSuccessKey.promise;
+          }
+          return {
+            status: 200,
+            headers: {},
+            url: options.url,
+            data: [{ id: 1, name: 'Books', type: 2 }],
+          };
+        }
+        if (pathname === '/api/Health') {
+          if (apiKey === 'upload-wait-key-3') {
+            queueMicrotask(() => key3TestDone.resolve());
+          }
+          return {
+            status: 200,
+            headers: {},
+            url: options.url,
+            data: { version: versionByKey[apiKey] ?? '0.8.0' },
+          };
+        }
+        if (pathname === '/api/Series/v2') {
+          return {
+            status: 200,
+            headers: {},
+            url: options.url,
+            data: [seriesListItem(50)],
+          };
+        }
+        if (pathname === '/api/Series/series-detail') {
+          return {
+            status: 200,
+            headers: {},
+            url: options.url,
+            data: seriesDetailPayload(50),
+          };
+        }
+        return { status: 200, headers: {}, url: options.url, data: {} };
+      });
+
+    const onApiKeyChange = vi.fn();
+    try {
+      const { target } = await mountLibrary({
+        apiKey: 'initial-key',
+        onApiKeyChange,
+      });
+      await initialUploadStarted.promise;
+      await waitForCondition(() => Boolean(target.querySelector('[aria-label="Open settings"]')));
+
+      target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
+      flushSync();
+
+      const submitReplacement = (value: string) => {
+        const input = target.querySelector<HTMLInputElement>('#replacement-api-key')!;
+        input.value = value;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        flushSync();
+        input
+          .closest('form')!
+          .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+        flushSync();
+      };
+
+      // 1) Key 1 stalls in initial networkAvailable probe; Key 2 supersedes and aborts Key 1's probe
+      const key1InitialProbeEntered = deferred<void>();
+      const key1InitialProbe = deferred<{
+        connected: boolean;
+        connectionType: 'wifi' | 'cellular' | 'none';
+      }>();
+      statusQueue.push(() => {
+        key1InitialProbeEntered.resolve();
+        return key1InitialProbe.promise;
+      });
+
+      submitReplacement('stale-probe-key-1');
+      await key1InitialProbeEntered.promise;
+
+      submitReplacement('stale-error-key-2');
+      key1InitialProbe.resolve({ connected: true, connectionType: 'wifi' });
+      await key2TestEntered.promise;
+      expect(testedKeys).toEqual(['stale-error-key-2']);
+
+      // 2) Key 2 stalls in testConnection (will return 401); Key 2b stalls in testConnection (will return 200 after winner commits); Key 3 supersedes both and reaches syncWork wait
+      submitReplacement('stale-success-key-2b');
+      await staleSuccessKeyEntered.promise;
+      submitReplacement('upload-wait-key-3');
+      await key3TestDone.promise;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+
+      // Release Key 2's 401 rejection: must NOT set settingsError or overwrite replacingApiKey
+      releaseKey2Test.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      expect(target.querySelector('#settings-key-error')?.textContent?.trim()).toBe('');
+      expect(savedCredentialHistory).toEqual([]);
+      expect(onApiKeyChange).not.toHaveBeenCalled();
+
+      // 3) Key 3 is waiting on syncWork; Key 4 supersedes Key 3, then syncWork finishes so Key 4 enters saveApiKey
+      submitReplacement('write-race-key-4');
+      releaseInitialUpload.resolve();
+      await key4SaveEntered.promise;
+
+      // Key 3 never wrote credentials or server state after losing ownership during upload wait
+      expect(savedCredentialHistory).toEqual(['write-race-key-4']);
+
+      // 4) Key 5 supersedes Key 4 while Key 4's saveApiKey is mid-flight
+      submitReplacement('final-winner-key-5');
+      holdKey4Save.resolve();
+
+      await waitForCondition(() => onApiKeyChange.mock.calls.length > 0);
+      await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+
+      // 5) Release delayed stale 200 success from Key 2b AFTER Key 5 committed: must NOT overwrite Key 5 or server 0.8.5
+      releaseStaleSuccessKey.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+
+      expect(onApiKeyChange).toHaveBeenCalledTimes(1);
+      expect(onApiKeyChange).toHaveBeenCalledWith('final-winner-key-5');
+      expect(latestStoredSecret).toBe('final-winner-key-5');
+      expect((await getServer())?.kavitaVersion).toBe('0.8.5');
+      expect(target.textContent).toContain('API key updated.');
+    } finally {
+      getStatusSpy.mockRestore();
       nativeRequestSpy.mockRestore();
       nativePlatformSpy.mockRestore();
     }

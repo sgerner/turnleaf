@@ -1492,3 +1492,46 @@ it('gates each native request hop with beforeNativeRequest without recording net
   expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
   expect(exportDiagnostics({ appVersion: 'test', platform: 'android' })).toContain('Events: 0');
 });
+
+it('blocks native redirect hops when deferred beforeNativeRequest is aborted or denied mid-redirect', async () => {
+  capacitorRuntime.native = true;
+  clearDiagnostics();
+  vi.mocked(CapacitorHttp.request).mockClear();
+
+  let hopGateCalls = 0;
+  let releaseRedirectGate!: (allowed: boolean) => void;
+  const redirectGateEntered = new Promise<void>((resolve) => {
+    vi.mocked(CapacitorHttp.request).mockImplementationOnce(async (options) => ({
+      status: 302,
+      headers: { location: '/api/Library/libraries?redirected=1' },
+      url: options.url,
+      data: '',
+    }));
+    releaseRedirectGate = () => resolve();
+  });
+
+  let resolveSecondHopGate!: (allowed: boolean) => void;
+  const secondHopDecision = new Promise<boolean>((resolve) => {
+    resolveSecondHopGate = resolve;
+  });
+
+  const abortController = new AbortController();
+  const redirectClient = new KavitaClient('https://books.example.com', 'abc123', async (signal) => {
+    hopGateCalls += 1;
+    if (hopGateCalls === 1) return !signal?.aborted;
+    releaseRedirectGate(false);
+    const allowed = await secondHopDecision;
+    return allowed && !signal?.aborted;
+  });
+
+  const inFlight = redirectClient.getSeriesDetail(4, abortController.signal);
+  await redirectGateEntered;
+  expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
+
+  abortController.abort();
+  resolveSecondHopGate(true);
+
+  await expect(inFlight).rejects.toMatchObject({ name: 'AbortError' });
+  expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
+  expect(exportDiagnostics({ appVersion: 'test', platform: 'android' })).toContain('Events: 0');
+});
