@@ -478,8 +478,9 @@ export async function probeKavitaAccountIdentity(
   baseUrl: string,
   key: string,
   signal?: AbortSignal,
+  beforeNativeRequest?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
 ): Promise<KavitaAccountIdentity | null> {
-  const client = new KavitaClient(baseUrl, key) as Partial<
+  const client = new KavitaClient(baseUrl, key, beforeNativeRequest) as Partial<
     Pick<KavitaClient, 'getAccountIdentity'>
   >;
   if (typeof client.getAccountIdentity !== 'function') return null;
@@ -533,10 +534,11 @@ export async function verifyKavitaConnection(
   key: string,
   signal?: AbortSignal,
   noBookLibrariesMessage = t('onboarding.error.noBookLibraries'),
+  beforeNativeRequest?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
 ): Promise<ConnectedServer> {
   let result: ConnectedServer;
   try {
-    result = await new KavitaClient(baseUrl, key).testConnection(signal);
+    result = await new KavitaClient(baseUrl, key, beforeNativeRequest).testConnection(signal);
   } catch (cause) {
     if (cause instanceof KavitaError && cause.status === 404) {
       throw new KavitaError(t('onboarding.error.apiNotFound404'), 'server', 404);
