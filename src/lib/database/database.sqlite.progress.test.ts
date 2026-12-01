@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -10,6 +10,13 @@ import { createSqliteTestAdapter } from './fixtures/sqlite-test-adapter';
 import { createTestBook, testServer } from './fixtures/test-records';
 
 const native = vi.hoisted(() => ({
+  platform: 'android' as 'android' | 'ios',
+  enforceNativePluginContracts: false,
+  hasRegisteredConnection: false,
+  createConnectionCalls: 0,
+  retrieveConnectionCalls: 0,
+  closeConnectionCalls: 0,
+  deletedIosSidecars: [] as string[],
   databasePath: '',
   database: null as DatabaseSync | null,
   isOpen: false,
@@ -24,35 +31,82 @@ const native = vi.hoisted(() => ({
 
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
+    getPlatform: () => native.platform,
     isNativePlatform: () => true,
+  },
+}));
+
+vi.mock('@capacitor/filesystem', () => ({
+  Directory: {
+    Data: 'DATA',
+    Documents: 'DOCUMENTS',
+  },
+  Filesystem: {
+    deleteFile: async ({ path, directory }: { path: string; directory?: string }) => {
+      if (directory !== 'DOCUMENTS') {
+        throw new Error(`Unexpected directory ${String(directory)}`);
+      }
+      native.deletedIosSidecars.push(path);
+      const suffix = path.startsWith('turnleafSQLite.db')
+        ? path.slice('turnleafSQLite.db'.length)
+        : null;
+      const targetPath = suffix !== null ? `${native.databasePath}${suffix}` : path;
+      if (!existsSync(targetPath)) {
+        throw Object.assign(new Error('File does not exist'), { code: 'OS-PLUG-FILE-0008' });
+      }
+      rmSync(targetPath, { force: true });
+    },
   },
 }));
 
 vi.mock('@capacitor-community/sqlite', () => ({
   CapacitorSQLite: {
     deleteDatabase: async () => {
+      if (native.enforceNativePluginContracts && !native.hasRegisteredConnection) {
+        throw new Error(
+          native.platform === 'ios'
+            ? 'Connection to turnleaf not available'
+            : 'No available connection for database turnleaf',
+        );
+      }
       await native.beforeDeleteDatabase?.();
       if (native.database) native.database.close();
       native.database = null;
       native.isOpen = false;
       rmSync(native.databasePath, { force: true });
+      if (native.enforceNativePluginContracts && native.platform === 'android') {
+        for (const suffix of ['-wal', '-shm', '-journal']) {
+          rmSync(`${native.databasePath}${suffix}`, { force: true });
+        }
+      }
     },
   },
   SQLiteConnection: class {
     async checkConnectionsConsistency(): Promise<{ result: boolean }> {
-      return { result: true };
+      return { result: native.hasRegisteredConnection && native.isOpen };
     }
 
     async isConnection(): Promise<{ result: boolean }> {
-      return { result: native.isOpen };
+      return { result: native.hasRegisteredConnection && native.isOpen };
     }
 
     async retrieveConnection(): Promise<unknown> {
+      native.retrieveConnectionCalls += 1;
       return native.createAdapter?.();
     }
 
     async createConnection(): Promise<unknown> {
+      native.createConnectionCalls += 1;
+      native.hasRegisteredConnection = true;
       return native.createAdapter?.();
+    }
+
+    async closeConnection(): Promise<void> {
+      native.closeConnectionCalls += 1;
+      if (native.database) native.database.close();
+      native.database = null;
+      native.isOpen = false;
+      native.hasRegisteredConnection = false;
     }
   },
 }));
@@ -84,6 +138,13 @@ describe('native progress transactions against SQLite', () => {
 
   beforeEach(() => {
     directory = mkdtempSync(join(tmpdir(), 'turnleaf-r2-'));
+    native.platform = 'android';
+    native.enforceNativePluginContracts = false;
+    native.hasRegisteredConnection = false;
+    native.createConnectionCalls = 0;
+    native.retrieveConnectionCalls = 0;
+    native.closeConnectionCalls = 0;
+    native.deletedIosSidecars = [];
     native.databasePath = join(directory, 'turnleaf.sqlite');
     native.database = null;
     native.isOpen = false;
@@ -99,6 +160,10 @@ describe('native progress transactions against SQLite', () => {
     if (native.database) native.database.close();
     native.database = null;
     native.isOpen = false;
+    native.hasRegisteredConnection = false;
+    native.enforceNativePluginContracts = false;
+    native.platform = 'android';
+    native.deletedIosSidecars = [];
     native.failPragmaContains = null;
     native.failTransactionAt = null;
     native.failStatementMatching = null;
@@ -1219,7 +1284,9 @@ describe('native progress transactions against SQLite', () => {
 
     native.failPragmaContains = 'PRAGMA synchronous';
     await expect(database.openDatabase()).rejects.toThrow('injected pragma failure');
-    expect(native.isOpen).toBe(true);
+    expect(native.isOpen).toBe(false);
+    expect(native.database).toBeNull();
+    expect(native.hasRegisteredConnection).toBe(false);
 
     const partialDelete = pauseNextHook('beforeDeleteDatabase');
     const partialReset = database.resetLocalDatabase();
@@ -1235,7 +1302,7 @@ describe('native progress transactions against SQLite', () => {
     await Promise.all([partialReset, postPartialSave]);
     expect(await database.getServer()).toEqual(server);
 
-    // Partial mid-migration failure after WAL files are created on disk also cleans up -wal/-shm.
+    // Partial mid-migration failure closes the handle deterministically and reset cleans up all files.
     await database.resetLocalDatabase();
     let migrationCount = 0;
     native.onTransactionTask = () => {
@@ -1248,7 +1315,8 @@ describe('native progress transactions against SQLite', () => {
     await expect(database.openDatabase()).rejects.toThrow(
       'injected migration failure after WAL write',
     );
-    expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
+    expect(native.isOpen).toBe(false);
+    expect(native.database).toBeNull();
     await database.resetLocalDatabase();
     expect(readdirSync(directory)).toEqual([]);
   });
@@ -1780,15 +1848,28 @@ describe('native progress transactions against SQLite', () => {
     writePopulatedV6File();
     const database = await importDatabase();
 
-    // Step 1: Migration setup (PRAGMA table_info) fails after WAL is enabled; v6 data stays untouched.
+    function inspectDiskDatabase<T>(inspect: (inspector: DatabaseSync) => T): T {
+      const inspector = new DatabaseSync(native.databasePath);
+      try {
+        return inspect(inspector);
+      } finally {
+        inspector.close();
+      }
+    }
+
+    // Step 1: Migration setup (PRAGMA table_info) fails after WAL is enabled; partial handle closes and v6 data stays untouched.
     native.failPragmaContains = 'PRAGMA table_info';
     await expect(database.openDatabase()).rejects.toThrow(
       'injected pragma failure for PRAGMA table_info',
     );
-    expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
-    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 6 });
+    expect(native.isOpen).toBe(false);
+    expect(native.database).toBeNull();
+    expect(native.hasRegisteredConnection).toBe(false);
+    expect(inspectDiskDatabase((db) => db.prepare('PRAGMA user_version').get())).toEqual({
+      user_version: 6,
+    });
 
-    // Step 2: Retry advances v6 -> v7, then fails mid-v8 DDL and rolls back v8 atomically.
+    // Step 2: Retry opens a fresh connection, advances v6 -> v7, fails mid-v8 DDL, closes handle, and rolls back v8 atomically.
     let taskCount = 0;
     native.onTransactionTask = () => {
       taskCount += 1;
@@ -1798,16 +1879,23 @@ describe('native progress transactions against SQLite', () => {
       }
     };
     await expect(database.openDatabase()).rejects.toThrow('injected mid-v8 DDL failure');
-    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 7 });
-    const v7BookCols = (
-      native.database?.prepare("PRAGMA table_info('books')").all() as Array<{ name: string }>
+    expect(native.isOpen).toBe(false);
+    expect(native.database).toBeNull();
+    expect(native.hasRegisteredConnection).toBe(false);
+    expect(native.retrieveConnectionCalls).toBe(0);
+    expect(inspectDiskDatabase((db) => db.prepare('PRAGMA user_version').get())).toEqual({
+      user_version: 7,
+    });
+    const v7BookCols = inspectDiskDatabase(
+      (db) => db.prepare("PRAGMA table_info('books')").all() as Array<{ name: string }>,
     ).map((col) => col.name);
     expect(v7BookCols).not.toContain('remote_file_size');
     expect(v7BookCols).not.toContain('downloaded_bytes');
-    expect(native.database?.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    expect(inspectDiskDatabase((db) => db.prepare('PRAGMA foreign_key_check').all())).toEqual([]);
 
-    // Step 3: In-process retry completes v7 -> v8 and preserves all populated state across reopen.
+    // Step 3: In-process retry completes v7 -> v8 on a fresh connection and preserves all populated state across reopen.
     await expect(database.openDatabase()).resolves.toBeDefined();
+    expect(native.createConnectionCalls).toBe(3);
     const reopened = await reopenDatabase(database);
     expect(await reopened.getServer()).toMatchObject({ id: server.id, kavitaVersion: '0.8.4' });
     expect(await reopened.getBooks(server.id)).toEqual([
@@ -1840,7 +1928,7 @@ describe('native progress transactions against SQLite', () => {
     expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
     expect(native.database?.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 
-    // Step 4: Reset after a populated migration-setup failure cleans up WAL sidecars while gating opens.
+    // Step 4: Reset after a populated migration-setup failure cleans up storage while gating opens.
     await reopened.resetLocalDatabase();
     expect(readdirSync(directory)).toEqual([]);
     writePopulatedV6File();
@@ -1849,7 +1937,7 @@ describe('native progress transactions against SQLite', () => {
     await expect(reopened.openDatabase()).rejects.toThrow(
       'injected pragma failure for PRAGMA table_info',
     );
-    expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
+    expect(native.isOpen).toBe(false);
 
     const deletePause = pauseNextHook('beforeDeleteDatabase');
     const freshServer = { ...server, id: 'post-reset-server', displayName: 'Post Reset' };
@@ -1869,4 +1957,180 @@ describe('native progress transactions against SQLite', () => {
     expect(await reopened.getBooks(server.id)).toEqual([]);
     expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
   });
+
+  it('returns false from saveRemoteProgress when the book has vanished and expected state is null', async () => {
+    const database = await importDatabase();
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [book]);
+    const remote = {
+      libraryId: book.libraryId,
+      seriesId: book.seriesId,
+      volumeId: book.volumeId,
+      chapterId: book.chapterId,
+      pageNum: 55,
+      bookScrollId: '/vanished-remote',
+      lastModifiedUtc: '2026-02-01T00:00:00.000Z',
+    };
+
+    // Unseeded book never existed in books table.
+    const missingBook = { ...book, id: 'server:99:999', seriesId: 99, chapterId: 999 };
+    expect(await database.saveRemoteProgress(missingBook, remote, null)).toBe(false);
+    expect(await database.getReadingState(missingBook.id)).toBeNull();
+
+    // Seeded book deleted via reconcileBooks([]) (no local data retained) or removeServer().
+    await database.reconcileBooks(server.id, []);
+    expect(await database.getBooks(server.id)).toEqual([]);
+    expect(await database.saveRemoteProgress(book, remote, null)).toBe(false);
+    expect(await database.getReadingState(book.id)).toBeNull();
+    expect(await database.getPendingSync(server.id)).toEqual([]);
+    expect(
+      native.database
+        ?.prepare(
+          'SELECT (SELECT COUNT(*) FROM books) AS books_count, (SELECT COUNT(*) FROM reading_state) AS reading_count',
+        )
+        .get(),
+    ).toEqual({ books_count: 0, reading_count: 0 });
+  });
+
+  it('aborts resetLocalDatabase without unlinking main DB when an active SQLite reader blocks WAL checkpoint/transition, then succeeds once released', async () => {
+    const database = await importDatabase();
+    await seedDatabase(database);
+    expect(existsSync(native.databasePath)).toBe(true);
+    expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
+
+    // Hold a real SQLite read snapshot on an older WAL frame, then commit a newer WAL frame so
+    // PRAGMA wal_checkpoint(TRUNCATE) genuinely returns busy=1 in C SQLite.
+    const reader = new DatabaseSync(native.databasePath, { timeout: 0 });
+    try {
+      reader.exec('BEGIN');
+      expect(reader.prepare('SELECT COUNT(*) AS count FROM books').get()).toEqual({ count: 1 });
+
+      await database.saveLocalProgress(book, 'uncheckpointed-cfi', '/uncheckpointed', 0.85);
+
+      await expect(database.resetLocalDatabase()).rejects.toThrow(
+        /Could not reset local storage:.*(WAL checkpoint busy|journal_mode=DELETE|locked)/,
+      );
+      expect(native.isOpen).toBe(false);
+      expect(existsSync(native.databasePath)).toBe(true);
+      expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
+    } finally {
+      try {
+        reader.exec('ROLLBACK');
+      } catch {
+        // Already ended.
+      }
+      reader.close();
+    }
+
+    // Reopen, verify data survived the refused reset intact, then reset cleanly with no reader lock.
+    expect(await database.getReadingState(book.id)).toMatchObject({
+      cfi: 'uncheckpointed-cfi',
+      percentage: 0.85,
+      pendingSync: true,
+    });
+    await expect(database.resetLocalDatabase()).resolves.toBeUndefined();
+    expect(readdirSync(directory)).toEqual([]);
+  }, 15_000);
+
+  it.each(['android', 'ios'] as const)(
+    'upgrades populated v6 storage to v8 and removes all SQLite sidecars across active, failed-startup, corrupt, and crashed-WAL resets on %s',
+    async (platform) => {
+      native.platform = platform;
+      native.enforceNativePluginContracts = true;
+      const { migrations } = await import('./schema');
+      const ts = '2026-09-01T00:00:00.000Z';
+
+      const seeded = new DatabaseSync(native.databasePath);
+      seeded.exec('PRAGMA foreign_keys = ON;');
+      for (const migration of migrations.slice(0, 6)) {
+        seeded.exec(migration.statements);
+        seeded.exec(`PRAGMA user_version = ${migration.version};`);
+      }
+      seeded
+        .prepare(
+          `INSERT INTO server_config
+            (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+            VALUES (?, ?, ?, ?, '0.8.4', ?)`,
+        )
+        .run(server.id, server.displayName, server.baseUrl, server.credentialRef, ts);
+      seeded
+        .prepare(
+          `INSERT INTO books
+            (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+             description_html, format, metadata_refreshed_at, download_path, download_status, file_size,
+             pages, pages_read, created_at, last_read_at, remote_available)
+            VALUES (?, ?, 1, 1, 10, 10, ?, 'Ursula K. Le Guin', 'Hainish Cycle',
+             NULL, 'epub', ?, 'books/dispossessed.epub', 'available', 180000,
+             100, 40, ?, ?, 1)`,
+        )
+        .run(book.id, server.id, book.title, ts, ts, ts);
+      seeded
+        .prepare(
+          `INSERT INTO reading_state
+            (book_id, cfi, kavita_xpath, percentage, local_updated_at, pending_sync)
+            VALUES (?, 'epubcfi(/6/8)', '/body/p[4]', 0.4, ?, 1)`,
+        )
+        .run(book.id, ts);
+      seeded
+        .prepare(
+          `INSERT INTO sync_queue
+            (book_id, payload_json, created_at, updated_at, revision)
+            VALUES (?, '{"pageNum":40}', ?, ?, 3)`,
+        )
+        .run(book.id, ts, ts);
+      seeded.close();
+
+      // 1. Populated v6 -> v8 upgrade in WAL mode + active reset.
+      const database = await importDatabase();
+      expect(await database.getReadingState(book.id)).toMatchObject({
+        cfi: 'epubcfi(/6/8)',
+        syncRevision: 3,
+        pendingSync: true,
+      });
+      expect(await database.getBooks(server.id)).toMatchObject([
+        {
+          id: book.id,
+          downloadedBytes: 180000,
+          downloadedPages: 100,
+        },
+      ]);
+      expect(native.database?.prepare('PRAGMA journal_mode').get()).toEqual({
+        journal_mode: 'wal',
+      });
+      expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
+      expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
+
+      await database.resetLocalDatabase();
+      expect(readdirSync(directory)).toEqual([]);
+      expect(native.hasRegisteredConnection).toBe(false);
+
+      // 2. Cold-boot / post-crash reset when RW_turnleaf is unregistered and orphaned -wal/-shm/-journal exist on disk.
+      writeFileSync(native.databasePath, 'corrupt-or-crashed-db');
+      writeFileSync(`${native.databasePath}-wal`, 'orphaned-wal-frames');
+      writeFileSync(`${native.databasePath}-shm`, 'orphaned-shm-index');
+      writeFileSync(`${native.databasePath}-journal`, 'orphaned-rollback-journal');
+      native.deletedIosSidecars = [];
+
+      await database.resetLocalDatabase();
+      expect(readdirSync(directory)).toEqual([]);
+      expect(native.hasRegisteredConnection).toBe(false);
+      if (platform === 'ios') {
+        expect(native.deletedIosSidecars).toEqual([
+          'turnleafSQLite.db-wal',
+          'turnleafSQLite.db-shm',
+          'turnleafSQLite.db-journal',
+        ]);
+      } else {
+        expect(native.deletedIosSidecars).toEqual([]);
+      }
+
+      // 3. Reopen after reset creates a clean v8 WAL database ready for writes.
+      await database.saveServer(server);
+      expect(await database.getServer()).toEqual(server);
+      expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
+      expect(native.database?.prepare('PRAGMA journal_mode').get()).toEqual({
+        journal_mode: 'wal',
+      });
+    },
+  );
 });

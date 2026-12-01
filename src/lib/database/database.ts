@@ -1,4 +1,5 @@
 import { Capacitor } from '@capacitor/core';
+import { Directory, Filesystem } from '@capacitor/filesystem';
 import {
   CapacitorSQLite,
   SQLiteConnection,
@@ -346,8 +347,9 @@ function toNativeStatementSet(tasks: readonly capTask[]): capSQLiteSet[] {
 async function runNativeStatementSet(
   db: Pick<SQLiteDBConnection, 'executeSet'>,
   tasks: readonly capTask[],
-): Promise<void> {
-  await db.executeSet(toNativeStatementSet(tasks));
+): Promise<number> {
+  const result = await db.executeSet(toNativeStatementSet(tasks));
+  return Number(result.changes?.changes ?? 0);
 }
 
 async function executeNativeTransaction(
@@ -505,28 +507,218 @@ async function withNativeWrite<T>(
 }
 
 async function runNativeWriteTransaction(tasks: readonly capTask[]): Promise<void> {
-  await withNativeWrite(undefined, (db) => runNativeStatementSet(db, tasks));
+  await withNativeWrite(undefined, async (db) => {
+    await runNativeStatementSet(db, tasks);
+  });
 }
 
 async function runNativeWriteStatement(statement: string, values: unknown[] = []): Promise<void> {
   await withNativeWrite(undefined, (db) => db.run(statement, values).then(() => undefined));
 }
 
+const SQLITE_DB_NAME = 'turnleaf';
+const WAL_TEARDOWN_MAX_ATTEMPTS = 3;
+const WAL_TEARDOWN_RETRY_BASE_MS = 25;
+const WAL_TEARDOWN_RETRY_BUSY_TIMEOUT_MS = 100;
+const IOS_SQLITE_SIDECAR_FILES = [
+  'turnleafSQLite.db-wal',
+  'turnleafSQLite.db-shm',
+  'turnleafSQLite.db-journal',
+] as const;
+
+function isIosNativePlatform(): boolean {
+  return (
+    Capacitor.isNativePlatform() &&
+    typeof Capacitor.getPlatform === 'function' &&
+    Capacitor.getPlatform() === 'ios'
+  );
+}
+
+function isMissingFilesystemEntryError(error: unknown): boolean {
+  if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return true;
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /does not exist|no such file|not found|enoent/i.test(message);
+}
+
+function isCorruptOrClosedSqliteError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === 'SQLITE_CORRUPT' || code === 'SQLITE_NOTADB') return true;
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /malformed|not a database|SQLITE_CORRUPT|SQLITE_NOTADB|not opened|is not open|closed/i.test(
+    message,
+  );
+}
+
+function isMissingSqliteConnectionError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /No available connection|Connection to .+ not available|Connection .+ does not exist/i.test(
+    message,
+  );
+}
+
+async function closeSqliteConnectionRegistryQuietly(
+  sqlite: Partial<Pick<SQLiteConnection, 'closeConnection'>>,
+): Promise<void> {
+  try {
+    if (typeof sqlite.closeConnection === 'function') {
+      await sqlite.closeConnection(SQLITE_DB_NAME, false);
+    }
+  } catch {
+    // Best effort only; connection entry may already be absent in native dbDict.
+  }
+}
+
+async function closeDatabaseHandleQuietly(
+  db: Pick<SQLiteDBConnection, 'close'> | null,
+  wasOpened: boolean,
+): Promise<void> {
+  if (!db || !wasOpened) return;
+  try {
+    await db.close();
+  } catch {
+    // Best effort only; broken handles still have their registry entry cleared.
+  }
+}
+
+async function deleteIosSqliteSidecars(): Promise<void> {
+  if (!isIosNativePlatform()) return;
+  for (const path of IOS_SQLITE_SIDECAR_FILES) {
+    try {
+      await Filesystem.deleteFile({ path, directory: Directory.Documents });
+    } catch (error) {
+      if (!isMissingFilesystemEntryError(error)) {
+        throw error;
+      }
+    }
+  }
+}
+
+async function teardownOpenWalConnection(
+  sqlite: Partial<Pick<SQLiteConnection, 'closeConnection'>>,
+  db: SQLiteDBConnection,
+): Promise<void> {
+  let refusalError: unknown = null;
+  for (let attempt = 0; attempt < WAL_TEARDOWN_MAX_ATTEMPTS; attempt += 1) {
+    if (attempt > 0) {
+      await new Promise((resolve) => setTimeout(resolve, WAL_TEARDOWN_RETRY_BASE_MS * attempt));
+    }
+    try {
+      if (attempt === 1) {
+        await db.query(`PRAGMA busy_timeout = ${WAL_TEARDOWN_RETRY_BUSY_TIMEOUT_MS};`);
+      }
+      const checkpoint = await db.query('PRAGMA wal_checkpoint(TRUNCATE);');
+      const checkpointRow = checkpoint.values?.[0];
+      const busy = Number(checkpointRow?.busy ?? 1);
+      const logFrames = Number(checkpointRow?.log ?? -1);
+      const checkpointedFrames = Number(checkpointRow?.checkpointed ?? -1);
+      if (
+        !checkpointRow ||
+        !Number.isFinite(busy) ||
+        busy !== 0 ||
+        (logFrames > 0 && checkpointedFrames !== logFrames)
+      ) {
+        refusalError = new Error(
+          `WAL checkpoint busy or incomplete (busy=${String(checkpointRow?.busy ?? 'unknown')}, log=${String(checkpointRow?.log ?? 'unknown')}, checkpointed=${String(checkpointRow?.checkpointed ?? 'unknown')}).`,
+        );
+        continue;
+      }
+      const modeResult = await db.query('PRAGMA journal_mode = DELETE;');
+      const journalMode = modeResult.values?.[0]?.journal_mode;
+      const normalizedMode = typeof journalMode === 'string' ? journalMode.toLowerCase() : '';
+      if (normalizedMode !== 'delete' && normalizedMode !== 'memory') {
+        refusalError = new Error(
+          `SQLite refused journal_mode=DELETE transition (journal_mode=${String(journalMode ?? 'unknown')}).`,
+        );
+        continue;
+      }
+      refusalError = null;
+      break;
+    } catch (error) {
+      if (isCorruptOrClosedSqliteError(error)) {
+        refusalError = null;
+        break;
+      }
+      refusalError = error;
+    }
+  }
+
+  await closeDatabaseHandleQuietly(db, true);
+  if (refusalError !== null) {
+    await closeSqliteConnectionRegistryQuietly(sqlite);
+    throw refusalError;
+  }
+}
+
+async function deleteNativeDatabaseFiles(
+  sqlite: Pick<SQLiteConnection, 'createConnection'> &
+    Partial<Pick<SQLiteConnection, 'closeConnection'>>,
+): Promise<void> {
+  try {
+    await CapacitorSQLite.deleteDatabase({ database: SQLITE_DB_NAME, readonly: false });
+  } catch (error) {
+    if (!isMissingSqliteConnectionError(error)) {
+      throw error;
+    }
+    await sqlite.createConnection(SQLITE_DB_NAME, false, 'no-encryption', 1, false);
+    await CapacitorSQLite.deleteDatabase({ database: SQLITE_DB_NAME, readonly: false });
+  } finally {
+    await closeSqliteConnectionRegistryQuietly(sqlite);
+  }
+  await deleteIosSqliteSidecars();
+}
+
+/**
+ * Open and configure the native SQLite connection outside of any transaction.
+ *
+ * Durability assessment (`PRAGMA journal_mode = WAL` + `PRAGMA synchronous = NORMAL`):
+ * - Corruption safety: in WAL mode, `NORMAL` fsyncs WAL checkpoints before overwriting main-DB
+ *   pages, keeping database structure corruption-safe across app crashes and sudden power loss.
+ * - App crash / force-stop durability: committed WAL frames are written immediately to the OS
+ *   page cache, so process kills, WebView terminations, and `am force-stop` retain commits.
+ * - Power-loss trade-off: `NORMAL` skips per-commit `fsync`/`F_FULLFSYNC` so frequent debounced
+ *   page-turn writes do not stall on mobile or e-ink flash storage. A sudden device power loss
+ *   or kernel panic before OS writeback or the next WAL checkpoint can roll back the most recent
+ *   uncheckpointed local transactions (`reading_state` + `sync_queue` atomically, or recent
+ *   `preferences`/`server_config` updates), while server-synced state, Keychain/Keystore API
+ *   keys, and staged EPUB files on disk remain intact.
+ */
 async function openNativeDatabase(): Promise<SQLiteDBConnection> {
   const sqlite = new SQLiteConnection(CapacitorSQLite);
-  const consistency = await sqlite.checkConnectionsConsistency();
-  const existing = (await sqlite.isConnection('turnleaf', false)).result;
-  const db =
-    consistency.result && existing
-      ? await sqlite.retrieveConnection('turnleaf', false)
-      : await sqlite.createConnection('turnleaf', false, 'no-encryption', 1, false);
-  await db.open();
-  openConnection = db;
-  await db.query('PRAGMA journal_mode = WAL;');
-  await db.execute('PRAGMA synchronous = NORMAL;', false);
-  await db.query('PRAGMA busy_timeout = 5000;');
-  await migrateDatabase(db);
-  return db;
+  let db: SQLiteDBConnection | null = null;
+  let opened = false;
+  try {
+    const consistency = await sqlite.checkConnectionsConsistency();
+    const existing = (await sqlite.isConnection(SQLITE_DB_NAME, false)).result;
+    db =
+      consistency.result && existing
+        ? await sqlite.retrieveConnection(SQLITE_DB_NAME, false)
+        : await sqlite.createConnection(SQLITE_DB_NAME, false, 'no-encryption', 1, false);
+    await db.open();
+    opened = true;
+    openConnection = db;
+    const walResult = await db.query('PRAGMA journal_mode = WAL;');
+    const journalMode = walResult.values?.[0]?.journal_mode;
+    const normalizedMode = typeof journalMode === 'string' ? journalMode.toLowerCase() : '';
+    // File-backed native databases transition to 'wal'; ':memory:' SQLite test harnesses retain 'memory'.
+    if (normalizedMode !== 'wal' && normalizedMode !== 'memory') {
+      throw new Error(
+        `SQLite refused WAL journal mode (journal_mode=${String(journalMode ?? 'unknown')}).`,
+      );
+    }
+    await db.execute('PRAGMA synchronous = NORMAL;', false);
+    await db.query('PRAGMA busy_timeout = 5000;');
+    await migrateDatabase(db);
+    return db;
+  } catch (error) {
+    if (db && openConnection === db) {
+      openConnection = null;
+    }
+    await closeDatabaseHandleQuietly(db, opened);
+    if (db) {
+      await closeSqliteConnectionRegistryQuietly(sqlite);
+    }
+    throw error;
+  }
 }
 
 export async function resetLocalDatabase(): Promise<void> {
@@ -554,7 +746,7 @@ export async function resetLocalDatabase(): Promise<void> {
       try {
         await inFlightOpen;
       } catch {
-        // Best effort only; reset still cleans up partially opened storage.
+        // Best effort only; reset still cleans up storage files and sidecars.
       }
     }
     let pending = nativeTransactionQueue;
@@ -563,28 +755,15 @@ export async function resetLocalDatabase(): Promise<void> {
       pending = nativeTransactionQueue;
       await pending;
     }
+    const sqlite = new SQLiteConnection(CapacitorSQLite);
     const db = connection ?? openConnection;
     connection = null;
     openConnection = null;
     opening = null;
     if (db) {
-      try {
-        await db.query('PRAGMA wal_checkpoint(TRUNCATE);');
-      } catch {
-        // Best effort only; continue reverting journal mode and closing.
-      }
-      try {
-        await db.query('PRAGMA journal_mode = DELETE;');
-      } catch {
-        // Best effort only; a broken connection can still be closed and removed.
-      }
-      try {
-        await db.close();
-      } catch {
-        // Best effort only; a broken connection can still be removed.
-      }
+      await teardownOpenWalConnection(sqlite, db);
     }
-    await CapacitorSQLite.deleteDatabase({ database: 'turnleaf', readonly: false });
+    await deleteNativeDatabaseFiles(sqlite);
     clearServerLineageRemaps();
     clearBootThemeCache();
   } catch (error) {
@@ -2139,7 +2318,7 @@ export async function saveRemoteProgress(
     if (!matches(await queryNativeReadingState(db, book.id))) return false;
     const queue = await db.query('SELECT 1 FROM sync_queue WHERE book_id=?', [book.id]);
     if (queue.values?.length) return false;
-    await runNativeStatementSet(db, [
+    const changes = await runNativeStatementSet(db, [
       {
         statement: `INSERT INTO reading_state
           (book_id,cfi,kavita_xpath,percentage,local_updated_at,synced_local_updated_at,
@@ -2168,7 +2347,7 @@ export async function saveRemoteProgress(
         values: [normalized.pagesRead, normalized.serverUpdatedAt, book.id],
       },
     ]);
-    return true;
+    return changes > 0;
   });
 }
 
