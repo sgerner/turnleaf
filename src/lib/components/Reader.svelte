@@ -234,6 +234,8 @@
   let syncingLatest = $state(false);
   let destroyed = false;
   let localNavigationDuringSession = false;
+  let navigationGeneration = 0;
+  let annotationsPanelGeneration = 0;
   let activeBookId = untrack(() => bookId);
   const nativeFeatures = Capacitor.isNativePlatform()
     ? createReaderNativeFeatures({
@@ -289,6 +291,7 @@
   });
 
   async function openReaderSession(): Promise<void> {
+    navigationGeneration += 1;
     const nextSession = new ReaderSession(bookUrl);
     session = nextSession;
     await nextSession.open(
@@ -310,6 +313,7 @@
         if (annotationsVisible) refreshVisiblePassages();
         updateDocumentTitle();
         if (origin === 'link') {
+          navigationGeneration += 1;
           linkReturnTarget = returnTarget ?? null;
         } else if (origin === 'navigation') {
           linkReturnTarget = null;
@@ -451,6 +455,8 @@
   onDestroy(() => {
     flushPendingAppearance();
     destroyed = true;
+    navigationGeneration += 1;
+    annotationsPanelGeneration += 1;
     onMountChange?.(false);
     removeBackHandler?.();
     removeBackHandler = null;
@@ -571,6 +577,7 @@
     settingsVisible = true;
     tocVisible = false;
     bookmarksVisible = false;
+    if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
     searchVisible = false;
     tocOpener = null;
@@ -596,6 +603,7 @@
     tocVisible = true;
     settingsVisible = false;
     bookmarksVisible = false;
+    if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
     searchVisible = false;
     settingsOpener = null;
@@ -626,6 +634,7 @@
     bookmarksVisible = true;
     settingsVisible = false;
     tocVisible = false;
+    if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
     searchVisible = false;
     settingsOpener = null;
@@ -666,6 +675,7 @@
     annotationsOpener = activeElement();
     refreshVisiblePassages();
     annotationMessage = '';
+    annotationsPanelGeneration += 1;
     annotationsVisible = true;
     settingsVisible = false;
     tocVisible = false;
@@ -689,6 +699,7 @@
   }
 
   function closeAnnotations(): void {
+    annotationsPanelGeneration += 1;
     annotationsVisible = false;
     if (!hasSelectionDraft()) {
       selectedText = null;
@@ -720,6 +731,7 @@
     settingsVisible = false;
     tocVisible = false;
     bookmarksVisible = false;
+    if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
     settingsOpener = null;
     tocOpener = null;
@@ -750,6 +762,7 @@
       tocVirtualizationFrame = null;
     }
     bookmarksVisible = false;
+    if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
     searchVisible = false;
     settingsOpener = null;
@@ -1391,25 +1404,43 @@
   }
 
   async function openAnnotationLocation(annotation: StoredAnnotation): Promise<void> {
-    if (!session) return;
+    const reader = session;
+    if (!reader) return;
+    flushPendingAppearance();
     const opener = activeElement();
+    const navGeneration = ++navigationGeneration;
+    const panelGeneration = annotationsPanelGeneration;
+    const ownsAnnotationJump = (): boolean =>
+      !destroyed &&
+      session === reader &&
+      navigationGeneration === navGeneration &&
+      annotationsVisible &&
+      annotationsPanelGeneration === panelGeneration &&
+      !error &&
+      !pendingSyncLocation;
+    const resolveErrorOpener = (): HTMLElement | null =>
+      opener && annotationsPanel?.contains(opener) ? opener : annotationsPanel;
+
     let restored: boolean;
     try {
-      restored = await session.displayCfi(annotation.cfi);
+      restored = await reader.displayCfi(annotation.cfi);
     } catch {
       restored = false;
     }
+    if (!ownsAnnotationJump()) return;
     if (!restored) {
       if (!annotation.href) {
-        openReaderError(t('reader.error.savedLocationUnavailable'), opener);
+        openReaderError(t('reader.error.savedLocationUnavailable'), resolveErrorOpener());
         return;
       }
       try {
-        await session.display(annotation.href);
+        await reader.display(annotation.href);
       } catch {
-        openReaderError(t('reader.error.savedLocationUnavailable'), opener);
+        if (!ownsAnnotationJump()) return;
+        openReaderError(t('reader.error.savedLocationUnavailable'), resolveErrorOpener());
         return;
       }
+      if (!ownsAnnotationJump()) return;
     }
     closeAnnotations();
     showControls();
@@ -1518,6 +1549,7 @@
   async function openSearchResult(result: ReaderSearchResult): Promise<void> {
     if (!session) return;
     flushPendingAppearance();
+    navigationGeneration += 1;
     try {
       await session.displayCfi(result.cfi);
       closeSearch();
@@ -1531,6 +1563,7 @@
     if (!session) return;
     flushPendingAppearance();
     const opener = activeElement();
+    navigationGeneration += 1;
     try {
       const restored = await session.displayCfi(saved.cfi);
       if (!restored && saved.href) await session.display(saved.href);
@@ -1547,6 +1580,7 @@
     const opener = activeElement();
     const restoreLink = opener === returnToLinkButton;
     const target = linkReturnTarget;
+    navigationGeneration += 1;
     try {
       const restored = await session.displayCfi(target.cfi);
       if (!restored && target.href) await session.display(target.href);
@@ -1562,6 +1596,7 @@
     const opener = activeElement();
     try {
       flushPendingAppearance();
+      navigationGeneration += 1;
       if (direction === 'next') await session.next();
       else await session.previous();
     } catch (cause) {
@@ -1638,6 +1673,7 @@
     try {
       await progress.accept?.();
       if (destroyed || session !== reader) return;
+      navigationGeneration += 1;
       await displaySyncedLocation(reader, progress);
       showControls();
       restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
@@ -1669,6 +1705,7 @@
       if (progress && !showFeedback && hasDivergentSyncLocation(progress)) {
         await progress.accept?.();
         if (destroyed || session !== reader || localNavigationDuringSession) return;
+        navigationGeneration += 1;
         await displaySyncedLocation(reader, progress);
       }
       if (showFeedback) {
@@ -2408,6 +2445,7 @@
                     aria-current={isCurrent ? 'location' : undefined}
                     type="button"
                     onclick={() => {
+                      navigationGeneration += 1;
                       void session?.display(item.href);
                       closeToc();
                     }}
@@ -2461,6 +2499,7 @@
                           type="button"
                           onkeydown={(event) => void continueTocTabbing(event, row.index)}
                           onclick={() => {
+                            navigationGeneration += 1;
                             void session?.display(row.href);
                             closeToc();
                           }}

@@ -595,4 +595,166 @@ describe('Reader sortable chapter notes panel and structured exports', () => {
     expect(isMarkedInert(target.querySelector('.reader-overlay'))).toBe(false);
     expect(document.activeElement).toBe(missingJumpBtn);
   });
+
+  it('ignores stale annotation jumps after the notes panel closes and reopens and another note is selected', async () => {
+    function createDeferred<T>() {
+      let resolve!: (value: T | PromiseLike<T>) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+
+    const saved = JSON.stringify([
+      {
+        id: 'ann-a',
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        excerpt: 'Note A passage in chapter one.',
+        note: 'First note',
+        createdAt: '2026-04-01T00:00:00.000Z',
+        href: 'ch1.xhtml',
+        chapter: 'Chapter 1: Arrival',
+        percentage: 0.1,
+      },
+      {
+        id: 'ann-b',
+        cfi: 'epubcfi(/6/6!/4/2/1:0)',
+        excerpt: 'Note B passage in chapter three.',
+        note: 'Second note',
+        createdAt: '2026-04-02T00:00:00.000Z',
+        href: 'ch3.xhtml',
+        chapter: 'Chapter 3: Departure',
+        percentage: 0.67,
+      },
+    ]);
+    mocks.getPreferencesMock.mockResolvedValue(new Map([['readerAnnotations:book-race', saved]]));
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-race',
+        title: 'Race Condition Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    await settle();
+    const notesToolbarBtn = target.querySelector<HTMLButtonElement>(
+      '[aria-controls="reader-annotations"]',
+    )!;
+    notesToolbarBtn.focus();
+    notesToolbarBtn.click();
+    await settle();
+
+    const deferredA = createDeferred<boolean>();
+    const deferredB = createDeferred<boolean>();
+    mocks.displayCfiImpl.mockImplementation((cfi: string) => {
+      if (cfi === 'epubcfi(/6/2!/4/2/1:0)') return deferredA.promise;
+      if (cfi === 'epubcfi(/6/6!/4/2/1:0)') return deferredB.promise;
+      return Promise.resolve(true);
+    });
+
+    // 1. Select Note A while its displayCfi remains pending
+    const initialPanel = target.querySelector<HTMLElement>('#reader-annotations')!;
+    const noteABtn = initialPanel.querySelector<HTMLButtonElement>(
+      '[data-reader-focus="annotation-jump"][data-reader-focus-id="ann-a"]',
+    )!;
+    noteABtn.focus();
+    noteABtn.click();
+    await settle();
+
+    expect(mocks.displayCfiImpl).toHaveBeenCalledTimes(1);
+    expect(mocks.displayCfiImpl).toHaveBeenLastCalledWith('epubcfi(/6/2!/4/2/1:0)');
+
+    // 2. Close the notes panel and reopen a fresh notes panel while Note A is still pending
+    initialPanel
+      .querySelector<HTMLButtonElement>('button[aria-label="Close highlights and notes"]')!
+      .click();
+    await settle();
+    expect(target.querySelector('#reader-annotations')).toBeNull();
+
+    notesToolbarBtn.focus();
+    notesToolbarBtn.click();
+    await settle();
+    const reopenedPanel = target.querySelector<HTMLElement>('#reader-annotations')!;
+    expect(reopenedPanel).not.toBeNull();
+    expect(reopenedPanel).not.toBe(initialPanel);
+
+    // 3. Select Note B in the reopened panel while Note B also remains pending
+    const noteBBtn = reopenedPanel.querySelector<HTMLButtonElement>(
+      '[data-reader-focus="annotation-jump"][data-reader-focus-id="ann-b"]',
+    )!;
+    noteBBtn.focus();
+    noteBBtn.click();
+    await settle();
+
+    expect(mocks.displayCfiImpl).toHaveBeenCalledTimes(2);
+    expect(mocks.displayCfiImpl).toHaveBeenLastCalledWith('epubcfi(/6/6!/4/2/1:0)');
+    expect(document.activeElement).toBe(noteBBtn);
+
+    // 4. Resolve stale Note A (false would trigger ch1.xhtml fallback + close panel if unguarded)
+    const focusSpy = vi.spyOn(HTMLElement.prototype, 'focus');
+    try {
+      deferredA.resolve(false);
+      await settle();
+
+      expect(mocks.displayImpl).not.toHaveBeenCalled();
+      expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+      expect(target.querySelector('#reader-annotations')).toBe(reopenedPanel);
+      expect(document.activeElement).toBe(noteBBtn);
+      expect(focusSpy).not.toHaveBeenCalled();
+    } finally {
+      focusSpy.mockRestore();
+    }
+
+    // 5. Completing Note B closes the reopened panel cleanly and restores focus to toolbar
+    deferredB.resolve(true);
+    await settle();
+
+    expect(target.querySelector('#reader-annotations')).toBeNull();
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(document.activeElement).toBe(notesToolbarBtn);
+
+    // 6. Also verify panel ownership alone: Note A pending -> panel closes and reopens -> Note A resolves true before another note is selected
+    notesToolbarBtn.focus();
+    notesToolbarBtn.click();
+    await settle();
+
+    const deferredPanelOnly = createDeferred<boolean>();
+    mocks.displayCfiImpl.mockImplementationOnce(() => deferredPanelOnly.promise);
+
+    const panelBeforeReopen = target.querySelector<HTMLElement>('#reader-annotations')!;
+    panelBeforeReopen
+      .querySelector<HTMLButtonElement>(
+        '[data-reader-focus="annotation-jump"][data-reader-focus-id="ann-a"]',
+      )!
+      .click();
+    await settle();
+
+    panelBeforeReopen
+      .querySelector<HTMLButtonElement>('button[aria-label="Close highlights and notes"]')!
+      .click();
+    await settle();
+    notesToolbarBtn.focus();
+    notesToolbarBtn.click();
+    await settle();
+
+    const panelAfterReopen = target.querySelector<HTMLElement>('#reader-annotations')!;
+    const activeInsideReopened = document.activeElement;
+    expect(panelAfterReopen.contains(activeInsideReopened)).toBe(true);
+
+    deferredPanelOnly.resolve(true);
+    await settle();
+
+    expect(target.querySelector('#reader-annotations')).toBe(panelAfterReopen);
+    expect(document.activeElement).toBe(activeInsideReopened);
+  });
 });
