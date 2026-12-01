@@ -30,6 +30,8 @@ jobs:
       already_released: ${{ steps.release_preflight.outputs.already_released }}
       release_tag: ${{ steps.release_version.outputs.release_tag }}
       version_base: ${{ steps.release_version.outputs.version_base }}
+      version_code: ${{ steps.release_version.outputs.version_code }}
+      version_name: ${{ steps.release_version.outputs.version_name }}
       tested_revision: ${{ steps.release_version.outputs.tested_revision }}
       apk_sha256: ${{ steps.stage_release.outputs.apk_sha256 }}
       notes_sha256: ${{ steps.stage_release.outputs.notes_sha256 }}
@@ -42,7 +44,6 @@ jobs:
           ref: ${{ env.TESTED_REVISION }}
 
       - name: Confirm release revision is current master
-        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
           TESTED_REVISION: ${{ env.TESTED_REVISION }}
@@ -108,6 +109,8 @@ jobs:
           echo "TURNLEAF_RELEASE_TAG=${RELEASE_TAG}" >> "$GITHUB_ENV"
           echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
           echo "version_base=${BASE_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${RELEASE_VERSION}" >> "$GITHUB_OUTPUT"
           echo "tested_revision=${TESTED_REVISION}" >> "$GITHUB_OUTPUT"
 
       - name: Finalize release notes
@@ -264,6 +267,8 @@ jobs:
         id: stage_release
         env:
           TESTED_REVISION: ${{ steps.release_version.outputs.tested_revision }}
+          VERSION_CODE: ${{ steps.release_version.outputs.version_code }}
+          VERSION_NAME: ${{ steps.release_version.outputs.version_name }}
         run: |
           set -eu
           mkdir -p release-payload
@@ -277,13 +282,20 @@ jobs:
           cp "$APK" release-payload/app-release.apk
           (cd release-payload && sha256sum app-release.apk > app-release.apk.sha256)
           printf '%s\n' "$TESTED_REVISION" > release-payload/tested-revision.txt
-          npm run android:verify-release -- release-payload/app-release.apk
           MIN_SDK_VERSION="$(sed -n 's/^[[:space:]]*minSdkVersion[[:space:]]*=[[:space:]]*\([0-9][0-9]*\)[[:space:]]*$/\1/p' android/variables.gradle)"
           APK_SHA256="$(sha256sum release-payload/app-release.apk | awk '{print $1}')"
           NOTES_SHA256="$(sha256sum release-payload/turnleaf-release-notes.md | awk '{print $1}')"
           test -n "$MIN_SDK_VERSION"
           test "${#APK_SHA256}" -eq 64
           test "${#NOTES_SHA256}" -eq 64
+          npm run android:verify-release -- \
+            --apk release-payload/app-release.apk \
+            --sha256 "$APK_SHA256" \
+            --sha256-file release-payload/app-release.apk.sha256 \
+            --min-sdk-version "$MIN_SDK_VERSION" \
+            --cert-sha256 062acb01b22c972bdfe81f224131eb0ea186c1493d046f6dff1ae64f77903e6c \
+            --version-code "$VERSION_CODE" \
+            --version-name "$VERSION_NAME"
           echo "apk_sha256=${APK_SHA256}" >> "$GITHUB_OUTPUT"
           echo "notes_sha256=${NOTES_SHA256}" >> "$GITHUB_OUTPUT"
           echo "min_sdk_version=${MIN_SDK_VERSION}" >> "$GITHUB_OUTPUT"
@@ -320,6 +332,15 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/github-release.mjs
+            scripts/verify-release-apk.mjs
+            scripts/android-build.mjs
+            scripts/check-capacitor-manifests.mjs
+            scripts/capacitor-plugins.mjs
+            scripts/check-android-sdk.mjs
+            scripts/ios-sync.mjs
+            scripts/run-command.mjs
+            android/variables.gradle
+            package.json
           sparse-checkout-cone-mode: false
 
       - name: Download tested release artifacts
@@ -334,9 +355,11 @@ jobs:
           EXPECTED_APK_SHA256: ${{ needs.build-release-apk.outputs.apk_sha256 }}
           EXPECTED_NOTES_SHA256: ${{ needs.build-release-apk.outputs.notes_sha256 }}
           MIN_SDK_VERSION: ${{ needs.build-release-apk.outputs.min_sdk_version }}
+          VERSION_CODE: ${{ needs.build-release-apk.outputs.version_code }}
+          VERSION_NAME: ${{ needs.build-release-apk.outputs.version_name }}
         run: |
           set -eu
-          if [ -z "${TESTED_REVISION:-}" ] || [ -z "${EXPECTED_APK_SHA256:-}" ] || [ -z "${EXPECTED_NOTES_SHA256:-}" ] || [ -z "${MIN_SDK_VERSION:-}" ]; then
+          if [ -z "${TESTED_REVISION:-}" ] || [ -z "${EXPECTED_APK_SHA256:-}" ] || [ -z "${EXPECTED_NOTES_SHA256:-}" ] || [ -z "${MIN_SDK_VERSION:-}" ] || [ -z "${VERSION_CODE:-}" ] || [ -z "${VERSION_NAME:-}" ]; then
             echo "Missing required provenance outputs from build-release-apk." >&2
             exit 1
           fi
@@ -350,6 +373,9 @@ jobs:
           test "${#EXPECTED_NOTES_SHA256}" -eq 64
           case "$MIN_SDK_VERSION" in
             *[!0-9]*) echo "Invalid min_sdk_version output." >&2; exit 1 ;;
+          esac
+          case "$VERSION_CODE" in
+            *[!0-9]*) echo "Invalid version_code output." >&2; exit 1 ;;
           esac
           test "$(cat release-payload/tested-revision.txt)" = "$TESTED_REVISION"
           grep -Fq "Tested revision: \`$TESTED_REVISION\`" release-payload/turnleaf-release-notes.md
@@ -367,25 +393,14 @@ jobs:
             echo "Release notes SHA-256 digest mismatch: expected $EXPECTED_NOTES_SHA256, got $ACTUAL_NOTES_SHA256" >&2
             exit 1
           fi
-          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          BUILD_TOOLS_DIR="${SDK_ROOT}/build-tools"
-          if [ ! -d "$BUILD_TOOLS_DIR" ]; then
-            echo "Android SDK build-tools directory not found at $BUILD_TOOLS_DIR" >&2
-            exit 1
-          fi
-          CANDIDATES="$(find "$BUILD_TOOLS_DIR" -mindepth 2 -maxdepth 2 -name apksigner -print | sort -Vr)"
-          APKSIGNER=""
-          while IFS= read -r candidate; do
-            if [ -n "$candidate" ] && [ -f "$candidate" ] && [ -x "$candidate" ]; then
-              APKSIGNER="$candidate"
-              break
-            fi
-          done <<<"$CANDIDATES"
-          if [ -z "$APKSIGNER" ]; then
-            echo "No executable apksigner binary found under $BUILD_TOOLS_DIR" >&2
-            exit 1
-          fi
-          "$APKSIGNER" verify --min-sdk-version "$MIN_SDK_VERSION" --print-certs release-payload/app-release.apk
+          node scripts/verify-release-apk.mjs \
+            --apk release-payload/app-release.apk \
+            --sha256 "$EXPECTED_APK_SHA256" \
+            --sha256-file release-payload/app-release.apk.sha256 \
+            --min-sdk-version "$MIN_SDK_VERSION" \
+            --cert-sha256 062acb01b22c972bdfe81f224131eb0ea186c1493d046f6dff1ae64f77903e6c \
+            --version-code "$VERSION_CODE" \
+            --version-name "$VERSION_NAME"
 
       - name: Verify APK provenance attestation
         env:
