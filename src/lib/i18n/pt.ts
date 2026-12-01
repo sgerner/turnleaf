@@ -285,6 +285,9 @@ export const pt: PartialMessages = {
   // Book actions modal
   'bookActions.eyebrow': 'Ações do livro',
   'bookActions.closeAriaLabel': 'Fechar ações do livro',
+  'bookActions.pagesOne': '{count} página',
+  'bookActions.pagesOther': '{count} páginas',
+  'bookActions.savedOnThisDevice': 'Salvo neste dispositivo',
   'bookActions.epubSize': 'EPUB · {size}',
   'bookActions.loadingSynopsis': 'Carregando sinopse…',
   'bookActions.removedWarning':

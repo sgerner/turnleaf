@@ -242,6 +242,9 @@ export const zhHans: PartialMessages = {
   // Book actions modal
   'bookActions.eyebrow': '书籍操作',
   'bookActions.closeAriaLabel': '关闭书籍操作',
+  'bookActions.pagesOne': '{count} 页',
+  'bookActions.pagesOther': '{count} 页',
+  'bookActions.savedOnThisDevice': '保存在本设备',
   'bookActions.epubSize': 'EPUB · {size}',
   'bookActions.loadingSynopsis': '正在加载简介…',
   'bookActions.removedWarning':

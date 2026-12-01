@@ -1643,5 +1643,106 @@ describe('Library reading progress helpers and reconciliation flows', () => {
         lastReadAt: '2026-04-20T08:00:00.000Z',
       });
     });
+
+    it('keeps secondary sibling EPUB progress local, hides remote sync controls, shows Saved on this device, and deduplicates shared chapter cover requests', async () => {
+      const primarySibling = makeBook({
+        id: 'server-1:10:1000:1',
+        fileId: 1,
+        fileName: 'main.epub',
+        title: 'Omnibus (Main)',
+        pages: 120,
+        pagesRead: 0,
+        lastReadAt: null,
+        chapterEpubIndex: 0,
+        multiFileChapter: true,
+        syncProgress: true,
+      });
+      const secondarySibling = makeBook({
+        id: 'server-1:10:1000:2',
+        fileId: 2,
+        fileName: 'companion.epub',
+        title: 'Omnibus (Companion)',
+        pages: 80,
+        pagesRead: 0,
+        lastReadAt: null,
+        downloadPath: 'books/server-1-10-1000-2.epub',
+        fileSize: 262_144,
+        remoteFileSize: 262_144,
+        chapterEpubIndex: 1,
+        multiFileChapter: true,
+        syncProgress: false,
+      });
+      currentBooks = [primarySibling, secondarySibling];
+      getReadingStateMock.mockResolvedValue(null);
+
+      await mountLibrary();
+
+      // Both sibling cards share (seriesId: 10, chapterId: 1000) so only one cover request is made
+      await vi.waitFor(() => {
+        expect(getBookCoverMock).toHaveBeenCalledTimes(1);
+      });
+
+      const companionActions = target.querySelector<HTMLButtonElement>(
+        '[data-book-id="server-1:10:1000:2"] [data-book-actions]',
+      );
+      expect(companionActions).not.toBeNull();
+      flushSync(() => {
+        companionActions!.click();
+      });
+
+      const detailsLine = document.querySelector<HTMLElement>('[data-book-details]');
+      expect(detailsLine?.textContent).toContain('80 pages');
+      expect(detailsLine?.textContent).toContain('Saved on this device');
+      const sizeLine = document.querySelector<HTMLElement>('[data-action-filesize]');
+      expect(sizeLine?.textContent).toContain('256 KB');
+      const actionButtons = [...document.querySelectorAll<HTMLButtonElement>('button')].map((b) =>
+        b.textContent?.trim(),
+      );
+      expect(actionButtons).not.toContain('Sync furthest read');
+
+      // Close Book Actions and open secondary sibling in Reader: no remote progress probe or Reader Sync button
+      getProgressMock.mockClear();
+      flushProgressMock.mockClear();
+      const openFromActions = [...document.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent?.trim() === 'Open book',
+      );
+      expect(openFromActions).toBeDefined();
+      openFromActions!.click();
+
+      await vi.waitFor(() => {
+        expect(openSessionMock).toHaveBeenCalledTimes(1);
+      });
+      flushSync();
+      expect(getProgressMock).not.toHaveBeenCalled();
+
+      target
+        .querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')
+        ?.click();
+      flushSync();
+      expect(target.querySelector('button[aria-label="Sync latest reading position"]')).toBeNull();
+
+      await closeReaderView();
+
+      // Marking secondary sibling as read updates reactive state locally without flushing remote sync
+      flushSync(() => {
+        target
+          .querySelector<HTMLButtonElement>(
+            '[data-book-id="server-1:10:1000:2"] [data-book-actions]',
+          )
+          ?.click();
+      });
+      const markReadBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes('Mark as read'),
+      );
+      expect(markReadBtn).toBeDefined();
+      markReadBtn!.click();
+
+      await vi.waitFor(() => {
+        expect(markBookCompletedMock).toHaveBeenCalledWith(
+          expect.objectContaining({ id: 'server-1:10:1000:2', syncProgress: false }),
+        );
+      });
+      expect(flushProgressMock).not.toHaveBeenCalled();
+    });
   });
 });

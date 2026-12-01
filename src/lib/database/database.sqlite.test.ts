@@ -2009,4 +2009,488 @@ describe('idempotent v10 schema upgrades across earlier versions', () => {
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     },
   );
+
+  it('upgrades a populated multi-EPUB v9 database to v10 preserving sibling downloads, local-only progress, sync_queue, and sequence metadata on subsequent refresh', async () => {
+    db = createDatabaseAtVersion(9);
+    const ts = '2026-08-18T12:00:00.000Z';
+    db.exec('PRAGMA foreign_keys = OFF;');
+    db.prepare(
+      `UPDATE books
+       SET id='primary:42:100:2114', file_id=2114, file_name='dune-main.epub',
+           chapter_epub_index=0, multi_file_chapter=1, sync_progress=1
+       WHERE id='primary:42:100'`,
+    ).run();
+    db.prepare(
+      "UPDATE reading_state SET book_id='primary:42:100:2114' WHERE book_id='primary:42:100'",
+    ).run();
+    db.prepare(
+      "UPDATE sync_queue SET book_id='primary:42:100:2114' WHERE book_id='primary:42:100'",
+    ).run();
+    db.exec('PRAGMA foreign_keys = ON;');
+    // Insert the secondary EPUB sibling row at v9 with local-only reading_state and no sync_queue entry
+    db.prepare(
+      `INSERT INTO books
+        (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+         description_html, format, metadata_refreshed_at, download_path, download_status, file_size,
+         pages, pages_read, created_at, last_read_at, remote_available,
+         remote_file_size, downloaded_bytes, downloaded_pages, chapter_key,
+         file_id, file_name, chapter_epub_index, multi_file_chapter, sync_progress)
+       VALUES ('primary:42:100:2115', 'primary', 1, 42, 10, 100, 'Dune (Appendix)', 'Frank Herbert',
+               'Dune Chronicles', '<p>Appendix</p>', 'epub', ?, 'books/dune-appendix.epub', 'available',
+               128000, 40, 20, ?, ?, 1,
+               128000, 128000, 40, 'isbn:9780441172719',
+               2115, 'dune-appendix.epub', 1, 1, 0)`,
+    ).run(ts, ts, ts);
+    db.prepare(
+      `INSERT INTO reading_state
+        (book_id, cfi, kavita_xpath, percentage, local_updated_at, pending_sync, sync_revision)
+       VALUES ('primary:42:100:2115', 'epubcfi(/6/10!/4/2)', '/body/p[10]', 0.5, ?, 0, 1)`,
+    ).run(ts);
+
+    const adapter = createSqliteTestAdapter(db);
+    await migrateDatabase(adapter);
+
+    expect(
+      Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
+    ).toBe(10);
+    expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_FINAL_BOOK_COLUMNS);
+    expect(readBookIndexNames(db)).toEqual(['books_server_file_idx', 'books_server_title_idx']);
+
+    const rowsAfterUpgrade = db
+      .prepare(
+        `SELECT id, file_id, file_name, download_path, download_status, pages_read,
+                chapter_epub_index, multi_file_chapter, sync_progress,
+                sort_order, min_number, volume_number
+         FROM books ORDER BY id`,
+      )
+      .all();
+    expect(rowsAfterUpgrade).toEqual([
+      {
+        id: 'primary:42:100:2114',
+        file_id: 2114,
+        file_name: 'dune-main.epub',
+        download_path: 'books/dune-1.epub',
+        download_status: 'available',
+        pages_read: 120,
+        chapter_epub_index: 0,
+        multi_file_chapter: 1,
+        sync_progress: 1,
+        sort_order: null,
+        min_number: null,
+        volume_number: null,
+      },
+      {
+        id: 'primary:42:100:2115',
+        file_id: 2115,
+        file_name: 'dune-appendix.epub',
+        download_path: 'books/dune-appendix.epub',
+        download_status: 'available',
+        pages_read: 20,
+        chapter_epub_index: 1,
+        multi_file_chapter: 1,
+        sync_progress: 0,
+        sort_order: null,
+        min_number: null,
+        volume_number: null,
+      },
+    ]);
+    expect(
+      db
+        .prepare('SELECT book_id, pending_sync, sync_revision FROM reading_state ORDER BY book_id')
+        .all(),
+    ).toEqual([
+      { book_id: 'primary:42:100:2114', pending_sync: 1, sync_revision: 3 },
+      { book_id: 'primary:42:100:2115', pending_sync: 0, sync_revision: 1 },
+    ]);
+    expect(db.prepare('SELECT book_id, revision FROM sync_queue').all()).toEqual([
+      { book_id: 'primary:42:100:2114', revision: 3 },
+    ]);
+
+    // Subsequent v10 catalog refresh populates sequence fields while keeping both per-file downloads & sibling progress
+    await reconcileBooksInTransaction(
+      adapter,
+      'primary',
+      [
+        {
+          id: 'primary:42:100:2114',
+          serverId: 'primary',
+          libraryId: 1,
+          seriesId: 42,
+          volumeId: 10,
+          chapterId: 100,
+          fileId: 2114,
+          fileName: 'dune-main.epub',
+          title: 'Dune (Main)',
+          author: 'Frank Herbert',
+          series: 'Dune Chronicles',
+          descriptionHtml: '<p>Arrakis</p>',
+          format: 'epub',
+          pages: 200,
+          pagesRead: 120,
+          createdAt: ts,
+          lastReadAt: ts,
+          downloadPath: null,
+          downloadStatus: 'none',
+          fileSize: 512000,
+          remoteFileSize: 512000,
+          chapterKey: 'isbn:9780441172719',
+          chapterEpubIndex: 0,
+          multiFileChapter: true,
+          syncProgress: true,
+          sortOrder: 1,
+          minNumber: 1,
+          volumeNumber: 1,
+        },
+        {
+          id: 'primary:42:100:2115',
+          serverId: 'primary',
+          libraryId: 1,
+          seriesId: 42,
+          volumeId: 10,
+          chapterId: 100,
+          fileId: 2115,
+          fileName: 'dune-appendix.epub',
+          title: 'Dune (Appendix)',
+          author: 'Frank Herbert',
+          series: 'Dune Chronicles',
+          descriptionHtml: '<p>Appendix</p>',
+          format: 'epub',
+          pages: 40,
+          pagesRead: 0,
+          createdAt: ts,
+          lastReadAt: null,
+          downloadPath: null,
+          downloadStatus: 'none',
+          fileSize: 128000,
+          remoteFileSize: 128000,
+          chapterKey: 'isbn:9780441172719',
+          chapterEpubIndex: 1,
+          multiFileChapter: true,
+          syncProgress: false,
+          sortOrder: 1,
+          minNumber: 1,
+          volumeNumber: 1,
+        },
+      ],
+      '2026-08-19T00:00:00.000Z',
+    );
+
+    expect(
+      db
+        .prepare(
+          `SELECT id, download_path, pages_read, sync_progress, sort_order, min_number, volume_number
+           FROM books ORDER BY id`,
+        )
+        .all(),
+    ).toEqual([
+      {
+        id: 'primary:42:100:2114',
+        download_path: 'books/dune-1.epub',
+        pages_read: 120,
+        sync_progress: 1,
+        sort_order: 1,
+        min_number: 1,
+        volume_number: 1,
+      },
+      {
+        id: 'primary:42:100:2115',
+        download_path: 'books/dune-appendix.epub',
+        pages_read: 20,
+        sync_progress: 0,
+        sort_order: 1,
+        min_number: 1,
+        volume_number: 1,
+      },
+    ]);
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+
+  it('rolls back a mid-migration v9 -> v10 failure atomically on a populated multi-EPUB v9 database and upgrades cleanly on retry', async () => {
+    db = createDatabaseAtVersion(9);
+    db.exec('PRAGMA foreign_keys = OFF;');
+    db.prepare(
+      `UPDATE books
+       SET id='primary:42:100:2114', file_id=2114, file_name='dune-main.epub',
+           chapter_epub_index=0, multi_file_chapter=1, sync_progress=1
+       WHERE id='primary:42:100'`,
+    ).run();
+    db.prepare(
+      "UPDATE reading_state SET book_id='primary:42:100:2114' WHERE book_id='primary:42:100'",
+    ).run();
+    db.prepare(
+      "UPDATE sync_queue SET book_id='primary:42:100:2114' WHERE book_id='primary:42:100'",
+    ).run();
+    db.exec('PRAGMA foreign_keys = ON;');
+    db.prepare(
+      `INSERT INTO books
+        (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+         format, metadata_refreshed_at, download_path, download_status, file_size,
+         pages, pages_read, created_at, remote_available, remote_file_size,
+         file_id, file_name, chapter_epub_index, multi_file_chapter, sync_progress)
+       VALUES ('primary:42:100:2115', 'primary', 1, 42, 10, 100, 'Dune (Appendix)', 'Frank Herbert',
+               'Dune Chronicles', 'epub', '2026-08-01T00:00:00.000Z', 'books/dune-appendix.epub',
+               'available', 128000, 40, 20, '2026-08-01T00:00:00.000Z', 1, 128000,
+               2115, 'dune-appendix.epub', 1, 1, 0)`,
+    ).run();
+    const initialV9Columns = readTableColumnNames(db, 'books');
+
+    const state: SqliteTestConnectionState = {
+      databasePath: ':memory:',
+      database: db,
+      isOpen: true,
+      // Fail mid-v10 after adding sort_order and min_number, before volume_number / PRAGMA user_version = 10
+      failTransactionAt: 2,
+    };
+    const adapter = createSqliteTestAdapter(state);
+
+    await expect(migrateDatabase(adapter)).rejects.toThrow('injected transaction failure at 2');
+
+    expect(
+      Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
+    ).toBe(9);
+    expect(readTableColumnNames(db, 'books')).toEqual(initialV9Columns);
+    expect(readTableColumnNames(db, 'books')).not.toContain('sort_order');
+    expect(readTableColumnNames(db, 'books')).not.toContain('min_number');
+    expect(readTableColumnNames(db, 'books')).not.toContain('volume_number');
+    expect(db.prepare('SELECT id, file_id, sync_progress FROM books ORDER BY id').all()).toEqual([
+      { id: 'primary:42:100:2114', file_id: 2114, sync_progress: 1 },
+      { id: 'primary:42:100:2115', file_id: 2115, sync_progress: 0 },
+    ]);
+
+    // Retry with healthy state: upgrades cleanly from v9 -> v10
+    await migrateDatabase(adapter);
+
+    expect(
+      Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
+    ).toBe(10);
+    expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_FINAL_BOOK_COLUMNS);
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+
+  it('migrates legacy single-row multi-EPUB downloads to the primary file book and preserves per-file downloads across refreshes and reversed file order', async () => {
+    db = createDatabaseAtVersion(10);
+    const adapter = createSqliteTestAdapter(db);
+    const legacyMultiChapter: BookRecord = {
+      id: 'primary:82:1406',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 82,
+      volumeId: 188,
+      chapterId: 1406,
+      fileId: null,
+      title: 'Seven Great Monarchies Vol 3',
+      author: 'George Rawlinson',
+      series: 'Seven Great Monarchies',
+      descriptionHtml: null,
+      format: 'EPUB',
+      pages: 9,
+      pagesRead: 4,
+      createdAt: '2026-09-05',
+      lastReadAt: '2026-09-06T00:00:00.000Z',
+      downloadPath: 'books/primary-82-1406.epub',
+      downloadStatus: 'available',
+      fileSize: 1955734,
+      remoteFileSize: 1955734,
+    };
+    await replaceBooksInTransaction(adapter, 'primary', [legacyMultiChapter]);
+    db.prepare(
+      `INSERT INTO reading_state
+        (book_id, cfi, kavita_xpath, percentage, local_updated_at, pending_sync, sync_revision)
+        VALUES (?, ?, ?, ?, ?, 1, 2)`,
+    ).run('primary:82:1406', 'epubcfi(/6/2)', '/body/p[2]', 0.5, '2026-09-06T00:00:00.000Z');
+    db.prepare(
+      `INSERT INTO sync_queue
+        (book_id, payload_json, attempt_count, created_at, updated_at, revision)
+        VALUES (?, '{"pageNum":4}', 0, ?, ?, 2)`,
+    ).run('primary:82:1406', '2026-09-06T00:00:00.000Z', '2026-09-06T00:00:00.000Z');
+    db.prepare('INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)').run(
+      'readerBookmarks:primary:82:1406',
+      '[{"id":"legacy-bm"}]',
+      '2026-09-06T00:00:00.000Z',
+    );
+
+    const primaryFile: BookRecord = {
+      ...legacyMultiChapter,
+      id: 'primary:82:1406:2114',
+      fileId: 2114,
+      fileName: 'pg16163-images-3.epub',
+      title: 'Seven Great Monarchies Vol 3 (pg16163-images-3)',
+      pages: 5,
+      pagesRead: 0,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: 1955734,
+      remoteFileSize: 1955734,
+      chapterEpubIndex: 0,
+      multiFileChapter: true,
+      syncProgress: true,
+      sortOrder: 3,
+      minNumber: 3,
+      volumeNumber: 3,
+    };
+    const secondaryFile: BookRecord = {
+      ...primaryFile,
+      id: 'primary:82:1406:2115',
+      fileId: 2115,
+      fileName: 'Seven-Great-Monarchies-Vol-3-Media.epub',
+      title: 'Seven Great Monarchies Vol 3 (Media)',
+      pages: 4,
+      fileSize: 2169759,
+      remoteFileSize: 2169759,
+      chapterEpubIndex: 1,
+      syncProgress: false,
+    };
+
+    await reconcileBooksInTransaction(
+      adapter,
+      'primary',
+      [primaryFile, secondaryFile],
+      '2026-09-07T00:00:00.000Z',
+    );
+
+    expect(db.prepare('SELECT id FROM books WHERE id=?').get('primary:82:1406')).toBeUndefined();
+    expect(
+      db
+        .prepare(
+          `SELECT id, file_id, download_path, download_status, pages_read, sync_progress, sort_order
+           FROM books WHERE chapter_id=1406 ORDER BY id`,
+        )
+        .all(),
+    ).toEqual([
+      {
+        id: 'primary:82:1406:2114',
+        file_id: 2114,
+        download_path: 'books/primary-82-1406.epub',
+        download_status: 'available',
+        pages_read: 4,
+        sync_progress: 1,
+        sort_order: 3,
+      },
+      {
+        id: 'primary:82:1406:2115',
+        file_id: 2115,
+        download_path: null,
+        download_status: 'none',
+        pages_read: 0,
+        sync_progress: 0,
+        sort_order: 3,
+      },
+    ]);
+    expect(
+      db.prepare('SELECT cfi FROM reading_state WHERE book_id=?').get('primary:82:1406:2114'),
+    ).toEqual({ cfi: 'epubcfi(/6/2)' });
+    expect(
+      db.prepare('SELECT revision FROM sync_queue WHERE book_id=?').get('primary:82:1406:2114'),
+    ).toEqual({ revision: 2 });
+    expect(
+      db
+        .prepare('SELECT value FROM preferences WHERE key=?')
+        .get('readerBookmarks:primary:82:1406:2114'),
+    ).toEqual({ value: '[{"id":"legacy-bm"}]' });
+
+    db.prepare(
+      "UPDATE books SET download_path = ?, download_status = 'available', file_size = 2169759 WHERE id = ?",
+    ).run('books/primary-82-1406-2115.epub', 'primary:82:1406:2115');
+    db.prepare(
+      `INSERT INTO reading_state
+        (book_id, cfi, kavita_xpath, percentage, local_updated_at, pending_sync, sync_revision)
+        VALUES (?, ?, ?, ?, ?, 0, 1)`,
+    ).run('primary:82:1406:2115', 'epubcfi(/6/6)', '/body/p[6]', 0.75, '2026-09-07T01:00:00.000Z');
+    db.prepare('UPDATE books SET pages_read = 3, last_read_at = ? WHERE id = ?').run(
+      '2026-09-07T01:00:00.000Z',
+      'primary:82:1406:2115',
+    );
+
+    // Reverse Kavita's chapter.files order: per-file downloads and local progress remain with their file_id
+    await reconcileBooksInTransaction(
+      adapter,
+      'primary',
+      [
+        { ...secondaryFile, chapterEpubIndex: 0, syncProgress: true, pagesRead: 1 },
+        { ...primaryFile, chapterEpubIndex: 1, syncProgress: false, pagesRead: 0 },
+      ],
+      '2026-09-08T00:00:00.000Z',
+    );
+
+    expect(
+      db
+        .prepare(
+          `SELECT id, file_id, download_path, pages_read, chapter_epub_index, sync_progress
+           FROM books WHERE chapter_id=1406 ORDER BY id`,
+        )
+        .all(),
+    ).toEqual([
+      {
+        id: 'primary:82:1406:2114',
+        file_id: 2114,
+        download_path: 'books/primary-82-1406.epub',
+        pages_read: 4,
+        chapter_epub_index: 1,
+        sync_progress: 0,
+      },
+      {
+        id: 'primary:82:1406:2115',
+        file_id: 2115,
+        download_path: 'books/primary-82-1406-2115.epub',
+        pages_read: 3,
+        chapter_epub_index: 0,
+        sync_progress: 1,
+      },
+    ]);
+  });
+
+  it('evicts local download paths when a chapter replaces its single EPUB fileId in place', async () => {
+    db = createDatabaseAtVersion(10);
+    const adapter = createSqliteTestAdapter(db);
+    const initialSingle: BookRecord = {
+      id: 'primary:50:500',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 50,
+      volumeId: 5,
+      chapterId: 500,
+      fileId: 5001,
+      fileName: 'edition-1.epub',
+      title: 'Revised Novel',
+      author: 'Author',
+      series: 'Series',
+      descriptionHtml: null,
+      format: 'EPUB',
+      pages: 100,
+      pagesRead: 25,
+      createdAt: '2026-09-05',
+      lastReadAt: '2026-09-06T00:00:00.000Z',
+      downloadPath: 'books/primary-50-500.epub',
+      downloadStatus: 'available',
+      fileSize: 300000,
+      remoteFileSize: 300000,
+    };
+    await replaceBooksInTransaction(adapter, 'primary', [initialSingle]);
+    await reconcileBooksInTransaction(
+      adapter,
+      'primary',
+      [
+        {
+          ...initialSingle,
+          fileId: 5002,
+          fileName: 'edition-2.epub',
+          downloadPath: null,
+          downloadStatus: 'none',
+          fileSize: 340000,
+          remoteFileSize: 340000,
+        },
+      ],
+      '2026-09-07T00:00:00.000Z',
+    );
+    expect(
+      db
+        .prepare('SELECT file_id, download_path, download_status, file_size FROM books WHERE id=?')
+        .get('primary:50:500'),
+    ).toEqual({
+      file_id: 5002,
+      download_path: null,
+      download_status: 'none',
+      file_size: 340000,
+    });
+  });
 });

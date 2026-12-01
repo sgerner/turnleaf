@@ -218,6 +218,67 @@ function progress(
   return n;
 }
 
+function optionalCount(
+  value: unknown,
+  endpoint: string,
+  base: CollectionPath,
+  chapterIndex: number,
+  fileIndex: number,
+  field: string,
+  onFallback: () => void,
+): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  const n = integer(value);
+  if (n !== undefined) return n;
+  onFallback();
+  fallback(endpoint, formatPath(base, chapterIndex, 'files', fileIndex, field), value, 'integer');
+  return undefined;
+}
+
+/**
+ * Extract only a terminal file basename and strip server directory paths, drive
+ * prefixes, and control characters so host filesystem layout never enters local
+ * records or diagnostics.
+ */
+export function sanitizeEpubFileName(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const hasSeparator = /[\\/]/.test(value);
+  const tail = hasSeparator ? (value.split(/[\\/]/).at(-1) ?? '') : value.replace(/^[A-Za-z]:/, '');
+  const cleaned = [...tail]
+    .filter((character) => {
+      const code = character.charCodeAt(0);
+      return code >= 0x20 && code !== 0x7f;
+    })
+    .join('')
+    .trim();
+  if (!cleaned || cleaned === '.' || cleaned === '..') return null;
+  return cleaned.slice(0, 255);
+}
+
+function resolveFileName(
+  file: Row,
+  endpoint: string,
+  base: CollectionPath,
+  chapterIndex: number,
+  fileIndex: number,
+  onFallback: () => void,
+): string | undefined {
+  const raw = file.filePath !== undefined ? file.filePath : file.fileName;
+  const fieldName = file.filePath !== undefined ? 'filePath' : 'fileName';
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'string') {
+    onFallback();
+    fallback(
+      endpoint,
+      formatPath(base, chapterIndex, 'files', fileIndex, fieldName),
+      raw,
+      'string',
+    );
+    return undefined;
+  }
+  return sanitizeEpubFileName(raw) ?? undefined;
+}
+
 function finiteNumber(value: unknown): number | undefined {
   if (typeof value === 'number') {
     return Number.isFinite(value) ? value : undefined;
@@ -405,7 +466,12 @@ function matchesCachedChapter(
     return false;
 
   const files = row.files;
-  if (!Array.isArray(files) || files.length !== cached.files.length) return false;
+  if (
+    !Array.isArray(files) ||
+    files.length !== cached.files.length ||
+    files.length > 1 !== Boolean(cached.hasMultipleFiles)
+  )
+    return false;
   const format = integer(row.format);
   for (let i = 0; i < files.length; i += 1) {
     const file = files[i];
@@ -419,6 +485,19 @@ function matchesCachedChapter(
       !isChapterEpubFile(integer(file.format), extension, format)
     )
       return false;
+    if (file.pages == null) {
+      if (cachedFile.pages !== undefined) return false;
+    } else {
+      const filePages = integer(file.pages);
+      if (filePages === undefined || filePages !== cachedFile.pages) return false;
+    }
+    const rawName = file.filePath !== undefined ? file.filePath : file.fileName;
+    if (rawName == null) {
+      if (cachedFile.fileName !== undefined) return false;
+    } else {
+      if (typeof rawName !== 'string') return false;
+      if ((sanitizeEpubFileName(rawName) ?? undefined) !== cachedFile.fileName) return false;
+    }
   }
 
   const writers = row.writers;
@@ -463,6 +542,7 @@ function chapters(
     if (!files.length)
       throw new KavitaPayloadError(formatPath(base, index, 'files'), 'nonempty array', files);
 
+    const hasMultipleFiles = files.length > 1;
     let hadFallback = false;
     const onFallback = (): void => {
       hadFallback = true;
@@ -482,21 +562,36 @@ function chapters(
           file.format,
         );
       }
-      epubFiles.push({
-        id: id(file.id, base, index, 'files', fileIndex, 'id'),
+      const fileId = id(file.id, base, index, 'files', fileIndex, 'id');
+      const bytes = count(
+        file.bytes,
+        DETAIL_ENDPOINT,
+        base,
+        index,
+        'files',
+        onFallback,
+        fileIndex,
+        'bytes',
+      );
+      const filePages = optionalCount(
+        file.pages,
+        DETAIL_ENDPOINT,
+        base,
+        index,
+        fileIndex,
+        'pages',
+        onFallback,
+      );
+      const fileName = resolveFileName(file, DETAIL_ENDPOINT, base, index, fileIndex, onFallback);
+      const normalizedFile: KavitaFile = {
+        id: fileId,
         format: 3,
         extension,
-        bytes: count(
-          file.bytes,
-          DETAIL_ENDPOINT,
-          base,
-          index,
-          'files',
-          onFallback,
-          fileIndex,
-          'bytes',
-        ),
-      });
+        bytes,
+      };
+      if (filePages !== undefined) normalizedFile.pages = filePages;
+      if (fileName !== undefined) normalizedFile.fileName = fileName;
+      epubFiles.push(normalizedFile);
     }
     if (!epubFiles.length) continue;
 
@@ -605,6 +700,7 @@ function chapters(
       pages,
       lastReadingProgressUtc,
     };
+    if (hasMultipleFiles) normalized.hasMultipleFiles = true;
     if (volumeTitle !== undefined) normalized.volumeTitle = volumeTitle;
     if (pagesRead !== undefined) normalized.pagesRead = pagesRead;
     if (range !== undefined) normalized.range = range;

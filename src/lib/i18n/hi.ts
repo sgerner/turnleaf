@@ -267,6 +267,9 @@ export const hi: PartialMessages = {
   // Book actions modal
   'bookActions.eyebrow': 'पुस्तक क्रियाएं',
   'bookActions.closeAriaLabel': 'पुस्तक क्रियाएं बंद करें',
+  'bookActions.pagesOne': '{count} पृष्ठ',
+  'bookActions.pagesOther': '{count} पृष्ठ',
+  'bookActions.savedOnThisDevice': 'इस डिवाइस पर सहेजा गया',
   'bookActions.epubSize': 'EPUB · {size}',
   'bookActions.loadingSynopsis': 'सारांश लोड हो रहा है…',
   'bookActions.removedWarning':

@@ -286,6 +286,9 @@ export const ja: PartialMessages = {
   // Book actions modal
   'bookActions.eyebrow': '書籍の操作',
   'bookActions.closeAriaLabel': '書籍の操作を閉じる',
+  'bookActions.pagesOne': '{count} ページ',
+  'bookActions.pagesOther': '{count} ページ',
+  'bookActions.savedOnThisDevice': 'この端末に保存済み',
   'bookActions.epubSize': 'EPUB · {size}',
   'bookActions.loadingSynopsis': 'あらすじを読み込み中…',
   'bookActions.removedWarning':

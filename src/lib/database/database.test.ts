@@ -1725,3 +1725,234 @@ it('disqualifies title fallback for conflicting chapter numbers, redirects stale
   await removeDownload('primary:99:900');
   expect((await getBooks('primary')).some((b) => b.id === 'primary:99:900')).toBe(false);
 });
+
+it('preserves primary downloads and keeps sibling EPUB progress local across browser catalog refreshes', async () => {
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: new MemoryStorage(),
+  });
+  const legacyChapterBook: BookRecord = {
+    ...existingBook,
+    id: 'server:1:10',
+    fileId: null,
+    pages: 9,
+    pagesRead: 4,
+    downloadPath: '/books/server-1-10.epub',
+    downloadStatus: 'available',
+    fileSize: 1955734,
+    remoteFileSize: 1955734,
+    sortOrder: 1,
+    minNumber: 1,
+    volumeNumber: 1,
+  };
+  await reconcileBooks('server', [legacyChapterBook]);
+  await saveLocalProgress(legacyChapterBook, 'epubcfi(/6/2)', '/body/p[2]', 0.5);
+
+  const primarySibling: BookRecord = {
+    ...existingBook,
+    id: 'server:1:10:2114',
+    fileId: 2114,
+    fileName: 'vol-3-main.epub',
+    title: 'Domain Book (main)',
+    pages: 5,
+    pagesRead: 0,
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: 1955734,
+    remoteFileSize: 1955734,
+    chapterEpubIndex: 0,
+    multiFileChapter: true,
+    syncProgress: true,
+    sortOrder: 1,
+    minNumber: 1,
+    volumeNumber: 1,
+  };
+  const secondarySibling: BookRecord = {
+    ...primarySibling,
+    id: 'server:1:10:2115',
+    fileId: 2115,
+    fileName: 'vol-3-media.epub',
+    title: 'Domain Book (media)',
+    pages: 4,
+    fileSize: 2169759,
+    remoteFileSize: 2169759,
+    chapterEpubIndex: 1,
+    syncProgress: false,
+  };
+
+  await reconcileBooks('server', [primarySibling, secondarySibling]);
+  await expect(getBooks('server', { includeDescription: false })).resolves.toMatchObject([
+    {
+      id: 'server:1:10:2114',
+      fileId: 2114,
+      downloadPath: '/books/server-1-10.epub',
+      downloadStatus: 'available',
+      pagesRead: 5,
+      syncProgress: true,
+      sortOrder: 1,
+      minNumber: 1,
+      volumeNumber: 1,
+    },
+    {
+      id: 'server:1:10:2115',
+      fileId: 2115,
+      downloadPath: null,
+      downloadStatus: 'none',
+      pagesRead: 0,
+      syncProgress: false,
+      sortOrder: 1,
+      minNumber: 1,
+      volumeNumber: 1,
+    },
+  ]);
+
+  const pendingPrimary = await getPendingSync('server');
+  const primaryState = await getReadingState('server:1:10:2114');
+  expect(pendingPrimary).toMatchObject([{ bookId: 'server:1:10:2114' }]);
+  await confirmSync(
+    'server:1:10:2114',
+    '2026-09-07T00:00:02.000Z',
+    pendingPrimary[0]!.revision,
+    primaryState!.localUpdatedAt,
+  );
+  await saveLocalProgress(secondarySibling, 'epubcfi(/6/4)', '/body/p[4]', 0.5);
+  await markBookCompleted(secondarySibling);
+
+  await expect(getPendingSync('server')).resolves.toEqual([]);
+  await expect(getReadingState('server:1:10:2115')).resolves.toMatchObject({
+    cfi: '',
+    xpath: null,
+    percentage: 1,
+    pendingSync: false,
+    syncRevision: 2,
+  });
+
+  await reconcileBooks('server', [primarySibling, { ...secondarySibling, pagesRead: 0 }]);
+  const refreshed = await getBooks('server', { includeDescription: false });
+  expect(refreshed.find((item) => item.id === 'server:1:10:2115')).toMatchObject({
+    pagesRead: 4,
+    syncProgress: false,
+    hasLocalData: true,
+  });
+});
+
+it('keeps browser downloads, reading state, and preferences with each fileId across reversed file order and clears them on fileId replacement', async () => {
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: new MemoryStorage(),
+  });
+  const firstFile: BookRecord = {
+    ...existingBook,
+    id: 'server:1:10:2114',
+    fileId: 2114,
+    fileName: 'vol-3-main.epub',
+    title: 'Domain Book (main)',
+    pages: 5,
+    pagesRead: 2,
+    downloadPath: '/books/server-1-10-2114.epub',
+    downloadStatus: 'available',
+    fileSize: 1955734,
+    remoteFileSize: 1955734,
+    chapterEpubIndex: 0,
+    multiFileChapter: true,
+    syncProgress: true,
+  };
+  const secondFile: BookRecord = {
+    ...firstFile,
+    id: 'server:1:10:2115',
+    fileId: 2115,
+    fileName: 'vol-3-media.epub',
+    title: 'Domain Book (media)',
+    pages: 4,
+    pagesRead: 0,
+    downloadPath: '/books/server-1-10-2115.epub',
+    fileSize: 2169759,
+    remoteFileSize: 2169759,
+    chapterEpubIndex: 1,
+    syncProgress: false,
+  };
+  await reconcileBooks('server', [firstFile, secondFile]);
+  await saveLocalProgress(firstFile, 'epubcfi(/6/2)', '/body/p[2]', 0.4);
+  await saveLocalProgress(secondFile, 'epubcfi(/6/8)', '/body/p[8]', 0.75);
+  await setPreference('readerBookmarks:server:1:10:2115', '[{"id":"b2"}]');
+
+  await reconcileBooks('server', [
+    {
+      ...secondFile,
+      chapterEpubIndex: 0,
+      syncProgress: true,
+      pagesRead: 1,
+      downloadPath: null,
+      downloadStatus: 'none',
+    },
+    {
+      ...firstFile,
+      chapterEpubIndex: 1,
+      syncProgress: false,
+      pagesRead: 0,
+      downloadPath: null,
+      downloadStatus: 'none',
+    },
+  ]);
+
+  const reordered = await getBooks('server', { includeDescription: false });
+  expect(reordered).toMatchObject([
+    {
+      id: 'server:1:10:2115',
+      fileId: 2115,
+      downloadPath: '/books/server-1-10-2115.epub',
+      downloadStatus: 'available',
+      chapterEpubIndex: 0,
+      syncProgress: true,
+    },
+    {
+      id: 'server:1:10:2114',
+      fileId: 2114,
+      downloadPath: '/books/server-1-10-2114.epub',
+      downloadStatus: 'available',
+      chapterEpubIndex: 1,
+      syncProgress: false,
+    },
+  ]);
+  await expect(getReadingState('server:1:10:2115')).resolves.toMatchObject({
+    cfi: 'epubcfi(/6/8)',
+    percentage: 0.75,
+  });
+  expect(
+    (await getPreferences(['readerBookmarks:server:1:10:2115'])).get(
+      'readerBookmarks:server:1:10:2115',
+    ),
+  ).toBe('[{"id":"b2"}]');
+
+  const singleChapterBook: BookRecord = {
+    ...existingBook,
+    id: 'server:1:20',
+    chapterId: 20,
+    fileId: 3001,
+    fileName: 'edition-1.epub',
+    downloadPath: '/books/server-1-20.epub',
+    downloadStatus: 'available',
+    fileSize: 1000,
+    remoteFileSize: 1000,
+  };
+  await reconcileBooks('server', [singleChapterBook]);
+  await reconcileBooks('server', [
+    {
+      ...singleChapterBook,
+      fileId: 3002,
+      fileName: 'edition-2.epub',
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: 1400,
+      remoteFileSize: 1400,
+    },
+  ]);
+  const afterReplacement = await getBooks('server', { includeDescription: false });
+  expect(afterReplacement.find((item) => item.id === 'server:1:20')).toMatchObject({
+    id: 'server:1:20',
+    fileId: 3002,
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: 1400,
+  });
+});

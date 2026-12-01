@@ -273,6 +273,9 @@ export const en = {
   // Book actions modal
   'bookActions.eyebrow': 'Book actions',
   'bookActions.closeAriaLabel': 'Close book actions',
+  'bookActions.pagesOne': '{count} page',
+  'bookActions.pagesOther': '{count} pages',
+  'bookActions.savedOnThisDevice': 'Saved on this device',
   'bookActions.epubSize': 'EPUB · {size}',
   'bookActions.loadingSynopsis': 'Loading synopsis…',
   'bookActions.removedWarning':

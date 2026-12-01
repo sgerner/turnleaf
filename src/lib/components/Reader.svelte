@@ -116,7 +116,7 @@
     onRelocated: (location: ReaderLocation) => void;
     onBookCompleted?: (() => void) | undefined;
     onOpenNextBook?: (() => Promise<void>) | undefined;
-    onSyncLatest?: (manual: boolean) => Promise<SyncedLocation | null>;
+    onSyncLatest?: ((manual: boolean) => Promise<SyncedLocation | null>) | undefined;
     onRetryDownload?: (() => Promise<void>) | undefined;
     onMountChange?: ((mounted: boolean) => void) | undefined;
     registerBackHandler?: (handler: () => boolean) => () => void;
@@ -424,6 +424,7 @@
 
   onDestroy(() => {
     flushPendingAppearance();
+    session?.flushPendingNavigation?.();
     destroyed = true;
     onMountChange?.(false);
     removeBackHandler?.();
@@ -1437,7 +1438,7 @@
   }
 
   async function turn(direction: 'next' | 'previous'): Promise<void> {
-    if (!session || Boolean(error)) return;
+    if (!session || !sessionReady || Boolean(error)) return;
     const opener = activeElement();
     try {
       flushPendingAppearance();
@@ -1813,6 +1814,7 @@
       type="button"
       aria-label={t('reader.previousPage')}
       aria-keyshortcuts="ArrowLeft PageUp"
+      disabled={!sessionReady && !startupOpenFailed}
       onclick={() => turn('previous')}
     ></button>
     <button
@@ -1825,6 +1827,7 @@
       type="button"
       aria-label={t('reader.nextPage')}
       aria-keyshortcuts="ArrowRight PageDown Space"
+      disabled={!sessionReady && !startupOpenFailed}
       onclick={() => turn('next')}
     ></button>
   </nav>
@@ -2080,27 +2083,29 @@
               </svg>
               <span class="reader-toolbar-label">{t('reader.toolbar.search')}</span>
             </button>
-            <button
-              class="btn preset-tonal-surface min-h-12"
-              type="button"
-              onclick={() => syncLatestLocation()}
-              aria-label={t('reader.toolbar.syncTitle')}
-              title={t('reader.toolbar.syncTitle')}
-              disabled={syncingLatest}
-            >
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 24 24"
-                class:animate-spin={syncingLatest}
-                class="reader-toolbar-icon reader-toolbar-icon-always"
+            {#if onSyncLatest}
+              <button
+                class="btn preset-tonal-surface min-h-12"
+                type="button"
+                onclick={() => syncLatestLocation()}
+                aria-label={t('reader.toolbar.syncTitle')}
+                title={t('reader.toolbar.syncTitle')}
+                disabled={syncingLatest}
               >
-                <path
-                  fill="currentColor"
-                  d="M17.7 6.3A8 8 0 0 0 4.3 10H2l3.5 3.5L9 10H6.4a5.8 5.8 0 0 1 9.8-2.2l1.5-1.5ZM18.5 10.5 15 14h2.6a5.8 5.8 0 0 1-9.8 2.2l-1.5 1.5A8 8 0 0 0 19.7 14H22l-3.5-3.5Z"
-                />
-              </svg>
-              <span class="reader-toolbar-label">{t('reader.toolbar.sync')}</span>
-            </button>
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 24 24"
+                  class:animate-spin={syncingLatest}
+                  class="reader-toolbar-icon reader-toolbar-icon-always"
+                >
+                  <path
+                    fill="currentColor"
+                    d="M17.7 6.3A8 8 0 0 0 4.3 10H2l3.5 3.5L9 10H6.4a5.8 5.8 0 0 1 9.8-2.2l1.5-1.5ZM18.5 10.5 15 14h2.6a5.8 5.8 0 0 1-9.8 2.2l-1.5 1.5A8 8 0 0 0 19.7 14H22l-3.5-3.5Z"
+                  />
+                </svg>
+                <span class="reader-toolbar-label">{t('reader.toolbar.sync')}</span>
+              </button>
+            {/if}
           </div>
           <p class="reader-toolbar-title rounded-md preset-filled-surface-50-950 px-3 py-1.5">
             {title}

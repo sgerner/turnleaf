@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { bookActionsLabel, distinctBookSeries, openBookLabel } from '../a11y/book-labels';
+import { buildBookArchiveTarget } from '../downloads/epub-validation';
 import { issue51VolumeDetail } from './fixtures/issue-51-volume-detail';
 import { mapSeriesToBooks } from './mapper';
 import { normalizeSeriesPage, normalizeSeriesDetail } from './normalization';
@@ -441,17 +442,45 @@ it('maps the minimized volume-only payload reported in issue #51', () => {
   } satisfies KavitaSeries;
 
   const books = mapSeriesToBooks('primary', series, issue51VolumeDetail);
-  expect(books.map((book) => book.chapterId)).toEqual([1406, 1407, 1409, 1408]);
+  expect(books.map((book) => book.id)).toEqual([
+    'primary:82:1406:2114',
+    'primary:82:1406:2115',
+    'primary:82:1407',
+    'primary:82:1409',
+    'primary:82:1408',
+  ]);
+  expect(books.map((book) => book.chapterId)).toEqual([1406, 1406, 1407, 1409, 1408]);
   expect(books.map((book) => book.title)).toEqual([
-    'The Seven Great Monarchies Of The Ancient Eastern World, Vol 3',
+    'The Seven Great Monarchies Of The Ancient Eastern World, Vol 3 (pg16163-images-3)',
+    'The Seven Great Monarchies Of The Ancient Eastern World, Vol 3 (The-Seven-Great-Monarchies-Of-The-Ancient-Eastern-World-Vol-3-Media)',
     'The Seven Great Monarchies Of The Ancient Eastern World, Vol 5',
     'The Seven Great Monarchies Of The Ancient Eastern World, Vol 6',
     'The Seven Great Monarchies Of The Ancient Eastern World, Vol 7',
   ]);
-  expect(books.map((book) => book.series)).toEqual(Array(4).fill(series.name));
+  expect(books.slice(0, 2)).toMatchObject([
+    {
+      id: 'primary:82:1406:2114',
+      fileId: 2114,
+      pages: 5,
+      fileSize: 1955734,
+      chapterEpubIndex: 0,
+      multiFileChapter: true,
+      syncProgress: true,
+    },
+    {
+      id: 'primary:82:1406:2115',
+      fileId: 2115,
+      pages: 4,
+      fileSize: 2169759,
+      chapterEpubIndex: 1,
+      multiFileChapter: true,
+      syncProgress: false,
+    },
+  ]);
+  expect(books.map((book) => book.series)).toEqual(Array(5).fill(series.name));
   expect(distinctBookSeries(books[0]!)).toBe(series.name);
   expect(openBookLabel(books[0]!)).toBe(
-    'Open The Seven Great Monarchies Of The Ancient Eastern World, Vol 3, by George Rawlinson, The Seven Great Monarchies Of The Ancient Eastern World',
+    'Open The Seven Great Monarchies Of The Ancient Eastern World, Vol 3 (pg16163-images-3), by George Rawlinson, The Seven Great Monarchies Of The Ancient Eastern World',
   );
 });
 
@@ -945,4 +974,298 @@ it('derives stable chapterKey markers while keeping composite server:series:chap
       remoteFileSize: 160000,
     },
   ]);
+});
+
+it('maps only EPUB files from mixed-format chapters and indexes EPUB siblings independently', () => {
+  const series = {
+    id: 15,
+    name: 'Mixed Files',
+    libraryId: 1,
+    format: 3,
+    pages: 30,
+    pagesRead: 0,
+    created: '2026-09-05',
+    latestReadDate: '0001-01-01T00:00:00',
+    coverImage: 'cover.png',
+  } satisfies KavitaSeries;
+  const detail = {
+    chapters: [
+      {
+        id: 150,
+        title: 'Collected Edition',
+        titleName: 'Collected Edition',
+        volumeId: 15,
+        pages: 90,
+        pagesRead: 12,
+        summary: '',
+        format: 3,
+        sortOrder: 1,
+        minNumber: 1,
+        hasMultipleFiles: true,
+        files: [
+          {
+            id: 900,
+            fileName: 'Collected-Edition-Scan.pdf',
+            bytes: 9999,
+            pages: 60,
+            extension: '.pdf',
+            format: 4,
+          },
+          {
+            id: 901,
+            fileName: '/books/Collected Edition Main.epub',
+            bytes: 3000,
+            pages: 18,
+            extension: '.epub',
+            format: 3,
+          },
+          {
+            id: 902,
+            fileName: '/books/Collected Edition Appendix.epub',
+            bytes: 1500,
+            pages: 12,
+            extension: '.epub',
+            format: 3,
+          },
+        ],
+        writers: [],
+        lastReadingProgressUtc: '2026-09-05T10:00:00',
+      },
+    ],
+    specials: [],
+    volumes: [],
+    storylineChapters: [],
+  } satisfies KavitaSeriesDetail;
+
+  expect(mapSeriesToBooks('primary', series, detail)).toMatchObject([
+    {
+      id: 'primary:15:150:901',
+      fileId: 901,
+      fileName: 'Collected Edition Main.epub',
+      title: 'Collected Edition (Collected Edition Main)',
+      pages: 18,
+      pagesRead: 12,
+      lastReadAt: '2026-09-05T10:00:00',
+      fileSize: 3000,
+      remoteFileSize: 3000,
+      chapterEpubIndex: 0,
+      multiFileChapter: true,
+      syncProgress: true,
+      sortOrder: 1,
+      minNumber: 1,
+    },
+    {
+      id: 'primary:15:150:902',
+      fileId: 902,
+      fileName: 'Collected Edition Appendix.epub',
+      title: 'Collected Edition (Collected Edition Appendix)',
+      pages: 12,
+      pagesRead: 0,
+      lastReadAt: null,
+      fileSize: 1500,
+      remoteFileSize: 1500,
+      chapterEpubIndex: 1,
+      multiFileChapter: true,
+      syncProgress: false,
+      sortOrder: 1,
+      minNumber: 1,
+    },
+  ]);
+});
+
+it('assigns stable file-scoped IDs when Kavita reverses multi-file chapter file order', () => {
+  const series = {
+    id: 16,
+    name: 'Order Check',
+    libraryId: 1,
+    format: 3,
+    pages: 30,
+    pagesRead: 8,
+    created: '2026-09-05',
+    latestReadDate: '2026-09-05T12:00:00',
+    coverImage: 'cover.png',
+  } satisfies KavitaSeries;
+  const files = [
+    {
+      id: 1601,
+      fileName: 'Order Check Main.epub',
+      bytes: 2200,
+      pages: 20,
+      extension: '.epub',
+      format: 3,
+    },
+    {
+      id: 1602,
+      fileName: 'Order Check Bonus.epub',
+      bytes: 1100,
+      pages: 10,
+      extension: '.epub',
+      format: 3,
+    },
+  ];
+  const makeDetail = (orderedFiles: typeof files): KavitaSeriesDetail => ({
+    chapters: [
+      {
+        id: 160,
+        title: 'Order Check',
+        titleName: 'Order Check',
+        volumeId: 16,
+        pages: 30,
+        pagesRead: 8,
+        summary: '',
+        format: 3,
+        hasMultipleFiles: true,
+        files: orderedFiles,
+        writers: [],
+        lastReadingProgressUtc: '2026-09-05T12:00:00',
+      },
+    ],
+    specials: [],
+    volumes: [],
+    storylineChapters: [],
+  });
+
+  const initial = mapSeriesToBooks('primary', series, makeDetail(files));
+  const reversed = mapSeriesToBooks('primary', series, makeDetail([...files].reverse()));
+
+  expect(initial.map((book) => ({ id: book.id, fileId: book.fileId }))).toEqual([
+    { id: 'primary:16:160:1601', fileId: 1601 },
+    { id: 'primary:16:160:1602', fileId: 1602 },
+  ]);
+  expect(
+    reversed.map((book) => ({
+      id: book.id,
+      fileId: book.fileId,
+      chapterEpubIndex: book.chapterEpubIndex,
+      syncProgress: book.syncProgress,
+      pagesRead: book.pagesRead,
+    })),
+  ).toEqual([
+    {
+      id: 'primary:16:160:1602',
+      fileId: 1602,
+      chapterEpubIndex: 1,
+      syncProgress: false,
+      pagesRead: 0,
+    },
+    {
+      id: 'primary:16:160:1601',
+      fileId: 1601,
+      chapterEpubIndex: 0,
+      syncProgress: true,
+      pagesRead: 8,
+    },
+  ]);
+});
+
+it('disambiguates sibling EPUB titles across path, stem, prefix, suffix, and duplicate file names', () => {
+  const series = {
+    id: 17,
+    name: 'Archive Permutations',
+    libraryId: 1,
+    format: 3,
+    pages: 40,
+    pagesRead: 0,
+    created: '2026-09-05',
+    latestReadDate: '0001-01-01T00:00:00',
+    coverImage: 'cover.png',
+  } satisfies KavitaSeries;
+  const detail = {
+    chapters: [
+      {
+        id: 170,
+        title: 'Collected Story',
+        titleName: 'Collected Story',
+        volumeId: 17,
+        pages: 20,
+        pagesRead: 0,
+        summary: '',
+        format: 3,
+        hasMultipleFiles: true,
+        files: [
+          {
+            id: 1701,
+            fileName: 'C:\\Library\\Collected Story\\Collected Story.epub',
+            bytes: 1000,
+            pages: 10,
+            extension: '.epub',
+            format: 3,
+          },
+          {
+            id: 1702,
+            fileName: '/library/Collected Story/Bonus_Notes — Collected Story.epub',
+            bytes: 1200,
+            pages: 10,
+            extension: '.epub',
+            format: 3,
+          },
+          {
+            id: 1703,
+            fileName: '   ',
+            bytes: 900,
+            pages: 0,
+            extension: '.epub',
+            format: 3,
+          },
+        ],
+        writers: [],
+      },
+      {
+        id: 171,
+        title: 'Duplicate Basenames',
+        titleName: 'Duplicate Basenames',
+        volumeId: 17,
+        pages: 20,
+        pagesRead: 0,
+        summary: '',
+        format: 3,
+        hasMultipleFiles: true,
+        files: [
+          {
+            id: 1711,
+            fileName: '/disc-1/Duplicate Basenames.epub',
+            bytes: 1000,
+            pages: 10,
+            extension: '.epub',
+            format: 3,
+          },
+          {
+            id: 1712,
+            fileName: '/disc-2/duplicate basenames.epub',
+            bytes: 1000,
+            pages: 10,
+            extension: '.epub',
+            format: 3,
+          },
+        ],
+        writers: [],
+      },
+    ],
+    specials: [],
+    volumes: [],
+    storylineChapters: [],
+  } satisfies KavitaSeriesDetail;
+
+  const books = mapSeriesToBooks('primary', series, detail);
+  expect(books.map((book) => book.title)).toEqual([
+    'Collected Story (Collected Story)',
+    'Collected Story (Bonus_Notes — Collected Story)',
+    'Collected Story (File 3)',
+    'Duplicate Basenames (Duplicate Basenames)',
+    'Duplicate Basenames (duplicate basenames)',
+  ]);
+  expect(books[2]).toMatchObject({
+    id: 'primary:17:170:1703',
+    fileName: null,
+    pages: 0,
+  });
+
+  const duplicateSiblings = books.slice(3);
+  expect(buildBookArchiveTarget(duplicateSiblings[0]!, books)).toEqual({
+    multiEpub: true,
+    epubIndex: 0,
+    fileName: 'Duplicate Basenames.epub',
+    expectedByteSize: 1000,
+    ambiguous: true,
+  });
 });

@@ -759,3 +759,148 @@ it('reconciles missing v8 and v9 predecessor columns and books_server_file_idx w
     true,
   );
 });
+
+it('saves secondary EPUB progress locally without inserting into sync_queue', async () => {
+  const { markBookCompleted, saveLocalProgress } = await import('./database');
+  await openAndClearMocks();
+  const secondaryBook = {
+    ...book,
+    id: 'server:1:10:2115',
+    fileId: 2115,
+    fileName: 'companion.epub',
+    pages: 4,
+    chapterEpubIndex: 1,
+    multiFileChapter: true,
+    syncProgress: false,
+  };
+
+  await saveLocalProgress(secondaryBook, 'epubcfi(/6/4)', '/body/p[4]', 0.5);
+
+  const progressStatements = mocks.executeSet.mock.calls[0]?.[0]?.map((task) => task.statement);
+  expect(progressStatements).toEqual([
+    expect.stringContaining('pending_sync=0'),
+    'DELETE FROM sync_queue WHERE book_id=?',
+    expect.stringContaining('UPDATE books SET pages_read=?'),
+  ]);
+
+  mocks.executeSet.mockClear();
+
+  await markBookCompleted(secondaryBook);
+
+  const completionStatements = mocks.executeSet.mock.calls[0]?.[0]?.map((task) => task.statement);
+  expect(completionStatements).toEqual([
+    expect.stringContaining('UPDATE books SET pages_read=MAX(pages, ?)'),
+    expect.stringContaining('pending_sync=0'),
+    'DELETE FROM sync_queue WHERE book_id=?',
+  ]);
+});
+
+it('reconciles native SQLite legacy null file_id bridge rows into file-scoped book IDs in one transaction', async () => {
+  const { reconcileBooks } = await import('./database');
+  await openAndClearMocks();
+
+  mocks.db.query
+    .mockResolvedValueOnce({
+      values: [
+        {
+          id: 'server:1:10',
+          series_id: 1,
+          chapter_id: 10,
+          file_id: null,
+          file_name: null,
+          chapter_epub_index: 0,
+          multi_file_chapter: 0,
+          sync_progress: 1,
+          title: book.title,
+          author: book.author,
+          series: book.series,
+          download_path: 'books/server-1-10.epub',
+          download_status: 'available',
+          file_size: 1955734,
+          remote_file_size: 1955734,
+          downloaded_bytes: 1955734,
+          downloaded_pages: 9,
+          chapter_key: 'number:1',
+          pages: 9,
+          pages_read: 4,
+          last_read_at: '2026-09-05T00:00:00.000Z',
+          remote_available: 1,
+          has_reading_state: 1,
+          pending_sync: 1,
+          has_sync_queue: 1,
+        },
+      ],
+    })
+    .mockResolvedValueOnce({
+      values: [{ name: 'id' }, { name: 'sort_order' }],
+    })
+    .mockResolvedValueOnce({
+      values: [],
+    });
+
+  const remapped = await reconcileBooks('server', [
+    {
+      ...book,
+      id: 'server:1:10:2114',
+      fileId: 2114,
+      fileName: 'vol-3-main.epub',
+      title: 'Test Book (main)',
+      pages: 5,
+      pagesRead: 4,
+      fileSize: 1955734,
+      remoteFileSize: 1955734,
+      chapterEpubIndex: 0,
+      multiFileChapter: true,
+      syncProgress: true,
+      sortOrder: 1,
+      minNumber: 1,
+      volumeNumber: 1,
+    },
+    {
+      ...book,
+      id: 'server:1:10:2115',
+      fileId: 2115,
+      fileName: 'vol-3-media.epub',
+      title: 'Test Book (media)',
+      pages: 4,
+      pagesRead: 0,
+      fileSize: 2169759,
+      remoteFileSize: 2169759,
+      chapterEpubIndex: 1,
+      multiFileChapter: true,
+      syncProgress: false,
+      sortOrder: 1,
+      minNumber: 1,
+      volumeNumber: 1,
+    },
+  ]);
+
+  expect(remapped).toEqual(new Map([['server:1:10', 'server:1:10:2114']]));
+  expect(mocks.executeSet).toHaveBeenCalledOnce();
+  const tasks = mocks.executeSet.mock.calls[0]?.[0] ?? [];
+  const statements = tasks.map((task) => task.statement);
+  expect(statements).toEqual(
+    expect.arrayContaining([
+      expect.stringContaining('INSERT INTO books (id,'),
+      'UPDATE reading_state SET book_id = ? WHERE book_id = ?',
+      'UPDATE sync_queue SET book_id = ? WHERE book_id = ?',
+      expect.stringContaining('UPDATE OR REPLACE preferences'),
+    ]),
+  );
+  expect(
+    tasks.some(
+      (task) =>
+        task.statement?.includes('INSERT INTO books (id,') &&
+        task.values?.[0] === '__turnleaf_rekey__:0' &&
+        task.values?.[1] === 'server:1:10',
+    ),
+  ).toBe(true);
+  expect(
+    tasks.some(
+      (task) =>
+        task.statement?.includes('INSERT INTO books (id,') &&
+        task.values?.[0] === 'server:1:10:2114' &&
+        task.values?.[1] === '__turnleaf_rekey__:0',
+    ),
+  ).toBe(true);
+});

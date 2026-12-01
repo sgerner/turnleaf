@@ -42,7 +42,7 @@
     verifyDownloadedEpub,
     type LocalBookFile,
   } from '../downloads/native-download';
-  import { EpubValidationError } from '../downloads/epub-validation';
+  import { buildBookArchiveTarget, EpubValidationError } from '../downloads/epub-validation';
   import {
     createSharedCoverLoader,
     evictOffscreenCovers,
@@ -135,10 +135,13 @@
   let activeApiKey = $derived(apiKey);
   const client = $derived(new KavitaClient(server.baseUrl, activeApiKey));
   const serverOrigin = $derived(new URL(server.baseUrl).origin);
-  const coverMetaByBookId = new SvelteMap<string, { chapterId: number; seriesId: number }>();
+  function bookCoverKey(book: Pick<BookRecord, 'seriesId' | 'chapterId'>): string {
+    return `${book.seriesId}:${book.chapterId}`;
+  }
+  const coverMetaByKey = new SvelteMap<string, { chapterId: number; seriesId: number }>();
   const sharedCoverLoader = createSharedCoverLoader<string | Blob, string>(
-    async (bookId, signal) => {
-      const meta = coverMetaByBookId.get(bookId);
+    async (coverKey, signal) => {
+      const meta = coverMetaByKey.get(coverKey);
       if (!meta) throw new Error('Unknown book cover');
       if (Capacitor.isNativePlatform()) {
         return cacheBookCover({
@@ -274,6 +277,7 @@
   let downloadNeedsRefresh = $state(false);
   const RECONNECT_FAST_POLL_CHECKS = 30;
   const MAX_RECONNECT_SETTLE_CHECKS = 84;
+  const NATIVE_HANDOFF_COOLDOWN_MS = 250;
   let pluginConnected = true;
   let connectivityEventSeq = 0;
   let nativeConnectivityRecheckTimer: number | null = null;
@@ -281,6 +285,8 @@
   let reconnectSettleChecks = 0;
   let reconnectSyncRetryTimer: number | null = null;
   let reconnectSyncRetryCount = 0;
+  let handoffSettleTimer: number | null = null;
+  let lastNativeDisconnectAt: number | null = null;
   let message = $state('');
   let messageRevision = 0;
   let syncStatus = $state<SyncStatus>({
@@ -344,7 +350,7 @@
         ? visibleBooks.slice(firstIndex, endIndex)
         : visibleBooks.slice(0, Math.min(visibleBooks.length, gridColumns * 3));
     const booksToCover = continueBook ? [continueBook, ...viewportBooks] : viewportBooks;
-    return `${coverReloadRequest}\n${[...new Set(booksToCover.map((book) => book.id))].join('\n')}`;
+    return `${coverReloadRequest}\n${[...new Set(booksToCover.map((book) => bookCoverKey(book)))].join('\n')}`;
   });
   let scrollContainer: HTMLElement | null = null;
   let scrollTarget: HTMLElement | Window | null = null;
@@ -706,18 +712,22 @@
   });
 
   $effect(() => {
-    const [, ...rawIds] = visibleCoverKey.split('\n');
+    const [, ...rawKeys] = visibleCoverKey.split('\n');
     if (loading) return;
-    const ids = rawIds.filter(Boolean);
+    const keys = rawKeys.filter(Boolean);
     untrack(() => {
-      const byId = new Map(books.map((book) => [book.id, book]));
+      const byCoverKey = Object.create(null) as Record<string, BookRecord>;
+      for (const book of books) {
+        const key = bookCoverKey(book);
+        byCoverKey[key] ??= book;
+      }
       const items: CoverLoadItem<string>[] = [];
-      for (const id of ids) {
-        const book = byId.get(id);
+      for (const key of keys) {
+        const book = byCoverKey[key];
         if (!book) continue;
-        coverMetaByBookId.set(book.id, { chapterId: book.chapterId, seriesId: book.seriesId });
+        coverMetaByKey.set(key, { chapterId: book.chapterId, seriesId: book.seriesId });
         items.push({
-          key: book.id,
+          key,
           seriesId: book.seriesId,
           chapterId: book.chapterId,
         });
@@ -1111,6 +1121,29 @@
     }
   }
 
+  function clearHandoffSettleTimer(): void {
+    if (handoffSettleTimer !== null) {
+      window.clearTimeout(handoffSettleTimer);
+      handoffSettleTimer = null;
+    }
+  }
+
+  function completeOnlineTransition(): void {
+    if (destroyed || computeOffline(pluginConnected)) return;
+    clearHandoffSettleTimer();
+    lastNativeDisconnectAt = null;
+    const wasOffline = offline;
+    offline = false;
+    coverReloadRequest += 1;
+    kavitaUnreachable = false;
+    offlineMessage = '';
+    if (wasOffline) {
+      clearReconnectSyncRetryTimer();
+      reconnectSyncRetryCount = 0;
+      void syncAndRefresh().catch(() => {});
+    }
+  }
+
   function scheduleWebViewOnlineCheck(): void {
     if (
       reconnectSettleTimer !== null ||
@@ -1195,42 +1228,66 @@
     } else {
       scheduleWebViewOnlineCheck();
     }
-    const wasOffline = offline;
-    offline = nextOffline;
     if (nextOffline) {
+      clearHandoffSettleTimer();
       clearReconnectSyncRetryTimer();
       reconnectSyncRetryCount = 0;
       if (syncTimer !== null) {
         window.clearTimeout(syncTimer);
         syncTimer = null;
       }
+      if (!offline && Capacitor.isNativePlatform()) {
+        lastNativeDisconnectAt = Date.now();
+      }
+      offline = true;
       refreshController?.abort();
       openProgressProbe?.abort();
       cancelCoverLoading();
       sharedCoverLoader.cancel();
-    }
-    if (wasOffline !== nextOffline) {
       coverReloadRequest += 1;
-    }
-    kavitaUnreachable = false;
-    offlineMessage = !nextOffline
-      ? ''
-      : displayableBooks.length
+      kavitaUnreachable = false;
+      offlineMessage = displayableBooks.length
         ? t('library.msg.offlineShowingSaved')
         : t('library.msg.offlineConnectToLoad');
-    if (!nextOffline && wasOffline) {
-      clearReconnectSyncRetryTimer();
-      reconnectSyncRetryCount = 0;
-      void syncAndRefresh().catch(() => {});
+      return;
     }
+
+    if (!offline) {
+      clearHandoffSettleTimer();
+      coverReloadRequest += 1;
+      kavitaUnreachable = false;
+      offlineMessage = '';
+      return;
+    }
+
+    const remainingCooldownMs =
+      Capacitor.isNativePlatform() && lastNativeDisconnectAt !== null
+        ? lastNativeDisconnectAt + NATIVE_HANDOFF_COOLDOWN_MS - Date.now()
+        : 0;
+    if (remainingCooldownMs > 0) {
+      if (handoffSettleTimer !== null) return;
+      handoffSettleTimer = window.setTimeout(() => {
+        handoffSettleTimer = null;
+        completeOnlineTransition();
+      }, remainingCooldownMs);
+      return;
+    }
+
+    completeOnlineTransition();
   }
 
   async function networkAvailable(): Promise<boolean> {
-    if (offline || destroyed) return false;
+    if (offline || destroyed || handoffSettleTimer !== null) return false;
     if (!Capacitor.isNativePlatform()) return true;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
     const status = await Network.getStatus().catch(() => null);
-    return !offline && !destroyed && status?.connected === true && !isNativeWebViewOffline();
+    return (
+      !offline &&
+      !destroyed &&
+      handoffSettleTimer === null &&
+      status?.connected === true &&
+      !isNativeWebViewOffline()
+    );
   }
 
   function canSyncProgress(): boolean | Promise<boolean> {
@@ -1332,6 +1389,7 @@
     clearNativeConnectivityRecheckTimer();
     clearReconnectSettleTimer();
     clearReconnectSyncRetryTimer();
+    clearHandoffSettleTimer();
     if (virtualizationFrame !== null) window.cancelAnimationFrame(virtualizationFrame);
     scrollTarget?.removeEventListener('scroll', scheduleVirtualWindow);
     window.removeEventListener('resize', handleWindowResize);
@@ -1448,6 +1506,7 @@
         reconciledBooks = await getBooks(server.id, { includeDescription: false });
         if (destroyed) return;
       }
+      const previousCoverKeysById = new Map(books.map((item) => [item.id, bookCoverKey(item)]));
       books = mergeConcurrentDownloads(reconciledBooks, remapped);
       const resolveRefreshedBook = (id: string) => {
         const targetId = remapped?.get(id) ?? id;
@@ -1467,10 +1526,19 @@
       }
       if (remapped && remapped.size > 0) {
         for (const [oldId, newId] of remapped) {
-          const cachedCover = covers.get(oldId);
-          if (cachedCover && !covers.has(newId)) {
-            covers.set(newId, cachedCover);
-            covers.delete(oldId);
+          const oldCoverKey = previousCoverKeysById.get(oldId);
+          const refreshedBook = books.find((item) => item.id === newId);
+          const newCoverKey = refreshedBook ? bookCoverKey(refreshedBook) : null;
+          const cachedCover = oldCoverKey ? covers.get(oldCoverKey) : undefined;
+          if (
+            oldCoverKey &&
+            newCoverKey &&
+            oldCoverKey !== newCoverKey &&
+            cachedCover &&
+            !covers.has(newCoverKey)
+          ) {
+            covers.set(newCoverKey, cachedCover);
+            covers.delete(oldCoverKey);
           }
         }
       }
@@ -1552,26 +1620,29 @@
   }
 
   function retainCoversFor(items: BookRecord[]): void {
-    const bookIds = new Set(items.map((item) => item.id));
+    const coverKeys = new Set(items.map((item) => bookCoverKey(item)));
     for (const item of items) {
-      coverMetaByBookId.set(item.id, { chapterId: item.chapterId, seriesId: item.seriesId });
+      coverMetaByKey.set(bookCoverKey(item), {
+        chapterId: item.chapterId,
+        seriesId: item.seriesId,
+      });
     }
-    for (const id of coverMetaByBookId.keys()) {
-      if (!bookIds.has(id)) coverMetaByBookId.delete(id);
+    for (const key of coverMetaByKey.keys()) {
+      if (!coverKeys.has(key)) coverMetaByKey.delete(key);
     }
-    for (const [bookId, cover] of covers) {
-      if (bookIds.has(bookId)) continue;
+    for (const [coverKey, cover] of covers) {
+      if (coverKeys.has(coverKey)) continue;
       revokeBrowserCover(cover);
-      covers.delete(bookId);
+      covers.delete(coverKey);
     }
   }
 
   async function loadCovers(items: CoverLoadItem<string>[]): Promise<void> {
     if (destroyed) return;
-    const visibleBookIds = new Set(
+    const visibleCoverKeys = new Set(
       items.map((item) => item.key).filter((key): key is string => Boolean(key)),
     );
-    evictOffscreenCovers(covers, visibleBookIds, OFFSCREEN_COVER_LIMIT, (cover) =>
+    evictOffscreenCovers(covers, visibleCoverKeys, OFFSCREEN_COVER_LIMIT, (cover) =>
       revokeBrowserCover(cover),
     );
     cancelCoverLoading();
@@ -1579,7 +1650,7 @@
       sharedCoverLoader.cancel();
       return;
     }
-    sharedCoverLoader.retain(visibleBookIds);
+    sharedCoverLoader.retain(visibleCoverKeys);
     const controller = new AbortController();
     const generation = coverLoadGeneration;
     coverLoadController = controller;
@@ -1587,16 +1658,16 @@
       await loadCoversWithConcurrency(items, {
         signal: controller.signal,
         concurrency: COVER_LOAD_CONCURRENCY,
-        hasCover: (bookId) => Boolean(covers.get(bookId)),
-        load: (bookId) => sharedCoverLoader.load(bookId),
-        onLoaded: (bookId, cover) => {
+        hasCover: (coverKey) => Boolean(covers.get(coverKey)),
+        load: (coverKey) => sharedCoverLoader.load(coverKey),
+        onLoaded: (coverKey, cover) => {
           if (destroyed || controller.signal.aborted || generation !== coverLoadGeneration) {
             return;
           }
           const displayCover = typeof cover === 'string' ? cover : URL.createObjectURL(cover);
-          const previous = covers.get(bookId);
+          const previous = covers.get(coverKey);
           if (previous && previous !== displayCover) revokeBrowserCover(previous);
-          covers.set(bookId, displayCover);
+          covers.set(coverKey, displayCover);
         },
       });
     } finally {
@@ -1626,6 +1697,7 @@
           if (downloadingBookId === book.id) downloadPercent = percent;
         },
         serverOrigin,
+        buildBookArchiveTarget(book, books),
       );
       const downloadedBytes = book.remoteFileSize ?? file.transferredSize ?? file.size;
       const downloadedPages = book.pages > 0 ? book.pages : null;
@@ -1832,7 +1904,12 @@
   async function checkOpenProgress(book: BookRecord, force?: boolean) {
     try {
       let remote: KavitaProgress | null = null;
-      if (!offline && (!kavitaUnreachable || force) && book.remoteAvailable !== false) {
+      if (
+        book.syncProgress !== false &&
+        !offline &&
+        (!kavitaUnreachable || force) &&
+        book.remoteAvailable !== false
+      ) {
         const probe = new AbortController();
         openProgressProbe = probe;
         const abort = new Promise<null>((resolve) => {
@@ -1967,7 +2044,7 @@
     if (openProgress === 'local') {
       if (!(await prepareReaderTransition())) return;
       reading = buildLocalReading(book, file.webViewUrl, local);
-      if (preferFurthest) void syncProgress(false);
+      if (preferFurthest && book.syncProgress !== false) void syncProgress(false);
       return;
     }
     if (openProgress === 'conflict' && local && remote) {
@@ -2066,8 +2143,10 @@
         book: { ...reading.book, pagesRead, lastReadAt, hasLocalData: true },
       };
     }
-    if (syncTimer !== null) window.clearTimeout(syncTimer);
-    syncTimer = window.setTimeout(() => void syncProgress(false), 2_500);
+    if (activeBook.syncProgress !== false) {
+      if (syncTimer !== null) window.clearTimeout(syncTimer);
+      syncTimer = window.setTimeout(() => void syncProgress(false), 2_500);
+    }
   }
 
   async function syncLatestForReader(
@@ -2078,6 +2157,7 @@
     percentage: number | null;
     accept?: () => Promise<void>;
   } | null> {
+    if (book.syncProgress === false) return null;
     if (!manual && !pendingAutoSync) return null;
     if (book.remoteAvailable === false || !(await networkAvailable())) {
       if (manual) throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
@@ -2139,7 +2219,7 @@
     const existingBook = books.find((item) => item.id === book.id);
     const existingState = await getReadingState(book.id);
     if (isBookCompleted(existingBook ?? book) && existingState?.percentage === 1) {
-      if (existingState.pendingSync) void syncProgress(false);
+      if (existingState.pendingSync && book.syncProgress !== false) void syncProgress(false);
       return;
     }
     await markBookCompleted(book);
@@ -2152,7 +2232,7 @@
     if (reading?.book.id === book.id) {
       reading.book = { ...reading.book, pagesRead: book.pages, lastReadAt: completedAt };
     }
-    void syncProgress(false);
+    if (book.syncProgress !== false) void syncProgress(false);
   }
 
   async function openNextFromReader(nextBook: BookRecord): Promise<void> {
@@ -2220,7 +2300,7 @@
       savedBook.pagesRead = book.pages;
       savedBook.lastReadAt = new Date().toISOString();
     }
-    void syncProgress(false);
+    if (book.syncProgress !== false) void syncProgress(false);
     message = t('library.msg.markedAsRead', { title: book.title });
     await restoreLibraryBookFocus(savedBook ?? book);
   }
@@ -2594,18 +2674,19 @@
 </script>
 
 {#if reading}
+  {@const activeReading = reading}
   {#await import('./Reader.svelte')}
     <p class="m-8" role="status">{t('library.openingReader')}</p>
   {:then { default: Reader }}
-    {#key reading.book.id}
+    {#key activeReading.book.id}
       <Reader
-        bookUrl={reading.url}
-        bookId={reading.book.id}
-        title={reading.book.title}
+        bookUrl={activeReading.url}
+        bookId={activeReading.book.id}
+        title={activeReading.book.title}
         defaultMode={mode}
-        initialCfi={reading.cfi}
-        initialXPath={reading.xpath}
-        initialPercentage={reading.percentage}
+        initialCfi={activeReading.cfi}
+        initialXPath={activeReading.xpath}
+        initialPercentage={activeReading.percentage}
         nextBook={nextReaderBook
           ? {
               title: nextReaderBook.title,
@@ -2616,10 +2697,12 @@
           : null}
         onBack={() => void closeReader()}
         onRelocated={handleRelocated}
-        onBookCompleted={() => void markReaderBookCompleted(reading!.book)}
+        onBookCompleted={() => void markReaderBookCompleted(activeReading.book)}
         onOpenNextBook={nextReaderBook ? () => openNextFromReader(nextReaderBook!) : undefined}
-        onSyncLatest={(manual) => syncLatestForReader(reading!.book, manual)}
-        onRetryDownload={offline || reading.book.remoteAvailable === false
+        onSyncLatest={activeReading.book.syncProgress === false
+          ? undefined
+          : (manual) => syncLatestForReader(activeReading.book, manual)}
+        onRetryDownload={offline || activeReading.book.remoteAvailable === false
           ? undefined
           : retryReaderDownload}
         onMountChange={onReaderOpenChange}
@@ -2711,10 +2794,10 @@
         disabled={downloadingBookId === continueBook.id}
         transition:fade
       >
-        {#if covers.get(continueBook.id)}
+        {#if covers.get(bookCoverKey(continueBook))}
           <img
             class="h-24 w-16 shrink-0 rounded-lg object-cover shadow-md sm:h-28 sm:w-20"
-            src={covers.get(continueBook.id)}
+            src={covers.get(bookCoverKey(continueBook))}
             loading="lazy"
             decoding="async"
             alt=""
@@ -3287,10 +3370,10 @@
                       class="library-list-card-inner preset-tonal-surface relative flex min-h-24 items-center gap-4 rounded-lg p-3 pr-16 text-left shadow-md transition-shadow duration-300 group-hover:shadow-xl"
                     >
                       <div class="relative h-20 w-14 shrink-0 overflow-hidden rounded-md">
-                        {#if covers.get(book.id)}
+                        {#if covers.get(bookCoverKey(book))}
                           <img
                             class="h-full w-full object-cover"
-                            src={covers.get(book.id)}
+                            src={covers.get(bookCoverKey(book))}
                             loading="lazy"
                             decoding="async"
                             alt=""
@@ -3340,10 +3423,10 @@
                     <div
                       class="preset-tonal-surface relative aspect-[2/3] overflow-hidden rounded-lg shadow-md transition-shadow duration-300 group-hover:shadow-xl"
                     >
-                      {#if covers.get(book.id)}
+                      {#if covers.get(bookCoverKey(book))}
                         <img
                           class="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
-                          src={covers.get(book.id)}
+                          src={covers.get(bookCoverKey(book))}
                           loading="lazy"
                           decoding="async"
                           alt=""
@@ -3425,7 +3508,17 @@
 >
   {#if actionMenuBook}
     {@const actionMenuSeries = formatSeriesLabel(actionMenuBook)}
-    {@const actionMenuSize = formatFileSize(actionMenuBook.fileSize)}
+    {@const actionMenuSize = formatFileSize(
+      actionMenuBook.fileSize ?? actionMenuBook.remoteFileSize,
+    )}
+    {@const actionMenuDetails = [
+      actionMenuBook.pages > 0
+        ? t(actionMenuBook.pages === 1 ? 'bookActions.pagesOne' : 'bookActions.pagesOther', {
+            count: actionMenuBook.pages,
+          })
+        : null,
+      actionMenuBook.syncProgress === false ? t('bookActions.savedOnThisDevice') : null,
+    ].filter((part): part is string => Boolean(part))}
     <div class="flex items-start justify-between gap-3">
       <div class="min-w-0 flex-1">
         <p class="text-xs uppercase tracking-wider text-surface-700-300">
@@ -3448,6 +3541,11 @@
         {#if actionMenuSize}
           <p class="mt-0.5 truncate text-xs text-surface-700-300" data-action-filesize>
             {t('bookActions.epubSize', { size: actionMenuSize })}
+          </p>
+        {/if}
+        {#if actionMenuDetails.length > 0}
+          <p class="mt-0.5 truncate text-xs text-surface-700-300" data-book-details>
+            {actionMenuDetails.join(' · ')}
           </p>
         {/if}
       </div>
@@ -3564,20 +3662,25 @@
           <span>{t('bookActions.downloadForOffline')}</span>
         </button>
       {/if}
-      <button
-        class="btn btn-multiline min-h-11 preset-tonal-primary justify-start text-left"
-        type="button"
-        onclick={() => {
-          const book = actionMenuBook;
-          closeMenu();
-          if (book) void syncFurthest(book);
-        }}
-      >
-        <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
-          <path fill="currentColor" d="M12 4V2a10 10 0 0 0-7.07 17.07l1.42-1.42A8 8 0 1 1 12 4Z" />
-        </svg>
-        <span>{t('bookActions.syncFurthestRead')}</span>
-      </button>
+      {#if actionMenuBook.syncProgress !== false}
+        <button
+          class="btn btn-multiline min-h-11 preset-tonal-primary justify-start text-left"
+          type="button"
+          onclick={() => {
+            const book = actionMenuBook;
+            closeMenu();
+            if (book) void syncFurthest(book);
+          }}
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+            <path
+              fill="currentColor"
+              d="M12 4V2a10 10 0 0 0-7.07 17.07l1.42-1.42A8 8 0 1 1 12 4Z"
+            />
+          </svg>
+          <span>{t('bookActions.syncFurthestRead')}</span>
+        </button>
+      {/if}
       <button
         class="btn btn-multiline min-h-11 preset-tonal-tertiary justify-start text-left"
         type="button"
@@ -3666,9 +3769,10 @@
         type="button"
         disabled={acceptingRemoteProgress}
         onclick={() => {
-          reading = buildLocalReading(conflict!.book, conflict!.url, conflict!.local);
+          const selectedBook = conflict!.book;
+          reading = buildLocalReading(selectedBook, conflict!.url, conflict!.local);
           closeConflict();
-          void syncProgress(false);
+          if (selectedBook.syncProgress !== false) void syncProgress(false);
         }}
       >
         {t('conflict.continueLocal')}

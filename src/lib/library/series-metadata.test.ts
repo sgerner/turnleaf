@@ -85,11 +85,12 @@ describe('sortLibraryBooks', () => {
       coverImage: 'cover.png',
     };
     const mapped = mapSeriesToBooks('primary', series, issue51VolumeDetail);
-    expect(mapped.map((book) => book.chapterId)).toEqual([1406, 1407, 1409, 1408]);
+    expect(mapped.map((book) => book.chapterId)).toEqual([1406, 1406, 1407, 1409, 1408]);
 
     for (const mode of ['title', 'author', 'recent'] as const) {
       expect(sortLibraryBooks(mapped, mode).map((book) => book.title)).toEqual([
-        'The Seven Great Monarchies Of The Ancient Eastern World, Vol 3',
+        'The Seven Great Monarchies Of The Ancient Eastern World, Vol 3 (pg16163-images-3)',
+        'The Seven Great Monarchies Of The Ancient Eastern World, Vol 3 (The-Seven-Great-Monarchies-Of-The-Ancient-Eastern-World-Vol-3-Media)',
         'The Seven Great Monarchies Of The Ancient Eastern World, Vol 5',
         'The Seven Great Monarchies Of The Ancient Eastern World, Vol 6',
         'The Seven Great Monarchies Of The Ancient Eastern World, Vol 7',
@@ -378,6 +379,77 @@ describe('findNextSeriesBook and selectContinueBook', () => {
 
     expect(selectContinueBook([reMarkedVol1, startedVol2, vol3], false)).toEqual({
       book: startedVol2,
+      reason: 'in-progress',
+    });
+  });
+
+  it('orders multi-EPUB chapter siblings by chapterEpubIndex, skips same-chapter siblings in continuation, and resumes local-only sibling progress', () => {
+    const vol3Primary = makeBook({
+      id: 'primary:82:1406:2114',
+      seriesId: 82,
+      chapterId: 1406,
+      fileId: 2114,
+      chapterEpubIndex: 0,
+      multiFileChapter: true,
+      syncProgress: true,
+      title: 'Vol 3 (zeta-primary)',
+      volumeNumber: 3,
+      pages: 5,
+      pagesRead: 5,
+      lastReadAt: '2026-09-10T10:00:00.000Z',
+      downloadPath: 'books/primary-82-1406-2114.epub',
+    });
+    const vol3Secondary = makeBook({
+      id: 'primary:82:1406:2115',
+      seriesId: 82,
+      chapterId: 1406,
+      fileId: 2115,
+      chapterEpubIndex: 1,
+      multiFileChapter: true,
+      syncProgress: false,
+      title: 'Vol 3 (alpha-secondary)',
+      volumeNumber: 3,
+      pages: 4,
+      pagesRead: 0,
+      lastReadAt: null,
+      downloadPath: 'books/primary-82-1406-2115.epub',
+    });
+    const vol5 = makeBook({
+      id: 'primary:82:1407',
+      seriesId: 82,
+      chapterId: 1407,
+      fileId: 2116,
+      chapterEpubIndex: 0,
+      syncProgress: true,
+      title: 'Vol 5',
+      volumeNumber: 5,
+      pages: 16,
+      pagesRead: 0,
+      lastReadAt: null,
+      downloadPath: 'books/primary-82-1407.epub',
+    });
+
+    // Even when secondary title sorts alphabetically before primary, chapterEpubIndex keeps primary first.
+    expect(
+      sortLibraryBooks([vol5, vol3Secondary, vol3Primary], 'title').map((book) => book.id),
+    ).toEqual(['primary:82:1406:2114', 'primary:82:1406:2115', 'primary:82:1407']);
+
+    // Finishing either edition of chapter 1406 advances to Volume 5 instead of a sibling edition of Volume 3.
+    expect(
+      findNextSeriesBook([vol3Primary, vol3Secondary, vol5], vol3Primary, { offline: false })?.id,
+    ).toBe('primary:82:1407');
+    expect(
+      findNextSeriesBook([vol3Primary, vol3Secondary, vol5], vol3Secondary, { offline: false })?.id,
+    ).toBe('primary:82:1407');
+
+    // Local-only sibling progress surfaces in Continue reading when actively being read.
+    const inProgressSecondary: BookRecord = {
+      ...vol3Secondary,
+      pagesRead: 2,
+      lastReadAt: '2026-09-11T10:00:00.000Z',
+    };
+    expect(selectContinueBook([vol3Primary, inProgressSecondary, vol5], true)).toEqual({
+      book: inProgressSecondary,
       reason: 'in-progress',
     });
   });

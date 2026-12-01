@@ -1986,4 +1986,280 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
 
     session.destroy();
   });
+
+  it('preserves userNavigationPending across a delayed initial relocation when next() runs before the first rAF', async () => {
+    const chapter1Doc = new DOMParser().parseFromString(
+      '<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Chapter 1</h1></body></html>',
+      'application/xhtml+xml',
+    );
+    const chapter2Doc = new DOMParser().parseFromString(
+      '<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Chapter 2</h1></body></html>',
+      'application/xhtml+xml',
+    );
+    const ch2Range = chapter2Doc.createRange();
+    ch2Range.selectNodeContents(chapter2Doc.querySelector('h1')!);
+
+    let relocatedHandler: ((location: Location) => void) | null = null;
+    let activeSpineIndex = 0;
+    const activeViews = [
+      {
+        section: { index: 0, href: 'chapter-1.xhtml' },
+        displayed: true,
+        contents: {
+          document: chapter1Doc,
+          window: window as unknown as Window,
+          sectionIndex: 0,
+          range: vi.fn<() => Range | null>(() => null),
+          cfiFromRange: () => 'epubcfi(/6/2!/4/2/1:0)',
+        },
+      },
+    ];
+
+    const customRendition = {
+      hooks: { content: { register: vi.fn() } },
+      on: vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+        if (event === 'relocated') relocatedHandler = cb as (location: Location) => void;
+      }),
+      off: vi.fn(),
+      started: Promise.resolve(),
+      themes: { register: vi.fn(), select: vi.fn() },
+      annotations: { highlight: vi.fn(), remove: vi.fn() },
+      location: undefined as Location | undefined,
+      views: vi.fn(() => activeViews),
+      getContents: vi.fn(() => activeViews.map((v) => v.contents)),
+      getRange: vi.fn(() => undefined),
+      display: vi.fn(async () => {
+        activeSpineIndex = 0;
+      }),
+      next: vi.fn(async () => {
+        activeSpineIndex = 1;
+        activeViews.splice(0, activeViews.length, {
+          section: { index: 1, href: 'chapter-2.xhtml' },
+          displayed: true,
+          contents: {
+            document: chapter2Doc,
+            window: window as unknown as Window,
+            sectionIndex: 1,
+            range: vi.fn<() => Range | null>(() => ch2Range),
+            cfiFromRange: () => 'epubcfi(/6/4!/4/2/1:0)',
+          },
+        });
+      }),
+      resize: vi.fn(),
+      destroy: vi.fn(),
+    };
+
+    createBookMock.mockImplementationOnce(() => ({
+      renderTo: vi.fn(() => customRendition),
+      destroy: vi.fn(),
+      spine: {
+        each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
+          visit({ href: 'chapter-1.xhtml', index: 0 });
+          visit({ href: 'chapter-2.xhtml', index: 1 });
+        }),
+      },
+      navigation: { toc: [] },
+    }));
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+
+    await session.next();
+    expect(activeSpineIndex).toBe(1);
+    expect(onLocation).not.toHaveBeenCalled();
+
+    relocatedHandler!({
+      start: {
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        href: 'chapter-1.xhtml',
+        index: 0,
+        percentage: 0,
+        location: 0,
+        displayed: { page: 1, total: 1 },
+      },
+      end: {
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        href: 'chapter-1.xhtml',
+        index: 0,
+        percentage: 0,
+        location: 0,
+        displayed: { page: 1, total: 1 },
+      },
+      atStart: true,
+      atEnd: false,
+    } as Location);
+
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ spineIndex: 0, percentage: 0 }),
+      'restore',
+    );
+
+    relocatedHandler!({
+      start: {
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        href: 'chapter-2.xhtml',
+        index: 1,
+        percentage: 0.5,
+        location: 1,
+        displayed: { page: 1, total: 1 },
+      },
+      end: {
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        href: 'chapter-2.xhtml',
+        index: 1,
+        percentage: 0.5,
+        location: 1,
+        displayed: { page: 1, total: 1 },
+      },
+      atStart: false,
+      atEnd: true,
+    } as Location);
+
+    expect(onLocation).toHaveBeenCalledTimes(2);
+    expect(onLocation).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        spineIndex: 1,
+        percentage: 0.5,
+        xpath: '//body/DocFragment[2]/body/h1[1]',
+      }),
+      'navigation',
+    );
+
+    session.destroy();
+  });
+
+  it('flushes pending navigation on destroy with a valid Kavita XPath before delayed rAF relocation arrives', async () => {
+    const chapter1Doc = new DOMParser().parseFromString(
+      '<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Chapter 1</h1></body></html>',
+      'application/xhtml+xml',
+    );
+    const chapter2Doc = new DOMParser().parseFromString(
+      '<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Chapter 2</h1></body></html>',
+      'application/xhtml+xml',
+    );
+    const ch2Heading = chapter2Doc.querySelector('h1')!;
+    const ch2Range = chapter2Doc.createRange();
+    ch2Range.selectNodeContents(ch2Heading);
+
+    let relocatedHandler: ((location: Location) => void) | null = null;
+    const activeViews = [
+      {
+        section: { index: 0, href: 'chapter-1.xhtml' },
+        displayed: true,
+        contents: {
+          document: chapter1Doc,
+          window: window as unknown as Window,
+          sectionIndex: 0,
+          range: vi.fn<() => Range | null>(() => null),
+          cfiFromRange: () => 'epubcfi(/6/2!/4/2/1:0)',
+          cfiFromNode: () => 'epubcfi(/6/2!/4/2/1:0)',
+        },
+      },
+    ];
+
+    const customRendition = {
+      hooks: { content: { register: vi.fn() } },
+      on: vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+        if (event === 'relocated') relocatedHandler = cb as (location: Location) => void;
+      }),
+      off: vi.fn(),
+      started: Promise.resolve(),
+      themes: { register: vi.fn(), select: vi.fn() },
+      annotations: { highlight: vi.fn(), remove: vi.fn() },
+      location: undefined as Location | undefined,
+      views: vi.fn(() => activeViews),
+      getContents: vi.fn(() => activeViews.map((v) => v.contents)),
+      getRange: vi.fn(() => undefined),
+      currentLocation: vi.fn(() => null),
+      display: vi.fn(async () => {
+        const ch1Loc = {
+          start: {
+            cfi: 'epubcfi(/6/2!/4/2/1:0)',
+            href: 'chapter-1.xhtml',
+            index: 0,
+            percentage: 0,
+            location: 0,
+            displayed: { page: 1, total: 1 },
+          },
+          end: {
+            cfi: 'epubcfi(/6/2!/4/2/1:0)',
+            href: 'chapter-1.xhtml',
+            index: 0,
+            percentage: 0,
+            location: 0,
+            displayed: { page: 1, total: 1 },
+          },
+          atStart: true,
+          atEnd: false,
+        } as Location;
+        customRendition.location = ch1Loc;
+        relocatedHandler?.(ch1Loc);
+      }),
+      next: vi.fn(async () => {
+        activeViews.splice(0, activeViews.length, {
+          section: { index: 1, href: 'chapter-2.xhtml' },
+          displayed: true,
+          contents: {
+            document: chapter2Doc,
+            window: window as unknown as Window,
+            sectionIndex: 1,
+            range: vi.fn<() => Range | null>(() => ch2Range),
+            cfiFromRange: () => 'epubcfi(/6/4!/4/2/1:0)',
+            cfiFromNode: () => 'epubcfi(/6/4!/4/2/1:0)',
+          },
+        });
+      }),
+      resize: vi.fn(),
+      destroy: vi.fn(),
+    };
+
+    createBookMock.mockImplementationOnce(() => ({
+      renderTo: vi.fn(() => customRendition),
+      destroy: vi.fn(),
+      spine: {
+        each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
+          visit({ href: 'chapter-1.xhtml', index: 0 });
+          visit({ href: 'chapter-2.xhtml', index: 1 });
+        }),
+      },
+      navigation: { toc: [] },
+    }));
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+    onLocation.mockClear();
+
+    await session.next();
+    expect(onLocation).not.toHaveBeenCalled();
+
+    session.destroy();
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        spineIndex: 1,
+        percentage: 0.5,
+        xpath: '//body/DocFragment[2]/body/h1[1]',
+      }),
+      'navigation',
+    );
+  });
 });

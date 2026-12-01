@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat(library): replay v10 series metadata atop v9 per-file EPUB mapping
 - fix(database): reconcile v8 and v9 predecessor columns during v10 upgrade
 - test: align Library storage and recovery mocks with upstream master
 - fix: serialize local EPUB adoption and download cleanup boundary

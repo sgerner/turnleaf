@@ -117,8 +117,10 @@ export function sameBookSeries(
  * metadata first and numeric title collation second.
  */
 export function compareBooksInSeries(
-  a: Pick<BookRecord, 'id' | 'title' | 'volumeNumber' | 'sortOrder' | 'minNumber'>,
-  b: Pick<BookRecord, 'id' | 'title' | 'volumeNumber' | 'sortOrder' | 'minNumber'>,
+  a: Pick<BookRecord, 'id' | 'title' | 'volumeNumber' | 'sortOrder' | 'minNumber'> &
+    Partial<Pick<BookRecord, 'chapterId' | 'chapterEpubIndex' | 'fileId'>>,
+  b: Pick<BookRecord, 'id' | 'title' | 'volumeNumber' | 'sortOrder' | 'minNumber'> &
+    Partial<Pick<BookRecord, 'chapterId' | 'chapterEpubIndex' | 'fileId'>>,
 ): number {
   const aVolume = usableSequenceNumber(a.volumeNumber);
   const bVolume = usableSequenceNumber(b.volumeNumber);
@@ -144,6 +146,14 @@ export function compareBooksInSeries(
 
   const minDiff = compareOptionalSequence(aMin, bMin);
   if (minDiff !== 0) return minDiff;
+
+  if (a.chapterId !== undefined && b.chapterId !== undefined && a.chapterId === b.chapterId) {
+    const epubIndexDiff = (a.chapterEpubIndex ?? 0) - (b.chapterEpubIndex ?? 0);
+    if (epubIndexDiff !== 0) return epubIndexDiff;
+    if (a.fileId != null && b.fileId != null && a.fileId !== b.fileId) {
+      return a.fileId - b.fileId;
+    }
+  }
 
   const titleDiff = compareNaturalText(a.title, b.title);
   if (titleDiff !== 0) return titleDiff;
@@ -345,6 +355,7 @@ export function findNextSeriesBook(
   for (let index = currentIndex + 1; index < ordered.length; index += 1) {
     const candidate = ordered[index];
     if (!candidate) continue;
+    if (candidate.chapterId === current.chapterId) continue;
     if (!isBookAccessible(candidate, offline)) continue;
     if (unreadOnly && isBookCompleted(candidate)) continue;
     return candidate;

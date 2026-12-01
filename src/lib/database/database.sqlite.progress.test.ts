@@ -1163,7 +1163,7 @@ describe('native progress transactions against SQLite', () => {
                SET file_id = ?, file_name = ?, chapter_epub_index = ?, multi_file_chapter = ?, sync_progress = ?
                WHERE id = ?`,
             )
-            .run(77, 'vol-1-part-2.epub', 1, 1, 0, book.id);
+            .run(77, 'vol-1-part-1.epub', 0, 1, 1, book.id);
         }
         if (startVersion >= 10) {
           legacy
@@ -1684,6 +1684,274 @@ describe('native progress transactions against SQLite', () => {
         'readerBookmarks:server:42:100',
       ),
     ).toBe('[{"id":"bm-1"}]');
+
+    const versionRow = native.database?.prepare('PRAGMA user_version').get() as {
+      user_version: number;
+    };
+    expect(versionRow.user_version).toBe(10);
+    expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
+  });
+
+  it('persists secondary EPUB reading positions and completion locally without queuing remote sync', async () => {
+    const database = await importDatabase();
+    const secondaryBook = {
+      ...book,
+      id: 'server:10:1000:2',
+      fileId: 2,
+      fileName: 'companion.epub',
+      title: 'Test Book (companion)',
+      pages: 40,
+      pagesRead: 0,
+      chapterEpubIndex: 1,
+      multiFileChapter: true,
+      syncProgress: false,
+      sortOrder: 1,
+      minNumber: 1,
+      volumeNumber: 1,
+    };
+
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [
+      {
+        ...book,
+        id: 'server:10:1000:1',
+        fileId: 1,
+        fileName: 'main.epub',
+        chapterEpubIndex: 0,
+        multiFileChapter: true,
+        syncProgress: true,
+        sortOrder: 1,
+        minNumber: 1,
+        volumeNumber: 1,
+      },
+      secondaryBook,
+    ]);
+
+    await database.saveLocalProgress(secondaryBook, 'epubcfi(/6/4!/4/2)', '/body/p[2]', 0.25);
+    expect(await database.getPendingSync(server.id)).toEqual([]);
+    expect(await database.getReadingState(secondaryBook.id)).toMatchObject({
+      cfi: 'epubcfi(/6/4!/4/2)',
+      xpath: '/body/p[2]',
+      percentage: 0.25,
+      pendingSync: false,
+      syncRevision: 1,
+    });
+    expect(
+      (await database.getBooks(server.id)).find((b) => b.id === secondaryBook.id),
+    ).toMatchObject({
+      pagesRead: 10,
+      syncProgress: false,
+      sortOrder: 1,
+    });
+
+    await database.markBookCompleted(secondaryBook);
+    expect(await database.getPendingSync(server.id)).toEqual([]);
+    expect(await database.getReadingState(secondaryBook.id)).toMatchObject({
+      cfi: '',
+      xpath: null,
+      percentage: 1,
+      pendingSync: false,
+      syncRevision: 2,
+    });
+    expect(
+      (await database.getBooks(server.id)).find((b) => b.id === secondaryBook.id),
+    ).toMatchObject({
+      pagesRead: 40,
+      syncProgress: false,
+    });
+
+    // Refreshing with Kavita's chapter-level pagesRead=0 on the secondary sibling keeps local completion
+    await database.reconcileBooks(server.id, [
+      {
+        ...book,
+        id: 'server:10:1000:1',
+        fileId: 1,
+        fileName: 'main.epub',
+        chapterEpubIndex: 0,
+        multiFileChapter: true,
+        syncProgress: true,
+      },
+      { ...secondaryBook, pagesRead: 0, lastReadAt: null },
+    ]);
+    expect(
+      (await database.getBooks(server.id)).find((b) => b.id === secondaryBook.id),
+    ).toMatchObject({
+      pagesRead: 40,
+      syncProgress: false,
+    });
+  });
+
+  it('upgrades a populated multi-EPUB v9 SQLite file to v10, rolls back mid-v10 failures cleanly, and preserves per-file downloads and local sibling progress across reversed file order', async () => {
+    const { migrations } = await import('./schema');
+    const seeded = new DatabaseSync(native.databasePath);
+    seeded.exec('PRAGMA foreign_keys = ON;');
+    for (const migration of migrations.slice(0, 9)) {
+      seeded.exec(migration.statements);
+      seeded.exec(`PRAGMA user_version = ${migration.version};`);
+    }
+    const ts = '2026-08-25T00:00:00.000Z';
+    seeded
+      .prepare(
+        `INSERT INTO server_config
+          (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+          VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(server.id, server.displayName, server.baseUrl, server.credentialRef, '0.8.5', ts);
+    seeded
+      .prepare(
+        `INSERT INTO books
+          (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+           description_html, format, metadata_refreshed_at, download_path, download_status, file_size,
+           pages, pages_read, created_at, last_read_at, remote_available,
+           remote_file_size, downloaded_bytes, downloaded_pages, chapter_key,
+           file_id, file_name, chapter_epub_index, multi_file_chapter, sync_progress)
+          VALUES ('server:10:1000:101', ?, 1, 10, 100, 1000, 'Omnibus (Main)', 'Author', 'Omnibus',
+           '<p>Main</p>', 'EPUB', ?, 'books/server-10-1000-101.epub', 'available', 320000,
+           120, 60, ?, ?, 1,
+           320000, 320000, 120, 'number:1',
+           101, 'omnibus-main.epub', 0, 1, 1)`,
+      )
+      .run(server.id, ts, ts, ts);
+    seeded
+      .prepare(
+        `INSERT INTO books
+          (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+           description_html, format, metadata_refreshed_at, download_path, download_status, file_size,
+           pages, pages_read, created_at, last_read_at, remote_available,
+           remote_file_size, downloaded_bytes, downloaded_pages, chapter_key,
+           file_id, file_name, chapter_epub_index, multi_file_chapter, sync_progress)
+          VALUES ('server:10:1000:102', ?, 1, 10, 100, 1000, 'Omnibus (Companion)', 'Author', 'Omnibus',
+           '<p>Companion</p>', 'EPUB', ?, 'books/server-10-1000-102.epub', 'available', 180000,
+           60, 30, ?, ?, 1,
+           180000, 180000, 60, 'number:1',
+           102, 'omnibus-companion.epub', 1, 1, 0)`,
+      )
+      .run(server.id, ts, ts, ts);
+    seeded
+      .prepare(
+        `INSERT INTO reading_state
+          (book_id, cfi, kavita_xpath, percentage, local_updated_at, pending_sync, sync_revision)
+          VALUES ('server:10:1000:101', 'epubcfi(/6/2)', '/body/p[2]', 0.5, ?, 1, 2),
+                 ('server:10:1000:102', 'epubcfi(/6/8)', '/body/p[8]', 0.5, ?, 0, 1)`,
+      )
+      .run(ts, ts);
+    seeded
+      .prepare(
+        `INSERT INTO sync_queue
+          (book_id, payload_json, created_at, updated_at, revision)
+          VALUES ('server:10:1000:101', '{"pageNum":60}', ?, ?, 2)`,
+      )
+      .run(ts, ts);
+    seeded.close();
+
+    const database = await importDatabase();
+    // Inject mid-migration v9 -> v10 failure on initial openDatabase()
+    native.failTransactionAt = 2;
+    await expect(database.getBooks(server.id)).rejects.toThrow('injected transaction failure at 2');
+
+    const afterRollback = new DatabaseSync(native.databasePath);
+    expect(
+      Number(
+        (afterRollback.prepare('PRAGMA user_version').get() as { user_version: number })
+          .user_version,
+      ),
+    ).toBe(9);
+    const rolledBackCols = (
+      afterRollback.prepare("PRAGMA table_info('books')").all() as Array<{ name: string }>
+    ).map((col) => col.name);
+    expect(rolledBackCols).not.toContain('sort_order');
+    expect(rolledBackCols).not.toContain('min_number');
+    expect(rolledBackCols).not.toContain('volume_number');
+    afterRollback.close();
+
+    // Retry cleanly -> upgrades v9 -> v10 and preserves both sibling rows & states
+    const upgraded = await database.getBooks(server.id);
+    expect(
+      upgraded.map((item) => ({
+        id: item.id,
+        fileId: item.fileId,
+        syncProgress: item.syncProgress,
+      })),
+    ).toEqual([
+      { id: 'server:10:1000:101', fileId: 101, syncProgress: true },
+      { id: 'server:10:1000:102', fileId: 102, syncProgress: false },
+    ]);
+
+    // Refresh with reversed chapter.files order + v10 sequence metadata
+    await database.reconcileBooks(server.id, [
+      {
+        ...book,
+        id: 'server:10:1000:102',
+        seriesId: 10,
+        volumeId: 100,
+        chapterId: 1000,
+        fileId: 102,
+        fileName: 'omnibus-companion.epub',
+        title: 'Omnibus (Companion)',
+        pages: 60,
+        pagesRead: 15,
+        downloadPath: null,
+        downloadStatus: 'none',
+        fileSize: 180000,
+        remoteFileSize: 180000,
+        chapterEpubIndex: 0,
+        multiFileChapter: true,
+        syncProgress: true,
+        sortOrder: 1,
+        minNumber: 1,
+        volumeNumber: 1,
+      },
+      {
+        ...book,
+        id: 'server:10:1000:101',
+        seriesId: 10,
+        volumeId: 100,
+        chapterId: 1000,
+        fileId: 101,
+        fileName: 'omnibus-main.epub',
+        title: 'Omnibus (Main)',
+        pages: 120,
+        pagesRead: 0,
+        downloadPath: null,
+        downloadStatus: 'none',
+        fileSize: 320000,
+        remoteFileSize: 320000,
+        chapterEpubIndex: 1,
+        multiFileChapter: true,
+        syncProgress: false,
+        sortOrder: 1,
+        minNumber: 1,
+        volumeNumber: 1,
+      },
+    ]);
+
+    const afterReversed = await database.getBooks(server.id);
+    expect(
+      afterReversed
+        .sort((a, b) => a.id.localeCompare(b.id))
+        .map((item) => ({
+          id: item.id,
+          downloadPath: item.downloadPath,
+          pagesRead: item.pagesRead,
+          syncProgress: item.syncProgress,
+          sortOrder: item.sortOrder,
+        })),
+    ).toEqual([
+      {
+        id: 'server:10:1000:101',
+        downloadPath: 'books/server-10-1000-101.epub',
+        pagesRead: 60,
+        syncProgress: false,
+        sortOrder: 1,
+      },
+      {
+        id: 'server:10:1000:102',
+        downloadPath: 'books/server-10-1000-102.epub',
+        pagesRead: 30,
+        syncProgress: true,
+        sortOrder: 1,
+      },
+    ]);
 
     const versionRow = native.database?.prepare('PRAGMA user_version').get() as {
       user_version: number;
