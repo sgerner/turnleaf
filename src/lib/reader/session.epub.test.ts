@@ -961,6 +961,105 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
+  it('binds deferred prior relocations to their originating operations so only the jump destination is reported as jump', async () => {
+    mockBook.spine.sections = [
+      { href: 'first.xhtml', index: 0 },
+      { href: 'second.xhtml', index: 1 },
+    ];
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+    const relocated = getRenditionListener('relocated');
+    const click = getRenditionListener('click');
+    const contents = {
+      window: { getSelection: () => ({ isCollapsed: true }) },
+    };
+
+    relocated(location('page-1'));
+    onLocation.mockClear();
+
+    // 1. Deferred same-CFI appearance reflow relocation arrives while an async jump is pending.
+    session.applyAppearance({ ...defaultAppearance, fontSize: defaultAppearance.fontSize + 2 });
+
+    let finishFirstJump!: () => void;
+    mockRendition.display.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishFirstJump = () => {
+            relocated(location('jump-dest-1'));
+            resolve();
+          };
+        }),
+    );
+    const firstJump = session.displayCfi('jump-dest-1');
+
+    relocated(location('page-1'));
+    finishFirstJump();
+    await expect(firstJump).resolves.toBe(true);
+
+    expect(onLocation.mock.calls.map(([loc, origin]) => [loc.cfi, origin])).toEqual([
+      ['page-1', 'restore'],
+      ['jump-dest-1', 'jump'],
+    ]);
+    onLocation.mockClear();
+
+    // 2. Deferred boundary previous() same-CFI relocation arrives after display() is queued.
+    await session.previous();
+    await session.display('second.xhtml');
+
+    relocated(location('jump-dest-1'));
+    relocated(location('chapter-2-start'));
+
+    expect(onLocation.mock.calls.map(([loc, origin]) => [loc.cfi, origin])).toEqual([
+      ['jump-dest-1', 'restore'],
+      ['chapter-2-start', 'jump'],
+    ]);
+    onLocation.mockClear();
+
+    // 3. Deferred page-turn next() relocation arrives after displayCfi() is queued.
+    await session.next();
+    await expect(session.displayCfi('jump-dest-3')).resolves.toBe(true);
+
+    relocated(location('chapter-2-page-2'));
+    relocated(location('jump-dest-3'));
+
+    expect(onLocation.mock.calls.map(([loc, origin]) => [loc.cfi, origin])).toEqual([
+      ['chapter-2-page-2', 'navigation'],
+      ['jump-dest-3', 'jump'],
+    ]);
+    onLocation.mockClear();
+
+    // 4. Deferred internal link relocation and superseded jump relocation before final destination.
+    const internalLink = document.createElement('a');
+    internalLink.setAttribute('href', '#footnote-1');
+    click({ target: internalLink, clientX: 100 }, contents);
+    await session.display('first.xhtml');
+    await expect(session.displayCfi('final-jump-dest')).resolves.toBe(true);
+
+    relocated(location('footnote-1-cfi'));
+    relocated(location('superseded-first-chapter'));
+    relocated(location('final-jump-dest'));
+
+    expect(
+      onLocation.mock.calls.map(([loc, origin, returnTarget]) => [loc.cfi, origin, returnTarget]),
+    ).toEqual([
+      ['footnote-1-cfi', 'link', { cfi: 'jump-dest-3', href: 'chapter.xhtml' }],
+      ['superseded-first-chapter', 'restore', undefined],
+      ['final-jump-dest', 'jump', undefined],
+    ]);
+    expect(onLocation.mock.calls.filter(([, origin]) => origin === 'jump')).toHaveLength(1);
+
+    session.destroy();
+  });
+
   it('collapses active iframe selection ranges on clearSelection', async () => {
     const removeHookRanges = vi.fn();
     const removeRenditionRanges = vi.fn();
