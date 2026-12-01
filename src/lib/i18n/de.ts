@@ -214,7 +214,7 @@ export const de: PartialMessages = {
   'library.msg.downloadBusy':
     'Ein Buch wird bereits heruntergeladen oder bereinigt. Versuche es danach erneut.',
   'library.msg.bookNoLongerAvailable': 'Dieses Buch ist nicht mehr bei Kavita verfügbar.',
-  'library.msg.offlineConnectToDownload':
+  'library.msg.downloadOffline':
     'Keine Netzwerkverbindung. Verbinde dich mit Kavita, um dieses Buch herunterzuladen.',
   'library.msg.downloadingBook': '{title} wird heruntergeladen…',
   'library.msg.downloadCancelledFor': 'Download für {title} abgebrochen.',
@@ -362,6 +362,8 @@ export const de: PartialMessages = {
   'settings.testing': 'Wird getestet…',
   'settings.newKeyHelp': 'Der neue Schlüssel wird vor dem Speichern getestet.',
   'settings.error.enterNewKey': 'Gib einen neuen Kavita-Auth-Schlüssel ein.',
+  'settings.error.updateApiKeyOffline':
+    'Keine Netzwerkverbindung. Verbinde dich mit Kavita, um den API-Schlüssel zu aktualisieren.',
   'settings.error.noBookLibraries':
     'Dieses Konto hat keine Buch- oder Light-Novel-Bibliotheken. Es werden nur EPUB-Bücher unterstützt.',
   'settings.error.updateApiKeyFailed': 'Turnleaf konnte den API-Schlüssel nicht aktualisieren.',

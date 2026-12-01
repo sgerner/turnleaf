@@ -200,8 +200,7 @@ export const hi: PartialMessages = {
   'library.msg.refreshFailed': 'Kavita लाइब्रेरी रीफ़्रेश नहीं हो सकी। {savedBooks}',
   'library.msg.downloadBusy': 'एक पुस्तक पहले से डाउनलोड या साफ हो रही है। इसके पूरा होने के बाद प्रयास करें।',
   'library.msg.bookNoLongerAvailable': 'यह पुस्तक अब Kavita से उपलब्ध नहीं है।',
-  'library.msg.offlineConnectToDownload':
-    'नेटवर्क कनेक्शन नहीं है। यह पुस्तक डाउनलोड करने के लिए Kavita से जुड़ें।',
+  'library.msg.downloadOffline': 'नेटवर्क कनेक्शन नहीं है। इस पुस्तक को डाउनलोड करने के लिए Kavita से जुड़ें।',
   'library.msg.downloadingBook': '{title} डाउनलोड हो रही है…',
   'library.msg.downloadCancelledFor': '{title} का डाउनलोड रद्द किया गया।',
   'library.msg.downloadCancelled': 'डाउनलोड रद्द किया गया।',
@@ -332,6 +331,7 @@ export const hi: PartialMessages = {
   'settings.testing': 'जांच हो रही है…',
   'settings.newKeyHelp': 'सहेजने से पहले नई कुंजी की जांच की जाती है।',
   'settings.error.enterNewKey': 'नई Kavita ऑथ कुंजी दर्ज करें।',
+  'settings.error.updateApiKeyOffline': 'नेटवर्क कनेक्शन नहीं है। API कुंजी अपडेट करने के लिए Kavita से जुड़ें।',
   'settings.error.noBookLibraries':
     'इस खाते में कोई पुस्तक या लाइट नॉवेल लाइब्रेरी नहीं है। केवल EPUB पुस्तकें समर्थित हैं।',
   'settings.error.updateApiKeyFailed': 'Turnleaf API कुंजी अपडेट नहीं कर सका।',

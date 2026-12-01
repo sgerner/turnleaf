@@ -30,7 +30,7 @@ const {
 
 vi.mock('@capacitor/network', () => ({
   Network: {
-    getStatus: vi.fn(async () => ({ connected: true, connectionType: 'wifi' })),
+    getStatus: vi.fn(async () => ({ connected: false, connectionType: 'wifi' })),
     addListener: vi.fn(async () => ({ remove: async () => {} })),
   },
 }));

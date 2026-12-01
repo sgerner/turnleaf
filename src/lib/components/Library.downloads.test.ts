@@ -1,14 +1,137 @@
 // @vitest-environment jsdom
 
+import { createRequire } from 'node:module';
+import type { DatabaseSync as DatabaseSyncType, SQLInputValue } from 'node:sqlite';
+import type { capSQLiteChanges, capSQLiteSet, capTask } from '@capacitor-community/sqlite';
 import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as SyncModule from '../sync/sync';
 import type * as ThemesModule from '../themes/themes';
+
+const { DatabaseSync: NativeDatabaseSync } = createRequire(import.meta.url)('node:sqlite') as {
+  DatabaseSync: typeof DatabaseSyncType;
+};
 
 const mocks = vi.hoisted(() => {
   let connected = true;
   let platform: 'web' | 'android' = 'web';
-  const networkListeners = new Set<(status: { connected: boolean }) => void>();
+  let sqliteDb: DatabaseSyncType | null = null;
+  const networkListeners = new Set<
+    (status: { connected: boolean; connectionType?: string }) => void
+  >();
+
+  function ensureSqlite(): DatabaseSyncType {
+    if (!sqliteDb) {
+      sqliteDb = new NativeDatabaseSync(':memory:');
+    }
+    return sqliteDb;
+  }
+
+  function closeSqlite(): void {
+    if (sqliteDb) {
+      try {
+        sqliteDb.close();
+      } catch {
+        // Ignore already-closed database in test teardown.
+      }
+      sqliteDb = null;
+    }
+  }
+
+  const dbConnection = {
+    open: vi.fn(async () => {
+      ensureSqlite();
+    }),
+    close: vi.fn(async () => {
+      closeSqlite();
+    }),
+    getVersion: vi.fn(async () => {
+      const db = ensureSqlite();
+      const row = db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined;
+      return { version: Number(row?.user_version ?? 0) };
+    }),
+    execute: vi.fn(async (statement: string, transaction = true) => {
+      const db = ensureSqlite();
+      if (!transaction) {
+        db.exec(statement);
+        return { changes: { changes: 0 } };
+      }
+      db.exec('BEGIN');
+      try {
+        db.exec(statement);
+        db.exec('COMMIT');
+        return { changes: { changes: 0 } };
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    }),
+    run: vi.fn(async (statement: string, values: unknown[] = []) => {
+      const result = ensureSqlite()
+        .prepare(statement)
+        .run(...(values as SQLInputValue[]));
+      return { changes: { changes: Number(result.changes ?? 0) } };
+    }),
+    query: vi.fn(async (statement: string, values: unknown[] = []) => {
+      const rows = ensureSqlite()
+        .prepare(statement)
+        .all(...(values as SQLInputValue[])) as Record<string, unknown>[];
+      return { values: rows };
+    }),
+    executeSet: vi.fn(
+      async (tasks: capSQLiteSet[], transaction = true): Promise<capSQLiteChanges> => {
+        const db = ensureSqlite();
+        if (transaction) db.exec('BEGIN');
+        try {
+          for (const task of tasks) {
+            if (!task.statement || !Array.isArray(task.values)) {
+              throw new Error('ExecuteSet: Must provide a set as Array of {statement,values}');
+            }
+            if (task.values.length > 0) {
+              db.prepare(task.statement).run(...(task.values as SQLInputValue[]));
+            } else {
+              db.exec(task.statement);
+            }
+          }
+          if (transaction) db.exec('COMMIT');
+          return { changes: { changes: tasks.length } };
+        } catch (error) {
+          if (transaction) db.exec('ROLLBACK');
+          throw error;
+        }
+      },
+    ),
+    executeTransaction: vi.fn(async (tasks: capTask[]): Promise<capSQLiteChanges> => {
+      const db = ensureSqlite();
+      db.exec('BEGIN');
+      try {
+        for (const task of tasks) {
+          if (task.values && task.values.length > 0) {
+            db.prepare(task.statement).run(...(task.values as SQLInputValue[]));
+          } else {
+            db.exec(task.statement);
+          }
+        }
+        db.exec('COMMIT');
+        return { changes: { changes: tasks.length } };
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    }),
+  };
+
+  const sqlite = {
+    checkConnectionsConsistency: vi.fn(async () => ({ result: false })),
+    isConnection: vi.fn(async () => ({ result: false })),
+    retrieveConnection: vi.fn(async () => dbConnection),
+    createConnection: vi.fn(async () => dbConnection),
+  };
+
   return {
+    dbConnection,
+    sqlite,
+    closeSqlite,
     get connected() {
       return connected;
     },
@@ -22,7 +145,7 @@ const mocks = vi.hoisted(() => {
       connected = next;
       if (notify) {
         for (const listener of networkListeners) {
-          listener({ connected: next });
+          listener({ connected: next, connectionType: next ? 'wifi' : 'none' });
         }
       }
     },
@@ -45,24 +168,44 @@ const mocks = vi.hoisted(() => {
     getSeriesDetail: vi.fn(),
     getCover: vi.fn(() => Promise.reject(new Error('No cover in test'))),
     getProgress: vi.fn(),
-    flushProgress: vi.fn(() => Promise.resolve()),
+    saveProgress: vi.fn(() => Promise.resolve()),
+    flushProgress: vi.fn(),
   };
 });
 
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
-    isNativePlatform: () => false,
+    isNativePlatform: () => mocks.platform !== 'web',
     getPlatform: () => mocks.platform,
     convertFileSrc: (uri: string) => uri,
   },
   registerPlugin: vi.fn(() => ({})),
 }));
 
+vi.mock('@capacitor-community/sqlite', () => ({
+  CapacitorSQLite: {
+    deleteDatabase: vi.fn(async () => {
+      await mocks.dbConnection.close();
+    }),
+  },
+  SQLiteConnection: class {
+    constructor() {
+      return mocks.sqlite;
+    }
+  },
+}));
+
 vi.mock('@capacitor/network', () => ({
   Network: {
-    getStatus: vi.fn(async () => ({ connected: mocks.connected })),
+    getStatus: vi.fn(async () => ({
+      connected: mocks.connected,
+      connectionType: mocks.connected ? 'wifi' : 'none',
+    })),
     addListener: vi.fn(
-      async (_event: string, listener: (status: { connected: boolean }) => void) => {
+      async (
+        _event: string,
+        listener: (status: { connected: boolean; connectionType?: string }) => void,
+      ) => {
         mocks.networkListeners.add(listener);
         return {
           remove: async () => {
@@ -86,6 +229,7 @@ vi.mock('../downloads/native-download', () => {
     constructor(
       readonly status: number | undefined,
       readonly connectionFailed: boolean,
+      readonly transportDenied = false,
       readonly timedOut = false,
     ) {
       super('The EPUB transfer failed.');
@@ -112,6 +256,7 @@ vi.mock('../kavita/client', () => {
       message: string,
       readonly kind: 'network' | 'authentication' | 'server' | 'invalid-response',
       readonly status?: number,
+      readonly transportDenied = false,
     ) {
       super(message);
     }
@@ -139,13 +284,21 @@ vi.mock('../kavita/client', () => {
     getProgress(chapterId: number, signal?: AbortSignal) {
       return mocks.getProgress(chapterId, signal);
     }
+    saveProgress() {
+      return mocks.saveProgress();
+    }
   }
   return { KavitaClient, KavitaError };
 });
 
-vi.mock('../sync/sync', () => ({
-  flushProgress: mocks.flushProgress,
-}));
+vi.mock('../sync/sync', async (importOriginal) => {
+  const actual = await importOriginal<typeof SyncModule>();
+  return {
+    ...actual,
+    flushProgress: (...args: Parameters<typeof actual.flushProgress>) =>
+      mocks.flushProgress(...args),
+  };
+});
 
 vi.mock('../themes/themes', async (importOriginal) => {
   const actual = await importOriginal<typeof ThemesModule>();
@@ -314,11 +467,20 @@ async function mountLibrary(props: { onChangeServerAddress?: () => void } = {}) 
 }
 
 beforeEach(async () => {
+  const actualSync = await vi.importActual<typeof SyncModule>('../sync/sync');
+  if (mocks.platform !== 'web') {
+    await resetLocalDatabase();
+  }
+  mocks.closeSqlite();
+  mocks.setPlatform('web');
   window.localStorage.clear();
+  Object.defineProperty(window.navigator, 'onLine', {
+    configurable: true,
+    value: true,
+  });
   await resetLocalDatabase();
   await saveServer(server);
   mocks.resetListeners();
-  mocks.setPlatform('web');
   mocks.setConnected(true, false);
   mocks.downloadEpub.mockReset();
   mocks.verifyDownloadedEpub.mockReset();
@@ -332,7 +494,12 @@ beforeEach(async () => {
     chapterId: 1,
     pageNum: 0,
   });
-  mocks.flushProgress.mockReset().mockResolvedValue(undefined);
+  mocks.saveProgress.mockReset().mockResolvedValue(undefined);
+  mocks.flushProgress
+    .mockReset()
+    .mockImplementation((...args: Parameters<typeof actualSync.flushProgress>) =>
+      actualSync.flushProgress(...args),
+    );
 });
 
 afterEach(async () => {
@@ -342,6 +509,7 @@ afterEach(async () => {
   }
   host?.remove();
   host = null;
+  mocks.closeSqlite();
 });
 
 describe('Library download banners, cancellation, and offline guards', () => {
@@ -564,18 +732,26 @@ describe('Library download banners, cancellation, and offline guards', () => {
     });
     await reconcileBooks(server.id, [undownloaded, missingLocal]);
     await markDownloaded(missingLocal.id, 'books/srv-1-2-2.epub', 4096);
-    mocks.setConnected(false, false);
+    setupCatalogFromBooks([undownloaded, missingLocal]);
     mocks.verifyDownloadedEpub.mockResolvedValue(null);
 
     await mountLibrary();
 
-    // 1. Tap undownloaded book offline.
-    document
-      .querySelector<HTMLButtonElement>(`[data-book-id="${undownloaded.id}"] [data-book-open]`)!
-      .click();
+    // 1. Connectivity drops right before tapping an undownloaded book.
+    Object.defineProperty(window.navigator, 'onLine', {
+      configurable: true,
+      value: false,
+    });
+    mocks.setConnected(false, false);
+
+    const undownloadedOpen = document.querySelector<HTMLButtonElement>(
+      `[data-book-id="${undownloaded.id}"] [data-book-open]`,
+    )!;
+    undownloadedOpen.click();
     await flushUi();
 
     expect(mocks.downloadEpub).not.toHaveBeenCalled();
+    expect(undownloadedOpen.disabled).toBe(true);
     expect(document.querySelector('[data-banner="download-failure"]')?.textContent).toContain(
       'No network connection. Connect to Kavita to download this book.',
     );
@@ -602,12 +778,14 @@ describe('Library download banners, cancellation, and offline guards', () => {
     await reconcileBooks(server.id, [book]);
     await saveLocalProgress(book, 'epubcfi(/6/2!/4/2)', '/body/p[1]', 0.25, 0);
     setupCatalogFromBooks([book]);
-
-    mocks.downloadEpub.mockRejectedValueOnce(new EpubTransferError(undefined, true, false));
+    mocks.saveProgress
+      .mockRejectedValueOnce(new KavitaError('Offline', 'network'))
+      .mockRejectedValueOnce(new KavitaError('Offline', 'network'));
 
     await mountLibrary();
 
     // Trigger a download failure.
+    mocks.downloadEpub.mockRejectedValueOnce(new EpubTransferError(undefined, true));
     document
       .querySelector<HTMLButtonElement>(`[data-book-id="${book.id}"] [data-book-open]`)!
       .click();
@@ -746,6 +924,8 @@ describe('Library download banners, cancellation, and offline guards', () => {
 
   it('confirms networkStatusChange disconnects with Network.getStatus before cancelling an active download or latching offline', async () => {
     mocks.setPlatform('android');
+    await resetLocalDatabase();
+    await saveServer(server);
     const book = makeBook({ chapterId: 1, title: 'Dual Radio Book' });
     await reconcileBooks(server.id, [book]);
     setupCatalogFromBooks([book]);
@@ -805,6 +985,8 @@ describe('Library download banners, cancellation, and offline guards', () => {
 
   it('flushes queued reading progress concurrently with catalog refresh on reconnect while keeping a disconnect failure banner actionable', async () => {
     mocks.setPlatform('android');
+    await resetLocalDatabase();
+    await saveServer(server);
     const book = makeBook({ chapterId: 1, title: 'Queued Sync Book' });
     await reconcileBooks(server.id, [book]);
     await saveLocalProgress(book, 'epubcfi(/6/4!/4/2)', '//body/h1[1]', 0.5, 1);

@@ -201,8 +201,7 @@ export const en = {
   'library.msg.downloadBusy':
     'A book is already downloading or being cleaned up. Try again when it finishes.',
   'library.msg.bookNoLongerAvailable': 'This book is no longer available from Kavita.',
-  'library.msg.offlineConnectToDownload':
-    'No network connection. Connect to Kavita to download this book.',
+  'library.msg.downloadOffline': 'No network connection. Connect to Kavita to download this book.',
   'library.msg.downloadingBook': 'Downloading {title}...',
   'library.msg.downloadCancelledFor': 'Cancelled download for {title}.',
   'library.msg.downloadCancelled': 'Download cancelled.',
@@ -340,6 +339,8 @@ export const en = {
   'settings.testing': 'Testing...',
   'settings.newKeyHelp': 'The new key is tested before it is saved.',
   'settings.error.enterNewKey': 'Enter a new Kavita auth key.',
+  'settings.error.updateApiKeyOffline':
+    'No network connection. Connect to Kavita to update the API key.',
   'settings.error.noBookLibraries':
     'This account has no book or light novel libraries. Only EPUB books are supported.',
   'settings.error.updateApiKeyFailed': 'Turnleaf could not update the API key.',
