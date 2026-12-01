@@ -294,6 +294,7 @@
   let cleanupRevision = 0;
   let localEpubFiles = $state<LocalBookFile[] | null>(null);
   let localReconcileWork: Promise<void> = Promise.resolve();
+  let catalogMutationWork: Promise<void> = Promise.resolve();
   let downloadedStorageBytes = $derived(
     localEpubFiles !== null
       ? localEpubFiles.reduce((sum, file) => sum + file.size, 0)
@@ -976,6 +977,15 @@
   function enqueueLocalReconcileWork<T>(task: () => Promise<T>): Promise<T> {
     const run = localReconcileWork.then(task);
     localReconcileWork = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  function enqueueCatalogMutationWork<T>(task: () => Promise<T>): Promise<T> {
+    const run = catalogMutationWork.then(task);
+    catalogMutationWork = run.then(
       () => undefined,
       () => undefined,
     );
@@ -1875,11 +1885,18 @@
       // Reconcile only after every series page and detail batch completed.
       // Errors and lifecycle cancellation leave the last known local library intact.
       diagnosticEndpoint = '/api/unknown';
-      const remapped = await reconcileBooks(server.id, mapped, {
-        preserveMissing: incomplete,
-        snapshotStartedAt,
+      let skippedReconcile = false;
+      const remapped = await enqueueCatalogMutationWork(async () => {
+        if (controller.signal.aborted || destroyed) {
+          skippedReconcile = true;
+          return undefined;
+        }
+        return reconcileBooks(server.id, mapped, {
+          preserveMissing: incomplete,
+          snapshotStartedAt,
+        });
       });
-      if (destroyed) return;
+      if (skippedReconcile || controller.signal.aborted || destroyed) return;
       const refreshCleanupRevision = cleanupRevision;
       const savedBooks = await getBooks(server.id, { includeDescription: false });
       if (destroyed) return;
@@ -2321,71 +2338,76 @@
       cleanupRevision += 1;
     }
     try {
-      if (!confirmed && !allowDuringCleanup) {
-        const persisted = await getBooks(server.id, { includeDescription: false }).catch(
-          () => null,
-        );
-        const latestBook =
-          persisted?.find((item) => item.id === book.id) ??
-          books.find((item) => item.id === book.id) ??
-          null;
-        if (latestBook?.remoteAvailable === false) {
-          return { ok: false, requireConfirmation: latestBook };
-        }
-      }
-      let fileCleared = false;
-      try {
-        if (book.downloadPath) {
-          try {
-            await deleteDownloadedEpub(book.downloadPath);
-          } catch (error) {
-            if (!isMissingNativeFile(error)) throw error;
-          }
-          fileCleared = true;
-          forgetLocalEpubFile(book.downloadPath);
-          if (failedDownloadCleanupPath === book.downloadPath) {
-            failedDownloadCleanupPath = null;
+      const performRemoval = async (): Promise<BookRemovalOutcome> => {
+        if (!confirmed && !allowDuringCleanup) {
+          const persisted = await getBooks(server.id, { includeDescription: false }).catch(
+            () => null,
+          );
+          const latestBook =
+            persisted?.find((item) => item.id === book.id) ??
+            books.find((item) => item.id === book.id) ??
+            null;
+          if (latestBook?.remoteAvailable === false) {
+            return { ok: false, requireConfirmation: latestBook };
           }
         }
-        await removeDownload(book.id);
-      } catch (error) {
-        const detail = error instanceof Error ? error.message : t('library.msg.storageError');
-        if (fileCleared) {
-          const statusFailedMessage = t('library.msg.removeStatusFailed', { title: book.title });
-          message = statusFailedMessage;
-          return { ok: false, retryMessage: statusFailedMessage };
+        let fileCleared = false;
+        try {
+          if (book.downloadPath) {
+            try {
+              await deleteDownloadedEpub(book.downloadPath);
+            } catch (error) {
+              if (!isMissingNativeFile(error)) throw error;
+            }
+            fileCleared = true;
+            forgetLocalEpubFile(book.downloadPath);
+            if (failedDownloadCleanupPath === book.downloadPath) {
+              failedDownloadCleanupPath = null;
+            }
+          }
+          await removeDownload(book.id);
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : t('library.msg.storageError');
+          if (fileCleared) {
+            const statusFailedMessage = t('library.msg.removeStatusFailed', { title: book.title });
+            message = statusFailedMessage;
+            return { ok: false, retryMessage: statusFailedMessage };
+          }
+          message = t('library.msg.removeFailed', { title: book.title, detail });
+          return {
+            ok: false,
+            retryMessage: t('library.confirm.removeFailedRetry', { title: book.title, detail }),
+          };
         }
-        message = t('library.msg.removeFailed', { title: book.title, detail });
-        return {
-          ok: false,
-          retryMessage: t('library.confirm.removeFailedRetry', { title: book.title, detail }),
-        };
-      }
-      if (book.remoteAvailable === false) {
-        const savedBooks = await getBooks(server.id, { includeDescription: false }).catch(
-          () => null,
-        );
-        if (Array.isArray(savedBooks)) {
-          books = savedBooks;
-          return { ok: true };
+        if (book.remoteAvailable === false) {
+          const savedBooks = await getBooks(server.id, { includeDescription: false }).catch(
+            () => null,
+          );
+          if (Array.isArray(savedBooks)) {
+            books = savedBooks;
+            return { ok: true };
+          }
         }
-      }
-      books = books.flatMap((item) => {
-        if (item.id !== book.id) return [item];
-        if (item.remoteAvailable === false) return [];
-        return [
-          {
-            ...item,
-            downloadPath: null,
-            downloadStatus: 'none',
-            fileSize: item.remoteFileSize ?? null,
-            downloadedBytes: null,
-            downloadedPages: null,
-            downloadOutdated: false,
-          },
-        ];
-      });
-      return { ok: true };
+        books = books.flatMap((item) => {
+          if (item.id !== book.id) return [item];
+          if (item.remoteAvailable === false) return [];
+          return [
+            {
+              ...item,
+              downloadPath: null,
+              downloadStatus: 'none',
+              fileSize: item.remoteFileSize ?? null,
+              downloadedBytes: null,
+              downloadedPages: null,
+              downloadOutdated: false,
+            },
+          ];
+        });
+        return { ok: true };
+      };
+      return allowDuringCleanup
+        ? await performRemoval()
+        : await enqueueCatalogMutationWork(performRemoval);
     } finally {
       if (trackSingleRemoval) {
         cleanupRevision += 1;
@@ -3014,49 +3036,115 @@
     try {
       await enqueueLocalReconcileWork(async () => {
         try {
-          let persistedBooks: BookRecord[];
-          try {
-            persistedBooks = await getBooks(server.id, { includeDescription: false });
-          } catch (error) {
-            await refreshDownloadedStorage();
-            const detail = error instanceof Error ? error.message : t('library.msg.storageError');
-            message = t('library.msg.removeAllCleanupFailed', { detail });
-            if (libraryConfirm?.id === initiatingConfirm.id) libraryConfirm = null;
-            if (
-              settingsVisible &&
-              settingsSequence === initiatingConfirm.settingsSessionId &&
-              libraryConfirm === null
-            ) {
-              closeSettings(true);
-            }
-            return;
-          }
-          const mergedPersisted = mergeConcurrentDownloads(persistedBooks);
-          const seenPersistedIds: ReadonlySet<string> = new Set(
-            mergedPersisted.map((item) => item.id),
-          );
-          const seenPersistedPaths: ReadonlySet<string> = new Set(
-            mergedPersisted
-              .map((item) => item.downloadPath)
-              .filter((path): path is string => Boolean(path)),
-          );
-          const mergedCatalog = [
-            ...mergedPersisted,
-            ...books.filter(
-              (item) =>
-                Boolean(item.downloadPath) &&
-                !seenPersistedIds.has(item.id) &&
-                (!item.downloadPath || !seenPersistedPaths.has(item.downloadPath)),
-            ),
-          ];
           const listedDiskFiles = await listDownloadedEpubs().catch(() => null);
           const currentDiskFiles = listedDiskFiles ?? localEpubFiles;
           if (currentDiskFiles !== null && !destroyed) {
             localEpubFiles = currentDiskFiles;
           }
-          const freshSnapshot = buildRemoveAllDownloadsSnapshot(mergedCatalog, currentDiskFiles);
-          if (freshSnapshot.count === 0) {
-            if (!destroyed) books = mergedCatalog;
+          await enqueueCatalogMutationWork(async () => {
+            let persistedBooks: BookRecord[];
+            try {
+              persistedBooks = await getBooks(server.id, { includeDescription: false });
+            } catch (error) {
+              await refreshDownloadedStorage();
+              const detail = error instanceof Error ? error.message : t('library.msg.storageError');
+              message = t('library.msg.removeAllCleanupFailed', { detail });
+              if (libraryConfirm?.id === initiatingConfirm.id) libraryConfirm = null;
+              if (
+                settingsVisible &&
+                settingsSequence === initiatingConfirm.settingsSessionId &&
+                libraryConfirm === null
+              ) {
+                closeSettings(true);
+              }
+              return;
+            }
+            const mergedPersisted = mergeConcurrentDownloads(persistedBooks);
+            const seenPersistedIds: ReadonlySet<string> = new Set(
+              mergedPersisted.map((item) => item.id),
+            );
+            const seenPersistedPaths: ReadonlySet<string> = new Set(
+              mergedPersisted
+                .map((item) => item.downloadPath)
+                .filter((path): path is string => Boolean(path)),
+            );
+            const mergedCatalog = [
+              ...mergedPersisted,
+              ...books.filter(
+                (item) =>
+                  Boolean(item.downloadPath) &&
+                  !seenPersistedIds.has(item.id) &&
+                  (!item.downloadPath || !seenPersistedPaths.has(item.downloadPath)),
+              ),
+            ];
+            const freshSnapshot = buildRemoveAllDownloadsSnapshot(mergedCatalog, currentDiskFiles);
+            if (freshSnapshot.count === 0) {
+              if (!destroyed) books = mergedCatalog;
+              if (libraryConfirm?.id === initiatingConfirm.id) libraryConfirm = null;
+              if (
+                settingsVisible &&
+                settingsSequence === initiatingConfirm.settingsSessionId &&
+                libraryConfirm === null
+              ) {
+                closeSettings(true);
+              }
+              return;
+            }
+            if (!isSameRemoveAllSnapshot(initiatingConfirm.snapshot, freshSnapshot)) {
+              if (!destroyed) {
+                books = mergedCatalog;
+                if (libraryConfirm?.id === initiatingConfirm.id) {
+                  libraryConfirm = {
+                    ...initiatingConfirm,
+                    snapshot: freshSnapshot,
+                    error: t('library.confirm.removeAllChanged'),
+                  };
+                  revalidationTriggered = true;
+                }
+              }
+              outcome = false;
+              return;
+            }
+            const candidates = mergedCatalog.filter((item) => Boolean(item.downloadPath));
+            const failed: string[] = [];
+            for (const book of candidates) {
+              if (!(await remove(book, { confirmed: true, allowDuringCleanup: true }))) {
+                failed.push(book.title);
+              }
+            }
+            if (failed.length === 0) {
+              try {
+                await clearDownloadedBooks();
+                failedDownloadCleanupPath = null;
+                if (localEpubFiles !== null) localEpubFiles = [];
+                const removedCount = Math.max(freshSnapshot.count, candidates.length);
+                message = t(
+                  removedCount === 1 ? 'library.msg.removedAllOne' : 'library.msg.removedAllOther',
+                  { count: removedCount },
+                );
+              } catch (error) {
+                await refreshDownloadedStorage();
+                const detail =
+                  error instanceof Error ? error.message : t('library.msg.storageError');
+                message = t('library.msg.removeAllCleanupFailed', { detail });
+              }
+            } else {
+              const latestBooks = await getBooks(server.id, { includeDescription: false }).catch(
+                () => null,
+              );
+              if (latestBooks && !destroyed) {
+                books = mergeConcurrentDownloads(latestBooks);
+              }
+              await refreshDownloadedStorage();
+              const succeeded = candidates.length - failed.length;
+              const names = `${failed.slice(0, 2).join(', ')}${failed.length > 2 ? ', …' : ''}`;
+              message = t(
+                succeeded === 1
+                  ? 'library.msg.removedPartialOne'
+                  : 'library.msg.removedPartialOther',
+                { succeeded, failed: failed.length, names },
+              );
+            }
             if (libraryConfirm?.id === initiatingConfirm.id) libraryConfirm = null;
             if (
               settingsVisible &&
@@ -3065,68 +3153,7 @@
             ) {
               closeSettings(true);
             }
-            return;
-          }
-          if (!isSameRemoveAllSnapshot(initiatingConfirm.snapshot, freshSnapshot)) {
-            if (!destroyed) {
-              books = mergedCatalog;
-              if (libraryConfirm?.id === initiatingConfirm.id) {
-                libraryConfirm = {
-                  ...initiatingConfirm,
-                  snapshot: freshSnapshot,
-                  error: t('library.confirm.removeAllChanged'),
-                };
-                revalidationTriggered = true;
-              }
-            }
-            outcome = false;
-            return;
-          }
-          const candidates = mergedCatalog.filter((item) => Boolean(item.downloadPath));
-          const failed: string[] = [];
-          for (const book of candidates) {
-            if (!(await remove(book, { confirmed: true, allowDuringCleanup: true }))) {
-              failed.push(book.title);
-            }
-          }
-          if (failed.length === 0) {
-            try {
-              await clearDownloadedBooks();
-              failedDownloadCleanupPath = null;
-              if (localEpubFiles !== null) localEpubFiles = [];
-              const removedCount = Math.max(freshSnapshot.count, candidates.length);
-              message = t(
-                removedCount === 1 ? 'library.msg.removedAllOne' : 'library.msg.removedAllOther',
-                { count: removedCount },
-              );
-            } catch (error) {
-              await refreshDownloadedStorage();
-              const detail = error instanceof Error ? error.message : t('library.msg.storageError');
-              message = t('library.msg.removeAllCleanupFailed', { detail });
-            }
-          } else {
-            const latestBooks = await getBooks(server.id, { includeDescription: false }).catch(
-              () => null,
-            );
-            if (latestBooks && !destroyed) {
-              books = mergeConcurrentDownloads(latestBooks);
-            }
-            await refreshDownloadedStorage();
-            const succeeded = candidates.length - failed.length;
-            const names = `${failed.slice(0, 2).join(', ')}${failed.length > 2 ? ', …' : ''}`;
-            message = t(
-              succeeded === 1 ? 'library.msg.removedPartialOne' : 'library.msg.removedPartialOther',
-              { succeeded, failed: failed.length, names },
-            );
-          }
-          if (libraryConfirm?.id === initiatingConfirm.id) libraryConfirm = null;
-          if (
-            settingsVisible &&
-            settingsSequence === initiatingConfirm.settingsSessionId &&
-            libraryConfirm === null
-          ) {
-            closeSettings(true);
-          }
+          });
         } finally {
           cleanupRevision += 1;
         }
@@ -3273,15 +3300,17 @@
     try {
       await enqueueLocalReconcileWork(async () => {
         try {
-          const candidates = await collectCleanupCandidates();
-          for (const book of candidates) {
-            if (!(await remove(book, { confirmed: true, allowDuringCleanup: true }))) {
-              throw new Error(message || t('library.msg.storageError'));
+          await enqueueCatalogMutationWork(async () => {
+            const candidates = await collectCleanupCandidates();
+            for (const book of candidates) {
+              if (!(await remove(book, { confirmed: true, allowDuringCleanup: true }))) {
+                throw new Error(message || t('library.msg.storageError'));
+              }
             }
-          }
-          await clearDownloadedBooks();
-          failedDownloadCleanupPath = null;
-          if (localEpubFiles !== null) localEpubFiles = [];
+            await clearDownloadedBooks();
+            failedDownloadCleanupPath = null;
+            if (localEpubFiles !== null) localEpubFiles = [];
+          });
         } finally {
           cleanupRevision += 1;
         }

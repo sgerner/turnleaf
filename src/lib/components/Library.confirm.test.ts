@@ -14,6 +14,7 @@ const {
   mockDownloadEpub,
   mockDeleteDownloadedEpub,
   mockClearDownloadedBooks,
+  mockListDownloadedEpubs,
   mockClearCoverCache,
   mockRemoveApiKey,
   mockMarkBookCompleted,
@@ -28,6 +29,7 @@ const {
   mockDownloadEpub: vi.fn(),
   mockDeleteDownloadedEpub: vi.fn(async () => {}),
   mockClearDownloadedBooks: vi.fn(async () => {}),
+  mockListDownloadedEpubs: vi.fn<typeof NativeDownloadModule.listDownloadedEpubs>(async () => null),
   mockClearCoverCache: vi.fn(async () => {}),
   mockRemoveApiKey: vi.fn(async () => {}),
   mockMarkBookCompleted: vi.fn<typeof DatabaseModule.markBookCompleted>(),
@@ -77,7 +79,7 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
     cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
     deleteDownloadedEpub: mockDeleteDownloadedEpub,
     downloadEpub: mockDownloadEpub,
-    listDownloadedEpubs: vi.fn(async () => null),
+    listDownloadedEpubs: mockListDownloadedEpubs,
     verifyDownloadedEpub: vi.fn(),
   };
 });
@@ -204,6 +206,7 @@ describe('Library destructive action confirmations', () => {
     await resetLocalDatabase();
     vi.clearAllMocks();
     mockGetNetworkStatus.mockResolvedValue({ connected: false, connectionType: 'none' });
+    mockListDownloadedEpubs.mockResolvedValue(null);
     backListeners.length = 0;
 
     await saveServer(server);
@@ -1230,5 +1233,220 @@ describe('Library destructive action confirmations', () => {
     expect(
       (await getBooks(server.id)).find((item) => item.id === activeBook.id)?.downloadPath,
     ).toBeNull();
+  });
+
+  it('preserves the last local copy when a catalog refresh commits changed availability during deferred disk listing in Remove all downloaded books', async () => {
+    const refreshActiveBook: BookRecord = {
+      ...activeBook,
+      id: 'primary:1:100',
+      seriesId: 1,
+      volumeId: 10,
+      chapterId: 100,
+      downloadPath: 'books/primary-1-100.epub',
+      remoteAvailable: true,
+    };
+    const secondBook: BookRecord = {
+      ...refreshActiveBook,
+      id: 'primary:3:300',
+      seriesId: 3,
+      volumeId: 30,
+      chapterId: 300,
+      title: 'The Tombs of Atuan',
+      pagesRead: 0,
+      lastReadAt: null,
+      downloadPath: 'books/primary-3-300.epub',
+      downloadStatus: 'available',
+      fileSize: 1_048_576,
+      remoteAvailable: true,
+    };
+    const diskListing: NativeDownloadModule.LocalBookFile[] = [
+      { relativePath: 'books/primary-1-100.epub', size: 2_097_152 },
+      { relativePath: 'books/primary-3-300.epub', size: 1_048_576 },
+    ];
+
+    await resetLocalDatabase();
+    await saveServer(server);
+    await reconcileBooks(server.id, [refreshActiveBook, secondBook]);
+    mockListDownloadedEpubs.mockResolvedValue(diskListing);
+
+    let catalogResponseBooks: BookRecord[] = [refreshActiveBook, secondBook];
+    mockGetNetworkStatus.mockResolvedValue({ connected: true, connectionType: 'wifi' });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+      );
+      const jsonResponse = (body: unknown, status = 200) =>
+        new Response(JSON.stringify(body), {
+          status,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse(
+          catalogResponseBooks.map((book) => ({
+            id: book.seriesId,
+            libraryId: book.libraryId,
+            name: book.title,
+            format: 3,
+            pages: book.pages,
+            pagesRead: book.pagesRead,
+          })),
+        );
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        const book = catalogResponseBooks.find((entry) => entry.seriesId === seriesId);
+        if (!book) return jsonResponse({}, 404);
+        return jsonResponse({
+          volumes: [
+            {
+              id: book.volumeId,
+              chapters: [
+                {
+                  id: book.chapterId,
+                  volumeId: book.volumeId,
+                  title: book.title,
+                  titleName: book.title,
+                  pages: book.pages,
+                  pagesRead: book.pagesRead,
+                  format: 3,
+                  files: [{ id: 1, format: 3, extension: '.epub', bytes: book.fileSize ?? 4096 }],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/Series/metadata') {
+        return jsonResponse({ writers: [{ name: 'Ursula K. Le Guin' }] });
+      }
+      return jsonResponse({});
+    });
+
+    mounted = mount(Library, {
+      target: host,
+      props: {
+        server,
+        apiKey: 'secret-key',
+        theme: 'fennec',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onChangeServerAddress: vi.fn(),
+      },
+    });
+    await flushUi();
+
+    const refreshButton = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Refresh library"]',
+    )!;
+    await vi.waitFor(() => expect(refreshButton.disabled).toBe(false));
+
+    host.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
+    await flushUi();
+    const removeAllTrigger = Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(
+      (button) => button.textContent?.trim() === 'Remove all downloaded books',
+    )!;
+    removeAllTrigger.focus();
+    removeAllTrigger.click();
+    await flushUi();
+
+    expect(host.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      'Remove 2 downloaded books?',
+    );
+    expect(host.querySelector('[role="alertdialog"]')?.textContent).not.toContain(
+      'no longer available on Kavita',
+    );
+
+    // Defer the disk listing inside removeAllDownloads so a catalog refresh can commit during the wait
+    let notifyListingEntered!: () => void;
+    let releaseListing!: (files: NativeDownloadModule.LocalBookFile[]) => void;
+    const enteredListing = new Promise<void>((resolve) => {
+      notifyListingEntered = resolve;
+    });
+    mockListDownloadedEpubs.mockImplementationOnce(
+      () =>
+        new Promise<NativeDownloadModule.LocalBookFile[]>((resolve) => {
+          notifyListingEntered();
+          releaseListing = resolve;
+        }),
+    );
+
+    const confirmRemoveAll = () =>
+      Array.from(host.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')).find(
+        (button) => button.textContent?.trim() === 'Remove downloads',
+      )!;
+    confirmRemoveAll().click();
+    await enteredListing;
+
+    // Commit changed availability (refreshActiveBook removed on Kavita -> remoteAvailable: false) while removal awaits disk listing
+    catalogResponseBooks = [secondBook];
+    refreshButton.click();
+    await vi.waitFor(async () => {
+      const saved = await getBooks(server.id);
+      expect(saved.find((item) => item.id === refreshActiveBook.id)?.remoteAvailable).toBe(false);
+    });
+
+    // Finish disk listing: revalidation must detect the newly committed sole-offline-copy status and abort deletion
+    releaseListing(diskListing);
+    await vi.waitFor(() => {
+      expect(host.querySelector('[role="alertdialog"] [role="alert"]')?.textContent).toContain(
+        'Downloaded books changed while this confirmation was open. Review the updated warning and confirm again.',
+      );
+    });
+    await flushUi();
+
+    expect(mockDeleteDownloadedEpub).not.toHaveBeenCalled();
+    expect(mockClearDownloadedBooks).not.toHaveBeenCalled();
+    expect(host.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      '1 book is no longer available on Kavita and will be permanently removed from your library.',
+    );
+    await vi.waitFor(() => expect(document.activeElement?.textContent?.trim()).toBe('Cancel'));
+
+    const survivingBooks = await getBooks(server.id);
+    expect(survivingBooks.find((item) => item.id === refreshActiveBook.id)?.downloadPath).toBe(
+      refreshActiveBook.downloadPath,
+    );
+    expect(survivingBooks.find((item) => item.id === secondBook.id)?.downloadPath).toBe(
+      secondBook.downloadPath,
+    );
+
+    // Also verify catalog reconciliation waits behind candidate validation/deletion once confirmed
+    let notifyDeleteEntered!: () => void;
+    let releaseDelete!: () => void;
+    const enteredDelete = new Promise<void>((resolve) => {
+      notifyDeleteEntered = resolve;
+    });
+    mockDeleteDownloadedEpub.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          notifyDeleteEntered();
+          releaseDelete = resolve;
+        }),
+    );
+
+    await vi.waitFor(() => expect(refreshButton.disabled).toBe(false));
+    confirmRemoveAll().click();
+    await enteredDelete;
+
+    // Start another refresh that omits secondBook while deletion is in flight: reconcileBooks must wait behind deletion
+    catalogResponseBooks = [];
+    refreshButton.click();
+    await flushUi();
+    expect(
+      (await getBooks(server.id)).find((item) => item.id === secondBook.id)?.remoteAvailable,
+    ).toBe(true);
+
+    releaseDelete();
+    await vi.waitFor(() => expect(host.querySelector('[role="alertdialog"]')).toBeNull());
+    await flushUi();
+
+    expect(mockDeleteDownloadedEpub).toHaveBeenCalledTimes(2);
+    expect(mockClearDownloadedBooks).toHaveBeenCalledOnce();
+    expect((await getBooks(server.id)).every((item) => item.downloadPath === null)).toBe(true);
   });
 });
