@@ -84,6 +84,7 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
   let foreignAuthHeaders = 0;
   let offline = false;
   let redirectCrossOrigin = crossOriginRedirects;
+  let remoteProgress = null;
   const offlineRequests = [];
   const notFoundPaths = [];
   const foreignRequests = [];
@@ -183,7 +184,7 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
           .end(epub);
         return;
       case '/api/Reader/get-progress':
-        body = uploads.at(-1) ?? emptyProgress;
+        body = remoteProgress ?? uploads.at(-1) ?? emptyProgress;
         break;
       case '/api/Reader/progress': {
         let json = '';
@@ -235,6 +236,9 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
     setCrossOriginRedirects(value) {
       redirectCrossOrigin = value;
     },
+    setRemoteProgress(value) {
+      remoteProgress = value;
+    },
     close() {
       server.close();
       foreignServer.close();
@@ -252,6 +256,101 @@ const click = (selector) => `(() => {
 const chapter = (number) => `Array.from(document.querySelectorAll('iframe')).some(
   frame => frame.contentDocument?.querySelector('h1')?.textContent === 'Chapter ${number}'
 )`;
+
+export const visibleParagraph = (snippet) => `(() => {
+  const container = document.querySelector('.epub-container') ?? document.querySelector('.reader-viewport');
+  if (!container) return false;
+  const containerRect = container.getBoundingClientRect();
+  if (containerRect.width <= 0) return false;
+  return Array.from(document.querySelectorAll('iframe')).some((frame) => {
+    const doc = frame.contentDocument;
+    if (!doc) return false;
+    const frameRect = frame.getBoundingClientRect();
+    return Array.from(doc.querySelectorAll('p')).some((paragraph) => {
+      if (!paragraph.textContent?.includes(${JSON.stringify(snippet)})) return false;
+      return Array.from(paragraph.getClientRects()).some((rect) => {
+        if (rect.width <= 0 && rect.height <= 0) return false;
+        const left = frameRect.left + rect.left;
+        const right = frameRect.left + rect.right;
+        return right > containerRect.left + 1 && left < containerRect.right - 1;
+      });
+    });
+  });
+})()`;
+
+export const activeThemeCssIncludes = (expectedSnippet) => `(() => {
+  const frames = Array.from(document.querySelectorAll('iframe'));
+  return frames.some((frame) => {
+    const doc = frame.contentDocument;
+    if (!doc) return false;
+    const styles = doc.querySelectorAll('#epubjs-inserted-css-turnleaf');
+    if (styles.length !== 1) return false;
+    return Boolean(styles[0]?.textContent?.includes(${JSON.stringify(expectedSnippet)}));
+  });
+})()`;
+
+export async function applyReaderAppearance(
+  web,
+  { fontSizes = [24, 30, 34], lineHeight, margin, paragraphSpacing, publisherStyles } = {},
+) {
+  await waitFor('open appearance panel', async () => {
+    if (await web.evaluate("Boolean(document.querySelector('#reader-appearance'))")) return true;
+    if (await web.evaluate(click('[aria-controls="reader-appearance"]'))) return false;
+    await web.evaluate(click('[aria-label="Show reading controls"]'));
+    return false;
+  });
+  const finalFontSize = fontSizes.at(-1);
+  await web.evaluate(`(() => {
+    const panel = document.querySelector('#reader-appearance');
+    if (!panel) return false;
+    const setSlider = (label, values) => {
+      const input = panel.querySelector('input[aria-label=' + JSON.stringify(label) + ']');
+      if (!input) throw new Error('Missing slider: ' + label);
+      for (const value of values) {
+        input.value = String(value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    setSlider('Text size', ${JSON.stringify(fontSizes)});
+    ${lineHeight === undefined ? '' : `setSlider('Line height', [${JSON.stringify(lineHeight)}]);`}
+    ${margin === undefined ? '' : `setSlider('Page margins', [${JSON.stringify(margin)}]);`}
+    ${paragraphSpacing === undefined ? '' : `setSlider('Paragraph spacing', [${JSON.stringify(paragraphSpacing)}]);`}
+    ${
+      typeof publisherStyles === 'boolean'
+        ? `(() => {
+      const label = Array.from(panel.querySelectorAll('label')).find((item) =>
+        item.textContent?.includes('Respect publisher formatting'),
+      );
+      const checkbox = label?.querySelector('input[type="checkbox"]');
+      if (!checkbox) throw new Error('Missing publisher formatting toggle');
+      if (checkbox.checked !== ${JSON.stringify(publisherStyles)}) {
+        checkbox.checked = ${JSON.stringify(publisherStyles)};
+        checkbox.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    })();`
+        : ''
+    }
+    return true;
+  })()`);
+  if (finalFontSize !== undefined) {
+    await waitFor(`#291 theme CSS (${finalFontSize}px)`, () =>
+      web.evaluate(activeThemeCssIncludes(`font-size: ${finalFontSize}px !important;`)),
+    );
+  }
+  if (margin !== undefined) {
+    await waitFor(`outer reader margin (${margin}px)`, () =>
+      web.evaluate(
+        `document.querySelector('.reader-shell')?.style.getPropertyValue('--reader-margin') === '${margin}px'`,
+      ),
+    );
+  }
+  await waitFor('close appearance panel', async () => {
+    if (!(await web.evaluate("Boolean(document.querySelector('#reader-appearance'))"))) return true;
+    await web.evaluate(click('#reader-appearance button[title="Close"]'));
+    return false;
+  });
+}
 
 export async function turnUntilChapter(web, number) {
   const targetChapter = chapter(number);
@@ -368,9 +467,88 @@ async function run() {
     );
     await waitFor('rendered online cover', () => web.evaluate(renderedCover));
     if (fixture.covers !== 1) throw new Error('Expected one cached cover transfer.');
+    fixture.setRemoteProgress({
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 1,
+      chapterId: 1,
+      pageNum: 0,
+      bookScrollId: '//body/DocFragment[1]/body/p[4]',
+      lastModifiedUtc: '2026-09-01T00:00:00.000Z',
+    });
     await waitFor('catalog book', () => web.evaluate(click('[data-book-open]')));
     await waitFor('downloaded first chapter', () => web.evaluate(chapter(1)));
     if (fixture.downloads !== 1) throw new Error('Expected one EPUB transfer.');
+    await waitFor('restored remote XPath passage in chapter 1', () =>
+      web.evaluate(visibleParagraph('Nemo enim ipsam voluptatem')),
+    );
+
+    // Reflow through #291 coalesced appearance controls and verify the XPath-anchored passage
+    // stays visible past page 1 while #epubjs-inserted-css-turnleaf updates in place.
+    await applyReaderAppearance(web, {
+      fontSizes: [24, 28, 30],
+      lineHeight: 2.0,
+      margin: 48,
+      paragraphSpacing: 1.2,
+      publisherStyles: false,
+    });
+    await waitFor('XPath passage preserved after #291 appearance reflow', async () => {
+      const visible = await web.evaluate(visibleParagraph('Nemo enim ipsam voluptatem'));
+      const progress = await web.evaluate(
+        "Number(document.querySelector('.reader-progress')?.getAttribute('aria-valuenow'))",
+      );
+      return visible && Number.isFinite(progress) && progress > 0;
+    });
+
+    // Verify broken mid-session XPath preflight keeps the active chapter and #291 theme CSS intact.
+    fixture.setRemoteProgress({
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 1,
+      chapterId: 1,
+      pageNum: 0,
+      bookScrollId: '//body/DocFragment[2]/body/p[99]',
+      lastModifiedUtc: '2026-09-02T00:00:00.000Z',
+    });
+    await waitFor('trigger mid-session sync', async () => {
+      if (
+        await web.evaluate(
+          'Boolean(document.querySelector(\'[aria-labelledby="reader-sync-confirm-title"]\'))',
+        )
+      ) {
+        return true;
+      }
+      if (await web.evaluate(click('[aria-label="Sync latest reading position"]'))) return false;
+      await web.evaluate(click('[aria-label="Show reading controls"]'));
+      return false;
+    });
+    await waitFor('confirm broken sync target', () =>
+      web.evaluate(`(() => {
+        const dialog = document.querySelector('[aria-labelledby="reader-sync-confirm-title"]');
+        const confirm = Array.from(dialog?.querySelectorAll('button') ?? []).find((button) =>
+          button.textContent?.includes('Go to latest'),
+        );
+        if (!confirm) return false;
+        confirm.click();
+        return true;
+      })()`),
+    );
+    await waitFor('broken XPath preflight error dialog', () =>
+      web.evaluate(
+        "Boolean(document.querySelector('#reader-error-description')?.textContent?.includes('could not be opened'))",
+      ),
+    );
+    await waitFor('dismiss preflight error dialog', async () => {
+      if (!(await web.evaluate("Boolean(document.querySelector('#reader-error-description'))"))) {
+        return true;
+      }
+      await web.evaluate(click('[aria-labelledby="reader-error-title"] button'));
+      return false;
+    });
+    if (!(await web.evaluate(visibleParagraph('Nemo enim ipsam voluptatem')))) {
+      throw new Error('Expected broken XPath preflight to preserve active Chapter 1 passage.');
+    }
+    fixture.setRemoteProgress(null);
 
     disabledNetwork = true;
     await adb('shell', 'svc', 'wifi', 'disable');
@@ -383,13 +561,46 @@ async function run() {
     });
     fixture.setOffline(true);
     const uploadCount = fixture.uploads.length;
-    // The outer reader margins change how many pages a chapter needs on each device.
+
+    // Close and reopen offline to confirm the resolved XPath local CFI and #291 appearance persisted in SQLite.
+    await waitFor('return to library after XPath reflow', async () => {
+      if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
+      await web.evaluate(click('[aria-label="Show reading controls"]'));
+      return false;
+    });
+    await waitFor('offline catalog book after XPath reflow', () =>
+      web.evaluate(click('[data-book-open]')),
+    );
+    await waitFor('offline reopen restores XPath CFI and #291 appearance', async () => {
+      const visible = await web.evaluate(visibleParagraph('Nemo enim ipsam voluptatem'));
+      const styled = await web.evaluate(activeThemeCssIncludes('font-size: 30px !important;'));
+      const progress = await web.evaluate(
+        "Number(document.querySelector('.reader-progress')?.getAttribute('aria-valuenow'))",
+      );
+      return visible && styled && Number.isFinite(progress) && progress > 0;
+    });
+
+    // The outer reader margins and #291 typography change how many pages a chapter needs on each device.
     await turnUntilChapter(web, 2);
-    await waitFor('reader position in the second chapter', () =>
+    // Advance one page deeper inside multi-page Chapter 2 and reflow via #291 slider (30px -> 34px)
+    // so local progress persistence is verified through the #291 appearance/reflow path across cold restart.
+    await waitFor('advance into second page of chapter 2', () =>
+      web.evaluate(click('[aria-label="Next page"]')),
+    );
+    await waitFor('reader position past start of second chapter', () =>
       web.evaluate(
-        'Number(document.querySelector(".reader-progress")?.getAttribute("aria-valuenow")) >= 50',
+        'Number(document.querySelector(".reader-progress")?.getAttribute("aria-valuenow")) > 50',
       ),
     );
+    await applyReaderAppearance(web, { fontSizes: [32, 34] });
+    await waitFor('reader position preserved in chapter 2 after #291 reflow', async () => {
+      const inSecondChapter = await web.evaluate(chapter(2));
+      const styled = await web.evaluate(activeThemeCssIncludes('font-size: 34px !important;'));
+      const progress = await web.evaluate(
+        'Number(document.querySelector(".reader-progress")?.getAttribute("aria-valuenow"))',
+      );
+      return inSecondChapter && styled && Number.isFinite(progress) && progress > 50;
+    });
     await waitFor('return to library control', async () => {
       if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
       await web.evaluate(click('[aria-label="Show reading controls"]'));
@@ -417,7 +628,17 @@ async function run() {
     web = await connectWebView();
     await waitFor('rendered offline cover after restart', () => web.evaluate(renderedCover));
     await waitFor('offline catalog book', () => web.evaluate(click('[data-book-open]')));
-    await waitFor('offline passage restored after restart', () => web.evaluate(chapter(2)));
+    await waitFor('offline passage and #291 appearance restored after restart', async () => {
+      const inSecondChapter = await web.evaluate(chapter(2));
+      const styled = await web.evaluate(activeThemeCssIncludes('font-size: 34px !important;'));
+      const marginSet = await web.evaluate(
+        "document.querySelector('.reader-shell')?.style.getPropertyValue('--reader-margin') === '48px'",
+      );
+      const progress = await web.evaluate(
+        'Number(document.querySelector(".reader-progress")?.getAttribute("aria-valuenow"))',
+      );
+      return inSecondChapter && styled && marginSet && Number.isFinite(progress) && progress > 50;
+    });
     if (fixture.offlineRequests.length > 0) {
       throw new Error(
         `Turnleaf sent authenticated requests offline (${offlineRequestsBeforeRestart} before restart): ${fixture.offlineRequests.join(', ')}.`,
@@ -433,7 +654,8 @@ async function run() {
         .slice(uploadCount)
         .some(
           (progress) =>
-            progress.chapterId === 1 && progress.bookScrollId?.includes('DocFragment[2]'),
+            progress.chapterId === 1 &&
+            /^\/\/body\/DocFragment\[2\]\/body\/p\[\d+\]$/.test(progress.bookScrollId ?? ''),
         ),
     );
     await waitFor('return to library after reconnect', async () => {

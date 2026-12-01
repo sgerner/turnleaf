@@ -1798,6 +1798,7 @@
           openProgressProbe = null;
         }
       }
+      await restoreSaveWork.catch(() => {});
       return { ok: true as const, local: await getReadingState(book.id), remote };
     } catch (error) {
       return { ok: false as const, error };
@@ -2378,9 +2379,14 @@
     await saveRemoteProgress(targetBook, resolvedSnapshot, current, location.cfi);
   }
 
+  let restoreSaveWork: Promise<void> = Promise.resolve();
+
   function handleRestoreLocation(location: ReaderLocation, usedFallback: boolean): void {
-    if (!reading) return;
-    void persistRestoredLocation(reading, location, usedFallback);
+    const activeReading = reading;
+    if (!activeReading) return;
+    restoreSaveWork = restoreSaveWork
+      .catch(() => {})
+      .then(() => persistRestoredLocation(activeReading, location, usedFallback));
   }
 
   function registerReaderBackHandler(handler: () => boolean): () => void {

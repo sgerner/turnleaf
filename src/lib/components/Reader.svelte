@@ -1498,6 +1498,7 @@
       return;
     }
     closeSyncConfirmation(false);
+    flushPendingAppearance();
     pendingInitialRemoteRestore = false;
     pendingSyncRestoreSave = false;
     let resolvedLocation = null as ReaderLocation | null;
@@ -1548,6 +1549,7 @@
         return;
       }
       if (progress && !showFeedback && hasDivergentSyncLocation(progress)) {
+        flushPendingAppearance();
         pendingInitialRemoteRestore = false;
         pendingSyncRestoreSave = false;
         let resolvedLocation = null as ReaderLocation | null;

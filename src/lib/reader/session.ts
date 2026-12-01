@@ -1285,7 +1285,15 @@ export class ReaderSession {
     this.syncHighlightUnderlayStacking();
     if (!layoutChanged) return;
     this.syncVisibleColumnLinks();
-    const cfi = this.current?.start.cfi ?? rendition.location?.start.cfi ?? null;
+    if (
+      this.restoredXPathAnchor?.generation === this.locationGeneration &&
+      !this.restoredXPathAnchor.ready
+    ) {
+      this.reflowPending = true;
+      return;
+    }
+    const currentStart = this.current?.start ?? rendition.location?.start;
+    const cfi = this.getActiveRestoredXPathCfi(currentStart?.index) ?? currentStart?.cfi ?? null;
     if (!cfi) return;
     if (this.userNavigationPending) {
       this.reflowPending = true;
@@ -1346,6 +1354,7 @@ export class ReaderSession {
     this.highlightStyleKey = null;
     this.highlightCfis.clear();
     this.restoredFromFallbackCfi = false;
+    this.restoredXPathAnchor = null;
     this.reflowPending = false;
     this.spine = null;
     this.stylesheetCache.clear();
@@ -1835,7 +1844,18 @@ export class ReaderSession {
       this.resizeRevision += 1;
       this.displayOperationCount += 1;
       try {
-        this.rendition.resize(width, height);
+        const currentStart = this.current?.start ?? this.rendition.location?.start;
+        const restoredCfi = this.getActiveRestoredXPathCfi(currentStart?.index);
+        if (restoredCfi) {
+          (this.rendition.resize as (width: number, height: number, epubcfi?: string) => void).call(
+            this.rendition,
+            width,
+            height,
+            restoredCfi,
+          );
+        } else {
+          this.rendition.resize(width, height);
+        }
       } finally {
         const container = this.bindEpubContainer();
         if (container) this.lockedScrollLeft = container.scrollLeft;
@@ -1895,6 +1915,13 @@ export class ReaderSession {
       const range = this.rendition.getRange(cfi);
       let startNode: Node = range.startContainer;
       if (
+        !range.collapsed &&
+        startNode.nodeType === Node.ELEMENT_NODE &&
+        range.startContainer === range.endContainer &&
+        range.endOffset === range.startOffset + 1
+      ) {
+        startNode = startNode.childNodes[range.startOffset] ?? startNode;
+      } else if (
         startNode.nodeType === Node.ELEMENT_NODE &&
         (startNode as Element).localName.toLowerCase() === 'body'
       ) {
@@ -2075,8 +2102,7 @@ export class ReaderSession {
           ready: false,
         };
       }
-      await this.runDisplayOperation(() => rendition.display(section.href));
-      if (!this.isCurrentLocationOperation(generation)) {
+      if (!(await this.displayAtGeneration(section.href, generation))) {
         if (this.restoredXPathAnchor?.generation === generation) this.restoredXPathAnchor = null;
         return false;
       }
@@ -2103,8 +2129,15 @@ export class ReaderSession {
         xpath,
         ready: true,
       };
-      await this.runDisplayOperation(() => rendition.display(cfi));
-      if (!this.isCurrentLocationOperation(generation)) {
+      const resizeRevisionBeforeCfi = this.resizeRevision;
+      if (!(await this.displayAtGeneration(cfi, generation))) {
+        if (
+          this.isCurrentLocationOperation(generation) &&
+          this.resizeRevision !== resizeRevisionBeforeCfi &&
+          Boolean(rendition.location?.start?.cfi)
+        ) {
+          return true;
+        }
         if (this.restoredXPathAnchor?.generation === generation) this.restoredXPathAnchor = null;
         return false;
       }
@@ -2256,6 +2289,20 @@ export class ReaderSession {
 
   private isCurrentLocationOperation(generation: number): boolean {
     return generation === this.locationGeneration && this.rendition !== null;
+  }
+
+  private getActiveRestoredXPathCfi(spineIndex?: number): string | null {
+    const anchor = this.restoredXPathAnchor;
+    if (
+      !anchor ||
+      !anchor.ready ||
+      !anchor.cfi ||
+      anchor.generation !== this.locationGeneration ||
+      (spineIndex !== undefined && anchor.spineIndex !== spineIndex)
+    ) {
+      return null;
+    }
+    return anchor.cfi;
   }
 
   private preserveCfi(cfi: string, generation: number): void {
