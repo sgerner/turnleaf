@@ -16,6 +16,7 @@ import {
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const projectRoot = dirname(scriptDirectory);
 const defaultVariablesGradlePath = join(projectRoot, 'android', 'variables.gradle');
+const defaultPackageJsonPath = join(projectRoot, 'package.json');
 export const DEFAULT_RELEASE_APK_RELATIVE_PATH = join(
   'android',
   'app',
@@ -25,8 +26,16 @@ export const DEFAULT_RELEASE_APK_RELATIVE_PATH = join(
   'release',
   'app-release.apk',
 );
+export const EXPECTED_RELEASE_CERT_SHA256 =
+  '062acb01b22c972bdfe81f224131eb0ea186c1493d046f6dff1ae64f77903e6c';
+export const EXPECTED_PACKAGE_NAME = 'app.turnleaf.reader';
 
 const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/i;
+const COLON_SHA256_PATTERN = /^[0-9a-f]{2}(?::[0-9a-f]{2}){31}$/i;
+const SIGNER_CERT_SHA256_LINE_PATTERN =
+  /^\s*(?:V\d+(?:\.\d+)?(?:\s+Hybrid\s+[A-Za-z0-9_-]+)?\s+)?Signer(?:\s+#\d+)?:?(?:\s+\((?:[^()]|\([^()]*\))*\))?\s+certificate\s+SHA-256\s+digest:\s*(\S+)\s*$/i;
+const RELEASE_VERSION_NAME_PATTERN =
+  /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 const LINUX_RUNNER_SDK_PATH = '/usr/local/lib/android/sdk';
 
 function defaultIsDirectory(path) {
@@ -59,6 +68,10 @@ function defaultIsExecutable(path, platform = process.platform) {
 
 export function apksignerExecutableName(platform = process.platform) {
   return platform === 'win32' ? 'apksigner.bat' : 'apksigner';
+}
+
+export function aapt2ExecutableName(platform = process.platform) {
+  return platform === 'win32' ? 'aapt2.exe' : 'aapt2';
 }
 
 export function parseMinSdkVersion(contents) {
@@ -109,7 +122,10 @@ export function releaseSdkCandidates(options = {}) {
   return candidates;
 }
 
-export function resolveApksigner(
+function resolveBuildToolBinary(
+  executableName,
+  missingReason,
+  pathProperty,
   candidates = releaseSdkCandidates(),
   {
     isDirectory = defaultIsDirectory,
@@ -125,7 +141,7 @@ export function resolveApksigner(
     return {
       ok: false,
       reason: 'missing-sdk',
-      apksignerPath: null,
+      [pathProperty]: null,
       sdk: null,
       version: null,
       candidates,
@@ -140,7 +156,6 @@ export function resolveApksigner(
       ]
     : existingCandidates;
 
-  const executableName = apksignerExecutableName(platform);
   for (const candidate of prioritizedCandidates) {
     const versions = buildToolsVersions(candidate.path, { isDirectory, readDirectory }).sort(
       compareBuildToolsVersions,
@@ -151,7 +166,7 @@ export function resolveApksigner(
         return {
           ok: true,
           reason: null,
-          apksignerPath: binaryPath,
+          [pathProperty]: binaryPath,
           sdk: candidate,
           version,
           candidates,
@@ -162,12 +177,34 @@ export function resolveApksigner(
 
   return {
     ok: false,
-    reason: 'missing-apksigner',
-    apksignerPath: null,
+    reason: missingReason,
+    [pathProperty]: null,
     sdk: existingCandidates[0],
     version: null,
     candidates,
   };
+}
+
+export function resolveApksigner(candidates = releaseSdkCandidates(), options = {}) {
+  const platform = options.platform ?? process.platform;
+  return resolveBuildToolBinary(
+    apksignerExecutableName(platform),
+    'missing-apksigner',
+    'apksignerPath',
+    candidates,
+    options,
+  );
+}
+
+export function resolveAapt2(candidates = releaseSdkCandidates(), options = {}) {
+  const platform = options.platform ?? process.platform;
+  return resolveBuildToolBinary(
+    aapt2ExecutableName(platform),
+    'missing-aapt2',
+    'aapt2Path',
+    candidates,
+    options,
+  );
 }
 
 export function formatApksignerFailure(result, ioOptions = {}) {
@@ -178,6 +215,19 @@ export function formatApksignerFailure(result, ioOptions = {}) {
   return [
     `No executable apksigner binary was found under ${join(result.sdk.path, 'build-tools')}.`,
     'Install Android SDK Build Tools and ensure apksigner is executable, then re-run:',
+    '  npm run android:doctor',
+    '  npm run android:verify-release',
+  ].join('\n');
+}
+
+export function formatAapt2Failure(result, ioOptions = {}) {
+  if (result.reason === 'missing-sdk') {
+    return formatFailure(validateAndroidSdk(result.candidates, ioOptions));
+  }
+
+  return [
+    `No executable aapt2 binary was found under ${join(result.sdk.path, 'build-tools')}.`,
+    'Install Android SDK Build Tools and ensure aapt2 is executable, then re-run:',
     '  npm run android:doctor',
     '  npm run android:verify-release',
   ].join('\n');
@@ -263,8 +313,79 @@ export function verifyApkDigest(apkPath, { expectedSha256, sha256FilePath } = {}
   return actualSha256;
 }
 
+export function normalizeCertSha256(value, label = 'Expected certificate SHA-256 digest') {
+  const trimmed = String(value ?? '').trim();
+  if (SHA256_HEX_PATTERN.test(trimmed)) {
+    return trimmed.toLowerCase();
+  }
+  if (COLON_SHA256_PATTERN.test(trimmed)) {
+    return trimmed.replaceAll(':', '').toLowerCase();
+  }
+  throw new Error(
+    `${label} must be a non-empty 64-character hex string or colon-delimited SHA-256 fingerprint.`,
+  );
+}
+
+export function parseSignerCertDigests(apksignerOutput) {
+  const digests = [];
+  for (const line of String(apksignerOutput ?? '').split(/\r?\n/)) {
+    const match = SIGNER_CERT_SHA256_LINE_PATTERN.exec(line);
+    if (!match?.[1]) continue;
+    digests.push(normalizeCertSha256(match[1], 'apksigner certificate SHA-256 digest'));
+  }
+  return digests;
+}
+
+function resolveCertVerificationConfig({ expectedCertSha256, allowAnyCert = false } = {}) {
+  if (typeof allowAnyCert !== 'boolean') {
+    throw new Error('allowAnyCert must be a boolean.');
+  }
+  if (allowAnyCert && expectedCertSha256 !== undefined) {
+    throw new Error('Cannot combine --allow-any-cert with an explicit certificate SHA-256 digest.');
+  }
+  if (allowAnyCert) {
+    return { allowAnyCert: true, expectedCertDigest: null };
+  }
+  const expectedCertDigest = normalizeCertSha256(
+    expectedCertSha256 === undefined ? EXPECTED_RELEASE_CERT_SHA256 : expectedCertSha256,
+  );
+  return { allowAnyCert: false, expectedCertDigest };
+}
+
+export function verifyApkCertificates(
+  apksignerOutput,
+  { apkPath = 'APK', expectedCertSha256, allowAnyCert = false } = {},
+) {
+  const { expectedCertDigest } = resolveCertVerificationConfig({
+    expectedCertSha256,
+    allowAnyCert,
+  });
+  const digests = parseSignerCertDigests(apksignerOutput);
+
+  if (digests.length === 0) {
+    throw new Error(
+      `APK signature verification did not report a signer certificate SHA-256 digest for ${apkPath}.`,
+    );
+  }
+  if (digests.length > 1) {
+    throw new Error(
+      `APK signature verification reported ${digests.length} signers for ${apkPath}; expected exactly one signer.`,
+    );
+  }
+
+  const [actualCertDigest] = digests;
+  if (!allowAnyCert && actualCertDigest !== expectedCertDigest) {
+    throw new Error(
+      `APK signing certificate SHA-256 mismatch for ${apkPath}: expected ${expectedCertDigest}, got ${actualCertDigest}. ` +
+        'Pass --cert-sha256 <sha256> (ANDROID_EXPECTED_CERT_SHA256) or --allow-any-cert (ANDROID_ALLOW_ANY_CERT=true) when verifying a local test keystore.',
+    );
+  }
+
+  return actualCertDigest;
+}
+
 function parsePositiveInteger(value, label) {
-  const trimmed = String(value).trim();
+  const trimmed = String(value ?? '').trim();
   if (!/^\d+$/.test(trimmed)) {
     throw new Error(`${label} must be a positive integer.`);
   }
@@ -275,11 +396,148 @@ function parsePositiveInteger(value, label) {
   return parsed;
 }
 
+export function parseReleaseVersionCode(value, label = 'versionCode') {
+  const parsed = parsePositiveInteger(value, label);
+  if (parsed <= 1) {
+    throw new Error(
+      `${label} must be an integer greater than 1 (1 is the unconfigured Gradle default fallback).`,
+    );
+  }
+  return parsed;
+}
+
+export function parseReleaseVersionName(value, label = 'versionName') {
+  const trimmed = String(value ?? '').trim();
+  const match = RELEASE_VERSION_NAME_PATTERN.exec(trimmed);
+  if (!match) {
+    throw new Error(
+      `${label} must be a valid SemVer string (X.Y.Z with optional -prerelease and +build metadata, without a leading "v").`,
+    );
+  }
+  return {
+    versionName: trimmed,
+    baseVersion: `${match[1]}.${match[2]}.${match[3]}`,
+    prerelease: match[4] ?? null,
+    buildMetadata: match[5] ?? null,
+  };
+}
+
+function parseBooleanEnv(value, label) {
+  const normalized = String(value ?? '')
+    .trim()
+    .toLowerCase();
+  if (normalized === 'true' || normalized === '1') return true;
+  if (normalized === 'false' || normalized === '0') return false;
+  throw new Error(`${label} must be "true", "false", "1", or "0".`);
+}
+
+function readPackageVersion(packageJsonPath = defaultPackageJsonPath) {
+  try {
+    const parsed = JSON.parse(readFileSync(packageJsonPath, 'utf8'));
+    return typeof parsed?.version === 'string' ? parsed.version.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function parseApkBadging(badgingOutput) {
+  const lines = String(badgingOutput ?? '').split(/\r?\n/);
+  const packageLine = lines.find((line) => /^package:\s+/.test(line));
+  if (!packageLine) {
+    throw new Error('Could not parse package metadata from aapt2 dump badging output.');
+  }
+
+  const packageName = /\bname='([^']*)'/.exec(packageLine)?.[1] ?? '';
+  const rawVersionCode = /\bversionCode='([^']*)'/.exec(packageLine)?.[1] ?? '';
+  const versionName = /\bversionName='([^']*)'/.exec(packageLine)?.[1] ?? '';
+  const debuggable = lines.some((line) => line.trim() === 'application-debuggable');
+
+  return {
+    packageName,
+    rawVersionCode,
+    versionName,
+    debuggable,
+  };
+}
+
+export function verifyApkBadging(
+  badgingOutput,
+  {
+    apkPath = 'APK',
+    expectedPackageName = EXPECTED_PACKAGE_NAME,
+    expectedVersionCode,
+    expectedVersionName,
+    packageJsonPath = defaultPackageJsonPath,
+  } = {},
+) {
+  const resolvedExpectedVersionCode =
+    expectedVersionCode !== undefined
+      ? parseReleaseVersionCode(expectedVersionCode, 'Expected versionCode')
+      : undefined;
+  const resolvedExpectedVersionName =
+    expectedVersionName !== undefined
+      ? parseReleaseVersionName(expectedVersionName, 'Expected versionName')
+      : undefined;
+
+  const badging = parseApkBadging(badgingOutput);
+
+  if (badging.packageName !== expectedPackageName) {
+    throw new Error(
+      `APK package name mismatch for ${apkPath}: expected ${expectedPackageName}, got ${badging.packageName || '<empty>'}.`,
+    );
+  }
+
+  if (badging.debuggable) {
+    throw new Error(
+      `Release APK must not be debuggable (found application-debuggable in manifest badging for ${apkPath}).`,
+    );
+  }
+
+  const versionCode = parseReleaseVersionCode(badging.rawVersionCode, 'APK manifest versionCode');
+  if (resolvedExpectedVersionCode !== undefined && versionCode !== resolvedExpectedVersionCode) {
+    throw new Error(
+      `APK versionCode mismatch for ${apkPath}: expected ${resolvedExpectedVersionCode}, got ${versionCode}.`,
+    );
+  }
+
+  const parsedVersionName = parseReleaseVersionName(
+    badging.versionName,
+    'APK manifest versionName',
+  );
+  if (resolvedExpectedVersionName !== undefined) {
+    if (parsedVersionName.versionName !== resolvedExpectedVersionName.versionName) {
+      throw new Error(
+        `APK versionName mismatch for ${apkPath}: expected ${resolvedExpectedVersionName.versionName}, got ${parsedVersionName.versionName}.`,
+      );
+    }
+  } else if (!parsedVersionName.buildMetadata) {
+    const fallbackVersion = readPackageVersion(packageJsonPath);
+    const fallbackHint =
+      fallbackVersion && parsedVersionName.versionName === fallbackVersion
+        ? ` (matches unconfigured package.json fallback "${fallbackVersion}")`
+        : '';
+    throw new Error(
+      `APK manifest versionName "${parsedVersionName.versionName}" for ${apkPath} is missing +build metadata${fallbackHint}; ` +
+        `set TURNLEAF_VERSION_NAME (for example "${parsedVersionName.versionName}+<build>") or pass --version-name "${parsedVersionName.versionName}" when verifying a clean SemVer tag release.`,
+    );
+  }
+
+  return {
+    packageName: badging.packageName,
+    versionCode,
+    versionName: parsedVersionName.versionName,
+  };
+}
+
 export function parseCliArgs(argv = [], env = process.env, rootDirectory = projectRoot) {
   let cliApkPath;
   let cliExpectedSha256;
   let cliSha256FilePath;
   let cliMinSdkVersion;
+  let cliExpectedCertSha256;
+  let cliAllowAnyCert = false;
+  let cliExpectedVersionCode;
+  let cliExpectedVersionName;
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -298,6 +556,20 @@ export function parseCliArgs(argv = [], env = process.env, rootDirectory = proje
     } else if (arg === '--min-sdk-version') {
       if (index + 1 >= argv.length) throw new Error('Missing value for --min-sdk-version.');
       cliMinSdkVersion = parsePositiveInteger(argv[index + 1], 'minSdkVersion');
+      index += 1;
+    } else if (arg === '--cert-sha256') {
+      if (index + 1 >= argv.length) throw new Error('Missing value for --cert-sha256.');
+      cliExpectedCertSha256 = argv[index + 1];
+      index += 1;
+    } else if (arg === '--allow-any-cert') {
+      cliAllowAnyCert = true;
+    } else if (arg === '--version-code') {
+      if (index + 1 >= argv.length) throw new Error('Missing value for --version-code.');
+      cliExpectedVersionCode = parseReleaseVersionCode(argv[index + 1], 'versionCode');
+      index += 1;
+    } else if (arg === '--version-name') {
+      if (index + 1 >= argv.length) throw new Error('Missing value for --version-name.');
+      cliExpectedVersionName = argv[index + 1];
       index += 1;
     } else if (arg.startsWith('-')) {
       throw new Error(`Unknown option: ${arg}`);
@@ -342,11 +614,50 @@ export function parseCliArgs(argv = [], env = process.env, rootDirectory = proje
         ? parsePositiveInteger(env.ANDROID_MIN_SDK_VERSION, 'ANDROID_MIN_SDK_VERSION')
         : undefined;
 
+  if (cliAllowAnyCert && cliExpectedCertSha256 !== undefined) {
+    throw new Error('Cannot combine --allow-any-cert with an explicit certificate SHA-256 digest.');
+  }
+
+  const allowAnyCert = cliAllowAnyCert
+    ? true
+    : cliExpectedCertSha256 !== undefined
+      ? false
+      : 'ANDROID_ALLOW_ANY_CERT' in env
+        ? parseBooleanEnv(env.ANDROID_ALLOW_ANY_CERT, 'ANDROID_ALLOW_ANY_CERT')
+        : false;
+
+  const expectedCertSha256 =
+    cliExpectedCertSha256 !== undefined
+      ? cliExpectedCertSha256
+      : cliAllowAnyCert
+        ? undefined
+        : 'ANDROID_EXPECTED_CERT_SHA256' in env
+          ? env.ANDROID_EXPECTED_CERT_SHA256
+          : undefined;
+
+  const expectedVersionCode =
+    cliExpectedVersionCode !== undefined
+      ? cliExpectedVersionCode
+      : 'TURNLEAF_VERSION_CODE' in env
+        ? parseReleaseVersionCode(env.TURNLEAF_VERSION_CODE, 'TURNLEAF_VERSION_CODE')
+        : undefined;
+
+  const expectedVersionName =
+    cliExpectedVersionName !== undefined
+      ? cliExpectedVersionName
+      : 'TURNLEAF_VERSION_NAME' in env
+        ? env.TURNLEAF_VERSION_NAME
+        : undefined;
+
   return {
     apkPath,
     expectedSha256,
     sha256FilePath,
     minSdkVersion,
+    expectedCertSha256,
+    allowAnyCert,
+    expectedVersionCode,
+    expectedVersionName,
   };
 }
 
@@ -355,7 +666,12 @@ export function verifyReleaseApk({
   expectedSha256,
   sha256FilePath,
   minSdkVersion,
+  expectedCertSha256,
+  allowAnyCert = false,
+  expectedVersionCode,
+  expectedVersionName,
   variablesPath = defaultVariablesGradlePath,
+  packageJsonPath = defaultPackageJsonPath,
   candidates,
   ioOptions = {},
   run = spawnSync,
@@ -368,12 +684,25 @@ export function verifyReleaseApk({
       ? parsePositiveInteger(minSdkVersion, 'minSdkVersion')
       : parseMinSdkVersion(readFileSync(variablesPath, 'utf8'));
 
+  resolveCertVerificationConfig({ expectedCertSha256, allowAnyCert });
+  if (expectedVersionCode !== undefined) {
+    parseReleaseVersionCode(expectedVersionCode, 'Expected versionCode');
+  }
+  if (expectedVersionName !== undefined) {
+    parseReleaseVersionName(expectedVersionName, 'Expected versionName');
+  }
+
   const sha256 = verifyApkDigest(targetApkPath, { expectedSha256, sha256FilePath });
 
   const resolvedCandidates = candidates ?? releaseSdkCandidates({ env, platform });
   const apksigner = resolveApksigner(resolvedCandidates, { ...ioOptions, platform });
   if (!apksigner.ok) {
     throw new Error(formatApksignerFailure(apksigner, ioOptions));
+  }
+
+  const aapt2 = resolveAapt2(resolvedCandidates, { ...ioOptions, platform });
+  if (!aapt2.ok) {
+    throw new Error(formatAapt2Failure(aapt2, ioOptions));
   }
 
   const java = detectJavaCompatibility({ run });
@@ -403,13 +732,49 @@ export function verifyReleaseApk({
     );
   }
 
+  const certificates = (verifyResult.stdout ?? '').trim();
+  const signerCertSha256 = verifyApkCertificates(certificates, {
+    apkPath: targetApkPath,
+    expectedCertSha256,
+    allowAnyCert,
+  });
+
+  const badgingResult = run(aapt2.aapt2Path, ['dump', 'badging', targetApkPath], {
+    encoding: 'utf8',
+    env: childEnvironment(aapt2.sdk.path, env, { includeSigningSecrets: false }),
+  });
+
+  if (badgingResult.error || badgingResult.status !== 0) {
+    const details = [badgingResult.stdout, badgingResult.stderr, badgingResult.error?.message]
+      .map((part) => part?.trim())
+      .filter(Boolean)
+      .join('\n');
+    throw new Error(
+      details
+        ? `APK manifest badging inspection failed for ${targetApkPath}:\n${details}`
+        : `APK manifest badging inspection failed for ${targetApkPath}.`,
+    );
+  }
+
+  const manifest = verifyApkBadging(badgingResult.stdout ?? '', {
+    apkPath: targetApkPath,
+    expectedVersionCode,
+    expectedVersionName,
+    packageJsonPath,
+  });
+
   return {
     apkPath: targetApkPath,
     sha256,
     minSdkVersion: resolvedMinSdk,
     apksignerPath: apksigner.apksignerPath,
+    aapt2Path: aapt2.aapt2Path,
     buildToolsVersion: apksigner.version,
-    certificates: (verifyResult.stdout ?? '').trim(),
+    signerCertSha256,
+    packageName: manifest.packageName,
+    versionCode: manifest.versionCode,
+    versionName: manifest.versionName,
+    certificates,
   };
 }
 
@@ -418,8 +783,10 @@ export function main(argv = process.argv.slice(2), env = process.env) {
     const options = parseCliArgs(argv, env);
     const result = verifyReleaseApk({ ...options, env });
     console.log(
-      `Verified release APK ${result.apkPath} (minSdkVersion ${result.minSdkVersion}, ` +
-        `build-tools ${result.buildToolsVersion}, sha256 ${result.sha256}).`,
+      `Verified release APK ${result.apkPath} (package ${result.packageName}, ` +
+        `versionName ${result.versionName}, versionCode ${result.versionCode}, ` +
+        `minSdkVersion ${result.minSdkVersion}, build-tools ${result.buildToolsVersion}, ` +
+        `cert sha256 ${result.signerCertSha256}, sha256 ${result.sha256}).`,
     );
     if (result.certificates) {
       console.log(result.certificates);
