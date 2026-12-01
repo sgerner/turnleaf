@@ -9,7 +9,7 @@ import {
   serializeAnnotations,
   type StoredAnnotation,
 } from '../reader/annotations';
-import { defaultAppearance } from '../reader/appearance';
+import { defaultAppearance, serializeAppearance } from '../reader/appearance';
 import {
   MAX_BOOKMARKS,
   parseBookmarks,
@@ -435,6 +435,90 @@ describe('Reader mount lifecycle', () => {
     });
     expect(statusBarHideMock).not.toHaveBeenCalled();
     expect(statusBarShowMock).not.toHaveBeenCalled();
+  });
+
+  it('explicitly disables keep-awake and volume buttons on reopen when the previous Reader teardown failed', async () => {
+    nativeState.isNative = true;
+    nativeState.platform = 'android';
+
+    getPreferencesMock.mockResolvedValueOnce(
+      new Map([
+        [
+          'appearance',
+          serializeAppearance({
+            ...defaultAppearance,
+            keepAwake: true,
+            volumeButtons: true,
+          }),
+        ],
+      ]),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:native-book-1',
+        bookId: 'book-native-1',
+        title: 'First Native Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(setVolumeButtonsMock).toHaveBeenCalledWith({ enabled: true });
+      expect(setKeepAwakeMock).toHaveBeenCalledWith({ enabled: true });
+    });
+
+    setVolumeButtonsMock.mockRejectedValueOnce(new Error('teardown volume failure'));
+    setKeepAwakeMock.mockRejectedValueOnce(new Error('teardown keep-awake failure'));
+
+    await unmount(mounted);
+    mounted = null;
+
+    await vi.waitFor(() => {
+      expect(setVolumeButtonsMock).toHaveBeenLastCalledWith({ enabled: false });
+      expect(setKeepAwakeMock).toHaveBeenLastCalledWith({ enabled: false });
+    });
+
+    setReaderChromeMock.mockClear();
+    setVolumeButtonsMock.mockClear();
+    setKeepAwakeMock.mockClear();
+
+    getPreferencesMock.mockResolvedValueOnce(
+      new Map([
+        [
+          'appearance',
+          serializeAppearance({
+            ...defaultAppearance,
+            keepAwake: false,
+            volumeButtons: false,
+          }),
+        ],
+      ]),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:native-book-2',
+        bookId: 'book-native-2',
+        title: 'Second Native Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(setReaderChromeMock).toHaveBeenCalledWith({ enabled: true });
+      expect(setVolumeButtonsMock).toHaveBeenCalledWith({ enabled: false });
+      expect(setKeepAwakeMock).toHaveBeenCalledWith({ enabled: false });
+    });
+
+    await unmount(mounted);
+    mounted = null;
   });
 
   it('batches slider input via requestAnimationFrame and flushes combined state when toggling publisher formatting', async () => {

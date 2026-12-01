@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(reader): track failed native feature teardown across reader instances
 - fix(reader): settle Queue.clear/stop promises and preserve pre-relocated targets
 - fix(reader): address PR #446 review findings and reconcile viewport reflow
 - fix(reader): reconcile viewport/CFI reflow, wide-column prose sizing, resource caching, and reader lifecycle teardown

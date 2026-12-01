@@ -12,9 +12,14 @@ export interface ReaderNativeFeatures {
   disable: () => Promise<void>;
 }
 
-// Native controls belong to the app window, so an old reader's teardown must
-// finish before a newly opened reader enables them.
+type AppliedToggleState = boolean | 'unknown';
+
+// Native controls belong to the app window, so applied state and teardown must
+// carry across reader instances on a single serialized queue.
 let queue = Promise.resolve();
+let activeOwner: symbol | null = null;
+let volumeButtonsState: AppliedToggleState = false;
+let keepAwakeState: AppliedToggleState = false;
 
 export function enqueueNativeWindowAction(operation: () => Promise<void>): Promise<void> {
   const next = queue.then(operation, operation);
@@ -22,81 +27,95 @@ export function enqueueNativeWindowAction(operation: () => Promise<void>): Promi
   return next;
 }
 
+async function attempt(operation: () => Promise<void>): Promise<boolean> {
+  try {
+    await operation();
+    return true;
+  } catch {
+    // Native reader helpers are optional and must not prevent reading.
+    return false;
+  }
+}
+
 export function createReaderNativeFeatures(
   actions: ReaderNativeFeatureActions,
 ): ReaderNativeFeatures {
+  const owner = Symbol('reader-native-features');
   let active = true;
-  let volumeButtonsEnabled = false;
-  let keepAwakeEnabled = false;
+  let teardownFailed = false;
+  let teardownInFlight: Promise<void> | null = null;
 
   function enqueue(operation: () => Promise<void>): Promise<void> {
     return enqueueNativeWindowAction(operation);
   }
 
-  async function attempt(operation: () => Promise<void>): Promise<boolean> {
-    try {
-      await operation();
-      return true;
-    } catch {
-      // Native reader helpers are optional and must not prevent reading.
-      return false;
-    }
+  async function applyVolumeButtons(enabled: boolean): Promise<boolean> {
+    const applied = await attempt(() => actions.setVolumeButtons(enabled));
+    volumeButtonsState = applied ? enabled : 'unknown';
+    return applied;
+  }
+
+  async function applyKeepAwake(enabled: boolean): Promise<boolean> {
+    const applied = await attempt(() => actions.setKeepAwake(enabled));
+    keepAwakeState = applied ? enabled : 'unknown';
+    return applied;
   }
 
   function enable(keepAwake: boolean, volumeButtons = false): Promise<void> {
     return enqueue(async () => {
       if (!active) return;
 
+      activeOwner = owner;
       await attempt(() => actions.setReaderChrome(true));
       if (!active) return;
-      if (volumeButtons !== volumeButtonsEnabled) {
-        if (await attempt(() => actions.setVolumeButtons(volumeButtons))) {
-          volumeButtonsEnabled = volumeButtons;
-        }
+      if (volumeButtons !== volumeButtonsState) {
+        await applyVolumeButtons(volumeButtons);
       }
       if (!active) return;
-      if (keepAwake !== keepAwakeEnabled) {
-        if (await attempt(() => actions.setKeepAwake(keepAwake))) {
-          keepAwakeEnabled = keepAwake;
-        }
+      if (keepAwake !== keepAwakeState) {
+        await applyKeepAwake(keepAwake);
       }
     });
   }
 
   function setKeepAwake(enabled: boolean): Promise<void> {
     return enqueue(async () => {
-      if (!active || enabled === keepAwakeEnabled) return;
-      if (await attempt(() => actions.setKeepAwake(enabled))) {
-        keepAwakeEnabled = enabled;
-      }
+      if (!active || enabled === keepAwakeState) return;
+      activeOwner = owner;
+      await applyKeepAwake(enabled);
     });
   }
 
   function setVolumeButtons(enabled: boolean): Promise<void> {
     return enqueue(async () => {
-      if (!active || enabled === volumeButtonsEnabled) return;
-      if (await attempt(() => actions.setVolumeButtons(enabled))) {
-        volumeButtonsEnabled = enabled;
-      }
+      if (!active || enabled === volumeButtonsState) return;
+      activeOwner = owner;
+      await applyVolumeButtons(enabled);
     });
   }
 
   function restore(): Promise<void> {
     return enqueue(async () => {
-      await attempt(() => actions.setReaderChrome(false));
-      if (await attempt(() => actions.setVolumeButtons(false))) {
-        volumeButtonsEnabled = false;
-      }
-      if (await attempt(() => actions.setKeepAwake(false))) {
-        keepAwakeEnabled = false;
+      const chromeOk = await attempt(() => actions.setReaderChrome(false));
+      const volumeOk = await applyVolumeButtons(false);
+      const awakeOk = await applyKeepAwake(false);
+      teardownFailed = !(chromeOk && volumeOk && awakeOk);
+      if (!teardownFailed && activeOwner === owner) {
+        activeOwner = null;
       }
     });
   }
 
   function disable(): Promise<void> {
-    if (!active) return queue;
+    const shouldRun = active || (teardownFailed && (activeOwner === null || activeOwner === owner));
     active = false;
-    return restore();
+    if (teardownInFlight) return teardownInFlight;
+    if (!shouldRun) return queue;
+    const pending = restore().finally(() => {
+      teardownInFlight = null;
+    });
+    teardownInFlight = pending;
+    return pending;
   }
 
   return { enable, setKeepAwake, setVolumeButtons, restore, disable };
