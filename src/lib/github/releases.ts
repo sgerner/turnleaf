@@ -29,6 +29,7 @@ type ParsedVersion = {
   minor: number;
   patch: number;
   prerelease: string[];
+  build: string[];
 };
 
 function parseVersion(raw: string): ParsedVersion | null {
@@ -42,7 +43,17 @@ function parseVersion(raw: string): ParsedVersion | null {
     minor: Number(match[2]),
     patch: Number(match[3]),
     prerelease: match[4] ? match[4].split('.') : [],
+    build: match[5] ? match[5].split('.') : [],
   };
+}
+
+function isIntegerSegment(part: string): boolean {
+  const numeric = Number(part);
+  return Number.isInteger(numeric) && String(numeric) === part;
+}
+
+function hasNumericBuild(build: string[]): boolean {
+  return build.length > 0 && build.every(isIntegerSegment);
 }
 
 function compareSegments(left: string[], right: string[]): number {
@@ -54,11 +65,9 @@ function compareSegments(left: string[], right: string[]): number {
     if (rightPart === undefined) return 1;
     if (leftPart === rightPart) continue;
 
-    const leftNumber = Number(leftPart);
-    const rightNumber = Number(rightPart);
-    const leftIsNumber = Number.isInteger(leftNumber) && String(leftNumber) === leftPart;
-    const rightIsNumber = Number.isInteger(rightNumber) && String(rightNumber) === rightPart;
-    if (leftIsNumber && rightIsNumber) return leftNumber - rightNumber;
+    const leftIsNumber = isIntegerSegment(leftPart);
+    const rightIsNumber = isIntegerSegment(rightPart);
+    if (leftIsNumber && rightIsNumber) return Number(leftPart) - Number(rightPart);
     if (leftIsNumber) return -1;
     if (rightIsNumber) return 1;
     return leftPart.localeCompare(rightPart);
@@ -83,6 +92,33 @@ export function compareVersions(left: string, right: string): number {
   if (!bPre.length) return -1;
 
   return compareSegments(aPre, bPre);
+}
+
+export function isNewerReleaseVersion(candidateVersion: string, baselineVersion: string): boolean {
+  const candidate = parseVersion(candidateVersion);
+  const baseline = parseVersion(baselineVersion);
+  if (!candidate || !baseline) return false;
+
+  const precedence = compareVersions(candidateVersion, baselineVersion);
+  if (precedence !== 0) return precedence > 0;
+
+  if (!hasNumericBuild(candidate.build) || !hasNumericBuild(baseline.build)) {
+    return false;
+  }
+  return compareSegments(candidate.build, baseline.build) > 0;
+}
+
+export function isReleaseDismissed(
+  candidateVersion: string,
+  dismissedVersion: string | null | undefined,
+): boolean {
+  if (!dismissedVersion) return false;
+  const normalizedCandidate = candidateVersion.trim().replace(/^v/i, '');
+  const normalizedDismissed = dismissedVersion.trim().replace(/^v/i, '');
+  if (!normalizedDismissed) return false;
+  if (normalizedCandidate === normalizedDismissed) return true;
+  if (!parseVersion(normalizedDismissed)) return false;
+  return !isNewerReleaseVersion(normalizedCandidate, normalizedDismissed);
 }
 
 function isTrustedGithubUrl(rawUrl: string, expectedPath: string): boolean {
@@ -131,38 +167,12 @@ function pickDownloadUrl(release: GithubRelease, tagName: string): string | null
   return apkAsset?.browser_download_url ?? null;
 }
 
-function normalizeReleaseTitle(rawTitle: string | null, latestVersion: string): string | null {
-  if (typeof rawTitle !== 'string') return null;
-  const trimmed = rawTitle.trim();
-  if (!trimmed) return null;
-
-  const baseVersion = latestVersion.split('+', 1)[0] ?? latestVersion;
-  const normalized = trimmed.replace(/\s+/g, ' ').toLowerCase();
-  const fullLower = latestVersion.toLowerCase();
-  const baseLower = baseVersion.toLowerCase();
-  if (
-    normalized === baseLower ||
-    normalized === `v${baseLower}` ||
-    normalized === fullLower ||
-    normalized === `v${fullLower}` ||
-    normalized === `turnleaf ${baseLower}` ||
-    normalized === `turnleaf v${baseLower}` ||
-    normalized === `turnleaf ${fullLower}` ||
-    normalized === `turnleaf v${fullLower}`
-  ) {
-    return null;
-  }
-
-  return trimmed;
-}
-
 function buildBanner(release: GithubRelease, currentVersion: string): ReleaseBanner | null {
   if (typeof release.tag_name !== 'string' || typeof release.html_url !== 'string') return null;
 
   const tagName = release.tag_name.trim();
   const latestVersion = tagName.replace(/^v/i, '');
-  if (!parseVersion(latestVersion)) return null;
-  if (compareVersions(latestVersion, currentVersion) <= 0) return null;
+  if (!isNewerReleaseVersion(latestVersion, currentVersion)) return null;
   if (!isTrustedGithubUrl(release.html_url, `${githubRepositoryPath}/releases/tag/${tagName}`)) {
     return null;
   }
@@ -172,7 +182,7 @@ function buildBanner(release: GithubRelease, currentVersion: string): ReleaseBan
     releaseUrl: release.html_url,
     downloadUrl: pickDownloadUrl(release, tagName),
     publishedAt: release.published_at,
-    title: normalizeReleaseTitle(release.name, latestVersion),
+    title: release.name,
   };
 }
 

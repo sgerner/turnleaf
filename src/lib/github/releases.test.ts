@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { compareVersions, fetchLatestGithubRelease } from './releases';
+import {
+  compareVersions,
+  fetchLatestGithubRelease,
+  isNewerReleaseVersion,
+  isReleaseDismissed,
+} from './releases';
 
 const trustedAsset = {
   name: 'app-release.apk',
@@ -17,7 +22,23 @@ const trustedRelease = {
   assets: [trustedAsset],
 };
 
-function mockRelease(release: Omit<typeof trustedRelease, 'name'> & { name: string | null }) {
+const trustedBuildAsset = {
+  name: 'app-release.apk',
+  browser_download_url:
+    'https://github.com/sgerner/turnleaf/releases/download/v0.3.5%2B271/app-release.apk',
+};
+
+const trustedBuildRelease = {
+  html_url: 'https://github.com/sgerner/turnleaf/releases/tag/v0.3.5%2B271',
+  name: 'Turnleaf 0.3.5',
+  tag_name: 'v0.3.5+271',
+  published_at: '2026-11-28T00:00:00Z',
+  draft: false,
+  prerelease: false,
+  assets: [trustedBuildAsset],
+};
+
+function mockRelease(release: typeof trustedRelease) {
   vi.stubGlobal(
     'fetch',
     vi.fn().mockResolvedValue({
@@ -42,9 +63,10 @@ describe('compareVersions', () => {
     expect(compareVersions('1.0.0-beta.1', '1.0.0')).toBeLessThan(0);
   });
 
-  it('ignores build metadata when comparing version precedence per SemVer 2.0.0 item 10', () => {
+  it('ignores build metadata when determining version precedence per SemVer Item 10', () => {
     expect(compareVersions('0.3.5+271', '0.3.5')).toBe(0);
     expect(compareVersions('0.3.5', '0.3.5+271')).toBe(0);
+    expect(compareVersions('0.3.5+271', '0.3.5+251')).toBe(0);
     expect(compareVersions('0.1.3+124', '0.1.3+123')).toBe(0);
     expect(compareVersions('1.0.0-beta.1+10', '1.0.0-beta.1+2')).toBe(0);
   });
@@ -54,8 +76,30 @@ describe('compareVersions', () => {
   });
 });
 
+describe('isNewerReleaseVersion and isReleaseDismissed', () => {
+  it('compares numeric build metadata only when both versions carry numeric build tags', () => {
+    expect(isNewerReleaseVersion('0.3.5+271', '0.3.5')).toBe(false);
+    expect(isNewerReleaseVersion('0.3.5', '0.3.5+251')).toBe(false);
+    expect(isNewerReleaseVersion('0.3.5+271', '0.3.5+251')).toBe(true);
+    expect(isNewerReleaseVersion('0.3.5+251', '0.3.5+271')).toBe(false);
+    expect(isNewerReleaseVersion('0.3.5+sha.def', '0.3.5+sha.abc')).toBe(false);
+    expect(isNewerReleaseVersion('0.3.6+280', '0.3.5+271')).toBe(true);
+  });
+
+  it('suppresses dismissed releases and older builds while allowing newer releases', () => {
+    expect(isReleaseDismissed('0.3.5+271', null)).toBe(false);
+    expect(isReleaseDismissed('0.3.5+271', '')).toBe(false);
+    expect(isReleaseDismissed('0.3.5+271', '0.3.5+271')).toBe(true);
+    expect(isReleaseDismissed('0.5.0+12', '0.5.0')).toBe(true);
+    expect(isReleaseDismissed('0.3.5+251', '0.3.5+271')).toBe(true);
+    expect(isReleaseDismissed('0.3.4+999', '0.3.5+271')).toBe(true);
+    expect(isReleaseDismissed('0.3.5+280', '0.3.5+271')).toBe(false);
+    expect(isReleaseDismissed('0.3.6+280', '0.3.5+271')).toBe(false);
+  });
+});
+
 describe('fetchLatestGithubRelease', () => {
-  it('keeps links for the expected GitHub release and omits redundant Turnleaf version titles', async () => {
+  it('keeps links for the expected GitHub release and APK asset', async () => {
     mockRelease(trustedRelease);
 
     await expect(fetchLatestGithubRelease('0.3.2')).resolves.toEqual({
@@ -63,42 +107,21 @@ describe('fetchLatestGithubRelease', () => {
       releaseUrl: trustedRelease.html_url,
       downloadUrl: trustedAsset.browser_download_url,
       publishedAt: trustedRelease.published_at,
-      title: null,
+      title: trustedRelease.name,
     });
   });
 
-  it('preserves distinct release titles while suppressing bare or +build version headings', async () => {
-    mockRelease({ ...trustedRelease, name: 'Accessibility Update' });
-    await expect(fetchLatestGithubRelease('0.3.2')).resolves.toMatchObject({
-      version: '0.3.3+4',
-      title: 'Accessibility Update',
-    });
-
-    for (const redundantName of ['Turnleaf v0.3.3+4', 'v0.3.3', '0.3.3+4', '   ', null]) {
-      mockRelease({ ...trustedRelease, name: redundantName });
-      await expect(fetchLatestGithubRelease('0.3.2')).resolves.toMatchObject({
-        version: '0.3.3+4',
-        title: null,
-      });
-    }
-  });
-
-  it('does not treat a +build release tag as newer than the matching bare SemVer version', async () => {
-    mockRelease({
-      ...trustedRelease,
-      html_url: 'https://github.com/sgerner/turnleaf/releases/tag/v0.3.5%2B282',
-      name: 'Turnleaf 0.3.5',
-      tag_name: 'v0.3.5+282',
-      assets: [
-        {
-          name: 'app-release.apk',
-          browser_download_url:
-            'https://github.com/sgerner/turnleaf/releases/download/v0.3.5%2B282/app-release.apk',
-        },
-      ],
-    });
+  it('skips matching core versions without build metadata and detects newer signed Android builds', async () => {
+    mockRelease(trustedBuildRelease);
 
     await expect(fetchLatestGithubRelease('0.3.5')).resolves.toBeNull();
+    await expect(fetchLatestGithubRelease('0.3.5+251')).resolves.toEqual({
+      version: '0.3.5+271',
+      releaseUrl: trustedBuildRelease.html_url,
+      downloadUrl: trustedBuildAsset.browser_download_url,
+      publishedAt: trustedBuildRelease.published_at,
+      title: trustedBuildRelease.name,
+    });
   });
 
   it.each([

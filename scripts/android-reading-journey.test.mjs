@@ -82,6 +82,56 @@ describe('Android reading journey fixture', () => {
     expect(fixture.foreignAuthHeaders).toBe(1);
   });
 
+  it('tracks requestCount and inFlightRequests until request bodies finish', async () => {
+    const fixture = await startFixture();
+    fixtures.push(fixture);
+
+    expect(fixture.requestCount).toBe(0);
+    expect(fixture.inFlightRequests).toBe(0);
+
+    const portalProbe = await fetch(`http://127.0.0.1:${fixture.port}/connectivity-check`);
+    expect(portalProbe.status).toBe(503);
+    expect(fixture.requestCount).toBe(0);
+    expect(fixture.inFlightRequests).toBe(0);
+
+    let releaseBody;
+    const bodyGate = new Promise((resolve) => {
+      releaseBody = resolve;
+    });
+    const stream = new ReadableStream({
+      async start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"chapterId":1,'));
+        await bodyGate;
+        controller.enqueue(new TextEncoder().encode('"pageNum":1}'));
+        controller.close();
+      },
+    });
+
+    const uploadPromise = fetch(`http://127.0.0.1:${fixture.port}/api/Reader/progress`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': 'turnleaf-ci-only',
+      },
+      body: stream,
+      duplex: 'half',
+    });
+
+    const deadline = Date.now() + 2_000;
+    while (fixture.inFlightRequests === 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(fixture.requestCount).toBe(1);
+    expect(fixture.inFlightRequests).toBe(1);
+
+    releaseBody();
+    const response = await uploadPromise;
+    expect(response.status).toBe(200);
+    expect(fixture.requestCount).toBe(1);
+    expect(fixture.inFlightRequests).toBe(0);
+    expect(fixture.uploads).toEqual([{ chapterId: 1, pageNum: 1 }]);
+  });
+
   it('flags outbound HTTP/HTTPS WebView requests while allowing bundled Capacitor and blob URLs', () => {
     expect(
       isOutboundWebViewRequest('https://api.github.com/repos/sgerner/turnleaf/releases/latest'),
