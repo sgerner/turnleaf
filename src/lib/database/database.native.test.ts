@@ -1902,17 +1902,21 @@ it('removes only failed revisions and reschedules newer entries on open retry ex
   });
 
   let openAttempts = 0;
-  let newerWrite: Promise<void> | undefined;
+  let midRetryNewerWrite: Promise<void> | undefined;
+  let terminalNewerWrite: Promise<void> | undefined;
   mocks.db.open.mockImplementation(async () => {
     openAttempts += 1;
     if (openAttempts <= 6) {
-      if (openAttempts === 6) {
-        newerWrite = setPreferences(
+      if (openAttempts === 4) {
+        midRetryNewerWrite = setPreferences(
           new Map([
             ['sharedKey', 'newer-value'],
             ['newerOnlyKey', 'fresh-value'],
           ]),
         );
+      }
+      if (openAttempts === 6) {
+        terminalNewerWrite = setPreferences(new Map([['terminalNewerKey', 'latest-value']]));
       }
       throw Object.assign(new Error('SQLITE_LOCKED: database table is locked'), { errcode: 6 });
     }
@@ -1926,8 +1930,10 @@ it('removes only failed revisions and reschedules newer entries on open retry ex
   );
 
   await expect(exhaustedOpenWrite).rejects.toThrow(/sqlite_locked|locked/i);
-  expect(newerWrite).toBeDefined();
-  await expect(newerWrite).resolves.toBeUndefined();
+  expect(midRetryNewerWrite).toBeDefined();
+  expect(terminalNewerWrite).toBeDefined();
+  await expect(midRetryNewerWrite).resolves.toBeUndefined();
+  await expect(terminalNewerWrite).resolves.toBeUndefined();
   expect(openAttempts).toBe(7);
 
   expect(mocks.db.run).toHaveBeenCalledExactlyOnceWith(
@@ -1939,12 +1945,18 @@ it('removes only failed revisions and reschedules newer entries on open retry ex
       'newerOnlyKey',
       'fresh-value',
       expect.any(String),
+      'terminalNewerKey',
+      'latest-value',
+      expect.any(String),
     ],
   );
-  expect(await getPreferences(['staleOpenKey', 'sharedKey', 'newerOnlyKey'])).toEqual(
+  expect(
+    await getPreferences(['staleOpenKey', 'sharedKey', 'newerOnlyKey', 'terminalNewerKey']),
+  ).toEqual(
     new Map([
       ['sharedKey', 'newer-value'],
       ['newerOnlyKey', 'fresh-value'],
+      ['terminalNewerKey', 'latest-value'],
     ]),
   );
 });
@@ -2113,7 +2125,7 @@ it('cleans up failed startup handles deterministically without reset and succeed
 });
 
 it('verifies checkpoint busy status, refused journal_mode transitions, missing native connections, and iOS sidecar cleanup on reset', async () => {
-  const { openDatabase, resetLocalDatabase } = await import('./database');
+  const { openDatabase, resetLocalDatabase, saveLocalProgress } = await import('./database');
   await resetLocalDatabase();
   mocks.reset();
 
@@ -2143,22 +2155,59 @@ it('verifies checkpoint busy status, refused journal_mode transitions, missing n
   expect(deleteModeCalls).toBe(2);
   expect(mocks.deleteDatabase).toHaveBeenCalledOnce();
 
-  // 2. Persistent checkpoint busy refuses reset before unlinking the main database file.
+  // 2. Persistent checkpoint busy refuses repeated resets before unlinking the main database file,
+  //    keeps the handle + registry open with busy_timeout = 5000 restored, and succeeds once released.
   await openDatabase();
   mocks.reset();
+  let readerHoldingLock = true;
   mocks.db.query.mockImplementation(async (statement: string) => {
-    if (statement === 'PRAGMA wal_checkpoint(TRUNCATE);') {
+    if (readerHoldingLock && statement === 'PRAGMA wal_checkpoint(TRUNCATE);') {
       return { values: [{ busy: 1, log: 3, checkpointed: 0 }] };
     }
     return { values: mocks.defaultPragmaRows(statement) };
   });
 
   await expect(resetLocalDatabase()).rejects.toThrow('WAL checkpoint busy or incomplete');
+  expect(mocks.db.close).not.toHaveBeenCalled();
+  expect(mocks.sqlite.closeConnection).not.toHaveBeenCalled();
+  expect(mocks.deleteDatabase).not.toHaveBeenCalled();
+  expect(mocks.db.query).toHaveBeenLastCalledWith('PRAGMA busy_timeout = 5000;');
+
+  let releaseHeldRetrieve!: () => void;
+  let markHeldRetrieve!: () => void;
+  const heldRetrieveEntered = new Promise<void>((resolve) => {
+    markHeldRetrieve = resolve;
+  });
+  mocks.sqlite.checkConnectionsConsistency.mockResolvedValueOnce({ result: true });
+  mocks.sqlite.isConnection.mockResolvedValueOnce({ result: true });
+  mocks.sqlite.retrieveConnection.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        releaseHeldRetrieve = () => resolve(mocks.db);
+        markHeldRetrieve();
+      }),
+  );
+  const staleBetweenRefusedResets = saveLocalProgress(book, 'stale-between', '/stale', 0.91);
+  await heldRetrieveEntered;
+
+  await expect(resetLocalDatabase()).rejects.toThrow('WAL checkpoint busy or incomplete');
+  expect(mocks.db.close).not.toHaveBeenCalled();
+  expect(mocks.sqlite.closeConnection).not.toHaveBeenCalled();
+  expect(mocks.deleteDatabase).not.toHaveBeenCalled();
+  expect(mocks.db.query).toHaveBeenLastCalledWith('PRAGMA busy_timeout = 5000;');
+
+  releaseHeldRetrieve();
+  await staleBetweenRefusedResets;
+  expect(mocks.executeSet).not.toHaveBeenCalled();
+  expect(mocks.db.open).not.toHaveBeenCalled();
+
+  readerHoldingLock = false;
+  await expect(resetLocalDatabase()).resolves.toBeUndefined();
   expect(mocks.db.close).toHaveBeenCalledOnce();
   expect(mocks.sqlite.closeConnection).toHaveBeenCalledOnce();
-  expect(mocks.deleteDatabase).not.toHaveBeenCalled();
+  expect(mocks.deleteDatabase).toHaveBeenCalledOnce();
 
-  // 3. Persistent refused or missing journal_mode=DELETE transition also aborts before deleteDatabase.
+  // 3. Persistent refused or missing journal_mode=DELETE transition also aborts repeated resets before deleteDatabase.
   await openDatabase();
   mocks.reset();
   mocks.db.query.mockImplementation(async (statement: string) => {
@@ -2169,11 +2218,18 @@ it('verifies checkpoint busy status, refused journal_mode transitions, missing n
   });
 
   await expect(resetLocalDatabase()).rejects.toThrow('SQLite refused journal_mode=DELETE');
-  expect(mocks.db.close).toHaveBeenCalledOnce();
-  expect(mocks.sqlite.closeConnection).toHaveBeenCalledOnce();
+  expect(mocks.db.close).not.toHaveBeenCalled();
+  expect(mocks.sqlite.closeConnection).not.toHaveBeenCalled();
+  expect(mocks.deleteDatabase).not.toHaveBeenCalled();
+  expect(mocks.db.query).toHaveBeenLastCalledWith('PRAGMA busy_timeout = 5000;');
+
+  await expect(resetLocalDatabase()).rejects.toThrow('SQLite refused journal_mode=DELETE');
+  expect(mocks.db.close).not.toHaveBeenCalled();
+  expect(mocks.sqlite.closeConnection).not.toHaveBeenCalled();
   expect(mocks.deleteDatabase).not.toHaveBeenCalled();
 
   await openDatabase();
+  expect(mocks.db.open).not.toHaveBeenCalled();
   mocks.reset();
   mocks.db.query.mockImplementation(async (statement: string) => {
     if (statement === 'PRAGMA journal_mode = DELETE;') {
@@ -2185,8 +2241,8 @@ it('verifies checkpoint busy status, refused journal_mode transitions, missing n
   await expect(resetLocalDatabase()).rejects.toThrow(
     'SQLite refused journal_mode=DELETE transition (journal_mode=unknown).',
   );
-  expect(mocks.db.close).toHaveBeenCalledOnce();
-  expect(mocks.sqlite.closeConnection).toHaveBeenCalledOnce();
+  expect(mocks.db.close).not.toHaveBeenCalled();
+  expect(mocks.sqlite.closeConnection).not.toHaveBeenCalled();
   expect(mocks.deleteDatabase).not.toHaveBeenCalled();
 
   // 4. Already-closed Android _db handle returning empty selectSQL values=[] proceeds cleanly to deleteDatabase.

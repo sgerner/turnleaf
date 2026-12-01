@@ -310,11 +310,14 @@ function resolveRemappedBookId(bookId: string): string {
 
 interface PendingPreferenceEntry {
   value: string;
+  minRevision: number;
   revision: number;
+  retryCount: number;
 }
 
 interface PreferenceWaiter {
   generation: number;
+  minRevision: number;
   revision: number;
   resolve: () => void;
   reject: (reason: unknown) => void;
@@ -326,7 +329,6 @@ let databaseResetGeneration = 0;
 let preferenceWriteRevision = 0;
 let preferenceFlushedRevision = 0;
 let scheduledPreferenceFlushGeneration: number | null = null;
-let preferenceRetryCount = 0;
 let preferenceRetryTimer: ReturnType<typeof setTimeout> | null = null;
 const pendingNativePreferences = new Map<string, PendingPreferenceEntry>();
 const preferenceWaiters: PreferenceWaiter[] = [];
@@ -335,7 +337,6 @@ function clearPendingPreferenceState(): void {
   databaseResetGeneration += 1;
   pendingNativePreferences.clear();
   scheduledPreferenceFlushGeneration = null;
-  preferenceRetryCount = 0;
   if (preferenceRetryTimer !== null) {
     clearTimeout(preferenceRetryTimer);
     preferenceRetryTimer = null;
@@ -631,11 +632,9 @@ async function deleteIosSqliteSidecars(): Promise<void> {
   }
 }
 
-async function teardownOpenWalConnection(
-  sqlite: Partial<Pick<SQLiteConnection, 'closeConnection'>>,
-  db: SQLiteDBConnection,
-): Promise<void> {
+async function teardownOpenWalConnection(db: SQLiteDBConnection): Promise<void> {
   let refusalError: unknown = null;
+  let loweredBusyTimeout = false;
   for (let attempt = 0; attempt < WAL_TEARDOWN_MAX_ATTEMPTS; attempt += 1) {
     if (attempt > 0) {
       await new Promise((resolve) => setTimeout(resolve, WAL_TEARDOWN_RETRY_BASE_MS * attempt));
@@ -643,6 +642,7 @@ async function teardownOpenWalConnection(
     try {
       if (attempt === 1) {
         await db.query(`PRAGMA busy_timeout = ${WAL_TEARDOWN_RETRY_BUSY_TIMEOUT_MS};`);
+        loweredBusyTimeout = true;
       }
       const checkpoint = await db.query('PRAGMA wal_checkpoint(TRUNCATE);');
       const checkpointRow = checkpoint.values?.[0];
@@ -684,11 +684,18 @@ async function teardownOpenWalConnection(
     }
   }
 
-  await closeDatabaseHandleQuietly(db, true);
   if (refusalError !== null) {
-    await closeSqliteConnectionRegistryQuietly(sqlite);
+    if (loweredBusyTimeout) {
+      try {
+        await db.query('PRAGMA busy_timeout = 5000;');
+      } catch {
+        // Best effort only; openNativeDatabase re-applies busy_timeout = 5000 on reopen.
+      }
+    }
     throw refusalError;
   }
+
+  await closeDatabaseHandleQuietly(db, true);
 }
 
 async function deleteNativeDatabaseFiles(
@@ -760,13 +767,6 @@ function startOpeningDatabase(): Promise<SQLiteDBConnection | null> {
  *   keys, and staged EPUB files on disk remain intact.
  */
 async function openNativeDatabase(openGeneration: number): Promise<SQLiteDBConnection | null> {
-  if (openConnection && !connection) {
-    const staleOpen = openConnection;
-    openConnection = null;
-    retiredConnections.add(staleOpen);
-    await closeDatabaseHandleQuietly(staleOpen, true);
-    if (resetting || openGeneration !== databaseResetGeneration) return null;
-  }
   const sqlite = new SQLiteConnection(CapacitorSQLite);
   const consistency = await sqlite.checkConnectionsConsistency();
   if (resetting || openGeneration !== databaseResetGeneration) return null;
@@ -787,10 +787,21 @@ async function openNativeDatabase(openGeneration: number): Promise<SQLiteDBConne
   });
   activeDbOpen = currentDbOpen;
   try {
-    await db.open();
-    opened = true;
-    retiredConnections.delete(db);
-    openConnection = db;
+    if (openConnection === db && !connection) {
+      opened = true;
+      retiredConnections.delete(db);
+    } else {
+      if (openConnection && !connection) {
+        const staleOpen = openConnection;
+        openConnection = null;
+        retiredConnections.add(staleOpen);
+        await closeDatabaseHandleQuietly(staleOpen, true);
+      }
+      await db.open();
+      opened = true;
+      retiredConnections.delete(db);
+      openConnection = db;
+    }
     if (resetting || openGeneration !== databaseResetGeneration) {
       return null;
     }
@@ -871,11 +882,12 @@ export async function resetLocalDatabase(): Promise<void> {
     const db = connection ?? openConnection;
     connection = null;
     connectionGeneration = -1;
-    openConnection = null;
     opening = null;
     if (db) {
+      openConnection = db;
       retiredConnections.add(db);
-      await teardownOpenWalConnection(sqlite, db);
+      await teardownOpenWalConnection(db);
+      openConnection = null;
     }
     await deleteNativeDatabaseFiles(sqlite);
     clearServerLineageRemaps();
@@ -1748,7 +1760,15 @@ export async function reconcileBooksInTransaction(
           pendingNativePreferences.delete(oldKey);
           pendingNativePreferences.set(newKey, {
             value: merged,
+            minRevision:
+              pendingNew !== undefined
+                ? Math.min(pendingOld.minRevision, pendingNew.minRevision)
+                : pendingOld.minRevision,
             revision: Math.max(pendingOld.revision, pendingNew?.revision ?? 0),
+            retryCount:
+              pendingNew !== undefined
+                ? Math.min(pendingOld.retryCount, pendingNew.retryCount)
+                : pendingOld.retryCount,
           });
         }
       }
@@ -2770,32 +2790,93 @@ function resolvePreferenceWaitersThrough(generation: number, maxRevision: number
   }
 }
 
-function rejectPreferenceWaitersThrough(
+function rejectPreferenceWaitersForEntries(
   generation: number,
-  maxRevision: number,
+  failedEntries: readonly Pick<PendingPreferenceEntry, 'minRevision' | 'revision'>[],
   error: unknown,
 ): void {
+  if (failedEntries.length === 0) return;
   for (let index = preferenceWaiters.length - 1; index >= 0; index -= 1) {
     const waiter = preferenceWaiters[index]!;
-    if (waiter.generation === generation && waiter.revision <= maxRevision) {
+    if (waiter.generation !== generation) continue;
+    const overlapsFailedEntry = failedEntries.some(
+      (entry) => waiter.minRevision <= entry.revision && waiter.revision >= entry.minRevision,
+    );
+    if (overlapsFailedEntry) {
       preferenceWaiters.splice(index, 1);
       waiter.reject(error);
     }
   }
 }
 
-function schedulePreferenceRetry(
+function failPreferenceBatch(
   generation: number,
-  batchMaxRevision: number,
-  batchRetryCount: number,
-): boolean {
-  if (PREFERENCE_RETRY_DELAYS_MS[batchRetryCount] === undefined) return false;
-  if (scheduledPreferenceFlushGeneration === generation) {
-    return true;
+  snapshot: ReadonlyMap<string, PendingPreferenceEntry>,
+  error: unknown,
+): void {
+  const failedEntries: Array<Pick<PendingPreferenceEntry, 'minRevision' | 'revision'>> = [];
+  for (const [key, entry] of snapshot) {
+    failedEntries.push({ minRevision: entry.minRevision, revision: entry.revision });
+    if (pendingNativePreferences.get(key)?.revision === entry.revision) {
+      pendingNativePreferences.delete(key);
+    }
   }
-  const effectiveRetryCount = preferenceWriteRevision > batchMaxRevision ? 0 : batchRetryCount;
-  const delayMs = PREFERENCE_RETRY_DELAYS_MS[effectiveRetryCount]!;
-  preferenceRetryCount = effectiveRetryCount + 1;
+  rejectPreferenceWaitersForEntries(generation, failedEntries, error);
+  if (pendingNativePreferences.size > 0) {
+    scheduleNativePreferenceFlush(generation);
+  }
+}
+
+function handlePreferenceBatchFailure(
+  generation: number,
+  snapshot: ReadonlyMap<string, PendingPreferenceEntry>,
+  error: unknown,
+): void {
+  if (generation !== databaseResetGeneration) return;
+  if (!isTransientSqliteLockError(error)) {
+    failPreferenceBatch(generation, snapshot, error);
+    return;
+  }
+
+  let minRetryIndex = Infinity;
+  const exhaustedEntries: Array<Pick<PendingPreferenceEntry, 'minRevision' | 'revision'>> = [];
+  for (const [key, entry] of snapshot) {
+    const nextRetryIndex = entry.retryCount;
+    const current = pendingNativePreferences.get(key);
+    if (PREFERENCE_RETRY_DELAYS_MS[nextRetryIndex] === undefined) {
+      exhaustedEntries.push({ minRevision: entry.minRevision, revision: entry.revision });
+      if (current?.revision === entry.revision) {
+        pendingNativePreferences.delete(key);
+      }
+      continue;
+    }
+    if (current?.revision === entry.revision) {
+      current.retryCount = nextRetryIndex + 1;
+      if (nextRetryIndex < minRetryIndex) {
+        minRetryIndex = nextRetryIndex;
+      }
+    }
+  }
+
+  rejectPreferenceWaitersForEntries(generation, exhaustedEntries, error);
+
+  if (pendingNativePreferences.size === 0 || scheduledPreferenceFlushGeneration === generation) {
+    return;
+  }
+
+  for (const [key, entry] of pendingNativePreferences) {
+    if (snapshot.get(key)?.revision !== entry.revision) {
+      scheduleNativePreferenceFlush(generation);
+      return;
+    }
+  }
+
+  if (!Number.isFinite(minRetryIndex)) {
+    scheduleNativePreferenceFlush(generation);
+    return;
+  }
+
+  const delayMs = PREFERENCE_RETRY_DELAYS_MS[minRetryIndex]!;
   if (preferenceRetryTimer !== null) {
     clearTimeout(preferenceRetryTimer);
   }
@@ -2804,25 +2885,6 @@ function schedulePreferenceRetry(
     if (generation !== databaseResetGeneration || pendingNativePreferences.size === 0) return;
     scheduleNativePreferenceFlush(generation);
   }, delayMs);
-  return true;
-}
-
-function failPreferenceBatch(
-  generation: number,
-  snapshot: ReadonlyMap<string, PendingPreferenceEntry>,
-  maxRevision: number,
-  error: unknown,
-): void {
-  preferenceRetryCount = 0;
-  for (const [key, entry] of snapshot) {
-    if (pendingNativePreferences.get(key)?.revision === entry.revision) {
-      pendingNativePreferences.delete(key);
-    }
-  }
-  rejectPreferenceWaitersThrough(generation, maxRevision, error);
-  if (pendingNativePreferences.size > 0) {
-    scheduleNativePreferenceFlush(generation);
-  }
 }
 
 function matchReaderPreferenceKey(
@@ -2842,18 +2904,22 @@ function enqueuePreferenceFlushOnConnection(db: SQLiteDBConnection, generation: 
     if (scheduledPreferenceFlushGeneration === generation) {
       scheduledPreferenceFlushGeneration = null;
     }
+    if (generation !== databaseResetGeneration || pendingNativePreferences.size === 0) {
+      return;
+    }
     if (
       resetting ||
       retiredConnections.has(db) ||
       connection !== db ||
-      connectionGeneration !== generation ||
-      generation !== databaseResetGeneration ||
-      pendingNativePreferences.size === 0
+      connectionGeneration !== generation
     ) {
+      scheduleNativePreferenceFlush(generation);
       return;
     }
-    const snapshot = new Map(pendingNativePreferences);
-    const batchRetryCount = preferenceRetryCount;
+    const snapshot = new Map<string, PendingPreferenceEntry>();
+    for (const [key, entry] of pendingNativePreferences) {
+      snapshot.set(key, { ...entry });
+    }
     let batchMaxRevision = preferenceFlushedRevision;
     for (const entry of snapshot.values()) {
       if (entry.revision > batchMaxRevision) batchMaxRevision = entry.revision;
@@ -2891,13 +2957,18 @@ function enqueuePreferenceFlushOnConnection(db: SQLiteDBConnection, generation: 
           batchValues.set(key, entry.value);
         }
       }
+      if (generation !== databaseResetGeneration) {
+        return;
+      }
       if (
         resetting ||
         retiredConnections.has(db) ||
         connection !== db ||
-        connectionGeneration !== generation ||
-        generation !== databaseResetGeneration
+        connectionGeneration !== generation
       ) {
+        if (pendingNativePreferences.size > 0) {
+          scheduleNativePreferenceFlush(generation);
+        }
         return;
       }
       await db.run(
@@ -2915,7 +2986,6 @@ function enqueuePreferenceFlushOnConnection(db: SQLiteDBConnection, generation: 
       ) {
         return;
       }
-      preferenceRetryCount = 0;
       for (const [key, entry] of snapshot) {
         if (pendingNativePreferences.get(key)?.revision === entry.revision) {
           pendingNativePreferences.delete(key);
@@ -2925,16 +2995,17 @@ function enqueuePreferenceFlushOnConnection(db: SQLiteDBConnection, generation: 
       mirrorBootThemePreferences(batchValues);
       resolvePreferenceWaitersThrough(generation, preferenceFlushedRevision);
     } catch (error) {
-      if (generation !== databaseResetGeneration) return;
-      if (
-        isTransientSqliteLockError(error) &&
-        schedulePreferenceRetry(generation, batchMaxRevision, batchRetryCount)
-      ) {
-        return;
-      }
-      failPreferenceBatch(generation, snapshot, batchMaxRevision, error);
+      handlePreferenceBatchFailure(generation, snapshot, error);
     }
   });
+}
+
+function snapshotPendingPreferences(): Map<string, PendingPreferenceEntry> {
+  const snapshot = new Map<string, PendingPreferenceEntry>();
+  for (const [key, entry] of pendingNativePreferences) {
+    snapshot.set(key, { ...entry });
+  }
+  return snapshot;
 }
 
 function scheduleNativePreferenceFlush(generation: number): void {
@@ -2951,9 +3022,7 @@ function scheduleNativePreferenceFlush(generation: number): void {
     return;
   }
   void (async () => {
-    let snapshot = new Map(pendingNativePreferences);
-    let snapshotRevision = preferenceWriteRevision;
-    let batchRetryCount = preferenceRetryCount;
+    let snapshot = snapshotPendingPreferences();
     try {
       while (true) {
         if (generation !== databaseResetGeneration) return;
@@ -2965,9 +3034,7 @@ function scheduleNativePreferenceFlush(generation: number): void {
           enqueuePreferenceFlushOnConnection(connection, generation);
           return;
         }
-        snapshot = new Map(pendingNativePreferences);
-        snapshotRevision = preferenceWriteRevision;
-        batchRetryCount = preferenceRetryCount;
+        snapshot = snapshotPendingPreferences();
         const db = await startOpeningDatabase();
         if (generation !== databaseResetGeneration) return;
         if (!resetting && db && connection === db && connectionGeneration === generation) {
@@ -2980,13 +3047,7 @@ function scheduleNativePreferenceFlush(generation: number): void {
       if (scheduledPreferenceFlushGeneration === generation) {
         scheduledPreferenceFlushGeneration = null;
       }
-      if (
-        isTransientSqliteLockError(error) &&
-        schedulePreferenceRetry(generation, snapshotRevision, batchRetryCount)
-      ) {
-        return;
-      }
-      failPreferenceBatch(generation, snapshot, snapshotRevision, error);
+      handlePreferenceBatchFailure(generation, snapshot, error);
     }
   })();
 }
@@ -3064,18 +3125,24 @@ export async function setPreferences(preferences: ReadonlyMap<string, string>): 
     return;
   }
   const generation = databaseResetGeneration;
+  const minRevision = preferenceWriteRevision + 1;
   let targetRevision = preferenceWriteRevision;
   for (const [key, value] of preferences) {
     targetRevision = ++preferenceWriteRevision;
-    pendingNativePreferences.set(key, { value, revision: targetRevision });
+    const existing = pendingNativePreferences.get(key);
+    pendingNativePreferences.set(key, {
+      value,
+      minRevision: existing ? existing.minRevision : targetRevision,
+      revision: targetRevision,
+      retryCount: 0,
+    });
   }
-  preferenceRetryCount = 0;
   if (preferenceRetryTimer !== null) {
     clearTimeout(preferenceRetryTimer);
     preferenceRetryTimer = null;
   }
   const completion = new Promise<void>((resolve, reject) => {
-    preferenceWaiters.push({ generation, revision: targetRevision, resolve, reject });
+    preferenceWaiters.push({ generation, minRevision, revision: targetRevision, resolve, reject });
   });
   scheduleNativePreferenceFlush(generation);
   await completion;

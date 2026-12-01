@@ -2154,6 +2154,7 @@ describe('native progress transactions against SQLite', () => {
 
   it('drops only failed revisions still owned by an exhausted SQLITE_BUSY batch while preserving and scheduling newer values', async () => {
     let preferenceRunAttempts = 0;
+    let onMidRetryLockError: (() => void) | null = null;
     let onTerminalLockError: (() => void) | null = null;
     native.createAdapter = () => {
       const base = createSqliteTestAdapter(native);
@@ -2167,6 +2168,11 @@ describe('native progress transactions against SQLite', () => {
           try {
             return await base.run(statement, values);
           } catch (error) {
+            if (preferenceRunAttempts === 3 && onMidRetryLockError) {
+              const hook = onMidRetryLockError;
+              onMidRetryLockError = null;
+              hook();
+            }
             if (preferenceRunAttempts === 6 && onTerminalLockError) {
               const hook = onTerminalLockError;
               onTerminalLockError = null;
@@ -2185,17 +2191,21 @@ describe('native progress transactions against SQLite', () => {
     const lockHolder = new DatabaseSync(native.databasePath);
     lockHolder.exec('BEGIN IMMEDIATE');
     let newerWrite: Promise<void> | undefined;
-    onTerminalLockError = () => {
-      if (lockHolder.isOpen) {
-        lockHolder.exec('ROLLBACK');
-        lockHolder.close();
-      }
+    let terminalNewerWrite: Promise<void> | undefined;
+    onMidRetryLockError = () => {
       newerWrite = database.setPreferences(
         new Map([
           ['sharedKey', 'newer-value'],
           ['newerOnlyKey', 'fresh-value'],
         ]),
       );
+    };
+    onTerminalLockError = () => {
+      if (lockHolder.isOpen) {
+        lockHolder.exec('ROLLBACK');
+        lockHolder.close();
+      }
+      terminalNewerWrite = database.setPreferences(new Map([['terminalNewerKey', 'latest-value']]));
     };
 
     try {
@@ -2208,7 +2218,10 @@ describe('native progress transactions against SQLite', () => {
 
       await expect(exhaustedWrite).rejects.toThrow(/database is locked|sqlite_busy/i);
       expect(newerWrite).toBeDefined();
+      expect(terminalNewerWrite).toBeDefined();
       await expect(newerWrite).resolves.toBeUndefined();
+      await expect(terminalNewerWrite).resolves.toBeUndefined();
+      expect(preferenceRunAttempts).toBe(7);
     } finally {
       if (lockHolder.isOpen) {
         lockHolder.exec('ROLLBACK');
@@ -2216,18 +2229,34 @@ describe('native progress transactions against SQLite', () => {
       }
     }
 
+    await database.setPreferences(new Map([['unrelatedLaterKey', 'unrelated-value']]));
+
     const expected = new Map([
       ['sharedKey', 'newer-value'],
       ['newerOnlyKey', 'fresh-value'],
+      ['terminalNewerKey', 'latest-value'],
+      ['unrelatedLaterKey', 'unrelated-value'],
     ]);
-    expect(await database.getPreferences(['staleFailedKey', 'sharedKey', 'newerOnlyKey'])).toEqual(
-      expected,
-    );
+    expect(
+      await database.getPreferences([
+        'staleFailedKey',
+        'sharedKey',
+        'newerOnlyKey',
+        'terminalNewerKey',
+        'unrelatedLaterKey',
+      ]),
+    ).toEqual(expected);
 
     const reopened = await reopenDatabase(database);
-    expect(await reopened.getPreferences(['staleFailedKey', 'sharedKey', 'newerOnlyKey'])).toEqual(
-      expected,
-    );
+    expect(
+      await reopened.getPreferences([
+        'staleFailedKey',
+        'sharedKey',
+        'newerOnlyKey',
+        'terminalNewerKey',
+        'unrelatedLaterKey',
+      ]),
+    ).toEqual(expected);
   });
 
   it('drops exhausted SQLITE_BUSY revisions during database open before a subsequent read and unrelated write', async () => {
@@ -2889,25 +2918,65 @@ describe('native progress transactions against SQLite', () => {
     ).toEqual({ books_count: 0, reading_count: 0 });
   });
 
-  it('aborts resetLocalDatabase without unlinking main DB when an active SQLite reader blocks WAL checkpoint/transition, then succeeds once released', async () => {
+  it('aborts repeated resetLocalDatabase calls without unlinking main DB when an active SQLite reader blocks WAL checkpoint/transition, preserves #296 busy timeout and reset-generation checks, then succeeds once released', async () => {
     const database = await importDatabase();
     await seedDatabase(database);
     expect(existsSync(native.databasePath)).toBe(true);
     expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
+    expect(native.database?.prepare('PRAGMA busy_timeout').get()).toEqual({ timeout: 5000 });
 
     // Hold a real SQLite read snapshot on an older WAL frame, then commit a newer WAL frame so
-    // PRAGMA wal_checkpoint(TRUNCATE) genuinely returns busy=1 in C SQLite.
+    // PRAGMA wal_checkpoint(TRUNCATE) genuinely returns busy=1 in C SQLite across repeated resets.
     const reader = new DatabaseSync(native.databasePath, { timeout: 0 });
+    let releaseHeldOpen: () => void = () => undefined;
+    let staleProgressAcrossRefusedResets: Promise<void> | undefined;
     try {
       reader.exec('BEGIN');
       expect(reader.prepare('SELECT COUNT(*) AS count FROM books').get()).toEqual({ count: 1 });
 
       await database.saveLocalProgress(book, 'uncheckpointed-cfi', '/uncheckpointed', 0.85);
+      native.closeConnectionCalls = 0;
 
+      // First reset while reader holds the lock: aborts before deletion and retains open WAL handle + registry + 5000ms busy_timeout.
       await expect(database.resetLocalDatabase()).rejects.toThrow(
         /Could not reset local storage:.*(WAL checkpoint busy|journal_mode=DELETE|locked)/,
       );
-      expect(native.isOpen).toBe(false);
+      expect(native.isOpen).toBe(true);
+      expect(native.closeConnectionCalls).toBe(0);
+      expect(native.database?.prepare('PRAGMA busy_timeout').get()).toEqual({ timeout: 5000 });
+      expect(existsSync(native.databasePath)).toBe(true);
+      expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
+
+      // Hold a write awaiting reopen between the first and second refused resets to verify
+      // reset-generation gating still drops pre-second-reset writes across repeated resets.
+      let markHeldEntered!: () => void;
+      const heldEntered = new Promise<void>((resolve) => {
+        markHeldEntered = resolve;
+      });
+      native.beforeCreateConnection = () =>
+        new Promise<void>((resolve) => {
+          releaseHeldOpen = () => {
+            native.beforeCreateConnection = null;
+            resolve();
+          };
+          markHeldEntered();
+        });
+      staleProgressAcrossRefusedResets = database.saveLocalProgress(
+        book,
+        'stale-between-refused-resets',
+        '/stale-between',
+        0.99,
+      );
+      await heldEntered;
+
+      // Second reset BEFORE releasing that reader: still runs WAL checkpoint verification instead of
+      // skipping straight to deleteDatabase, and advances reset generation against held writes.
+      await expect(database.resetLocalDatabase()).rejects.toThrow(
+        /Could not reset local storage:.*(WAL checkpoint busy|journal_mode=DELETE|locked)/,
+      );
+      expect(native.isOpen).toBe(true);
+      expect(native.closeConnectionCalls).toBe(0);
+      expect(native.database?.prepare('PRAGMA busy_timeout').get()).toEqual({ timeout: 5000 });
       expect(existsSync(native.databasePath)).toBe(true);
       expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
     } finally {
@@ -2919,14 +2988,19 @@ describe('native progress transactions against SQLite', () => {
       reader.close();
     }
 
+    releaseHeldOpen();
+    await staleProgressAcrossRefusedResets;
+
     expect(await database.getReadingState(book.id)).toMatchObject({
       cfi: 'uncheckpointed-cfi',
       percentage: 0.85,
       pendingSync: true,
     });
+    expect(native.database?.prepare('PRAGMA busy_timeout').get()).toEqual({ timeout: 5000 });
+
     await expect(database.resetLocalDatabase()).resolves.toBeUndefined();
     expect(readdirSync(directory)).toEqual([]);
-  }, 15_000);
+  }, 25_000);
 
   it.each(['android', 'ios'] as const)(
     'upgrades populated v6 storage to v8 and removes all SQLite sidecars across active, failed-startup, corrupt, and crashed-WAL resets on %s',
