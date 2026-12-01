@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DatabaseModule from './lib/database/database';
+import type * as ReleasesModule from './lib/github/releases';
 import type * as ThemesModule from './lib/themes/themes';
 
 const mocks = vi.hoisted(() => ({
@@ -36,9 +37,13 @@ vi.mock('@capacitor/status-bar', () => ({
   },
 }));
 
-vi.mock('./lib/github/releases', () => ({
-  fetchLatestGithubRelease: vi.fn(async () => null),
-}));
+vi.mock('./lib/github/releases', async (importOriginal) => {
+  const actual = await importOriginal<typeof ReleasesModule>();
+  return {
+    ...actual,
+    fetchLatestGithubRelease: vi.fn(async () => null),
+  };
+});
 
 vi.mock('./lib/themes/themes', async (importOriginal) => {
   const actual = await importOriginal<typeof ThemesModule>();
