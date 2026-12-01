@@ -29,6 +29,7 @@ export class EpubTransferError extends Error {
   constructor(
     readonly status: number | undefined,
     readonly connectionFailed: boolean,
+    readonly transportDenied = false,
   ) {
     super('The EPUB transfer failed.');
   }
@@ -279,6 +280,7 @@ async function downloadFileWithRedirects(options: {
   signal?: AbortSignal | undefined;
   isAborted?: (() => boolean) | undefined;
   onHop?: ((url: string) => void) | undefined;
+  beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined;
 }): Promise<void> {
   const aborted = () =>
     options.isAborted ? options.isAborted() : Boolean(options.signal?.aborted);
@@ -289,6 +291,11 @@ async function downloadFileWithRedirects(options: {
     options.normalizedInitialUrl,
   );
   while (true) {
+    if (aborted()) throw new DOMException('Aborted', 'AbortError');
+    if (options.beforeTransfer && !(await options.beforeTransfer(options.signal))) {
+      if (aborted()) throw new DOMException('Aborted', 'AbortError');
+      throw new EpubTransferError(undefined, true, true);
+    }
     if (aborted()) throw new DOMException('Aborted', 'AbortError');
     options.onHop?.(redirects.currentUrl);
     try {
@@ -321,6 +328,7 @@ export async function downloadEpub(
   bookId: string,
   onProgress?: (percent: number) => void,
   serverOrigin?: string,
+  beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
 ): Promise<DownloadedBookFile> {
   if (!Capacitor.isNativePlatform()) throw new Error('Downloads require the native application.');
   const target = assertSafeTransferTarget(
@@ -367,10 +375,11 @@ export async function downloadEpub(
               onHop: (url) => {
                 activeHopUrl = url;
               },
+              beforeTransfer,
             });
             break;
           } catch (error) {
-            if (error instanceof KavitaError) throw error;
+            if (error instanceof KavitaError || error instanceof EpubTransferError) throw error;
             const { code, status } = readTransferFailure(error);
             const connectionFailed = code === 'OS-PLUG-FLTR-0008';
             const retryable =
@@ -464,8 +473,11 @@ export interface ResolvedCoverCacheKey {
   seriesId: number | null;
 }
 
+export type BeforeTransferCallback = (signal?: AbortSignal) => Promise<boolean> | boolean;
+
 export interface CacheCoverOptions {
   offlineFallback?: boolean;
+  beforeTransfer?: BeforeTransferCallback | undefined;
 }
 
 function safeCoverToken(value: string): string {
@@ -709,9 +721,14 @@ export async function cacheCover(
   cacheNamespace = 'default',
   allowDownload: boolean | (() => boolean | Promise<boolean>) = true,
   serverOrigin?: string,
-  options?: CacheCoverOptions,
+  beforeTransferOrOptions?: BeforeTransferCallback | CacheCoverOptions | undefined,
 ): Promise<string> {
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  const options: CacheCoverOptions | undefined =
+    typeof beforeTransferOrOptions === 'function'
+      ? { beforeTransfer: beforeTransferOrOptions }
+      : beforeTransferOrOptions;
+  const beforeTransfer = options?.beforeTransfer;
   const candidateUrls = typeof downloadUrl === 'string' ? [downloadUrl] : [...downloadUrl];
   if (candidateUrls.length === 0) {
     throw new Error('Invalid Kavita cover address.');
@@ -775,6 +792,10 @@ export async function cacheCover(
                     connectTimeout: 5_000,
                     readTimeout: 5_000,
                     isAborted,
+                    beforeTransfer: beforeTransfer
+                      ? (transferSignal) =>
+                          !isAborted() && !transferSignal?.aborted && beforeTransfer(transferSignal)
+                      : undefined,
                   });
                   created.closing = true;
                   break;

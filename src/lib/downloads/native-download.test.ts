@@ -1127,6 +1127,81 @@ describe('native cover cache', () => {
     expect(storedFiles.has('covers/server-1/s82-v10-c1406--rev1.img')).toBe(false);
     expect(storedFiles.has('covers/server-1/s82-v10-c1406--rev2.img')).toBe(true);
   });
+
+  it('skips beforeTransfer on local cache hits and throws transportDenied EpubTransferError when beforeTransfer denies remote cover transfers', async () => {
+    const beforeTransfer = vi.fn(async () => false);
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === 'covers/server-1/10.img') {
+        return {
+          type: 'file',
+          size: 64,
+          name: '10.img',
+          mtime: 0,
+          uri: `file://${path}`,
+        };
+      }
+      if (path === 'covers/server-1') {
+        return {
+          type: 'directory',
+          size: 0,
+          name: path,
+          mtime: 0,
+          uri: `file://${path}`,
+        };
+      }
+      throw new Error('uncached');
+    });
+
+    await expect(
+      cacheCover(
+        'https://books.example.com/api/Image/series-cover?seriesId=10',
+        'test-token',
+        10,
+        undefined,
+        'server-1',
+        true,
+        'https://books.example.com',
+        beforeTransfer,
+      ),
+    ).resolves.toBe('web://file://covers/server-1/10.img');
+    expect(beforeTransfer).not.toHaveBeenCalled();
+
+    await expect(
+      cacheCover(
+        'https://books.example.com/api/Image/series-cover?seriesId=11',
+        'test-token',
+        11,
+        undefined,
+        'server-1',
+        true,
+        'https://books.example.com',
+        beforeTransfer,
+      ),
+    ).rejects.toMatchObject({
+      connectionFailed: true,
+      transportDenied: true,
+    });
+    expect(beforeTransfer).toHaveBeenCalledTimes(1);
+    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+
+    await expect(
+      cacheCover(
+        'https://books.example.com/api/Image/series-cover?seriesId=12',
+        'test-token',
+        12,
+        undefined,
+        'server-1',
+        true,
+        'https://books.example.com',
+        { offlineFallback: false, beforeTransfer },
+      ),
+    ).rejects.toMatchObject({
+      connectionFailed: true,
+      transportDenied: true,
+    });
+    expect(beforeTransfer).toHaveBeenCalledTimes(2);
+    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+  });
 });
 
 describe('local EPUB directory listing and bulk cleanup', () => {

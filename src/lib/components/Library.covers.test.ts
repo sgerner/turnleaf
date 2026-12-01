@@ -54,7 +54,12 @@ vi.mock('@capacitor/core', () => ({
   },
   CapacitorHttp: {
     get: vi.fn(),
-    request: vi.fn(() => new Promise(() => {})),
+    request: vi.fn(async () => ({
+      status: 503,
+      headers: {},
+      url: '',
+      data: '',
+    })),
   },
 }));
 
@@ -77,7 +82,15 @@ vi.mock('@capacitor/app', () => ({
 
 vi.mock('../downloads/native-download', () => ({
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
-  EpubTransferError: class EpubTransferError extends Error {},
+  EpubTransferError: class EpubTransferError extends Error {
+    constructor(
+      readonly status: number | undefined,
+      readonly connectionFailed: boolean,
+      readonly transportDenied = false,
+    ) {
+      super('The EPUB transfer failed.');
+    }
+  },
   bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
   cacheCover: (...args: unknown[]) => nativeMocks.cacheCover(...args),
   clearCoverCache: (...args: unknown[]) => nativeMocks.clearCoverCache(...args),
@@ -356,7 +369,11 @@ describe('Library scroll cover loading and cache clearing', () => {
         const url = String(input);
         if (!url.includes('/api/Image/series-cover')) {
           if (url.includes('/api/Series/v2')) {
-            return new Promise<Response>(() => {});
+            return Promise.resolve({
+              ok: false,
+              status: 503,
+              headers: { get: () => null },
+            } as unknown as Response);
           }
           return Promise.resolve({
             ok: true,
