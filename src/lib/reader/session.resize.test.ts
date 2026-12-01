@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
 
-import type { Location } from 'epubjs';
+import type { Contents, Location } from 'epubjs';
+import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as DatabaseModule from '../database/database';
 import { defaultAppearance } from './appearance';
+import { parseLocationHistory } from './bookmarks';
+import { readerPreferenceKeys } from './preferences';
 
-const { mockBook, mockRendition } = vi.hoisted(() => {
+const { mockBook, mockRendition, getPreferencesMock, setPreferencesMock } = vi.hoisted(() => {
   const sections = [
     { href: 'first.xhtml', index: 0 },
     { href: 'second.xhtml', index: 1 },
@@ -25,7 +29,9 @@ const { mockBook, mockRendition } = vi.hoisted(() => {
     destroy: vi.fn(),
   };
   const book = {
-    renderTo: vi.fn(() => rendition),
+    renderTo: vi.fn<(element: Element | string, options?: unknown) => typeof rendition>(
+      () => rendition,
+    ),
     destroy: vi.fn(),
     packaging: { navPath: '', ncxPath: '' },
     spine: {
@@ -37,12 +43,27 @@ const { mockBook, mockRendition } = vi.hoisted(() => {
     },
     navigation: { toc: [] },
   };
-  return { mockBook: book, mockRendition: rendition };
+  const getPreferencesMock = vi.fn<typeof DatabaseModule.getPreferences>(() =>
+    Promise.resolve(new Map()),
+  );
+  const setPreferencesMock = vi.fn<typeof DatabaseModule.setPreferences>(() => Promise.resolve());
+  return { mockBook: book, mockRendition: rendition, getPreferencesMock, setPreferencesMock };
 });
 
 vi.mock('epubjs', () => ({ default: vi.fn(() => mockBook) }));
 
-import { ReaderSession } from './session';
+vi.mock('../database/database', async (importOriginal) => {
+  const actual = await importOriginal<typeof DatabaseModule>();
+  return {
+    ...actual,
+    getPreferences: getPreferencesMock,
+    setPreferences: setPreferencesMock,
+  };
+});
+
+import Reader from '../components/Reader.svelte';
+import { getReadingState, saveLocalProgress, type BookRecord } from '../database/database';
+import { ReaderSession, type ReaderLocation } from './session';
 
 function makeLocation(cfi: string, href = 'first.xhtml', index = 0): Location {
   return {
@@ -769,7 +790,6 @@ describe('ReaderSession in-flight display abort during viewport resize', () => {
       mockRendition.resize.mockImplementationOnce(() => {
         mockRendition.location = { start: { cfi: resizedOriginCfi } };
         relocated(makeLocation(resizedOriginCfi, 'first.xhtml', 0));
-        resolveAbortedNext();
       });
 
       const stepNext = session.next();
@@ -780,20 +800,25 @@ describe('ReaderSession in-flight display abort during viewport resize', () => {
       expect(chapterDoc.querySelectorAll('#epubjs-inserted-css-turnleaf')).toHaveLength(1);
       expect(mockRendition.display).not.toHaveBeenCalled();
 
-      // Trigger viewport resize that shifts firstCfi -> resizedOriginCfi before the step completes.
+      // Trigger viewport resize that shifts firstCfi -> resizedOriginCfi before the step settles;
+      // relocated reports 'restore' without prematurely flushing #291 reflowPending.
       triggerResize(412, 915);
-      for (let i = 0; i < 6; i += 1) {
-        await Promise.resolve();
-      }
-
       expect(onLocation).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ cfi: resizedOriginCfi, href: 'first.xhtml' }),
         'restore',
       );
       expect(mockRendition.display).not.toHaveBeenCalled();
+
+      // Once the interrupted step resolves, origin recovery restores firstCfi before retrying next().
+      resolveAbortedNext();
+      for (let i = 0; i < 10; i += 1) {
+        await Promise.resolve();
+      }
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(firstCfi);
       expect(mockRendition.next).toHaveBeenCalledTimes(2);
 
       // Now complete the retried page step -> classified as 'navigation' and flushes #291 reflow.
+      mockRendition.display.mockClear();
       onLocation.mockClear();
       resolveRetriedNext();
       await stepNext;
@@ -1111,5 +1136,420 @@ describe('ReaderSession in-flight display abort during viewport resize', () => {
     delete queuedRendition.onResized;
     delete queuedRendition.reportLocation;
     realQueueSession.destroy();
+  });
+
+  it('recovers a mounted view moved away from origin and bounds retries across repeated resizes while keeping visible and saved CFI aligned', async () => {
+    if (typeof Element.prototype.animate !== 'function') {
+      Element.prototype.animate = (() => {
+        const anim = {
+          currentTime: 0,
+          playState: 'running',
+          effect: null,
+          onfinish: null as ((event: AnimationPlaybackEvent) => void) | null,
+          cancel() {
+            anim.playState = 'idle';
+          },
+          finish() {
+            anim.playState = 'finished';
+          },
+        };
+        queueMicrotask(() => {
+          if (anim.playState !== 'idle') {
+            anim.playState = 'finished';
+            anim.onfinish?.(new Event('finish') as AnimationPlaybackEvent);
+          }
+        });
+        return anim as unknown as Animation;
+      }) as typeof Element.prototype.animate;
+    }
+
+    const pageWidth = 504;
+    let viewportHeight = 720;
+    const pages = [
+      { cfi: 'epubcfi(/6/2!/4/2/1:0)', text: 'Page one prose' },
+      { cfi: 'epubcfi(/6/2!/4/4/1:0)', text: 'Page two prose' },
+      { cfi: 'epubcfi(/6/2!/4/6/1:0)', text: 'Page three prose' },
+      { cfi: 'epubcfi(/6/2!/4/8/1:0)', text: 'Page four prose' },
+      { cfi: 'epubcfi(/6/2!/4/10/1:0)', text: 'Page five prose' },
+    ] as const;
+
+    const rafCallbacks: FrameRequestCallback[] = [];
+    let nextRafId = 1;
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return nextRafId++;
+    });
+
+    const flushMicrotasks = async (): Promise<void> => {
+      for (let i = 0; i < 16; i += 1) {
+        await Promise.resolve();
+      }
+      await tick();
+      flushSync();
+    };
+    const flushAnimationFrames = async (maxFrames = 24): Promise<void> => {
+      for (let frame = 0; frame < maxFrames; frame += 1) {
+        await flushMicrotasks();
+        if (rafCallbacks.length === 0) break;
+        const pending = rafCallbacks.splice(0);
+        for (const cb of pending) {
+          cb(16 * (frame + 1));
+        }
+      }
+      await flushMicrotasks();
+    };
+
+    const storedPrefs = new Map<string, string>();
+    getPreferencesMock.mockImplementation(async () => new Map(storedPrefs));
+    setPreferencesMock.mockImplementation(async (entries: ReadonlyMap<string, string>) => {
+      for (const [key, value] of entries) {
+        storedPrefs.set(key, value);
+      }
+    });
+
+    const host = document.createElement('div');
+    document.body.append(host);
+
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    const frame = document.createElement('iframe');
+    container.append(frame);
+
+    let mountedPageIndex = 0;
+    let relocatedListener: ((location: Location) => void) | null = null;
+    let resizedListener: ((size: { width: number; height: number }) => void) | null = null;
+    const contentHooks: Array<(contents: Contents) => Promise<void> | void> = [];
+
+    mockRendition.hooks.content.register.mockImplementation(
+      (hook: (contents: Contents) => Promise<void> | void) => {
+        contentHooks.push(hook);
+      },
+    );
+    mockRendition.on.mockImplementation((name: string, handler: (...args: unknown[]) => void) => {
+      if (name === 'relocated') relocatedListener = handler as (location: Location) => void;
+      if (name === 'resized') {
+        resizedListener = handler as (size: { width: number; height: number }) => void;
+      }
+    });
+
+    const makePageLocation = (index: number): Location => {
+      const clamped = Math.max(0, Math.min(pages.length - 1, index));
+      const entry = pages[clamped]!;
+      return {
+        start: {
+          cfi: entry.cfi,
+          href: 'first.xhtml',
+          index: 0,
+          percentage: clamped / pages.length,
+          displayed: { page: clamped + 1, total: pages.length },
+        },
+        end: {
+          cfi: entry.cfi,
+          href: 'first.xhtml',
+          index: 0,
+          percentage: (clamped + 1) / pages.length,
+          displayed: { page: clamped + 1, total: pages.length },
+        },
+      } as Location;
+    };
+
+    const moveMountedViewToPage = (index: number): void => {
+      mountedPageIndex = Math.max(0, Math.min(pages.length - 1, index));
+      container.scrollLeft = mountedPageIndex * pageWidth;
+    };
+
+    vi.spyOn(container, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 0, pageWidth, viewportHeight),
+    );
+    vi.spyOn(frame, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(-mountedPageIndex * pageWidth, 0, pages.length * pageWidth, viewportHeight),
+    );
+
+    const queuedRendition = mockRendition as typeof mockRendition & {
+      q?: object;
+      manager?: { rendered?: boolean };
+      views?: () => { forEach: (cb: (view: object) => void) => void };
+    };
+    queuedRendition.q = {};
+    queuedRendition.manager = { rendered: true };
+
+    let mountedContents!: Contents;
+    const mountedView = {
+      displayed: true,
+      get contents() {
+        return mountedContents;
+      },
+      expand: vi.fn(),
+      pane: { render: vi.fn() },
+    };
+    queuedRendition.views = () => ({
+      forEach: (cb) => cb(mountedView),
+    });
+
+    mockBook.renderTo.mockImplementationOnce((element: Element | string) => {
+      const viewportEl = element as HTMLElement;
+      vi.spyOn(viewportEl, 'getBoundingClientRect').mockImplementation(
+        () => new DOMRect(388, 8, pageWidth, viewportHeight),
+      );
+      viewportEl.append(container);
+
+      const chapterDoc = frame.contentDocument!;
+      chapterDoc.open();
+      chapterDoc.write('<!doctype html><html><head></head><body></body></html>');
+      chapterDoc.close();
+
+      pages.forEach((entry, idx) => {
+        const p = chapterDoc.createElement('p');
+        p.textContent = entry.text;
+        vi.spyOn(p, 'getClientRects').mockReturnValue([
+          new DOMRect(idx * pageWidth + 24, 24, pageWidth - 48, 48),
+        ] as unknown as DOMRectList);
+        chapterDoc.body.append(p);
+      });
+
+      mountedContents = {
+        document: chapterDoc,
+        window: {
+          frameElement: frame,
+          getSelection: () => ({ isCollapsed: true, removeAllRanges: vi.fn() }),
+        } as unknown as Window,
+        sectionIndex: 0,
+        cfiFromRange: (range: Range) => {
+          const text = range.toString().trim();
+          return pages.find((page) => page.text === text)?.cfi ?? '';
+        },
+        cfiFromNode: () => pages[0]!.cfi,
+        range: () => chapterDoc.createRange(),
+      } as unknown as Contents;
+      mockRendition.getContents.mockReturnValue([mountedContents]);
+      return mockRendition;
+    });
+
+    const emitMountedLocation = (): void => {
+      const loc = makePageLocation(mountedPageIndex);
+      mockRendition.location = { start: { cfi: loc.start.cfi } };
+      relocatedListener?.(loc);
+    };
+
+    mockRendition.display.mockImplementation(async (target?: string) => {
+      const targetIndex = target ? pages.findIndex((entry) => entry.cfi === target) : 0;
+      moveMountedViewToPage(targetIndex >= 0 ? targetIndex : 0);
+      for (const hook of contentHooks) {
+        await hook(mountedContents);
+      }
+      emitMountedLocation();
+      return { href: 'first.xhtml' };
+    });
+
+    const stepResizeHeights: number[] = [];
+    let emitStepRelocationAfterResize = false;
+    mockRendition.resize.mockImplementation((_width: number, height: number) => {
+      viewportHeight = height;
+      resizedListener?.({ width: pageWidth, height });
+    });
+    mockRendition.next.mockImplementation(async () => {
+      // Move the already-mounted view away from origin BEFORE reportLocation settles.
+      moveMountedViewToPage(mountedPageIndex + 1);
+      const pendingResizeHeight = stepResizeHeights.shift();
+      window.requestAnimationFrame(() => {
+        if (pendingResizeHeight !== undefined) {
+          triggerResize(pageWidth, pendingResizeHeight);
+          if (emitStepRelocationAfterResize) {
+            emitMountedLocation();
+          }
+          return;
+        }
+        emitMountedLocation();
+      });
+    });
+
+    const openedSessions: ReaderSession[] = [];
+    const originalOpen = ReaderSession.prototype.open;
+    vi.spyOn(ReaderSession.prototype, 'open').mockImplementation(function (
+      this: ReaderSession,
+      ...args: Parameters<ReaderSession['open']>
+    ) {
+      openedSessions.push(this);
+      return originalOpen.apply(this, args);
+    });
+
+    let savedCfi: string | null = pages[0]!.cfi;
+    const bookId = 'book-repeated-resize';
+    const bookRecord: BookRecord = {
+      id: bookId,
+      serverId: 'server-1',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 1,
+      chapterId: 1,
+      title: 'Repeated Resize Novel',
+      author: 'Test Author',
+      series: null,
+      descriptionHtml: null,
+      format: 'EPUB',
+      pages: pages.length,
+      pagesRead: 0,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      lastReadAt: null,
+      downloadPath: 'books/book-repeated-resize.epub',
+      downloadStatus: 'available',
+      fileSize: 1024,
+    };
+    localStorage.clear();
+    await saveLocalProgress(bookRecord, pages[0]!.cfi, null, 0, 0);
+    const onRelocated = vi.fn<(loc: ReaderLocation) => void>((loc) => {
+      savedCfi = loc.cfi;
+      void saveLocalProgress(bookRecord, loc.cfi, loc.xpath, loc.percentage, loc.spineIndex);
+    });
+    const historyKey = readerPreferenceKeys(bookId).history;
+
+    let mountedReader: ReturnType<typeof mount> | null = null;
+    try {
+      mountedReader = mount(Reader, {
+        target: host,
+        props: {
+          bookUrl: 'blob:repeated-resize-book',
+          bookId,
+          title: 'Repeated Resize Novel',
+          initialCfi: pages[0]!.cfi,
+          onBack: vi.fn(),
+          onRelocated,
+        },
+      });
+      await flushAnimationFrames();
+
+      const activeSession = openedSessions[0];
+      expect(activeSession).toBeDefined();
+      expect(activeSession!.getVisiblePassages()).toEqual([pages[0]]);
+      expect(savedCfi).toBe(pages[0]!.cfi);
+      expect((await getReadingState(bookId))?.cfi).toBe(pages[0]!.cfi);
+      expect(onRelocated).not.toHaveBeenCalled();
+
+      const nextZoneButton = host.querySelector<HTMLButtonElement>('[aria-label="Next page"]')!;
+      expect(nextZoneButton).not.toBeNull();
+
+      // Establish saved progress at page 2 via a clean page step.
+      nextZoneButton.click();
+      await flushAnimationFrames();
+
+      expect(activeSession!.getVisiblePassages()).toEqual([pages[1]]);
+      expect(mockRendition.location?.start.cfi).toBe(pages[1]!.cfi);
+      expect(savedCfi).toBe(pages[1]!.cfi);
+      expect((await getReadingState(bookId))?.cfi).toBe(pages[1]!.cfi);
+      expect(onRelocated).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cfi: pages[1]!.cfi }),
+      );
+      expect(parseLocationHistory(storedPrefs.get(historyKey) ?? null)[0]?.cfi).toBe(pages[1]!.cfi);
+
+      // 1. Repeated resize within retry cap (2 successive mid-step resizes while the mounted view
+      // moves away from page 2 onto page 3, including stale post-resize step relocation) recovers
+      // page 2 before each retry instead of skipping recovery and jumping to page 4/5.
+      onRelocated.mockClear();
+      mockRendition.next.mockClear();
+      mockRendition.display.mockClear();
+      emitStepRelocationAfterResize = true;
+      stepResizeHeights.push(760, 790);
+
+      nextZoneButton.click();
+      await flushAnimationFrames();
+
+      expect(mockRendition.next).toHaveBeenCalledTimes(3);
+      expect(mockRendition.display.mock.calls).toEqual([[pages[1]!.cfi], [pages[1]!.cfi]]);
+      expect(container.scrollLeft).toBe(2 * pageWidth);
+      expect(activeSession!.getVisiblePassages()).toEqual([pages[2]]);
+      expect(mockRendition.location?.start.cfi).toBe(pages[2]!.cfi);
+      expect(savedCfi).toBe(pages[2]!.cfi);
+      expect((await getReadingState(bookId))?.cfi).toBe(pages[2]!.cfi);
+      expect(onRelocated).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cfi: pages[2]!.cfi }),
+      );
+      expect(parseLocationHistory(storedPrefs.get(historyKey) ?? null)[0]?.cfi).toBe(pages[2]!.cfi);
+
+      // 2. Successive resizes exceeding the retry cap (5 queued resizes while each attempt moves
+      // the mounted view away from page 3 onto page 4) stop retrying in bounded attempts, recover
+      // the mounted view back to page 3, and keep final visible and saved CFI aligned at page 3.
+      onRelocated.mockClear();
+      mockRendition.next.mockClear();
+      mockRendition.display.mockClear();
+      stepResizeHeights.push(740, 710, 680, 650, 620);
+
+      nextZoneButton.click();
+      await flushAnimationFrames();
+
+      expect(mockRendition.next).toHaveBeenCalledTimes(3);
+      expect(stepResizeHeights).toEqual([650, 620]);
+      expect(host.querySelector('[role="alertdialog"]')).toBeNull();
+      expect(container.scrollLeft).toBe(2 * pageWidth);
+      expect(activeSession!.getVisiblePassages()).toEqual([pages[2]]);
+      expect(mockRendition.location?.start.cfi).toBe(pages[2]!.cfi);
+      expect(savedCfi).toBe(pages[2]!.cfi);
+      expect((await getReadingState(bookId))?.cfi).toBe(pages[2]!.cfi);
+      expect(onRelocated).not.toHaveBeenCalled();
+      expect(parseLocationHistory(storedPrefs.get(historyKey) ?? null)[0]?.cfi).toBe(pages[2]!.cfi);
+
+      // 3. Once resizes stop, pending navigation is cleanly settled so the next page step advances
+      // one page from page 3 to page 4 for both visible and saved CFI.
+      stepResizeHeights.length = 0;
+      emitStepRelocationAfterResize = false;
+      mockRendition.next.mockClear();
+
+      nextZoneButton.click();
+      await flushAnimationFrames();
+
+      expect(mockRendition.next).toHaveBeenCalledTimes(1);
+      expect(container.scrollLeft).toBe(3 * pageWidth);
+      expect(activeSession!.getVisiblePassages()).toEqual([pages[3]]);
+      expect(mockRendition.location?.start.cfi).toBe(pages[3]!.cfi);
+      expect(savedCfi).toBe(pages[3]!.cfi);
+      expect((await getReadingState(bookId))?.cfi).toBe(pages[3]!.cfi);
+      expect(onRelocated).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cfi: pages[3]!.cfi }),
+      );
+      expect(parseLocationHistory(storedPrefs.get(historyKey) ?? null)[0]?.cfi).toBe(pages[3]!.cfi);
+
+      // 4. Repeated resize during previous() while the mounted view scrolls backward away from
+      // page 4 onto page 3 also recovers page 4 before each retry instead of double-stepping to page 2,
+      // keeping final visible and saved CFI aligned on page 3.
+      onRelocated.mockClear();
+      mockRendition.display.mockClear();
+      const prevResizeHeights = [660, 700];
+      mockRendition.prev.mockImplementation(async () => {
+        moveMountedViewToPage(mountedPageIndex - 1);
+        const pendingResizeHeight = prevResizeHeights.shift();
+        window.requestAnimationFrame(() => {
+          if (pendingResizeHeight !== undefined) {
+            triggerResize(pageWidth, pendingResizeHeight);
+            emitMountedLocation();
+            return;
+          }
+          emitMountedLocation();
+        });
+      });
+
+      const prevZoneButton = host.querySelector<HTMLButtonElement>('[aria-label="Previous page"]')!;
+      expect(prevZoneButton).not.toBeNull();
+      prevZoneButton.click();
+      await flushAnimationFrames();
+
+      expect(mockRendition.prev).toHaveBeenCalledTimes(3);
+      expect(mockRendition.display.mock.calls).toEqual([[pages[3]!.cfi], [pages[3]!.cfi]]);
+      expect(container.scrollLeft).toBe(2 * pageWidth);
+      expect(activeSession!.getVisiblePassages()).toEqual([pages[2]]);
+      expect(mockRendition.location?.start.cfi).toBe(pages[2]!.cfi);
+      expect(savedCfi).toBe(pages[2]!.cfi);
+      expect((await getReadingState(bookId))?.cfi).toBe(pages[2]!.cfi);
+      expect(onRelocated).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cfi: pages[2]!.cfi }),
+      );
+      expect(parseLocationHistory(storedPrefs.get(historyKey) ?? null)[0]?.cfi).toBe(pages[2]!.cfi);
+    } finally {
+      if (mountedReader) {
+        await unmount(mountedReader);
+      }
+      localStorage.clear();
+      delete queuedRendition.q;
+      delete queuedRendition.views;
+      host.remove();
+    }
   });
 });
