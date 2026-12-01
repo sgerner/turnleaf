@@ -38,6 +38,7 @@ const SERVER_URL_ERROR_KEYS: Record<ServerUrlErrorCode, MessageKey> = {
 const KAVITA_ERROR_KEYS: Record<KavitaErrorCode, MessageKey> = {
   timeout: 'error.kavita.timeout',
   offline: 'error.kavita.offline',
+  'no-network': 'error.kavita.noNetwork',
   unreachable: 'error.kavita.unreachable',
   'auth-rejected': 'error.kavita.authRejected',
   'http-status': 'error.kavita.httpStatus',
@@ -76,6 +77,7 @@ const EPUB_ERROR_KEYS: Record<EpubValidationErrorCode, MessageKey> = {
 const CANONICAL_KAVITA_MESSAGES: ReadonlyMap<string, KavitaErrorCode> = new Map([
   ['Kavita did not respond in time.', 'timeout'],
   ['Kavita could not be reached while offline.', 'offline'],
+  ['No network connection.', 'no-network'],
   ['Kavita could not be reached. Check the address and network.', 'unreachable'],
   ['Kavita rejected this auth key.', 'auth-rejected'],
   ['Kavita returned an invalid reading progress response.', 'invalid-progress'],

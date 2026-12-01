@@ -6,6 +6,7 @@ const SENSITIVE_AUTH_QUERY =
 export type KavitaErrorCode =
   | 'timeout'
   | 'offline'
+  | 'no-network'
   | 'unreachable'
   | 'auth-rejected'
   | 'http-status'
@@ -29,14 +30,51 @@ export type KavitaErrorCode =
   | 'redirect-loop';
 
 export class KavitaError extends Error {
+  readonly transportDenied: boolean;
+  readonly code?: KavitaErrorCode | undefined;
+  readonly params?: Readonly<Record<string, string | number>> | undefined;
+
+  constructor(
+    message: string,
+    kind: 'network' | 'authentication' | 'server' | 'invalid-response',
+    status?: number | undefined,
+    transportDenied?: boolean,
+    code?: KavitaErrorCode | undefined,
+    params?: Readonly<Record<string, string | number>> | undefined,
+  );
+  constructor(
+    message: string,
+    kind: 'network' | 'authentication' | 'server' | 'invalid-response',
+    status?: number | undefined,
+    code?: KavitaErrorCode | undefined,
+    params?: Readonly<Record<string, string | number>> | undefined,
+    transportDenied?: boolean,
+  );
   constructor(
     message: string,
     readonly kind: 'network' | 'authentication' | 'server' | 'invalid-response',
     readonly status?: number | undefined,
-    readonly code?: KavitaErrorCode | undefined,
-    readonly params?: Readonly<Record<string, string | number>> | undefined,
+    codeOrTransportDenied?: KavitaErrorCode | boolean | undefined,
+    paramsOrCode?: Readonly<Record<string, string | number>> | KavitaErrorCode | undefined,
+    transportDeniedOrParams?: boolean | Readonly<Record<string, string | number>> | undefined,
   ) {
     super(message);
+    if (typeof codeOrTransportDenied === 'boolean') {
+      this.transportDenied = codeOrTransportDenied;
+      if (typeof paramsOrCode === 'string') {
+        this.code = paramsOrCode;
+      }
+      if (typeof transportDeniedOrParams === 'object' && transportDeniedOrParams !== null) {
+        this.params = transportDeniedOrParams;
+      }
+    } else {
+      this.code = codeOrTransportDenied;
+      if (typeof paramsOrCode === 'object' && paramsOrCode !== null) {
+        this.params = paramsOrCode;
+      }
+      this.transportDenied =
+        typeof transportDeniedOrParams === 'boolean' ? transportDeniedOrParams : false;
+    }
   }
 }
 

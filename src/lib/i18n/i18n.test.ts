@@ -202,6 +202,38 @@ describe('i18n locale resolution and fallback', () => {
       text: de['error.kavita.incompleteSeriesPage']!,
     });
 
+    const kavitaTransportDeniedPositional = new KavitaError(
+      'No network connection.',
+      'network',
+      undefined,
+      true,
+    );
+    expect(kavitaTransportDeniedPositional.transportDenied).toBe(true);
+    expect(
+      localizeError(kavitaTransportDeniedPositional, 'library.msg.refreshFailed', 'en'),
+    ).toEqual({
+      text: 'No network connection.',
+    });
+    expect(
+      localizeError(kavitaTransportDeniedPositional, 'library.msg.refreshFailed', 'fr'),
+    ).toEqual({
+      text: fr['error.kavita.noNetwork']!,
+    });
+
+    const kavitaTransportDeniedTyped = new KavitaError(
+      'No network connection.',
+      'network',
+      undefined,
+      'no-network',
+      undefined,
+      true,
+    );
+    expect(kavitaTransportDeniedTyped.transportDenied).toBe(true);
+    expect(kavitaTransportDeniedTyped.code).toBe('no-network');
+    expect(localizeError(kavitaTransportDeniedTyped, 'library.msg.refreshFailed', 'ja')).toEqual({
+      text: ja['error.kavita.noNetwork']!,
+    });
+
     const epubErr = new EpubValidationError('The downloaded EPUB is truncated.', 'truncated');
     expect(epubErr.message).toBe('The downloaded EPUB is truncated.');
     expect(localizeError(epubErr, 'library.msg.downloadSaveFailed', 'de')).toEqual({

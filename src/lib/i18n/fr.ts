@@ -208,6 +208,8 @@ export const fr: PartialMessages = {
   'library.msg.refreshFailed': 'Impossible d’actualiser la bibliothèque Kavita. {savedBooks}',
   'library.msg.downloadBusy':
     'Un livre est déjà en cours de téléchargement ou de nettoyage. Réessayez une fois terminé.',
+  'library.msg.downloadOffline':
+    'Aucune connexion réseau. Connectez-vous à Kavita pour télécharger ce livre.',
   'library.msg.downloadingBook': 'Téléchargement de {title}…',
   'library.msg.downloadAuthRejected':
     'Kavita a rejeté l’authentification pour ce téléchargement. Vérifiez votre clé API.',
@@ -338,6 +340,8 @@ export const fr: PartialMessages = {
   'settings.testing': 'Test…',
   'settings.newKeyHelp': 'La nouvelle clé est testée avant d’être enregistrée.',
   'settings.error.enterNewKey': 'Saisissez une nouvelle clé d’authentification Kavita.',
+  'settings.error.updateApiKeyOffline':
+    'Aucune connexion réseau. Connectez-vous à Kavita pour mettre à jour la clé API.',
   'settings.error.noBookLibraries':
     'Ce compte ne possède aucune bibliothèque de livres ou de light novels. Seuls les livres EPUB sont pris en charge.',
   'settings.error.updateApiKeyFailed': 'Turnleaf n’a pas pu mettre à jour la clé API.',
@@ -536,6 +540,7 @@ export const fr: PartialMessages = {
     'Supprimez les identifiants, paramètres de requête et fragments de l’adresse.',
   'error.kavita.timeout': 'Kavita n’a pas répondu à temps.',
   'error.kavita.offline': 'Impossible de joindre Kavita hors ligne.',
+  'error.kavita.noNetwork': 'Aucune connexion réseau.',
   'error.kavita.unreachable': 'Impossible de joindre Kavita. Vérifiez l’adresse et le réseau.',
   'error.kavita.authRejected': 'Kavita a refusé cette clé d’authentification.',
   'error.kavita.httpStatus': 'Kavita a renvoyé une erreur ({status}).',
