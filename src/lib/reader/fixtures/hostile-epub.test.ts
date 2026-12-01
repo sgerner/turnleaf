@@ -8,6 +8,8 @@ import { defaultAppearance } from '../appearance';
 import {
   EPUB_CONTENT_SECURITY_POLICY,
   MAX_CSS_FUNCTION_DEPTH,
+  MAX_CSS_INPUT_LENGTH,
+  MAX_CSS_TOKEN_BUDGET,
   ReaderSession,
   registerEpubSpineSanitizer,
   sanitizeCss,
@@ -1349,12 +1351,16 @@ it('blocks XHTML-to-srcdoc parser differentials, noscript/SMIL vectors, style ta
   expect(srcdocParsed.querySelector('#upper-remote')?.getAttribute('href')).toBeNull();
   expect(srcdocParsed.querySelector('style')?.textContent).toContain('.embedded-ok');
 
-  // Malformed XML producing a <parsererror> document is replaced with a clean CSP-protected shell.
+  // Malformed XML producing a <parsererror> document fails closed after replacing the tree with a clean CSP-protected shell.
+  const malformedCache: StylesheetCache = new Map();
   const malformedXmlDoc = new DOMParser().parseFromString(
-    '<html xmlns="http://www.w3.org/1999/xhtml"><body><!-- --!><img src="https://attacker.example/malformed.png"/></body></html>',
+    '<html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="stylesheet" href="styles/book.css"/></head><body><!-- --!><img src="https://attacker.example/malformed.png"/></body></html>',
     'application/xhtml+xml',
   );
-  await sanitizeEpubDocument(malformedXmlDoc);
+  await expect(sanitizeEpubDocument(malformedXmlDoc, malformedCache)).rejects.toThrow(
+    /XML parser error/i,
+  );
+  expect(malformedCache.size).toBe(0);
   const malformedSerialized = new XMLSerializer().serializeToString(malformedXmlDoc);
   expect(malformedSerialized).not.toContain('attacker.example');
   expect(malformedSerialized).not.toContain('parsererror');
@@ -2352,5 +2358,790 @@ it('reconciles local @import cycles, 32-entry LRU stylesheet eviction, RFC 2045 
     expect(attrSpy).not.toHaveBeenCalled();
   } finally {
     session.destroy();
+  }
+});
+
+it('rejects root and nested parsererror chapters fail-closed without partial output or caching', async () => {
+  const tracker = installObjectUrlTracker();
+  const outboundRequests: string[] = [];
+  const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+    const target =
+      typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    outboundRequests.push(target);
+    throw new Error(`Unexpected network fetch during parsererror rejection: ${target}`);
+  });
+  vi.stubGlobal('fetch', fetchSpy);
+
+  const buildBlinkNestedParserErrorDoc = (): Document => {
+    const doc = new DOMParser().parseFromString(
+      `<html xmlns="http://www.w3.org/1999/xhtml">
+        <head><link rel="stylesheet" href="styles/book.css" /></head>
+        <body>
+          <p id="partial-before-error">Partial chapter text before XML error</p>
+          <img id="hostile-before-error" src="https://attacker.example/partial.png" />
+        </body>
+      </html>`,
+      'application/xhtml+xml',
+    );
+    const nestedError = doc.createElementNS('http://www.w3.org/1999/xhtml', 'parsererror');
+    nestedError.setAttribute('style', 'display: block; white-space: pre;');
+    nestedError.textContent = 'error on line 9 at column 12: Opening and ending tag mismatch';
+    doc.body.appendChild(nestedError);
+    return doc;
+  };
+
+  const buildMozillaNestedParserErrorDoc = (): Document => {
+    const doc = new DOMParser().parseFromString(
+      `<html xmlns="http://www.w3.org/1999/xhtml">
+        <head><link rel="stylesheet" href="styles/book.css" /></head>
+        <body><div><p id="partial-moz">Partial</p></div></body>
+      </html>`,
+      'application/xhtml+xml',
+    );
+    const nestedError = doc.createElementNS(
+      'http://www.mozilla.org/newlayout/xml/parsererror.xml',
+      'ns:parsererror',
+    );
+    nestedError.textContent = 'XML Parsing Error: mismatched tag.';
+    doc.querySelector('div')!.appendChild(nestedError);
+    return doc;
+  };
+
+  // 1. Direct sanitizeEpubDocument rejects nested Blink/WebKit and Mozilla parsererror trees without resolving CSS or caching.
+  for (const makeDoc of [buildBlinkNestedParserErrorDoc, buildMozillaNestedParserErrorDoc]) {
+    const cache: StylesheetCache = new Map();
+    const resolverSpy = vi.fn(async () => 'body { font-style: italic; }');
+    const doc = makeDoc();
+    await expect(sanitizeEpubDocument(doc, cache, resolverSpy)).rejects.toThrow(
+      /XML parser error/i,
+    );
+    expect(resolverSpy).not.toHaveBeenCalled();
+    expect(cache.size).toBe(0);
+    expect(doc.querySelector('#partial-before-error')).toBeNull();
+    expect(doc.querySelector('#partial-moz')).toBeNull();
+    expect(doc.querySelector('#hostile-before-error')).toBeNull();
+    expect(doc.getElementsByTagName('parsererror')).toHaveLength(0);
+    expect(
+      doc.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content'),
+    ).toBe(EPUB_CONTENT_SECURITY_POLICY);
+  }
+
+  // 2. registerEpubSpineSanitizer + Section.render rejects nested parsererror, clears section.contents/document/output, and never serializes or caches.
+  const book = ePub(buildHostileEpubArchive());
+  await book.opened;
+  const sectionCache: StylesheetCache = new Map();
+  const sanitizedDocuments = new WeakSet<Document>();
+  const reportedErrors: string[] = [];
+  registerEpubSpineSanitizer(book as never, sectionCache, {
+    sanitizedDocuments,
+    onError: (err) => reportedErrors.push(err.message),
+  });
+
+  const archiveGetTextSpy = vi.spyOn(
+    (book as unknown as { archive: { getText: (path: string) => Promise<string> } }).archive,
+    'getText',
+  );
+  const serializeSpy = vi.spyOn(XMLSerializer.prototype, 'serializeToString');
+  const section = book.spine.get(0) as unknown as {
+    document?: Document | undefined;
+    contents?: Element | undefined;
+    output?: string | undefined;
+    load: (request: (url: string) => Promise<Document>) => Promise<unknown>;
+    render: (request: (url: string) => Promise<Document>) => Promise<string>;
+  };
+
+  let nestedDoc!: Document;
+  const failingRequest = vi.fn(async () => {
+    nestedDoc = buildBlinkNestedParserErrorDoc();
+    return nestedDoc;
+  });
+
+  await expect(section.render(failingRequest)).rejects.toThrow(/XML parser error/i);
+  expect(failingRequest).toHaveBeenCalledTimes(1);
+  expect(serializeSpy).not.toHaveBeenCalled();
+  expect(archiveGetTextSpy).not.toHaveBeenCalled();
+  expect(sectionCache.size).toBe(0);
+  expect(sanitizedDocuments.has(nestedDoc)).toBe(false);
+  expect(section.document).toBeUndefined();
+  expect(section.contents).toBeUndefined();
+  expect(section.output).toBeUndefined();
+  expect(reportedErrors.some((msg) => /XML parser error/i.test(msg))).toBe(true);
+
+  // Subsequent section.load / section.render must NOT short-circuit on stale section.contents.
+  await expect(section.load(failingRequest)).rejects.toThrow(/XML parser error/i);
+  expect(failingRequest).toHaveBeenCalledTimes(2);
+  expect(section.contents).toBeUndefined();
+  book.destroy();
+
+  // 3. ReaderSession.open fails closed (even when cfi, serverXPath, and serverPercentage fallbacks are supplied) on a Blink/WebKit nested parsererror chapter.
+  tracker.createdUrls.length = 0;
+  tracker.revokedUrls.length = 0;
+  const viewport = document.createElement('div');
+  Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 640 });
+  Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 480 });
+  document.body.appendChild(viewport);
+
+  const assignedSrcdocs: string[] = [];
+  const srcdocDescriptor = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'srcdoc');
+  if (srcdocDescriptor?.set) {
+    vi.spyOn(HTMLIFrameElement.prototype, 'srcdoc', 'set').mockImplementation(function (
+      this: HTMLIFrameElement,
+      value: string,
+    ) {
+      assignedSrcdocs.push(value);
+      srcdocDescriptor.set!.call(this, value);
+    });
+  }
+
+  const originalParseFromString = DOMParser.prototype.parseFromString;
+  vi.spyOn(DOMParser.prototype, 'parseFromString').mockImplementation(function (
+    this: DOMParser,
+    source: string,
+    mimeType: DOMParserSupportedType,
+  ) {
+    if (mimeType === 'application/xhtml+xml' && source.includes('TRUNCATED_BLINK_CHAPTER')) {
+      return buildBlinkNestedParserErrorDoc();
+    }
+    return originalParseFromString.call(this, source, mimeType);
+  });
+
+  const malformedChapterArchive = buildEpubArchive([
+    ['mimetype', 'application/epub+zip'],
+    [
+      'META-INF/container.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`,
+    ],
+    [
+      'OEBPS/content.opf',
+      `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:parsererror-test</dc:identifier>
+    <dc:title>Parsererror Test</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="Text/chapter-1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="css" href="Text/styles/book.css" media-type="text/css"/>
+  </manifest>
+  <spine><itemref idref="ch1"/></spine>
+</package>`,
+    ],
+    ['OEBPS/Text/styles/book.css', 'p { font-style: italic; }'],
+    [
+      'OEBPS/Text/chapter-1.xhtml',
+      '<html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="stylesheet" href="styles/book.css"/></head><body><p>TRUNCATED_BLINK_CHAPTER</p></body></html>',
+    ],
+  ]);
+
+  const session = new ReaderSession(malformedChapterArchive);
+  try {
+    await expect(
+      session.open(
+        viewport,
+        'epubcfi(/6/2!/4/2:0)',
+        '//body/DocFragment[1]/body/p[1]',
+        0.5,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      ),
+    ).rejects.toThrow(/XML parser error/i);
+    expect(assignedSrcdocs).toEqual([]);
+    expect(outboundRequests).toEqual([]);
+    for (const url of tracker.createdUrls) {
+      expect(tracker.revokedUrls).toContain(url);
+    }
+  } finally {
+    session.destroy();
+    viewport.remove();
+    tracker.restore();
+  }
+});
+
+it('neutralizes XHTML-to-srcdoc namespace, foreign-content breakout, and reparse differentials', async () => {
+  // 1. Missing default xmlns on <html>, custom XML namespaces, SVG/MathML HTML breakouts, and split </style> across @import boundaries.
+  const cache: StylesheetCache = new Map();
+  const resolver = vi.fn(async (href: string) => {
+    if (href.endsWith('imported.css')) {
+      return '.imported-rule { font-style: italic; }';
+    }
+    return null;
+  });
+
+  const differentialXhtml = `<html>
+    <head>
+      <title></title>
+      <style><![CDATA[
+        .before { content: "<"; }
+        @import "styles/imported.css";
+        .after { content: "</style><script id='style-breakout'>window.__pwned = true;</script>"; }
+      ]]></style>
+    </head>
+    <body>
+      <div id="no-xmlns-empty"></div>
+      <p id="no-xmlns-sibling">Visible after empty div</p>
+      <img id="no-xmlns-remote" src="https://attacker.example/no-xmlns.png" />
+      <section xmlns="urn:ebook:custom-ns" id="custom-ns-section">
+        <div id="custom-empty"></div>
+        <p id="custom-sibling">Sibling inside custom namespace</p>
+        <script id="custom-ns-script">window.__customNs = true;</script>
+      </section>
+      <svg id="chapter-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
+        <g id="svg-group">
+          <p xmlns="http://www.w3.org/1999/xhtml" id="svg-html-breakout">Breakout</p>
+          <source xmlns="http://www.w3.org/1999/xhtml" src="https://attacker.example/svg-breakout.mp3" />
+          <rect id="svg-rect-after" width="10" height="10" />
+        </g>
+      </svg>
+      <math id="chapter-math" xmlns="http://www.w3.org/1998/Math/MathML">
+        <annotation-xml encoding="text/html">
+          <style>@import "https://attacker.example/math.css";</style>
+          <img id="math-breakout-img" src="x" onerror="alert(1)" />
+        </annotation-xml>
+        <mi id="math-symbol">x</mi>
+      </math>
+    </body>
+  </html>`;
+
+  const xhtmlDoc = new DOMParser().parseFromString(differentialXhtml, 'application/xhtml+xml');
+  await sanitizeEpubDocument(xhtmlDoc, cache, resolver);
+
+  const serialized = new XMLSerializer().serializeToString(xhtmlDoc);
+  const reparsedHtml = new DOMParser().parseFromString(serialized, 'text/html');
+
+  expect(reparsedHtml.querySelectorAll('script')).toHaveLength(0);
+  expect(reparsedHtml.querySelector('#no-xmlns-remote')?.getAttribute('src')).toBeNull();
+  expect(reparsedHtml.querySelector('#svg-html-breakout')).toBeNull();
+  expect(reparsedHtml.querySelector('annotation-xml')).toBeNull();
+  expect(reparsedHtml.querySelector('#math-breakout-img')).toBeNull();
+
+  // Empty divs in null/custom XML namespaces must not serialize as <div/> and swallow following siblings under text/html.
+  const emptyDiv = reparsedHtml.querySelector('#no-xmlns-empty')!;
+  const afterDiv = reparsedHtml.querySelector('#no-xmlns-sibling')!;
+  expect(emptyDiv).not.toBeNull();
+  expect(afterDiv).not.toBeNull();
+  expect(emptyDiv.contains(afterDiv)).toBe(false);
+  expect(afterDiv.textContent).toBe('Visible after empty div');
+
+  const customEmpty = reparsedHtml.querySelector('#custom-empty')!;
+  const customSibling = reparsedHtml.querySelector('#custom-sibling')!;
+  expect(customEmpty).not.toBeNull();
+  expect(customSibling).not.toBeNull();
+  expect(customEmpty.contains(customSibling)).toBe(false);
+
+  // SVG and MathML legitimate children stay inside foreign content after text/html reparsing.
+  const svgRoot = reparsedHtml.querySelector('#chapter-svg')!;
+  const svgRect = reparsedHtml.querySelector('#svg-rect-after')!;
+  expect(svgRoot.contains(svgRect)).toBe(true);
+  expect(
+    reparsedHtml
+      .querySelector('#chapter-math')
+      ?.contains(reparsedHtml.querySelector('#math-symbol')),
+  ).toBe(true);
+  expect(reparsedHtml.querySelector('style')?.textContent).toContain('.imported-rule');
+
+  // 2. Simulated serializer differential tampering fails closed in assertSafeHtmlReparse without marking sanitizedDocuments or retaining content.
+  const originalSerialize = XMLSerializer.prototype.serializeToString;
+  vi.spyOn(XMLSerializer.prototype, 'serializeToString').mockImplementation(function (
+    this: XMLSerializer,
+    root: Node,
+  ) {
+    const raw = originalSerialize.call(this, root);
+    if (raw.includes('TRIGGER_REPARSE_MISMATCH')) {
+      return raw.replace(
+        'TRIGGER_REPARSE_MISMATCH',
+        'TRIGGER_REPARSE_MISMATCH<script id="tampered">alert(1)</script>',
+      );
+    }
+    return raw;
+  });
+
+  const book = ePub(buildHostileEpubArchive());
+  await book.opened;
+  const sanitizedDocuments = new WeakSet<Document>();
+  registerEpubSpineSanitizer(book as never, new Map(), { sanitizedDocuments });
+  const section = book.spine.get(0) as unknown as {
+    document?: Document | undefined;
+    contents?: Element | undefined;
+    output?: string | undefined;
+    render: (request: (url: string) => Promise<Document>) => Promise<string>;
+  };
+
+  let mismatchDoc!: Document;
+  await expect(
+    section.render(async () => {
+      mismatchDoc = new DOMParser().parseFromString(
+        '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>TRIGGER_REPARSE_MISMATCH</p></body></html>',
+        'application/xhtml+xml',
+      );
+      return mismatchDoc;
+    }),
+  ).rejects.toThrow(/survived XHTML-to-HTML reparse/i);
+
+  expect(sanitizedDocuments.has(mismatchDoc)).toBe(false);
+  expect(mismatchDoc.body.innerHTML).toBe('');
+  expect(section.document).toBeUndefined();
+  expect(section.contents).toBeUndefined();
+  expect(section.output).toBeUndefined();
+  book.destroy();
+});
+
+it('enforces CSS input and token limits across all paths with zero partial rules and zero cache entries', async () => {
+  const tracker = installObjectUrlTracker();
+  try {
+    // 1. Plain CSS fast path (no @, (, <, \, or /*), with and without !important, enforces MAX_CSS_INPUT_LENGTH.
+    const plainChunk = '.p{margin:0}';
+    const oversizedPlain = plainChunk.repeat(
+      Math.ceil((MAX_CSS_INPUT_LENGTH + 32) / plainChunk.length),
+    );
+    expect(oversizedPlain.length).toBeGreaterThan(MAX_CSS_INPUT_LENGTH);
+    expect(oversizedPlain).not.toMatch(/[@(<\\]|\/\*/);
+    expect(sanitizeCss(oversizedPlain)).toBe('');
+
+    const oversizedImportantColor =
+      '.c{color:#111 !important}' +
+      plainChunk.repeat(Math.ceil((MAX_CSS_INPUT_LENGTH + 32) / plainChunk.length));
+    expect(oversizedImportantColor.length).toBeGreaterThan(MAX_CSS_INPUT_LENGTH);
+    expect(oversizedImportantColor).not.toMatch(/[@(<\\]|\/\*/);
+    expect(sanitizeCss(oversizedImportantColor)).toBe('');
+
+    // Pre-comment-strip / pre-tokenize path also enforces MAX_CSS_INPUT_LENGTH before scanning.
+    const oversizedWithComments =
+      '/* comment */ @media screen { ' +
+      plainChunk.repeat(Math.ceil((MAX_CSS_INPUT_LENGTH + 32) / plainChunk.length)) +
+      ' }';
+    expect(sanitizeCss(oversizedWithComments)).toBe('');
+
+    // Just-under-limit plain CSS still succeeds cleanly.
+    const withinLimitPlain = '.ok { margin: 0; font-style: italic; }';
+    expect(sanitizeCss(withinLimitPlain)).toBe(withinLimitPlain);
+
+    // 2. Token budget bound (compact input < MAX_CSS_INPUT_LENGTH bytes, > MAX_CSS_TOKEN_BUDGET tokens) fails closed on both tokenizeCss and stripImportantColorDeclarations.
+    const tokenFloodCount = MAX_CSS_TOKEN_BUDGET + 25;
+    const compactTokenFlood = 'url(safe.png)' + ';'.repeat(tokenFloodCount);
+    expect(compactTokenFlood.length).toBeLessThan(MAX_CSS_INPUT_LENGTH);
+    expect(sanitizeCss(compactTokenFlood, 'https://epub.local/OEBPS/Text/ch1.xhtml')).toBe('');
+
+    const compactImportantFlood = 'a{color:red!important}' + ';'.repeat(tokenFloodCount);
+    expect(compactImportantFlood.length).toBeLessThan(MAX_CSS_INPUT_LENGTH);
+    expect(sanitizeCss(compactImportantFlood)).toBe('');
+
+    // 3. Nested @import limit failures (depth limit, nested input limit, cumulative @import input limit, and data:text/css limit) reject the ENTIRE root stylesheet with zero partial rules and zero cache entries.
+    let deepExpr = '1px';
+    for (let idx = 0; idx < MAX_CSS_FUNCTION_DEPTH + 4; idx += 1) {
+      deepExpr = `calc(${deepExpr})`;
+    }
+    const overDepthChildCss = `.nested-bad { width: ${deepExpr}; }`;
+    const halfBudgetCss = '.chunk{margin:0}'.repeat(
+      Math.ceil((Math.floor(MAX_CSS_INPUT_LENGTH * 0.6) + 16) / '.chunk{margin:0}'.length),
+    );
+
+    const localOrigin = window.location.origin;
+    const stylesheets: Record<string, string> = {
+      [`${localOrigin}/OEBPS/Text/styles/parent-depth.css`]:
+        '.before-parent { font-weight: 700; }\n@import "nested-over-depth.css";\n.after-parent { font-style: italic; }',
+      [`${localOrigin}/OEBPS/Text/styles/nested-over-depth.css`]: overDepthChildCss,
+      [`${localOrigin}/OEBPS/Text/styles/parent-size.css`]:
+        '.before-size { letter-spacing: 0.02em; }\n@import "nested-over-size.css";\n.after-size { line-height: 1.5; }',
+      [`${localOrigin}/OEBPS/Text/styles/nested-over-size.css`]: oversizedPlain,
+      [`${localOrigin}/OEBPS/Text/styles/parent-cumulative.css`]:
+        '.before-cum { text-indent: 1em; }\n@import "half-a.css";\n@import "half-b.css";\n.after-cum { margin-top: 1em; }',
+      [`${localOrigin}/OEBPS/Text/styles/half-a.css`]: halfBudgetCss,
+      [`${localOrigin}/OEBPS/Text/styles/half-b.css`]: halfBudgetCss,
+      [`${localOrigin}/OEBPS/Text/styles/parent-data.css`]: `.before-data { font-variant: small-caps; }\n@import "data:text/css,${encodeURIComponent(overDepthChildCss)}";\n.after-data { font-weight: 600; }`,
+    };
+
+    const fetchCounts = new Map<string, number>();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const target =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        fetchCounts.set(target, (fetchCounts.get(target) ?? 0) + 1);
+        const body = stylesheets[target];
+        if (body !== undefined) {
+          return new Response(body, { status: 200, headers: { 'content-type': 'text/css' } });
+        }
+        return new Response('', { status: 404 });
+      }),
+    );
+
+    for (const sheetHref of [
+      'styles/parent-depth.css',
+      'styles/parent-size.css',
+      'styles/parent-cumulative.css',
+      'styles/parent-data.css',
+    ]) {
+      const cache: StylesheetCache = new Map();
+      const doc = new DOMParser().parseFromString(
+        `<!DOCTYPE html>
+        <html xmlns="http://www.w3.org/1999/xhtml">
+          <head>
+            <base href="${localOrigin}/OEBPS/Text/chapter-1.xhtml" />
+            <link rel="stylesheet" href="${sheetHref}" />
+            <style>.inline-before { padding: 4px; } @import "${sheetHref}"; .inline-after { margin: 4px; }</style>
+          </head>
+          <body><p>Body text</p></body>
+        </html>`,
+        'application/xhtml+xml',
+      );
+      await sanitizeEpubDocument(doc, cache);
+
+      expect(doc.querySelectorAll('link[rel="stylesheet"]')).toHaveLength(0);
+      expect(doc.querySelectorAll('style')).toHaveLength(0);
+      const serialized = new XMLSerializer().serializeToString(doc);
+      expect(serialized).not.toContain('before-parent');
+      expect(serialized).not.toContain('after-parent');
+      expect(serialized).not.toContain('before-size');
+      expect(serialized).not.toContain('after-size');
+      expect(serialized).not.toContain('before-cum');
+      expect(serialized).not.toContain('after-cum');
+      expect(serialized).not.toContain('before-data');
+      expect(serialized).not.toContain('after-data');
+      expect(serialized).not.toContain('inline-before');
+      expect(serialized).not.toContain('inline-after');
+      expect(cache.size).toBe(0);
+    }
+
+    // Re-running with the same cache must re-fetch rather than serving a cached empty string.
+    const sharedCache: StylesheetCache = new Map();
+    const makeDepthDoc = () =>
+      new DOMParser().parseFromString(
+        `<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><head><base href="${localOrigin}/OEBPS/Text/chapter-1.xhtml" /><link rel="stylesheet" href="styles/parent-depth.css" /></head><body><p>Retry</p></body></html>`,
+        'application/xhtml+xml',
+      );
+    fetchCounts.clear();
+    await sanitizeEpubDocument(makeDepthDoc(), sharedCache);
+    expect(sharedCache.size).toBe(0);
+    expect(fetchCounts.get(`${localOrigin}/OEBPS/Text/styles/parent-depth.css`)).toBe(1);
+    expect(fetchCounts.get(`${localOrigin}/OEBPS/Text/styles/nested-over-depth.css`)).toBe(1);
+
+    await sanitizeEpubDocument(makeDepthDoc(), sharedCache);
+    expect(sharedCache.size).toBe(0);
+    expect(fetchCounts.get(`${localOrigin}/OEBPS/Text/styles/parent-depth.css`)).toBe(2);
+    expect(fetchCounts.get(`${localOrigin}/OEBPS/Text/styles/nested-over-depth.css`)).toBe(2);
+
+    // 4. Archived EPUB resources.createCssFile & resources.replaceCss also reject nested limit failures with zero partial CSS and zero minted blob:/data: URLs.
+    const limitArchive = buildEpubArchive([
+      ['mimetype', 'application/epub+zip'],
+      [
+        'META-INF/container.xml',
+        `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`,
+      ],
+      [
+        'OEBPS/content.opf',
+        `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:css-limit-test</dc:identifier>
+    <dc:title>CSS Limit Test</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="Text/chapter-1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="parentcss" href="Text/styles/parent.css" media-type="text/css"/>
+    <item id="childcss" href="Text/styles/nested-over-depth.css" media-type="text/css"/>
+  </manifest>
+  <spine><itemref idref="ch1"/></spine>
+</package>`,
+      ],
+      [
+        'OEBPS/Text/styles/parent.css',
+        '.archive-before { font-weight: 700; }\n@import "nested-over-depth.css";\n.archive-after { font-style: italic; }',
+      ],
+      ['OEBPS/Text/styles/nested-over-depth.css', overDepthChildCss],
+      [
+        'OEBPS/Text/chapter-1.xhtml',
+        '<html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="stylesheet" href="styles/parent.css"/></head><body><p>Chapter text</p></body></html>',
+      ],
+    ]);
+
+    const session = new ReaderSession(limitArchive);
+    try {
+      const internal = session as unknown as {
+        stylesheetCache: StylesheetCache;
+        book: {
+          opened: Promise<unknown>;
+          archive: { getText: (path: string) => Promise<string> };
+          resources: {
+            urls: string[];
+            replacementUrls: Array<string | undefined>;
+            createCssFile: (href: string) => Promise<string | undefined>;
+            replaceCss: () => Promise<unknown[]>;
+          };
+          spine: {
+            get: (index: number) => {
+              render: (request: (url: string) => Promise<Document>) => Promise<string>;
+            };
+          };
+        };
+      };
+      await internal.book.opened;
+      tracker.createdUrls.length = 0;
+
+      const createdCssUrl = await internal.book.resources.createCssFile('Text/styles/parent.css');
+      expect(createdCssUrl).toBeUndefined();
+      expect(internal.stylesheetCache.size).toBe(0);
+      expect(tracker.createdUrls).toEqual([]);
+
+      internal.book.resources.urls = ['Text/styles/parent.css'];
+      internal.book.resources.replacementUrls = ['blob:https://stale.example/should-be-cleared'];
+      await internal.book.resources.replaceCss();
+      expect(internal.book.resources.replacementUrls[0]).toBe('');
+      expect(internal.stylesheetCache.size).toBe(0);
+      expect(tracker.createdUrls).toEqual([]);
+
+      const rendered = await internal.book.spine.get(0).render(async (path: string) => {
+        const xml = await internal.book.archive.getText(path);
+        return new DOMParser().parseFromString(xml, 'application/xhtml+xml');
+      });
+      expect(rendered).not.toContain('archive-before');
+      expect(rendered).not.toContain('archive-after');
+      expect(internal.stylesheetCache.size).toBe(0);
+    } finally {
+      session.destroy();
+    }
+  } finally {
+    tracker.restore();
+  }
+});
+
+it('keeps the spine sanitizer completion guard active across abort and destroy between load and serialization', async () => {
+  const tracker = installObjectUrlTracker();
+  const outboundRequests: string[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const target =
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      outboundRequests.push(target);
+      throw new Error(`Unexpected network fetch during abort test: ${target}`);
+    }),
+  );
+
+  try {
+    // 1. Abort flipped AFTER section.load resolves and BEFORE section.render is invoked.
+    {
+      const book = ePub(buildHostileEpubArchive());
+      await book.opened;
+      let aborted = false;
+      const sanitizedDocuments = new WeakSet<Document>();
+      registerEpubSpineSanitizer(book as never, new Map(), {
+        isAborted: () => aborted,
+        sanitizedDocuments,
+      });
+
+      const archive = (
+        book as unknown as { archive: { getText: (path: string) => Promise<string> } }
+      ).archive;
+      const request = async (path: string) =>
+        new DOMParser().parseFromString(await archive.getText(path), 'application/xhtml+xml');
+
+      const section = book.spine.get(0) as unknown as {
+        document?: Document | undefined;
+        contents?: Element | undefined;
+        output?: string | undefined;
+        load: (req: (url: string) => Promise<Document>) => Promise<unknown>;
+        render: (req: (url: string) => Promise<Document>) => Promise<string>;
+      };
+
+      await section.load(request);
+      expect(section.document).toBeDefined();
+      expect(sanitizedDocuments.has(section.document!)).toBe(true);
+
+      aborted = true;
+      const serializeSpy = vi.spyOn(XMLSerializer.prototype, 'serializeToString');
+      serializeSpy.mockClear();
+
+      await expect(section.render(request)).rejects.toThrow(/aborted/i);
+      expect(serializeSpy).not.toHaveBeenCalled();
+      expect(section.document).toBeUndefined();
+      expect(section.contents).toBeUndefined();
+      expect(section.output).toBeUndefined();
+      serializeSpy.mockRestore();
+      book.destroy();
+    }
+
+    // 2. In-flight section.render where abort flips right as section.load resolves (before Section.render serializes) AND during hooks.serialize.
+    {
+      const book = ePub(buildHostileEpubArchive());
+      await book.opened;
+      let aborted = false;
+      registerEpubSpineSanitizer(book as never, new Map(), {
+        isAborted: () => aborted,
+      });
+
+      const archive = (
+        book as unknown as { archive: { getText: (path: string) => Promise<string> } }
+      ).archive;
+      const request = async (path: string) =>
+        new DOMParser().parseFromString(await archive.getText(path), 'application/xhtml+xml');
+
+      const section = book.spine.get(0) as unknown as {
+        document?: Document | undefined;
+        contents?: Element | undefined;
+        output?: string | undefined;
+        hooks: { serialize: { register: (fn: () => void) => void } };
+        load: (req: (url: string) => Promise<Document>) => Promise<unknown>;
+        render: (req: (url: string) => Promise<Document>) => Promise<string>;
+      };
+
+      // Flip aborted in the exact async boundary right after section.load resolves, before Section.render runs XMLSerializer.
+      const guardedLoad = section.load;
+      const serializeSpy = vi.spyOn(XMLSerializer.prototype, 'serializeToString');
+      section.load = async function (req) {
+        const result = await guardedLoad.call(this, req);
+        serializeSpy.mockClear();
+        aborted = true;
+        return result;
+      };
+
+      await expect(section.render(request)).rejects.toThrow(/aborted/i);
+      expect(serializeSpy).not.toHaveBeenCalled();
+      expect(section.document).toBeUndefined();
+      expect(section.contents).toBeUndefined();
+      expect(section.output).toBeUndefined();
+      serializeSpy.mockRestore();
+
+      // Also verify abort flipping inside hooks.serialize rejects before render resolves and clears section.output.
+      aborted = false;
+      section.load = guardedLoad;
+      const section2 = book.spine.get(1) as unknown as typeof section;
+      section2.hooks.serialize.register(() => {
+        aborted = true;
+      });
+      await expect(section2.render(request)).rejects.toThrow(/aborted/i);
+      expect(section2.document).toBeUndefined();
+      expect(section2.contents).toBeUndefined();
+      expect(section2.output).toBeUndefined();
+      book.destroy();
+    }
+
+    // 3. ReaderSession.destroy() fired between section.load resolving and Section.render serializing during session.open().
+    const viewport = document.createElement('div');
+    Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 640 });
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 480 });
+    document.body.appendChild(viewport);
+
+    const assignedSrcdocs: string[] = [];
+    const srcdocDescriptor = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'srcdoc');
+    if (srcdocDescriptor?.set) {
+      vi.spyOn(HTMLIFrameElement.prototype, 'srcdoc', 'set').mockImplementation(function (
+        this: HTMLIFrameElement,
+        value: string,
+      ) {
+        assignedSrcdocs.push(value);
+        srcdocDescriptor.set!.call(this, value);
+      });
+    }
+
+    const session = new ReaderSession(buildHostileEpubArchive());
+    try {
+      const internalBook = (
+        session as unknown as {
+          book: {
+            opened: Promise<unknown>;
+            spine: {
+              spineItems: Array<{
+                document?: Document | undefined;
+                contents?: Element | undefined;
+                output?: string | undefined;
+                load: (req: (url: string) => Promise<Document>) => Promise<unknown>;
+                render: (req: (url: string) => Promise<Document>) => Promise<string>;
+              }>;
+            };
+          };
+        }
+      ).book;
+
+      const serializeSpy = vi.spyOn(XMLSerializer.prototype, 'serializeToString');
+      let renderOutcome: PromiseSettledResult<string> | null = null;
+      let capturedFirstSection: {
+        document?: Document | undefined;
+        contents?: Element | undefined;
+        output?: string | undefined;
+        load: (req: (url: string) => Promise<Document>) => Promise<unknown>;
+        render: (req: (url: string) => Promise<Document>) => Promise<string>;
+      } | null = null;
+      tracker.createdUrls.length = 0;
+      tracker.revokedUrls.length = 0;
+
+      void internalBook.opened.then(() => {
+        const firstSection = internalBook.spine.spineItems[0]!;
+        capturedFirstSection = firstSection;
+        const currentLoad = firstSection.load;
+        firstSection.load = async function (req) {
+          const loaded = await currentLoad.call(this, req);
+          serializeSpy.mockClear();
+          session.destroy();
+          return loaded;
+        };
+        const currentRender = firstSection.render;
+        firstSection.render = function (req) {
+          const promise = currentRender.call(this, req);
+          void promise.then(
+            (value) => {
+              renderOutcome = { status: 'fulfilled', value };
+            },
+            (reason: unknown) => {
+              renderOutcome = { status: 'rejected', reason };
+            },
+          );
+          return promise;
+        };
+      });
+
+      await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+      await new Promise((resolve) => setTimeout(resolve, 25));
+
+      const settledOutcome = renderOutcome as PromiseSettledResult<string> | null;
+      expect(settledOutcome).not.toBeNull();
+      if (!settledOutcome || settledOutcome.status !== 'rejected') {
+        throw new Error('Expected in-flight section.render to reject on destroy.');
+      }
+      expect(String(settledOutcome.reason)).toMatch(/aborted/i);
+      expect(serializeSpy).not.toHaveBeenCalled();
+      expect(assignedSrcdocs).toEqual([]);
+      expect(outboundRequests).toEqual([]);
+
+      const firstSectionAfterDestroy = capturedFirstSection as {
+        document?: Document | undefined;
+        contents?: Element | undefined;
+        output?: string | undefined;
+        render: (req: (url: string) => Promise<Document>) => Promise<string>;
+      } | null;
+      expect(firstSectionAfterDestroy).not.toBeNull();
+      expect(firstSectionAfterDestroy!.document).toBeUndefined();
+      expect(firstSectionAfterDestroy!.contents).toBeUndefined();
+      expect(firstSectionAfterDestroy!.output).toBeUndefined();
+      await expect(
+        firstSectionAfterDestroy!.render(async () =>
+          new DOMParser().parseFromString(
+            '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Late</p></body></html>',
+            'application/xhtml+xml',
+          ),
+        ),
+      ).rejects.toThrow(/aborted/i);
+
+      for (const url of tracker.createdUrls) {
+        expect(tracker.revokedUrls).toContain(url);
+      }
+    } finally {
+      session.destroy();
+      viewport.remove();
+    }
+  } finally {
+    tracker.restore();
   }
 });

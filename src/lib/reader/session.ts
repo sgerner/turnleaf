@@ -66,8 +66,10 @@ interface SpineSection {
   url?: string | undefined;
   document?: Document | undefined;
   contents?: Element | undefined;
+  output?: string | undefined;
   hooks?: EpubSpineHooks | undefined;
   load: (request: (url: string) => Promise<Document>) => Promise<unknown>;
+  render?: ((request?: (url: string) => Promise<Document>) => Promise<string>) | undefined;
   cfiFromRange: (range: Range) => string;
   unload: () => void;
 }
@@ -82,8 +84,16 @@ interface EpubSpineContentHook {
   trigger?: ((...args: unknown[]) => Promise<unknown> | unknown) | undefined;
 }
 
+interface EpubSpineSerializeHook {
+  register?:
+    | ((callback: (output: string, section: SpineSection) => Promise<void> | void) => void)
+    | undefined;
+  trigger?: ((...args: unknown[]) => Promise<unknown> | unknown) | undefined;
+}
+
 interface EpubSpineHooks {
   content?: EpubSpineContentHook | undefined;
+  serialize?: EpubSpineSerializeHook | undefined;
 }
 
 interface EpubArchiveLike {
@@ -127,6 +137,7 @@ export interface EpubBookLike {
     | {
         hooks?: EpubSpineHooks | undefined;
         spineItems?: SpineSection[] | undefined;
+        get?: ((target?: unknown) => SpineSection | null | undefined) | undefined;
         each?: ((visit: (section: SpineSection) => void) => void) | undefined;
       }
     | undefined;
@@ -186,6 +197,7 @@ interface ExpandableRendition {
 }
 
 const ABORTED_VIEW_DISPLAY = 'TurnleafViewDisplayAborted';
+const ABORTED_SPINE_SANITIZE = 'TurnleafSpineSanitizeAborted';
 
 function createAbortedViewDisplayError(): Error {
   const error = new Error('EPUB view destroyed before display completed.');
@@ -195,6 +207,16 @@ function createAbortedViewDisplayError(): Error {
 
 function isAbortedViewDisplayError(error: unknown): boolean {
   return error instanceof Error && error.name === ABORTED_VIEW_DISPLAY;
+}
+
+function createAbortedSpineSanitizeError(): Error {
+  const error = new Error('EPUB chapter sanitization aborted before serialization.');
+  error.name = ABORTED_SPINE_SANITIZE;
+  return error;
+}
+
+function isAbortedSpineSanitizeError(error: unknown): boolean {
+  return error instanceof Error && error.name === ABORTED_SPINE_SANITIZE;
 }
 
 type EpubReferenceKind = 'link' | 'media' | 'resource' | 'stylesheet';
@@ -216,8 +238,10 @@ const RESOURCE_ATTRIBUTES = new Set([
 const MAX_STYLESHEET_CACHE_ENTRIES = 32;
 const MAX_STYLESHEET_IMPORT_DEPTH = 4;
 const MAX_STYLESHEET_IMPORT_COUNT = 16;
+export const MAX_CSS_INPUT_LENGTH = 512 * 1024;
 export const MAX_CSS_FUNCTION_DEPTH = 32;
-const MAX_CSS_TOKEN_BUDGET = 200_000;
+export const MAX_CSS_TOKEN_BUDGET = 200_000;
+const MAX_CSS_DATA_URI_LENGTH = MAX_CSS_INPUT_LENGTH * 3 + 128;
 
 const SAFE_DATA_IMAGE = /^data:image\/(?:gif|jpe?g|png|webp|avif);base64,[a-z0-9+/=\t\r\n ]+$/i;
 const SAFE_DATA_FONT =
@@ -680,12 +704,17 @@ function consumeCssUrlToken(
  * string line continuations, and string vs. comment boundaries are normalized before
  * applying the EPUB resource allowlist.
  */
-function tokenizeCss(rawInput: string): CssToken[] {
+function tokenizeCss(
+  rawInput: string,
+  budget: CssSanitizeBudget = createCssSanitizeBudget(),
+): CssToken[] {
+  consumeCssInputBudget(rawInput, budget);
   const input = preprocessCssInput(rawInput);
   const tokens: CssToken[] = [];
   let cursor = 0;
 
   while (cursor < input.length) {
+    consumeCssWorkBudget(budget);
     const ch = input[cursor]!;
     if (ch === '/' && input[cursor + 1] === '*') {
       const closeIndex = input.indexOf('*/', cursor + 2);
@@ -823,7 +852,22 @@ class CssComplexityLimitError extends Error {
 }
 
 interface CssSanitizeBudget {
+  chars: number;
   steps: number;
+}
+
+function createCssSanitizeBudget(): CssSanitizeBudget {
+  return { chars: 0, steps: 0 };
+}
+
+function consumeCssInputBudget(rawInput: string, budget: CssSanitizeBudget): void {
+  if (rawInput.length > MAX_CSS_INPUT_LENGTH) {
+    throw new CssComplexityLimitError();
+  }
+  budget.chars += rawInput.length;
+  if (budget.chars > MAX_CSS_INPUT_LENGTH) {
+    throw new CssComplexityLimitError();
+  }
 }
 
 function consumeCssWorkBudget(budget: CssSanitizeBudget, count = 1): void {
@@ -1096,6 +1140,14 @@ function sanitizeCssTokenRange(
       const parsed = consumeCssImportStatement(tokens, index, endIndex, closeIndices);
       index = parsed.next;
       const rawTarget = parsed.target;
+      const trimmedTarget = rawTarget?.trim() ?? '';
+      if (
+        trimmedTarget &&
+        SAFE_DATA_STYLESHEET.test(trimmedTarget) &&
+        trimmedTarget.length > MAX_CSS_DATA_URI_LENGTH
+      ) {
+        throw new CssComplexityLimitError();
+      }
       if (rawTarget !== null && isSafeEpubReference(rawTarget, 'stylesheet', baseURI)) {
         const media =
           parsed.mediaStart < parsed.mediaEnd
@@ -1111,12 +1163,12 @@ function sanitizeCssTokenRange(
                 budget,
               ).trim()
             : '';
-        if (/^data:/i.test(rawTarget.trim())) {
+        if (/^data:/i.test(trimmedTarget)) {
           const embedded =
             importDepth < MAX_STYLESHEET_IMPORT_DEPTH ? decodeDataStylesheet(rawTarget) : null;
           const sanitizedEmbedded = embedded
             ? sanitizeCssTokens(
-                tokenizeCss(embedded),
+                tokenizeCss(embedded, budget),
                 baseURI,
                 resolveResource,
                 importDepth + 1,
@@ -1195,8 +1247,7 @@ function sanitizeCssTokenRange(
     if (
       token.type === 'other' &&
       token.value === '<' &&
-      index + 1 < endIndex &&
-      tokens[index + 1]?.value === '/'
+      (index + 1 >= endIndex || tokens[index + 1]?.value === '/')
     ) {
       output += '< ';
       index += 1;
@@ -1223,7 +1274,7 @@ function sanitizeCssTokens(
   baseURI: string | undefined,
   resolveResource: CssResourceResolver,
   importDepth = 0,
-  budget: CssSanitizeBudget = { steps: 0 },
+  budget: CssSanitizeBudget = createCssSanitizeBudget(),
 ): string {
   const closeIndices = precomputeBalancedParens(tokens, budget);
   return sanitizeCssTokenRange(
@@ -1311,7 +1362,7 @@ function scanCssSegmentEnd(input: string, start: number): number {
   return input.length;
 }
 
-function stripTrailingImportant(value: string): string {
+function stripTrailingImportant(value: string, budget: CssSanitizeBudget): string {
   type ValueSpan = {
     kind: 'ws' | 'comment' | 'bang' | 'ident' | 'other';
     value?: string | undefined;
@@ -1321,6 +1372,7 @@ function stripTrailingImportant(value: string): string {
   const spans: ValueSpan[] = [];
   let index = 0;
   while (index < value.length) {
+    consumeCssWorkBudget(budget);
     const ch = value[index]!;
     if (/\s/.test(ch)) {
       const start = index;
@@ -1383,13 +1435,22 @@ function stripTrailingImportant(value: string): string {
   return value.slice(0, cut);
 }
 
-function stripImportantColorDeclarations(css: string): string {
-  if (!css.includes('!')) return css;
+function stripImportantColorDeclarations(
+  css: string,
+  budget: CssSanitizeBudget = createCssSanitizeBudget(),
+): string {
+  if (!css.includes('!')) {
+    if (css.length > 0) {
+      consumeCssWorkBudget(budget, Math.max(1, Math.ceil(css.length / 64)));
+    }
+    return css;
+  }
   const out: string[] = [];
   let index = 0;
   let atDeclarationStart = true;
 
   while (index < css.length) {
+    consumeCssWorkBudget(budget);
     if (atDeclarationStart) {
       const propStart = skipCssWhitespaceAndComments(css, index);
       const propIdent = wouldStartCssIdent(css, propStart)
@@ -1408,7 +1469,7 @@ function stripImportantColorDeclarations(css: string): string {
           const propName = propIdent.value.toLowerCase();
           const rawValue = css.slice(colonIdx + 1, delimIdx);
           const cleanedValue = AUTHOR_COLOR_PROPERTIES.has(propName)
-            ? stripTrailingImportant(rawValue)
+            ? stripTrailingImportant(rawValue, budget)
             : rawValue;
           out.push(css.slice(index, colonIdx + 1), cleanedValue);
           if (delimIdx < css.length) {
@@ -1443,118 +1504,169 @@ async function sanitizeCssWithImports(
   resolveResource: CssResourceResolver,
   resolveImport: (safeTarget: string) => Promise<string | null>,
   isAborted?: (() => boolean) | undefined,
-  budget: CssSanitizeBudget = { steps: 0 },
+  budget: CssSanitizeBudget = createCssSanitizeBudget(),
+  importDepth = 0,
 ): Promise<string | null> {
-  try {
-    const tokens = tokenizeCss(rawCss);
-    const closeIndices = precomputeBalancedParens(tokens, budget);
-    if (
-      !tokens.some((token) => token.type === 'at-keyword' && token.value.toLowerCase() === 'import')
-    ) {
-      return stripImportantColorDeclarations(
-        sanitizeCssTokenRange(
-          tokens,
-          0,
-          tokens.length,
-          closeIndices,
-          baseURI,
-          resolveResource,
-          0,
-          0,
-          budget,
-        ),
-      );
-    }
-    let output = '';
-    let chunkStart = 0;
-    let index = 0;
-    while (index < tokens.length) {
-      const token = tokens[index]!;
-      if (token.type === 'at-keyword' && token.value.toLowerCase() === 'import') {
-        if (index > chunkStart) {
-          output += sanitizeCssTokenRange(
-            tokens,
-            chunkStart,
-            index,
-            closeIndices,
-            baseURI,
-            resolveResource,
-            0,
-            0,
-            budget,
-          );
-        }
-        const parsed = consumeCssImportStatement(tokens, index, tokens.length, closeIndices);
-        index = parsed.next;
-        chunkStart = index;
-        const rawTarget = parsed.target;
-        if (
-          rawTarget !== null &&
-          isSafeEpubReference(rawTarget, 'stylesheet', baseURI) &&
-          !isAborted?.()
-        ) {
-          const embedded = /^data:/i.test(rawTarget.trim())
-            ? decodeDataStylesheet(rawTarget)
-            : null;
-          const safeTarget = embedded === null ? decodedReference(rawTarget) : null;
-          const importedCss =
-            embedded !== null
-              ? sanitizeCssTokens(tokenizeCss(embedded), baseURI, resolveResource, 1, budget)
-              : safeTarget !== null && !/^data:/i.test(safeTarget)
-                ? await resolveImport(safeTarget)
-                : null;
-          if (isAborted?.()) return null;
-          if (importedCss) {
-            const media =
-              parsed.mediaStart < parsed.mediaEnd
-                ? sanitizeCssTokenRange(
-                    tokens,
-                    parsed.mediaStart,
-                    parsed.mediaEnd,
-                    closeIndices,
-                    baseURI,
-                    resolveResource,
-                    0,
-                    0,
-                    budget,
-                  ).trim()
-                : '';
-            output += media ? `@media ${media} {\n${importedCss}\n}` : importedCss;
-          }
-        }
-        continue;
-      }
-      index += 1;
-    }
-    if (chunkStart < tokens.length) {
-      output += sanitizeCssTokenRange(
+  if (isAborted?.()) {
+    throw createAbortedSpineSanitizeError();
+  }
+  if (rawCss.length > MAX_CSS_INPUT_LENGTH) {
+    throw new CssComplexityLimitError();
+  }
+  if (!CSS_REQUIRES_TOKENIZATION.test(rawCss)) {
+    consumeCssInputBudget(rawCss, budget);
+    return stripImportantColorDeclarations(rawCss, budget);
+  }
+  const tokens = tokenizeCss(rawCss, budget);
+  const closeIndices = precomputeBalancedParens(tokens, budget);
+  if (
+    !tokens.some((token) => token.type === 'at-keyword' && token.value.toLowerCase() === 'import')
+  ) {
+    return stripImportantColorDeclarations(
+      sanitizeCssTokenRange(
         tokens,
-        chunkStart,
+        0,
         tokens.length,
         closeIndices,
         baseURI,
         resolveResource,
         0,
-        0,
+        importDepth,
         budget,
-      );
-    }
-    return stripImportantColorDeclarations(output);
-  } catch (error) {
-    if (error instanceof CssComplexityLimitError) return '';
-    throw error;
+      ),
+      budget,
+    );
   }
+  let output = '';
+  let chunkStart = 0;
+  let index = 0;
+  while (index < tokens.length) {
+    const token = tokens[index]!;
+    if (token.type === 'at-keyword' && token.value.toLowerCase() === 'import') {
+      if (index > chunkStart) {
+        output += sanitizeCssTokenRange(
+          tokens,
+          chunkStart,
+          index,
+          closeIndices,
+          baseURI,
+          resolveResource,
+          0,
+          importDepth,
+          budget,
+        );
+      }
+      const parsed = consumeCssImportStatement(tokens, index, tokens.length, closeIndices);
+      index = parsed.next;
+      chunkStart = index;
+      const rawTarget = parsed.target;
+      const trimmedTarget = rawTarget?.trim() ?? '';
+      if (
+        trimmedTarget &&
+        SAFE_DATA_STYLESHEET.test(trimmedTarget) &&
+        trimmedTarget.length > MAX_CSS_DATA_URI_LENGTH
+      ) {
+        throw new CssComplexityLimitError();
+      }
+      if (isAborted?.()) {
+        throw createAbortedSpineSanitizeError();
+      }
+      if (rawTarget !== null && isSafeEpubReference(rawTarget, 'stylesheet', baseURI)) {
+        const embedded = /^data:/i.test(trimmedTarget)
+          ? importDepth < MAX_STYLESHEET_IMPORT_DEPTH
+            ? decodeDataStylesheet(rawTarget)
+            : null
+          : null;
+        const safeTarget = embedded === null ? decodedReference(rawTarget) : null;
+        const importedCss =
+          embedded !== null
+            ? await sanitizeCssWithImports(
+                embedded,
+                baseURI,
+                resolveResource,
+                resolveImport,
+                isAborted,
+                budget,
+                importDepth + 1,
+              )
+            : safeTarget !== null && !/^data:/i.test(safeTarget)
+              ? await resolveImport(safeTarget)
+              : null;
+        if (isAborted?.()) {
+          throw createAbortedSpineSanitizeError();
+        }
+        if (importedCss) {
+          const media =
+            parsed.mediaStart < parsed.mediaEnd
+              ? sanitizeCssTokenRange(
+                  tokens,
+                  parsed.mediaStart,
+                  parsed.mediaEnd,
+                  closeIndices,
+                  baseURI,
+                  resolveResource,
+                  0,
+                  importDepth,
+                  budget,
+                ).trim()
+              : '';
+          output += media ? `@media ${media} {\n${importedCss}\n}` : importedCss;
+        }
+      }
+      continue;
+    }
+    index += 1;
+  }
+  if (chunkStart < tokens.length) {
+    output += sanitizeCssTokenRange(
+      tokens,
+      chunkStart,
+      tokens.length,
+      closeIndices,
+      baseURI,
+      resolveResource,
+      0,
+      importDepth,
+      budget,
+    );
+  }
+  return stripImportantColorDeclarations(output, budget);
+}
+
+function sanitizePlainOrTokenizedCss(
+  value: string,
+  baseURI: string | undefined,
+  resolveResource: CssResourceResolver,
+  stripImportantColors = true,
+  budget: CssSanitizeBudget = createCssSanitizeBudget(),
+): string {
+  if (value.length > MAX_CSS_INPUT_LENGTH) {
+    throw new CssComplexityLimitError();
+  }
+  if (!CSS_REQUIRES_TOKENIZATION.test(value)) {
+    consumeCssInputBudget(value, budget);
+    if (!stripImportantColors) {
+      if (value.length > 0) {
+        consumeCssWorkBudget(budget, Math.max(1, Math.ceil(value.length / 64)));
+      }
+      return value;
+    }
+    return stripImportantColorDeclarations(value, budget);
+  }
+  const sanitized = sanitizeCssTokens(
+    tokenizeCss(value, budget),
+    baseURI,
+    resolveResource,
+    0,
+    budget,
+  );
+  return stripImportantColors ? stripImportantColorDeclarations(sanitized, budget) : sanitized;
 }
 
 export function sanitizeCss(value: string, baseURI?: string | undefined): string {
-  if (!CSS_REQUIRES_TOKENIZATION.test(value)) {
-    return stripImportantColorDeclarations(value);
-  }
   try {
-    return stripImportantColorDeclarations(
-      sanitizeCssTokens(tokenizeCss(value), baseURI, (reference) =>
-        defaultCssResourceResolver(reference, baseURI),
-      ),
+    return sanitizePlainOrTokenizedCss(value, baseURI, (reference) =>
+      defaultCssResourceResolver(reference, baseURI),
     );
   } catch (error) {
     if (error instanceof CssComplexityLimitError) return '';
@@ -1586,7 +1698,9 @@ function isLocalContentUrl(value: string, document: Document): boolean {
 
 function decodeDataStylesheet(value: string): string | null {
   const trimmed = value.trim();
-  if (!SAFE_DATA_STYLESHEET.test(trimmed)) return null;
+  if (trimmed.length > MAX_CSS_DATA_URI_LENGTH || !SAFE_DATA_STYLESHEET.test(trimmed)) {
+    return null;
+  }
   const separator = trimmed.indexOf(',');
   const metadata = trimmed.slice(0, separator).toLowerCase();
   const body = trimmed.slice(separator + 1);
@@ -1618,16 +1732,29 @@ function rememberCachedStylesheet(
     cache.set(key, existing);
     return existing;
   }
-  const request = loader().catch(() => null);
+  const request = loader().then(
+    (stylesheet) => {
+      if (stylesheet === null && cache.get(key) === request) {
+        cache.delete(key);
+      }
+      return stylesheet;
+    },
+    (error: unknown) => {
+      if (cache.get(key) === request) {
+        cache.delete(key);
+      }
+      if (error instanceof CssComplexityLimitError || isAbortedSpineSanitizeError(error)) {
+        throw error;
+      }
+      return null;
+    },
+  );
   if (cache.size >= MAX_STYLESHEET_CACHE_ENTRIES) {
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) cache.delete(oldest);
   }
   cache.set(key, request);
-  return request.then((stylesheet) => {
-    if (stylesheet === null && cache.get(key) === request) cache.delete(key);
-    return stylesheet;
-  });
+  return request;
 }
 
 function resolveSameHostUrl(reference: string, baseUrl: URL): URL | null {
@@ -1646,7 +1773,7 @@ async function resolveLocalStylesheet(
   visited: ReadonlySet<string>,
   depth = 0,
   budget: { remaining: number } = { remaining: MAX_STYLESHEET_IMPORT_COUNT },
-  cssBudget: CssSanitizeBudget = { steps: 0 },
+  cssBudget: CssSanitizeBudget = createCssSanitizeBudget(),
 ): Promise<string | null> {
   if (depth > MAX_STYLESHEET_IMPORT_DEPTH) return null;
   let raw: string;
@@ -1677,6 +1804,7 @@ async function resolveLocalStylesheet(
     },
     undefined,
     cssBudget,
+    depth,
   );
 }
 
@@ -1759,9 +1887,12 @@ async function resolveArchivedStylesheet(
   depth = 0,
   budget: { remaining: number } = { remaining: MAX_STYLESHEET_IMPORT_COUNT },
   options?: ArchivedStylesheetOptions | undefined,
-  cssBudget: CssSanitizeBudget = { steps: 0 },
+  cssBudget: CssSanitizeBudget = createCssSanitizeBudget(),
 ): Promise<string | null> {
-  if (depth > MAX_STYLESHEET_IMPORT_DEPTH || !archive.getText || options?.isAborted?.()) {
+  if (options?.isAborted?.()) {
+    throw createAbortedSpineSanitizeError();
+  }
+  if (depth > MAX_STYLESHEET_IMPORT_DEPTH || !archive.getText) {
     return null;
   }
   let raw: string | undefined;
@@ -1770,7 +1901,10 @@ async function resolveArchivedStylesheet(
   } catch {
     return null;
   }
-  if (typeof raw !== 'string' || options?.isAborted?.()) return null;
+  if (options?.isAborted?.()) {
+    throw createAbortedSpineSanitizeError();
+  }
+  if (typeof raw !== 'string') return null;
 
   return sanitizeCssWithImports(
     raw,
@@ -1778,6 +1912,9 @@ async function resolveArchivedStylesheet(
     (reference) =>
       rewriteArchivedCssResource(reference, archive, stylesheetPath, sectionDirectory, options),
     async (safeTarget) => {
+      if (options?.isAborted?.()) {
+        throw createAbortedSpineSanitizeError();
+      }
       const importedUrl = resolveArchiveUrl(safeTarget, stylesheetPath);
       if (!importedUrl || visited.has(importedUrl.pathname) || budget.remaining <= 0) {
         return null;
@@ -1796,6 +1933,7 @@ async function resolveArchivedStylesheet(
     },
     options?.isAborted,
     cssBudget,
+    depth,
   );
 }
 
@@ -1806,7 +1944,10 @@ async function loadArchivedStylesheet(
   cache: StylesheetCache,
   options?: ArchivedStylesheetOptions | undefined,
 ): Promise<string | null> {
-  if (!archive.getText || options?.isAborted?.()) return null;
+  if (options?.isAborted?.()) {
+    throw createAbortedSpineSanitizeError();
+  }
+  if (!archive.getText) return null;
   const hasCachedUrls = Boolean(archive.urlCache && Object.keys(archive.urlCache).length > 0);
   const mode = options?.lookupAssetUrl ? 'manifest' : hasCachedUrls ? 'cached' : 'rel';
   const key = `archive:${mode}:${sectionDirectory ?? 'blob'}->${stylesheetPath}`;
@@ -1826,10 +1967,16 @@ async function loadArchivedStylesheet(
   );
 }
 
+const XHTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+const MATHML_NAMESPACE = 'http://www.w3.org/1998/Math/MathML';
+const MOZILLA_PARSERERROR_NAMESPACE = 'http://www.mozilla.org/newlayout/xml/parsererror.xml';
+
 const FORBIDDEN_EPUB_ELEMENTS = new Set([
   'animate',
   'animatemotion',
   'animatetransform',
+  'annotation-xml',
   'applet',
   'embed',
   'foreignobject',
@@ -1853,13 +2000,106 @@ const FORBIDDEN_EPUB_ELEMENTS = new Set([
   'xmp',
 ]);
 
-function sanitizeXmlToHtmlHazards(document: Document): void {
-  if (document.documentElement?.localName.toLowerCase() === 'parsererror') {
-    const cleanHtml = document.createElementNS('http://www.w3.org/1999/xhtml', 'html');
-    cleanHtml.appendChild(document.createElementNS('http://www.w3.org/1999/xhtml', 'head'));
-    cleanHtml.appendChild(document.createElementNS('http://www.w3.org/1999/xhtml', 'body'));
-    document.replaceChild(cleanHtml, document.documentElement);
+function isParserErrorElement(element: Element): boolean {
+  const localName = element.localName?.toLowerCase() ?? '';
+  const tagName = element.tagName?.toLowerCase() ?? '';
+  return (
+    localName === 'parsererror' ||
+    tagName === 'parsererror' ||
+    tagName.endsWith(':parsererror') ||
+    element.namespaceURI === MOZILLA_PARSERERROR_NAMESPACE
+  );
+}
+
+function hasDocumentParserError(document: Document): boolean {
+  if (!document.documentElement) return true;
+  if (isParserErrorElement(document.documentElement)) return true;
+  for (const element of document.querySelectorAll('*')) {
+    if (isParserErrorElement(element)) return true;
   }
+  return false;
+}
+
+function resetDocumentToEmptyShell(document: Document): void {
+  for (const child of [...document.childNodes]) {
+    document.removeChild(child);
+  }
+  const cleanHtml =
+    document.contentType === 'text/html'
+      ? document.createElement('html')
+      : document.createElementNS(XHTML_NAMESPACE, 'html');
+  const cleanHead =
+    document.contentType === 'text/html'
+      ? document.createElement('head')
+      : document.createElementNS(XHTML_NAMESPACE, 'head');
+  const cleanPolicy =
+    document.contentType === 'text/html'
+      ? document.createElement('meta')
+      : document.createElementNS(XHTML_NAMESPACE, 'meta');
+  cleanPolicy.setAttribute('http-equiv', 'Content-Security-Policy');
+  cleanPolicy.setAttribute('content', EPUB_CONTENT_SECURITY_POLICY);
+  cleanHead.appendChild(cleanPolicy);
+  const cleanBody =
+    document.contentType === 'text/html'
+      ? document.createElement('body')
+      : document.createElementNS(XHTML_NAMESPACE, 'body');
+  cleanHtml.appendChild(cleanHead);
+  cleanHtml.appendChild(cleanBody);
+  document.appendChild(cleanHtml);
+}
+
+function enclosingForeignNamespace(element: Element): string | null {
+  for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+    const tag = parent.localName.toLowerCase();
+    if (tag === 'svg' && parent.namespaceURI === SVG_NAMESPACE) return SVG_NAMESPACE;
+    if (tag === 'math' && parent.namespaceURI === MATHML_NAMESPACE) return MATHML_NAMESPACE;
+  }
+  return null;
+}
+
+function normalizeXmlElementNamespaces(document: Document): void {
+  if (document.contentType === 'text/html' || !document.documentElement) return;
+  for (const element of [...document.querySelectorAll('*')]) {
+    if (!element.isConnected) continue;
+    const tag = element.localName.toLowerCase();
+    if (FORBIDDEN_EPUB_ELEMENTS.has(tag)) {
+      element.remove();
+      continue;
+    }
+    const foreignContainer = enclosingForeignNamespace(element);
+    const ns = element.namespaceURI;
+    if (foreignContainer === SVG_NAMESPACE) {
+      if (ns !== SVG_NAMESPACE) {
+        element.remove();
+      }
+      continue;
+    }
+    if (foreignContainer === MATHML_NAMESPACE) {
+      if (ns !== MATHML_NAMESPACE && ns !== SVG_NAMESPACE) {
+        element.remove();
+      }
+      continue;
+    }
+    if (ns === XHTML_NAMESPACE || ns === SVG_NAMESPACE || ns === MATHML_NAMESPACE) {
+      continue;
+    }
+    const replacement = document.createElementNS(XHTML_NAMESPACE, tag);
+    for (const attribute of [...element.attributes]) {
+      if (attribute.name === 'xmlns' || attribute.name.startsWith('xmlns:')) continue;
+      try {
+        replacement.setAttribute(attribute.localName || attribute.name, attribute.value);
+      } catch {
+        // Drop invalid XML-only qualified attribute names during namespace normalization.
+      }
+    }
+    while (element.firstChild) {
+      replacement.appendChild(element.firstChild);
+    }
+    element.parentNode?.replaceChild(replacement, element);
+  }
+}
+
+function sanitizeXmlToHtmlHazards(document: Document): void {
   const doctype = document.doctype;
   if (doctype && new XMLSerializer().serializeToString(doctype) !== '<!DOCTYPE html>') {
     doctype.parentNode?.replaceChild(
@@ -1887,6 +2127,8 @@ function sanitizeXmlToHtmlHazards(document: Document): void {
       node.parentNode?.removeChild(node);
     }
   }
+
+  normalizeXmlElementNamespaces(document);
 }
 
 function getAttributeCaseInsensitive(element: Element, targetName: string): string | null {
@@ -1927,11 +2169,28 @@ async function sanitizeStylesheets(
       }
       const placeholder = document.createComment('');
       link.replaceWith(placeholder);
-      const embedded = decodeDataStylesheet(href);
-      const stylesheet =
-        embedded !== null
-          ? sanitizeCss(embedded, document.baseURI)
-          : await resolveStylesheet(href, document);
+      let stylesheet: string | null;
+      try {
+        if (SAFE_DATA_STYLESHEET.test(href) && href.length > MAX_CSS_DATA_URI_LENGTH) {
+          throw new CssComplexityLimitError();
+        }
+        const embedded = decodeDataStylesheet(href);
+        stylesheet =
+          embedded !== null
+            ? await sanitizeCssWithImports(
+                embedded,
+                document.baseURI,
+                (reference) => defaultCssResourceResolver(reference, document.baseURI),
+                (safeTarget) => resolveStylesheet(safeTarget, document),
+              )
+            : await resolveStylesheet(href, document);
+      } catch (error) {
+        if (!(error instanceof CssComplexityLimitError)) {
+          placeholder.remove();
+          throw error;
+        }
+        stylesheet = null;
+      }
       if (stylesheet?.trim()) {
         const style = createEpubElement(document, 'style');
         style.textContent = stylesheet;
@@ -1992,13 +2251,153 @@ function stripReservedEpubStyleIds(document: Document): void {
   });
 }
 
+function assertSafeHtmlReparse(document: Document): void {
+  if (
+    document.contentType === 'text/html' ||
+    typeof XMLSerializer === 'undefined' ||
+    typeof DOMParser === 'undefined'
+  ) {
+    return;
+  }
+  const serialized = new XMLSerializer().serializeToString(document);
+  const reparsed = new DOMParser().parseFromString(serialized, 'text/html');
+  if (hasDocumentParserError(reparsed)) {
+    throw new Error('EPUB XHTML failed HTML reparse safety verification.');
+  }
+  const firstHeadChild = reparsed.head?.firstElementChild;
+  if (
+    !firstHeadChild ||
+    firstHeadChild.localName.toLowerCase() !== 'meta' ||
+    getAttributeCaseInsensitive(firstHeadChild, 'http-equiv')?.toLowerCase() !==
+      'content-security-policy' ||
+    getAttributeCaseInsensitive(firstHeadChild, 'content') !== EPUB_CONTENT_SECURITY_POLICY
+  ) {
+    throw new Error('EPUB Content-Security-Policy meta lost during HTML reparse.');
+  }
+
+  let baseCount = 0;
+  let policyCount = 0;
+  for (const element of reparsed.querySelectorAll('*')) {
+    const tag = element.localName.toLowerCase();
+    if (FORBIDDEN_EPUB_ELEMENTS.has(tag) || tag === 'link') {
+      throw new Error(`Unsafe element <${tag}> survived XHTML-to-HTML reparse.`);
+    }
+    if (tag === 'base') {
+      baseCount += 1;
+      const href = getAttributeCaseInsensitive(element, 'href') ?? '';
+      if (baseCount > 1 || !isSafeBaseReference(href, document)) {
+        throw new Error('Unsafe <base> element survived XHTML-to-HTML reparse.');
+      }
+    }
+    if (tag === 'meta') {
+      const httpEquiv = getAttributeCaseInsensitive(element, 'http-equiv');
+      if (httpEquiv !== null) {
+        if (
+          element.parentElement === reparsed.head &&
+          httpEquiv.toLowerCase() === 'content-security-policy' &&
+          getAttributeCaseInsensitive(element, 'content') === EPUB_CONTENT_SECURITY_POLICY
+        ) {
+          policyCount += 1;
+        } else {
+          throw new Error('Unsafe <meta http-equiv> survived XHTML-to-HTML reparse.');
+        }
+      }
+      if (getAttributeCaseInsensitive(element, 'name')?.toLowerCase() === 'referrer') {
+        throw new Error('Unsafe <meta name="referrer"> survived XHTML-to-HTML reparse.');
+      }
+    }
+    if (tag === 'style') {
+      const styleId = getAttributeCaseInsensitive(element, 'id') ?? '';
+      const isThemeStyle = styleId.startsWith(EPUBJS_THEME_STYLE_PREFIX);
+      const cssText = element.textContent ?? '';
+      const checked = sanitizePlainOrTokenizedCss(
+        cssText,
+        document.baseURI,
+        (reference) => defaultCssResourceResolver(reference, document.baseURI),
+        !isThemeStyle,
+      );
+      if (!isThemeStyle && /@import/i.test(checked) && cssText !== checked) {
+        throw new Error('Unsanitized CSS @import survived XHTML-to-HTML reparse.');
+      }
+    }
+    for (const attribute of element.attributes) {
+      const name = attribute.name.toLowerCase();
+      const localName = attribute.localName.toLowerCase();
+      if (
+        name === SAVED_TABINDEX_ATTR ||
+        localName === SAVED_TABINDEX_ATTR ||
+        name === 'data-turnleaf-sanitized' ||
+        localName === 'data-turnleaf-sanitized' ||
+        name.startsWith('on') ||
+        localName.startsWith('on') ||
+        name === 'ping' ||
+        localName === 'ping' ||
+        name === 'srcdoc' ||
+        localName === 'srcdoc' ||
+        name === 'xml:base'
+      ) {
+        throw new Error(`Unsafe attribute "${attribute.name}" survived XHTML-to-HTML reparse.`);
+      }
+      if (
+        name === 'srcset' ||
+        localName === 'srcset' ||
+        name === 'imagesrcset' ||
+        localName === 'imagesrcset'
+      ) {
+        if (sanitizeSrcset(attribute.value, document.baseURI) !== attribute.value) {
+          throw new Error('Unsafe srcset survived XHTML-to-HTML reparse.');
+        }
+        continue;
+      }
+      if (name === 'style' || localName === 'style') {
+        const checkedStyle = sanitizePlainOrTokenizedCss(
+          attribute.value,
+          document.baseURI,
+          (reference) => defaultCssResourceResolver(reference, document.baseURI),
+        );
+        if (!checkedStyle) {
+          throw new Error('Unsafe inline style survived XHTML-to-HTML reparse.');
+        }
+        continue;
+      }
+      if (!RESOURCE_ATTRIBUTES.has(name) && !RESOURCE_ATTRIBUTES.has(localName)) continue;
+      if (tag === 'base') continue;
+      const isHref = name === 'href' || localName === 'href';
+      const isSrc = name === 'src' || localName === 'src';
+      const isMediaSource =
+        isSrc &&
+        (tag === 'audio' ||
+          tag === 'video' ||
+          (tag === 'source' &&
+            ['audio', 'video'].includes(element.parentElement?.localName.toLowerCase() ?? '')));
+      const kind: EpubReferenceKind =
+        isHref && (tag === 'a' || tag === 'area') ? 'link' : isMediaSource ? 'media' : 'resource';
+      if (!isSafeEpubReference(attribute.value, kind, document.baseURI)) {
+        throw new Error(
+          `Unsafe resource reference "${attribute.name}" survived XHTML-to-HTML reparse.`,
+        );
+      }
+    }
+  }
+  if (policyCount !== 1) {
+    throw new Error('Duplicate or missing EPUB Content-Security-Policy meta after HTML reparse.');
+  }
+}
+
 export async function sanitizeEpubDocument(
   document: Document,
   stylesheetCache: StylesheetCache = new Map(),
   resolveStylesheet?: StylesheetResolver | undefined,
 ): Promise<void> {
+  if (hasDocumentParserError(document)) {
+    resetDocumentToEmptyShell(document);
+    throw new Error('EPUB document contains XML parser error.');
+  }
   sanitizeXmlToHtmlHazards(document);
-  if (!document.documentElement) return;
+  if (!document.documentElement) {
+    resetDocumentToEmptyShell(document);
+    throw new Error('EPUB document root element is missing.');
+  }
   const effectiveResolver: StylesheetResolver =
     resolveStylesheet ??
     ((href, currentDocument) =>
@@ -2149,11 +2548,12 @@ export async function sanitizeEpubDocument(
           }
           let safeThemeStyle: string;
           try {
-            safeThemeStyle = CSS_REQUIRES_TOKENIZATION.test(currentStyle)
-              ? sanitizeCssTokens(tokenizeCss(currentStyle), document.baseURI, (reference) =>
-                  defaultCssResourceResolver(reference, document.baseURI),
-                )
-              : currentStyle;
+            safeThemeStyle = sanitizePlainOrTokenizedCss(
+              currentStyle,
+              document.baseURI,
+              (reference) => defaultCssResourceResolver(reference, document.baseURI),
+              false,
+            );
           } catch (error) {
             if (!(error instanceof CssComplexityLimitError)) throw error;
             safeThemeStyle = '';
@@ -2168,14 +2568,19 @@ export async function sanitizeEpubDocument(
           }
           return;
         }
-        const safeStyle = CSS_REQUIRES_TOKENIZATION.test(currentStyle)
-          ? ((await sanitizeCssWithImports(
+        let safeStyle: string;
+        try {
+          safeStyle =
+            (await sanitizeCssWithImports(
               currentStyle,
               document.baseURI,
               (reference) => defaultCssResourceResolver(reference, document.baseURI),
               (safeTarget) => effectiveResolver(safeTarget, document),
-            )) ?? '')
-          : stripImportantColorDeclarations(currentStyle);
+            )) ?? '';
+        } catch (error) {
+          if (!(error instanceof CssComplexityLimitError)) throw error;
+          safeStyle = '';
+        }
         if (!safeStyle.trim()) {
           style.remove();
         } else if (style.localName !== 'style') {
@@ -2199,6 +2604,12 @@ export async function sanitizeEpubDocument(
   }
   await stylesheetsTask;
   installEpubContentPolicy(document);
+  try {
+    assertSafeHtmlReparse(document);
+  } catch (error) {
+    resetDocumentToEmptyShell(document);
+    throw error;
+  }
 }
 
 type AnySpineHookFn = (...hookArgs: unknown[]) => unknown;
@@ -2227,6 +2638,26 @@ function toAsyncSafeSpineHookFn(
   return wrapped;
 }
 
+function clearSpineSectionState(section: unknown): void {
+  if (!section || typeof section !== 'object') return;
+  const target = section as {
+    unload?: (() => void) | undefined;
+    document?: unknown;
+    contents?: unknown;
+    output?: unknown;
+  };
+  if (typeof target.unload === 'function') {
+    try {
+      target.unload();
+    } catch {
+      // Clear partial fields explicitly below if unload throws.
+    }
+  }
+  target.document = undefined;
+  target.contents = undefined;
+  target.output = undefined;
+}
+
 interface SpineSanitizerRegistration {
   task: AnySpineHookFn;
   rawTask: AnySpineHookFn;
@@ -2239,9 +2670,215 @@ interface SpineHookGuardState {
   originalRegister: NonNullable<EpubSpineContentHook['register']>;
   wrappedTasks: WeakMap<AnySpineHookFn, AnySpineHookFn>;
   sanitizers: Set<SpineSanitizerRegistration>;
+  guardedSections: WeakSet<object>;
+  guardedSpines: WeakSet<object>;
+  guardedSerializeHooks: WeakSet<object>;
 }
 
 const spineHookGuards = new WeakMap<object, SpineHookGuardState>();
+
+function assertSpineGuardReady(
+  contentHook: EpubSpineContentHook,
+  sanitizers: ReadonlySet<SpineSanitizerRegistration>,
+): void {
+  if (typeof contentHook.list !== 'function') {
+    throw new Error('EPUB spine content hook list is unavailable.');
+  }
+  const registered = contentHook.list();
+  if (!Array.isArray(registered)) {
+    throw new Error('EPUB spine content hook list is invalid.');
+  }
+  for (const entry of sanitizers) {
+    if (entry.isAborted?.()) {
+      throw createAbortedSpineSanitizeError();
+    }
+    if (!registered.includes(entry.task)) {
+      throw new Error('EPUB spine content sanitizer hook was removed before render.');
+    }
+  }
+}
+
+function assertSpineDocumentCompleted(
+  sanitizers: ReadonlySet<SpineSanitizerRegistration>,
+  doc: unknown,
+  section?: unknown,
+): void {
+  for (const entry of sanitizers) {
+    if (entry.isAborted?.()) {
+      clearSpineSectionState(section);
+      throw createAbortedSpineSanitizeError();
+    }
+    if (
+      !doc ||
+      typeof doc !== 'object' ||
+      hasDocumentParserError(doc as Document) ||
+      !entry.sanitizedDocuments.has(doc as Document)
+    ) {
+      clearSpineSectionState(section);
+      throw new Error('EPUB chapter was not sanitized before serialization.');
+    }
+  }
+}
+
+function reportSpineGuardError(
+  sanitizers: ReadonlySet<SpineSanitizerRegistration>,
+  error: unknown,
+  fallbackMessage: string,
+): Error {
+  if (isAbortedSpineSanitizeError(error)) {
+    return error as Error;
+  }
+  const normalized = normalizeError(error, fallbackMessage);
+  for (const entry of sanitizers) {
+    entry.onError?.(normalized);
+  }
+  return normalized;
+}
+
+function guardSectionForSpineHook(
+  section: unknown,
+  contentHook: EpubSpineContentHook,
+  guard: SpineHookGuardState,
+): void {
+  if (!section || typeof section !== 'object' || guard.guardedSections.has(section)) return;
+  const target = section as SpineSection;
+  if (typeof target.load !== 'function' && typeof target.render !== 'function') return;
+  guard.guardedSections.add(section);
+
+  if (typeof target.load === 'function') {
+    const originalLoad = target.load;
+    target.load = async function (
+      this: SpineSection,
+      request: (url: string) => Promise<Document>,
+    ): Promise<unknown> {
+      try {
+        assertSpineGuardReady(contentHook, guard.sanitizers);
+        const loaded = await originalLoad.call(this, request);
+        if (this.document !== undefined || 'hooks' in this) {
+          assertSpineDocumentCompleted(guard.sanitizers, this.document, this);
+          if (this.document?.documentElement && this.contents !== this.document.documentElement) {
+            this.contents = this.document.documentElement;
+            return this.contents;
+          }
+        }
+        return loaded;
+      } catch (error) {
+        clearSpineSectionState(this);
+        throw reportSpineGuardError(
+          guard.sanitizers,
+          error,
+          'EPUB chapter was not sanitized before serialization.',
+        );
+      }
+    };
+  }
+
+  if (typeof target.render === 'function') {
+    target.render = async function (
+      this: SpineSection,
+      request?: (url: string) => Promise<Document>,
+    ): Promise<string> {
+      try {
+        assertSpineGuardReady(contentHook, guard.sanitizers);
+        const loadedContents = await this.load(request as (url: string) => Promise<Document>);
+        assertSpineGuardReady(contentHook, guard.sanitizers);
+        assertSpineDocumentCompleted(guard.sanitizers, this.document, this);
+        const rootElement = this.document?.documentElement;
+        const serializeTarget = rootElement ?? (loadedContents as Element | undefined);
+        if (!serializeTarget || (rootElement && loadedContents && loadedContents !== rootElement)) {
+          this.contents = rootElement;
+        }
+        if (!rootElement) {
+          throw new Error('EPUB chapter was not sanitized before serialization.');
+        }
+        const serialized = new XMLSerializer().serializeToString(rootElement);
+        this.output = serialized;
+        assertSpineGuardReady(contentHook, guard.sanitizers);
+        assertSpineDocumentCompleted(guard.sanitizers, this.document, this);
+        if (typeof this.hooks?.serialize?.trigger === 'function') {
+          await this.hooks.serialize.trigger(this.output, this);
+        }
+        assertSpineGuardReady(contentHook, guard.sanitizers);
+        assertSpineDocumentCompleted(guard.sanitizers, this.document, this);
+        return this.output ?? serialized;
+      } catch (error) {
+        clearSpineSectionState(this);
+        throw reportSpineGuardError(
+          guard.sanitizers,
+          error,
+          'EPUB chapter failed pre-serialization verification.',
+        );
+      }
+    };
+  }
+}
+
+function guardBookSpineSections(
+  book: EpubBookLike,
+  contentHook: EpubSpineContentHook,
+  guard: SpineHookGuardState,
+): void {
+  const spine = book.spine;
+  if (!spine || typeof spine !== 'object') return;
+  if (Array.isArray(spine.spineItems)) {
+    for (const section of spine.spineItems) {
+      guardSectionForSpineHook(section, contentHook, guard);
+    }
+  }
+  const serializeHook = spine.hooks?.serialize;
+  if (
+    serializeHook &&
+    typeof serializeHook === 'object' &&
+    typeof serializeHook.trigger === 'function' &&
+    !guard.guardedSerializeHooks.has(serializeHook)
+  ) {
+    guard.guardedSerializeHooks.add(serializeHook);
+    const originalSerializeTrigger = serializeHook.trigger;
+    serializeHook.trigger = async function (this: unknown, ...args: unknown[]): Promise<unknown> {
+      const section = args[1] as SpineSection | undefined;
+      try {
+        assertSpineGuardReady(contentHook, guard.sanitizers);
+        if (
+          section &&
+          typeof section === 'object' &&
+          ('document' in section || 'hooks' in section)
+        ) {
+          assertSpineDocumentCompleted(guard.sanitizers, section.document, section);
+        }
+        const result = await originalSerializeTrigger.apply(this, args);
+        assertSpineGuardReady(contentHook, guard.sanitizers);
+        if (
+          section &&
+          typeof section === 'object' &&
+          ('document' in section || 'hooks' in section)
+        ) {
+          assertSpineDocumentCompleted(guard.sanitizers, section.document, section);
+        }
+        return result;
+      } catch (error) {
+        clearSpineSectionState(section);
+        throw reportSpineGuardError(
+          guard.sanitizers,
+          error,
+          'EPUB spine serialize guard rejected unsanitized chapter.',
+        );
+      }
+    };
+  }
+  if (!guard.guardedSpines.has(spine)) {
+    guard.guardedSpines.add(spine);
+    if (typeof spine.get === 'function') {
+      const originalGet = spine.get;
+      spine.get = function (this: unknown, target?: unknown): SpineSection | null | undefined {
+        const section = originalGet.call(this, target);
+        if (section) {
+          guardSectionForSpineHook(section, contentHook, guard);
+        }
+        return section;
+      };
+    }
+  }
+}
 
 export interface EpubSpineSanitizerOptions {
   isAborted?: (() => boolean) | undefined;
@@ -2304,8 +2941,16 @@ export function registerEpubSpineSanitizer(
       throw toRegistrationError(error, 'EPUB spine content sanitizer hook registration failed.');
     }
 
-    guard = { originalRegister, wrappedTasks, sanitizers };
-    spineHookGuards.set(contentHook, guard);
+    const createdGuard: SpineHookGuardState = {
+      originalRegister,
+      wrappedTasks,
+      sanitizers,
+      guardedSections: new WeakSet<object>(),
+      guardedSpines: new WeakSet<object>(),
+      guardedSerializeHooks: new WeakSet<object>(),
+    };
+    guard = createdGuard;
+    spineHookGuards.set(contentHook, createdGuard);
 
     contentHook.register = function (this: unknown, ...entries: unknown[]): void {
       const wrappedEntries = entries.map((entry) => {
@@ -2336,38 +2981,30 @@ export function registerEpubSpineSanitizer(
 
     const originalTrigger = contentHook.trigger;
     contentHook.trigger = async function (this: unknown, ...args: unknown[]): Promise<unknown> {
-      const activeSanitizers = [...sanitizers].filter((entry) => !entry.isAborted?.());
+      const section = args[1];
+      if (section && typeof section === 'object') {
+        guardSectionForSpineHook(section, contentHook, createdGuard);
+      }
       try {
-        if (typeof contentHook.list !== 'function') {
-          throw new Error('EPUB spine content hook list is unavailable.');
-        }
-        const registered = contentHook.list();
-        if (!Array.isArray(registered)) {
-          throw new Error('EPUB spine content hook list is invalid.');
-        }
-        for (const entry of activeSanitizers) {
-          if (!registered.includes(entry.task)) {
-            throw new Error('EPUB spine content sanitizer hook was removed before render.');
-          }
-        }
+        assertSpineGuardReady(contentHook, sanitizers);
         const result = await originalTrigger.apply(this, args);
         const doc = args[0];
         if (doc && typeof doc === 'object') {
-          for (const entry of activeSanitizers) {
-            if (!entry.isAborted?.() && !entry.sanitizedDocuments.has(doc as Document)) {
-              throw new Error(
-                'EPUB spine content sanitizer did not complete before serialization.',
-              );
-            }
+          assertSpineDocumentCompleted(sanitizers, doc, section);
+          if (
+            section &&
+            typeof section === 'object' &&
+            (doc as Document).documentElement &&
+            (section as SpineSection).contents !== undefined &&
+            (section as SpineSection).contents !== (doc as Document).documentElement
+          ) {
+            (section as SpineSection).contents = (doc as Document).documentElement;
           }
         }
         return result;
       } catch (error) {
-        const normalized = normalizeError(error, 'EPUB spine content sanitizer failed.');
-        for (const entry of activeSanitizers) {
-          entry.onError?.(normalized);
-        }
-        throw normalized;
+        clearSpineSectionState(section);
+        throw reportSpineGuardError(sanitizers, error, 'EPUB spine content sanitizer failed.');
       }
     };
   }
@@ -2375,38 +3012,54 @@ export function registerEpubSpineSanitizer(
   const sanitizedDocuments = options?.sanitizedDocuments ?? new WeakSet<Document>();
 
   const sanitizeSpineContent = async (document: Document, section: SpineSection): Promise<void> => {
-    stripReservedEpubStyleIds(document);
-    await sanitizeEpubDocument(document, stylesheetCache, async (href, currentDocument) => {
-      if (options?.isAborted?.()) return null;
-      if (href.toLowerCase().startsWith('blob:')) {
-        return isSameOriginBlobUrl(href, currentDocument.baseURI)
-          ? loadLocalStylesheet(new URL(href), stylesheetCache)
-          : null;
-      }
-      const sectionPath = section?.url ?? section?.href;
-      if (book.archive?.getText && sectionPath) {
-        const sectionUrl = resolveArchiveUrl(sectionPath, '/');
-        const stylesheetUrl = sectionUrl ? resolveArchiveUrl(href, sectionUrl.pathname) : null;
-        if (!stylesheetUrl || !sectionUrl) return null;
-        return loadArchivedStylesheet(
-          book.archive,
-          stylesheetUrl.pathname,
-          archiveDirectoryOf(sectionUrl.pathname),
-          stylesheetCache,
-          { baseURI: currentDocument.baseURI, isAborted: options?.isAborted },
-        );
-      }
-      if (book.archived) {
-        return null;
-      }
-      if (isLocalContentUrl(href, currentDocument)) {
-        return loadLocalStylesheet(new URL(href, currentDocument.baseURI), stylesheetCache);
-      }
-      return null;
-    });
-    if (!options?.isAborted?.()) {
-      sanitizedDocuments.add(document);
+    if (options?.isAborted?.()) {
+      clearSpineSectionState(section);
+      throw createAbortedSpineSanitizeError();
     }
+    try {
+      stripReservedEpubStyleIds(document);
+      await sanitizeEpubDocument(document, stylesheetCache, async (href, currentDocument) => {
+        if (options?.isAborted?.()) {
+          throw createAbortedSpineSanitizeError();
+        }
+        if (href.toLowerCase().startsWith('blob:')) {
+          return isSameOriginBlobUrl(href, currentDocument.baseURI)
+            ? loadLocalStylesheet(new URL(href), stylesheetCache)
+            : null;
+        }
+        const sectionPath = section?.url ?? section?.href;
+        if (book.archive?.getText && sectionPath) {
+          const sectionUrl = resolveArchiveUrl(sectionPath, '/');
+          const stylesheetUrl = sectionUrl ? resolveArchiveUrl(href, sectionUrl.pathname) : null;
+          if (!stylesheetUrl || !sectionUrl) return null;
+          return loadArchivedStylesheet(
+            book.archive,
+            stylesheetUrl.pathname,
+            archiveDirectoryOf(sectionUrl.pathname),
+            stylesheetCache,
+            { baseURI: currentDocument.baseURI, isAborted: options?.isAborted },
+          );
+        }
+        if (book.archived) {
+          return null;
+        }
+        if (isLocalContentUrl(href, currentDocument)) {
+          return loadLocalStylesheet(new URL(href, currentDocument.baseURI), stylesheetCache);
+        }
+        return null;
+      });
+    } catch (error) {
+      clearSpineSectionState(section);
+      throw error;
+    }
+    if (options?.isAborted?.()) {
+      clearSpineSectionState(section);
+      throw createAbortedSpineSanitizeError();
+    }
+    if (section && typeof section === 'object' && document.documentElement) {
+      section.contents = document.documentElement;
+    }
+    sanitizedDocuments.add(document);
   };
 
   const wrappedSanitize = toAsyncSafeSpineHookFn(
@@ -2438,6 +3091,15 @@ export function registerEpubSpineSanitizer(
     isAborted: options?.isAborted,
     onError: options?.onError,
   });
+
+  const activeGuard = guard;
+  guardBookSpineSections(book, contentHook, activeGuard);
+  void book.loaded?.spine?.then(
+    () => {
+      guardBookSpineSections(book, contentHook, activeGuard);
+    },
+    () => {},
+  );
 
   return { contentHook, hookTask: wrappedSanitize };
 }
@@ -2600,11 +3262,15 @@ export class ReaderSession {
           return [];
         }
         bookWithReplacements.spine?.hooks?.serialize?.register?.((output, section) => {
-          if (
-            this.destroyed ||
-            this.spineSanitizerError ||
-            typeof bookWithReplacements.resources?.substitute !== 'function'
-          ) {
+          if (this.spineSanitizerError) {
+            clearSpineSectionState(section);
+            throw this.spineSanitizerError;
+          }
+          if (this.destroyed) {
+            clearSpineSectionState(section);
+            throw createAbortedSpineSanitizeError();
+          }
+          if (typeof bookWithReplacements.resources?.substitute !== 'function') {
             return;
           }
           section.output = bookWithReplacements.resources.substitute(output, section.url ?? '');
@@ -2690,7 +3356,7 @@ export class ReaderSession {
 
     try {
       const installed = registerEpubSpineSanitizer(targetBook, this.stylesheetCache, {
-        isAborted: () => this.destroyed && this.spineSanitizerError === null,
+        isAborted: () => this.destroyed,
         sanitizedDocuments: this.sanitizedDocuments,
         onError: (error) => {
           this.recordSpineSanitizerFailure(error, false);
@@ -2759,15 +3425,38 @@ export class ReaderSession {
         this.patchedSections.add(section);
         const originalLoad = section.load;
         section.load = async (request) => {
+          if (this.spineSanitizerError) {
+            clearSpineSectionState(section);
+            throw this.spineSanitizerError;
+          }
+          if (this.destroyed) {
+            clearSpineSectionState(section);
+            throw createAbortedSpineSanitizeError();
+          }
           this.assertSpineSanitizerReady();
-          const loaded = await originalLoad.call(section, request);
+          let loaded: unknown;
+          try {
+            loaded = await originalLoad.call(section, request);
+          } catch (error) {
+            clearSpineSectionState(section);
+            throw error;
+          }
+          if (this.spineSanitizerError) {
+            clearSpineSectionState(section);
+            throw this.spineSanitizerError;
+          }
+          if (this.destroyed) {
+            clearSpineSectionState(section);
+            throw createAbortedSpineSanitizeError();
+          }
           const sectionDoc = section.document;
-          const abortedCleanly = this.destroyed && this.spineSanitizerError === null;
           if (
-            !abortedCleanly &&
             (sectionDoc !== undefined || 'hooks' in section) &&
-            (!sectionDoc || !this.sanitizedDocuments.has(sectionDoc))
+            (!sectionDoc ||
+              hasDocumentParserError(sectionDoc) ||
+              !this.sanitizedDocuments.has(sectionDoc))
           ) {
+            clearSpineSectionState(section);
             throw this.recordSpineSanitizerFailure(
               new Error('EPUB chapter was not sanitized before serialization.'),
               false,
@@ -2775,6 +3464,43 @@ export class ReaderSession {
           }
           return loaded;
         };
+
+        if (typeof section.render === 'function') {
+          const originalRender = section.render;
+          section.render = async (request) => {
+            if (this.spineSanitizerError) {
+              clearSpineSectionState(section);
+              throw this.spineSanitizerError;
+            }
+            if (this.destroyed) {
+              clearSpineSectionState(section);
+              throw createAbortedSpineSanitizeError();
+            }
+            this.assertSpineSanitizerReady();
+            const rendered = await originalRender.call(section, request);
+            if (this.spineSanitizerError) {
+              clearSpineSectionState(section);
+              throw this.spineSanitizerError;
+            }
+            if (this.destroyed) {
+              clearSpineSectionState(section);
+              throw createAbortedSpineSanitizeError();
+            }
+            const sectionDoc = section.document;
+            if (
+              !sectionDoc ||
+              hasDocumentParserError(sectionDoc) ||
+              !this.sanitizedDocuments.has(sectionDoc)
+            ) {
+              clearSpineSectionState(section);
+              throw this.recordSpineSanitizerFailure(
+                new Error('EPUB chapter was not sanitized before serialization.'),
+                false,
+              );
+            }
+            return rendered;
+          };
+        }
       }
     }
   }
@@ -3442,10 +4168,16 @@ export class ReaderSession {
     this.highlightStyleKey = null;
     this.highlightCfis.clear();
     this.reflowPending = false;
+    const book = this.book as unknown as EpubBookLike;
+    for (const section of [
+      ...(this.spine?.sections ?? []),
+      ...(Array.isArray(book.spine?.spineItems) ? book.spine.spineItems : []),
+    ]) {
+      clearSpineSectionState(section);
+    }
     this.spine = null;
     this.stylesheetCache.clear();
     // EPUB.js 0.3 revokes its archive cache's keys, which are file paths.
-    const book = this.book as unknown as EpubBookLike;
     const replacementList = Array.isArray(book.resources?.replacementUrls)
       ? (book.resources.replacementUrls as Array<string | undefined>)
       : [];
@@ -3718,35 +4450,56 @@ export class ReaderSession {
       if (archiveSource && typeof archiveSource.getText === 'function') {
         const archiveUrl = resolveArchiveUrl(absolute, '/');
         if (!archiveUrl) return null;
-        return loadArchivedStylesheet(
-          archiveSource,
-          archiveUrl.pathname,
-          null,
-          this.stylesheetCache,
-          {
-            baseURI: baseOrigin(),
-            lookupAssetUrl: buildManifestAssetLookup(resolveHref),
-            isAborted: () => this.destroyed,
-          },
-        );
+        try {
+          return await loadArchivedStylesheet(
+            archiveSource,
+            archiveUrl.pathname,
+            null,
+            this.stylesheetCache,
+            {
+              baseURI: baseOrigin(),
+              lookupAssetUrl: buildManifestAssetLookup(resolveHref),
+              isAborted: () => this.destroyed,
+            },
+          );
+        } catch (error) {
+          if (error instanceof CssComplexityLimitError || isAbortedSpineSanitizeError(error)) {
+            return null;
+          }
+          throw error;
+        }
       }
 
       if (typeof resources.settings?.request !== 'function') return null;
       if (typeof resources.substitute !== 'function') return null;
       const substituteFn = resources.substitute.bind(resources);
-      return rememberCachedStylesheet(
-        `resource:${absolute}`,
-        async () => {
-          if (this.destroyed) return null;
-          const response = resources.settings?.request?.(absolute, 'text');
-          if (!response) return null;
-          const rawText = await response;
-          if (this.destroyed || typeof rawText !== 'string') return null;
-          const substituted = substituteFn(rawText, absolute);
-          return sanitizeCss(substituted, baseOrigin());
-        },
-        this.stylesheetCache,
-      );
+      try {
+        return await rememberCachedStylesheet(
+          `resource:${absolute}`,
+          async () => {
+            if (this.destroyed) {
+              throw createAbortedSpineSanitizeError();
+            }
+            const response = resources.settings?.request?.(absolute, 'text');
+            if (!response) return null;
+            const rawText = await response;
+            if (this.destroyed) {
+              throw createAbortedSpineSanitizeError();
+            }
+            if (typeof rawText !== 'string') return null;
+            const substituted = substituteFn(rawText, absolute);
+            return sanitizePlainOrTokenizedCss(substituted, baseOrigin(), (reference) =>
+              defaultCssResourceResolver(reference, baseOrigin()),
+            );
+          },
+          this.stylesheetCache,
+        );
+      } catch (error) {
+        if (error instanceof CssComplexityLimitError || isAbortedSpineSanitizeError(error)) {
+          return null;
+        }
+        throw error;
+      }
     };
 
     resources.createCssFile = async (href: string, archive?: unknown, resolver?: unknown) => {
@@ -4088,11 +4841,21 @@ export class ReaderSession {
 
   private async runDisplayOperation<T>(operation: () => Promise<T>): Promise<T> {
     this.assertSpineSanitizerReady();
+    if (this.destroyed) {
+      return undefined as T;
+    }
     this.displayOperationCount += 1;
     const rendition = this.rendition;
     let onDisplayError: ((error: unknown) => void) | null = null;
     const displayErrorPromise = new Promise<never>((_, reject) => {
       onDisplayError = (error: unknown) => {
+        if (
+          this.destroyed &&
+          this.spineSanitizerError === null &&
+          isAbortedSpineSanitizeError(error)
+        ) {
+          return;
+        }
         reject(normalizeError(error, 'EPUB chapter display failed.'));
       };
     });
@@ -4109,6 +4872,12 @@ export class ReaderSession {
       ]);
       if (this.spineSanitizerError) throw this.spineSanitizerError;
       return result;
+    } catch (error) {
+      if (this.spineSanitizerError) throw this.spineSanitizerError;
+      if (this.destroyed && isAbortedSpineSanitizeError(error)) {
+        return undefined as T;
+      }
+      throw error;
     } finally {
       if (rendition?.off && onDisplayError) {
         rendition.off('displayerror', onDisplayError);
@@ -4452,6 +5221,7 @@ export class ReaderSession {
         });
         return this.isCurrentLocationOperation(generation);
       } catch (error) {
+        if (this.spineSanitizerError) throw this.spineSanitizerError;
         if (!this.isCurrentLocationOperation(generation)) return false;
         if (isAbortedViewDisplayError(error)) {
           if (this.resizeRevision !== resizeRevisionBefore && !rendition.location?.start?.cfi) {
