@@ -3,16 +3,15 @@ name: CodeQL
 on:
   push:
     branches:
-      - main
       - master
   pull_request:
     branches:
-      - main
       - master
     types:
       - opened
       - synchronize
       - reopened
+      - edited
       - closed
   schedule:
     - cron: 17 3 * * 1
@@ -24,12 +23,14 @@ permissions:
   security-events: write
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base.ref.from) && github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base.ref.from) }}
 
 jobs:
   detect-ios-changes:
-    if: github.event.action != 'closed'
+    if: >-
+      github.event.action != 'closed' &&
+      !(github.event.action == 'edited' && !github.event.changes.base.ref.from)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -54,7 +55,9 @@ jobs:
         run: node scripts/detect-ios-changes.mjs
 
   analyze:
-    if: github.event.action != 'closed'
+    if: >-
+      github.event.action != 'closed' &&
+      !(github.event.action == 'edited' && !github.event.changes.base.ref.from)
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
