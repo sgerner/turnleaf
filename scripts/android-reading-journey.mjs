@@ -82,6 +82,8 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
   let coverRedirects = 0;
   let downloadRedirects = 0;
   let foreignAuthHeaders = 0;
+  let requestCount = 0;
+  let inFlightRequests = 0;
   let offline = false;
   let redirectCrossOrigin = crossOriginRedirects;
   const offlineRequests = [];
@@ -119,6 +121,16 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
       response.writeHead(503).end();
       return;
     }
+    requestCount += 1;
+    inFlightRequests += 1;
+    let settled = false;
+    const onDone = () => {
+      if (settled) return;
+      settled = true;
+      inFlightRequests -= 1;
+    };
+    response.once('finish', onDone);
+    response.once('close', onDone);
     if (request.headers['x-api-key'] !== key) {
       response.writeHead(401).end();
       return;
@@ -294,6 +306,12 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
     get foreignAuthHeaders() {
       return foreignAuthHeaders;
     },
+    get requestCount() {
+      return requestCount;
+    },
+    get inFlightRequests() {
+      return inFlightRequests;
+    },
     offlineRequests,
     notFoundPaths,
     foreignRequests,
@@ -461,12 +479,17 @@ async function verifyPopulatedNativeStorageJourney(fixture, getWeb, setWeb) {
   ]);
 
   let web = getWeb();
-  await waitFor('refresh populated multi-book library', () =>
-    web.evaluate(click('[aria-label="Refresh library"]')),
-  );
-  await waitFor('all 5 populated catalog cards', () =>
-    web.evaluate("document.querySelectorAll('article[data-book-id]').length === 5"),
-  );
+  await waitFor('native connectivity settled before populated storage journey', async () => {
+    const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
+    return Boolean(status?.connected && status.connectionType !== 'none');
+  });
+  await waitFor('all 5 populated catalog cards', async () => {
+    if (await web.evaluate("document.querySelectorAll('article[data-book-id]').length === 5")) {
+      return true;
+    }
+    await web.evaluate(click('[aria-label="Refresh library"]'));
+    return false;
+  });
 
   await downloadBookOfflineViaMenu(web, ':2:20', book2Title);
   await downloadBookOfflineViaMenu(web, ':4:40', book4Title);
@@ -601,12 +624,11 @@ async function verifyPopulatedNativeStorageJourney(fixture, getWeb, setWeb) {
     },
   ]);
 
-  await waitFor('trigger remap refresh', () =>
-    web.evaluate(click('[aria-label="Refresh library"]')),
-  );
-  await waitFor('reconcileBooks committed before local file scan', () =>
-    web.evaluate('Boolean(window.__reconcilePaused)'),
-  );
+  await waitFor('reconcileBooks committed before local file scan', async () => {
+    if (await web.evaluate('Boolean(window.__reconcilePaused)')) return true;
+    await web.evaluate(click('[aria-label="Refresh library"]'));
+    return false;
+  });
 
   // Delete the remapped :5:501 row in SQLite so :5:50 exercises a remapped ID whose file AND target row are already deleted.
   await runTurnleafSqlite(web, 'DELETE FROM books WHERE series_id=5');
@@ -718,12 +740,22 @@ async function verifyPopulatedNativeStorageJourney(fixture, getWeb, setWeb) {
   fixture.setSeriesCatalog([
     { id: 1, libraryId: 1, volumeId: 1, chapterId: 101, title, pages: 2, isbn: '9780000000001' },
   ]);
-  await waitFor('refresh library to mark series 2 remote_available=0', () =>
-    web.evaluate(click('[aria-label="Refresh library"]')),
-  );
-  await waitFor('refresh idle before rollback test', () =>
-    web.evaluate('!document.querySelector(\'[aria-label="Refresh library"]\')?.disabled'),
-  );
+  await waitFor('series 2 marked remote_available=0 before rollback test', async () => {
+    const rows = await queryTurnleafSqlite(
+      web,
+      'SELECT remote_available FROM books WHERE series_id=2',
+    );
+    const idle = await web.evaluate(
+      '!document.querySelector(\'[aria-label="Refresh library"]\')?.disabled',
+    );
+    if (rows.length === 1 && Number(rows[0].remote_available) === 0 && idle) {
+      return true;
+    }
+    if (idle) {
+      await web.evaluate(click('[aria-label="Refresh library"]'));
+    }
+    return false;
+  });
 
   await runAs('mkdir', '-p', 'files/books/hold');
   await runAs('cp', 'files/books/locked/book-2.epub', 'files/books/hold/keep.epub');
@@ -958,7 +990,7 @@ async function run() {
       fill('#kavita-auth-key', ${JSON.stringify(key)});
     })()`);
     await waitFor('HTTP consent control', () => web.evaluate(click('input[type=checkbox]')));
-    await web.evaluate(click('button[type=submit]'));
+    await waitFor('submit onboarding', () => web.evaluate(click('button[type=submit]')));
 
     await waitFor('catalog book card', () =>
       web.evaluate("Boolean(document.querySelector('[data-book-open]'))"),
@@ -987,11 +1019,23 @@ async function run() {
     if (fixture.downloads !== 1) throw new Error('Expected one EPUB transfer.');
 
     disabledNetwork = true;
-    await adb('shell', 'svc', 'wifi', 'disable');
     await adb('shell', 'svc', 'data', 'disable');
+    await adb('shell', 'svc', 'wifi', 'disable');
+    let previousRequestCount = -1;
     await waitFor('disconnected state', async () => {
       const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
-      return status?.connected === false && status?.connectionType === 'none';
+      if (
+        status?.connected !== false ||
+        status?.connectionType !== 'none' ||
+        fixture.inFlightRequests > 0
+      ) {
+        previousRequestCount = -1;
+        return false;
+      }
+      const currentRequestCount = fixture.requestCount;
+      const settled = currentRequestCount === previousRequestCount;
+      previousRequestCount = currentRequestCount;
+      return settled;
     });
     fixture.setOffline(true);
     const uploadCount = fixture.uploads.length;

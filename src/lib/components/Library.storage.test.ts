@@ -1684,7 +1684,11 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
 
     // 2. Start opening downloaded bookOne (gated on /api/Reader/get-progress) and verify Delete server is disabled while resolvingOpenProgress is active.
     gateOpenProbe = true;
-    harness.statErrorForPath = bookOnePath;
+    const statGate = deferred<void>();
+    vi.mocked(Filesystem.stat).mockImplementationOnce(async () => {
+      await statGate.promise;
+      throw new Error('Stat aborted after probe');
+    });
     target
       .querySelector<HTMLButtonElement>(`article[data-book-id="${bookOne.id}"] [data-book-open]`)
       ?.click();
@@ -1694,7 +1698,7 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     expect(findButton(target, 'Delete server')?.disabled).toBe(true);
 
     gateOpenProbe = false;
-    harness.statErrorForPath = null;
+    statGate.resolve();
     releaseOpenProbe.resolve();
     await vi.waitFor(() => {
       expect(findButton(target, 'Delete server')?.disabled).toBe(false);
@@ -1707,14 +1711,24 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     const secondSyncStarted = deferred<void>();
     const releaseSecondSync = deferred<void>();
     let secondSyncDone = false;
+    let progressUploadsDuringTeardown = 0;
+    let openProbesDuringTeardown = 0;
+    let inCredentialTeardown = false;
     const origHandler = harness.httpHandler;
     harness.httpHandler = async (opts) => {
       const parsed = new URL(opts.url);
       if (parsed.pathname === '/api/Reader/progress' && opts.method === 'POST') {
+        if (inCredentialTeardown) {
+          progressUploadsDuringTeardown += 1;
+          return { status: 200, headers: {}, data: {} };
+        }
         secondSyncStarted.resolve();
         await releaseSecondSync.promise;
         secondSyncDone = true;
         return { status: 200, headers: {}, data: {} };
+      }
+      if (parsed.pathname === '/api/Reader/get-progress' && inCredentialTeardown) {
+        openProbesDuringTeardown += 1;
       }
       return origHandler(opts);
     };
@@ -1723,6 +1737,7 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     const releaseRemoveApiKey = deferred<void>();
     harness.removeApiKeyMock.mockImplementationOnce(async () => {
       expect(secondSyncDone).toBe(true);
+      inCredentialTeardown = true;
       removeApiKeyEntered.resolve();
       await releaseRemoveApiKey.promise;
     });
@@ -1754,6 +1769,20 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     expect(
       target.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')?.disabled,
     ).toBe(true);
+    harness.saveApiKeyMock.mockClear();
+    // Attempt credential update, book open, and reconnect sync while credential/database teardown is in progress.
+    const teardownKeyInput = target.querySelector<HTMLInputElement>('#replacement-api-key');
+    teardownKeyInput
+      ?.closest('form')
+      ?.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+    target
+      .querySelector<HTMLButtonElement>(`article[data-book-id="${bookOne.id}"] [data-book-open]`)
+      ?.click();
+    window.dispatchEvent(new Event('online'));
+    flushSync();
+    expect(harness.saveApiKeyMock).not.toHaveBeenCalled();
+    expect(openProbesDuringTeardown).toBe(0);
+    expect(progressUploadsDuringTeardown).toBe(0);
     expect(await getServer()).toMatchObject({
       id: server.id,
       baseUrl: server.baseUrl,
