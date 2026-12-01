@@ -1003,15 +1003,19 @@ describe('Library and Reader transport and server reachability coordination', ()
     await waitForCondition(() => seriesCalls === 1);
     await new Promise((resolve) => setTimeout(resolve, 25));
 
-    // Emit hardcoded Android NetworkPlugin.java onLost callback while cellular stays active:
-    // connectivity stays unconfirmed until the 300ms delayed native check completes.
+    // Emit hardcoded Android NetworkPlugin.java onLost callback followed by an active native event
+    // during the 300ms delay: handoff stays blocked with zero requests until stable confirmation.
     await saveLocalProgress(downloadedBook, 'epubcfi(/6/4!/4/8)', '//body/p[8]', 0.35, 1);
     for (const listener of networkListeners) {
       listener({ connected: false, connectionType: 'none' });
     }
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'cellular' });
+    }
     for (const listener of appStateListeners) listener({ isActive: false });
     window.dispatchEvent(new Event('online'));
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await new Promise((resolve) => setTimeout(resolve, 100));
     expect(seriesCalls).toBe(1);
     expect(progressSaves).toBe(0);
 

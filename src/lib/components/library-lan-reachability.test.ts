@@ -2555,14 +2555,20 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     for (const listener of harness.networkListeners) {
       listener({ connected: false, connectionType: 'none' });
     }
+    flushSync();
+
+    // Emit a transient active native event during the 300ms settling delay while OS status still
+    // transiently reports departing cellular: the generation-owned settling check must keep the
+    // handoff blocked without starting immediate confirmation or releasing the unconfirmed gate.
+    await new Promise((resolve) => setTimeout(resolve, 40));
     for (const listener of harness.networkListeners) {
-      listener({ connected: false, connectionType: 'none' });
+      listener({ connected: true, connectionType: 'cellular' });
     }
     flushSync();
 
     // While OS status is still transiently reporting connected during radio teardown, fire
     // app-background, window-online, and an active Settings API key probe (networkAvailable({ manual: true })):
-    // none may clear or override the pending 300ms native check or send authenticated requests.
+    // none may clear or override the pending generation-owned settling check or send authenticated requests.
     harness.emitAppState(false);
     window.dispatchEvent(new Event('online'));
     container!.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
@@ -2588,11 +2594,12 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     expect(fixture.requests).toHaveLength(0);
     expect(fixture.uploads).toHaveLength(0);
 
-    // Android finishes tearing down cellular before the 300ms delayed native check fires.
+    // Android finishes tearing down cellular before the generation-owned 300ms settling check fires,
+    // without needing another onLost notification.
     teardownInProgress = false;
     harness.networkStatus = { connected: false, connectionType: 'none' };
 
-    // Wait past the 300ms native connectivity recheck window: zero authenticated requests
+    // Wait past the generation-owned 300ms native settling window: zero authenticated requests
     // may have been sent, queued sync remains pending, and Library stays offline.
     await new Promise((resolve) => setTimeout(resolve, 320));
     expect(
@@ -2603,9 +2610,16 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     expect(fixture.uploads).toHaveLength(0);
     expect(await database.getPendingSync('primary')).toHaveLength(1);
 
-    // Once stable reconnection is confirmed, queued sync resumes and drains cleanly.
+    // Also verify a transient active event during a new unconfirmed handoff keeps zero requests
+    // until stable confirmation completes, then drains queued sync cleanly.
     vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
+    harness.emitNetworkChange({ connected: false, connectionType: 'none' });
+    await new Promise((resolve) => setTimeout(resolve, 30));
     harness.emitNetworkChange({ connected: true, connectionType: 'wifi' });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fixture.requests).toHaveLength(0);
+    expect(fixture.uploads).toHaveLength(0);
+
     await waitForCondition(
       async () =>
         fixture!.uploads.length === 1 &&

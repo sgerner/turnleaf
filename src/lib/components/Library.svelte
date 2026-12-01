@@ -329,7 +329,9 @@
   let initialRefreshPending = false;
   let lastKnownNativeStatus: ConnectionStatus | null = null;
   let nativeConnectivityRecheckTimer: number | null = null;
-  let nativeConnectivityUnconfirmed = false;
+  let nativeSettlingSequence = 0;
+  let activeNativeSettlingGeneration: number | null = null;
+  let nativeSettlingReloadCovers = false;
   let reconnectSettleTimer: number | null = null;
   let reconnectSettleChecks = 0;
   type ProgressSyncOptions = {
@@ -1123,14 +1125,17 @@
           });
           if (nextStatus.connectionType === 'none' || isPotentialLoss) {
             const hadActiveCoverLoad = coverLoadController !== null;
-            nativeConnectivityUnconfirmed = true;
             lastKnownNativeStatus = nextStatus;
             latestAppliedProbeId = ++statusProbeSequence;
             applyAcceptedNetworkStatus(nextStatus);
             scheduleNativeConnectivityRecheck(revision, 300, hadActiveCoverLoad);
             return;
           }
-          void confirmNativeNetworkStatus(revision, false);
+          if (activeNativeSettlingGeneration !== null) {
+            scheduleNativeConnectivityRecheck(revision, 300);
+            return;
+          }
+          void confirmNativeNetworkStatus(revision, null);
         }),
       ),
     );
@@ -1198,7 +1203,7 @@
   function isNativeConnectivityUnconfirmed(): boolean {
     return (
       Capacitor.isNativePlatform() &&
-      (nativeConnectivityUnconfirmed || nativeConnectivityRecheckTimer !== null)
+      (activeNativeSettlingGeneration !== null || nativeConnectivityRecheckTimer !== null)
     );
   }
 
@@ -1284,23 +1289,22 @@
     reloadCoversIfOnline = false,
   ): void {
     if (!Capacitor.isNativePlatform() || destroyed) return;
-    nativeConnectivityUnconfirmed = true;
+    if (reloadCoversIfOnline) {
+      nativeSettlingReloadCovers = true;
+    }
+    const settlingGeneration = ++nativeSettlingSequence;
+    activeNativeSettlingGeneration = settlingGeneration;
     clearNativeConnectivityRecheckTimer();
     nativeConnectivityRecheckTimer = window.setTimeout(() => {
       nativeConnectivityRecheckTimer = null;
-      if (destroyed || revision !== networkStatusRevision) return;
-      void confirmNativeNetworkStatus(revision, false).then(() => {
-        if (
-          reloadCoversIfOnline &&
-          !destroyed &&
-          revision === networkStatusRevision &&
-          !loading &&
-          !reachability.offline &&
-          !reachability.kavitaUnreachable
-        ) {
-          coverReloadRequest += 1;
-        }
-      });
+      if (
+        destroyed ||
+        revision !== networkStatusRevision ||
+        settlingGeneration !== activeNativeSettlingGeneration
+      ) {
+        return;
+      }
+      void confirmNativeNetworkStatus(revision, settlingGeneration);
     }, delayMs);
   }
 
@@ -1308,7 +1312,7 @@
     if (!Capacitor.isNativePlatform() || destroyed || isNativeConnectivityUnconfirmed()) return;
     if (!isNativeWebViewOffline() && !hasNativeOsTransport(lastKnownNativeStatus)) {
       clearNativeConnectivityRecheckTimer();
-      void confirmNativeNetworkStatus(++networkStatusRevision, false);
+      void confirmNativeNetworkStatus(++networkStatusRevision, null);
       return;
     }
     latestAppliedProbeId = ++statusProbeSequence;
@@ -1381,27 +1385,41 @@
     }
   }
 
-  async function confirmNativeNetworkStatus(revision: number, recheckAfter = false): Promise<void> {
+  async function confirmNativeNetworkStatus(
+    revision: number,
+    settlingGeneration: number | null = null,
+  ): Promise<void> {
     const disconnectAtStart = disconnectRevision;
     const probeId = ++statusProbeSequence;
     const liveStatus = await Network.getStatus().catch(() => null);
     if (
       destroyed ||
       revision !== networkStatusRevision ||
-      disconnectRevision !== disconnectAtStart
+      disconnectRevision !== disconnectAtStart ||
+      settlingGeneration !== activeNativeSettlingGeneration
     ) {
       return;
     }
-    if (!recheckAfter) {
-      nativeConnectivityUnconfirmed = false;
+    const reloadCovers = settlingGeneration !== null && nativeSettlingReloadCovers;
+    if (settlingGeneration !== null) {
+      activeNativeSettlingGeneration = null;
+      nativeSettlingReloadCovers = false;
     }
     lastKnownNativeStatus = liveStatus;
     if (probeId > latestAppliedProbeId) {
       latestAppliedProbeId = probeId;
       applyAcceptedNetworkStatus(liveStatus);
     }
-    if (recheckAfter) {
-      scheduleNativeConnectivityRecheck(revision);
+    if (
+      reloadCovers &&
+      !destroyed &&
+      revision === networkStatusRevision &&
+      activeNativeSettlingGeneration === null &&
+      !loading &&
+      !reachability.offline &&
+      !reachability.kavitaUnreachable
+    ) {
+      coverReloadRequest += 1;
     }
   }
 
@@ -1775,7 +1793,8 @@
     cancelActiveOpen();
     onReaderOpenChange?.(false);
     if (syncTimer !== null) window.clearTimeout(syncTimer);
-    nativeConnectivityUnconfirmed = false;
+    activeNativeSettlingGeneration = null;
+    nativeSettlingReloadCovers = false;
     clearNativeConnectivityRecheckTimer();
     clearReconnectSettleTimer();
     clearReconnectSyncRetryTimer();
@@ -1820,7 +1839,7 @@
     requestedRevision = messageRevision,
     requestedMessage = message,
   ): Promise<boolean> {
-    if (destroyed || offline) return Promise.resolve(false);
+    if (destroyed || offline || isNativeConnectivityUnconfirmed()) return Promise.resolve(false);
     if (refreshWork && refreshController?.signal.aborted) {
       return refreshWork.then(() =>
         startRefresh(preserveMessage, requestedRevision, requestedMessage),
