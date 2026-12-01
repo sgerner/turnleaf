@@ -6,6 +6,11 @@
 - fix(library): serialize reader close progress writes and guard native settling
 - feat(library): replay v10 series metadata atop v9 per-file EPUB mapping
 - fix(database): reconcile v8 and v9 predecessor columns during v10 upgrade
+- refactor: remove unreachable guards in Kavita module
+- test(android): cover CLI cert pin override precedence and CI step flags
+- ci(android): enforce release cert pin and upfront master check on tags
+- ci(android): support Build-Tools 37+ apksigner certificate output formats
+- ci(android): pin release signing certificate and verify APK manifest
 - chore(deps): patch transitive npm audit advisories
 - fix: share generation-bound reader sync and gate recovery reachability on I/O
 - fix: serialize download ownership, handover probes, and offline sync retries
