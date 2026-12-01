@@ -94,6 +94,7 @@
     onRetryDownload,
     onMountChange,
     registerBackHandler,
+    registerFlushHandler,
   }: {
     bookUrl: string;
     bookId: string;
@@ -109,6 +110,7 @@
     onRetryDownload?: (() => Promise<void>) | undefined;
     onMountChange?: ((mounted: boolean) => void) | undefined;
     registerBackHandler?: (handler: () => boolean) => () => void;
+    registerFlushHandler?: (handler: () => void) => () => void;
   } = $props();
 
   let viewport: HTMLDivElement;
@@ -194,6 +196,7 @@
   let saveTimer: number | null = null;
   let resumeHandle: PluginListenerHandle | null = null;
   let removeBackHandler: (() => void) | null = null;
+  let removeFlushHandler: (() => void) | null = null;
   let syncingLatest = $state(false);
   let destroyed = false;
   let localNavigationDuringSession = false;
@@ -215,6 +218,7 @@
     previousDocumentTitle = document.title;
     document.title = `${title} · Turnleaf`;
     if (registerBackHandler) removeBackHandler = registerBackHandler(handleBackButton);
+    if (registerFlushHandler) removeFlushHandler = registerFlushHandler(flushBeforeClose);
     window.addEventListener('keydown', handleKeyboardNavigation);
     const requestedBookId = bookId;
     const requestedKeys = readerPreferenceKeys(requestedBookId);
@@ -405,12 +409,22 @@
     }
   }
 
+  function flushBeforeClose(): void {
+    if (destroyed) return;
+    flushPendingAppearance();
+    session?.flushPendingNavigation?.();
+    flushPendingPreferences();
+  }
+
   onDestroy(() => {
     flushPendingAppearance();
+    session?.flushPendingNavigation?.();
     destroyed = true;
     onMountChange?.(false);
     removeBackHandler?.();
     removeBackHandler = null;
+    removeFlushHandler?.();
+    removeFlushHandler = null;
     window.removeEventListener('keydown', handleKeyboardNavigation);
     document.title = previousDocumentTitle;
     if (hideTimer !== null) window.clearTimeout(hideTimer);
@@ -1380,7 +1394,7 @@
   }
 
   async function turn(direction: 'next' | 'previous'): Promise<void> {
-    if (!session || Boolean(error)) return;
+    if (!session || !sessionReady || Boolean(error)) return;
     const opener = activeElement();
     try {
       flushPendingAppearance();
@@ -1728,6 +1742,7 @@
       type="button"
       aria-label={t('reader.previousPage')}
       aria-keyshortcuts="ArrowLeft PageUp"
+      disabled={!sessionReady && !startupOpenFailed}
       onclick={() => turn('previous')}
     ></button>
     <button
@@ -1740,6 +1755,7 @@
       type="button"
       aria-label={t('reader.nextPage')}
       aria-keyshortcuts="ArrowRight PageDown Space"
+      disabled={!sessionReady && !startupOpenFailed}
       onclick={() => turn('next')}
     ></button>
   </nav>

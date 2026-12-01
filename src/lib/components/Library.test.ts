@@ -52,6 +52,8 @@ const {
   saveProgressMock,
   testConnectionMock,
   openSessionMock,
+  nextSessionMock,
+  flushPendingNavigationSessionMock,
   displayServerLocationMock,
   displayServerPercentageMock,
   resizeSessionMock,
@@ -103,6 +105,8 @@ const {
   saveProgressMock: vi.fn(),
   testConnectionMock: vi.fn(),
   openSessionMock: vi.fn(),
+  nextSessionMock: vi.fn(),
+  flushPendingNavigationSessionMock: vi.fn(),
   displayServerLocationMock: vi.fn(),
   displayServerPercentageMock: vi.fn(),
   resizeSessionMock: vi.fn(),
@@ -217,6 +221,8 @@ vi.mock('../reader/session', async (importOriginal) => {
     ...actual,
     ReaderSession: class MockReaderSession {
       open = openSessionMock;
+      next = nextSessionMock;
+      flushPendingNavigation = flushPendingNavigationSessionMock;
       displayServerLocation = displayServerLocationMock;
       displayServerPercentage = displayServerPercentageMock;
       resize = resizeSessionMock;
@@ -301,6 +307,8 @@ function resetAllMocks(): void {
     saveProgressMock,
     testConnectionMock,
     openSessionMock,
+    nextSessionMock,
+    flushPendingNavigationSessionMock,
     displayServerLocationMock,
     displayServerPercentageMock,
     resizeSessionMock,
@@ -1619,6 +1627,145 @@ describe('Library reading progress helpers and reconciliation flows', () => {
         pagesRead: 200,
         lastReadAt: '2026-04-20T08:00:00.000Z',
       });
+    });
+
+    it('flushes pending user relocation while closing Reader owns progress, ignores stale callbacks after teardown, and orders immediate reopen behind saveLocalProgress', async () => {
+      currentBooks = [
+        makeBook({ pages: 200, pagesRead: 20, lastReadAt: '2026-01-02T00:00:00.000Z' }),
+      ];
+      let storedLocalState: StoredReadingState | null = makeLocalState({
+        cfi: 'epubcfi(/6/2!/4/2)',
+        xpath: '//body/DocFragment[1]/body/p[1]',
+        percentage: 0.1,
+        pendingSync: false,
+      });
+      getReadingStateMock.mockImplementation(async () =>
+        storedLocalState ? { ...storedLocalState } : null,
+      );
+
+      type SessionLocationCallback = Parameters<SessionModule.ReaderSession['open']>[5];
+      const sessionCallbacks: { firstOnLocation?: SessionLocationCallback } = {};
+      let pendingNavigationLocation: SessionModule.ReaderLocation | null = null;
+
+      openSessionMock.mockImplementation(
+        async (
+          _element: HTMLElement,
+          initialCfi: string | null,
+          initialXPath: string | null,
+          initialPercentage: number | null,
+          _appearance: unknown,
+          onLocation: SessionLocationCallback,
+        ) => {
+          if (openSessionMock.mock.calls.length === 1) {
+            sessionCallbacks.firstOnLocation = onLocation;
+            onLocation(
+              {
+                cfi: initialCfi ?? 'epubcfi(/6/2!/4/2)',
+                xpath: initialXPath ?? '//body/DocFragment[1]/body/p[1]',
+                href: 'chapter-1.xhtml',
+                spineIndex: 0,
+                pageIndex: 0,
+                pageCount: 2,
+                percentage: initialPercentage ?? 0.1,
+              },
+              'restore',
+            );
+          }
+        },
+      );
+
+      nextSessionMock.mockImplementation(async () => {
+        pendingNavigationLocation = {
+          cfi: 'epubcfi(/6/4!/4/2)',
+          xpath: '//body/DocFragment[2]/body/p[1]',
+          href: 'chapter-2.xhtml',
+          spineIndex: 1,
+          pageIndex: 0,
+          pageCount: 2,
+          percentage: 0.55,
+        };
+      });
+
+      flushPendingNavigationSessionMock.mockImplementation(() => {
+        if (pendingNavigationLocation && sessionCallbacks.firstOnLocation) {
+          const toFlush = pendingNavigationLocation;
+          pendingNavigationLocation = null;
+          sessionCallbacks.firstOnLocation(toFlush, 'navigation');
+        }
+      });
+
+      let resolveSaveLocalProgress!: () => void;
+      const saveGate = new Promise<void>((resolve) => {
+        resolveSaveLocalProgress = resolve;
+      });
+      saveLocalProgressMock.mockImplementation(
+        async (_book: BookRecord, cfi: string, xpath: string | null, percentage: number | null) => {
+          await saveGate;
+          storedLocalState = makeLocalState({
+            cfi,
+            xpath,
+            percentage: percentage ?? 0,
+            localUpdatedAt: '2026-04-21T10:00:00.000Z',
+            pendingSync: true,
+            syncRevision: 2,
+          });
+        },
+      );
+
+      await mountLibrary();
+      await openFirstVisibleBook();
+      expectLastReaderOpen('epubcfi(/6/2!/4/2)', '//body/DocFragment[1]/body/p[1]', 0.1);
+
+      // User turns page to Chapter 2; epub.js has not fired relocated yet.
+      const nextPageButton = target.querySelector<HTMLButtonElement>(
+        'button[aria-label="Next page"]',
+      );
+      expect(nextPageButton).not.toBeNull();
+      expect(nextPageButton!.disabled).toBe(false);
+      nextPageButton!.click();
+      await vi.waitFor(() => {
+        expect(nextSessionMock).toHaveBeenCalledTimes(1);
+      });
+      expect(saveLocalProgressMock).not.toHaveBeenCalled();
+
+      // Close Reader while the relocation is still pending and saveLocalProgress is held open.
+      await closeReaderView();
+      expect(flushPendingNavigationSessionMock).toHaveBeenCalled();
+      expect(saveLocalProgressMock).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ id: 'book-1' }),
+        'epubcfi(/6/4!/4/2)',
+        '//body/DocFragment[2]/body/p[1]',
+        0.55,
+        1,
+      );
+
+      // Any late callback emitted by the closed session after teardown must be ignored.
+      sessionCallbacks.firstOnLocation?.(
+        {
+          cfi: 'epubcfi(/6/6!/4/2)',
+          xpath: '//body/DocFragment[3]/body/p[1]',
+          href: 'chapter-3.xhtml',
+          spineIndex: 2,
+          pageIndex: 0,
+          pageCount: 1,
+          percentage: 0.9,
+        },
+        'navigation',
+      );
+      expect(saveLocalProgressMock).toHaveBeenCalledTimes(1);
+
+      // Immediately reopen the book before saveLocalProgress resolves: reopen must wait behind the save.
+      const reopenButton = target.querySelector<HTMLButtonElement>('[data-book-open]');
+      expect(reopenButton).not.toBeNull();
+      reopenButton!.click();
+      await tick();
+      expect(openSessionMock).toHaveBeenCalledTimes(1);
+
+      resolveSaveLocalProgress();
+      await vi.waitFor(() => {
+        expect(openSessionMock).toHaveBeenCalledTimes(2);
+      });
+      expectLastReaderOpen('epubcfi(/6/4!/4/2)', '//body/DocFragment[2]/body/p[1]', 0.55);
     });
   });
 });
