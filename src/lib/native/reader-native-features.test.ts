@@ -168,4 +168,133 @@ describe('reader native features', () => {
 
     expect(setKeepAwake.mock.calls.map(([enabled]) => enabled)).toEqual([true, false]);
   });
+
+  it('retries failed native feature calls until they succeed instead of caching unapplied states', async () => {
+    let failVolumeOnce = true;
+    let failKeepAwakeEnableOnce = true;
+    let failKeepAwakeDisableOnce = true;
+    const calls: string[] = [];
+
+    const nativeActions = actions({
+      setReaderChrome: async (enabled) => {
+        calls.push(`chrome:${enabled}`);
+      },
+      setVolumeButtons: async (enabled) => {
+        calls.push(`volume:${enabled}`);
+        if (enabled && failVolumeOnce) {
+          failVolumeOnce = false;
+          throw new Error('transient volume bridge error');
+        }
+      },
+      setKeepAwake: async (enabled) => {
+        calls.push(`awake:${enabled}`);
+        if (enabled && failKeepAwakeEnableOnce) {
+          failKeepAwakeEnableOnce = false;
+          throw new Error('transient keep-awake enable error');
+        }
+        if (!enabled && failKeepAwakeDisableOnce) {
+          failKeepAwakeDisableOnce = false;
+          throw new Error('transient keep-awake disable error');
+        }
+      },
+    });
+
+    const features = createReaderNativeFeatures(nativeActions);
+
+    // Initial enable fails both volumeButtons(true) and keepAwake(true); state must remain false.
+    await features.enable(true, true);
+    // Retrying via setVolumeButtons(true) and enable(true, true) must re-invoke both actions.
+    await features.setVolumeButtons(true);
+    await features.enable(true, true);
+
+    // Disabling keep-awake fails once, so keepAwakeEnabled stays true and retries on next false call.
+    await features.setKeepAwake(false);
+    await features.setKeepAwake(false);
+
+    expect(calls).toEqual([
+      'chrome:true',
+      'volume:true',
+      'awake:true',
+      'volume:true',
+      'chrome:true',
+      'awake:true',
+      'awake:false',
+      'awake:false',
+    ]);
+  });
+
+  it('honors false in enable() when keep-awake or volume buttons were previously enabled', async () => {
+    const calls: string[] = [];
+    const nativeActions = actions({
+      setReaderChrome: async (enabled) => void calls.push(`chrome:${enabled}`),
+      setVolumeButtons: async (enabled) => void calls.push(`volume:${enabled}`),
+      setKeepAwake: async (enabled) => void calls.push(`awake:${enabled}`),
+    });
+    const features = createReaderNativeFeatures(nativeActions);
+
+    await features.enable(true, true);
+    await features.enable(false, false);
+
+    // Also verify reactive toggle -> enable(false, false) turns active states off.
+    await features.setKeepAwake(true);
+    await features.setVolumeButtons(true);
+    await features.enable(false, false);
+
+    expect(calls).toEqual([
+      'chrome:true',
+      'volume:true',
+      'awake:true',
+      'chrome:true',
+      'volume:false',
+      'awake:false',
+      'awake:true',
+      'volume:true',
+      'chrome:true',
+      'volume:false',
+      'awake:false',
+    ]);
+  });
+
+  it('retries failed restore() calls until volume buttons and keep-awake actually turn off', async () => {
+    let failRestoreVolumeOnce = true;
+    let failRestoreAwakeOnce = true;
+    const calls: string[] = [];
+
+    const features = createReaderNativeFeatures(
+      actions({
+        setReaderChrome: async (enabled) => void calls.push(`chrome:${enabled}`),
+        setVolumeButtons: async (enabled) => {
+          calls.push(`volume:${enabled}`);
+          if (!enabled && failRestoreVolumeOnce) {
+            failRestoreVolumeOnce = false;
+            throw new Error('restore volume error');
+          }
+        },
+        setKeepAwake: async (enabled) => {
+          calls.push(`awake:${enabled}`);
+          if (!enabled && failRestoreAwakeOnce) {
+            failRestoreAwakeOnce = false;
+            throw new Error('restore awake error');
+          }
+        },
+      }),
+    );
+
+    await features.enable(true, true);
+    await features.restore();
+    // Because restore() failed to turn off volume/awake, enable(false, false) must still turn them off.
+    await features.enable(false, false);
+
+    expect(calls).toEqual([
+      'chrome:true',
+      'volume:true',
+      'awake:true',
+      'chrome:false',
+      'volume:false',
+      'awake:false',
+      'chrome:true',
+      'volume:false',
+      'awake:false',
+    ]);
+  });
 });

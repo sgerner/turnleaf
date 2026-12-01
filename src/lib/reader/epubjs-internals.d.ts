@@ -312,6 +312,50 @@ declare module 'epubjs/src/utils/core' {
   export function isNumber(n: unknown): n is number;
 }
 
+declare module 'epubjs/src/utils/hook' {
+  export default class Hook {
+    context: unknown;
+    hooks: Array<(...args: unknown[]) => unknown>;
+    constructor(context?: unknown);
+    register(fn: (...args: unknown[]) => unknown): void;
+    deregister(fn: (...args: unknown[]) => unknown): void;
+    trigger(...args: unknown[]): Promise<unknown>;
+    list(): Array<(...args: unknown[]) => unknown>;
+    clear(): void;
+  }
+}
+
+declare module 'epubjs/src/utils/queue' {
+  export default class Queue {
+    _q: Array<{
+      task?: (...args: unknown[]) => unknown;
+      args?: ArrayLike<unknown>;
+      deferred?: {
+        resolve?: (...args: unknown[]) => void;
+        reject?: (reason?: unknown) => void;
+      };
+      promise?: Promise<unknown>;
+    }>;
+    context: unknown;
+    running: unknown;
+    paused: boolean;
+    defered?: {
+      resolve?: (value?: unknown) => void;
+      reject?: (reason?: unknown) => void;
+      promise?: Promise<unknown>;
+    };
+    constructor(context?: unknown);
+    enqueue(task: (...args: unknown[]) => unknown, ...args: unknown[]): Promise<unknown>;
+    dequeue(): Promise<unknown>;
+    run(): Promise<unknown>;
+    flush(): Promise<unknown> | undefined;
+    clear(): void;
+    length(): number;
+    pause(): void;
+    stop(): void;
+  }
+}
+
 declare module 'epubjs/src/utils/constants' {
   export const EVENTS: {
     MANAGERS: {

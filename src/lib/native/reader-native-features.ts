@@ -33,11 +33,13 @@ export function createReaderNativeFeatures(
     return enqueueNativeWindowAction(operation);
   }
 
-  async function attempt(operation: () => Promise<void>): Promise<void> {
+  async function attempt(operation: () => Promise<void>): Promise<boolean> {
     try {
       await operation();
+      return true;
     } catch {
       // Native reader helpers are optional and must not prevent reading.
+      return false;
     }
   }
 
@@ -47,14 +49,16 @@ export function createReaderNativeFeatures(
 
       await attempt(() => actions.setReaderChrome(true));
       if (!active) return;
-      if (volumeButtons && !volumeButtonsEnabled) {
-        volumeButtonsEnabled = true;
-        await attempt(() => actions.setVolumeButtons(true));
+      if (volumeButtons !== volumeButtonsEnabled) {
+        if (await attempt(() => actions.setVolumeButtons(volumeButtons))) {
+          volumeButtonsEnabled = volumeButtons;
+        }
       }
       if (!active) return;
-      if (keepAwake && !keepAwakeEnabled) {
-        keepAwakeEnabled = true;
-        await attempt(() => actions.setKeepAwake(true));
+      if (keepAwake !== keepAwakeEnabled) {
+        if (await attempt(() => actions.setKeepAwake(keepAwake))) {
+          keepAwakeEnabled = keepAwake;
+        }
       }
     });
   }
@@ -62,26 +66,30 @@ export function createReaderNativeFeatures(
   function setKeepAwake(enabled: boolean): Promise<void> {
     return enqueue(async () => {
       if (!active || enabled === keepAwakeEnabled) return;
-      keepAwakeEnabled = enabled;
-      await attempt(() => actions.setKeepAwake(enabled));
+      if (await attempt(() => actions.setKeepAwake(enabled))) {
+        keepAwakeEnabled = enabled;
+      }
     });
   }
 
   function setVolumeButtons(enabled: boolean): Promise<void> {
     return enqueue(async () => {
       if (!active || enabled === volumeButtonsEnabled) return;
-      volumeButtonsEnabled = enabled;
-      await attempt(() => actions.setVolumeButtons(enabled));
+      if (await attempt(() => actions.setVolumeButtons(enabled))) {
+        volumeButtonsEnabled = enabled;
+      }
     });
   }
 
   function restore(): Promise<void> {
     return enqueue(async () => {
-      volumeButtonsEnabled = false;
-      keepAwakeEnabled = false;
       await attempt(() => actions.setReaderChrome(false));
-      await attempt(() => actions.setVolumeButtons(false));
-      await attempt(() => actions.setKeepAwake(false));
+      if (await attempt(() => actions.setVolumeButtons(false))) {
+        volumeButtonsEnabled = false;
+      }
+      if (await attempt(() => actions.setKeepAwake(false))) {
+        keepAwakeEnabled = false;
+      }
     });
   }
 

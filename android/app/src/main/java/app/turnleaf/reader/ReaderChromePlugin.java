@@ -13,18 +13,22 @@ public class ReaderChromePlugin extends Plugin {
     @PluginMethod
     public void setEnabled(PluginCall call) {
         Boolean value = call.getBoolean("enabled", false);
-        enabled = value != null && value;
-        apply();
-        call.resolve();
+        boolean nextEnabled = value != null && value;
+        enabled = nextEnabled;
+        applyTo(getActivity(), nextEnabled, call::resolve);
     }
 
     static void applyTo(Activity activity, boolean enabled) {
-        if (activity instanceof MainActivity) {
-            ((MainActivity) activity).applyReaderChrome(enabled);
-        }
+        applyTo(activity, enabled, null);
     }
 
-    private void apply() {
-        applyTo(getActivity(), enabled);
+    static void applyTo(Activity activity, boolean enabled, Runnable onComplete) {
+        if (activity instanceof MainActivity) {
+            ((MainActivity) activity).applyReaderChrome(enabled, onComplete);
+            return;
+        }
+        if (onComplete != null) {
+            onComplete.run();
+        }
     }
 }

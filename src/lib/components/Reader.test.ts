@@ -525,6 +525,9 @@ describe('Reader mount lifecycle', () => {
       flushSync();
 
       // Labels and aria-valuetext update immediately while session.applyAppearance is deferred to one rAF
+      const shell = target.querySelector<HTMLElement>('.reader-shell');
+      expect(shell?.style.getPropertyValue('--reader-font-size')).toBe('19px');
+      expect(shell?.style.getPropertyValue('--reader-margin')).toBe('46px');
       expect(fontSizeInput!.getAttribute('aria-valuetext')).toBe('19 pixels');
       expect(lineHeightInput!.getAttribute('aria-valuetext')).toBe('2.0');
       expect(marginInput!.getAttribute('aria-valuetext')).toBe('46 pixels');

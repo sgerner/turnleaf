@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix(reader): address PR #446 review findings and reconcile viewport reflow
+- fix(reader): reconcile viewport/CFI reflow, wide-column prose sizing, resource caching, and reader lifecycle teardown
 - fix(reader): merge master and guard concurrent ReaderChrome resize races
 - fix: run reader chrome concurrently and reflow EPUB columns in place
 - test: align Library storage and recovery mocks with upstream master

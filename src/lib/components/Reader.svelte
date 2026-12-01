@@ -11,6 +11,9 @@
   import { VolumeButtons } from '../native/volume-buttons';
   import { createReaderNativeFeatures } from '../native/reader-native-features';
   import {
+    MAX_PAGE_MARGIN,
+    MIN_PAGE_MARGIN,
+    clampPageMargin,
     defaultAppearance,
     parseAppearance,
     serializeAppearance,
@@ -20,9 +23,11 @@
   import {
     ReaderSession,
     resolveReaderKeyboardAction,
+    resolveReaderTapZone,
     type ReaderLocation,
     type ReaderLinkReturnTarget,
     type ReaderSelection,
+    type ReaderTapZone,
     type TocItem,
   } from '../reader/session';
   import type { ReaderSearchResult } from '../reader/search';
@@ -108,6 +113,7 @@
     registerBackHandler?: (handler: () => boolean) => () => void;
   } = $props();
 
+  let readerShell: HTMLElement;
   let viewport: HTMLDivElement;
   let readerToolbar = $state<HTMLElement | null>(null);
   let topRevealButton = $state<HTMLButtonElement | null>(null);
@@ -187,6 +193,7 @@
   let hideTimer: number | null = null;
   let footerVisible = $state(false);
   let bottomSwipeStart: { id: number; x: number; y: number } | null = null;
+  let bottomSwipeTriggered = false;
   let appearanceFrame: number | null = null;
   let saveTimer: number | null = null;
   let resumeHandle: PluginListenerHandle | null = null;
@@ -211,6 +218,7 @@
     document.title = `${title} · Turnleaf`;
     if (registerBackHandler) removeBackHandler = registerBackHandler(handleBackButton);
     window.addEventListener('keydown', handleKeyboardNavigation);
+    readerShell?.addEventListener('click', handleShellClick);
     const requestedBookId = bookId;
     const requestedKeys = readerPreferenceKeys(requestedBookId);
     const preferences = await getPreferences([
@@ -280,13 +288,7 @@
           if (origin === 'link') showControls();
         }
       },
-      (zone) => {
-        if (destroyed) return;
-        if (zone === 'center') {
-          if (controlsVisible) controlsVisible = false;
-          else showControls();
-        } else void turn(zone);
-      },
+      handleTapZone,
       (selection) => {
         if (destroyed) return;
         if (selection) {
@@ -407,6 +409,7 @@
     removeBackHandler?.();
     removeBackHandler = null;
     window.removeEventListener('keydown', handleKeyboardNavigation);
+    readerShell?.removeEventListener('click', handleShellClick);
     document.title = previousDocumentTitle;
     if (hideTimer !== null) window.clearTimeout(hideTimer);
     if (tocVirtualizationFrame !== null) window.cancelAnimationFrame(tocVirtualizationFrame);
@@ -919,7 +922,9 @@
   }
 
   function updateAppearance(patch: Partial<Appearance>, deferSessionUpdate = false): void {
-    appearance = { ...appearance, ...patch };
+    const nextPatch =
+      patch.margin === undefined ? patch : { ...patch, margin: clampPageMargin(patch.margin) };
+    appearance = { ...appearance, ...nextPatch };
     if (deferSessionUpdate) {
       if (appearanceFrame === null) {
         appearanceFrame = window.requestAnimationFrame(() => {
@@ -934,8 +939,8 @@
       }
       session?.applyAppearance(appearance);
     }
-    if (patch.keepAwake !== undefined) {
-      void nativeFeatures?.setKeepAwake(patch.keepAwake);
+    if (nextPatch.keepAwake !== undefined) {
+      void nativeFeatures?.setKeepAwake(nextPatch.keepAwake);
     }
     if (saveTimer !== null) window.clearTimeout(saveTimer);
     saveTimer = window.setTimeout(flushPendingPreferences, 500);
@@ -943,10 +948,12 @@
   }
 
   function commitSliderAppearance(patch: Partial<Appearance>): void {
-    const changed = (Object.keys(patch) as Array<keyof Appearance>).some(
-      (key) => appearance[key] !== patch[key],
+    const nextPatch =
+      patch.margin === undefined ? patch : { ...patch, margin: clampPageMargin(patch.margin) };
+    const changed = (Object.keys(nextPatch) as Array<keyof Appearance>).some(
+      (key) => appearance[key] !== nextPatch[key],
     );
-    if (changed) updateAppearance(patch);
+    if (changed) updateAppearance(nextPatch);
     else flushPendingAppearance();
   }
 
@@ -1625,9 +1632,44 @@
     return true;
   }
 
+  function handleTapZone(zone: ReaderTapZone): void {
+    if (destroyed) return;
+    if (zone === 'center') {
+      if (controlsVisible) controlsVisible = false;
+      else showControls();
+    } else {
+      void turn(zone);
+    }
+  }
+
+  function handleShellClick(event: MouseEvent): void {
+    if (destroyed || event.defaultPrevented || event.button !== 0 || hasOpenReaderPanel()) return;
+    if (bottomSwipeTriggered) {
+      bottomSwipeTriggered = false;
+      return;
+    }
+    const target = event.target as Element | null;
+    if (
+      target?.closest?.(
+        'button, a, input, select, textarea, label, [contenteditable="true"], [role="group"], [role="dialog"], [role="alertdialog"], [role="presentation"], .reader-panel-backdrop, .reader-banner, .reader-bar, .reader-settings',
+      )
+    ) {
+      return;
+    }
+    if (selectedText !== null && !hasSelectionDraft()) {
+      session?.clearTextSelection();
+      selectedText = null;
+      return;
+    }
+    if (!readerShell) return;
+    const zone = resolveReaderTapZone(event.clientX, readerShell.getBoundingClientRect());
+    if (zone) handleTapZone(zone);
+  }
+
   function handleBottomSwipeStart(event: PointerEvent): void {
     if (hasOpenReaderPanel()) return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
+    bottomSwipeTriggered = false;
     bottomSwipeStart = { id: event.pointerId, x: event.clientX, y: event.clientY };
   }
 
@@ -1637,6 +1679,7 @@
     const deltaY = event.clientY - bottomSwipeStart.y;
     if (deltaY < -24 && Math.abs(deltaY) > Math.abs(deltaX)) {
       bottomSwipeStart = null;
+      bottomSwipeTriggered = true;
       showFooter();
     }
   }
@@ -1657,8 +1700,10 @@
 </script>
 
 <main
+  bind:this={readerShell}
   class="reader-shell"
   data-mode={appearance.mode}
+  style:--reader-font-size={`${appearance.fontSize}px`}
   style:--reader-margin={`${appearance.margin}px`}
   aria-describedby={hasOpenReaderPanel() ? undefined : 'reader-keyboard-help'}
 >
@@ -2076,8 +2121,8 @@
               type="range"
               aria-label={t('reader.appearance.pageMargins')}
               aria-valuetext={t('reader.appearance.pixels', { value: appearance.margin })}
-              min="8"
-              max="56"
+              min={MIN_PAGE_MARGIN}
+              max={MAX_PAGE_MARGIN}
               value={appearance.margin}
               oninput={(event) =>
                 updateAppearance({ margin: Number(event.currentTarget.value) }, true)}
@@ -2982,11 +3027,13 @@
         max(0px, calc(100% - 120px - var(--reader-inset-left)))
       )
     );
+    margin-inline: auto;
     overflow: hidden;
     width: auto;
     height: auto;
     min-width: 0;
-    max-width: none;
+    max-width: calc(28 * var(--reader-font-size, 18px));
+    border: 0;
     contain: layout paint;
     background: var(--reader-background);
     color-scheme: light;

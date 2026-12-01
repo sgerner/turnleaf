@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { defaultAppearance, parseAppearance, serializeAppearance } from './appearance';
+import {
+  MAX_PAGE_MARGIN,
+  MIN_PAGE_MARGIN,
+  clampPageMargin,
+  defaultAppearance,
+  parseAppearance,
+  serializeAppearance,
+} from './appearance';
 
 describe('appearance serialization', () => {
   it('round trips supported preferences', () => {
@@ -60,6 +67,31 @@ describe('appearance serialization', () => {
   it('defaults the bottom margin for older saved appearances', () => {
     expect(parseAppearance('{}').bottomMargin).toBe(defaultAppearance.bottomMargin);
     expect(parseAppearance('{"bottomMargin":-4}').bottomMargin).toBe(0);
+  });
+
+  it('clamps page margins and falls back to the default margin', () => {
+    expect(MIN_PAGE_MARGIN).toBe(8);
+    expect(MAX_PAGE_MARGIN).toBe(56);
+    expect(clampPageMargin(0)).toBe(MIN_PAGE_MARGIN);
+    expect(clampPageMargin(-12)).toBe(MIN_PAGE_MARGIN);
+    expect(clampPageMargin(32)).toBe(32);
+    expect(clampPageMargin(24.6)).toBe(25);
+    expect(clampPageMargin(120)).toBe(MAX_PAGE_MARGIN);
+    expect(clampPageMargin(undefined)).toBe(defaultAppearance.margin);
+    expect(clampPageMargin(null)).toBe(defaultAppearance.margin);
+    expect(clampPageMargin('')).toBe(defaultAppearance.margin);
+    expect(clampPageMargin(false)).toBe(defaultAppearance.margin);
+    expect(clampPageMargin(Number.NaN)).toBe(defaultAppearance.margin);
+    expect(clampPageMargin(Number.POSITIVE_INFINITY)).toBe(defaultAppearance.margin);
+    expect(clampPageMargin('invalid')).toBe(defaultAppearance.margin);
+
+    expect(parseAppearance('{}').margin).toBe(defaultAppearance.margin);
+    expect(parseAppearance('{"margin":-4}').margin).toBe(MIN_PAGE_MARGIN);
+    expect(parseAppearance('{"margin":0}').margin).toBe(MIN_PAGE_MARGIN);
+    expect(parseAppearance('{"margin":40}').margin).toBe(40);
+    expect(parseAppearance('{"margin":99}').margin).toBe(MAX_PAGE_MARGIN);
+    expect(parseAppearance('{"margin":null}').margin).toBe(defaultAppearance.margin);
+    expect(parseAppearance('{"margin":"wide"}').margin).toBe(defaultAppearance.margin);
   });
 
   it('defaults the progress bar on', () => {

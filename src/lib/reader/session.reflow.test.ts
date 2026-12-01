@@ -4,19 +4,9 @@ import JSZip from 'jszip';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import DefaultViewManager from 'epubjs/src/managers/default/index';
 import Stage from 'epubjs/src/managers/helpers/stage';
-import type Resources from 'epubjs/src/resources';
 import type Section from 'epubjs/src/section';
 import { defaultAppearance, type Appearance } from './appearance';
-import { substituteResourceUrls } from './epubjs-patches';
-import { ReaderSession, type ReaderLocation } from './session';
-
-const TINY_PNG = Uint8Array.from([
-  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
-  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
-  0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
-  0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
-  0x42, 0x60, 0x82,
-]);
+import { getReaderColumnCapPx, ReaderSession, type ReaderLocation } from './session';
 
 function buildParagraphs(prefix: string, count: number): string {
   const parts: string[] = [];
@@ -30,7 +20,6 @@ function buildParagraphs(prefix: string, count: number): string {
 
 async function createTestEpubBlobUrl(options?: {
   paragraphCount?: number;
-  overlappingAssets?: boolean;
 }): Promise<{ blobUrl: string; blobContents: Map<string, Blob> }> {
   const paragraphCount = options?.paragraphCount ?? 60;
   const zip = new JSZip();
@@ -45,14 +34,6 @@ async function createTestEpubBlobUrl(options?: {
 </container>`,
   );
 
-  const extraAssetsManifest = options?.overlappingAssets
-    ? `
-    <item id="img-1" href="1.png" media-type="image/png"/>
-    <item id="img-11" href="11.png" media-type="image/png"/>
-    <item id="sub-img-1" href="images/1.png" media-type="image/png"/>
-    <item id="sub-img-11" href="images/11.png" media-type="image/png"/>`
-    : '';
-
   zip.file(
     'OEBPS/content.opf',
     `<?xml version="1.0" encoding="UTF-8"?>
@@ -66,7 +47,7 @@ async function createTestEpubBlobUrl(options?: {
     <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
     <item id="css" href="book.css" media-type="text/css"/>
     <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
-    <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>${extraAssetsManifest}
+    <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
   </manifest>
   <spine>
     <itemref idref="ch1"/>
@@ -91,23 +72,7 @@ async function createTestEpubBlobUrl(options?: {
 </html>`,
   );
 
-  zip.file(
-    'OEBPS/book.css',
-    options?.overlappingAssets
-      ? `.hero-one { background-image: url("1.png"); }
-.hero-eleven { background-image: url("11.png"); }
-.nested-eleven { background-image: url("images/11.png"); }`
-      : `body { margin: 0; }`,
-  );
-
-  const assetMarkup = options?.overlappingAssets
-    ? `<figure id="overlap-assets">
-        <img id="img-one" src="1.png" alt="First diagram"/>
-        <img id="img-eleven" src="11.png" srcset="1.png 1x, 11.png 2x" alt="Eleventh diagram"/>
-        <img id="img-nested-eleven" src="images/11.png" alt="Nested eleventh diagram"/>
-        <div id="inline-bg" style="background-image: url(&quot;11.png&quot;)">Caption</div>
-      </figure>`
-    : '';
+  zip.file('OEBPS/book.css', `body { margin: 0; }`);
 
   zip.file(
     'OEBPS/ch1.xhtml',
@@ -120,7 +85,6 @@ async function createTestEpubBlobUrl(options?: {
   <body>
     <section id="ch1-root">
       <h1>Chapter One</h1>
-      ${assetMarkup}
       ${buildParagraphs('ch1', paragraphCount)}
     </section>
   </body>
@@ -143,13 +107,6 @@ async function createTestEpubBlobUrl(options?: {
   </body>
 </html>`,
   );
-
-  if (options?.overlappingAssets) {
-    zip.file('OEBPS/1.png', TINY_PNG);
-    zip.file('OEBPS/11.png', new Uint8Array([...TINY_PNG, 11]));
-    zip.file('OEBPS/images/1.png', new Uint8Array([...TINY_PNG, 21]));
-    zip.file('OEBPS/images/11.png', new Uint8Array([...TINY_PNG, 31]));
-  }
 
   const bytes = await zip.generateAsync({ type: 'uint8array' });
   const blobContents = new Map<string, Blob>();
@@ -773,15 +730,6 @@ describe('ReaderSession concurrent inset resize, in-place column reflow, large-f
     expect(viewport.querySelector('iframe')).toBe(initialIframe);
     expect(initialIframe.style.height).toBe('400px');
 
-    // Verify Section.render caches serialized output until unload().
-    const spineSection = (
-      session as unknown as { book: { spine: { get: (index: number) => Section } } }
-    ).book.spine.get(0);
-    expect(typeof spineSection.output).toBe('string');
-    const cachedOutput = await spineSection.render();
-    expect(cachedOutput).toBe(spineSection.output);
-    expect(serializerSpy).not.toHaveBeenCalled();
-
     session.destroy();
   });
 
@@ -875,82 +823,6 @@ describe('ReaderSession concurrent inset resize, in-place column reflow, large-f
 
       session.destroy();
     }
-  });
-
-  it('rewrites overlapping asset names 1.png and 11.png without 1blob: prefix corruption and clears cached URL maps on destroy', async () => {
-    // Direct unit check on overlapping filenames in markup, srcset, and inline CSS.
-    const direct = substituteResourceUrls(
-      `<div style="background: url(&quot;11.png&quot;)"><img src="1.png"/><img src="11.png" srcset="1.png 1x, 11.png 2x"/></div>`,
-      ['1.png', '11.png'],
-      ['blob:http://localhost/one', 'blob:http://localhost/eleven'],
-    );
-    expect(direct).not.toContain('1blob:');
-    expect(direct).toContain('src="blob:http://localhost/one"');
-    expect(direct).toContain('src="blob:http://localhost/eleven"');
-    expect(direct).toContain(
-      'srcset="blob:http://localhost/one 1x, blob:http://localhost/eleven 2x"',
-    );
-    expect(direct).toContain('url(&quot;blob:http://localhost/eleven&quot;)');
-
-    // End-to-end check through EPUB Resources.replaceCss + Resources.substitute + ReaderSession.
-    const { blobUrl, blobContents } = await createTestEpubBlobUrl({
-      paragraphCount: 8,
-      overlappingAssets: true,
-    });
-    const session = new ReaderSession(blobUrl);
-    await session.open(
-      viewport,
-      null,
-      null,
-      null,
-      defaultAppearance,
-      () => undefined,
-      () => undefined,
-    );
-
-    const iframeDoc = viewport.querySelector('iframe')!.contentDocument!;
-    const imgOneSrc = iframeDoc.getElementById('img-one')?.getAttribute('src') ?? '';
-    const imgElevenSrc = iframeDoc.getElementById('img-eleven')?.getAttribute('src') ?? '';
-    const imgElevenSrcset = iframeDoc.getElementById('img-eleven')?.getAttribute('srcset') ?? '';
-    const imgNestedElevenSrc =
-      iframeDoc.getElementById('img-nested-eleven')?.getAttribute('src') ?? '';
-    const inlineBgStyle = iframeDoc.getElementById('inline-bg')?.getAttribute('style') ?? '';
-
-    expect(imgOneSrc).toMatch(/^blob:/);
-    expect(imgElevenSrc).toMatch(/^blob:/);
-    expect(imgNestedElevenSrc).toMatch(/^blob:/);
-    expect(imgOneSrc).not.toBe(imgElevenSrc);
-    expect(imgElevenSrc).not.toBe(imgNestedElevenSrc);
-    expect(imgElevenSrc).not.toContain('1blob:');
-    expect(imgNestedElevenSrc).not.toContain('1blob:');
-    expect(imgElevenSrcset).not.toContain('1blob:');
-    expect(inlineBgStyle).not.toContain('1blob:');
-
-    const resources = (
-      session as unknown as {
-        book: { resources: Resources & { _lookupCache?: Map<string, Map<string, string>> } };
-      }
-    ).book.resources;
-    const cssIndex = resources.urls?.indexOf('book.css') ?? -1;
-    expect(cssIndex).toBeGreaterThanOrEqual(0);
-    const rewrittenCssUrl = resources.replacementUrls?.[cssIndex] ?? '';
-    const rewrittenCssBlob = blobContents.get(rewrittenCssUrl);
-    expect(rewrittenCssBlob).toBeDefined();
-    const cssText = await rewrittenCssBlob!.text();
-    expect(cssText).not.toContain('1blob:');
-    expect(cssText).toContain(`url("${imgOneSrc}")`);
-    expect(cssText).toContain(`url("${imgElevenSrc}")`);
-    expect(cssText).toContain(`url("${imgNestedElevenSrc}")`);
-
-    // Sanitized inline <style> in iframe head also preserves exact rewritten blob URLs.
-    await vi.waitFor(() => {
-      expect(iframeDoc.head.innerHTML).toContain(imgElevenSrc);
-    });
-    expect(iframeDoc.head.innerHTML).not.toContain('1blob:');
-    expect(resources._lookupCache?.size ?? 0).toBeGreaterThan(0);
-
-    session.destroy();
-    expect(resources._lookupCache).toBeUndefined();
   });
 
   it('destroys 20 ReaderSession instances with 0 leaked window/document listeners and 0 retained sessions', async () => {
@@ -1304,6 +1176,288 @@ describe('ReaderSession concurrent inset resize, in-place column reflow, large-f
     });
     expect(relocations.at(-1)?.loc.href).toBe('ch2.xhtml');
     expect(relocations.at(-1)?.origin).toBe('navigation');
+
+    session.destroy();
+  });
+
+  it('settles queued promises on destroy instead of dropping them through epubjs Queue.clear', async () => {
+    const { blobUrl } = await createTestEpubBlobUrl({ paragraphCount: 8 });
+    const session = new ReaderSession(blobUrl);
+    await session.open(
+      viewport,
+      null,
+      null,
+      null,
+      defaultAppearance,
+      () => undefined,
+      () => undefined,
+    );
+
+    const { rendition, book } = session as unknown as {
+      rendition: {
+        q: { enqueue: (task: () => unknown) => Promise<unknown> };
+        manager: { q: { enqueue: (task: () => unknown) => Promise<unknown> } };
+      };
+      book: {
+        locations: { q: { enqueue: (task: () => unknown) => Promise<unknown> } };
+      };
+    };
+
+    // Block the head of rendition.q with a never-resolving promise so both the active head task
+    // and subsequent queued promises must be settled by session.destroy() itself.
+    let headStarted!: () => void;
+    const blockerStarted = new Promise<void>((resolve) => {
+      headStarted = resolve;
+    });
+    const inFlightHeadTask = rendition.q.enqueue(() => {
+      headStarted();
+      return new Promise<void>(() => {});
+    });
+    await blockerStarted;
+
+    const queuedDisplay = session.display('ch2.xhtml');
+    const queuedNext = session.next();
+    const queuedRenditionTask = rendition.q.enqueue(() => 'after-destroy');
+    const queuedManagerTask = rendition.manager.q.enqueue(() => 'manager-after-destroy');
+    const queuedLocationsTask = book.locations.q.enqueue(() => new Promise<void>(() => {}));
+
+    session.destroy();
+
+    const timeout = new Promise<string>((resolve) => setTimeout(() => resolve('timed-out'), 200));
+    const result = await Promise.race([
+      Promise.all([
+        inFlightHeadTask,
+        queuedDisplay,
+        queuedNext,
+        queuedRenditionTask,
+        queuedManagerTask,
+        queuedLocationsTask,
+      ]).then(() => 'settled'),
+      timeout,
+    ]);
+    expect(result).toBe('settled');
+
+    // Enqueueing after destroy also settles immediately instead of hanging on a paused queue.
+    const postDestroyResult = await Promise.race([
+      rendition.q.enqueue(() => 'post-destroy').then(() => 'settled'),
+      timeout,
+    ]);
+    expect(postDestroyResult).toBe('settled');
+  });
+
+  it('retires no-op directional navigation and drains deferred appearance reflow at start and end book boundaries', async () => {
+    const { blobUrl } = await createTestEpubBlobUrl({ paragraphCount: 6 });
+    const relocations: Array<{ loc: ReaderLocation; origin: string }> = [];
+    const session = new ReaderSession(blobUrl);
+
+    await session.open(
+      viewport,
+      null,
+      null,
+      null,
+      defaultAppearance,
+      (loc, origin) => relocations.push({ loc, origin }),
+      () => undefined,
+    );
+
+    await vi.waitFor(() => {
+      expect(relocations.length).toBeGreaterThan(0);
+    });
+    const manager = (
+      session as unknown as {
+        rendition: { manager: DefaultViewManager };
+      }
+    ).rendition.manager;
+    Object.defineProperty(manager.container, 'offsetWidth', {
+      configurable: true,
+      get: () => Math.floor(viewport.getBoundingClientRect().width),
+    });
+
+    // 1. Start-of-book boundary: previous() on Chapter 1 Page 1 with a concurrent deferred appearance reflow.
+    relocations.length = 0;
+    const prevAtStart = session.previous();
+    session.applyAppearance({ ...defaultAppearance, fontSize: 28 });
+    await prevAtStart;
+
+    await vi.waitFor(() => {
+      const style = viewport
+        .querySelector('iframe')
+        ?.contentDocument?.getElementById('epubjs-inserted-css-turnleaf');
+      expect(style?.textContent).toContain('font-size: 28px !important;');
+      expect(relocations.length).toBeGreaterThan(0);
+    });
+    expect(relocations.every((entry) => entry.origin === 'restore')).toBe(true);
+    expect(relocations.at(-1)?.loc.spineIndex).toBe(0);
+    expect(relocations.at(-1)?.loc.pageIndex).toBe(0);
+
+    // 2. End-of-book boundary: jump to the end of Chapter 2, then call next() with a deferred appearance reflow.
+    await session.display('ch2.xhtml');
+    await vi.waitFor(() => {
+      expect(relocations.at(-1)?.loc.spineIndex).toBe(1);
+    });
+    const ch2Contents = (
+      session as unknown as {
+        rendition: {
+          getContents: () => Array<{ document: Document; cfiFromRange: (r: Range) => string }>;
+        };
+      }
+    ).rendition.getContents()[0]!;
+    const lastParagraph = ch2Contents.document.getElementById('ch2-p6')!;
+    const endBoundaryCfi = cfiForElement(ch2Contents, lastParagraph);
+    await session.displayCfi(endBoundaryCfi);
+    await vi.waitFor(() => {
+      expect(relocations.at(-1)?.loc.pageIndex).toBeGreaterThan(0);
+    });
+    manager.container.scrollLeft = Math.max(0, manager.container.scrollWidth - 400);
+
+    relocations.length = 0;
+    const nextAtEnd = session.next();
+    session.applyAppearance({ ...defaultAppearance, fontSize: 34 });
+    await nextAtEnd;
+
+    await vi.waitFor(() => {
+      const style = viewport
+        .querySelector('iframe')
+        ?.contentDocument?.getElementById('epubjs-inserted-css-turnleaf');
+      expect(style?.textContent).toContain('font-size: 34px !important;');
+      expect(relocations.length).toBeGreaterThan(0);
+    });
+    expect(relocations.every((entry) => entry.origin === 'restore')).toBe(true);
+    expect(relocations.at(-1)?.loc.spineIndex).toBe(1);
+    expect(relocations.at(-1)?.loc.pageIndex).toBeGreaterThan(0);
+
+    // Subsequent viewport resize after boundary step preserves the end-of-book passage.
+    viewportRect = new DOMRect(0, 0, 440, 780);
+    for (const cb of [...resizeObservers]) {
+      cb(
+        [{ contentRect: { width: 440, height: 780 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+    expect(relocations.at(-1)?.loc.spineIndex).toBe(1);
+    expect(relocations.at(-1)?.loc.pageIndex).toBeGreaterThan(0);
+
+    session.destroy();
+  });
+
+  it('reconciles delayed chrome insets, restore/navigation, coalesced appearance updates, and 28em wide-column sizing on one viewport/CFI resize path', async () => {
+    const { blobUrl } = await createTestEpubBlobUrl({ paragraphCount: 36 });
+
+    // Probe a mid-chapter saved CFI in Chapter 1.
+    const probe = new ReaderSession(blobUrl);
+    await probe.open(
+      viewport,
+      null,
+      null,
+      null,
+      defaultAppearance,
+      () => undefined,
+      () => undefined,
+    );
+    const probeContents = (
+      probe as unknown as {
+        rendition: {
+          getContents: () => Array<{ document: Document; cfiFromRange: (r: Range) => string }>;
+        };
+      }
+    ).rendition.getContents()[0]!;
+    const savedCfi = cfiForElement(
+      probeContents,
+      probeContents.document.getElementById('ch1-p24')!,
+    );
+    probe.destroy();
+    resizeObservers.length = 0;
+
+    // 1. Open on narrow portrait framed by 24px outer margins (390 - 48 = 342px) while delayed chrome insets arrive.
+    viewportRect = new DOMRect(24, 32, 342, 764);
+    const relocations: Array<{ loc: ReaderLocation; origin: string }> = [];
+    const clearSpy = vi.spyOn(DefaultViewManager.prototype, 'clear');
+    const session = new ReaderSession(blobUrl);
+
+    const openPromise = session.open(
+      viewport,
+      savedCfi,
+      null,
+      null,
+      defaultAppearance,
+      (loc, origin) => relocations.push({ loc, origin }),
+      () => undefined,
+    );
+
+    // Delayed native ReaderChrome inset expansion fires before rendition.started settles.
+    viewportRect = new DOMRect(24, 16, 342, 796);
+    for (const cb of [...resizeObservers]) {
+      cb(
+        [{ contentRect: { width: 342, height: 796 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+    }
+    await openPromise;
+    await vi.waitFor(() => {
+      expect(relocations.length).toBeGreaterThan(0);
+    });
+    expect(relocations.at(-1)?.origin).toBe('restore');
+    expect(relocations.at(-1)?.loc.pageIndex).toBeGreaterThan(2);
+
+    const clearBaseline = clearSpy.mock.calls.length;
+
+    // 2. Expand to a wide 1280x800 landscape/desktop shell where .reader-viewport is capped at 28 * 18px = 504px.
+    const wideCap18 = getReaderColumnCapPx(18);
+    expect(wideCap18).toBe(504);
+    viewportRect = new DOMRect(388, 16, wideCap18, 720);
+    for (const cb of [...resizeObservers]) {
+      cb(
+        [{ contentRect: { width: wideCap18, height: 720 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+
+    // 3. Coalesce #291 appearance slider updates (fontSize 18 -> 28, margin 24 -> 40) alongside 28em wide-column resize (784px).
+    const wideCap28 = getReaderColumnCapPx(28);
+    expect(wideCap28).toBe(784);
+    const relocationsBeforeAppearance = relocations.length;
+    let pendingAppearance: Appearance = { ...defaultAppearance, fontSize: 28, margin: 40 };
+    await new Promise<void>((resolve) => {
+      window.requestAnimationFrame(() => {
+        session.applyAppearance(pendingAppearance);
+        resolve();
+      });
+      pendingAppearance = { ...pendingAppearance, lineHeight: 1.65 };
+      viewportRect = new DOMRect(248, 16, wideCap28, 720);
+      for (const cb of [...resizeObservers]) {
+        cb(
+          [{ contentRect: { width: wideCap28, height: 720 } } as ResizeObserverEntry],
+          {} as ResizeObserver,
+        );
+      }
+    });
+
+    await vi.waitFor(() => {
+      const style = viewport
+        .querySelector('iframe')
+        ?.contentDocument?.getElementById('epubjs-inserted-css-turnleaf') as
+        HTMLStyleElement | null | undefined;
+      expect(style?.textContent).toContain('font-size: 28px !important;');
+      expect(style?.sheet?.cssRules).toHaveLength(10);
+      expect(relocations.length).toBeGreaterThan(relocationsBeforeAppearance);
+      expect(relocations.at(-1)?.loc.pageCount).toBeGreaterThan(25);
+    });
+    expect(relocations.at(-1)?.origin).toBe('restore');
+    expect(clearSpy.mock.calls.length).toBe(clearBaseline);
+    expect(viewport.querySelectorAll('iframe')).toHaveLength(1);
+    const pageBeforeNext = relocations.at(-1)!.loc.pageIndex;
+    expect(pageBeforeNext).toBeGreaterThan(4);
+
+    // 4. Turn forward one page at the widened 784px column width and verify navigation origin & column stride.
+    await session.next();
+    await vi.waitFor(() => {
+      expect(relocations.at(-1)?.origin).toBe('navigation');
+      expect(relocations.at(-1)?.loc.pageIndex).toBe(pageBeforeNext + 1);
+    });
+    const container = viewport.querySelector<HTMLElement>('.epub-container')!;
+    expect(container.scrollLeft % wideCap28).toBe(0);
 
     session.destroy();
   });

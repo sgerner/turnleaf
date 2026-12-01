@@ -32,12 +32,19 @@ export const defaultAppearance: Appearance = {
   volumeButtons: false,
 };
 
+export const MIN_PAGE_MARGIN = 8;
+export const MAX_PAGE_MARGIN = 56;
+
 function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
   if (typeof value !== 'number' && typeof value !== 'string') return fallback;
   if (typeof value === 'string' && value.trim() === '') return fallback;
   const numeric = Number(value);
   if (!Number.isFinite(numeric)) return fallback;
   return Math.min(max, Math.max(min, numeric));
+}
+
+export function clampPageMargin(value: unknown): number {
+  return Math.round(clampNumber(value, MIN_PAGE_MARGIN, MAX_PAGE_MARGIN, defaultAppearance.margin));
 }
 
 export function serializeAppearance(value: Appearance): string {
@@ -59,7 +66,7 @@ export function parseAppearance(value: string): Appearance {
       1.5,
       defaultAppearance.paragraphSpacing,
     ),
-    margin: clampNumber(parsed.margin, 8, 56, defaultAppearance.margin),
+    margin: clampPageMargin(parsed.margin),
     bottomMargin: clampNumber(parsed.bottomMargin, 0, 64, defaultAppearance.bottomMargin),
     publisherStyles: parsed.publisherStyles !== false,
     progressBar: parsed.progressBar !== false,

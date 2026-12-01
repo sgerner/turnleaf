@@ -4,9 +4,11 @@ import com.getcapacitor.BridgeActivity;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.KeyEvent;
+import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import androidx.annotation.RequiresApi;
+import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -35,29 +37,39 @@ public class MainActivity extends BridgeActivity {
     }
 
     void applyReaderChrome(boolean enabled) {
+        applyReaderChrome(enabled, null);
+    }
+
+    void applyReaderChrome(boolean enabled, Runnable onComplete) {
         runOnUiThread(
             () -> {
-                Window window = getWindow();
-                if (window == null) {
-                    return;
-                }
-                WindowCompat.setDecorFitsSystemWindows(window, !enabled);
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    applyDisplayCutoutMode(window, enabled);
-                }
-                WindowInsetsControllerCompat controller =
-                    WindowCompat.getInsetsController(window, window.getDecorView());
-                if (controller == null) {
-                    return;
-                }
-
-                if (enabled) {
-                    controller.hide(WindowInsetsCompat.Type.systemBars());
-                    controller.setSystemBarsBehavior(
-                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                    );
-                } else {
-                    controller.show(WindowInsetsCompat.Type.systemBars());
+                try {
+                    Window window = getWindow();
+                    if (window == null) {
+                        return;
+                    }
+                    WindowCompat.setDecorFitsSystemWindows(window, !enabled);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        applyDisplayCutoutMode(window, enabled);
+                    }
+                    View decorView = window.getDecorView();
+                    WindowInsetsControllerCompat controller =
+                        WindowCompat.getInsetsController(window, decorView);
+                    if (controller != null) {
+                        if (enabled) {
+                            controller.hide(WindowInsetsCompat.Type.systemBars());
+                            controller.setSystemBarsBehavior(
+                                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                            );
+                        } else {
+                            controller.show(WindowInsetsCompat.Type.systemBars());
+                        }
+                    }
+                    ViewCompat.requestApplyInsets(decorView);
+                } finally {
+                    if (onComplete != null) {
+                        onComplete.run();
+                    }
                 }
             }
         );
