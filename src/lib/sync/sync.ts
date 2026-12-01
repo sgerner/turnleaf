@@ -6,7 +6,8 @@ import {
   markSyncFailure,
   type PendingSyncItem,
 } from '../database/database';
-import type { KavitaClient } from '../kavita/client';
+import { KavitaError, type KavitaClient } from '../kavita/client';
+import { hasActiveTransport } from '../kavita/reachability';
 import type { KavitaProgress } from '../kavita/types';
 
 export type SyncStopReason = 'paused' | 'canceled';
@@ -43,7 +44,7 @@ async function isNativeOnline(): Promise<boolean> {
   if (!isBrowserOnline()) return false;
   if (typeof window === 'undefined') return true;
   const status = await Network.getStatus().catch(() => null);
-  return status?.connected === true && isBrowserOnline();
+  return hasActiveTransport(status, { native: true, browserOnline: isBrowserOnline() });
 }
 
 export function rotateCredentialRef(previousCredentialRef: string): string {
@@ -143,7 +144,6 @@ function notifyStopped(epoch: SyncEpoch, reason: SyncStopReason): void {
 async function run(epoch: SyncEpoch, serverId: string): Promise<void> {
   const failures = new Map<string, RecordedFailure>();
   const attempted = new Map<string, PendingSyncItem>();
-
   while (true) {
     if (epoch.canceled || epoch.paused) break;
     if (!(Capacitor.isNativePlatform() ? await isNativeOnline() : isBrowserOnline())) {
@@ -186,9 +186,13 @@ async function run(epoch: SyncEpoch, serverId: string): Promise<void> {
         failures.delete(item.bookId);
       } catch (error) {
         if (epoch.canceled) break;
-        const stillOnline =
-          !epoch.paused &&
-          (Capacitor.isNativePlatform() ? await isNativeOnline() : isBrowserOnline());
+        if (error instanceof KavitaError && error.transportDenied) {
+          epoch.paused = true;
+          break;
+        }
+        const stillOnline = Capacitor.isNativePlatform()
+          ? await isNativeOnline()
+          : isBrowserOnline();
         if (epoch.canceled) break;
         if (!stillOnline) {
           epoch.paused = true;

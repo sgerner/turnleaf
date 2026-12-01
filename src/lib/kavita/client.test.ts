@@ -330,8 +330,14 @@ it('blocks browser requests, progress checks, and redirect hops when navigator.o
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
   const client = new KavitaClient('https://books.example.com', 'abc123');
 
-  await expect(client.getBookSeries()).rejects.toMatchObject({ kind: 'network' });
-  await expect(client.getProgress(12)).rejects.toMatchObject({ kind: 'network' });
+  await expect(client.getBookSeries()).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  await expect(client.getProgress(12)).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
   await expect(
     client.saveProgress({
       libraryId: 1,
@@ -341,7 +347,7 @@ it('blocks browser requests, progress checks, and redirect hops when navigator.o
       pageNum: 1,
       bookScrollId: null,
     }),
-  ).rejects.toMatchObject({ kind: 'network' });
+  ).rejects.toMatchObject({ kind: 'network', transportDenied: true });
   expect(fetch).not.toHaveBeenCalled();
 
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
@@ -353,8 +359,27 @@ it('blocks browser requests, progress checks, and redirect hops when navigator.o
     });
   });
 
-  await expect(client.getSeriesDetail(1)).rejects.toMatchObject({ kind: 'network' });
+  await expect(client.getSeriesDetail(1)).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
   expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('allows native authenticated requests on unvalidated local Wi-Fi when transport is active', async () => {
+  capacitorRuntime.native = true;
+  vi.mocked(Network.getStatus).mockResolvedValue({ connected: false, connectionType: 'wifi' });
+  vi.mocked(CapacitorHttp.request).mockResolvedValueOnce({
+    status: 200,
+    headers: {},
+    data: '[]',
+    url: '',
+  });
+
+  await expect(
+    new KavitaClient('http://192.168.1.20:5000', 'abc123').getBookSeries(),
+  ).resolves.toEqual([]);
+  expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
 });
 
 it('preserves a Kavita base path in URLs used for covers and downloads', () => {
