@@ -4,6 +4,7 @@
 
 - fix(sync): guard sync acknowledgement against reconciled payload changes
 - fix(database): move local_synced_at migration to v15 after ordered v8-v14 predecessors
+- refactor: remove unreachable guards in Kavita module
 - test(android): cover CLI cert pin override precedence and CI step flags
 - ci(android): enforce release cert pin and upfront master check on tags
 - ci(android): support Build-Tools 37+ apksigner certificate output formats
