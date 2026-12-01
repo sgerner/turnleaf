@@ -742,17 +742,19 @@ describe('native progress transactions against SQLite', () => {
 
     await database.reconcileBooks(server.id, []);
 
-    const saved = await database.getBooks(server.id);
-    expect(saved.map((item) => item.id)).toEqual(['server:9:91', 'server:9:90']);
+    const saved = [...(await database.getBooks(server.id))].sort((a, b) =>
+      a.id.localeCompare(b.id),
+    );
+    expect(saved.map((item) => item.id)).toEqual(['server:9:90', 'server:9:91']);
     expect(saved).toEqual([
       expect.objectContaining({
-        id: 'server:9:91',
+        id: 'server:9:90',
         remoteAvailable: false,
         downloadPath: null,
         hasLocalData: true,
       }),
       expect.objectContaining({
-        id: 'server:9:90',
+        id: 'server:9:91',
         remoteAvailable: false,
         downloadPath: null,
         hasLocalData: true,
@@ -833,7 +835,7 @@ describe('native progress transactions against SQLite', () => {
     });
   });
 
-  it('passes PRAGMA foreign_key_check with zero errors and user_version = 9 across Migrations 8 and 9, failed writes, and confirmSync reopen', async () => {
+  it('passes PRAGMA foreign_key_check with zero errors and user_version = 16 across Migrations 8 through 16, failed writes, and confirmSync reopen', async () => {
     const database = await importDatabase();
     await database.saveServer(server);
     const initial = {
@@ -875,7 +877,7 @@ describe('native progress transactions against SQLite', () => {
       { user_version: number } | undefined;
     const fkErrors = native.database?.prepare('PRAGMA foreign_key_check').all() ?? [];
 
-    expect(versionRow?.user_version).toBe(9);
+    expect(versionRow?.user_version).toBe(16);
     expect(fkErrors).toEqual([]);
     expect(await reopened.getPendingSync(server.id)).toEqual([]);
     expect(await reopened.getReadingState('server:43:102')).toMatchObject({
@@ -1212,7 +1214,7 @@ describe('native progress transactions against SQLite', () => {
     expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
 
-  it('upgrades a populated v7 SQLite file (including pre-existing remote_file_size) idempotently to v9 during openDatabase and syncs remapped progress', async () => {
+  it('upgrades a populated v7 SQLite file (including pre-existing remote_file_size) idempotently to v16 during openDatabase and syncs remapped progress', async () => {
     const { migrations } = await import('./schema');
     const seeded = new DatabaseSync(native.databasePath);
     seeded.exec('PRAGMA foreign_keys = ON;');
@@ -1337,6 +1339,16 @@ describe('native progress transactions against SQLite', () => {
       'downloaded_bytes',
       'downloaded_pages',
       'chapter_key',
+      'file_id',
+      'file_name',
+      'chapter_epub_index',
+      'multi_file_chapter',
+      'sync_progress',
+      'sort_order',
+      'min_number',
+      'volume_number',
+      'writers_json',
+      'has_cover_image',
       'authors_json',
     ]);
 
@@ -1355,7 +1367,270 @@ describe('native progress transactions against SQLite', () => {
     const versionRow = native.database?.prepare('PRAGMA user_version').get() as {
       user_version: number;
     };
-    expect(versionRow.user_version).toBe(9);
+    expect(versionRow.user_version).toBe(16);
+    expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
+  });
+
+  it('upgrades a populated v15 on-disk SQLite file through rollback, retry, book persistence, and app restart at v16', async () => {
+    const { migrations, V15_MIGRATION_VERSION, V16_MIGRATION_VERSION } = await import('./schema');
+    const seeded = new DatabaseSync(native.databasePath);
+    seeded.exec('PRAGMA foreign_keys = ON;');
+    for (const migration of migrations.slice(0, V15_MIGRATION_VERSION)) {
+      seeded.exec(migration.statements);
+      seeded.exec(`PRAGMA user_version = ${migration.version};`);
+    }
+    const ts = '2026-09-01T00:00:00.000Z';
+    seeded
+      .prepare(
+        `INSERT INTO server_config
+          (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+          VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(server.id, server.displayName, server.baseUrl, server.credentialRef, '0.8.4', ts);
+    seeded
+      .prepare(
+        `INSERT INTO books
+          (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+           description_html, format, metadata_refreshed_at, download_path, download_status, file_size,
+           pages, pages_read, created_at, last_read_at, remote_available, remote_file_size,
+           downloaded_bytes, downloaded_pages, chapter_key, file_id, file_name, chapter_epub_index,
+           multi_file_chapter, sync_progress, sort_order, min_number, volume_number,
+           writers_json, has_cover_image)
+          VALUES
+            ('server:50:500', ?, 1, 50, 10, 500, 'Good Omens', 'Neil Gaiman, Terry Pratchett', NULL,
+             '<p>Co-authored</p>', 'epub', ?, 'books/good-omens.epub', 'available', 310000,
+             320, 80, ?, ?, 1, 310000, 310000, 320, 'isbn:9780060853983', 701, 'good-omens.epub', 0,
+             0, 1, 1, 1, 1, '["Neil Gaiman","Terry Pratchett"]', 1),
+            ('server:51:501', ?, 1, 51, 11, 501, 'Uncredited Pamphlet', 'Unknown', NULL,
+             NULL, 'epub', ?, NULL, 'none', NULL,
+             40, 0, ?, NULL, 1, NULL, NULL, NULL, NULL, 702, 'pamphlet.epub', 0,
+             0, 1, 2, 1, 1, NULL, 0)`,
+      )
+      .run(server.id, ts, ts, ts, server.id, ts, ts);
+    seeded
+      .prepare(
+        `INSERT INTO reading_state
+          (book_id, cfi, kavita_xpath, percentage, local_updated_at, synced_local_updated_at,
+           local_synced_at, pending_sync, sync_revision)
+          VALUES ('server:50:500', 'epubcfi(/6/8)', '/body/p[12]', 0.25, ?, ?, ?, 0, 1)`,
+      )
+      .run(ts, ts, ts);
+    seeded
+      .prepare(
+        `INSERT INTO annotations
+          (id, book_id, remote_id, cfi, xpath, page_number, excerpt, note, created_at, updated_at)
+          VALUES ('ann-omens', 'server:50:500', 801, 'epubcfi(/6/8)', '/body/p[12]',
+                  80, 'Ineffable plan', 'Note', ?, ?)`,
+      )
+      .run(ts, ts);
+    seeded
+      .prepare(
+        `INSERT INTO bookmarks
+          (id, book_id, remote_id, cfi, xpath, href, percentage, page_number, label, excerpt, saved_at, updated_at)
+          VALUES ('bm-omens', 'server:50:500', 901, 'epubcfi(/6/8)', '/body/p[12]',
+                  'ch4.xhtml', 0.25, 80, 'Chapter 4', 'Snippet', ?, ?)`,
+      )
+      .run(ts, ts);
+    seeded
+      .prepare(
+        `INSERT INTO reading_history
+          (book_id, id, cfi, href, percentage, label, saved_at)
+          VALUES ('server:50:500', 'hist-omens', 'epubcfi(/6/6)', 'ch3.xhtml', 0.2, 'Chapter 3', ?)`,
+      )
+      .run(ts);
+    seeded
+      .prepare(
+        `INSERT INTO server_libraries (server_id, library_id, name, library_type)
+          VALUES (?, 1, 'Main Library', 2)`,
+      )
+      .run(server.id);
+    seeded
+      .prepare(
+        `INSERT INTO shelves
+          (id, server_id, kind, remote_id, title, promoted, sort_order, updated_at)
+          VALUES ('shelf-coauthored', ?, 'collection', 12, 'Co-Authored', 1, 0, ?)`,
+      )
+      .run(server.id, ts);
+    seeded
+      .prepare(
+        `INSERT INTO shelf_items (shelf_id, item_order, series_id, chapter_id)
+          VALUES ('shelf-coauthored', 0, 50, 500)`,
+      )
+      .run();
+    seeded.close();
+
+    const database = await importDatabase();
+
+    // Inject failure mid-v16 migration (after ALTER TABLE, before UPDATE backfill commits).
+    native.failTransactionAt = 1;
+    await expect(database.openDatabase()).rejects.toThrow('injected transaction failure at 1');
+
+    // Verify on-disk SQLite file rolled back cleanly to user_version = 15 with no authors_json column.
+    const closeNativeHandle = (): void => {
+      native.database?.close();
+      native.database = null;
+      native.isOpen = false;
+    };
+    closeNativeHandle();
+    const inspectAfterRollback = new DatabaseSync(native.databasePath);
+    expect(
+      (inspectAfterRollback.prepare('PRAGMA user_version').get() as { user_version: number })
+        .user_version,
+    ).toBe(V15_MIGRATION_VERSION);
+    expect(
+      (
+        inspectAfterRollback.prepare("PRAGMA table_info('books')").all() as Array<{ name: string }>
+      ).map((col) => col.name),
+    ).not.toContain('authors_json');
+    inspectAfterRollback.close();
+
+    // Retry on the same module instance: openDatabase() succeeds to v16 and backfills authors_json.
+    const booksAfterRetry = [...(await database.getBooks(server.id))].sort((a, b) =>
+      a.id.localeCompare(b.id),
+    );
+    expect(booksAfterRetry).toHaveLength(2);
+    expect(booksAfterRetry[0]).toMatchObject({
+      id: 'server:50:500',
+      author: 'Neil Gaiman, Terry Pratchett',
+      authors: ['Neil Gaiman', 'Terry Pratchett'],
+    });
+    expect(booksAfterRetry[1]).toMatchObject({
+      id: 'server:51:501',
+      author: 'Unknown',
+    });
+    expect(booksAfterRetry[1]?.authors).toBeUndefined();
+    expect((await database.getBookById('server:50:500'))?.authors).toEqual([
+      'Neil Gaiman',
+      'Terry Pratchett',
+    ]);
+
+    // Persist updated book metadata and local reading progress on the upgraded v16 database.
+    await database.reconcileBooks(server.id, [
+      {
+        ...book,
+        id: 'server:50:500',
+        seriesId: 50,
+        volumeId: 10,
+        chapterId: 500,
+        title: 'Good Omens',
+        author: 'Gaiman, Neil, Terry Pratchett',
+        authors: ['Gaiman, Neil', 'Terry Pratchett'],
+        pages: 320,
+        pagesRead: 80,
+      },
+      {
+        ...book,
+        id: 'server:51:501',
+        seriesId: 51,
+        volumeId: 11,
+        chapterId: 501,
+        title: 'Uncredited Pamphlet',
+        author: 'Ursula K. Le Guin',
+        authors: ['Ursula K. Le Guin'],
+        pages: 40,
+        pagesRead: 0,
+      },
+    ]);
+    await database.saveLocalProgress(booksAfterRetry[0]!, 'epubcfi(/6/10)', '/body/p[20]', 0.5);
+
+    // Simulate full app restart (close SQLite file, reset modules, reopen from disk).
+    const restarted = await reopenDatabase(database);
+    const booksAfterRestart = [...(await restarted.getBooks(server.id))].sort((a, b) =>
+      a.id.localeCompare(b.id),
+    );
+    expect(booksAfterRestart[0]).toMatchObject({
+      id: 'server:50:500',
+      author: 'Gaiman, Neil, Terry Pratchett',
+      authors: ['Gaiman, Neil', 'Terry Pratchett'],
+      pagesRead: 160,
+    });
+    expect(booksAfterRestart[1]).toMatchObject({
+      id: 'server:51:501',
+      author: 'Ursula K. Le Guin',
+      authors: ['Ursula K. Le Guin'],
+    });
+    expect(await restarted.getReadingState('server:50:500')).toMatchObject({
+      cfi: 'epubcfi(/6/10)',
+      pendingSync: true,
+    });
+    expect(native.database?.prepare('SELECT id, title FROM shelves').all()).toEqual([
+      { id: 'shelf-coauthored', title: 'Co-Authored' },
+    ]);
+    expect(native.database?.prepare('SELECT id, book_id FROM annotations').all()).toEqual([
+      { id: 'ann-omens', book_id: 'server:50:500' },
+    ]);
+    const finalVersion = (
+      native.database?.prepare('PRAGMA user_version').get() as { user_version: number }
+    ).user_version;
+    expect(finalVersion).toBe(V16_MIGRATION_VERSION);
+    expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
+  });
+
+  it('upgrades a populated v9 (#328) on-disk SQLite file through v10..v16 without skipping authors_json and persists across reopen', async () => {
+    const { migrations, V9_MIGRATION_VERSION, V16_MIGRATION_VERSION } = await import('./schema');
+    const seeded = new DatabaseSync(native.databasePath);
+    seeded.exec('PRAGMA foreign_keys = ON;');
+    for (const migration of migrations.slice(0, V9_MIGRATION_VERSION)) {
+      seeded.exec(migration.statements);
+      seeded.exec(`PRAGMA user_version = ${migration.version};`);
+    }
+    const ts = '2026-09-02T00:00:00.000Z';
+    seeded
+      .prepare(
+        `INSERT INTO server_config
+          (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+          VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(server.id, server.displayName, server.baseUrl, server.credentialRef, '0.8.4', ts);
+    seeded
+      .prepare(
+        `INSERT INTO books
+          (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+           description_html, format, metadata_refreshed_at, download_path, download_status, file_size,
+           pages, pages_read, created_at, last_read_at, remote_available, remote_file_size,
+           downloaded_bytes, downloaded_pages, chapter_key, file_id, file_name, chapter_epub_index,
+           multi_file_chapter, sync_progress)
+          VALUES ('server:60:600', ?, 1, 60, 12, 600, 'The Dispossessed', 'Le Guin, Ursula K.',
+                  'Hainish Cycle', '<p>Anarres</p>', 'epub', ?, 'books/dispossessed.epub',
+                  'available', 420000, 380, 95, ?, ?, 1, 420000, 420000, 380,
+                  'isbn:9780061054884', 801, 'dispossessed.epub', 0, 0, 1)`,
+      )
+      .run(server.id, ts, ts, ts);
+    seeded.close();
+
+    const database = await importDatabase();
+    const initialBooks = await database.getBooks(server.id);
+    expect(initialBooks).toHaveLength(1);
+    expect(initialBooks[0]?.authors).toBeUndefined();
+
+    await database.reconcileBooks(server.id, [
+      {
+        ...book,
+        id: 'server:60:600',
+        seriesId: 60,
+        volumeId: 12,
+        chapterId: 600,
+        title: 'The Dispossessed',
+        author: 'Le Guin, Ursula K.',
+        authors: ['Le Guin, Ursula K.'],
+        series: 'Hainish Cycle',
+        pages: 380,
+        pagesRead: 95,
+      },
+    ]);
+
+    const restarted = await reopenDatabase(database);
+    const reopenedBook = await restarted.getBookById('server:60:600');
+    expect(reopenedBook).toMatchObject({
+      id: 'server:60:600',
+      author: 'Le Guin, Ursula K.',
+      authors: ['Le Guin, Ursula K.'],
+      downloadPath: 'books/dispossessed.epub',
+    });
+    expect(
+      (native.database?.prepare('PRAGMA user_version').get() as { user_version: number })
+        .user_version,
+    ).toBe(V16_MIGRATION_VERSION);
     expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
 });
