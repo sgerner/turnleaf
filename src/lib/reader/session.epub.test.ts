@@ -1,10 +1,16 @@
 // @vitest-environment jsdom
 
+import type * as EpubJsModule from 'epubjs';
 import type { Contents, Location } from 'epubjs';
+import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import Reader from '../components/Reader.svelte';
 import { calculateVirtualWindow } from '../components/library-virtualization';
+import { getPreferences, setPreferences } from '../database/database';
 import { defaultAppearance, type Appearance } from './appearance';
+import { parseLocationHistory, serializeLocations } from './bookmarks';
 import { contrastRatio, parseCssColor } from './color-contrast';
+import { readerPreferenceKeys } from './preferences';
 import {
   TOC_OVERSCAN_ROWS,
   TOC_ROW_HEIGHT_PX,
@@ -57,7 +63,13 @@ const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
   return { defaultSpineSections, mockBook: book, mockRendition: rendition };
 });
 
-vi.mock('epubjs', () => ({ default: vi.fn(() => mockBook) }));
+vi.mock('epubjs', async (importOriginal) => {
+  const actual = await importOriginal<typeof EpubJsModule>();
+  return {
+    ...actual,
+    default: vi.fn(() => mockBook),
+  };
+});
 
 import { ReaderSession, resolveReaderKeyboardAction } from './session';
 
@@ -86,6 +98,29 @@ function location(cfi: string): Location {
 describe('ReaderSession', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    if (typeof Element.prototype.animate !== 'function') {
+      Element.prototype.animate = (() => {
+        const anim = {
+          currentTime: 0,
+          playState: 'running',
+          effect: null,
+          onfinish: null as ((event: AnimationPlaybackEvent) => void) | null,
+          cancel() {
+            anim.playState = 'idle';
+          },
+          finish() {
+            anim.playState = 'finished';
+          },
+        };
+        queueMicrotask(() => {
+          if (anim.playState !== 'idle') {
+            anim.playState = 'finished';
+            anim.onfinish?.(new Event('finish') as AnimationPlaybackEvent);
+          }
+        });
+        return anim as unknown as Animation;
+      }) as typeof Element.prototype.animate;
+    }
     mockBook.packaging = { navPath: '', ncxPath: '' };
     mockBook.navigation.toc = [];
     mockBook.spine.sections = [...defaultSpineSections];
@@ -1513,6 +1548,216 @@ describe('ReaderSession', () => {
     >;
     expect(darkHighlight['mix-blend-mode']).toBe('normal');
     expect(darkHighlight).not.toEqual(lightHighlight);
+
+    session.destroy();
+  });
+
+  it('binds each relocation to its originating operation when a deferred page turn precedes a bookmark jump', async () => {
+    let resolveDeferredTurn: (() => void) | undefined;
+    const mockNext = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveDeferredTurn = resolve;
+        }),
+    );
+    const mockPrev = vi.fn(async () => {});
+    Object.assign(mockRendition, { next: mockNext, prev: mockPrev });
+
+    const bookId = 'deferred-turn-bookmark-book';
+    const keys = readerPreferenceKeys(bookId);
+    const bookmarkCfi = 'epubcfi(/6/4!/4/8/1:0)';
+    await setPreferences(
+      new Map([
+        [
+          keys.bookmarks,
+          serializeLocations([
+            {
+              id: 'bm-ch2',
+              label: 'Chapter Two Bookmark',
+              cfi: bookmarkCfi,
+              href: 'second.xhtml',
+              percentage: 0.75,
+              savedAt: '2026-01-01T00:00:00.000Z',
+            },
+          ]),
+        ],
+      ]),
+    );
+
+    const onRelocated = vi.fn();
+    const host = document.createElement('div');
+    document.body.append(host);
+    const mounted = mount(Reader, {
+      target: host,
+      props: {
+        bookId,
+        title: 'Deferred Attribution Book',
+        bookUrl: 'book.epub',
+        initialCfi: null,
+        initialXPath: null,
+        initialPercentage: null,
+        onBack: vi.fn(),
+        onRelocated,
+      },
+    });
+    flushSync();
+
+    try {
+      await vi.waitFor(() => {
+        expect(mockRendition.on).toHaveBeenCalledWith('relocated', expect.any(Function));
+      });
+      const relocated = getRenditionListener('relocated');
+
+      // Initial open relocation at Chapter 1 page 1 ('restore').
+      relocated({
+        start: {
+          href: 'first.xhtml',
+          index: 0,
+          cfi: 'epubcfi(/6/2!/4/2/1:0)',
+          displayed: { page: 1, total: 4 },
+        },
+        end: {
+          href: 'first.xhtml',
+          index: 0,
+          cfi: 'epubcfi(/6/2!/4/4/1:20)',
+          displayed: { page: 1, total: 4 },
+        },
+      } as Location);
+      flushSync();
+      expect(onRelocated).not.toHaveBeenCalled();
+
+      // 1. Initiate sequential page turn whose EPUB.js relocation event is delayed.
+      const nextButton = host.querySelector<HTMLButtonElement>('[aria-label="Next page"]');
+      expect(nextButton).not.toBeNull();
+      nextButton!.click();
+      flushSync();
+      expect(mockNext).toHaveBeenCalledOnce();
+
+      // 2. Before the delayed page-turn relocation fires, jump to the saved Chapter 2 bookmark.
+      const showControls = host.querySelector<HTMLButtonElement>(
+        '[aria-label="Show reading controls"]',
+      );
+      showControls?.click();
+      flushSync();
+      const openBookmarksBtn = host.querySelector<HTMLButtonElement>(
+        '[aria-controls="reader-bookmarks"]',
+      );
+      expect(openBookmarksBtn).not.toBeNull();
+      openBookmarksBtn!.click();
+      flushSync();
+      await tick();
+
+      mockRendition.display.mockClear();
+      const bookmarkJumpBtn = host.querySelector<HTMLButtonElement>(
+        '[data-reader-focus="bookmark-location"][data-reader-focus-id="bm-ch2"]',
+      );
+      expect(bookmarkJumpBtn).not.toBeNull();
+      bookmarkJumpBtn!.click();
+      flushSync();
+      await vi.waitFor(() => {
+        expect(mockRendition.display).toHaveBeenCalledWith(bookmarkCfi);
+      });
+
+      // 3. Delayed page-turn relocation arrives FIRST, followed by bookmark jump relocation.
+      resolveDeferredTurn?.();
+      await tick();
+      relocated({
+        start: {
+          href: 'first.xhtml',
+          index: 0,
+          cfi: 'epubcfi(/6/2!/4/6/1:0)',
+          displayed: { page: 2, total: 4 },
+        },
+        end: {
+          href: 'first.xhtml',
+          index: 0,
+          cfi: 'epubcfi(/6/2!/4/8/1:24)',
+          displayed: { page: 2, total: 4 },
+        },
+      } as Location);
+      relocated({
+        start: {
+          href: 'second.xhtml',
+          index: 1,
+          cfi: bookmarkCfi,
+          displayed: { page: 2, total: 4 },
+        },
+        end: {
+          href: 'second.xhtml',
+          index: 1,
+          cfi: 'epubcfi(/6/4!/4/10/1:30)',
+          displayed: { page: 2, total: 4 },
+        },
+      } as Location);
+      flushSync();
+      await tick();
+
+      // Both relocations must report progress, ending on the bookmark destination rather than page 2.
+      expect(onRelocated.mock.calls.map(([loc]) => loc.cfi)).toEqual([
+        'epubcfi(/6/2!/4/6/1:0)',
+        bookmarkCfi,
+      ]);
+
+      // Jump history must record only the bookmark jump (destination + page-2 departure), not the page turn.
+      await vi.waitFor(async () => {
+        const stored = await getPreferences([keys.history]);
+        const history = parseLocationHistory(stored.get(keys.history) ?? null);
+        expect(history.map((entry) => entry.cfi)).toEqual([bookmarkCfi, 'epubcfi(/6/2!/4/6/1:0)']);
+      });
+    } finally {
+      await unmount(mounted);
+      host.remove();
+    }
+
+    // Also verify rAF-coalesced relocations and deferred page-turn followed by internal link click.
+    vi.clearAllMocks();
+    mockNext.mockImplementation(async () => {});
+    Object.assign(mockRendition, { next: mockNext, prev: mockPrev });
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+    const relocated = getRenditionListener('relocated');
+    const click = getRenditionListener('click');
+
+    relocated(location('epubcfi(/6/2!/4/2/1:0)'));
+    onLocation.mockClear();
+
+    // Coalesced rAF: next() resolves without firing relocated yet, displayCfi(bookmarkCfi) runs,
+    // and both rAF callbacks read the final bookmarkCfi.
+    await session.next();
+    await session.displayCfi(bookmarkCfi);
+    relocated(location(bookmarkCfi));
+    relocated(location(bookmarkCfi));
+    expect(onLocation.mock.calls.map(([, origin]) => origin)).toEqual(['jump', 'restore']);
+
+    // Deferred page turn followed by internal link click preserves 'navigation' then 'link' + returnTarget.
+    onLocation.mockClear();
+    await session.next();
+    const internalLink = document.createElement('a');
+    internalLink.setAttribute('href', '#footnote');
+    click(
+      { target: internalLink, clientX: 100 },
+      { window: { getSelection: () => ({ isCollapsed: true }) } },
+    );
+    relocated(location('epubcfi(/6/2!/4/6/1:0)'));
+    relocated(location('epubcfi(/6/2!/4/12/1:0)'));
+
+    expect(onLocation.mock.calls).toEqual([
+      [expect.objectContaining({ cfi: 'epubcfi(/6/2!/4/6/1:0)' }), 'navigation'],
+      [
+        expect.objectContaining({ cfi: 'epubcfi(/6/2!/4/12/1:0)' }),
+        'link',
+        { cfi: bookmarkCfi, href: 'chapter.xhtml' },
+      ],
+    ]);
 
     session.destroy();
   });

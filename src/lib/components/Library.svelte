@@ -138,7 +138,14 @@
   } = $props();
   type LibrarySortOrder = 'title' | 'author' | 'recent';
   let activeApiKey = $derived(apiKey);
-  const client = $derived(new KavitaClient(server.baseUrl, activeApiKey, ensureClientTransport));
+  const client = $derived(
+    new KavitaClient(
+      server.baseUrl,
+      activeApiKey,
+      ensureClientTransport,
+      () => !destroyed && canAttemptKavitaRequest(reachability, { manual: true }),
+    ),
+  );
   const serverOrigin = $derived(new URL(server.baseUrl).origin);
   const sharedCoverLoader = createSharedCoverLoader<string | Blob>(async (seriesId, signal) => {
     const allowCoverDownload = async (): Promise<boolean> =>
@@ -1231,8 +1238,8 @@
       reconnectSettleChecks += 1;
       if (destroyed || !hasNativeOsTransport(lastKnownNativeStatus)) return;
       if (!isNativeWebViewOffline()) {
-        latestAppliedProbeId = ++statusProbeSequence;
-        applyAcceptedNetworkStatus(lastKnownNativeStatus);
+        clearNativeConnectivityRecheckTimer();
+        void confirmNativeNetworkStatus(++networkStatusRevision, false);
       } else {
         scheduleWebViewOnlineCheck();
       }
@@ -1251,7 +1258,7 @@
 
   function handleWindowConnectivityEvent(): void {
     if (!Capacitor.isNativePlatform() || destroyed) return;
-    if (!isNativeWebViewOffline() && !hasNativeOsTransport(lastKnownNativeStatus)) {
+    if (!isNativeWebViewOffline()) {
       clearNativeConnectivityRecheckTimer();
       void confirmNativeNetworkStatus(++networkStatusRevision, false);
       return;
@@ -1314,11 +1321,18 @@
     const disconnectAtStart = disconnectRevision;
     const probeId = ++statusProbeSequence;
     const liveStatus = await Network.getStatus().catch(() => null);
+    if (destroyed) {
+      return;
+    }
     if (
-      destroyed ||
-      revision !== networkStatusRevision ||
-      disconnectRevision !== disconnectAtStart
+      (liveStatus === null || liveStatus.connectionType === 'none') &&
+      probeId >= latestAppliedProbeId
     ) {
+      lastKnownNativeStatus = liveStatus;
+      clearReconnectSettleTimer();
+      reconnectSettleChecks = 0;
+    }
+    if (revision !== networkStatusRevision || disconnectRevision !== disconnectAtStart) {
       return;
     }
     lastKnownNativeStatus = liveStatus;
@@ -1378,9 +1392,18 @@
   }
 
   async function ensureClientTransport(signal?: AbortSignal): Promise<boolean> {
-    if (destroyed || signal?.aborted) return false;
+    if (destroyed || signal?.aborted || !canAttemptKavitaRequest(reachability, { manual: true })) {
+      return false;
+    }
+    const disconnectAtStart = disconnectRevision;
     const available = await networkAvailable({ manual: true });
-    return available && !destroyed && !signal?.aborted;
+    return (
+      available &&
+      !destroyed &&
+      !signal?.aborted &&
+      disconnectRevision === disconnectAtStart &&
+      canAttemptKavitaRequest(reachability, { manual: true })
+    );
   }
 
   async function refreshSyncStatus(): Promise<void> {
@@ -1546,13 +1569,15 @@
       const available = Capacitor.isNativePlatform()
         ? await networkAvailable({ manual: allowUnreachableProbe })
         : webNetworkAvailable({ manual: allowUnreachableProbe });
-      if (!available) {
+      if (!available || disconnectRevision !== disconnectAtFlushStart) {
         if (showFeedback) setMessage(t('library.msg.syncOffline'));
         if (reconnectBringUpActive && Capacitor.isNativePlatform() && !offline && !destroyed) {
           scheduleNativeConnectivityRecheck(++networkStatusRevision);
           scheduleReconnectSyncRetry(true);
         }
-        return { status: 'unavailable' };
+        return disconnectRevision !== disconnectAtFlushStart
+          ? { status: 'abortedByDisconnect', uploadedCount: 0 }
+          : { status: 'unavailable' };
       }
       disconnectAtFlushStart = disconnectRevision;
       const baseFlushClient = Capacitor.isNativePlatform()
@@ -1561,16 +1586,20 @@
             activeApiKey,
             async (signal) =>
               disconnectRevision === disconnectAtFlushStart &&
-              (await ensureClientTransport(signal)),
+              (await ensureClientTransport(signal)) &&
+              disconnectRevision === disconnectAtFlushStart,
+            () =>
+              !destroyed &&
+              disconnectRevision === disconnectAtFlushStart &&
+              canAttemptKavitaRequest(reachability, { manual: true }),
           )
         : client;
       const flushClient = Object.create(baseFlushClient, {
         saveProgress: {
           value: async (progress: KavitaProgress) => {
             if (
-              !Capacitor.isNativePlatform() &&
-              (disconnectRevision !== disconnectAtFlushStart ||
-                !webNetworkAvailable({ manual: true }))
+              disconnectRevision !== disconnectAtFlushStart ||
+              (!Capacitor.isNativePlatform() && !webNetworkAvailable({ manual: true }))
             ) {
               stoppedByTransport = true;
               throw new KavitaError('No network connection.', 'network', undefined, true);

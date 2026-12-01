@@ -80,6 +80,7 @@ export class KavitaClient {
     private readonly apiKey: string,
     private readonly beforeNativeRequest?:
       ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
+    private readonly canDispatchNativeRequest?: (() => boolean) | undefined,
   ) {}
 
   async testConnection(signal?: AbortSignal): Promise<ConnectedServer> {
@@ -426,6 +427,10 @@ export class KavitaClient {
             undefined,
             true,
           );
+        }
+        if (this.canDispatchNativeRequest && !this.canDispatchNativeRequest()) {
+          if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+          throw new KavitaError('No network connection.', 'network', undefined, true);
         }
         response = await CapacitorHttp.request({ ...options, url: redirects.currentUrl });
         if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');

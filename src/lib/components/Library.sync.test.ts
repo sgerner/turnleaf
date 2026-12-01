@@ -9,6 +9,7 @@ import type * as ThemesModule from '../themes/themes';
 import {
   getBooks,
   getPendingSync,
+  getSyncStatus,
   reconcileBooks,
   saveLocalProgress,
   saveServer,
@@ -890,6 +891,114 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     // Release the unwinding syncWork; queued reconnect retry immediately flushes progress
     releaseUnwind.resolve();
     await waitForCondition(() => uploaded);
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+  });
+
+  it('does not dispatch /api/Series/v2 or /api/Reader/progress when WebView online events fire after OS transport dropped or disconnect races an in-flight flush', async () => {
+    nativeRuntime.enabled = true;
+    const { Network } = await import('@capacitor/network');
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/8)', '//body/DocFragment[2]/p[1]', 0.5, 1);
+
+    let liveStatus: { connected: boolean; connectionType: 'wifi' | 'cellular' | 'none' } = {
+      connected: true,
+      connectionType: 'wifi',
+    };
+    let offlineBarrier = false;
+    const offlineDispatches: string[] = [];
+
+    vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...liveStatus }));
+
+    vi.mocked(CapacitorHttp.request).mockImplementation(
+      async (options: HttpOptions): Promise<HttpResponse> => {
+        const url = new URL(options.url);
+        if (offlineBarrier) {
+          offlineDispatches.push(url.pathname);
+          return { data: {}, status: 503, headers: {}, url: options.url };
+        }
+        if (url.pathname === '/api/Reader/progress') {
+          return { data: {}, status: 204, headers: {}, url: options.url };
+        }
+        if (url.pathname === '/api/Series/v2') {
+          return { data: [seriesListItem(50)], status: 200, headers: {}, url: options.url };
+        }
+        if (url.pathname === '/api/Series/series-detail') {
+          return { data: seriesDetailPayload(50), status: 200, headers: {}, url: options.url };
+        }
+        return { data: {}, status: 200, headers: {}, url: options.url };
+      },
+    );
+
+    const { target } = await mountLibrary();
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    // 1. WebView goes offline first while lastKnownNativeStatus still caches 'wifi',
+    // then OS drops to 'none' (e.g. while paused or before onLost bridge callback),
+    // and WebView fires a transient 'online' event with queued offline reading progress.
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    window.dispatchEvent(new Event('offline'));
+    await waitForCondition(() =>
+      Boolean(target.textContent?.includes('No network connection. Showing your saved library.')),
+    );
+
+    liveStatus = { connected: false, connectionType: 'none' };
+    offlineBarrier = true;
+    await saveLocalProgress(
+      seededBook,
+      'epubcfi(/6/4!/4/12)',
+      '//body/DocFragment[2]/p[2]',
+      0.75,
+      1,
+    );
+
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+    window.dispatchEvent(new Event('online'));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(offlineDispatches).toEqual([]);
+    expect(target.textContent).toContain('No network connection. Showing your saved library.');
+    expect((await getPendingSync(server.id)).length).toBe(1);
+
+    // 2. Transient cellular transport starts a reconnect sync, and disconnect ('none') fires
+    // right AFTER Network.getStatus() resolves inside beforeNativeRequest (before CapacitorHttp.request).
+    offlineBarrier = false;
+    liveStatus = { connected: false, connectionType: 'cellular' };
+    let getStatusCalls = 0;
+    vi.mocked(Network.getStatus).mockImplementation(async () => {
+      getStatusCalls += 1;
+      const snapshot = { ...liveStatus };
+      // Call 1: confirmNativeNetworkStatus; Calls 2-3: syncProgress/refreshCatalog networkAvailable;
+      // Call 4+: KavitaClient beforeNativeRequest right before CapacitorHttp.request.
+      if (getStatusCalls >= 4 && snapshot.connectionType !== 'none') {
+        queueMicrotask(() => {
+          liveStatus = { connected: false, connectionType: 'none' };
+          offlineBarrier = true;
+          for (const listener of networkListeners) {
+            listener({ connected: false, connectionType: 'none' });
+          }
+        });
+      }
+      return snapshot;
+    });
+
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'cellular' });
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(offlineDispatches).toEqual([]);
+    const pendingAfterRace = await getPendingSync(server.id);
+    expect(pendingAfterRace).toHaveLength(1);
+    const syncStatusAfterRace = await getSyncStatus(server.id);
+    expect(syncStatusAfterRace.pendingCount).toBe(1);
+    expect(syncStatusAfterRace.failedCount).toBe(0);
+    expect(syncStatusAfterRace.lastError).toBeNull();
+
+    offlineBarrier = false;
+    liveStatus = { connected: true, connectionType: 'wifi' };
+    vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...liveStatus }));
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
     await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
   });
 });

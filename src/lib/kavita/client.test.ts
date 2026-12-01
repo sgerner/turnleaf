@@ -1562,3 +1562,63 @@ it('continues trailing sequential fetches past short pages until advertised tota
   expect(series[0]?.id).toBe(1);
   expect(series[329]?.id).toBe(1530);
 });
+
+it('enforces synchronous canDispatchNativeRequest right before CapacitorHttp.request without aborting already-dispatched requests', async () => {
+  capacitorRuntime.native = true;
+  let transportLive = true;
+
+  const client = new KavitaClient(
+    'https://books.example.com',
+    'abc123',
+    async () => {
+      // Simulate disconnect landing on a microtask between beforeNativeRequest resolving
+      // and nativeRequest reaching CapacitorHttp.request.
+      queueMicrotask(() => {
+        transportLive = false;
+      });
+      return true;
+    },
+    () => transportLive,
+  );
+
+  await expect(
+    client.saveProgress({
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 1,
+      chapterId: 10,
+      pageNum: 5,
+      bookScrollId: '//body/p[5]',
+    }),
+  ).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  expect(CapacitorHttp.request).not.toHaveBeenCalled();
+
+  // Once CapacitorHttp.request has already been dispatched while online, a subsequent
+  // transport drop does not discard its 204 response.
+  transportLive = true;
+  const inFlightClient = new KavitaClient(
+    'https://books.example.com',
+    'abc123',
+    async () => true,
+    () => transportLive,
+  );
+  vi.mocked(CapacitorHttp.request).mockImplementationOnce(async (options) => {
+    transportLive = false;
+    return { status: 204, headers: {}, url: options.url, data: '' };
+  });
+
+  await expect(
+    inFlightClient.saveProgress({
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 1,
+      chapterId: 10,
+      pageNum: 5,
+      bookScrollId: '//body/p[5]',
+    }),
+  ).resolves.toBeUndefined();
+  expect(CapacitorHttp.request).toHaveBeenCalledOnce();
+});

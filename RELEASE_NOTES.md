@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: bind reader relocations per operation and guard offline sync dispatch
 - feat: add one-tap reader corner bookmark toggle, visible CFI range matching across reflows, and jump-only location history
 - chore(release): v0.4.1
 
