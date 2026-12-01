@@ -337,7 +337,7 @@ export const hi: PartialMessages = {
   'settings.testing': 'जांच हो रही है…',
   'settings.newKeyHelp': 'सहेजने से पहले नई कुंजी की जांच की जाती है।',
   'settings.error.enterNewKey': 'नई Kavita ऑथ कुंजी दर्ज करें।',
-  'settings.error.offlineUpdateKey': 'नेटवर्क कनेक्शन नहीं है। API कुंजी अपडेट करने के लिए Kavita से जुड़ें।',
+  'settings.error.updateApiKeyOffline': 'नेटवर्क कनेक्शन नहीं है। API कुंजी अपडेट करने के लिए Kavita से जुड़ें।',
   'settings.error.noBookLibraries':
     'इस खाते में कोई पुस्तक या लाइट नॉवेल लाइब्रेरी नहीं है। केवल EPUB पुस्तकें समर्थित हैं।',
   'settings.error.saveServerDetailsFailed':

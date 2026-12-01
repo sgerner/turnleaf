@@ -9,7 +9,6 @@ import {
   type StatResult,
   type WriteFileResult,
 } from '@capacitor/filesystem';
-import { Network } from '@capacitor/network';
 import { recordDiagnostic } from '../diagnostics/log';
 import {
   advanceRedirect,
@@ -35,6 +34,7 @@ export class EpubTransferError extends Error {
   constructor(
     readonly status: number | undefined,
     readonly connectionFailed: boolean,
+    readonly transportDenied = false,
   ) {
     super('The EPUB transfer failed.');
   }
@@ -312,22 +312,13 @@ async function downloadFileWithRedirects(options: {
   while (true) {
     if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     options.assertCredential?.();
-    const allowedBefore = options.beforeTransfer
-      ? await options.beforeTransfer(options.signal)
-      : true;
-    const networkStatus = allowedBefore ? await Network.getStatus().catch(() => null) : null;
+    if (options.beforeTransfer && !(await options.beforeTransfer(options.signal))) {
+      if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      options.assertCredential?.();
+      throw new EpubTransferError(undefined, true, true);
+    }
     if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     options.assertCredential?.();
-    const allowedAfter =
-      allowedBefore &&
-      (options.beforeTransfer ? await options.beforeTransfer(options.signal) : true);
-    if (
-      !allowedAfter ||
-      networkStatus?.connected !== true ||
-      (typeof navigator !== 'undefined' && navigator.onLine === false)
-    ) {
-      throw new EpubTransferError(undefined, true);
-    }
     options.onHop?.(redirects.currentUrl);
     try {
       await FileTransfer.downloadFile({
@@ -444,7 +435,8 @@ export async function downloadEpub(
             }
             if (beforeTransfer && !(await beforeTransfer(signal))) {
               if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-              throw new EpubTransferError(status, true);
+              assertCredential();
+              throw new EpubTransferError(status, true, true);
             }
 
             await deleteDataFileQuietly(temporaryPath);

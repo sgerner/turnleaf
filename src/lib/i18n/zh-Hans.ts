@@ -308,7 +308,7 @@ export const zhHans: PartialMessages = {
   'settings.testing': '正在测试…',
   'settings.newKeyHelp': '新密钥会在保存前进行连接测试。',
   'settings.error.enterNewKey': '请输入新的 Kavita 认证密钥。',
-  'settings.error.offlineUpdateKey': '无网络连接。请连接到 Kavita 以更新 API 密钥。',
+  'settings.error.updateApiKeyOffline': '无网络连接。请连接到 Kavita 以更新 API 密钥。',
   'settings.error.noBookLibraries': '此账号没有书籍或轻小说书库。仅支持 EPUB 书籍。',
   'settings.error.saveServerDetailsFailed':
     '认证密钥已更新，但无法保存本地服务器信息。请在设置中重试。',

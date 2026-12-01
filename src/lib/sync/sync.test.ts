@@ -274,7 +274,7 @@ it('stops immediately on authentication or in-flight network KavitaErrors withou
   }
 });
 
-it('stops between requests without penalizing unattempted items when AbortSignal aborts, credentials lock, or beforeNativeRequest reports disconnected', async () => {
+it('stops between requests without penalizing unattempted items when AbortSignal aborts, credentials lock, or transport is denied', async () => {
   type PendingFixture = ReturnType<typeof pendingState>;
   type ExpandableFixture = Omit<PendingFixture, 'readingState' | 'syncQueue'> & {
     readingState: Record<string, PendingFixture['readingState']['book-1']>;
@@ -331,14 +331,12 @@ it('stops between requests without penalizing unattempted items when AbortSignal
   expect(afterAbort.syncQueue['book-2']).toMatchObject({ attemptCount: 0, lastError: null });
   expect(afterAbort.syncQueue['book-3']).toMatchObject({ attemptCount: 0, lastError: null });
 
-  // 3) beforeNativeRequest / native gate throws pre-dispatch offline KavitaError on book-2 -> stops without penalizing book-2 or book-3
+  // 3) Transport denial on book-2 stops without counting skipped items as upload failures
   localStorage.setItem(STORAGE_KEY, JSON.stringify(buildThreeBookQueue()));
   const saveProgressTransportDrop = vi
     .fn()
     .mockResolvedValueOnce(undefined)
-    .mockRejectedValueOnce(
-      new KavitaError('Kavita could not be reached while offline.', 'network'),
-    );
+    .mockRejectedValueOnce(new KavitaError('No network connection.', 'network', undefined, true));
 
   await expect(
     flushProgress({ saveProgress: saveProgressTransportDrop } as never, 'server'),

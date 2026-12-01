@@ -359,7 +359,7 @@ export const ja: PartialMessages = {
   'settings.testing': 'テスト中…',
   'settings.newKeyHelp': '新しいキーは保存前に接続テストされます。',
   'settings.error.enterNewKey': '新しい Kavita 認証キーを入力してください。',
-  'settings.error.offlineUpdateKey':
+  'settings.error.updateApiKeyOffline':
     'ネットワーク接続がありません。API キーを更新するには Kavita に接続してください。',
   'settings.error.noBookLibraries':
     'このアカウントには書籍またはライトノベルのライブラリがありません。EPUB 書籍のみ対応しています。',

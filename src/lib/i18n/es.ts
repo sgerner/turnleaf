@@ -356,7 +356,7 @@ export const es: PartialMessages = {
   'settings.testing': 'Probando…',
   'settings.newKeyHelp': 'La nueva clave se prueba antes de guardarse.',
   'settings.error.enterNewKey': 'Introduce una nueva clave de autenticación de Kavita.',
-  'settings.error.offlineUpdateKey':
+  'settings.error.updateApiKeyOffline':
     'Sin conexión de red. Conéctate a Kavita para actualizar la clave de API.',
   'settings.error.noBookLibraries':
     'Esta cuenta no tiene bibliotecas de libros ni novelas ligeras. Solo se admiten libros EPUB.',

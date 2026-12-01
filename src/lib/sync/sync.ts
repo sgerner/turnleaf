@@ -46,15 +46,13 @@ async function run(client: KavitaClient, serverId: string, signal?: AbortSignal)
       attempted.set(item.bookId, item);
       try {
         const payload = JSON.parse(item.payload) as KavitaProgress;
-        await client.saveProgress(payload);
+        await (signal ? client.saveProgress(payload, signal) : client.saveProgress(payload));
         await confirmSync(item.bookId, new Date().toISOString(), item.revision, item.updatedAt);
       } catch (error) {
         const stoppedBeforeDispatch =
           signal?.aborted === true ||
           (error instanceof DOMException && error.name === 'AbortError') ||
-          (error instanceof KavitaError &&
-            error.kind === 'network' &&
-            error.message === 'Kavita could not be reached while offline.') ||
+          (error instanceof KavitaError && error.transportDenied) ||
           (error instanceof KavitaError &&
             error.kind === 'authentication' &&
             error.status === undefined &&

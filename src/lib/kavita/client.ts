@@ -364,8 +364,8 @@ export class KavitaClient {
     } catch (error) {
       const retryable =
         error instanceof KavitaError &&
-        ((error.kind === 'network' &&
-          error.message !== 'Kavita could not be reached while offline.') ||
+        !error.transportDenied &&
+        (error.kind === 'network' ||
           (error.kind === 'server' &&
             error.status !== undefined &&
             error.status >= 500 &&
@@ -467,19 +467,45 @@ export class KavitaClient {
       while (true) {
         if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
         this.assertCredentialReady(probe);
-        const allowedBefore = this.beforeNativeRequest
-          ? await this.beforeNativeRequest(init.signal ?? undefined)
-          : true;
-        const networkStatus = allowedBefore ? await Network.getStatus().catch(() => null) : null;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          throw new KavitaError(
+            'Kavita could not be reached while offline.',
+            'network',
+            undefined,
+            true,
+          );
+        }
+        if (this.beforeNativeRequest) {
+          if (!(await this.beforeNativeRequest(init.signal ?? undefined))) {
+            if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+            this.assertCredentialReady(probe);
+            throw new KavitaError('No network connection.', 'network', undefined, true);
+          }
+        } else {
+          const networkStatus = await Network.getStatus().catch(() => null);
+          if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+          if (
+            networkStatus == null ||
+            networkStatus.connectionType === 'none' ||
+            (typeof navigator !== 'undefined' && navigator.onLine === false)
+          ) {
+            throw new KavitaError(
+              'Kavita could not be reached while offline.',
+              'network',
+              undefined,
+              true,
+            );
+          }
+        }
         if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
         this.assertCredentialReady(probe);
-        const allowedAfter =
-          allowedBefore &&
-          (this.beforeNativeRequest
-            ? await this.beforeNativeRequest(init.signal ?? undefined)
-            : true);
-        if (!allowedAfter || networkStatus?.connected !== true || navigator.onLine === false) {
-          throw new KavitaError('Kavita could not be reached while offline.', 'network');
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          throw new KavitaError(
+            'Kavita could not be reached while offline.',
+            'network',
+            undefined,
+            true,
+          );
         }
         response = await CapacitorHttp.request({ ...options, url: redirects.currentUrl });
         if (!probe && (response.status === 401 || response.status === 403)) {

@@ -234,7 +234,7 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
           if (!canSendCredential(apiKey, credentialEpoch)) {
             throw new actual.EpubTransferError(401, false);
           }
-          throw new actual.EpubTransferError(undefined, true);
+          throw new actual.EpubTransferError(undefined, true, true);
         }
         if (signal?.aborted || !canSendCredential(apiKey, credentialEpoch)) {
           throw new DOMException('Aborted', 'AbortError');
@@ -1274,136 +1274,6 @@ describe('credential state and 401 gating across App, Library, Onboarding, and R
     expect(offlineRequests).toEqual([]);
   });
 
-  it('claims download ownership synchronously before awaiting native Network.getStatus so concurrent opens only start one transfer', async () => {
-    runtime.native = true;
-    runtime.online = true;
-    secureStorageMock.values.set('server_primary_api_key', 'valid-native-key');
-    const secondOnlineBook: BookRecord = {
-      ...onlineOnlyBook,
-      id: 'primary:3:3',
-      seriesId: 3,
-      volumeId: 3,
-      chapterId: 3,
-      title: 'Second Remote Novel',
-    };
-    seedDatabase({ books: [onlineOnlyBook, secondOnlineBook] });
-
-    vi.mocked(CapacitorHttp.request).mockImplementation(async (options) => {
-      if (options.url.includes('/api/Series/v2')) {
-        return {
-          status: 200,
-          headers: {},
-          url: options.url,
-          data: JSON.stringify([
-            { id: 2, libraryId: 1, name: 'Remote Novel', format: 3, pages: 100, pagesRead: 0 },
-            {
-              id: 3,
-              libraryId: 1,
-              name: 'Second Remote Novel',
-              format: 3,
-              pages: 100,
-              pagesRead: 0,
-            },
-          ]),
-        };
-      }
-      if (options.url.includes('seriesId=2')) {
-        return {
-          status: 200,
-          headers: {},
-          url: options.url,
-          data: JSON.stringify({
-            volumes: [
-              {
-                id: 2,
-                chapters: [
-                  {
-                    id: 2,
-                    volumeId: 2,
-                    title: 'Remote Novel',
-                    pages: 100,
-                    pagesRead: 0,
-                    format: 3,
-                    files: [{ id: 2, format: 3, extension: '.epub', bytes: 2048 }],
-                  },
-                ],
-              },
-            ],
-          }),
-        };
-      }
-      if (options.url.includes('seriesId=3')) {
-        return {
-          status: 200,
-          headers: {},
-          url: options.url,
-          data: JSON.stringify({
-            volumes: [
-              {
-                id: 3,
-                chapters: [
-                  {
-                    id: 3,
-                    volumeId: 3,
-                    title: 'Second Remote Novel',
-                    pages: 100,
-                    pagesRead: 0,
-                    format: 3,
-                    files: [{ id: 3, format: 3, extension: '.epub', bytes: 2048 }],
-                  },
-                ],
-              },
-            ],
-          }),
-        };
-      }
-      throw new Error(`Unexpected native request ${options.url}`);
-    });
-
-    mounted = mount(App, { target });
-    await waitForCondition(() => target.querySelectorAll('[data-book-open]').length === 2);
-
-    const pendingProbes: Array<
-      (status: { connected: boolean; connectionType: 'wifi' | 'none' }) => void
-    > = [];
-    vi.mocked(Network.getStatus).mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          pendingProbes.push(resolve as never);
-        }),
-    );
-
-    let finishTransfer: (() => void) | null = null;
-    nativeDownloadMock.downloadResult = () =>
-      new Promise((resolve) => {
-        finishTransfer = () =>
-          resolve({
-            webViewUrl: 'web://books/primary-2.epub',
-            relativePath: 'books/primary-2.epub',
-            size: 2048,
-          });
-      });
-
-    const [firstOpen, secondOpen] = [
-      ...target.querySelectorAll<HTMLButtonElement>('[data-book-open]'),
-    ];
-    firstOpen!.click();
-    secondOpen!.click();
-    flushSync();
-
-    expect(target.textContent).toContain(
-      'A book is already downloading or being cleaned up. Try again when it finishes.',
-    );
-    expect(pendingProbes).toHaveLength(1);
-
-    pendingProbes.shift()?.({ connected: true, connectionType: 'wifi' });
-    await waitForCondition(() => finishTransfer !== null);
-    expect(downloadEpub).toHaveBeenCalledTimes(1);
-
-    finishTransfer!();
-    await waitForCondition(() => target.textContent?.includes('is ready offline.') === true);
-  });
-
   it('waits for WebView navigator.onLine before firing native reconnect probes and consolidates alerts on 401', async () => {
     runtime.native = true;
     runtime.online = false;
@@ -1524,6 +1394,7 @@ describe('credential state and 401 gating across App, Library, Onboarding, and R
       await waitForCondition(
         () =>
           target.querySelector('[data-credential-alert="rejected"]') !== null &&
+          target.textContent?.includes('Reconnect') === true &&
           target.querySelectorAll('.alert').length === 1,
       );
       expect(nativeCalls.length).toBeGreaterThanOrEqual(1);

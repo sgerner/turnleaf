@@ -345,7 +345,7 @@ export const en = {
   'settings.testing': 'Testing...',
   'settings.newKeyHelp': 'The new key is tested before it is saved.',
   'settings.error.enterNewKey': 'Enter a new Kavita auth key.',
-  'settings.error.offlineUpdateKey':
+  'settings.error.updateApiKeyOffline':
     'No network connection. Connect to Kavita to update the API key.',
   'settings.error.noBookLibraries':
     'This account has no book or light novel libraries. Only EPUB books are supported.',
