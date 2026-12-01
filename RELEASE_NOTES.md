@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-- chore(release): v0.4.1
-
 ## 0.4.1
 
 - fix: gate APK update banner to online Android and persist dismissals

@@ -164,11 +164,26 @@ function sameFileStat(left, right) {
 }
 
 export function inspectRemoteReleaseState({ exec, tag, verifiedCommitSha, createdTagObjectSha }) {
+  if (
+    !OBJECT_SHA_PATTERN.test(verifiedCommitSha) ||
+    !OBJECT_SHA_PATTERN.test(createdTagObjectSha) ||
+    verifiedCommitSha === createdTagObjectSha
+  ) {
+    return {
+      status: 'indeterminate',
+      reason: 'invalid expected release object SHAs',
+    };
+  }
+
   let rawLsRemote;
   try {
-    rawLsRemote = exec('git', ['ls-remote', 'origin', 'refs/heads/master', `refs/tags/${tag}`], {
-      capture: true,
-    });
+    rawLsRemote = exec(
+      'git',
+      ['ls-remote', 'origin', 'refs/heads/master', `refs/tags/${tag}`, `refs/tags/${tag}^{}`],
+      {
+        capture: true,
+      },
+    );
   } catch (lsError) {
     const detail = lsError instanceof Error ? lsError.message.trim() : String(lsError).trim();
     return {
@@ -268,6 +283,7 @@ export function inspectRemoteReleaseState({ exec, tag, verifiedCommitSha, create
   if (
     remoteMasterSha !== verifiedCommitSha &&
     remoteTagObjectSha !== createdTagObjectSha &&
+    remoteTagObjectSha !== verifiedCommitSha &&
     remoteTagPeeledSha !== verifiedCommitSha
   ) {
     return {
@@ -993,6 +1009,7 @@ export function main(
         `${createdTagObjectSha}:refs/tags/${tag}`,
       ]);
     } catch (pushError) {
+      preserveLocalReleaseState = true;
       const remoteState = inspectRemoteReleaseState({
         exec,
         tag,
@@ -1000,7 +1017,6 @@ export function main(
         createdTagObjectSha,
       });
       if (remoteState.status === 'published') {
-        preserveLocalReleaseState = true;
         const baseMessage = pushError instanceof Error ? pushError.message : String(pushError);
         throw new Error(
           `${baseMessage} Remote origin already accepted master (${verifiedCommitSha.slice(0, 7)}) and ${tag} (${createdTagObjectSha.slice(0, 7)}); preserved local release commit and tag without rollback.`,
@@ -1008,13 +1024,13 @@ export function main(
         );
       }
       if (remoteState.status !== 'not_published') {
-        preserveLocalReleaseState = true;
         const baseMessage = pushError instanceof Error ? pushError.message : String(pushError);
         throw new Error(
           `${baseMessage} Remote release state is ${remoteState.status} (${remoteState.reason}); preserved local release commit and tag without rollback.`,
           { cause: pushError },
         );
       }
+      preserveLocalReleaseState = false;
       throw pushError;
     }
   } catch (error) {

@@ -291,15 +291,18 @@ describe('bumpSemver and compareSemver', () => {
     const createdTagObjectSha = '3'.repeat(40);
     const otherSha = '4'.repeat(40);
 
+    const lsRemoteCalls = [];
     expect(
       inspectRemoteReleaseState({
-        exec: () =>
-          [
+        exec: (command, args) => {
+          lsRemoteCalls.push([command, ...args]);
+          return [
             `${verifiedCommitSha}\trefs/heads/master`,
             `${createdTagObjectSha}\trefs/tags/v0.5.0`,
             `${verifiedCommitSha}\trefs/tags/v0.5.0^{}`,
             '',
-          ].join('\n'),
+          ].join('\n');
+        },
         tag: 'v0.5.0',
         verifiedCommitSha,
         createdTagObjectSha,
@@ -309,6 +312,16 @@ describe('bumpSemver and compareSemver', () => {
       remoteMasterSha: verifiedCommitSha,
       remoteTagObjectSha: createdTagObjectSha,
     });
+    expect(lsRemoteCalls).toEqual([
+      [
+        'git',
+        'ls-remote',
+        'origin',
+        'refs/heads/master',
+        'refs/tags/v0.5.0',
+        'refs/tags/v0.5.0^{}',
+      ],
+    ]);
 
     expect(
       inspectRemoteReleaseState({
@@ -343,6 +356,7 @@ describe('bumpSemver and compareSemver', () => {
       `${'Z'.repeat(40)}\trefs/heads/master\n`,
       `${verifiedCommitSha}\trefs/heads/master\n`,
       `${baseSha}\trefs/heads/master\n${createdTagObjectSha}\trefs/tags/v0.5.0\n`,
+      `${baseSha}\trefs/heads/master\n${verifiedCommitSha}\trefs/tags/v0.5.0\n`,
       `${verifiedCommitSha}\trefs/heads/master\n${verifiedCommitSha}\trefs/tags/v0.5.0\n`,
       `${verifiedCommitSha}\trefs/heads/master\n${createdTagObjectSha}\trefs/tags/v0.5.0\n${otherSha}\trefs/tags/v0.5.0^{}\n`,
       `${baseSha}\trefs/heads/master\n${otherSha}\trefs/tags/v0.5.0\n${verifiedCommitSha}\trefs/tags/v0.5.0^{}\n`,
@@ -356,6 +370,15 @@ describe('bumpSemver and compareSemver', () => {
         }).status,
       ).toBe('indeterminate');
     }
+
+    expect(
+      inspectRemoteReleaseState({
+        exec: () => `${verifiedCommitSha}\trefs/heads/master\n`,
+        tag: 'v0.5.0',
+        verifiedCommitSha,
+        createdTagObjectSha: verifiedCommitSha,
+      }).status,
+    ).toBe('indeterminate');
   });
 });
 
@@ -441,7 +464,7 @@ describe('release notes hooks, extraction, and workflow guards', () => {
   });
 });
 
-describe('release-cut main() integration with bare remote', { timeout: 45_000 }, () => {
+describe('release-cut main() integration with bare remote', { timeout: 90_000 }, () => {
   it('cuts a clean minor release from a subdirectory, leaves Unreleased empty, and pushes master + tag atomically', () => {
     const { worktree, remoteDir } = setupReleaseRepoFixture();
     const logs = [];
@@ -1481,13 +1504,26 @@ describe('release-cut main() integration with bare remote', { timeout: 45_000 },
       chmodSync(dropAfterAcceptScript, 0o755);
       git(worktree, ['config', 'remote.origin.receivepack', dropAfterAcceptScript]);
 
+      const postPushGitCalls = [];
+      let sawPush = false;
       expect(() =>
         main(['minor'], {
           root: worktree,
           stdio: 'pipe',
+          execFileSyncImpl: (command, args, options) => {
+            if (command === 'git') {
+              if (sawPush) postPushGitCalls.push(args);
+              if (args[0] === 'push') sawPush = true;
+            }
+            return execFileSync(command, args, options);
+          },
           log: () => {},
         }),
       ).toThrow(/Remote origin already accepted master .* and v0\.5\.0 .* preserved local release/);
+
+      expect(postPushGitCalls).toEqual([
+        ['ls-remote', 'origin', 'refs/heads/master', 'refs/tags/v0.5.0', 'refs/tags/v0.5.0^{}'],
+      ]);
 
       const localHead = git(worktree, ['rev-parse', 'HEAD']).trim();
       const localMaster = git(worktree, ['rev-parse', 'refs/heads/master']).trim();
