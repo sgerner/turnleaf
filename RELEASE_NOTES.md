@@ -3,6 +3,7 @@
 ## Unreleased
 
 - feat: add swipe turns and intra-chapter scrubbing
+- fix: gate APK update banner to online Android and persist dismissals
 - refactor: remove unreachable guards in Kavita module
 - test(android): cover CLI cert pin override precedence and CI step flags
 - ci(android): enforce release cert pin and upfront master check on tags
