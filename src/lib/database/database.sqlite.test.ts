@@ -14,6 +14,8 @@ import {
   createSqliteTestAdapter,
 } from './fixtures/sqlite-test-adapter';
 import { createTestBook, testServer } from './fixtures/test-records';
+import { mapSeriesToBooks } from '../kavita/mapper';
+import { normalizeSeriesDetail, normalizeSeriesPage } from '../kavita/normalization';
 import { parseAnnotations } from '../reader/annotations';
 import { parseBookmarks, parseLocationHistory } from '../reader/bookmarks';
 import {
@@ -1322,11 +1324,10 @@ const PR432_V12_STATEMENTS = `
 
   CREATE TABLE IF NOT EXISTS server_libraries (
     server_id TEXT NOT NULL,
-    id INTEGER NOT NULL,
+    library_id INTEGER NOT NULL,
     name TEXT NOT NULL,
-    type INTEGER NOT NULL,
-    sort_order INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY(server_id, id),
+    library_type INTEGER NOT NULL DEFAULT 2,
+    PRIMARY KEY(server_id, library_id),
     FOREIGN KEY(server_id) REFERENCES server_config(id) ON DELETE CASCADE
   );
 
@@ -1335,15 +1336,12 @@ const PR432_V12_STATEMENTS = `
     server_id TEXT NOT NULL,
     kind TEXT NOT NULL,
     remote_id INTEGER NOT NULL,
-    name TEXT NOT NULL,
-    item_count INTEGER NOT NULL DEFAULT 0,
+    title TEXT NOT NULL,
+    promoted INTEGER NOT NULL DEFAULT 0,
     sort_order INTEGER NOT NULL DEFAULT 0,
-    refreshed_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
     FOREIGN KEY(server_id) REFERENCES server_config(id) ON DELETE CASCADE
   );
-
-  CREATE INDEX IF NOT EXISTS shelves_server_kind_idx
-    ON shelves(server_id, kind, sort_order);
 
   CREATE TABLE IF NOT EXISTS shelf_items (
     shelf_id TEXT NOT NULL,
@@ -1353,6 +1351,9 @@ const PR432_V12_STATEMENTS = `
     PRIMARY KEY(shelf_id, item_order, series_id, chapter_id),
     FOREIGN KEY(shelf_id) REFERENCES shelves(id) ON DELETE CASCADE
   );
+
+  CREATE INDEX IF NOT EXISTS shelves_server_kind_idx
+    ON shelves(server_id, kind, sort_order);
 `;
 
 const PR447_V13_STATEMENTS = `
@@ -1750,9 +1751,13 @@ async function runDownstreamV10AndV11Upgrade(
         await adapter.query(
           existingColumns.has('sync_progress')
             ? `SELECT books.id, books.sync_progress FROM books
-               WHERE EXISTS (SELECT 1 FROM server_config WHERE server_config.id = books.server_id)`
+               WHERE books.server_id = (
+                 SELECT id FROM server_config ORDER BY last_connected_at DESC LIMIT 1
+               )`
             : `SELECT books.id, 1 AS sync_progress FROM books
-               WHERE EXISTS (SELECT 1 FROM server_config WHERE server_config.id = books.server_id)`,
+               WHERE books.server_id = (
+                 SELECT id FROM server_config ORDER BY last_connected_at DESC LIMIT 1
+               )`,
         )
       ).values ?? [];
     const syncEnabledByBookId = new Map<string, boolean>(
@@ -1773,7 +1778,7 @@ async function runDownstreamV10AndV11Upgrade(
       const syncEnabled = syncEnabledByBookId.get(bookId);
       if (syncEnabled === undefined) continue;
       const syncState = syncEnabled ? 'pending_create' : 'synced';
-      const syncRevision = syncEnabled ? 1 : 0;
+      const syncRevision = 1;
 
       if (prefix === 'readerAnnotations') {
         for (const item of parseAnnotations(raw)) {
@@ -2911,66 +2916,78 @@ describe('populated cumulative migration chain across #330 (v8) -> #328 (v9) -> 
       'sync_revision',
       ...(expectedVersion >= 15 ? ['local_synced_at'] : []),
     ]);
+    expect(listColumnNames(targetDb, 'server_libraries')).toEqual([
+      'server_id',
+      'library_id',
+      'name',
+      'library_type',
+    ]);
+    expect(listColumnNames(targetDb, 'shelves')).toEqual([
+      'id',
+      'server_id',
+      'kind',
+      'remote_id',
+      'title',
+      'promoted',
+      'sort_order',
+      'updated_at',
+    ]);
+    expect(listColumnNames(targetDb, 'shelf_items')).toEqual([
+      'shelf_id',
+      'item_order',
+      'series_id',
+      'chapter_id',
+    ]);
     expect(targetDb.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   }
 
   function createMultiEpubChapterBooks(order: 'normal' | 'reversed' = 'normal'): BookRecord[] {
-    const primaryFirst = order === 'normal';
-    const file2114: BookRecord = {
-      id: 'srv_active:82:1406:2114',
-      serverId: 'srv_active',
-      libraryId: 1,
-      seriesId: 82,
-      volumeId: 188,
-      chapterId: 1406,
-      fileId: 2114,
-      fileName: 'pg16163-images-3.epub',
-      title: 'Vol 3 (pg16163-images-3)',
-      author: 'Rawlinson',
-      series: 'Ancient World',
-      descriptionHtml: null,
-      format: 'epub',
+    const series = normalizeSeriesPage([
+      {
+        id: 82,
+        libraryId: 1,
+        name: 'Ancient World',
+        format: 3,
+        pages: 9,
+        pagesRead: 3,
+        created: '2026-01-01T00:00:00.000Z',
+      },
+    ])[0]!;
+    const file2114 = {
+      id: 2114,
+      fileName: '/library/Ancient World/pg16163-images-3.epub',
       pages: 5,
-      pagesRead: 3,
-      createdAt: '2026-01-01T00:00:00.000Z',
-      lastReadAt: '2026-01-05T00:00:00.000Z',
-      downloadPath: null,
-      downloadStatus: 'none',
-      fileSize: 1955734,
-      remoteFileSize: 1955734,
-      chapterKey: 'number:3',
-      chapterEpubIndex: primaryFirst ? 0 : 1,
-      multiFileChapter: true,
-      syncProgress: primaryFirst,
+      bytes: 1955734,
+      format: 3,
+      extension: '.epub',
     };
-    const file2115: BookRecord = {
-      id: 'srv_active:82:1406:2115',
-      serverId: 'srv_active',
-      libraryId: 1,
-      seriesId: 82,
-      volumeId: 188,
-      chapterId: 1406,
-      fileId: 2115,
-      fileName: 'vol3-secondary.epub',
-      title: 'Vol 3 (vol3-secondary)',
-      author: 'Rawlinson',
-      series: 'Ancient World',
-      descriptionHtml: null,
-      format: 'epub',
+    const file2115 = {
+      id: 2115,
+      fileName: '/library/Ancient World/vol3-secondary.epub',
       pages: 4,
-      pagesRead: 0,
-      createdAt: '2026-01-01T00:00:00.000Z',
-      lastReadAt: null,
-      downloadPath: null,
-      downloadStatus: 'none',
-      fileSize: 2169759,
-      remoteFileSize: 2169759,
-      chapterKey: 'number:3',
-      chapterEpubIndex: primaryFirst ? 1 : 0,
-      multiFileChapter: true,
-      syncProgress: !primaryFirst,
+      bytes: 2169759,
+      format: 3,
+      extension: '.epub',
     };
-    return primaryFirst ? [file2114, file2115] : [file2115, file2114];
+    const detail = normalizeSeriesDetail({
+      chapters: [
+        {
+          id: 1406,
+          volumeId: 188,
+          number: '3',
+          range: '3',
+          title: 'Vol 3',
+          titleName: 'Vol 3',
+          pages: 9,
+          pagesRead: 3,
+          lastReadingProgressUtc: '2026-01-05T00:00:00.000Z',
+          hasMultipleFiles: true,
+          writers: [{ id: 1, name: 'Rawlinson' }],
+          files: order === 'normal' ? [file2114, file2115] : [file2115, file2114],
+        },
+      ],
+    });
+    return mapSeriesToBooks('srv_active', series, detail);
   }
 
   it.each([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])(
@@ -3169,7 +3186,7 @@ describe('populated cumulative migration chain across #330 (v8) -> #328 (v9) -> 
     ).toEqual([
       { book_id: 'srv_active:1:10', sync_state: 'pending_create', sync_revision: 1 },
       { book_id: 'srv_active:82:1406:2114', sync_state: 'pending_create', sync_revision: 1 },
-      { book_id: 'srv_active:82:1406:2115', sync_state: 'synced', sync_revision: 0 },
+      { book_id: 'srv_active:82:1406:2115', sync_state: 'synced', sync_revision: 1 },
     ]);
     expect(
       db
@@ -3178,7 +3195,7 @@ describe('populated cumulative migration chain across #330 (v8) -> #328 (v9) -> 
     ).toEqual([
       { book_id: 'srv_active:1:10', sync_state: 'pending_create', sync_revision: 1 },
       { book_id: 'srv_active:82:1406:2114', sync_state: 'pending_create', sync_revision: 1 },
-      { book_id: 'srv_active:82:1406:2115', sync_state: 'synced', sync_revision: 0 },
+      { book_id: 'srv_active:82:1406:2115', sync_state: 'synced', sync_revision: 1 },
     ]);
     expect(db.prepare('SELECT key, value FROM preferences ORDER BY key ASC').all()).toEqual([
       { key: 'readerFontScale', value: '1.15' },
@@ -3193,11 +3210,11 @@ describe('populated cumulative migration chain across #330 (v8) -> #328 (v9) -> 
        WHERE chapter_id = 1406`,
     ).run();
     db.prepare(
-      `INSERT INTO server_libraries (server_id, id, name, type, sort_order)
-       VALUES ('srv_active', 1, 'Ancient History', 2, 0)`,
+      `INSERT INTO server_libraries (server_id, library_id, name, library_type)
+       VALUES ('srv_active', 1, 'Ancient History', 2)`,
     ).run();
     db.prepare(
-      `INSERT INTO shelves (id, server_id, kind, remote_id, name, item_count, sort_order, refreshed_at)
+      `INSERT INTO shelves (id, server_id, kind, remote_id, title, promoted, sort_order, updated_at)
        VALUES ('srv_active:collection:7', 'srv_active', 'collection', 7, 'Classics', 1, 0, '2026-01-06T02:00:00.000Z')`,
     ).run();
     db.prepare(
@@ -3211,12 +3228,15 @@ describe('populated cumulative migration chain across #330 (v8) -> #328 (v9) -> 
     ).run();
 
     // Step 4: Re-reconcile at v14 with reversed chapter.files order ([2115, 2114]) and re-run migrateDatabase.
+    const reversedSnapshot = createMultiEpubChapterBooks('reversed');
+    expect(reversedSnapshot.map((book) => book.fileId)).toEqual([2115, 2114]);
     await reconcileBooksInTransaction(
       adapter,
       'srv_active',
-      createMultiEpubChapterBooks('reversed'),
+      reversedSnapshot,
       '2026-01-07T00:00:00.000Z',
       true,
+      '2026-01-07T00:00:00.000Z',
     );
     await migrateDatabase(adapter);
     assertCompleteIntegratedV14Schema(db, 14);
@@ -3227,10 +3247,11 @@ describe('populated cumulative migration chain across #330 (v8) -> #328 (v9) -> 
       download_path: 'books/legacy-vol3.epub',
       downloaded_bytes: 1955734,
       downloaded_pages: 5,
+      pages_read: 3,
       chapter_key: 'number:3',
-      chapter_epub_index: 1,
+      chapter_epub_index: 0,
       multi_file_chapter: 1,
-      sync_progress: 0,
+      sync_progress: 1,
       sort_order: 3,
       min_number: 3,
       volume_number: 188,
@@ -3243,10 +3264,11 @@ describe('populated cumulative migration chain across #330 (v8) -> #328 (v9) -> 
       download_path: 'books/vol3-secondary.epub',
       downloaded_bytes: 2169759,
       downloaded_pages: 4,
+      pages_read: 2,
       chapter_key: 'number:3',
-      chapter_epub_index: 0,
+      chapter_epub_index: 1,
       multi_file_chapter: 1,
-      sync_progress: 1,
+      sync_progress: 0,
       sort_order: 3,
       min_number: 3,
       volume_number: 188,
@@ -3322,12 +3344,12 @@ describe('populated cumulative migration chain across #330 (v8) -> #328 (v9) -> 
        WHERE id = 'srv_active:1:10'`,
     ).run();
     db.prepare(
-      `INSERT INTO server_libraries (server_id, id, name, type, sort_order)
-       VALUES ('srv_active', 1, 'Main Library', 2, 0)`,
+      `INSERT INTO server_libraries (server_id, library_id, name, library_type)
+       VALUES ('srv_active', 1, 'Main Library', 2)`,
     ).run();
     db.prepare(
-      `INSERT INTO shelves (id, server_id, kind, remote_id, name, item_count, sort_order, refreshed_at)
-       VALUES ('srv_active:reading_list:4', 'srv_active', 'reading_list', 4, 'Weekend Reading', 2, 0, '2026-01-06T00:00:00.000Z')`,
+      `INSERT INTO shelves (id, server_id, kind, remote_id, title, promoted, sort_order, updated_at)
+       VALUES ('srv_active:reading_list:4', 'srv_active', 'reading_list', 4, 'Weekend Reading', 0, 0, '2026-01-06T00:00:00.000Z')`,
     ).run();
     db.prepare(
       `INSERT INTO shelf_items (shelf_id, item_order, series_id, chapter_id)

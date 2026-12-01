@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { KavitaClient } from '../kavita/client';
+import { mapSeriesToBooks } from '../kavita/mapper';
+import { normalizeSeriesDetail, normalizeSeriesPage } from '../kavita/normalization';
 import { createSqliteTestAdapter } from './fixtures/sqlite-test-adapter';
 import { createTestBook, testServer } from './fixtures/test-records';
 
@@ -1947,29 +1949,57 @@ describe('native progress transactions against SQLite', () => {
       CREATE TABLE IF NOT EXISTS annotations (
         id TEXT PRIMARY KEY NOT NULL,
         book_id TEXT NOT NULL,
+        remote_id INTEGER,
         cfi TEXT NOT NULL DEFAULT '',
         xpath TEXT NOT NULL DEFAULT '',
+        ending_xpath TEXT,
+        page_number INTEGER NOT NULL DEFAULT 0,
+        slot_index INTEGER NOT NULL DEFAULT 0,
+        contains_spoiler INTEGER NOT NULL DEFAULT 0,
+        context TEXT,
+        chapter_title TEXT,
         excerpt TEXT NOT NULL,
         note TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
+        remote_updated_at TEXT,
         sync_state TEXT NOT NULL DEFAULT 'synced',
         sync_revision INTEGER NOT NULL DEFAULT 0,
+        attempt_count INTEGER NOT NULL DEFAULT 0,
+        last_attempt_at TEXT,
+        last_error TEXT,
         FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
       );
+      CREATE INDEX IF NOT EXISTS annotations_book_created_idx
+        ON annotations(book_id, created_at, id);
+      CREATE INDEX IF NOT EXISTS annotations_sync_state_idx
+        ON annotations(sync_state, book_id);
       CREATE TABLE IF NOT EXISTS bookmarks (
         id TEXT PRIMARY KEY NOT NULL,
         book_id TEXT NOT NULL,
+        remote_id INTEGER,
         cfi TEXT NOT NULL DEFAULT '',
+        xpath TEXT,
         href TEXT NOT NULL DEFAULT '',
         percentage REAL NOT NULL DEFAULT 0,
+        page_number INTEGER NOT NULL DEFAULT 0,
         label TEXT NOT NULL,
+        excerpt TEXT NOT NULL DEFAULT '',
+        remote_title TEXT,
+        remote_page_number INTEGER,
         saved_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         sync_state TEXT NOT NULL DEFAULT 'synced',
         sync_revision INTEGER NOT NULL DEFAULT 0,
+        attempt_count INTEGER NOT NULL DEFAULT 0,
+        last_attempt_at TEXT,
+        last_error TEXT,
         FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
       );
+      CREATE INDEX IF NOT EXISTS bookmarks_book_saved_idx
+        ON bookmarks(book_id, saved_at DESC, id);
+      CREATE INDEX IF NOT EXISTS bookmarks_sync_state_idx
+        ON bookmarks(sync_state, book_id);
       CREATE TABLE IF NOT EXISTS reading_history (
         book_id TEXT NOT NULL,
         id TEXT NOT NULL,
@@ -1981,16 +2011,17 @@ describe('native progress transactions against SQLite', () => {
         PRIMARY KEY(book_id, id),
         FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
       );
+      CREATE INDEX IF NOT EXISTS reading_history_book_saved_idx
+        ON reading_history(book_id, saved_at DESC);
       PRAGMA user_version = 11;
 
       ALTER TABLE books ADD COLUMN writers_json TEXT;
       CREATE TABLE IF NOT EXISTS server_libraries (
         server_id TEXT NOT NULL,
-        id INTEGER NOT NULL,
+        library_id INTEGER NOT NULL,
         name TEXT NOT NULL,
-        type INTEGER NOT NULL,
-        sort_order INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY(server_id, id),
+        library_type INTEGER NOT NULL DEFAULT 2,
+        PRIMARY KEY(server_id, library_id),
         FOREIGN KEY(server_id) REFERENCES server_config(id) ON DELETE CASCADE
       );
       CREATE TABLE IF NOT EXISTS shelves (
@@ -1998,13 +2029,12 @@ describe('native progress transactions against SQLite', () => {
         server_id TEXT NOT NULL,
         kind TEXT NOT NULL,
         remote_id INTEGER NOT NULL,
-        name TEXT NOT NULL,
-        item_count INTEGER NOT NULL DEFAULT 0,
+        title TEXT NOT NULL,
+        promoted INTEGER NOT NULL DEFAULT 0,
         sort_order INTEGER NOT NULL DEFAULT 0,
-        refreshed_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
         FOREIGN KEY(server_id) REFERENCES server_config(id) ON DELETE CASCADE
       );
-      CREATE INDEX IF NOT EXISTS shelves_server_kind_idx ON shelves(server_id, kind, sort_order);
       CREATE TABLE IF NOT EXISTS shelf_items (
         shelf_id TEXT NOT NULL,
         item_order INTEGER NOT NULL,
@@ -2013,6 +2043,7 @@ describe('native progress transactions against SQLite', () => {
         PRIMARY KEY(shelf_id, item_order, series_id, chapter_id),
         FOREIGN KEY(shelf_id) REFERENCES shelves(id) ON DELETE CASCADE
       );
+      CREATE INDEX IF NOT EXISTS shelves_server_kind_idx ON shelves(server_id, kind, sort_order);
       PRAGMA user_version = 12;
 
       ALTER TABLE sync_queue ADD COLUMN last_error_key TEXT;
@@ -2040,7 +2071,13 @@ describe('native progress transactions against SQLite', () => {
       .run(ts, ts, ts, ts);
     native
       .database!.prepare(
-        `INSERT INTO shelves (id, server_id, kind, remote_id, name, item_count, sort_order, refreshed_at)
+        `INSERT INTO server_libraries (server_id, library_id, name, library_type)
+         VALUES (?, 1, 'Ancient Library', 2)`,
+      )
+      .run(server.id);
+    native
+      .database!.prepare(
+        `INSERT INTO shelves (id, server_id, kind, remote_id, title, promoted, sort_order, updated_at)
          VALUES ('server:collection:1', ?, 'collection', 1, 'Ancient', 1, 0, ?)`,
       )
       .run(server.id, ts);
@@ -2055,50 +2092,68 @@ describe('native progress transactions against SQLite', () => {
     await v14Db.openDatabase();
     expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({ user_version: 14 });
 
-    // 3) Reconcile multi-EPUB chapter on integrated v14 while dropping server:77:700 remotely.
-    const primaryEpub = {
-      ...book,
-      id: 'server:82:1406:2114',
-      serverId: server.id,
-      seriesId: 82,
-      volumeId: 188,
-      chapterId: 1406,
-      fileId: 2114,
-      fileName: 'pg16163-images-3.epub',
-      title: 'Vol 3 (pg16163-images-3)',
-      pages: 5,
-      pagesRead: 3,
-      fileSize: 1955734,
-      remoteFileSize: 1955734,
-      chapterKey: 'number:3',
-      chapterEpubIndex: 0,
-      multiFileChapter: true,
-      syncProgress: true,
+    // 3) Reconcile multi-EPUB chapter on integrated v14 via mapSeriesToBooks (reversed chapter.files order)
+    //    while dropping server:77:700 remotely, then refresh again in normal order after local secondary progress.
+    const mapMultiEpubSnapshot = (order: 'normal' | 'reversed') => {
+      const seriesMeta = normalizeSeriesPage([
+        {
+          id: 82,
+          libraryId: 1,
+          name: 'Ancient World',
+          format: 3,
+          pages: 9,
+          pagesRead: 3,
+          created: ts,
+        },
+      ])[0]!;
+      const file2114 = {
+        id: 2114,
+        fileName: '/library/Ancient World/pg16163-images-3.epub',
+        pages: 5,
+        bytes: 1955734,
+        format: 3,
+        extension: '.epub',
+      };
+      const file2115 = {
+        id: 2115,
+        fileName: '/library/Ancient World/vol3-secondary.epub',
+        pages: 4,
+        bytes: 2169759,
+        format: 3,
+        extension: '.epub',
+      };
+      const detail = normalizeSeriesDetail({
+        chapters: [
+          {
+            id: 1406,
+            volumeId: 188,
+            number: '3',
+            range: '3',
+            title: 'Vol 3',
+            titleName: 'Vol 3',
+            pages: 9,
+            pagesRead: 3,
+            lastReadingProgressUtc: ts,
+            hasMultipleFiles: true,
+            writers: [{ id: 1, name: 'Rawlinson' }],
+            files: order === 'normal' ? [file2114, file2115] : [file2115, file2114],
+          },
+        ],
+      });
+      return mapSeriesToBooks(server.id, seriesMeta, detail);
     };
-    const secondaryEpub = {
-      ...book,
-      id: 'server:82:1406:2115',
-      serverId: server.id,
-      seriesId: 82,
-      volumeId: 188,
-      chapterId: 1406,
-      fileId: 2115,
-      fileName: 'vol3-secondary.epub',
-      title: 'Vol 3 (vol3-secondary)',
-      pages: 4,
-      pagesRead: 0,
-      fileSize: 2169759,
-      remoteFileSize: 2169759,
-      chapterKey: 'number:3',
-      chapterEpubIndex: 1,
-      multiFileChapter: true,
-      syncProgress: false,
-    };
-    const remapped = await v14Db.reconcileBooks(server.id, [primaryEpub, secondaryEpub]);
+
+    const reversedMapped = mapMultiEpubSnapshot('reversed');
+    expect(reversedMapped.map((entry) => entry.fileId)).toEqual([2115, 2114]);
+    const secondaryEpub = reversedMapped.find((entry) => entry.fileId === 2115)!;
+    const remapped = await v14Db.reconcileBooks(server.id, reversedMapped);
     expect(remapped).toEqual(new Map([['server:82:1406', 'server:82:1406:2114']]));
 
     // Secondary EPUB saves local progress without enqueuing remote sync; annotated vanished book survives removeDownload.
     await v14Db.saveLocalProgress(secondaryEpub, 'epubcfi(/6/4!/4/6)', '/body/p[4]', 0.5);
+    await v14Db.reconcileBooks(server.id, mapMultiEpubSnapshot('normal'), {
+      snapshotStartedAt: '2099-01-01T00:00:00.000Z',
+    });
     await v14Db.removeDownload('server:77:700');
 
     const pending = await v14Db.getPendingSync(server.id);
@@ -2106,7 +2161,7 @@ describe('native progress transactions against SQLite', () => {
     expect(
       native
         .database!.prepare(
-          'SELECT sort_order, writers_json, has_cover_image, download_path FROM books WHERE id = ?',
+          'SELECT sort_order, writers_json, has_cover_image, download_path, chapter_epub_index, sync_progress FROM books WHERE id = ?',
         )
         .get('server:82:1406:2114'),
     ).toEqual({
@@ -2114,6 +2169,19 @@ describe('native progress transactions against SQLite', () => {
       writers_json: '["Rawlinson"]',
       has_cover_image: 0,
       download_path: 'books/legacy-vol3.epub',
+      chapter_epub_index: 0,
+      sync_progress: 1,
+    });
+    expect(
+      native
+        .database!.prepare(
+          'SELECT pages_read, chapter_epub_index, sync_progress FROM books WHERE id = ?',
+        )
+        .get('server:82:1406:2115'),
+    ).toEqual({
+      pages_read: 2,
+      chapter_epub_index: 1,
+      sync_progress: 0,
     });
     expect(
       native

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- test: align v11-v15 SQLite contracts with downstream PRs and bump cross-spawn
 - test: replay populated v8-to-v15 SQLite migration chain and merge master
 - test: replay populated v8-to-v15 SQLite migration chain and preserve downstream state across v9 file mapping
 - fix: require size match for multi-epub basenames and reject direct epubs
