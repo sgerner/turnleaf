@@ -34,6 +34,7 @@ interface RecordedFailure {
 }
 
 const activeEpochs = new Map<string, SyncEpoch>();
+const settlingEpochs = new Map<string, Promise<void>>();
 let credentialRotationCounter = 0;
 
 function isBrowserOnline(): boolean {
@@ -84,6 +85,7 @@ export function flushProgress(
   if (
     existing &&
     !existing.canceled &&
+    existing.loopOpen &&
     existing.client === client &&
     existing.credentialRef === options.credentialRef
   ) {
@@ -95,7 +97,9 @@ export function flushProgress(
   }
   if (existing) {
     existing.canceled = true;
+    activeEpochs.delete(serverId);
   }
+  const priorSettlement = settlingEpochs.get(serverId) ?? null;
   const stopListeners = new Set<(reason: SyncStopReason) => void>();
   if (options.onStop) stopListeners.add(options.onStop);
   const epoch: SyncEpoch = {
@@ -107,10 +111,20 @@ export function flushProgress(
     stopListeners,
     promise: Promise.resolve(),
   };
-  const current = run(epoch, serverId).finally(() => {
+  const current = run(epoch, serverId, priorSettlement).finally(() => {
     epoch.loopOpen = false;
     if (activeEpochs.get(serverId) === epoch) {
       activeEpochs.delete(serverId);
+    }
+  });
+  const settled = current.then(
+    () => undefined,
+    () => undefined,
+  );
+  settlingEpochs.set(serverId, settled);
+  void settled.finally(() => {
+    if (settlingEpochs.get(serverId) === settled) {
+      settlingEpochs.delete(serverId);
     }
   });
   epoch.promise = current;
@@ -141,7 +155,14 @@ function notifyStopped(epoch: SyncEpoch, reason: SyncStopReason): void {
   }
 }
 
-async function run(epoch: SyncEpoch, serverId: string): Promise<void> {
+async function run(
+  epoch: SyncEpoch,
+  serverId: string,
+  priorSettlement: Promise<void> | null,
+): Promise<void> {
+  if (priorSettlement) {
+    await priorSettlement;
+  }
   const failures = new Map<string, RecordedFailure>();
   const attempted = new Map<string, PendingSyncItem>();
   while (true) {
@@ -156,62 +177,55 @@ async function run(epoch: SyncEpoch, serverId: string): Promise<void> {
     if (epoch.canceled) break;
     pruneSupersededFailures(failures, allPending);
     if (epoch.paused) break;
+    if (!isBrowserOnline()) {
+      epoch.paused = true;
+      break;
+    }
 
-    const pending = allPending.filter((item) => {
-      const previous = attempted.get(item.bookId);
-      return previous?.revision !== item.revision || previous.updatedAt !== item.updatedAt;
+    const item = allPending.find((entry) => {
+      const previous = attempted.get(entry.bookId);
+      return previous?.revision !== entry.revision || previous.updatedAt !== entry.updatedAt;
     });
-    if (pending.length === 0) break;
+    if (!item) break;
 
-    for (const item of pending) {
-      if (epoch.canceled || epoch.paused) break;
-      if (!(Capacitor.isNativePlatform() ? await isNativeOnline() : isBrowserOnline())) {
+    attempted.set(item.bookId, item);
+    try {
+      await epoch.client.saveProgress(JSON.parse(item.payload) as KavitaProgress);
+      if (epoch.canceled) break;
+      await confirmSync(
+        item.bookId,
+        new Date().toISOString(),
+        item.revision,
+        item.updatedAt,
+        epoch.credentialRef,
+      );
+      if (epoch.canceled) break;
+      failures.delete(item.bookId);
+    } catch (error) {
+      if (epoch.canceled) break;
+      if (error instanceof KavitaError && error.transportDenied) {
         epoch.paused = true;
         break;
       }
-      if (epoch.canceled || epoch.paused) break;
-
-      attempted.set(item.bookId, item);
-      try {
-        await epoch.client.saveProgress(JSON.parse(item.payload) as KavitaProgress);
-        if (epoch.canceled) break;
-        await confirmSync(
-          item.bookId,
-          new Date().toISOString(),
-          item.revision,
-          item.updatedAt,
-          epoch.credentialRef,
-        );
-        if (epoch.canceled) break;
-        failures.delete(item.bookId);
-      } catch (error) {
-        if (epoch.canceled) break;
-        if (error instanceof KavitaError && error.transportDenied) {
-          epoch.paused = true;
-          break;
-        }
-        const stillOnline = Capacitor.isNativePlatform()
-          ? await isNativeOnline()
-          : isBrowserOnline();
-        if (epoch.canceled) break;
-        if (!stillOnline) {
-          epoch.paused = true;
-          break;
-        }
-        await markSyncFailure(
-          item.bookId,
-          error instanceof Error ? error.message : 'Sync failed',
-          item.revision,
-          item.updatedAt,
-          epoch.credentialRef,
-        );
-        if (epoch.canceled) break;
-        failures.set(item.bookId, {
-          revision: item.revision,
-          updatedAt: item.updatedAt,
-          error,
-        });
+      const stillOnline = Capacitor.isNativePlatform() ? await isNativeOnline() : isBrowserOnline();
+      if (epoch.canceled) break;
+      if (!stillOnline) {
+        epoch.paused = true;
+        break;
       }
+      await markSyncFailure(
+        item.bookId,
+        error instanceof Error ? error.message : 'Sync failed',
+        item.revision,
+        item.updatedAt,
+        epoch.credentialRef,
+      );
+      if (epoch.canceled) break;
+      failures.set(item.bookId, {
+        revision: item.revision,
+        updatedAt: item.updatedAt,
+        error,
+      });
     }
   }
 

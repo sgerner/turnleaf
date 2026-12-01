@@ -12,6 +12,7 @@ import {
   type ServerConfig,
 } from '../database/database';
 import { KavitaError } from '../kavita/client';
+import type { KavitaProgress } from '../kavita/types';
 import { cancelSyncEpoch, flushProgress, pauseSync } from './sync';
 
 const STORAGE_KEY = 'turnleaf_browser_database_v1';
@@ -302,11 +303,11 @@ it('pauses mid-flush on disconnect without offline requests or marking remaining
   });
 });
 
-it('retires an in-flight primary epoch when replaced by a new client and credentialRef', async () => {
+it('waits for an in-flight primary POST to settle before running a replacement epoch so remote retains newer progress', async () => {
   const oldServer: ServerConfig = {
     id: 'primary',
     displayName: 'Books',
-    baseUrl: 'https://old.example.com',
+    baseUrl: 'https://books.example.com',
     credentialRef: 'cred-old',
     kavitaVersion: '0.8.4',
     lastConnectedAt: '2026-09-07T00:00:00.000Z',
@@ -314,8 +315,9 @@ it('retires an in-flight primary epoch when replaced by a new client and credent
   const primaryBook = { ...book, id: 'primary:1:10', serverId: 'primary', chapterId: 10 };
   await saveServer(oldServer);
   await reconcileBooks('primary', [primaryBook]);
-  await saveLocalProgress(primaryBook, 'cfi-primary', '/p[10]', 0.5);
+  await saveLocalProgress(primaryBook, 'cfi-old', '/p[20]', 0.2);
 
+  let remoteProgress: KavitaProgress | null = null;
   let oldStartedResolve!: () => void;
   const oldStarted = new Promise<void>((resolve) => {
     oldStartedResolve = resolve;
@@ -325,11 +327,14 @@ it('retires an in-flight primary epoch when replaced by a new client and credent
     finishOld = (error?: Error) => (error ? reject(error) : resolve());
   });
 
-  const oldSaveProgress = vi.fn(async () => {
+  const oldSaveProgress = vi.fn(async (progress: KavitaProgress) => {
     oldStartedResolve();
-    return oldBlocked;
+    await oldBlocked;
+    remoteProgress = progress;
   });
-  const newSaveProgress = vi.fn().mockResolvedValue(undefined);
+  const newSaveProgress = vi.fn(async (progress: KavitaProgress) => {
+    remoteProgress = progress;
+  });
 
   let oldStoppedReason: string | null = null;
   const oldFlush = flushProgress({ saveProgress: oldSaveProgress } as never, 'primary', {
@@ -340,9 +345,11 @@ it('retires an in-flight primary epoch when replaced by a new client and credent
   });
   await oldStarted;
 
+  // Reader advances locally while the old POST (page 20) is still in flight, then credentials rotate
+  await saveLocalProgress(primaryBook, 'cfi-newer', '/p[65]', 0.65);
+  cancelSyncEpoch('primary');
   const newServer: ServerConfig = {
     ...oldServer,
-    baseUrl: 'https://new.example.com',
     credentialRef: 'cred-new',
     lastConnectedAt: '2026-09-07T00:01:00.000Z',
   };
@@ -351,13 +358,21 @@ it('retires an in-flight primary epoch when replaced by a new client and credent
   const newFlush = flushProgress({ saveProgress: newSaveProgress } as never, 'primary', {
     credentialRef: newServer.credentialRef,
   });
-  await expect(newFlush).resolves.toBeUndefined();
-  expect(newSaveProgress).toHaveBeenCalledOnce();
-  await expect(getPendingSync('primary')).resolves.toEqual([]);
 
-  finishOld(new Error('Kavita rejected this auth key.'));
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(newSaveProgress).not.toHaveBeenCalled();
+
+  // Even when the old POST settles late on the server (writing page 20), the replacement epoch
+  // runs strictly afterwards so the remote server retains the newer progress (page 65).
+  finishOld();
   await expect(oldFlush).resolves.toBeUndefined();
+  await expect(newFlush).resolves.toBeUndefined();
+
   expect(oldStoppedReason).toBe('canceled');
+  expect(newSaveProgress).toHaveBeenCalledOnce();
+  expect(remoteProgress).toMatchObject({ chapterId: 10, pageNum: 65, bookScrollId: '/p[65]' });
+  await expect(getPendingSync('primary')).resolves.toEqual([]);
   await expect(getSyncStatus('primary')).resolves.toMatchObject({
     pendingCount: 0,
     failedCount: 0,
@@ -365,6 +380,48 @@ it('retires an in-flight primary epoch when replaced by a new client and credent
   });
   await expect(getReadingState(primaryBook.id)).resolves.toMatchObject({
     pendingSync: false,
+  });
+
+  // Also verify direct replacement without cancelSyncEpoch when old POST rejects with 401
+  await saveLocalProgress(primaryBook, 'cfi-direct-old', '/p[30]', 0.3);
+  let secondOldStartedResolve!: () => void;
+  const secondOldStarted = new Promise<void>((resolve) => {
+    secondOldStartedResolve = resolve;
+  });
+  let finishSecondOld!: (error?: Error) => void;
+  const secondOldBlocked = new Promise<void>((resolve, reject) => {
+    finishSecondOld = (error?: Error) => (error ? reject(error) : resolve());
+  });
+  const secondOldSave = vi.fn(async () => {
+    secondOldStartedResolve();
+    return secondOldBlocked;
+  });
+  const secondOldFlush = flushProgress({ saveProgress: secondOldSave } as never, 'primary', {
+    credentialRef: newServer.credentialRef,
+  });
+  await secondOldStarted;
+
+  await saveLocalProgress(primaryBook, 'cfi-direct-newer', '/p[75]', 0.75);
+  const rotatedServer: ServerConfig = { ...newServer, credentialRef: 'cred-rotated-2' };
+  await saveServer(rotatedServer);
+  newSaveProgress.mockClear();
+
+  const secondNewFlush = flushProgress({ saveProgress: newSaveProgress } as never, 'primary', {
+    credentialRef: rotatedServer.credentialRef,
+  });
+  await Promise.resolve();
+  expect(newSaveProgress).not.toHaveBeenCalled();
+
+  finishSecondOld(new Error('Kavita rejected this auth key.'));
+  await expect(secondOldFlush).resolves.toBeUndefined();
+  await expect(secondNewFlush).resolves.toBeUndefined();
+
+  expect(newSaveProgress).toHaveBeenCalledOnce();
+  expect(remoteProgress).toMatchObject({ chapterId: 10, pageNum: 75, bookScrollId: '/p[75]' });
+  await expect(getSyncStatus('primary')).resolves.toMatchObject({
+    pendingCount: 0,
+    failedCount: 0,
+    lastError: null,
   });
 });
 
@@ -519,5 +576,99 @@ it('stops flushing at a transport denial without counting skipped items as uploa
   expect(saved.syncQueue['book-3']).toMatchObject({
     attemptCount: 0,
     lastError: null,
+  });
+});
+
+it('skips rows adopted or removed while an earlier upload is in flight so remote retains newer progress', async () => {
+  const serverConfig: ServerConfig = {
+    id: 'server',
+    displayName: 'Books',
+    baseUrl: 'https://books.example.com',
+    credentialRef: 'cred-1',
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  };
+  const adoptedBook = { ...book, id: 'book-2', chapterId: 2 };
+  const removedBook = { ...book, id: 'book-3', chapterId: 3 };
+  await saveServer(serverConfig);
+  await reconcileBooks('server', [book, adoptedBook, removedBook]);
+  await saveLocalProgress(book, 'cfi-1', '/p[10]', 0.1);
+  await saveLocalProgress(adoptedBook, 'cfi-2-stale', '/p[15]', 0.15);
+  await saveLocalProgress(removedBook, 'cfi-3-stale', '/p[25]', 0.25);
+
+  const adoptedInitialState = (await getReadingState(adoptedBook.id))!;
+
+  // Remote server already holds newer progress on chapters 2 and 3
+  const remoteProgressByChapter = new Map<number, KavitaProgress>([
+    [
+      2,
+      {
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 1,
+        chapterId: 2,
+        pageNum: 80,
+        bookScrollId: '/p[80]',
+        lastModifiedUtc: '2026-09-07T00:10:00.000Z',
+      },
+    ],
+    [
+      3,
+      {
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 1,
+        chapterId: 3,
+        pageNum: 90,
+        bookScrollId: '/p[90]',
+        lastModifiedUtc: '2026-09-07T00:10:00.000Z',
+      },
+    ],
+  ]);
+
+  let firstStartedResolve!: () => void;
+  const firstStarted = new Promise<void>((resolve) => {
+    firstStartedResolve = resolve;
+  });
+  let finishFirst!: () => void;
+  const firstGate = new Promise<void>((resolve) => {
+    finishFirst = resolve;
+  });
+
+  const saveProgress = vi.fn(async (progress: KavitaProgress) => {
+    if (progress.chapterId === 1) {
+      firstStartedResolve();
+      await firstGate;
+    }
+    remoteProgressByChapter.set(progress.chapterId, progress);
+  });
+
+  const flush = flushProgress({ saveProgress } as never, 'server', {
+    credentialRef: serverConfig.credentialRef,
+  });
+  await firstStarted;
+
+  // While book-1 is uploading, user adopts newer remote progress on book-2 and catalog refresh removes book-3
+  await expect(
+    acceptRemoteProgress(
+      adoptedBook,
+      remoteProgressByChapter.get(2)!,
+      adoptedInitialState.syncRevision!,
+      adoptedInitialState.localUpdatedAt,
+    ),
+  ).resolves.toBe(true);
+  await reconcileBooks('server', [book, adoptedBook]);
+
+  finishFirst();
+  await expect(flush).resolves.toBeUndefined();
+
+  expect(saveProgress).toHaveBeenCalledTimes(1);
+  expect(remoteProgressByChapter.get(1)?.pageNum).toBe(10);
+  expect(remoteProgressByChapter.get(2)).toMatchObject({ pageNum: 80, bookScrollId: '/p[80]' });
+  expect(remoteProgressByChapter.get(3)).toMatchObject({ pageNum: 90, bookScrollId: '/p[90]' });
+  await expect(getPendingSync('server')).resolves.toEqual([]);
+  await expect(getReadingState(adoptedBook.id)).resolves.toMatchObject({
+    pendingSync: false,
+    xpath: '/p[80]',
   });
 });

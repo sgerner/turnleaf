@@ -1149,14 +1149,17 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       onServerDeleted,
     });
 
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(newServerUploads).toEqual([]);
+
+    // Late 401 from the retired old-server upload settles first with zero auth alerts or DB mutations,
+    // allowing the replacement epoch to upload cleanly afterwards
+    finishOldUpload.resolve(jsonResponse({}, 401));
     await waitForCondition(() => newServerUploads.length === 1);
     await waitForCondition(async () => (await getPendingSync('primary')).length === 0);
     expect(newServerUploads).toEqual([
       { origin: 'https://new-kavita.example', apiKey: 'migrated-key' },
     ]);
-
-    // Late 401 from the retired old-server upload causes zero auth alerts or DB mutations
-    finishOldUpload.resolve(jsonResponse({}, 401));
     await new Promise((resolve) => setTimeout(resolve, 25));
 
     expect(secondTarget.textContent).not.toContain('Kavita rejected the saved auth key');
