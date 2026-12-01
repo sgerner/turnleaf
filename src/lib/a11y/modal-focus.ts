@@ -13,6 +13,7 @@ const FOCUSABLE_SELECTOR = [
 ].join(',');
 
 const IGNORED_TAGS = new Set(['SCRIPT', 'STYLE', 'TEMPLATE']);
+const EXPLICIT_OPENER_TAGS = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA']);
 
 interface SavedElementSnapshot {
   hadInertAttribute: boolean;
@@ -30,6 +31,7 @@ interface SavedIframeSnapshot extends SavedElementSnapshot {
 
 interface SavedIframeState extends SavedIframeSnapshot {
   count: number;
+  removeFocusGuard: () => void;
 }
 
 export interface ModalStateSnapshot {
@@ -45,6 +47,89 @@ interface ActiveModalEntry {
 const isolatedElements = new WeakMap<HTMLElement, SavedElementState>();
 const isolatedIframes = new WeakMap<HTMLIFrameElement, SavedIframeState>();
 const activeModalStacks = new WeakMap<Document, ActiveModalEntry[]>();
+
+function isNode(value: unknown): value is Node {
+  if (!value || typeof value !== 'object') return false;
+  if (typeof Node !== 'undefined' && value instanceof Node) return true;
+  const candidate = value as { nodeType?: unknown; nodeName?: unknown; ownerDocument?: Document };
+  const view = candidate.ownerDocument?.defaultView;
+  if (view?.Node && value instanceof view.Node) return true;
+  return typeof candidate.nodeType === 'number' && typeof candidate.nodeName === 'string';
+}
+
+function isHtmlElement(value: unknown): value is HTMLElement {
+  if (!value || typeof value !== 'object') return false;
+  if (typeof HTMLElement !== 'undefined' && value instanceof HTMLElement) return true;
+  const node = value as Node & {
+    ownerDocument?: Document | null;
+    namespaceURI?: string | null;
+  };
+  const view = node.ownerDocument?.defaultView;
+  if (view?.HTMLElement && value instanceof view.HTMLElement) return true;
+  return (
+    node.nodeType === 1 &&
+    node.namespaceURI === 'http://www.w3.org/1999/xhtml' &&
+    typeof (value as HTMLElement).focus === 'function'
+  );
+}
+
+function isIframeElement(value: unknown): value is HTMLIFrameElement {
+  if (!isHtmlElement(value)) return false;
+  if (typeof HTMLIFrameElement !== 'undefined' && value instanceof HTMLIFrameElement) {
+    return true;
+  }
+  const view = value.ownerDocument?.defaultView;
+  if (view?.HTMLIFrameElement && value instanceof view.HTMLIFrameElement) return true;
+  return value.tagName === 'IFRAME';
+}
+
+function getFrameElement(doc: Document | null | undefined): HTMLElement | null {
+  try {
+    const frame = doc?.defaultView?.frameElement;
+    return isHtmlElement(frame) ? frame : null;
+  } catch {
+    return null;
+  }
+}
+
+function topConnectedModal(doc: Document | null | undefined): ActiveModalEntry | null {
+  if (!doc) return null;
+  const stack = activeModalStacks.get(doc);
+  if (!stack) return null;
+  for (let index = stack.length - 1; index >= 0; index -= 1) {
+    const candidate = stack[index];
+    if (candidate?.container.isConnected) return candidate;
+  }
+  return null;
+}
+
+function syncActiveModals(doc: Document | null | undefined): void {
+  if (!doc) return;
+  const stack = activeModalStacks.get(doc);
+  if (!stack) return;
+  for (const entry of stack) {
+    if (entry.container.isConnected) entry.syncAncestors();
+  }
+}
+
+function syncActiveModalsForElement(element: HTMLElement): void {
+  const doc = element.ownerDocument;
+  const stack = activeModalStacks.get(doc);
+  if (!stack) return;
+  const insideActiveModal = stack.some(
+    (entry) => entry.container.isConnected && entry.container.contains(element),
+  );
+  if (!insideActiveModal) return;
+  for (let current: HTMLElement | null = element; current; current = current.parentElement) {
+    if (
+      isolatedElements.has(current) ||
+      (isIframeElement(current) && isolatedIframes.has(current))
+    ) {
+      syncActiveModals(doc);
+      return;
+    }
+  }
+}
 
 function setInertState(element: HTMLElement, value: boolean): void {
   element.inert = value;
@@ -68,27 +153,85 @@ function restoreAttribute(element: HTMLElement, name: string, previous: string |
 }
 
 function isHiddenOrInert(element: HTMLElement): boolean {
-  if (element.closest('[hidden], [inert], [aria-hidden="true"]')) return true;
-  for (let current: HTMLElement | null = element; current; current = current.parentElement) {
-    if (current.inert) return true;
+  let scopeTarget: HTMLElement | null = element;
+  while (scopeTarget) {
+    syncActiveModalsForElement(scopeTarget);
+    if (scopeTarget.closest('[hidden], [inert], [aria-hidden="true"]')) return true;
+    for (let current: HTMLElement | null = scopeTarget; current; current = current.parentElement) {
+      if (current.inert) return true;
+    }
+    scopeTarget = getFrameElement(scopeTarget.ownerDocument);
   }
   return false;
 }
 
 export function isFocusableElement(element: HTMLElement): boolean {
-  return element.tabIndex >= 0 && !element.matches(':disabled') && !isHiddenOrInert(element);
+  return (
+    isHtmlElement(element) &&
+    element.tabIndex >= 0 &&
+    !element.matches(':disabled') &&
+    !isHiddenOrInert(element)
+  );
 }
 
-function canRestoreFocusTarget(element: HTMLElement | null | undefined): element is HTMLElement {
-  return Boolean(
-    element &&
-    element.isConnected &&
-    element !== document.body &&
-    element !== document.documentElement &&
-    !element.hasAttribute('disabled') &&
-    !element.matches(':disabled') &&
-    !isHiddenOrInert(element),
+export function canCaptureFocusTarget(
+  element: HTMLElement | null | undefined,
+  options?: { allowDisabled?: boolean },
+): element is HTMLElement {
+  if (!isHtmlElement(element) || !element.isConnected) return false;
+  const doc = element.ownerDocument;
+  if (
+    element === doc.body ||
+    element === doc.documentElement ||
+    Boolean(element.closest('[hidden]'))
+  ) {
+    return false;
+  }
+  const allowDisabled = options?.allowDisabled === true;
+  if (!allowDisabled && (element.hasAttribute('disabled') || element.matches(':disabled'))) {
+    return false;
+  }
+  return (
+    element.matches(FOCUSABLE_SELECTOR) ||
+    (allowDisabled && EXPLICIT_OPENER_TAGS.has(element.tagName)) ||
+    element.tabIndex >= 0 ||
+    element.getAttribute('tabindex')?.trim() === '-1'
   );
+}
+
+function isHiddenOrInertWithSnapshot(
+  element: HTMLElement,
+  snapshot?: ModalStateSnapshot | null,
+): boolean {
+  let scopeTarget: HTMLElement | null = element;
+  while (scopeTarget) {
+    syncActiveModalsForElement(scopeTarget);
+    for (let current: HTMLElement | null = scopeTarget; current; current = current.parentElement) {
+      if (current.hasAttribute('hidden')) return true;
+      const snap = snapshot?.elements.get(current);
+      const isInert = snap
+        ? snap.previousInert || snap.hadInertAttribute
+        : current.inert || current.hasAttribute('inert');
+      const ariaHidden = snap ? snap.previousAriaHidden : current.getAttribute('aria-hidden');
+      if (isInert || ariaHidden === 'true') return true;
+    }
+    scopeTarget = getFrameElement(scopeTarget.ownerDocument);
+  }
+  return false;
+}
+
+export function canCaptureModalOpener(
+  element: HTMLElement | null | undefined,
+  snapshot?: ModalStateSnapshot | null,
+  options?: { allowDisabled?: boolean },
+): element is HTMLElement {
+  return canCaptureFocusTarget(element, options) && !isHiddenOrInertWithSnapshot(element, snapshot);
+}
+
+export function canRestoreFocusTarget(
+  element: HTMLElement | null | undefined,
+): element is HTMLElement {
+  return canCaptureFocusTarget(element) && !isHiddenOrInert(element);
 }
 
 function findFirstFocusableElement(
@@ -116,14 +259,15 @@ function findLastFocusableElement(
   return null;
 }
 
-export function activeElement(): HTMLElement | null {
-  return typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
-    ? document.activeElement
-    : null;
+export function activeElement(doc?: Document | null): HTMLElement | null {
+  const targetDoc = doc === undefined ? (typeof document !== 'undefined' ? document : null) : doc;
+  const active = targetDoc?.activeElement;
+  return isHtmlElement(active) ? active : null;
 }
 
 export function focusFirstElement(container: HTMLElement | null): void {
   if (!container) return;
+  syncActiveModals(container.ownerDocument);
   const candidates = container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
   const first = findFirstFocusableElement(candidates)?.element;
   (first ?? container).focus();
@@ -153,12 +297,24 @@ export function focusModal(
   });
 }
 
+function canUseFallbackContainer(element: HTMLElement | null | undefined): element is HTMLElement {
+  if (!isHtmlElement(element) || !element.isConnected) return false;
+  const doc = element.ownerDocument;
+  return Boolean(
+    element !== doc.body &&
+    element !== doc.documentElement &&
+    !element.hasAttribute('disabled') &&
+    !element.matches(':disabled') &&
+    !isHiddenOrInert(element),
+  );
+}
+
 export function restoreFocus(element: HTMLElement | null, fallback?: HTMLElement | null): void {
   if (canRestoreFocusTarget(element)) {
     element.focus();
     return;
   }
-  if (!canRestoreFocusTarget(fallback)) return;
+  if (!canUseFallbackContainer(fallback)) return;
   if (fallback.matches(FOCUSABLE_SELECTOR) && fallback.tabIndex >= 0) {
     fallback.focus();
     return;
@@ -173,7 +329,8 @@ function resolveModalBoundary(
   return (
     (boundarySelector === '.app-stage' ? element.closest<HTMLElement>('.app-shell') : null) ??
     element.closest<HTMLElement>(boundarySelector) ??
-    element.ownerDocument.body
+    element.ownerDocument.body ??
+    element.ownerDocument.documentElement
   );
 }
 
@@ -194,7 +351,7 @@ export function snapshotModalBackground(
       previousInert: saved ? saved.previousInert : Boolean(el.inert),
       previousAriaHidden: saved ? saved.previousAriaHidden : el.getAttribute('aria-hidden'),
     });
-    if (el instanceof HTMLIFrameElement) {
+    if (isIframeElement(el)) {
       const savedFrame = isolatedIframes.get(el);
       iframes.set(el, {
         hadInertAttribute: savedFrame ? savedFrame.hadInertAttribute : el.hasAttribute('inert'),
@@ -208,8 +365,47 @@ export function snapshotModalBackground(
   };
 
   recordElement(boundary);
-  for (const el of boundary.querySelectorAll<HTMLElement>('*')) recordElement(el);
+  for (const el of boundary.querySelectorAll<HTMLElement>('*')) {
+    if (isHtmlElement(el)) recordElement(el);
+  }
   return { elements, iframes };
+}
+
+function attachIsolatedIframeFocusGuard(iframe: HTMLIFrameElement): () => void {
+  let activeInnerDoc: Document | null = null;
+
+  const handleInnerFocusIn = (event: FocusEvent): void => {
+    const state = isolatedIframes.get(iframe);
+    if (!state || state.count <= 0) return;
+    if (activeInnerDoc && topConnectedModal(activeInnerDoc)) return;
+    const topOuter = topConnectedModal(iframe.ownerDocument);
+    if (!topOuter) return;
+    if (isHtmlElement(event.target)) {
+      event.target.blur();
+    }
+    focusFirstElement(topOuter.container);
+  };
+
+  const bindInnerDoc = (): void => {
+    let nextDoc: Document | null;
+    try {
+      nextDoc = iframe.contentDocument;
+    } catch {
+      nextDoc = null;
+    }
+    if (nextDoc === activeInnerDoc) return;
+    activeInnerDoc?.removeEventListener('focusin', handleInnerFocusIn, true);
+    activeInnerDoc = nextDoc;
+    activeInnerDoc?.addEventListener('focusin', handleInnerFocusIn, true);
+  };
+
+  bindInnerDoc();
+  iframe.addEventListener('load', bindInnerDoc);
+  return () => {
+    iframe.removeEventListener('load', bindInnerDoc);
+    activeInnerDoc?.removeEventListener('focusin', handleInnerFocusIn, true);
+    activeInnerDoc = null;
+  };
 }
 
 export function isolateModalBackground(
@@ -221,12 +417,13 @@ export function isolateModalBackground(
 
   const modalContainer = container;
   const doc = modalContainer.ownerDocument;
-  const boundary = resolveModalBoundary(modalContainer, boundarySelector);
-  if (!boundary) return () => {};
+  const initialBoundary = resolveModalBoundary(modalContainer, boundarySelector);
+  if (!initialBoundary) return () => {};
 
   const sessionElements = new Set<HTMLElement>();
   const sessionIframes = new Set<HTMLIFrameElement>();
   const observedAncestors = new Set<HTMLElement>();
+  let activeSnapshot: ModalStateSnapshot | null = snapshot ?? null;
   let released = false;
 
   const entry: ActiveModalEntry = {
@@ -251,21 +448,49 @@ export function isolateModalBackground(
   const isUpperModalBranch = (candidate: HTMLElement): boolean =>
     hasUpperModal((upper) => upper === candidate || candidate.contains(upper));
 
-  const isolateIframe = (iframe: HTMLIFrameElement): void => {
+  const releaseIframe = (iframe: HTMLIFrameElement): void => {
+    if (!sessionIframes.delete(iframe)) return;
+    const state = isolatedIframes.get(iframe);
+    if (!state) return;
+    state.count -= 1;
+    if (state.count > 0) return;
+    isolatedIframes.delete(iframe);
+    state.removeFocusGuard();
+    restoreInertState(iframe, state.previousInert, state.hadInertAttribute);
+    restoreAttribute(iframe, 'aria-hidden', state.previousAriaHidden);
+    restoreAttribute(iframe, 'tabindex', state.previousTabIndex);
+  };
+
+  const releaseElement = (element: HTMLElement): void => {
+    if (!sessionElements.delete(element)) return;
+    const state = isolatedElements.get(element);
+    if (!state) return;
+    state.count -= 1;
+    if (state.count > 0) return;
+    isolatedElements.delete(element);
+    if (!element.hasAttribute('data-modal-backdrop')) {
+      restoreInertState(element, state.previousInert, state.hadInertAttribute);
+    }
+    restoreAttribute(element, 'aria-hidden', state.previousAriaHidden);
+  };
+
+  const isolateIframe = (iframe: HTMLIFrameElement, nextIframes: Set<HTMLIFrameElement>): void => {
     if (isUpperModalBranch(iframe)) return;
+    nextIframes.add(iframe);
     if (!sessionIframes.has(iframe)) {
       sessionIframes.add(iframe);
       const existing = isolatedIframes.get(iframe);
       if (existing) {
         existing.count += 1;
       } else {
-        const prior = snapshot?.iframes.get(iframe);
+        const prior = activeSnapshot?.iframes.get(iframe);
         isolatedIframes.set(iframe, {
           count: 1,
           hadInertAttribute: prior ? prior.hadInertAttribute : iframe.hasAttribute('inert'),
           previousInert: prior ? prior.previousInert : Boolean(iframe.inert),
           previousAriaHidden: prior ? prior.previousAriaHidden : iframe.getAttribute('aria-hidden'),
           previousTabIndex: prior ? prior.previousTabIndex : iframe.getAttribute('tabindex'),
+          removeFocusGuard: attachIsolatedIframeFocusGuard(iframe),
         });
       }
     }
@@ -274,15 +499,25 @@ export function isolateModalBackground(
     iframe.setAttribute('tabindex', '-1');
   };
 
-  const isolateSibling = (sibling: HTMLElement): void => {
+  const isolateSibling = (
+    sibling: HTMLElement,
+    nextElements: Set<HTMLElement>,
+    nextIframes: Set<HTMLIFrameElement>,
+  ): void => {
     if (IGNORED_TAGS.has(sibling.tagName) || isUpperModalBranch(sibling)) return;
+    if (isIframeElement(sibling)) {
+      isolateIframe(sibling, nextIframes);
+      return;
+    }
+
+    nextElements.add(sibling);
     if (!sessionElements.has(sibling)) {
       sessionElements.add(sibling);
       const existing = isolatedElements.get(sibling);
       if (existing) {
         existing.count += 1;
       } else {
-        const prior = snapshot?.elements.get(sibling);
+        const prior = activeSnapshot?.elements.get(sibling);
         isolatedElements.set(sibling, {
           count: 1,
           hadInertAttribute: prior ? prior.hadInertAttribute : sibling.hasAttribute('inert'),
@@ -294,33 +529,61 @@ export function isolateModalBackground(
       }
     }
 
-    sibling.setAttribute('aria-hidden', 'true');
-    if (sibling.hasAttribute('data-modal-backdrop')) return;
-
-    setInertState(sibling, true);
-    if (sibling instanceof HTMLIFrameElement) {
-      isolateIframe(sibling);
+    if (sibling.hasAttribute('data-modal-backdrop')) {
+      sibling.setAttribute('aria-hidden', 'true');
       return;
     }
+
+    sibling.setAttribute('aria-hidden', 'true');
+    setInertState(sibling, true);
     for (const iframe of sibling.querySelectorAll<HTMLIFrameElement>('iframe')) {
-      isolateIframe(iframe);
+      if (isIframeElement(iframe)) {
+        isolateIframe(iframe, nextIframes);
+      }
     }
+  };
+
+  const containsTrackedIsolation = (node: Node): boolean => {
+    if (!isHtmlElement(node)) return false;
+    if (
+      sessionElements.has(node) ||
+      isolatedElements.has(node) ||
+      (isIframeElement(node) && (sessionIframes.has(node) || isolatedIframes.has(node)))
+    ) {
+      return true;
+    }
+    for (const descendant of node.querySelectorAll<HTMLElement>('*')) {
+      if (!isHtmlElement(descendant)) continue;
+      if (
+        sessionElements.has(descendant) ||
+        isolatedElements.has(descendant) ||
+        (isIframeElement(descendant) &&
+          (sessionIframes.has(descendant) || isolatedIframes.has(descendant)))
+      ) {
+        return true;
+      }
+    }
+    return false;
   };
 
   const observer =
     typeof MutationObserver !== 'undefined'
       ? new MutationObserver((records) => {
           if (released || !modalContainer.isConnected) return;
-          const hasOutsideMutation = records.some(
-            (record) => !modalContainer.contains(record.target),
-          );
-          if (hasOutsideMutation) syncAncestors();
+          const shouldSync = records.some((record) => {
+            if (!modalContainer.contains(record.target)) return true;
+            for (const node of Array.from(record.addedNodes)) {
+              if (containsTrackedIsolation(node)) return true;
+            }
+            return false;
+          });
+          if (shouldSync) syncAncestors();
         })
       : null;
 
   if (observer) {
-    observedAncestors.add(boundary);
-    observer.observe(boundary, { childList: true, subtree: true });
+    observedAncestors.add(initialBoundary);
+    observer.observe(initialBoundary, { childList: true, subtree: true });
   }
 
   const hasUpperModalOutside = (branchNode: HTMLElement): boolean =>
@@ -328,6 +591,17 @@ export function isolateModalBackground(
 
   function syncAncestors(): void {
     if (released || !modalContainer.isConnected) return;
+    const boundary = resolveModalBoundary(modalContainer, boundarySelector);
+    if (!boundary) return;
+
+    if (observer && !observedAncestors.has(boundary)) {
+      observedAncestors.add(boundary);
+      observer.observe(boundary, { childList: true, subtree: true });
+    }
+
+    const nextElements = new Set<HTMLElement>();
+    const nextIframes = new Set<HTMLIFrameElement>();
+
     let branch: HTMLElement | null = modalContainer;
     while (branch && branch !== doc.documentElement) {
       const savedBranchState = isolatedElements.get(branch);
@@ -346,31 +620,40 @@ export function isolateModalBackground(
         observer.observe(parent, { childList: true });
       }
       for (const child of Array.from(parent.children)) {
-        if (child !== branch && child instanceof HTMLElement) {
-          isolateSibling(child);
+        if (child !== branch && isHtmlElement(child)) {
+          isolateSibling(child, nextElements, nextIframes);
         }
       }
       if (parent === boundary) break;
       branch = parent;
     }
+
+    for (const iframe of Array.from(sessionIframes)) {
+      if (!nextIframes.has(iframe)) {
+        releaseIframe(iframe);
+      }
+    }
+    for (const element of Array.from(sessionElements)) {
+      if (!nextElements.has(element)) {
+        releaseElement(element);
+      }
+    }
   }
 
   syncAncestors();
+  activeSnapshot = null;
+
+  for (const existing of initialStack) {
+    if (existing !== entry && existing.container.isConnected) {
+      existing.syncAncestors();
+    }
+  }
 
   const handleFocusIn = (event: FocusEvent): void => {
     if (released || !modalContainer.isConnected) return;
-    const stack = activeModalStacks.get(doc);
-    if (stack) {
-      for (let index = stack.length - 1; index >= 0; index -= 1) {
-        const candidate = stack[index];
-        if (candidate?.container.isConnected) {
-          if (candidate !== entry) return;
-          break;
-        }
-      }
-    }
+    if (topConnectedModal(doc) !== entry) return;
     const target = event.target;
-    if (target instanceof Node && !modalContainer.contains(target)) {
+    if (isNode(target) && !modalContainer.contains(target)) {
       focusFirstElement(modalContainer);
     }
   };
@@ -398,30 +681,12 @@ export function isolateModalBackground(
       }
     }
 
-    for (const iframe of sessionIframes) {
-      const state = isolatedIframes.get(iframe);
-      if (!state) continue;
-      state.count -= 1;
-      if (state.count > 0) continue;
-      isolatedIframes.delete(iframe);
-      restoreInertState(iframe, state.previousInert, state.hadInertAttribute);
-      restoreAttribute(iframe, 'aria-hidden', state.previousAriaHidden);
-      restoreAttribute(iframe, 'tabindex', state.previousTabIndex);
+    for (const iframe of Array.from(sessionIframes)) {
+      releaseIframe(iframe);
     }
-    sessionIframes.clear();
-
-    for (const element of sessionElements) {
-      const state = isolatedElements.get(element);
-      if (!state) continue;
-      state.count -= 1;
-      if (state.count > 0) continue;
-      isolatedElements.delete(element);
-      if (!element.hasAttribute('data-modal-backdrop')) {
-        restoreInertState(element, state.previousInert, state.hadInertAttribute);
-      }
-      restoreAttribute(element, 'aria-hidden', state.previousAriaHidden);
+    for (const element of Array.from(sessionElements)) {
+      releaseElement(element);
     }
-    sessionElements.clear();
   };
 }
 
@@ -473,6 +738,8 @@ export function trapModalKeydown(
     return;
   }
   if (event.key !== 'Tab') return;
+
+  syncActiveModals(container.ownerDocument);
 
   const candidates = container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
   const firstMatch = findFirstFocusableElement(candidates);

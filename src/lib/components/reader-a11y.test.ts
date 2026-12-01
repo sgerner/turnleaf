@@ -505,5 +505,102 @@ describe('Reader modal isolation and focus restoration across panels and selecti
       '#reader-annotations [data-reader-focus="annotation-editor"]',
     );
     expect(reopenedEditor?.value).toBe('Draft note kept across panel close');
+    stage.querySelector<HTMLButtonElement>('[aria-label="Close highlights and notes"]')!.click();
+    await settle();
+
+    // 5. Sync confirmation stacked behind runtime error alertdialog unwinds error -> sync confirmation -> sync toolbar button.
+    const disabledSyncOpener = stage.querySelector<HTMLButtonElement>(
+      '[data-reader-focus="sync-latest"]',
+    );
+    expect(disabledSyncOpener?.disabled).toBe(true);
+    await unmount(mountedComponent);
+    stage.innerHTML = '';
+
+    let resolveSyncLatest!: (value: {
+      xpath: string | null;
+      percentage: number | null;
+      accept: () => Promise<void>;
+    }) => void;
+    const stackedBackState: { handler: (() => boolean) | null } = { handler: null };
+    mountedComponent = mount(Reader, {
+      target: stage,
+      props: {
+        bookUrl: 'blob:test-epub',
+        bookId: 'book-1',
+        title: 'Test EPUB',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+        onSyncLatest: vi.fn(
+          () =>
+            new Promise<{
+              xpath: string | null;
+              percentage: number | null;
+              accept: () => Promise<void>;
+            }>((resolve) => {
+              resolveSyncLatest = resolve;
+            }),
+        ),
+        registerBackHandler: (handler) => {
+          stackedBackState.handler = handler;
+          return () => {
+            if (stackedBackState.handler === handler) stackedBackState.handler = null;
+          };
+        },
+      },
+    });
+    await settle();
+
+    stage.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+    await settle();
+
+    const syncBtn = stage.querySelector<HTMLButtonElement>('[data-reader-focus="sync-latest"]')!;
+    syncBtn.focus();
+    syncBtn.click();
+    await settle();
+
+    // While sync request is in flight, a page-turn runtime error opens the error alertdialog.
+    sessionBridge.setNextImpl(async () => {
+      throw new Error('Could not render next page');
+    });
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }),
+    );
+    await settle();
+
+    const errorDialog = stage.querySelector<HTMLElement>(
+      '[role="alertdialog"][aria-labelledby="reader-error-title"]',
+    )!;
+    expect(errorDialog).not.toBeNull();
+    expect(errorDialog.contains(document.activeElement)).toBe(true);
+
+    // Sync resolves while errorDialog is active: syncDialog mounts inert underneath without stealing focus.
+    resolveSyncLatest({
+      xpath: '/body/p[12]',
+      percentage: 0.75,
+      accept: async () => {},
+    });
+    await settle();
+
+    const syncDialog = stage.querySelector<HTMLElement>(
+      '[role="alertdialog"][aria-labelledby="reader-sync-confirm-title"]',
+    )!;
+    expect(syncDialog).not.toBeNull();
+    expect(syncDialog.closest('[inert]')).not.toBeNull();
+    expect(errorDialog.contains(document.activeElement)).toBe(true);
+
+    expect(stackedBackState.handler?.()).toBe(true);
+    await settle();
+    expect(
+      stage.querySelector('[role="alertdialog"][aria-labelledby="reader-error-title"]'),
+    ).toBeNull();
+    expect(syncDialog.closest('[inert]')).toBeNull();
+    expect(syncDialog.contains(document.activeElement)).toBe(true);
+
+    expect(stackedBackState.handler?.()).toBe(true);
+    await settle();
+    expect(
+      stage.querySelector('[role="alertdialog"][aria-labelledby="reader-sync-confirm-title"]'),
+    ).toBeNull();
+    expect(document.activeElement).toBe(syncBtn);
   });
 });

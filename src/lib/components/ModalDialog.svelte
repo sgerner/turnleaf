@@ -4,6 +4,8 @@
   import {
     activateModal,
     activeElement,
+    canCaptureModalOpener,
+    canRestoreFocusTarget,
     deactivateModal,
     restoreFocus,
     snapshotModalBackground,
@@ -43,30 +45,44 @@
     children: Snippet;
   } = $props();
 
+  let ownerAnchor = $state<HTMLTemplateElement | null>(null);
   let dialogElement = $state<HTMLElement | null>(null);
   let opener: HTMLElement | null = null;
+  let capturedDoc: Document | null = null;
   let pendingSnapshot: ModalStateSnapshot | null = null;
   let modalCleanup: (() => void) | null = null;
   let wasOpen = false;
   let destroyed = false;
 
+  function resolveOwnerDocument(): Document | null {
+    return (
+      dialogElement?.ownerDocument ??
+      ownerAnchor?.ownerDocument ??
+      initialOpener?.ownerDocument ??
+      (typeof document !== 'undefined' ? document : null)
+    );
+  }
+
   $effect.pre(() => {
     if (open && !wasOpen) {
-      const active = activeElement();
-      const activeUnavailable =
-        !active ||
-        active === document.body ||
-        Boolean(active.closest('[inert], [aria-hidden="true"]'));
-      opener = activeUnavailable && initialOpener ? initialOpener : active;
+      const doc = resolveOwnerDocument();
+      capturedDoc = doc;
+      const active = activeElement(doc);
+      opener =
+        initialOpener !== undefined
+          ? canCaptureModalOpener(initialOpener, snapshot, { allowDisabled: true })
+            ? initialOpener
+            : null
+          : canCaptureModalOpener(active, snapshot)
+            ? active
+            : null;
       if (snapshot !== undefined) {
         pendingSnapshot = snapshot;
       } else {
         const snapshotRef =
-          (opener?.isConnected ? opener : null) ??
+          opener ??
           (active?.isConnected ? active : null) ??
-          (typeof document !== 'undefined'
-            ? (document.querySelector<HTMLElement>('.app-shell, .app-stage') ?? document.body)
-            : null);
+          (doc ? (doc.querySelector<HTMLElement>('.app-shell, .app-stage') ?? doc.body) : null);
         pendingSnapshot = snapshotModalBackground(snapshotRef, '.app-stage');
       }
     }
@@ -75,7 +91,23 @@
   $effect(() => {
     if (open && !wasOpen) {
       wasOpen = true;
-      const activeSnapshot = snapshot ?? pendingSnapshot;
+      const actualDoc = dialogElement?.ownerDocument ?? resolveOwnerDocument();
+      let activeSnapshot = snapshot ?? pendingSnapshot;
+      if (actualDoc && actualDoc !== capturedDoc) {
+        const active = activeElement(actualDoc);
+        if (initialOpener === undefined) {
+          opener = canCaptureModalOpener(active, snapshot) ? active : null;
+        }
+        if (snapshot === undefined) {
+          const snapshotRef =
+            opener ??
+            (active?.isConnected ? active : null) ??
+            actualDoc.querySelector<HTMLElement>('.app-shell, .app-stage') ??
+            actualDoc.body;
+          activeSnapshot = snapshotModalBackground(snapshotRef, '.app-stage');
+        }
+      }
+      capturedDoc = actualDoc;
       pendingSnapshot = null;
       untrack(() => {
         void tick().then(() => {
@@ -95,13 +127,28 @@
       const previousOpener = opener;
       opener = null;
       const closingDialog = dialogElement;
+      const doc =
+        closingDialog?.ownerDocument ??
+        previousOpener?.ownerDocument ??
+        capturedDoc ??
+        resolveOwnerDocument();
+      capturedDoc = null;
       const cleanup = modalCleanup;
       modalCleanup = null;
       untrack(() => {
         deactivateModal(cleanup, closingDialog);
         if (canRestoreFocus && !canRestoreFocus()) return;
         void tick().then(() => {
-          if (destroyed || (canRestoreFocus && !canRestoreFocus())) return;
+          if (destroyed || open || (canRestoreFocus && !canRestoreFocus())) return;
+          const currentActive = activeElement(doc);
+          if (
+            currentActive &&
+            (!closingDialog || !closingDialog.contains(currentActive)) &&
+            canRestoreFocusTarget(currentActive)
+          ) {
+            onAfterClose?.();
+            return;
+          }
           restoreFocus(previousOpener, fallbackFocus?.() ?? null);
           onAfterClose?.();
         });
@@ -114,9 +161,12 @@
     deactivateModal(modalCleanup, dialogElement);
     modalCleanup = null;
     pendingSnapshot = null;
+    capturedDoc = null;
     opener = null;
   });
 </script>
+
+<template bind:this={ownerAnchor}></template>
 
 {#if open}
   <div

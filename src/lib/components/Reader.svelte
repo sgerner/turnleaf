@@ -55,6 +55,7 @@
   import {
     activateModal,
     activeElement,
+    canRestoreFocusTarget,
     deactivateModal,
     focusFirstElement,
     focusModal,
@@ -271,10 +272,9 @@
           !hasSelectionDraft() &&
           !(origin === 'restore' && annotationsVisible)
         ) {
+          const active = activeElement(selectedTextGroup?.ownerDocument);
           const restoreFrameFocus = Boolean(
-            selectedTextGroup &&
-            document.activeElement &&
-            selectedTextGroup.contains(document.activeElement),
+            selectedTextGroup && active && selectedTextGroup.contains(active),
           );
           selectedText = null;
           if (restoreFrameFocus && !hasOpenReaderPanel()) restoreViewportFrameFocus();
@@ -310,10 +310,9 @@
             selectedText = selection;
           }
         } else if (!annotationsVisible && !hasSelectionDraft()) {
+          const active = activeElement(selectedTextGroup?.ownerDocument);
           const restoreFrameFocus = Boolean(
-            selectedTextGroup &&
-            document.activeElement &&
-            selectedTextGroup.contains(document.activeElement),
+            selectedTextGroup && active && selectedTextGroup.contains(active),
           );
           selectedText = null;
           if (restoreFrameFocus && !hasOpenReaderPanel()) restoreViewportFrameFocus();
@@ -462,7 +461,16 @@
       if (destroyed) return;
       const panel = getPanel();
       if (!panel) return;
-      panelCleanup = activateModal(panel, panelCleanup, '.app-stage', autoFocus, snapshot);
+      panelCleanup = activateModal(
+        panel,
+        panelCleanup,
+        '.app-stage',
+        autoFocus && !error,
+        snapshot,
+      );
+      if (error && errorPanel) {
+        errorPanelCleanup = activateModal(errorPanel, errorPanelCleanup, '.app-stage', false);
+      }
     });
   }
 
@@ -491,10 +499,17 @@
     deactivateModal(cleanup, closingPanel);
   }
 
-  function restorePanelFocus(opener: HTMLElement | null): void {
+  function restorePanelFocus(opener: HTMLElement | null, fallbackSelector?: string): void {
     void tick().then(() => {
       if (destroyed || hasOpenReaderPanel()) return;
-      restoreFocus(opener, readerToolbar ?? topRevealButton);
+      const preferredFallback = fallbackSelector
+        ? (readerToolbar?.querySelector<HTMLElement>(fallbackSelector) ?? null)
+        : null;
+      const fallback =
+        preferredFallback && canRestoreFocusTarget(preferredFallback)
+          ? preferredFallback
+          : (readerToolbar ?? topRevealButton);
+      restoreFocus(opener, fallback);
     });
   }
 
@@ -541,6 +556,7 @@
 
   function errorFallbackTarget(): HTMLElement | null {
     if (errorRestoreReturnLink && returnToLinkButton) return returnToLinkButton;
+    if (pendingSyncLocation) return syncConfirmationPanel;
     if (settingsVisible) return settingsPanel;
     if (tocVisible) return tocPanel;
     if (bookmarksVisible) return bookmarksPanel;
@@ -600,7 +616,7 @@
   function openSettings(): void {
     const snapshot = snapshotModalBackground(viewport);
     pauseChromeHide();
-    settingsOpener = activeElement();
+    settingsOpener = activeElement(viewport?.ownerDocument);
     settingsVisible = true;
     tocVisible = false;
     bookmarksVisible = false;
@@ -610,6 +626,8 @@
     bookmarksOpener = null;
     annotationsOpener = null;
     searchOpener = null;
+    pendingSyncLocation = null;
+    syncConfirmationOpener = null;
     focusPanel(() => (settingsVisible ? settingsPanel : null), snapshot);
   }
 
@@ -620,7 +638,7 @@
     const opener = settingsOpener;
     settingsOpener = null;
     releasePanel(closing);
-    restorePanelFocus(opener);
+    restorePanelFocus(opener, '[aria-controls="reader-appearance"]');
     resumeChromeHide();
   }
 
@@ -628,7 +646,7 @@
     flushPendingAppearance();
     const snapshot = snapshotModalBackground(viewport);
     pauseChromeHide();
-    tocOpener = activeElement();
+    tocOpener = activeElement(viewport?.ownerDocument);
     tocVisible = true;
     settingsVisible = false;
     bookmarksVisible = false;
@@ -638,6 +656,8 @@
     bookmarksOpener = null;
     annotationsOpener = null;
     searchOpener = null;
+    pendingSyncLocation = null;
+    syncConfirmationOpener = null;
     focusedTocIndex = -1;
     void initializeTocDialog(snapshot);
   }
@@ -653,7 +673,7 @@
     const opener = tocOpener;
     tocOpener = null;
     releasePanel(closing);
-    restorePanelFocus(opener);
+    restorePanelFocus(opener, '[aria-controls="reader-contents"]');
     resumeChromeHide();
   }
 
@@ -661,7 +681,7 @@
     flushPendingAppearance();
     const snapshot = snapshotModalBackground(viewport);
     pauseChromeHide();
-    bookmarksOpener = activeElement();
+    bookmarksOpener = activeElement(viewport?.ownerDocument);
     bookmarksVisible = true;
     settingsVisible = false;
     tocVisible = false;
@@ -671,6 +691,8 @@
     tocOpener = null;
     annotationsOpener = null;
     searchOpener = null;
+    pendingSyncLocation = null;
+    syncConfirmationOpener = null;
     focusPanel(() => (bookmarksVisible ? bookmarksPanel : null), snapshot);
   }
 
@@ -682,7 +704,7 @@
     const opener = bookmarksOpener;
     bookmarksOpener = null;
     releasePanel(closing);
-    restorePanelFocus(opener);
+    restorePanelFocus(opener, '[aria-controls="reader-bookmarks"]');
     resumeChromeHide();
   }
 
@@ -705,7 +727,7 @@
     const snapshot = snapshotModalBackground(viewport);
     controlsVisible = true;
     pauseChromeHide();
-    annotationsOpener = activeElement();
+    annotationsOpener = activeElement(viewport?.ownerDocument);
     refreshVisiblePassages();
     annotationMessage = '';
     annotationsVisible = true;
@@ -717,6 +739,8 @@
     tocOpener = null;
     bookmarksOpener = null;
     searchOpener = null;
+    pendingSyncLocation = null;
+    syncConfirmationOpener = null;
     searchController?.abort();
     searchController = null;
     searching = false;
@@ -746,15 +770,7 @@
     const opener = annotationsOpener;
     annotationsOpener = null;
     releasePanel(closing);
-    void tick().then(() => {
-      if (destroyed || hasOpenReaderPanel()) return;
-      restoreFocus(
-        opener,
-        readerToolbar?.querySelector<HTMLElement>('[aria-controls="reader-annotations"]') ??
-          readerToolbar ??
-          topRevealButton,
-      );
-    });
+    restorePanelFocus(opener, '[aria-controls="reader-annotations"]');
     resumeChromeHide();
   }
 
@@ -762,7 +778,7 @@
     flushPendingAppearance();
     const snapshot = snapshotModalBackground(viewport);
     pauseChromeHide();
-    searchOpener = activeElement();
+    searchOpener = activeElement(viewport?.ownerDocument);
     searchVisible = true;
     settingsVisible = false;
     tocVisible = false;
@@ -772,6 +788,8 @@
     tocOpener = null;
     bookmarksOpener = null;
     annotationsOpener = null;
+    pendingSyncLocation = null;
+    syncConfirmationOpener = null;
     searchError = '';
     focusPanel(() => (searchVisible ? searchPanel : null), snapshot);
   }
@@ -785,7 +803,7 @@
     const opener = searchOpener;
     searchOpener = null;
     releasePanel(closing);
-    restorePanelFocus(opener);
+    restorePanelFocus(opener, '[aria-controls="reader-search"]');
     resumeChromeHide();
   }
 
@@ -828,14 +846,14 @@
 
   function openSyncConfirmation(
     progress: SyncedLocation,
-    opener: HTMLElement | null = activeElement(),
+    opener: HTMLElement | null = activeElement(viewport?.ownerDocument),
   ): void {
     const snapshot = snapshotModalBackground(viewport);
     pauseChromeHide();
     syncConfirmationOpener = opener;
     closeOpenSubpanels();
     pendingSyncLocation = progress;
-    focusPanel(() => (pendingSyncLocation ? syncConfirmationPanel : null), snapshot);
+    focusPanel(() => (pendingSyncLocation ? syncConfirmationPanel : null), snapshot, !error);
   }
 
   function closeSyncConfirmation(restore = true): void {
@@ -845,10 +863,7 @@
     syncConfirmationOpener = null;
     releasePanel(closing);
     if (restore) {
-      void tick().then(() => {
-        if (destroyed || hasOpenReaderPanel()) return;
-        restoreFocus(opener, readerToolbar ?? topRevealButton);
-      });
+      restorePanelFocus(opener, '[data-reader-focus="sync-latest"]');
     }
     resumeChromeHide();
   }
@@ -940,7 +955,10 @@
       }
     }
     if (destroyed || !tocVisible || !tocPanel) return;
-    panelCleanup = activateModal(tocPanel, panelCleanup, '.app-stage', true, snapshot);
+    panelCleanup = activateModal(tocPanel, panelCleanup, '.app-stage', !error, snapshot);
+    if (error && errorPanel) {
+      errorPanelCleanup = activateModal(errorPanel, errorPanelCleanup, '.app-stage', false);
+    }
   }
 
   function handleTocFocusIn(event: FocusEvent): void {
@@ -2015,6 +2033,7 @@
             <button
               class="btn preset-tonal-surface min-h-12"
               type="button"
+              data-reader-focus="sync-latest"
               onclick={() => syncLatestLocation()}
               aria-label={t('reader.toolbar.syncTitle')}
               title={t('reader.toolbar.syncTitle')}

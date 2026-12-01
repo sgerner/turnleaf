@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 
-import { tick } from 'svelte';
+import { createRawSnippet, flushSync, mount, tick, unmount } from 'svelte';
+import { SvelteSet } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import ModalDialog from '../components/ModalDialog.svelte';
 import {
   activateModal,
   activeElement,
+  canRestoreFocusTarget,
   deactivateModal,
   focusFirstElement,
   focusModal,
@@ -569,4 +572,397 @@ it('defers focus restoration to connected enabled openers and skips disconnected
   restoreModalFocus(opener, () => fallback);
   await tick();
   expect(document.activeElement).toBe(fallback);
+});
+
+it('recomputes isolation when isolated siblings or iframes move into and out of the active dialog and restores exact attributes on close/unmount', async () => {
+  const normalMoved = document.createElement('div');
+  const movedButton = document.createElement('button');
+  const movedPlainIframe = document.createElement('iframe');
+  normalMoved.append(movedButton, movedPlainIframe);
+
+  const styledMoved = document.createElement('section');
+  styledMoved.setAttribute('aria-hidden', 'false');
+  const styledButton = document.createElement('button');
+  const styledIframe = document.createElement('iframe');
+  styledIframe.setAttribute('tabindex', '0');
+  styledIframe.setAttribute('aria-hidden', 'false');
+  styledMoved.append(styledButton, styledIframe);
+
+  const directIframeSibling = document.createElement('iframe');
+  directIframeSibling.setAttribute('tabindex', '3');
+  directIframeSibling.setAttribute('aria-hidden', 'false');
+
+  const preInertMoved = document.createElement('aside');
+  preInertMoved.setAttribute('inert', '');
+  preInertMoved.inert = true;
+  preInertMoved.setAttribute('aria-hidden', 'false');
+  const preInertButton = document.createElement('button');
+  preInertMoved.append(preInertButton);
+
+  const staticOutside = document.createElement('footer');
+  staticOutside.setAttribute('aria-hidden', 'false');
+
+  stage.prepend(normalMoved, styledMoved, directIframeSibling, preInertMoved, staticOutside);
+
+  const innerMovedButton = movedPlainIframe.contentDocument!.createElement('button');
+  movedPlainIframe.contentDocument!.body.append(innerMovedButton);
+
+  const cleanup = activateModal(dialog);
+  expect(document.activeElement).toBe(first);
+
+  expect(normalMoved.hasAttribute('inert')).toBe(true);
+  expect(normalMoved.getAttribute('aria-hidden')).toBe('true');
+  expect(movedPlainIframe.hasAttribute('inert')).toBe(true);
+  expect(movedPlainIframe.getAttribute('aria-hidden')).toBe('true');
+  expect(movedPlainIframe.getAttribute('tabindex')).toBe('-1');
+  expect(styledMoved.hasAttribute('inert')).toBe(true);
+  expect(styledMoved.getAttribute('aria-hidden')).toBe('true');
+  expect(styledIframe.getAttribute('tabindex')).toBe('-1');
+  expect(directIframeSibling.hasAttribute('inert')).toBe(true);
+  expect(directIframeSibling.getAttribute('aria-hidden')).toBe('true');
+  expect(directIframeSibling.getAttribute('tabindex')).toBe('-1');
+  expect(preInertMoved.hasAttribute('inert')).toBe(true);
+  expect(preInertMoved.getAttribute('aria-hidden')).toBe('true');
+  expect(isFocusableElement(movedButton)).toBe(false);
+  expect(isFocusableElement(innerMovedButton)).toBe(false);
+
+  // Move isolated subtrees (and detach-then-insert directIframeSibling) into the active dialog.
+  directIframeSibling.remove();
+  await Promise.resolve();
+  dialog.append(normalMoved, styledMoved, directIframeSibling, preInertMoved);
+
+  // Synchronous focus query before MutationObserver microtask already un-isolates moved controls and iframes.
+  expect(isFocusableElement(innerMovedButton)).toBe(true);
+  expect(isFocusableElement(movedButton)).toBe(true);
+  await Promise.resolve();
+
+  expect(normalMoved.inert).toBe(false);
+  expect(normalMoved.hasAttribute('inert')).toBe(false);
+  expect(normalMoved.hasAttribute('aria-hidden')).toBe(false);
+  expect(movedPlainIframe.inert).toBe(false);
+  expect(movedPlainIframe.hasAttribute('inert')).toBe(false);
+  expect(movedPlainIframe.hasAttribute('aria-hidden')).toBe(false);
+  expect(movedPlainIframe.hasAttribute('tabindex')).toBe(false);
+
+  expect(styledMoved.inert).toBe(false);
+  expect(styledMoved.hasAttribute('inert')).toBe(false);
+  expect(styledMoved.getAttribute('aria-hidden')).toBe('false');
+  expect(styledIframe.inert).toBe(false);
+  expect(styledIframe.hasAttribute('inert')).toBe(false);
+  expect(styledIframe.getAttribute('aria-hidden')).toBe('false');
+  expect(styledIframe.getAttribute('tabindex')).toBe('0');
+
+  expect(directIframeSibling.inert).toBe(false);
+  expect(directIframeSibling.hasAttribute('inert')).toBe(false);
+  expect(directIframeSibling.getAttribute('aria-hidden')).toBe('false');
+  expect(directIframeSibling.getAttribute('tabindex')).toBe('3');
+
+  expect(preInertMoved.inert).toBe(true);
+  expect(preInertMoved.hasAttribute('inert')).toBe(true);
+  expect(preInertMoved.getAttribute('aria-hidden')).toBe('false');
+  expect(isFocusableElement(preInertButton)).toBe(false);
+
+  // Moved controls inside the dialog participate in focus containment and Tab wrapping.
+  movedButton.focus();
+  movedButton.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+  expect(document.activeElement).toBe(movedButton);
+
+  directIframeSibling.focus();
+  const wrapForward = new KeyboardEvent('keydown', {
+    key: 'Tab',
+    bubbles: true,
+    cancelable: true,
+  });
+  trapModalKeydown(wrapForward, dialog, vi.fn());
+  expect(document.activeElement).toBe(first);
+
+  // Moving a subtree back outside (and promoting its descendant iframe to a direct sibling) re-isolates both without corrupting saved attributes.
+  stage.append(styledMoved);
+  await Promise.resolve();
+  expect(styledMoved.hasAttribute('inert')).toBe(true);
+  expect(styledMoved.getAttribute('aria-hidden')).toBe('true');
+  expect(styledIframe.getAttribute('tabindex')).toBe('-1');
+  stage.append(styledIframe);
+  await Promise.resolve();
+  expect(styledIframe.hasAttribute('inert')).toBe(true);
+  expect(styledIframe.getAttribute('aria-hidden')).toBe('true');
+  expect(styledIframe.getAttribute('tabindex')).toBe('-1');
+
+  // Close and unmount the dialog; verify exact original attributes on both moved and outside nodes.
+  deactivateModal(cleanup, dialog);
+  dialog.remove();
+
+  expect(normalMoved.inert).toBe(false);
+  expect(normalMoved.hasAttribute('inert')).toBe(false);
+  expect(normalMoved.hasAttribute('aria-hidden')).toBe(false);
+  expect(movedPlainIframe.hasAttribute('inert')).toBe(false);
+  expect(movedPlainIframe.hasAttribute('aria-hidden')).toBe(false);
+  expect(movedPlainIframe.hasAttribute('tabindex')).toBe(false);
+
+  expect(styledMoved.inert).toBe(false);
+  expect(styledMoved.hasAttribute('inert')).toBe(false);
+  expect(styledMoved.getAttribute('aria-hidden')).toBe('false');
+  expect(styledIframe.hasAttribute('inert')).toBe(false);
+  expect(styledIframe.getAttribute('aria-hidden')).toBe('false');
+  expect(styledIframe.getAttribute('tabindex')).toBe('0');
+
+  expect(directIframeSibling.inert).toBe(false);
+  expect(directIframeSibling.hasAttribute('inert')).toBe(false);
+  expect(directIframeSibling.getAttribute('aria-hidden')).toBe('false');
+  expect(directIframeSibling.getAttribute('tabindex')).toBe('3');
+
+  expect(preInertMoved.inert).toBe(true);
+  expect(preInertMoved.hasAttribute('inert')).toBe(true);
+  expect(preInertMoved.getAttribute('aria-hidden')).toBe('false');
+
+  expect(staticOutside.inert).toBe(false);
+  expect(staticOutside.hasAttribute('inert')).toBe(false);
+  expect(staticOutside.getAttribute('aria-hidden')).toBe('false');
+});
+
+it('contains and restores focus using the owning document for modals inside iframes and guards background iframes across documents', () => {
+  const outerSiblingWrap = document.createElement('div');
+  const hostFrame = document.createElement('iframe');
+  outerSiblingWrap.append(hostFrame);
+  stage.prepend(outerSiblingWrap);
+  const frameDoc = hostFrame.contentDocument!;
+  const frameWin = hostFrame.contentWindow! as Window & typeof globalThis;
+
+  const frameStage = frameDoc.createElement('div');
+  frameStage.className = 'app-stage';
+  const frameMain = frameDoc.createElement('main');
+  const frameOpener = frameDoc.createElement('button');
+  const frameFallback = frameDoc.createElement('button');
+  const nestedFrame = frameDoc.createElement('iframe');
+  nestedFrame.setAttribute('tabindex', '0');
+  frameMain.append(frameOpener, frameFallback, nestedFrame);
+
+  const frameDialog = frameDoc.createElement('div');
+  frameDialog.tabIndex = -1;
+  const frameFirst = frameDoc.createElement('button');
+  const frameLast = frameDoc.createElement('button');
+  frameDialog.append(frameFirst, frameLast);
+
+  frameStage.append(frameMain, frameDialog);
+  frameDoc.body.append(frameStage);
+
+  // Elements inside iframe belong to frameWin's realm, not outer HTMLElement.
+  expect(frameOpener instanceof HTMLElement).toBe(false);
+  expect(isFocusableElement(frameOpener)).toBe(true);
+  expect(canRestoreFocusTarget(frameOpener)).toBe(true);
+
+  frameOpener.focus();
+  expect(activeElement(frameDoc)).toBe(frameOpener);
+
+  const snapshot = snapshotModalBackground(frameMain);
+  const frameCleanup = activateModal(frameDialog, null, '.app-stage', true, snapshot);
+
+  expect(activeElement(frameDoc)).toBe(frameFirst);
+  expect(frameMain.hasAttribute('inert')).toBe(true);
+  expect(frameMain.getAttribute('aria-hidden')).toBe('true');
+  expect(nestedFrame.hasAttribute('inert')).toBe(true);
+  expect(nestedFrame.getAttribute('tabindex')).toBe('-1');
+  expect(first.closest('[inert]')).toBeNull();
+
+  // Stray focusin inside the iframe's document redirects back into frameDialog.
+  frameOpener.focus();
+  frameOpener.dispatchEvent(new frameWin.FocusEvent('focusin', { bubbles: true }));
+  expect(activeElement(frameDoc)).toBe(frameFirst);
+
+  // Tab and Escape inside the iframe's document stay contained to frameDialog.
+  frameLast.focus();
+  const tabEvent = new frameWin.KeyboardEvent('keydown', {
+    key: 'Tab',
+    bubbles: true,
+    cancelable: true,
+  });
+  trapModalKeydown(tabEvent, frameDialog, vi.fn());
+  expect(activeElement(frameDoc)).toBe(frameFirst);
+  expect(tabEvent.defaultPrevented).toBe(true);
+
+  const onClose = vi.fn();
+  const escapeEvent = new frameWin.KeyboardEvent('keydown', {
+    key: 'Escape',
+    bubbles: true,
+    cancelable: true,
+  });
+  trapModalKeydown(escapeEvent, frameDialog, onClose);
+  expect(onClose).toHaveBeenCalledOnce();
+
+  deactivateModal(frameCleanup, frameDialog);
+  expect(frameMain.hasAttribute('inert')).toBe(false);
+  expect(nestedFrame.getAttribute('tabindex')).toBe('0');
+
+  // Owning-document restoration restores connected iframe openers and rejects iframe body/documentElement.
+  restoreFocus(frameOpener, frameFallback);
+  expect(activeElement(frameDoc)).toBe(frameOpener);
+
+  expect(canRestoreFocusTarget(frameDoc.body)).toBe(false);
+  expect(canRestoreFocusTarget(frameDoc.documentElement)).toBe(false);
+  frameFirst.focus();
+  restoreFocus(frameDoc.body, frameFallback);
+  expect(activeElement(frameDoc)).toBe(frameFallback);
+  frameFirst.focus();
+  restoreFocus(frameDoc.documentElement, frameFallback);
+  expect(activeElement(frameDoc)).toBe(frameFallback);
+
+  // Now activate an outer-document modal while hostFrame is a background sibling.
+  const outerCleanup = activateModal(dialog);
+  expect(document.activeElement).toBe(first);
+  expect(hostFrame.hasAttribute('inert')).toBe(true);
+  expect(hostFrame.getAttribute('tabindex')).toBe('-1');
+  expect(isFocusableElement(frameOpener)).toBe(false);
+  expect(canRestoreFocusTarget(frameOpener)).toBe(false);
+
+  // Refuses to restore focus into an isolated background iframe and redirects inner focusin to outer dialog.
+  restoreFocus(frameOpener);
+  expect(document.activeElement).toBe(first);
+
+  frameOpener.focus();
+  frameOpener.dispatchEvent(new frameWin.FocusEvent('focusin', { bubbles: true }));
+  expect(document.activeElement).toBe(first);
+  expect(frameDoc.activeElement).not.toBe(frameOpener);
+
+  deactivateModal(outerCleanup, dialog);
+  expect(isFocusableElement(frameOpener)).toBe(true);
+  expect(canRestoreFocusTarget(frameOpener)).toBe(true);
+});
+
+it('mounts ModalDialog inside an iframe using the iframe document for opener capture, isolation, and restoration', async () => {
+  const hostFrame = document.createElement('iframe');
+  stage.append(hostFrame);
+  const frameDoc = hostFrame.contentDocument!;
+  const frameWin = hostFrame.contentWindow! as Window & typeof globalThis;
+  const animateShim = () => {
+    const animation = {
+      onfinish: null as (() => void) | null,
+      cancel() {},
+      finished: Promise.resolve(),
+    };
+    queueMicrotask(() => animation.onfinish?.());
+    return animation as unknown as Animation;
+  };
+  if (!Element.prototype.animate) {
+    Element.prototype.animate = animateShim;
+  }
+  if (!frameWin.Element.prototype.animate) {
+    frameWin.Element.prototype.animate = animateShim;
+  }
+
+  const frameStage = frameDoc.createElement('div');
+  frameStage.className = 'app-stage';
+  const frameMain = frameDoc.createElement('main');
+  const frameOpener = frameDoc.createElement('button');
+  frameOpener.textContent = 'Open inside iframe';
+  const frameFallback = frameDoc.createElement('button');
+  frameFallback.textContent = 'Iframe fallback';
+  frameMain.append(frameOpener, frameFallback);
+  const modalHost = frameDoc.createElement('div');
+  frameStage.append(frameMain, modalHost);
+  frameDoc.body.append(frameStage);
+
+  first.focus();
+  expect(document.activeElement).toBe(first);
+  frameOpener.focus();
+  expect(activeElement(frameDoc)).toBe(frameOpener);
+
+  const children = createRawSnippet(() => ({
+    render: () =>
+      '<div><h2 id="iframe-modal-title">Iframe Modal</h2><button type="button" data-close>Done</button></div>',
+  }));
+
+  const initialOpenState = new SvelteSet<'open'>(['open']);
+  const onClose = vi.fn(() => {
+    initialOpenState.delete('open');
+  });
+  const mountedInitialOpen = mount(ModalDialog, {
+    target: modalHost,
+    props: {
+      get open() {
+        return initialOpenState.has('open');
+      },
+      labelledBy: 'iframe-modal-title',
+      fallbackFocus: () => frameFallback,
+      onClose,
+      children,
+    },
+  });
+
+  await tick();
+  await tick();
+
+  const innerCloseBtn = modalHost.querySelector<HTMLButtonElement>('[data-close]')!;
+  expect(innerCloseBtn).not.toBeNull();
+  expect(activeElement(frameDoc)).toBe(innerCloseBtn);
+  expect(frameMain.hasAttribute('inert')).toBe(true);
+  expect(frameMain.getAttribute('aria-hidden')).toBe('true');
+  expect(first.closest('[inert]')).toBeNull();
+
+  frameOpener.focus();
+  frameOpener.dispatchEvent(new frameWin.FocusEvent('focusin', { bubbles: true }));
+  expect(activeElement(frameDoc)).toBe(innerCloseBtn);
+
+  innerCloseBtn.dispatchEvent(
+    new frameWin.KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+  flushSync();
+  await tick();
+  await tick();
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(frameMain.hasAttribute('inert')).toBe(false);
+  expect(activeElement(frameDoc)).toBe(frameOpener);
+
+  await unmount(mountedInitialOpen);
+  expect(frameMain.hasAttribute('inert')).toBe(false);
+
+  // Also verify closed -> open -> closed lifecycle via ownerAnchor without initialOpener.
+  const openState = new SvelteSet<'open'>();
+  frameOpener.focus();
+  expect(activeElement(frameDoc)).toBe(frameOpener);
+
+  const reactiveProps = {
+    get open() {
+      return openState.has('open');
+    },
+    labelledBy: 'iframe-modal-title',
+    fallbackFocus: () => frameFallback,
+    onClose: () => {
+      openState.delete('open');
+    },
+    children,
+  };
+
+  const mountedToggled = mount(ModalDialog, {
+    target: modalHost,
+    props: reactiveProps,
+  });
+
+  flushSync(() => {
+    openState.add('open');
+  });
+  await tick();
+  await tick();
+
+  const toggledCloseBtn = modalHost.querySelector<HTMLButtonElement>('[data-close]')!;
+  expect(activeElement(frameDoc)).toBe(toggledCloseBtn);
+  expect(frameMain.hasAttribute('inert')).toBe(true);
+
+  const escapeEvent = new frameWin.KeyboardEvent('keydown', {
+    key: 'Escape',
+    bubbles: true,
+    cancelable: true,
+  });
+  toggledCloseBtn.dispatchEvent(escapeEvent);
+  flushSync();
+  await tick();
+  await tick();
+
+  expect(frameMain.hasAttribute('inert')).toBe(false);
+  expect(activeElement(frameDoc)).toBe(frameOpener);
+
+  await unmount(mountedToggled);
 });

@@ -2,17 +2,23 @@
 
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as CapacitorCoreModule from '@capacitor/core';
 import type { BookRecord, ServerConfig, StoredReadingState } from '../database/database';
 import type { KavitaProgress } from '../kavita/types';
+import type * as ReleasesModule from '../github/releases';
 import type * as ThemesModule from '../themes/themes';
 
 const mocks = vi.hoisted(() => ({
+  platform: 'web' as 'web' | 'ios' | 'android',
   backListener: null as (() => void) | null,
   books: [] as BookRecord[],
   connected: false,
   preferences: new Map<string, string>(),
   localReadingState: null as StoredReadingState | null,
   remoteProgress: null as KavitaProgress | null,
+  getProgressImpl: null as ((chapterId: number) => Promise<KavitaProgress | null>) | null,
+  verifyEpubImpl: null as
+    (() => Promise<{ relativePath: string; size: number; webViewUrl: string } | null>) | null,
   releaseBanner: null as {
     version: string;
     title: string;
@@ -20,6 +26,18 @@ const mocks = vi.hoisted(() => ({
     downloadUrl: string | null;
   } | null,
 }));
+
+vi.mock('@capacitor/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof CapacitorCoreModule>();
+  return {
+    ...actual,
+    Capacitor: {
+      ...actual.Capacitor,
+      isNativePlatform: () => false,
+      getPlatform: () => mocks.platform,
+    },
+  };
+});
 
 vi.mock('@capacitor/network', () => ({
   Network: {
@@ -97,9 +115,13 @@ vi.mock('../themes/themes', async (importOriginal) => {
   };
 });
 
-vi.mock('../github/releases', () => ({
-  fetchLatestGithubRelease: vi.fn(async () => mocks.releaseBanner),
-}));
+vi.mock('../github/releases', async (importOriginal) => {
+  const actual = await importOriginal<typeof ReleasesModule>();
+  return {
+    ...actual,
+    fetchLatestGithubRelease: vi.fn(async () => mocks.releaseBanner),
+  };
+});
 
 vi.mock('../downloads/native-download', () => ({
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
@@ -112,11 +134,14 @@ vi.mock('../downloads/native-download', () => ({
   deleteDownloadedEpub: vi.fn(async () => {}),
   downloadEpub: vi.fn(async () => ({ relativePath: 'books/book.epub', size: 1024 })),
   listDownloadedEpubs: vi.fn(async () => null),
-  verifyDownloadedEpub: vi.fn(async () => ({
-    relativePath: 'books/book.epub',
-    size: 1024,
-    webViewUrl: 'blob:test-book',
-  })),
+  verifyDownloadedEpub: vi.fn(async () => {
+    if (mocks.verifyEpubImpl) return mocks.verifyEpubImpl();
+    return {
+      relativePath: 'books/book.epub',
+      size: 1024,
+      webViewUrl: 'blob:test-book',
+    };
+  }),
 }));
 
 vi.mock('../kavita/client', () => ({
@@ -134,7 +159,8 @@ vi.mock('../kavita/client', () => ({
     async getBookSeries(): Promise<never[]> {
       return [];
     }
-    async getProgress(): Promise<KavitaProgress | null> {
+    async getProgress(chapterId: number): Promise<KavitaProgress | null> {
+      if (mocks.getProgressImpl) return mocks.getProgressImpl(chapterId);
       return mocks.remoteProgress;
     }
   },
@@ -222,6 +248,7 @@ describe('Library virtualized focus, feed semantics, sticky banner, and modal is
 
   beforeEach(() => {
     document.body.innerHTML = '';
+    mocks.platform = 'web';
     mocks.backListener = null;
     mocks.connected = true;
     mocks.books = makeBooks(500);
@@ -371,9 +398,58 @@ describe('Library virtualized focus, feed semantics, sticky banner, and modal is
     expect(filteredArticles.length).toBeGreaterThan(0);
     expect(filteredArticles[0]?.getAttribute('aria-posinset')).toBe('1');
     expect(filteredArticles[0]?.getAttribute('aria-setsize')).toBe('20');
+
+    // With hideCompleted enabled by default, marking the first filtered book as read focuses the adjacent card.
+    const firstFilteredActions = stage.querySelector<HTMLButtonElement>(
+      'article[data-book-index="0"] [data-book-actions]',
+    )!;
+    firstFilteredActions.focus();
+    firstFilteredActions.click();
+    await settle();
+    stage
+      .querySelector<HTMLButtonElement>(
+        '[role="dialog"][aria-labelledby="book-actions-title"] button:nth-of-type(4)',
+      )
+      ?.focus();
+    Array.from(
+      stage.querySelectorAll<HTMLButtonElement>(
+        '[role="dialog"][aria-labelledby="book-actions-title"] button',
+      ),
+    )
+      .find((btn) => btn.textContent?.includes('Mark as read'))!
+      .click();
+    await settle();
+    expect(document.activeElement).toBe(
+      stage.querySelector<HTMLButtonElement>('article[data-book-index="0"] [data-book-open]'),
+    );
+    expect(document.activeElement?.getAttribute('aria-label')).toContain('Catalog Book 0004');
+
+    // Narrow to a single unread book and mark it as read to verify empty-state recovery focus.
+    searchInput.value = 'Catalog Book 0004';
+    searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+
+    const loneActions = stage.querySelector<HTMLButtonElement>(
+      'article[data-book-index="0"] [data-book-actions]',
+    )!;
+    loneActions.focus();
+    loneActions.click();
+    await settle();
+    Array.from(
+      stage.querySelectorAll<HTMLButtonElement>(
+        '[role="dialog"][aria-labelledby="book-actions-title"] button',
+      ),
+    )
+      .find((btn) => btn.textContent?.includes('Mark as read'))!
+      .click();
+    await settle();
+
+    expect(document.activeElement?.tagName).toBe('BUTTON');
+    expect(document.activeElement?.textContent).toContain('Clear');
   });
 
   it('distinguishes non-overlapping flex sibling releaseBanner from overlapping banner offset and isolates background siblings across Library dialogs', async () => {
+    mocks.platform = 'android';
     mocks.connected = true;
     mocks.books = makeBooks(30);
     mocks.releaseBanner = {
@@ -460,12 +536,26 @@ describe('Library virtualized focus, feed semantics, sticky banner, and modal is
     expect(libraryMain.hasAttribute('inert')).toBe(true);
     expect(libraryMain.getAttribute('aria-hidden')).toBe('true');
 
+    const viewDiagnosticsBtn = Array.from(
+      stage.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ).find((btn) => btn.textContent?.includes('View diagnostics'))!;
+    viewDiagnosticsBtn.click();
+    await settle();
+    const diagnosticsTextarea = stage.querySelector<HTMLTextAreaElement>(
+      '[role="dialog"] textarea[readonly]',
+    )!;
+    expect(diagnosticsTextarea).not.toBeNull();
+    diagnosticsTextarea.focus();
+    expect(document.activeElement).toBe(diagnosticsTextarea);
+
     stage.querySelector<HTMLButtonElement>('[aria-label="Close settings"]')!.click();
     await settle();
     expect(banner.inert).toBe(false);
     expect(banner.hasAttribute('inert')).toBe(false);
+    expect(banner.hasAttribute('aria-hidden')).toBe(false);
     expect(libraryMain.inert).toBe(false);
     expect(libraryMain.hasAttribute('inert')).toBe(false);
+    expect(libraryMain.hasAttribute('aria-hidden')).toBe(false);
     expect(document.activeElement).toBe(settingsOpener);
 
     // 2. Book actions dialog: open and close via Escape and Android Back.
@@ -549,5 +639,203 @@ describe('Library virtualized focus, feed semantics, sticky banner, and modal is
     expect(banner.hasAttribute('inert')).toBe(false);
     expect(libraryMain.hasAttribute('inert')).toBe(false);
     expect(document.activeElement).toBe(actionsOpener);
+  });
+
+  it('preserves newer user focus across delayed Actions opens and handles changed or removed conflict openers', async () => {
+    mocks.books = makeBooks(3).map((book, idx) =>
+      idx < 2
+        ? {
+            ...book,
+            downloadPath: `/books/${book.id}.epub`,
+            downloadStatus: 'downloaded' as const,
+            fileSize: 1024,
+          }
+        : book,
+    );
+    mocks.connected = true;
+    mocks.localReadingState = {
+      cfi: 'epubcfi(/6/4!/4/2:0)',
+      xpath: '/body/div[1]/p[2]',
+      percentage: 0.25,
+      localUpdatedAt: '2026-01-02T00:00:00.000Z',
+      syncedLocalUpdatedAt: null,
+      serverUpdatedAt: null,
+      pendingSync: true,
+      syncRevision: 1,
+    };
+    const conflictRemote: KavitaProgress = {
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 1,
+      chapterId: 1,
+      pageNum: 150,
+      bookScrollId: '/body/div[1]/p[99]',
+      lastModifiedUtc: '2026-01-03T00:00:00.000Z',
+    };
+    mocks.remoteProgress = conflictRemote;
+
+    const createDeferredProgress = () => {
+      let resolve!: (value: KavitaProgress | null) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<KavitaProgress | null>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+
+    const stage = document.createElement('div');
+    stage.className = 'app-stage';
+    document.body.append(stage);
+    mountedComponent = mount(AppShell, { target: stage });
+    await settle();
+
+    const searchInput = stage.querySelector<HTMLInputElement>('#library-search')!;
+    const getCardActions = (index: number) =>
+      stage.querySelector<HTMLButtonElement>(
+        `article[data-book-index="${index}"] [data-book-actions]`,
+      )!;
+    const getCardOpen = (index: number) =>
+      stage.querySelector<HTMLButtonElement>(
+        `article[data-book-index="${index}"] [data-book-open]`,
+      )!;
+    const clickMenuAction = (label: string) => {
+      const btn = Array.from(
+        stage.querySelectorAll<HTMLButtonElement>(
+          '[role="dialog"][aria-labelledby="book-actions-title"] button',
+        ),
+      ).find((candidate) => candidate.textContent?.includes(label))!;
+      btn.focus();
+      btn.click();
+    };
+    const cancelConflict = () => {
+      const dialog = stage.querySelector<HTMLElement>(
+        '[role="dialog"][aria-labelledby="sync-conflict-title"]',
+      );
+      expect(dialog).not.toBeNull();
+      const cancelBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>('button')).find(
+        (candidate) => candidate.textContent?.trim() === 'Cancel',
+      )!;
+      cancelBtn.click();
+    };
+
+    try {
+      // 1. Failed delayed Actions open after user moves focus does NOT restore the old opener or leak it into a subsequent conflict dialog.
+      let rejectVerify!: (reason?: unknown) => void;
+      mocks.verifyEpubImpl = () =>
+        new Promise((_resolve, reject) => {
+          rejectVerify = reject;
+        });
+
+      const book1Actions = getCardActions(0);
+      book1Actions.focus();
+      book1Actions.click();
+      await settle();
+      clickMenuAction('Open book');
+      await settle();
+      expect(document.activeElement).toBe(book1Actions);
+
+      searchInput.focus();
+      expect(document.activeElement).toBe(searchInput);
+
+      rejectVerify(new Error('corrupt archive'));
+      mocks.verifyEpubImpl = null;
+      await settle();
+      expect(document.activeElement).toBe(searchInput);
+
+      // Subsequent conflict opened from Book 2 captures Book 2's opener, not Book 1's old Actions opener.
+      mocks.remoteProgress = {
+        ...conflictRemote,
+        seriesId: 2,
+        volumeId: 2,
+        chapterId: 2,
+      };
+      let pending = createDeferredProgress();
+      mocks.getProgressImpl = null;
+      const book2Open = getCardOpen(1);
+      book2Open.focus();
+      book2Open.click();
+      await settle();
+      cancelConflict();
+      await settle();
+      expect(document.activeElement).toBe(book2Open);
+
+      mocks.remoteProgress = conflictRemote;
+
+      // 2. Delayed Actions-to-conflict with changed opener preserves the user's newer focus on Cancel.
+      pending = createDeferredProgress();
+      mocks.getProgressImpl = () => pending.promise;
+
+      book1Actions.focus();
+      book1Actions.click();
+      await settle();
+      clickMenuAction('Open book');
+      await settle();
+
+      searchInput.focus();
+      expect(document.activeElement).toBe(searchInput);
+
+      pending.resolve(conflictRemote);
+      await settle();
+      cancelConflict();
+      await settle();
+      expect(document.activeElement).toBe(searchInput);
+
+      // 3. Delayed Actions-to-conflict where user filters out Book 1 (removing the original opener while searchInput has newer focus) preserves searchInput.
+      pending = createDeferredProgress();
+      mocks.getProgressImpl = () => pending.promise;
+
+      const actionsBeforeFilter = getCardActions(0);
+      actionsBeforeFilter.focus();
+      actionsBeforeFilter.click();
+      await settle();
+      clickMenuAction('Open book');
+      await settle();
+
+      searchInput.focus();
+      searchInput.value = 'Catalog Book 0002';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+      await settle();
+      expect(actionsBeforeFilter.isConnected).toBe(false);
+      expect(document.activeElement).toBe(searchInput);
+
+      pending.resolve(conflictRemote);
+      await settle();
+      cancelConflict();
+      await settle();
+      expect(document.activeElement).toBe(searchInput);
+
+      // Reset search filter.
+      searchInput.value = '';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+      await settle();
+
+      // 4. Delayed Actions-to-conflict where the original opener is removed without user moving focus falls back cleanly to #library-results instead of a detached node or body.
+      pending = createDeferredProgress();
+      mocks.getProgressImpl = () => pending.promise;
+
+      const removableActions = getCardActions(0);
+      removableActions.focus();
+      removableActions.click();
+      await settle();
+      clickMenuAction('Open book');
+      await settle();
+      expect(document.activeElement).toBe(removableActions);
+
+      removableActions.remove();
+      expect(removableActions.isConnected).toBe(false);
+
+      pending.resolve(conflictRemote);
+      await settle();
+      cancelConflict();
+      await settle();
+
+      const resultsRegion = stage.querySelector<HTMLElement>('#library-results')!;
+      expect(resultsRegion.contains(document.activeElement)).toBe(true);
+      expect(document.activeElement).not.toBe(document.body);
+    } finally {
+      mocks.getProgressImpl = null;
+      mocks.verifyEpubImpl = null;
+    }
   });
 });
