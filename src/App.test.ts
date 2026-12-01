@@ -324,7 +324,8 @@ describe('App shell releaseBanner layout', () => {
     });
 
     // Capture networkStatusChange listener before mounting so we can toggle offline live
-    let networkListener: ((status: { connected: boolean }) => void) | undefined;
+    let networkListener:
+      ((status: { connected: boolean; connectionType?: string }) => void) | undefined;
     networkAddListenerMock.mockImplementation(async (event: string, cb: typeof networkListener) => {
       if (event === 'networkStatusChange') networkListener = cb;
       return { remove: async () => {} };
@@ -369,15 +370,21 @@ describe('App shell releaseBanner layout', () => {
     expect(banner.textContent).not.toContain('Turnleaf 0.5.0 · Turnleaf 0.5.0');
     expect(banner.inert).toBe(false);
 
-    // Opening Settings overlay marks .release-banner inert; dropping offline disables Check for updates
+    // Opening Settings overlay marks .release-banner inert; dropping offline or onto LAN-only Wi-Fi disables Check for updates
     host.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')!.click();
     flushSync();
     await tick();
     expect(banner.inert).toBe(true);
 
     expect(networkListener).toBeDefined();
+    networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'wifi' });
+    networkListener!({ connected: false, connectionType: 'wifi' });
+    await vi.waitFor(() => {
+      expect(findCheckButton()?.disabled).toBe(true);
+    });
+
     networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'none' });
-    networkListener!({ connected: false });
+    networkListener!({ connected: false, connectionType: 'none' });
     await vi.waitFor(() => {
       expect(findCheckButton()?.disabled).toBe(true);
     });
@@ -386,10 +393,12 @@ describe('App shell releaseBanner layout', () => {
     networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
     fetchLatestGithubReleaseMock.mockResolvedValueOnce(null);
     flushSync(() => {
-      networkListener!({ connected: true });
+      networkListener!({ connected: true, connectionType: 'wifi' });
+    });
+    await vi.waitFor(() => {
+      expect(findCheckButton()?.disabled).toBe(false);
     });
     const reenabledButton = findCheckButton()!;
-    expect(reenabledButton.disabled).toBe(false);
     reenabledButton.focus();
     reenabledButton.click();
 
