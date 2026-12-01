@@ -89,6 +89,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        ReaderChromePlugin.State chromeState = ReaderChromePlugin.snapshot();
         if (
             getBridge() != null &&
             dispatchReaderKey(
@@ -97,8 +98,8 @@ public class MainActivity extends BridgeActivity {
                 event.getRepeatCount(),
                 event.hasNoModifiers(),
                 VolumeButtonsPlugin.enabled,
-                ReaderChromePlugin.enabled,
-                ReaderChromePlugin.pageButtonsEnabled,
+                chromeState.enabled,
+                chromeState.pageButtonsEnabled,
                 (eventName, data) -> getBridge().triggerWindowJSEvent(eventName, data)
             )
         ) {

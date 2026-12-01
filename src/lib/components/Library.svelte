@@ -2620,12 +2620,14 @@
   }
 
   async function relocated(book: BookRecord, location: ReaderLocation): Promise<void> {
+    if (deletingServer) return;
     const activeBook =
       books.find((item) => item.id === book.id) ??
       (reading
         ? (books.find((item) => item.id === reading?.book.id) ?? reading.book)
         : undefined) ??
       book;
+    localProgressWriteGeneration += 1;
     await saveLocalProgress(
       activeBook,
       location.cfi,
@@ -2633,6 +2635,8 @@
       location.percentage,
       location.spineIndex,
     );
+    localProgressWriteGeneration += 1;
+    if (destroyed || deletingServer) return;
     void refreshSyncStatus();
     const pagesRead = toKavitaPageNumber(
       location.percentage,
@@ -2979,9 +2983,10 @@
     await setPreference('syncFurthest', String(next));
   }
 
-  function handleRelocated(location: ReaderLocation): void {
-    if (!reading) return;
-    void relocated(reading.book, location);
+  function handleRelocated(book: BookRecord): (location: ReaderLocation) => void {
+    return (location) => {
+      void relocated(book, location);
+    };
   }
 
   function registerReaderBackHandler(handler: () => boolean): () => void {
@@ -3118,7 +3123,7 @@
       initialXPath={reading.xpath}
       initialPercentage={reading.percentage}
       onBack={() => void closeReader()}
-      onRelocated={handleRelocated}
+      onRelocated={handleRelocated(reading.book)}
       onSyncLatest={offline || reading.book.remoteAvailable === false
         ? undefined
         : (manual) => syncLatestForReader(reading!.book, manual)}

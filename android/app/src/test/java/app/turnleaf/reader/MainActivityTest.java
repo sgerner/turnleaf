@@ -319,6 +319,22 @@ public class MainActivityTest {
         ReaderChromePlugin.updateEnabled(false);
         assertFalse(ReaderChromePlugin.enabled);
         assertFalse(ReaderChromePlugin.pageButtonsEnabled);
+
+        // Atomic enable with initial pageButtons sets both flags together in a single synchronized snapshot.
+        ReaderChromePlugin.updateEnabled(true, false);
+        ReaderChromePlugin.State dialogOpenSnapshot = ReaderChromePlugin.snapshot();
+        assertTrue(dialogOpenSnapshot.enabled);
+        assertFalse(dialogOpenSnapshot.pageButtonsEnabled);
+
+        ReaderChromePlugin.updateEnabled(true, true);
+        ReaderChromePlugin.State activeReadingSnapshot = ReaderChromePlugin.snapshot();
+        assertTrue(activeReadingSnapshot.enabled);
+        assertTrue(activeReadingSnapshot.pageButtonsEnabled);
+
+        ReaderChromePlugin.updateEnabled(false, true);
+        ReaderChromePlugin.State disabledSnapshot = ReaderChromePlugin.snapshot();
+        assertFalse(disabledSnapshot.enabled);
+        assertFalse(disabledSnapshot.pageButtonsEnabled);
     }
 
     @Test

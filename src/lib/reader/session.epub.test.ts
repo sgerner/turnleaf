@@ -36,6 +36,9 @@ const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
       rendition.getContents.mockImplementation(() => loadedContents);
     },
     display: vi.fn(async () => {}),
+    next: vi.fn(async () => {}),
+    prev: vi.fn(async () => {}),
+    currentLocation: vi.fn((): unknown => undefined),
     resize: vi.fn(),
     destroy: vi.fn(),
   };
@@ -71,14 +74,14 @@ function getRenditionListener(
   return listener;
 }
 
-function location(cfi: string): Location {
+function location(cfi: string, page = 2): Location {
   return {
     start: {
       cfi,
       href: 'chapter.xhtml',
       index: 0,
       percentage: 0.2,
-      displayed: { page: 2, total: 10 },
+      displayed: { page, total: 10 },
     },
   } as Location;
 }
@@ -86,6 +89,12 @@ function location(cfi: string): Location {
 describe('ReaderSession', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockRendition.currentLocation.mockReset();
+    mockRendition.currentLocation.mockReturnValue(undefined);
+    mockRendition.next.mockReset();
+    mockRendition.next.mockImplementation(async () => {});
+    mockRendition.prev.mockReset();
+    mockRendition.prev.mockImplementation(async () => {});
     mockBook.packaging = { navPath: '', ncxPath: '' };
     mockBook.navigation.toc = [];
     mockBook.spine.sections = [...defaultSpineSections];
@@ -945,6 +954,172 @@ describe('ReaderSession', () => {
         percentage: 0.25,
       }),
       'restore',
+    );
+    session.destroy();
+  });
+
+  it('flushes the final page turn synchronously before detaching EPUB iframe key/focus listeners on destroy()', async () => {
+    mockBook.spine.sections = [{ href: 'chapter.xhtml', index: 0 }];
+    const contentCallbacks: Array<(contents: Contents) => void> = [];
+    mockRendition.hooks.content.register.mockImplementation((cb: (contents: Contents) => void) => {
+      contentCallbacks.push(cb);
+    });
+
+    let activeLocation: unknown = location('page-2-cfi', 2);
+    mockRendition.currentLocation.mockImplementation(() => activeLocation);
+    let resolveNext!: () => void;
+    mockRendition.next.mockImplementationOnce(() => {
+      activeLocation = location('page-3-cfi', 3);
+      return new Promise<void>((resolve) => {
+        resolveNext = resolve;
+      });
+    });
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    const onKeyboardNavigation = vi.fn((event: KeyboardEvent) => {
+      const action = resolveReaderKeyboardAction(event, {
+        hasOpenPanel: false,
+        hasSelection: false,
+      });
+      if (action === 'next') {
+        event.preventDefault();
+        void session.next();
+      }
+    });
+    const onContentFocusChange = vi.fn();
+
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+      undefined,
+      onKeyboardNavigation,
+      onContentFocusChange,
+    );
+
+    const chapterDoc = document.implementation.createHTMLDocument('chapter');
+    const contents = {
+      document: chapterDoc,
+      window: {
+        getSelection: () => ({ isCollapsed: true, toString: () => '' }),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+      on: vi.fn(),
+    } as unknown as Contents;
+    for (const cb of contentCallbacks) cb(contents);
+
+    const relocated = getRenditionListener('relocated');
+    relocated(location('page-2-cfi', 2));
+    onLocation.mockClear();
+    onContentFocusChange.mockClear();
+
+    const turnKey = new KeyboardEvent('keydown', {
+      key: 'PageDown',
+      bubbles: true,
+      cancelable: true,
+    });
+    chapterDoc.dispatchEvent(turnKey);
+    expect(turnKey.defaultPrevented).toBe(true);
+    expect(onLocation).not.toHaveBeenCalled();
+
+    // Teardown runs synchronously before rendition.next() or RAF relocated resolves.
+    session.destroy();
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: 'page-3-cfi', pageIndex: 2 }),
+      'navigation',
+    );
+
+    // Post-destroy keydowns and focus transitions on the EPUB iframe document are completely detached.
+    onKeyboardNavigation.mockClear();
+    onContentFocusChange.mockClear();
+    const postDestroyKey = new KeyboardEvent('keydown', {
+      key: 'PageDown',
+      bubbles: true,
+      cancelable: true,
+    });
+    chapterDoc.dispatchEvent(postDestroyKey);
+    chapterDoc.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    chapterDoc.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    expect(postDestroyKey.defaultPrevented).toBe(false);
+    expect(onKeyboardNavigation).not.toHaveBeenCalled();
+    expect(onContentFocusChange).not.toHaveBeenCalled();
+
+    resolveNext();
+    await Promise.resolve();
+    expect(onLocation).toHaveBeenCalledOnce();
+  });
+
+  it('reports awaited page turns before animation-frame relocated events and skips duplicate RAF callbacks', async () => {
+    mockBook.spine.sections = [{ href: 'chapter.xhtml', index: 0 }];
+    let activeLocation: unknown = location('page-2-cfi', 2);
+    mockRendition.currentLocation.mockImplementation(() => activeLocation);
+    mockRendition.next.mockImplementationOnce(async () => {
+      activeLocation = location('page-3-cfi', 3);
+    });
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+    const relocated = getRenditionListener('relocated');
+    relocated(location('page-2-cfi', 2));
+    onLocation.mockClear();
+
+    await session.next();
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: 'page-3-cfi', pageIndex: 2 }),
+      'navigation',
+    );
+
+    relocated(location('page-3-cfi', 3));
+    expect(onLocation).toHaveBeenCalledOnce();
+
+    session.destroy();
+    expect(onLocation).toHaveBeenCalledOnce();
+  });
+
+  it('ignores undefined and promise currentLocation() results until rendition is ready', async () => {
+    mockBook.spine.sections = [{ href: 'chapter.xhtml', index: 0 }];
+    mockRendition.currentLocation.mockReturnValueOnce(undefined);
+    mockRendition.next.mockImplementationOnce(async () => {
+      mockRendition.currentLocation.mockReturnValueOnce(Promise.resolve(location('async-cfi', 3)));
+    });
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+    const relocated = getRenditionListener('relocated');
+    relocated(location('page-2-cfi', 2));
+    onLocation.mockClear();
+
+    await session.next();
+    expect(onLocation).not.toHaveBeenCalled();
+
+    relocated(location('async-cfi', 3));
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: 'async-cfi', pageIndex: 2 }),
+      'navigation',
     );
     session.destroy();
   });

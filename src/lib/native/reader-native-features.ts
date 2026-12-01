@@ -30,6 +30,9 @@ export function createReaderNativeFeatures(
   actions: ReaderNativeFeatureActions,
 ): ReaderNativeFeatures {
   let active = true;
+  let chromeEnabled = false;
+  let desiredPageButtons = true;
+  let appliedPageButtons: boolean | null = null;
 
   function enqueue(operation: () => Promise<void>): Promise<void> {
     return enqueueNativeWindowAction(operation);
@@ -44,6 +47,7 @@ export function createReaderNativeFeatures(
   }
 
   function enable(keepAwake: boolean, volumeButtons = false, pageButtons = true): Promise<void> {
+    desiredPageButtons = pageButtons;
     return enqueue(async () => {
       if (!active) return;
 
@@ -51,8 +55,11 @@ export function createReaderNativeFeatures(
       if (!active) return;
       await attempt(() => actions.setReaderChrome(true));
       if (!active) return;
+      chromeEnabled = true;
       if (actions.setPageButtons) {
-        await attempt(() => actions.setPageButtons!(pageButtons));
+        const target = desiredPageButtons;
+        appliedPageButtons = target;
+        await attempt(() => actions.setPageButtons!(target));
         if (!active) return;
       }
       await attempt(() => actions.setVolumeButtons(volumeButtons));
@@ -69,10 +76,18 @@ export function createReaderNativeFeatures(
   }
 
   function setPageButtons(enabled: boolean): Promise<void> {
+    desiredPageButtons = enabled;
+    const immediateDisable =
+      !enabled && active && chromeEnabled && appliedPageButtons !== false && actions.setPageButtons
+        ? ((appliedPageButtons = false), attempt(() => actions.setPageButtons!(false)))
+        : null;
     return enqueue(async () => {
-      if (!active) return;
-      if (actions.setPageButtons) {
-        await attempt(() => actions.setPageButtons!(enabled));
+      if (immediateDisable) await immediateDisable;
+      if (!active || !chromeEnabled || !actions.setPageButtons) return;
+      if (appliedPageButtons !== desiredPageButtons) {
+        const target = desiredPageButtons;
+        appliedPageButtons = target;
+        await attempt(() => actions.setPageButtons!(target));
       }
     });
   }
@@ -85,7 +100,11 @@ export function createReaderNativeFeatures(
   }
 
   function restore(): Promise<void> {
+    chromeEnabled = false;
+    appliedPageButtons = false;
     return enqueue(async () => {
+      chromeEnabled = false;
+      appliedPageButtons = false;
       await attempt(actions.showStatusBar);
       if (actions.setPageButtons) {
         await attempt(() => actions.setPageButtons!(false));

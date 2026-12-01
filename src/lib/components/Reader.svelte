@@ -61,6 +61,7 @@
     restoreModalFocus,
     trapModalKeydown,
   } from '../a11y/modal-focus';
+  import { scrollElementByPage } from '../a11y/stage-scroll';
   import {
     TOC_FALLBACK_VIEWPORT_HEIGHT_PX,
     TOC_OVERSCAN_ROWS,
@@ -203,7 +204,12 @@
     ? createReaderNativeFeatures({
         hideStatusBar: () => StatusBar.hide({ animation: Animation.None }),
         showStatusBar: () => StatusBar.show({ animation: Animation.None }),
-        setReaderChrome: (enabled) => ReaderChrome.setEnabled({ enabled }),
+        setReaderChrome: (enabled) =>
+          ReaderChrome.setEnabled(
+            enabled && platform === 'android'
+              ? { enabled, pageButtons: nativePageButtonsEnabled }
+              : { enabled },
+          ),
         setPageButtons:
           platform === 'android'
             ? (enabled) => ReaderChrome.setPageButtons({ enabled })
@@ -407,7 +413,7 @@
     void nativeFeatures.setVolumeButtons(appearance.volumeButtons && !hasOpenReaderPanel());
   });
 
-  $effect(() => {
+  $effect.pre(() => {
     if (!nativeFeatures) return;
     void nativeFeatures.setPageButtons(nativePageButtonsEnabled);
   });
@@ -467,6 +473,8 @@
 
   onDestroy(() => {
     flushPendingAppearance();
+    session?.destroy();
+    session = null;
     destroyed = true;
     onMountChange?.(false);
     removeBackHandler?.();
@@ -486,7 +494,6 @@
     resumeHandle = null;
     void handle?.remove();
     void nativeFeatures?.disable();
-    session?.destroy();
   });
 
   function showControls(): void {
@@ -1608,12 +1615,105 @@
     }
   }
 
-  function handlePageButton(event: Event): void {
-    if (destroyed || hasOpenReaderPanel() || hasInteractiveReaderFocus(null, viewport)) return;
-    const direction = readHardwareButtonDirection(event);
-    if (direction) {
-      void turn(direction);
+  const DIALOG_NATIVE_PAGE_KEY_SELECTOR = [
+    'input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"])',
+    'select',
+    'textarea',
+    '[contenteditable="true"]',
+    '[role="slider"]',
+    '[role="spinbutton"]',
+    '[role="listbox"]',
+    '[role="combobox"]',
+    '[role="textbox"]',
+    '[role="searchbox"]',
+  ].join(',');
+
+  function getDialogScrollableMetrics(candidate: HTMLElement): {
+    clientHeight: number;
+    maxScrollTop: number;
+  } {
+    const clientHeight =
+      candidate.clientHeight > 0
+        ? candidate.clientHeight
+        : candidate === tocScrollContainer
+          ? TOC_FALLBACK_VIEWPORT_HEIGHT_PX
+          : 0;
+    const scrollHeight = Math.max(
+      candidate.scrollHeight,
+      candidate === tocScrollContainer && tocVirtualized ? tocRows.length * TOC_ROW_HEIGHT_PX : 0,
+    );
+    return {
+      clientHeight,
+      maxScrollTop: Math.max(0, scrollHeight - clientHeight),
+    };
+  }
+
+  function scrollOpenReaderDialog(direction: 'next' | 'previous'): void {
+    const panel = activeReaderModal()?.panel;
+    if (!panel || !panel.isConnected) return;
+    const active =
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof Element &&
+      panel.contains(document.activeElement)
+        ? document.activeElement
+        : null;
+    if (active?.closest(DIALOG_NATIVE_PAGE_KEY_SELECTOR)) return;
+
+    let scrollContainer: HTMLElement | null = null;
+    let scrollMetrics: { clientHeight: number; maxScrollTop: number } | null = null;
+
+    for (
+      let current: HTMLElement | null = active instanceof HTMLElement ? active : panel;
+      current;
+      current = current === panel ? null : current.parentElement
+    ) {
+      const metrics = getDialogScrollableMetrics(current);
+      if (metrics.maxScrollTop > 0) {
+        scrollContainer = current;
+        scrollMetrics = metrics;
+        break;
+      }
     }
+
+    if (!scrollContainer && panel === tocPanel && tocScrollContainer) {
+      const metrics = getDialogScrollableMetrics(tocScrollContainer);
+      if (metrics.maxScrollTop > 0) {
+        scrollContainer = tocScrollContainer;
+        scrollMetrics = metrics;
+      }
+    }
+
+    if (!scrollContainer) {
+      for (const candidate of panel.querySelectorAll<HTMLElement>(
+        '.overflow-auto, .overflow-y-auto',
+      )) {
+        const metrics = getDialogScrollableMetrics(candidate);
+        if (metrics.maxScrollTop > 0) {
+          scrollContainer = candidate;
+          scrollMetrics = metrics;
+          break;
+        }
+      }
+    }
+
+    if (!scrollContainer || !scrollMetrics) return;
+    if (scrollElementByPage(scrollContainer, direction, scrollMetrics)) {
+      if (scrollContainer === tocScrollContainer) {
+        scheduleTocVirtualWindow();
+      }
+    }
+  }
+
+  function handlePageButton(event: Event): void {
+    if (destroyed) return;
+    const direction = readHardwareButtonDirection(event);
+    if (!direction) return;
+    if (hasOpenReaderPanel()) {
+      scrollOpenReaderDialog(direction);
+      return;
+    }
+    if (hasInteractiveReaderFocus(null, viewport)) return;
+    void turn(direction);
   }
 
   function activeReaderModal(): { panel: HTMLElement | null; close: () => void } | null {

@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 
+import type { Contents, Location } from 'epubjs';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DatabaseModule from '../database/database';
+import type * as ReleasesModule from '../github/releases';
 import type * as NativeDownloadModule from '../downloads/native-download';
 import type * as ReaderSessionModule from '../reader/session';
 import type * as ThemesModule from '../themes/themes';
@@ -10,16 +12,33 @@ import type * as ThemesModule from '../themes/themes';
 const mocks = vi.hoisted(() => {
   let currentPlatform = 'ios';
   let nativePlatform = true;
+  let networkConnected = false;
+  let useRealReaderSession = false;
   let capturedKeyboardHandler: ((event: KeyboardEvent) => void) | null = null;
   let capturedSelectionHandler: ((selection: { cfi: string; text: string } | null) => void) | null =
     null;
   const nextSpy = vi.fn(async () => undefined);
   const previousSpy = vi.fn(async () => undefined);
   const clearTextSelectionSpy = vi.fn();
+  const hideStatusBarSpy = vi.fn(async () => undefined);
+  const showStatusBarSpy = vi.fn(async () => undefined);
   const setVolumeButtonsSpy = vi.fn(async () => undefined);
-  const setReaderChromeSpy = vi.fn(async () => undefined);
-  const setPageButtonsSpy = vi.fn(async () => undefined);
-  const setKeepAwakeSpy = vi.fn(async () => undefined);
+  const setReaderChromeSpy = vi.fn<
+    (options: { enabled: boolean; pageButtons?: boolean }) => Promise<void>
+  >(async () => undefined);
+  const setPageButtonsSpy = vi.fn<(options: { enabled: boolean }) => Promise<void>>(
+    async () => undefined,
+  );
+  const setKeepAwakeSpy = vi.fn<(options: { enabled: boolean }) => Promise<void>>(
+    async () => undefined,
+  );
+  const saveLocalProgressSpy = vi.fn<(...args: unknown[]) => Promise<void>>(async () => undefined);
+  const realEpubMocks = {
+    activeLocation: undefined as unknown,
+    contentHooks: [] as Array<(contents: Contents) => void>,
+    listeners: new Map<string, (...args: unknown[]) => void>(),
+    nextImpl: vi.fn<() => Promise<void>>(async () => undefined),
+  };
   const fetchLatestGithubReleaseSpy = vi.fn<
     () => Promise<{
       version: string;
@@ -36,6 +55,14 @@ const mocks = vi.hoisted(() => {
       nativePlatform = isNative;
     },
     isNativePlatform: () => nativePlatform,
+    isNetworkConnected: () => networkConnected,
+    setNetworkConnected: (connected: boolean) => {
+      networkConnected = connected;
+    },
+    shouldUseRealReaderSession: () => useRealReaderSession,
+    setUseRealReaderSession: (enabled: boolean) => {
+      useRealReaderSession = enabled;
+    },
     getKeyboardHandler: () => capturedKeyboardHandler,
     setKeyboardHandler: (handler: ((event: KeyboardEvent) => void) | null) => {
       capturedKeyboardHandler = handler;
@@ -49,10 +76,14 @@ const mocks = vi.hoisted(() => {
     nextSpy,
     previousSpy,
     clearTextSelectionSpy,
+    hideStatusBarSpy,
+    showStatusBarSpy,
     setVolumeButtonsSpy,
     setReaderChromeSpy,
     setPageButtonsSpy,
     setKeepAwakeSpy,
+    saveLocalProgressSpy,
+    realEpubMocks,
     fetchLatestGithubReleaseSpy,
   };
 });
@@ -83,8 +114,8 @@ vi.mock('@capacitor/status-bar', () => ({
     Default: 'DEFAULT',
   },
   StatusBar: {
-    hide: vi.fn(async () => undefined),
-    show: vi.fn(async () => undefined),
+    hide: () => mocks.hideStatusBarSpy(),
+    show: () => mocks.showStatusBarSpy(),
     setStyle: vi.fn(async () => undefined),
     setBackgroundColor: vi.fn(async () => undefined),
   },
@@ -99,7 +130,10 @@ vi.mock('@capacitor/app', () => ({
 
 vi.mock('@capacitor/network', () => ({
   Network: {
-    getStatus: vi.fn(async () => ({ connected: false })),
+    getStatus: vi.fn(async () => ({
+      connected: mocks.isNetworkConnected(),
+      connectionType: mocks.isNetworkConnected() ? 'wifi' : 'none',
+    })),
     addListener: vi.fn(async () => ({ remove: vi.fn(async () => undefined) })),
   },
 }));
@@ -167,7 +201,7 @@ vi.mock('../database/database', async (importOriginal) => {
     removeDownload: vi.fn(async () => undefined),
     removeServer: vi.fn(async () => undefined),
     reconcileBooks: vi.fn(async () => undefined),
-    saveLocalProgress: vi.fn(async () => undefined),
+    saveLocalProgress: (...args: unknown[]) => mocks.saveLocalProgressSpy(...args),
     saveRemoteProgress: vi.fn(async () => true),
     saveServer: vi.fn(async () => undefined),
   };
@@ -179,8 +213,89 @@ vi.mock('../native/credentials', () => ({
   removeApiKey: vi.fn(async () => undefined),
 }));
 
-vi.mock('../github/releases', () => ({
-  fetchLatestGithubRelease: () => mocks.fetchLatestGithubReleaseSpy(),
+vi.mock('../github/releases', async (importOriginal) => {
+  const actual = await importOriginal<typeof ReleasesModule>();
+  return {
+    ...actual,
+    fetchLatestGithubRelease: () => mocks.fetchLatestGithubReleaseSpy(),
+  };
+});
+
+vi.mock('epubjs', () => ({
+  default: vi.fn(() => {
+    const sections = [{ href: 'chapter-1.xhtml', index: 0 }];
+    const rendition = {
+      hooks: {
+        content: {
+          register: vi.fn((cb: (contents: Contents) => void) => {
+            mocks.realEpubMocks.contentHooks.push(cb);
+          }),
+        },
+      },
+      on: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
+        mocks.realEpubMocks.listeners.set(event, listener);
+      }),
+      off: vi.fn((event: string) => {
+        mocks.realEpubMocks.listeners.delete(event);
+      }),
+      started: Promise.resolve(),
+      location: undefined as { start: { cfi: string } } | undefined,
+      themes: { register: vi.fn(), select: vi.fn() },
+      annotations: { highlight: vi.fn(), remove: vi.fn() },
+      getContents: vi.fn(() => []),
+      getRange: vi.fn(() => {
+        throw new Error('no range');
+      }),
+      display: vi.fn(async () => {
+        const initial: Location = {
+          start: {
+            cfi: 'epubcfi(/6/2!/4/2/1:0)',
+            href: 'chapter-1.xhtml',
+            index: 0,
+            percentage: 0.1,
+            displayed: { page: 1, total: 10 },
+          },
+        } as Location;
+        mocks.realEpubMocks.activeLocation = initial;
+        mocks.realEpubMocks.listeners.get('relocated')?.(initial);
+      }),
+      next: () => mocks.realEpubMocks.nextImpl(),
+      prev: vi.fn(async () => undefined),
+      currentLocation: vi.fn(() => mocks.realEpubMocks.activeLocation),
+      resize: vi.fn(),
+      destroy: vi.fn(),
+    };
+    return {
+      renderTo: vi.fn((target: HTMLElement) => {
+        const iframe = document.createElement('iframe');
+        target.append(iframe);
+        queueMicrotask(() => {
+          if (!iframe.contentDocument) return;
+          const contents = {
+            document: iframe.contentDocument,
+            window: {
+              frameElement: iframe,
+              getSelection: () => ({ isCollapsed: true, toString: () => '' }),
+              addEventListener: vi.fn(),
+              removeEventListener: vi.fn(),
+            },
+            on: vi.fn(),
+          } as unknown as Contents;
+          for (const cb of mocks.realEpubMocks.contentHooks) cb(contents);
+        });
+        return rendition;
+      }),
+      destroy: vi.fn(),
+      packaging: { navPath: '', ncxPath: '' },
+      spine: {
+        sections,
+        each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
+          for (const s of sections) visit(s);
+        }),
+      },
+      navigation: { toc: [{ label: 'Chapter 1', href: 'chapter-1.xhtml', subitems: [] }] },
+    };
+  }),
 }));
 
 vi.mock('../themes/themes', async (importOriginal) => {
@@ -209,45 +324,59 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
 
 vi.mock('../reader/session', async (importOriginal) => {
   const actual = await importOriginal<typeof ReaderSessionModule>();
-  return {
-    ...actual,
-    ReaderSession: class MockReaderSession {
-      async open(
-        target: HTMLElement,
-        _cfi: string | null,
-        _xpath: string | null,
-        _percentage: number | null,
-        _appearance: unknown,
-        onLocation: (loc: {
-          cfi: string;
-          xpath: string | null;
-          href: string;
-          percentage: number;
-          spineIndex: number;
-          pageIndex: number;
-          pageCount: number;
-        }) => void,
-        _onTap: unknown,
-        onSelection?: (selection: { cfi: string; text: string } | null) => void,
-        onKeyboardNavigation?: (event: KeyboardEvent) => void,
-        onContentFocusChange?: () => void,
-      ): Promise<void> {
-        mocks.setKeyboardHandler(onKeyboardNavigation ?? null);
-        mocks.setSelectionHandler(onSelection ?? null);
-        const iframe = document.createElement('iframe');
-        target.append(iframe);
-        if (iframe.contentDocument) {
-          if (onKeyboardNavigation) {
-            iframe.contentDocument.addEventListener('keydown', onKeyboardNavigation, {
-              passive: false,
-            });
-          }
-          if (onContentFocusChange) {
-            iframe.contentDocument.addEventListener('focusin', onContentFocusChange);
-            iframe.contentDocument.addEventListener('focusout', onContentFocusChange);
-          }
+  class DelegatingMockReaderSession {
+    private real: ReaderSessionModule.ReaderSession | null = null;
+
+    constructor(bookUrl: string) {
+      if (mocks.shouldUseRealReaderSession()) {
+        this.real = new actual.ReaderSession(bookUrl);
+      }
+    }
+
+    async open(
+      target: HTMLElement,
+      cfi: string | null,
+      xpath: string | null,
+      percentage: number | null,
+      appearance: Parameters<ReaderSessionModule.ReaderSession['open']>[4],
+      onLocation: Parameters<ReaderSessionModule.ReaderSession['open']>[5],
+      onTap: Parameters<ReaderSessionModule.ReaderSession['open']>[6],
+      onSelection?: Parameters<ReaderSessionModule.ReaderSession['open']>[7],
+      onKeyboardNavigation?: Parameters<ReaderSessionModule.ReaderSession['open']>[8],
+      onContentFocusChange?: Parameters<ReaderSessionModule.ReaderSession['open']>[9],
+    ): Promise<void> {
+      if (this.real) {
+        await this.real.open(
+          target,
+          cfi,
+          xpath,
+          percentage,
+          appearance,
+          onLocation,
+          onTap,
+          onSelection,
+          onKeyboardNavigation,
+          onContentFocusChange,
+        );
+        return;
+      }
+      mocks.setKeyboardHandler(onKeyboardNavigation ?? null);
+      mocks.setSelectionHandler(onSelection ?? null);
+      const iframe = document.createElement('iframe');
+      target.append(iframe);
+      if (iframe.contentDocument) {
+        if (onKeyboardNavigation) {
+          iframe.contentDocument.addEventListener('keydown', onKeyboardNavigation, {
+            passive: false,
+          });
         }
-        onLocation({
+        if (onContentFocusChange) {
+          iframe.contentDocument.addEventListener('focusin', onContentFocusChange);
+          iframe.contentDocument.addEventListener('focusout', onContentFocusChange);
+        }
+      }
+      onLocation(
+        {
           cfi: 'epubcfi(/6/2!/4/2/1:0)',
           xpath: '/body/div[1]/p[1]',
           href: 'chapter-1.xhtml',
@@ -255,43 +384,73 @@ vi.mock('../reader/session', async (importOriginal) => {
           spineIndex: 0,
           pageIndex: 1,
           pageCount: 10,
-        });
+        },
+        'restore',
+      );
+    }
+    async next(): Promise<void> {
+      if (this.real) return this.real.next();
+      await mocks.nextSpy();
+    }
+    async previous(): Promise<void> {
+      if (this.real) return this.real.previous();
+      await mocks.previousSpy();
+    }
+    tableOfContents() {
+      if (this.real) return this.real.tableOfContents();
+      return [{ label: 'Chapter 1', href: 'chapter-1.xhtml', children: [] }];
+    }
+    getVisiblePassages() {
+      if (this.real) return this.real.getVisiblePassages();
+      return [];
+    }
+    clearTextSelection(): void {
+      if (this.real) {
+        this.real.clearTextSelection();
+        return;
       }
-      async next(): Promise<void> {
-        await mocks.nextSpy();
+      mocks.clearTextSelectionSpy();
+    }
+    updateHighlights(annotations: Array<{ cfi: string }>): void {
+      this.real?.updateHighlights(annotations);
+    }
+    applyAppearance(
+      appearance: Parameters<ReaderSessionModule.ReaderSession['applyAppearance']>[0],
+    ): void {
+      this.real?.applyAppearance(appearance);
+    }
+    async search(query: string) {
+      if (this.real) return this.real.search(query);
+      return [];
+    }
+    async display(href: string): Promise<void> {
+      if (this.real) return this.real.display(href);
+    }
+    async displayCfi(cfi: string): Promise<boolean> {
+      if (this.real) return this.real.displayCfi(cfi);
+      return true;
+    }
+    async displayServerLocation(xpath: string): Promise<boolean> {
+      if (this.real) return this.real.displayServerLocation(xpath);
+      return true;
+    }
+    async displayServerPercentage(percentage: number): Promise<boolean> {
+      if (this.real) return this.real.displayServerPercentage(percentage);
+      return true;
+    }
+    destroy(): void {
+      if (this.real) {
+        this.real.destroy();
+        this.real = null;
+        return;
       }
-      async previous(): Promise<void> {
-        await mocks.previousSpy();
-      }
-      tableOfContents() {
-        return [{ label: 'Chapter 1', href: 'chapter-1.xhtml', children: [] }];
-      }
-      getVisiblePassages() {
-        return [];
-      }
-      clearTextSelection(): void {
-        mocks.clearTextSelectionSpy();
-      }
-      updateHighlights(): void {}
-      applyAppearance(): void {}
-      async search() {
-        return [];
-      }
-      async display(): Promise<void> {}
-      async displayCfi(): Promise<boolean> {
-        return true;
-      }
-      async displayServerLocation(): Promise<boolean> {
-        return true;
-      }
-      async displayServerPercentage(): Promise<boolean> {
-        return true;
-      }
-      destroy(): void {
-        mocks.setKeyboardHandler(null);
-        mocks.setSelectionHandler(null);
-      }
-    },
+      mocks.setKeyboardHandler(null);
+      mocks.setSelectionHandler(null);
+    }
+  }
+  return {
+    ...actual,
+    ReaderSession: DelegatingMockReaderSession,
   };
 });
 
@@ -314,6 +473,18 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
     dbMocks.preferences.clear();
     dbMocks.books = [];
     mocks.fetchLatestGithubReleaseSpy.mockResolvedValue(null);
+    mocks.setNetworkConnected(false);
+    mocks.setUseRealReaderSession(false);
+    mocks.realEpubMocks.activeLocation = undefined;
+    mocks.realEpubMocks.contentHooks.length = 0;
+    mocks.realEpubMocks.listeners.clear();
+    mocks.realEpubMocks.nextImpl.mockReset();
+    mocks.realEpubMocks.nextImpl.mockImplementation(async () => undefined);
+    mocks.hideStatusBarSpy.mockImplementation(async () => undefined);
+    mocks.showStatusBarSpy.mockImplementation(async () => undefined);
+    mocks.setPageButtonsSpy.mockImplementation(async () => undefined);
+    mocks.setKeepAwakeSpy.mockImplementation(async () => undefined);
+    mocks.saveLocalProgressSpy.mockImplementation(async () => undefined);
     mocks.setPlatform('ios', true);
     if (typeof Element.prototype.animate !== 'function') {
       Element.prototype.animate = (() => {
@@ -466,7 +637,8 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
   });
 
   it('preserves releaseBanner inert coordination and suppresses .app-stage scroll forwarding while stageOverlayActive is true', async () => {
-    mocks.setPlatform('web', false);
+    mocks.setPlatform('android', true);
+    mocks.setNetworkConnected(true);
     mocks.fetchLatestGithubReleaseSpy.mockResolvedValue({
       version: '0.9.0',
       title: 'Reader Update',
@@ -992,5 +1164,274 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
     document.body.focus();
     await flushAll();
     expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: true });
+  });
+
+  it('scrolls a focused scrollable reader dialog immediately on PageDown during an in-flight Android bridge operation without turning pages', async () => {
+    mocks.setPlatform('android', true);
+
+    mounted = mount(Reader, {
+      target: host,
+      props: {
+        bookUrl: 'book.epub',
+        bookId: 'book-android-bridge-race',
+        title: 'Android Bridge Race Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await flushAll();
+    expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: true });
+
+    host.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+    await flushAll();
+
+    let releaseSetPageButtons = null as (() => void) | null;
+    try {
+      // Hold ReaderChrome.setPageButtons in flight on the Android bridge when #reader-appearance opens.
+      mocks.setPageButtonsSpy.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseSetPageButtons = resolve;
+          }),
+      );
+
+      flushSync(() => {
+        host.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+      });
+
+      // setPageButtons({ enabled: false }) must be dispatched synchronously when the dialog opens,
+      // even before async microtasks or bridge callbacks settle.
+      expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: false });
+
+      const appearanceDialog = host.querySelector<HTMLElement>('#reader-appearance')!;
+      expect(appearanceDialog).toBeTruthy();
+      Object.defineProperty(appearanceDialog, 'clientHeight', { value: 300, configurable: true });
+      Object.defineProperty(appearanceDialog, 'scrollHeight', { value: 1200, configurable: true });
+      appearanceDialog.scrollTop = 0;
+
+      // Focus the scrollable dialog and immediately press hardware PageDown while
+      // ReaderChrome.setPageButtons({ enabled: false }) is still in flight on the Android bridge
+      // (so MainActivity.dispatchKeyEvent still consumes KEYCODE_PAGE_DOWN and emits turnleafPageButton).
+      appearanceDialog.focus();
+      mocks.nextSpy.mockClear();
+      mocks.previousSpy.mockClear();
+
+      const inFlightPageDown = new Event('turnleafPageButton');
+      Object.assign(inFlightPageDown, { direction: 'next' });
+      window.dispatchEvent(inFlightPageDown);
+
+      expect(mocks.nextSpy).not.toHaveBeenCalled();
+      expect(appearanceDialog.scrollTop).toBe(263);
+
+      const inFlightPageUp = new Event('turnleafPageButton');
+      Object.assign(inFlightPageUp, { direction: 'previous' });
+      window.dispatchEvent(inFlightPageUp);
+
+      expect(mocks.previousSpy).not.toHaveBeenCalled();
+      expect(appearanceDialog.scrollTop).toBe(0);
+
+      // Focusing a range slider inside the dialog must not scroll the dialog container on PageDown.
+      const fontSizeSlider =
+        appearanceDialog.querySelector<HTMLInputElement>('input[type="range"]')!;
+      fontSizeSlider.focus();
+      const sliderPageDown = new Event('turnleafPageButton');
+      Object.assign(sliderPageDown, { direction: 'next' });
+      window.dispatchEvent(sliderPageDown);
+      expect(appearanceDialog.scrollTop).toBe(0);
+      expect(mocks.nextSpy).not.toHaveBeenCalled();
+
+      releaseSetPageButtons?.();
+      releaseSetPageButtons = null as (() => void) | null;
+      await flushAll();
+
+      // Close appearance, return focus to body so page buttons re-enable, then hold setPageButtons in flight
+      // and immediately open #reader-contents and press PageDown while the bridge call is in flight.
+      host.querySelector<HTMLButtonElement>('[aria-label="Close reading appearance"]')!.click();
+      (document.activeElement as HTMLElement | null)?.blur();
+      document.body.focus();
+      await flushAll();
+      expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: true });
+
+      mocks.setPageButtonsSpy.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseSetPageButtons = resolve;
+          }),
+      );
+      flushSync(() => {
+        host.querySelector<HTMLButtonElement>('[aria-controls="reader-contents"]')!.click();
+      });
+      expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: false });
+
+      const tocDialog = host.querySelector<HTMLElement>('#reader-contents')!;
+      const tocScroll = tocDialog.querySelector<HTMLElement>('.overflow-auto')!;
+      Object.defineProperty(tocScroll, 'clientHeight', { value: 240, configurable: true });
+      Object.defineProperty(tocScroll, 'scrollHeight', { value: 1200, configurable: true });
+      tocScroll.scrollTop = 0;
+
+      const closeTocButton = host.querySelector<HTMLButtonElement>(
+        '[aria-label="Close table of contents"]',
+      )!;
+      closeTocButton.focus();
+
+      const tocInFlightPageDown = new Event('turnleafPageButton');
+      Object.assign(tocInFlightPageDown, { direction: 'next' });
+      window.dispatchEvent(tocInFlightPageDown);
+
+      expect(mocks.nextSpy).not.toHaveBeenCalled();
+      expect(tocScroll.scrollTop).toBe(210);
+    } finally {
+      releaseSetPageButtons?.();
+    }
+    await flushAll();
+    expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: false });
+  });
+
+  it('flushes final page-turn progress synchronously before reader ownership clears and detaches EPUB iframe key/focus listeners on close', async () => {
+    const NativeDownload = await import('../downloads/native-download');
+    vi.mocked(NativeDownload.verifyDownloadedEpub).mockResolvedValue({
+      relativePath: 'books/book-teardown.epub',
+      nativeUri: 'file:///books/book-teardown.epub',
+      webViewUrl: 'blob:teardown-epub',
+      size: 2048,
+    });
+
+    mocks.setPlatform('android', true);
+    mocks.setUseRealReaderSession(true);
+    dbMocks.server = {
+      id: 'primary',
+      displayName: 'Books',
+      baseUrl: 'https://books.example.com',
+      credentialRef: 'server_primary_api_key',
+      kavitaVersion: '0.8.0',
+      lastConnectedAt: '2026-01-01T00:00:00.000Z',
+    };
+    dbMocks.books = [
+      {
+        id: 'book-teardown-integrated',
+        serverId: 'primary',
+        seriesId: 1,
+        chapterId: 101,
+        title: 'Integrated Teardown Book',
+        author: 'Ada Lovelace',
+        series: 'Systems',
+        pages: 100,
+        pagesRead: 10,
+        downloadPath: 'books/book-teardown.epub',
+        downloadStatus: 'available',
+        fileSize: 2048,
+        lastReadAt: '2026-03-01T00:00:00.000Z',
+        remoteAvailable: true,
+      },
+    ];
+
+    let resolveNext!: () => void;
+    mocks.realEpubMocks.nextImpl.mockImplementationOnce(() => {
+      mocks.realEpubMocks.activeLocation = {
+        start: {
+          cfi: 'epubcfi(/6/2!/4/2/9:0)',
+          href: 'chapter-1.xhtml',
+          index: 0,
+          percentage: 0.4,
+          displayed: { page: 5, total: 10 },
+        },
+      } as Location;
+      return new Promise<void>((resolve) => {
+        resolveNext = resolve;
+      });
+    });
+
+    const events: string[] = [];
+    mocks.saveLocalProgressSpy.mockImplementation(async (_book: unknown, cfi: unknown) => {
+      events.push(`saveLocalProgress:${String(cfi)}`);
+    });
+
+    const LibraryComponent = (await import('./Library.svelte')).default;
+    mounted = mount(LibraryComponent, {
+      target: host,
+      props: {
+        server: {
+          ...dbMocks.server,
+        },
+        apiKey: 'test-api-key',
+        theme: 'fennec',
+        mode: 'light',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onReaderOpenChange: (open: boolean) => {
+          events.push(`readerOpen:${open}`);
+        },
+        onChangeServerAddress: vi.fn(),
+        onServerDeleted: vi.fn(),
+      },
+    });
+    await flushAll();
+
+    // Open the downloaded book into Reader backed by real ReaderSession.
+    const continueButton = [...host.querySelectorAll<HTMLButtonElement>('button')].find((btn) =>
+      btn.textContent?.includes('Continue reading'),
+    )!;
+    expect(continueButton).toBeTruthy();
+    continueButton.click();
+
+    await vi.waitFor(() => {
+      expect(host.querySelector('.reader-shell')).not.toBeNull();
+      expect(host.querySelector('.reader-viewport iframe')).not.toBeNull();
+    });
+    await flushAll();
+
+    const iframe = host.querySelector<HTMLIFrameElement>('.reader-viewport iframe')!;
+    const iframeDoc = iframe.contentDocument!;
+    expect(iframeDoc).toBeTruthy();
+
+    // Reveal controls so Back button is clickable, then turn a page via the EPUB iframe's
+    // non-passive keydown listener and immediately close the reader before rendition.next() settles.
+    host.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+    await flushAll();
+
+    events.length = 0;
+    const iframePageDown = new KeyboardEvent('keydown', {
+      key: 'PageDown',
+      bubbles: true,
+      cancelable: true,
+      view: iframe.contentWindow,
+    });
+    iframeDoc.dispatchEvent(iframePageDown);
+    expect(iframePageDown.defaultPrevented).toBe(true);
+    expect(events).toEqual([]);
+
+    const backButton = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Back to library"]',
+    )!;
+    flushSync(() => {
+      backButton.click();
+    });
+
+    // Final progress flush must happen synchronously before readerOpen:false clears ownership.
+    expect(events).toEqual(['saveLocalProgress:epubcfi(/6/2!/4/2/9:0)', 'readerOpen:false']);
+    await vi.waitFor(() => {
+      expect(dbMocks.preferences.get('readerHistory:book-teardown-integrated')).toContain(
+        'epubcfi(/6/2!/4/2/9:0)',
+      );
+    });
+
+    // #313's iframe keydown and focus listeners must be detached after teardown.
+    mocks.setPageButtonsSpy.mockClear();
+    const postCloseKey = new KeyboardEvent('keydown', {
+      key: 'PageDown',
+      bubbles: true,
+      cancelable: true,
+      view: iframe.contentWindow,
+    });
+    iframeDoc.dispatchEvent(postCloseKey);
+    iframeDoc.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    iframeDoc.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    expect(postCloseKey.defaultPrevented).toBe(false);
+    expect(mocks.realEpubMocks.nextImpl).toHaveBeenCalledOnce();
+
+    resolveNext();
+    await flushAll();
+    expect(events).toEqual(['saveLocalProgress:epubcfi(/6/2!/4/2/9:0)', 'readerOpen:false']);
   });
 });

@@ -45,6 +45,34 @@ function hasBlockingOverlay(): boolean {
   );
 }
 
+export function scrollElementByPage(
+  container: HTMLElement,
+  direction: 'next' | 'previous',
+  metrics?: { clientHeight: number; maxScrollTop: number },
+): boolean {
+  const clientHeight = metrics ? metrics.clientHeight : container.clientHeight;
+  const maxScrollTop = metrics
+    ? metrics.maxScrollTop
+    : Math.max(0, container.scrollHeight - clientHeight);
+  if (maxScrollTop <= 0) return false;
+
+  const pageStep = Math.max(LINE_SCROLL_PX, Math.round(clientHeight * PAGE_SCROLL_RATIO));
+  const delta = direction === 'next' ? pageStep : -pageStep;
+  const behavior: ScrollBehavior = prefersReducedMotion() ? 'auto' : 'smooth';
+
+  if (typeof container.scrollBy === 'function') {
+    container.scrollBy({ top: delta, behavior });
+    return true;
+  }
+
+  const nextTop = Math.max(0, Math.min(maxScrollTop, container.scrollTop + delta));
+  if (container.scrollTop !== nextTop) {
+    container.scrollTop = nextTop;
+    container.dispatchEvent(new Event('scroll'));
+  }
+  return true;
+}
+
 export function forwardStageScrollKey(event: KeyboardEvent, stage: HTMLElement | null): boolean {
   if (!stage || !stage.isConnected || event.defaultPrevented || event.isComposing) {
     return false;

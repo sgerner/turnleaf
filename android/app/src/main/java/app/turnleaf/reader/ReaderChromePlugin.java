@@ -8,13 +8,24 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 
 @CapacitorPlugin(name = "ReaderChrome")
 public class ReaderChromePlugin extends Plugin {
+    static final class State {
+        final boolean enabled;
+        final boolean pageButtonsEnabled;
+
+        State(boolean enabled, boolean pageButtonsEnabled) {
+            this.enabled = enabled;
+            this.pageButtonsEnabled = pageButtonsEnabled;
+        }
+    }
+
     static volatile boolean enabled = false;
     static volatile boolean pageButtonsEnabled = false;
 
     @PluginMethod
     public void setEnabled(PluginCall call) {
         Boolean value = call.getBoolean("enabled", false);
-        updateEnabled(value != null && value);
+        Boolean pageButtons = call.getBoolean("pageButtons");
+        updateEnabled(value != null && value, pageButtons);
         apply();
         call.resolve();
     }
@@ -26,15 +37,25 @@ public class ReaderChromePlugin extends Plugin {
         call.resolve();
     }
 
-    static void updateEnabled(boolean nextEnabled) {
+    static synchronized void updateEnabled(boolean nextEnabled) {
+        updateEnabled(nextEnabled, null);
+    }
+
+    static synchronized void updateEnabled(boolean nextEnabled, Boolean nextPageButtons) {
         enabled = nextEnabled;
         if (!nextEnabled) {
             pageButtonsEnabled = false;
+        } else if (nextPageButtons != null) {
+            pageButtonsEnabled = nextPageButtons;
         }
     }
 
-    static void updatePageButtonsEnabled(boolean nextEnabled) {
+    static synchronized void updatePageButtonsEnabled(boolean nextEnabled) {
         pageButtonsEnabled = nextEnabled;
+    }
+
+    static synchronized State snapshot() {
+        return new State(enabled, pageButtonsEnabled);
     }
 
     static void applyTo(Activity activity, boolean enabled) {

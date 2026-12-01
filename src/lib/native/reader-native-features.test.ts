@@ -191,4 +191,61 @@ describe('reader native features', () => {
       false,
     ]);
   });
+
+  it('dispatches setPageButtons(false) immediately during in-flight window actions and never clobbers dialog disable during enable()', async () => {
+    let releaseHide!: () => void;
+    const hideStatusBar = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseHide = resolve;
+        }),
+    );
+    let releaseKeepAwake!: () => void;
+    const setKeepAwake = vi.fn((enabled: boolean) =>
+      enabled
+        ? new Promise<void>((resolve) => {
+            releaseKeepAwake = resolve;
+          })
+        : Promise.resolve(),
+    );
+    const setPageButtons = vi.fn<(enabled: boolean) => Promise<void>>(async () => undefined);
+    const features = createReaderNativeFeatures(
+      actions({ hideStatusBar, setKeepAwake, setPageButtons }),
+    );
+
+    // 1. Dialog opens while enable(true, false, true) is awaiting hideStatusBar:
+    // enable() must apply false rather than clobbering with stale true.
+    const enabling = features.enable(true, false, true);
+    const disabledDuringEnable = features.setPageButtons(false);
+    await vi.waitFor(() => expect(hideStatusBar).toHaveBeenCalledOnce());
+    releaseHide();
+    await vi.waitFor(() => {
+      expect(setPageButtons).toHaveBeenCalledExactlyOnceWith(false);
+      expect(setKeepAwake).toHaveBeenCalledWith(true);
+    });
+
+    // Re-enable page buttons while setKeepAwake(true) is still in flight, then immediately
+    // disable again before setKeepAwake(true) resolves: setPageButtons(true) must not fire.
+    const pendingReenable = features.setPageButtons(true);
+    const pendingRedisable = features.setPageButtons(false);
+    releaseKeepAwake();
+    await Promise.all([enabling, disabledDuringEnable, pendingReenable, pendingRedisable]);
+    expect(setPageButtons.mock.calls.map(([enabled]) => enabled)).toEqual([false]);
+
+    // 2. Once enabled, setPageButtons(true) enables interception, and setPageButtons(false)
+    // dispatches synchronously even while another window action (setKeepAwake(true)) is blocked.
+    await features.setPageButtons(true);
+    expect(setPageButtons.mock.calls.map(([enabled]) => enabled)).toEqual([false, true]);
+
+    const blockedKeepAwake = features.setKeepAwake(true);
+    await vi.waitFor(() => expect(setKeepAwake).toHaveBeenCalledTimes(2));
+    const immediateDialogDisable = features.setPageButtons(false);
+    expect(setPageButtons).toHaveBeenLastCalledWith(false);
+
+    releaseKeepAwake();
+    await Promise.all([blockedKeepAwake, immediateDialogDisable]);
+    expect(setPageButtons.mock.calls.map(([enabled]) => enabled)).toEqual([false, true, false]);
+
+    await features.disable();
+  });
 });
