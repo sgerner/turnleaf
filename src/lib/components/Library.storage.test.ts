@@ -1225,4 +1225,180 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     expect(await getBooks(server.id)).toEqual([]);
     expect(harness.files.size).toBe(0);
   });
+
+  it('serializes a held Filesystem.rename in Library against cancel (preserving prior offline copy), replacement download, and Delete server', async () => {
+    // Build two distinct valid EPUB byte arrays (differing in a 1-byte ZIP EOCD comment) so we can verify exact bytes on disk.
+    const makeCommentedEpub = (commentByte: number): Uint8Array => {
+      const eocdOffset = validEpubBytes.byteLength - 22;
+      const copy = new Uint8Array(validEpubBytes.byteLength + 1);
+      copy.set(validEpubBytes, 0);
+      copy[eocdOffset + 20] = 1;
+      copy[eocdOffset + 21] = 0;
+      copy[validEpubBytes.byteLength] = commentByte & 0xff;
+      return copy;
+    };
+    const v1Bytes = makeCommentedEpub(0x31);
+    const v2Bytes = makeCommentedEpub(0x32);
+    const v3Bytes = makeCommentedEpub(0x33);
+
+    const outdatedBook: BookRecord = {
+      ...createCatalogBook(1, 'Tehanu'),
+      remoteFileSize: v2Bytes.byteLength + 512,
+    };
+    const freshBook = createCatalogBook(2, 'Tales from Earthsea');
+    const outdatedPath = `books/${outdatedBook.id.replaceAll(':', '-')}.epub`;
+    const freshPath = `books/${freshBook.id.replaceAll(':', '-')}.epub`;
+
+    harness.files.set(outdatedPath, v1Bytes);
+    await saveServer(server);
+    await reconcileBooks(server.id, [outdatedBook, freshBook]);
+    await markDownloaded(outdatedBook.id, outdatedPath, v1Bytes.byteLength, {
+      downloadedBytes: v1Bytes.byteLength,
+      downloadedPages: outdatedBook.pages,
+    });
+    installCatalogHttp([outdatedBook, freshBook]);
+
+    const defaultRename = vi.mocked(Filesystem.rename).getMockImplementation()!;
+    let nextBookTransferBytes = v2Bytes;
+    vi.mocked(FileTransfer.downloadFile).mockImplementation(async ({ path }) => {
+      const relPath = path.replace(/^file:\/\//, '');
+      harness.files.set(
+        relPath,
+        relPath.startsWith('books/') ? nextBookTransferBytes.slice() : new Uint8Array([1, 2, 3]),
+      );
+      return {};
+    });
+
+    const onServerDeleted = vi.fn();
+    const { target } = await mountLibrary({ onServerDeleted });
+    await vi.waitFor(() => {
+      expect(
+        target.querySelector(
+          `article[data-book-id="${outdatedBook.id}"] button[data-book-actions]`,
+        ),
+      ).not.toBeNull();
+    });
+
+    // 1. Hold Filesystem.rename(partial -> outdatedPath) during Update download, then cancel via sticky tray:
+    //    the prior offline copy (v1Bytes) must remain intact on disk and in SQLite.
+    const updateRenameEntered = deferred<void>();
+    const updateRenameGate = deferred<void>();
+    vi.mocked(Filesystem.rename).mockImplementation(async (args) => {
+      if (args.to === outdatedPath && !args.from.includes('-backup-')) {
+        updateRenameEntered.resolve();
+        await updateRenameGate.promise;
+      }
+      return defaultRename(args);
+    });
+
+    target
+      .querySelector<HTMLButtonElement>(
+        `article[data-book-id="${outdatedBook.id}"] button[data-book-actions]`,
+      )!
+      .click();
+    flushSync();
+    findButton(target, 'Update download')!.click();
+    await updateRenameEntered.promise;
+
+    target.querySelector<HTMLButtonElement>('[data-download-tray-action]')!.click();
+    flushSync();
+    expect(target.textContent).toContain(`Download cancelled for ${outdatedBook.title}.`);
+
+    updateRenameGate.resolve();
+    await vi.waitFor(() => {
+      expect(harness.files.get(outdatedPath)).toEqual(v1Bytes);
+    });
+    expect([...harness.files.keys()].filter((k) => k.endsWith('.partial'))).toEqual([]);
+    expect((await getBooks(server.id)).find((b) => b.id === outdatedBook.id)?.downloadPath).toBe(
+      outdatedPath,
+    );
+
+    // 2. Hold Filesystem.rename on attempt A (v2Bytes), cancel attempt A, and immediately start replacement attempt B (v3Bytes)
+    //    before attempt A's held rename settles: attempt B must serialize behind A's rollback and publish v3Bytes.
+    const replaceRenameEntered = deferred<void>();
+    const replaceRenameGate = deferred<void>();
+    let heldFirstAttempt = false;
+    nextBookTransferBytes = v2Bytes;
+    vi.mocked(Filesystem.rename).mockImplementation(async (args) => {
+      if (!heldFirstAttempt && args.to === outdatedPath && !args.from.includes('-backup-')) {
+        heldFirstAttempt = true;
+        replaceRenameEntered.resolve();
+        await replaceRenameGate.promise;
+      }
+      return defaultRename(args);
+    });
+
+    target
+      .querySelector<HTMLButtonElement>(
+        `article[data-book-id="${outdatedBook.id}"] button[data-book-actions]`,
+      )!
+      .click();
+    flushSync();
+    findButton(target, 'Update download')!.click();
+    await replaceRenameEntered.promise;
+
+    // Cancel attempt A while its rename is still held, then start replacement attempt B with v3Bytes.
+    target.querySelector<HTMLButtonElement>('[data-download-tray-action]')!.click();
+    flushSync();
+
+    nextBookTransferBytes = v3Bytes;
+    target
+      .querySelector<HTMLButtonElement>(
+        `article[data-book-id="${outdatedBook.id}"] button[data-book-actions]`,
+      )!
+      .click();
+    flushSync();
+    findButton(target, 'Update download')!.click();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    replaceRenameGate.resolve();
+    await vi.waitFor(async () => {
+      const saved = (await getBooks(server.id)).find((b) => b.id === outdatedBook.id);
+      expect(saved?.fileSize).toBe(v3Bytes.byteLength);
+      expect(harness.files.get(outdatedPath)).toEqual(v3Bytes);
+    });
+
+    // 3. Hold Filesystem.rename on freshBook, cancel on the card, and immediately trigger Settings -> Delete server -> Delete now:
+    //    deleteServer() must wait until the held rename finishes rolling back before rmdir('books') and onServerDeleted().
+    const serverDeleteRenameEntered = deferred<void>();
+    const serverDeleteRenameGate = deferred<void>();
+    vi.mocked(Filesystem.rmdir).mockClear();
+    vi.mocked(Filesystem.rename).mockImplementation(async (args) => {
+      if (args.to === freshPath) {
+        serverDeleteRenameEntered.resolve();
+        await serverDeleteRenameGate.promise;
+      }
+      return defaultRename(args);
+    });
+
+    triggerOfflineDownload(target, freshBook.id);
+    await serverDeleteRenameEntered.promise;
+
+    // Cancel via card toggle so downloadActive clears while native rename is still held.
+    target
+      .querySelector<HTMLButtonElement>(
+        `article[data-book-id="${freshBook.id}"] button[data-book-open]`,
+      )!
+      .click();
+    flushSync();
+
+    openSettings(target);
+    findButton(target, 'Delete server')!.click();
+    flushSync();
+    findButton(target, 'Delete now')!.click();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    // Server deletion is still blocked waiting on the held native rename to settle and roll back.
+    expect(onServerDeleted).not.toHaveBeenCalled();
+
+    serverDeleteRenameGate.resolve();
+    await vi.waitFor(() => {
+      expect(onServerDeleted).toHaveBeenCalledOnce();
+    });
+    expect(await getServer()).toBeNull();
+    expect(await getBooks(server.id)).toEqual([]);
+    expect([...harness.files.keys()].filter((k) => k.startsWith('books/'))).toEqual([]);
+
+    vi.mocked(Filesystem.rename).mockImplementation(defaultRename);
+  });
 });

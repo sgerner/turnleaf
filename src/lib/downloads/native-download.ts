@@ -29,6 +29,65 @@ const RETRYABLE_HTTP_STATUSES = new Set([408, 500, 502, 503, 504]);
 const activePartialPaths = new Set<string>();
 let activePartialSweep: Promise<void> | null = null;
 let downloadRunSequence = 0;
+const bookPathLocks = new Map<string, Promise<void>>();
+let bulkClearChain: Promise<void> = Promise.resolve();
+let activeBulkClears = 0;
+let cleanupFenceEpoch = 0;
+const pathInvalidateEpoch = new Map<string, number>();
+const rolledBackInvalidateEpoch = new Map<string, number>();
+const latestDownloadIntentByPath = new Map<string, number>();
+
+async function withBookPathLock<T>(path: string, task: () => Promise<T>): Promise<T> {
+  if (activeBulkClears > 0) {
+    await bulkClearChain;
+  }
+  const previous = bookPathLocks.get(path);
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = previous ? previous.then(() => current) : current;
+  bookPathLocks.set(path, tail);
+  if (previous) {
+    await previous;
+  }
+  try {
+    return await task();
+  } finally {
+    release();
+    if (bookPathLocks.get(path) === tail) {
+      bookPathLocks.delete(path);
+    }
+  }
+}
+
+async function withBulkBookCleanupLock<T>(task: () => Promise<T>): Promise<T> {
+  cleanupFenceEpoch += 1;
+  activeBulkClears += 1;
+  const previousBulk = bulkClearChain;
+  let releaseBulk!: () => void;
+  const currentBulk = new Promise<void>((resolve) => {
+    releaseBulk = resolve;
+  });
+  const chainedBulk = previousBulk.then(() => currentBulk);
+  bulkClearChain = chainedBulk;
+  await previousBulk;
+  try {
+    while (bookPathLocks.size > 0) {
+      await Promise.allSettled([...bookPathLocks.values()]);
+    }
+    if (activePartialSweep) {
+      await activePartialSweep.catch(() => {});
+    }
+    return await task();
+  } finally {
+    activeBulkClears -= 1;
+    releaseBulk();
+    if (bulkClearChain === chainedBulk) {
+      bulkClearChain = Promise.resolve();
+    }
+  }
+}
 
 interface NetworkStatusPlugin {
   getStatus: () => Promise<{ connected: boolean; connectionType?: string }>;
@@ -238,6 +297,12 @@ export function bookDownloadPath(bookId: string): string | null {
 
 export async function listDownloadedEpubs(): Promise<LocalBookFile[] | null> {
   if (!Capacitor.isNativePlatform()) return null;
+  if (activeBulkClears > 0) {
+    await bulkClearChain;
+  }
+  while (bookPathLocks.size > 0) {
+    await Promise.allSettled([...bookPathLocks.values()]);
+  }
   try {
     const { files } = await readdirDataDirectory(BOOK_DIRECTORY);
     const epubs: LocalBookFile[] = [];
@@ -291,12 +356,20 @@ export interface EpubDownloadOptions {
   signal?: AbortSignal | undefined;
   runId?: string | undefined;
   beforeTransfer?: BeforeTransferCheck | undefined;
+  /**
+   * Invoked synchronously inside the per-book path lock at the exact point
+   * publication becomes irreversible: immediately after `Filesystem.rename`
+   * places the validated archive at `books/<bookId>.epub` with no prior abort,
+   * replacement download, per-book deletion, or bulk cleanup fence.
+   */
+  onIrreversibleCommit?: (() => void) | undefined;
 }
 
 export interface EpubDownloadSession {
   readonly runId: string;
   readonly temporaryPath: string;
   readonly signal: AbortSignal;
+  readonly committed: boolean;
   readonly result: Promise<DownloadedBookFile>;
   abort: () => void;
 }
@@ -335,11 +408,14 @@ async function stagePartialFile<T = void>(options: {
 function sweepOrphanedPartialFiles(): Promise<void> {
   if (!Capacitor.isNativePlatform()) return Promise.resolve();
   if (typeof Filesystem.readdir !== 'function') return Promise.resolve();
+  if (activeBulkClears > 0) return Promise.resolve();
   if (activePartialSweep) return activePartialSweep;
   activePartialSweep = (async () => {
     try {
+      if (activeBulkClears > 0) return;
       const { files } = await readdirDataDirectory(BOOK_DIRECTORY);
       for (const file of files) {
+        if (activeBulkClears > 0) return;
         if (file.type !== 'file' || !file.name.endsWith(PARTIAL_SUFFIX)) continue;
         const path = `${BOOK_DIRECTORY}/${file.name}`;
         if (activePartialPaths.has(path)) continue;
@@ -603,6 +679,19 @@ function allocateEpubAttemptPath(
   return candidate;
 }
 
+function allocateEpubBackupPath(bookId: string, runId: string | undefined): string {
+  let candidate: string;
+  do {
+    const token =
+      runId !== undefined
+        ? `${runId}-backup-${++downloadRunSequence}`
+        : `backup-${++downloadRunSequence}`;
+    candidate = `${BOOK_DIRECTORY}/${bookId}.${token}.epub${PARTIAL_SUFFIX}`;
+  } while (activePartialPaths.has(candidate));
+  activePartialPaths.add(candidate);
+  return candidate;
+}
+
 async function releaseFailedAttemptPartial(
   attemptPath: string,
   attemptTransfers: readonly SpawnedTransferHandle[],
@@ -633,6 +722,7 @@ export async function downloadEpub(
         signal?: AbortSignal | undefined;
         runId?: string | undefined;
         beforeTransfer?: BeforeTransferCheck | undefined;
+        onIrreversibleCommit?: (() => void) | undefined;
       }
     | BeforeTransferCheck
     | undefined,
@@ -652,6 +742,22 @@ export async function downloadEpub(
   );
   assertSafeBookId(bookId);
   if (options?.runId !== undefined) assertSafeRunId(options.runId);
+
+  const finalPath = `${BOOK_DIRECTORY}/${bookId}.epub`;
+  const startCleanupEpoch = cleanupFenceEpoch;
+  const startPathDeleteEpoch = pathInvalidateEpoch.get(finalPath) ?? 0;
+  const downloadIntent = (latestDownloadIntentByPath.get(finalPath) ?? 0) + 1;
+  latestDownloadIntentByPath.set(finalPath, downloadIntent);
+
+  const isInvalidatedByCleanup = (): boolean =>
+    cleanupFenceEpoch !== startCleanupEpoch ||
+    (pathInvalidateEpoch.get(finalPath) ?? 0) !== startPathDeleteEpoch;
+
+  const isCancelledBeforeCommit = (): boolean =>
+    Boolean(signal?.aborted) ||
+    isInvalidatedByCleanup() ||
+    latestDownloadIntentByPath.get(finalPath) !== downloadIntent;
+
   if (beforeTransfer) {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       throw new KavitaError(
@@ -667,20 +773,21 @@ export async function downloadEpub(
 
   await cleanupInterruptedEpubDownloads();
   await ensureDataDirectory(BOOK_DIRECTORY);
-  if (signal?.aborted) throw createAbortError();
-
-  const finalPath = `${BOOK_DIRECTORY}/${bookId}.epub`;
+  if (isCancelledBeforeCommit()) throw createAbortError();
 
   try {
     const { attemptPath: winningPath, attemptTransfers: winningTransfers } = await (async () => {
       let resetActivityWatchdog: (() => void) | null = null;
       let activeHopUrl = target.url;
-      const listener = await FileTransfer.addListener('progress', (event) => {
+      let listenerDisposed = false;
+      let removeListenerHandle: (() => Promise<void>) | null = null;
+
+      const listenerPromise = FileTransfer.addListener('progress', (event) => {
         if (event.type !== 'download' || event.url !== activeHopUrl) return;
         resetActivityWatchdog?.();
         if (
           onProgress &&
-          !signal?.aborted &&
+          !isCancelledBeforeCommit() &&
           event.lengthComputable &&
           event.contentLength > 0 &&
           Number.isFinite(event.bytes)
@@ -689,16 +796,44 @@ export async function downloadEpub(
             Math.max(0, Math.min(100, Math.floor((event.bytes / event.contentLength) * 100))),
           );
         }
-      }).catch(() => null);
+      }).then(
+        (handle) => {
+          if (listenerDisposed || isCancelledBeforeCommit()) {
+            void handle.remove().catch(() => {});
+            return null;
+          }
+          removeListenerHandle = () => handle.remove();
+          return handle;
+        },
+        () => null,
+      );
+
+      let detachListenerAbort: (() => void) | null = null;
+      const listener = signal
+        ? await Promise.race([
+            listenerPromise,
+            new Promise<never>((_resolve, reject) => {
+              if (signal.aborted) {
+                reject(createAbortError());
+                return;
+              }
+              const onAbort = () => reject(createAbortError());
+              signal.addEventListener('abort', onAbort, { once: true });
+              detachListenerAbort = () => signal.removeEventListener('abort', onAbort);
+            }),
+          ]).finally(() => {
+            detachListenerAbort?.();
+          })
+        : await listenerPromise;
 
       try {
         for (let attempt = 0; ; attempt += 1) {
-          if (signal?.aborted) throw createAbortError();
+          if (isCancelledBeforeCommit()) throw createAbortError();
           const attemptPath = allocateEpubAttemptPath(bookId, options?.runId, attempt);
           const attemptTransfers: SpawnedTransferHandle[] = [];
           try {
             const destination = await getDataUri(attemptPath);
-            if (signal?.aborted) throw createAbortError();
+            if (isCancelledBeforeCommit()) throw createAbortError();
             activeHopUrl = target.url;
             await downloadFileWithRedirects({
               initialUrl: target.url,
@@ -724,7 +859,7 @@ export async function downloadEpub(
             return { attemptPath, attemptTransfers };
           } catch (error) {
             await releaseFailedAttemptPartial(attemptPath, attemptTransfers);
-            if (signal?.aborted || isDownloadAbortError(error)) throw createAbortError();
+            if (isCancelledBeforeCommit() || isDownloadAbortError(error)) throw createAbortError();
             if (error instanceof KavitaError || error instanceof EpubTransferError) throw error;
             const { code, status } = readTransferFailure(error);
             const connectionFailed = code === 'OS-PLUG-FLTR-0008';
@@ -742,49 +877,143 @@ export async function downloadEpub(
           }
         }
       } finally {
+        listenerDisposed = true;
         resetActivityWatchdog = null;
-        await listener?.remove().catch(() => {});
+        const remove = removeListenerHandle as (() => Promise<void>) | null;
+        await remove?.().catch(() => {});
       }
     })();
 
+    let winningPathMoved = false;
     try {
-      if (signal?.aborted) throw createAbortError();
+      if (isCancelledBeforeCommit()) throw createAbortError();
       const stat = await statDataPath(winningPath);
-      if (signal?.aborted) throw createAbortError();
+      if (isCancelledBeforeCommit()) throw createAbortError();
       if (stat.type !== 'file') {
         throw new EpubValidationError('Kavita did not return an EPUB file.');
       }
       const readRange = (offset: number, length: number) =>
         readNativeRange(winningPath, offset, length);
       const repaired = await validateEpubArchive(stat.size, readRange, true);
-      if (signal?.aborted) throw createAbortError();
+      if (isCancelledBeforeCommit()) throw createAbortError();
       if (repaired) {
         let binary = '';
         for (let offset = 0; offset < repaired.length; offset += 8192) {
           binary += String.fromCharCode(...repaired.subarray(offset, offset + 8192));
         }
         await writeDataFile(winningPath, btoa(binary));
-        if (signal?.aborted) throw createAbortError();
+        if (isCancelledBeforeCommit()) throw createAbortError();
         const written = await statDataPath(winningPath);
         if (written.type !== 'file' || written.size !== repaired.length) {
           throw new Error('The repaired EPUB could not be saved.');
         }
         await validateEpubArchive(written.size, readRange);
-        if (signal?.aborted) throw createAbortError();
+        if (isCancelledBeforeCommit()) throw createAbortError();
       }
-      const { nativeUri, webViewUrl } = await resolveDataFileUrls(finalPath);
-      if (signal?.aborted) throw createAbortError();
-      await renameDataPath(winningPath, finalPath);
-      activePartialPaths.delete(winningPath);
-      return {
-        relativePath: finalPath,
-        nativeUri,
-        webViewUrl,
-        size: repaired?.length ?? stat.size,
-        transferredSize: stat.size,
-      };
+
+      return await withBookPathLock(finalPath, async () => {
+        if (isCancelledBeforeCommit()) throw createAbortError();
+        const { nativeUri, webViewUrl } = await resolveDataFileUrls(finalPath);
+        if (isCancelledBeforeCommit()) throw createAbortError();
+
+        const recordCleanupRollback = () => {
+          const currentPathEpoch = pathInvalidateEpoch.get(finalPath) ?? 0;
+          if (currentPathEpoch !== startPathDeleteEpoch) {
+            rolledBackInvalidateEpoch.set(finalPath, currentPathEpoch);
+          }
+        };
+
+        const hadExistingCopy = await statDataPath(finalPath).then(
+          (existing) => existing.type === 'file',
+          () => false,
+        );
+
+        let backupPath: string | null = null;
+        if (hadExistingCopy) {
+          if (isCancelledBeforeCommit()) throw createAbortError();
+          const candidateBackup = allocateEpubBackupPath(bookId, options?.runId);
+          try {
+            await renameDataPath(finalPath, candidateBackup);
+            backupPath = candidateBackup;
+          } catch (backupError) {
+            activePartialPaths.delete(candidateBackup);
+            if ((backupError as { code?: unknown } | null)?.code !== 'OS-PLUG-FILE-0008') {
+              if (isCancelledBeforeCommit()) throw createAbortError();
+              throw backupError;
+            }
+          }
+          if (backupPath !== null && isCancelledBeforeCommit()) {
+            if (isInvalidatedByCleanup()) {
+              await deleteDataFileQuietly(backupPath);
+              recordCleanupRollback();
+            } else {
+              await renameDataPath(backupPath, finalPath).catch(() => {});
+            }
+            activePartialPaths.delete(backupPath);
+            throw createAbortError();
+          }
+        }
+
+        try {
+          await renameDataPath(winningPath, finalPath);
+          winningPathMoved = true;
+          activePartialPaths.delete(winningPath);
+        } catch (renameError) {
+          if (backupPath !== null) {
+            if (isInvalidatedByCleanup()) {
+              await deleteDataFileQuietly(finalPath);
+              await deleteDataFileQuietly(backupPath);
+              recordCleanupRollback();
+            } else {
+              await deleteDataFileQuietly(finalPath);
+              await renameDataPath(backupPath, finalPath).catch(() => {});
+            }
+            activePartialPaths.delete(backupPath);
+          }
+          if (isCancelledBeforeCommit()) throw createAbortError();
+          throw renameError;
+        }
+
+        if (isCancelledBeforeCommit()) {
+          try {
+            if (backupPath !== null && !isInvalidatedByCleanup()) {
+              await deleteDataFileQuietly(finalPath);
+              await renameDataPath(backupPath, finalPath);
+            } else {
+              await deleteDataFileQuietly(finalPath);
+              if (backupPath !== null) {
+                await deleteDataFileQuietly(backupPath);
+              }
+              recordCleanupRollback();
+            }
+          } finally {
+            if (backupPath !== null) {
+              activePartialPaths.delete(backupPath);
+            }
+          }
+          throw createAbortError();
+        }
+
+        // Irreversible publication point: the validated archive is in place at
+        // finalPath inside the per-path lock and no abort, replacement, or
+        // cleanup fence occurred before rename settled.
+        options?.onIrreversibleCommit?.();
+        if (backupPath !== null) {
+          await deleteDataFileQuietly(backupPath);
+          activePartialPaths.delete(backupPath);
+        }
+        return {
+          relativePath: finalPath,
+          nativeUri,
+          webViewUrl,
+          size: repaired?.length ?? stat.size,
+          transferredSize: stat.size,
+        };
+      });
     } catch (error) {
-      await releaseFailedAttemptPartial(winningPath, winningTransfers);
+      if (!winningPathMoved) {
+        await releaseFailedAttemptPartial(winningPath, winningTransfers);
+      }
       throw error;
     }
   } finally {
@@ -803,13 +1032,16 @@ export function startEpubDownload(
   assertSafeRunId(runId);
   const temporaryPath = `${BOOK_DIRECTORY}/${bookId}.${runId}.epub${PARTIAL_SUFFIX}`;
   const controller = new AbortController();
+  let committed = false;
 
   let detachParent: (() => void) | null = null;
   if (options.signal) {
     if (options.signal.aborted) {
       controller.abort();
     } else {
-      const forward = () => controller.abort();
+      const forward = () => {
+        if (!committed) controller.abort();
+      };
       options.signal.addEventListener('abort', forward, { once: true });
       detachParent = () => options.signal?.removeEventListener('abort', forward);
     }
@@ -825,6 +1057,10 @@ export function startEpubDownload(
       signal: controller.signal,
       runId,
       beforeTransfer: options.beforeTransfer,
+      onIrreversibleCommit: () => {
+        committed = true;
+        options.onIrreversibleCommit?.();
+      },
     },
   ).finally(() => {
     detachParent?.();
@@ -834,8 +1070,13 @@ export function startEpubDownload(
     runId,
     temporaryPath,
     signal: controller.signal,
+    get committed() {
+      return committed;
+    },
     result,
-    abort: () => controller.abort(),
+    abort: () => {
+      if (!committed) controller.abort();
+    },
   };
 }
 
@@ -847,31 +1088,47 @@ export async function verifyDownloadedEpub(
   } catch {
     return null;
   }
-  try {
-    const stat = await statDataPath(relativePath);
-    if (stat.type !== 'file') return null;
-    await validateEpubArchive(stat.size, (offset, length) =>
-      readNativeRange(relativePath, offset, length),
-    );
-    const { nativeUri, webViewUrl } = await resolveDataFileUrls(relativePath);
-    return {
-      relativePath,
-      nativeUri,
-      webViewUrl,
-      size: stat.size,
-    };
-  } catch (error) {
-    if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return null;
-    if (!(error instanceof EpubValidationError)) throw error;
-    await deleteDataFileQuietly(relativePath);
-    return null;
-  }
+  return withBookPathLock(relativePath, async () => {
+    try {
+      const stat = await statDataPath(relativePath);
+      if (stat.type !== 'file') return null;
+      await validateEpubArchive(stat.size, (offset, length) =>
+        readNativeRange(relativePath, offset, length),
+      );
+      const { nativeUri, webViewUrl } = await resolveDataFileUrls(relativePath);
+      return {
+        relativePath,
+        nativeUri,
+        webViewUrl,
+        size: stat.size,
+      };
+    } catch (error) {
+      if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return null;
+      if (!(error instanceof EpubValidationError)) throw error;
+      await deleteDataFileQuietly(relativePath);
+      return null;
+    }
+  });
 }
 
 export async function deleteDownloadedEpub(relativePath: string): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
   assertSafeBookPath(relativePath);
-  await deleteDataFile(relativePath);
+  const invalidateRevision = (pathInvalidateEpoch.get(relativePath) ?? 0) + 1;
+  pathInvalidateEpoch.set(relativePath, invalidateRevision);
+  await withBookPathLock(relativePath, async () => {
+    try {
+      await deleteDataFile(relativePath);
+    } catch (error) {
+      if (
+        (error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008' &&
+        (rolledBackInvalidateEpoch.get(relativePath) ?? 0) >= invalidateRevision
+      ) {
+        return;
+      }
+      throw error;
+    }
+  });
 }
 
 export async function cacheCover(
@@ -932,12 +1189,14 @@ export async function cacheCover(
 
 export async function clearDownloadedBooks(): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
-  try {
-    await rmdirDataDirectory(BOOK_DIRECTORY);
-  } catch (error) {
-    if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return;
-    throw error;
-  }
+  await withBulkBookCleanupLock(async () => {
+    try {
+      await rmdirDataDirectory(BOOK_DIRECTORY);
+    } catch (error) {
+      if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return;
+      throw error;
+    }
+  });
 }
 
 export async function clearCoverCache(): Promise<void> {

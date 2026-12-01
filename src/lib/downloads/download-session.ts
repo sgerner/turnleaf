@@ -30,17 +30,22 @@ export function beginEpubDownloadSession(options: {
   serverOrigin?: string | undefined;
   signal?: AbortSignal | undefined;
   beforeTransfer?: BeforeTransferCheck | undefined;
+  onIrreversibleCommit?: (() => void) | undefined;
+  onAbortedResolution?: ((file: DownloadedBookFile) => void) | undefined;
 }): EpubDownloadSession {
   const runId = `${Date.now().toString(36)}-${++sessionSequence}`;
   const temporaryPath = `books/${options.bookId}.${runId}.epub.partial`;
   const controller = new AbortController();
+  let committed = false;
 
   let detachParentSignal: (() => void) | null = null;
   if (options.signal) {
     if (options.signal.aborted) {
       controller.abort();
     } else {
-      const forwardAbort = () => controller.abort();
+      const forwardAbort = () => {
+        if (!committed) controller.abort();
+      };
       options.signal.addEventListener('abort', forwardAbort, { once: true });
       detachParentSignal = () => options.signal?.removeEventListener('abort', forwardAbort);
     }
@@ -52,7 +57,9 @@ export function beginEpubDownloadSession(options: {
       reject(createSessionAbortError());
       return;
     }
-    const onAbort = () => reject(createSessionAbortError());
+    const onAbort = () => {
+      if (!committed) reject(createSessionAbortError());
+    };
     controller.signal.addEventListener('abort', onAbort, { once: true });
     detachAbortRace = () => controller.signal.removeEventListener('abort', onAbort);
   });
@@ -69,10 +76,23 @@ export function beginEpubDownloadSession(options: {
       signal: controller.signal,
       runId,
       ...(options.beforeTransfer ? { beforeTransfer: options.beforeTransfer } : {}),
+      onIrreversibleCommit: () => {
+        committed = true;
+        detachAbortRace?.();
+        options.onIrreversibleCommit?.();
+      },
     },
   );
-  // Prevent unhandled rejection when abortRace wins before a mocked downloadEpub settles.
-  void transferPromise.catch(() => {});
+  // If a mocked downloadEpub ignores signal/onIrreversibleCommit and resolves after abort,
+  // notify the caller so any unpersisted file returned by the mock can be cleaned up.
+  void transferPromise.then(
+    (file) => {
+      if (controller.signal.aborted && !committed) {
+        options.onAbortedResolution?.(file);
+      }
+    },
+    () => {},
+  );
 
   const result: Promise<DownloadedBookFile> = Promise.race([transferPromise, abortRace]).finally(
     () => {
@@ -85,7 +105,12 @@ export function beginEpubDownloadSession(options: {
     runId,
     temporaryPath,
     signal: controller.signal,
+    get committed() {
+      return committed;
+    },
     result,
-    abort: () => controller.abort(),
+    abort: () => {
+      if (!committed) controller.abort();
+    },
   };
 }

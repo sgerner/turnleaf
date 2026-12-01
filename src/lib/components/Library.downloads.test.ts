@@ -16,6 +16,7 @@ interface MockDownloadCall {
   onProgress: ((percent: number) => void) | undefined;
   signal: AbortSignal | undefined;
   runId: string | undefined;
+  onIrreversibleCommit: (() => void) | undefined;
   resolve: (value: {
     relativePath: string;
     nativeUri: string;
@@ -113,7 +114,11 @@ vi.mock('../downloads/native-download', () => ({
       bookId: string,
       onProgress?: (percent: number) => void,
       _serverOrigin?: string,
-      options?: { signal?: AbortSignal; runId?: string },
+      options?: {
+        signal?: AbortSignal;
+        runId?: string;
+        onIrreversibleCommit?: () => void;
+      },
     ) =>
       new Promise<{
         relativePath: string;
@@ -126,6 +131,7 @@ vi.mock('../downloads/native-download', () => ({
           onProgress,
           signal: options?.signal,
           runId: options?.runId,
+          onIrreversibleCommit: options?.onIrreversibleCommit,
           resolve,
           reject,
         });
@@ -629,5 +635,42 @@ describe('Library abortable downloads, card cancel, sticky tray, and modal guard
     await flushAsync(2);
     expect(target.querySelector('#library-settings-title')).toBeNull();
     expect(exitAppMock).not.toHaveBeenCalled();
+  });
+
+  it('honors onIrreversibleCommit in beginEpubDownloadSession so post-commit server-edit cleanup unlinks the published file cleanly', async () => {
+    await mountLibrary();
+
+    const alphaOpen = target.querySelector<HTMLButtonElement>(
+      '[data-book-id="server-1:101:101"] [data-book-open]',
+    )!;
+    alphaOpen.click();
+    flushSync();
+    expect(downloadCalls).toHaveLength(1);
+
+    // Cross the irreversible native commit point right before Change server address cancels at the UI layer.
+    downloadCalls[0]!.onIrreversibleCommit?.();
+    expect(downloadCalls[0]!.signal?.aborted).toBe(false);
+
+    target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
+    await flushAsync(2);
+    const changeAddressBtn = Array.from(target.querySelectorAll('button')).find((btn) =>
+      btn.textContent?.includes('Change server address'),
+    )!;
+    changeAddressBtn.click();
+    flushSync();
+
+    // Signal was not aborted after irreversible commit, so downloadEpub resolves normally and Library cleans up the server-edit file.
+    expect(downloadCalls[0]!.signal?.aborted).toBe(false);
+    downloadCalls[0]!.resolve({
+      relativePath: 'books/server-1-101-101.epub',
+      nativeUri: 'file://books/server-1-101-101.epub',
+      webViewUrl: 'blob:books/server-1-101-101.epub',
+      size: 8192,
+    });
+    await flushAsync(4);
+
+    expect(deleteDownloadedEpubMock).toHaveBeenCalledWith('books/server-1-101-101.epub');
+    const saved = await getBooks(server.id);
+    expect(saved.find((b) => b.chapterId === 101)?.downloadPath).toBeNull();
   });
 });
