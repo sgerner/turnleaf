@@ -1314,5 +1314,368 @@ describe('EPUB container validation', () => {
       ).resolves.toBeUndefined();
       expect(reads).toEqual([{ offset: 0, length: fixture.length }]);
     }
+
+    vi.stubGlobal('DecompressionStream', undefined);
+    await expect(
+      validateEpubArchive(fixture.length, async (offset, length) =>
+        fixture.slice(offset, offset + length),
+      ),
+    ).resolves.toBeUndefined();
+  });
+
+  it('validates compressed XML, rejects malformed compressed XML and deflate bombs, and supports normal ZIP64 EPUBs on older WebViews without DecompressionStream', async () => {
+    vi.stubGlobal('DecompressionStream', undefined);
+
+    const containerXml = new TextEncoder().encode(
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+        '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">' +
+        '<rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>' +
+        '</container>',
+    );
+    const repeatedMetadata =
+      '<dc:subject xmlns:dc="http://purl.org/dc/elements/1.1/">reading</dc:subject>'.repeat(40);
+    const opfXml = new TextEncoder().encode(
+      `<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata>${repeatedMetadata}</metadata>` +
+        '<manifest><item id="ch1" href="text/chapter1.xhtml" media-type="application/xhtml+xml"/></manifest>' +
+        '<spine><itemref idref="ch1"/></spine></package>',
+    );
+    const chapterBytes = new TextEncoder().encode(
+      '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hello world</p></body></html>',
+    );
+    const mimetypeEntry: ZipTestEntry = {
+      name: 'mimetype',
+      data: new TextEncoder().encode('application/epub+zip'),
+    };
+
+    // 1. Stored (BTYPE=0, level 0), fixed Huffman (Z_FIXED), and dynamic Huffman (default) deflate streams.
+    for (const options of [{ level: 0 }, { strategy: 4 }, {}]) {
+      const deflatedContainer = new Uint8Array(deflateRawSync(containerXml, options));
+      const archive = makeZip([
+        mimetypeEntry,
+        {
+          name: 'META-INF/container.xml',
+          data: deflatedContainer,
+          declaredSize: containerXml.length,
+          compressionMethod: 8,
+        },
+        { name: 'OEBPS/cover.jpg', data: new Uint8Array(32_768) },
+      ]);
+      await expect(
+        validateEpubArchive(archive.length, async (offset, length) =>
+          archive.slice(offset, offset + length),
+        ),
+      ).resolves.toBeUndefined();
+    }
+
+    // 2. Malformed compressed container.xml with valid mimetype MUST fail on older WebViews.
+    for (const badXmlText of [
+      '<container>',
+      '<not-container/>',
+      '<!DOCTYPE container [<!ENTITY x "1">]><container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>',
+    ]) {
+      const badXml = new TextEncoder().encode(badXmlText);
+      const badArchive = makeZip([
+        mimetypeEntry,
+        {
+          name: 'META-INF/container.xml',
+          data: new Uint8Array(deflateRawSync(badXml)),
+          declaredSize: badXml.length,
+          compressionMethod: 8,
+        },
+      ]);
+      await expect(
+        validateEpubArchive(badArchive.length, async (offset, length) =>
+          badArchive.slice(offset, offset + length),
+        ),
+      ).rejects.toMatchObject({
+        name: 'EpubValidationError',
+        code: 'corrupted-archive',
+      });
+    }
+
+    const missingRootfileXml = new TextEncoder().encode('<container><rootfiles/></container>');
+    const missingRootfileArchive = makeZip([
+      mimetypeEntry,
+      {
+        name: 'META-INF/container.xml',
+        data: new Uint8Array(deflateRawSync(missingRootfileXml)),
+        declaredSize: missingRootfileXml.length,
+        compressionMethod: 8,
+      },
+    ]);
+    await expect(
+      validateEpubArchive(missingRootfileArchive.length, async (offset, length) =>
+        missingRootfileArchive.slice(offset, offset + length),
+      ),
+    ).rejects.toMatchObject({
+      name: 'EpubValidationError',
+      code: 'missing-container',
+    });
+
+    // 3. Corrupt raw deflate streams (reserved BTYPE=3, bad stored NLEN, out-of-range distance, size mismatch) fail closed.
+    for (const badCompressed of [
+      new Uint8Array([0xff, 0xff]),
+      new Uint8Array([0x07]), // BFINAL=1, BTYPE=3 (reserved)
+      new Uint8Array([0x01, 0x04, 0x00, 0x00, 0x00, 0x3c, 0x61, 0x2f, 0x3e]), // Stored block with invalid NLEN
+      new Uint8Array([0x03, 0x02, 0x00]), // Fixed Huffman match with distance > outLen (outLen === 0)
+    ]) {
+      const corruptArchive = makeZip([
+        mimetypeEntry,
+        {
+          name: 'META-INF/container.xml',
+          data: badCompressed,
+          declaredSize: containerXml.length,
+          compressionMethod: 8,
+        },
+      ]);
+      await expect(
+        validateEpubArchive(corruptArchive.length, async (offset, length) =>
+          corruptArchive.slice(offset, offset + length),
+        ),
+      ).rejects.toMatchObject({
+        name: 'EpubValidationError',
+        code: 'corrupted-archive',
+      });
+    }
+
+    const sizeMismatchArchive = makeZip([
+      mimetypeEntry,
+      {
+        name: 'META-INF/container.xml',
+        data: new Uint8Array(deflateRawSync(containerXml)),
+        declaredSize: containerXml.length + 1,
+        compressionMethod: 8,
+      },
+    ]);
+    await expect(
+      validateEpubArchive(sizeMismatchArchive.length, async (offset, length) =>
+        sizeMismatchArchive.slice(offset, offset + length),
+      ),
+    ).rejects.toMatchObject({
+      name: 'EpubValidationError',
+      code: 'corrupted-archive',
+    });
+
+    // 4. Deflate bomb (> 1 MiB inflated despite small declaredSize) fails closed with 'too-large' without DecompressionStream.
+    const oversizedDeflated = new Uint8Array(
+      deflateRawSync(new Uint8Array(1024 * 1024 + 128).fill(0x61)),
+    );
+    const bombArchive = makeZip([
+      mimetypeEntry,
+      {
+        name: 'META-INF/container.xml',
+        data: oversizedDeflated,
+        declaredSize: 256,
+        compressionMethod: 8,
+      },
+    ]);
+    await expect(
+      validateEpubArchive(bombArchive.length, async (offset, length) =>
+        bombArchive.slice(offset, offset + length),
+      ),
+    ).rejects.toMatchObject({
+      name: 'EpubValidationError',
+      code: 'too-large',
+    });
+
+    // 5. Missing-mimetype EPUB and container recovery with deflated container.xml and deflated .opf without DecompressionStream.
+    const deflatedMissingMimetype = makeZip([
+      {
+        name: 'META-INF/container.xml',
+        data: new Uint8Array(deflateRawSync(containerXml)),
+        declaredSize: containerXml.length,
+        compressionMethod: 8,
+      },
+      {
+        name: 'OEBPS/content.opf',
+        data: new Uint8Array(deflateRawSync(opfXml)),
+        declaredSize: opfXml.length,
+        compressionMethod: 8,
+      },
+      {
+        name: 'OEBPS/text/chapter1.xhtml',
+        data: new Uint8Array(deflateRawSync(chapterBytes)),
+        declaredSize: chapterBytes.length,
+        compressionMethod: 8,
+      },
+    ]);
+    await expect(
+      validateEpubArchive(deflatedMissingMimetype.length, async (offset, length) =>
+        deflatedMissingMimetype.slice(offset, offset + length),
+      ),
+    ).resolves.toBeUndefined();
+
+    const badOpfXml = new TextEncoder().encode('<package xmlns="http://www.idpf.org/2007/opf"/>');
+    const badDeflatedMissingMimetype = makeZip([
+      {
+        name: 'META-INF/container.xml',
+        data: new Uint8Array(deflateRawSync(containerXml)),
+        declaredSize: containerXml.length,
+        compressionMethod: 8,
+      },
+      {
+        name: 'OEBPS/content.opf',
+        data: new Uint8Array(deflateRawSync(badOpfXml)),
+        declaredSize: badOpfXml.length,
+        compressionMethod: 8,
+      },
+    ]);
+    await expect(
+      validateEpubArchive(badDeflatedMissingMimetype.length, async (offset, length) =>
+        badDeflatedMissingMimetype.slice(offset, offset + length),
+      ),
+    ).rejects.toMatchObject({
+      name: 'EpubValidationError',
+      code: 'not-epub',
+    });
+
+    const recoverableDeflatedOpf = makeZip([
+      mimetypeEntry,
+      {
+        name: 'OEBPS/content.opf',
+        data: new Uint8Array(deflateRawSync(opfXml)),
+        declaredSize: opfXml.length,
+        compressionMethod: 8,
+      },
+      {
+        name: 'OEBPS/text/chapter1.xhtml',
+        data: new Uint8Array(deflateRawSync(chapterBytes)),
+        declaredSize: chapterBytes.length,
+        compressionMethod: 8,
+      },
+    ]);
+    const repaired = await validateEpubArchive(
+      recoverableDeflatedOpf.length,
+      async (offset, length) => recoverableDeflatedOpf.slice(offset, offset + length),
+      true,
+    );
+    expect(repaired).toBeDefined();
+
+    // 6. Normal (non-streaming) deflated ZIP64 EPUB validated with and without DecompressionStream.
+    const deflatedContainerBytes = new Uint8Array(deflateRawSync(containerXml));
+    const deflatedOpfBytes = new Uint8Array(deflateRawSync(opfXml));
+    const deflatedChapterBytes = new Uint8Array(deflateRawSync(chapterBytes));
+    const zip64ExtraSizesAndOffset = (
+      uncompressed: number,
+      compressed: number,
+      localOffset: number,
+    ) => {
+      const payload = new Uint8Array(24);
+      write64(payload, 0, uncompressed);
+      write64(payload, 8, compressed);
+      write64(payload, 16, localOffset);
+      return makeExtraField(0x0001, payload);
+    };
+    const mimetypeSpan = 30 + 8 + 20;
+    const containerSpan = 30 + 'META-INF/container.xml'.length + deflatedContainerBytes.length;
+    const opfSpan = 30 + 'OEBPS/content.opf'.length + deflatedOpfBytes.length;
+    const normalZip64Epub = makeZip(
+      [
+        mimetypeEntry,
+        {
+          name: 'META-INF/container.xml',
+          data: deflatedContainerBytes,
+          declaredSize: containerXml.length,
+          compressionMethod: 8,
+          flags: 0x0800,
+          centralCompressedSize: 0xffffffff,
+          centralUncompressedSize: 0xffffffff,
+          centralLocalHeaderOffset: 0xffffffff,
+          centralExtra: zip64ExtraSizesAndOffset(
+            containerXml.length,
+            deflatedContainerBytes.length,
+            mimetypeSpan,
+          ),
+        },
+        {
+          name: 'OEBPS/content.opf',
+          data: deflatedOpfBytes,
+          declaredSize: opfXml.length,
+          compressionMethod: 8,
+          flags: 0x0800,
+          centralCompressedSize: 0xffffffff,
+          centralUncompressedSize: 0xffffffff,
+          centralLocalHeaderOffset: 0xffffffff,
+          centralExtra: zip64ExtraSizesAndOffset(
+            opfXml.length,
+            deflatedOpfBytes.length,
+            mimetypeSpan + containerSpan,
+          ),
+        },
+        {
+          name: 'OEBPS/text/chapter1.xhtml',
+          data: deflatedChapterBytes,
+          declaredSize: chapterBytes.length,
+          compressionMethod: 8,
+          flags: 0x0800,
+          centralCompressedSize: 0xffffffff,
+          centralUncompressedSize: 0xffffffff,
+          centralLocalHeaderOffset: 0xffffffff,
+          centralExtra: zip64ExtraSizesAndOffset(
+            chapterBytes.length,
+            deflatedChapterBytes.length,
+            mimetypeSpan + containerSpan + opfSpan,
+          ),
+        },
+      ],
+      {
+        eocdEntriesOnDisk: 0xffff,
+        eocdEntries: 0xffff,
+        eocdCentralSize: 0xffffffff,
+        eocdCentralOffset: 0xffffffff,
+      },
+    );
+
+    await expect(
+      validateEpubArchive(normalZip64Epub.length, async (offset, length) =>
+        normalZip64Epub.slice(offset, offset + length),
+      ),
+    ).resolves.toBeUndefined();
+
+    // Also verify with native DecompressionStream restored and ensure malformed deflated XML in normal ZIP64 fails.
+    vi.unstubAllGlobals();
+    vi.stubGlobal('Blob', NodeBlob);
+    await expect(
+      validateEpubArchive(normalZip64Epub.length, async (offset, length) =>
+        normalZip64Epub.slice(offset, offset + length),
+      ),
+    ).resolves.toBeUndefined();
+
+    const malformedXmlBytes = new TextEncoder().encode('<container>');
+    const malformedDeflatedBytes = new Uint8Array(deflateRawSync(malformedXmlBytes));
+    const malformedNormalZip64 = makeZip(
+      [
+        mimetypeEntry,
+        {
+          name: 'META-INF/container.xml',
+          data: malformedDeflatedBytes,
+          declaredSize: malformedXmlBytes.length,
+          compressionMethod: 8,
+          centralCompressedSize: 0xffffffff,
+          centralUncompressedSize: 0xffffffff,
+          centralLocalHeaderOffset: 0xffffffff,
+          centralExtra: zip64ExtraSizesAndOffset(
+            malformedXmlBytes.length,
+            malformedDeflatedBytes.length,
+            mimetypeSpan,
+          ),
+        },
+      ],
+      {
+        eocdCentralSize: 0xffffffff,
+        eocdCentralOffset: 0xffffffff,
+      },
+    );
+    for (const disableStream of [false, true]) {
+      if (disableStream) vi.stubGlobal('DecompressionStream', undefined);
+      await expect(
+        validateEpubArchive(malformedNormalZip64.length, async (offset, length) =>
+          malformedNormalZip64.slice(offset, offset + length),
+        ),
+      ).rejects.toMatchObject({
+        name: 'EpubValidationError',
+        code: 'corrupted-archive',
+      });
+    }
   });
 });

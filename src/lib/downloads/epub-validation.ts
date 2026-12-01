@@ -739,9 +739,274 @@ async function validateRootfilePackage(
   }
 
   const bytes = await readXmlEntry(packageEntry, archiveOffset, fileSize, readRange);
-  if (!bytes || !isValidPackageXml(bytes, packageEntry.name, entries, false)) {
+  if (!isValidPackageXml(bytes, packageEntry.name, entries, false)) {
     throw new EpubValidationError('The downloaded file is not an EPUB container.', 'not-epub');
   }
+}
+
+const DEFLATE_MAX_BITS = 15;
+const DEFLATE_CODE_LENGTH_ORDER = [
+  16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+];
+const DEFLATE_LENGTH_BASE = [
+  3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
+  163, 195, 227, 258,
+];
+const DEFLATE_LENGTH_EXTRA = [
+  0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+];
+const DEFLATE_DIST_BASE = [
+  1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049,
+  3073, 4097, 6145, 8193, 12289, 16385, 24577,
+];
+const DEFLATE_DIST_EXTRA = [
+  0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
+];
+
+interface HuffmanTable {
+  readonly maxBits: number;
+  readonly table: Int32Array;
+}
+
+let fixedLiteralTable: HuffmanTable | undefined;
+let fixedDistanceTable: HuffmanTable | undefined;
+
+function malformedContainerEntry(): never {
+  throw new EpubValidationError('The EPUB container entry is malformed.', 'corrupted-archive');
+}
+
+function buildHuffmanTable(
+  lengths: Uint8Array,
+  allowSingleCode: boolean,
+  allowEmpty: boolean,
+): HuffmanTable {
+  const count = new Int32Array(DEFLATE_MAX_BITS + 1);
+  for (const len of lengths) {
+    count[len] = (count[len] ?? 0) + 1;
+  }
+  let maxBits = 0;
+  for (let len = DEFLATE_MAX_BITS; len >= 1; len -= 1) {
+    if (count[len]! !== 0) {
+      maxBits = len;
+      break;
+    }
+  }
+  if (maxBits === 0) {
+    if (!allowEmpty) malformedContainerEntry();
+    return { maxBits: 0, table: new Int32Array(0) };
+  }
+
+  let left = 1;
+  for (let len = 1; len <= maxBits; len += 1) {
+    left = (left << 1) - count[len]!;
+    if (left < 0) malformedContainerEntry();
+  }
+  if (left > 0 && (!allowSingleCode || maxBits !== 1)) {
+    malformedContainerEntry();
+  }
+
+  const offsets = new Int32Array(DEFLATE_MAX_BITS + 1);
+  for (let len = 1; len < DEFLATE_MAX_BITS; len += 1) {
+    offsets[len + 1] = offsets[len]! + count[len]!;
+  }
+  const sorted = new Int32Array(lengths.length);
+  for (let sym = 0; sym < lengths.length; sym += 1) {
+    const len = lengths[sym]!;
+    if (len !== 0) {
+      const index = offsets[len]!;
+      sorted[index] = sym;
+      offsets[len] = index + 1;
+    }
+  }
+
+  const tableSize = 1 << maxBits;
+  const table = new Int32Array(tableSize).fill(-1);
+  let code = 0;
+  let symbolIndex = 0;
+  for (let len = 1; len <= maxBits; len += 1) {
+    const lenCount = count[len]!;
+    const step = 1 << len;
+    for (let i = 0; i < lenCount; i += 1) {
+      const sym = sorted[symbolIndex]!;
+      symbolIndex += 1;
+      let reversed = 0;
+      for (let bit = 0; bit < len; bit += 1) {
+        reversed = (reversed << 1) | ((code >>> bit) & 1);
+      }
+      const entry = (len << 16) | sym;
+      for (let fill = reversed; fill < tableSize; fill += step) {
+        table[fill] = entry;
+      }
+      code += 1;
+    }
+    code <<= 1;
+  }
+  return { maxBits, table };
+}
+
+function getFixedHuffmanTables(): { litTable: HuffmanTable; distTable: HuffmanTable } {
+  if (!fixedLiteralTable || !fixedDistanceTable) {
+    const litLengths = new Uint8Array(288);
+    litLengths.fill(8, 0, 144);
+    litLengths.fill(9, 144, 256);
+    litLengths.fill(7, 256, 280);
+    litLengths.fill(8, 280, 288);
+    fixedLiteralTable = buildHuffmanTable(litLengths, true, false);
+
+    const distLengths = new Uint8Array(32).fill(5);
+    fixedDistanceTable = buildHuffmanTable(distLengths, true, false);
+  }
+  return { litTable: fixedLiteralTable, distTable: fixedDistanceTable };
+}
+
+function inflateRawBounded(compressed: Uint8Array, maxOutputBytes: number): Uint8Array {
+  const totalBits = compressed.length * 8;
+  let bitPos = 0;
+  let output = new Uint8Array(Math.min(Math.max(compressed.length * 2, 256), maxOutputBytes));
+  let outLen = 0;
+
+  const ensureOutputCapacity = (additional: number): void => {
+    if (outLen + additional > maxOutputBytes) {
+      throw new EpubValidationError('The EPUB container entry is too large.', 'too-large');
+    }
+    if (outLen + additional <= output.length) return;
+    let nextCapacity = Math.max(output.length * 2, outLen + additional);
+    if (nextCapacity > maxOutputBytes) nextCapacity = maxOutputBytes;
+    const grown = new Uint8Array(nextCapacity);
+    grown.set(output.subarray(0, outLen));
+    output = grown;
+  };
+
+  const readBits = (count: number): number => {
+    if (count === 0) return 0;
+    if (bitPos + count > totalBits) malformedContainerEntry();
+    const byteIndex = bitPos >>> 3;
+    const bitOffset = bitPos & 7;
+    const raw =
+      (compressed[byteIndex] ?? 0) |
+      ((compressed[byteIndex + 1] ?? 0) << 8) |
+      ((compressed[byteIndex + 2] ?? 0) << 16);
+    bitPos += count;
+    return (raw >>> bitOffset) & ((1 << count) - 1);
+  };
+
+  const decodeSymbol = (huffman: HuffmanTable): number => {
+    if (huffman.maxBits === 0) malformedContainerEntry();
+    const byteIndex = bitPos >>> 3;
+    const bitOffset = bitPos & 7;
+    const raw =
+      (compressed[byteIndex] ?? 0) |
+      ((compressed[byteIndex + 1] ?? 0) << 8) |
+      ((compressed[byteIndex + 2] ?? 0) << 16);
+    const lookahead = (raw >>> bitOffset) & ((1 << huffman.maxBits) - 1);
+    const entry = huffman.table[lookahead]!;
+    if (entry < 0) malformedContainerEntry();
+    const len = entry >>> 16;
+    if (bitPos + len > totalBits) malformedContainerEntry();
+    bitPos += len;
+    return entry & 0xffff;
+  };
+
+  let bfinal: number;
+  do {
+    bfinal = readBits(1);
+    const btype = readBits(2);
+    if (btype === 0) {
+      bitPos = (bitPos + 7) & ~7;
+      const headerOffset = bitPos >>> 3;
+      if (headerOffset + 4 > compressed.length) malformedContainerEntry();
+      const blockLen = readUint16(compressed, headerOffset);
+      const blockNlen = readUint16(compressed, headerOffset + 2);
+      if ((blockLen ^ blockNlen) !== 0xffff) malformedContainerEntry();
+      const dataStart = headerOffset + 4;
+      const available = compressed.length - dataStart;
+      if (outLen + Math.min(blockLen, available) > maxOutputBytes) {
+        throw new EpubValidationError('The EPUB container entry is too large.', 'too-large');
+      }
+      if (blockLen > available) malformedContainerEntry();
+      ensureOutputCapacity(blockLen);
+      output.set(compressed.subarray(dataStart, dataStart + blockLen), outLen);
+      outLen += blockLen;
+      bitPos = (dataStart + blockLen) * 8;
+      continue;
+    }
+    if (btype === 3) malformedContainerEntry();
+
+    let litTable: HuffmanTable;
+    let distTable: HuffmanTable;
+    if (btype === 1) {
+      ({ litTable, distTable } = getFixedHuffmanTables());
+    } else {
+      const hlit = readBits(5) + 257;
+      const hdist = readBits(5) + 1;
+      const hclen = readBits(4) + 4;
+      if (hlit > 286 || hdist > 30) malformedContainerEntry();
+
+      const codeLengthLengths = new Uint8Array(19);
+      for (let i = 0; i < hclen; i += 1) {
+        codeLengthLengths[DEFLATE_CODE_LENGTH_ORDER[i]!] = readBits(3);
+      }
+      const codeLengthTable = buildHuffmanTable(codeLengthLengths, false, false);
+
+      const totalCodes = hlit + hdist;
+      const lengths = new Uint8Array(totalCodes);
+      let index = 0;
+      while (index < totalCodes) {
+        const sym = decodeSymbol(codeLengthTable);
+        if (sym < 16) {
+          lengths[index] = sym;
+          index += 1;
+        } else if (sym === 16) {
+          if (index === 0) malformedContainerEntry();
+          const repeat = 3 + readBits(2);
+          if (index + repeat > totalCodes) malformedContainerEntry();
+          lengths.fill(lengths[index - 1]!, index, index + repeat);
+          index += repeat;
+        } else if (sym === 17) {
+          const repeat = 3 + readBits(3);
+          if (index + repeat > totalCodes) malformedContainerEntry();
+          index += repeat;
+        } else {
+          const repeat = 11 + readBits(7);
+          if (index + repeat > totalCodes) malformedContainerEntry();
+          index += repeat;
+        }
+      }
+      if (lengths[256]! === 0) malformedContainerEntry();
+      litTable = buildHuffmanTable(lengths.subarray(0, hlit), true, false);
+      distTable = buildHuffmanTable(lengths.subarray(hlit, totalCodes), true, true);
+    }
+
+    for (;;) {
+      const sym = decodeSymbol(litTable);
+      if (sym < 256) {
+        ensureOutputCapacity(1);
+        output[outLen] = sym;
+        outLen += 1;
+      } else if (sym === 256) {
+        break;
+      } else if (sym <= 285) {
+        const lengthIndex = sym - 257;
+        const copyLength =
+          DEFLATE_LENGTH_BASE[lengthIndex]! + readBits(DEFLATE_LENGTH_EXTRA[lengthIndex]!);
+        const distSym = decodeSymbol(distTable);
+        if (distSym >= 30) malformedContainerEntry();
+        const distance = DEFLATE_DIST_BASE[distSym]! + readBits(DEFLATE_DIST_EXTRA[distSym]!);
+        if (distance > outLen) malformedContainerEntry();
+        ensureOutputCapacity(copyLength);
+        let src = outLen - distance;
+        for (let i = 0; i < copyLength; i += 1) {
+          output[outLen] = output[src]!;
+          outLen += 1;
+          src += 1;
+        }
+      } else {
+        malformedContainerEntry();
+      }
+    }
+  } while (bfinal === 0);
+
+  return output.subarray(0, outLen);
 }
 
 async function readBoundedStream(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
@@ -776,7 +1041,7 @@ async function readXmlEntry(
   archiveOffset: number,
   fileSize: number,
   readRange: EpubRangeReader,
-): Promise<Uint8Array | undefined> {
+): Promise<Uint8Array> {
   const localHeader = await readRange(entry.localHeaderOffset, 30);
   requireRange(localHeader, 30, 'The EPUB container local header is truncated.', 'truncated');
   if (!hasSignature(localHeader, 0, ZIP_LOCAL_FILE_HEADER)) {
@@ -835,10 +1100,9 @@ async function readXmlEntry(
       throw new EpubValidationError('The EPUB container entry is malformed.', 'corrupted-archive');
     }
   } else if (entry.compressionMethod === 8) {
-    // Older WebViews may not expose DecompressionStream. The central directory
-    // and bounds checks still protect the file, and EPUB.js will inflate it on
-    // open; do not reject otherwise valid illustrated EPUBs solely for that API.
-    return;
+    // Older WebViews may not expose DecompressionStream; inflate within the same
+    // one-MiB bound so compressed container and OPF XML are still validated.
+    uncompressed = inflateRawBounded(compressed, MAX_CONTAINER_XML_SIZE);
   }
   if (
     uncompressed.length !== entry.uncompressedSize ||
@@ -917,7 +1181,7 @@ async function findRecoveryPackage(
   }
 
   const bytes = await readXmlEntry(entry, archiveOffset, fileSize, readRange);
-  if (bytes && isValidPackageXml(bytes, entry.name, entries, true)) {
+  if (isValidPackageXml(bytes, entry.name, entries, true)) {
     return entry.name;
   }
 }
@@ -1189,14 +1453,8 @@ export async function validateEpubArchive(
     await validateMimetypeEntry(mimetype, centralDirectoryOffset, readBufferedRange);
   }
   const xml = await readXmlEntry(container, centralDirectoryOffset, fileSize, readBufferedRange);
+  const rootfile = validateContainerXml(xml);
   if (!mimetype) {
-    if (!xml) {
-      throw new EpubValidationError(
-        'The EPUB is missing its required container files.',
-        'missing-container',
-      );
-    }
-    const rootfile = validateContainerXml(xml);
     await validateRootfilePackage(
       rootfile,
       archiveEntries,
@@ -1204,7 +1462,5 @@ export async function validateEpubArchive(
       fileSize,
       readBufferedRange,
     );
-    return;
   }
-  if (xml) validateContainerXml(xml);
 }
