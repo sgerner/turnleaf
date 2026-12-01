@@ -60,6 +60,17 @@ export function applyThemeColorMeta(themeColor: string, doc: Document = document
   }
 }
 
+export function hasNativeSystemBarsBridge(): boolean {
+  try {
+    if (CapacitorCore.Capacitor?.isNativePlatform?.()) return true;
+  } catch {
+    // Ignore partial @capacitor/core mocks without Capacitor.
+  }
+  const cap = (globalThis as { Capacitor?: { PluginHeaders?: ReadonlyArray<{ name?: string }> } })
+    .Capacitor;
+  return Boolean(cap?.PluginHeaders?.some((header) => header.name === 'SystemBars'));
+}
+
 function getSystemBarsPlugin(): typeof CapacitorCore.SystemBars | null {
   try {
     return CapacitorCore.SystemBars ?? null;
@@ -69,6 +80,7 @@ function getSystemBarsPlugin(): typeof CapacitorCore.SystemBars | null {
 }
 
 export async function applySystemBarsStyle(style: SystemBarsStyle): Promise<void> {
+  if (!hasNativeSystemBarsBridge()) return;
   try {
     await getSystemBarsPlugin()?.setStyle?.({ style });
   } catch {

@@ -37,6 +37,7 @@ import {
   WCAG_ICON_LUMINANCE_THRESHOLD,
   applySystemBarsStyle,
   applyThemeColorMeta,
+  hasNativeSystemBarsBridge,
   hexRelativeLuminance,
   systemBarsStyleForHex,
   systemBarsStyleForLuminance,
@@ -125,5 +126,24 @@ describe('system-bars WCAG luminance and contrast', () => {
       `system:${SystemBarsStyle.Light}`,
       'show',
     ]);
+  });
+
+  it('skips SystemBars.setStyle on web unless a native SystemBars bridge header is present', async () => {
+    nativeMocks.isNative = false;
+    expect(hasNativeSystemBarsBridge()).toBe(false);
+    await applySystemBarsStyle(SystemBarsStyle.Dark);
+    expect(nativeMocks.setStyle).not.toHaveBeenCalled();
+
+    const globalCap = globalThis as {
+      Capacitor?: { PluginHeaders?: ReadonlyArray<{ name?: string }> };
+    };
+    globalCap.Capacitor = { PluginHeaders: [{ name: 'SystemBars' }] };
+    try {
+      expect(hasNativeSystemBarsBridge()).toBe(true);
+      await applySystemBarsStyle(SystemBarsStyle.Light);
+      expect(nativeMocks.setStyle).toHaveBeenCalledWith({ style: SystemBarsStyle.Light });
+    } finally {
+      delete globalCap.Capacitor;
+    }
   });
 });

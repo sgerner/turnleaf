@@ -1,8 +1,9 @@
-import { Capacitor, type SystemBarsStyle } from '@capacitor/core';
+import type { SystemBarsStyle } from '@capacitor/core';
 import { enqueueNativeWindowAction } from '../native/reader-native-features';
 import {
   applySystemBarsStyle,
   applyThemeColorMeta,
+  hasNativeSystemBarsBridge,
   systemBarsStyleForHex,
 } from '../native/system-bars';
 
@@ -599,13 +600,6 @@ function isUsableCssColor(value: string): boolean {
     normalized !== 'rgba(0, 0, 0, 0)' &&
     normalized !== 'rgb(0 0 0 / 0)'
   );
-}
-
-function hasNativeSystemBarsBridge(): boolean {
-  if (Capacitor.isNativePlatform()) return true;
-  const cap = (globalThis as { Capacitor?: { PluginHeaders?: ReadonlyArray<{ name?: string }> } })
-    .Capacitor;
-  return Boolean(cap?.PluginHeaders?.some((header) => header.name === 'SystemBars'));
 }
 
 export function resolveShellAppearanceChrome(
