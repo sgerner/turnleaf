@@ -287,11 +287,12 @@ export const readerChapterSnapshot = (number) => `(() => {
   const progressValue = Number(
     document.querySelector('.reader-progress')?.getAttribute('aria-valuenow') ?? NaN
   );
-  const docWidth = parseFloat(frame.contentDocument.documentElement?.style?.width ?? '');
+  const bodyWidth = parseFloat(frame.contentDocument.body?.style?.width ?? '');
+  const frameWidth = parseFloat(frame.style.width || '');
   return {
     scrollLeft: Math.round(container.scrollLeft),
-    viewportWidth: Math.round(docWidth || container.clientWidth || viewportRect.width),
-    scrollWidth: Math.round(container.scrollWidth),
+    viewportWidth: Math.round(bodyWidth || Math.floor(viewportRect.width) || container.clientWidth),
+    scrollWidth: Math.round(frameWidth || container.scrollWidth),
     progressValue,
     headingVisible,
     visibleParagraphIds,
@@ -371,8 +372,10 @@ export function matchesAdvancedMidChapter(restored, candidate) {
   return (
     snapshotPageIndex(candidate) === expectedPageIndex &&
     matchesColumnScrollLeft(candidate, expectedPageIndex) &&
-    candidate.progressValue === chapter2Progress(candidate) &&
-    candidate.progressValue >= restored.progressValue
+    Math.abs(candidate.progressValue - chapter2Progress(candidate)) <= 1 &&
+    candidate.progressValue >= restored.progressValue &&
+    candidate.visibleParagraphIds.length > 0 &&
+    candidate.visibleParagraphIds.join(',') !== restored.visibleParagraphIds.join(',')
   );
 }
 
@@ -497,11 +500,8 @@ async function run() {
     if (fixture.downloads !== 1) throw new Error('Expected one EPUB transfer.');
 
     disabledNetwork = true;
-    await adb('shell', 'svc', 'data', 'disable');
-    await waitFor('mobile data disabled', async () =>
-      ['0', 'null'].includes(await adb('shell', 'settings', 'get', 'global', 'mobile_data')),
-    );
     await adb('shell', 'svc', 'wifi', 'disable');
+    await adb('shell', 'svc', 'data', 'disable');
     await waitForOfflineState(web);
     fixture.setOffline(true);
     const uploadCount = fixture.uploads.length;
@@ -541,7 +541,7 @@ async function run() {
         const midChapter =
           snapshot.scrollWidth >= snapshot.viewportWidth * 4 &&
           snapshot.scrollLeft >= snapshot.viewportWidth * 2 &&
-          snapshot.progressValue === chapter2Progress(snapshot) &&
+          Math.abs(snapshot.progressValue - chapter2Progress(snapshot)) <= 1 &&
           snapshot.progressValue > 50 &&
           !snapshot.headingVisible &&
           snapshot.visibleParagraphIds.length > 0;

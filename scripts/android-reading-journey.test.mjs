@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   matchesAdvancedMidChapter,
   matchesRestoredMidChapter,
+  readerChapterSnapshot,
   startFixture,
   turnUntilChapter,
   waitForOfflineState,
@@ -179,5 +180,18 @@ describe('Android reading journey fixture', () => {
     };
     expect(matchesAdvancedMidChapter(restoredSubpixel, advancedSubpixel)).toBe(true);
     expect(matchesAdvancedMidChapter(restoredSubpixel, restoredSubpixel)).toBe(false);
+  });
+
+  it('extracts epub.js body and iframe column dimensions in readerChapterSnapshot and avoids global mobile_data polling', async () => {
+    const snapshotExpr = readerChapterSnapshot(2);
+    expect(snapshotExpr).toContain('frame.contentDocument.body?.style?.width');
+    expect(snapshotExpr).toContain('frame.style.width');
+
+    const { readFile } = await import('node:fs/promises');
+    const source = await readFile(
+      new URL('./android-reading-journey.mjs', import.meta.url),
+      'utf8',
+    );
+    expect(source).not.toContain('mobile_data');
   });
 });
