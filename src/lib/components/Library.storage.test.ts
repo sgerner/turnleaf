@@ -1573,4 +1573,105 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       releasePublishRename.resolve();
     }
   });
+
+  it('fences Remove all downloaded books behind a cancelled replacement download with deferred markDownloaded()', async () => {
+    const priorBytes = validEpubBytes;
+    const commentBytes = new TextEncoder().encode('updated-edition-v3');
+    const updatedBytes = new Uint8Array(priorBytes.byteLength + commentBytes.byteLength);
+    updatedBytes.set(priorBytes, 0);
+    updatedBytes[priorBytes.byteLength - 2] = commentBytes.byteLength & 0xff;
+    updatedBytes[priorBytes.byteLength - 1] = (commentBytes.byteLength >>> 8) & 0xff;
+    updatedBytes.set(commentBytes, priorBytes.byteLength);
+
+    const book = createCatalogBook(1, 'Tehanu');
+    const localPath = `books/${book.id.replaceAll(':', '-')}.epub`;
+    harness.files.set(localPath, priorBytes);
+
+    await saveServer(server);
+    await reconcileBooks(server.id, [book]);
+    await markDownloaded(book.id, localPath, priorBytes.byteLength, {
+      downloadedBytes: priorBytes.byteLength,
+      downloadedPages: book.pages,
+    });
+    installCatalogHttp([book]);
+
+    vi.mocked(FileTransfer.downloadFile).mockImplementation(async ({ path }) => {
+      const relPath = path.replace(/^file:\/\//, '');
+      harness.files.set(relPath, relPath.startsWith('books/') ? updatedBytes : new Uint8Array([1]));
+      return {};
+    });
+
+    const enteredMarkDownloaded = deferred<void>();
+    const releaseMarkDownloaded = deferred<void>();
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    try {
+      const { target } = await mountLibrary();
+      await vi.waitFor(async () => {
+        const [row] = await getBooks(server.id);
+        expect(row?.downloadOutdated).toBe(true);
+        expect(
+          target.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')?.disabled,
+        ).toBe(false);
+        expect(
+          target.querySelector(`article[data-book-id="${book.id}"] button[data-book-actions]`),
+        ).not.toBeNull();
+      });
+
+      harness.markDownloadedHook = async (actual, bookId, path, size, baseline) => {
+        enteredMarkDownloaded.resolve();
+        await releaseMarkDownloaded.promise;
+        await actual(bookId, path, size, baseline);
+      };
+
+      const actionsBtn = target.querySelector<HTMLButtonElement>(
+        `article[data-book-id="${book.id}"] button[data-book-actions]`,
+      );
+      expect(actionsBtn).not.toBeNull();
+      actionsBtn?.click();
+      flushSync();
+      const updateBtn = findButton(target, 'Update download');
+      expect(updateBtn).not.toBeNull();
+      updateBtn?.click();
+      flushSync();
+
+      await enteredMarkDownloaded.promise;
+
+      target.querySelector<HTMLButtonElement>('[data-banner="active-download"] button')?.click();
+      flushSync();
+
+      openSettings(target);
+      findButton(target, 'Remove all downloaded books')?.click();
+      flushSync();
+
+      // Bulk clear must wait for the unwinding post-downloadEpub markDownloaded() finalizer.
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(Filesystem.rmdir).not.toHaveBeenCalled();
+
+      releaseMarkDownloaded.resolve();
+
+      await vi.waitFor(() => {
+        expect(Filesystem.rmdir).toHaveBeenCalledWith({
+          path: 'books',
+          directory: 'DATA',
+          recursive: true,
+        });
+        expect(target.querySelector('button[aria-label="Close settings"]')).toBeNull();
+      });
+
+      expect([...harness.files.keys()].filter((key) => key.startsWith('books/'))).toEqual([]);
+      expect(await getBooks(server.id)).toEqual([
+        expect.objectContaining({
+          id: book.id,
+          downloadPath: null,
+          downloadStatus: 'none',
+        }),
+      ]);
+      openSettings(target);
+      expect(target.textContent).toContain('0.0 MB');
+    } finally {
+      releaseMarkDownloaded.resolve();
+      confirmSpy.mockRestore();
+    }
+  });
 });

@@ -641,6 +641,7 @@ export async function downloadEpub(
       await runAttemptOp(verifiedAttempt, validateEpubArchive(written.size, readRange), signal);
     }
     throwIfCancelled();
+    let committedResult: DownloadedBookFile | null = null;
     const commitOp = withBookFileLock(finalPath, async () => {
       throwIfCancelled();
       const { nativeUri, webViewUrl } = await resolveDataFileUrls(finalPath);
@@ -716,11 +717,7 @@ export async function downloadEpub(
       }
 
       committedOwnerByPath.set(finalPath, ownerToken);
-      if (backupPath && backedUp) {
-        backedUp = false;
-        await deleteDataFileQuietly(backupPath);
-      }
-      return {
+      const result: DownloadedBookFile = {
         relativePath: finalPath,
         nativeUri,
         webViewUrl,
@@ -728,8 +725,22 @@ export async function downloadEpub(
         transferredSize: stat.size,
         ownerToken,
       };
+      committedResult = result;
+      if (backupPath && backedUp) {
+        backedUp = false;
+        await deleteDataFileQuietly(backupPath);
+      }
+      return result;
     });
-    return await runAttemptOp(verifiedAttempt, commitOp, signal);
+    try {
+      return await runAttemptOp(verifiedAttempt, commitOp, signal);
+    } catch (error) {
+      if (committedResult && isAbortError(error)) {
+        await commitOp;
+        return committedResult;
+      }
+      throw error;
+    }
   } catch (error) {
     await disposeAttempt(currentAttempt);
     if (isAbortError(error)) {

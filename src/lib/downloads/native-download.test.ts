@@ -787,6 +787,82 @@ describe('native EPUB download boundary', () => {
     },
   );
 
+  it('completes publication non-cancelably when signal aborts during post-commit backup unlink', async () => {
+    const priorBytes = new Uint8Array(readFileSync('dev/kavita/data/Books/lorem-ipsum.epub'));
+    const commentBytes = new TextEncoder().encode('committed-v2');
+    const newBytes = new Uint8Array(priorBytes.byteLength + commentBytes.byteLength);
+    newBytes.set(priorBytes, 0);
+    newBytes[priorBytes.byteLength - 2] = commentBytes.byteLength & 0xff;
+    newBytes[priorBytes.byteLength - 1] = (commentBytes.byteLength >>> 8) & 0xff;
+    newBytes.set(commentBytes, priorBytes.byteLength);
+
+    const finalPath = 'books/post-commit-backup-unlink.epub';
+    const disk = new Map<string, Uint8Array>([[finalPath, priorBytes]]);
+    let resolveBackupDelete: (() => void) | undefined;
+
+    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async ({ path }) => {
+      disk.set(path.replace(/^file:\/\//, ''), newBytes);
+      return {} as never;
+    });
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      const bytes = disk.get(path);
+      if (!bytes) throw { code: 'OS-PLUG-FILE-0008' };
+      return {
+        type: 'file',
+        size: bytes.byteLength,
+        name: path,
+        mtime: 0,
+        uri: `file://${path}`,
+      };
+    });
+    vi.mocked(Filesystem.readFile).mockImplementation(async ({ path, offset = 0, length = -1 }) => {
+      const bytes = disk.get(path);
+      if (!bytes) throw { code: 'OS-PLUG-FILE-0008' };
+      return {
+        data: encoded(bytes.slice(offset, length > 0 ? offset + length : undefined)),
+      };
+    });
+    vi.mocked(Filesystem.rename).mockImplementation(async ({ from, to }) => {
+      const bytes = disk.get(from);
+      if (!bytes) throw { code: 'OS-PLUG-FILE-0008' };
+      disk.set(to, bytes);
+      disk.delete(from);
+    });
+    vi.mocked(Filesystem.deleteFile).mockImplementation(({ path }) => {
+      if (path.endsWith('.backup.epub.partial')) {
+        return new Promise<void>((resolve) => {
+          resolveBackupDelete = () => {
+            disk.delete(path);
+            resolve();
+          };
+        });
+      }
+      disk.delete(path);
+      return Promise.resolve();
+    });
+
+    const controller = new AbortController();
+    const replacementPromise = downloadEpub(
+      'https://books.example.com/download',
+      'secret',
+      'post-commit-backup-unlink',
+      undefined,
+      undefined,
+      { signal: controller.signal, preserveExistingOnAbort: true },
+    );
+
+    await vi.waitFor(() => expect(resolveBackupDelete).toBeTypeOf('function'));
+    controller.abort();
+    resolveBackupDelete?.();
+
+    await expect(replacementPromise).resolves.toMatchObject({
+      relativePath: finalPath,
+      size: newBytes.byteLength,
+    });
+    expect([...disk.keys()]).toEqual([finalPath]);
+    expect(disk.get(finalPath)).toEqual(newBytes);
+  });
+
   it('cleans up an aborted post-rename file by ownerToken even when a replacement transfer is in flight and later fails', async () => {
     native.body = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
     const disk = new Set<string>();

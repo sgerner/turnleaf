@@ -294,6 +294,7 @@
   let activeDownloadBook: BookRecord | null = null;
   let activeDownloadToken = 0;
   const lastMarkedTokenByBook: Record<string, number> = {};
+  let pendingDownloadFinalizers: Promise<void>[] = [];
   let cleanupInProgress = $state(false);
   let cleanupRevision = 0;
   let localEpubFiles = $state<LocalBookFile[] | null>(null);
@@ -1000,6 +1001,12 @@
     });
   }
 
+  async function waitForPendingDownloadFinalizers(): Promise<void> {
+    while (pendingDownloadFinalizers.length > 0) {
+      await Promise.all([...pendingDownloadFinalizers]);
+    }
+  }
+
   function enqueueLocalReconcileWork<T>(task: () => Promise<T>): Promise<T> {
     const run = localReconcileWork.then(task);
     localReconcileWork = run.then(
@@ -1022,6 +1029,7 @@
   function reconcileLocalDownloads(currentBooks: BookRecord[]): Promise<BookRecord[]> {
     const requestedCleanupRevision = cleanupRevision;
     return enqueueLocalReconcileWork(async () => {
+      await waitForPendingDownloadFinalizers();
       let baseBooks = currentBooks;
       if (cleanupRevision !== requestedCleanupRevision) {
         if (destroyed) return baseBooks;
@@ -2128,6 +2136,25 @@
     let downloadedFile: DownloadedBookFile | null = null;
     let markedInDatabase = false;
     let previousPathRemoved = false;
+    let releaseFinalizer: (() => void) | null = null;
+    let finalizerPromise: Promise<void> | null = null;
+    const startFinalizer = (): void => {
+      if (finalizerPromise) return;
+      finalizerPromise = new Promise<void>((resolve) => {
+        releaseFinalizer = resolve;
+      });
+      pendingDownloadFinalizers.push(finalizerPromise);
+    };
+    const finishFinalizer = (): void => {
+      if (!finalizerPromise) return;
+      const targetPromise = finalizerPromise;
+      pendingDownloadFinalizers = pendingDownloadFinalizers.filter(
+        (entry) => entry !== targetPromise,
+      );
+      finalizerPromise = null;
+      releaseFinalizer?.();
+      releaseFinalizer = null;
+    };
     const syncCommittedReplacementState = (
       persistedBookId: string,
       file: DownloadedBookFile,
@@ -2228,18 +2255,33 @@
           beforeTransfer: ensureClientTransport,
         },
       );
-      if (isAttemptCancelled()) {
-        if (!previousPath || previousPath !== file.relativePath) {
-          const deleted = await deleteAttemptFile(file.relativePath, file.ownerToken).then(
-            () => true,
-            (err) => isMissingNativeFile(err),
-          );
-          if (deleted && !destroyed) forgetLocalEpubFile(file.relativePath);
-        }
-        return null;
-      }
+      startFinalizer();
       const downloadedBytes = book.remoteFileSize ?? file.transferredSize ?? file.size;
       const downloadedPages = book.pages > 0 ? book.pages : null;
+      if (isAttemptCancelled()) {
+        if (hadDownloadBefore && previousPath === file.relativePath) {
+          if (!destroyed) {
+            upsertLocalEpubFile(file.relativePath, file.size);
+            await markDownloaded(book.id, file.relativePath, file.size, {
+              downloadedBytes,
+              downloadedPages,
+            }).catch(() => {});
+            syncCommittedReplacementState(
+              openingBookId ?? book.id,
+              file,
+              downloadedBytes,
+              downloadedPages,
+            );
+          }
+          return null;
+        }
+        const deleted = await deleteAttemptFile(file.relativePath, file.ownerToken).then(
+          () => true,
+          (err) => isMissingNativeFile(err),
+        );
+        if (deleted && !destroyed) forgetLocalEpubFile(file.relativePath);
+        return null;
+      }
       downloadedFile = file;
       lastMarkedTokenByBook[book.id] = token;
       markedInDatabase = true;
@@ -2529,6 +2571,7 @@
       });
       return null;
     } finally {
+      finishFinalizer();
       if (activeDownloadToken === token) {
         downloadController = null;
         activeDownloadBook = null;
@@ -2573,6 +2616,7 @@
     if (openingBookId === book.id) {
       cancelActiveOpen();
     }
+    await waitForPendingDownloadFinalizers();
     let fileCleared = false;
     try {
       if (book.downloadPath) {
@@ -3180,6 +3224,7 @@
     try {
       await enqueueLocalReconcileWork(async () => {
         try {
+          await waitForPendingDownloadFinalizers();
           let candidates: BookRecord[];
           try {
             candidates = await collectCleanupCandidates();
@@ -3365,6 +3410,7 @@
     try {
       await enqueueLocalReconcileWork(async () => {
         try {
+          await waitForPendingDownloadFinalizers();
           const candidates = await collectCleanupCandidates();
           for (const book of candidates) {
             if (!(await remove(book, true))) {
