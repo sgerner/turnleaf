@@ -1304,14 +1304,25 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     flushSync();
     expect(target.textContent).toContain(`Download cancelled for ${outdatedBook.title}.`);
 
+    // Triggering Refresh library while the cancelled rename is still unwinding must serialize behind rollback.
+    const refreshBtn = target.querySelector<HTMLButtonElement>(
+      'button[aria-label="Refresh library"]',
+    );
+    expect(refreshBtn).not.toBeNull();
+    refreshBtn!.click();
+    flushSync();
+
     updateRenameGate.resolve();
     await vi.waitFor(() => {
       expect(harness.files.get(outdatedPath)).toEqual(v1Bytes);
+      expect(
+        target.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')?.disabled,
+      ).toBe(false);
     });
     expect([...harness.files.keys()].filter((k) => k.endsWith('.partial'))).toEqual([]);
-    expect((await getBooks(server.id)).find((b) => b.id === outdatedBook.id)?.downloadPath).toBe(
-      outdatedPath,
-    );
+    const preservedRecord = (await getBooks(server.id)).find((b) => b.id === outdatedBook.id);
+    expect(preservedRecord?.downloadPath).toBe(outdatedPath);
+    expect(preservedRecord?.fileSize).toBe(v1Bytes.byteLength);
 
     // 2. Hold Filesystem.rename on attempt A (v2Bytes), cancel attempt A, and immediately start replacement attempt B (v3Bytes)
     //    before attempt A's held rename settles: attempt B must serialize behind A's rollback and publish v3Bytes.

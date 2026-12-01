@@ -782,31 +782,34 @@ export async function downloadEpub(
       let listenerDisposed = false;
       let removeListenerHandle: (() => Promise<void>) | null = null;
 
-      const listenerPromise = FileTransfer.addListener('progress', (event) => {
-        if (event.type !== 'download' || event.url !== activeHopUrl) return;
-        resetActivityWatchdog?.();
-        if (
-          onProgress &&
-          !isCancelledBeforeCommit() &&
-          event.lengthComputable &&
-          event.contentLength > 0 &&
-          Number.isFinite(event.bytes)
-        ) {
-          onProgress(
-            Math.max(0, Math.min(100, Math.floor((event.bytes / event.contentLength) * 100))),
-          );
-        }
-      }).then(
-        (handle) => {
-          if (listenerDisposed || isCancelledBeforeCommit()) {
-            void handle.remove().catch(() => {});
-            return null;
-          }
-          removeListenerHandle = () => handle.remove();
-          return handle;
-        },
-        () => null,
-      );
+      const listenerPromise =
+        typeof FileTransfer.addListener === 'function'
+          ? FileTransfer.addListener('progress', (event) => {
+              if (event.type !== 'download' || event.url !== activeHopUrl) return;
+              resetActivityWatchdog?.();
+              if (
+                onProgress &&
+                !isCancelledBeforeCommit() &&
+                event.lengthComputable &&
+                event.contentLength > 0 &&
+                Number.isFinite(event.bytes)
+              ) {
+                onProgress(
+                  Math.max(0, Math.min(100, Math.floor((event.bytes / event.contentLength) * 100))),
+                );
+              }
+            }).then(
+              (handle) => {
+                if (listenerDisposed || isCancelledBeforeCommit()) {
+                  void handle.remove().catch(() => {});
+                  return null;
+                }
+                removeListenerHandle = () => handle.remove();
+                return handle;
+              },
+              () => null,
+            )
+          : Promise.resolve(null);
 
       let detachListenerAbort: (() => void) | null = null;
       const listener = signal

@@ -329,17 +329,50 @@
   let downloadTrayElement = $state<HTMLElement | null>(null);
   let downloadTrayActionButton = $state<HTMLButtonElement | null>(null);
   let lastDownloadCancelMessage = '';
-  let pendingDownloadSettlements: Array<{ key: string; promise: Promise<void> }> = [];
+  let pendingDownloadSettlements: Array<{
+    key: string;
+    entry: ActiveDownloadEntry;
+    promise: Promise<void>;
+  }> = [];
 
   async function waitForPendingDownloadSettlements(targetKey?: string): Promise<void> {
     while (true) {
       const matching =
         targetKey !== undefined
           ? pendingDownloadSettlements
-              .filter((entry) => entry.key === targetKey)
-              .map((entry) => entry.promise)
-          : pendingDownloadSettlements.map((entry) => entry.promise);
+              .filter((item) => item.key === targetKey)
+              .map((item) => item.promise)
+          : pendingDownloadSettlements.map((item) => item.promise);
       if (matching.length === 0) return;
+      await Promise.allSettled(matching);
+    }
+  }
+
+  function hasUnwindingDownloadSettlements(targetKey?: string, committedOnly = false): boolean {
+    return pendingDownloadSettlements.some(
+      (item) =>
+        item.entry !== activeDownloadEntry &&
+        (targetKey === undefined || item.key === targetKey) &&
+        (!committedOnly || item.entry.session.committed),
+    );
+  }
+
+  async function waitForUnwindingDownloadSettlements(
+    targetKey?: string,
+    committedOnly = false,
+  ): Promise<boolean> {
+    let waited = false;
+    while (true) {
+      const matching = pendingDownloadSettlements
+        .filter(
+          (item) =>
+            item.entry !== activeDownloadEntry &&
+            (targetKey === undefined || item.key === targetKey) &&
+            (!committedOnly || item.entry.session.committed),
+        )
+        .map((item) => item.promise);
+      if (matching.length === 0) return waited;
+      waited = true;
       await Promise.allSettled(matching);
     }
   }
@@ -985,8 +1018,9 @@
   function reconcileLocalDownloads(currentBooks: BookRecord[]): Promise<BookRecord[]> {
     const requestedCleanupRevision = cleanupRevision;
     return enqueueLocalReconcileWork(async () => {
+      const waitedForUnwinding = await waitForUnwindingDownloadSettlements();
       let baseBooks = currentBooks;
-      if (cleanupRevision !== requestedCleanupRevision) {
+      if (waitedForUnwinding || cleanupRevision !== requestedCleanupRevision) {
         if (destroyed) return baseBooks;
         baseBooks = await getBooks(server.id, { includeDescription: false });
       }
@@ -2237,6 +2271,20 @@
       setMessage(t('library.msg.downloadOffline'));
       return null;
     }
+    const settlementKey = bookDownloadPath(book.id) ?? book.id;
+    if (hasUnwindingDownloadSettlements(settlementKey, true)) {
+      await waitForUnwindingDownloadSettlements(settlementKey, true);
+      if (
+        destroyed ||
+        callerSignal?.aborted ||
+        downloadingBookId ||
+        cleanupInProgress ||
+        deletingServer ||
+        (resolvingOpenProgress && !isActiveOpenDownload)
+      ) {
+        return null;
+      }
+    }
     if (lastDownloadCancelMessage && message === lastDownloadCancelMessage) {
       setMessage('');
     }
@@ -2620,7 +2668,8 @@
 
     const lifecyclePromise = runDownloadLifecycle();
     const settlementEntry = {
-      key: bookDownloadPath(book.id) ?? book.id,
+      key: settlementKey,
+      entry,
       promise: lifecyclePromise.then(
         () => undefined,
         () => undefined,

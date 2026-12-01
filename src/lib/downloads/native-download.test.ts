@@ -1332,7 +1332,23 @@ describe('serialized EPUB publication, held rename rollback, and irreversible co
     expect(filesByPath.get(existingFinalPath)).toEqual(priorOfflineCopy);
     expect([...filesByPath.keys()]).toEqual([existingFinalPath]);
 
-    // 3. Once rename settles without prior cancellation, publication crosses the irreversible commit point.
+    // 3. Once rename settles without prior cancellation, publication crosses the irreversible commit point
+    //    even if abort() is invoked inside onIrreversibleCommit or while post-commit backup deletion is pending.
+    const defaultDeleteFile = vi.mocked(Filesystem.deleteFile).getMockImplementation()!;
+    let releaseBackupDelete!: () => void;
+    let backupDeleteEntered!: () => void;
+    const backupDeleteStarted = new Promise<void>((resolve) => {
+      backupDeleteEntered = resolve;
+    });
+    vi.mocked(Filesystem.deleteFile).mockImplementation(async (args) => {
+      if (args.path.includes('-backup-')) {
+        backupDeleteEntered();
+        await new Promise<void>((resolve) => {
+          releaseBackupDelete = resolve;
+        });
+      }
+      return defaultDeleteFile(args);
+    });
     vi.mocked(Filesystem.rename).mockImplementation(async (args) => {
       applyRename(args);
     });
@@ -1342,11 +1358,13 @@ describe('serialized EPUB publication, held rename rollback, and irreversible co
     });
 
     let abortCalledInsideCommit = false;
+    const committedController = new AbortController();
     const committedSession = startEpubDownload(
       'https://books.example.com/download',
-      'secret',
+      'test-api-key',
       existingBookId,
       {
+        signal: committedController.signal,
         onIrreversibleCommit: () => {
           expect(committedSession.committed).toBe(true);
           committedSession.abort();
@@ -1354,6 +1372,12 @@ describe('serialized EPUB publication, held rename rollback, and irreversible co
         },
       },
     );
+
+    await backupDeleteStarted;
+    // Aborting both the session and parent signal while backup deletion is pending post-commit must be a no-op.
+    committedSession.abort();
+    committedController.abort();
+    releaseBackupDelete();
 
     await expect(committedSession.result).resolves.toMatchObject({
       relativePath: existingFinalPath,
@@ -1364,6 +1388,7 @@ describe('serialized EPUB publication, held rename rollback, and irreversible co
     expect(committedSession.signal.aborted).toBe(false);
     expect(filesByPath.get(existingFinalPath)).toEqual(updatedCopy);
     expect([...filesByPath.keys()]).toEqual([existingFinalPath]);
+    vi.mocked(Filesystem.deleteFile).mockImplementation(defaultDeleteFile);
   });
 
   it('serializes a replacement download behind a held rename rollback (both explicit cancel and un-aborted superseding downloadEpub)', async () => {
