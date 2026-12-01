@@ -479,21 +479,73 @@ it('scopes chapter-level study pulls, reconciliations, and uploads to sync-eligi
 
   // Save study data and reading progress on the secondary sibling EPUB (syncProgress: false).
   await saveLocalProgress(secondarySibling, 'cfi-sibling', '//body/DocFragment[1]/body/p[9]', 0.4);
-  await saveBookAnnotation(secondarySibling.id, {
+  const createdSiblingAnnotation = await saveBookAnnotation(secondarySibling.id, {
     cfi: 'epubcfi(/6/2!/4/2/1:0)',
     xpath: '//body/DocFragment[1]/body/p[1]',
     pageNumber: 0,
     excerpt: 'Sibling local-only highlight',
-    note: 'Sibling local-only note',
+    note: 'Sibling initial note',
   });
-  await saveBookBookmark(secondarySibling.id, {
+  expect(createdSiblingAnnotation).toMatchObject({
+    excerpt: 'Sibling local-only highlight',
+    note: 'Sibling initial note',
+    syncState: 'synced',
+  });
+  await expect(getBookAnnotations(secondarySibling.id)).resolves.toEqual([
+    createdSiblingAnnotation,
+  ]);
+  const duplicateSiblingAnnotation = await saveBookAnnotation(secondarySibling.id, {
+    cfi: 'epubcfi(/6/2!/4/2/1:0)',
+    xpath: '//body/DocFragment[1]/body/p[1]',
+    pageNumber: 1,
+    excerpt: 'Sibling local-only highlight',
+    note: 'Sibling duplicate note',
+  });
+  expect(duplicateSiblingAnnotation).toMatchObject({
+    id: createdSiblingAnnotation!.id,
+    pageNumber: 1,
+    note: 'Sibling duplicate note',
+    syncState: 'synced',
+  });
+  await expect(getBookAnnotations(secondarySibling.id)).resolves.toEqual([
+    duplicateSiblingAnnotation,
+  ]);
+  const editedSiblingAnnotation = await updateBookAnnotationNote(
+    secondarySibling.id,
+    createdSiblingAnnotation!.id,
+    'Sibling local-only note',
+  );
+  expect(editedSiblingAnnotation).toMatchObject({
+    id: createdSiblingAnnotation!.id,
+    note: 'Sibling local-only note',
+    syncState: 'synced',
+  });
+  await expect(getBookAnnotations(secondarySibling.id)).resolves.toEqual([editedSiblingAnnotation]);
+
+  const createdSiblingBookmark = await saveBookBookmark(secondarySibling.id, {
     cfi: 'epubcfi(/6/2!/4/2/1:0)',
     xpath: '//body/DocFragment[1]/body/p[1]',
     href: 'chapter-1.xhtml',
     percentage: 0.4,
     pageNumber: 0,
-    label: 'Sibling local-only bookmark',
+    label: 'Sibling initial bookmark',
   });
+  expect(createdSiblingBookmark).toMatchObject({
+    label: 'Sibling initial bookmark',
+    syncState: 'synced',
+  });
+  await expect(getBookBookmarks(secondarySibling.id)).resolves.toEqual([createdSiblingBookmark]);
+  const renamedSiblingBookmark = await renameBookBookmark(
+    secondarySibling.id,
+    createdSiblingBookmark!.id,
+    'Sibling local-only bookmark',
+  );
+  expect(renamedSiblingBookmark).toMatchObject({
+    id: createdSiblingBookmark!.id,
+    label: 'Sibling local-only bookmark',
+    syncState: 'synced',
+  });
+  await expect(getBookBookmarks(secondarySibling.id)).resolves.toEqual([renamedSiblingBookmark]);
 
   // Secondary sibling items do not count as pending remote sync or upload during flushProgress.
   await expect(getSyncStatus('server')).resolves.toMatchObject({

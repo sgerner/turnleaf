@@ -1405,21 +1405,123 @@ describe('native progress transactions against SQLite', () => {
       '//body/DocFragment[1]/body/p[2]',
       0.5,
     );
-    await database.saveBookAnnotation(siblingEpub.id, {
+    const createdSiblingAnnotation = await database.saveBookAnnotation(siblingEpub.id, {
       cfi: 'epubcfi(/6/4!/4/2/1:0)',
       xpath: '//body/DocFragment[1]/body/p[2]',
       pageNumber: 0,
       excerpt: 'SQLite sibling highlight',
-      note: 'SQLite sibling note',
+      note: 'SQLite sibling initial note',
     });
-    await database.saveBookBookmark(siblingEpub.id, {
+    expect(createdSiblingAnnotation).toMatchObject({
+      excerpt: 'SQLite sibling highlight',
+      note: 'SQLite sibling initial note',
+      syncState: 'synced',
+    });
+    await expect(database.getBookAnnotations(siblingEpub.id)).resolves.toEqual([
+      createdSiblingAnnotation,
+    ]);
+
+    // Duplicate-CFI saveBookAnnotation update on sync_progress = 0 returns 'synced' and matches readback.
+    const duplicateUpdatedAnnotation = await database.saveBookAnnotation(siblingEpub.id, {
+      cfi: 'epubcfi(/6/4!/4/2/1:0)',
+      xpath: '//body/DocFragment[1]/body/p[2]',
+      pageNumber: 1,
+      excerpt: 'SQLite sibling highlight',
+      note: 'SQLite sibling duplicate note',
+    });
+    expect(duplicateUpdatedAnnotation).toMatchObject({
+      id: createdSiblingAnnotation!.id,
+      pageNumber: 1,
+      note: 'SQLite sibling duplicate note',
+      syncState: 'synced',
+    });
+    await expect(database.getBookAnnotations(siblingEpub.id)).resolves.toEqual([
+      duplicateUpdatedAnnotation,
+    ]);
+
+    // Edit note via updateBookAnnotationNote (including when remote_id is present) returns 'synced' and matches readback.
+    native.database
+      ?.prepare('UPDATE annotations SET remote_id = 777 WHERE id = ? AND book_id = ?')
+      .run(createdSiblingAnnotation!.id, siblingEpub.id);
+    const editedSiblingAnnotation = await database.updateBookAnnotationNote(
+      siblingEpub.id,
+      createdSiblingAnnotation!.id,
+      'SQLite sibling note',
+    );
+    expect(editedSiblingAnnotation).toMatchObject({
+      id: createdSiblingAnnotation!.id,
+      remoteId: 777,
+      note: 'SQLite sibling note',
+      syncState: 'synced',
+    });
+    await expect(database.getBookAnnotations(siblingEpub.id)).resolves.toEqual([
+      editedSiblingAnnotation,
+    ]);
+    native.database
+      ?.prepare('UPDATE annotations SET remote_id = NULL WHERE id = ? AND book_id = ?')
+      .run(createdSiblingAnnotation!.id, siblingEpub.id);
+
+    const createdSiblingBookmark = await database.saveBookBookmark(siblingEpub.id, {
       cfi: 'epubcfi(/6/4!/4/2/1:0)',
       xpath: '//body/DocFragment[1]/body/p[2]',
       href: 'part2.xhtml',
       percentage: 0.5,
       pageNumber: 0,
-      label: 'SQLite sibling bookmark',
+      label: 'SQLite sibling initial bookmark',
     });
+    expect(createdSiblingBookmark).toMatchObject({
+      label: 'SQLite sibling initial bookmark',
+      syncState: 'synced',
+    });
+    await expect(database.getBookBookmarks(siblingEpub.id)).resolves.toEqual([
+      createdSiblingBookmark,
+    ]);
+
+    // Second local-only bookmark exercises non-empty existingRows branch and removes cleanly.
+    const secondSiblingBookmark = await database.saveBookBookmark(siblingEpub.id, {
+      cfi: 'epubcfi(/6/4!/4/4/1:0)',
+      xpath: '//body/DocFragment[1]/body/p[4]',
+      href: 'part2.xhtml',
+      percentage: 0.6,
+      pageNumber: 1,
+      label: 'SQLite sibling second bookmark',
+    });
+    expect(secondSiblingBookmark).toMatchObject({
+      label: 'SQLite sibling second bookmark',
+      syncState: 'synced',
+    });
+    await expect(database.getBookBookmarks(siblingEpub.id)).resolves.toEqual([
+      secondSiblingBookmark,
+      createdSiblingBookmark,
+    ]);
+    await database.deleteBookBookmark(siblingEpub.id, secondSiblingBookmark!.id);
+
+    // Rename via renameBookBookmark (including when remote_id / remote_title are present) returns 'synced' and matches readback.
+    native.database
+      ?.prepare(
+        "UPDATE bookmarks SET remote_id = 888, remote_title = 'Old Remote PToC' WHERE id = ? AND book_id = ?",
+      )
+      .run(createdSiblingBookmark!.id, siblingEpub.id);
+    const renamedSiblingBookmark = await database.renameBookBookmark(
+      siblingEpub.id,
+      createdSiblingBookmark!.id,
+      'SQLite sibling bookmark',
+    );
+    expect(renamedSiblingBookmark).toMatchObject({
+      id: createdSiblingBookmark!.id,
+      remoteId: 888,
+      remoteTitle: 'Old Remote PToC',
+      label: 'SQLite sibling bookmark',
+      syncState: 'synced',
+    });
+    await expect(database.getBookBookmarks(siblingEpub.id)).resolves.toEqual([
+      renamedSiblingBookmark,
+    ]);
+    native.database
+      ?.prepare(
+        'UPDATE bookmarks SET remote_id = NULL, remote_title = NULL WHERE id = ? AND book_id = ?',
+      )
+      .run(createdSiblingBookmark!.id, siblingEpub.id);
 
     await expect(database.getReadingState(siblingEpub.id)).resolves.toMatchObject({
       cfi: 'epubcfi(/6/4)',
@@ -1527,6 +1629,66 @@ describe('native progress transactions against SQLite', () => {
     ]);
     await expect(database.getBookAnnotations(siblingEpub.id)).resolves.toEqual([
       expect.objectContaining({ remoteId: null, excerpt: 'SQLite sibling highlight' }),
+    ]);
+
+    // Sync-eligible primaryEpub mutation helpers return pending_create / pending_update matching SQLite readback.
+    await database.reconcileBookBookmarks(primaryEpub.id, [remotePtoc]);
+    const [syncedPrimaryAnnotation] = await database.getBookAnnotations(primaryEpub.id);
+    const updatedPrimaryAnnotation = await database.updateBookAnnotationNote(
+      primaryEpub.id,
+      syncedPrimaryAnnotation!.id,
+      'Edited primary note',
+    );
+    expect(updatedPrimaryAnnotation).toMatchObject({
+      id: syncedPrimaryAnnotation!.id,
+      remoteId: 901,
+      note: 'Edited primary note',
+      syncState: 'pending_update',
+    });
+    const createdPrimaryAnnotation = await database.saveBookAnnotation(primaryEpub.id, {
+      cfi: 'epubcfi(/6/6!/4/2/1:0)',
+      xpath: '//body/DocFragment[3]/body/p[2]',
+      pageNumber: 2,
+      excerpt: 'New primary highlight',
+      note: 'New primary note',
+    });
+    expect(createdPrimaryAnnotation).toMatchObject({
+      excerpt: 'New primary highlight',
+      note: 'New primary note',
+      syncState: 'pending_create',
+    });
+    await expect(database.getBookAnnotations(primaryEpub.id)).resolves.toEqual([
+      updatedPrimaryAnnotation,
+      createdPrimaryAnnotation,
+    ]);
+
+    const [syncedPrimaryBookmark] = await database.getBookBookmarks(primaryEpub.id);
+    const renamedPrimaryBookmark = await database.renameBookBookmark(
+      primaryEpub.id,
+      syncedPrimaryBookmark!.id,
+      'Renamed primary PToC',
+    );
+    expect(renamedPrimaryBookmark).toMatchObject({
+      id: syncedPrimaryBookmark!.id,
+      remoteId: 902,
+      label: 'Renamed primary PToC',
+      syncState: 'pending_update',
+    });
+    const createdPrimaryBookmark = await database.saveBookBookmark(primaryEpub.id, {
+      cfi: 'epubcfi(/6/6!/4/4/1:0)',
+      xpath: '//body/DocFragment[3]/body/p[4]',
+      href: 'part3.xhtml',
+      percentage: 0.75,
+      pageNumber: 2,
+      label: 'New primary bookmark',
+    });
+    expect(createdPrimaryBookmark).toMatchObject({
+      label: 'New primary bookmark',
+      syncState: 'pending_create',
+    });
+    await expect(database.getBookBookmarks(primaryEpub.id)).resolves.toEqual([
+      createdPrimaryBookmark,
+      renamedPrimaryBookmark,
     ]);
 
     // Refreshing catalog preserves local progress on sync_progress = 0 books even when Kavita reports 0 pagesRead.

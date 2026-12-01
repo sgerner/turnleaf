@@ -3490,14 +3490,16 @@ export async function saveBookAnnotation(
     if (trimmedCfi) {
       const existingRow = (
         await db.query(
-          "SELECT * FROM annotations WHERE book_id=? AND cfi=? AND sync_state!='pending_delete' LIMIT 1",
-          [targetId, trimmedCfi],
+          "SELECT annotations.*, COALESCE((SELECT sync_progress FROM books WHERE id=?), 1) AS book_sync_progress FROM annotations WHERE book_id=? AND cfi=? AND sync_state!='pending_delete' LIMIT 1",
+          [targetId, targetId, trimmedCfi],
         )
-      ).values?.[0];
+      ).values?.[0] as Record<string, unknown> | undefined;
       if (existingRow) {
-        const current = mapAnnotationRow(existingRow as Record<string, unknown>);
-        const nextState: StudySyncState =
-          current.remoteId !== null && current.syncState !== 'pending_create'
+        const current = mapAnnotationRow(existingRow);
+        const shouldSync = Number(existingRow.book_sync_progress ?? 1) !== 0;
+        const nextState: StudySyncState = !shouldSync
+          ? 'synced'
+          : current.remoteId !== null && current.syncState !== 'pending_create'
             ? 'pending_update'
             : 'pending_create';
         const nextRevision = current.syncRevision + 1;
@@ -3548,12 +3550,17 @@ export async function saveBookAnnotation(
     }
     const countRow = (
       await db.query(
-        "SELECT COUNT(*) AS total FROM annotations WHERE book_id=? AND sync_state!='pending_delete'",
-        [targetId],
+        "SELECT COUNT(*) AS total, COALESCE((SELECT sync_progress FROM books WHERE id=?), 1) AS book_sync_progress FROM annotations WHERE book_id=? AND sync_state!='pending_delete'",
+        [targetId, targetId],
       )
-    ).values?.[0];
+    ).values?.[0] as Record<string, unknown> | undefined;
     if (Number(countRow?.total ?? 0) >= MAX_ANNOTATIONS) return null;
-    const nextRecord = targetId === bookId ? record : { ...record, bookId: targetId };
+    const shouldSync = Number(countRow?.book_sync_progress ?? 1) !== 0;
+    const nextRecord: StoredAnnotationRecord = {
+      ...record,
+      bookId: targetId,
+      syncState: shouldSync ? record.syncState : 'synced',
+    };
     const task = insertAnnotationRecordTask(nextRecord, 'replace', true);
     await db.run(task.statement, task.values);
     return toStoredAnnotation(nextRecord);
@@ -3604,14 +3611,16 @@ export async function updateBookAnnotationNote(
     const targetId = await resolveNativeRemappedBookId(db, bookId);
     const existing = (
       await db.query(
-        "SELECT * FROM annotations WHERE id=? AND book_id=? AND sync_state!='pending_delete'",
-        [annotationId, targetId],
+        "SELECT annotations.*, COALESCE((SELECT sync_progress FROM books WHERE id=?), 1) AS book_sync_progress FROM annotations WHERE id=? AND book_id=? AND sync_state!='pending_delete'",
+        [targetId, annotationId, targetId],
       )
-    ).values?.[0];
+    ).values?.[0] as Record<string, unknown> | undefined;
     if (!existing) return null;
-    const current = mapAnnotationRow(existing as Record<string, unknown>);
-    const nextState: StudySyncState =
-      current.remoteId !== null && current.syncState !== 'pending_create'
+    const current = mapAnnotationRow(existing);
+    const shouldSync = Number(existing.book_sync_progress ?? 1) !== 0;
+    const nextState: StudySyncState = !shouldSync
+      ? 'synced'
+      : current.remoteId !== null && current.syncState !== 'pending_create'
         ? 'pending_update'
         : 'pending_create';
     const nextRevision = current.syncRevision + 1;
@@ -3964,10 +3973,24 @@ export async function saveBookBookmark(
   return enqueueNativeWrite(async () => {
     const targetId = await resolveNativeRemappedBookId(db, bookId);
     const existingRows =
-      (await db.query('SELECT * FROM bookmarks WHERE book_id=?', [targetId])).values ?? [];
+      (
+        await db.query(
+          'SELECT bookmarks.*, COALESCE((SELECT sync_progress FROM books WHERE id=?), 1) AS book_sync_progress FROM bookmarks WHERE book_id=?',
+          [targetId, targetId],
+        )
+      ).values ?? [];
     const existing = existingRows.map((row) => mapBookmarkRow(row as Record<string, unknown>));
     if (existing.filter((item) => item.syncState !== 'pending_delete').length >= MAX_BOOKMARKS) {
       return null;
+    }
+    let shouldSync: boolean;
+    if (existingRows.length > 0) {
+      shouldSync =
+        Number((existingRows[0] as Record<string, unknown>).book_sync_progress ?? 1) !== 0;
+    } else {
+      const bookRow = (await db.query('SELECT sync_progress FROM books WHERE id=?', [targetId]))
+        .values?.[0] as Record<string, unknown> | undefined;
+      shouldSync = Number(bookRow?.sync_progress ?? 1) !== 0;
     }
     const label = disambiguateBookmarkLabel(existing, pageNumber, input.label);
     const record: StoredBookmarkRecord = {
@@ -3985,7 +4008,7 @@ export async function saveBookBookmark(
       remotePageNumber: null,
       savedAt: now,
       updatedAt: now,
-      syncState: 'pending_create',
+      syncState: shouldSync ? 'pending_create' : 'synced',
       syncRevision: 1,
       attemptCount: 0,
       lastAttemptAt: null,
@@ -4046,17 +4069,25 @@ export async function renameBookBookmark(
   return enqueueNativeWrite(async () => {
     const targetId = await resolveNativeRemappedBookId(db, bookId);
     const rows =
-      (await db.query('SELECT * FROM bookmarks WHERE book_id=?', [targetId])).values ?? [];
+      (
+        await db.query(
+          'SELECT bookmarks.*, COALESCE((SELECT sync_progress FROM books WHERE id=?), 1) AS book_sync_progress FROM bookmarks WHERE book_id=?',
+          [targetId, targetId],
+        )
+      ).values ?? [];
     const list = rows.map((row) => mapBookmarkRow(row as Record<string, unknown>));
     const current = list.find(
       (item) => item.id === bookmarkId && item.syncState !== 'pending_delete',
     );
     if (!current) return null;
+    const shouldSync =
+      Number((rows[0] as Record<string, unknown> | undefined)?.book_sync_progress ?? 1) !== 0;
     const label = disambiguateBookmarkLabel(list, current.pageNumber, desiredLabel, bookmarkId);
     if (label === current.label) return toStoredBookmark(current);
-    const nextState: StudySyncState =
-      (current.remoteTitle !== null || current.remoteId !== null) &&
-      current.syncState !== 'pending_create'
+    const nextState: StudySyncState = !shouldSync
+      ? 'synced'
+      : (current.remoteTitle !== null || current.remoteId !== null) &&
+          current.syncState !== 'pending_create'
         ? 'pending_update'
         : 'pending_create';
     const nextRevision = current.syncRevision + 1;
