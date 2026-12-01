@@ -4,6 +4,10 @@
 
 - Verify real `@capacitor-community/sqlite` wrappers, fence native and browser progress writes across storage clear/reset, and harden mid-chapter EPUB journey recovery
 - Fix Android reading journey DPR pagination, ReaderChrome inset sync, post-reflow progress persistence, and reconnect sync races
+- test(android): cover CLI cert pin override precedence and CI step flags
+- ci(android): enforce release cert pin and upfront master check on tags
+- ci(android): support Build-Tools 37+ apksigner certificate output formats
+- ci(android): pin release signing certificate and verify APK manifest
 - chore(deps): patch transitive npm audit advisories
 - fix: share generation-bound reader sync and gate recovery reachability on I/O
 - fix: serialize download ownership, handover probes, and offline sync retries
