@@ -119,7 +119,7 @@
     initialPercentage?: number | null;
     onBack: () => void;
     onRelocated: (location: ReaderLocation) => void;
-    onSyncLatest?: (manual: boolean) => Promise<SyncedLocation | null>;
+    onSyncLatest?: ((manual: boolean) => Promise<SyncedLocation | null>) | undefined;
     onRetryDownload?: (() => Promise<void>) | undefined;
     onMountChange?: ((mounted: boolean) => void) | undefined;
     registerBackHandler?: (handler: () => boolean) => () => void;
@@ -2417,7 +2417,7 @@
               onclick={() => syncLatestLocation()}
               aria-label={t('reader.toolbar.syncTitle')}
               title={t('reader.toolbar.syncTitle')}
-              disabled={syncingLatest}
+              disabled={syncingLatest || !onSyncLatest}
             >
               <svg
                 aria-hidden="true"
