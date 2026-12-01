@@ -44,7 +44,7 @@ const LOCALE_MESSAGES: Record<LocaleCode, PartialMessages> = {
 };
 
 export function isLocaleCode(value: string): value is LocaleCode {
-  return value in LOCALE_MESSAGES;
+  return Object.hasOwn(LOCALE_MESSAGES, value);
 }
 
 export function normalizeLocalePreference(value: string | null | undefined): LocalePreference {
@@ -144,7 +144,7 @@ export function mirrorBootLocalePreferences(preferences: ReadonlyMap<string, str
 export function formatMessage(template: string, params?: MessageParams): string {
   if (!params) return template;
   return template.replace(/\{(\w+)\}/g, (match, name: string) => {
-    const value = params[name];
+    const value = Object.hasOwn(params, name) ? params[name] : undefined;
     return value === undefined ? match : String(value);
   });
 }
@@ -155,8 +155,13 @@ export function translate(
   params?: MessageParams,
   overrides?: Partial<Record<LocaleCode, PartialMessages>>,
 ): string {
-  const table = overrides?.[locale] ?? LOCALE_MESSAGES[locale];
-  const template = table?.[key] ?? en[key];
+  const table =
+    overrides && Object.hasOwn(overrides, locale)
+      ? overrides[locale]
+      : Object.hasOwn(LOCALE_MESSAGES, locale)
+        ? LOCALE_MESSAGES[locale]
+        : undefined;
+  const template = table && Object.hasOwn(table, key) ? (table[key] ?? en[key]) : en[key];
   return formatMessage(template, params);
 }
 

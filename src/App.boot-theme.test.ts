@@ -271,4 +271,50 @@ describe('App cold boot appearance and reconciliation', () => {
     expect(target.querySelector('#connection-error')?.textContent?.trim()).toBe('');
     expect(storageGetterCalls).toBeGreaterThanOrEqual(6);
   });
+
+  it('falls back to system locale when boot cache or saved preferences contain inherited Object.prototype keys', async () => {
+    Object.defineProperty(window.navigator, 'languages', {
+      configurable: true,
+      get: () => ['hi-IN', 'en-US'],
+    });
+    const bootScript = readFileSync(join(process.cwd(), 'public/boot-theme.js'), 'utf8');
+
+    for (const protoKey of ['constructor', 'toString', '__proto__']) {
+      document.documentElement.lang = 'en';
+      window.localStorage.setItem('turnleaf_boot_locale_v1', protoKey);
+      new Function(bootScript)();
+      expect(document.documentElement.lang).toBe('hi');
+
+      window.localStorage.removeItem('turnleaf_boot_locale_v1');
+      window.localStorage.setItem('turnleaf_boot_theme_v1', JSON.stringify({ uiLocale: protoKey }));
+      new Function(bootScript)();
+      expect(document.documentElement.lang).toBe('hi');
+    }
+
+    window.localStorage.removeItem('turnleaf_boot_theme_v1');
+    window.localStorage.setItem('turnleaf_boot_locale_v1', 'constructor');
+
+    let resolvePreferences!: (value: Map<string, string>) => void;
+    mocks.getPreferences.mockImplementationOnce(
+      () =>
+        new Promise<Map<string, string>>((resolve) => {
+          resolvePreferences = resolve;
+        }),
+    );
+
+    instance = mount(App, { target });
+    flushSync();
+
+    expect(document.documentElement.lang).toBe('hi');
+    expect(target.textContent).toContain(translate('hi', 'app.openingLibrary'));
+
+    resolvePreferences(new Map([['uiLocale', 'toString']]));
+
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-language-select]')).not.toBeNull();
+    });
+    expect(document.documentElement.lang).toBe('hi');
+    expect(window.localStorage.getItem('turnleaf_boot_locale_v1')).toBe('system');
+    expect(target.textContent).toContain(translate('hi', 'onboarding.connectButton'));
+  });
 });

@@ -24,6 +24,7 @@ import {
   getLocalePreference,
   getResolvedLocale,
   initLocale,
+  isLocaleCode,
   mirrorBootLocalePreferences,
   normalizeLocalePreference,
   readBootLocaleCache,
@@ -83,6 +84,15 @@ describe('i18n locale resolution and fallback', () => {
   });
 
   it('normalizes persisted locale preferences safely', () => {
+    for (const { code } of SUPPORTED_LOCALES) {
+      expect(isLocaleCode(code)).toBe(true);
+    }
+    expect(isLocaleCode('system')).toBe(false);
+    expect(isLocaleCode('ko')).toBe(false);
+    expect(isLocaleCode('constructor')).toBe(false);
+    expect(isLocaleCode('toString')).toBe(false);
+    expect(isLocaleCode('__proto__')).toBe(false);
+
     expect(normalizeLocalePreference(undefined)).toBe('system');
     expect(normalizeLocalePreference(null)).toBe('system');
     expect(normalizeLocalePreference('')).toBe('system');
@@ -96,6 +106,11 @@ describe('i18n locale resolution and fallback', () => {
     expect(normalizeLocalePreference('de')).toBe('de');
     expect(normalizeLocalePreference('ja')).toBe('ja');
     expect(normalizeLocalePreference('ko')).toBe('system');
+    expect(normalizeLocalePreference('constructor')).toBe('system');
+    expect(normalizeLocalePreference('toString')).toBe('system');
+    expect(normalizeLocalePreference('__proto__')).toBe('system');
+    expect(normalizeLocalePreference('hasOwnProperty')).toBe('system');
+    expect(normalizeLocalePreference('valueOf')).toBe('system');
   });
 
   it('interpolates named parameters and leaves missing parameters intact', () => {
@@ -215,6 +230,49 @@ describe('i18n locale resolution and fallback', () => {
     expect(readBootLocaleCache()).toBeNull();
   });
 
+  it('rejects inherited Object.prototype keys in normalization and boot-cache helpers and falls back to system locale', async () => {
+    mockNavigatorLanguages(['hi-IN', 'en-US']);
+    const prototypeKeys = [
+      'constructor',
+      'toString',
+      '__proto__',
+      'hasOwnProperty',
+      'valueOf',
+    ] as const;
+
+    for (const key of prototypeKeys) {
+      setLocalePreference('ja');
+      expect(initLocale(key)).toBe('hi');
+      expect(getLocalePreference()).toBe('system');
+      expect(getResolvedLocale()).toBe('hi');
+      expect(document.documentElement.lang).toBe('hi');
+
+      setLocalePreference('ja');
+      window.localStorage.setItem(BOOT_LOCALE_STORAGE_KEY, key);
+      expect(readBootLocaleCache()).toBeNull();
+      expect(applyCachedBootLocale()).toBe('hi');
+      expect(getLocalePreference()).toBe('system');
+      expect(getResolvedLocale()).toBe('hi');
+      expect(document.documentElement.lang).toBe('hi');
+
+      writeBootLocaleCache(key);
+      expect(window.localStorage.getItem(BOOT_LOCALE_STORAGE_KEY)).toBe('system');
+      expect(readBootLocaleCache()).toBe('system');
+
+      mirrorBootLocalePreferences(new Map([['uiLocale', key]]));
+      expect(window.localStorage.getItem(BOOT_LOCALE_STORAGE_KEY)).toBe('system');
+
+      window.localStorage.setItem(BOOT_LOCALE_STORAGE_KEY, key);
+      vi.resetModules();
+      const freshModule = await import('./index.svelte');
+      expect(freshModule.isLocaleCode(key)).toBe(false);
+      expect(freshModule.normalizeLocalePreference(key)).toBe('system');
+      expect(freshModule.readBootLocaleCache()).toBeNull();
+      expect(freshModule.getLocalePreference()).toBe('system');
+      expect(freshModule.getResolvedLocale()).toBe('hi');
+    }
+  });
+
   it('falls back to system locale without throwing when window.localStorage getter throws SecurityError', async () => {
     mockNavigatorLanguages(['hi-IN', 'en-US']);
     setLocalePreference('ja');
@@ -293,6 +351,15 @@ describe('i18n locale resolution and fallback', () => {
     );
 
     expect(formatSyncError('legacy plain text error')).toBe('legacy plain text error');
+    expect(formatSyncError(JSON.stringify({ v: 1, kind: 'serverUrl', code: 'constructor' }))).toBe(
+      es['errors.serverUrl.invalid'],
+    );
+    expect(formatSyncError(JSON.stringify({ v: 1, kind: 'epub', code: 'toString' }))).toBe(
+      es['errors.epub.notEpubContainer'],
+    );
+    expect(formatSyncError(JSON.stringify({ v: 1, kind: 'key', code: '__proto__' }))).toBe(
+      es['errors.sync.failed'],
+    );
     expect(formatSyncError(null)).toBeNull();
   });
 

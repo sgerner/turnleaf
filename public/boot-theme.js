@@ -64,7 +64,8 @@
           ? cached.uiLocale
           : 'system';
     root.lang =
-      preferredLocale !== 'system' && SUPPORTED_LOCALES[preferredLocale]
+      preferredLocale !== 'system' &&
+      Object.prototype.hasOwnProperty.call(SUPPORTED_LOCALES, preferredLocale)
         ? preferredLocale
         : resolveSystemLocale();
 

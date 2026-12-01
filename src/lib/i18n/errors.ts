@@ -65,10 +65,9 @@ export class LocalizedError extends Error {
 }
 
 export function formatServerUrlErrorCode(code: string): string {
-  const key =
-    code in SERVER_URL_ERROR_KEYS
-      ? SERVER_URL_ERROR_KEYS[code as ServerUrlErrorCode]
-      : 'errors.serverUrl.invalid';
+  const key = Object.hasOwn(SERVER_URL_ERROR_KEYS, code)
+    ? SERVER_URL_ERROR_KEYS[code as ServerUrlErrorCode]
+    : 'errors.serverUrl.invalid';
   return t(key);
 }
 
@@ -138,10 +137,9 @@ export function formatKavitaError(error: KavitaError): string {
 }
 
 export function formatEpubValidationErrorCode(code: string): string {
-  const key =
-    code in EPUB_VALIDATION_ERROR_KEYS
-      ? EPUB_VALIDATION_ERROR_KEYS[code as EpubValidationErrorCode]
-      : 'errors.epub.notEpubContainer';
+  const key = Object.hasOwn(EPUB_VALIDATION_ERROR_KEYS, code)
+    ? EPUB_VALIDATION_ERROR_KEYS[code as EpubValidationErrorCode]
+    : 'errors.epub.notEpubContainer';
   return t(key);
 }
 
@@ -231,7 +229,7 @@ export function formatSyncError(stored: string | null | undefined): string | nul
       case 'epub':
         return formatEpubValidationErrorCode(parsed.code);
       case 'key':
-        return parsed.code in en
+        return Object.hasOwn(en, parsed.code)
           ? t(parsed.code as MessageKey, rawParams as MessageParams | undefined)
           : t('errors.sync.failed');
       default:
