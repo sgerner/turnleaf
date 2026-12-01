@@ -307,6 +307,71 @@ const readerPositionState = `(() => {
   };
 })()`;
 
+const networkOfflineCheck =
+  'Capacitor.Plugins.Network.getStatus().then(status => status.connected === false)';
+
+export async function waitForOfflineState(web, { settleMs = 350, now = Date.now } = {}) {
+  let disconnectedSince = null;
+  await waitFor('offline state', async () => {
+    const disconnected = Boolean(await web.evaluate(networkOfflineCheck));
+    if (!disconnected) {
+      disconnectedSince = null;
+      return false;
+    }
+    const currentTime = now();
+    if (disconnectedSince === null) {
+      disconnectedSince = currentTime;
+      return settleMs <= 0;
+    }
+    return currentTime - disconnectedSince >= settleMs;
+  });
+}
+
+export function chapter2Progress(snapshot) {
+  const pageIndex = Math.round(snapshot.scrollLeft / snapshot.viewportWidth);
+  const pageCount = Math.max(1, Math.round(snapshot.scrollWidth / snapshot.viewportWidth));
+  return Math.round(((1 + pageIndex / pageCount) / 2) * 100);
+}
+
+function snapshotPageIndex(snapshot) {
+  return Math.round(snapshot.scrollLeft / snapshot.viewportWidth);
+}
+
+function matchesColumnScrollLeft(snapshot, expectedPageIndex) {
+  const expectedScrollLeft = expectedPageIndex * snapshot.viewportWidth;
+  const tolerance = Math.max(2, expectedPageIndex * 2);
+  return Math.abs(snapshot.scrollLeft - expectedScrollLeft) <= tolerance;
+}
+
+export function matchesRestoredMidChapter(saved, candidate) {
+  if (!saved || !candidate || candidate.viewportWidth <= 0 || saved.viewportWidth <= 0) {
+    return false;
+  }
+  const savedPageIndex = snapshotPageIndex(saved);
+  const candidatePageIndex = snapshotPageIndex(candidate);
+  return (
+    candidatePageIndex === savedPageIndex &&
+    matchesColumnScrollLeft(candidate, savedPageIndex) &&
+    candidate.progressValue === saved.progressValue &&
+    !candidate.headingVisible &&
+    candidate.visibleParagraphIds.length > 0 &&
+    candidate.visibleParagraphIds.join(',') === saved.visibleParagraphIds.join(',')
+  );
+}
+
+export function matchesAdvancedMidChapter(restored, candidate) {
+  if (!restored || !candidate || candidate.viewportWidth <= 0 || restored.viewportWidth <= 0) {
+    return false;
+  }
+  const expectedPageIndex = snapshotPageIndex(restored) + 1;
+  return (
+    snapshotPageIndex(candidate) === expectedPageIndex &&
+    matchesColumnScrollLeft(candidate, expectedPageIndex) &&
+    candidate.progressValue === chapter2Progress(candidate) &&
+    candidate.progressValue >= restored.progressValue
+  );
+}
+
 export async function turnUntilChapter(web, number) {
   const targetChapter = chapter(number);
   for (let turn = 0; turn < 20; turn += 1) {
@@ -432,11 +497,7 @@ async function run() {
       ['0', 'null'].includes(await adb('shell', 'settings', 'get', 'global', 'mobile_data')),
     );
     await adb('shell', 'svc', 'wifi', 'disable');
-    await waitFor('offline state', () =>
-      web.evaluate(
-        'Capacitor.Plugins.Network.getStatus().then(status => status.connected === false && navigator.onLine === false)',
-      ),
-    );
+    await waitForOfflineState(web);
     fixture.setOffline(true);
     const uploadCount = fixture.uploads.length;
     // The outer reader margins change how many pages a chapter needs on each device.
@@ -467,11 +528,6 @@ async function run() {
     await waitFor('second chapter', () => web.evaluate(chapter(2)));
     await turnNextPage('advance into second chapter page 2');
     await turnNextPage('advance into second chapter page 3');
-    const chapter2Progress = (snapshot) => {
-      const pageIndex = Math.round(snapshot.scrollLeft / snapshot.viewportWidth);
-      const pageCount = Math.max(1, Math.round(snapshot.scrollWidth / snapshot.viewportWidth));
-      return Math.round(((1 + pageIndex / pageCount) / 2) * 100);
-    };
     const savedMidChapter = await waitFor(
       'mid-chapter reader position in the second chapter',
       async () => {
@@ -523,12 +579,7 @@ async function run() {
           return false;
         }
         lastRestoredSnapshot = snapshot;
-        return snapshot.scrollLeft === savedMidChapter.scrollLeft &&
-          snapshot.progressValue === savedMidChapter.progressValue &&
-          !snapshot.headingVisible &&
-          snapshot.visibleParagraphIds.join(',') === savedMidChapter.visibleParagraphIds.join(',')
-          ? snapshot
-          : false;
+        return matchesRestoredMidChapter(savedMidChapter, snapshot) ? snapshot : false;
       },
     ).catch((error) => {
       if (lastRestoredSnapshot) {
@@ -542,12 +593,7 @@ async function run() {
     await turnNextPage('advance one page after offline restore');
     const advancedAfterRestore = await waitFor('next column after offline restore', async () => {
       const snapshot = await web.evaluate(readerChapterSnapshot(2));
-      return snapshot &&
-        snapshot.scrollLeft === restoredMidChapter.scrollLeft + restoredMidChapter.viewportWidth &&
-        snapshot.progressValue === chapter2Progress(snapshot) &&
-        snapshot.progressValue >= restoredMidChapter.progressValue
-        ? snapshot
-        : false;
+      return matchesAdvancedMidChapter(restoredMidChapter, snapshot) ? snapshot : false;
     });
     if (advancedAfterRestore.progressValue < restoredMidChapter.progressValue) {
       throw new Error('Expected next page after offline restore to preserve forward progress.');

@@ -78,8 +78,19 @@ type SpineSerializeCallback = (
   section: SerializableSpineSection,
 ) => Promise<void> | void;
 
+interface EpubSerializeHookRegistry {
+  register?: (callback: SpineSerializeCallback) => void;
+  deregister?: (callback: SpineSerializeCallback) => void;
+  trigger?: (output: string, section: SerializableSpineSection) => Promise<unknown> | unknown;
+  list?: () => unknown;
+}
+
 type EpubQueueRendition = Rendition & {
-  q?: { enqueue?: <T>(cb: () => T | Promise<T>) => Promise<T> };
+  q?: {
+    enqueue?: <T>(cb: () => T | Promise<T>) => Promise<T>;
+    clear?: () => void;
+    stop?: () => void;
+  };
   manager?: {
     views?: { length?: number };
     next?: () => Promise<unknown> | unknown;
@@ -144,6 +155,7 @@ interface ExpandableRendition {
 }
 
 const ABORTED_VIEW_DISPLAY = 'TurnleafViewDisplayAborted';
+const SANITIZER_HOOK_ERROR = 'TurnleafSanitizerHookError';
 
 function createAbortedViewDisplayError(): Error {
   const error = new Error('EPUB view destroyed before display completed.');
@@ -153,6 +165,16 @@ function createAbortedViewDisplayError(): Error {
 
 function isAbortedViewDisplayError(error: unknown): boolean {
   return error instanceof Error && error.name === ABORTED_VIEW_DISPLAY;
+}
+
+function createSanitizerHookError(message: string): Error {
+  const error = new Error(message);
+  error.name = SANITIZER_HOOK_ERROR;
+  return error;
+}
+
+function isSanitizerHookError(error: unknown): boolean {
+  return error instanceof Error && error.name === SANITIZER_HOOK_ERROR;
 }
 type EpubReferenceKind = 'link' | 'resource' | 'stylesheet';
 
@@ -179,7 +201,10 @@ const PASSAGE_BLOCK_SELECTOR = 'p, li, blockquote, pre, h1, h2, h3, h4, h5, h6, 
 const FOCUSABLE_LINK_SELECTOR = 'a[href], area[href]';
 const SAVED_TABINDEX_ATTR = 'data-turnleaf-tabindex';
 const SANITIZED_HEAD_ATTR = 'data-turnleaf-sanitized';
+const TURNLEAF_STYLE_ATTR = 'data-turnleaf-style';
 const VIEWPORT_RECT_EPSILON = 0.5;
+const appCreatedThemeStyles = new WeakSet<HTMLStyleElement>();
+const installedViewManagers = new WeakSet<object>();
 
 function normalizePassageText(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
@@ -476,15 +501,33 @@ function sanitizeCss(value: string): string {
     /url\(\s*(['"]?)(.*?)\1\s*\)/gi,
     (whole, _quote: string, url: string) => (isSafeEpubReference(url, 'resource') ? whole : 'none'),
   );
-  return stripImportantColorDeclarations(withoutUnsafeUrls);
+  return stripImportantColorDeclarations(withoutUnsafeUrls).replace(/<\/(?=style)/gi, '<\\/');
+}
+
+function isLocalBaseUrl(url: URL): boolean {
+  if (['blob:', 'file:', 'capacitor:', 'ionic:'].includes(url.protocol)) return true;
+  if (!['http:', 'https:'].includes(url.protocol)) return false;
+  return ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+}
+
+function resolveDocumentBaseUrl(document: Document): string {
+  const baseHref = document
+    .querySelector<HTMLBaseElement>('head > base[href]')
+    ?.getAttribute('href');
+  if (baseHref) {
+    try {
+      const candidate = new URL(baseHref, document.baseURI);
+      if (isLocalBaseUrl(candidate)) return candidate.href;
+    } catch {
+      // Fall through to document.baseURI.
+    }
+  }
+  return document.baseURI;
 }
 
 function isLocalContentUrl(value: string, document: Document): boolean {
   try {
-    const url = new URL(value, document.baseURI);
-    if (['blob:', 'file:', 'capacitor:', 'ionic:'].includes(url.protocol)) return true;
-    if (!['http:', 'https:'].includes(url.protocol)) return false;
-    return ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    return isLocalBaseUrl(new URL(value, resolveDocumentBaseUrl(document)));
   } catch {
     return false;
   }
@@ -505,21 +548,40 @@ function decodeDataStylesheet(value: string): string | null {
 
 type StylesheetCache = Map<string, Promise<string | null>>;
 
-async function loadLocalStylesheet(url: URL, cache: StylesheetCache): Promise<string | null> {
+async function loadLocalStylesheet(
+  url: URL,
+  cache: StylesheetCache,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  if (signal?.aborted) throw createAbortedViewDisplayError();
   const key = url.href;
   const existing = cache.get(key);
-  if (existing) return existing;
-  const request = fetch(url)
+  if (existing) {
+    const cached = await existing;
+    if (signal?.aborted) throw createAbortedViewDisplayError();
+    return cached;
+  }
+  const request = (signal ? fetch(url, { signal }) : fetch(url))
     .then(async (response) => (response.ok ? sanitizeCss(await response.text()) : null))
-    .catch(() => null);
+    .catch((error) => {
+      if (signal?.aborted) throw createAbortedViewDisplayError();
+      void error;
+      return null;
+    });
   if (cache.size >= 32) {
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) cache.delete(oldest);
   }
   cache.set(key, request);
-  const stylesheet = await request;
-  if (stylesheet === null && cache.get(key) === request) cache.delete(key);
-  return stylesheet;
+  try {
+    const stylesheet = await request;
+    if (stylesheet === null && cache.get(key) === request) cache.delete(key);
+    if (signal?.aborted) throw createAbortedViewDisplayError();
+    return stylesheet;
+  } catch (error) {
+    if (cache.get(key) === request) cache.delete(key);
+    throw error;
+  }
 }
 
 function getStylesheetLinks(document: Document): HTMLLinkElement[] {
@@ -528,7 +590,13 @@ function getStylesheetLinks(document: Document): HTMLLinkElement[] {
   );
 }
 
-async function sanitizeStylesheets(document: Document, cache: StylesheetCache): Promise<void> {
+async function sanitizeStylesheets(
+  document: Document,
+  cache: StylesheetCache,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted) throw createAbortedViewDisplayError();
+  const baseUrl = resolveDocumentBaseUrl(document);
   const links = getStylesheetLinks(document);
   await Promise.all(
     links.map(async (link) => {
@@ -539,8 +607,9 @@ async function sanitizeStylesheets(document: Document, cache: StylesheetCache): 
       const stylesheet = embedded
         ? sanitizeCss(embedded)
         : isLocalContentUrl(href, document)
-          ? await loadLocalStylesheet(new URL(href, document.baseURI), cache)
+          ? await loadLocalStylesheet(new URL(href, baseUrl), cache, signal)
           : null;
+      if (signal?.aborted) throw createAbortedViewDisplayError();
       if (stylesheet) style.textContent = stylesheet;
       else style.remove();
     }),
@@ -621,18 +690,35 @@ function isSafeBaseReference(value: string, document: Document): boolean {
 export async function sanitizeEpubDocument(
   document: Document,
   stylesheetCache: StylesheetCache = new Map(),
+  signal?: AbortSignal,
 ): Promise<void> {
+  if (signal?.aborted) throw createAbortedViewDisplayError();
   document.querySelectorAll('base').forEach((base) => {
     const href = base.getAttribute('href') ?? '';
-    if (!isSafeBaseReference(href, document)) base.remove();
+    if (!isSafeBaseReference(href, document)) {
+      base.remove();
+      return;
+    }
+    for (const attribute of [...base.attributes]) {
+      if (attribute.name.toLowerCase() !== 'href') {
+        base.removeAttribute(attribute.name);
+      }
+    }
   });
   document
-    .querySelectorAll('script, iframe, object, embed, form, meta[http-equiv]')
+    .querySelectorAll(
+      'script, iframe, object, embed, form, meta[http-equiv], noscript, noembed, noframes, plaintext, xmp, applet, template',
+    )
     .forEach((node) => node.remove());
 
   document.querySelectorAll<HTMLElement>('*').forEach((element) => {
+    const isAppStyle = appCreatedThemeStyles.has(element as HTMLStyleElement);
     for (const attribute of [...element.attributes]) {
       const name = attribute.name.toLowerCase();
+      if (!isAppStyle && (name === SANITIZED_HEAD_ATTR || name === TURNLEAF_STYLE_ATTR)) {
+        element.removeAttribute(attribute.name);
+        continue;
+      }
       if (name.startsWith('on') || name === 'ping') {
         element.removeAttribute(attribute.name);
         continue;
@@ -666,12 +752,16 @@ export async function sanitizeEpubDocument(
   });
 
   document.querySelectorAll('style').forEach((style) => {
-    if ((style.getAttribute('id') ?? '').startsWith('epubjs-inserted-css-')) return;
+    if (appCreatedThemeStyles.has(style)) return;
+    if (style.getAttribute('id') === TURNLEAF_STYLE_ID) {
+      style.removeAttribute('id');
+    }
     const current = style.textContent;
     if (!current) return;
     style.textContent = sanitizeCss(current);
   });
-  await sanitizeStylesheets(document, stylesheetCache);
+  await sanitizeStylesheets(document, stylesheetCache, signal);
+  if (signal?.aborted) throw createAbortedViewDisplayError();
   installEpubContentPolicy(document);
 }
 
@@ -679,8 +769,11 @@ export class ReaderSession {
   private readonly book;
   private readonly stylesheetCache: StylesheetCache = new Map();
   private readonly sanitizedHeadToken = createSanitizedHeadToken();
+  private readonly documentThemeStyles = new WeakMap<Document, HTMLStyleElement>();
   private readonly contentReadiness = new WeakMap<Contents, ContentReadiness>();
   private readonly pendingViewWaits = new Set<() => void>();
+  private readonly pendingTeardownSettles = new Set<() => void>();
+  private teardownController = new AbortController();
   private resizeRevision = 0;
   private activeInitialDisplay = false;
   private initialDisplayTarget: string | null = null;
@@ -770,6 +863,9 @@ export class ReaderSession {
     onKeyboardNavigation?: (event: KeyboardEvent) => void,
   ): Promise<void> {
     this.destroyed = false;
+    if (this.teardownController.signal.aborted) {
+      this.teardownController = new AbortController();
+    }
     this.viewportTarget = target;
     this.rendition = (
       this.book as Book & {
@@ -786,16 +882,9 @@ export class ReaderSession {
       allowScriptedContent: false,
     });
     this.observeViewport(target);
+    this.installViewExpansion(this.rendition);
     this.bindEpubContainer();
     const bookOpened = (this.book as { opened?: Promise<unknown> }).opened;
-    if (bookOpened && typeof bookOpened.then === 'function') {
-      void bookOpened.then(
-        () => this.registerSerializeHook(),
-        () => {},
-      );
-    } else {
-      this.registerSerializeHook();
-    }
     this.rendition.hooks.content.register((contents: Contents) => this.prepareContents(contents));
     if (!this.unloadedHookRegistered && this.rendition.hooks.unloaded?.register) {
       this.unloadedHookRegistered = true;
@@ -1002,18 +1091,21 @@ export class ReaderSession {
     }
     this.applyAppearance(appearance);
     const restoreGeneration = this.beginLocationOperation(false);
-    await this.rendition.started;
-    if (bookOpened && typeof bookOpened.then === 'function') {
-      await bookOpened;
+    await this.raceUntilDestroyed(Promise.resolve(this.rendition.started), undefined);
+    if (this.destroyed || !this.rendition) return;
+    if (!this.getSerializeHookRegistry() && bookOpened && typeof bookOpened.then === 'function') {
+      await this.raceUntilDestroyed(bookOpened, undefined);
+      if (this.destroyed || !this.rendition) return;
     }
-    this.registerSerializeHook();
+    this.ensureSerializeHookRegistered();
+    this.installViewExpansion(this.rendition);
     this.bindEpubContainer();
     if (!this.isCurrentLocationOperation(restoreGeneration)) return;
-    this.installViewExpansion(this.rendition);
     if (cfi) {
       try {
         if (await this.displayAtGeneration(cfi, restoreGeneration)) return;
-      } catch {
+      } catch (error) {
+        if (isSanitizerHookError(error)) throw error;
         // A saved CFI can name a section removed in a newer copy of the EPUB.
       }
     }
@@ -1236,10 +1328,14 @@ export class ReaderSession {
     this.anchorCfi = nextAnchor;
     this.lastDisplayTarget = target;
     try {
-      await this.navigate(() => this.rendition!.display(target), nextAnchor !== null);
+      await this.navigate(
+        () => this.callRenditionDisplay(this.rendition!, target),
+        nextAnchor !== null,
+      );
     } catch (error) {
       if (this.anchorCfi === nextAnchor) this.anchorCfi = previousAnchor;
       if (this.lastDisplayTarget === target) this.lastDisplayTarget = previousTarget;
+      if (this.destroyed && isAbortedViewDisplayError(error)) return;
       throw error;
     }
   }
@@ -1251,11 +1347,12 @@ export class ReaderSession {
     this.anchorCfi = cfi;
     this.lastDisplayTarget = cfi;
     try {
-      await this.navigate(() => this.rendition!.display(cfi), true);
-      return true;
-    } catch {
+      await this.navigate(() => this.callRenditionDisplay(this.rendition!, cfi), true);
+      return !this.destroyed;
+    } catch (error) {
       if (this.anchorCfi === cfi) this.anchorCfi = previousAnchor;
       if (this.lastDisplayTarget === cfi) this.lastDisplayTarget = previousTarget;
+      if (isSanitizerHookError(error)) throw error;
       return false;
     }
   }
@@ -1344,6 +1441,7 @@ export class ReaderSession {
   destroy(): void {
     this.destroyed = true;
     this.locationGeneration += 1;
+    this.teardownController.abort(createAbortedViewDisplayError());
     if (this.serializeHook) {
       this.getSerializeHookRegistry()?.deregister?.(this.serializeHook);
       this.serializeHook = null;
@@ -1352,6 +1450,10 @@ export class ReaderSession {
       abort();
     }
     this.pendingViewWaits.clear();
+    for (const settle of [...this.pendingTeardownSettles]) {
+      settle();
+    }
+    this.pendingTeardownSettles.clear();
     for (const contents of [...this.trackedContents]) {
       this.cleanupContents(contents);
     }
@@ -1370,6 +1472,7 @@ export class ReaderSession {
     if (this.rendition && this.contentClick) this.rendition.off('click', this.contentClick);
     if (this.rendition && this.keyboardNavigation)
       this.rendition.off('keydown', this.keyboardNavigation);
+    (this.rendition as EpubQueueRendition | null)?.q?.stop?.();
     this.rendition?.destroy();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
@@ -1436,15 +1539,29 @@ export class ReaderSession {
       }
       this.registerContentFocusAndLinks(contents);
       this.syncVisibleColumnLinks();
+    } catch (error) {
+      if (this.destroyed && isAbortedViewDisplayError(error)) return;
+      throw error;
     } finally {
       readiness.resolve();
     }
   }
 
   private async harden(contents: Contents): Promise<void> {
-    await sanitizeEpubDocument(contents.document, this.stylesheetCache);
-    if (this.themeCss) {
-      this.applyThemeCssToDocument(contents.document, this.themeCss);
+    const signal = this.teardownController.signal;
+    const doc = contents.document;
+    if (doc?.head) {
+      this.resolveOwnedThemeStyle(doc, doc.head);
+    }
+    await this.rejectUntilDestroyed(sanitizeEpubDocument(doc, this.stylesheetCache, signal));
+    if (this.destroyed || signal.aborted) {
+      throw createAbortedViewDisplayError();
+    }
+    if (doc) {
+      ensureDocumentHead(doc).setAttribute(SANITIZED_HEAD_ATTR, this.sanitizedHeadToken);
+      if (this.themeCss) {
+        this.applyThemeCssToDocument(doc, this.themeCss);
+      }
     }
   }
 
@@ -1455,18 +1572,12 @@ export class ReaderSession {
     return getStylesheetLinks(document).length === 0;
   }
 
-  private getSerializeHookRegistry(): {
-    register?: (callback: SpineSerializeCallback) => void;
-    deregister?: (callback: SpineSerializeCallback) => void;
-  } | null {
+  private getSerializeHookRegistry(): EpubSerializeHookRegistry | null {
     const spine = (
       this.book as typeof this.book & {
         spine?: {
           hooks?: {
-            serialize?: {
-              register?: (callback: SpineSerializeCallback) => void;
-              deregister?: (callback: SpineSerializeCallback) => void;
-            };
+            serialize?: EpubSerializeHookRegistry;
           };
         };
       }
@@ -1474,22 +1585,74 @@ export class ReaderSession {
     return spine?.hooks?.serialize ?? null;
   }
 
-  private registerSerializeHook(): void {
-    if (this.destroyed || !this.rendition || this.serializeHook) return;
+  private ensureSerializeHookRegistered(): void {
+    if (this.destroyed || !this.rendition) {
+      throw createAbortedViewDisplayError();
+    }
     const serializeHooks = this.getSerializeHookRegistry();
-    if (!serializeHooks?.register) return;
+    if (
+      !serializeHooks ||
+      typeof serializeHooks.register !== 'function' ||
+      typeof serializeHooks.trigger !== 'function' ||
+      typeof serializeHooks.list !== 'function'
+    ) {
+      throw createSanitizerHookError('EPUB chapter sanitizer hook registry is unavailable.');
+    }
+    const existingHooks = serializeHooks.list();
+    if (!Array.isArray(existingHooks)) {
+      throw createSanitizerHookError('EPUB chapter sanitizer hook list is invalid.');
+    }
+    if (this.serializeHook && existingHooks.includes(this.serializeHook)) {
+      return;
+    }
+    if (this.serializeHook) {
+      serializeHooks.deregister?.(this.serializeHook);
+      this.serializeHook = null;
+    }
     const hook: SpineSerializeCallback = (output, section) =>
       this.serializeSection(output, section);
-    this.serializeHook = hook;
     serializeHooks.register(hook);
+    const registeredHooks = serializeHooks.list();
+    if (!Array.isArray(registeredHooks) || !registeredHooks.includes(hook)) {
+      serializeHooks.deregister?.(hook);
+      throw createSanitizerHookError('Failed to register EPUB chapter sanitizer hook.');
+    }
+    this.serializeHook = hook;
+  }
+
+  private callRenditionDisplay(rendition: Rendition, target?: string): Promise<unknown> {
+    if (this.destroyed || this.rendition !== rendition) {
+      return Promise.reject(createAbortedViewDisplayError());
+    }
+    if (!this.serializeHook && !this.getSerializeHookRegistry()) {
+      const bookOpened = (this.book as { opened?: Promise<unknown> }).opened;
+      if (bookOpened && typeof bookOpened.then === 'function') {
+        return this.rejectUntilDestroyed(bookOpened).then(() => {
+          if (this.destroyed || this.rendition !== rendition) {
+            throw createAbortedViewDisplayError();
+          }
+          this.ensureSerializeHookRegistered();
+          const delayedDisplay =
+            target === undefined ? rendition.display() : rendition.display(target);
+          return this.rejectUntilDestroyed(Promise.resolve(delayedDisplay));
+        });
+      }
+    }
+    this.ensureSerializeHookRegistered();
+    const displayed = target === undefined ? rendition.display() : rendition.display(target);
+    return this.rejectUntilDestroyed(Promise.resolve(displayed));
   }
 
   private async serializeSection(output: string, section: SerializableSpineSection): Promise<void> {
-    if (this.destroyed) return;
+    const signal = this.teardownController.signal;
+    if (this.destroyed || signal.aborted) {
+      if (section) section.output = '';
+      throw createAbortedViewDisplayError();
+    }
     const rawMarkup =
       typeof section?.output === 'string' && section.output.length > 0 ? section.output : output;
-    if (!rawMarkup) return;
-    const chapterDocument = parseSerializedChapterDocument(rawMarkup);
+    if (section) section.output = '';
+    const chapterDocument = parseSerializedChapterDocument(rawMarkup ?? '');
     const sectionUrl = typeof section?.url === 'string' ? section.url : '';
     if (sectionUrl.startsWith('/') && isSafeEpubReference(sectionUrl.slice(1), 'link')) {
       const base = chapterDocument.querySelector('head > base');
@@ -1497,8 +1660,17 @@ export class ReaderSession {
         base.setAttribute('href', `http://localhost${sectionUrl}`);
       }
     }
-    await sanitizeEpubDocument(chapterDocument, this.stylesheetCache);
-    if (this.destroyed || !chapterDocument.documentElement) return;
+    await this.rejectUntilDestroyed(
+      sanitizeEpubDocument(chapterDocument, this.stylesheetCache, signal),
+    );
+    if (this.destroyed || signal.aborted) {
+      if (section) section.output = '';
+      throw createAbortedViewDisplayError();
+    }
+    if (!chapterDocument.documentElement) {
+      if (section) section.output = '';
+      throw new Error('Failed to serialize sanitized EPUB chapter.');
+    }
     const head = ensureDocumentHead(chapterDocument);
     head.setAttribute(SANITIZED_HEAD_ATTR, this.sanitizedHeadToken);
     if (this.themeCss) {
@@ -1522,6 +1694,8 @@ export class ReaderSession {
   private installViewExpansion(rendition: Rendition): void {
     const manager = (rendition as unknown as ExpandableRendition).manager;
     if (!manager || typeof manager.createView !== 'function') return;
+    if (installedViewManagers.has(manager)) return;
+    installedViewManagers.add(manager);
     if (typeof manager.clear === 'function') {
       const clear = manager.clear.bind(manager);
       manager.clear = (...args: unknown[]) => {
@@ -1731,7 +1905,7 @@ export class ReaderSession {
     this.anchorCfi = cfi;
     this.lastDisplayTarget = cfi;
     try {
-      await this.navigate(() => this.rendition!.display(cfi), true);
+      await this.navigate(() => this.callRenditionDisplay(this.rendition!, cfi), true);
       const container = this.bindEpubContainer(contents);
       if (container) this.lockedScrollLeft = container.scrollLeft;
       this.syncVisibleColumnLinks();
@@ -2032,16 +2206,25 @@ export class ReaderSession {
   private async stepPage(direction: 'next' | 'prev'): Promise<void> {
     const rendition = this.rendition as EpubQueueRendition | null;
     if (!rendition) throw new Error('Reader is not open.');
+    this.ensureSerializeHookRegistered();
     const canStepThroughQueue =
       typeof rendition.q?.enqueue === 'function' &&
       typeof rendition.reportLocation === 'function' &&
       typeof (direction === 'next' ? rendition.manager?.next : rendition.manager?.prev) ===
         'function';
     if (!canStepThroughQueue) {
-      await this.navigate(
-        () => (direction === 'next' ? rendition.next() : rendition.prev()),
-        false,
-      );
+      try {
+        await this.navigate(
+          () =>
+            this.rejectUntilDestroyed(
+              Promise.resolve(direction === 'next' ? rendition.next() : rendition.prev()),
+            ),
+          false,
+        );
+      } catch (error) {
+        if (this.destroyed && isAbortedViewDisplayError(error)) return;
+        throw error;
+      }
       return;
     }
 
@@ -2071,35 +2254,47 @@ export class ReaderSession {
             }
           }
           const resizeGenBefore = this.resizeGeneration;
-          const stepOutcome = await rendition.q!.enqueue!(async () => {
-            if (this.destroyed || this.rendition !== rendition) return 'aborted' as const;
-            if (!rendition.manager?.views?.length || this.resizeGeneration !== resizeGenBefore) {
-              return 'retry-after-resize' as const;
-            }
-            if (direction === 'next') {
-              await rendition.manager.next!();
-            } else {
-              await rendition.manager.prev!();
-            }
-            if (this.destroyed || this.rendition !== rendition) return 'aborted' as const;
-            if (!rendition.manager?.views?.length || this.resizeGeneration !== resizeGenBefore) {
-              return 'retry-after-resize' as const;
-            }
-            const cfi = this.captureRenderedLocationCfi();
-            if (cfi) {
-              this.anchorCfi = cfi;
-              this.lastDisplayTarget = cfi;
-            }
-            const remainingQueuedSteps = releaseQueuedStep();
-            return remainingQueuedSteps === 0 ? ('report' as const) : ('coalesced' as const);
-          });
+          const stepOutcome = await this.raceUntilDestroyed(
+            Promise.resolve(
+              rendition.q!.enqueue!(async () => {
+                if (this.destroyed || this.rendition !== rendition) return 'aborted' as const;
+                this.ensureSerializeHookRegistered();
+                if (
+                  !rendition.manager?.views?.length ||
+                  this.resizeGeneration !== resizeGenBefore
+                ) {
+                  return 'retry-after-resize' as const;
+                }
+                const movePromise = Promise.resolve(
+                  direction === 'next' ? rendition.manager.next!() : rendition.manager.prev!(),
+                );
+                await this.raceUntilDestroyed(movePromise, undefined);
+                if (this.destroyed || this.rendition !== rendition) return 'aborted' as const;
+                if (
+                  !rendition.manager?.views?.length ||
+                  this.resizeGeneration !== resizeGenBefore
+                ) {
+                  return 'retry-after-resize' as const;
+                }
+                const cfi = this.captureRenderedLocationCfi();
+                if (cfi) {
+                  this.anchorCfi = cfi;
+                  this.lastDisplayTarget = cfi;
+                }
+                const remainingQueuedSteps = releaseQueuedStep();
+                return remainingQueuedSteps === 0 ? ('report' as const) : ('coalesced' as const);
+              }),
+            ),
+            'aborted' as const,
+          );
           if (stepOutcome === 'aborted' || stepOutcome === 'coalesced') {
             releaseNavigationToken();
             return;
           }
           if (stepOutcome === 'report') {
             pendingRelocation = this.awaitQueuedRelocation();
-            await rendition.reportLocation!();
+            const reportPromise = Promise.resolve(rendition.reportLocation!());
+            await this.raceUntilDestroyed(reportPromise, undefined);
             return;
           }
         }
@@ -2127,7 +2322,7 @@ export class ReaderSession {
       ) {
         const fallbackTarget = this.initialDisplayTarget;
         void this.runDisplayOperation(() =>
-          fallbackTarget ? rendition.display(fallbackTarget) : rendition.display(),
+          this.callRenditionDisplay(rendition, fallbackTarget || undefined),
         ).catch(() => {});
       }
       return;
@@ -2151,11 +2346,7 @@ export class ReaderSession {
       }
       try {
         const target = this.anchorCfi ?? this.current?.start.cfi ?? this.lastDisplayTarget;
-        if (target === undefined) {
-          await rendition.display();
-        } else {
-          await rendition.display(target);
-        }
+        await this.callRenditionDisplay(rendition, target);
         await this.awaitQueuedRelocation();
         await this.nextAnimationTurn();
       } catch {
@@ -2174,36 +2365,131 @@ export class ReaderSession {
   }
 
   private async awaitQueuedRelocation(): Promise<void> {
-    const rendition = this.rendition as
-      | (Rendition & {
-          q?: { enqueue?: (cb: () => void) => Promise<unknown> };
-        })
-      | null;
+    const rendition = this.rendition as EpubQueueRendition | null;
     if (!rendition || typeof rendition.q?.enqueue !== 'function' || this.destroyed) return;
     await new Promise<void>((resolve) => {
       let settled = false;
       const finish = () => {
         if (settled) return;
         settled = true;
+        this.pendingTeardownSettles.delete(finish);
         rendition.off?.('relocated', finish);
         resolve();
       };
+      this.pendingTeardownSettles.add(finish);
+      if (this.destroyed || this.rendition !== rendition) {
+        finish();
+        return;
+      }
       rendition.on?.('relocated', finish);
-      void rendition.q!.enqueue!(() => {
-        void this.nextAnimationTurn()
-          .then(() => this.nextAnimationTurn())
-          .then(finish);
-      }).catch(finish);
+      try {
+        void Promise.resolve(
+          rendition.q!.enqueue!(() => {
+            if (settled || this.destroyed || this.rendition !== rendition) {
+              finish();
+              return;
+            }
+            void this.nextAnimationTurn()
+              .then(() => {
+                if (settled || this.destroyed || this.rendition !== rendition) return;
+                return this.nextAnimationTurn();
+              })
+              .then(finish, finish);
+          }),
+        ).catch(finish);
+      } catch {
+        finish();
+      }
     });
   }
 
   private nextAnimationTurn(): Promise<void> {
+    if (this.destroyed) return Promise.resolve();
     return new Promise((resolve) => {
+      let settled = false;
+      let rafId: number | null = null;
+      let timerId: ReturnType<typeof setTimeout> | null = null;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        this.pendingTeardownSettles.delete(finish);
+        if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(rafId);
+        }
+        if (timerId !== null) {
+          clearTimeout(timerId);
+        }
+        resolve();
+      };
+      this.pendingTeardownSettles.add(finish);
       if (typeof requestAnimationFrame === 'function') {
-        requestAnimationFrame(() => resolve());
+        rafId = requestAnimationFrame(() => finish());
       } else {
-        setTimeout(resolve, 0);
+        timerId = setTimeout(finish, 0);
       }
+    });
+  }
+
+  private raceUntilDestroyed<T, TDestroyed>(
+    promise: PromiseLike<T>,
+    destroyedValue: TDestroyed,
+  ): Promise<T | TDestroyed> {
+    if (this.destroyed) {
+      Promise.resolve(promise).catch(() => {});
+      return Promise.resolve(destroyedValue);
+    }
+    return new Promise<T | TDestroyed>((resolve, reject) => {
+      let settled = false;
+      const onDestroy = () => {
+        if (settled) return;
+        settled = true;
+        resolve(destroyedValue);
+      };
+      this.pendingTeardownSettles.add(onDestroy);
+      Promise.resolve(promise).then(
+        (value) => {
+          if (settled) return;
+          settled = true;
+          this.pendingTeardownSettles.delete(onDestroy);
+          resolve(value);
+        },
+        (error) => {
+          if (settled) return;
+          settled = true;
+          this.pendingTeardownSettles.delete(onDestroy);
+          reject(error);
+        },
+      );
+    });
+  }
+
+  private rejectUntilDestroyed<T>(promise: PromiseLike<T>): Promise<T> {
+    if (this.destroyed) {
+      Promise.resolve(promise).catch(() => {});
+      return Promise.reject(createAbortedViewDisplayError());
+    }
+    return new Promise<T>((resolve, reject) => {
+      let settled = false;
+      const onDestroy = () => {
+        if (settled) return;
+        settled = true;
+        reject(createAbortedViewDisplayError());
+      };
+      this.pendingTeardownSettles.add(onDestroy);
+      Promise.resolve(promise).then(
+        (value) => {
+          if (settled) return;
+          settled = true;
+          this.pendingTeardownSettles.delete(onDestroy);
+          resolve(value);
+        },
+        (error) => {
+          if (settled) return;
+          settled = true;
+          this.pendingTeardownSettles.delete(onDestroy);
+          reject(error);
+        },
+      );
     });
   }
 
@@ -2228,8 +2514,7 @@ export class ReaderSession {
         await this.runDisplayOperation(async () => {
           this.activeInitialDisplay = true;
           try {
-            if (target === undefined) await rendition.display();
-            else await rendition.display(target);
+            await this.callRenditionDisplay(rendition, target);
           } finally {
             this.activeInitialDisplay = false;
           }
@@ -2304,7 +2589,7 @@ export class ReaderSession {
         await this.runDisplayOperation(async () => {
           this.activeInitialDisplay = true;
           try {
-            await rendition.display(section.href);
+            await this.callRenditionDisplay(rendition, section.href);
           } finally {
             this.activeInitialDisplay = false;
           }
@@ -2355,7 +2640,7 @@ export class ReaderSession {
         await this.runDisplayOperation(async () => {
           this.activeInitialDisplay = true;
           try {
-            await rendition.display(cfi);
+            await this.callRenditionDisplay(rendition, cfi);
           } finally {
             this.activeInitialDisplay = false;
           }
@@ -2377,6 +2662,10 @@ export class ReaderSession {
         }
         return true;
       } catch (error) {
+        if (isSanitizerHookError(error)) {
+          restorePreviousTarget();
+          throw error;
+        }
         if (
           this.isCurrentLocationOperation(generation) &&
           isAbortedViewDisplayError(error) &&
@@ -2417,7 +2706,8 @@ export class ReaderSession {
     if (!section) return false;
     try {
       return await this.displayAtGeneration(section.href, generation);
-    } catch {
+    } catch (error) {
+      if (isSanitizerHookError(error)) throw error;
       return false;
     }
   }
@@ -2493,7 +2783,7 @@ export class ReaderSession {
       return;
     }
     this.expandActiveViews(rendition);
-    void this.runDisplayOperation(() => rendition.display(cfi)).catch(() => {
+    void this.runDisplayOperation(() => this.callRenditionDisplay(rendition, cfi)).catch(() => {
       // The current passage may disappear while a reflow is being applied.
     });
   }
@@ -2561,21 +2851,45 @@ export class ReaderSession {
     });
   }
 
+  private resolveOwnedThemeStyle(document: Document, head: HTMLElement): HTMLStyleElement | null {
+    const cached = this.documentThemeStyles.get(document);
+    if (cached && cached.parentNode === head && appCreatedThemeStyles.has(cached)) {
+      return cached;
+    }
+    if (head.getAttribute(SANITIZED_HEAD_ATTR) === this.sanitizedHeadToken) {
+      for (const child of Array.from(head.children)) {
+        if (
+          child.localName === 'style' &&
+          child.getAttribute(TURNLEAF_STYLE_ATTR) === this.sanitizedHeadToken
+        ) {
+          const serializedStyle = child as HTMLStyleElement;
+          appCreatedThemeStyles.add(serializedStyle);
+          this.documentThemeStyles.set(document, serializedStyle);
+          return serializedStyle;
+        }
+      }
+    }
+    return null;
+  }
+
   private applyThemeCssToDocument(document: Document | null | undefined, css: string): void {
     if (!document || !css) return;
-    let style = document.getElementById(TURNLEAF_STYLE_ID) as HTMLStyleElement | null;
+    const head =
+      document.head ??
+      document.querySelector?.<HTMLElement>('head') ??
+      document.documentElement?.insertBefore(
+        document.createElement('head'),
+        document.documentElement.firstChild,
+      );
+    if (!head) return;
+    let style = this.resolveOwnedThemeStyle(document, head);
     if (!style) {
-      const head =
-        document.head ??
-        document.querySelector?.<HTMLElement>('head') ??
-        document.documentElement?.insertBefore(
-          document.createElement('head'),
-          document.documentElement.firstChild,
-        );
-      if (!head) return;
       style = document.createElement('style');
       style.id = TURNLEAF_STYLE_ID;
+      style.setAttribute(TURNLEAF_STYLE_ATTR, this.sanitizedHeadToken);
+      appCreatedThemeStyles.add(style);
       head.appendChild(style);
+      this.documentThemeStyles.set(document, style);
     }
     if (style.textContent !== css) {
       style.textContent = css;

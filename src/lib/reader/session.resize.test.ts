@@ -22,11 +22,30 @@ const { mockBook, mockRendition } = vi.hoisted(() => {
     resize: vi.fn(),
     destroy: vi.fn(),
   };
+  const serializeHooks: Array<(...args: unknown[]) => unknown> = [];
   const book = {
     renderTo: vi.fn(() => rendition),
     destroy: vi.fn(),
     packaging: { navPath: '', ncxPath: '' },
     spine: {
+      hooks: {
+        serialize: {
+          register: vi.fn((hook: (...args: unknown[]) => unknown) => {
+            serializeHooks.push(hook);
+          }),
+          deregister: vi.fn((hook: (...args: unknown[]) => unknown) => {
+            const idx = serializeHooks.indexOf(hook);
+            if (idx >= 0) serializeHooks.splice(idx, 1);
+          }),
+          trigger: vi.fn(async (...args: unknown[]) => {
+            await Promise.all(serializeHooks.map((hook) => hook(...args)));
+          }),
+          list: vi.fn(() => serializeHooks),
+          clear: vi.fn(() => {
+            serializeHooks.length = 0;
+          }),
+        },
+      },
       each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
         for (const section of sections) {
           visit(section);
@@ -67,6 +86,7 @@ describe('ReaderSession in-flight display abort during viewport resize', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockBook.spine.hooks.serialize.clear();
     resizeCallbacks = [];
     mockRendition.display.mockImplementation(async () => {});
     mockRendition.getContents.mockReturnValue([]);

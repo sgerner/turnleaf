@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { calculateVirtualWindow } from '../components/library-virtualization';
 import { defaultAppearance, type Appearance } from './appearance';
 import { contrastRatio, parseCssColor } from './color-contrast';
+import hostileEpubFixture from './fixtures/hostile-epub.xhtml?raw';
 import {
   TOC_OVERSCAN_ROWS,
   TOC_ROW_HEIGHT_PX,
@@ -19,47 +20,79 @@ import {
 type TestTocItem = { label: string; href: string; subitems?: TestTocItem[] };
 type TestSpineSection = { href: string; index: number };
 
-const { defaultSpineSections, epubTestMode, mockBook, mockRendition } = vi.hoisted(() => {
-  const epubTestMode = { useRealEpub: false };
-  const defaultSpineSections: TestSpineSection[] = [
-    { href: 'first.xhtml', index: 0 },
-    { href: 'second.xhtml', index: 1 },
-  ];
-  let loadedContents: unknown[] = [];
-  const rendition = {
-    hooks: { content: { register: vi.fn() } },
-    on: vi.fn(),
-    off: vi.fn(),
-    started: Promise.resolve(),
-    location: undefined as { start: { cfi: string } } | undefined,
-    themes: { register: vi.fn(), select: vi.fn() },
-    annotations: { highlight: vi.fn(), remove: vi.fn() },
-    getContents: vi.fn((): unknown[] => loadedContents),
-    setContents(next: unknown[]) {
-      loadedContents = next;
-      rendition.getContents.mockImplementation(() => loadedContents);
-    },
-    display: vi.fn(async () => {}),
-    resize: vi.fn(),
-    destroy: vi.fn(),
-  };
-  const spine = {
-    sections: [...defaultSpineSections],
-    each: vi.fn((visit: (section: TestSpineSection) => void) => {
-      for (const section of spine.sections) {
-        visit(section);
-      }
-    }),
-  };
-  const book = {
-    renderTo: vi.fn(() => rendition),
-    destroy: vi.fn(),
-    packaging: { navPath: '' as string | false, ncxPath: '' as string | false },
-    spine,
-    navigation: { toc: [] as TestTocItem[] },
-  };
-  return { defaultSpineSections, epubTestMode, mockBook: book, mockRendition: rendition };
-});
+const { createMockSerializeHook, defaultSpineSections, epubTestMode, mockBook, mockRendition } =
+  vi.hoisted(() => {
+    const epubTestMode = { useRealEpub: false };
+    const defaultSpineSections: TestSpineSection[] = [
+      { href: 'first.xhtml', index: 0 },
+      { href: 'second.xhtml', index: 1 },
+    ];
+    let loadedContents: unknown[] = [];
+    const createMockSerializeHook = () => {
+      const callbacks: Array<(...args: unknown[]) => unknown> = [];
+      return {
+        register: vi.fn((cb: (...args: unknown[]) => unknown) => {
+          callbacks.push(cb);
+        }),
+        deregister: vi.fn((cb: (...args: unknown[]) => unknown) => {
+          const idx = callbacks.indexOf(cb);
+          if (idx >= 0) callbacks.splice(idx, 1);
+        }),
+        trigger: vi.fn(async (...args: unknown[]) => {
+          await Promise.all(callbacks.map((cb) => cb(...args)));
+        }),
+        list: vi.fn(() => callbacks),
+        clear: vi.fn(() => {
+          callbacks.length = 0;
+        }),
+      };
+    };
+    const rendition = {
+      hooks: { content: { register: vi.fn() } },
+      on: vi.fn(),
+      off: vi.fn(),
+      started: Promise.resolve(),
+      location: undefined as { start: { cfi: string } } | undefined,
+      themes: { register: vi.fn(), select: vi.fn() },
+      annotations: { highlight: vi.fn(), remove: vi.fn() },
+      getContents: vi.fn((): unknown[] => loadedContents),
+      setContents(next: unknown[]) {
+        loadedContents = next;
+        rendition.getContents.mockImplementation(() => loadedContents);
+      },
+      display: vi.fn(async () => {}),
+      next: vi.fn(async () => {}),
+      prev: vi.fn(async () => {}),
+      resize: vi.fn(),
+      destroy: vi.fn(),
+    };
+    const spine = {
+      hooks: {
+        serialize: createMockSerializeHook() as
+          ReturnType<typeof createMockSerializeHook> | undefined,
+      },
+      sections: [...defaultSpineSections],
+      each: vi.fn((visit: (section: TestSpineSection) => void) => {
+        for (const section of spine.sections) {
+          visit(section);
+        }
+      }),
+    };
+    const book = {
+      renderTo: vi.fn(() => rendition),
+      destroy: vi.fn(),
+      packaging: { navPath: '' as string | false, ncxPath: '' as string | false },
+      spine,
+      navigation: { toc: [] as TestTocItem[] },
+    };
+    return {
+      createMockSerializeHook,
+      defaultSpineSections,
+      epubTestMode,
+      mockBook: book,
+      mockRendition: rendition,
+    };
+  });
 
 vi.mock('epubjs', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -108,6 +141,7 @@ describe('ReaderSession', () => {
     mockBook.packaging = { navPath: '', ncxPath: '' };
     mockBook.navigation.toc = [];
     mockBook.spine.sections = [...defaultSpineSections];
+    mockBook.spine.hooks = { serialize: createMockSerializeHook() };
     mockRendition.location = undefined;
     mockRendition.setContents([]);
   });
@@ -1372,9 +1406,6 @@ describe('ReaderSession', () => {
     }
 
     const injectedDoc = document.implementation.createHTMLDocument('chapter');
-    const injectedStyle = injectedDoc.createElement('style');
-    injectedStyle.id = 'epubjs-inserted-css-turnleaf';
-    injectedDoc.head.append(injectedStyle);
     mockRendition.getContents.mockReturnValue([{ document: injectedDoc, sectionIndex: 0 }]);
 
     const viewport = document.createElement('div');
@@ -1392,7 +1423,8 @@ describe('ReaderSession', () => {
     const styleEl = injectedDoc.getElementById(
       'epubjs-inserted-css-turnleaf',
     ) as HTMLStyleElement | null;
-    expect(styleEl).toBe(injectedStyle);
+    expect(styleEl).not.toBeNull();
+    expect(styleEl?.parentElement).toBe(injectedDoc.head);
     expect(mockRendition.themes.register).not.toHaveBeenCalled();
     expect(mockRendition.themes.select).not.toHaveBeenCalled();
 
@@ -1420,10 +1452,10 @@ describe('ReaderSession', () => {
     session.applyAppearance({ ...defaultAppearance, mode: 'dark' });
 
     expect(injectedDoc.querySelectorAll('#epubjs-inserted-css-turnleaf')).toHaveLength(1);
-    expect(injectedDoc.getElementById('epubjs-inserted-css-turnleaf')).toBe(injectedStyle);
-    expect(injectedStyle.textContent).toContain('color-scheme: dark;');
-    expect(injectedStyle.textContent).toContain('background: transparent !important;');
-    expect(injectedStyle.textContent).not.toContain('color-scheme: light;');
+    expect(injectedDoc.getElementById('epubjs-inserted-css-turnleaf')).toBe(styleEl);
+    expect(styleEl?.textContent).toContain('color-scheme: dark;');
+    expect(styleEl?.textContent).toContain('background: transparent !important;');
+    expect(styleEl?.textContent).not.toContain('color-scheme: light;');
     expect(parseCssColor(viewport.style.backgroundColor || viewport.style.background)).toEqual([
       15, 23, 42,
     ]);
@@ -1437,6 +1469,142 @@ describe('ReaderSession', () => {
     >;
     expect(darkHighlight['mix-blend-mode']).toBe('normal');
     expect(darkHighlight).not.toEqual(lightHighlight);
+
+    session.destroy();
+  });
+
+  it('requires spine.hooks.serialize registration to succeed before displaying any iframe view', async () => {
+    // 1. Missing serialize hook registry rejects open() before rendition.display is called.
+    mockBook.spine.hooks = { serialize: undefined };
+    const missingHookSession = new ReaderSession('book.epub');
+    await expect(
+      missingHookSession.open(
+        document.createElement('div'),
+        'epubcfi(/6/2!/4/2/1:0)',
+        '//body/DocFragment[1]/body/p[1]',
+        0.5,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      ),
+    ).rejects.toThrow(/sanitizer hook/i);
+    expect(mockRendition.display).not.toHaveBeenCalled();
+    missingHookSession.destroy();
+
+    // 2. Broken register() that fails to record the callback in list() rejects open() before rendition.display.
+    const brokenHook = createMockSerializeHook();
+    brokenHook.register.mockImplementation(() => {
+      // Silently drops callback without adding to list().
+    });
+    mockBook.spine.hooks = { serialize: brokenHook };
+    const brokenRegisterSession = new ReaderSession('book.epub');
+    await expect(
+      brokenRegisterSession.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      ),
+    ).rejects.toThrow(/sanitizer hook/i);
+    expect(mockRendition.display).not.toHaveBeenCalled();
+    brokenRegisterSession.destroy();
+
+    // 3. Removing or breaking serialize hooks after open() blocks subsequent display/navigation calls.
+    mockBook.spine.hooks = { serialize: createMockSerializeHook() };
+    const activeSession = new ReaderSession('book.epub');
+    await activeSession.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      vi.fn(),
+      vi.fn(),
+    );
+    mockRendition.display.mockClear();
+
+    mockBook.spine.hooks = { serialize: undefined };
+    await expect(activeSession.display('second.xhtml')).rejects.toThrow(/sanitizer hook/i);
+    await expect(activeSession.displayCfi('epubcfi(/6/4!/4/2/1:0)')).rejects.toThrow(
+      /sanitizer hook/i,
+    );
+    await expect(
+      activeSession.displayServerLocation('//body/DocFragment[2]/body/p[1]'),
+    ).rejects.toThrow(/sanitizer hook/i);
+    await expect(activeSession.displayServerPercentage(0.5)).rejects.toThrow(/sanitizer hook/i);
+    await expect(activeSession.next()).rejects.toThrow(/sanitizer hook/i);
+    expect(mockRendition.display).not.toHaveBeenCalled();
+    expect(mockRendition.next).not.toHaveBeenCalled();
+
+    activeSession.destroy();
+  });
+
+  it('scopes injected theme CSS to an app-created head style so book IDs cannot hijack insertion or bypass sanitizeCss', async () => {
+    const chapterDoc = document.implementation.createHTMLDocument('hostile-chapter');
+    chapterDoc.head.setAttribute('data-turnleaf-sanitized', 'forged-token');
+    const hostileHeadStyle = chapterDoc.createElement('style');
+    hostileHeadStyle.id = 'epubjs-inserted-css-turnleaf';
+    hostileHeadStyle.setAttribute('media', 'not all');
+    hostileHeadStyle.setAttribute('data-turnleaf-style', 'forged-token');
+    hostileHeadStyle.textContent =
+      '.hijack { background-image: url(https://attacker.example/head); }';
+    const hostilePrefixedStyle = chapterDoc.createElement('style');
+    hostilePrefixedStyle.id = 'epubjs-inserted-css-default';
+    hostilePrefixedStyle.textContent =
+      '.prefixed { background-image: url(https://attacker.example/prefixed); }';
+    chapterDoc.head.append(hostileHeadStyle, hostilePrefixedStyle);
+
+    const hostileBodyDiv = chapterDoc.createElement('div');
+    hostileBodyDiv.id = 'epubjs-inserted-css-turnleaf';
+    hostileBodyDiv.textContent = 'Book body hijack target';
+    const svg = chapterDoc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const hostileSvgStyle = chapterDoc.createElementNS('http://www.w3.org/2000/svg', 'style');
+    hostileSvgStyle.setAttribute('id', 'epubjs-inserted-css-turnleaf');
+    hostileSvgStyle.textContent = '.svg-hijack { background: url(https://attacker.example/svg); }';
+    svg.appendChild(hostileSvgStyle);
+    chapterDoc.body.append(hostileBodyDiv, svg);
+
+    mockRendition.setContents([{ document: chapterDoc, sectionIndex: 0 }]);
+    const viewport = document.createElement('div');
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+
+    // Even before prepareContents sanitizes the chapter, applyAppearance never writes into book nodes.
+    expect(hostileBodyDiv.textContent).toBe('Book body hijack target');
+    expect(hostileHeadStyle.textContent).toContain('attacker.example/head');
+    const headStylesBeforeHarden = Array.from(chapterDoc.head.querySelectorAll('style'));
+    const appStyle = headStylesBeforeHarden.find(
+      (node) => node !== hostileHeadStyle && node !== hostilePrefixedStyle,
+    );
+    expect(appStyle).toBeDefined();
+    expect(appStyle?.getAttribute('media')).toBeNull();
+    expect(appStyle?.textContent).toContain('font-size: 18px !important;');
+
+    // Running prepareContents sanitizes untrusted epubjs-inserted-css-* styles and strips forged IDs/tokens.
+    const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+    await prepareContents({
+      window: { frameElement: document.createElement('iframe') },
+      document: chapterDoc,
+      sectionIndex: 0,
+    });
+
+    expect(hostileHeadStyle.hasAttribute('id')).toBe(false);
+    expect(hostileHeadStyle.hasAttribute('data-turnleaf-style')).toBe(false);
+    expect(hostileHeadStyle.textContent).not.toContain('attacker.example');
+    expect(hostilePrefixedStyle.textContent).not.toContain('attacker.example');
+    expect(hostileSvgStyle.hasAttribute('id')).toBe(false);
+    expect(hostileSvgStyle.textContent).not.toContain('attacker.example');
+    expect(hostileBodyDiv.textContent).toBe('Book body hijack target');
+
+    // Subsequent appearance updates modify the exact app-created <head> <style> in place.
+    session.applyAppearance({ ...defaultAppearance, fontSize: 28, mode: 'dark' });
+    expect(appStyle?.parentElement).toBe(chapterDoc.head);
+    expect(appStyle?.textContent).toContain('font-size: 28px !important;');
+    expect(appStyle?.textContent).toContain('color-scheme: dark;');
+    expect(hostileBodyDiv.textContent).toBe('Book body hijack target');
 
     session.destroy();
   });
@@ -1631,6 +1799,80 @@ ${makeParagraphs(2)}
   </body>
 </html>`,
     ],
+  ]);
+}
+
+function buildHostileFixtureEpub(): Uint8Array {
+  const augmentedHostileChapter = hostileEpubFixture
+    .replace(
+      '</head>',
+      '    <style id="epubjs-inserted-css-turnleaf" media="not all">@import url(\'https://attacker.example/hijack.css\');</style>\n  </head>',
+    )
+    .replace(
+      '</body>',
+      [
+        '    <div id="epubjs-inserted-css-turnleaf">Body hijack node</div>',
+        '    <p id="rawtext-probe">&lt;/style&gt;&lt;script id="smuggled-script"&gt;window.__pwned = 1;&lt;/script&gt;</p>',
+        '    <xmp><img src="https://attacker.example/xmp"/></xmp>',
+        '    <noscript><img src="https://attacker.example/noscript"/></noscript>',
+        '  </body>',
+      ].join('\n'),
+    );
+
+  return buildStoredEpubZip([
+    ['mimetype', 'application/epub+zip'],
+    [
+      'META-INF/container.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`,
+    ],
+    [
+      'OEBPS/content.opf',
+      `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id" xml:lang="en">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="pub-id">urn:uuid:turnleaf-hostile-fixture-test</dc:identifier>
+    <dc:title>Hostile EPUB Fixture</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="Text/hostile.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="Text/chapter-2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="css" href="Text/styles/book.css" media-type="text/css"/>
+    <item id="cover" href="Images/cover.jpg" media-type="image/jpeg"/>
+    <item id="img-a" href="Images/a.jpg" media-type="image/jpeg"/>
+    <item id="paper" href="Images/paper.png" media-type="image/png"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+  </spine>
+</package>`,
+    ],
+    ['OEBPS/Text/hostile.xhtml', augmentedHostileChapter],
+    [
+      'OEBPS/Text/chapter-2.xhtml',
+      `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <head><title>Chapter Two</title></head>
+  <body><section id="section"><p>Safe second chapter section</p></section></body>
+</html>`,
+    ],
+    [
+      'OEBPS/Text/styles/book.css',
+      [
+        '@import url("https://attacker.example/css-import.css");',
+        '.local-box { background-image: url("../../Images/paper.png"); content: "</style><script id=\\"css-breakout\\">window.__cssBreakout = 1;</script>"; }',
+        '.remote-leak { background-image: url("https://attacker.example/css-leak.png"); }',
+      ].join('\n'),
+    ],
+    ['OEBPS/Images/cover.jpg', 'fake-cover-bytes'],
+    ['OEBPS/Images/a.jpg', 'fake-srcset-bytes'],
+    ['OEBPS/Images/paper.png', 'fake-paper-bytes'],
   ]);
 }
 
@@ -1871,6 +2113,7 @@ describe('ReaderSession unmocked EPUB layout', () => {
   beforeAll(async () => {
     const sampleEpub = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
     const subdirStyledEpub = buildSubdirectoryStyledEpub();
+    const hostileEpub = buildHostileFixtureEpub();
     server = createServer((req, res) => {
       const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
       const payload =
@@ -1878,7 +2121,9 @@ describe('ReaderSession unmocked EPUB layout', () => {
           ? sampleEpub
           : pathname === '/books/subdir-styled.epub'
             ? subdirStyledEpub
-            : null;
+            : pathname === '/books/hostile.epub'
+              ? hostileEpub
+              : null;
       if (!payload) {
         res.writeHead(404, { 'Access-Control-Allow-Origin': '*' }).end();
         return;
@@ -2548,6 +2793,253 @@ describe('ReaderSession unmocked EPUB layout', () => {
       );
 
       midOpenSession.destroy();
+    }
+  });
+
+  it('preserves CSP, sanitized hostile-epub.xhtml content, and app-owned head styles across the final iframe HTML parse', async () => {
+    const events: Array<{ location: ReaderLocation; origin: ReaderLocationOrigin }> = [];
+    const viewport = createMountedViewport();
+    const session = new ReaderSession(`${baseUrl}/books/hostile.epub`);
+
+    await session.open(
+      viewport,
+      null,
+      null,
+      null,
+      defaultAppearance,
+      (loc, origin) => events.push({ location: loc, origin }),
+      vi.fn(),
+    );
+    await waitForRelocated(events, 0);
+
+    const frame = viewport.querySelector('iframe')!;
+    expect(frame).not.toBeNull();
+    const srcdoc = frame.getAttribute('srcdoc') ?? '';
+    expect(srcdoc.startsWith('<!DOCTYPE html>')).toBe(true);
+    const reparsedHtmlDoc = new DOMParser().parseFromString(srcdoc, 'text/html');
+    const liveDoc = frame.contentDocument!;
+
+    for (const doc of [reparsedHtmlDoc, liveDoc]) {
+      const cspMeta = doc.head.firstElementChild;
+      expect(cspMeta?.localName).toBe('meta');
+      expect(cspMeta?.getAttribute('http-equiv')).toBe('Content-Security-Policy');
+      const csp = cspMeta?.getAttribute('content') ?? '';
+      expect(csp).toContain("connect-src 'none'");
+      expect(csp).toContain("script-src 'none'");
+      expect(csp).toContain("base-uri 'self'");
+
+      const bases = Array.from(doc.querySelectorAll('base'));
+      expect(
+        bases.every((base) => {
+          const href = base.getAttribute('href') ?? '';
+          return ['localhost', '127.0.0.1'].includes(new URL(href, 'http://invalid.test').hostname);
+        }),
+      ).toBe(true);
+      expect(bases.every((base) => base.attributes.length === 1)).toBe(true);
+      expect(doc.querySelector('base[href*="attacker.example"]')).toBeNull();
+      expect(
+        doc.querySelector(
+          'script, iframe, form, meta[http-equiv="refresh"], xmp, noscript, link[rel="stylesheet"][href]',
+        ),
+      ).toBeNull();
+      expect(doc.getElementById('css-breakout')).toBeNull();
+      expect(doc.getElementById('smuggled-script')).toBeNull();
+      expect(doc.body.getAttribute('onload')).toBeNull();
+
+      expect(doc.querySelector('#internal')?.getAttribute('href')).toBe('chapter-2.xhtml#section');
+      expect(doc.querySelector('#fragment')?.getAttribute('href')).toBe('#section');
+      expect(doc.querySelector('#remote')?.getAttribute('href')).toBeNull();
+      expect(doc.querySelector('#encoded')?.getAttribute('href')).toBeNull();
+      expect(doc.querySelector('#scheme-relative')?.getAttribute('href')).toBeNull();
+      expect(doc.querySelector('#file')?.getAttribute('href')).toBeNull();
+      expect(doc.querySelector('#malformed')?.getAttribute('href')).toBeNull();
+
+      expect(doc.querySelector('#local-image')?.getAttribute('src')).toMatch(/^blob:/);
+      expect(doc.querySelector('#embedded-image')?.getAttribute('src')).toMatch(/^data:image\/png/);
+      expect(doc.querySelector('#remote-image')?.getAttribute('src')).toBeNull();
+      const srcset = doc.querySelector('#remote-srcset')?.getAttribute('srcset') ?? '';
+      expect(srcset).toMatch(/^blob:[^\s]+\s+2x$/);
+      expect(srcset).not.toContain('attacker.example');
+      expect(doc.querySelector('#remote-svg-image')?.getAttribute('href')).toBeNull();
+      expect(doc.querySelector('#remote-video')?.getAttribute('poster')).toBeNull();
+
+      const styleCombined = Array.from(doc.querySelectorAll('style'))
+        .map((node) => node.textContent ?? '')
+        .join('\n');
+      expect(styleCombined).toContain('blob:');
+      expect(styleCombined).not.toContain('attacker.example');
+    }
+
+    // Verify book #epubjs-inserted-css-turnleaf nodes did not hijack theme CSS insertion.
+    const headOwnedStyles = Array.from(liveDoc.head.querySelectorAll('style')).filter(
+      (node) => node.id === 'epubjs-inserted-css-turnleaf',
+    );
+    expect(headOwnedStyles).toHaveLength(1);
+    const appHeadStyle = headOwnedStyles[0]!;
+    expect(appHeadStyle.getAttribute('media')).toBeNull();
+    expect(appHeadStyle.textContent).toContain('font-size: 18px !important;');
+
+    const disabledHostileStyle = liveDoc.head.querySelector('style[media="not all"]');
+    expect(disabledHostileStyle).not.toBeNull();
+    expect(disabledHostileStyle?.hasAttribute('id')).toBe(false);
+    expect(disabledHostileStyle?.textContent).not.toContain('attacker.example');
+
+    const bodyHijackDiv = liveDoc.body.querySelector('div#epubjs-inserted-css-turnleaf');
+    expect(bodyHijackDiv?.textContent).toBe('Body hijack node');
+
+    session.applyAppearance({ ...defaultAppearance, fontSize: 26, mode: 'dark' });
+    expect(appHeadStyle.textContent).toContain('font-size: 26px !important;');
+    expect(appHeadStyle.textContent).toContain('color-scheme: dark;');
+    expect(bodyHijackDiv?.textContent).toBe('Body hijack node');
+
+    session.destroy();
+  });
+
+  it('aborts in-flight chapter serialization on destroy() instead of resolving unsanitized output', async () => {
+    const originalFetch = globalThis.fetch;
+    let releaseCssFetch = null as (() => void) | null;
+    let sawBlobStylesheetFetch = false;
+    let fetchSignalAborted = false;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const href = input instanceof URL ? input.href : String(input);
+        if (href.startsWith('blob:') && !sawBlobStylesheetFetch) {
+          sawBlobStylesheetFetch = true;
+          init?.signal?.addEventListener('abort', () => {
+            fetchSignalAborted = true;
+          });
+          await new Promise<void>((resolve) => {
+            releaseCssFetch = resolve;
+          });
+        }
+        return originalFetch(input, init);
+      }),
+    );
+
+    const viewport = createMountedViewport();
+    const session = new ReaderSession(`${baseUrl}/books/hostile.epub`);
+    const openPromise = session.open(
+      viewport,
+      null,
+      null,
+      null,
+      defaultAppearance,
+      vi.fn(),
+      vi.fn(),
+    );
+
+    await vi.waitFor(() => {
+      expect(sawBlobStylesheetFetch).toBe(true);
+    });
+
+    const internalBook = (
+      session as unknown as {
+        book: { spine?: { spineItems?: Array<{ output?: string }> } };
+      }
+    ).book;
+    const activeSection = internalBook.spine?.spineItems?.[0];
+    expect(activeSection).toBeDefined();
+    expect(activeSection?.output ?? '').toBe('');
+
+    session.destroy();
+    expect(fetchSignalAborted).toBe(true);
+    releaseCssFetch?.();
+
+    await expect(openPromise).resolves.toBeUndefined();
+    expect(activeSection?.output ?? '').toBe('');
+    expect(viewport.querySelector('iframe')).toBeNull();
+  });
+
+  it('settles open, display, and page-step relocation waits immediately when destroy() clears queues or pauses animation frames', async () => {
+    // 1. Teardown during open() while awaiting queued relocation with paused RAF and cleared rendition.q.
+    const openViewport = createMountedViewport();
+    const openSession = new ReaderSession(`${baseUrl}/books/lorem-ipsum.epub`);
+    const realRaf = globalThis.requestAnimationFrame;
+    let pausedOpenRafCount = 0;
+
+    const rafSpy = vi
+      .spyOn(globalThis, 'requestAnimationFrame')
+      .mockImplementation((cb: FrameRequestCallback) => {
+        if (openViewport.querySelector('iframe')) {
+          pausedOpenRafCount += 1;
+          return pausedOpenRafCount;
+        }
+        return realRaf(cb);
+      });
+
+    const openPromise = openSession.open(
+      openViewport,
+      null,
+      null,
+      null,
+      defaultAppearance,
+      vi.fn(),
+      vi.fn(),
+    );
+
+    await vi.waitFor(() => {
+      expect(pausedOpenRafCount).toBeGreaterThan(0);
+    });
+
+    const internalOpenRendition = (
+      openSession as unknown as {
+        rendition?: { q?: { clear?: () => void } } | null;
+      }
+    ).rendition;
+    internalOpenRendition?.q?.clear?.();
+    openSession.destroy();
+
+    await expect(openPromise).resolves.toBeUndefined();
+    rafSpy.mockRestore();
+
+    // 2. Teardown during next() and displayCfi() when RAF is paused and rendition.q is cleared.
+    const navEvents: Array<{ location: ReaderLocation; origin: ReaderLocationOrigin }> = [];
+    const navViewport = createMountedViewport();
+    const navSession = new ReaderSession(`${baseUrl}/books/lorem-ipsum.epub`);
+
+    await navSession.open(
+      navViewport,
+      null,
+      null,
+      null,
+      defaultAppearance,
+      (loc, origin) => navEvents.push({ location: loc, origin }),
+      vi.fn(),
+    );
+    const openedEvent = await waitForRelocated(navEvents, 0);
+
+    let pausedNavRafCount = 0;
+    const navRafSpy = vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation(() => {
+      pausedNavRafCount += 1;
+      return pausedNavRafCount;
+    });
+
+    try {
+      const nextPromise = navSession.next();
+      const displayCfiPromise = navSession.displayCfi(openedEvent.location.cfi);
+      const displayHrefPromise = navSession.display('text/chapter2.xhtml');
+
+      await Promise.resolve();
+      const internalNavRendition = (
+        navSession as unknown as {
+          rendition?: { q?: { clear?: () => void } } | null;
+        }
+      ).rendition;
+      internalNavRendition?.q?.clear?.();
+      navSession.destroy();
+
+      const [nextResult, cfiResult, hrefResult] = await Promise.all([
+        nextPromise,
+        displayCfiPromise,
+        displayHrefPromise,
+      ]);
+      expect(nextResult).toBeUndefined();
+      expect(cfiResult).toBe(false);
+      expect(hrefResult).toBeUndefined();
+    } finally {
+      navRafSpy.mockRestore();
     }
   });
 });

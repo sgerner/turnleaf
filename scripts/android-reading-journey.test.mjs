@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { startFixture, turnUntilChapter } from './android-reading-journey.mjs';
+import {
+  matchesAdvancedMidChapter,
+  matchesRestoredMidChapter,
+  startFixture,
+  turnUntilChapter,
+  waitForOfflineState,
+} from './android-reading-journey.mjs';
 
 const fixtures = [];
 
@@ -114,5 +120,63 @@ describe('Android reading journey fixture', () => {
 
     await turnUntilChapter({ evaluate }, 2);
     expect(page).toBe(2);
+  });
+
+  it('waits for Capacitor Network disconnect to settle without requiring navigator.onLine to flip false', async () => {
+    const evaluations = [];
+    const sequence = [false, true, false, true, true, true];
+    let index = 0;
+    let clock = 1_000;
+    const evaluate = vi.fn(async (expression) => {
+      evaluations.push(expression);
+      const disconnected = sequence[Math.min(index, sequence.length - 1)];
+      index += 1;
+      clock += 200;
+      return disconnected;
+    });
+
+    await waitForOfflineState({ evaluate }, { settleMs: 350, now: () => clock });
+    expect(evaluations[0]).not.toContain('navigator.onLine');
+    expect(evaluate).toHaveBeenCalledTimes(6);
+  });
+
+  it('matches mid-chapter restore and next-column advance across 1px fractional-DPR viewport rounding while rejecting rewinds', () => {
+    const saved = {
+      scrollLeft: 726,
+      viewportWidth: 363,
+      scrollWidth: 2904,
+      progressValue: 63,
+      headingVisible: false,
+      visibleParagraphIds: ['ch2-p6', 'ch2-p7'],
+    };
+
+    const restoredSubpixel = {
+      scrollLeft: 728,
+      viewportWidth: 364,
+      scrollWidth: 2912,
+      progressValue: 63,
+      headingVisible: false,
+      visibleParagraphIds: ['ch2-p6', 'ch2-p7'],
+    };
+    expect(matchesRestoredMidChapter(saved, restoredSubpixel)).toBe(true);
+
+    const rewound = {
+      ...restoredSubpixel,
+      scrollLeft: 364,
+      progressValue: 56,
+      visibleParagraphIds: ['ch2-p3', 'ch2-p4'],
+    };
+    expect(matchesRestoredMidChapter(saved, rewound)).toBe(false);
+
+    const advancedSubpixel = {
+      scrollLeft: 1089,
+      viewportWidth: 363,
+      scrollWidth: 2904,
+      progressValue: 69,
+      headingVisible: false,
+      visibleParagraphIds: ['ch2-p8', 'ch2-p9'],
+    };
+    expect(matchesAdvancedMidChapter(restoredSubpixel, advancedSubpixel)).toBe(true);
+    expect(matchesAdvancedMidChapter(restoredSubpixel, restoredSubpixel)).toBe(false);
   });
 });

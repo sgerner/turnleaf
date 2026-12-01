@@ -65,10 +65,25 @@ const { mockBook, mockRendition, resetMocks } = vi.hoisted(() => {
     destroy: vi.fn(),
   };
 
+  let serializeHooks: Array<(...args: unknown[]) => unknown> = [];
   const book = {
     renderTo: vi.fn(() => rendition),
     destroy: vi.fn(),
     spine: {
+      hooks: {
+        serialize: {
+          register: vi.fn((hook: (...args: unknown[]) => unknown) => {
+            serializeHooks.push(hook);
+          }),
+          deregister: vi.fn((hook: (...args: unknown[]) => unknown) => {
+            serializeHooks = serializeHooks.filter((entry) => entry !== hook);
+          }),
+          trigger: vi.fn(async (...args: unknown[]) => {
+            await Promise.all(serializeHooks.map((hook) => hook(...args)));
+          }),
+          list: vi.fn(() => serializeHooks),
+        },
+      },
       each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
         visit({ href: 'chapter-1.xhtml', index: 0 });
         visit({ href: 'chapter-2.xhtml', index: 1 });
@@ -82,6 +97,7 @@ const { mockBook, mockRendition, resetMocks } = vi.hoisted(() => {
     mockRendition: rendition,
     resetMocks() {
       contentHooks = [];
+      serializeHooks = [];
       listeners.clear();
       loadedContents = [];
       rendition.display.mockReset();

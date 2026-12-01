@@ -7,63 +7,91 @@ import { parseKavitaXPath, resolveContentXPath, toKavitaXPath } from './kavita-x
 
 const PAGE_WIDTH = 300;
 
-const { testState, mockBook, mockRendition, createBookMock } = vi.hoisted(() => {
-  const state = {
-    sections: [] as Array<{ href: string; index: number; contents: EpubContents }>,
-    activeSectionIndex: 0,
-    displayedPage: 1,
-  };
-  const rendition = {
-    hooks: { content: { register: vi.fn() } },
-    on: vi.fn(),
-    off: vi.fn(),
-    started: Promise.resolve(),
-    themes: { register: vi.fn(), select: vi.fn() } as {
-      register: (...args: unknown[]) => void;
-      select: (name: string) => void;
-    },
-    annotations: { highlight: vi.fn(), remove: vi.fn() },
-    location: undefined as { start: { cfi: string } } | undefined,
-    getContents: vi.fn(() => {
-      const active = state.sections[state.activeSectionIndex];
-      return active ? [active.contents] : [];
-    }),
-    display: vi.fn(async (target?: string) => {
-      if (!target) {
-        state.activeSectionIndex = 0;
-        state.displayedPage = 1;
-        return;
-      }
-      if (target.startsWith('epubcfi(')) {
+const { testState, mockBook, mockRendition, createBookMock, createMockSerializeHook } = vi.hoisted(
+  () => {
+    const state = {
+      sections: [] as Array<{ href: string; index: number; contents: EpubContents }>,
+      activeSectionIndex: 0,
+      displayedPage: 1,
+    };
+    const rendition = {
+      hooks: { content: { register: vi.fn() } },
+      on: vi.fn(),
+      off: vi.fn(),
+      started: Promise.resolve(),
+      themes: { register: vi.fn(), select: vi.fn() } as {
+        register: (...args: unknown[]) => void;
+        select: (name: string) => void;
+      },
+      annotations: { highlight: vi.fn(), remove: vi.fn() },
+      location: undefined as { start: { cfi: string } } | undefined,
+      getContents: vi.fn(() => {
         const active = state.sections[state.activeSectionIndex];
-        if (!active) throw new Error('No active section');
-        const offset = await active.contents.locationOf(target);
-        state.displayedPage = Math.floor(offset.left / PAGE_WIDTH) + 1;
-        return;
-      }
-      const found = state.sections.find((section) => section.href === target);
-      if (!found) throw new Error(`Unknown section: ${target}`);
-      state.activeSectionIndex = found.index;
-      state.displayedPage = 1;
-    }),
-    resize: vi.fn(),
-    destroy: vi.fn(),
-  };
-  const book = {
-    renderTo: vi.fn(() => rendition),
-    destroy: vi.fn(),
-    spine: {
-      each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
-        for (const section of state.sections) {
-          visit({ href: section.href, index: section.index });
-        }
+        return active ? [active.contents] : [];
       }),
-    },
-    navigation: { toc: [] },
-  };
-  const createBookMock = vi.fn<(...args: unknown[]) => unknown>(() => book);
-  return { testState: state, mockBook: book, mockRendition: rendition, createBookMock };
-});
+      display: vi.fn(async (target?: string) => {
+        if (!target) {
+          state.activeSectionIndex = 0;
+          state.displayedPage = 1;
+          return;
+        }
+        if (target.startsWith('epubcfi(')) {
+          const active = state.sections[state.activeSectionIndex];
+          if (!active) throw new Error('No active section');
+          const offset = await active.contents.locationOf(target);
+          state.displayedPage = Math.floor(offset.left / PAGE_WIDTH) + 1;
+          return;
+        }
+        const found = state.sections.find((section) => section.href === target);
+        if (!found) throw new Error(`Unknown section: ${target}`);
+        state.activeSectionIndex = found.index;
+        state.displayedPage = 1;
+      }),
+      resize: vi.fn(),
+      destroy: vi.fn(),
+    };
+    const createMockSerializeHook = () => {
+      const callbacks: Array<(...args: unknown[]) => unknown> = [];
+      return {
+        register: vi.fn((cb: (...args: unknown[]) => unknown) => {
+          callbacks.push(cb);
+        }),
+        deregister: vi.fn((cb: (...args: unknown[]) => unknown) => {
+          const idx = callbacks.indexOf(cb);
+          if (idx >= 0) callbacks.splice(idx, 1);
+        }),
+        trigger: vi.fn(async (...args: unknown[]) => {
+          await Promise.all(callbacks.map((cb) => cb(...args)));
+        }),
+        list: vi.fn(() => callbacks),
+        clear: vi.fn(() => {
+          callbacks.length = 0;
+        }),
+      };
+    };
+    const book = {
+      renderTo: vi.fn(() => rendition),
+      destroy: vi.fn(),
+      spine: {
+        hooks: { serialize: createMockSerializeHook() },
+        each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
+          for (const section of state.sections) {
+            visit({ href: section.href, index: section.index });
+          }
+        }),
+      },
+      navigation: { toc: [] },
+    };
+    const createBookMock = vi.fn<(...args: unknown[]) => unknown>(() => book);
+    return {
+      testState: state,
+      mockBook: book,
+      mockRendition: rendition,
+      createBookMock,
+      createMockSerializeHook,
+    };
+  },
+);
 
 vi.mock('epubjs', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -445,6 +473,7 @@ function createSimulatedEpubHarness(sections: SimulatedSection[]) {
     }),
     destroy: vi.fn(),
     spine: {
+      hooks: { serialize: createMockSerializeHook() },
       each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
         for (const section of sections) {
           visit({ href: section.href, index: section.index });
@@ -522,6 +551,7 @@ describe('ReaderSession XPath restoration', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockBook.spine.hooks.serialize.clear();
     createBookMock.mockImplementation(() => mockBook);
     testState.activeSectionIndex = 0;
     testState.displayedPage = 1;
