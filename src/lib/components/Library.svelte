@@ -323,6 +323,7 @@
   let initialRefreshPending = false;
   let lastKnownNativeStatus: ConnectionStatus | null = null;
   let nativeConnectivityRecheckTimer: number | null = null;
+  let nativeConnectivityUnconfirmed = false;
   let reconnectSettleTimer: number | null = null;
   let reconnectSettleChecks = 0;
   type ProgressSyncOptions = {
@@ -1105,37 +1106,29 @@
             applyAcceptedNetworkStatus(nextStatus);
             return;
           }
-          if (nextStatus.connectionType === 'none') {
-            const preDisconnectState = reachability;
-            const preDisconnectBanner = offlineMessage;
-            const preDisconnectBannerCause = bannerCause;
-            const hadActiveCoverLoad = coverLoadController !== null;
-            lastKnownNativeStatus = nextStatus;
-            latestAppliedProbeId = ++statusProbeSequence;
-            applyAcceptedNetworkStatus(nextStatus);
-            scheduleNativeConnectivityRecheck(revision, 300, hadActiveCoverLoad);
-            if (!preDisconnectState.offline) {
-              void verifyNativeDisconnect(
-                revision,
-                preDisconnectState,
-                preDisconnectBanner,
-                preDisconnectBannerCause,
-              );
-            }
-            return;
-          }
           const isPotentialLoss = !hasActiveTransport(nextStatus, {
             native: true,
             browserOnline: true,
           });
-          void confirmNativeNetworkStatus(revision, isPotentialLoss);
+          if (nextStatus.connectionType === 'none' || isPotentialLoss) {
+            const hadActiveCoverLoad = coverLoadController !== null;
+            nativeConnectivityUnconfirmed = true;
+            lastKnownNativeStatus = nextStatus;
+            latestAppliedProbeId = ++statusProbeSequence;
+            applyAcceptedNetworkStatus(nextStatus);
+            scheduleNativeConnectivityRecheck(revision, 300, hadActiveCoverLoad);
+            return;
+          }
+          void confirmNativeNetworkStatus(revision, false);
         }),
       ),
     );
     cleanups.push(
       await registerListener(
         await App.addListener('appStateChange', ({ isActive }) => {
-          if (!destroyed && !isActive) void syncProgress(false);
+          if (!destroyed && !isActive && !isNativeConnectivityUnconfirmed()) {
+            void syncProgress(false);
+          }
         }),
       ),
     );
@@ -1188,6 +1181,13 @@
     return (
       Capacitor.isNativePlatform() &&
       hasActiveTransport(status, { native: true, browserOnline: true })
+    );
+  }
+
+  function isNativeConnectivityUnconfirmed(): boolean {
+    return (
+      Capacitor.isNativePlatform() &&
+      (nativeConnectivityUnconfirmed || nativeConnectivityRecheckTimer !== null)
     );
   }
 
@@ -1245,7 +1245,13 @@
     reconnectSettleTimer = window.setTimeout(() => {
       reconnectSettleTimer = null;
       reconnectSettleChecks += 1;
-      if (destroyed || !hasNativeOsTransport(lastKnownNativeStatus)) return;
+      if (
+        destroyed ||
+        isNativeConnectivityUnconfirmed() ||
+        !hasNativeOsTransport(lastKnownNativeStatus)
+      ) {
+        return;
+      }
       if (!isNativeWebViewOffline()) {
         latestAppliedProbeId = ++statusProbeSequence;
         applyAcceptedNetworkStatus(lastKnownNativeStatus);
@@ -1267,6 +1273,7 @@
     reloadCoversIfOnline = false,
   ): void {
     if (!Capacitor.isNativePlatform() || destroyed) return;
+    nativeConnectivityUnconfirmed = true;
     clearNativeConnectivityRecheckTimer();
     nativeConnectivityRecheckTimer = window.setTimeout(() => {
       nativeConnectivityRecheckTimer = null;
@@ -1287,7 +1294,7 @@
   }
 
   function handleWindowConnectivityEvent(): void {
-    if (!Capacitor.isNativePlatform() || destroyed) return;
+    if (!Capacitor.isNativePlatform() || destroyed || isNativeConnectivityUnconfirmed()) return;
     if (!isNativeWebViewOffline() && !hasNativeOsTransport(lastKnownNativeStatus)) {
       clearNativeConnectivityRecheckTimer();
       void confirmNativeNetworkStatus(++networkStatusRevision, false);
@@ -1354,44 +1361,13 @@
         offlineMessage = '';
       }
       launchReconnectSyncAndRefresh();
-    } else if (transportChanged && nativeConnectivityRecheckTimer === null) {
+    } else if (transportChanged && !isNativeConnectivityUnconfirmed()) {
       void hasQueuedSyncItems().then((queued) => {
-        if (!destroyed && queued && !reachability.offline) {
+        if (!destroyed && queued && !reachability.offline && !isNativeConnectivityUnconfirmed()) {
           void syncProgress(false);
         }
       });
     }
-  }
-
-  async function verifyNativeDisconnect(
-    revision: number,
-    preDisconnectState: ReachabilityState,
-    preDisconnectBanner: string,
-    preDisconnectBannerCause: BannerCause,
-  ): Promise<void> {
-    const disconnectAtVerifyStart = disconnectRevision;
-    const probeId = ++statusProbeSequence;
-    const liveStatus = await Network.getStatus().catch(() => null);
-    if (
-      destroyed ||
-      revision !== networkStatusRevision ||
-      disconnectRevision !== disconnectAtVerifyStart
-    ) {
-      return;
-    }
-    if (!hasActiveTransport(liveStatus, transportOptions())) {
-      return;
-    }
-    lastKnownNativeStatus = liveStatus;
-    if (probeId <= latestAppliedProbeId) {
-      return;
-    }
-    latestAppliedProbeId = probeId;
-    // Keep the 300ms connectivity recheck armed and avoid launching unsolicited requests on an
-    // onLost callback, because Android can still report a departing transport briefly during teardown.
-    reachability = preDisconnectState;
-    bannerCause = preDisconnectBannerCause;
-    offlineMessage = preDisconnectBanner;
   }
 
   async function confirmNativeNetworkStatus(revision: number, recheckAfter = false): Promise<void> {
@@ -1404,6 +1380,9 @@
       disconnectRevision !== disconnectAtStart
     ) {
       return;
+    }
+    if (!recheckAfter) {
+      nativeConnectivityUnconfirmed = false;
     }
     lastKnownNativeStatus = liveStatus;
     if (probeId > latestAppliedProbeId) {
@@ -1456,11 +1435,23 @@
 
   async function networkAvailable(options: { manual?: boolean } = {}): Promise<boolean> {
     if (!Capacitor.isNativePlatform()) return webNetworkAvailable(options);
-    if (destroyed || !canAttemptKavitaRequest(reachability, options)) return false;
+    if (
+      destroyed ||
+      isNativeConnectivityUnconfirmed() ||
+      !canAttemptKavitaRequest(reachability, options)
+    ) {
+      return false;
+    }
     const disconnectAtStart = disconnectRevision;
     const probeId = ++statusProbeSequence;
     const status = await Network.getStatus().catch(() => null);
-    if (destroyed || disconnectRevision !== disconnectAtStart) return false;
+    if (
+      destroyed ||
+      isNativeConnectivityUnconfirmed() ||
+      disconnectRevision !== disconnectAtStart
+    ) {
+      return false;
+    }
     if (probeId > latestAppliedProbeId) {
       latestAppliedProbeId = probeId;
       lastKnownNativeStatus = status;
@@ -1469,13 +1460,17 @@
     if (!hasActiveTransport(status, transportOptions())) {
       return false;
     }
-    return !destroyed && canAttemptKavitaRequest(reachability, options);
+    return (
+      !destroyed &&
+      !isNativeConnectivityUnconfirmed() &&
+      canAttemptKavitaRequest(reachability, options)
+    );
   }
 
   async function ensureClientTransport(signal?: AbortSignal): Promise<boolean> {
-    if (destroyed || signal?.aborted) return false;
+    if (destroyed || signal?.aborted || isNativeConnectivityUnconfirmed()) return false;
     const available = await networkAvailable({ manual: true });
-    return available && !destroyed && !signal?.aborted;
+    return available && !destroyed && !signal?.aborted && !isNativeConnectivityUnconfirmed();
   }
 
   async function refreshSyncStatus(): Promise<void> {
@@ -1501,7 +1496,10 @@
     const recoveryProbe = options.recoveryProbe ?? false;
     const allowUnreachableProbe = manual || recoveryProbe;
 
-    if (!allowUnreachableProbe && !canAttemptKavitaRequest(reachability, { manual: false })) {
+    if (
+      (!showFeedback && isNativeConnectivityUnconfirmed()) ||
+      (!allowUnreachableProbe && !canAttemptKavitaRequest(reachability, { manual: false }))
+    ) {
       return Promise.resolve({ status: 'unavailable' });
     }
     if (destroyed || conflict || resolvingOpenProgress || acceptingRemoteProgress) {
@@ -1523,7 +1521,7 @@
         if (syncWork === work) {
           syncWork = null;
         }
-        if (pendingReconnectSync && !destroyed) {
+        if (pendingReconnectSync && !destroyed && !isNativeConnectivityUnconfirmed()) {
           pendingReconnectSync = false;
           void syncProgress({
             showFeedback: false,
@@ -1555,7 +1553,8 @@
         !inFlightAllowedProbe &&
         allowUnreachableProbe &&
         !destroyed &&
-        !reachability.offline
+        !reachability.offline &&
+        !isNativeConnectivityUnconfirmed()
       ) {
         return startSingleProgressSync({ manual, showFeedback, recoveryProbe });
       }
@@ -1637,7 +1636,13 @@
         : webNetworkAvailable({ manual: allowUnreachableProbe });
       if (!available) {
         if (showFeedback) setMessage(t('library.msg.syncOffline'));
-        if (reconnectBringUpActive && Capacitor.isNativePlatform() && !offline && !destroyed) {
+        if (
+          reconnectBringUpActive &&
+          Capacitor.isNativePlatform() &&
+          !offline &&
+          !isNativeConnectivityUnconfirmed() &&
+          !destroyed
+        ) {
           scheduleNativeConnectivityRecheck(++networkStatusRevision);
           scheduleReconnectSyncRetry(true);
         }
@@ -1741,6 +1746,7 @@
     destroyed = true;
     onReaderOpenChange?.(false);
     if (syncTimer !== null) window.clearTimeout(syncTimer);
+    nativeConnectivityUnconfirmed = false;
     clearNativeConnectivityRecheckTimer();
     clearReconnectSettleTimer();
     clearReconnectSyncRetryTimer();

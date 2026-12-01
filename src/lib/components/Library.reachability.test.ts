@@ -949,7 +949,7 @@ describe('Library and Reader transport and server reachability coordination', ()
     expect(seriesCalls).toBe(2);
   });
 
-  it('queries live status and reaches Kavita for refresh, background sync, reader Sync, and reader Retry download after trailing Android onLost callback', async () => {
+  it('keeps connectivity unconfirmed during the 300ms native recheck after Android onLost and reaches Kavita once stable cellular status is confirmed', async () => {
     capacitorRuntime.native = true;
     capacitorRuntime.status = { connected: true, connectionType: 'cellular' };
 
@@ -1003,23 +1003,28 @@ describe('Library and Reader transport and server reachability coordination', ()
     await waitForCondition(() => seriesCalls === 1);
     await new Promise((resolve) => setTimeout(resolve, 25));
 
-    // Emit hardcoded Android NetworkPlugin.java onLost callback while cellular stays active
+    // Emit hardcoded Android NetworkPlugin.java onLost callback while cellular stays active:
+    // connectivity stays unconfirmed until the 300ms delayed native check completes.
+    await saveLocalProgress(downloadedBook, 'epubcfi(/6/4!/4/8)', '//body/p[8]', 0.35, 1);
     for (const listener of networkListeners) {
       listener({ connected: false, connectionType: 'none' });
     }
-    await new Promise((resolve) => setTimeout(resolve, 25));
-
-    // 1. Manual refresh queries live cellular status and reaches Kavita
-    target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')!.click();
-    await waitForCondition(() => seriesCalls === 2);
-
-    // 2. Background sync queries live cellular status and uploads queued progress
-    await saveLocalProgress(downloadedBook, 'epubcfi(/6/4!/4/8)', '//body/p[8]', 0.35, 1);
     for (const listener of appStateListeners) listener({ isActive: false });
-    await waitForCondition(() => progressSaves === 1);
+    window.dispatchEvent(new Event('online'));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(seriesCalls).toBe(1);
+    expect(progressSaves).toBe(0);
+
+    // Once the 300ms delayed native check confirms cellular is stably active, queued progress
+    // and catalog refresh resume automatically and manual refresh remains available.
+    await waitForCondition(() => seriesCalls === 2 && progressSaves === 1);
     expect(await getPendingSync(server.id)).toEqual([]);
 
-    // 3. Reader startup failure Retry download + Reader toolbar Sync remain available and reach Kavita
+    target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')!.click();
+    await waitForCondition(() => seriesCalls === 3);
+
+    // Reader startup failure Retry download + Reader toolbar Sync also wait for stable recheck
+    // confirmation and reach Kavita afterward.
     openReaderSessionMock.mockRejectedValueOnce(new Error('corrupt epub'));
     target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
     await waitForCondition(() => {
@@ -1040,15 +1045,21 @@ describe('Library and Reader transport and server reachability coordination', ()
         openReaderSessionMock.mock.calls.length > openCallsBeforeRetry,
     );
 
-    // Emit another bogus onLost while inside Reader, then tap Sync
+    // Emit another bogus onLost while inside Reader: immediate Sync is blocked while unconfirmed,
+    // then succeeds once the 300ms delayed native check confirms cellular.
+    const seriesBeforeReaderDisconnect = seriesCalls;
+    const readerReadsBeforeDisconnect = progressReads;
     for (const listener of networkListeners) {
       listener({ connected: false, connectionType: 'none' });
     }
-    await new Promise((resolve) => setTimeout(resolve, 25));
-
-    const readerReadsBeforeSync = progressReads;
     target.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')!.click();
     flushSync();
+    target.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!.click();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(progressReads).toBe(readerReadsBeforeDisconnect);
+
+    await waitForCondition(() => seriesCalls > seriesBeforeReaderDisconnect);
+    const readerReadsBeforeSync = progressReads;
     target.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!.click();
     await waitForCondition(() => progressReads > readerReadsBeforeSync);
   });

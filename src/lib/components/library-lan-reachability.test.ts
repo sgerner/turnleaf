@@ -2520,75 +2520,33 @@ describe('LAN transport and Kavita reachability component journeys', () => {
           .disabled,
     );
 
-    // Queue reading progress and simulate Android `svc wifi disable` + `svc data disable`:
-    // 1. Wi-Fi onLost arrives while getStatus() probe is still pending on the native bridge.
-    // 2. Cellular onLost arrives before Wi-Fi's probe resolves, while ConnectivityManager.getActiveNetwork()
-    //    still transiently reports the departing cellular interface (`{ connected: false, connectionType: 'cellular' }`)
-    //    for a few milliseconds before settling to `{ connected: false, connectionType: 'none' }`.
-    await database.saveLocalProgress(
-      downloadedBook,
-      'epubcfi(/6/4!/4/2:0)',
-      '/body/DocFragment[2]/body/p[1]',
-      0.5,
-      1,
-    );
-    fixture.requests.length = 0;
-    fixture.uploads.length = 0;
-
-    const wifiVerifyProbe = createDeferred<ConnectionStatus>();
-    let teardownStatusCalls = 0;
-    vi.mocked(Network.getStatus).mockImplementation(async () => {
-      teardownStatusCalls += 1;
-      if (teardownStatusCalls === 1) {
-        return wifiVerifyProbe.promise;
-      }
-      if (teardownStatusCalls <= 3) {
-        return { connected: false, connectionType: 'cellular' };
-      }
-      return { ...harness.networkStatus };
+    // Queue reading progress via Reader relocation (before the 2.5s debounce fires) and simulate
+    // radio teardown where Network.getStatus() transiently reports connected while app-background,
+    // window-online, and an active networkAvailable() probe occur before the 300ms native check completes.
+    container!.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(() => harness.readerProps !== null);
+    harness.readerProps!.onRelocated({
+      cfi: 'epubcfi(/6/4!/4/2:0)',
+      xpath: '/body/DocFragment[2]/body/p[1]',
+      percentage: 0.5,
+      spineIndex: 1,
     });
-
-    for (const listener of harness.networkListeners) {
-      listener({ connected: false, connectionType: 'none' });
-    }
-    for (const listener of harness.networkListeners) {
-      listener({ connected: false, connectionType: 'none' });
-    }
-    wifiVerifyProbe.resolve({ connected: true, connectionType: 'cellular' });
-
-    // Android finishes tearing down cellular shortly afterward with no further callback.
-    await new Promise((resolve) => setTimeout(resolve, 15));
-    harness.networkStatus = { connected: false, connectionType: 'none' };
-
-    // Wait past the 300ms native connectivity recheck window: zero authenticated requests
-    // may be sent during teardown, and the 300ms recheck must settle Library into offline mode.
-    await waitForCondition(
-      () =>
-        Boolean(container!.textContent?.includes('No network connection')) &&
-        container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
-          .disabled,
-      1_500,
+    container!.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
+    await waitForCondition(() =>
+      Boolean(
+        Array.from(container!.querySelectorAll('button')).find((button) =>
+          button.textContent?.includes('Retry sync'),
+        ),
+      ),
     );
-    expect(fixture.requests).toHaveLength(0);
     expect(fixture.uploads).toHaveLength(0);
-
-    // Also verify single-interface teardown where a single onLost sees departing cellular at T=0ms
-    // and OS status settles to 'none' 20ms later with no subsequent callback: the 300ms recheck
-    // must remain scheduled and transition Library cleanly to offline.
-    vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
-    harness.emitNetworkChange({ connected: true, connectionType: 'cellular' });
-    await waitForCondition(
-      () =>
-        !container!.textContent?.includes('No network connection') &&
-        !container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
-          .disabled,
-    );
     fixture.requests.length = 0;
 
-    let singleTeardownCalls = 0;
+    let teardownInProgress = true;
+    let statusCallsDuringTeardown = 0;
     vi.mocked(Network.getStatus).mockImplementation(async () => {
-      singleTeardownCalls += 1;
-      if (singleTeardownCalls === 1) {
+      if (teardownInProgress) {
+        statusCallsDuringTeardown += 1;
         return { connected: true, connectionType: 'cellular' };
       }
       return { ...harness.networkStatus };
@@ -2597,16 +2555,72 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     for (const listener of harness.networkListeners) {
       listener({ connected: false, connectionType: 'none' });
     }
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    for (const listener of harness.networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    flushSync();
+
+    // While OS status is still transiently reporting connected during radio teardown, fire
+    // app-background, window-online, and an active Settings API key probe (networkAvailable({ manual: true })):
+    // none may clear or override the pending 300ms native check or send authenticated requests.
+    harness.emitAppState(false);
+    window.dispatchEvent(new Event('online'));
+    container!.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
+    await waitForCondition(() =>
+      Boolean(container!.querySelector<HTMLInputElement>('#replacement-api-key')),
+    );
+    const replacementInput = container!.querySelector<HTMLInputElement>('#replacement-api-key')!;
+    setInputValue(replacementInput, 'lan-key-1');
+    flushSync();
+    replacementInput.closest('form')!.requestSubmit();
+    await waitForCondition(() =>
+      Boolean(
+        container!.textContent?.includes(
+          'No network connection. Connect to Kavita to update the API key.',
+        ),
+      ),
+    );
+    container!.querySelector<HTMLButtonElement>('[aria-label="Close settings"]')!.click();
+    flushSync();
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(statusCallsDuringTeardown).toBe(0);
+    expect(fixture.requests).toHaveLength(0);
+    expect(fixture.uploads).toHaveLength(0);
+
+    // Android finishes tearing down cellular before the 300ms delayed native check fires.
+    teardownInProgress = false;
     harness.networkStatus = { connected: false, connectionType: 'none' };
 
-    await waitForCondition(
-      () =>
-        Boolean(container!.textContent?.includes('No network connection')) &&
-        container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
-          .disabled,
-      1_500,
-    );
+    // Wait past the 300ms native connectivity recheck window: zero authenticated requests
+    // may have been sent, queued sync remains pending, and Library stays offline.
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    expect(
+      container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!.disabled,
+    ).toBe(true);
+    expect(container!.textContent).toContain('No network connection');
     expect(fixture.requests).toHaveLength(0);
+    expect(fixture.uploads).toHaveLength(0);
+    expect(await database.getPendingSync('primary')).toHaveLength(1);
+
+    // Once stable reconnection is confirmed, queued sync resumes and drains cleanly.
+    vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
+    harness.emitNetworkChange({ connected: true, connectionType: 'wifi' });
+    await waitForCondition(
+      async () =>
+        fixture!.uploads.length === 1 &&
+        (await database.getPendingSync('primary')).length === 0 &&
+        !container!.textContent?.includes('No network connection') &&
+        !container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
+          .disabled,
+      2_000,
+    );
+    expect(fixture.uploads).toEqual([
+      expect.objectContaining({
+        chapterId: 101,
+        pageNum: 2,
+        bookScrollId: '/body/DocFragment[2]/body/p[1]',
+      }),
+    ]);
   });
 });

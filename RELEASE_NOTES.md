@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: keep native connectivity unconfirmed during delayed recheck
 - fix: avoid unsolicited requests and preserve recheck on native onLost
 - fix: scope pre-download transport check to native platforms
 - fix: coordinate OS transport availability and Kavita server reachability
