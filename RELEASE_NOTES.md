@@ -5,6 +5,11 @@
 - fix(sync): require readable book and fence chapter-zero bootstrap
 - Harden Kavita progress sync across clear/reset and cross-device edge cases
 - Align EPUB reading progress sync with Kavita's zero-based ProgressDto contract and guard queued progress across storage resets
+- refactor: remove unreachable guards in Kavita module
+- test(android): cover CLI cert pin override precedence and CI step flags
+- ci(android): enforce release cert pin and upfront master check on tags
+- ci(android): support Build-Tools 37+ apksigner certificate output formats
+- ci(android): pin release signing certificate and verify APK manifest
 - chore(deps): patch transitive npm audit advisories
 - fix: share generation-bound reader sync and gate recovery reachability on I/O
 - fix: serialize download ownership, handover probes, and offline sync retries
