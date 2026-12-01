@@ -309,6 +309,7 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
     for (const expectedPostSignStep of [
       'Restore signing key',
       'Build signed release APK',
+      'Verify Android Capacitor sync and manifests',
       'Smoke-test signed release APK',
       'Stage release artifacts and notes',
       'Attest release APK build provenance',

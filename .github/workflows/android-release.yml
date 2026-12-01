@@ -323,6 +323,18 @@ jobs:
             fi
           done
 
+      - name: Verify Android Capacitor sync and manifests
+        if: steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.confirm_current_before_signing.outputs.is_current == 'true'
+        run: |
+          set -eu
+          ANDROID_STATUS="$(git status --porcelain -- android)"
+          if [ -n "$ANDROID_STATUS" ]; then
+            printf '%s\n' "$ANDROID_STATUS" >&2
+            git --no-pager diff -- android >&2
+            echo "Android project files have out-of-sync changes. Run 'npm run cap:sync' and commit updated files in android/." >&2
+            exit 1
+          fi
+
       - name: Smoke-test signed release APK
         if: steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.confirm_current_before_signing.outputs.is_current == 'true'
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
@@ -416,7 +428,10 @@ jobs:
             scripts/github-release.mjs
             scripts/verify-release-apk.mjs
             scripts/android-build.mjs
+            scripts/check-capacitor-manifests.mjs
+            scripts/capacitor-plugins.mjs
             scripts/check-android-sdk.mjs
+            scripts/ios-sync.mjs
             scripts/run-command.mjs
             android/variables.gradle
             package.json
