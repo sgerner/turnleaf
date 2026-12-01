@@ -31,6 +31,7 @@ const einkCss = readFileSync(repoUrl('src/lib/themes/eink.css'), 'utf8');
 const appSvelte = readFileSync(repoUrl('src/App.svelte'), 'utf8');
 const librarySvelte = readFileSync(repoUrl('src/lib/components/Library.svelte'), 'utf8');
 const readerSvelte = readFileSync(repoUrl('src/lib/components/Reader.svelte'), 'utf8');
+const readerStyleCss = readerSvelte.match(/<style>([\s\S]*?)<\/style>/)?.[1] ?? '';
 const skeletonBaseThemeCss = readFileSync(
   repoUrl('node_modules/@skeletonlabs/skeleton/src/base/theme.css'),
   'utf8',
@@ -473,6 +474,118 @@ describe('theme contrast and control boundary normalization', () => {
         for (const [label, ratio] of checks) {
           if (ratio < 3) {
             failures.push(`${theme}/${mode} ${label}: ${ratio.toFixed(2)}`);
+          }
+        }
+      }
+    }
+
+    expect(failures).toEqual([]);
+  });
+
+  it('enforces reader shell mixed-mode contrast for toolbar, panels, keyboard focus, and progress across all 23 themes', () => {
+    expect(readerSvelte).toContain('style:color-scheme={appearance.mode}');
+    expect(extractPropertyFromSelector(readerStyleCss, '.reader-shell', 'color-scheme')).toBe(
+      'light',
+    );
+    expect(
+      extractPropertyFromSelector(
+        readerStyleCss,
+        ".reader-shell[data-mode='dark']",
+        'color-scheme',
+      ),
+    ).toBe('dark');
+    expect(readerStyleCss).not.toContain(".reader-shell[data-mode='dark'] .reader-viewport");
+
+    const failures: string[] = [];
+    const mixedPairs: Array<[ColorMode, ColorMode]> = [
+      ['light', 'dark'],
+      ['dark', 'light'],
+    ];
+
+    for (const theme of skeletonThemes) {
+      for (const [appMode, readerMode] of mixedPairs) {
+        // Start from :root[data-theme][data-mode=appMode] and cascade .reader-shell[data-mode=readerMode]
+        const vars = loadThemeMap(theme, appMode);
+        for (const [key, value] of extractRuleDeclarations(
+          appCss,
+          (sel) => sel === `[data-mode='${readerMode}']`,
+        )) {
+          vars.set(key, value);
+        }
+        for (const [key, value] of extractRuleDeclarations(
+          readerStyleCss,
+          (sel) =>
+            sel === '.reader-shell' ||
+            (readerMode === 'dark' && sel === ".reader-shell[data-mode='dark']"),
+        )) {
+          vars.set(key, value);
+        }
+
+        const readerBg = evaluateColor('var(--reader-background)', vars, readerMode);
+        const readerBarBg = evaluateColor('var(--reader-bar-bg)', vars, readerMode);
+        const readerBarText = evaluateColor('var(--reader-bar-text)', vars, readerMode);
+        const panelSurface = evaluateColor('var(--color-surface-50-950)', vars, readerMode);
+        const tonalText = evaluateColor('var(--turnleaf-text-strong)', vars, readerMode);
+        const placeholder = evaluateColor('var(--field-placeholder)', vars, readerMode);
+        const activeModeBg = evaluateColor('var(--color-primary-700-300)', vars, readerMode);
+        const activeModeFg = evaluateColor(
+          'var(--color-primary-contrast-700-300)',
+          vars,
+          readerMode,
+        );
+        const controlBorder = evaluateColor('var(--control-border)', vars, readerMode);
+        const progressTrack = evaluateColor('var(--progress-track-bg)', vars, readerMode);
+        const progressFill = evaluateColor('var(--progress-fill-bg)', vars, readerMode);
+        const focusInner = evaluateColor('var(--focus-ring-inner)', vars, readerMode);
+        const focusOuter = evaluateColor('var(--focus-ring-outer)', vars, readerMode);
+
+        const textChecks: Array<[string, number]> = [
+          ['.reader-toolbar-title on .reader-bar', contrastRatio(readerBarText, readerBarBg)],
+          ['toolbar/panel tonal control text', contrastRatio(tonalText, panelSurface)],
+          ['active appearance mode button text', contrastRatio(activeModeFg, activeModeBg)],
+          ['panel input placeholder', contrastRatio(placeholder, panelSurface)],
+        ];
+        for (const [label, ratio] of textChecks) {
+          if (ratio < 4.5) {
+            failures.push(
+              `${theme} (app=${appMode}, reader=${readerMode}) ${label}: ${ratio.toFixed(2)}`,
+            );
+          }
+        }
+
+        const nonTextChecks: Array<[string, number]> = [
+          ['.reader-bar border on reader shell', contrastRatio(controlBorder, readerBg)],
+          ['toolbar button border on .reader-bar', contrastRatio(controlBorder, readerBarBg)],
+          [
+            'panel/select/input/checkbox border on panel',
+            contrastRatio(controlBorder, panelSurface),
+          ],
+          ['.reader-progress-track border on reader shell', contrastRatio(controlBorder, readerBg)],
+          [
+            '.reader-progress-fill on .reader-progress-track',
+            contrastRatio(progressFill, progressTrack),
+          ],
+          ['focus inner vs outer', contrastRatio(focusInner, focusOuter)],
+          [
+            'focus ring on .reader-bar',
+            Math.max(
+              contrastRatio(focusInner, readerBarBg),
+              contrastRatio(focusOuter, readerBarBg),
+            ),
+          ],
+          [
+            'focus ring on panel card',
+            Math.max(
+              contrastRatio(focusInner, panelSurface),
+              contrastRatio(focusOuter, panelSurface),
+            ),
+          ],
+        ];
+        for (const [label, ratio] of nonTextChecks) {
+          if (ratio < 3) {
+            failures.push(
+              `${theme} (app=${appMode}, reader=${readerMode}) ${label}: ${ratio.toFixed(2)}`,
+            );
           }
         }
       }

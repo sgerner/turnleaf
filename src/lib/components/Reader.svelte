@@ -1661,6 +1661,7 @@
 <main
   class="reader-shell"
   data-mode={appearance.mode}
+  style:color-scheme={appearance.mode}
   style:--reader-margin={`${appearance.margin}px`}
   aria-describedby={hasOpenReaderPanel() ? undefined : 'reader-keyboard-help'}
 >
@@ -2832,7 +2833,7 @@
     >
       <div
         bind:this={syncConfirmationPanel}
-        class="card preset-filled-surface-50-950 max-h-[calc(100dvh-2rem)] min-w-0 w-full max-w-sm overflow-auto p-5 shadow-xl"
+        class="card preset-filled-surface-50-950 preset-outlined-surface-300-700 max-h-[calc(100dvh-2rem)] min-w-0 w-full max-w-sm overflow-auto p-5 shadow-xl"
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="reader-sync-confirm-title"
@@ -2945,6 +2946,7 @@
     overflow: hidden;
     background: var(--reader-background);
     color: var(--reader-text);
+    color-scheme: light;
     touch-action: pan-y;
     user-select: none;
     --reader-background: var(--color-surface-50);
@@ -2965,7 +2967,7 @@
     --reader-safe-bottom: max(1rem, var(--reader-inset-bottom));
     --reader-safe-left: max(1rem, var(--reader-inset-left));
     --reader-bottom-gutter: 3rem;
-    --reader-progress-height: 0.25rem;
+    --reader-progress-height: 0.375rem;
   }
 
   .reader-viewport {
@@ -2995,11 +2997,6 @@
     max-width: none;
     contain: layout paint;
     background: var(--reader-background);
-    color-scheme: light;
-  }
-
-  .reader-shell[data-mode='dark'] .reader-viewport {
-    color-scheme: dark;
   }
 
   .reader-viewport :global(.epub-container) {
@@ -3027,6 +3024,7 @@
   }
 
   .reader-shell[data-mode='dark'] {
+    color-scheme: dark;
     --reader-background: var(--color-surface-950);
     --reader-text: var(--color-surface-50);
     --reader-bar-bg: var(--color-surface-950);
@@ -3284,9 +3282,11 @@
   }
 
   .reader-progress-track {
+    box-sizing: border-box;
     height: var(--reader-progress-height);
     overflow: hidden;
     border-radius: 9999px;
+    border: 1px solid var(--control-border);
     background: var(--progress-track-bg);
   }
 
@@ -3323,6 +3323,7 @@
     );
     overflow-x: hidden;
     overflow-y: auto;
+    border: 1px solid var(--control-border);
     padding: clamp(0.75rem, 4vw, 1.25rem);
     z-index: 1;
   }
