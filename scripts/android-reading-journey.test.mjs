@@ -178,6 +178,10 @@ describe('Android reading journey fixture', () => {
     const simulatedLeak = await fetch(`http://127.0.0.1:${fixture.port}/hostile/img-src.png`);
     expect(simulatedLeak.status).toBe(204);
     expect(fixture.hostileRequests).toEqual(['/hostile/img-src.png']);
+
+    const connectivityProbe = await fetch(`http://127.0.0.1:${fixture.port}/connectivity-check`);
+    expect(connectivityProbe.status).toBe(503);
+    expect(fixture.notFoundPaths).toEqual([]);
   });
 
   it('turns across multiple pages in chapter 1 until chapter 2 is visible', async () => {
