@@ -45,7 +45,7 @@ export function flushProgress(
 }
 
 async function run(client: KavitaClient, serverId: string, signal?: AbortSignal): Promise<void> {
-  const failures: unknown[] = [];
+  const failures = new Map<string, { item: PendingSyncItem; error: unknown }>();
   const attempted = new Map<string, PendingSyncItem>();
   let stoppedByTransport = false;
   while (!stoppedByTransport && !signal?.aborted) {
@@ -61,8 +61,14 @@ async function run(client: KavitaClient, serverId: string, signal?: AbortSignal)
       }
       attempted.set(item.bookId, item);
       try {
-        await client.saveProgress(JSON.parse(item.payload) as KavitaProgress);
+        const parsed = JSON.parse(item.payload) as KavitaProgress;
+        await (signal ? client.saveProgress(parsed, signal) : client.saveProgress(parsed));
         await confirmSync(item.bookId, new Date().toISOString(), item.revision, item.updatedAt);
+        failures.delete(item.bookId);
+        if (signal?.aborted) {
+          stoppedByTransport = true;
+          break;
+        }
       } catch (error) {
         if (shouldStopFlush(error)) {
           stoppedByTransport = true;
@@ -74,14 +80,34 @@ async function run(client: KavitaClient, serverId: string, signal?: AbortSignal)
           item.revision,
           item.updatedAt,
         );
-        failures.push(error);
+        failures.set(item.bookId, { item, error });
+        if (signal?.aborted) {
+          stoppedByTransport = true;
+          break;
+        }
       }
     }
   }
-  if (failures.length > 0) {
-    throw new AggregateError(
-      failures,
-      `${failures.length} reading progress item${failures.length === 1 ? '' : 's'} failed to sync.`,
+  if (failures.size > 0) {
+    const currentByBook = new Map(
+      (await getPendingSync(serverId)).map((pending) => [pending.bookId, pending]),
     );
+    const activeFailures: unknown[] = [];
+    for (const [bookId, entry] of failures) {
+      const current = currentByBook.get(bookId);
+      if (
+        current &&
+        current.revision === entry.item.revision &&
+        current.updatedAt === entry.item.updatedAt
+      ) {
+        activeFailures.push(entry.error);
+      }
+    }
+    if (activeFailures.length > 0) {
+      throw new AggregateError(
+        activeFailures,
+        `${activeFailures.length} reading progress item${activeFailures.length === 1 ? '' : 's'} failed to sync.`,
+      );
+    }
   }
 }

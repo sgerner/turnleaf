@@ -1575,9 +1575,8 @@ it('settles pending native read requests immediately on abort while plugin calls
   );
 });
 
-it('waits for dispatched native saveProgress mutations to settle before rejecting on abort or starting replacements', async () => {
+it('aborts unstarted native and browser saveProgress hops on held gates or redirects while preserving already-dispatched writes', async () => {
   capacitorRuntime.native = true;
-  const client = new KavitaClient('https://books.example.com', 'abc123', () => true);
   const baseProgress = {
     libraryId: 1,
     seriesId: 2,
@@ -1586,6 +1585,7 @@ it('waits for dispatched native saveProgress mutations to settle before rejectin
     pageNum: 10,
   };
 
+  const client = new KavitaClient('https://books.example.com', 'abc123', () => true);
   const preAborted = new AbortController();
   preAborted.abort();
   await expect(client.saveProgress(baseProgress, preAborted.signal)).rejects.toMatchObject({
@@ -1593,6 +1593,44 @@ it('waits for dispatched native saveProgress mutations to settle before rejectin
   });
   expect(CapacitorHttp.request).not.toHaveBeenCalled();
 
+  // 1. Native abort during a held gate prevents dispatching hop 1.
+  let releaseNativeGate!: (allowed: boolean) => void;
+  const gatedNativeClient = new KavitaClient(
+    'https://books.example.com',
+    'abc123',
+    () =>
+      new Promise<boolean>((resolve) => {
+        releaseNativeGate = resolve;
+      }),
+  );
+  const gateController = new AbortController();
+  const gatedNativeWrite = gatedNativeClient.saveProgress(baseProgress, gateController.signal);
+  gateController.abort();
+  await expect(gatedNativeWrite).rejects.toMatchObject({ name: 'AbortError' });
+  releaseNativeGate(true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(CapacitorHttp.request).not.toHaveBeenCalled();
+  expect(getDiagnosticCount()).toBe(0);
+
+  // 2. Native abort between redirect hops prevents dispatching hop 2.
+  const redirectController = new AbortController();
+  vi.mocked(CapacitorHttp.request).mockImplementationOnce(async () => {
+    redirectController.abort();
+    return {
+      status: 307,
+      headers: { Location: '/kavita/api/Reader/progress' },
+      data: '',
+      url: '',
+    };
+  });
+  await expect(client.saveProgress(baseProgress, redirectController.signal)).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+  expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
+  expect(getDiagnosticCount()).toBe(0);
+
+  // 3. Already-dispatched native write hop settles before replacement writes and preserves its outcome.
+  vi.mocked(CapacitorHttp.request).mockClear();
   const events: string[] = [];
   let rejectFirstMutation!: (reason?: unknown) => void;
   vi.mocked(CapacitorHttp.request)
@@ -1607,14 +1645,15 @@ it('waits for dispatched native saveProgress mutations to settle before rejectin
     })
     .mockImplementationOnce(async () => {
       events.push('plugin-start:2');
-      return { status: 200, headers: {}, data: '', url: '' };
+      return { status: 204, headers: {}, data: '', url: '' };
     });
 
   const controller = new AbortController();
   let firstSettled = false;
   const flow = (async () => {
     await expect(client.saveProgress(baseProgress, controller.signal)).rejects.toMatchObject({
-      name: 'AbortError',
+      kind: 'network',
+      message: 'Kavita could not be reached. Check the address and network.',
     });
     firstSettled = true;
     events.push('caller-settled:1');
@@ -1641,6 +1680,160 @@ it('waits for dispatched native saveProgress mutations to settle before rejectin
     'plugin-start:2',
     'caller-settled:2',
   ]);
+  clearDiagnostics();
+
+  // 4. Browser saveProgress aborts during a held gate and between redirect hops without mid-write fetch abort.
+  capacitorRuntime.native = false;
+  let releaseBrowserGate!: (allowed: boolean) => void;
+  const gatedBrowserClient = new KavitaClient(
+    'https://books.example.com',
+    'abc123',
+    () =>
+      new Promise<boolean>((resolve) => {
+        releaseBrowserGate = resolve;
+      }),
+  );
+  const browserGateController = new AbortController();
+  const gatedBrowserWrite = gatedBrowserClient.saveProgress(
+    baseProgress,
+    browserGateController.signal,
+  );
+  browserGateController.abort();
+  await expect(gatedBrowserWrite).rejects.toMatchObject({ name: 'AbortError' });
+  releaseBrowserGate(true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(fetch).not.toHaveBeenCalled();
+
+  const browserRedirectController = new AbortController();
+  const dispatchedSignals: Array<AbortSignal | null | undefined> = [];
+  const browserFetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+    dispatchedSignals.push(init?.signal);
+    browserRedirectController.abort();
+    return {
+      ok: false,
+      status: 307,
+      type: 'basic',
+      headers: {
+        get: (name: string) =>
+          name.toLowerCase() === 'location' ? '/kavita/api/Reader/progress' : null,
+      },
+    } as unknown as Response;
+  });
+  vi.stubGlobal('fetch', browserFetchMock as unknown as typeof fetch);
+
+  const browserClient = new KavitaClient('https://books.example.com', 'abc123', () => true);
+  await expect(
+    browserClient.saveProgress(baseProgress, browserRedirectController.signal),
+  ).rejects.toMatchObject({ name: 'AbortError' });
+  expect(browserFetchMock).toHaveBeenCalledTimes(1);
+  expect(dispatchedSignals[0]?.aborted).toBe(false);
+  expect(getDiagnosticCount()).toBe(0);
+});
+
+it('gates every browser GET and POST hop on navigator.onLine and the live transport callback', async () => {
+  capacitorRuntime.native = false;
+  let transportAllowed = true;
+  const gate = vi.fn(async () => transportAllowed);
+  const client = new KavitaClient('https://books.example.com', 'abc123', gate);
+
+  // Offline via navigator.onLine blocks GET (detail, progress, cover) and POST (/api/Series/v2) before fetch.
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+  for (const call of [
+    () => client.getSeriesDetail(4),
+    () => client.getProgress(7),
+    () => client.getCover(4),
+    () => client.getBookSeries(),
+  ]) {
+    await expect(call()).rejects.toMatchObject({
+      kind: 'network',
+      transportDenied: true,
+    });
+  }
+  expect(fetch).not.toHaveBeenCalled();
+  expect(getDiagnosticCount()).toBe(0);
+
+  // Transport callback denial also blocks GET and POST before fetch with zero diagnostics or retries.
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+  transportAllowed = false;
+  for (const call of [
+    () => client.getSeriesDetail(4),
+    () => client.getProgress(7),
+    () => client.getCover(4),
+    () => client.getBookSeries(),
+  ]) {
+    await expect(call()).rejects.toMatchObject({
+      kind: 'network',
+      message: 'No network connection.',
+      transportDenied: true,
+    });
+  }
+  expect(fetch).not.toHaveBeenCalled();
+  expect(getDiagnosticCount()).toBe(0);
+
+  // Disconnect between redirect hops blocks hop 2 on both GET and POST catalog requests.
+  transportAllowed = true;
+  const redirectFetch = vi.fn(async () => {
+    transportAllowed = false;
+    return {
+      ok: false,
+      status: 307,
+      type: 'basic',
+      headers: {
+        get: (name: string) =>
+          name.toLowerCase() === 'location'
+            ? '/kavita/api/Series/v2?PageNumber=1&PageSize=500'
+            : null,
+      },
+    } as unknown as Response;
+  });
+  vi.stubGlobal('fetch', redirectFetch as unknown as typeof fetch);
+
+  await expect(client.getBookSeries()).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  expect(redirectFetch).toHaveBeenCalledTimes(1);
+
+  transportAllowed = true;
+  redirectFetch.mockClear();
+  redirectFetch.mockImplementationOnce(async () => {
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    return {
+      ok: false,
+      status: 302,
+      type: 'basic',
+      headers: {
+        get: (name: string) =>
+          name.toLowerCase() === 'location' ? '/kavita/api/Image/series-cover?seriesId=4' : null,
+      },
+    } as unknown as Response;
+  });
+  await expect(client.getCover(4)).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  expect(redirectFetch).toHaveBeenCalledTimes(1);
+
+  // Disconnect between paginated /api/Series/v2 stages blocks page 2..N dispatches.
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+  transportAllowed = true;
+  const pagedFetch = vi.fn(async () => {
+    transportAllowed = false;
+    return {
+      ok: true,
+      status: 200,
+      type: 'basic',
+      headers: paginationHeaders(3, 1, 1200),
+      json: async () => makeSeriesPage(1, 500),
+    } as unknown as Response;
+  });
+  vi.stubGlobal('fetch', pagedFetch as unknown as typeof fetch);
+
+  await expect(client.getBookSeries()).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  expect(pagedFetch).toHaveBeenCalledTimes(1);
   expect(getDiagnosticCount()).toBe(0);
 });
 
