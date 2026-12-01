@@ -78,7 +78,14 @@ const verifyDownloadedEpubMock = vi.fn(async (path: string) => ({
 
 vi.mock('../downloads/native-download', () => ({
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
-  EpubTransferError: class EpubTransferError extends Error {},
+  EpubTransferError: class EpubTransferError extends Error {
+    readonly transportDenied: boolean;
+    constructor(message: string, transportDenied = false) {
+      super(message);
+      this.name = 'EpubTransferError';
+      this.transportDenied = transportDenied;
+    }
+  },
   bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
   cacheCover: vi.fn(async () => 'cover'),
   clearCoverCache: vi.fn(async () => {}),
@@ -1022,33 +1029,28 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
 
       await heldProgressStarted.promise;
 
-      // Disconnect while manual reader sync's first progress upload is in flight
+      // Disconnect and reconnect while manual reader sync's first progress upload is still held on
+      // the native bridge: reconnect schedules a deferred retry without sending offline requests,
+      // and once the held bridge call unwinds, the queued retry uploads both items cleanly.
       networkConnected = false;
       for (const listener of networkListeners) {
         listener({ connected: false, connectionType: 'none' });
       }
-      await waitForCondition(() =>
-        Boolean(
-          target.textContent?.includes(
-            'Kavita is unavailable. Your reading position is saved here.',
-          ),
-        ),
-      );
 
-      // Reconnect and immediately tap manual reader sync BEFORE the held pre-disconnect upload settles
       networkConnected = true;
       for (const listener of networkListeners) {
         listener({ connected: true, connectionType: 'wifi' });
       }
-      await waitForCondition(() =>
-        Boolean(target.querySelector('[aria-label="Sync latest reading position"]')),
-      );
-      target
-        .querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!
-        .click();
-      flushSync();
+      await new Promise((resolve) => setTimeout(resolve, 15));
 
       releaseHeldProgress.resolve();
+      await waitForCondition(() =>
+        Boolean(
+          target.textContent?.includes(
+            'Reading progress is saved here and still waiting to upload.',
+          ),
+        ),
+      );
       await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
       expect(offlineRequests).toEqual([]);
 
