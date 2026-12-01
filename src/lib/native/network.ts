@@ -114,6 +114,15 @@ async function registerNetworkListener(epoch: number): Promise<boolean> {
         return;
       }
       const normalized = normalizeNativeNetworkStatus(rawStatus);
+      if (rawStatus?.connectionType === 'none') {
+        clearSettleRecheckTimer();
+        latestAppliedProbeId = ++probeSequence;
+        commitSnapshot(DISCONNECTED_SNAPSHOT);
+        if (epoch === trackerEpoch && transitionSubscribers.size > 0) {
+          scheduleSettleRecheck(epoch);
+        }
+        return;
+      }
       void probeNativeNetworkStatus({
         suspectDisconnect: !normalized.active,
         scheduleSettleRecheck: !normalized.active,
@@ -208,18 +217,6 @@ function seedConnectivity(): Promise<NativeNetworkSnapshot> {
   });
   pendingSeed = currentSeed;
   return currentSeed;
-}
-
-export function getNativeDisconnectGeneration(): number {
-  return disconnectGeneration;
-}
-
-export function bumpNativeDisconnectGeneration(): number {
-  disconnectGeneration += 1;
-  statusGeneration += 1;
-  latestAppliedProbeId = ++probeSequence;
-  pendingSeed = null;
-  return disconnectGeneration;
 }
 
 export function seedNativeNetworkStatus(): Promise<NativeNetworkSnapshot> {

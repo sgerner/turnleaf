@@ -979,12 +979,11 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     const mountPromise = mountLibrary();
     await waitForCondition(() => vi.mocked(Network.getStatus).mock.calls.length === 1);
 
-    // Disconnect arrives while initial Network.getStatus seed is still pending (1 confirmation probe).
+    // Disconnect arrives while initial Network.getStatus seed is still pending: synchronously commits offline state.
     networkConnected = false;
     for (const listener of networkListeners) {
       listener({ connected: false, connectionType: 'none' });
     }
-    await waitForCondition(() => vi.mocked(Network.getStatus).mock.calls.length === 2);
     statusGate.resolve({ connected: true, connectionType: 'wifi' });
 
     const { target } = await mountPromise;
@@ -992,7 +991,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       Boolean(target.textContent?.includes('No network connection. Showing your saved library.')),
     );
     expect(nativeHttpCalls).toBe(0);
-    expect(Network.getStatus).toHaveBeenCalledTimes(2);
+    expect(Network.getStatus).toHaveBeenCalledTimes(1);
 
     // Reconnect via event confirms live connectivity once and starts catalog refresh with 0 warm getStatus calls.
     networkConnected = true;
@@ -1000,26 +999,25 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       listener({ connected: true, connectionType: 'wifi' });
     }
     await waitForCondition(() => nativeHttpCalls === 1);
-    expect(Network.getStatus).toHaveBeenCalledTimes(3);
+    expect(Network.getStatus).toHaveBeenCalledTimes(2);
 
-    // Disconnect again confirms once, aborts refresh, and blocks queued background syncs from touching CapacitorHttp.
+    // Disconnect again synchronously aborts refresh and blocks queued background syncs from touching CapacitorHttp.
     await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/9)', '//body/p[9]', 0.6, 1);
     networkConnected = false;
     for (const listener of networkListeners) {
       listener({ connected: false, connectionType: 'none' });
     }
-    await waitForCondition(() => vi.mocked(Network.getStatus).mock.calls.length === 4);
     for (const listener of appStateListeners) {
       listener({ isActive: false });
     }
     await new Promise((resolve) => setTimeout(resolve, 25));
 
     expect(nativeHttpCalls).toBe(1);
-    expect(Network.getStatus).toHaveBeenCalledTimes(4);
+    expect(Network.getStatus).toHaveBeenCalledTimes(2);
     expect((await getPendingSync(server.id)).length).toBe(1);
   });
 
-  it('supports unvalidated LAN Wi-Fi with zero warm getStatus calls and ignores spurious Android onLost events', async () => {
+  it('supports unvalidated LAN Wi-Fi with zero warm getStatus calls, confirms untyped loss hints, and recovers after connectionType none via 300ms recheck', async () => {
     nativePlatform = true;
     await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/3)', '//body/p[3]', 0.3, 1);
 
@@ -1030,7 +1028,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     }));
 
     const holdDetail = deferred<void>();
-    let detailStarted = false;
+    let detailCalls = 0;
     let progressUploads = 0;
     capacitorHttpRequestMock.mockImplementation(async (options: { url: string }) => {
       const url = new URL(options.url);
@@ -1042,7 +1040,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
         return { status: 200, headers: {}, url: options.url, data: [seriesListItem(30)] };
       }
       if (url.pathname === '/api/Series/series-detail') {
-        detailStarted = true;
+        detailCalls += 1;
         await holdDetail.promise;
         return { status: 200, headers: {}, url: options.url, data: seriesDetailPayload(30) };
       }
@@ -1050,20 +1048,57 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     });
 
     const { target } = await mountLibrary();
-    await waitForCondition(() => detailStarted && progressUploads === 1);
+    await waitForCondition(() => detailCalls === 1 && progressUploads === 1);
     expect(Network.getStatus).toHaveBeenCalledTimes(1);
 
-    // Spurious Android onLost(cellular) emits { connected: false, connectionType: 'none' } while LAN Wi-Fi stays active.
+    // 1) Untyped loss hint ({ connected: false }) confirms live LAN Wi-Fi immediately without aborting holdDetail.
     for (const listener of networkListeners) {
-      listener({ connected: false, connectionType: 'none' });
+      listener({ connected: false } as unknown as { connected: boolean; connectionType: string });
     }
     await waitForCondition(() => vi.mocked(Network.getStatus).mock.calls.length === 2);
+    expect(target.textContent).not.toContain('No network connection.');
 
     holdDetail.resolve();
     await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
     await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
-    expect(target.textContent).not.toContain('No network connection.');
-    expect(Network.getStatus).toHaveBeenCalledTimes(2);
+
+    // 2) Spurious Android onLost(cellular) ({ connected: false, connectionType: 'none' }) gates offline immediately
+    // and then recovers automatically via the 300ms settle recheck when LAN Wi-Fi remains active.
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/5)', '//body/p[5]', 0.5, 1);
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    flushSync();
+    expect(target.textContent).toContain('No network connection. Showing your saved library.');
+
+    await waitForCondition(() => progressUploads === 2);
+    await waitForCondition(() => detailCalls === 2);
+    await waitForCondition(
+      () =>
+        !target.querySelector('[role="status"]')?.textContent?.includes('No network connection.'),
+    );
+    expect(Network.getStatus).toHaveBeenCalledTimes(3);
+
+    // 3) Window 'offline' racing an in-flight disconnect probe does not drop the 'none' snapshot,
+    // and window 'online' probes live Network.getStatus before reconnecting on unvalidated LAN Wi-Fi.
+    const disconnectProbe = deferred<{ connected: boolean; connectionType: 'none' }>();
+    vi.mocked(Network.getStatus).mockImplementationOnce(() => disconnectProbe.promise);
+    const pendingProbe = probeNativeNetworkStatus({ suspectDisconnect: true });
+
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    window.dispatchEvent(new Event('offline'));
+    disconnectProbe.resolve({ connected: false, connectionType: 'none' });
+    await expect(pendingProbe).resolves.toEqual({
+      connected: false,
+      connectionType: 'none',
+      active: false,
+    });
+
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/7)', '//body/p[7]', 0.7, 1);
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+    window.dispatchEvent(new Event('online'));
+    await waitForCondition(() => progressUploads === 3);
+    expect((await getPendingSync(server.id)).length).toBe(0);
   });
 
   it.each(['in-order', 'out-of-order'] as const)(
@@ -1134,7 +1169,6 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       const stalePreDisconnect = deferred<{ connected: boolean; connectionType: 'wifi' }>();
       vi.mocked(Network.getStatus)
         .mockImplementationOnce(() => stalePreDisconnect.promise)
-        .mockResolvedValueOnce({ connected: false, connectionType: 'none' })
         .mockResolvedValueOnce({ connected: true, connectionType: 'cellular' });
 
       const stalePromise = probeNativeNetworkStatus();
