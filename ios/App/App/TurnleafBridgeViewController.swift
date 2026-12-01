@@ -196,6 +196,13 @@ public final class TurnleafKeepAwakePlugin: CAPPlugin, CAPBridgedPlugin {
 @objc(TurnleafSqliteResetPlugin)
 public final class TurnleafSqliteResetPlugin: CAPPlugin, CAPBridgedPlugin {
     private static let databaseFile = "turnleafSQLite.db"
+    private static let stagedSuffix = ".reset-staged"
+    private static let resetPendingMarker = "turnleafSQLite.reset-pending"
+    private static let sidecarFiles = [
+        "\(databaseFile)-shm",
+        "\(databaseFile)-journal",
+        "\(databaseFile)-wal",
+    ]
     private static let allowedFiles = [
         databaseFile,
         "\(databaseFile)-wal",
@@ -207,38 +214,162 @@ public final class TurnleafSqliteResetPlugin: CAPPlugin, CAPBridgedPlugin {
     public let jsName = "SqliteReset"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "deleteDatabase", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getResetStatus", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "markResetPending", returnType: CAPPluginReturnPromise),
     ]
 
-    @objc func deleteDatabase(_ call: CAPPluginCall) {
+    private func resolveValidatedDatabaseDirectory(_ call: CAPPluginCall) throws -> URL? {
         let requested = call.getString("database") ?? "turnleaf"
         guard requested == "turnleaf" || requested == Self.databaseFile else {
             call.reject("Unsupported database name.")
-            return
+            return nil
         }
 
         let configuredLocation =
             bridge?.config.getPluginConfig("CapacitorSQLite").getString("iosDatabaseLocation")
             ?? "Documents"
+        return try Self.resolveDatabaseDirectory(location: configuredLocation)
+    }
 
+    @objc func markResetPending(_ call: CAPPluginCall) {
         do {
-            let directoryURL = try Self.resolveDatabaseDirectory(location: configuredLocation)
+            guard let directoryURL = try resolveValidatedDatabaseDirectory(call) else {
+                return
+            }
+            try Self.ensureResetPendingMarker(in: directoryURL, fileManager: .default)
+            call.resolve()
+        } catch {
+            call.reject("Could not record pending SQLite reset: \(error.localizedDescription)")
+        }
+    }
+
+    @objc func getResetStatus(_ call: CAPPluginCall) {
+        do {
+            guard let directoryURL = try resolveValidatedDatabaseDirectory(call) else {
+                return
+            }
+            call.resolve([
+                "pending": Self.isResetPending(in: directoryURL, fileManager: .default),
+            ])
+        } catch {
+            call.reject("Could not inspect SQLite reset status: \(error.localizedDescription)")
+        }
+    }
+
+    @objc func deleteDatabase(_ call: CAPPluginCall) {
+        do {
+            guard let directoryURL = try resolveValidatedDatabaseDirectory(call) else {
+                return
+            }
             let fileManager = FileManager.default
+            try Self.ensureResetPendingMarker(in: directoryURL, fileManager: fileManager)
+
             for fileName in Self.allowedFiles {
-                let targetURL = directoryURL.appendingPathComponent(fileName)
-                guard fileManager.fileExists(atPath: targetURL.path) else {
+                let liveURL = directoryURL.appendingPathComponent(fileName)
+                let stagedURL = directoryURL.appendingPathComponent(fileName + Self.stagedSuffix)
+                guard fileManager.fileExists(atPath: liveURL.path) else {
                     continue
                 }
                 do {
-                    try fileManager.removeItem(at: targetURL)
-                } catch let error as NSError where error.domain == NSCocoaErrorDomain
-                    && error.code == NSFileNoSuchFileError
-                {
-                    continue
+                    try Self.removeIfPresent(at: stagedURL, fileManager: fileManager)
+                    try fileManager.moveItem(at: liveURL, to: stagedURL)
+                } catch {
+                    Self.rollbackStagedFiles(in: directoryURL, fileManager: fileManager)
+                    throw error
                 }
             }
+
+            var committedDataDeleted = false
+            for fileName in Self.sidecarFiles + [Self.databaseFile] {
+                let stagedURL = directoryURL.appendingPathComponent(fileName + Self.stagedSuffix)
+                guard fileManager.fileExists(atPath: stagedURL.path) else {
+                    continue
+                }
+                do {
+                    try Self.removeIfPresent(at: stagedURL, fileManager: fileManager)
+                    if fileName.hasSuffix("-wal") || fileName.hasSuffix("-journal") {
+                        committedDataDeleted = true
+                    }
+                } catch {
+                    if !committedDataDeleted {
+                        Self.rollbackStagedFiles(in: directoryURL, fileManager: fileManager)
+                    }
+                    throw error
+                }
+            }
+
+            for fileName in Self.allowedFiles {
+                let liveURL = directoryURL.appendingPathComponent(fileName)
+                let stagedURL = directoryURL.appendingPathComponent(fileName + Self.stagedSuffix)
+                if fileManager.fileExists(atPath: liveURL.path)
+                    || fileManager.fileExists(atPath: stagedURL.path)
+                {
+                    if !committedDataDeleted {
+                        Self.rollbackStagedFiles(in: directoryURL, fileManager: fileManager)
+                    }
+                    throw NSError(
+                        domain: "TurnleafSqliteResetPlugin",
+                        code: 5,
+                        userInfo: [
+                            NSLocalizedDescriptionKey:
+                                "Database reset left residual file for \(fileName).",
+                        ]
+                    )
+                }
+            }
+
+            let markerURL = directoryURL.appendingPathComponent(Self.resetPendingMarker)
+            try Self.removeIfPresent(at: markerURL, fileManager: fileManager)
             call.resolve()
         } catch {
             call.reject("Could not delete local SQLite files: \(error.localizedDescription)")
+        }
+    }
+
+    private static func ensureResetPendingMarker(in directoryURL: URL, fileManager: FileManager) throws {
+        try fileManager.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+        let markerURL = directoryURL.appendingPathComponent(resetPendingMarker)
+        if !fileManager.fileExists(atPath: markerURL.path) {
+            try Data("pending\n".utf8).write(to: markerURL, options: .atomic)
+        }
+    }
+
+    private static func isResetPending(in directoryURL: URL, fileManager: FileManager) -> Bool {
+        let markerURL = directoryURL.appendingPathComponent(resetPendingMarker)
+        if fileManager.fileExists(atPath: markerURL.path) {
+            return true
+        }
+        for fileName in allowedFiles {
+            let stagedURL = directoryURL.appendingPathComponent(fileName + stagedSuffix)
+            if fileManager.fileExists(atPath: stagedURL.path) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func rollbackStagedFiles(in directoryURL: URL, fileManager: FileManager) {
+        for fileName in allowedFiles {
+            let liveURL = directoryURL.appendingPathComponent(fileName)
+            let stagedURL = directoryURL.appendingPathComponent(fileName + stagedSuffix)
+            if fileManager.fileExists(atPath: stagedURL.path),
+                !fileManager.fileExists(atPath: liveURL.path)
+            {
+                try? fileManager.moveItem(at: stagedURL, to: liveURL)
+            }
+        }
+    }
+
+    private static func removeIfPresent(at url: URL, fileManager: FileManager) throws {
+        guard fileManager.fileExists(atPath: url.path) else {
+            return
+        }
+        do {
+            try fileManager.removeItem(at: url)
+        } catch let error as NSError where error.domain == NSCocoaErrorDomain
+            && error.code == NSFileNoSuchFileError
+        {
+            return
         }
     }
 

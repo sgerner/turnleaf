@@ -7,6 +7,8 @@ import { parseBookmarks, type StoredReaderLocation } from './bookmarks';
 export const BOOKMARKS_PREFERENCE_PREFIX = 'readerBookmarks:';
 export const ANNOTATIONS_PREFERENCE_PREFIX = 'readerAnnotations:';
 export const NOTE_META_PREFERENCE_PREFIX = 'readerNoteMeta:';
+export const SALVAGED_NOTES_RECOVERY_FILE = 'salvaged-reading-notes-recovery.json';
+export const SALVAGED_NOTES_RECOVERY_STORAGE_KEY = 'turnleaf_salvaged_notes_recovery_v1';
 
 export const READING_NOTE_PREFERENCE_PREFIXES = [
   BOOKMARKS_PREFERENCE_PREFIX,
@@ -398,11 +400,11 @@ export function buildRestorePreferencesUpdate(
     if (nextAnnotations.length > 0) {
       updates.set(annotationsPreferenceKey(book.bookId), JSON.stringify(nextAnnotations));
     }
-    if (book.title && book.title !== book.bookId) {
+    if ((book.title && book.title !== book.bookId) || book.author || book.series) {
       updates.set(
         noteMetaPreferenceKey(book.bookId),
         JSON.stringify({
-          title: book.title,
+          title: book.title || book.bookId,
           author: book.author,
           series: book.series,
         }),
@@ -512,5 +514,165 @@ export async function exportTextDocument(options: {
         : t('notesBackup.documentsFailedFallback'),
       fallbackText: content,
     };
+  }
+}
+
+export function mergeReadingNotesBookBackups(
+  existing: readonly ReadingNotesBookBackup[],
+  incoming: readonly ReadingNotesBookBackup[],
+): ReadingNotesBookBackup[] {
+  const byId = new Map<string, ReadingNotesBookBackup>();
+  for (const item of existing) {
+    if (item.bookmarks.length === 0 && item.annotations.length === 0) continue;
+    byId.set(item.bookId, {
+      ...item,
+      bookmarks: [...item.bookmarks],
+      annotations: [...item.annotations],
+    });
+  }
+  for (const item of incoming) {
+    if (item.bookmarks.length === 0 && item.annotations.length === 0) continue;
+    const prev = byId.get(item.bookId);
+    if (!prev) {
+      byId.set(item.bookId, {
+        ...item,
+        bookmarks: [...item.bookmarks],
+        annotations: [...item.annotations],
+      });
+      continue;
+    }
+    byId.set(item.bookId, {
+      bookId: item.bookId,
+      title: item.title && item.title !== item.bookId ? item.title : prev.title,
+      author: item.author ?? prev.author,
+      series: item.series ?? prev.series,
+      bookmarks: mergeBookmarks(prev.bookmarks, item.bookmarks),
+      annotations: mergeAnnotations(prev.annotations, item.annotations),
+    });
+  }
+  return [...byId.values()].sort(
+    (a, b) => a.title.localeCompare(b.title) || a.bookId.localeCompare(b.bookId),
+  );
+}
+
+let stubbedNativeRecoveryFallback: string | null = null;
+
+function isUnavailableWebFilesystemError(error: unknown): boolean {
+  if (
+    error &&
+    typeof error === 'object' &&
+    'code' in error &&
+    (error as { code?: unknown }).code === 'UNAVAILABLE'
+  ) {
+    return true;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return /doesn't support IndexedDB|not implemented on/i.test(message);
+}
+
+function hasNativeFilesystemRecovery(): boolean {
+  return (
+    Capacitor.isNativePlatform() &&
+    typeof Filesystem?.writeFile === 'function' &&
+    typeof Filesystem?.readFile === 'function'
+  );
+}
+
+function hasBrowserLocalStorage(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.localStorage?.setItem === 'function' &&
+    typeof window.localStorage?.getItem === 'function'
+  );
+}
+
+export async function writeDurableReadingNotesRecovery(
+  books: readonly ReadingNotesBookBackup[],
+  exportedAt = new Date().toISOString(),
+): Promise<ReadingNotesBackup> {
+  const serialized = serializeReadingNotesBackup(books, exportedAt);
+  const backup = parseReadingNotesBackup(serialized);
+  if (backup.books.length === 0) {
+    return backup;
+  }
+  if (Capacitor.isNativePlatform()) {
+    if (hasNativeFilesystemRecovery()) {
+      try {
+        await Filesystem.writeFile({
+          path: SALVAGED_NOTES_RECOVERY_FILE,
+          data: serialized,
+          directory: Directory.Data,
+          encoding: Encoding.UTF8,
+        });
+        return backup;
+      } catch (error) {
+        if (!isUnavailableWebFilesystemError(error)) {
+          throw error;
+        }
+      }
+    }
+    if (hasBrowserLocalStorage()) {
+      window.localStorage.setItem(SALVAGED_NOTES_RECOVERY_STORAGE_KEY, serialized);
+      return backup;
+    }
+    stubbedNativeRecoveryFallback = serialized;
+    return backup;
+  }
+  if (hasBrowserLocalStorage()) {
+    window.localStorage.setItem(SALVAGED_NOTES_RECOVERY_STORAGE_KEY, serialized);
+    return backup;
+  }
+  throw new Error('Durable recovery storage is unavailable.');
+}
+
+export async function readDurableReadingNotesRecovery(): Promise<ReadingNotesBackup | null> {
+  try {
+    let raw: string | null = null;
+    if (Capacitor.isNativePlatform()) {
+      if (hasNativeFilesystemRecovery()) {
+        try {
+          const result = await Filesystem.readFile({
+            path: SALVAGED_NOTES_RECOVERY_FILE,
+            directory: Directory.Data,
+            encoding: Encoding.UTF8,
+          });
+          raw = typeof result.data === 'string' ? result.data : null;
+        } catch (error) {
+          if (isUnavailableWebFilesystemError(error) && hasBrowserLocalStorage()) {
+            raw = window.localStorage.getItem(SALVAGED_NOTES_RECOVERY_STORAGE_KEY);
+          } else {
+            return null;
+          }
+        }
+      } else if (hasBrowserLocalStorage()) {
+        raw = window.localStorage.getItem(SALVAGED_NOTES_RECOVERY_STORAGE_KEY);
+      } else {
+        raw = stubbedNativeRecoveryFallback;
+      }
+    } else if (hasBrowserLocalStorage()) {
+      raw = window.localStorage.getItem(SALVAGED_NOTES_RECOVERY_STORAGE_KEY);
+    }
+    if (!raw || !raw.trim()) return null;
+    const backup = parseReadingNotesBackup(raw);
+    return backup.books.length > 0 ? backup : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function clearDurableReadingNotesRecovery(): Promise<void> {
+  stubbedNativeRecoveryFallback = null;
+  if (hasNativeFilesystemRecovery() && typeof Filesystem?.deleteFile === 'function') {
+    await Filesystem.deleteFile({
+      path: SALVAGED_NOTES_RECOVERY_FILE,
+      directory: Directory.Data,
+    }).catch(() => undefined);
+  }
+  if (typeof window !== 'undefined' && typeof window.localStorage?.removeItem === 'function') {
+    try {
+      window.localStorage.removeItem(SALVAGED_NOTES_RECOVERY_STORAGE_KEY);
+    } catch {
+      // Ignore unavailable storage during cleanup.
+    }
   }
 }

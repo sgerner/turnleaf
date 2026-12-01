@@ -11,6 +11,7 @@ import {
   getPreferences,
   getPreferencesByPrefix,
   getReadingState,
+  getResetEpoch,
   getServer,
   getSyncStatus,
   markBookCompleted,
@@ -1829,4 +1830,52 @@ it('interleaves browser writes with storage.clear() and resetLocalDatabase() wit
   expect(
     (await getPreferencesByPrefix(['readerBookmarks:'])).get(`readerBookmarks:${freshBook.id}`),
   ).toContain('Restored bookmark');
+});
+
+it('guards browser saveLocalProgress against missing books, shouldCommit cancellation, and resetEpoch advances', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+
+  const book = createTestBook({ id: 'srv:1:55', serverId: 'srv', pages: 100 });
+
+  // 1. Missing book in browser storage writes zero readingState / syncQueue rows.
+  await saveLocalProgress(book, 'epubcfi(/6/2!/4/2)', '/ch1', 0.3);
+  await expect(getReadingState(book.id)).resolves.toBeNull();
+  await expect(getPendingSync('srv')).resolves.toEqual([]);
+
+  // 2. Present book with shouldCommit returning false cancels commit cleanly.
+  await saveServer({ ...testServer, id: 'srv' });
+  await reconcileBooks('srv', [book]);
+
+  const epochBeforeReset = getResetEpoch();
+  await saveLocalProgress(book, 'epubcfi(/6/2!/4/2)', '/ch1', 0.4, undefined, {
+    shouldCommit: () => false,
+  });
+  await expect(getReadingState(book.id)).resolves.toBeNull();
+
+  // 3. Stale targetEpoch after resetLocalDatabase() advances shared resetEpoch writes nothing.
+  await resetLocalDatabase();
+  const epochAfterReset = getResetEpoch();
+  expect(epochAfterReset).toBeGreaterThan(epochBeforeReset);
+
+  await saveServer({ ...testServer, id: 'srv' });
+  await reconcileBooks('srv', [book]);
+
+  await saveLocalProgress(book, 'epubcfi(/6/2!/4/2)', '/ch1', 0.5, undefined, {
+    targetEpoch: epochBeforeReset,
+  });
+  await expect(getReadingState(book.id)).resolves.toBeNull();
+
+  await saveLocalProgress(book, 'epubcfi(/6/4!/4/2)', '/ch2', 0.6, undefined, {
+    shouldCommit: () => getResetEpoch() === epochAfterReset,
+    targetEpoch: epochAfterReset,
+  });
+  await expect(getReadingState(book.id)).resolves.toMatchObject({
+    cfi: 'epubcfi(/6/4!/4/2)',
+    percentage: 0.6,
+    pendingSync: true,
+  });
 });

@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
@@ -12,6 +12,7 @@ import { BOOT_THEME_STORAGE_KEY, clearBootThemeCache } from '../themes/themes';
 
 const mocks = vi.hoisted(() => {
   const events: string[] = [];
+  let platform: 'android' | 'ios' = 'android';
   const dataFiles = new Map<string, string>([
     ['books/primary-1-10.epub', 'PK\x03\x04epub-bytes'],
     ['turnleafSQLite.db', 'corrupt-sqlite-header'],
@@ -24,7 +25,9 @@ const mocks = vi.hoisted(() => {
       events.push('db.close');
     }),
     execute: vi.fn(async (_sql = '', _transaction = true) => ({ changes: { changes: 0 } })),
-    executeSet: vi.fn(async () => ({ changes: { changes: 0 } })),
+    executeSet: vi.fn(async (_tasks: capSQLiteSet[] = [], _transaction = true) => ({
+      changes: { changes: 0 },
+    })),
     getVersion: vi.fn(async () => ({ version: 8 })),
     open: vi.fn(async () => {
       events.push('db.open');
@@ -32,8 +35,10 @@ const mocks = vi.hoisted(() => {
         throw new Error('SQLiteDiskIOException: file is not a database (code 26)');
       }
     }),
-    query: vi.fn(async () => ({ values: [] as Record<string, unknown>[] })),
-    run: vi.fn(async () => ({ changes: { changes: 1 } })),
+    query: vi.fn(async (_sql = '', _values?: unknown[]) => ({
+      values: [] as Record<string, unknown>[],
+    })),
+    run: vi.fn(async (_sql = '', _values?: unknown[]) => ({ changes: { changes: 1 } })),
   };
 
   const sqlite = {
@@ -47,16 +52,27 @@ const mocks = vi.hoisted(() => {
     events.push('CapacitorSQLite.closeConnection');
   });
 
+  const isDBOpen = vi.fn(async (): Promise<{ result?: boolean }> => ({ result: false }));
+
   const legacyDeleteDatabase = vi.fn(async () => {
     events.push('CapacitorSQLite.deleteDatabase');
     throw new Error('Legacy deleteDatabase attempted open() on corrupt file');
   });
+
+  const markResetPending = vi.fn(async () => {
+    dataFiles.set('turnleafSQLite.reset-pending', 'pending');
+  });
+
+  const getResetStatus = vi.fn(async () => ({
+    pending: dataFiles.has('turnleafSQLite.reset-pending'),
+  }));
 
   const nativeUnlinkDatabase = vi.fn(async ({ database }: { database?: string }) => {
     events.push(`SqliteReset.deleteDatabase:${database ?? 'turnleaf'}`);
     for (const suffix of ['', '-wal', '-shm', '-journal']) {
       dataFiles.delete(`${database ?? 'turnleaf'}SQLite.db${suffix}`);
     }
+    dataFiles.delete('turnleafSQLite.reset-pending');
     return { deletedCount: 2 };
   });
 
@@ -65,19 +81,59 @@ const mocks = vi.hoisted(() => {
     dataFiles,
     db,
     events,
+    getPlatform: () => platform,
+    getResetStatus,
+    isDBOpen,
     legacyDeleteDatabase,
+    markResetPending,
     nativeUnlinkDatabase,
     reset() {
       events.length = 0;
+      platform = 'android';
       dataFiles.clear();
       dataFiles.set('books/primary-1-10.epub', 'PK\x03\x04epub-bytes');
       dataFiles.set('turnleafSQLite.db', 'corrupt-sqlite-header');
       dataFiles.set('turnleafSQLite.db-wal', 'corrupt-wal');
       openShouldFail = true;
       vi.clearAllMocks();
+      db.close.mockImplementation(async () => {
+        events.push('db.close');
+      });
+      db.execute.mockImplementation(async () => ({ changes: { changes: 0 } }));
+      db.executeSet.mockImplementation(async () => ({ changes: { changes: 0 } }));
+      db.getVersion.mockImplementation(async () => ({ version: 8 }));
+      db.open.mockImplementation(async () => {
+        events.push('db.open');
+        if (openShouldFail) {
+          throw new Error('SQLiteDiskIOException: file is not a database (code 26)');
+        }
+      });
+      db.query.mockImplementation(async () => ({ values: [] }));
+      db.run.mockImplementation(async () => ({ changes: { changes: 1 } }));
+      closeConnection.mockImplementation(async () => {
+        events.push('CapacitorSQLite.closeConnection');
+      });
+      isDBOpen.mockImplementation(async () => ({ result: false }));
+      markResetPending.mockImplementation(async () => {
+        dataFiles.set('turnleafSQLite.reset-pending', 'pending');
+      });
+      getResetStatus.mockImplementation(async () => ({
+        pending: dataFiles.has('turnleafSQLite.reset-pending'),
+      }));
+      nativeUnlinkDatabase.mockImplementation(async ({ database }: { database?: string }) => {
+        events.push(`SqliteReset.deleteDatabase:${database ?? 'turnleaf'}`);
+        for (const suffix of ['', '-wal', '-shm', '-journal']) {
+          dataFiles.delete(`${database ?? 'turnleaf'}SQLite.db${suffix}`);
+        }
+        dataFiles.delete('turnleafSQLite.reset-pending');
+        return { deletedCount: 2 };
+      });
     },
     setOpenShouldFail(next: boolean) {
       openShouldFail = next;
+    },
+    setPlatform(next: 'android' | 'ios') {
+      platform = next;
     },
     sqlite,
   };
@@ -85,10 +141,13 @@ const mocks = vi.hoisted(() => {
 
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
+    getPlatform: () => mocks.getPlatform(),
     isNativePlatform: () => true,
   },
   registerPlugin: () => ({
     deleteDatabase: mocks.nativeUnlinkDatabase,
+    getResetStatus: mocks.getResetStatus,
+    markResetPending: mocks.markResetPending,
   }),
 }));
 
@@ -96,6 +155,7 @@ vi.mock('@capacitor-community/sqlite', () => ({
   CapacitorSQLite: {
     closeConnection: mocks.closeConnection,
     deleteDatabase: mocks.legacyDeleteDatabase,
+    isDBOpen: mocks.isDBOpen,
   },
   SQLiteConnection: class {
     constructor() {
@@ -357,6 +417,12 @@ describe('native SQLite reset without opening corrupt database files', () => {
         }
         sqliteRegistered = false;
       });
+      mocks.markResetPending.mockImplementation(async () => {
+        writeFileSync(join(tempDir, 'turnleafSQLite.reset-pending'), 'pending');
+      });
+      mocks.getResetStatus.mockImplementation(async () => ({
+        pending: existsSync(join(tempDir, 'turnleafSQLite.reset-pending')),
+      }));
       mocks.nativeUnlinkDatabase.mockImplementation(async ({ database }: { database?: string }) => {
         const target = database ?? 'turnleaf';
         mocks.events.push(`SqliteReset.deleteDatabase:${target}`);
@@ -368,6 +434,7 @@ describe('native SQLite reset without opening corrupt database files', () => {
             deletedCount += 1;
           }
         }
+        rmSync(join(tempDir, 'turnleafSQLite.reset-pending'), { force: true });
         return { deletedCount };
       });
     });
@@ -660,5 +727,665 @@ describe('native SQLite reset without opening corrupt database files', () => {
         diskInspector.close();
       }
     });
+
+    it('salvages readable preferences and metadata before reset when migration fails after opening a v7 SQLite database', async () => {
+      // Seed a real v7 SQLite file on disk with readable preferences and book metadata.
+      const seedDb = new DatabaseSync(sqlitePath);
+      try {
+        seedDb.exec(`
+          PRAGMA journal_mode = WAL;
+          CREATE TABLE server_config (
+            id TEXT PRIMARY KEY NOT NULL,
+            display_name TEXT NOT NULL,
+            base_url TEXT NOT NULL,
+            credential_ref TEXT NOT NULL,
+            kavita_version TEXT,
+            last_connected_at TEXT NOT NULL
+          );
+          CREATE TABLE books (
+            id TEXT PRIMARY KEY NOT NULL,
+            server_id TEXT NOT NULL,
+            library_id INTEGER NOT NULL,
+            series_id INTEGER NOT NULL,
+            volume_id INTEGER NOT NULL,
+            chapter_id INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            author TEXT,
+            series TEXT,
+            description_html TEXT,
+            cover_path TEXT,
+            format TEXT NOT NULL,
+            metadata_refreshed_at TEXT NOT NULL,
+            download_path TEXT,
+            download_status TEXT NOT NULL DEFAULT 'none',
+            file_size INTEGER,
+            pages INTEGER NOT NULL DEFAULT 0,
+            pages_read INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT '',
+            last_read_at TEXT,
+            remote_available INTEGER NOT NULL DEFAULT 1
+          );
+          CREATE TABLE preferences (
+            key TEXT PRIMARY KEY NOT NULL,
+            value TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          PRAGMA user_version = 7;
+        `);
+        seedDb
+          .prepare(
+            `INSERT INTO server_config (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+             VALUES ('srv', 'Home', 'https://books.example.com', 'ref', '0.8.4', '2026-03-01T00:00:00.000Z')`,
+          )
+          .run();
+        seedDb
+          .prepare(
+            `INSERT INTO books (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series, format, metadata_refreshed_at)
+             VALUES ('srv:1:10', 'srv', 1, 1, 10, 10, 'The Dispossessed', 'Ursula K. Le Guin', 'Hainish Cycle', 'epub', '2026-03-01T00:00:00.000Z')`,
+          )
+          .run();
+        seedDb.prepare('INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)').run(
+          'readerBookmarks:srv:1:10',
+          JSON.stringify([
+            {
+              id: 'epubcfi(/6/2!/4/2)|ch1.xhtml',
+              cfi: 'epubcfi(/6/2!/4/2)',
+              href: 'ch1.xhtml',
+              percentage: 0.3,
+              label: 'Wall at Anarres port',
+              savedAt: '2026-03-01T00:00:00.000Z',
+            },
+          ]),
+          '2026-03-01T00:00:00.000Z',
+        );
+      } finally {
+        seedDb.close();
+      }
+
+      let failV8Migration = true;
+      mocks.sqlite.createConnection.mockImplementation(async () => {
+        const adapter = createSqliteFileAdapter();
+        const rawExecute = adapter.execute;
+        adapter.execute = vi.fn(async (statement: string, transaction = true) => {
+          if (failV8Migration && statement.includes('ALTER TABLE books ADD COLUMN chapter_key')) {
+            throw new Error('SQLiteCorruptException: v8 migration failed');
+          }
+          return rawExecute(statement, transaction);
+        });
+        return adapter as never;
+      });
+
+      const { openDatabase, resetLocalDatabase, salvageOpenReadingNotePreferences } =
+        await import('./database');
+
+      await expect(openDatabase()).rejects.toThrow('v8 migration failed');
+      expect(existsSync(sqlitePath)).toBe(true);
+      expect(mocks.nativeUnlinkDatabase).not.toHaveBeenCalled();
+
+      const salvaged = await salvageOpenReadingNotePreferences();
+      expect(salvaged).not.toBeNull();
+      expect(salvaged?.preferences.get('readerBookmarks:srv:1:10')).toContain(
+        'Wall at Anarres port',
+      );
+      expect(salvaged?.books).toEqual([
+        {
+          id: 'srv:1:10',
+          title: 'The Dispossessed',
+          author: 'Ursula K. Le Guin',
+          series: 'Hainish Cycle',
+        },
+      ]);
+      // Prove salvage completed before any destructive reset unlinked the SQLite file.
+      expect(existsSync(sqlitePath)).toBe(true);
+      expect(mocks.nativeUnlinkDatabase).not.toHaveBeenCalled();
+
+      mocks.events.length = 0;
+      failV8Migration = false;
+      await resetLocalDatabase();
+
+      expect(mocks.events).toEqual([
+        'sqlite.close',
+        'CapacitorSQLite.closeConnection',
+        'SqliteReset.deleteDatabase:turnleaf',
+      ]);
+      expect(existsSync(sqlitePath)).toBe(false);
+    });
+
+    it('rechecks resetEpoch immediately after a deferred SELECT in restoreReadingNotesBackup so concurrent reset returns 0 and issues no restore write', async () => {
+      const {
+        openDatabase,
+        resetLocalDatabase,
+        restoreReadingNotesBackup,
+        getPreferencesByPrefix,
+      } = await import('./database');
+
+      const backup = parseReadingNotesBackup(
+        serializeReadingNotesBackup([
+          {
+            bookId: 'srv:1:55',
+            title: 'Deferred Select Book',
+            author: 'Author',
+            series: null,
+            bookmarks: [
+              {
+                id: 'epubcfi(/6/4!/4/2)|ch1.xhtml',
+                cfi: 'epubcfi(/6/4!/4/2)',
+                href: 'ch1.xhtml',
+                percentage: 0.5,
+                label: 'Deferred bookmark',
+                savedAt: '2026-03-20T00:00:00.000Z',
+              },
+            ],
+            annotations: [],
+          },
+        ]),
+      );
+
+      const handle = await openDatabase();
+      let releaseDeferredSelect!: () => void;
+      let selectEntered = false;
+      const restoreWriteStatements: string[] = [];
+
+      const rawQuery = handle.query;
+      handle.query = vi.fn(async (statement: string, values: unknown[] = []) => {
+        if (!selectEntered && statement.includes('SELECT key, value FROM preferences')) {
+          selectEntered = true;
+          const snapshot = await rawQuery(statement, values);
+          await new Promise<void>((resolve) => {
+            releaseDeferredSelect = resolve;
+          });
+          return snapshot;
+        }
+        return rawQuery(statement, values);
+      }) as typeof handle.query;
+      const rawRun = handle.run;
+      handle.run = vi.fn(async (statement: string, values: unknown[] = []) => {
+        if (statement.includes('INSERT INTO preferences')) {
+          restoreWriteStatements.push(statement);
+        }
+        return rawRun(statement, values);
+      }) as typeof handle.run;
+
+      const restorePromise = restoreReadingNotesBackup(backup);
+      await vi.waitFor(() => {
+        expect(releaseDeferredSelect).toBeTypeOf('function');
+      });
+
+      const resetPromise = resetLocalDatabase();
+      releaseDeferredSelect();
+
+      const [restoredCount] = await Promise.all([restorePromise, resetPromise]);
+      expect(restoredCount).toBe(0);
+      expect(restoreWriteStatements).toEqual([]);
+
+      const prefsAfterReset = await getPreferencesByPrefix(['readerBookmarks:']);
+      expect(prefsAfterReset.size).toBe(0);
+    });
+
+    it('shares resetEpoch with saveLocalProgress shouldCommit guards so invalidated or concurrent-reset progress writes never commit', async () => {
+      const {
+        getReadingState,
+        getResetEpoch,
+        openDatabase,
+        reconcileBooks,
+        resetLocalDatabase,
+        saveLocalProgress,
+        saveServer,
+      } = await import('./database');
+
+      const server = {
+        id: 'epoch-srv',
+        displayName: 'Epoch Kavita',
+        baseUrl: 'https://epoch.example.com',
+        credentialRef: 'ref',
+        kavitaVersion: '0.8.4',
+        lastConnectedAt: '2026-03-20T00:00:00.000Z',
+      };
+      const book = {
+        id: 'epoch-srv:1:7',
+        serverId: server.id,
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 7,
+        chapterId: 7,
+        title: 'Epoch Book',
+        author: 'Author',
+        series: null,
+        descriptionHtml: null,
+        format: 'epub',
+        pages: 100,
+        pagesRead: 0,
+        createdAt: '2026-03-20T00:00:00.000Z',
+        lastReadAt: null,
+        downloadPath: 'books/epoch.epub',
+        downloadStatus: 'available',
+        fileSize: 1024,
+      };
+
+      await saveServer(server);
+      await reconcileBooks(server.id, [book]);
+      const epochBefore = getResetEpoch();
+
+      const handle = await openDatabase();
+      let allowCommit = true;
+      let releasePagesSelect!: () => void;
+      const rawQuery = handle.query;
+      let interceptedOnce = false;
+      handle.query = vi.fn(async (statement: string, values: unknown[] = []) => {
+        const res = await rawQuery(statement, values);
+        if (!interceptedOnce) {
+          interceptedOnce = true;
+          await new Promise<void>((resolve) => {
+            releasePagesSelect = resolve;
+          });
+        }
+        return res;
+      }) as typeof handle.query;
+
+      const writePromise = saveLocalProgress(book, 'epubcfi(/6/2!/4/2)', '/p[1]', 0.5, 1, {
+        shouldCommit: () => allowCommit,
+      });
+      await vi.waitFor(() => {
+        expect(releasePagesSelect).toBeTypeOf('function');
+      });
+
+      allowCommit = false;
+      releasePagesSelect();
+      await writePromise;
+
+      await expect(getReadingState(book.id)).resolves.toBeNull();
+
+      await resetLocalDatabase();
+      expect(getResetEpoch()).toBeGreaterThan(epochBefore);
+    });
   });
+
+  describe.each(['android', 'ios'] as const)(
+    'fail-closed close/sidecar handling and relaunch recovery (%s)',
+    (platform) => {
+      let sandboxDir = '';
+      let dbDir = '';
+      let epubPath = '';
+      let sqlitePath = '';
+      let activeSqlite: DatabaseSync | null = null;
+      let sqliteRegistered = false;
+      let failHandleClose = false;
+      let failCloseConnection = false;
+      let forceDbStillOpen = false;
+      let failSidecarDeleteSuffix: string | null = null;
+
+      const ALLOWED_DB_FILES = [
+        'turnleafSQLite.db',
+        'turnleafSQLite.db-wal',
+        'turnleafSQLite.db-shm',
+        'turnleafSQLite.db-journal',
+      ] as const;
+      const SIDECAR_ORDER = [
+        'turnleafSQLite.db-shm',
+        'turnleafSQLite.db-journal',
+        'turnleafSQLite.db-wal',
+      ] as const;
+
+      function rollbackStagedFiles() {
+        for (const fileName of ALLOWED_DB_FILES) {
+          const live = join(dbDir, fileName);
+          const staged = `${live}.reset-staged`;
+          if (existsSync(staged) && !existsSync(live)) {
+            renameSync(staged, live);
+          }
+        }
+      }
+
+      function isPendingOnDisk(): boolean {
+        if (existsSync(join(dbDir, 'turnleafSQLite.reset-pending'))) return true;
+        return ALLOWED_DB_FILES.some((fileName) =>
+          existsSync(join(dbDir, `${fileName}.reset-staged`)),
+        );
+      }
+
+      function makePlatformSqliteAdapter() {
+        return {
+          close: vi.fn(async () => {
+            if (failHandleClose) {
+              throw new Error(
+                `${platform}: SQLiteBUSY unable to close due to unfinalized statements`,
+              );
+            }
+            activeSqlite?.close();
+            activeSqlite = null;
+            sqliteRegistered = false;
+          }),
+          execute: vi.fn(async (statement: string, transaction = true) => {
+            if (!activeSqlite) throw new Error('SQLite handle is closed');
+            if (!transaction) {
+              activeSqlite.exec(statement);
+              return { changes: { changes: 0 } };
+            }
+            activeSqlite.exec('BEGIN');
+            try {
+              activeSqlite.exec(statement);
+              activeSqlite.exec('COMMIT');
+              return { changes: { changes: 0 } };
+            } catch (error) {
+              activeSqlite.exec('ROLLBACK');
+              throw error;
+            }
+          }),
+          executeSet: vi.fn(async (tasks: capSQLiteSet[], transaction = true) => {
+            if (!activeSqlite) throw new Error('SQLite handle is closed');
+            if (transaction) activeSqlite.exec('BEGIN');
+            try {
+              for (const task of tasks) {
+                activeSqlite
+                  .prepare(task.statement!)
+                  .run(...((task.values ?? []) as SQLInputValue[]));
+              }
+              if (transaction) activeSqlite.exec('COMMIT');
+              return { changes: { changes: tasks.length } };
+            } catch (error) {
+              if (transaction) activeSqlite.exec('ROLLBACK');
+              throw error;
+            }
+          }),
+          getVersion: vi.fn(async () => {
+            const row = activeSqlite?.prepare('PRAGMA user_version').get() as
+              { user_version?: number } | undefined;
+            return { version: Number(row?.user_version ?? 0) };
+          }),
+          open: vi.fn(async () => {
+            if (!activeSqlite) {
+              activeSqlite = new DatabaseSync(sqlitePath);
+              activeSqlite.exec('PRAGMA journal_mode = WAL;');
+            }
+            sqliteRegistered = true;
+          }),
+          query: vi.fn(async (statement: string, values: unknown[] = []) => {
+            const rows = activeSqlite?.prepare(statement).all(...(values as SQLInputValue[])) as
+              Record<string, unknown>[] | undefined;
+            return { values: rows ?? [] };
+          }),
+          run: vi.fn(async (statement: string, values: unknown[] = []) => {
+            const result = activeSqlite?.prepare(statement).run(...(values as SQLInputValue[]));
+            return { changes: { changes: Number(result?.changes ?? 0) } };
+          }),
+        };
+      }
+
+      function bindPlatformMocks() {
+        mocks.setPlatform(platform);
+        let currentAdapter = makePlatformSqliteAdapter();
+        mocks.sqlite.isConnection.mockImplementation(async () => ({ result: sqliteRegistered }));
+        mocks.sqlite.retrieveConnection.mockImplementation(async () => currentAdapter as never);
+        mocks.sqlite.createConnection.mockImplementation(async () => {
+          currentAdapter = makePlatformSqliteAdapter();
+          return currentAdapter as never;
+        });
+        mocks.closeConnection.mockImplementation(async () => {
+          if (failCloseConnection) {
+            throw new Error(`${platform}: closeConnection failed on native handle`);
+          }
+          if (!forceDbStillOpen && activeSqlite) {
+            activeSqlite.close();
+            activeSqlite = null;
+            sqliteRegistered = false;
+          }
+          if (!sqliteRegistered && platform === 'android') {
+            throw new Error('No available connection for database turnleafSQLite.db');
+          }
+        });
+        mocks.isDBOpen.mockImplementation(async () => {
+          if (forceDbStillOpen || activeSqlite !== null) {
+            return { result: true };
+          }
+          throw new Error(
+            platform === 'android'
+              ? 'isDBOpen: No available connection for database turnleafSQLite.db'
+              : 'isDBOpen: Connection to turnleafSQLite.db not available',
+          );
+        });
+        mocks.markResetPending.mockImplementation(async () => {
+          writeFileSync(join(dbDir, 'turnleafSQLite.reset-pending'), 'pending\n');
+        });
+        mocks.getResetStatus.mockImplementation(async () => ({
+          pending: isPendingOnDisk(),
+        }));
+        mocks.nativeUnlinkDatabase.mockImplementation(async () => {
+          mocks.events.push(`SqliteReset.deleteDatabase:${platform}`);
+          writeFileSync(join(dbDir, 'turnleafSQLite.reset-pending'), 'pending\n');
+
+          for (const fileName of ALLOWED_DB_FILES) {
+            const live = join(dbDir, fileName);
+            const staged = `${live}.reset-staged`;
+            if (existsSync(live)) {
+              rmSync(staged, { force: true });
+              renameSync(live, staged);
+            }
+          }
+
+          let committedDataDeleted = false;
+          for (const fileName of [...SIDECAR_ORDER, 'turnleafSQLite.db'] as const) {
+            const staged = join(dbDir, `${fileName}.reset-staged`);
+            if (!existsSync(staged)) continue;
+            if (failSidecarDeleteSuffix && fileName.endsWith(failSidecarDeleteSuffix)) {
+              if (!committedDataDeleted) {
+                rollbackStagedFiles();
+              }
+              throw new Error(`${platform}: Could not delete ${fileName}.`);
+            }
+            rmSync(staged, { force: true });
+            if (fileName.endsWith('-wal') || fileName.endsWith('-journal')) {
+              committedDataDeleted = true;
+            }
+          }
+
+          rmSync(join(dbDir, 'turnleafSQLite.reset-pending'), { force: true });
+          return { deletedCount: 1 };
+        });
+      }
+
+      beforeEach(() => {
+        vi.resetModules();
+        mocks.reset();
+        failHandleClose = false;
+        failCloseConnection = false;
+        forceDbStillOpen = false;
+        failSidecarDeleteSuffix = null;
+        activeSqlite = null;
+        sqliteRegistered = false;
+
+        sandboxDir = mkdtempSync(join(tmpdir(), `turnleaf-${platform}-reset-`));
+        dbDir =
+          platform === 'android' ? join(sandboxDir, 'databases') : join(sandboxDir, 'Documents');
+        const booksDir =
+          platform === 'android'
+            ? join(sandboxDir, 'files', 'books')
+            : join(sandboxDir, 'Documents', 'books');
+        rmSync(dbDir, { recursive: true, force: true });
+        writeFileSync(join(sandboxDir, '.keep'), '');
+        mkdirSyncSafe(dbDir);
+        mkdirSyncSafe(booksDir);
+        epubPath = join(booksDir, 'primary-1-10.epub');
+        writeFileSync(epubPath, 'PK\x03\x04epub-content');
+        sqlitePath = join(dbDir, 'turnleafSQLite.db');
+        bindPlatformMocks();
+      });
+
+      afterEach(() => {
+        try {
+          activeSqlite?.close();
+        } catch {
+          // Ignore already-closed test handles.
+        }
+        activeSqlite = null;
+        if (sandboxDir) {
+          rmSync(sandboxDir, { recursive: true, force: true });
+        }
+      });
+
+      function mkdirSyncSafe(target: string) {
+        mkdirSync(target, { recursive: true });
+      }
+
+      it('fails closed on unconfirmed close without unlinking the live database, blocks opens/writes, and recovers on relaunch', async () => {
+        const dbModule = await import('./database');
+        await dbModule.setPreference('uiTheme', 'vintage');
+        expect(existsSync(sqlitePath)).toBe(true);
+        mocks.events.length = 0;
+
+        // 1. handle.close() rejects: must fail closed and NEVER call SqliteReset.deleteDatabase.
+        failHandleClose = true;
+        await expect(dbModule.resetLocalDatabase()).rejects.toThrow('unable to close');
+        expect(mocks.nativeUnlinkDatabase).not.toHaveBeenCalled();
+        expect(existsSync(sqlitePath)).toBe(true);
+        await expect(dbModule.isResetRecoveryPending()).resolves.toBe(true);
+
+        // Opens and writes in the current session must fail closed while reset recovery is pending.
+        await expect(dbModule.openDatabase()).rejects.toBeInstanceOf(
+          dbModule.ResetRecoveryPendingError,
+        );
+        await expect(dbModule.setPreference('uiTheme', 'fennec')).rejects.toBeInstanceOf(
+          dbModule.ResetRecoveryPendingError,
+        );
+        await expect(
+          dbModule.saveServer({
+            id: 'blocked-srv',
+            displayName: 'Blocked',
+            baseUrl: 'https://blocked.example.com',
+            credentialRef: 'ref',
+            kavitaVersion: '0.8.4',
+            lastConnectedAt: '2026-03-20T00:00:00.000Z',
+          }),
+        ).rejects.toBeInstanceOf(dbModule.ResetRecoveryPendingError);
+
+        // 2. handle.close() succeeds on retry, but native isDBOpen reports the handle remained open:
+        // must STILL fail closed without calling SqliteReset.deleteDatabase!
+        failHandleClose = false;
+        forceDbStillOpen = true;
+        await expect(dbModule.resetLocalDatabase()).rejects.toThrow(
+          'Native SQLite connection remained open after close',
+        );
+        expect(mocks.nativeUnlinkDatabase).not.toHaveBeenCalled();
+        expect(existsSync(sqlitePath)).toBe(true);
+
+        // Verify original data in SQLite was completely preserved on disk.
+        activeSqlite?.close();
+        activeSqlite = null;
+        sqliteRegistered = false;
+        forceDbStillOpen = false;
+        const inspector = new DatabaseSync(sqlitePath);
+        try {
+          const rows = inspector.prepare("SELECT value FROM preferences WHERE key='uiTheme'").all();
+          expect(rows).toEqual([{ value: 'vintage' }]);
+        } finally {
+          inspector.close();
+        }
+
+        // 3. Simulate app relaunch (fresh module state against persisted reset-pending marker):
+        // opens and writes remain blocked until resetLocalDatabase() completes cleanly.
+        vi.resetModules();
+        bindPlatformMocks();
+        const relaunchedDb = await import('./database');
+
+        await expect(relaunchedDb.openDatabase()).rejects.toBeInstanceOf(
+          relaunchedDb.ResetRecoveryPendingError,
+        );
+        await expect(relaunchedDb.setPreference('uiTheme', 'fennec')).rejects.toBeInstanceOf(
+          relaunchedDb.ResetRecoveryPendingError,
+        );
+
+        await relaunchedDb.resetLocalDatabase();
+        await expect(relaunchedDb.isResetRecoveryPending()).resolves.toBe(false);
+        expect(existsSync(sqlitePath)).toBe(false);
+        expect(existsSync(epubPath)).toBe(true);
+
+        await relaunchedDb.setPreference('uiTheme', 'fennec');
+        const prefs = await relaunchedDb.getPreferences(['uiTheme']);
+        expect(prefs.get('uiTheme')).toBe('fennec');
+      });
+
+      it('rolls back staged main DB on sidecar unlink failure, blocks opens/writes while reset recovery is pending, and recovers on relaunch', async () => {
+        const dbModule = await import('./database');
+        await dbModule.setPreference('uiTheme', 'vintage');
+        // Close the seed connection and leave live WAL/SHM sidecars alongside turnleafSQLite.db
+        // (matching a corrupt/startup reset or skipped journal_mode revert where sidecars remain on disk).
+        activeSqlite?.close();
+        activeSqlite = null;
+        sqliteRegistered = false;
+        vi.resetModules();
+        bindPlatformMocks();
+        const resetCandidateDb = await import('./database');
+        writeFileSync(join(dbDir, 'turnleafSQLite.db-wal'), 'live-wal-frames');
+        writeFileSync(join(dbDir, 'turnleafSQLite.db-shm'), 'live-shm-index');
+
+        failSidecarDeleteSuffix = '-wal';
+        await expect(resetCandidateDb.resetLocalDatabase()).rejects.toThrow(
+          'Could not delete turnleafSQLite.db-wal',
+        );
+
+        // Main DB and WAL sidecar must BOTH still exist at their live paths (no partial deletion!),
+        // and reset-pending must remain active on disk.
+        expect(existsSync(sqlitePath)).toBe(true);
+        expect(existsSync(join(dbDir, 'turnleafSQLite.db-wal'))).toBe(true);
+        expect(isPendingOnDisk()).toBe(true);
+
+        const backup = parseReadingNotesBackup(
+          serializeReadingNotesBackup([
+            {
+              bookId: 'srv:1:9',
+              title: 'Blocked Restore',
+              author: null,
+              series: null,
+              bookmarks: [
+                {
+                  id: 'epubcfi(/6/2!/4/2)|ch1.xhtml',
+                  cfi: 'epubcfi(/6/2!/4/2)',
+                  href: 'ch1.xhtml',
+                  percentage: 0.2,
+                  label: 'Blocked',
+                  savedAt: '2026-03-20T00:00:00.000Z',
+                },
+              ],
+              annotations: [],
+            },
+          ]),
+        );
+
+        await expect(resetCandidateDb.openDatabase()).rejects.toBeInstanceOf(
+          resetCandidateDb.ResetRecoveryPendingError,
+        );
+        await expect(resetCandidateDb.setPreference('uiTheme', 'fennec')).rejects.toBeInstanceOf(
+          resetCandidateDb.ResetRecoveryPendingError,
+        );
+        await expect(resetCandidateDb.restoreReadingNotesBackup(backup)).rejects.toBeInstanceOf(
+          resetCandidateDb.ResetRecoveryPendingError,
+        );
+
+        // Simulate app kill + relaunch while reset recovery is still pending on disk.
+        vi.resetModules();
+        bindPlatformMocks();
+        const relaunchedDb = await import('./database');
+
+        await expect(relaunchedDb.openDatabase()).rejects.toBeInstanceOf(
+          relaunchedDb.ResetRecoveryPendingError,
+        );
+        await expect(relaunchedDb.setPreference('uiTheme', 'fennec')).rejects.toBeInstanceOf(
+          relaunchedDb.ResetRecoveryPendingError,
+        );
+
+        // Clear the sidecar fault and complete recovery reset on relaunch.
+        failSidecarDeleteSuffix = null;
+        await relaunchedDb.resetLocalDatabase();
+
+        expect(existsSync(sqlitePath)).toBe(false);
+        expect(existsSync(join(dbDir, 'turnleafSQLite.db-wal'))).toBe(false);
+        expect(existsSync(join(dbDir, 'turnleafSQLite.db-shm'))).toBe(false);
+        expect(isPendingOnDisk()).toBe(false);
+        expect(existsSync(epubPath)).toBe(true);
+
+        await relaunchedDb.setPreference('uiTheme', 'fennec');
+        const prefs = await relaunchedDb.getPreferences(['uiTheme']);
+        expect(prefs.get('uiTheme')).toBe('fennec');
+      });
+    },
+  );
 });

@@ -19,11 +19,17 @@
   } from './lib/i18n/index.svelte';
   import { getApiKey } from './lib/native/credentials';
   import {
+    buildRestorePreferencesUpdate,
+    clearDurableReadingNotesRecovery,
     collectLibraryReadingNotes,
     exportTextDocument,
+    mergeReadingNotesBookBackups,
+    readDurableReadingNotesRecovery,
     readingNotesBackupMarkdown,
     serializeReadingNotesBackup,
+    writeDurableReadingNotesRecovery,
     type BookNoteMetadata,
+    type ReadingNotesBackup,
     type ReadingNotesBookBackup,
   } from './lib/reader/notes-backup';
   import {
@@ -71,7 +77,6 @@
   let startupError = $state('');
   let repairing = $state(false);
   let salvagedNotes = $state<ReadingNotesBookBackup[]>([]);
-  let salvagedPreferences = $state<Map<string, string> | null>(null);
   let salvagedRestorePending = $state(false);
   let startupExportMessage = $state('');
   let startupExportFallback = $state('');
@@ -96,12 +101,29 @@
     }
   }
 
-  async function restoreSalvagedPreferences(prefs: ReadonlyMap<string, string>): Promise<void> {
-    if (!('setPreferences' in database)) return;
-    await database.setPreferences(prefs);
+  async function restoreSalvagedNotesBackup(backup: ReadingNotesBackup): Promise<void> {
+    const expectedNonEmpty = backup.books.some(
+      (book) => book.bookmarks.length > 0 || book.annotations.length > 0,
+    );
+    if (
+      'restoreReadingNotesBackup' in database &&
+      typeof database.restoreReadingNotesBackup === 'function'
+    ) {
+      const restoredCount = await database.restoreReadingNotesBackup(backup);
+      if (expectedNonEmpty && restoredCount === 0) {
+        throw new Error('Reading notes restore was interrupted before committing.');
+      }
+      return;
+    }
+    if ('setPreferences' in database && typeof database.setPreferences === 'function') {
+      const { updates } = buildRestorePreferencesUpdate(backup, new Map());
+      if (updates.size > 0) {
+        await database.setPreferences(updates);
+      }
+    }
   }
 
-  async function loadLocalData(): Promise<void> {
+  async function loadLocalData(options?: { skipRecoveryReplay?: boolean }): Promise<void> {
     booting = true;
     startupError = '';
     server = null;
@@ -113,6 +135,27 @@
         database.getServer(),
         database.getPreferences([themePreferenceKey, modePreferenceKey, LOCALE_PREFERENCE_KEY]),
       ]);
+      if (!options?.skipRecoveryReplay) {
+        const pendingRecovery = await readDurableReadingNotesRecovery();
+        if (pendingRecovery && pendingRecovery.books.length > 0) {
+          try {
+            await restoreSalvagedNotesBackup(pendingRecovery);
+            await clearDurableReadingNotesRecovery();
+            salvagedRestorePending = false;
+            salvagedNotes = [];
+          } catch {
+            recordDiagnostic({
+              category: 'startup',
+              endpoint: 'local/database',
+              detail: 'notes-restore-failed',
+            });
+            salvagedNotes = pendingRecovery.books;
+            salvagedRestorePending = true;
+            startupError = t('app.error.notesRestoreFailed');
+            return;
+          }
+        }
+      }
       initLocale(preferences.get(LOCALE_PREFERENCE_KEY));
       const savedTheme = preferences.get(themePreferenceKey);
       const savedMode = preferences.get(modePreferenceKey);
@@ -145,10 +188,21 @@
         endpoint: 'local/database',
         detail: 'database-open-failed',
       });
+      const durableRecovery = await readDurableReadingNotesRecovery();
       const salvaged = await trySalvageReadingNotes();
-      if (salvaged && salvaged.preferences.size > 0) {
-        salvagedPreferences = salvaged.preferences;
-        salvagedNotes = collectLibraryReadingNotes(salvaged.preferences, salvaged.books);
+      const freshlySalvaged =
+        salvaged && salvaged.preferences.size > 0
+          ? collectLibraryReadingNotes(salvaged.preferences, salvaged.books)
+          : [];
+      const merged = mergeReadingNotesBookBackups(
+        mergeReadingNotesBookBackups(durableRecovery?.books ?? [], salvagedNotes),
+        freshlySalvaged,
+      );
+      if (merged.length > 0) {
+        salvagedNotes = merged;
+        if (freshlySalvaged.length > 0) {
+          await writeDurableReadingNotesRecovery(merged).catch(() => undefined);
+        }
       }
       startupError = t('app.error.databaseOpenFailed');
     } finally {
@@ -196,44 +250,59 @@
   async function repairLocalData(): Promise<void> {
     repairing = true;
     try {
-      if (!salvagedPreferences) {
-        const salvaged = await trySalvageReadingNotes();
-        if (salvaged && salvaged.preferences.size > 0) {
-          salvagedPreferences = salvaged.preferences;
-          if (salvagedNotes.length === 0) {
-            salvagedNotes = collectLibraryReadingNotes(salvaged.preferences, salvaged.books);
-          }
-        }
+      const durableBeforeReset = await readDurableReadingNotesRecovery();
+      const salvaged = salvagedRestorePending ? null : await trySalvageReadingNotes();
+      const freshlySalvaged =
+        salvaged && salvaged.preferences.size > 0
+          ? collectLibraryReadingNotes(salvaged.preferences, salvaged.books)
+          : [];
+      const mergedNotes = mergeReadingNotesBookBackups(
+        mergeReadingNotesBookBackups(durableBeforeReset?.books ?? [], salvagedNotes),
+        freshlySalvaged,
+      );
+      if (mergedNotes.length > 0) {
+        salvagedNotes = mergedNotes;
       }
+
+      let recoveryBackup: ReadingNotesBackup | null = durableBeforeReset;
       if (!salvagedRestorePending) {
+        if (salvagedNotes.length > 0) {
+          recoveryBackup = await writeDurableReadingNotesRecovery(salvagedNotes);
+        }
         await database.resetLocalDatabase();
         await clearDiagnostics();
-        if (salvagedPreferences && salvagedPreferences.size > 0) {
+        if (salvagedNotes.length > 0) {
           salvagedRestorePending = true;
         }
+      } else if (!recoveryBackup && salvagedNotes.length > 0) {
+        recoveryBackup = await writeDurableReadingNotesRecovery(salvagedNotes);
       }
-      if (salvagedPreferences && salvagedPreferences.size > 0) {
+
+      if (salvagedNotes.length > 0) {
+        const backupToRestore: ReadingNotesBackup = recoveryBackup ?? {
+          format: 'turnleaf-reading-notes',
+          version: 1,
+          exportedAt: new Date().toISOString(),
+          books: salvagedNotes,
+        };
         try {
-          await restoreSalvagedPreferences(salvagedPreferences);
+          await restoreSalvagedNotesBackup(backupToRestore);
         } catch {
           recordDiagnostic({
             category: 'startup',
             endpoint: 'local/database',
             detail: 'notes-restore-failed',
           });
-          if (salvagedNotes.length === 0) {
-            salvagedNotes = collectLibraryReadingNotes(salvagedPreferences, []);
-          }
           server = null;
           apiKey = null;
           startupError = t('app.error.notesRestoreFailed');
           return;
         }
       }
-      await loadLocalData();
+      await loadLocalData({ skipRecoveryReplay: true });
       if (!startupError) {
+        await clearDurableReadingNotesRecovery();
         salvagedRestorePending = false;
-        salvagedPreferences = null;
         salvagedNotes = [];
         startupExportMessage = '';
         startupExportFallback = '';

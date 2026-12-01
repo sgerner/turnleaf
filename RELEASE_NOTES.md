@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: harden native SQLite reset recovery, durable note salvage, and post-SELECT epoch guards
 - chore(deps): patch transitive npm audit advisories
 - fix: share generation-bound reader sync and gate recovery reachability on I/O
 - fix: serialize download ownership, handover probes, and offline sync retries
