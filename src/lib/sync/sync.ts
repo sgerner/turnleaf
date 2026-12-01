@@ -23,7 +23,8 @@ export function flushProgress(client: KavitaClient, serverId: string): Promise<v
 async function run(client: KavitaClient, serverId: string): Promise<void> {
   const failures: unknown[] = [];
   const attempted = new Map<string, PendingSyncItem>();
-  while (true) {
+  let stoppedByTransport = false;
+  while (!stoppedByTransport) {
     const pending = (await getPendingSync(serverId)).filter((item) => {
       const previous = attempted.get(item.bookId);
       return previous?.revision !== item.revision || previous.updatedAt !== item.updatedAt;
@@ -36,6 +37,10 @@ async function run(client: KavitaClient, serverId: string): Promise<void> {
         markKavitaReachable();
         await confirmSync(item.bookId, new Date().toISOString(), item.revision, item.updatedAt);
       } catch (error) {
+        if (error instanceof KavitaError && error.transportDenied) {
+          stoppedByTransport = true;
+          break;
+        }
         if (error instanceof KavitaError && (error.kind === 'network' || error.kind === 'server')) {
           markKavitaUnreachable();
         }

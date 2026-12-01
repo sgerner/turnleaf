@@ -153,12 +153,12 @@ vi.mock('@capacitor/status-bar', () => ({
 vi.mock('../downloads/native-download', () => ({
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
   EpubTransferError: class EpubTransferError extends Error {
-    status: number | undefined;
-    connectionFailed: boolean;
-    constructor(message: string, options: { status?: number; connectionFailed?: boolean } = {}) {
-      super(message);
-      this.status = options.status;
-      this.connectionFailed = options.connectionFailed ?? false;
+    constructor(
+      readonly status: number | undefined,
+      readonly connectionFailed: boolean,
+      readonly transportDenied = false,
+    ) {
+      super('The EPUB transfer failed.');
     }
   },
   bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
@@ -737,7 +737,7 @@ describe('Library and Reader transport and server reachability coordination', ()
     );
   });
 
-  it('probes client.getProgress on book open after server recovery and opens conflict dialog when positions diverge', async () => {
+  it('probes client.getProgress on book open after HTTP 503 server recovery and opens conflict dialog when positions diverge', async () => {
     await saveLocalProgress(downloadedBook, 'epubcfi(/6/4!/4/2)', '//body/p[2]', 0.25, 1);
 
     let serverHealthy = false;
@@ -747,7 +747,7 @@ describe('Library and Reader transport and server reachability coordination', ()
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = new URL(String(input));
       if (!serverHealthy) {
-        throw new TypeError('NetworkError');
+        return jsonResponse({}, 503);
       }
       if (url.pathname === '/api/Reader/get-progress') {
         getProgressCalls += 1;
@@ -776,8 +776,9 @@ describe('Library and Reader transport and server reachability coordination', ()
       Boolean(target.textContent?.includes('Showing your saved library.')),
     );
 
-    // Server recovers on the same network without any networkStatusChange event
+    // Server recovers from HTTP 503 on the same network without any networkStatusChange event
     serverHealthy = true;
+    saveProgressCalls = 0;
     target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
 
     await waitForCondition(() => Boolean(target.textContent?.includes('Continue from Kavita')));
@@ -879,13 +880,13 @@ describe('Library and Reader transport and server reachability coordination', ()
     expect(saveProgressCalls).toBe(0);
   });
 
-  it('flushes queued progress when switching from failed Wi-Fi to online cellular without an intermediate offline event or extra catalog refresh', async () => {
-    let wifiBroken = false;
+  it('flushes queued progress when switching between active transports without an intermediate offline event', async () => {
+    let uploadMode: 'ok' | 'server-error' | 'network-error' = 'ok';
     let seriesCalls = 0;
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = new URL(String(input));
-      if (wifiBroken) {
+      if (uploadMode === 'network-error') {
         throw new TypeError('Blocked Wi-Fi');
       }
       if (url.pathname === '/api/Series/v2') {
@@ -899,6 +900,9 @@ describe('Library and Reader transport and server reachability coordination', ()
         return new Response(new Blob(['cover']), { status: 200 });
       }
       if (url.pathname === '/api/Reader/progress') {
+        if (uploadMode === 'server-error') {
+          return jsonResponse({}, 503);
+        }
         return new Response(null, { status: 204 });
       }
       return jsonResponse({});
@@ -908,15 +912,15 @@ describe('Library and Reader transport and server reachability coordination', ()
     await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
     expect(seriesCalls).toBe(1);
 
-    // Queue progress and fail upload on broken Wi-Fi
-    wifiBroken = true;
+    // 1. Server 503 leaves progress queued while Kavita remains reachable: switching Wi-Fi -> cellular
+    // flushes queued progress without an extra catalog refresh.
+    uploadMode = 'server-error';
     await saveLocalProgress(downloadedBook, 'epubcfi(/6/4!/4/6)', '//body/p[6]', 0.6, 1);
     for (const listener of appStateListeners) listener({ isActive: false });
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect((await getPendingSync(server.id)).length).toBe(1);
 
-    // Switch directly to online cellular with no intermediate disconnect callback
-    wifiBroken = false;
+    uploadMode = 'ok';
     capacitorRuntime.status = { connected: true, connectionType: 'cellular' };
     for (const listener of networkListeners) {
       listener({ connected: true, connectionType: 'cellular' });
@@ -924,6 +928,25 @@ describe('Library and Reader transport and server reachability coordination', ()
 
     await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
     expect(seriesCalls).toBe(1);
+
+    // 2. Network failure marks Kavita unreachable: switching cellular -> Wi-Fi flushes queued progress
+    // and refreshes the catalog once.
+    uploadMode = 'network-error';
+    await saveLocalProgress(downloadedBook, 'epubcfi(/6/4!/4/8)', '//body/p[8]', 0.8, 1);
+    for (const listener of appStateListeners) listener({ isActive: false });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect((await getPendingSync(server.id)).length).toBe(1);
+
+    uploadMode = 'ok';
+    capacitorRuntime.status = { connected: true, connectionType: 'wifi' };
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+
+    await waitForCondition(
+      async () => (await getPendingSync(server.id)).length === 0 && seriesCalls === 2,
+    );
+    expect(seriesCalls).toBe(2);
   });
 
   it('queries live status and reaches Kavita for refresh, background sync, reader Sync, and reader Retry download after trailing Android onLost callback', async () => {
