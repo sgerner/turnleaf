@@ -1607,6 +1607,34 @@ it('normalizes zoneless 7-tick progress timestamps and strips unread 0001-01-01 
         libraryId: 1,
         seriesId: 2,
         volumeId: 3,
+        chapterId: 10,
+        pageNum: 19,
+        bookScrollId: '//body/p[19]',
+        lastModifiedUtc: '2024-02-29T16:30:00+02:00',
+      }),
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 3,
+        chapterId: 11,
+        pageNum: 22,
+        bookScrollId: '//body/p[22]',
+        lastModifiedUtc: '2026-02-30T10:00:00Z',
+      }),
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 3,
         chapterId: 9,
         pageNum: 3,
         lastModifiedUtc: 12345,
@@ -1636,6 +1664,27 @@ it('normalizes zoneless 7-tick progress timestamps and strips unread 0001-01-01 
     bookScrollId: null,
   });
   expect(unread.lastModifiedUtc).toBeUndefined();
+
+  await expect(client.getProgress(10)).resolves.toEqual({
+    libraryId: 1,
+    seriesId: 2,
+    volumeId: 3,
+    chapterId: 10,
+    pageNum: 19,
+    bookScrollId: '//body/p[19]',
+    lastModifiedUtc: '2024-02-29T14:30:00.000Z',
+  });
+
+  const invalidCalendar = await client.getProgress(11);
+  expect(invalidCalendar).toEqual({
+    libraryId: 1,
+    seriesId: 2,
+    volumeId: 3,
+    chapterId: 11,
+    pageNum: 22,
+    bookScrollId: '//body/p[22]',
+  });
+  expect(invalidCalendar.lastModifiedUtc).toBeUndefined();
 
   await expect(client.getProgress(9)).rejects.toMatchObject({
     kind: 'invalid-response',

@@ -171,7 +171,7 @@ function isSentinelDateString(value: string): boolean {
   return (
     value === EMPTY_DATE ||
     value === EMPTY_DATE_UTC ||
-    /^0001-01-01(?:[T ]00:00:00(?:\.0+)?(?:Z|[+-]00:?00)?)?$/i.test(value)
+    /^0001-01-01(?:[T ]00:00:00(?:\.0{1,9})?(?:Z|[+-]00:?00)?)?$/i.test(value)
   );
 }
 

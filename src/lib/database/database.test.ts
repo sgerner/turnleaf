@@ -27,6 +27,8 @@ import {
   type BookRecord,
 } from './database';
 import { BOOT_THEME_STORAGE_KEY, themeTokens } from '../themes/themes';
+import { mapSeriesToBooks } from '../kavita/mapper';
+import { normalizeSeriesDetail, normalizeSeriesPage } from '../kavita/normalization';
 import { createTestBook, testServer } from './fixtures/test-records';
 
 const BROWSER_STORAGE_KEY = 'turnleaf_browser_database_v1';
@@ -1809,6 +1811,91 @@ it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
       expect((await getBooks('server')).find((b) => b.id === 'server:1:100')).toMatchObject({
         pagesRead: 72,
         lastReadAt: '2026-09-07T12:15:00.654Z',
+      });
+
+      // End-to-end API parsing + reconciliation: preserve leap dates and explicit offsets,
+      // reject February 30 without rolling forward or wiping prior read dates, and honor unread sentinels.
+      const [apiSeries] = normalizeSeriesPage([{ id: 42, libraryId: 1, format: 3, pages: 120 }]);
+      const initialMapped = mapSeriesToBooks(
+        'server',
+        apiSeries!,
+        normalizeSeriesDetail({
+          chapters: [
+            {
+              id: 201,
+              volumeId: 42,
+              pages: 120,
+              pagesRead: 30,
+              lastReadingProgressUtc: '2024-02-29T14:30:00.1234567',
+              files: [{ id: 201, format: 3, bytes: 2048 }],
+            },
+            {
+              id: 202,
+              volumeId: 42,
+              pages: 120,
+              pagesRead: 40,
+              lastReadingProgressUtc: '2024-03-01T01:45:00+02:00',
+              files: [{ id: 202, format: 3, bytes: 2048 }],
+            },
+            {
+              id: 203,
+              volumeId: 42,
+              pages: 120,
+              pagesRead: 12,
+              lastReadingProgressUtc: '2026-02-30T10:00:00Z',
+              files: [{ id: 203, format: 3, bytes: 2048 }],
+            },
+          ],
+        }),
+      );
+      await reconcileBooks('server', initialMapped);
+      await expect(getBookById('server:42:201')).resolves.toMatchObject({
+        pagesRead: 30,
+        lastReadAt: '2024-02-29T14:30:00.123Z',
+      });
+      await expect(getBookById('server:42:202')).resolves.toMatchObject({
+        pagesRead: 40,
+        lastReadAt: '2024-02-29T23:45:00.000Z',
+      });
+      await expect(getBookById('server:42:203')).resolves.toMatchObject({
+        pagesRead: 12,
+        lastReadAt: null,
+      });
+
+      // Follow-up refresh: chapter 201 gets malformed Feb 30 (preserves leap-day lastReadAt via remoteReadDateKnown=false),
+      // while chapter 202 gets Kavita unread sentinel 0001-01-01 (clears lastReadAt to null).
+      const followupMapped = mapSeriesToBooks(
+        'server',
+        apiSeries!,
+        normalizeSeriesDetail({
+          chapters: [
+            {
+              id: 201,
+              volumeId: 42,
+              pages: 120,
+              pagesRead: 35,
+              lastReadingProgressUtc: '2026-02-30T10:00:00',
+              files: [{ id: 201, format: 3, bytes: 2048 }],
+            },
+            {
+              id: 202,
+              volumeId: 42,
+              pages: 120,
+              pagesRead: 0,
+              lastReadingProgressUtc: '0001-01-01T00:00:00',
+              files: [{ id: 202, format: 3, bytes: 2048 }],
+            },
+          ],
+        }),
+      );
+      await reconcileBooks('server', followupMapped);
+      await expect(getBookById('server:42:201')).resolves.toMatchObject({
+        pagesRead: 35,
+        lastReadAt: '2024-02-29T14:30:00.123Z',
+      });
+      await expect(getBookById('server:42:202')).resolves.toMatchObject({
+        pagesRead: 0,
+        lastReadAt: null,
       });
     } finally {
       if (previousTz === undefined) delete process.env.TZ;

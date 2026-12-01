@@ -14,19 +14,71 @@ function isString(value: unknown): value is string {
   return typeof value === 'string';
 }
 
+const KAVITA_TIMESTAMP_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|[+-](\d{2}):?(\d{2}))?)?$/i;
+
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+function daysInMonth(year: number, month: number): number {
+  switch (month) {
+    case 2:
+      return isLeapYear(year) ? 29 : 28;
+    case 4:
+    case 6:
+    case 9:
+    case 11:
+      return 30;
+    default:
+      return 31;
+  }
+}
+
 export function normalizeKavitaUtcTimestamp(value: string | null | undefined): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
-  if (!trimmed || trimmed.startsWith('0001-01-01')) return null;
-  let candidate = trimmed
-    .replace(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/i, '$1T$2')
-    .replace(/(T\d{2}:\d{2}:\d{2}\.\d{3})\d+/, '$1');
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?$/.test(candidate)) {
-    candidate = `${candidate}Z`;
+  if (!trimmed || trimmed.length > 64 || trimmed.startsWith('0001-01-01')) return null;
+  const match = KAVITA_TIMESTAMP_PATTERN.exec(trimmed);
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
+    return null;
   }
-  const ms = Date.parse(candidate);
-  if (!Number.isFinite(ms)) return null;
-  const iso = new Date(ms).toISOString();
+
+  const hour = match[4] !== undefined ? Number(match[4]) : 0;
+  const minute = match[5] !== undefined ? Number(match[5]) : 0;
+  const second = match[6] !== undefined ? Number(match[6]) : 0;
+  if (hour > 23 || minute > 59 || second > 59) {
+    return null;
+  }
+
+  const millisecond = match[7] !== undefined ? Number(match[7].slice(0, 3).padEnd(3, '0')) : 0;
+
+  let offsetMinutes = 0;
+  const offsetToken = match[8];
+  if (offsetToken && offsetToken.toUpperCase() !== 'Z') {
+    const offsetHour = Number(match[9]);
+    const offsetMinute = Number(match[10]);
+    if (offsetHour > 23 || offsetMinute > 59) {
+      return null;
+    }
+    const sign = offsetToken.startsWith('-') ? -1 : 1;
+    offsetMinutes = sign * (offsetHour * 60 + offsetMinute);
+  }
+
+  const parsed = new Date(0);
+  parsed.setUTCFullYear(year, month - 1, day);
+  parsed.setUTCHours(hour, minute, second, millisecond);
+  const utcDate = new Date(parsed.getTime() - offsetMinutes * 60_000);
+  const utcYear = utcDate.getUTCFullYear();
+  if (!Number.isFinite(utcDate.getTime()) || utcYear < 1 || utcYear > 9999) {
+    return null;
+  }
+  const iso = utcDate.toISOString();
   return iso.startsWith('0001-01-01') ? null : iso;
 }
 

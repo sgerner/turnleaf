@@ -883,7 +883,7 @@ it('derives stable chapterKey markers while keeping composite server:series:chap
   ]);
 });
 
-it('normalizes 7-tick zoneless chapter dates to canonical UTC while preserving unread sentinel markers', () => {
+it('normalizes 7-tick zoneless, leap-day, and offset chapter dates to canonical UTC while rejecting February 30 and preserving unread sentinels', () => {
   const series = normalizeSeriesPage([{ id: 15, libraryId: 1, format: 3, pages: 40 }])[0]!;
   const detail = normalizeSeriesDetail({
     chapters: [
@@ -903,6 +903,22 @@ it('normalizes 7-tick zoneless chapter dates to canonical UTC while preserving u
         lastReadingProgressUtc: '0001-01-01T00:00:00.0000000',
         files: [{ id: 151, format: 3, bytes: 1000 }],
       },
+      {
+        id: 152,
+        volumeId: 15,
+        pages: 40,
+        pagesRead: 14,
+        lastReadingProgressUtc: '2024-02-29T16:30:00+02:00',
+        files: [{ id: 152, format: 3, bytes: 1000 }],
+      },
+      {
+        id: 153,
+        volumeId: 15,
+        pages: 40,
+        pagesRead: 20,
+        lastReadingProgressUtc: '2026-02-30T10:00:00Z',
+        files: [{ id: 153, format: 3, bytes: 1000 }],
+      },
     ],
   });
 
@@ -918,7 +934,19 @@ it('normalizes 7-tick zoneless chapter dates to canonical UTC while preserving u
       pagesRead: 0,
       lastReadAt: null,
     },
+    {
+      chapterId: 152,
+      pagesRead: 14,
+      lastReadAt: '2024-02-29T14:30:00.000Z',
+    },
+    {
+      chapterId: 153,
+      pagesRead: 20,
+      lastReadAt: null,
+      remoteReadDateKnown: false,
+    },
   ]);
   expect(books[0]?.remoteReadDateKnown).toBeUndefined();
   expect(books[1]?.remoteReadDateKnown).toBeUndefined();
+  expect(books[2]?.remoteReadDateKnown).toBeUndefined();
 });

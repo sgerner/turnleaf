@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { KavitaClient } from '../kavita/client';
+import { mapSeriesToBooks } from '../kavita/mapper';
+import { normalizeSeriesDetail, normalizeSeriesPage } from '../kavita/normalization';
 import { createSqliteTestAdapter } from './fixtures/sqlite-test-adapter';
 import { createTestBook, testServer } from './fixtures/test-records';
 
@@ -1509,6 +1511,89 @@ describe('native progress transactions against SQLite', () => {
           id: 'server:1:100',
           pagesRead: 65,
           lastReadAt: '2026-09-07T13:45:00.123Z',
+        });
+
+        // End-to-end API parsing + SQLite reconciliation: preserve leap dates and explicit offsets,
+        // reject February 30 without rolling forward or wiping prior read dates, and honor unread sentinels.
+        const [apiSeries] = normalizeSeriesPage([{ id: 42, libraryId: 1, format: 3, pages: 120 }]);
+        const initialMapped = mapSeriesToBooks(
+          server.id,
+          apiSeries!,
+          normalizeSeriesDetail({
+            chapters: [
+              {
+                id: 201,
+                volumeId: 42,
+                pages: 120,
+                pagesRead: 30,
+                lastReadingProgressUtc: '2024-02-29T14:30:00.1234567',
+                files: [{ id: 201, format: 3, bytes: 2048 }],
+              },
+              {
+                id: 202,
+                volumeId: 42,
+                pages: 120,
+                pagesRead: 40,
+                lastReadingProgressUtc: '2024-03-01T01:45:00+02:00',
+                files: [{ id: 202, format: 3, bytes: 2048 }],
+              },
+              {
+                id: 203,
+                volumeId: 42,
+                pages: 120,
+                pagesRead: 12,
+                lastReadingProgressUtc: '2026-02-30T10:00:00Z',
+                files: [{ id: 203, format: 3, bytes: 2048 }],
+              },
+            ],
+          }),
+        );
+        await database.reconcileBooks(server.id, initialMapped);
+        expect(await database.getBookById('server:42:201')).toMatchObject({
+          pagesRead: 30,
+          lastReadAt: '2024-02-29T14:30:00.123Z',
+        });
+        expect(await database.getBookById('server:42:202')).toMatchObject({
+          pagesRead: 40,
+          lastReadAt: '2024-02-29T23:45:00.000Z',
+        });
+        expect(await database.getBookById('server:42:203')).toMatchObject({
+          pagesRead: 12,
+          lastReadAt: null,
+        });
+
+        const followupMapped = mapSeriesToBooks(
+          server.id,
+          apiSeries!,
+          normalizeSeriesDetail({
+            chapters: [
+              {
+                id: 201,
+                volumeId: 42,
+                pages: 120,
+                pagesRead: 35,
+                lastReadingProgressUtc: '2026-02-30T10:00:00',
+                files: [{ id: 201, format: 3, bytes: 2048 }],
+              },
+              {
+                id: 202,
+                volumeId: 42,
+                pages: 120,
+                pagesRead: 0,
+                lastReadingProgressUtc: '0001-01-01T00:00:00',
+                files: [{ id: 202, format: 3, bytes: 2048 }],
+              },
+            ],
+          }),
+        );
+        await database.reconcileBooks(server.id, followupMapped);
+        expect(await database.getBookById('server:42:201')).toMatchObject({
+          pagesRead: 35,
+          lastReadAt: '2024-02-29T14:30:00.123Z',
+        });
+        expect(await database.getBookById('server:42:202')).toMatchObject({
+          pagesRead: 0,
+          lastReadAt: null,
         });
       } finally {
         vi.useRealTimers();
