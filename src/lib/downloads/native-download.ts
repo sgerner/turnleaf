@@ -503,41 +503,54 @@ export async function deleteAllDownloadedEpubs(
     }
   }
 
-  let fallbackPaths = validPaths;
-  let readdirFailed = false;
-  try {
-    const { files } = await readdirDataDirectory(BOOK_DIRECTORY);
-    const seen = new Set(validPaths);
-    const extraPaths: string[] = [];
-    for (const file of files) {
-      if (file.type !== 'file') continue;
-      const candidate = `${BOOK_DIRECTORY}/${file.name}`;
-      if (!seen.has(candidate)) {
-        seen.add(candidate);
-        extraPaths.push(candidate);
+  const validPathSet = new Set(validPaths);
+  const seenFiles = new Set(validPaths);
+  const fallbackPaths = [...validPaths];
+  const directoryPaths = new Set<string>();
+  const subdirectories: string[] = [];
+  const failedDirectoryPaths: string[] = [];
+
+  const walkDirectory = async (dirPath: string): Promise<void> => {
+    try {
+      const { files } = await readdirDataDirectory(dirPath);
+      for (const file of files) {
+        const candidate = `${dirPath}/${file.name}`;
+        if (file.type === 'directory') {
+          directoryPaths.add(candidate);
+          subdirectories.push(candidate);
+          await walkDirectory(candidate);
+        } else if (!seenFiles.has(candidate)) {
+          seenFiles.add(candidate);
+          fallbackPaths.push(candidate);
+        }
+      }
+    } catch (error) {
+      if (!isMissingNativePath(error)) {
+        failedDirectoryPaths.push(dirPath);
       }
     }
-    if (extraPaths.length > 0) {
-      fallbackPaths = [...validPaths, ...extraPaths];
-    }
-  } catch (error) {
-    if (!isMissingNativePath(error)) {
-      if (fallbackPaths.length === 0 && invalidPaths.length === 0) {
-        return { removedPaths: [], failedPaths: [BOOK_DIRECTORY] };
-      }
-      readdirFailed = true;
-    }
+  };
+
+  await walkDirectory(BOOK_DIRECTORY);
+  const filePaths = fallbackPaths.filter((path) => !directoryPaths.has(path));
+  if (
+    filePaths.length === 0 &&
+    subdirectories.length === 0 &&
+    invalidPaths.length === 0 &&
+    failedDirectoryPaths.length > 0
+  ) {
+    return { removedPaths: [], failedPaths: [...new Set(failedDirectoryPaths)] };
   }
 
-  const outcomes = new Array<'removed' | 'failed'>(fallbackPaths.length);
-  const limit = Math.max(1, Math.min(Math.floor(concurrency) || 1, fallbackPaths.length || 1));
+  const outcomes = new Array<'removed' | 'failed'>(filePaths.length);
+  const limit = Math.max(1, Math.min(Math.floor(concurrency) || 1, filePaths.length || 1));
   let cursor = 0;
   await Promise.all(
-    Array.from({ length: Math.min(limit, fallbackPaths.length) }, async () => {
-      while (cursor < fallbackPaths.length) {
+    Array.from({ length: Math.min(limit, filePaths.length) }, async () => {
+      while (cursor < filePaths.length) {
         const index = cursor;
         cursor += 1;
-        const path = fallbackPaths[index]!;
+        const path = filePaths[index]!;
         try {
           if (isSafeBookPath(path)) {
             await deleteDownloadedEpub(path);
@@ -553,15 +566,42 @@ export async function deleteAllDownloadedEpubs(
   );
 
   const removedPaths: string[] = [];
-  const failedPaths: string[] = readdirFailed
-    ? [...invalidPaths, BOOK_DIRECTORY]
-    : [...invalidPaths];
-  for (let index = 0; index < fallbackPaths.length; index += 1) {
-    if (outcomes[index] === 'removed') removedPaths.push(fallbackPaths[index]!);
-    else failedPaths.push(fallbackPaths[index]!);
+  const failedPaths: string[] = [...invalidPaths, ...failedDirectoryPaths];
+  for (let index = 0; index < filePaths.length; index += 1) {
+    if (outcomes[index] === 'removed') removedPaths.push(filePaths[index]!);
+    else failedPaths.push(filePaths[index]!);
   }
+
+  for (let index = subdirectories.length - 1; index >= 0; index -= 1) {
+    const subdir = subdirectories[index]!;
+    const hasFailedDescendant = failedPaths.some(
+      (path) => path === subdir || path.startsWith(`${subdir}/`),
+    );
+    if (hasFailedDescendant) continue;
+    try {
+      await rmdirDataDirectory(subdir, false);
+      if (validPathSet.has(subdir)) {
+        removedPaths.push(subdir);
+      }
+    } catch (error) {
+      if (isMissingNativePath(error)) {
+        if (validPathSet.has(subdir)) {
+          removedPaths.push(subdir);
+        }
+      } else {
+        failedPaths.push(subdir);
+      }
+    }
+  }
+
   if (failedPaths.length === 0) {
-    await rmdirDataDirectory(BOOK_DIRECTORY, false).catch(() => {});
+    try {
+      await rmdirDataDirectory(BOOK_DIRECTORY, false);
+    } catch (error) {
+      if (!isMissingNativePath(error)) {
+        failedPaths.push(BOOK_DIRECTORY);
+      }
+    }
   }
   return { removedPaths, failedPaths };
 }

@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+import type * as CapacitorSqliteModule from '@capacitor-community/sqlite';
 import type { capSQLiteChanges, capSQLiteSet } from '@capacitor-community/sqlite';
 import capacitorConfig from '../../../capacitor.config';
 import { createTestBook } from './fixtures/test-records';
@@ -35,6 +36,10 @@ const mocks = vi.hoisted(() => {
     reset() {
       databaseVersion = 8;
       vi.clearAllMocks();
+      sqlite.checkConnectionsConsistency.mockResolvedValue({ result: true });
+      sqlite.createConnection.mockResolvedValue(db);
+      sqlite.isConnection.mockResolvedValue({ result: false });
+      sqlite.retrieveConnection.mockResolvedValue(db);
     },
     setDatabaseVersion(version: number) {
       databaseVersion = version;
@@ -641,4 +646,240 @@ it('skips all ALTER TABLE ADD COLUMN statements and advances user_version when a
   expect(mocks.db.execute).toHaveBeenCalledTimes(2);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(2, 'PRAGMA user_version = 8;', true);
+});
+
+it('preserves the real SQLiteDBConnection receiver when resolving remapped IDs alongside current IDs in removeDownloads', async () => {
+  const actualSqlite = await vi.importActual<typeof CapacitorSqliteModule>(
+    '@capacitor-community/sqlite',
+  );
+  const queryCalls: Array<{ statement: string; values: unknown[] | undefined }> = [];
+  const executeSetCalls: capSQLiteSet[][] = [];
+  const initialBook = {
+    ...book,
+    id: 'server:42:100',
+    seriesId: 42,
+    chapterId: 100,
+    title: 'Earthsea',
+    chapterKey: 'isbn:9780547773742',
+  };
+  const deletedRemapBook = {
+    ...book,
+    id: 'server:99:900',
+    seriesId: 99,
+    chapterId: 900,
+    title: 'Rocannon’s World',
+    chapterKey: 'isbn:9780441732944',
+  };
+  let remappedInDb = false;
+  const fakePlugin = {
+    open: vi.fn(async () => undefined),
+    close: vi.fn(async () => undefined),
+    getVersion: vi.fn(async () => ({ version: 8 })),
+    execute: vi.fn(async () => ({ changes: { changes: 0 } })),
+    query: vi.fn(async (options: { database: string; statement: string; values?: unknown[] }) => {
+      queryCalls.push({ statement: options.statement, values: options.values });
+      if (options.statement.includes('SELECT id, library_id, series_id')) {
+        return {
+          values: [
+            {
+              id: 'server:42:100',
+              library_id: initialBook.libraryId,
+              series_id: 42,
+              volume_id: initialBook.volumeId,
+              chapter_id: 100,
+              title: initialBook.title,
+              author: initialBook.author,
+              series: initialBook.series,
+              pages: initialBook.pages,
+              pages_read: 0,
+              created_at: initialBook.createdAt,
+              last_read_at: null,
+              download_path: 'books/earthsea.epub',
+              download_status: 'available',
+              file_size: 1024,
+              remote_file_size: 1024,
+              downloaded_bytes: 1024,
+              downloaded_pages: 100,
+              chapter_key: initialBook.chapterKey,
+            },
+            {
+              id: 'server:99:900',
+              library_id: deletedRemapBook.libraryId,
+              series_id: 99,
+              volume_id: deletedRemapBook.volumeId,
+              chapter_id: 900,
+              title: deletedRemapBook.title,
+              author: deletedRemapBook.author,
+              series: deletedRemapBook.series,
+              pages: deletedRemapBook.pages,
+              pages_read: 0,
+              created_at: deletedRemapBook.createdAt,
+              last_read_at: null,
+              download_path: null,
+              download_status: 'none',
+              file_size: 512,
+              remote_file_size: 512,
+              downloaded_bytes: null,
+              downloaded_pages: null,
+              chapter_key: deletedRemapBook.chapterKey,
+            },
+          ],
+        };
+      }
+      if (options.statement === 'SELECT 1 FROM books WHERE id=?') {
+        if (remappedInDb && options.values?.[0] === 'server:42:101') return { values: [{ 1: 1 }] };
+        return { values: [] };
+      }
+      return { values: [{ journal_mode: 'wal' }] };
+    }),
+    executeSet: vi.fn(async (options: { set: capSQLiteSet[] }) => {
+      executeSetCalls.push(options.set);
+      return { changes: { changes: options.set.length } };
+    }),
+  };
+
+  const realDbConnection = new actualSqlite.SQLiteDBConnection('turnleaf', false, fakePlugin);
+
+  const { openDatabase, reconcileBooks, removeDownloads, resetLocalDatabase } =
+    await import('./database');
+  await resetLocalDatabase();
+  mocks.sqlite.isConnection.mockResolvedValue({ result: true });
+  mocks.sqlite.retrieveConnection.mockResolvedValue(realDbConnection as never);
+
+  await openDatabase();
+  // Populate serverLineageRemaps ('server:42:100' -> 'server:42:101', 'server:99:900' -> 'server:99:901') through realDbConnection.
+  await reconcileBooks(book.serverId, [
+    { ...initialBook, id: 'server:42:101', chapterId: 101 },
+    { ...deletedRemapBook, id: 'server:99:901', chapterId: 901 },
+  ]);
+  remappedInDb = true;
+  queryCalls.length = 0;
+  executeSetCalls.length = 0;
+
+  await removeDownloads(['server:42:100', 'server:99:900', 'server:1:11']);
+
+  expect(queryCalls).toContainEqual({
+    statement: 'SELECT 1 FROM books WHERE id=?',
+    values: ['server:42:100'],
+  });
+  expect(queryCalls).toContainEqual({
+    statement: 'SELECT 1 FROM books WHERE id=?',
+    values: ['server:42:101'],
+  });
+  expect(queryCalls).toContainEqual({
+    statement: 'SELECT 1 FROM books WHERE id=?',
+    values: ['server:99:900'],
+  });
+  expect(queryCalls).toContainEqual({
+    statement: 'SELECT 1 FROM books WHERE id=?',
+    values: ['server:99:901'],
+  });
+  expect(executeSetCalls).toHaveLength(1);
+  expect(executeSetCalls[0]?.[0]?.values).toEqual([
+    'server:42:101',
+    'server:99:900',
+    'server:1:11',
+  ]);
+});
+
+it('retires pre-reset connections and drains in-flight pre-reset writes racing removeDownloads and resetLocalDatabase', async () => {
+  const { CapacitorSQLite } = await import('@capacitor-community/sqlite');
+  const { markDownloaded, openDatabase, removeDownloads, resetLocalDatabase, saveLocalProgress } =
+    await import('./database');
+
+  // 1. Already-started pre-reset write (saveLocalProgress with spineIndex paused mid-query) racing removeDownloads + resetLocalDatabase.
+  await resetLocalDatabase();
+  mocks.reset();
+  await openDatabase();
+  mocks.executeSet.mockClear();
+  mocks.db.query.mockClear();
+
+  let enteredQuery!: () => void;
+  let releaseQuery!: () => void;
+  const queryEntered = new Promise<void>((resolve) => {
+    enteredQuery = resolve;
+  });
+  const queryGate = new Promise<void>((resolve) => {
+    releaseQuery = resolve;
+  });
+
+  mocks.db.query.mockImplementationOnce(async () => {
+    enteredQuery();
+    await queryGate;
+    return { values: [] };
+  });
+
+  const postResetExecuteSet = vi.fn<(tasks: capSQLiteSet[]) => Promise<capSQLiteChanges>>(
+    async () => ({ changes: { changes: 1 } }),
+  );
+  const postResetDb = {
+    close: vi.fn(async () => undefined),
+    execute: vi.fn(async () => ({ changes: { changes: 0 } })),
+    executeSet: postResetExecuteSet,
+    getVersion: vi.fn(async () => ({ version: 8 })),
+    open: vi.fn(async () => undefined),
+    query: vi.fn(async () => ({ values: [] })),
+    run: vi.fn<
+      (statement: string, values?: unknown[]) => Promise<{ changes: { changes: number } }>
+    >(async () => ({ changes: { changes: 1 } })),
+  };
+
+  // Passing spineIndex=2 triggers db.query('SELECT pages, download_path, ... FROM books WHERE id=?') inside withNativeWrite.
+  const preResetWrite = saveLocalProgress(book, readingState.cfi, readingState.xpath, 0.5, 2);
+  await queryEntered;
+
+  // Queue removeDownloads behind the in-flight write, then start resetLocalDatabase while query is still pending.
+  const preResetCleanup = removeDownloads([book.id]);
+  let resetFinished = false;
+  const resetPromise = resetLocalDatabase().then(() => {
+    resetFinished = true;
+  });
+
+  await Promise.resolve();
+  expect(resetFinished).toBe(false);
+  expect(CapacitorSQLite.deleteDatabase).not.toHaveBeenCalled();
+
+  // Switch SQLiteConnection factory to serve postResetDb for epoch + 1, then release the stalled pre-reset query.
+  mocks.sqlite.createConnection.mockResolvedValue(postResetDb as never);
+  mocks.sqlite.retrieveConnection.mockResolvedValue(postResetDb as never);
+  releaseQuery();
+
+  await Promise.all([preResetWrite, preResetCleanup, resetPromise]);
+
+  expect(CapacitorSQLite.deleteDatabase).toHaveBeenCalledOnce();
+  // Pre-reset executeSet on retired mocks.db must have been skipped once reset retired the connection.
+  expect(mocks.executeSet).not.toHaveBeenCalled();
+
+  await markDownloaded(book.id, 'books/post-reset.epub', 2048);
+  expect(postResetDb.run).toHaveBeenCalledOnce();
+  expect(postResetDb.run.mock.calls[0]?.[0]).toContain('download_path=?');
+
+  // 2. Pre-reset removeDownloads held awaiting old openDatabase, raced by resetLocalDatabase + new-epoch markDownloaded.
+  await resetLocalDatabase();
+  vi.mocked(CapacitorSQLite.deleteDatabase).mockClear();
+  postResetDb.run.mockClear();
+
+  let releaseStaleOpen!: () => void;
+  const staleOpenEntered = new Promise<void>((resolve) => {
+    mocks.sqlite.createConnection.mockImplementationOnce(async () => {
+      resolve();
+      await new Promise<void>((res) => {
+        releaseStaleOpen = res;
+      });
+      return mocks.db;
+    });
+  });
+
+  const staleCleanup = removeDownloads([book.id]);
+  await staleOpenEntered;
+
+  const secondReset = resetLocalDatabase();
+  const postResetMark = markDownloaded(book.id, 'books/fresh-epoch.epub', 4096);
+  releaseStaleOpen();
+
+  await Promise.all([staleCleanup, secondReset, postResetMark]);
+
+  expect(mocks.executeSet).not.toHaveBeenCalled();
+  expect(postResetDb.run).toHaveBeenCalledOnce();
+  expect(postResetDb.run.mock.calls[0]?.[1]?.[0]).toBe('books/fresh-epoch.epub');
 });

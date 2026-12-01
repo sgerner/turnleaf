@@ -12,6 +12,8 @@ export interface SqliteTestConnectionState {
   failTransactionAt?: number | null;
   failStatementMatching?: string | null;
   onTransactionTask?: ((index: number) => void | Promise<void>) | null;
+  beforeOpenDatabase?: (() => void | Promise<void>) | null;
+  onQuery?: ((statement: string, values: unknown[]) => void | Promise<void>) | null;
 }
 
 function splitStatements(statements: string): string[] {
@@ -32,17 +34,27 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
         }
       : target;
 
-  return {
+  function assertReceiver(receiver: unknown): void {
+    if (receiver !== adapter) {
+      throw new TypeError('SQLiteDBConnection method called with unbound receiver');
+    }
+  }
+
+  const adapter = {
     async open(): Promise<void> {
+      assertReceiver(this);
       if (!state.database) state.database = new DatabaseSync(state.databasePath);
       state.isOpen = true;
+      await state.beforeOpenDatabase?.();
     },
     async close(): Promise<void> {
+      assertReceiver(this);
       if (state.database) state.database.close();
       state.database = null;
       state.isOpen = false;
     },
     async getVersion(): Promise<{ version: number }> {
+      assertReceiver(this);
       const row = state.database?.prepare('PRAGMA user_version').get() as
         { user_version?: number } | undefined;
       return { version: Number(row?.user_version ?? 0) };
@@ -51,6 +63,7 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
       statements: string,
       transaction = true,
     ): Promise<{ changes: { changes: number } }> {
+      assertReceiver(this);
       const database = state.database;
       if (!database) throw new Error('database is not open');
       if (!transaction) {
@@ -82,6 +95,7 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
       statement: string,
       values: unknown[] = [],
     ): Promise<{ changes: { changes: number } }> {
+      assertReceiver(this);
       const result = state.database?.prepare(statement).run(...(values as SQLInputValue[]));
       return { changes: { changes: Number(result?.changes ?? 0) } };
     },
@@ -89,6 +103,8 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
       statement: string,
       values: unknown[] = [],
     ): Promise<{ values: Record<string, unknown>[] }> {
+      assertReceiver(this);
+      await state.onQuery?.(statement, values);
       const rows = state.database?.prepare(statement).all(...(values as SQLInputValue[])) as
         Record<string, unknown>[] | undefined;
       return { values: rows ?? [] };
@@ -97,6 +113,7 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
       tasks: capSQLiteSet[],
       transaction = true,
     ): Promise<{ changes: { changes: number } }> {
+      assertReceiver(this);
       const database = state.database;
       if (!database) throw new Error('database is not open');
       const failAt = state.failTransactionAt ?? null;
@@ -130,6 +147,8 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
       }
     },
   };
+
+  return adapter;
 }
 
 export async function createMemorySqliteDatabase(server: ServerConfig | null = testServer) {

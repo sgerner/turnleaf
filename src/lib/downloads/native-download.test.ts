@@ -934,4 +934,221 @@ describe('bulk EPUB cleanup', () => {
     });
     expect(native.deleted).toEqual(['books/leftover.epub', 'books/partial.epub.partial']);
   });
+
+  it('recursively removes nested subdirectories and untracked files when top-level recursive rmdir fails', async () => {
+    const removedDirs: string[] = [];
+    vi.mocked(Filesystem.rmdir).mockImplementation(async ({ path, recursive }) => {
+      if (path === 'books' && recursive) {
+        throw new Error('top-level recursive rmdir failed');
+      }
+      removedDirs.push(`${path}:${String(recursive)}`);
+    });
+
+    vi.mocked(Filesystem.readdir).mockImplementation(async ({ path }) => {
+      if (path === 'books') {
+        return {
+          files: [
+            {
+              name: 'tracked.epub',
+              type: 'file',
+              size: 100,
+              mtime: 0,
+              uri: 'file://books/tracked.epub',
+            },
+            {
+              name: 'nested',
+              type: 'directory',
+              size: 0,
+              mtime: 0,
+              uri: 'file://books/nested',
+            },
+          ],
+        };
+      }
+      if (path === 'books/nested') {
+        return {
+          files: [
+            {
+              name: 'orphan.tmp',
+              type: 'file',
+              size: 12,
+              mtime: 0,
+              uri: 'file://books/nested/orphan.tmp',
+            },
+            {
+              name: 'deep',
+              type: 'directory',
+              size: 0,
+              mtime: 0,
+              uri: 'file://books/nested/deep',
+            },
+          ],
+        };
+      }
+      if (path === 'books/nested/deep') {
+        return {
+          files: [
+            {
+              name: 'buried.epub',
+              type: 'file',
+              size: 256,
+              mtime: 0,
+              uri: 'file://books/nested/deep/buried.epub',
+            },
+          ],
+        };
+      }
+      throw { code: 'OS-PLUG-FILE-0008' };
+    });
+
+    const result = await deleteAllDownloadedEpubs(['books/tracked.epub']);
+
+    expect(result).toEqual({
+      removedPaths: [
+        'books/tracked.epub',
+        'books/nested/orphan.tmp',
+        'books/nested/deep/buried.epub',
+      ],
+      failedPaths: [],
+    });
+    expect(removedDirs).toEqual(['books/nested/deep:false', 'books/nested:false', 'books:false']);
+  });
+
+  it('surfaces final non-recursive rmdir(books) failure in failedPaths while ignoring OS-PLUG-FILE-0008', async () => {
+    vi.mocked(Filesystem.rmdir).mockImplementation(async ({ path, recursive }) => {
+      if (path === 'books' && recursive) {
+        throw new Error('recursive rmdir unsupported');
+      }
+      if (path === 'books' && !recursive) {
+        throw new Error('Directory not empty');
+      }
+    });
+    vi.mocked(Filesystem.readdir).mockResolvedValueOnce({
+      files: [
+        {
+          name: 'book-a.epub',
+          type: 'file',
+          size: 64,
+          mtime: 0,
+          uri: 'file://books/book-a.epub',
+        },
+      ],
+    });
+
+    const failedResult = await deleteAllDownloadedEpubs(['books/book-a.epub']);
+    expect(failedResult).toEqual({
+      removedPaths: ['books/book-a.epub'],
+      failedPaths: ['books'],
+    });
+
+    // Missing directory (OS-PLUG-FILE-0008) on final rmdir is treated as clean.
+    vi.mocked(Filesystem.rmdir).mockReset();
+    vi.mocked(Filesystem.rmdir)
+      .mockRejectedValueOnce(new Error('recursive rmdir unsupported'))
+      .mockRejectedValueOnce({ code: 'OS-PLUG-FILE-0008' });
+    vi.mocked(Filesystem.readdir).mockResolvedValueOnce({ files: [] });
+
+    await expect(deleteAllDownloadedEpubs(['books/already-gone.epub'])).resolves.toEqual({
+      removedPaths: ['books/already-gone.epub'],
+      failedPaths: [],
+    });
+  });
+
+  it('records nested directory readdir failures without masking deleted sibling files', async () => {
+    vi.mocked(Filesystem.rmdir).mockRejectedValueOnce(new Error('recursive rmdir busy'));
+    vi.mocked(Filesystem.readdir).mockImplementation(async ({ path }) => {
+      if (path === 'books') {
+        return {
+          files: [
+            {
+              name: 'clean.epub',
+              type: 'file',
+              size: 32,
+              mtime: 0,
+              uri: 'file://books/clean.epub',
+            },
+            {
+              name: 'locked-dir',
+              type: 'directory',
+              size: 0,
+              mtime: 0,
+              uri: 'file://books/locked-dir',
+            },
+          ],
+        };
+      }
+      if (path === 'books/locked-dir') {
+        throw new Error('EACCES: permission denied');
+      }
+      return { files: [] };
+    });
+
+    const result = await deleteAllDownloadedEpubs(['books/clean.epub']);
+    expect(result).toEqual({
+      removedPaths: ['books/clean.epub'],
+      failedPaths: ['books/locked-dir'],
+    });
+    // Final rmdir('books', false) is skipped when child paths failed so 'books/locked-dir' remains the reported root cause.
+    expect(Filesystem.rmdir).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes directory entries passed in relativePaths via bottom-up rmdir without calling deleteFile on directories', async () => {
+    const removedDirs: string[] = [];
+    vi.mocked(Filesystem.rmdir).mockImplementation(async ({ path, recursive }) => {
+      if (path === 'books' && recursive) {
+        throw new Error('recursive rmdir failed');
+      }
+      if (path === 'books/locked.epub/sub' && !recursive) {
+        throw new Error('EACCES: locked subdirectory');
+      }
+      removedDirs.push(`${path}:${String(recursive)}`);
+    });
+    vi.mocked(Filesystem.readdir).mockImplementation(async ({ path }) => {
+      if (path === 'books') {
+        return {
+          files: [
+            {
+              name: 'empty-dir.epub',
+              type: 'directory',
+              size: 0,
+              mtime: 0,
+              uri: 'file://books/empty-dir.epub',
+            },
+            {
+              name: 'locked.epub',
+              type: 'directory',
+              size: 0,
+              mtime: 0,
+              uri: 'file://books/locked.epub',
+            },
+          ],
+        };
+      }
+      if (path === 'books/empty-dir.epub') {
+        return { files: [] };
+      }
+      if (path === 'books/locked.epub') {
+        return {
+          files: [
+            {
+              name: 'sub',
+              type: 'directory',
+              size: 0,
+              mtime: 0,
+              uri: 'file://books/locked.epub/sub',
+            },
+          ],
+        };
+      }
+      return { files: [] };
+    });
+
+    const result = await deleteAllDownloadedEpubs(['books/empty-dir.epub', 'books/locked.epub']);
+    expect(Filesystem.deleteFile).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      removedPaths: ['books/empty-dir.epub'],
+      failedPaths: ['books/locked.epub/sub'],
+    });
+    expect(removedDirs).toEqual(['books/empty-dir.epub:false']);
+  });
 });

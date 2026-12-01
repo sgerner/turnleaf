@@ -24,7 +24,9 @@ const harness = vi.hoisted(() => {
   let networkConnected = true;
   let readdirError: unknown = null;
   let rmdirError: unknown = null;
+  let nonRecursiveRmdirError: unknown = null;
   let deleteFileError: unknown = null;
+  let deleteFileErrorForPath: string | null = null;
   let statErrorForPath: string | null = null;
   let readFileErrorForPath: string | null = null;
   let markDownloadedHook:
@@ -35,6 +37,9 @@ const harness = vi.hoisted(() => {
         size: number,
         baseline?: { downloadedBytes?: number | null; downloadedPages?: number | null },
       ) => Promise<void>)
+    | null = null;
+  let removeDownloadsHook:
+    | ((actual: typeof DatabaseModule.removeDownloads, bookIds: readonly string[]) => Promise<void>)
     | null = null;
   let httpHandler: (options: { url: string; method?: string }) => Promise<{
     status: number;
@@ -189,11 +194,23 @@ const harness = vi.hoisted(() => {
     set rmdirError(value: unknown) {
       rmdirError = value;
     },
+    get nonRecursiveRmdirError() {
+      return nonRecursiveRmdirError;
+    },
+    set nonRecursiveRmdirError(value: unknown) {
+      nonRecursiveRmdirError = value;
+    },
     get deleteFileError() {
       return deleteFileError;
     },
     set deleteFileError(value: unknown) {
       deleteFileError = value;
+    },
+    get deleteFileErrorForPath() {
+      return deleteFileErrorForPath;
+    },
+    set deleteFileErrorForPath(value: string | null) {
+      deleteFileErrorForPath = value;
     },
     get statErrorForPath() {
       return statErrorForPath;
@@ -213,6 +230,12 @@ const harness = vi.hoisted(() => {
     set markDownloadedHook(value: typeof markDownloadedHook) {
       markDownloadedHook = value;
     },
+    get removeDownloadsHook() {
+      return removeDownloadsHook;
+    },
+    set removeDownloadsHook(value: typeof removeDownloadsHook) {
+      removeDownloadsHook = value;
+    },
     get httpHandler() {
       return httpHandler;
     },
@@ -226,10 +249,13 @@ const harness = vi.hoisted(() => {
       networkConnected = true;
       readdirError = null;
       rmdirError = null;
+      nonRecursiveRmdirError = null;
       deleteFileError = null;
+      deleteFileErrorForPath = null;
       statErrorForPath = null;
       readFileErrorForPath = null;
       markDownloadedHook = null;
+      removeDownloadsHook = null;
       vi.clearAllMocks();
     },
   };
@@ -355,23 +381,58 @@ vi.mock('@capacitor/filesystem', () => ({
     readdir: vi.fn(async ({ path }: { path: string }) => {
       if (harness.readdirError) throw harness.readdirError;
       const prefix = `${path}/`;
-      const entries = [...harness.files.entries()]
-        .filter(([key]) => key.startsWith(prefix) && !key.slice(prefix.length).includes('/'))
-        .map(([key, bytes]) => ({
-          name: key.slice(prefix.length),
-          type: 'file' as const,
-          size: bytes.byteLength,
+      const directFiles: Array<{
+        name: string;
+        type: 'file' | 'directory';
+        size: number;
+        mtime: number;
+        uri: string;
+      }> = [];
+      const subdirs = new Set<string>();
+      for (const [key, bytes] of harness.files.entries()) {
+        if (!key.startsWith(prefix)) continue;
+        const remainder = key.slice(prefix.length);
+        const slashIndex = remainder.indexOf('/');
+        if (slashIndex === -1) {
+          directFiles.push({
+            name: remainder,
+            type: 'file',
+            size: bytes.byteLength,
+            mtime: 0,
+            uri: `file://${key}`,
+          });
+        } else {
+          const dirName = remainder.slice(0, slashIndex);
+          if (dirName) subdirs.add(dirName);
+        }
+      }
+      for (const dirName of subdirs) {
+        directFiles.push({
+          name: dirName,
+          type: 'directory',
+          size: 0,
           mtime: 0,
-          uri: `file://${key}`,
-        }));
-      if (entries.length === 0) throw { code: 'OS-PLUG-FILE-0008' };
-      return { files: entries };
+          uri: `file://${prefix}${dirName}`,
+        });
+      }
+      if (directFiles.length === 0) throw { code: 'OS-PLUG-FILE-0008' };
+      return { files: directFiles };
     }),
-    rmdir: vi.fn(async ({ path }: { path: string }) => {
-      if (path === 'books' && harness.rmdirError) {
+    rmdir: vi.fn(async ({ path, recursive }: { path: string; recursive?: boolean }) => {
+      if (path === 'books' && recursive !== false && harness.rmdirError) {
         throw harness.rmdirError;
       }
+      if (path === 'books' && recursive === false && harness.nonRecursiveRmdirError) {
+        throw harness.nonRecursiveRmdirError;
+      }
       const prefix = `${path}/`;
+      if (recursive === false) {
+        const hasChildren = [...harness.files.keys()].some((key) => key.startsWith(prefix));
+        if (hasChildren) {
+          throw new Error('Directory not empty');
+        }
+        return;
+      }
       let removedAny = false;
       for (const key of [...harness.files.keys()]) {
         if (key === path || key.startsWith(prefix)) {
@@ -388,6 +449,9 @@ vi.mock('@capacitor/filesystem', () => ({
       harness.files.delete(from);
     }),
     deleteFile: vi.fn(async ({ path }: { path: string }) => {
+      if (harness.deleteFileErrorForPath === path) {
+        throw new Error(`Locked file: ${path}`);
+      }
       if (path.startsWith('books/') && !path.endsWith('.partial') && harness.deleteFileError) {
         throw harness.deleteFileError;
       }
@@ -420,6 +484,13 @@ vi.mock('../database/database', async (importOriginal) => {
         await actual.markDownloaded(bookId, path, size, baseline);
       },
     ),
+    removeDownloads: vi.fn(async (bookIds: readonly string[]) => {
+      if (harness.removeDownloadsHook) {
+        await harness.removeDownloadsHook(actual.removeDownloads, bookIds);
+        return;
+      }
+      await actual.removeDownloads(bookIds);
+    }),
   };
 });
 
@@ -440,7 +511,9 @@ import {
   markDownloaded,
   reconcileBooks,
   resetLocalDatabase,
+  saveLocalProgress,
   saveServer,
+  setPreference,
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
@@ -1249,5 +1322,448 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     expect(await getServer()).toBeNull();
     expect(await getBooks(server.id)).toEqual([]);
     expect(harness.files.size).toBe(0);
+  });
+
+  it('reconciles committed SQLite state on Remove all downloaded books without resurrecting downloadPath across mixed remoteAvailable=false rows', async () => {
+    harness.networkConnected = false;
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false });
+
+    const remoteBook = createCatalogBook(1, 'A Wizard of Earthsea');
+    const retainedOffline = createCatalogBook(2, 'Tehanu');
+    const unretainedOffline = createCatalogBook(3, 'Tales from Earthsea');
+
+    const remotePath = `books/${remoteBook.id.replaceAll(':', '-')}.epub`;
+    const retainedPath = `books/${retainedOffline.id.replaceAll(':', '-')}.epub`;
+    const unretainedPath = `books/${unretainedOffline.id.replaceAll(':', '-')}.epub`;
+    const nestedOrphanPath = 'books/nested/sub/orphan.epub';
+
+    harness.files.set(remotePath, validEpubBytes);
+    harness.files.set(retainedPath, validEpubBytes);
+    harness.files.set(unretainedPath, validEpubBytes);
+    harness.files.set(nestedOrphanPath, validEpubBytes);
+
+    await saveServer(server);
+    await reconcileBooks(server.id, [remoteBook, retainedOffline, unretainedOffline]);
+    await markDownloaded(remoteBook.id, remotePath, validEpubBytes.byteLength);
+    await markDownloaded(retainedOffline.id, retainedPath, validEpubBytes.byteLength);
+    await markDownloaded(unretainedOffline.id, unretainedPath, validEpubBytes.byteLength);
+
+    // Save local reading progress + annotations on retainedOffline so it survives when its EPUB is removed.
+    await saveLocalProgress(retainedOffline, 'epubcfi(/6/6)', '/body/p[4]', 0.5);
+    await setPreference(
+      `readerAnnotations:${retainedOffline.id}`,
+      '[{"id":"ann-1","cfi":"epubcfi(/6/6)","text":"Tenar","note":"Offline note","createdAt":"2026-09-01T00:00:00.000Z"}]',
+    );
+    // Drop retainedOffline and unretainedOffline from remote catalog (both become remoteAvailable=false).
+    await reconcileBooks(server.id, [remoteBook]);
+
+    // Force recursive rmdir('books', true) to fail once so fallback cleanup walks nested subdirectories.
+    harness.rmdirError = new Error('Top-level recursive rmdir unavailable');
+
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      const { target } = await mountLibrary();
+      await vi.waitFor(() => {
+        expect(target.querySelector(`article[data-book-id="${remoteBook.id}"]`)).not.toBeNull();
+        expect(
+          target.querySelector(`article[data-book-id="${retainedOffline.id}"]`),
+        ).not.toBeNull();
+        expect(
+          target.querySelector(`article[data-book-id="${unretainedOffline.id}"]`),
+        ).not.toBeNull();
+      });
+
+      openSettings(target);
+      const removeAllBtn = findButton(target, 'Remove all downloaded books');
+      expect(removeAllBtn?.disabled).toBe(false);
+      removeAllBtn?.click();
+      flushSync();
+
+      await vi.waitFor(() => {
+        expect(target.querySelector('button[aria-label="Close settings"]')).toBeNull();
+      });
+
+      // All book files including nested/sub/orphan.epub were deleted.
+      expect([...harness.files.keys()].filter((key) => key.startsWith('books/'))).toEqual([]);
+
+      // SQLite pruned unretainedOffline, retained retainedOffline (remoteAvailable=false, downloadPath=null, hasLocalData=true),
+      // and cleared remoteBook.downloadPath.
+      const savedRows = await getBooks(server.id);
+      expect(savedRows.map((b) => b.id)).toEqual([remoteBook.id, retainedOffline.id]);
+      expect(savedRows.find((b) => b.id === remoteBook.id)).toMatchObject({
+        downloadPath: null,
+        downloadStatus: 'none',
+        remoteAvailable: true,
+      });
+      expect(savedRows.find((b) => b.id === retainedOffline.id)).toMatchObject({
+        downloadPath: null,
+        downloadStatus: 'none',
+        remoteAvailable: false,
+        hasLocalData: true,
+        pagesRead: 60,
+      });
+
+      // UI reflects exact committed SQLite state: unretainedOffline card is gone, retainedOffline card remains,
+      // and neither surviving card has a resurrected "downloaded for offline reading" badge.
+      expect(target.querySelector(`article[data-book-id="${unretainedOffline.id}"]`)).toBeNull();
+      expect(target.querySelector(`article[data-book-id="${retainedOffline.id}"]`)).not.toBeNull();
+      expect(target.querySelector(`article[data-book-id="${remoteBook.id}"]`)).not.toBeNull();
+      expect(
+        target.querySelector('button[aria-label*="downloaded for offline reading"]'),
+      ).toBeNull();
+
+      openSettings(target);
+      expect(target.textContent).toContain('0.0 MB');
+      expect(findButton(target, 'Remove all downloaded books')?.disabled).toBe(true);
+    } finally {
+      confirmSpy.mockRestore();
+    }
+  });
+
+  it('clears the in-memory catalog to empty when Remove all downloaded books prunes the last remoteAvailable=false row', async () => {
+    harness.networkConnected = false;
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false });
+
+    const onlyOffline = createCatalogBook(1, 'The Other Wind');
+    const localPath = `books/${onlyOffline.id.replaceAll(':', '-')}.epub`;
+    harness.files.set(localPath, validEpubBytes);
+
+    await saveServer(server);
+    await reconcileBooks(server.id, [onlyOffline]);
+    await markDownloaded(onlyOffline.id, localPath, validEpubBytes.byteLength);
+    // Remote server removes the book; retained only by its downloaded EPUB.
+    await reconcileBooks(server.id, []);
+
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      const { target } = await mountLibrary();
+      await vi.waitFor(() => {
+        expect(target.querySelector(`article[data-book-id="${onlyOffline.id}"]`)).not.toBeNull();
+      });
+
+      openSettings(target);
+      findButton(target, 'Remove all downloaded books')?.click();
+      flushSync();
+
+      await vi.waitFor(() => {
+        expect(target.querySelector('button[aria-label="Close settings"]')).toBeNull();
+      });
+
+      expect(await getBooks(server.id)).toEqual([]);
+      expect(target.querySelector(`article[data-book-id="${onlyOffline.id}"]`)).toBeNull();
+    } finally {
+      confirmSpy.mockRestore();
+    }
+  });
+
+  it('surfaces batch removeDownloads SQLite errors and residual books/ directory failures in deleteServer() without faking committed state', async () => {
+    harness.networkConnected = false;
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false });
+
+    const bookA = createCatalogBook(1, 'Four Ways to Forgiveness');
+    const bookB = createCatalogBook(2, 'The Telling');
+    const pathA = `books/${bookA.id.replaceAll(':', '-')}.epub`;
+    const pathB = `books/${bookB.id.replaceAll(':', '-')}.epub`;
+    harness.files.set(pathA, validEpubBytes);
+    harness.files.set(pathB, validEpubBytes);
+
+    await saveServer(server);
+    await reconcileBooks(server.id, [bookA, bookB]);
+    await markDownloaded(bookA.id, pathA, validEpubBytes.byteLength);
+    await markDownloaded(bookB.id, pathB, validEpubBytes.byteLength);
+
+    const onServerDeleted = vi.fn();
+    const { target } = await mountLibrary({ onServerDeleted });
+    await vi.waitFor(() => {
+      expect(
+        target.querySelector(
+          `article[data-book-id="${bookA.id}"] button[aria-label*="downloaded for offline reading"]`,
+        ),
+      ).not.toBeNull();
+    });
+
+    openSettings(target);
+
+    // 1. Partial file cleanup removes pathA while pathB is locked, AND batch removeDownloads([bookA.id]) fails in SQLite.
+    harness.rmdirError = new Error('Recursive rmdir busy');
+    harness.deleteFileErrorForPath = pathB;
+    harness.removeDownloadsHook = async () => {
+      throw new Error('SQLITE_IOERR: batch cleanup failed');
+    };
+
+    findButton(target, 'Delete server')?.click();
+    flushSync();
+    findButton(target, 'Delete now')?.click();
+
+    await vi.waitFor(() => {
+      expect(target.textContent).toContain('SQLITE_IOERR: batch cleanup failed');
+    });
+    expect(harness.removeApiKeyMock).not.toHaveBeenCalled();
+    expect(onServerDeleted).not.toHaveBeenCalled();
+    // Because SQLite rolled back removeDownloads, bookA still has downloadPath in SQLite AND its UI card was NOT cleared!
+    expect((await getBooks(server.id)).find((b) => b.id === bookA.id)?.downloadPath).toBe(pathA);
+    expect(
+      target.querySelector(
+        `article[data-book-id="${bookA.id}"] button[aria-label*="downloaded for offline reading"]`,
+      ),
+    ).not.toBeNull();
+    // cleanupInProgress reset in finally so Delete server is clickable again.
+    expect(findButton(target, 'Delete server')?.disabled).toBe(false);
+
+    // 2. Restore SQLite + unlock pathB, but fail final non-recursive rmdir('books', false) -> surfaces residual directory failure.
+    harness.removeDownloadsHook = null;
+    harness.deleteFileErrorForPath = null;
+    harness.nonRecursiveRmdirError = new Error('EBUSY: residual directory handle');
+
+    findButton(target, 'Delete server')?.click();
+    flushSync();
+    findButton(target, 'Delete now')?.click();
+
+    await vi.waitFor(() => {
+      expect(target.textContent).toContain(
+        'Could not remove 1 local download. Retry cleanup before deleting this server.',
+      );
+    });
+    expect(harness.removeApiKeyMock).not.toHaveBeenCalled();
+    expect(onServerDeleted).not.toHaveBeenCalled();
+    expect(await getServer()).toEqual(server);
+
+    // 3. Clear residual directory failure and retry Delete server -> succeeds completely.
+    harness.nonRecursiveRmdirError = null;
+    harness.rmdirError = null;
+    findButton(target, 'Delete server')?.click();
+    flushSync();
+    findButton(target, 'Delete now')?.click();
+
+    await vi.waitFor(() => {
+      expect(onServerDeleted).toHaveBeenCalledOnce();
+    });
+    expect(harness.removeApiKeyMock).toHaveBeenCalledExactlyOnceWith(server.credentialRef);
+    expect(await getServer()).toBeNull();
+  });
+
+  it('gates deleteServer() against in-flight open or updateApiKey, awaits in-flight sync, and holds cleanupInProgress through credential and server removal', async () => {
+    const bookOne = createCatalogBook(1, 'Gifts');
+    const bookOnePath = `books/${bookOne.id.replaceAll(':', '-')}.epub`;
+    harness.files.set(bookOnePath, validEpubBytes);
+    await saveServer(server);
+    await reconcileBooks(server.id, [bookOne]);
+    await markDownloaded(bookOne.id, bookOnePath, validEpubBytes.byteLength);
+    // Queue pending progress so we can control an in-flight sync upload.
+    await saveLocalProgress(bookOne, 'epubcfi(/6/4)', '/body/p[2]', 0.25);
+
+    const apiKeyValidationStarted = deferred<void>();
+    const releaseApiKeyValidation = deferred<void>();
+    const openProbeStarted = deferred<void>();
+    const releaseOpenProbe = deferred<void>();
+    const syncUploadStarted = deferred<void>();
+    const releaseSyncUpload = deferred<void>();
+    let gateLibrariesForApiKey = false;
+    let gateOpenProbe = false;
+    let gateSyncUpload = true;
+
+    harness.httpHandler = async ({ url, method }) => {
+      const parsed = new URL(url);
+      if (parsed.pathname === '/api/Reader/progress' && method === 'POST') {
+        if (gateSyncUpload) {
+          syncUploadStarted.resolve();
+          await releaseSyncUpload.promise;
+        }
+        return { status: 200, headers: {}, data: {} };
+      }
+      if (parsed.pathname === '/api/Reader/get-progress') {
+        if (gateOpenProbe) {
+          openProbeStarted.resolve();
+          await releaseOpenProbe.promise;
+        }
+        return {
+          status: 200,
+          headers: {},
+          data: {
+            libraryId: 1,
+            seriesId: 1,
+            volumeId: 1,
+            chapterId: 10,
+            pageNum: 30,
+            bookScrollId: '/body/p[2]',
+          },
+        };
+      }
+      if (parsed.pathname === '/api/Library/libraries') {
+        if (gateLibrariesForApiKey) {
+          apiKeyValidationStarted.resolve();
+          await releaseApiKeyValidation.promise;
+        }
+        return { status: 200, headers: {}, data: [{ id: 1, name: 'Books', type: 2 }] };
+      }
+      if (parsed.pathname === '/api/Series/v2') {
+        return {
+          status: 200,
+          headers: {},
+          data: [
+            {
+              id: bookOne.seriesId,
+              libraryId: bookOne.libraryId,
+              name: bookOne.title,
+              format: 3,
+              pages: bookOne.pages,
+              pagesRead: 30,
+            },
+          ],
+        };
+      }
+      if (parsed.pathname === '/api/Series/series-detail') {
+        return {
+          status: 200,
+          headers: {},
+          data: {
+            volumes: [
+              {
+                id: bookOne.volumeId,
+                chapters: [
+                  {
+                    id: bookOne.chapterId,
+                    volumeId: bookOne.volumeId,
+                    title: bookOne.title,
+                    titleName: bookOne.title,
+                    pages: bookOne.pages,
+                    pagesRead: 30,
+                    format: 3,
+                    files: [{ id: 1, format: 3, extension: '.epub', bytes: 4096 }],
+                  },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      if (parsed.pathname === '/api/Series/metadata') {
+        return { status: 200, headers: {}, data: { writers: [{ name: 'Ursula K. Le Guin' }] } };
+      }
+      return { status: 200, headers: {}, data: {} };
+    };
+
+    const onServerDeleted = vi.fn();
+    const { target } = await mountLibrary({ onServerDeleted });
+
+    // Initial mount triggers syncAndRefresh -> syncUploadStarted fires while syncWork is in flight.
+    await syncUploadStarted.promise;
+    gateSyncUpload = false;
+    releaseSyncUpload.resolve();
+
+    await vi.waitFor(() => {
+      expect(
+        target.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')?.disabled,
+      ).toBe(false);
+    });
+
+    // 1. Start updateApiKey (credential replacement) and verify Delete server is disabled while replacingApiKey is active.
+    openSettings(target);
+    gateLibrariesForApiKey = true;
+    const keyInput = target.querySelector<HTMLInputElement>('#replacement-api-key');
+    expect(keyInput).not.toBeNull();
+    keyInput!.value = 'next-example-key';
+    keyInput!.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    const keyForm = keyInput!.closest('form');
+    expect(keyForm).not.toBeNull();
+    keyForm!.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+    flushSync();
+
+    await apiKeyValidationStarted.promise;
+    expect(findButton(target, 'Delete server')?.disabled).toBe(true);
+
+    gateLibrariesForApiKey = false;
+    releaseApiKeyValidation.resolve();
+    await vi.waitFor(() => {
+      expect(target.querySelector('button[aria-label="Close settings"]')).toBeNull();
+      expect(
+        target.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')?.disabled,
+      ).toBe(false);
+    });
+
+    // 2. Start opening downloaded bookOne (gated on /api/Reader/get-progress) and verify Delete server is disabled while resolvingOpenProgress is active.
+    gateOpenProbe = true;
+    harness.statErrorForPath = bookOnePath;
+    target
+      .querySelector<HTMLButtonElement>(`article[data-book-id="${bookOne.id}"] [data-book-open]`)
+      ?.click();
+    await openProbeStarted.promise;
+
+    openSettings(target);
+    expect(findButton(target, 'Delete server')?.disabled).toBe(true);
+
+    gateOpenProbe = false;
+    harness.statErrorForPath = null;
+    releaseOpenProbe.resolve();
+    await vi.waitFor(() => {
+      expect(findButton(target, 'Delete server')?.disabled).toBe(false);
+    });
+
+    // 3. Queue a new sync upload in flight, start Delete server -> Delete now, and gate removeApiKey:
+    // Verify deleteServer awaits in-flight syncWork before calling removeApiKey, and keeps cleanupInProgress held
+    // through removeApiKey + removeServer until finally.
+    closeSettingsDialog(target);
+    const secondSyncStarted = deferred<void>();
+    const releaseSecondSync = deferred<void>();
+    let secondSyncDone = false;
+    const origHandler = harness.httpHandler;
+    harness.httpHandler = async (opts) => {
+      const parsed = new URL(opts.url);
+      if (parsed.pathname === '/api/Reader/progress' && opts.method === 'POST') {
+        secondSyncStarted.resolve();
+        await releaseSecondSync.promise;
+        secondSyncDone = true;
+        return { status: 200, headers: {}, data: {} };
+      }
+      return origHandler(opts);
+    };
+
+    const removeApiKeyEntered = deferred<void>();
+    const releaseRemoveApiKey = deferred<void>();
+    harness.removeApiKeyMock.mockImplementationOnce(async () => {
+      expect(secondSyncDone).toBe(true);
+      removeApiKeyEntered.resolve();
+      await releaseRemoveApiKey.promise;
+    });
+
+    target
+      .querySelector<HTMLButtonElement>(
+        `article[data-book-id="${bookOne.id}"] button[data-book-actions]`,
+      )
+      ?.click();
+    flushSync();
+    findButton(target, 'Mark as read')?.click();
+    flushSync();
+    await secondSyncStarted.promise;
+
+    openSettings(target);
+    findButton(target, 'Delete server')?.click();
+    flushSync();
+    findButton(target, 'Delete now')?.click();
+    flushSync();
+
+    // removeApiKey has not been called yet because secondSync is still in flight.
+    expect(harness.removeApiKeyMock).not.toHaveBeenCalled();
+    releaseSecondSync.resolve();
+
+    await removeApiKeyEntered.promise;
+    // While paused inside removeApiKey, cleanupInProgress AND deletingServer are still held!
+    expect(findButton(target, 'Deleting...')?.disabled).toBe(true);
+    expect(findButton(target, 'Save')?.disabled).toBe(true);
+    expect(
+      target.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')?.disabled,
+    ).toBe(true);
+    expect(await getServer()).toMatchObject({
+      id: server.id,
+      baseUrl: server.baseUrl,
+      credentialRef: server.credentialRef,
+    });
+
+    releaseRemoveApiKey.resolve();
+    await vi.waitFor(() => {
+      expect(onServerDeleted).toHaveBeenCalledOnce();
+    });
+    expect(await getServer()).toBeNull();
   });
 });

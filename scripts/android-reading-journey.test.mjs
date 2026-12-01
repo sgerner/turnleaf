@@ -95,4 +95,83 @@ describe('Android reading journey fixture', () => {
     await turnUntilChapter({ evaluate }, 2);
     expect(page).toBe(2);
   });
+
+  it('supports multi-series catalogs, chapter-specific progress lookups, and chapter-ID remapping without 404s', async () => {
+    const fixture = await startFixture();
+    fixtures.push(fixture);
+
+    fixture.setSeriesCatalog([
+      {
+        id: 1,
+        libraryId: 1,
+        volumeId: 1,
+        chapterId: 101,
+        title: 'Turnleaf CI EPUB',
+        pages: 2,
+        isbn: '9780000000001',
+      },
+      {
+        id: 3,
+        libraryId: 1,
+        volumeId: 3,
+        chapterId: 30,
+        title: 'Retained Notes EPUB',
+        pages: 4,
+        isbn: '9780000000003',
+      },
+    ]);
+
+    const headers = { 'x-api-key': 'turnleaf-ci-only', 'Content-Type': 'application/json' };
+    await fetch(`http://127.0.0.1:${fixture.port}/api/Reader/progress`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        libraryId: 1,
+        seriesId: 3,
+        volumeId: 3,
+        chapterId: 30,
+        pageNum: 2,
+        bookScrollId: '//body/DocFragment[2]/body/p[1]',
+      }),
+    });
+
+    const seriesPage = await (
+      await fetch(`http://127.0.0.1:${fixture.port}/api/Series/v2?PageNumber=1&PageSize=50`, {
+        method: 'POST',
+        headers,
+      })
+    ).json();
+    expect(seriesPage).toEqual([
+      expect.objectContaining({ id: 1, name: 'Turnleaf CI EPUB', pagesRead: 0 }),
+      expect.objectContaining({ id: 3, name: 'Retained Notes EPUB', pages: 4, pagesRead: 2 }),
+    ]);
+
+    const detail3 = await (
+      await fetch(`http://127.0.0.1:${fixture.port}/api/Series/series-detail?seriesId=3`, {
+        headers,
+      })
+    ).json();
+    expect(detail3.volumes[0].chapters[0]).toMatchObject({
+      id: 30,
+      title: 'Retained Notes EPUB',
+      pages: 4,
+      pagesRead: 2,
+      isbn: '9780000000003',
+    });
+
+    const progress101 = await (
+      await fetch(`http://127.0.0.1:${fixture.port}/api/Reader/get-progress?chapterId=101`, {
+        headers,
+      })
+    ).json();
+    expect(progress101).toMatchObject({ seriesId: 1, chapterId: 101, pageNum: 0 });
+
+    const progress30 = await (
+      await fetch(`http://127.0.0.1:${fixture.port}/api/Reader/get-progress?chapterId=30`, {
+        headers,
+      })
+    ).json();
+    expect(progress30).toMatchObject({ seriesId: 3, chapterId: 30, pageNum: 2 });
+    expect(fixture.notFoundPaths).toEqual([]);
+  });
 });

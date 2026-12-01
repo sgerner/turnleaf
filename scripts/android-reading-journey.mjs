@@ -88,6 +88,17 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
   const notFoundPaths = [];
   const foreignRequests = [];
   const emptyProgress = { libraryId: 1, seriesId: 1, volumeId: 1, chapterId: 1, pageNum: 0 };
+  let catalogSeries = [
+    {
+      id: 1,
+      libraryId: 1,
+      volumeId: 1,
+      chapterId: 1,
+      title,
+      pages: 2,
+      isbn: '9780000000001',
+    },
+  ];
 
   const foreignServer = createServer((request, response) => {
     foreignRequests.push(new URL(request.url, 'http://localhost').pathname);
@@ -117,7 +128,12 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
       response.writeHead(503).end();
       return;
     }
-    const pagesRead = uploads.at(-1)?.pageNum ?? 0;
+    const latestProgressForChapter = (chapterId) => {
+      for (let index = uploads.length - 1; index >= 0; index -= 1) {
+        if (uploads[index]?.chapterId === chapterId) return uploads[index];
+      }
+      return undefined;
+    };
     let body;
     switch (path) {
       case '/api/Health':
@@ -127,29 +143,59 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
         body = [{ id: 1, name: 'Books', type: 2 }];
         break;
       case '/api/Series/v2':
-        body = [{ id: 1, libraryId: 1, name: title, format: 3, pages: 2, pagesRead }];
+        body = catalogSeries.map((entry) => {
+          const progress = latestProgressForChapter(entry.chapterId);
+          return {
+            id: entry.id,
+            libraryId: entry.libraryId ?? 1,
+            name: entry.title,
+            format: 3,
+            pages: entry.pages ?? 2,
+            pagesRead: progress?.pageNum ?? 0,
+          };
+        });
         break;
-      case '/api/Series/series-detail':
+      case '/api/Series/series-detail': {
+        const requestedSeriesId = Number.parseInt(
+          requestUrl.searchParams.get('seriesId') ?? '1',
+          10,
+        );
+        const entry =
+          catalogSeries.find((item) => item.id === requestedSeriesId) ?? catalogSeries[0];
+        if (!entry) {
+          response.writeHead(404).end();
+          return;
+        }
+        const progress = latestProgressForChapter(entry.chapterId);
         body = {
           volumes: [
             {
-              id: 1,
+              id: entry.volumeId ?? entry.id,
               chapters: [
                 {
-                  id: 1,
-                  volumeId: 1,
-                  title,
-                  titleName,
-                  pages: 2,
-                  pagesRead,
+                  id: entry.chapterId,
+                  volumeId: entry.volumeId ?? entry.id,
+                  title: entry.title,
+                  titleName: entry.title,
+                  pages: entry.pages ?? 2,
+                  pagesRead: progress?.pageNum ?? 0,
                   format: 3,
-                  files: [{ id: 1, format: 3, extension: '.epub', bytes: epub.length }],
+                  ...(entry.isbn ? { isbn: entry.isbn } : {}),
+                  files: [
+                    {
+                      id: entry.chapterId,
+                      format: 3,
+                      extension: '.epub',
+                      bytes: epub.length,
+                    },
+                  ],
                 },
               ],
             },
           ],
         };
         break;
+      }
       case '/api/Image/series-cover':
         if (redirectCrossOrigin) {
           coverRedirects += 1;
@@ -186,9 +232,28 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
           })
           .end(epub);
         return;
-      case '/api/Reader/get-progress':
-        body = uploads.at(-1) ?? emptyProgress;
+      case '/api/Reader/get-progress': {
+        const requestedChapterId = Number.parseInt(
+          requestUrl.searchParams.get('chapterId') ?? '1',
+          10,
+        );
+        const matched = latestProgressForChapter(requestedChapterId);
+        if (matched) {
+          body = matched;
+        } else {
+          const entry = catalogSeries.find((item) => item.chapterId === requestedChapterId);
+          body = entry
+            ? {
+                libraryId: entry.libraryId ?? 1,
+                seriesId: entry.id,
+                volumeId: entry.volumeId ?? entry.id,
+                chapterId: entry.chapterId,
+                pageNum: 0,
+              }
+            : emptyProgress;
+        }
         break;
+      }
       case '/api/Reader/progress': {
         let json = '';
         for await (const chunk of request) json += chunk;
@@ -208,7 +273,6 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
     }
     response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
   });
-  const titleName = title;
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   return {
@@ -238,6 +302,9 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
     },
     setCrossOriginRedirects(value) {
       redirectCrossOrigin = value;
+    },
+    setSeriesCatalog(nextSeries) {
+      catalogSeries = nextSeries.map((entry) => ({ ...entry }));
     },
     close() {
       server.close();
@@ -286,6 +353,548 @@ const renderedCover = `(() => {
 const retryDownloadReady = `Array.from(document.querySelectorAll('button')).some(
   button => !button.disabled && button.textContent?.trim() === 'Retry download'
 )`;
+
+const clickByText = (text) => `(() => {
+  const button = Array.from(document.querySelectorAll('button')).find(
+    candidate => !candidate.disabled && candidate.textContent?.trim() === ${JSON.stringify(text)}
+  );
+  if (!button) return false;
+  button.click();
+  return true;
+})()`;
+
+const runAs = (...args) => adb('shell', 'run-as', packageName, ...args);
+
+async function queryTurnleafSqlite(web, statement, values = []) {
+  const result = await web.evaluate(
+    `Capacitor.Plugins.CapacitorSQLite.query({
+      database: 'turnleaf',
+      statement: ${JSON.stringify(statement)},
+      values: ${JSON.stringify(values)},
+      readonly: false,
+    })`,
+  );
+  return result?.values ?? [];
+}
+
+async function runTurnleafSqlite(web, statement, values = []) {
+  return web.evaluate(
+    `Capacitor.Plugins.CapacitorSQLite.run({
+      database: 'turnleaf',
+      statement: ${JSON.stringify(statement)},
+      values: ${JSON.stringify(values)},
+      transaction: false,
+    })`,
+  );
+}
+
+async function executeTurnleafSqliteDdl(web, statements) {
+  return web.evaluate(
+    `Capacitor.Plugins.CapacitorSQLite.execute({
+      database: 'turnleaf',
+      statements: ${JSON.stringify(statements)},
+      transaction: false,
+    })`,
+  );
+}
+
+async function downloadBookOfflineViaMenu(web, idSuffix, label) {
+  await waitFor(`open actions for ${label}`, () =>
+    web.evaluate(
+      click(`article[data-book-id$=${JSON.stringify(idSuffix)}] button[data-book-actions]`),
+    ),
+  );
+  await waitFor(`trigger offline download for ${label}`, () =>
+    web.evaluate(clickByText('Download for offline')),
+  );
+  await waitFor(`completed offline download for ${label}`, () =>
+    web.evaluate(
+      `Boolean(document.querySelector('article[data-book-id$=${JSON.stringify(idSuffix)}] [aria-label*="downloaded for offline reading"]'))`,
+    ),
+  );
+}
+
+async function verifyPopulatedNativeStorageJourney(fixture, getWeb, setWeb) {
+  const book2Title = 'Second CI EPUB';
+  const book3Title = 'Retained Notes EPUB';
+  const book4Title = 'Pruned Offline EPUB';
+  const book5Title = 'Deleted Remap EPUB';
+
+  fixture.setSeriesCatalog([
+    { id: 1, libraryId: 1, volumeId: 1, chapterId: 1, title, pages: 2, isbn: '9780000000001' },
+    {
+      id: 2,
+      libraryId: 1,
+      volumeId: 2,
+      chapterId: 20,
+      title: book2Title,
+      pages: 2,
+      isbn: '9780000000002',
+    },
+    {
+      id: 3,
+      libraryId: 1,
+      volumeId: 3,
+      chapterId: 30,
+      title: book3Title,
+      pages: 2,
+      isbn: '9780000000003',
+    },
+    {
+      id: 4,
+      libraryId: 1,
+      volumeId: 4,
+      chapterId: 40,
+      title: book4Title,
+      pages: 2,
+      isbn: '9780000000004',
+    },
+    {
+      id: 5,
+      libraryId: 1,
+      volumeId: 5,
+      chapterId: 50,
+      title: book5Title,
+      pages: 2,
+      isbn: '9780000000005',
+    },
+  ]);
+
+  let web = getWeb();
+  await waitFor('refresh populated multi-book library', () =>
+    web.evaluate(click('[aria-label="Refresh library"]')),
+  );
+  await waitFor('all 5 populated catalog cards', () =>
+    web.evaluate("document.querySelectorAll('article[data-book-id]').length === 5"),
+  );
+
+  await downloadBookOfflineViaMenu(web, ':2:20', book2Title);
+  await downloadBookOfflineViaMenu(web, ':4:40', book4Title);
+  await downloadBookOfflineViaMenu(web, ':5:50', book5Title);
+
+  // Open Book 3 in Reader to download it, advance to Chapter 2 (50% progress), and save a reader highlight + note.
+  await waitFor('open retained-notes book', () =>
+    web.evaluate(click('article[data-book-id$=":3:30"] [data-book-open]')),
+  );
+  await waitFor('retained-notes book Chapter 1', () => web.evaluate(chapter(1)));
+  await turnUntilChapter(web, 2);
+  await waitFor('open reader notes panel', async () => {
+    if (await web.evaluate(click('[aria-label="Notes: highlights and annotations"]'))) return true;
+    await web.evaluate(click('[aria-label="Show reading controls"]'));
+    return false;
+  });
+  await waitFor('populate offline reader note draft', () =>
+    web.evaluate(`(() => {
+      const textarea = document.querySelector('#reader-annotations textarea');
+      if (!textarea) return false;
+      textarea.value = 'Offline emulator note';
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    })()`),
+  );
+  await waitFor('submit highlight and note', () =>
+    web.evaluate(click('#reader-annotations button[type="submit"]')),
+  );
+  await waitFor('saved highlight confirmation', () =>
+    web.evaluate(
+      "document.querySelector('#reader-annotations')?.textContent?.includes('Offline emulator note')",
+    ),
+  );
+  await waitFor('close reader notes panel', () =>
+    web.evaluate(click('[aria-label="Close highlights and notes"]')),
+  );
+  await waitFor('return to library from retained-notes book', async () => {
+    if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
+    await web.evaluate(click('[aria-label="Show reading controls"]'));
+    return false;
+  });
+  await waitFor('retained-notes card shows downloaded 50% progress', () =>
+    web.evaluate(
+      `Boolean(document.querySelector('[aria-label="Open ${book3Title}, downloaded for offline reading, 50% complete"]'))`,
+    ),
+  );
+
+  // Relocate Book 2 into files/books/locked/book-2.epub on Android ext4 so chmod 0555 induces a real partial cleanup failure,
+  // and remove Book 5's file on disk ahead of its remap+delete test.
+  const listedBookFiles = (await runAs('ls', 'files/books'))
+    .split(/\r?\n/)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  const book2DiskFile = listedBookFiles.find((name) => name.endsWith('-2-20.epub'));
+  const book5DiskFile = listedBookFiles.find((name) => name.endsWith('-5-50.epub'));
+  if (!book2DiskFile || !book5DiskFile) {
+    throw new Error(
+      `Expected downloaded files for series 2 and 5, found: ${listedBookFiles.join(', ')}`,
+    );
+  }
+  await runAs('mkdir', '-p', 'files/books/locked');
+  await runAs('mv', `files/books/${book2DiskFile}`, 'files/books/locked/book-2.epub');
+  await runTurnleafSqlite(
+    web,
+    "UPDATE books SET download_path='books/locked/book-2.epub' WHERE series_id=2",
+  );
+  // Sync UI catalog with Book 2's relocated download_path before arming the remap + partial-cleanup batch.
+  await waitFor('refresh library before remap batch', () =>
+    web.evaluate(click('[aria-label="Refresh library"]')),
+  );
+  await waitFor('refresh button idle after pre-remap sync', () =>
+    web.evaluate('!document.querySelector(\'[aria-label="Refresh library"]\')?.disabled'),
+  );
+
+  await runAs('rm', '-f', `files/books/${book5DiskFile}`);
+  await runAs('chmod', '0555', 'files/books/locked');
+
+  // Install a pass-through observer on CapacitorSQLite.query (preserving real native execution) and a 1-shot pause on Filesystem.readdir
+  // right after reconcileBooks commits remapped IDs (:1:1 -> :1:101 and :5:50 -> :5:501) so Remove all downloaded books exercises
+  // both remapped-to-live (:1:1) and remapped-then-deleted (:5:50) IDs alongside :3:30 and :4:40 in one real SQLiteDBConnection batch.
+  await web.evaluate(`(() => {
+    const sqlitePlugin = Capacitor.Plugins.CapacitorSQLite;
+    if (!window.__origSqliteQuery) {
+      window.__origSqliteQuery = sqlitePlugin.query.bind(sqlitePlugin);
+      sqlitePlugin.query = function (...args) {
+        window.__sqliteQueries = window.__sqliteQueries || [];
+        window.__sqliteQueries.push({
+          statement: args[0]?.statement,
+          values: args[0]?.values,
+        });
+        return window.__origSqliteQuery(...args);
+      };
+    }
+    window.__sqliteQueries = [];
+    const fsPlugin = Capacitor.Plugins.Filesystem;
+    const origReaddir = fsPlugin.readdir.bind(fsPlugin);
+    window.__reconcilePaused = false;
+    const gate = new Promise((resolve) => {
+      window.__releasePausedReaddir = resolve;
+    });
+    let intercepted = false;
+    fsPlugin.readdir = async function (...args) {
+      if (!intercepted && args[0]?.path === 'books') {
+        intercepted = true;
+        fsPlugin.readdir = origReaddir;
+        window.__reconcilePaused = true;
+        await gate;
+      }
+      return origReaddir(...args);
+    };
+  })()`);
+
+  fixture.setSeriesCatalog([
+    { id: 1, libraryId: 1, volumeId: 1, chapterId: 101, title, pages: 2, isbn: '9780000000001' },
+    {
+      id: 2,
+      libraryId: 1,
+      volumeId: 2,
+      chapterId: 20,
+      title: book2Title,
+      pages: 2,
+      isbn: '9780000000002',
+    },
+    {
+      id: 5,
+      libraryId: 1,
+      volumeId: 5,
+      chapterId: 501,
+      title: book5Title,
+      pages: 2,
+      isbn: '9780000000005',
+    },
+  ]);
+
+  await waitFor('trigger remap refresh', () =>
+    web.evaluate(click('[aria-label="Refresh library"]')),
+  );
+  await waitFor('reconcileBooks committed before local file scan', () =>
+    web.evaluate('Boolean(window.__reconcilePaused)'),
+  );
+
+  // Delete the remapped :5:501 row in SQLite so :5:50 exercises a remapped ID whose file AND target row are already deleted.
+  await runTurnleafSqlite(web, 'DELETE FROM books WHERE series_id=5');
+  await web.evaluate('window.__origConfirm = window.confirm; window.confirm = () => true;');
+
+  await waitFor('open settings for partial cleanup', () =>
+    web.evaluate(click('[aria-label="Open settings"]')),
+  );
+  await waitFor('click Remove all downloaded books', () =>
+    web.evaluate(clickByText('Remove all downloaded books')),
+  );
+  await web.evaluate('window.__releasePausedReaddir?.()');
+
+  await waitFor('settings closed after partial cleanup', () =>
+    web.evaluate('!document.querySelector(\'[aria-label="Close settings"]\')'),
+  );
+  await waitFor('refresh settled after partial cleanup', () =>
+    web.evaluate('!document.querySelector(\'[aria-label="Refresh library"]\')?.disabled'),
+  );
+
+  const observedLookupQueries = await web.evaluate(
+    `(window.__sqliteQueries || []).filter(q => q.statement === 'SELECT 1 FROM books WHERE id=?')`,
+  );
+  const queriedBookIds = observedLookupQueries.map((entry) => String(entry.values?.[0] ?? ''));
+  if (
+    !queriedBookIds.some((id) => id.endsWith(':1:1')) ||
+    !queriedBookIds.some((id) => id.endsWith(':1:101')) ||
+    !queriedBookIds.some((id) => id.endsWith(':5:50')) ||
+    !queriedBookIds.some((id) => id.endsWith(':5:501'))
+  ) {
+    throw new Error(
+      `Expected real SQLiteDBConnection remap lookups for :1:1/:1:101 and :5:50/:5:501, got: ${JSON.stringify(queriedBookIds)}`,
+    );
+  }
+
+  const rowsAfterPartial = await queryTurnleafSqlite(
+    web,
+    'SELECT id, series_id, chapter_id, download_path, download_status, remote_available, pages_read FROM books ORDER BY series_id',
+  );
+  if (rowsAfterPartial.length !== 3) {
+    throw new Error(
+      `Expected 3 surviving SQLite rows after partial cleanup (:1:101, :2:20, :3:30), got ${JSON.stringify(rowsAfterPartial)}`,
+    );
+  }
+  const [row1, row2, row3] = rowsAfterPartial;
+  if (
+    Number(row1.chapter_id) !== 101 ||
+    row1.download_path !== null ||
+    row1.download_status !== 'none'
+  ) {
+    throw new Error(
+      `Expected remapped series 1 download_path cleared, got ${JSON.stringify(row1)}`,
+    );
+  }
+  if (
+    Number(row2.series_id) !== 2 ||
+    row2.download_path !== 'books/locked/book-2.epub' ||
+    row2.download_status !== 'available'
+  ) {
+    throw new Error(
+      `Expected locked series 2 download_path preserved, got ${JSON.stringify(row2)}`,
+    );
+  }
+  if (
+    Number(row3.series_id) !== 3 ||
+    row3.download_path !== null ||
+    row3.download_status !== 'none' ||
+    Number(row3.remote_available) !== 0 ||
+    Number(row3.pages_read) < 1
+  ) {
+    throw new Error(
+      `Expected offline-retained series 3 with progress and cleared download_path, got ${JSON.stringify(row3)}`,
+    );
+  }
+  const savedNoteRows = await queryTurnleafSqlite(
+    web,
+    "SELECT key, value FROM preferences WHERE key LIKE 'readerAnnotations:%'",
+  );
+  if (!savedNoteRows.some((item) => String(item.value ?? '').includes('Offline emulator note'))) {
+    throw new Error(
+      `Expected retained readerAnnotations note in SQLite, got ${JSON.stringify(savedNoteRows)}`,
+    );
+  }
+
+  const domSnapshotAfterPartial = await web.evaluate(`({
+    cardIds: Array.from(document.querySelectorAll('article[data-book-id]')).map(el => el.getAttribute('data-book-id')),
+    book1Downloaded: Boolean(document.querySelector('article[data-book-id$=":1:101"] [aria-label*="downloaded for offline reading"]')),
+    book2Downloaded: Boolean(document.querySelector('article[data-book-id$=":2:20"] [aria-label*="downloaded for offline reading"]')),
+    book3Downloaded: Boolean(document.querySelector('article[data-book-id$=":3:30"] [aria-label*="downloaded for offline reading"]')),
+    book3Text: document.querySelector('article[data-book-id$=":3:30"]')?.textContent ?? '',
+  })`);
+  if (
+    domSnapshotAfterPartial.book1Downloaded ||
+    !domSnapshotAfterPartial.book2Downloaded ||
+    domSnapshotAfterPartial.book3Downloaded ||
+    !domSnapshotAfterPartial.book3Text.includes('Notes saved') ||
+    domSnapshotAfterPartial.cardIds.some((id) => id?.endsWith(':4:40') || id?.endsWith(':5:50'))
+  ) {
+    throw new Error(
+      `Unexpected Library DOM state after mixed partial cleanup: ${JSON.stringify(domSnapshotAfterPartial)}`,
+    );
+  }
+
+  // Scenario B: Batch SQLite rollback & retry across force-stop cold restart.
+  await runAs('chmod', '0755', 'files/books/locked');
+  await downloadBookOfflineViaMenu(web, ':1:101', title);
+
+  // Drop Series 2 from server catalog so :2:20 becomes remote_available=0 (retained only by its download_path).
+  fixture.setSeriesCatalog([
+    { id: 1, libraryId: 1, volumeId: 1, chapterId: 101, title, pages: 2, isbn: '9780000000001' },
+  ]);
+  await waitFor('refresh library to mark series 2 remote_available=0', () =>
+    web.evaluate(click('[aria-label="Refresh library"]')),
+  );
+  await waitFor('refresh idle before rollback test', () =>
+    web.evaluate('!document.querySelector(\'[aria-label="Refresh library"]\')?.disabled'),
+  );
+
+  await runAs('mkdir', '-p', 'files/books/hold');
+  await runAs('cp', 'files/books/locked/book-2.epub', 'files/books/hold/keep.epub');
+  await runAs('chmod', '0555', 'files/books/hold');
+
+  await executeTurnleafSqliteDdl(
+    web,
+    "CREATE TRIGGER fail_batch_cleanup BEFORE DELETE ON books WHEN OLD.remote_available = 0 BEGIN SELECT RAISE(ABORT, 'injected_sqlite_batch_rollback'); END;",
+  );
+
+  await waitFor('open settings for rollback deleteServer test', () =>
+    web.evaluate(click('[aria-label="Open settings"]')),
+  );
+  await waitFor('open Delete server confirmation', () =>
+    web.evaluate(clickByText('Delete server')),
+  );
+  await waitFor('click Delete now with SQLite rollback trigger active', () =>
+    web.evaluate(clickByText('Delete now')),
+  );
+  await waitFor('surfaced SQLite rollback error in Settings', () =>
+    web.evaluate("document.body.textContent?.includes('injected_sqlite_batch_rollback')"),
+  );
+
+  // Force-stop and cold-restart app to prove real native SQLite rolled back Statement 0 (download_path=NULL) on disk.
+  await web.close();
+  setWeb(undefined);
+  await adb('shell', 'am', 'force-stop', packageName);
+  await adb('shell', 'am', 'start', '-W', '-n', `${packageName}/app.turnleaf.reader.MainActivity`);
+  web = await connectWebView();
+  setWeb(web);
+  await waitFor('library restored after rollback cold restart', () =>
+    web.evaluate("document.querySelectorAll('article[data-book-id]').length === 3"),
+  );
+
+  const rowsAfterRollbackRestart = await queryTurnleafSqlite(
+    web,
+    'SELECT series_id, download_path, download_status, remote_available FROM books ORDER BY series_id',
+  );
+  const restartedSeries1 = rowsAfterRollbackRestart.find((r) => Number(r.series_id) === 1);
+  const restartedSeries2 = rowsAfterRollbackRestart.find((r) => Number(r.series_id) === 2);
+  if (
+    !restartedSeries1?.download_path ||
+    restartedSeries1.download_status !== 'available' ||
+    restartedSeries2?.download_path !== 'books/locked/book-2.epub' ||
+    restartedSeries2?.download_status !== 'available'
+  ) {
+    throw new Error(
+      `Expected rolled-back download_path rows preserved across cold restart, got ${JSON.stringify(rowsAfterRollbackRestart)}`,
+    );
+  }
+
+  // Drop trigger, remove hold lock, and retry batch cleanup via Remove all downloaded books.
+  await executeTurnleafSqliteDdl(web, 'DROP TRIGGER IF EXISTS fail_batch_cleanup;');
+  await runAs('chmod', '0755', 'files/books/hold');
+  await runAs('rm', '-rf', 'files/books/hold');
+  await web.evaluate('window.confirm = () => true;');
+
+  await waitFor('open settings for post-rollback retry', () =>
+    web.evaluate(click('[aria-label="Open settings"]')),
+  );
+  await waitFor('click Remove all downloaded books on retry', () =>
+    web.evaluate(clickByText('Remove all downloaded books')),
+  );
+  await waitFor('settings closed after post-rollback retry', () =>
+    web.evaluate('!document.querySelector(\'[aria-label="Close settings"]\')'),
+  );
+
+  const rowsAfterRetry = await queryTurnleafSqlite(
+    web,
+    'SELECT series_id, download_path, download_status, remote_available FROM books ORDER BY series_id',
+  );
+  if (
+    rowsAfterRetry.length !== 2 ||
+    Number(rowsAfterRetry[0].series_id) !== 1 ||
+    rowsAfterRetry[0].download_path !== null ||
+    Number(rowsAfterRetry[1].series_id) !== 3 ||
+    rowsAfterRetry[1].download_path !== null
+  ) {
+    throw new Error(
+      `Expected series 2 pruned and series 1 & 3 retained without download_path after retry, got ${JSON.stringify(rowsAfterRetry)}`,
+    );
+  }
+
+  // Scenario C: Residual nested/untracked files + final rmdir('books', false) failure block Delete server before credential/DB removal.
+  await runAs('mkdir', '-p', 'files/books/residual/deep');
+  await runAs('cp', 'databases/turnleafSQLite.db', 'files/books/residual/deep/untracked.epub');
+  await runAs('cp', 'databases/turnleafSQLite.db', 'files/books/residual/untracked-note.txt');
+  await runAs('chmod', '0555', 'files/books/residual/deep');
+
+  await waitFor('open settings for residual directory failure check', () =>
+    web.evaluate(click('[aria-label="Open settings"]')),
+  );
+  await waitFor('request Delete server with locked nested directory', () =>
+    web.evaluate(clickByText('Delete server')),
+  );
+  await waitFor('confirm Delete now with locked nested directory', () =>
+    web.evaluate(clickByText('Delete now')),
+  );
+  await waitFor('nested directory failure surfaced before server deletion', () =>
+    web.evaluate(
+      "document.body.textContent?.includes('Retry cleanup before deleting this server.')",
+    ),
+  );
+  const residualFilesAfterNestedLock = (await runAs('ls', 'files/books/residual'))
+    .split(/\r?\n/)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  if (residualFilesAfterNestedLock.includes('untracked-note.txt')) {
+    throw new Error('Expected untracked-note.txt in unlocked parent subdir to be deleted.');
+  }
+  const serverRowsAfterNestedFailure = await queryTurnleafSqlite(
+    web,
+    'SELECT id FROM server_config',
+  );
+  if (serverRowsAfterNestedFailure.length !== 1) {
+    throw new Error('Expected server_config preserved when nested residual file cleanup failed.');
+  }
+
+  // Unlock nested directory so all inner files/subdirs delete, but lock parent `files` (0555) so final rmdir('books', false) fails.
+  await runAs('chmod', '0755', 'files/books/residual/deep');
+  await runAs('chmod', '0555', 'files');
+
+  await waitFor('request Delete server with final rmdir blocked', () =>
+    web.evaluate(clickByText('Delete server')),
+  );
+  await waitFor('confirm Delete now with final rmdir blocked', () =>
+    web.evaluate(clickByText('Delete now')),
+  );
+  await waitFor('final rmdir failure surfaced before server deletion', () =>
+    web.evaluate(
+      "document.body.textContent?.includes('Could not remove 1 local download. Retry cleanup before deleting this server.')",
+    ),
+  );
+  const remainingInsideBooks = (await runAs('ls', 'files/books'))
+    .split(/\r?\n/)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  if (remainingInsideBooks.length !== 0) {
+    throw new Error(
+      `Expected nested residual files/directories removed before final rmdir('books', false), found: ${remainingInsideBooks.join(', ')}`,
+    );
+  }
+  const serverRowsAfterRmdirFailure = await queryTurnleafSqlite(
+    web,
+    'SELECT id FROM server_config',
+  );
+  if (serverRowsAfterRmdirFailure.length !== 1) {
+    throw new Error("Expected server_config preserved when final rmdir('books', false) failed.");
+  }
+
+  // Restore `files` write permission and verify Delete server succeeds cleanly and removes `files/books`.
+  await runAs('chmod', '0700', 'files');
+  await waitFor('request Delete server after restoring directory permissions', () =>
+    web.evaluate(clickByText('Delete server')),
+  );
+  await waitFor('confirm Delete now after restoring directory permissions', () =>
+    web.evaluate(clickByText('Delete now')),
+  );
+  await waitFor('returned to onboarding after clean server deletion', () =>
+    web.evaluate("Boolean(document.querySelector('input[type=url]'))"),
+  );
+  const filesEntriesAfterDelete = (await runAs('ls', 'files'))
+    .split(/\r?\n/)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  if (filesEntriesAfterDelete.includes('books')) {
+    throw new Error(
+      `Expected files/books removed after Delete server, found: ${filesEntriesAfterDelete.join(', ')}`,
+    );
+  }
+}
 
 let receivedSignal;
 
@@ -494,6 +1103,24 @@ async function run() {
     );
     await waitFor('rendered cover after reconnect', () => web.evaluate(renderedCover));
     assertRedirectIsolation(fixture);
+    for (const [settingKey, previousValue] of previousCaptivePortalSettings) {
+      if (!previousValue || previousValue === 'null') {
+        await adb('shell', 'settings', 'delete', 'global', settingKey);
+      } else {
+        await adb('shell', 'settings', 'put', 'global', settingKey, previousValue);
+      }
+    }
+    previousCaptivePortalSettings = undefined;
+    await adb('shell', 'svc', 'data', 'enable');
+    disabledNetwork = false;
+    await verifyPopulatedNativeStorageJourney(
+      fixture,
+      () => web,
+      (nextWeb) => {
+        web = nextWeb;
+      },
+    );
+    assertRedirectIsolation(fixture);
     if (fixture.notFoundPaths.length > 0) {
       throw new Error(
         `Fixture returned unexpected 404 responses: ${fixture.notFoundPaths.join(', ')}.`,
@@ -509,6 +1136,12 @@ async function run() {
     }
   } finally {
     const cleanup = [];
+    if (deviceSerial) {
+      cleanup.push([
+        'restore app files permissions',
+        () => runAs('chmod', '-R', 'u+rwx', 'files').catch(() => undefined),
+      ]);
+    }
     if (previousCaptivePortalSettings) {
       cleanup.push([
         'restore captive portal settings',
@@ -553,7 +1186,9 @@ async function run() {
     throw journeyError;
   }
   if (cleanupError) throw cleanupError;
-  console.log('Android reading journey passed: connect, download, read, restart offline, sync.');
+  console.log(
+    'Android reading journey passed: connect, download, read, restart offline, sync, and native SQLite/Filesystem cleanup.',
+  );
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

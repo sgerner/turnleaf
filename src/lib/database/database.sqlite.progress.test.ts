@@ -16,6 +16,8 @@ const native = vi.hoisted(() => ({
   failTransactionAt: null as number | null,
   failStatementMatching: null as string | null,
   onTransactionTask: null as ((index: number) => void | Promise<void>) | null,
+  beforeOpenDatabase: null as (() => void | Promise<void>) | null,
+  onQuery: null as ((statement: string, values: unknown[]) => void | Promise<void>) | null,
   createAdapter: null as (() => unknown) | null,
 }));
 
@@ -88,6 +90,8 @@ describe('native progress transactions against SQLite', () => {
     native.failTransactionAt = null;
     native.failStatementMatching = null;
     native.onTransactionTask = null;
+    native.beforeOpenDatabase = null;
+    native.onQuery = null;
   });
 
   afterEach(() => {
@@ -97,6 +101,8 @@ describe('native progress transactions against SQLite', () => {
     native.failTransactionAt = null;
     native.failStatementMatching = null;
     native.onTransactionTask = null;
+    native.beforeOpenDatabase = null;
+    native.onQuery = null;
     rmSync(directory, { recursive: true, force: true });
   });
 
@@ -1427,6 +1433,375 @@ describe('native progress transactions against SQLite', () => {
       user_version: number;
     };
     expect(versionRow.user_version).toBe(8);
+    expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
+  });
+
+  it('cleans up a remapped ID alongside a current ID, retains offline-annotated books, and prunes unretained offline books in one batch', async () => {
+    const database = await importDatabase();
+    const primaryServer = { ...server, id: 'primary' };
+    const remappedSource = {
+      ...book,
+      id: 'primary:42:100',
+      serverId: 'primary',
+      seriesId: 42,
+      chapterId: 100,
+      title: 'A Wizard of Earthsea',
+      pages: 200,
+      fileSize: 210_000,
+      remoteFileSize: 210_000,
+      chapterKey: 'isbn:9780547773742',
+    };
+    const currentValid = {
+      ...book,
+      id: 'primary:50:500',
+      serverId: 'primary',
+      seriesId: 50,
+      chapterId: 500,
+      title: 'The Left Hand of Darkness',
+      pages: 300,
+      fileSize: 310_000,
+      remoteFileSize: 310_000,
+      chapterKey: 'isbn:9780441478125',
+    };
+    const retainedOffline = {
+      ...book,
+      id: 'primary:77:700',
+      serverId: 'primary',
+      seriesId: 77,
+      chapterId: 700,
+      title: 'Tehanu',
+      pages: 250,
+      fileSize: 260_000,
+      remoteFileSize: 260_000,
+      chapterKey: 'isbn:9780689845376',
+    };
+    const unretainedOffline = {
+      ...book,
+      id: 'primary:88:800',
+      serverId: 'primary',
+      seriesId: 88,
+      chapterId: 800,
+      title: 'The Wind’s Twelve Quarters',
+      pages: 280,
+      fileSize: 290_000,
+      remoteFileSize: 290_000,
+      chapterKey: 'isbn:9780060914349',
+    };
+    const remappedThenDeleted = {
+      ...book,
+      id: 'primary:66:600',
+      serverId: 'primary',
+      seriesId: 66,
+      chapterId: 600,
+      title: 'Planet of Exile',
+      pages: 190,
+      fileSize: 180_000,
+      remoteFileSize: 180_000,
+      chapterKey: 'isbn:9780441669561',
+    };
+
+    await database.saveServer(primaryServer);
+    await database.reconcileBooks('primary', [
+      remappedSource,
+      currentValid,
+      retainedOffline,
+      unretainedOffline,
+      remappedThenDeleted,
+    ]);
+    await database.markDownloaded(remappedSource.id, 'books/earthsea-old.epub', 210_000);
+    await database.markDownloaded(currentValid.id, 'books/lhod.epub', 310_000);
+    await database.markDownloaded(retainedOffline.id, 'books/tehanu.epub', 260_000);
+    await database.markDownloaded(unretainedOffline.id, 'books/quarters.epub', 290_000);
+    await database.setPreference(
+      `readerAnnotations:${retainedOffline.id}`,
+      '[{"id":"ann-1","cfi":"epubcfi(/6/4)","text":"Kalessin","note":"Keep offline","createdAt":"2026-09-01T00:00:00.000Z"}]',
+    );
+    await database.setPreference(`readerHistory:${unretainedOffline.id}`, '[]');
+
+    // First remap primary:66:600 -> primary:66:601 (without download_path), then drop primary:66:601 while remapping primary:42:100 -> primary:42:101
+    await database.reconcileBooks('primary', [
+      remappedSource,
+      currentValid,
+      retainedOffline,
+      unretainedOffline,
+      { ...remappedThenDeleted, id: 'primary:66:601', chapterId: 601 },
+    ]);
+    const remapped = await database.reconcileBooks('primary', [
+      {
+        ...remappedSource,
+        id: 'primary:42:101',
+        chapterId: 101,
+      },
+      currentValid,
+    ]);
+    expect(remapped).toEqual(new Map([['primary:42:100', 'primary:42:101']]));
+
+    // Pass both the remapped-to-existing ID, the remapped-then-deleted ID, and current/offline IDs in one batch
+    await database.removeDownloads([
+      'primary:42:100',
+      'primary:66:600',
+      currentValid.id,
+      retainedOffline.id,
+      unretainedOffline.id,
+    ]);
+
+    const afterCleanup = await database.getBooks('primary');
+    expect(afterCleanup.map((b) => b.id)).toEqual([
+      'primary:42:101',
+      retainedOffline.id,
+      currentValid.id,
+    ]);
+    expect(afterCleanup.find((b) => b.id === 'primary:42:101')).toMatchObject({
+      downloadPath: null,
+      downloadStatus: 'none',
+      remoteAvailable: true,
+      fileSize: 210_000,
+    });
+    expect(afterCleanup.find((b) => b.id === currentValid.id)).toMatchObject({
+      downloadPath: null,
+      downloadStatus: 'none',
+      remoteAvailable: true,
+      fileSize: 310_000,
+    });
+    expect(afterCleanup.find((b) => b.id === retainedOffline.id)).toMatchObject({
+      downloadPath: null,
+      downloadStatus: 'none',
+      remoteAvailable: false,
+      hasLocalData: true,
+      fileSize: 260_000,
+    });
+    expect(
+      (await database.getPreferences([`readerHistory:${unretainedOffline.id}`])).get(
+        `readerHistory:${unretainedOffline.id}`,
+      ),
+    ).toBeUndefined();
+    expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
+  });
+
+  it('rolls back batched removeDownloads atomically on mid-transaction failure, survives reopen, and succeeds on retry', async () => {
+    const database = await importDatabase();
+    const offlineBook = {
+      ...book,
+      id: 'server:9:99',
+      seriesId: 9,
+      chapterId: 99,
+      title: 'Transient Offline Copy',
+    };
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [book, offlineBook]);
+    await database.markDownloaded(book.id, 'books/book-10.epub', 1024);
+    await database.markDownloaded(offlineBook.id, 'books/book-99.epub', 2048);
+    await database.setPreference(`readerHistory:${offlineBook.id}`, '[]');
+    // Make offlineBook remoteAvailable=false (retained only because download_path is non-null)
+    await database.reconcileBooks(server.id, [book]);
+
+    // Task 0 = UPDATE books SET download_path=NULL, Task 1 = DELETE FROM preferences, Task 2 = DELETE FROM books
+    native.failTransactionAt = 2;
+    await expect(database.removeDownloads([book.id, offlineBook.id])).rejects.toThrow(
+      'injected transaction failure at 2',
+    );
+
+    // Reopen SQLite database from disk (simulating process restart) and verify full rollback
+    const reopened = await reopenDatabase(database);
+    const afterRestart = await reopened.getBooks(server.id);
+    expect(afterRestart).toHaveLength(2);
+    expect(afterRestart.find((b) => b.id === book.id)).toMatchObject({
+      downloadPath: 'books/book-10.epub',
+      downloadStatus: 'available',
+    });
+    expect(afterRestart.find((b) => b.id === offlineBook.id)).toMatchObject({
+      downloadPath: 'books/book-99.epub',
+      downloadStatus: 'available',
+      remoteAvailable: false,
+    });
+    expect(
+      (await reopened.getPreferences([`readerHistory:${offlineBook.id}`])).get(
+        `readerHistory:${offlineBook.id}`,
+      ),
+    ).toBe('[]');
+
+    // Retry succeeds and commits atomically
+    await reopened.removeDownloads([book.id, offlineBook.id]);
+    const finalBooks = await reopened.getBooks(server.id);
+    expect(finalBooks).toHaveLength(1);
+    expect(finalBooks[0]).toMatchObject({
+      id: book.id,
+      downloadPath: null,
+      downloadStatus: 'none',
+    });
+    expect(
+      (await reopened.getPreferences([`readerHistory:${offlineBook.id}`])).get(
+        `readerHistory:${offlineBook.id}`,
+      ),
+    ).toBeUndefined();
+    expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
+  });
+
+  it('serializes removeDownloads behind an already-started saveLocalProgress write and isolates reset epochs on SQLite', async () => {
+    const database = await importDatabase();
+    const vanishingBook = {
+      ...book,
+      id: 'server:31:310',
+      seriesId: 31,
+      chapterId: 310,
+      title: 'Always Coming Home',
+      pages: 400,
+    };
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [vanishingBook]);
+    await database.markDownloaded(vanishingBook.id, 'books/ach.epub', 4096);
+    // Drop from remote catalog while still downloaded locally (no progress saved yet)
+    await database.reconcileBooks(server.id, []);
+
+    // 1. Start saveLocalProgress and pause inside its first SQLite query while racing removeDownloads:
+    // Because removeDownloads serializes behind nativeTransactionQueue, vanishingBook's new reading_state
+    // commits first and prevents removeDownloads from pruning the row.
+    let enteredProgressQuery!: () => void;
+    let releaseProgressQuery!: () => void;
+    const progressQueryStarted = new Promise<void>((resolve) => {
+      enteredProgressQuery = resolve;
+    });
+    const progressQueryGate = new Promise<void>((resolve) => {
+      releaseProgressQuery = resolve;
+    });
+    native.onQuery = async (statement) => {
+      if (statement.includes('SELECT pages, download_path')) {
+        native.onQuery = null;
+        enteredProgressQuery();
+        await progressQueryGate;
+      }
+    };
+
+    const inFlightProgress = database.saveLocalProgress(
+      vanishingBook,
+      'epubcfi(/6/8)',
+      '/body/p[12]',
+      0.5,
+      2,
+    );
+    await progressQueryStarted;
+    const racingCleanup = database.removeDownloads([vanishingBook.id]);
+    releaseProgressQuery();
+
+    await Promise.all([inFlightProgress, racingCleanup]);
+
+    const retainedAfterRace = await database.getBooks(server.id);
+    expect(retainedAfterRace).toHaveLength(1);
+    expect(retainedAfterRace[0]).toMatchObject({
+      id: vanishingBook.id,
+      remoteAvailable: false,
+      downloadPath: null,
+      downloadStatus: 'none',
+      pagesRead: 3,
+      hasLocalData: true,
+    });
+
+    // 2. Now pause an already-started pre-reset write mid-query while racing removeDownloads AND resetLocalDatabase,
+    // followed by new-epoch server/book persistence, verifying zero stale writes leak into the post-reset database.
+    await database.markDownloaded(vanishingBook.id, 'books/ach-reloaded.epub', 4096);
+    let enteredPreResetQuery!: () => void;
+    let releasePreResetQuery!: () => void;
+    const preResetStarted = new Promise<void>((resolve) => {
+      enteredPreResetQuery = resolve;
+    });
+    const preResetGate = new Promise<void>((resolve) => {
+      releasePreResetQuery = resolve;
+    });
+    native.onQuery = async (statement) => {
+      if (statement.includes('SELECT pages, download_path')) {
+        native.onQuery = null;
+        enteredPreResetQuery();
+        await preResetGate;
+      }
+    };
+
+    const staleWrite = database.saveLocalProgress(
+      vanishingBook,
+      'epubcfi(/6/18)',
+      '/body/p[99]',
+      0.95,
+      3,
+    );
+    await preResetStarted;
+
+    const staleRemoveDownloads = database.removeDownloads([vanishingBook.id]);
+    const resetOp = database.resetLocalDatabase();
+    releasePreResetQuery();
+    await Promise.all([staleWrite, staleRemoveDownloads, resetOp]);
+
+    const freshBook = {
+      ...book,
+      id: 'server:55:550',
+      seriesId: 55,
+      chapterId: 550,
+      title: 'Fresh Epoch Book',
+      chapterKey: 'isbn:9780000000550',
+    };
+    const secondFreshBook = {
+      ...book,
+      id: 'server:56:560',
+      seriesId: 56,
+      chapterId: 560,
+      title: 'Second Fresh Epoch Book',
+    };
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [freshBook]);
+    // Remap freshBook so markDownloaded exercises resolveNativeRemappedBookId query before db.run
+    await database.reconcileBooks(server.id, [
+      { ...freshBook, id: 'server:55:551', chapterId: 551 },
+    ]);
+
+    // 3. Pause an already-started pre-reset write (markDownloaded) mid-query, reset the database to a new epoch,
+    // seed two downloaded books on the new epoch, and release the pre-reset write concurrently with post-reset removeDownloads.
+    let enteredStaleMarkQuery!: () => void;
+    let releaseStaleMarkQuery!: () => void;
+    const staleMarkStarted = new Promise<void>((resolve) => {
+      enteredStaleMarkQuery = resolve;
+    });
+    const staleMarkGate = new Promise<void>((resolve) => {
+      releaseStaleMarkQuery = resolve;
+    });
+    native.onQuery = async (statement) => {
+      if (statement === 'SELECT 1 FROM books WHERE id=?') {
+        native.onQuery = null;
+        enteredStaleMarkQuery();
+        await staleMarkGate;
+      }
+    };
+
+    const preResetMarkWrite = database.markDownloaded(
+      'server:55:550',
+      'books/stale-pre-reset.epub',
+      1024,
+    );
+    await staleMarkStarted;
+
+    const secondReset = database.resetLocalDatabase();
+    // Release the pre-reset query while resetLocalDatabase is draining the old epoch queue,
+    // and simultaneously queue post-reset writes + removeDownloads on the new epoch.
+    const postResetWork = secondReset.then(async () => {
+      await database.saveServer(server);
+      await database.reconcileBooks(server.id, [freshBook, secondFreshBook]);
+      await database.markDownloaded(freshBook.id, 'books/fresh-550.epub', 8192);
+      await database.markDownloaded(secondFreshBook.id, 'books/fresh-560.epub', 4096);
+      await database.removeDownloads([freshBook.id]);
+    });
+    releaseStaleMarkQuery();
+    await Promise.all([preResetMarkWrite, secondReset, postResetWork]);
+
+    const freshCatalog = await database.getBooks(server.id);
+    expect(freshCatalog.map((b) => b.id)).toEqual([freshBook.id, secondFreshBook.id]);
+    expect(freshCatalog.find((b) => b.id === freshBook.id)).toMatchObject({
+      id: freshBook.id,
+      downloadPath: null,
+      downloadStatus: 'none',
+    });
+    expect(freshCatalog.find((b) => b.id === secondFreshBook.id)).toMatchObject({
+      id: secondFreshBook.id,
+      downloadPath: 'books/fresh-560.epub',
+      downloadStatus: 'available',
+    });
+    expect(await database.getReadingState(vanishingBook.id)).toBeNull();
     expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
 });

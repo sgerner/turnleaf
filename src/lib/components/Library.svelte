@@ -376,6 +376,15 @@
   let themeSwitchSequence = 0;
   let replacingApiKey = $state(false);
   let deletingServer = $state(false);
+  let deleteServerBlocked = $derived(
+    downloadActive ||
+      cleanupInProgress ||
+      replacingApiKey ||
+      resolvingOpenProgress ||
+      acceptingRemoteProgress ||
+      Boolean(conflict) ||
+      Boolean(reading),
+  );
   let confirmDeleteServer = $state(false);
   let credentialCleanupComplete = false;
   let actionMenuBook = $state.raw<BookRecord | null>(null);
@@ -1009,14 +1018,30 @@
     return run;
   }
 
-  async function collectCleanupCandidates(): Promise<BookRecord[]> {
+  function hasFailedCleanupPath(
+    downloadPath: string,
+    failedPathSet: ReadonlySet<string>,
+    failedPaths: readonly string[],
+  ): boolean {
+    if (failedPathSet.has(downloadPath)) return true;
+    const prefix = `${downloadPath}/`;
+    return failedPaths.some((failed) => failed.startsWith(prefix));
+  }
+
+  async function collectCleanupCandidates(): Promise<{
+    candidates: BookRecord[];
+    persistedIds: ReadonlySet<string>;
+  }> {
     const persistedBooks = await getBooks(server.id, { includeDescription: false });
     const persistedDownloaded = persistedBooks.filter((item) => item.downloadPath);
-    const seenIds = new Set(persistedDownloaded.map((item) => item.id));
-    return [
-      ...persistedDownloaded,
-      ...books.filter((item) => item.downloadPath && !seenIds.has(item.id)),
-    ];
+    const persistedIds = new Set(persistedDownloaded.map((item) => item.id));
+    return {
+      candidates: [
+        ...persistedDownloaded,
+        ...books.filter((item) => item.downloadPath && !persistedIds.has(item.id)),
+      ],
+      persistedIds,
+    };
   }
 
   function reconcileLocalDownloads(currentBooks: BookRecord[]): Promise<BookRecord[]> {
@@ -1461,9 +1486,9 @@
   }
 
   async function ensureClientTransport(signal?: AbortSignal): Promise<boolean> {
-    if (destroyed || signal?.aborted) return false;
+    if (destroyed || deletingServer || signal?.aborted) return false;
     const available = await networkAvailable({ manual: true });
-    return available && !destroyed && !signal?.aborted;
+    return available && !destroyed && !deletingServer && !signal?.aborted;
   }
 
   async function refreshSyncStatus(): Promise<void> {
@@ -1492,7 +1517,14 @@
     if (!allowUnreachableProbe && !canAttemptKavitaRequest(reachability, { manual: false })) {
       return Promise.resolve({ status: 'unavailable' });
     }
-    if (destroyed || conflict || resolvingOpenProgress || acceptingRemoteProgress) {
+    if (
+      destroyed ||
+      cleanupInProgress ||
+      deletingServer ||
+      conflict ||
+      resolvingOpenProgress ||
+      acceptingRemoteProgress
+    ) {
       return Promise.resolve({ status: 'skipped' });
     }
 
@@ -1511,7 +1543,7 @@
         if (syncWork === work) {
           syncWork = null;
         }
-        if (pendingReconnectSync && !destroyed) {
+        if (pendingReconnectSync && !destroyed && !cleanupInProgress && !deletingServer) {
           pendingReconnectSync = false;
           void syncProgress({
             showFeedback: false,
@@ -1645,9 +1677,10 @@
         saveProgress: {
           value: async (progress: KavitaProgress) => {
             if (
-              !Capacitor.isNativePlatform() &&
-              (disconnectRevision !== disconnectAtFlushStart ||
-                !webNetworkAvailable({ manual: true }))
+              deletingServer ||
+              (!Capacitor.isNativePlatform() &&
+                (disconnectRevision !== disconnectAtFlushStart ||
+                  !webNetworkAvailable({ manual: true })))
             ) {
               stoppedByTransport = true;
               throw new KavitaError('No network connection.', 'network', undefined, true);
@@ -1774,7 +1807,7 @@
     requestedRevision = messageRevision,
     requestedMessage = message,
   ): Promise<void> {
-    if (destroyed || offline) return Promise.resolve();
+    if (destroyed || cleanupInProgress || deletingServer || offline) return Promise.resolve();
     if (refreshWork && refreshController?.signal.aborted) {
       return refreshWork.then(() =>
         startRefresh(preserveMessage, requestedRevision, requestedMessage),
@@ -1831,7 +1864,7 @@
           ).flat(),
         );
       }
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || deletingServer) return;
       // Reconcile only after every series page and detail batch completed.
       // Errors and lifecycle cancellation leave the last known local library intact.
       diagnosticEndpoint = '/api/unknown';
@@ -2327,7 +2360,7 @@
       if (refreshed) await open(refreshed, options);
       return;
     }
-    if (cleanupInProgress) {
+    if (cleanupInProgress || deletingServer) {
       message = t('library.msg.openBusy');
       return;
     }
@@ -2361,12 +2394,14 @@
     } finally {
       resolvingOpenProgress = false;
     }
-    if (destroyed) return;
+    if (destroyed || cleanupInProgress || deletingServer) return;
     if (!file) {
       forgetLocalEpubFile(book.downloadPath);
       await removeDownload(book.id);
+      if (destroyed || cleanupInProgress || deletingServer) return;
       message = t('library.msg.downloadedFileMissing');
       const refreshed = await getBookById(book.id, { includeDescription: false });
+      if (destroyed || cleanupInProgress || deletingServer) return;
       if (refreshed) upsertCatalogBook(refreshed);
       else removeCatalogBookById(book.id);
       if (refreshed) await open(refreshed, options);
@@ -2378,18 +2413,21 @@
       resolvingOpenProgress = true;
       let updatedBook: BookRecord;
       try {
-        if (!(await saveRemoteProgress(book, remote, local))) {
+        const savedRemote = await saveRemoteProgress(book, remote, local);
+        if (destroyed || cleanupInProgress || deletingServer) return;
+        if (!savedRemote) {
           message = t('library.msg.savedPositionChangedReopen');
           return;
         }
         updatedBook = updateRemoteBookProgress(book, remote) ?? book;
       } catch {
+        if (destroyed || cleanupInProgress || deletingServer) return;
         message = t('library.msg.saveRemotePositionFailed');
         return;
       } finally {
         resolvingOpenProgress = false;
       }
-      if (destroyed) return;
+      if (destroyed || cleanupInProgress || deletingServer) return;
       reading = buildRemoteReading(updatedBook, file.webViewUrl, remote);
       return;
     }
@@ -2714,6 +2752,7 @@
   }
 
   function openConfirmDeleteServer(): void {
+    if (deleteServerBlocked || deletingServer) return;
     confirmDeleteOpener = activeElement();
     confirmDeleteServer = true;
     void tick().then(() => {
@@ -2730,7 +2769,7 @@
   }
 
   async function removeAllDownloads(): Promise<void> {
-    if (downloadActive || cleanupInProgress || deletingServer) return;
+    if (downloadActive || cleanupInProgress || replacingApiKey || deletingServer) return;
     const totalCount = removableDownloadCount;
     if (
       totalCount === 0 ||
@@ -2744,15 +2783,16 @@
       )
     )
       return;
-    if (downloadActive || cleanupInProgress || deletingServer) return;
+    if (downloadActive || cleanupInProgress || replacingApiKey || deletingServer) return;
     cleanupInProgress = true;
     cleanupRevision += 1;
     try {
       await enqueueLocalReconcileWork(async () => {
         try {
           let candidates: BookRecord[];
+          let persistedIds: ReadonlySet<string>;
           try {
-            candidates = await collectCleanupCandidates();
+            ({ candidates, persistedIds } = await collectCleanupCandidates());
           } catch (error) {
             await refreshDownloadedStorage();
             const detail = error instanceof Error ? error.message : t('library.msg.storageError');
@@ -2764,8 +2804,13 @@
             candidates.map((book) => book.downloadPath!),
           );
           const failedPathSet = new Set(cleanup.failedPaths);
-          const removedBooks = candidates.filter((book) => !failedPathSet.has(book.downloadPath!));
-          const failedBooks = candidates.filter((book) => failedPathSet.has(book.downloadPath!));
+          const removedBooks = candidates.filter(
+            (book) => !hasFailedCleanupPath(book.downloadPath!, failedPathSet, cleanup.failedPaths),
+          );
+          const failedBooks = candidates.filter((book) =>
+            hasFailedCleanupPath(book.downloadPath!, failedPathSet, cleanup.failedPaths),
+          );
+          let reloadedFromDb = false;
           if (removedBooks.length > 0) {
             const removedIds = removedBooks.map((book) => book.id);
             try {
@@ -2776,18 +2821,17 @@
               closeSettings();
               return;
             }
-            if (removedBooks.some((book) => book.remoteAvailable === false)) {
+            if (
+              persistedIds.size > 0 ||
+              removedBooks.some((book) => book.remoteAvailable === false)
+            ) {
               const savedBooks = await getBooks(server.id, { includeDescription: false }).catch(
                 () => null,
               );
-              if (Array.isArray(savedBooks) && savedBooks.length > 0) {
-                setCatalogBooks(mergeConcurrentDownloads(savedBooks));
-              } else if (Array.isArray(savedBooks)) {
-                clearBooksDownloadsById(removedIds);
-                for (const removedBook of removedBooks) {
-                  if (removedBook.remoteAvailable === false && !removedBook.hasLocalData) {
-                    removeCatalogBookById(removedBook.id);
-                  }
+              if (Array.isArray(savedBooks)) {
+                reloadedFromDb = true;
+                if (setCatalogBooks(savedBooks)) {
+                  retainCoversFor(books);
                 }
               } else {
                 clearBooksDownloadsById(removedIds);
@@ -2796,8 +2840,12 @@
               clearBooksDownloadsById(removedIds);
             }
           }
-          for (const failedBook of failedBooks) {
-            upsertCatalogBook(failedBook);
+          if (!reloadedFromDb) {
+            for (const failedBook of failedBooks) {
+              if (persistedIds.has(failedBook.id)) {
+                upsertCatalogBook(failedBook);
+              }
+            }
           }
           if (cleanup.failedPaths.length === 0) {
             failedDownloadCleanupPath = null;
@@ -2903,6 +2951,12 @@
 
   async function updateApiKey(event: SubmitEvent): Promise<void> {
     event.preventDefault();
+    if (replacingApiKey || cleanupInProgress || deletingServer) {
+      if (cleanupInProgress || deletingServer) {
+        settingsError = t('settings.error.deleteServerBusy');
+      }
+      return;
+    }
     settingsError = '';
     replacingApiKey = true;
     try {
@@ -2911,12 +2965,14 @@
       if (!(await networkAvailable({ manual: true }))) {
         throw new Error(t('settings.error.updateApiKeyOffline'));
       }
+      if (destroyed || cleanupInProgress || deletingServer) return;
 
       const result = await new KavitaClient(
         server.baseUrl,
         nextKey,
         ensureClientTransport,
       ).testConnection();
+      if (destroyed || cleanupInProgress || deletingServer) return;
       if (result.bookLibraries.length === 0) {
         throw new Error(t('settings.error.noBookLibraries'));
       }
@@ -2956,8 +3012,8 @@
   }
 
   async function deleteServer(): Promise<void> {
-    if (downloadActive || cleanupInProgress || deletingServer) {
-      if (downloadActive || cleanupInProgress) {
+    if (deleteServerBlocked || deletingServer) {
+      if (deleteServerBlocked) {
         settingsError = t('settings.error.deleteServerBusy');
       }
       return;
@@ -2966,10 +3022,28 @@
     deletingServer = true;
     cleanupInProgress = true;
     cleanupRevision += 1;
+    let removedAnyRemoteUnavailable = false;
+    let hadPersistedCleanupCandidates = false;
     try {
+      if (syncTimer !== null) {
+        window.clearTimeout(syncTimer);
+        syncTimer = null;
+      }
+      pendingReconnectSync = false;
+      reconnectBringUpActive = false;
+      reconnectRefreshNeeded = false;
+      clearReconnectSyncRetryTimer();
+      reconnectSyncRetryCount = 0;
+      openProgressProbe?.abort();
+      refreshController?.abort();
+      cancelCoverLoading();
+      sharedCoverLoader.cancel();
+      sharedCoverLoader.retain(new Set());
+
       await enqueueLocalReconcileWork(async () => {
         try {
-          const candidates = await collectCleanupCandidates();
+          const { candidates, persistedIds } = await collectCleanupCandidates();
+          hadPersistedCleanupCandidates = persistedIds.size > 0;
           const downloadedPaths = candidates.flatMap((item) =>
             item.downloadPath ? [item.downloadPath] : [],
           );
@@ -2977,15 +3051,26 @@
           if (cleanup.failedPaths.length > 0) {
             const removedPathSet = new Set(cleanup.removedPaths);
             const failedPathSet = new Set(cleanup.failedPaths);
-            const removedIds = candidates
-              .filter((book) => book.downloadPath && removedPathSet.has(book.downloadPath))
-              .map((book) => book.id);
+            const removedBooks = candidates.filter(
+              (book) =>
+                book.downloadPath &&
+                removedPathSet.has(book.downloadPath) &&
+                !hasFailedCleanupPath(book.downloadPath, failedPathSet, cleanup.failedPaths),
+            );
+            const removedIds = removedBooks.map((book) => book.id);
             if (removedIds.length > 0) {
-              await removeDownloads(removedIds).catch(() => {});
+              await removeDownloads(removedIds);
+              removedAnyRemoteUnavailable = removedBooks.some(
+                (book) => book.remoteAvailable === false,
+              );
               clearBooksDownloadsById(removedIds);
             }
             for (const candidate of candidates) {
-              if (candidate.downloadPath && failedPathSet.has(candidate.downloadPath)) {
+              if (
+                candidate.downloadPath &&
+                hasFailedCleanupPath(candidate.downloadPath, failedPathSet, cleanup.failedPaths) &&
+                persistedIds.has(candidate.id)
+              ) {
                 upsertCatalogBook(candidate);
               }
             }
@@ -3004,10 +3089,15 @@
           cleanupRevision += 1;
         }
       });
-      cleanupInProgress = false;
-      refreshController?.abort();
-      cancelCoverLoading();
-      sharedCoverLoader.retain(new Set());
+
+      if (refreshWork) {
+        await refreshWork.catch(() => {});
+      }
+      while (syncWork) {
+        pendingReconnectSync = false;
+        await syncWork.catch(() => {});
+      }
+      await sharedCoverLoader.waitForIdle();
       await clearCoverCache().catch(() => {});
       clearCovers();
       if (!credentialCleanupComplete) {
@@ -3024,8 +3114,16 @@
         const latestBooks = await getBooks(server.id, { includeDescription: false }).catch(
           () => null,
         );
-        if (latestBooks && latestBooks.length > 0 && !destroyed) {
-          setCatalogBooks(mergeConcurrentDownloads(latestBooks));
+        if (
+          Array.isArray(latestBooks) &&
+          (latestBooks.length > 0 ||
+            removedAnyRemoteUnavailable ||
+            hadPersistedCleanupCandidates) &&
+          !destroyed
+        ) {
+          if (setCatalogBooks(latestBooks)) {
+            retainCoversFor(books);
+          }
         }
       }
       await refreshDownloadedStorage();
@@ -3123,7 +3221,7 @@
           class="btn btn-sm preset-tonal-surface h-11 w-11 !p-0"
           type="button"
           onclick={refresh}
-          disabled={refreshing || offline}
+          disabled={refreshing || cleanupInProgress || deletingServer || offline}
           aria-label={t('library.refreshLibraryAriaLabel')}
           title={t('library.refreshTitle')}
         >
@@ -3555,7 +3653,7 @@
               class="btn btn-sm preset-tonal-surface h-11 shrink-0"
               type="button"
               onclick={() => void refresh()}
-              disabled={refreshing || offline}
+              disabled={refreshing || cleanupInProgress || deletingServer || offline}
             >
               {t('library.refreshLibraryButton')}
             </button>
@@ -3607,7 +3705,7 @@
           class="btn btn-sm btn-multiline preset-tonal-warning min-h-11 shrink-0"
           type="button"
           onclick={() => void syncProgress()}
-          disabled={syncing || offline}
+          disabled={syncing || cleanupInProgress || deletingServer || offline}
         >
           {syncing ? t('library.retrying') : t('library.retrySync')}
         </button>
@@ -3648,7 +3746,7 @@
           class="btn preset-tonal-surface mt-2 h-11"
           type="button"
           onclick={() => void refresh()}
-          disabled={refreshing || offline}
+          disabled={refreshing || cleanupInProgress || deletingServer || offline}
         >
           {refreshing ? t('library.refreshingButton') : t('library.refreshLibraryButton')}
         </button>
@@ -4330,7 +4428,7 @@
             <button
               class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
               type="submit"
-              disabled={replacingApiKey || offline}
+              disabled={replacingApiKey || cleanupInProgress || deletingServer || offline}
             >
               {replacingApiKey ? t('settings.testing') : t('common.save')}
             </button>
@@ -4352,7 +4450,7 @@
           class="btn btn-multiline min-h-11 preset-tonal-error"
           type="button"
           onclick={openConfirmDeleteServer}
-          disabled={downloadActive || cleanupInProgress || deletingServer}
+          disabled={deleteServerBlocked || deletingServer}
         >
           {t('settings.deleteServer')}
         </button>
@@ -4374,6 +4472,7 @@
         <button
           class="btn btn-multiline min-h-11 preset-outlined-error-500"
           type="button"
+          disabled={cleanupInProgress || deletingServer}
           onclick={clearCache}
         >
           {t('settings.clearCoverCache')}
@@ -4383,6 +4482,7 @@
           type="button"
           disabled={downloadActive ||
             cleanupInProgress ||
+            replacingApiKey ||
             deletingServer ||
             removableDownloadCount === 0}
           onclick={removeAllDownloads}
@@ -4422,7 +4522,7 @@
             class="btn btn-multiline min-h-11 preset-outlined-error-500"
             type="button"
             onclick={() => void deleteServer()}
-            disabled={downloadActive || cleanupInProgress || deletingServer}
+            disabled={deleteServerBlocked || deletingServer}
           >
             {deletingServer ? t('settings.deleting') : t('settings.deleteNow')}
           </button>
