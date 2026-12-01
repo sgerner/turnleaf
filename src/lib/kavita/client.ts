@@ -397,11 +397,25 @@ export class KavitaClient {
             true,
           );
         }
-        const connected = this.beforeNativeRequest
-          ? await this.beforeNativeRequest(init.signal ?? undefined)
-          : await isNativeNetworkConnected();
+        if (this.beforeNativeRequest) {
+          if (!(await this.beforeNativeRequest(init.signal ?? undefined))) {
+            if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+            throw new KavitaError('No network connection.', 'network', undefined, true);
+          }
+        } else {
+          const connected = await isNativeNetworkConnected();
+          if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+          if (!connected) {
+            throw new KavitaError(
+              'Kavita could not be reached while offline.',
+              'network',
+              undefined,
+              true,
+            );
+          }
+        }
         if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-        if (!connected || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
           throw new KavitaError(
             'Kavita could not be reached while offline.',
             'network',

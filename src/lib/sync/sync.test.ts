@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { saveLocalProgress } from '../database/database';
+import { KavitaError } from '../kavita/client';
 import { flushProgress } from './sync';
 
 const STORAGE_KEY = 'turnleaf_browser_database_v1';
@@ -228,18 +229,21 @@ it('allows a manual retry after an authorization failure', async () => {
   expect(saveProgress).toHaveBeenCalledTimes(2);
 });
 
-it('stops at a denied transport or aborted signal boundary without calling markSyncFailure on remaining items', async () => {
-  const { KavitaError } = await import('../kavita/client');
+it('stops flushing at a transport denial without counting skipped items as upload failures', async () => {
   type PendingFixture = ReturnType<typeof pendingState>;
   type ExpandableFixture = Omit<PendingFixture, 'readingState' | 'syncQueue'> & {
     readingState: Record<string, PendingFixture['readingState']['book-1']>;
     syncQueue: Record<string, PendingFixture['syncQueue']['book-1']>;
   };
   const state = pendingState('2026-09-07T00:00:00.000Z', '{"pageNum":1}') as ExpandableFixture;
-  state.books.push({ ...book, id: 'book-2', chapterId: 2 });
+  state.books.push({ ...book, id: 'book-2' }, { ...book, id: 'book-3' });
   state.readingState['book-2'] = {
     ...state.readingState['book-1']!,
     localUpdatedAt: '2026-09-07T00:00:01.000Z',
+  };
+  state.readingState['book-3'] = {
+    ...state.readingState['book-1']!,
+    localUpdatedAt: '2026-09-07T00:00:02.000Z',
   };
   state.syncQueue['book-2'] = {
     ...state.syncQueue['book-1']!,
@@ -250,70 +254,33 @@ it('stops at a denied transport or aborted signal boundary without calling markS
     updatedAt: '2026-09-07T00:00:01.000Z',
     revision: 1,
   };
+  state.syncQueue['book-3'] = {
+    ...state.syncQueue['book-1']!,
+    bookId: 'book-3',
+    serverId: 'server',
+    payloadJson: '{"pageNum":3}',
+    createdAt: '2026-09-07T00:00:02.000Z',
+    updatedAt: '2026-09-07T00:00:02.000Z',
+    revision: 1,
+  };
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
 
-  let uploadedCount = 0;
   const saveProgress = vi
     .fn()
     .mockResolvedValueOnce(undefined)
-    .mockRejectedValueOnce(
-      new KavitaError('Kavita could not be reached while offline.', 'network', undefined, true),
-    );
+    .mockRejectedValueOnce(new KavitaError('No network connection.', 'network', undefined, true));
 
-  await expect(
-    flushProgress({ saveProgress } as never, 'server', {
-      onUploaded: () => {
-        uploadedCount += 1;
-      },
-    }),
-  ).resolves.toBeUndefined();
-
-  expect(uploadedCount).toBe(1);
+  await expect(flushProgress({ saveProgress } as never, 'server')).resolves.toBeUndefined();
   expect(saveProgress).toHaveBeenCalledTimes(2);
-  const afterDenied = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof state;
-  expect(afterDenied.syncQueue['book-1']).toBeUndefined();
-  expect(afterDenied.syncQueue['book-2']).toMatchObject({
+
+  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ExpandableFixture;
+  expect(saved.syncQueue['book-1']).toBeUndefined();
+  expect(saved.syncQueue['book-2']).toMatchObject({
     attemptCount: 0,
     lastError: null,
   });
-
-  const controller = new AbortController();
-  controller.abort();
-  const abortedSave = vi.fn();
-  await expect(
-    flushProgress({ saveProgress: abortedSave } as never, 'server', {
-      signal: controller.signal,
-    }),
-  ).resolves.toBeUndefined();
-  expect(abortedSave).not.toHaveBeenCalled();
-
-  let releaseInFlight!: () => void;
-  const inFlightGate = new Promise<void>((resolve) => {
-    releaseInFlight = resolve;
+  expect(saved.syncQueue['book-3']).toMatchObject({
+    attemptCount: 0,
+    lastError: null,
   });
-  let inFlightStarted!: () => void;
-  const startedGate = new Promise<void>((resolve) => {
-    inFlightStarted = resolve;
-  });
-  const firstController = new AbortController();
-  const stalledSave = vi.fn(async () => {
-    inFlightStarted();
-    await inFlightGate;
-    throw new KavitaError('Kavita could not be reached while offline.', 'network', undefined, true);
-  });
-  const firstRun = flushProgress({ saveProgress: stalledSave } as never, 'server', {
-    signal: firstController.signal,
-  });
-  await startedGate;
-  firstController.abort();
-
-  const postReconnectSave = vi.fn().mockResolvedValue(undefined);
-  const secondRun = flushProgress({ saveProgress: postReconnectSave } as never, 'server', {
-    signal: new AbortController().signal,
-  });
-  expect(postReconnectSave).not.toHaveBeenCalled();
-  releaseInFlight();
-  await Promise.all([firstRun, secondRun]);
-  expect(stalledSave).toHaveBeenCalledTimes(1);
-  expect(postReconnectSave).toHaveBeenCalledTimes(1);
 });

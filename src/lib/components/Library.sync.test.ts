@@ -817,7 +817,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     const tenSeries = Array.from({ length: 10 }, (_, index) => ({
       id: index + 1,
       libraryId: 1,
-      name: index === 0 ? seededBook.title : `Book ${index + 1}`,
+      name: index === 0 ? seededBook.title : `Volume ${index + 1}`,
       format: 3,
       pages: 100,
       pagesRead: index === 0 ? 40 : 0,
@@ -864,8 +864,8 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
                   {
                     id: seriesId === 1 ? 10 : 100 + seriesId,
                     volumeId: seriesId,
-                    title: seriesId === 1 ? seededBook.title : `Book ${seriesId}`,
-                    titleName: seriesId === 1 ? seededBook.title : `Book ${seriesId}`,
+                    title: seriesId === 1 ? seededBook.title : `Volume ${seriesId}`,
+                    titleName: seriesId === 1 ? seededBook.title : `Volume ${seriesId}`,
                     pages: 100,
                     pagesRead: seriesId === 1 ? 40 : 0,
                     format: 3,
@@ -891,8 +891,8 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
                   {
                     id: 100 + seriesId,
                     volumeId: seriesId,
-                    title: `Book ${seriesId}`,
-                    titleName: `Book ${seriesId}`,
+                    title: `Volume ${seriesId}`,
+                    titleName: `Volume ${seriesId}`,
                     pages: 100,
                     pagesRead: 0,
                     format: 3,
@@ -944,7 +944,9 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     // Open the downloaded book to run checkOpenProgress (networkAvailable + getProgress).
     const openGate = deferred<{ relativePath: string; webViewUrl: string }>();
     verifyDownloadedEpubMock.mockImplementationOnce(() => openGate.promise);
-    const openButton = target.querySelector<HTMLButtonElement>('[data-book-open]');
+    const openButton = target.querySelector<HTMLButtonElement>(
+      `[data-book-id="${seededBook.id}"] [data-book-open]`,
+    );
     expect(openButton).not.toBeNull();
     openButton!.click();
     flushSync();
