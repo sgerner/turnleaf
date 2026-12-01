@@ -11,7 +11,33 @@ import type {
   TocItem,
 } from '../reader/session';
 
-const { sessionMock, getPreferencesMock, setPreferencesMock } = vi.hoisted(() => {
+const { sessionMock, getPreferencesMock, setPreferencesMock, epubHarness } = vi.hoisted(() => {
+  const epubHarness = {
+    useRealReaderSession: false,
+    sections: [] as Array<{
+      href: string;
+      index: number;
+      document?: Document | undefined;
+      load: ReturnType<typeof vi.fn>;
+      cfiFromRange: ReturnType<typeof vi.fn>;
+      unload: ReturnType<typeof vi.fn>;
+    }>,
+    rendition: {
+      hooks: { content: { register: vi.fn() } },
+      on: vi.fn(),
+      off: vi.fn(),
+      started: Promise.resolve(),
+      themes: { register: vi.fn(), select: vi.fn() },
+      annotations: { highlight: vi.fn(), remove: vi.fn() },
+      display: vi.fn(async () => {}),
+      next: vi.fn(async () => {}),
+      prev: vi.fn(async () => {}),
+      resize: vi.fn(),
+      destroy: vi.fn(),
+      location: undefined as { start: { cfi: string; href: string; index: number } } | undefined,
+      currentLocation: undefined as (() => unknown) | undefined,
+    },
+  };
   const sessionMock = {
     onLocation: null as
       | ((
@@ -57,9 +83,40 @@ const { sessionMock, getPreferencesMock, setPreferencesMock } = vi.hoisted(() =>
   return {
     sessionMock,
     getPreferencesMock: vi.fn(async () => new Map<string, string>()),
-    setPreferencesMock: vi.fn(async () => {}),
+    setPreferencesMock: vi.fn<(_batch: Map<string, string>) => Promise<void>>(async () => {}),
+    epubHarness,
   };
 });
+
+vi.mock('epubjs', () => ({
+  default: vi.fn(() => ({
+    renderTo: vi.fn(() => epubHarness.rendition),
+    destroy: vi.fn(),
+    load: vi.fn(async () => document.implementation.createHTMLDocument('loaded')),
+    packaging: { navPath: '', ncxPath: '' },
+    navigation: {
+      toc: [
+        { label: 'Chapter 1', href: 'chapter-1.xhtml', subitems: [] },
+        { label: 'Chapter 2', href: 'chapter-2.xhtml', subitems: [] },
+      ],
+    },
+    spine: {
+      spineItems: epubHarness.sections,
+      each: (callback: (section: (typeof epubHarness.sections)[number]) => void) => {
+        epubHarness.sections.forEach(callback);
+      },
+      get: (target?: string | number) => {
+        if (typeof target === 'number') return epubHarness.sections[target] ?? null;
+        if (typeof target === 'string') {
+          return (
+            epubHarness.sections.find((s) => s.href === target) ?? epubHarness.sections[0] ?? null
+          );
+        }
+        return epubHarness.sections[0] ?? null;
+      },
+    },
+  })),
+}));
 
 vi.mock('../database/database', () => ({
   getPreferences: getPreferencesMock,
@@ -68,40 +125,46 @@ vi.mock('../database/database', () => ({
 
 vi.mock('../reader/session', async (importOriginal) => {
   const actual = await importOriginal<typeof ReaderSessionModule>();
+  class DelegatingReaderSession {
+    constructor(bookUrl: string) {
+      if (epubHarness.useRealReaderSession) {
+        return new actual.ReaderSession(bookUrl) as unknown as DelegatingReaderSession;
+      }
+    }
+    open(
+      _target: HTMLElement,
+      _cfi: string | null,
+      _xpath: string | null,
+      _percentage: number | null,
+      _appearance: unknown,
+      onLocation: NonNullable<typeof sessionMock.onLocation>,
+      onTap: NonNullable<typeof sessionMock.onTap>,
+      onSelection?: NonNullable<typeof sessionMock.onSelection>,
+      onKeyboardNavigation?: NonNullable<typeof sessionMock.onKeyboardNavigation>,
+    ): Promise<void> {
+      sessionMock.onLocation = onLocation;
+      sessionMock.onTap = onTap;
+      sessionMock.onSelection = onSelection ?? null;
+      sessionMock.onKeyboardNavigation = onKeyboardNavigation ?? null;
+      return sessionMock.open();
+    }
+    tableOfContents = sessionMock.tableOfContents;
+    updateHighlights = sessionMock.updateHighlights;
+    setSearchHighlight = sessionMock.setSearchHighlight;
+    clearTextSelection = sessionMock.clearTextSelection;
+    currentLocationGeneration = sessionMock.currentLocationGeneration;
+    cancelLocationOperation = sessionMock.cancelLocationOperation;
+    search = sessionMock.search;
+    displayCfi = sessionMock.displayCfi;
+    display = sessionMock.display;
+    next = sessionMock.next;
+    previous = sessionMock.previous;
+    applyAppearance = sessionMock.applyAppearance;
+    destroy = sessionMock.destroy;
+  }
   return {
     ...actual,
-    ReaderSession: class {
-      open(
-        _target: HTMLElement,
-        _cfi: string | null,
-        _xpath: string | null,
-        _percentage: number | null,
-        _appearance: unknown,
-        onLocation: NonNullable<typeof sessionMock.onLocation>,
-        onTap: NonNullable<typeof sessionMock.onTap>,
-        onSelection?: NonNullable<typeof sessionMock.onSelection>,
-        onKeyboardNavigation?: NonNullable<typeof sessionMock.onKeyboardNavigation>,
-      ): Promise<void> {
-        sessionMock.onLocation = onLocation;
-        sessionMock.onTap = onTap;
-        sessionMock.onSelection = onSelection ?? null;
-        sessionMock.onKeyboardNavigation = onKeyboardNavigation ?? null;
-        return sessionMock.open();
-      }
-      tableOfContents = sessionMock.tableOfContents;
-      updateHighlights = sessionMock.updateHighlights;
-      setSearchHighlight = sessionMock.setSearchHighlight;
-      clearTextSelection = sessionMock.clearTextSelection;
-      currentLocationGeneration = sessionMock.currentLocationGeneration;
-      cancelLocationOperation = sessionMock.cancelLocationOperation;
-      search = sessionMock.search;
-      displayCfi = sessionMock.displayCfi;
-      display = sessionMock.display;
-      next = sessionMock.next;
-      previous = sessionMock.previous;
-      applyAppearance = sessionMock.applyAppearance;
-      destroy = sessionMock.destroy;
-    },
+    ReaderSession: DelegatingReaderSession,
   };
 });
 
@@ -160,6 +223,10 @@ describe('Reader search workflow and floating match bar', () => {
       };
     }
     sessionMock.onLocation = null;
+    epubHarness.useRealReaderSession = false;
+    epubHarness.sections.length = 0;
+    epubHarness.rendition.location = undefined;
+    epubHarness.rendition.currentLocation = undefined;
     sessionMock.onTap = null;
     sessionMock.onSelection = null;
     sessionMock.onKeyboardNavigation = null;
@@ -1342,5 +1409,240 @@ describe('Reader search workflow and floating match bar', () => {
     unmount(component);
     component = null;
     expect(onRelocated).not.toHaveBeenCalled();
+  });
+
+  it('end-to-end with real ReaderSession: superseded search display A relocating while page turn B is pending never reaches persistence and settles visible + persisted CFI on B', async () => {
+    epubHarness.useRealReaderSession = true;
+
+    const page0 = 'epubcfi(/6/2!/4/2/1:0)';
+    const page1 = 'epubcfi(/6/2!/4/6/1:0)';
+    const matchA = 'epubcfi(/6/4!/4/18/1:9)';
+    const pageA = 'epubcfi(/6/4!/4/16/1:0)';
+
+    const doc0 = document.implementation.createHTMLDocument('chapter-1');
+    doc0.body.innerHTML = '<p>Opening page without the searched keyword.</p>';
+    const doc1 = document.implementation.createHTMLDocument('chapter-2');
+    doc1.body.innerHTML = '<p>Distant chapter mentioning Harbor on a later page.</p>';
+
+    const section0 = {
+      href: 'chapter-1.xhtml',
+      index: 0,
+      document: undefined as Document | undefined,
+      contents: undefined as Element | undefined,
+      load: vi.fn(async () => {
+        section0.document = doc0;
+        section0.contents = doc0.documentElement;
+        return doc0.documentElement;
+      }),
+      cfiFromRange: vi.fn(() => page0),
+      unload: vi.fn(() => {
+        section0.document = undefined;
+        section0.contents = undefined;
+      }),
+    };
+    const section1 = {
+      href: 'chapter-2.xhtml',
+      index: 1,
+      document: undefined as Document | undefined,
+      contents: undefined as Element | undefined,
+      load: vi.fn(async () => {
+        section1.document = doc1;
+        section1.contents = doc1.documentElement;
+        return doc1.documentElement;
+      }),
+      cfiFromRange: vi.fn(() => matchA),
+      unload: vi.fn(() => {
+        section1.document = undefined;
+        section1.contents = undefined;
+      }),
+    };
+    epubHarness.sections.push(section0, section1);
+
+    type DisplayedSnapshot = {
+      start: {
+        cfi: string;
+        href: string;
+        index: number;
+        displayed: { page: number; total: number };
+        percentage: number;
+      };
+      end: { cfi: string };
+    };
+
+    const snapshots = new Map<string, DisplayedSnapshot>([
+      [
+        page0,
+        {
+          start: {
+            cfi: page0,
+            href: 'chapter-1.xhtml',
+            index: 0,
+            displayed: { page: 1, total: 4 },
+            percentage: 0,
+          },
+          end: { cfi: page0 },
+        },
+      ],
+      [
+        page1,
+        {
+          start: {
+            cfi: page1,
+            href: 'chapter-1.xhtml',
+            index: 0,
+            displayed: { page: 2, total: 4 },
+            percentage: 0.25,
+          },
+          end: { cfi: page1 },
+        },
+      ],
+      [
+        matchA,
+        {
+          start: {
+            cfi: pageA,
+            href: 'chapter-2.xhtml',
+            index: 1,
+            displayed: { page: 3, total: 4 },
+            percentage: 0.5,
+          },
+          end: { cfi: pageA },
+        },
+      ],
+      [
+        pageA,
+        {
+          start: {
+            cfi: pageA,
+            href: 'chapter-2.xhtml',
+            index: 1,
+            displayed: { page: 3, total: 4 },
+            percentage: 0.5,
+          },
+          end: { cfi: pageA },
+        },
+      ],
+    ]);
+
+    let liveSnapshot = snapshots.get(page0)!;
+    const queuedRelocations: Array<() => void> = [];
+    const emitRelocated = (snap: DisplayedSnapshot) => {
+      epubHarness.rendition.location = {
+        start: { cfi: snap.start.cfi, href: snap.start.href, index: snap.start.index },
+      };
+      const listener = epubHarness.rendition.on.mock.calls.find(
+        ([event]) => event === 'relocated',
+      )?.[1] as ((loc: DisplayedSnapshot) => void) | undefined;
+      listener?.(snap);
+    };
+    const flushRelocations = () => {
+      while (queuedRelocations.length > 0) {
+        queuedRelocations.shift()?.();
+      }
+    };
+
+    epubHarness.rendition.currentLocation = () => liveSnapshot;
+    epubHarness.rendition.display.mockImplementation(async (cfiOrHref?: string) => {
+      const nextSnap = (cfiOrHref ? snapshots.get(cfiOrHref) : undefined) ?? snapshots.get(page0)!;
+      liveSnapshot = nextSnap;
+      queuedRelocations.push(() => emitRelocated(nextSnap));
+    });
+
+    const persistedRelocatedCfis: string[] = [];
+    const onRelocated = vi.fn((loc: ReaderLocation) => {
+      persistedRelocatedCfis.push(loc.cfi);
+    });
+
+    component = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'book.epub',
+        bookId: 'book-real-session-race',
+        title: 'Race Verification Book',
+        initialCfi: page0,
+        onBack: vi.fn(),
+        onRelocated,
+      },
+    });
+    await flushAsync();
+    flushRelocations();
+    await flushAsync();
+    expect(persistedRelocatedCfis).toEqual([]);
+    setPreferencesMock.mockClear();
+
+    // Open Search and find matchA in chapter 2.
+    await openSearchPanel();
+    const input = target.querySelector<HTMLInputElement>('#reader-search-query')!;
+    const form = target.querySelector<HTMLFormElement>('#reader-search form')!;
+    input.value = 'Harbor';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flushAsync();
+
+    const resultButton = target.querySelector<HTMLButtonElement>(
+      '[data-reader-focus="search-result"]',
+    );
+    expect(resultButton).not.toBeNull();
+
+    // Defer search display A and page turn B so A moves the live viewport and emits while B remains pending.
+    let finishSearchDisplayA!: () => void;
+    let finishPageTurnB!: () => void;
+    epubHarness.rendition.display.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSearchDisplayA = () => {
+            liveSnapshot = snapshots.get(matchA)!;
+            emitRelocated(liveSnapshot);
+            resolve();
+          };
+        }),
+    );
+    epubHarness.rendition.next.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishPageTurnB = () => {
+            liveSnapshot = snapshots.get(page1)!;
+            queuedRelocations.push(() => emitRelocated(liveSnapshot));
+            resolve();
+          };
+        }),
+    );
+
+    // Start search display A, close Search, and supersede A with page turn B (ArrowRight).
+    resultButton!.click();
+    await Promise.resolve();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    await Promise.resolve();
+
+    // Let stale search display A physically move the viewport to pageA and emit relocated while B is pending.
+    finishSearchDisplayA();
+    await flushAsync();
+    expect(persistedRelocatedCfis).toEqual([]);
+    expect(persistedRelocatedCfis).not.toContain(pageA);
+    expect(persistedRelocatedCfis).not.toContain(matchA);
+
+    // Now settle page turn B on page1.
+    finishPageTurnB();
+    await flushAsync();
+    flushRelocations();
+    await flushAsync();
+
+    // Assert A never reached persistence (neither onRelocated nor readerHistory preferences)
+    // and both final visible and persisted CFI belong to B (page1).
+    expect(persistedRelocatedCfis).toEqual([page1]);
+    const savedHistoryBatches = setPreferencesMock.mock.calls
+      .map(([batch]) => batch.get('readerHistory:book-real-session-race'))
+      .filter((entry): entry is string => typeof entry === 'string');
+    expect(savedHistoryBatches.length).toBeGreaterThan(0);
+    for (const serialized of savedHistoryBatches) {
+      expect(serialized).not.toContain(pageA);
+      expect(serialized).not.toContain(matchA);
+    }
+    expect(savedHistoryBatches.at(-1)).toContain(page1);
+    expect((epubHarness.rendition.currentLocation() as DisplayedSnapshot).start.cfi).toBe(page1);
+    expect(epubHarness.rendition.location?.start.cfi).toBe(page1);
+    expect(document.title).toContain('Chapter 1 · page 2');
   });
 });

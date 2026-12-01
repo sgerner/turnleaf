@@ -23,6 +23,8 @@ type MockRenditionState = {
   themes: { register: ReturnType<typeof vi.fn>; select: ReturnType<typeof vi.fn> };
   annotations: { highlight: ReturnType<typeof vi.fn>; remove: ReturnType<typeof vi.fn> };
   display: ReturnType<typeof vi.fn>;
+  next: ReturnType<typeof vi.fn>;
+  prev: ReturnType<typeof vi.fn>;
   resize: ReturnType<typeof vi.fn>;
   destroy: ReturnType<typeof vi.fn>;
   location?: { start: { cfi: string; href: string; index: number } } | undefined;
@@ -39,6 +41,8 @@ const { mockBook, mockRendition, setSections } = vi.hoisted(() => {
     themes: { register: vi.fn(), select: vi.fn() },
     annotations: { highlight: vi.fn(), remove: vi.fn() },
     display: vi.fn(async () => {}),
+    next: vi.fn(async () => {}),
+    prev: vi.fn(async () => {}),
     resize: vi.fn(),
     destroy: vi.fn(),
   };
@@ -120,6 +124,8 @@ describe('ReaderSession search batches and transient highlights', () => {
     delete mockRendition.location;
     delete mockRendition.currentLocation;
     mockRendition.display.mockImplementation(async () => {});
+    mockRendition.next.mockImplementation(async () => {});
+    mockRendition.prev.mockImplementation(async () => {});
     setSections([]);
   });
 
@@ -771,6 +777,329 @@ describe('ReaderSession search batches and transient highlights', () => {
     expect(onLocation.mock.calls.some(([loc]) => (loc as { cfi: string }).cfi === pageA)).toBe(
       false,
     );
+
+    session.destroy();
+  });
+
+  it('prevents a superseded search display relocation from consuming a pending page turn or reaching persistence', async () => {
+    setSections([makeSection(0, []), makeSection(1, [])]);
+
+    type DisplayedLocation = {
+      start: {
+        cfi: string;
+        href: string;
+        index: number;
+        displayed: { page: number; total: number };
+        percentage: number;
+      };
+      end: { cfi: string };
+    };
+
+    const page0 = 'epubcfi(/6/2!/4/2/1:0)';
+    const page1 = 'epubcfi(/6/2!/4/6/1:0)';
+    const page2 = 'epubcfi(/6/2!/4/10/1:0)';
+    const page3 = 'epubcfi(/6/2!/4/14/1:0)';
+    const page4 = 'epubcfi(/6/2!/4/18/1:0)';
+    const page5 = 'epubcfi(/6/2!/4/22/1:0)';
+    const matchA = 'epubcfi(/6/4!/4/18/1:9)';
+    const pageA = 'epubcfi(/6/4!/4/16/1:0)';
+
+    const makeDisplayed = (
+      cfi: string,
+      href: string,
+      index: number,
+      page: number,
+      total: number,
+    ): DisplayedLocation => ({
+      start: {
+        cfi,
+        href,
+        index,
+        displayed: { page, total },
+        percentage: (page - 1) / total,
+      },
+      end: { cfi },
+    });
+
+    const targetMap = new Map<string, DisplayedLocation>([
+      [page0, makeDisplayed(page0, 'chapter-1.xhtml', 0, 1, 8)],
+      [page1, makeDisplayed(page1, 'chapter-1.xhtml', 0, 2, 8)],
+      [page2, makeDisplayed(page2, 'chapter-1.xhtml', 0, 3, 8)],
+      [page3, makeDisplayed(page3, 'chapter-1.xhtml', 0, 4, 8)],
+      [page4, makeDisplayed(page4, 'chapter-1.xhtml', 0, 5, 8)],
+      [page5, makeDisplayed(page5, 'chapter-1.xhtml', 0, 6, 8)],
+      [matchA, makeDisplayed(pageA, 'chapter-2.xhtml', 1, 5, 8)],
+      [pageA, makeDisplayed(pageA, 'chapter-2.xhtml', 1, 5, 8)],
+    ]);
+
+    let physicalLocation: DisplayedLocation = targetMap.get(page0)!;
+    const queuedRelocations: Array<() => void> = [];
+    const getRelocatedListener = (): ((loc: DisplayedLocation) => void) => {
+      const entry = mockRendition.on.mock.calls.find(([event]) => event === 'relocated');
+      if (!entry) throw new Error('Expected relocated listener');
+      return entry[1] as (loc: DisplayedLocation) => void;
+    };
+
+    const emitLocationNow = (snapshot: DisplayedLocation) => {
+      mockRendition.location = {
+        start: {
+          cfi: snapshot.start.cfi,
+          href: snapshot.start.href,
+          index: snapshot.start.index,
+        },
+      };
+      getRelocatedListener()(snapshot);
+    };
+
+    const moveAndQueueRelocation = (target?: string) => {
+      const resolved = (target ? targetMap.get(target) : undefined) ?? targetMap.get(page0)!;
+      physicalLocation = resolved;
+      queuedRelocations.push(() => emitLocationNow(resolved));
+    };
+
+    const moveAndEmitSynchronously = (target: string) => {
+      const resolved = targetMap.get(target)!;
+      physicalLocation = resolved;
+      emitLocationNow(resolved);
+    };
+
+    const flushQueuedRelocations = () => {
+      while (queuedRelocations.length > 0) {
+        queuedRelocations.shift()?.();
+      }
+    };
+
+    mockRendition.currentLocation = () => physicalLocation;
+    mockRendition.display.mockImplementation(async (target?: string) => {
+      moveAndQueueRelocation(target);
+    });
+
+    let visibleReportedCfi = '';
+    const persistedCfis: string[] = [];
+    const onLocation = vi.fn((loc: { cfi: string }, origin: string) => {
+      visibleReportedCfi = loc.cfi;
+      if (origin === 'navigation' || origin === 'link') {
+        persistedCfis.push(loc.cfi);
+      }
+    });
+
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      page0,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+    flushQueuedRelocations();
+    expect(visibleReportedCfi).toBe(page0);
+    expect(persistedCfis).toEqual([]);
+    onLocation.mockClear();
+
+    // Scenario 1: Search display A starts, page turn B supersedes A, A moves the actual viewport
+    // and emits relocated while B remains pending, then B settles on page1.
+    let finishSearchA1!: () => void;
+    let finishPageTurnB1!: () => void;
+    mockRendition.display.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSearchA1 = () => {
+            moveAndEmitSynchronously(matchA);
+            resolve();
+          };
+        }),
+    );
+    mockRendition.next.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishPageTurnB1 = () => {
+            moveAndQueueRelocation(page1);
+            resolve();
+          };
+        }),
+    );
+
+    const jumpA1 = session.displayCfi(matchA, false);
+    const turnB1 = session.next();
+
+    // Let stale search A move the actual viewport to pageA and emit relocated while B remains pending.
+    finishSearchA1();
+    await expect(jumpA1).resolves.toBe(false);
+    expect((mockRendition.currentLocation() as DisplayedLocation).start.cfi).toBe(pageA);
+    expect(persistedCfis).toEqual([]);
+    expect(onLocation).not.toHaveBeenCalled();
+
+    // Now settle page turn B.
+    finishPageTurnB1();
+    await turnB1;
+    flushQueuedRelocations();
+
+    expect(persistedCfis).toEqual([page1]);
+    expect(persistedCfis).not.toContain(pageA);
+    expect(visibleReportedCfi).toBe(page1);
+    expect((mockRendition.currentLocation() as DisplayedLocation).start.cfi).toBe(page1);
+    expect(mockRendition.location?.start.cfi).toBe(page1);
+
+    // Scenario 2: Page turn B2 moves the viewport synchronously to page2 while awaiting readiness,
+    // stale search display A2 overwrites the live viewport back to pageA and emits while B2 is still pending,
+    // and B2 settles afterward (repairing the live viewport and persisting page2).
+    persistedCfis.length = 0;
+    onLocation.mockClear();
+    let finishSearchA2!: () => void;
+    let finishPageTurnB2!: () => void;
+    mockRendition.display.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSearchA2 = () => {
+            moveAndEmitSynchronously(matchA);
+            resolve();
+          };
+        }),
+    );
+    mockRendition.next.mockImplementationOnce(() => {
+      moveAndQueueRelocation(page2);
+      return new Promise<void>((resolve) => {
+        finishPageTurnB2 = resolve;
+      });
+    });
+
+    const jumpA2 = session.displayCfi(matchA, false);
+    const turnB2 = session.next();
+    expect((mockRendition.currentLocation() as DisplayedLocation).start.cfi).toBe(page2);
+
+    finishSearchA2();
+    await expect(jumpA2).resolves.toBe(false);
+    expect(persistedCfis).not.toContain(pageA);
+
+    finishPageTurnB2();
+    await turnB2;
+    flushQueuedRelocations();
+
+    expect(persistedCfis).toEqual([page2]);
+    expect(visibleReportedCfi).toBe(page2);
+    expect((mockRendition.currentLocation() as DisplayedLocation).start.cfi).toBe(page2);
+    expect(mockRendition.location?.start.cfi).toBe(page2);
+
+    // Scenario 3: Both stale A3 and page turn B3 emit relocated synchronously inside their display/next calls.
+    persistedCfis.length = 0;
+    onLocation.mockClear();
+    let finishSearchA3!: () => void;
+    let finishPageTurnB3!: () => void;
+    mockRendition.display.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSearchA3 = () => {
+            moveAndEmitSynchronously(matchA);
+            resolve();
+          };
+        }),
+    );
+    mockRendition.next.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishPageTurnB3 = () => {
+            moveAndEmitSynchronously(page3);
+            resolve();
+          };
+        }),
+    );
+
+    const jumpA3 = session.displayCfi(matchA, false);
+    const turnB3 = session.next();
+
+    finishSearchA3();
+    await expect(jumpA3).resolves.toBe(false);
+    expect(persistedCfis).toEqual([]);
+
+    finishPageTurnB3();
+    await turnB3;
+
+    expect(persistedCfis).toEqual([page3]);
+    expect(visibleReportedCfi).toBe(page3);
+    expect((mockRendition.currentLocation() as DisplayedLocation).start.cfi).toBe(page3);
+    expect(mockRendition.location?.start.cfi).toBe(page3);
+
+    // Scenario 4: Page turn B4 moves asynchronously (not synchronously on invoke), stale A4 clobbers
+    // the live viewport back to pageA and emits before B4 resolves, and B4 replays from startCfi (page3 -> page4).
+    persistedCfis.length = 0;
+    onLocation.mockClear();
+    let finishSearchA4!: () => void;
+    let movePageTurnB4Async!: () => void;
+    let resolvePageTurnB4!: () => void;
+    mockRendition.display.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSearchA4 = () => {
+            moveAndEmitSynchronously(matchA);
+            resolve();
+          };
+        }),
+    );
+    mockRendition.next
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            movePageTurnB4Async = () => {
+              moveAndQueueRelocation(page4);
+            };
+            resolvePageTurnB4 = resolve;
+          }),
+      )
+      .mockImplementationOnce(async () => {
+        expect((mockRendition.currentLocation!() as DisplayedLocation).start.cfi).toBe(page3);
+        moveAndQueueRelocation(page4);
+      });
+
+    const jumpA4 = session.displayCfi(matchA, false);
+    const turnB4 = session.next();
+
+    movePageTurnB4Async();
+    finishSearchA4();
+    await expect(jumpA4).resolves.toBe(false);
+    expect((mockRendition.currentLocation() as DisplayedLocation).start.cfi).toBe(pageA);
+    expect(persistedCfis).toEqual([]);
+
+    resolvePageTurnB4();
+    await turnB4;
+    flushQueuedRelocations();
+
+    expect(persistedCfis).toEqual([page4]);
+    expect(persistedCfis).not.toContain(pageA);
+    expect(visibleReportedCfi).toBe(page4);
+    expect((mockRendition.currentLocation() as DisplayedLocation).start.cfi).toBe(page4);
+    expect(mockRendition.location?.start.cfi).toBe(page4);
+
+    // Scenario 5: Page turn B5 settles before stale search A5 resolves; A5 then moves the viewport to pageA
+    // and emits relocated, and ReaderSession blocks A5 from persistence and repairs the viewport to page5.
+    persistedCfis.length = 0;
+    onLocation.mockClear();
+    let finishSearchA5!: () => void;
+    mockRendition.display.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSearchA5 = () => {
+            moveAndEmitSynchronously(matchA);
+            resolve();
+          };
+        }),
+    );
+    mockRendition.next.mockImplementationOnce(async () => {
+      moveAndQueueRelocation(page5);
+    });
+
+    const jumpA5 = session.displayCfi(matchA, false);
+    await session.next();
+    finishSearchA5();
+    await expect(jumpA5).resolves.toBe(false);
+    flushQueuedRelocations();
+
+    expect(persistedCfis).toEqual([page5]);
+    expect(persistedCfis).not.toContain(pageA);
+    expect(visibleReportedCfi).toBe(page5);
+    expect((mockRendition.currentLocation() as DisplayedLocation).start.cfi).toBe(page5);
+    expect(mockRendition.location?.start.cfi).toBe(page5);
 
     session.destroy();
   });

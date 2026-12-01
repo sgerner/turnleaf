@@ -189,6 +189,7 @@
   let matchBarCounterButton = $state<HTMLButtonElement | null>(null);
   let searchOpenedFromMatchBar = false;
   let activeSearchStepId: number | null = null;
+  let returningFromSearch = false;
   let pendingSearchLocationGeneration: number | null = null;
   let searchStepGeneration = 0;
   let readerNavigationGeneration = 0;
@@ -553,6 +554,7 @@
   function cancelPendingSearchNavigation(): void {
     searchStepGeneration += 1;
     activeSearchStepId = null;
+    returningFromSearch = false;
     if (pendingSearchLocationGeneration !== null) {
       const pendingGeneration = pendingSearchLocationGeneration;
       pendingSearchLocationGeneration = null;
@@ -567,6 +569,7 @@
     readerNavigationGeneration += 1;
     searchStepGeneration += 1;
     activeSearchStepId = null;
+    returningFromSearch = false;
     pendingSearchLocationGeneration = null;
     if (clearTransientSearch && (searchBarVisible || searchReturnTarget !== null)) {
       session?.setSearchHighlight(null);
@@ -1534,6 +1537,7 @@
     const opener = activeElement();
     const stepId = ++searchStepGeneration;
     activeSearchStepId = stepId;
+    returningFromSearch = false;
     const navGen = readerNavigationGeneration;
     const originTarget =
       searchReturnTarget ??
@@ -1692,6 +1696,7 @@
     }
     const stepId = ++searchStepGeneration;
     activeSearchStepId = stepId;
+    returningFromSearch = true;
     const navGen = readerNavigationGeneration;
     let trackedGeneration: number | null = null;
     try {
@@ -1780,6 +1785,7 @@
     } finally {
       if (activeSearchStepId === stepId) {
         activeSearchStepId = null;
+        returningFromSearch = false;
       }
       if (trackedGeneration !== null && pendingSearchLocationGeneration === trackedGeneration) {
         pendingSearchLocationGeneration = null;
@@ -1823,10 +1829,20 @@
     if (!session || Boolean(error)) return;
     const opener = activeElement();
     readerNavigationGeneration += 1;
-    if (!searchBarVisible && activeSearchStepId !== null) {
+    if (activeSearchStepId !== null) {
+      const wasReturning = returningFromSearch;
       activeSearchStepId = null;
+      returningFromSearch = false;
       searchStepGeneration += 1;
       pendingSearchLocationGeneration = null;
+      if (wasReturning) {
+        session.setSearchHighlight(null);
+        searchBarVisible = false;
+        activeSearchIndex = null;
+        searchReturnTarget = null;
+      } else if (!searchBarVisible) {
+        searchReturnTarget = null;
+      }
     }
     try {
       flushPendingAppearance();
