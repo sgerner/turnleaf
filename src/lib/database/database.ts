@@ -256,6 +256,8 @@ let opening: Promise<SQLiteDBConnection> | null = null;
 let resetting: Promise<void> | null = null;
 let resetEpoch = 0;
 let walResetRefused = false;
+let corruptResetPending = false;
+let pendingCleanupDbUrl: string | null = null;
 let nativeTransactionQueue: Promise<void> = Promise.resolve();
 const recentLineageRemaps = new Map<string, string>();
 
@@ -601,32 +603,148 @@ function isCorruptSqliteError(error: unknown): boolean {
 }
 
 function isMissingSqliteConnectionError(error: unknown): boolean {
-  return /No available connection|Connection to .+ not available|Connection .+ does not exist/i.test(
+  return /No available connection|Connection to .+ not available|Connection .+ does not exist|Connection .+ is undefined/i.test(
     errorMessageOf(error),
   );
 }
 
-async function closeSqliteConnectionRegistryQuietly(
-  sqlite: Partial<Pick<SQLiteConnection, 'closeConnection'>>,
-): Promise<void> {
+type ClosableDatabaseHandle = Pick<SQLiteDBConnection, 'close'> &
+  Partial<Pick<SQLiteDBConnection, 'isDBOpen' | 'rollbackTransaction'>>;
+
+type ClosableSqliteRegistry = Partial<
+  Pick<SQLiteConnection, 'closeConnection' | 'isConnection' | 'checkConnectionsConsistency'>
+>;
+
+function isStillInTransactionCloseError(error: unknown): boolean {
+  return /still in transaction/i.test(errorMessageOf(error));
+}
+
+async function verifyDatabaseHandleNotOpen(
+  db: Partial<Pick<SQLiteDBConnection, 'isDBOpen'>>,
+): Promise<boolean> {
+  if (typeof db.isDBOpen !== 'function') {
+    return true;
+  }
   try {
-    if (typeof sqlite.closeConnection === 'function') {
-      await sqlite.closeConnection(SQLITE_DB_NAME, false);
+    const state = await db.isDBOpen();
+    return !state?.result;
+  } catch (error) {
+    if (isMissingSqliteConnectionError(error) || isClosedSqliteError(error)) {
+      return true;
     }
-  } catch {
-    // Best effort only; connection entry may already be absent in native dbDict.
+    throw error;
   }
 }
 
-async function closeDatabaseHandleQuietly(
-  db: Pick<SQLiteDBConnection, 'close'> | null,
-  wasOpened: boolean,
+async function confirmDatabaseHandleClosed(db: ClosableDatabaseHandle | null): Promise<void> {
+  if (!db) return;
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < FILE_DELETE_MAX_ATTEMPTS; attempt += 1) {
+    if (attempt > 0) {
+      await new Promise((resolve) => setTimeout(resolve, FILE_DELETE_RETRY_BASE_MS * attempt));
+    }
+    try {
+      await db.close();
+      if (await verifyDatabaseHandleNotOpen(db)) {
+        return;
+      }
+      lastError = new Error('Native SQLite connection remained open after close().');
+    } catch (error) {
+      if (isClosedSqliteError(error) || isMissingSqliteConnectionError(error)) {
+        try {
+          if (await verifyDatabaseHandleNotOpen(db)) {
+            return;
+          }
+          lastError = new Error('Native SQLite connection remained open after close().', {
+            cause: error,
+          });
+        } catch (verifyError) {
+          lastError = verifyError;
+        }
+        continue;
+      }
+      if (isStillInTransactionCloseError(error) && typeof db.rollbackTransaction === 'function') {
+        await db.rollbackTransaction().catch(() => undefined);
+      }
+      lastError = error;
+    }
+  }
+  throw lastError ?? new Error('Could not confirm native SQLite handle closed.');
+}
+
+async function confirmSqliteConnectionRegistryClosed(
+  sqlite: ClosableSqliteRegistry,
 ): Promise<void> {
-  if (!db || !wasOpened) return;
+  if (typeof sqlite.closeConnection !== 'function') return;
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < FILE_DELETE_MAX_ATTEMPTS; attempt += 1) {
+    if (attempt > 0) {
+      await new Promise((resolve) => setTimeout(resolve, FILE_DELETE_RETRY_BASE_MS * attempt));
+    }
+    try {
+      await sqlite.closeConnection(SQLITE_DB_NAME, false);
+      if (typeof sqlite.isConnection === 'function') {
+        const remaining = await sqlite.isConnection(SQLITE_DB_NAME, false);
+        if (remaining.result) {
+          lastError = new Error(
+            'Native SQLite connection remained registered after closeConnection().',
+          );
+          continue;
+        }
+      }
+      return;
+    } catch (error) {
+      if (isMissingSqliteConnectionError(error)) {
+        if (typeof sqlite.isConnection === 'function') {
+          const remaining = await sqlite.isConnection(SQLITE_DB_NAME, false);
+          if (remaining.result && typeof sqlite.checkConnectionsConsistency === 'function') {
+            await sqlite.checkConnectionsConsistency();
+          }
+          if ((await sqlite.isConnection(SQLITE_DB_NAME, false)).result) {
+            lastError = new Error(
+              'Native SQLite connection remained registered after closeConnection().',
+              { cause: error },
+            );
+            continue;
+          }
+        }
+        return;
+      }
+      lastError = error;
+    }
+  }
+  throw lastError ?? new Error('Could not confirm native SQLite connection registry closed.');
+}
+
+async function ensureRegistryAndHandlesClosed(
+  sqlite: Pick<SQLiteConnection, 'isConnection' | 'retrieveConnection'> & ClosableSqliteRegistry,
+  knownConn: SQLiteDBConnection | null = null,
+  requireKnownHandleClose = false,
+): Promise<void> {
+  let trackedConn = knownConn;
+  if (!trackedConn && typeof sqlite.isConnection === 'function') {
+    const hasConn = (await sqlite.isConnection(SQLITE_DB_NAME, false)).result;
+    if (hasConn && typeof sqlite.retrieveConnection === 'function') {
+      trackedConn = await sqlite.retrieveConnection(SQLITE_DB_NAME, false).catch(() => null);
+    }
+  }
   try {
-    await db.close();
-  } catch {
-    // Best effort only; broken handles still have their registry entry cleared.
+    if (trackedConn) {
+      const shouldCloseHandle =
+        requireKnownHandleClose || !(await verifyDatabaseHandleNotOpen(trackedConn));
+      if (shouldCloseHandle) {
+        await confirmDatabaseHandleClosed(trackedConn);
+      }
+    }
+    await confirmSqliteConnectionRegistryClosed(sqlite);
+    if (trackedConn && openConnection === trackedConn) {
+      openConnection = null;
+    }
+  } catch (closeError) {
+    if (trackedConn) {
+      openConnection = trackedConn;
+    }
+    throw closeError;
   }
 }
 
@@ -811,46 +929,52 @@ async function deleteDatabaseViaPluginWithRetry(
     SQLiteConnection,
     'checkConnectionsConsistency' | 'isConnection' | 'retrieveConnection' | 'createConnection'
   > &
-    Partial<Pick<SQLiteConnection, 'closeConnection'>>,
+    ClosableSqliteRegistry,
   initialDbUrl: string | null,
 ): Promise<{ dbUrl: string | null; corruptFallbackNeeded: boolean }> {
   let dbUrl = initialDbUrl;
+  let rawConn: SQLiteDBConnection | null = null;
   let registeredMissingConnection = false;
-  try {
-    for (let attempt = 0; attempt < FILE_DELETE_MAX_ATTEMPTS; attempt += 1) {
-      if (attempt > 0) {
-        await new Promise((resolve) => setTimeout(resolve, FILE_DELETE_RETRY_BASE_MS * attempt));
+  for (let attempt = 0; attempt < FILE_DELETE_MAX_ATTEMPTS; attempt += 1) {
+    if (attempt > 0) {
+      await new Promise((resolve) => setTimeout(resolve, FILE_DELETE_RETRY_BASE_MS * attempt));
+    }
+    try {
+      await CapacitorSQLite.deleteDatabase({ database: SQLITE_DB_NAME, readonly: false });
+      await ensureRegistryAndHandlesClosed(sqlite, rawConn);
+      return { dbUrl, corruptFallbackNeeded: false };
+    } catch (error) {
+      if (isMissingSqliteConnectionError(error) && !registeredMissingConnection) {
+        registeredMissingConnection = true;
+        rawConn = await getOrCreateRawConnection(sqlite);
+        dbUrl ??= await readConnectionFileUrlQuietly(rawConn);
+        attempt -= 1;
+        continue;
       }
-      try {
-        await CapacitorSQLite.deleteDatabase({ database: SQLITE_DB_NAME, readonly: false });
-        return { dbUrl, corruptFallbackNeeded: false };
-      } catch (error) {
-        if (isMissingSqliteConnectionError(error) && !registeredMissingConnection) {
-          registeredMissingConnection = true;
-          const rawConn = await getOrCreateRawConnection(sqlite);
-          dbUrl ??= await readConnectionFileUrlQuietly(rawConn);
-          attempt -= 1;
-          continue;
+      if (isCorruptSqliteError(error)) {
+        corruptResetPending = true;
+        if (!dbUrl) {
+          rawConn ??= await getOrCreateRawConnection(sqlite).catch(() => null);
+          dbUrl = await readConnectionFileUrlQuietly(rawConn);
         }
-        if (isCorruptSqliteError(error)) {
-          if (!dbUrl) {
-            const rawConn = await getOrCreateRawConnection(sqlite).catch(() => null);
-            dbUrl = await readConnectionFileUrlQuietly(rawConn);
-          }
-          if (dbUrl || isIosNativePlatform()) {
-            return { dbUrl, corruptFallbackNeeded: true };
-          }
-          throw error;
+        if (dbUrl) {
+          pendingCleanupDbUrl = dbUrl;
         }
-        if (!isRetryableFileDeleteError(error) || attempt + 1 >= FILE_DELETE_MAX_ATTEMPTS) {
-          throw error;
+        if (dbUrl || isIosNativePlatform()) {
+          await ensureRegistryAndHandlesClosed(sqlite, rawConn);
+          return { dbUrl, corruptFallbackNeeded: true };
         }
+        await ensureRegistryAndHandlesClosed(sqlite, rawConn).catch(() => undefined);
+        throw error;
+      }
+      if (!isRetryableFileDeleteError(error) || attempt + 1 >= FILE_DELETE_MAX_ATTEMPTS) {
+        await ensureRegistryAndHandlesClosed(sqlite, rawConn).catch(() => undefined);
+        throw error;
       }
     }
-    return { dbUrl, corruptFallbackNeeded: false };
-  } finally {
-    await closeSqliteConnectionRegistryQuietly(sqlite);
   }
+  await ensureRegistryAndHandlesClosed(sqlite, rawConn);
+  return { dbUrl, corruptFallbackNeeded: false };
 }
 
 async function deleteNativeDatabaseFiles(
@@ -858,24 +982,31 @@ async function deleteNativeDatabaseFiles(
     SQLiteConnection,
     'checkConnectionsConsistency' | 'isConnection' | 'retrieveConnection' | 'createConnection'
   > &
-    Partial<Pick<SQLiteConnection, 'closeConnection'>>,
+    ClosableSqliteRegistry,
   initialDbUrl: string | null,
   forceDirectFileUnlink: boolean,
 ): Promise<void> {
-  let dbUrl = initialDbUrl;
+  let dbUrl = initialDbUrl ?? pendingCleanupDbUrl;
+  if (dbUrl) {
+    pendingCleanupDbUrl = dbUrl;
+  }
   if (forceDirectFileUnlink) {
+    let rawConn: SQLiteDBConnection | null = null;
     if (!dbUrl) {
-      const rawConn = await getOrCreateRawConnection(sqlite).catch(() => null);
+      rawConn = await getOrCreateRawConnection(sqlite).catch(() => null);
       dbUrl = await readConnectionFileUrlQuietly(rawConn);
+      if (dbUrl) {
+        pendingCleanupDbUrl = dbUrl;
+      }
     }
-    await closeSqliteConnectionRegistryQuietly(sqlite);
+    await ensureRegistryAndHandlesClosed(sqlite, rawConn);
     if (await unlinkDatabaseAndSidecarsWithRetry(dbUrl, true)) {
       return;
     }
   }
 
   const pluginDelete = await deleteDatabaseViaPluginWithRetry(sqlite, dbUrl);
-  dbUrl = pluginDelete.dbUrl;
+  dbUrl = pluginDelete.dbUrl ?? pendingCleanupDbUrl;
   await unlinkDatabaseAndSidecarsWithRetry(dbUrl, pluginDelete.corruptFallbackNeeded);
 }
 
@@ -899,6 +1030,14 @@ async function openNativeDatabase(): Promise<SQLiteDBConnection> {
   let db: SQLiteDBConnection | null = null;
   let opened = false;
   try {
+    if (openConnection && openConnection !== connection) {
+      const staleOpen = openConnection;
+      await confirmDatabaseHandleClosed(staleOpen);
+      await confirmSqliteConnectionRegistryClosed(sqlite);
+      if (openConnection === staleOpen) {
+        openConnection = null;
+      }
+    }
     db = await getOrCreateRawConnection(sqlite);
     await db.open();
     opened = true;
@@ -915,14 +1054,19 @@ async function openNativeDatabase(): Promise<SQLiteDBConnection> {
     await db.execute('PRAGMA synchronous = NORMAL;', false);
     await db.query('PRAGMA busy_timeout = 5000;');
     await migrateDatabase(db);
+    corruptResetPending = false;
     return db;
   } catch (error) {
-    if (db && openConnection === db) {
-      openConnection = null;
-    }
-    await closeDatabaseHandleQuietly(db, opened);
     if (db) {
-      await closeSqliteConnectionRegistryQuietly(sqlite);
+      try {
+        await ensureRegistryAndHandlesClosed(sqlite, db, opened);
+      } catch (closeError) {
+        openConnection = db;
+        throw new Error(
+          `${errorMessageOf(error)} (cleanup close failed: ${errorMessageOf(closeError)})`,
+          { cause: closeError },
+        );
+      }
     }
     throw error;
   }
@@ -965,9 +1109,12 @@ export async function resetLocalDatabase(): Promise<void> {
 
     const sqlite = getSqliteConnection();
     const activeDb = connection ?? openConnection;
-    let dbUrl = await readConnectionFileUrlQuietly(activeDb);
+    let dbUrl = (await readConnectionFileUrlQuietly(activeDb)) ?? pendingCleanupDbUrl;
+    if (dbUrl) {
+      pendingCleanupDbUrl = dbUrl;
+    }
     let verifiedOnDiskTeardown = false;
-    let forceDirectFileUnlink = false;
+    let forceDirectFileUnlink = corruptResetPending;
 
     if (activeDb) {
       const activeWasCommittedConnection = activeDb === connection;
@@ -976,24 +1123,29 @@ export async function resetLocalDatabase(): Promise<void> {
         status = await teardownWalOnConnection(activeDb);
       } catch (error) {
         if (!activeWasCommittedConnection) {
-          openConnection = null;
           opening = null;
-          await closeDatabaseHandleQuietly(activeDb, true);
-          await closeSqliteConnectionRegistryQuietly(sqlite);
+          await ensureRegistryAndHandlesClosed(sqlite, activeDb, true);
         }
         throw error;
       }
-      connection = null;
-      openConnection = null;
-      opening = null;
-      await closeDatabaseHandleQuietly(activeDb, true);
-      if (status === 'verified') {
-        verifiedOnDiskTeardown = true;
-      } else if (status === 'corrupt') {
+      if (status === 'corrupt') {
+        corruptResetPending = true;
         forceDirectFileUnlink = true;
-        await closeSqliteConnectionRegistryQuietly(sqlite);
+      }
+      connection = null;
+      openConnection = activeDb;
+      opening = null;
+      await confirmDatabaseHandleClosed(activeDb);
+      if (status === 'verified') {
+        openConnection = null;
+        if (!forceDirectFileUnlink) {
+          verifiedOnDiskTeardown = true;
+        } else {
+          await confirmSqliteConnectionRegistryClosed(sqlite);
+        }
       } else {
-        await closeSqliteConnectionRegistryQuietly(sqlite);
+        await confirmSqliteConnectionRegistryClosed(sqlite);
+        openConnection = null;
       }
     }
 
@@ -1005,19 +1157,29 @@ export async function resetLocalDatabase(): Promise<void> {
       if (dbExistsOnDisk || walResetRefused) {
         const probeDb = await getOrCreateRawConnection(sqlite);
         dbUrl ??= await readConnectionFileUrlQuietly(probeDb);
+        if (dbUrl) {
+          pendingCleanupDbUrl = dbUrl;
+        }
+        openConnection = probeDb;
         let probeOpened = false;
         try {
           await openProbeConnectionWithRetry(probeDb);
           probeOpened = true;
         } catch (error) {
-          await closeDatabaseHandleQuietly(probeDb, true);
-          await closeSqliteConnectionRegistryQuietly(sqlite);
-          if (isCorruptSqliteError(error)) {
+          const probeOpenCorrupt = isCorruptSqliteError(error);
+          if (probeOpenCorrupt) {
+            corruptResetPending = true;
+          } else if (isLockedSqliteError(error)) {
+            walResetRefused = true;
+          }
+          await confirmDatabaseHandleClosed(probeDb);
+          await confirmSqliteConnectionRegistryClosed(sqlite);
+          if (openConnection === probeDb) {
+            openConnection = null;
+          }
+          if (probeOpenCorrupt) {
             forceDirectFileUnlink = true;
           } else {
-            if (isLockedSqliteError(error)) {
-              walResetRefused = true;
-            }
             throw error;
           }
         }
@@ -1026,21 +1188,36 @@ export async function resetLocalDatabase(): Promise<void> {
           try {
             probeStatus = await teardownWalOnConnection(probeDb);
           } catch (error) {
-            await closeDatabaseHandleQuietly(probeDb, true);
-            await closeSqliteConnectionRegistryQuietly(sqlite);
+            await confirmDatabaseHandleClosed(probeDb);
+            await confirmSqliteConnectionRegistryClosed(sqlite);
+            if (openConnection === probeDb) {
+              openConnection = null;
+            }
             throw error;
           }
-          opening = null;
-          await closeDatabaseHandleQuietly(probeDb, true);
           if (probeStatus === 'corrupt') {
-            forceDirectFileUnlink = true;
-            await closeSqliteConnectionRegistryQuietly(sqlite);
+            corruptResetPending = true;
           } else if (probeStatus === 'closed') {
             walResetRefused = true;
-            await closeSqliteConnectionRegistryQuietly(sqlite);
+          }
+          opening = null;
+          await confirmDatabaseHandleClosed(probeDb);
+          if (probeStatus === 'corrupt') {
+            await confirmSqliteConnectionRegistryClosed(sqlite);
+            if (openConnection === probeDb) {
+              openConnection = null;
+            }
+            forceDirectFileUnlink = true;
+          } else if (probeStatus === 'closed') {
+            await confirmSqliteConnectionRegistryClosed(sqlite);
+            if (openConnection === probeDb) {
+              openConnection = null;
+            }
             throw new Error(
               'WAL checkpoint verification failed because probe connection closed unexpectedly.',
             );
+          } else if (openConnection === probeDb) {
+            openConnection = null;
           }
         }
       } else {
@@ -1050,6 +1227,8 @@ export async function resetLocalDatabase(): Promise<void> {
 
     await deleteNativeDatabaseFiles(sqlite, dbUrl, forceDirectFileUnlink);
     walResetRefused = false;
+    corruptResetPending = false;
+    pendingCleanupDbUrl = null;
     clearServerLineageRemaps();
     clearBootThemeCache();
   } catch (error) {

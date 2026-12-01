@@ -9,6 +9,7 @@ export interface SqliteTestConnectionState {
   databasePath: string;
   database: DatabaseSync | null;
   isOpen: boolean;
+  failCloseAttempts?: number;
   failPragmaContains?: string | null;
   failTransactionAt?: number | null;
   failStatementMatching?: string | null;
@@ -44,6 +45,11 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
         state.isOpen = true;
         await state.beforeOpenDatabase?.();
       } catch (error) {
+        if ((state.failCloseAttempts ?? 0) > 0 && state.database) {
+          // Simulates native partial-open failure where the opened SQLite handle cannot be closed yet.
+          state.isOpen = true;
+          throw error;
+        }
         if (created && state.database) {
           try {
             state.database.close();
@@ -57,9 +63,16 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
       }
     },
     async close(): Promise<void> {
+      if ((state.failCloseAttempts ?? 0) > 0) {
+        state.failCloseAttempts = (state.failCloseAttempts ?? 0) - 1;
+        throw new Error('Failed in database close: unable to close due to unfinalized statements');
+      }
       if (state.database) state.database.close();
       state.database = null;
       state.isOpen = false;
+    },
+    async isDBOpen(): Promise<{ result: boolean }> {
+      return { result: state.isOpen };
     },
     async getUrl(): Promise<{ url: string }> {
       return {

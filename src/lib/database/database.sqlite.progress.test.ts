@@ -17,6 +17,9 @@ const native = vi.hoisted(() => ({
   retrieveConnectionCalls: 0,
   closeConnectionCalls: 0,
   deleteDatabaseCalls: 0,
+  overrideIsDatabaseResult: null as boolean | null,
+  failCloseAttempts: 0,
+  failCloseConnectionAttempts: 0,
   failDeleteDatabaseAttempts: 0,
   failDeleteFileAttemptsBySuffix: new Map<string, number>(),
   deletedFilesystemTargets: [] as string[],
@@ -67,6 +70,14 @@ vi.mock('@capacitor/filesystem', () => ({
           `Unexpected deleteFile options directory=${String(directory)} path=${path}`,
         );
       }
+      if (
+        native.enforceNativePluginContracts &&
+        (native.isOpen || native.database !== null || native.hasRegisteredConnection)
+      ) {
+        throw new Error(
+          `Contract violation: direct file unlink attempted for '${targetPath}' while native SQLite handle or connection remained live`,
+        );
+      }
       native.deletedFilesystemTargets.push(path);
       for (const [suffix, remaining] of native.failDeleteFileAttemptsBySuffix.entries()) {
         if (targetPath.endsWith(suffix) && remaining > 0) {
@@ -86,7 +97,9 @@ vi.mock('@capacitor/filesystem', () => ({
 
 vi.mock('@capacitor-community/sqlite', () => ({
   CapacitorSQLite: {
-    isDatabase: async () => ({ result: existsSync(native.databasePath) }),
+    isDatabase: async () => ({
+      result: native.overrideIsDatabaseResult ?? existsSync(native.databasePath),
+    }),
     deleteDatabase: async () => {
       native.deleteDatabaseCalls += 1;
       if (native.enforceNativePluginContracts && !native.hasRegisteredConnection) {
@@ -177,6 +190,23 @@ vi.mock('@capacitor-community/sqlite', () => ({
 
     async closeConnection(): Promise<void> {
       native.closeConnectionCalls += 1;
+      if (native.enforceNativePluginContracts) {
+        if (native.failCloseConnectionAttempts > 0) {
+          native.failCloseConnectionAttempts -= 1;
+          throw new Error('Failed in closeConnection: native handle busy');
+        }
+        if (!native.hasRegisteredConnection) {
+          if (native.platform === 'android') {
+            throw new Error('No available connection for database turnleaf');
+          }
+          return;
+        }
+        if (native.isOpen || native.database !== null) {
+          await (native.createAdapter!() as { close: () => Promise<void> }).close();
+        }
+        native.hasRegisteredConnection = false;
+        return;
+      }
       if (native.database) native.database.close();
       native.database = null;
       native.isOpen = false;
@@ -251,6 +281,9 @@ describe('native progress transactions against SQLite', () => {
     native.retrieveConnectionCalls = 0;
     native.closeConnectionCalls = 0;
     native.deleteDatabaseCalls = 0;
+    native.overrideIsDatabaseResult = null;
+    native.failCloseAttempts = 0;
+    native.failCloseConnectionAttempts = 0;
     native.failDeleteDatabaseAttempts = 0;
     native.failDeleteFileAttemptsBySuffix.clear();
     native.deletedFilesystemTargets = [];
@@ -274,6 +307,9 @@ describe('native progress transactions against SQLite', () => {
     native.enforceNativePluginContracts = false;
     native.platform = 'android';
     native.deleteDatabaseCalls = 0;
+    native.overrideIsDatabaseResult = null;
+    native.failCloseAttempts = 0;
+    native.failCloseConnectionAttempts = 0;
     native.failDeleteDatabaseAttempts = 0;
     native.failDeleteFileAttemptsBySuffix.clear();
     native.deletedFilesystemTargets = [];
@@ -2335,6 +2371,149 @@ describe('native progress transactions against SQLite', () => {
       expect(native.hasRegisteredConnection).toBe(false);
 
       // 4. Reopen after corruption recovery creates a clean v8 WAL database ready for writes.
+      await database.saveServer(server);
+      expect(await database.getServer()).toEqual(server);
+      expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
+      expect(native.database?.prepare('PRAGMA journal_mode').get()).toEqual({
+        journal_mode: 'wal',
+      });
+    },
+  );
+
+  it.each(['android', 'ios'] as const)(
+    'requires confirmed native close before direct corrupt-file unlink on %s with injected close failure, retry, and sidecar cleanup',
+    async (platform) => {
+      native.platform = platform;
+      native.enforceNativePluginContracts = true;
+      const backupPath = join(directory, `backup-${basename(native.databasePath)}`);
+
+      const database = await importDatabase();
+      await seedDatabase(database);
+      expect(existsSync(native.databasePath)).toBe(true);
+      expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
+      expect(existsSync(`${native.databasePath}-shm`)).toBe(true);
+      writeFileSync(`${native.databasePath}-journal`, 'stale-rollback-journal');
+      writeFileSync(backupPath, 'interrupted-plugin-backup');
+
+      // 1. Warm corrupt activeDb: persistent native close failure blocks unlink; retry confirms close and cleans .db + all sidecars.
+      const baseOnOpen = native.onOpenDatabase;
+      const corruptCheckpointOnce = vi.fn();
+      const activeDb = native.database!;
+      const origPrepare = activeDb.prepare.bind(activeDb);
+      vi.spyOn(activeDb, 'prepare').mockImplementation(((sql: string) => {
+        if (sql.includes('wal_checkpoint') && corruptCheckpointOnce.mock.calls.length === 0) {
+          corruptCheckpointOnce();
+          throw new Error('SQLITE_CORRUPT: database disk image is malformed');
+        }
+        return origPrepare(sql);
+      }) as typeof activeDb.prepare);
+
+      native.deletedFilesystemTargets = [];
+      native.deleteDatabaseCalls = 0;
+      native.failCloseAttempts = 5;
+
+      await expect(database.resetLocalDatabase()).rejects.toThrow('Failed in database close');
+      expect(native.deletedFilesystemTargets).toEqual([]);
+      expect(native.deleteDatabaseCalls).toBe(0);
+      expect(native.isOpen).toBe(true);
+      expect(native.database).not.toBeNull();
+      expect(existsSync(native.databasePath)).toBe(true);
+      expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
+      expect(existsSync(backupPath)).toBe(true);
+
+      // Transient close + closeConnection failures recover on retry, confirm handle + registry closed, then unlink all companions.
+      native.failCloseAttempts = 2;
+      native.failCloseConnectionAttempts = 1;
+      await database.resetLocalDatabase();
+      expect(native.isOpen).toBe(false);
+      expect(native.database).toBeNull();
+      expect(native.hasRegisteredConnection).toBe(false);
+      expect(native.deleteDatabaseCalls).toBe(0);
+      expect(readdirSync(directory)).toEqual([]);
+      expect(new Set(native.deletedFilesystemTargets)).toEqual(
+        new Set([
+          `file://${native.databasePath}`,
+          `file://${native.databasePath}-wal`,
+          `file://${native.databasePath}-shm`,
+          `file://${native.databasePath}-journal`,
+          `file://${backupPath}`,
+        ]),
+      );
+
+      // 2. Cold probeDb open-level corruption leaving a native handle live: close failure blocks unlink; retry closes & cleans sidecars.
+      writeFileSync(native.databasePath, 'corrupt-or-crashed-db');
+      writeFileSync(`${native.databasePath}-wal`, 'orphaned-wal-frames');
+      writeFileSync(`${native.databasePath}-shm`, 'orphaned-shm-index');
+      writeFileSync(`${native.databasePath}-journal`, 'orphaned-rollback-journal');
+      writeFileSync(backupPath, 'orphaned-backup-db');
+      native.onOpenDatabase = baseOnOpen;
+      native.deletedFilesystemTargets = [];
+      native.deleteDatabaseCalls = 0;
+      native.failCloseAttempts = 5;
+
+      await expect(database.resetLocalDatabase()).rejects.toThrow('Failed in database close');
+      expect(native.deletedFilesystemTargets).toEqual([]);
+      expect(native.isOpen).toBe(true);
+      expect(native.hasRegisteredConnection).toBe(true);
+      expect(existsSync(native.databasePath)).toBe(true);
+      expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
+      expect(existsSync(backupPath)).toBe(true);
+
+      native.failCloseAttempts = 1;
+      native.failCloseConnectionAttempts = 1;
+      await database.resetLocalDatabase();
+      expect(native.isOpen).toBe(false);
+      expect(native.database).toBeNull();
+      expect(native.hasRegisteredConnection).toBe(false);
+      expect(readdirSync(directory)).toEqual([]);
+
+      // 3. deleteDatabaseViaPluginWithRetry / deleteNativeDatabaseFiles corrupt reopen fallback: close failure blocks unlink; retry closes & cleans sidecars.
+      writeFileSync(native.databasePath, 'corrupt-during-plugin-delete');
+      writeFileSync(`${native.databasePath}-wal`, 'plugin-delete-orphaned-wal');
+      writeFileSync(`${native.databasePath}-shm`, 'plugin-delete-orphaned-shm');
+      writeFileSync(`${native.databasePath}-journal`, 'plugin-delete-orphaned-journal');
+      writeFileSync(backupPath, 'plugin-delete-orphaned-backup');
+      native.overrideIsDatabaseResult = false;
+      native.deletedFilesystemTargets = [];
+      native.deleteDatabaseCalls = 0;
+      native.failCloseAttempts = 5;
+
+      await expect(database.resetLocalDatabase()).rejects.toThrow('Failed in database close');
+      expect(native.deleteDatabaseCalls).toBe(2);
+      expect(native.deletedFilesystemTargets).toEqual([]);
+      expect(native.isOpen).toBe(true);
+      expect(native.hasRegisteredConnection).toBe(true);
+      expect(existsSync(native.databasePath)).toBe(true);
+      if (platform === 'android') {
+        expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
+        expect(existsSync(`${native.databasePath}-shm`)).toBe(true);
+      }
+      expect(existsSync(backupPath)).toBe(true);
+
+      for (const suffix of ['-wal', '-shm', '-journal']) {
+        if (!existsSync(`${native.databasePath}${suffix}`)) {
+          writeFileSync(`${native.databasePath}${suffix}`, `plugin-delete-orphaned${suffix}`);
+        }
+      }
+      native.overrideIsDatabaseResult = null;
+      native.failCloseAttempts = 1;
+      native.failCloseConnectionAttempts = 1;
+      await database.resetLocalDatabase();
+      expect(native.isOpen).toBe(false);
+      expect(native.database).toBeNull();
+      expect(native.hasRegisteredConnection).toBe(false);
+      expect(readdirSync(directory)).toEqual([]);
+      expect(new Set(native.deletedFilesystemTargets)).toEqual(
+        new Set([
+          `file://${native.databasePath}`,
+          `file://${native.databasePath}-wal`,
+          `file://${native.databasePath}-shm`,
+          `file://${native.databasePath}-journal`,
+          `file://${backupPath}`,
+        ]),
+      );
+
+      // 4. Reopen after confirmed-close corruption recovery produces a healthy v8 WAL database.
       await database.saveServer(server);
       expect(await database.getServer()).toEqual(server);
       expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
