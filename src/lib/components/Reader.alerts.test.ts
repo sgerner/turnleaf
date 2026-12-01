@@ -789,6 +789,27 @@ describe('Reader alert modals and focus containment', () => {
     expect(onBack).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(epubFrame);
     expect(target.querySelector('.reader-progress-reveal')?.textContent?.trim()).toBe('32%');
+
+    // If an error alert opens, any late illustration callback keeps the viewer closed and revokes its blob URL
+    mocks.nextImpl.mockRejectedValueOnce(new Error('Navigation failed'));
+    mocks.getHandlers()?.onZoneTap('next');
+    await settle();
+    expect(target.querySelector('[role="alertdialog"]')).not.toBeNull();
+
+    mocks.getHandlers()?.onIllustration?.(
+      {
+        src: 'blob:svg-diagram-late',
+        alt: 'Late diagram',
+        caption: '',
+        naturalWidth: 800,
+        naturalHeight: 600,
+        revokeOnClose: true,
+      },
+      epubFrame,
+    );
+    await settle();
+    expect(target.querySelector('#reader-image-viewer')).toBeNull();
+    expect(revokeSpy).toHaveBeenCalledWith('blob:svg-diagram-late');
     revokeSpy.mockRestore();
   });
 });

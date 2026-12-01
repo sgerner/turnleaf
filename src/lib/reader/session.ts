@@ -1077,10 +1077,20 @@ export class ReaderSession {
     }
     this.onLocation = onLocation;
     this.relocated = (location) => {
-      const startCfi = this.userNavigationStartCfi ?? this.current?.start.cfi ?? null;
+      const prevStart = this.current?.start ?? null;
+      const startCfi = this.userNavigationStartCfi ?? prevStart?.cfi ?? null;
       const isUserNavigation =
         this.userNavigationPending &&
         (startCfi ? startCfi !== location.start.cfi : !this.reflowPending);
+      if (
+        isUserNavigation ||
+        (prevStart !== null &&
+          (prevStart.cfi !== location.start.cfi ||
+            prevStart.index !== location.start.index ||
+            prevStart.displayed.page !== location.start.displayed.page))
+      ) {
+        this.illustrationGeneration += 1;
+      }
       const origin = isUserNavigation ? this.userNavigationOrigin : 'restore';
       const returnTarget = origin === 'link' ? this.pendingLinkReturnTarget : null;
       if (startCfi !== location.start.cfi) onSelection?.(null);
@@ -1170,7 +1180,9 @@ export class ReaderSession {
       // EPUB.js lays out multiple pages in one iframe and scrolls it past the viewport.
       const position =
         (frame.getBoundingClientRect().left + event.clientX - viewport.left) / viewport.width;
-      onTap(position < 0.33 ? 'previous' : position > 0.67 ? 'next' : 'center');
+      const zone = position < 0.33 ? 'previous' : position > 0.67 ? 'next' : 'center';
+      if (zone !== 'center') this.illustrationGeneration += 1;
+      onTap(zone);
     };
     this.rendition.on('click', this.contentClick);
     if (onKeyboardNavigation) {
@@ -1620,6 +1632,7 @@ export class ReaderSession {
     if (typeof manager.clear === 'function') {
       const clear = manager.clear.bind(manager);
       manager.clear = (...args: unknown[]) => {
+        this.illustrationGeneration += 1;
         for (const abort of [...this.pendingViewWaits]) {
           abort();
         }
@@ -1669,6 +1682,7 @@ export class ReaderSession {
       const destroy = view.destroy.bind(view);
       view.destroy = (...args: unknown[]) => {
         abortPendingDisplay();
+        if (view.contents) this.cleanupContents(view.contents);
         return destroy(...args);
       };
     }
@@ -1854,9 +1868,34 @@ export class ReaderSession {
     opener: HTMLElement | null,
   ): Promise<void> {
     const generation = ++this.illustrationGeneration;
-    const illustration = await this.extractIllustration(element, contents);
+    const wasConnected = element.isConnected;
+    let contentsUnloaded = false;
+    const invalidateOnUnload = () => {
+      contentsUnloaded = true;
+      if (this.illustrationGeneration === generation) {
+        this.illustrationGeneration += 1;
+      }
+    };
+    this.addContentCleanup(contents, invalidateOnUnload);
+    let illustration: ReaderIllustration | null;
+    try {
+      illustration = await this.extractIllustration(element, contents);
+    } finally {
+      const cleanups = this.contentCleanups.get(contents);
+      if (cleanups) {
+        const idx = cleanups.indexOf(invalidateOnUnload);
+        if (idx >= 0) cleanups.splice(idx, 1);
+        if (cleanups.length === 0) this.contentCleanups.delete(contents);
+      }
+    }
     if (!illustration) return;
-    if (generation !== this.illustrationGeneration || !this.rendition || !this.onIllustration) {
+    if (
+      generation !== this.illustrationGeneration ||
+      contentsUnloaded ||
+      (wasConnected && !element.isConnected) ||
+      !this.rendition ||
+      !this.onIllustration
+    ) {
       if (illustration.revokeOnClose && illustration.src.startsWith('blob:')) {
         URL.revokeObjectURL(illustration.src);
       }
@@ -1965,8 +2004,8 @@ export class ReaderSession {
     this.contentReadiness.delete(contents);
     const cleanups = this.contentCleanups.get(contents);
     if (cleanups) {
-      for (const cleanup of cleanups) cleanup();
       this.contentCleanups.delete(contents);
+      for (const cleanup of [...cleanups]) cleanup();
     }
     this.trackedContents.delete(contents);
   }
@@ -2380,6 +2419,7 @@ export class ReaderSession {
 
   private beginLocationOperation(userNavigation: boolean): number {
     this.locationGeneration += 1;
+    this.illustrationGeneration += 1;
     this.userNavigationPending = userNavigation;
     this.userNavigationOrigin = userNavigation ? 'navigation' : 'restore';
     this.pendingLinkReturnTarget = null;
@@ -2390,6 +2430,7 @@ export class ReaderSession {
   }
 
   private beginLinkedNavigation(): void {
+    this.illustrationGeneration += 1;
     const start = this.current?.start ?? this.rendition?.location?.start;
     if (!start) return;
     this.locationGeneration += 1;

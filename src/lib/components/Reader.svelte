@@ -482,7 +482,16 @@
     illustration: ReaderIllustration,
     opener: HTMLElement | null = activeElement(),
   ): void {
-    if (destroyed) {
+    if (
+      destroyed ||
+      Boolean(error) ||
+      Boolean(pendingSyncLocation) ||
+      settingsVisible ||
+      tocVisible ||
+      bookmarksVisible ||
+      annotationsVisible ||
+      searchVisible
+    ) {
       revokeIllustrationUrl(illustration);
       return;
     }

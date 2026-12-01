@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(reader): cancel in-flight SVG extraction on page turn and chapter unload
 - feat: contain inline tables and add reader image viewer
 - refactor: remove unreachable guards in Kavita module
 - test(android): cover CLI cert pin override precedence and CI step flags

@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 
 import type { Contents, Location } from 'epubjs';
+import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as DatabaseModule from '../database/database';
 import { calculateVirtualWindow } from '../components/library-virtualization';
 import { defaultAppearance, type Appearance } from './appearance';
 import { contrastRatio, parseCssColor } from './color-contrast';
@@ -23,7 +25,10 @@ const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
   ];
   let loadedContents: unknown[] = [];
   const rendition = {
-    hooks: { content: { register: vi.fn() } },
+    hooks: {
+      content: { register: vi.fn() },
+      unloaded: { register: vi.fn() },
+    },
     on: vi.fn(),
     off: vi.fn(),
     started: Promise.resolve(),
@@ -36,6 +41,8 @@ const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
       rendition.getContents.mockImplementation(() => loadedContents);
     },
     display: vi.fn(async () => {}),
+    next: vi.fn(async () => {}),
+    prev: vi.fn(async () => {}),
     resize: vi.fn(),
     destroy: vi.fn(),
   };
@@ -59,6 +66,16 @@ const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
 
 vi.mock('epubjs', () => ({ default: vi.fn(() => mockBook) }));
 
+vi.mock('../database/database', async (importOriginal) => {
+  const actual = await importOriginal<typeof DatabaseModule>();
+  return {
+    ...actual,
+    getPreferences: vi.fn(async () => new Map<string, string>()),
+    setPreferences: vi.fn(async () => {}),
+  };
+});
+
+import Reader from '../components/Reader.svelte';
 import { ReaderSession, resolveReaderKeyboardAction } from './session';
 
 function getRenditionListener(
@@ -1674,5 +1691,207 @@ describe('ReaderSession', () => {
 
     session.destroy();
     viewport.remove();
+  });
+
+  it('keeps the viewer closed and releases any object URL when a held SVG extraction finishes after page turn and chapter unload', async () => {
+    const createdUrls: string[] = [];
+    const revokedUrls: string[] = [];
+    let blobSeq = 0;
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      const url = `blob:turnleaf-held-svg-${++blobSeq}`;
+      createdUrls.push(url);
+      return url;
+    });
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url: string) => {
+      revokedUrls.push(url);
+    });
+
+    const pendingFetches: Array<(response: Response) => void> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            pendingFetches.push(resolve);
+          }),
+      ),
+    );
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const mounted = mount(Reader, {
+      target: host,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'held-svg-book',
+        title: 'Held SVG Test',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+
+    try {
+      await vi.waitFor(() => {
+        expect(mockBook.renderTo).toHaveBeenCalledOnce();
+        expect(mockRendition.on.mock.calls.some(([name]) => name === 'click')).toBe(true);
+      });
+      await tick();
+      flushSync();
+
+      const viewport = host.querySelector<HTMLElement>('.reader-viewport')!;
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+      const frame = document.createElement('iframe');
+      viewport.appendChild(frame);
+      vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+
+      const prepare = mockRendition.hooks.content.register.mock.calls[0]?.[0] as
+        ((contents: Contents) => Promise<void>) | undefined;
+      const unloaded = mockRendition.hooks.unloaded.register.mock.calls[0]?.[0] as
+        ((view: { contents?: Contents }) => void) | undefined;
+      expect(typeof prepare).toBe('function');
+      expect(typeof unloaded).toBe('function');
+
+      const click = getRenditionListener('click');
+      const relocated = getRenditionListener('relocated');
+
+      const createChapterContents = (chapterHref: string) => {
+        const doc = document.implementation.createHTMLDocument(chapterHref);
+        Object.defineProperty(doc, 'baseURI', {
+          value: `http://localhost/epub/OEBPS/${chapterHref}`,
+          configurable: true,
+        });
+        doc.body.innerHTML = `
+          <figure>
+            <svg id="held-svg" viewBox="0 0 1600 1200">
+              <title>Schematic diagram</title>
+              <image id="svg-raster" href="images/diagram-layer.png" width="1600" height="1200" />
+            </svg>
+          </figure>
+        `;
+        const svgImage = doc.getElementById('svg-raster')!;
+        const contents = {
+          document: doc,
+          content: doc.body,
+          window: {
+            frameElement: frame,
+            innerWidth: 390,
+            location: { href: `http://localhost/epub/OEBPS/${chapterHref}` },
+            getSelection: () => ({ isCollapsed: true }),
+          },
+        } as unknown as Contents;
+        return { doc, svgImage, contents };
+      };
+
+      const makePngResponse = () =>
+        new Response(new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }), {
+          status: 200,
+          headers: { 'Content-Type': 'image/png' },
+        });
+
+      // 1. Held SVG extraction -> page turn + chapter unload -> extraction finishes
+      const chapter1 = createChapterContents('first.xhtml');
+      await prepare!(chapter1.contents);
+      relocated({
+        start: {
+          cfi: 'epubcfi(/6/2!/4/2/1:0)',
+          href: 'first.xhtml',
+          index: 0,
+          percentage: 0.1,
+          displayed: { page: 1, total: 2 },
+        },
+      } as Location);
+
+      click({ target: chapter1.svgImage, clientX: 195, clientY: 320 }, chapter1.contents);
+      await vi.waitFor(() => {
+        expect(pendingFetches).toHaveLength(1);
+      });
+      expect(host.querySelector('#reader-image-viewer')).toBeNull();
+
+      // Turn page and unload chapter while SVG extraction is still held in flight
+      const nextPageButton = host.querySelector<HTMLButtonElement>('[aria-label="Next page"]')!;
+      nextPageButton.click();
+      await vi.waitFor(() => {
+        expect(mockRendition.next).toHaveBeenCalledOnce();
+      });
+      relocated({
+        start: {
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          href: 'second.xhtml',
+          index: 1,
+          percentage: 0.5,
+          displayed: { page: 1, total: 3 },
+        },
+      } as Location);
+      unloaded!({ contents: chapter1.contents });
+      chapter1.doc.body.innerHTML = '';
+
+      // Release held SVG asset fetch so extraction creates and returns the blob URL
+      pendingFetches.shift()!(makePngResponse());
+      await vi.waitFor(() => {
+        expect(createdUrls).toEqual(['blob:turnleaf-held-svg-1']);
+        expect(revokedUrls).toEqual(['blob:turnleaf-held-svg-1']);
+      });
+      await tick();
+      flushSync();
+      expect(host.querySelector('#reader-image-viewer')).toBeNull();
+
+      // 2. Held SVG extraction -> same-chapter page turn without chapter unload -> extraction finishes
+      const chapter2 = createChapterContents('second.xhtml');
+      await prepare!(chapter2.contents);
+      click({ target: chapter2.svgImage, clientX: 195, clientY: 320 }, chapter2.contents);
+      await vi.waitFor(() => {
+        expect(pendingFetches).toHaveLength(1);
+      });
+
+      nextPageButton.click();
+      await vi.waitFor(() => {
+        expect(mockRendition.next).toHaveBeenCalledTimes(2);
+      });
+      relocated({
+        start: {
+          cfi: 'epubcfi(/6/4!/4/6/1:0)',
+          href: 'second.xhtml',
+          index: 1,
+          percentage: 0.67,
+          displayed: { page: 2, total: 3 },
+        },
+      } as Location);
+
+      pendingFetches.shift()!(makePngResponse());
+      await vi.waitFor(() => {
+        expect(createdUrls).toEqual(['blob:turnleaf-held-svg-1', 'blob:turnleaf-held-svg-2']);
+        expect(revokedUrls).toEqual(['blob:turnleaf-held-svg-1', 'blob:turnleaf-held-svg-2']);
+      });
+      await tick();
+      flushSync();
+      expect(host.querySelector('#reader-image-viewer')).toBeNull();
+
+      // 3. Held SVG extraction -> chapter unload alone -> extraction finishes
+      click({ target: chapter2.svgImage, clientX: 195, clientY: 320 }, chapter2.contents);
+      await vi.waitFor(() => {
+        expect(pendingFetches).toHaveLength(1);
+      });
+      unloaded!({ contents: chapter2.contents });
+
+      pendingFetches.shift()!(makePngResponse());
+      await vi.waitFor(() => {
+        expect(createdUrls).toEqual([
+          'blob:turnleaf-held-svg-1',
+          'blob:turnleaf-held-svg-2',
+          'blob:turnleaf-held-svg-3',
+        ]);
+        expect(revokedUrls).toEqual([
+          'blob:turnleaf-held-svg-1',
+          'blob:turnleaf-held-svg-2',
+          'blob:turnleaf-held-svg-3',
+        ]);
+      });
+      await tick();
+      flushSync();
+      expect(host.querySelector('#reader-image-viewer')).toBeNull();
+    } finally {
+      unmount(mounted);
+      host.remove();
+    }
   });
 });
