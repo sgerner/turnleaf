@@ -11,7 +11,7 @@ export interface UnconfirmedUploadIntent {
   revision: number;
   updatedAt: string;
   payload: string;
-  intentRecordedAt: string;
+  intentRecordedAt?: string;
 }
 
 export interface UnconfirmedUploadReceipt {
@@ -24,9 +24,39 @@ export interface UnconfirmedUploadReceipt {
 
 export type UnconfirmedUpload = UnconfirmedUploadIntent | UnconfirmedUploadReceipt;
 
+export interface SyncStorageEpoch {
+  storageGeneration: number;
+  serverGeneration: number;
+}
+
 const anonymousFallbackUploads = new Map<string, UnconfirmedUpload>();
 let nativeJournal: Map<string, UnconfirmedUpload> | null = null;
 let nativeJournalQueue: Promise<void> = Promise.resolve();
+let storageGeneration = 0;
+const serverGenerations = new Map<string, number>();
+
+export function getSyncStorageEpoch(serverId: string): SyncStorageEpoch {
+  return {
+    storageGeneration,
+    serverGeneration: serverGenerations.get(serverId) ?? 0,
+  };
+}
+
+export function isSyncStorageEpochCurrent(serverId: string, epoch: SyncStorageEpoch): boolean {
+  return (
+    storageGeneration === epoch.storageGeneration &&
+    (serverGenerations.get(serverId) ?? 0) === epoch.serverGeneration
+  );
+}
+
+export function advanceSyncStorageEpoch(serverId?: string): void {
+  if (serverId === undefined) {
+    storageGeneration += 1;
+    serverGenerations.clear();
+    return;
+  }
+  serverGenerations.set(serverId, (serverGenerations.get(serverId) ?? 0) + 1);
+}
 
 function unconfirmedKeyFor(serverId: string, bookId: string): string {
   return `${serverId}\0${bookId}`;
@@ -50,7 +80,9 @@ function isUnconfirmedUpload(value: unknown): value is UnconfirmedUpload {
     return false;
   }
   if (candidate.status === 'intent') {
-    return typeof candidate.intentRecordedAt === 'string';
+    return (
+      candidate.intentRecordedAt === undefined || typeof candidate.intentRecordedAt === 'string'
+    );
   }
   if (candidate.status === undefined || candidate.status === 'accepted') {
     return typeof candidate.serverUpdatedAt === 'string';
@@ -207,12 +239,30 @@ async function writeNativeSnapshotAtomically(
 
 async function mutateNativeJournal(
   mutator: (draft: Map<string, UnconfirmedUpload>) => boolean,
-  options?: { resetWithoutRead?: boolean },
+  options?: {
+    resetWithoutRead?: boolean;
+    serverId?: string;
+    expectedEpoch?: SyncStorageEpoch;
+  },
 ): Promise<void> {
   await enqueueNativeJournal(async () => {
+    if (
+      options?.expectedEpoch !== undefined &&
+      options.serverId !== undefined &&
+      !isSyncStorageEpochCurrent(options.serverId, options.expectedEpoch)
+    ) {
+      return;
+    }
     const current = options?.resetWithoutRead
       ? (nativeJournal ?? new Map<string, UnconfirmedUpload>())
       : await loadNativeJournalLocked();
+    if (
+      options?.expectedEpoch !== undefined &&
+      options.serverId !== undefined &&
+      !isSyncStorageEpochCurrent(options.serverId, options.expectedEpoch)
+    ) {
+      return;
+    }
     const draft = new Map(current);
     const changed = mutator(draft);
     if (!changed && !options?.resetWithoutRead) return;
@@ -266,7 +316,11 @@ export async function recordUnconfirmedUpload(
   serverId: string,
   bookId: string,
   upload: UnconfirmedUpload,
+  expectedEpoch?: SyncStorageEpoch,
 ): Promise<void> {
+  if (expectedEpoch && !isSyncStorageEpochCurrent(serverId, expectedEpoch)) {
+    return;
+  }
   const key = unconfirmedKeyFor(serverId, bookId);
   if (!Capacitor.isNativePlatform()) {
     if (typeof window === 'undefined') {
@@ -283,13 +337,23 @@ export async function recordUnconfirmedUpload(
     );
     return;
   }
-  await mutateNativeJournal((draft) => {
-    draft.set(key, upload);
-    return true;
-  });
+  await mutateNativeJournal(
+    (draft) => {
+      draft.set(key, upload);
+      return true;
+    },
+    expectedEpoch ? { serverId, expectedEpoch } : undefined,
+  );
 }
 
-export async function deleteUnconfirmedUpload(serverId: string, bookId: string): Promise<void> {
+export async function deleteUnconfirmedUpload(
+  serverId: string,
+  bookId: string,
+  expectedEpoch?: SyncStorageEpoch,
+): Promise<void> {
+  if (expectedEpoch && !isSyncStorageEpochCurrent(serverId, expectedEpoch)) {
+    return;
+  }
   const key = unconfirmedKeyFor(serverId, bookId);
   if (!Capacitor.isNativePlatform()) {
     anonymousFallbackUploads.delete(key);
@@ -312,7 +376,10 @@ export async function deleteUnconfirmedUpload(serverId: string, bookId: string):
     }
     return;
   }
-  await mutateNativeJournal((draft) => draft.delete(key));
+  await mutateNativeJournal(
+    (draft) => draft.delete(key),
+    expectedEpoch ? { serverId, expectedEpoch } : undefined,
+  );
 }
 
 /**
@@ -320,6 +387,7 @@ export async function deleteUnconfirmedUpload(serverId: string, bookId: string):
  * deleted server or a full local storage reset.
  */
 export async function clearUnconfirmedUploads(serverId?: string): Promise<void> {
+  advanceSyncStorageEpoch(serverId);
   const prefix = serverId === undefined ? null : `${serverId}\0`;
   if (!Capacitor.isNativePlatform()) {
     if (prefix === null) {

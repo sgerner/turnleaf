@@ -8,7 +8,13 @@ import {
   type SQLiteDBConnection,
 } from '@capacitor-community/sqlite';
 import { toKavitaPageNumber } from '../sync/conflict';
-import { clearUnconfirmedUploads, deleteUnconfirmedUpload } from '../sync/unconfirmed-uploads';
+import {
+  advanceSyncStorageEpoch,
+  clearUnconfirmedUploads,
+  deleteUnconfirmedUpload,
+  isSyncStorageEpochCurrent,
+  type SyncStorageEpoch,
+} from '../sync/unconfirmed-uploads';
 import type { KavitaProgress } from '../kavita/types';
 import {
   hasNonEmptyReaderPreferenceValue,
@@ -497,6 +503,7 @@ async function openNativeDatabase(): Promise<SQLiteDBConnection> {
 }
 
 export async function resetLocalDatabase(): Promise<void> {
+  advanceSyncStorageEpoch();
   if (!Capacitor.isNativePlatform()) {
     await clearUnconfirmedUploads();
     writeBrowserState(createBrowserState());
@@ -662,8 +669,9 @@ export async function saveServer(config: ServerConfig): Promise<void> {
 }
 
 export async function removeServer(serverId: string): Promise<void> {
+  advanceSyncStorageEpoch(serverId);
   if (!Capacitor.isNativePlatform()) {
-    const removed = updateBrowserState((state) => {
+    updateBrowserState((state) => {
       if (state.serverConfig?.id !== serverId) return false;
       for (const book of state.books) {
         for (const prefix of READER_PREFERENCE_PREFIXES) {
@@ -675,7 +683,7 @@ export async function removeServer(serverId: string): Promise<void> {
       state.readingState = {};
       state.syncQueue = {};
     });
-    if (removed) await clearUnconfirmedUploads(serverId);
+    await clearUnconfirmedUploads(serverId);
     clearServerLineageRemaps(serverId);
     return;
   }
@@ -2196,7 +2204,11 @@ export async function confirmSync(
   serverUpdatedAt: string,
   expectedRevision: number,
   expectedUpdatedAt: string,
+  expectedEpoch?: { serverId: string; epoch: SyncStorageEpoch },
 ): Promise<void> {
+  if (expectedEpoch && !isSyncStorageEpochCurrent(expectedEpoch.serverId, expectedEpoch.epoch)) {
+    return;
+  }
   if (!Capacitor.isNativePlatform()) {
     updateBrowserState((state) => {
       if (
@@ -2219,6 +2231,9 @@ export async function confirmSync(
     return;
   }
   const db = await openDatabase();
+  if (expectedEpoch && !isSyncStorageEpochCurrent(expectedEpoch.serverId, expectedEpoch.epoch)) {
+    return;
+  }
   await executeNativeTransaction(db, [
     {
       statement: `UPDATE reading_state SET pending_sync=0,synced_local_updated_at=?,
@@ -2246,7 +2261,11 @@ export async function markSyncFailure(
   error: string,
   expectedRevision: number,
   expectedUpdatedAt: string,
+  expectedEpoch?: { serverId: string; epoch: SyncStorageEpoch },
 ): Promise<void> {
+  if (expectedEpoch && !isSyncStorageEpochCurrent(expectedEpoch.serverId, expectedEpoch.epoch)) {
+    return;
+  }
   if (!Capacitor.isNativePlatform()) {
     updateBrowserState((state) => {
       const row = state.syncQueue[bookId];
@@ -2258,6 +2277,9 @@ export async function markSyncFailure(
     return;
   }
   const db = await openDatabase();
+  if (expectedEpoch && !isSyncStorageEpochCurrent(expectedEpoch.serverId, expectedEpoch.epoch)) {
+    return;
+  }
   await executeNativeRun(
     db,
     `UPDATE sync_queue SET attempt_count=attempt_count+1,last_attempt_at=?,last_error=?

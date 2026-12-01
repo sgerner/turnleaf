@@ -720,3 +720,135 @@ it('stops flushing at a transport denial without counting skipped items as uploa
     lastError: null,
   });
 });
+
+it('does not confirm an interrupted intent from differing clock-skewed or newer remote progress', async () => {
+  const payloadJson = JSON.stringify({
+    libraryId: 1,
+    seriesId: 1,
+    volumeId: 1,
+    chapterId: 1,
+    pageNum: 20,
+    bookScrollId: '//body/p[20]',
+  });
+  localStorage.setItem(
+    STORAGE_KEY,
+    JSON.stringify(pendingState('2026-09-07T10:00:00.000Z', payloadJson)),
+  );
+
+  // Persist an interrupted intent from a failed upload attempt at 10:00Z.
+  const initialSave = vi.fn().mockRejectedValueOnce(new Error('network timeout'));
+  await expect(flushProgress({ saveProgress: initialSave } as never, 'server')).rejects.toThrow(
+    '1 reading progress item failed to sync.',
+  );
+  expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).toContain('"status":"intent"');
+
+  // Case 1: Clock skew where an older remote location carries a future timestamp.
+  const getSkewedRemote = vi.fn().mockResolvedValue({
+    libraryId: 1,
+    seriesId: 1,
+    volumeId: 1,
+    chapterId: 1,
+    pageNum: 5,
+    bookScrollId: '//body/p[5]',
+    lastModifiedUtc: '2026-09-07T12:00:00.000Z',
+  });
+  const saveBlocked = vi.fn().mockRejectedValueOnce(new Error('still offline'));
+  await expect(
+    flushProgress({ getProgress: getSkewedRemote, saveProgress: saveBlocked } as never, 'server'),
+  ).rejects.toThrow('1 reading progress item failed to sync.');
+  expect(saveBlocked).toHaveBeenCalledOnce();
+
+  // Case 2: Genuine newer remote update from another device must also leave pendingSync intact until resolved.
+  const getNewerRemote = vi.fn().mockResolvedValue({
+    libraryId: 1,
+    seriesId: 1,
+    volumeId: 1,
+    chapterId: 1,
+    pageNum: 80,
+    bookScrollId: '//body/p[80]',
+    lastModifiedUtc: '2026-09-07T10:05:00.000Z',
+  });
+  const saveBlockedAgain = vi.fn().mockRejectedValueOnce(new Error('still offline'));
+  await expect(
+    flushProgress(
+      { getProgress: getNewerRemote, saveProgress: saveBlockedAgain } as never,
+      'server',
+    ),
+  ).rejects.toThrow('1 reading progress item failed to sync.');
+  expect(saveBlockedAgain).toHaveBeenCalledOnce();
+
+  const stillPending = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ReturnType<
+    typeof pendingState
+  >;
+  expect(stillPending.syncQueue['book-1']).toBeDefined();
+  expect(stillPending.readingState['book-1']?.pendingSync).toBe(true);
+
+  // When an outbound flush later succeeds (e.g. choosing local), the local payload uploads cleanly.
+  const saveConfirmed = vi.fn().mockResolvedValueOnce(undefined);
+  await expect(
+    flushProgress({ getProgress: getNewerRemote, saveProgress: saveConfirmed } as never, 'server'),
+  ).resolves.toBeUndefined();
+  expect(saveConfirmed).toHaveBeenCalledWith(
+    expect.objectContaining({ pageNum: 20, bookScrollId: '//body/p[20]' }),
+    expect.any(AbortSignal),
+  );
+  expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).toBeNull();
+});
+
+it.each(['reset', 'removeServer'] as const)(
+  'guards late POST settlement across %s without recreating journal or replacement state',
+  async (teardownKind) => {
+    const serverConfig: database.ServerConfig = {
+      id: 'server',
+      displayName: 'Test Server',
+      baseUrl: 'https://books.example.com',
+      credentialRef: 'server_api_key',
+      kavitaVersion: '0.8.4',
+      lastConnectedAt: '2026-09-07T00:00:00.000Z',
+    };
+    const state = {
+      ...pendingState('2026-09-07T08:00:00.000Z', '{"pageNum":14}'),
+      serverConfig,
+    };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+
+    let resolveHeldSave!: () => void;
+    let notifyStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      notifyStarted = resolve;
+    });
+    const saveProgress = vi.fn(() => {
+      notifyStarted();
+      return new Promise<void>((resolve) => {
+        resolveHeldSave = resolve;
+      });
+    });
+
+    const activeFlush = flushProgress({ saveProgress } as never, 'server');
+    await started;
+    expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).not.toBeNull();
+
+    if (teardownKind === 'reset') {
+      await database.resetLocalDatabase();
+    } else {
+      await database.removeServer('server');
+    }
+    expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).toBeNull();
+
+    // Seed replacement server/book data under the same IDs before the held POST resolves.
+    await database.saveServer(serverConfig);
+    await database.reconcileBooks('server', [book]);
+    await database.saveLocalProgress(book, 'cfi-replacement', 'xpath-replacement', 0.65);
+
+    resolveHeldSave();
+    await expect(activeFlush).resolves.toBeUndefined();
+
+    expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).toBeNull();
+    expect(await database.getPendingSync('server')).toHaveLength(1);
+    expect(await database.getReadingState('book-1')).toMatchObject({
+      cfi: 'cfi-replacement',
+      xpath: 'xpath-replacement',
+      pendingSync: true,
+    });
+  },
+);

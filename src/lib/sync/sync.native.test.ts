@@ -718,3 +718,304 @@ it('reconciles a surviving pre-POST intent when the prior POST never reached Kav
     pendingSync: false,
   });
 });
+
+it('does not treat a differing remote position under clock skew as an accepted receipt for an interrupted intent', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date('2026-09-07T10:00:00.000Z'));
+    const dbProcess1 = await import('../database/database');
+    const { KavitaClient: ClientProcess1 } = await import('../kavita/client');
+    const { UNCONFIRMED_SYNC_FILE_PATH, flushProgress: flushProcess1 } = await import('./sync');
+
+    await dbProcess1.saveServer(server);
+    await dbProcess1.reconcileBooks(server.id, [book]);
+    await dbProcess1.saveLocalProgress(book, 'epubcfi(/6/2!/4/25)', '//body/p[25]', 0.25);
+
+    // Server clock is skewed 2 hours ahead of the device clock on an older chapter position.
+    let remoteProgress = {
+      libraryId: book.libraryId,
+      seriesId: book.seriesId,
+      volumeId: book.volumeId,
+      chapterId: book.chapterId,
+      pageNum: 5,
+      bookScrollId: '//body/p[5]' as string | null,
+      lastModifiedUtc: '2026-09-07T12:00:00.000Z',
+    };
+    let failPost = true;
+    let postCount = 0;
+    let getCount = 0;
+
+    nativeEnv.httpRequest.mockImplementation(
+      async (options: { url?: string; method?: string; data?: Record<string, unknown> }) => {
+        const method = (options.method ?? 'GET').toUpperCase();
+        if (method === 'POST' && options.url?.includes('/api/Reader/progress')) {
+          if (failPost) {
+            throw new Error('Connection reset before POST reached Kavita');
+          }
+          postCount += 1;
+          const body = options.data ?? {};
+          remoteProgress = {
+            libraryId: Number(body.libraryId ?? book.libraryId),
+            seriesId: Number(body.seriesId ?? book.seriesId),
+            volumeId: Number(body.volumeId ?? book.volumeId),
+            chapterId: Number(body.chapterId ?? book.chapterId),
+            pageNum: Number(body.pageNum ?? 0),
+            bookScrollId: typeof body.bookScrollId === 'string' ? body.bookScrollId : null,
+            lastModifiedUtc: '2026-09-07T12:01:00.000Z',
+          };
+          return { status: 200, headers: {}, url: options.url, data: '' };
+        }
+        if (method === 'GET' && options.url?.includes('/api/Reader/get-progress')) {
+          getCount += 1;
+          return { status: 200, headers: {}, url: options.url, data: { ...remoteProgress } };
+        }
+        throw new Error(`Unexpected request: ${method} ${options.url ?? ''}`);
+      },
+    );
+
+    await expect(
+      flushProcess1(new ClientProcess1(server.baseUrl, 'native-key'), server.id),
+    ).rejects.toThrow('1 reading progress item failed to sync.');
+    expect(postCount).toBe(0);
+    expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(true);
+
+    // Retry while POST still fails: GET sees skewed future timestamp on page 5, must NOT confirm locally.
+    resetNativeProcess();
+    const dbProcess2 = await import('../database/database');
+    const { KavitaClient: ClientProcess2 } = await import('../kavita/client');
+    const { flushProgress: flushProcess2 } = await import('./sync');
+
+    await expect(
+      flushProcess2(new ClientProcess2(server.baseUrl, 'native-key'), server.id),
+    ).rejects.toThrow('1 reading progress item failed to sync.');
+    expect(getCount).toBe(1);
+    expect(postCount).toBe(0);
+    expect(await dbProcess2.getPendingSync(server.id)).toHaveLength(1);
+    expect(await dbProcess2.getReadingState(book.id)).toMatchObject({
+      xpath: '//body/p[25]',
+      pendingSync: true,
+    });
+
+    // Once POST can reach Kavita, local progress uploads and confirms cleanly.
+    failPost = false;
+    await expect(
+      flushProcess2(new ClientProcess2(server.baseUrl, 'native-key'), server.id),
+    ).resolves.toBeUndefined();
+
+    expect(getCount).toBe(2);
+    expect(postCount).toBe(1);
+    expect(remoteProgress).toMatchObject({
+      pageNum: 25,
+      bookScrollId: '//body/p[25]',
+    });
+    expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(false);
+    expect(await dbProcess2.getPendingSync(server.id)).toEqual([]);
+    expect(await dbProcess2.getReadingState(book.id)).toMatchObject({
+      xpath: '//body/p[25]',
+      pendingSync: false,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('keeps receipt confirmation separate from conflict resolution when another device writes genuine newer remote progress', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date('2026-09-07T10:00:00.000Z'));
+    const dbProcess1 = await import('../database/database');
+    const { KavitaClient: ClientProcess1 } = await import('../kavita/client');
+    const { UNCONFIRMED_SYNC_FILE_PATH, flushProgress: flushProcess1 } = await import('./sync');
+
+    await dbProcess1.saveServer(server);
+    await dbProcess1.reconcileBooks(server.id, [book]);
+    await dbProcess1.saveLocalProgress(book, 'epubcfi(/6/2!/4/20)', '//body/p[20]', 0.2);
+
+    let remoteProgress = {
+      libraryId: book.libraryId,
+      seriesId: book.seriesId,
+      volumeId: book.volumeId,
+      chapterId: book.chapterId,
+      pageNum: 0,
+      bookScrollId: null as string | null,
+      lastModifiedUtc: '0001-01-01T00:00:00',
+    };
+    const postCount = 0;
+    let getCount = 0;
+
+    nativeEnv.httpRequest.mockImplementation(
+      async (options: { url?: string; method?: string; data?: Record<string, unknown> }) => {
+        const method = (options.method ?? 'GET').toUpperCase();
+        if (method === 'POST' && options.url?.includes('/api/Reader/progress')) {
+          throw new Error('Interrupted before POST reached Kavita');
+        }
+        if (method === 'GET' && options.url?.includes('/api/Reader/get-progress')) {
+          getCount += 1;
+          return { status: 200, headers: {}, url: options.url, data: { ...remoteProgress } };
+        }
+        throw new Error(`Unexpected request: ${method} ${options.url ?? ''}`);
+      },
+    );
+
+    // Process #1 writes pre-POST intent at 10:00Z, then fails before POST reaches Kavita.
+    await expect(
+      flushProcess1(new ClientProcess1(server.baseUrl, 'native-key'), server.id),
+    ).rejects.toThrow('1 reading progress item failed to sync.');
+    expect(postCount).toBe(0);
+
+    // Another device genuinely advances remote progress at 10:05Z while local intent is interrupted.
+    vi.setSystemTime(new Date('2026-09-07T10:06:00.000Z'));
+    remoteProgress = {
+      libraryId: book.libraryId,
+      seriesId: book.seriesId,
+      volumeId: book.volumeId,
+      chapterId: book.chapterId,
+      pageNum: 80,
+      bookScrollId: '//body/p[80]',
+      lastModifiedUtc: '2026-09-07T10:05:00.000Z',
+    };
+
+    // Process #2 reconciles the surviving intent via GET: must NOT treat page 80 as a receipt for page 20.
+    resetNativeProcess();
+    const dbProcess2 = await import('../database/database');
+    const { chooseOpenProgress } = await import('./conflict');
+    const { KavitaClient: ClientProcess2 } = await import('../kavita/client');
+    const { flushProgress: flushProcess2 } = await import('./sync');
+
+    await expect(
+      flushProcess2(new ClientProcess2(server.baseUrl, 'native-key'), server.id),
+    ).rejects.toThrow('1 reading progress item failed to sync.');
+
+    expect(getCount).toBe(1);
+    expect(postCount).toBe(0);
+    const pendingAfterReconcile = await dbProcess2.getPendingSync(server.id);
+    expect(pendingAfterReconcile).toHaveLength(1);
+    const localState = await dbProcess2.getReadingState(book.id);
+    expect(localState).toMatchObject({
+      cfi: 'epubcfi(/6/2!/4/20)',
+      xpath: '//body/p[20]',
+      pendingSync: true,
+    });
+
+    // Because pendingSync was preserved instead of falsely confirmed, open-progress resolution surfaces 'conflict'.
+    expect(chooseOpenProgress(localState, remoteProgress, book.pages, false)).toBe('conflict');
+
+    // Adopting the remote position via conflict resolution clears both the queue row and the surviving intent.
+    await expect(
+      dbProcess2.acceptRemoteProgress(
+        book,
+        remoteProgress,
+        pendingAfterReconcile[0]!.revision,
+        pendingAfterReconcile[0]!.updatedAt,
+      ),
+    ).resolves.toBe(true);
+    expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(false);
+    expect(await dbProcess2.getPendingSync(server.id)).toEqual([]);
+    expect(await dbProcess2.getReadingState(book.id)).toMatchObject({
+      xpath: '//body/p[80]',
+      pendingSync: false,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(['reset-empty', 'reset-replacement', 'remove-empty', 'remove-replacement'] as const)(
+  'does not recreate journal or overwrite replacement data when a held native POST succeeds after %s',
+  async (scenario) => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-09-07T10:00:00.000Z'));
+      const {
+        getPendingSync,
+        getReadingState,
+        getServer,
+        reconcileBooks,
+        removeServer,
+        resetLocalDatabase,
+        saveLocalProgress,
+        saveServer,
+      } = await import('../database/database');
+      const { KavitaClient } = await import('../kavita/client');
+      const { UNCONFIRMED_SYNC_FILE_PATH, flushProgress } = await import('./sync');
+
+      await saveServer(server);
+      await reconcileBooks(server.id, [book]);
+      await saveLocalProgress(book, 'epubcfi(/6/2!/4/15)', '//body/p[15]', 0.15);
+
+      let resolveHeldPost!: () => void;
+      let resolveDispatched!: () => void;
+      const postDispatched = new Promise<void>((resolve) => {
+        resolveDispatched = resolve;
+      });
+
+      nativeEnv.httpRequest.mockImplementationOnce((options: { url?: string }) => {
+        resolveDispatched();
+        return new Promise((resolve) => {
+          resolveHeldPost = () =>
+            resolve({ status: 200, headers: {}, url: options.url ?? '', data: '' });
+        });
+      });
+
+      // Start an un-aborted flush (as on ordinary reader closure or backgrounding) and hold the POST.
+      const client = new KavitaClient(server.baseUrl, 'native-key');
+      const inFlightFlush = flushProgress(client, server.id);
+      await postDispatched;
+      expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(true);
+
+      if (scenario === 'reset-empty' || scenario === 'reset-replacement') {
+        await resetLocalDatabase();
+        expect(existsSync(nativeEnv.databasePath)).toBe(false);
+        expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(false);
+      } else {
+        await removeServer(server.id);
+        expect(await getServer()).toBeNull();
+        expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(false);
+      }
+
+      if (scenario === 'reset-replacement' || scenario === 'remove-replacement') {
+        // Seed replacement data at the exact same timestamp and revision=1 to verify epoch isolation.
+        const replacementServer = {
+          ...server,
+          baseUrl: 'https://replacement.example.com',
+        };
+        await saveServer(replacementServer);
+        await reconcileBooks(replacementServer.id, [book]);
+        await saveLocalProgress(book, 'epubcfi(/6/2!/4/75)', '//body/p[75]', 0.75);
+      }
+
+      // Release 200 OK from the held pre-teardown native POST.
+      resolveHeldPost();
+      await expect(inFlightFlush).resolves.toBeUndefined();
+
+      expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(false);
+      expect(existsSync(join(nativeEnv.dataDir, `${UNCONFIRMED_SYNC_FILE_PATH}.tmp`))).toBe(false);
+
+      if (scenario === 'reset-empty') {
+        expect(existsSync(nativeEnv.databasePath)).toBe(false);
+      } else if (scenario === 'remove-empty') {
+        expect(await getServer()).toBeNull();
+        expect(await getPendingSync(server.id)).toEqual([]);
+        expect(await getReadingState(book.id)).toBeNull();
+      } else {
+        expect(await getServer()).toMatchObject({
+          id: server.id,
+          baseUrl: 'https://replacement.example.com',
+        });
+        const replacementPending = await getPendingSync(server.id);
+        expect(replacementPending).toHaveLength(1);
+        expect(JSON.parse(replacementPending[0]!.payload)).toMatchObject({
+          pageNum: 75,
+          bookScrollId: '//body/p[75]',
+        });
+        expect(await getReadingState(book.id)).toMatchObject({
+          cfi: 'epubcfi(/6/2!/4/75)',
+          xpath: '//body/p[75]',
+          pendingSync: true,
+        });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
