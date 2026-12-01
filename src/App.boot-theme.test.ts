@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DatabaseModule from './lib/database/database';
+import type * as ReleasesModule from './lib/github/releases';
 import { setLocalePreference } from './lib/i18n/index.svelte';
 import type * as ThemesModule from './lib/themes/themes';
 
@@ -38,9 +39,13 @@ vi.mock('@capacitor/status-bar', () => ({
   },
 }));
 
-vi.mock('./lib/github/releases', () => ({
-  fetchLatestGithubRelease: vi.fn(async () => null),
-}));
+vi.mock('./lib/github/releases', async (importOriginal) => {
+  const actual = await importOriginal<typeof ReleasesModule>();
+  return {
+    ...actual,
+    fetchLatestGithubRelease: vi.fn(async () => null),
+  };
+});
 
 vi.mock('./lib/themes/themes', async (importOriginal) => {
   const actual = await importOriginal<typeof ThemesModule>();
@@ -252,6 +257,7 @@ describe('App cold boot appearance and reconciliation', () => {
         'turnleaf_boot_theme_v1',
         '{"theme":"eink","mode":"light","uiLocale":"constructor"}',
       );
+      window.localStorage.setItem('turnleaf_boot_locale_v1', 'constructor');
       let resolvePreferences!: (value: Map<string, string>) => void;
       mocks.getPreferences.mockImplementationOnce(
         () =>
@@ -282,6 +288,7 @@ describe('App cold boot appearance and reconciliation', () => {
       expect(document.documentElement.lang).toBe('es');
       expect(target.querySelector<HTMLSelectElement>('#onboarding-language')?.value).toBe('system');
       expect(readBootLocaleCache()).toBeNull();
+      expect(window.localStorage.getItem('turnleaf_boot_locale_v1')).toBeNull();
     } finally {
       if (originalLanguagesDescriptor) {
         Object.defineProperty(navigator, 'languages', originalLanguagesDescriptor);

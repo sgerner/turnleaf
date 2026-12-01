@@ -386,6 +386,9 @@ export function writeBootThemeCache(theme: string, mode: UiMode, uiLocale?: stri
   };
   try {
     storage.setItem(BOOT_THEME_STORAGE_KEY, JSON.stringify(payload));
+    if (uiLocale !== undefined) {
+      storage.removeItem(BOOT_LOCALE_STORAGE_KEY);
+    }
   } catch {
     // Boot cache is an optional startup optimization and must not block persistence.
   }
@@ -428,6 +431,7 @@ export function clearBootThemeCache(): void {
   if (!storage) return;
   try {
     storage.removeItem(BOOT_THEME_STORAGE_KEY);
+    storage.removeItem(BOOT_LOCALE_STORAGE_KEY);
   } catch {
     // Ignore storage cleanup failures in restricted environments.
   }
