@@ -410,6 +410,7 @@
   let virtualizationFrame: number | null = null;
   let syncTimer: number | null = null;
   let localProgressWrite = Promise.resolve();
+  let pendingReaderClose: Promise<void> | null = null;
   const cleanups: Array<() => Promise<void>> = [];
   const SERIES_DETAIL_BATCH_SIZE = 8;
   const VIRTUALIZATION_OVERSCAN_ROWS = 2;
@@ -1111,7 +1112,7 @@
       await registerListener(
         await App.addListener('appStateChange', ({ isActive }) => {
           if (!destroyed && !isActive) {
-            void flushLocalProgressWrites().then(() => {
+            void waitForPendingLocalProgress().then(() => {
               if (!destroyed) void syncProgress(false);
             });
           }
@@ -2121,7 +2122,7 @@
     }
     let fileCleared = false;
     try {
-      await flushLocalProgressWrites();
+      await waitForPendingLocalProgress();
       if (book.downloadPath) {
         try {
           await deleteDownloadedEpub(book.downloadPath);
@@ -2169,7 +2170,7 @@
 
   async function checkOpenProgress(book: BookRecord, force?: boolean) {
     try {
-      await flushLocalProgressWrites();
+      await waitForPendingLocalProgress();
       let remote: KavitaProgress | null = null;
       if (
         book.remoteAvailable !== false &&
@@ -2214,7 +2215,7 @@
           openProgressProbe = null;
         }
       }
-      await flushLocalProgressWrites();
+      await waitForPendingLocalProgress();
       return { ok: true as const, local: await getReadingState(book.id), remote };
     } catch (error) {
       return { ok: false as const, error };
@@ -2398,7 +2399,7 @@
     }
     if (syncTimer !== null) window.clearTimeout(syncTimer);
     syncTimer = window.setTimeout(() => {
-      void flushLocalProgressWrites().then(() => {
+      void waitForPendingLocalProgress().then(() => {
         if (!destroyed) void syncProgress(false);
       });
     }, 2_500);
@@ -2417,6 +2418,13 @@
     }
   }
 
+  async function waitForPendingLocalProgress(): Promise<void> {
+    while (pendingReaderClose) {
+      await pendingReaderClose;
+    }
+    await flushLocalProgressWrites();
+  }
+
   async function syncLatestForReader(
     book: BookRecord,
     manual: boolean,
@@ -2433,7 +2441,7 @@
     if (!manual && !(await networkAvailable({ manual: false }))) {
       return null;
     }
-    await flushLocalProgressWrites();
+    await waitForPendingLocalProgress();
     if (manual) {
       const syncOutcome = await runSharedProgressSync({
         manual: true,
@@ -2454,7 +2462,7 @@
         throw new Error(t('library.msg.progressWaitingToUpload'));
       }
     }
-    await flushLocalProgressWrites();
+    await waitForPendingLocalProgress();
     const local = await getReadingState(book.id);
     if (local?.pendingSync) {
       if (manual) throw new Error(t('library.msg.newerPositionSavedHere'));
@@ -2497,7 +2505,7 @@
   }
 
   async function markDone(book: BookRecord): Promise<void> {
-    await flushLocalProgressWrites();
+    await waitForPendingLocalProgress();
     await markBookCompleted(book);
     void refreshSyncStatus();
     const savedBook = books.find((item) => item.id === book.id);
@@ -2517,9 +2525,20 @@
 
   async function closeReader(): Promise<void> {
     const bookId = reading?.book.id;
-    reading = null;
-    await tick();
-    await flushLocalProgressWrites();
+    const previousClose = pendingReaderClose;
+    const closeWork = (async () => {
+      if (previousClose) await previousClose;
+      reading = null;
+      await tick();
+      await flushLocalProgressWrites();
+    })();
+    const trackedClose = closeWork.finally(() => {
+      if (pendingReaderClose === trackedClose) {
+        pendingReaderClose = null;
+      }
+    });
+    pendingReaderClose = trackedClose;
+    await trackedClose;
     if (reading || resolvingOpenProgress || !libraryMain) return;
 
     const index = visibleBooks.findIndex((book) => book.id === bookId);

@@ -396,6 +396,14 @@ function compareVisualWordEnd(
   return a.domIndex - b.domIndex || a.wordIndex - b.wordIndex;
 }
 
+function measureFirstWordRect(node: Text, probeRange: Range): DOMRect {
+  const match = /\S+/.exec(node.data);
+  if (!match) return measureTextNodeRect(node, probeRange);
+  probeRange.setStart(node, match.index);
+  probeRange.setEnd(node, match.index + match[0].length);
+  return probeRange.getBoundingClientRect();
+}
+
 function buildSectionVisualIndex(
   nodes: Text[],
   horizontal: boolean,
@@ -437,17 +445,47 @@ function buildSectionVisualIndex(
       ) {
         if (horizontal) {
           if (areRectsOnSameVisualLine(prev.rect, curr.rect)) {
-            if (curr.axisStart < prev.axisStart - 0.5) {
+            if (
+              curr.axisStart < prev.axisEnd - 0.5 ||
+              Math.abs(curr.rect.bottom - prev.rect.bottom) >
+                Math.max(prev.rect.height, curr.rect.height) * 0.5 + 2
+            ) {
               isDomMonotone = false;
               break;
             }
-          } else if (curr.rect.top < prev.rect.top - 0.5) {
+          } else if (curr.rect.top < prev.rect.bottom - 0.5) {
             isDomMonotone = false;
             break;
           }
-        } else if (curr.axisStart < prev.axisStart - 0.5) {
+        } else if (curr.axisStart < prev.axisEnd - 0.5) {
           isDomMonotone = false;
           break;
+        }
+      } else if (
+        prevStartCol === prevEndCol &&
+        prevEndCol === currStartCol &&
+        currEndCol > currStartCol
+      ) {
+        const currFirstWordRect = measureFirstWordRect(curr.node, probeRange);
+        if (!isZeroRect(currFirstWordRect)) {
+          if (horizontal) {
+            if (areRectsOnSameVisualLine(prev.rect, currFirstWordRect)) {
+              const currFirstAxis = projectAxisInterval(currFirstWordRect, horizontal, direction);
+              if (currFirstAxis.axisStart < prev.axisEnd - 0.5) {
+                isDomMonotone = false;
+                break;
+              }
+            } else if (currFirstWordRect.top < prev.rect.bottom - 0.5) {
+              isDomMonotone = false;
+              break;
+            }
+          } else {
+            const currFirstAxis = projectAxisInterval(currFirstWordRect, horizontal, direction);
+            if (currFirstAxis.axisStart < prev.axisEnd - 0.5) {
+              isDomMonotone = false;
+              break;
+            }
+          }
         }
       }
     } else {
@@ -456,7 +494,7 @@ function buildSectionVisualIndex(
         break;
       }
       if (horizontal && !areRectsOnSameVisualLine(prev.rect, curr.rect)) {
-        if (curr.rect.top < prev.rect.top - 0.5) {
+        if (curr.rect.top < prev.rect.bottom - 0.5) {
           isDomMonotone = false;
           break;
         }
@@ -3097,7 +3135,7 @@ export class ReaderSession {
     }
 
     if (overlapping.length > 0) {
-      const nonMonotone = this.resolveNonMonotoneOverlappingRanges(
+      const visualRanges = this.resolveOverlappingVisualRanges(
         overlapping,
         queryStart,
         queryEnd,
@@ -3105,7 +3143,7 @@ export class ReaderSession {
         direction,
         mode,
       );
-      if (nonMonotone) return nonMonotone;
+      if (visualRanges) return visualRanges;
     }
 
     const fallbackStartEntry =
@@ -3125,7 +3163,65 @@ export class ReaderSession {
     return { start: startRange, end: endRange };
   }
 
-  private resolveNonMonotoneOverlappingRanges(
+  private collectOverlappingEntryWords(
+    entry: VisualTextNodeEntry,
+    queryStart: number,
+    queryEnd: number,
+    horizontal: boolean,
+    direction: string,
+  ): VisualWordCandidate[] {
+    const hasSpan = queryEnd > queryStart;
+    const wordRanges = splitUntrimmedTextNodeIntoRanges(entry.node);
+    let loWord = 0;
+    let hiWord = wordRanges.length;
+
+    if (hasSpan && wordRanges.length > 32) {
+      let sawZeroRect = false;
+      const lower = lowerBoundRanges(wordRanges, (rect) => {
+        if (isZeroRect(rect)) {
+          sawZeroRect = true;
+          return true;
+        }
+        return projectAxisInterval(rect, horizontal, direction).axisEnd > queryStart;
+      });
+      if (!sawZeroRect) {
+        const upper = lowerBoundRanges(wordRanges, (rect) => {
+          if (isZeroRect(rect)) {
+            sawZeroRect = true;
+            return false;
+          }
+          return projectAxisInterval(rect, horizontal, direction).axisStart >= queryEnd;
+        });
+        if (!sawZeroRect && lower <= upper) {
+          loWord = lower;
+          hiWord = upper;
+        }
+      }
+    }
+
+    const candidates: VisualWordCandidate[] = [];
+    for (let wordIndex = loWord; wordIndex < hiWord; wordIndex += 1) {
+      const range = wordRanges[wordIndex]!;
+      const rect = range.getBoundingClientRect();
+      if (isZeroRect(rect)) continue;
+      const { axisStart, axisEnd } = projectAxisInterval(rect, horizontal, direction);
+      const overlapsPage = hasSpan
+        ? axisStart < queryEnd && axisEnd > queryStart
+        : axisStart <= queryEnd && axisEnd >= queryStart;
+      if (!overlapsPage) continue;
+      candidates.push({
+        range,
+        rect,
+        axisStart,
+        axisEnd,
+        domIndex: entry.domIndex,
+        wordIndex,
+      });
+    }
+    return candidates;
+  }
+
+  private resolveOverlappingVisualRanges(
     overlapping: VisualTextNodeEntry[],
     queryStart: number,
     queryEnd: number,
@@ -3133,34 +3229,46 @@ export class ReaderSession {
     direction: string,
     mode: 'start' | 'end' | 'both',
   ): { start: Range; end: Range } | null {
-    const hasSpan = queryEnd > queryStart;
+    const cachedWords = new Map<VisualTextNodeEntry, VisualWordCandidate[]>();
+    const getWords = (entry: VisualTextNodeEntry): VisualWordCandidate[] => {
+      const existing = cachedWords.get(entry);
+      if (existing) return existing;
+      const computed = this.collectOverlappingEntryWords(
+        entry,
+        queryStart,
+        queryEnd,
+        horizontal,
+        direction,
+      );
+      cachedWords.set(entry, computed);
+      return computed;
+    };
+
     let bestStrictStart: VisualWordCandidate | null = null;
     let bestStraddleStart: VisualWordCandidate | null = null;
     let bestEnd: VisualWordCandidate | null = null;
 
-    for (const entry of overlapping) {
-      const wordRanges = splitUntrimmedTextNodeIntoRanges(entry.node);
-      for (let wordIndex = 0; wordIndex < wordRanges.length; wordIndex += 1) {
-        const range = wordRanges[wordIndex]!;
-        const rect = range.getBoundingClientRect();
-        if (isZeroRect(rect)) continue;
-        const { axisStart, axisEnd } = projectAxisInterval(rect, horizontal, direction);
-        const overlapsPage = hasSpan
-          ? axisStart < queryEnd && axisEnd > queryStart
-          : axisStart <= queryEnd && axisEnd >= queryStart;
-        if (!overlapsPage) continue;
+    if (mode !== 'end') {
+      const startOrder =
+        overlapping.length > 1
+          ? [...overlapping].sort((a, b) =>
+              horizontal
+                ? a.rect.top - b.rect.top || a.axisStart - b.axisStart || a.domIndex - b.domIndex
+                : a.axisStart - b.axisStart || a.domIndex - b.domIndex,
+            )
+          : overlapping;
 
-        const candidate: VisualWordCandidate = {
-          range,
-          rect,
-          axisStart,
-          axisEnd,
-          domIndex: entry.domIndex,
-          wordIndex,
-        };
-
-        if (mode !== 'end') {
-          if (axisStart >= queryStart) {
+      for (const entry of startOrder) {
+        if (
+          bestStrictStart &&
+          (horizontal
+            ? entry.rect.top > bestStrictStart.rect.bottom + 2
+            : entry.axisStart > bestStrictStart.axisStart + 2)
+        ) {
+          break;
+        }
+        for (const candidate of getWords(entry)) {
+          if (candidate.axisStart >= queryStart) {
             if (
               !bestStrictStart ||
               compareVisualWordStart(candidate, bestStrictStart, horizontal, direction) < 0
@@ -3174,8 +3282,29 @@ export class ReaderSession {
             bestStraddleStart = candidate;
           }
         }
+      }
+    }
 
-        if (mode !== 'start') {
+    if (mode !== 'start') {
+      const endOrder =
+        overlapping.length > 1
+          ? [...overlapping].sort((a, b) =>
+              horizontal
+                ? b.rect.bottom - a.rect.bottom || b.axisEnd - a.axisEnd || b.domIndex - a.domIndex
+                : b.axisEnd - a.axisEnd || b.domIndex - a.domIndex,
+            )
+          : overlapping;
+
+      for (const entry of endOrder) {
+        if (
+          bestEnd &&
+          (horizontal
+            ? entry.rect.bottom < bestEnd.rect.top - 2
+            : entry.axisEnd < bestEnd.axisEnd - 2)
+        ) {
+          break;
+        }
+        for (const candidate of getWords(entry)) {
           if (!bestEnd || compareVisualWordEnd(candidate, bestEnd, horizontal, direction) > 0) {
             bestEnd = candidate;
           }
@@ -3216,6 +3345,12 @@ export class ReaderSession {
     const first = index.entries[0]!;
     if (!rectsApproximatelyEqual(measureTextNodeRect(first.node, probeRange), first.rect)) {
       return false;
+    }
+    if (index.entries.length > 2) {
+      const mid = index.entries[index.entries.length >>> 1]!;
+      if (!rectsApproximatelyEqual(measureTextNodeRect(mid.node, probeRange), mid.rect)) {
+        return false;
+      }
     }
     if (index.entries.length > 1) {
       const last = index.entries[index.entries.length - 1]!;

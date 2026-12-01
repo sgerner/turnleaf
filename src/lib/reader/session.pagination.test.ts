@@ -1484,4 +1484,149 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
 
     session.destroy();
   });
+
+  it('resolves exact visual start and end CFIs when a positioned block precedes a multi-column straddling paragraph or a tall sidebar outlasts a later DOM sibling', async () => {
+    const cfiBase = '/6/2[sec-spanning-positioned]';
+    const spanningMarkup = [
+      '<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><body>',
+      '  <aside id="p0-bottom-footnote">\n      AnchoredFootnote bottomOne\n  </aside>',
+      '  <p id="p0-to-p1-spanning">\n      OpeningLead onPageOne ContinuingWrap onPageTwo\n  </p>',
+      '  <aside id="p1-tall-left-sidebar">\n      SidebarTop lineOne SidebarBottom visualEndPageTwo\n  </aside>',
+      '  <p id="p1-short-right-note">\n      ShortNote midPageTwo\n  </p>',
+      '</body></html>',
+    ].join('\n');
+
+    function registerSpanningPositionedLayouts(doc: Document): void {
+      const setWordRects = (
+        elementId: string,
+        rects: Array<{ left: number; right: number; top: number; bottom: number }>,
+      ) => {
+        const el = doc.getElementById(elementId);
+        const textNode = el?.firstChild as Text | null;
+        if (!textNode) throw new Error(`Missing text node for #${elementId}`);
+        const matches = [...textNode.data.matchAll(/\S+/g)];
+        const words = matches.map((match, idx) => ({
+          start: match.index!,
+          end: match.index! + match[0].length,
+          rect: rects[idx]!,
+        }));
+        layoutRegistry.set(textNode, {
+          words,
+          union: {
+            left: Math.min(...words.map((w) => w.rect.left)),
+            right: Math.max(...words.map((w) => w.rect.right)),
+            top: Math.min(...words.map((w) => w.rect.top)),
+            bottom: Math.max(...words.map((w) => w.rect.bottom)),
+          },
+        });
+      };
+
+      // DOM node 0: positioned near bottom of Page 0 (top: 520..540)
+      setWordRects('p0-bottom-footnote', [
+        { left: 24, right: 140, top: 520, bottom: 540 },
+        { left: 148, right: 230, top: 520, bottom: 540 },
+      ]);
+      // DOM node 1: starts at top of Page 0 (top: 24..44) and wraps onto Page 1 (top: 16..36, bottom: 36)
+      setWordRects('p0-to-p1-spanning', [
+        { left: 24, right: 120, top: 24, bottom: 44 },
+        { left: 128, right: 220, top: 24, bottom: 44 },
+        { left: VIEWPORT_WIDTH + 24, right: VIEWPORT_WIDTH + 140, top: 16, bottom: 36 },
+        { left: VIEWPORT_WIDTH + 148, right: VIEWPORT_WIDTH + 240, top: 16, bottom: 36 },
+      ]);
+      // DOM node 2: tall left sidebar on Page 1 extending down to bottom: 740
+      setWordRects('p1-tall-left-sidebar', [
+        { left: VIEWPORT_WIDTH + 20, right: VIEWPORT_WIDTH + 100, top: 120, bottom: 140 },
+        { left: VIEWPORT_WIDTH + 106, right: VIEWPORT_WIDTH + 160, top: 120, bottom: 140 },
+        { left: VIEWPORT_WIDTH + 20, right: VIEWPORT_WIDTH + 110, top: 720, bottom: 740 },
+        { left: VIEWPORT_WIDTH + 116, right: VIEWPORT_WIDTH + 175, top: 720, bottom: 740 },
+      ]);
+      // DOM node 3: short note on right side of Page 1 ending at bottom: 200 (above sidebar bottom: 740)
+      setWordRects('p1-short-right-note', [
+        { left: VIEWPORT_WIDTH + 200, right: VIEWPORT_WIDTH + 280, top: 180, bottom: 200 },
+        { left: VIEWPORT_WIDTH + 286, right: VIEWPORT_WIDTH + 365, top: 180, bottom: 200 },
+      ]);
+    }
+
+    const { book, sections } = createRealRenditionBook([
+      { href: 'spanning-positioned.xhtml', paragraphs: 1 },
+    ]);
+    const initialDoc = new DOMParser().parseFromString(spanningMarkup, 'application/xhtml+xml');
+    Object.defineProperty(initialDoc, 'defaultView', { value: window, configurable: true });
+    registerSpanningPositionedLayouts(initialDoc);
+    sections[0]!.cfiBase = cfiBase;
+    sections[0]!.markup = spanningMarkup;
+    sections[0]!.paragraphCount = 0;
+    sections[0]!.totalPages = 2;
+    sections[0]!.registerCustomLayouts = registerSpanningPositionedLayouts;
+    sections[0]!.doc = initialDoc;
+    activeBookRef.current = book;
+
+    const session = new ReaderSession('book.epub');
+    const reported: ReaderLocation[] = [];
+    await runWithFrames(
+      session.open(
+        viewport,
+        null,
+        null,
+        null,
+        defaultAppearance,
+        (location) => reported.push(location),
+        vi.fn(),
+      ),
+    );
+    await settleQueueAndFrames();
+
+    const manager = (
+      session as unknown as {
+        rendition: {
+          manager: {
+            mapping: {
+              page: (
+                contents: EpubContents,
+                base: string,
+                start: number,
+                end: number,
+              ) => { start: string; end: string };
+            };
+            views: { first: () => { contents: EpubContents } };
+          };
+        };
+      }
+    ).rendition.manager;
+
+    const contents = manager.views.first().contents;
+    const liveDoc = contents.document;
+
+    const wordCfi = (elementId: string, wordIdx: number, collapseToStart: boolean): string => {
+      const textNode = liveDoc.getElementById(elementId)!.firstChild as Text;
+      const match = [...textNode.data.matchAll(/\S+/g)][wordIdx]!;
+      const range = liveDoc.createRange();
+      range.setStart(textNode, match.index!);
+      range.setEnd(textNode, match.index! + match[0].length);
+      range.collapse(collapseToStart);
+      return new EpubCFI(range, cfiBase).toString();
+    };
+
+    // Page 0: visually starts at "OpeningLead" (top: 24) and ends at "bottomOne" (bottom: 540)
+    const page0Mapped = manager.mapping.page(contents, cfiBase, 0, VIEWPORT_WIDTH);
+    expect(page0Mapped).toEqual({
+      start: wordCfi('p0-to-p1-spanning', 0, true),
+      end: wordCfi('p0-bottom-footnote', 1, false),
+    });
+    expect(reported.at(-1)?.cfi).toBe(wordCfi('p0-to-p1-spanning', 0, true));
+
+    // Page 1: visually starts at "ContinuingWrap" (top: 16) and ends at "visualEndPageTwo" (bottom: 740)
+    const page1Mapped = manager.mapping.page(contents, cfiBase, VIEWPORT_WIDTH, VIEWPORT_WIDTH * 2);
+    expect(page1Mapped).toEqual({
+      start: wordCfi('p0-to-p1-spanning', 2, true),
+      end: wordCfi('p1-tall-left-sidebar', 3, false),
+    });
+
+    await runWithFrames(session.next());
+    await settleQueueAndFrames();
+    expect(reported.at(-1)?.pageIndex).toBe(1);
+    expect(reported.at(-1)?.cfi).toBe(wordCfi('p0-to-p1-spanning', 2, true));
+
+    session.destroy();
+  });
 });
