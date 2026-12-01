@@ -57,6 +57,7 @@
     hasActiveTransport,
     isKavitaNetworkFailure,
     type ReachabilityState,
+    type StartupNetworkHandoff,
   } from '../kavita/reachability';
   import { mapSeriesToBooks } from '../kavita/mapper';
   import type { KavitaProgress } from '../kavita/types';
@@ -113,6 +114,7 @@
     initialBooks,
     initialPreferences,
     initialNetworkStatus,
+    initialNetworkHandoff,
     onThemeChange,
     onModeChange,
     onApiKeyChange,
@@ -128,6 +130,7 @@
     initialBooks?: BookRecord[] | undefined;
     initialPreferences?: ReadonlyMap<string, string> | undefined;
     initialNetworkStatus?: ConnectionStatus | null | undefined;
+    initialNetworkHandoff?: StartupNetworkHandoff | undefined;
     onThemeChange: (theme: SkeletonTheme) => void;
     onModeChange: (mode: 'light' | 'dark') => void;
     onApiKeyChange: (apiKey: string) => void;
@@ -141,7 +144,7 @@
     () =>
       initialBooks !== undefined &&
       initialPreferences !== undefined &&
-      initialNetworkStatus !== undefined,
+      (initialNetworkHandoff !== undefined || initialNetworkStatus !== undefined),
   );
   const initialReachability = untrack(() =>
     preloadedStartup
@@ -190,7 +193,7 @@
       throw error;
     }
   });
-  let books = $state<BookRecord[]>(untrack(() => initialBooks ?? []));
+  let books = $state<BookRecord[]>([]);
   let displayableBooks = $derived(
     books.filter(
       (book) =>
@@ -198,31 +201,15 @@
     ),
   );
   let query = $state('');
-  let offlineMessage = $state(
-    untrack(() =>
-      preloadedStartup && initialReachability.offline
-        ? displayableBooks.length
-          ? t('library.msg.offlineShowingSaved')
-          : t('library.msg.offlineConnectToLoad')
-        : '',
-    ),
-  );
-  let downloadedOnly = $state(
-    untrack(() => parseBooleanPreference(initialPreferences?.get('libraryDownloadedOnly'), false)),
-  );
-  let hideCompleted = $state(
-    untrack(() => parseBooleanPreference(initialPreferences?.get('libraryHideCompleted'), true)),
-  );
+  let offlineMessage = $state('');
+  let downloadedOnly = $state(false);
+  let hideCompleted = $state(true);
   let queryTerms = $derived(normalizeLibrarySearch(query).split(' ').filter(Boolean));
-  let sortOrder = $state<LibrarySortOrder>(
-    untrack(() => parseSortOrder(initialPreferences?.get('librarySort') ?? null)),
-  );
-  let authorFilter = $state(untrack(() => initialPreferences?.get('libraryAuthor') ?? ''));
-  let seriesFilter = $state(untrack(() => initialPreferences?.get('librarySeries') ?? ''));
+  let sortOrder = $state<LibrarySortOrder>('title');
+  let authorFilter = $state('');
+  let seriesFilter = $state('');
   let filtersVisible = $state(false);
-  let viewMode = $state<LibraryViewMode>(
-    untrack(() => parseViewMode(initialPreferences?.get('libraryView') ?? null)),
-  );
+  let viewMode = $state<LibraryViewMode>('grid');
   let advancedFiltersActive = $derived(
     sortOrder !== 'title' || Boolean(authorFilter) || Boolean(seriesFilter),
   );
@@ -311,7 +298,7 @@
   let conflictError = $state('');
   const covers = new SvelteMap<number, string>();
   let coverReloadRequest = $state(0);
-  let loading = $state(!preloadedStartup);
+  let loading = $state(true);
   let refreshing = $state(false);
   let refreshWork: Promise<void> | null = null;
   let refreshController: AbortController | null = null;
@@ -344,10 +331,8 @@
   const MAX_RECONNECT_SETTLE_CHECKS = 84;
   let reachability = $state<ReachabilityState>(initialReachability);
   const offline = $derived(reachability.offline);
-  let initialRefreshPending = untrack(() => preloadedStartup && !initialReachability.offline);
-  let lastKnownNativeStatus: ConnectionStatus | null = untrack(() =>
-    preloadedStartup ? (initialNetworkStatus ?? null) : null,
-  );
+  let initialRefreshPending = false;
+  let lastKnownNativeStatus: ConnectionStatus | null = null;
   let nativeConnectivityRecheckTimer: number | null = null;
   let reconnectSettleTimer: number | null = null;
   let reconnectSettleChecks = 0;
@@ -389,11 +374,7 @@
   let settingsVisible = $state(false);
   let pendingTheme = $derived<SkeletonTheme>(isSkeletonTheme(theme) ? theme : DEFAULT_THEME);
   let pendingMode = $derived<'light' | 'dark'>(mode);
-  let pendingAutoSync = $state(
-    untrack(() =>
-      preloadedStartup ? (initialPreferences?.get('syncFurthest') ?? 'true') === 'true' : false,
-    ),
-  );
+  let pendingAutoSync = $state(false);
   let replacementApiKey = $state('');
   let showReplacementKey = $state(false);
   let appearanceError = $state('');
@@ -1073,98 +1054,80 @@
     scheduleVirtualWindow();
 
     const initialCleanupRevision = cleanupRevision;
-    if (preloadedStartup) {
-      if (hasNativeOsTransport(lastKnownNativeStatus) && reachability.offline) {
-        scheduleWebViewOnlineCheck();
-      }
-      retainCoversFor(books);
-      let reconciledBooks = await reconcileLocalDownloads(books);
-      if (destroyed) return;
-      reachability = createReachabilityState(lastKnownNativeStatus, transportOptions());
-      if (hasNativeOsTransport(lastKnownNativeStatus) && reachability.offline) {
-        scheduleWebViewOnlineCheck();
-      }
-      if (cleanupRevision !== initialCleanupRevision) {
-        await localReconcileWork;
-        if (destroyed) return;
-        reconciledBooks = await getBooks(server.id, { includeDescription: false });
-        if (destroyed) return;
-      }
-      books = mergeConcurrentDownloads(reconciledBooks);
-      retainCoversFor(books);
-      initialRefreshPending = !reachability.offline;
-    } else {
-      const [preferences, savedBooks] = await Promise.all([
-        getPreferences([
-          'syncFurthest',
-          'librarySort',
-          'libraryAuthor',
-          'librarySeries',
-          'libraryView',
-          'libraryDownloadedOnly',
-          'libraryHideCompleted',
-        ]),
-        getBooks(server.id, { includeDescription: false }),
-      ]);
-      if (destroyed) return;
-      let reconciledBooks = await reconcileLocalDownloads(savedBooks);
-      if (destroyed) return;
-      pendingAutoSync = (preferences.get('syncFurthest') ?? 'true') === 'true';
-      downloadedOnly = parseBooleanPreference(preferences.get('libraryDownloadedOnly'), false);
-      hideCompleted = parseBooleanPreference(preferences.get('libraryHideCompleted'), true);
-      sortOrder = parseSortOrder(preferences.get('librarySort') ?? null);
-      authorFilter = preferences.get('libraryAuthor') ?? '';
-      seriesFilter = preferences.get('librarySeries') ?? '';
-      viewMode = parseViewMode(preferences.get('libraryView') ?? null);
-      const status = await Network.getStatus().catch(() => null);
-      if (destroyed) return;
-      lastKnownNativeStatus = status;
-      reachability = createReachabilityState(status, transportOptions());
-      if (hasNativeOsTransport(status) && reachability.offline) {
-        scheduleWebViewOnlineCheck();
-      }
-      if (cleanupRevision !== initialCleanupRevision) {
-        await localReconcileWork;
-        if (destroyed) return;
-        reconciledBooks = await getBooks(server.id, { includeDescription: false });
-        if (destroyed) return;
-      }
-      books = mergeConcurrentDownloads(reconciledBooks);
-      retainCoversFor(books);
-      initialRefreshPending = !reachability.offline;
-      loading = false;
+    const [preferences, savedBooks] = preloadedStartup
+      ? [initialPreferences!, initialBooks!]
+      : await Promise.all([
+          getPreferences([
+            'syncFurthest',
+            'librarySort',
+            'libraryAuthor',
+            'librarySeries',
+            'libraryView',
+            'libraryDownloadedOnly',
+            'libraryHideCompleted',
+          ]),
+          getBooks(server.id, { includeDescription: false }),
+        ]);
+    if (destroyed) {
+      initialNetworkHandoff?.dispose();
+      return;
     }
+    let reconciledBooks = await reconcileLocalDownloads(savedBooks);
+    if (destroyed) {
+      initialNetworkHandoff?.dispose();
+      return;
+    }
+    pendingAutoSync = (preferences.get('syncFurthest') ?? 'true') === 'true';
+    downloadedOnly = parseBooleanPreference(preferences.get('libraryDownloadedOnly'), false);
+    hideCompleted = parseBooleanPreference(preferences.get('libraryHideCompleted'), true);
+    sortOrder = parseSortOrder(preferences.get('librarySort') ?? null);
+    authorFilter = preferences.get('libraryAuthor') ?? '';
+    seriesFilter = preferences.get('librarySeries') ?? '';
+    viewMode = parseViewMode(preferences.get('libraryView') ?? null);
+    if (cleanupRevision !== initialCleanupRevision) {
+      await localReconcileWork;
+      if (destroyed) {
+        initialNetworkHandoff?.dispose();
+        return;
+      }
+      reconciledBooks = await getBooks(server.id, { includeDescription: false });
+      if (destroyed) {
+        initialNetworkHandoff?.dispose();
+        return;
+      }
+    }
+    const status = preloadedStartup
+      ? initialNetworkHandoff
+        ? await initialNetworkHandoff.consumeForLibrary(handleForwardedNetworkStatus)
+        : (initialNetworkStatus ?? null)
+      : await Network.getStatus().catch(() => null);
+    if (destroyed) {
+      initialNetworkHandoff?.dispose();
+      return;
+    }
+    books = mergeConcurrentDownloads(reconciledBooks);
+    retainCoversFor(books);
+    lastKnownNativeStatus = status;
+    reachability = createReachabilityState(status, transportOptions());
+    if (hasNativeOsTransport(status) && reachability.offline) {
+      scheduleWebViewOnlineCheck();
+    }
+    initialRefreshPending = !reachability.offline;
+    loading = false;
     void refreshSyncStatus();
     offlineMessage = reachability.offline ? disconnectedLibraryMessage() : '';
-    if (destroyed) return;
+    if (destroyed) {
+      initialNetworkHandoff?.dispose();
+      return;
+    }
     window.addEventListener('online', handleWindowConnectivityEvent);
     window.addEventListener('offline', handleWindowConnectivityEvent);
-    cleanups.push(
-      await registerListener(
-        await Network.addListener('networkStatusChange', (nextStatus) => {
-          if (destroyed) return;
-          const revision = ++networkStatusRevision;
-          clearNativeConnectivityRecheckTimer();
-          if (!Capacitor.isNativePlatform()) {
-            latestAppliedProbeId = ++statusProbeSequence;
-            applyAcceptedNetworkStatus(nextStatus);
-            return;
-          }
-          if (nextStatus.connectionType === 'none') {
-            lastKnownNativeStatus = nextStatus;
-            latestAppliedProbeId = ++statusProbeSequence;
-            applyAcceptedNetworkStatus(nextStatus);
-            scheduleNativeConnectivityRecheck(revision);
-            return;
-          }
-          const isPotentialLoss = !hasActiveTransport(nextStatus, {
-            native: true,
-            browserOnline: true,
-          });
-          void confirmNativeNetworkStatus(revision, isPotentialLoss);
-        }),
-      ),
+    const networkListenerHandle = await Network.addListener(
+      'networkStatusChange',
+      handleDirectNetworkStatus,
     );
+    initialNetworkHandoff?.dispose();
+    cleanups.push(await registerListener(networkListenerHandle));
     cleanups.push(
       await registerListener(
         await App.addListener('appStateChange', ({ isActive }) => {
@@ -1188,7 +1151,9 @@
       ),
     );
     if (!destroyed && !reachability.offline) {
-      await syncAndRefresh();
+      if (!mountSyncTriggeredByListener) {
+        await syncAndRefresh();
+      }
     } else {
       initialRefreshPending = false;
     }
@@ -1262,6 +1227,49 @@
   let disconnectRevision = 0;
   let statusProbeSequence = 0;
   let latestAppliedProbeId = 0;
+  let mountSyncTriggeredByListener = false;
+  let forwardedStatusInTurn: ConnectionStatus | null = null;
+
+  function handleIncomingNetworkStatus(nextStatus: ConnectionStatus): void {
+    if (destroyed) return;
+    const revision = ++networkStatusRevision;
+    clearNativeConnectivityRecheckTimer();
+    if (!Capacitor.isNativePlatform()) {
+      latestAppliedProbeId = ++statusProbeSequence;
+      applyAcceptedNetworkStatus(nextStatus);
+      return;
+    }
+    if (nextStatus.connectionType === 'none') {
+      lastKnownNativeStatus = nextStatus;
+      latestAppliedProbeId = ++statusProbeSequence;
+      applyAcceptedNetworkStatus(nextStatus);
+      scheduleNativeConnectivityRecheck(revision);
+      return;
+    }
+    const isPotentialLoss = !hasActiveTransport(nextStatus, {
+      native: true,
+      browserOnline: true,
+    });
+    void confirmNativeNetworkStatus(revision, isPotentialLoss);
+  }
+
+  function handleForwardedNetworkStatus(nextStatus: ConnectionStatus): void {
+    forwardedStatusInTurn = nextStatus;
+    queueMicrotask(() => {
+      if (forwardedStatusInTurn === nextStatus) {
+        forwardedStatusInTurn = null;
+      }
+    });
+    handleIncomingNetworkStatus(nextStatus);
+  }
+
+  function handleDirectNetworkStatus(nextStatus: ConnectionStatus): void {
+    if (forwardedStatusInTurn === nextStatus) {
+      forwardedStatusInTurn = null;
+      return;
+    }
+    handleIncomingNetworkStatus(nextStatus);
+  }
 
   function scheduleWebViewOnlineCheck(): void {
     if (
@@ -1327,6 +1335,7 @@
   }
 
   function launchReconnectSyncAndRefresh(): void {
+    mountSyncTriggeredByListener = true;
     if (syncWork) {
       pendingReconnectSync = true;
     }
@@ -1692,6 +1701,7 @@
 
   onDestroy(() => {
     destroyed = true;
+    initialNetworkHandoff?.dispose();
     onReaderOpenChange?.(false);
     if (syncTimer !== null) window.clearTimeout(syncTimer);
     clearNativeConnectivityRecheckTimer();

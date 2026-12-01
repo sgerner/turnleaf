@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Capacitor } from '@capacitor/core';
-  import { Network, type ConnectionStatus } from '@capacitor/network';
+  import type { ConnectionStatus } from '@capacitor/network';
   import { onMount, tick, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
   import Onboarding from './lib/components/Onboarding.svelte';
@@ -25,7 +25,10 @@
     t,
   } from './lib/i18n/index.svelte';
   import { getApiKey, prepare as prepareCredentials } from './lib/native/credentials';
-  import { hasActiveTransport } from './lib/kavita/reachability';
+  import {
+    createStartupNetworkHandoff,
+    type StartupNetworkHandoff,
+  } from './lib/kavita/reachability';
   import {
     DEFAULT_MODE,
     DEFAULT_THEME,
@@ -83,6 +86,7 @@
     books: BookRecord[];
     preferences: ReadonlyMap<string, string>;
     networkStatus: ConnectionStatus | null;
+    networkHandoff: StartupNetworkHandoff;
   };
 
   let server = $state<ServerConfig | null>(null);
@@ -97,11 +101,18 @@
   let releaseBanner = $state<ReleaseBanner | null>(null);
   let stageOverlayActive = $state(false);
   let startupLibrary = $state.raw<StartupLibraryHydration | null>(null);
+  let activeNetworkHandoff: StartupNetworkHandoff | null = null;
   let destroyed = false;
   let loadGeneration = 0;
 
+  function disposeActiveNetworkHandoff(): void {
+    activeNetworkHandoff?.dispose();
+    activeNetworkHandoff = null;
+  }
+
   async function loadLocalData(): Promise<void> {
     const generation = ++loadGeneration;
+    disposeActiveNetworkHandoff();
     booting = true;
     startupError = '';
     server = null;
@@ -111,35 +122,9 @@
 
     const credentialsReady = prepareCredentials();
     void credentialsReady.catch(() => {});
-    let latestNetworkStatus: ConnectionStatus | null | undefined;
-    let startupNetworkEventSeq = 0;
-    let pendingNetworkConfirm: Promise<void> | null = null;
-    const startupNetworkListener = Promise.resolve(
-      Network.addListener('networkStatusChange', (nextStatus) => {
-        const seq = ++startupNetworkEventSeq;
-        if (
-          !Capacitor.isNativePlatform() ||
-          nextStatus.connectionType === 'none' ||
-          hasActiveTransport(nextStatus, { native: true, browserOnline: true })
-        ) {
-          latestNetworkStatus = nextStatus;
-          pendingNetworkConfirm = null;
-          return;
-        }
-        pendingNetworkConfirm = Network.getStatus()
-          .then((status) => {
-            if (seq === startupNetworkEventSeq) {
-              latestNetworkStatus = status;
-            }
-          })
-          .catch(() => {
-            if (seq === startupNetworkEventSeq) {
-              latestNetworkStatus = null;
-            }
-          });
-      }),
-    ).catch(() => null);
-    const networkStatusPromise = Network.getStatus().catch(() => null);
+    const networkHandoff = createStartupNetworkHandoff();
+    activeNetworkHandoff = networkHandoff;
+    let handedOffToLibrary = false;
 
     try {
       const [saved, preferences] = await Promise.all([
@@ -166,11 +151,8 @@
               })
           : Promise.resolve(null),
         saved ? getBooks(saved.id, { includeDescription: false }) : Promise.resolve([]),
-        saved ? networkStatusPromise : Promise.resolve(null),
+        saved ? networkHandoff.readInitialStatus() : Promise.resolve(null),
       ]);
-      if (saved && pendingNetworkConfirm) {
-        await pendingNetworkConfirm;
-      }
       if (destroyed || generation !== loadGeneration) return;
 
       const resolvedTheme: SkeletonTheme = themeLoaded ? requestedTheme : DEFAULT_THEME;
@@ -181,16 +163,8 @@
       }
 
       if (saved) {
-        const effectiveNetworkStatus =
-          latestNetworkStatus === undefined ? networkStatus : latestNetworkStatus;
         server = saved;
         apiKey = loadedKey;
-        startupLibrary = {
-          serverId: saved.id,
-          books: savedBooks,
-          preferences,
-          networkStatus: effectiveNetworkStatus,
-        };
         if (credentialFailed) {
           recordDiagnostic({
             category: 'startup',
@@ -198,6 +172,15 @@
             detail: 'credential-read-failed',
           });
           startupError = t('app.error.credentialReadFailed');
+        } else if (loadedKey && !changingServerAddress) {
+          handedOffToLibrary = true;
+          startupLibrary = {
+            serverId: saved.id,
+            books: savedBooks,
+            preferences,
+            networkStatus,
+            networkHandoff,
+          };
         }
       }
     } catch {
@@ -209,7 +192,12 @@
       });
       startupError = t('app.error.databaseOpenFailed');
     } finally {
-      void startupNetworkListener.then((handle) => handle?.remove()).catch(() => {});
+      if (!handedOffToLibrary || destroyed || generation !== loadGeneration) {
+        networkHandoff.dispose();
+        if (activeNetworkHandoff === networkHandoff) {
+          activeNetworkHandoff = null;
+        }
+      }
       if (!destroyed && generation === loadGeneration) {
         booting = false;
       }
@@ -229,6 +217,7 @@
     void loadLocalData();
     return () => {
       destroyed = true;
+      disposeActiveNetworkHandoff();
     };
   });
 
@@ -345,17 +334,20 @@
         initialBooks={preloaded?.books}
         initialPreferences={preloaded?.preferences}
         initialNetworkStatus={preloaded?.networkStatus}
+        initialNetworkHandoff={preloaded?.networkHandoff}
         onThemeChange={(value) => (uiTheme = value)}
         onModeChange={(value) => (uiMode = value)}
         onApiKeyChange={(value) => (apiKey = value)}
         onReaderOpenChange={(open) => (readerOpen = open)}
         onChangeServerAddress={() => {
           readerOpen = false;
+          disposeActiveNetworkHandoff();
           startupLibrary = null;
           changingServerAddress = true;
         }}
         onServerDeleted={() => {
           readerOpen = false;
+          disposeActiveNetworkHandoff();
           startupLibrary = null;
           server = null;
           apiKey = null;
@@ -408,6 +400,7 @@
         editAddress={changingServerAddress}
         onCancel={changingServerAddress ? () => (changingServerAddress = false) : undefined}
         onConnected={(connected, key) => {
+          disposeActiveNetworkHandoff();
           startupLibrary = null;
           apiKey = key;
           server = connected;
