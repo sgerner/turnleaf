@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: guard vertical post-display scroll against superseded views
 - feat: adapt RTL controls and vertical EPUB layout automatically
 - chore(release): v0.4.1
 

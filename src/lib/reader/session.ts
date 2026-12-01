@@ -185,13 +185,15 @@ type EpubContentsInternal = Omit<Contents, 'writingMode' | 'columns'> & {
 interface EpubViewInternal {
   contents?: EpubContentsInternal;
   displayed?: boolean;
+  element?: HTMLElement;
   writingMode?: string;
   settings?: {
     axis?: string;
     flow?: string;
   };
-  section?: { href?: string };
+  section?: { href?: string; index?: number };
   load?: (contents: string) => Promise<EpubContentsInternal>;
+  destroy?: (...args: unknown[]) => unknown;
   expand?: (force?: boolean) => void;
   setAxis?: (axis: string) => void;
   setWritingMode?: (mode: string) => void;
@@ -212,15 +214,22 @@ interface EpubManagerInternal {
   };
   views?: {
     find?: (section: unknown) => EpubViewInternal | undefined;
+    first?: () => EpubViewInternal | undefined;
     forEach?: (callback: (view: EpubViewInternal) => void) => void;
   };
   createView?: (section: unknown, forceRight?: boolean) => EpubViewInternal;
+  clear?: (...args: unknown[]) => unknown;
+  resize?: (...args: unknown[]) => unknown;
   applyLayout?: (layout: EpubLayoutInternal) => void;
   updateLayout?: () => void;
   updateAxis?: (axis: string, forceUpdate?: boolean) => void;
   moveTo?: (offset: { left: number; top: number }, width?: number) => void;
   scrollTo?: (x: number, y: number, silent?: boolean) => void;
-  display?: (section: { href?: string }, target?: string | number) => Promise<unknown>;
+  display?: (
+    section: { href?: string; index?: number },
+    target?: string | number,
+  ) => Promise<unknown>;
+  next?: () => Promise<unknown> | undefined;
   prev?: () => Promise<unknown> | undefined;
 }
 
@@ -831,6 +840,7 @@ export class ReaderSession {
   private readonly instrumentedManagers = new WeakSet<object>();
   private readonly instrumentedLayouts = new WeakSet<object>();
   private readonly instrumentedViews = new WeakSet<object>();
+  private readonly viewLiveness = new WeakMap<object, () => boolean>();
   private readonly instrumentedContents = new WeakSet<object>();
   private readonly contentReadiness = new WeakMap<Contents, ContentReadiness>();
   private readonly pendingViewWaits = new Set<() => void>();
@@ -1691,17 +1701,42 @@ export class ReaderSession {
     };
   }
 
-  private instrumentView(view: EpubViewInternal): EpubViewInternal {
+  private instrumentView(
+    view: EpubViewInternal,
+    manager?: EpubManagerInternal,
+    getClearEpoch?: () => number,
+  ): EpubViewInternal {
     if (!view || typeof view !== 'object' || this.instrumentedViews.has(view)) return view;
     this.instrumentedViews.add(view);
+    const createdClearEpoch = getClearEpoch?.() ?? 0;
+    let viewDestroyed = false;
+    const isViewAlive = (): boolean =>
+      this.rendition !== null &&
+      !viewDestroyed &&
+      (getClearEpoch ? getClearEpoch() === createdClearEpoch : true) &&
+      (!manager?.container || !view.element || manager.container.contains(view.element));
+    this.viewLiveness.set(view, isViewAlive);
+    if (typeof view.destroy === 'function') {
+      const originalDestroy = view.destroy.bind(view);
+      view.destroy = (...args: unknown[]) => {
+        viewDestroyed = true;
+        return originalDestroy(...args);
+      };
+    }
     if (typeof view.load === 'function') {
       const originalLoad = view.load.bind(view);
       view.load = async (rawContents: string) => {
         const loadedContents = await originalLoad(rawContents);
+        if (!isViewAlive()) {
+          throw createAbortedViewDisplayError();
+        }
         const activeContents = view.contents ?? loadedContents;
         if (activeContents) {
           this.instrumentContentsWritingMode(activeContents);
           await this.harden(activeContents as Contents);
+          if (!isViewAlive()) {
+            throw createAbortedViewDisplayError();
+          }
         }
         return loadedContents;
       };
@@ -1715,7 +1750,13 @@ export class ReaderSession {
     if (!manager?.views?.forEach) return;
     const mode = syncDocumentWritingMode(contents.document);
     manager.views.forEach((view) => {
-      if (view?.contents !== contents) return;
+      if (
+        view?.contents !== contents ||
+        view.displayed === false ||
+        this.viewLiveness.get(view)?.() === false
+      ) {
+        return;
+      }
       if (isVerticalWritingMode(mode) && view.settings?.axis !== 'vertical') {
         view.setAxis?.('vertical');
         manager.updateAxis?.('vertical');
@@ -1752,12 +1793,18 @@ export class ReaderSession {
     const manager = rendition.manager;
     if (!manager || typeof manager !== 'object' || this.instrumentedManagers.has(manager)) return;
     this.instrumentedManagers.add(manager);
+    let latestDisplayId = 0;
+    let managerClearEpoch = 0;
+    let managerResizeEpoch = 0;
+    let managerStepEpoch = 0;
+    let managerMoveEpoch = 0;
+    const getClearEpoch = () => managerClearEpoch;
     if (manager.layout) {
       this.instrumentLayout(manager.layout, manager);
       this.syncVerticalLayoutMetrics(manager.layout, manager);
     }
     manager.views?.forEach?.((view) => {
-      this.instrumentView(view);
+      this.instrumentView(view, manager, getClearEpoch);
       if (view?.contents) {
         this.instrumentContentsWritingMode(view.contents);
       }
@@ -1765,7 +1812,21 @@ export class ReaderSession {
     if (typeof manager.createView === 'function') {
       const originalCreateView = manager.createView.bind(manager);
       manager.createView = (section: unknown, forceRight?: boolean) =>
-        this.instrumentView(originalCreateView(section, forceRight));
+        this.instrumentView(originalCreateView(section, forceRight), manager, getClearEpoch);
+    }
+    if (typeof manager.clear === 'function') {
+      const originalClear = manager.clear.bind(manager);
+      manager.clear = (...args: unknown[]) => {
+        managerClearEpoch += 1;
+        return originalClear(...args);
+      };
+    }
+    if (typeof manager.resize === 'function') {
+      const originalResize = manager.resize.bind(manager);
+      manager.resize = (...args: unknown[]) => {
+        managerResizeEpoch += 1;
+        return originalResize(...args);
+      };
     }
     if (typeof manager.applyLayout === 'function') {
       const originalApplyLayout = manager.applyLayout.bind(manager);
@@ -1793,6 +1854,7 @@ export class ReaderSession {
     if (typeof manager.moveTo === 'function') {
       const originalMoveTo = manager.moveTo.bind(manager);
       manager.moveTo = (offset: { left: number; top: number }, width?: number) => {
+        managerMoveEpoch += 1;
         if (
           manager.isPaginated &&
           manager.settings?.axis === 'vertical' &&
@@ -1814,16 +1876,83 @@ export class ReaderSession {
         originalMoveTo(offset, width);
       };
     }
+    if (typeof manager.next === 'function') {
+      const originalNext = manager.next.bind(manager);
+      manager.next = () => {
+        managerStepEpoch += 1;
+        return originalNext();
+      };
+    }
+    const hasNoQueuedRenditionTasks = (): boolean => {
+      const queuedCount = (rendition as unknown as { q?: { length?: () => number } }).q?.length?.();
+      return queuedCount === undefined || queuedCount === 0;
+    };
+    const isCurrentManagerView = (
+      view: EpubViewInternal | undefined,
+      matchCurrent?: () => boolean,
+    ): view is EpubViewInternal =>
+      Boolean(
+        view &&
+        view.displayed !== false &&
+        (this.viewLiveness.get(view)?.() ?? true) &&
+        (!manager.container || !view.element || manager.container.contains(view.element)) &&
+        (matchCurrent ? matchCurrent() : true),
+      );
     if (typeof manager.display === 'function') {
       const originalDisplay = manager.display.bind(manager);
-      manager.display = async (section: { href?: string }, target?: string | number) => {
+      manager.display = async (
+        section: { href?: string; index?: number },
+        target?: string | number,
+      ) => {
         const isSectionStart =
           target === undefined || target === section?.href || typeof target === 'number';
         const existingView = manager.views?.find?.(section);
-        await originalDisplay(section, target);
+        const displayId = ++latestDisplayId;
+        const resizeEpochBefore = managerResizeEpoch;
+        const stepEpochBefore = managerStepEpoch;
+        const resizeRevisionBefore = this.resizeRevision;
+        const locationGenerationBefore = this.locationGeneration;
+        const callerAwaitsDisplay = this.displayOperationCount > 0;
+        const activeDisplaying = (rendition as unknown as ExpandableRendition).displaying;
+        const displayPromise = originalDisplay(section, target);
+        const clearEpochAfterStart = managerClearEpoch;
+        const moveEpochAfterStart = managerMoveEpoch;
+        await displayPromise;
+        const isCurrentOperation =
+          this.rendition === rendition &&
+          displayId === latestDisplayId &&
+          clearEpochAfterStart === managerClearEpoch &&
+          resizeEpochBefore === managerResizeEpoch &&
+          stepEpochBefore === managerStepEpoch &&
+          (!isSectionStart || moveEpochAfterStart === managerMoveEpoch) &&
+          resizeRevisionBefore === this.resizeRevision &&
+          locationGenerationBefore === this.locationGeneration &&
+          hasNoQueuedRenditionTasks() &&
+          (!activeDisplaying ||
+            (rendition as unknown as ExpandableRendition).displaying === activeDisplaying);
+        if (!isCurrentOperation) {
+          if (activeDisplaying) {
+            const error = createAbortedViewDisplayError();
+            const expandableRendition = rendition as unknown as ExpandableRendition;
+            if (expandableRendition.displaying === activeDisplaying) {
+              expandableRendition.displaying = undefined;
+            }
+            if (callerAwaitsDisplay) {
+              activeDisplaying.promise?.catch?.(() => {});
+              activeDisplaying.reject?.(error);
+            } else {
+              activeDisplaying.resolve?.(undefined);
+            }
+            throw error;
+          }
+          return;
+        }
         if (
-          existingView &&
           isSectionStart &&
+          isCurrentManagerView(
+            existingView,
+            () => manager.views?.find?.(section) === existingView,
+          ) &&
           manager.isPaginated &&
           manager.settings?.axis === 'vertical' &&
           typeof manager.scrollTo === 'function'
@@ -1836,10 +1965,32 @@ export class ReaderSession {
     if (typeof manager.prev === 'function') {
       const originalPrev = manager.prev.bind(manager);
       manager.prev = () => {
+        const stepId = ++managerStepEpoch;
+        const displayIdBefore = latestDisplayId;
+        const resizeEpochBefore = managerResizeEpoch;
+        const resizeRevisionBefore = this.resizeRevision;
+        const locationGenerationBefore = this.locationGeneration;
         const result = originalPrev();
+        const clearEpochAfterStart = managerClearEpoch;
+        const moveEpochAfterStart = managerMoveEpoch;
+        const prependedView = manager.views?.first?.();
         if (result && typeof result.then === 'function') {
           return result.then((value) => {
             if (
+              this.rendition === rendition &&
+              stepId === managerStepEpoch &&
+              displayIdBefore === latestDisplayId &&
+              clearEpochAfterStart === managerClearEpoch &&
+              resizeEpochBefore === managerResizeEpoch &&
+              moveEpochAfterStart === managerMoveEpoch &&
+              resizeRevisionBefore === this.resizeRevision &&
+              locationGenerationBefore === this.locationGeneration &&
+              hasNoQueuedRenditionTasks() &&
+              (!prependedView ||
+                isCurrentManagerView(
+                  prependedView,
+                  () => manager.views?.first?.() === prependedView,
+                )) &&
               manager.isPaginated &&
               manager.settings?.axis === 'vertical' &&
               manager.container &&
