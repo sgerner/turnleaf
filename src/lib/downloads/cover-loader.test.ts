@@ -313,7 +313,7 @@ describe('createSharedCoverLoader', () => {
     const releases = new Map<string, () => void>();
     const signals = new Map<string, AbortSignal>();
     const cached = new Map<string, string>([
-      ['s82-v10-c1406.cvs--rev2', 'web://covers/server-1/s82-v10-c1406--rev2.img'],
+      ['s1-v1-c1.cvs--r2', 'web://covers/server-1/s1-v1-c1--r2.img'],
     ]);
 
     const shared = createSharedCoverLoader<string, string>(
@@ -337,30 +337,28 @@ describe('createSharedCoverLoader', () => {
       },
     );
 
-    const offscreenA = shared.load('s82-v11-c1407.cvs--rev1');
-    const offscreenB = shared.load('s82-v12-c1408.cvs--rev1');
+    const offscreenA = shared.load('s1-v2-c2.cvs--r1');
+    const offscreenB = shared.load('s1-v3-c3.cvs--r1');
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     const loaded = new Map<string, string>();
     const batchController = new AbortController();
-    await loadCoversWithConcurrency([{ coverKey: '' }, { coverKey: 's82-v10-c1406.cvs--rev2' }], {
+    await loadCoversWithConcurrency([{ coverKey: '' }, { coverKey: 's1-v1-c1.cvs--r2' }], {
       signal: batchController.signal,
       load: (coverKey) => shared.load(coverKey),
       onLoaded: (coverKey, cover) => {
         loaded.set(coverKey, cover);
       },
     });
-    expect(loaded.get('s82-v10-c1406.cvs--rev2')).toBe(
-      'web://covers/server-1/s82-v10-c1406--rev2.img',
-    );
+    expect(loaded.get('s1-v1-c1.cvs--r2')).toBe('web://covers/server-1/s1-v1-c1--r2.img');
 
-    shared.retain(new Set(['s82-v12-c1408.cvs--rev1']));
-    expect(signals.get('s82-v11-c1407.cvs--rev1')?.aborted).toBe(true);
-    expect(signals.get('s82-v12-c1408.cvs--rev1')?.aborted).toBe(false);
+    shared.retain(new Set(['s1-v3-c3.cvs--r1']));
+    expect(signals.get('s1-v2-c2.cvs--r1')?.aborted).toBe(true);
+    expect(signals.get('s1-v3-c3.cvs--r1')?.aborted).toBe(false);
     await expect(offscreenA).rejects.toMatchObject({ name: 'AbortError' });
 
-    releases.get('s82-v12-c1408.cvs--rev1')?.();
-    await expect(offscreenB).resolves.toBe('remote:s82-v12-c1408.cvs--rev1');
+    releases.get('s1-v3-c3.cvs--r1')?.();
+    await expect(offscreenB).resolves.toBe('remote:s1-v3-c3.cvs--r1');
     await shared.waitForIdle();
   });
 });

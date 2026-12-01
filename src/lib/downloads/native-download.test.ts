@@ -1012,19 +1012,19 @@ describe('native cover cache', () => {
   });
 
   it('coordinates per-book versioned cover keys, HTTP 404 candidate fallback, online exact probes, offline fallback, and superseded cleanup', async () => {
-    const refreshedCoverKey = 's82-v10-c1406.cvs--rev2';
+    const refreshedCoverKey = 's1-v1-c1.cvs--r2';
     const candidateUrls = [
-      'https://books.example.com/api/Image/chapter-cover?chapterId=1406&rev=rev2',
-      'https://books.example.com/api/Image/volume-cover?volumeId=10&rev=rev2',
+      'https://books.example.com/api/Image/chapter-cover?chapterId=1&rev=r2',
+      'https://books.example.com/api/Image/volume-cover?volumeId=1&rev=r2',
     ];
     expect(resolveCoverCacheKey(refreshedCoverKey)).toEqual({
-      fileName: 's82-v10-c1406--rev2.img',
-      slotPrefix: 's82-v10-c1406',
-      seriesId: 82,
+      fileName: 's1-v1-c1--r2.img',
+      slotPrefix: 's1-v1-c1',
+      seriesId: 1,
     });
 
     const storedFiles = new Map<string, { size: number; mtime: number }>([
-      ['covers/server-1/s82-v10-c1406--rev1.img', { size: 120, mtime: 10 }],
+      ['covers/server-1/s1-v1-c1--r1.img', { size: 120, mtime: 10 }],
     ]);
 
     vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
@@ -1069,7 +1069,7 @@ describe('native cover cache', () => {
       storedFiles.delete(path);
     });
 
-    // Online exact-match probe (offlineFallback: false) misses --rev2 so updated covers refresh
+    // Online exact-match probe (offlineFallback: false) misses --r2 so updated covers refresh
     await expect(
       cacheCover(
         candidateUrls,
@@ -1083,7 +1083,7 @@ describe('native cover cache', () => {
       ),
     ).rejects.toThrow('Offline');
 
-    // Genuine offline lookup serves superseded --rev1 cover without network calls
+    // Genuine offline lookup serves superseded --r1 cover without network calls
     await expect(
       cacheCover(
         candidateUrls,
@@ -1094,17 +1094,17 @@ describe('native cover cache', () => {
         false,
         'https://books.example.com',
       ),
-    ).resolves.toBe('web://file://covers/server-1/s82-v10-c1406--rev1.img');
+    ).resolves.toBe('web://file://covers/server-1/s1-v1-c1--r1.img');
     expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
 
-    // Online refresh retries HTTP 404 from chapter-cover to volume-cover and deletes --rev1.img
+    // Online refresh retries HTTP 404 from chapter-cover to volume-cover and deletes --r1.img
     vi.mocked(FileTransfer.downloadFile)
       .mockRejectedValueOnce({
         code: 'OS-PLUG-FLTR-0010',
         data: { httpStatus: 404 },
       })
       .mockImplementationOnce(async () => {
-        storedFiles.set('covers/server-1/s82-v10-c1406--rev2.img.partial', {
+        storedFiles.set('covers/server-1/s1-v1-c1--r2.img.partial', {
           size: 320,
           mtime: 20,
         });
@@ -1121,12 +1121,121 @@ describe('native cover cache', () => {
         true,
         'https://books.example.com',
       ),
-    ).resolves.toBe('web://file://covers/server-1/s82-v10-c1406--rev2.img');
+    ).resolves.toBe('web://file://covers/server-1/s1-v1-c1--r2.img');
 
     expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(2);
-    expect(storedFiles.has('covers/server-1/s82-v10-c1406--rev1.img')).toBe(false);
-    expect(storedFiles.has('covers/server-1/s82-v10-c1406--rev2.img')).toBe(true);
+    expect(storedFiles.has('covers/server-1/s1-v1-c1--r1.img')).toBe(false);
+    expect(storedFiles.has('covers/server-1/s1-v1-c1--r2.img')).toBe(true);
   });
+
+  it.each(['older-first', 'newer-first'] as const)(
+    'serializes slot publication and cleanup so newer revision wins (%s completion order)',
+    async (completionOrder) => {
+      const namespace = `slot-order-${completionOrder}`;
+      const directory = `covers/${namespace}`;
+      const olderKey = 's2-v1-c1.cvs--r1';
+      const newerKey = 's2-v1-c1.cvs--r2';
+      const storedFiles = new Map<string, { size: number; mtime: number }>([
+        [`${directory}/s2-v1-c1--r0.img`, { size: 100, mtime: 5 }],
+      ]);
+
+      vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+        if (path === directory) {
+          return {
+            type: 'directory',
+            size: 0,
+            name: path,
+            mtime: 0,
+            uri: `file://${path}`,
+          };
+        }
+        const entry = storedFiles.get(path);
+        if (!entry) throw new Error('missing');
+        return {
+          type: 'file',
+          size: entry.size,
+          name: path.split('/').at(-1) ?? path,
+          mtime: entry.mtime,
+          uri: `file://${path}`,
+        };
+      });
+      vi.mocked(Filesystem.readdir).mockImplementation(async ({ path }) => ({
+        files: [...storedFiles.entries()]
+          .filter(([filePath]) => filePath.startsWith(`${path}/`))
+          .map(([filePath, meta]) => ({
+            name: filePath.slice(path.length + 1),
+            type: 'file' as const,
+            size: meta.size,
+            mtime: meta.mtime,
+            uri: `file://${filePath}`,
+          })),
+      }));
+      vi.mocked(Filesystem.rename).mockImplementation(async ({ from, to }) => {
+        const existing = storedFiles.get(from) ?? { size: 256, mtime: 20 };
+        storedFiles.delete(from);
+        storedFiles.set(to, existing);
+      });
+      vi.mocked(Filesystem.deleteFile).mockImplementation(async ({ path }) => {
+        native.deleted.push(path);
+        storedFiles.delete(path);
+      });
+
+      const transferGates = new Map<string, () => void>();
+      vi.mocked(FileTransfer.downloadFile).mockImplementation(async ({ url, path }) => {
+        await new Promise<void>((resolve) => {
+          transferGates.set(url, resolve);
+        });
+        const localPath = path.replace(/^file:\/\//, '');
+        storedFiles.set(localPath, {
+          size: url.endsWith('r2') ? 320 : 240,
+          mtime: url.endsWith('r2') ? 30 : 20,
+        });
+        return {} as never;
+      });
+
+      const olderUrl = 'https://books.example.com/api/Image/chapter-cover?chapterId=1&rev=r1';
+      const newerUrl = 'https://books.example.com/api/Image/chapter-cover?chapterId=1&rev=r2';
+
+      const olderPromise = cacheCover(
+        olderUrl,
+        'example-key',
+        olderKey,
+        undefined,
+        namespace,
+        true,
+        'https://books.example.com',
+      );
+      const newerPromise = cacheCover(
+        newerUrl,
+        'example-key',
+        newerKey,
+        undefined,
+        namespace,
+        true,
+        'https://books.example.com',
+      );
+
+      await vi.waitFor(() => {
+        expect(transferGates.size).toBe(2);
+      });
+
+      if (completionOrder === 'older-first') {
+        transferGates.get(olderUrl)?.();
+        await expect(olderPromise).resolves.toBe(`web://file://${directory}/s2-v1-c1--r1.img`);
+        transferGates.get(newerUrl)?.();
+        await expect(newerPromise).resolves.toBe(`web://file://${directory}/s2-v1-c1--r2.img`);
+      } else {
+        // Newer transfer finishes and leaves coverTransfers before older transfer completes
+        transferGates.get(newerUrl)?.();
+        await expect(newerPromise).resolves.toBe(`web://file://${directory}/s2-v1-c1--r2.img`);
+        expect(storedFiles.has(`${directory}/s2-v1-c1--r2.img`)).toBe(true);
+        transferGates.get(olderUrl)?.();
+        await expect(olderPromise).resolves.toBe(`web://file://${directory}/s2-v1-c1--r2.img`);
+      }
+
+      expect([...storedFiles.keys()]).toEqual([`${directory}/s2-v1-c1--r2.img`]);
+    },
+  );
 
   it('skips beforeTransfer on local cache hits and throws transportDenied EpubTransferError when beforeTransfer denies remote cover transfers', async () => {
     const beforeTransfer = vi.fn(async () => false);

@@ -195,6 +195,7 @@ async function stagePartialFile<T = void>(options: {
   clearExistingPartial?: boolean;
   transfer: (temporaryUri: string, temporaryPath: string) => Promise<void>;
   verify: (stat: StatResult, temporaryPath: string) => Promise<T> | T;
+  publish?: (temporaryPath: string, verified: T) => Promise<T>;
 }): Promise<T> {
   const temporaryPath = `${options.finalPath}${PARTIAL_SUFFIX}`;
   await ensureDataDirectory(options.directory);
@@ -206,6 +207,9 @@ async function stagePartialFile<T = void>(options: {
     await options.transfer(destination.uri, temporaryPath);
     const stat = await statDataPath(temporaryPath);
     const verified = await options.verify(stat, temporaryPath);
+    if (options.publish) {
+      return await options.publish(temporaryPath, verified);
+    }
     await renameDataPath(temporaryPath, options.finalPath);
     return verified;
   } catch (error) {
@@ -572,6 +576,7 @@ interface CoverTransferSubscriber {
 
 interface CoverTransferEntry {
   path: string;
+  slotRevision: number;
   subscribers: Set<CoverTransferSubscriber>;
   started: boolean;
   closing: boolean;
@@ -580,14 +585,70 @@ interface CoverTransferEntry {
   execute: (isAborted: () => boolean) => Promise<string>;
 }
 
+interface CoverSlotState {
+  authoritativeFileName: string;
+  authoritativeRevision: number;
+  publishedFileName: string | null;
+  publishedRevision: number;
+  tail: Promise<void>;
+}
+
 const coverTransfers = new Map<string, CoverTransferEntry>();
 const pendingCoverTransfers: CoverTransferEntry[] = [];
 const activeCoverTransfers = new Set<Promise<void>>();
+const coverSlots = new Map<string, CoverSlotState>();
+
+function getOrCreateCoverSlot(slotKey: string, fileName: string): CoverSlotState {
+  let slot = coverSlots.get(slotKey);
+  if (!slot) {
+    slot = {
+      authoritativeFileName: fileName,
+      authoritativeRevision: 1,
+      publishedFileName: null,
+      publishedRevision: 0,
+      tail: Promise.resolve(),
+    };
+    coverSlots.set(slotKey, slot);
+  }
+  return slot;
+}
+
+function claimCoverSlotRevision(slotKey: string, fileName: string): number {
+  const slot = getOrCreateCoverSlot(slotKey, fileName);
+  if (slot.authoritativeFileName !== fileName) {
+    slot.authoritativeFileName = fileName;
+    slot.authoritativeRevision += 1;
+  }
+  return slot.authoritativeRevision;
+}
+
+function markCoverSlotPublished(slotKey: string, fileName: string, revision: number): void {
+  const slot = getOrCreateCoverSlot(slotKey, fileName);
+  if (revision >= slot.publishedRevision) {
+    slot.publishedRevision = revision;
+    slot.publishedFileName = fileName;
+  }
+}
+
+function withCoverSlotLock<T>(
+  slotKey: string,
+  fileName: string,
+  fn: (slot: CoverSlotState) => Promise<T>,
+): Promise<T> {
+  const slot = getOrCreateCoverSlot(slotKey, fileName);
+  const run = slot.tail.then(() => fn(slot));
+  slot.tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
 
 async function deleteSupersededCovers(
   directory: string,
   activeFileName: string,
   slotPrefix: string,
+  protectedFileName?: string | null,
 ): Promise<void> {
   if (typeof Filesystem.readdir !== 'function') return;
   const listing = await readdirDataDirectory(directory).catch(() => null);
@@ -596,8 +657,8 @@ async function deleteSupersededCovers(
     if (
       file.type !== 'file' ||
       file.name === activeFileName ||
-      !isSameCoverSlotFile(file.name, slotPrefix) ||
-      coverTransfers.has(`${directory}/${file.name}`)
+      file.name === protectedFileName ||
+      !isSameCoverSlotFile(file.name, slotPrefix)
     ) {
       continue;
     }
@@ -740,9 +801,14 @@ export async function cacheCover(
   const namespace = safeCoverNamespace(cacheNamespace);
   const directory = `covers/${namespace}`;
   const path = `${directory}/${fileName}`;
+  const slotKey = slotPrefix ? `${directory}/${slotPrefix}` : null;
+  const slotRevision = slotKey ? claimCoverSlotRevision(slotKey, fileName) : 0;
 
   const cached = await readCachedCoverFile(path, signal);
-  if (cached !== null) return cached;
+  if (cached !== null) {
+    if (slotKey) markCoverSlotPublished(slotKey, fileName, slotRevision);
+    return cached;
+  }
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   const canDownload = typeof allowDownload === 'function' ? await allowDownload() : allowDownload;
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -756,17 +822,27 @@ export async function cacheCover(
   }
 
   const closingEntry = coverTransfers.get(path);
+  if (closingEntry) {
+    closingEntry.slotRevision = Math.max(closingEntry.slotRevision, slotRevision);
+  }
   if (closingEntry?.closing && closingEntry.work) {
     await closingEntry.work;
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const settledCached = await readCachedCoverFile(path, signal);
-    if (settledCached !== null) return settledCached;
+    if (settledCached !== null) {
+      if (slotKey) markCoverSlotPublished(slotKey, fileName, slotRevision);
+      return settledCached;
+    }
   }
 
   let entry = coverTransfers.get(path);
+  if (entry && !entry.closing) {
+    entry.slotRevision = Math.max(entry.slotRevision, slotRevision);
+  }
   if (!entry || entry.closing) {
     const created: CoverTransferEntry = {
       path,
+      slotRevision,
       subscribers: new Set(),
       started: false,
       closing: false,
@@ -774,7 +850,7 @@ export async function cacheCover(
       execute: async (isAborted) => {
         if (isAborted()) throw new DOMException('Aborted', 'AbortError');
         try {
-          await stagePartialFile({
+          return await stagePartialFile<string>({
             directory,
             finalPath: path,
             clearExistingPartial: true,
@@ -813,16 +889,58 @@ export async function cacheCover(
             verify: (downloaded) => {
               if (downloaded.type !== 'file' || downloaded.size === 0)
                 throw new Error('Kavita returned an empty cover.');
+              return '';
+            },
+            publish: async (temporaryPath) => {
+              if (isAborted()) throw new DOMException('Aborted', 'AbortError');
+              if (!slotKey || !slotPrefix) {
+                await renameDataPath(temporaryPath, path);
+                const { webViewUrl } = await resolveDataFileUrls(path);
+                return webViewUrl;
+              }
+              return withCoverSlotLock(slotKey, fileName, async (slot) => {
+                if (isAborted()) throw new DOMException('Aborted', 'AbortError');
+                if (created.slotRevision < slot.publishedRevision && slot.publishedFileName) {
+                  await deleteDataFileQuietly(temporaryPath);
+                  const { webViewUrl } = await resolveDataFileUrls(
+                    `${directory}/${slot.publishedFileName}`,
+                  );
+                  return webViewUrl;
+                }
+                if (
+                  created.slotRevision < slot.authoritativeRevision &&
+                  slot.authoritativeFileName !== fileName
+                ) {
+                  const existingAuthoritative = await readCachedCoverFile(
+                    `${directory}/${slot.authoritativeFileName}`,
+                  );
+                  if (isAborted()) throw new DOMException('Aborted', 'AbortError');
+                  if (existingAuthoritative !== null) {
+                    markCoverSlotPublished(
+                      slotKey,
+                      slot.authoritativeFileName,
+                      slot.authoritativeRevision,
+                    );
+                    await deleteDataFileQuietly(temporaryPath);
+                    return existingAuthoritative;
+                  }
+                }
+                await renameDataPath(temporaryPath, path);
+                markCoverSlotPublished(slotKey, fileName, created.slotRevision);
+                await deleteSupersededCovers(
+                  directory,
+                  fileName,
+                  slotPrefix,
+                  slot.authoritativeFileName,
+                );
+                const { webViewUrl } = await resolveDataFileUrls(path);
+                return webViewUrl;
+              });
             },
           });
         } finally {
           created.closing = true;
         }
-        if (slotPrefix && !created.aborted) {
-          await deleteSupersededCovers(directory, fileName, slotPrefix);
-        }
-        const { webViewUrl } = await resolveDataFileUrls(path);
-        return webViewUrl;
       },
     };
     entry = created;
@@ -890,5 +1008,6 @@ export async function clearCoverCache(): Promise<void> {
   while (activeCoverTransfers.size > 0) {
     await Promise.allSettled([...activeCoverTransfers]);
   }
+  coverSlots.clear();
   await rmdirDataDirectory('covers').catch(() => {});
 }
