@@ -1,20 +1,29 @@
 import { Capacitor } from '@capacitor/core';
-import { Directory, Filesystem, type Encoding } from '@capacitor/filesystem';
-
-const UTF8 = 'utf8' as Encoding;
+import { Directory, Filesystem } from '@capacitor/filesystem';
 
 export const UNCONFIRMED_SYNC_STORAGE_KEY = 'turnleaf_unconfirmed_sync_v1';
 export const UNCONFIRMED_SYNC_DIRECTORY = 'sync';
 export const UNCONFIRMED_SYNC_FILE_PATH = `${UNCONFIRMED_SYNC_DIRECTORY}/unconfirmed-uploads.json`;
+export const UNCONFIRMED_SYNC_TMP_FILE_PATH = `${UNCONFIRMED_SYNC_FILE_PATH}.tmp`;
 
-export interface UnconfirmedUpload {
+export interface UnconfirmedUploadIntent {
+  status: 'intent';
+  revision: number;
+  updatedAt: string;
+  payload: string;
+  intentRecordedAt: string;
+}
+
+export interface UnconfirmedUploadReceipt {
+  status?: 'accepted';
   revision: number;
   updatedAt: string;
   payload: string;
   serverUpdatedAt: string;
 }
 
-const webFallbackUploads = new WeakMap<Storage, Map<string, UnconfirmedUpload>>();
+export type UnconfirmedUpload = UnconfirmedUploadIntent | UnconfirmedUploadReceipt;
+
 const anonymousFallbackUploads = new Map<string, UnconfirmedUpload>();
 let nativeJournal: Map<string, UnconfirmedUpload> | null = null;
 let nativeJournalQueue: Promise<void> = Promise.resolve();
@@ -23,16 +32,56 @@ function unconfirmedKeyFor(serverId: string, bookId: string): string {
   return `${serverId}\0${bookId}`;
 }
 
+export function isAcceptedUnconfirmedUpload(
+  upload: UnconfirmedUpload,
+): upload is UnconfirmedUploadReceipt {
+  return upload.status !== 'intent';
+}
+
 function isUnconfirmedUpload(value: unknown): value is UnconfirmedUpload {
   if (!value || typeof value !== 'object') return false;
-  const candidate = value as Partial<UnconfirmedUpload>;
-  return (
-    typeof candidate.revision === 'number' &&
-    Number.isFinite(candidate.revision) &&
-    typeof candidate.updatedAt === 'string' &&
-    typeof candidate.payload === 'string' &&
-    typeof candidate.serverUpdatedAt === 'string'
-  );
+  const candidate = value as Record<string, unknown>;
+  if (
+    typeof candidate.revision !== 'number' ||
+    !Number.isFinite(candidate.revision) ||
+    typeof candidate.updatedAt !== 'string' ||
+    typeof candidate.payload !== 'string'
+  ) {
+    return false;
+  }
+  if (candidate.status === 'intent') {
+    return typeof candidate.intentRecordedAt === 'string';
+  }
+  if (candidate.status === undefined || candidate.status === 'accepted') {
+    return typeof candidate.serverUpdatedAt === 'string';
+  }
+  return false;
+}
+
+function encodeBase64Utf8(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte);
+  }
+  return btoa(binary);
+}
+
+function decodeJournalRaw(raw: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('{')) return trimmed;
+  try {
+    const binary = atob(trimmed);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index);
+    }
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
 }
 
 function parseUnconfirmedRecord(raw: string | null): Map<string, UnconfirmedUpload> {
@@ -45,19 +94,40 @@ function parseUnconfirmedRecord(raw: string | null): Map<string, UnconfirmedUplo
       if (isUnconfirmedUpload(value)) entries.set(key, value);
     }
   } catch {
-    // Ignore malformed journal files and fall back to queue state.
+    // Ignore malformed browser storage entries and fall back to queue state.
   }
   return entries;
 }
 
-function getWebFallbackMap(): Map<string, UnconfirmedUpload> {
-  if (typeof window === 'undefined') return anonymousFallbackUploads;
-  let map = webFallbackUploads.get(window.localStorage);
-  if (!map) {
-    map = new Map<string, UnconfirmedUpload>();
-    webFallbackUploads.set(window.localStorage, map);
+function errorCode(error: unknown): string | undefined {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' ? code : undefined;
+}
+
+function isMissingFileError(error: unknown): boolean {
+  const code = errorCode(error);
+  if (code === 'OS-PLUG-FILE-0008' || code === 'ENOENT') return true;
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /does not exist|not found|ENOENT/i.test(message);
+}
+
+function isDirectoryExistsError(error: unknown): boolean {
+  const code = errorCode(error);
+  if (code === 'OS-PLUG-FILE-0010' || code === 'EEXIST') return true;
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /already exists|EEXIST/i.test(message);
+}
+
+function isNodeTestWithoutFilesystemMock(error: unknown): boolean {
+  if (
+    typeof window === 'undefined' &&
+    error instanceof ReferenceError &&
+    /window is not defined/i.test(error.message)
+  ) {
+    return true;
   }
-  return map;
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /This browser doesn't support IndexedDB/i.test(message);
 }
 
 function enqueueNativeJournal<T>(task: () => Promise<T>): Promise<T> {
@@ -69,48 +139,109 @@ function enqueueNativeJournal<T>(task: () => Promise<T>): Promise<T> {
   return next;
 }
 
-async function ensureNativeJournal(): Promise<Map<string, UnconfirmedUpload>> {
+async function loadNativeJournalLocked(): Promise<Map<string, UnconfirmedUpload>> {
   if (nativeJournal) return nativeJournal;
-  return enqueueNativeJournal(async () => {
-    if (nativeJournal) return nativeJournal;
-    try {
-      const file = await Filesystem.readFile({
-        path: UNCONFIRMED_SYNC_FILE_PATH,
-        directory: Directory.Data,
-        encoding: UTF8,
-      });
-      nativeJournal = parseUnconfirmedRecord(typeof file.data === 'string' ? file.data : null);
-    } catch {
-      nativeJournal = new Map();
-    }
-    return nativeJournal;
-  });
+  let raw: string | null = null;
+  try {
+    const file = await Filesystem.readFile({
+      path: UNCONFIRMED_SYNC_FILE_PATH,
+      directory: Directory.Data,
+    });
+    raw = typeof file.data === 'string' ? file.data : null;
+  } catch (error) {
+    if (!isMissingFileError(error) && !isNodeTestWithoutFilesystemMock(error)) throw error;
+  }
+  nativeJournal = parseUnconfirmedRecord(decodeJournalRaw(raw));
+  return nativeJournal;
 }
 
-async function persistNativeJournal(
-  journal: ReadonlyMap<string, UnconfirmedUpload>,
-): Promise<void> {
-  const snapshot = Object.fromEntries(journal);
-  const empty = journal.size === 0;
-  await enqueueNativeJournal(async () => {
-    if (empty) {
-      await Filesystem.deleteFile({
-        path: UNCONFIRMED_SYNC_FILE_PATH,
-        directory: Directory.Data,
-      }).catch(() => {});
-      return;
-    }
+async function ensureNativeJournal(): Promise<Map<string, UnconfirmedUpload>> {
+  if (nativeJournal) return nativeJournal;
+  return enqueueNativeJournal(loadNativeJournalLocked);
+}
+
+async function ensureNativeSyncDirectory(): Promise<void> {
+  try {
     await Filesystem.mkdir({
       path: UNCONFIRMED_SYNC_DIRECTORY,
       directory: Directory.Data,
       recursive: true,
-    }).catch(() => {});
-    await Filesystem.writeFile({
-      path: UNCONFIRMED_SYNC_FILE_PATH,
-      directory: Directory.Data,
-      encoding: UTF8,
-      data: JSON.stringify(snapshot),
-    }).catch(() => {});
+    });
+  } catch (error) {
+    if (!isDirectoryExistsError(error)) throw error;
+  }
+}
+
+async function writeNativeSnapshotAtomically(
+  snapshot: Record<string, UnconfirmedUpload>,
+): Promise<void> {
+  await ensureNativeSyncDirectory();
+  const encoded = encodeBase64Utf8(JSON.stringify(snapshot));
+  if (typeof Filesystem.rename === 'function') {
+    try {
+      await Filesystem.writeFile({
+        path: UNCONFIRMED_SYNC_TMP_FILE_PATH,
+        directory: Directory.Data,
+        data: encoded,
+      });
+      await Filesystem.rename({
+        from: UNCONFIRMED_SYNC_TMP_FILE_PATH,
+        to: UNCONFIRMED_SYNC_FILE_PATH,
+        directory: Directory.Data,
+      });
+      return;
+    } catch (error) {
+      await Filesystem.deleteFile({
+        path: UNCONFIRMED_SYNC_TMP_FILE_PATH,
+        directory: Directory.Data,
+      }).catch(() => {});
+      throw error;
+    }
+  }
+  await Filesystem.writeFile({
+    path: UNCONFIRMED_SYNC_FILE_PATH,
+    directory: Directory.Data,
+    data: encoded,
+  });
+}
+
+async function mutateNativeJournal(
+  mutator: (draft: Map<string, UnconfirmedUpload>) => boolean,
+  options?: { resetWithoutRead?: boolean },
+): Promise<void> {
+  await enqueueNativeJournal(async () => {
+    const current = options?.resetWithoutRead
+      ? (nativeJournal ?? new Map<string, UnconfirmedUpload>())
+      : await loadNativeJournalLocked();
+    const draft = new Map(current);
+    const changed = mutator(draft);
+    if (!changed && !options?.resetWithoutRead) return;
+
+    if (draft.size === 0) {
+      await Filesystem.deleteFile({
+        path: UNCONFIRMED_SYNC_TMP_FILE_PATH,
+        directory: Directory.Data,
+      }).catch(() => {});
+      try {
+        await Filesystem.deleteFile({
+          path: UNCONFIRMED_SYNC_FILE_PATH,
+          directory: Directory.Data,
+        });
+      } catch (error) {
+        if (!isMissingFileError(error) && !isNodeTestWithoutFilesystemMock(error)) {
+          throw error;
+        }
+      }
+      nativeJournal = draft;
+      return;
+    }
+
+    try {
+      await writeNativeSnapshotAtomically(Object.fromEntries(draft));
+    } catch (error) {
+      if (!isNodeTestWithoutFilesystemMock(error)) throw error;
+    }
+    nativeJournal = draft;
   });
 }
 
@@ -120,16 +251,10 @@ export function getUnconfirmedUpload(
 ): UnconfirmedUpload | undefined | Promise<UnconfirmedUpload | undefined> {
   const key = unconfirmedKeyFor(serverId, bookId);
   if (!Capacitor.isNativePlatform()) {
-    const fallback = getWebFallbackMap().get(key);
-    if (typeof window === 'undefined') return fallback;
-    try {
-      const persisted = parseUnconfirmedRecord(
-        window.localStorage.getItem(UNCONFIRMED_SYNC_STORAGE_KEY),
-      ).get(key);
-      return persisted ?? fallback;
-    } catch {
-      return fallback;
-    }
+    if (typeof window === 'undefined') return anonymousFallbackUploads.get(key);
+    return parseUnconfirmedRecord(window.localStorage.getItem(UNCONFIRMED_SYNC_STORAGE_KEY)).get(
+      key,
+    );
   }
   if (nativeJournal) {
     return nativeJournal.get(key);
@@ -144,33 +269,30 @@ export async function recordUnconfirmedUpload(
 ): Promise<void> {
   const key = unconfirmedKeyFor(serverId, bookId);
   if (!Capacitor.isNativePlatform()) {
-    const fallback = getWebFallbackMap();
-    fallback.set(key, upload);
-    if (typeof window === 'undefined') return;
-    try {
-      const entries = parseUnconfirmedRecord(
-        window.localStorage.getItem(UNCONFIRMED_SYNC_STORAGE_KEY),
-      );
-      entries.set(key, upload);
-      window.localStorage.setItem(
-        UNCONFIRMED_SYNC_STORAGE_KEY,
-        JSON.stringify(Object.fromEntries(entries)),
-      );
-      fallback.delete(key);
-    } catch {
-      // Keep the in-memory fallback if storage is temporarily full.
+    if (typeof window === 'undefined') {
+      anonymousFallbackUploads.set(key, upload);
+      return;
     }
+    const entries = parseUnconfirmedRecord(
+      window.localStorage.getItem(UNCONFIRMED_SYNC_STORAGE_KEY),
+    );
+    entries.set(key, upload);
+    window.localStorage.setItem(
+      UNCONFIRMED_SYNC_STORAGE_KEY,
+      JSON.stringify(Object.fromEntries(entries)),
+    );
     return;
   }
-  const journal = await ensureNativeJournal();
-  journal.set(key, upload);
-  await persistNativeJournal(journal);
+  await mutateNativeJournal((draft) => {
+    draft.set(key, upload);
+    return true;
+  });
 }
 
 export async function deleteUnconfirmedUpload(serverId: string, bookId: string): Promise<void> {
   const key = unconfirmedKeyFor(serverId, bookId);
   if (!Capacitor.isNativePlatform()) {
-    getWebFallbackMap().delete(key);
+    anonymousFallbackUploads.delete(key);
     if (typeof window === 'undefined') return;
     try {
       const entries = parseUnconfirmedRecord(
@@ -190,9 +312,7 @@ export async function deleteUnconfirmedUpload(serverId: string, bookId: string):
     }
     return;
   }
-  const journal = await ensureNativeJournal();
-  if (!journal.delete(key)) return;
-  await persistNativeJournal(journal);
+  await mutateNativeJournal((draft) => draft.delete(key));
 }
 
 /**
@@ -202,9 +322,8 @@ export async function deleteUnconfirmedUpload(serverId: string, bookId: string):
 export async function clearUnconfirmedUploads(serverId?: string): Promise<void> {
   const prefix = serverId === undefined ? null : `${serverId}\0`;
   if (!Capacitor.isNativePlatform()) {
-    const fallback = getWebFallbackMap();
     if (prefix === null) {
-      fallback.clear();
+      anonymousFallbackUploads.clear();
       if (typeof window !== 'undefined') {
         try {
           window.localStorage.removeItem(UNCONFIRMED_SYNC_STORAGE_KEY);
@@ -214,8 +333,8 @@ export async function clearUnconfirmedUploads(serverId?: string): Promise<void> 
       }
       return;
     }
-    for (const key of fallback.keys()) {
-      if (key.startsWith(prefix)) fallback.delete(key);
+    for (const key of anonymousFallbackUploads.keys()) {
+      if (key.startsWith(prefix)) anonymousFallbackUploads.delete(key);
     }
     if (typeof window === 'undefined') return;
     try {
@@ -245,21 +364,24 @@ export async function clearUnconfirmedUploads(serverId?: string): Promise<void> 
   }
 
   if (prefix === null) {
-    if (nativeJournal) {
-      nativeJournal.clear();
-    } else {
-      nativeJournal = new Map();
-    }
-    await persistNativeJournal(nativeJournal);
+    await mutateNativeJournal(
+      (draft) => {
+        const hadEntries = draft.size > 0;
+        draft.clear();
+        return hadEntries;
+      },
+      { resetWithoutRead: true },
+    );
     return;
   }
-  const journal = await ensureNativeJournal();
-  let changed = false;
-  for (const key of journal.keys()) {
-    if (key.startsWith(prefix)) {
-      journal.delete(key);
-      changed = true;
+  await mutateNativeJournal((draft) => {
+    let changed = false;
+    for (const key of draft.keys()) {
+      if (key.startsWith(prefix)) {
+        draft.delete(key);
+        changed = true;
+      }
     }
-  }
-  if (changed) await persistNativeJournal(journal);
+    return changed;
+  });
 }

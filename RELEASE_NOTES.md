@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: require durable sync upload intents and receipts before local confirmation
 - fix: route manual Reader sync through generation-bound syncWork
 - Abort stalled progress flushes, recover unconfirmed uploads, and replay deferred sync retries
 - chore(deps): patch transitive npm audit advisories

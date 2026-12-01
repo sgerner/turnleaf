@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import {
   confirmSync,
   getPendingSync,
@@ -6,11 +7,15 @@ import {
 } from '../database/database';
 import { KavitaError, type KavitaClient } from '../kavita/client';
 import type { KavitaProgress } from '../kavita/types';
+import { EMPTY_DATE } from '../kavita/validation';
+import { compareKavitaLocations } from './conflict';
 import {
   clearUnconfirmedUploads,
   deleteUnconfirmedUpload,
   getUnconfirmedUpload,
+  isAcceptedUnconfirmedUpload,
   recordUnconfirmedUpload,
+  type UnconfirmedUpload,
   UNCONFIRMED_SYNC_DIRECTORY,
   UNCONFIRMED_SYNC_FILE_PATH,
   UNCONFIRMED_SYNC_STORAGE_KEY,
@@ -32,6 +37,72 @@ interface ActiveFlush {
 }
 
 const flushing = new Map<string, ActiveFlush>();
+
+function normalizeScrollId(value: string | null | undefined): string | null {
+  return value ? value : null;
+}
+
+function isEmptyRemoteDate(value: string | undefined): boolean {
+  return value !== undefined && (value === EMPTY_DATE || value.startsWith('0001-01-01'));
+}
+
+function validRemoteTimestamp(value: string | undefined): string | null {
+  if (!value || isEmptyRemoteDate(value)) return null;
+  return Number.isNaN(Date.parse(value)) ? null : value;
+}
+
+function resolveReconciledServerTimestamp(
+  payload: KavitaProgress,
+  remote: KavitaProgress,
+  intentRecordedAt: string,
+): string | null {
+  if (remote.chapterId !== payload.chapterId) return null;
+  if (isEmptyRemoteDate(remote.lastModifiedUtc)) return null;
+  const remoteTimestamp = validRemoteTimestamp(remote.lastModifiedUtc);
+  if (
+    remote.pageNum === payload.pageNum &&
+    normalizeScrollId(remote.bookScrollId) === normalizeScrollId(payload.bookScrollId)
+  ) {
+    return remoteTimestamp ?? new Date().toISOString();
+  }
+  const intentTime = Date.parse(intentRecordedAt);
+  if (remoteTimestamp !== null && !Number.isNaN(intentTime)) {
+    const remoteTime = Date.parse(remoteTimestamp);
+    if (remoteTime > intentTime) {
+      return remoteTimestamp;
+    }
+    if (remoteTime === intentTime) {
+      const payloadScrollId = normalizeScrollId(payload.bookScrollId);
+      const remoteScrollId = normalizeScrollId(remote.bookScrollId);
+      const remoteAhead =
+        payloadScrollId && remoteScrollId
+          ? compareKavitaLocations(payloadScrollId, remoteScrollId) === 'remote'
+          : remote.pageNum > payload.pageNum;
+      if (remoteAhead) {
+        return remoteTimestamp;
+      }
+    }
+  }
+  return null;
+}
+
+function isDefiniteUploadRejection(error: unknown): boolean {
+  if (
+    !Capacitor.isNativePlatform() &&
+    error instanceof DOMException &&
+    error.name === 'AbortError'
+  ) {
+    return true;
+  }
+  if (!(error instanceof KavitaError)) return false;
+  if (error.transportDenied || error.kind === 'authentication') return true;
+  return (
+    error.kind === 'server' &&
+    error.status !== undefined &&
+    error.status >= 400 &&
+    error.status < 500
+  );
+}
 
 function attachCaller(entry: ActiveFlush, signal?: AbortSignal): Promise<void> {
   const subscriber = Symbol('flush-caller');
@@ -105,9 +176,12 @@ export function cancelProgressFlush(serverId?: string): void {
  * - `cancelProgressFlush` or supplying a new `KavitaClient` instance explicitly
  *   aborts the shared run, while keeping replacement uploads serialized behind
  *   the real transport settlement of any in-flight request.
- * - Server-accepted uploads are journaled to app-private storage before SQLite
- *   confirmation so a retry after `SQLITE_BUSY` or an app restart confirms
- *   locally without sending a duplicate `saveProgress` POST.
+ * - Before dispatching `saveProgress`, Turnleaf persists a durable upload
+ *   intent, upgrades it to a durable receipt once Kavita accepts the write (or
+ *   after authoritative `getProgress` reconciliation of an interrupted intent),
+ *   and gates SQLite `confirmSync` on that durable receipt so retries across
+ *   journal faults, `SQLITE_BUSY`, or app restarts never re-POST an accepted
+ *   revision.
  */
 export function flushProgress(
   client: KavitaClient,
@@ -162,35 +236,134 @@ async function run(client: KavitaClient, serverId: string, signal: AbortSignal):
     if (signal.aborted || pending.length === 0) break;
     for (const item of pending) {
       if (signal.aborted) break;
-      const cachedOrPromise = getUnconfirmedUpload(serverId, item.bookId);
-      const cached = cachedOrPromise instanceof Promise ? await cachedOrPromise : cachedOrPromise;
-      const hasMatchingUpload =
+
+      let payload: KavitaProgress;
+      try {
+        payload = JSON.parse(item.payload) as KavitaProgress;
+      } catch (parseError) {
+        attempted.set(item.bookId, item);
+        failures.set(item.bookId, parseError);
+        continue;
+      }
+
+      let cached: UnconfirmedUpload | undefined;
+      try {
+        const cachedOrPromise = getUnconfirmedUpload(serverId, item.bookId);
+        cached = cachedOrPromise instanceof Promise ? await cachedOrPromise : cachedOrPromise;
+      } catch (journalReadError) {
+        if (signal.aborted) break;
+        attempted.set(item.bookId, item);
+        failures.set(item.bookId, journalReadError);
+        continue;
+      }
+
+      const matchingUpload =
         cached !== undefined &&
         cached.revision === item.revision &&
         cached.updatedAt === item.updatedAt &&
-        cached.payload === item.payload;
-      if (cached && !hasMatchingUpload) {
-        await deleteUnconfirmedUpload(serverId, item.bookId);
+        cached.payload === item.payload
+          ? cached
+          : undefined;
+      if (cached && !matchingUpload) {
+        try {
+          await deleteUnconfirmedUpload(serverId, item.bookId);
+        } catch (journalDeleteError) {
+          if (signal.aborted) break;
+          attempted.set(item.bookId, item);
+          failures.set(item.bookId, journalDeleteError);
+          continue;
+        }
       }
 
-      let serverUpdatedAt = hasMatchingUpload ? cached.serverUpdatedAt : undefined;
+      let serverUpdatedAt =
+        matchingUpload && isAcceptedUnconfirmedUpload(matchingUpload)
+          ? matchingUpload.serverUpdatedAt
+          : undefined;
+
+      if (!serverUpdatedAt && matchingUpload?.status === 'intent') {
+        const intentRecordedAt = matchingUpload.intentRecordedAt;
+        if (signal.aborted) break;
+        if (typeof client.getProgress === 'function' && typeof payload.chapterId === 'number') {
+          try {
+            const remote = await client.getProgress(payload.chapterId, signal);
+            const reconciledAt = resolveReconciledServerTimestamp(
+              payload,
+              remote,
+              intentRecordedAt,
+            );
+            if (reconciledAt !== null) {
+              try {
+                await recordUnconfirmedUpload(serverId, item.bookId, {
+                  status: 'accepted',
+                  revision: item.revision,
+                  updatedAt: item.updatedAt,
+                  payload: item.payload,
+                  serverUpdatedAt: reconciledAt,
+                });
+                serverUpdatedAt = reconciledAt;
+                attempted.set(item.bookId, item);
+              } catch (receiptError) {
+                if (signal.aborted) break;
+                attempted.set(item.bookId, item);
+                failures.set(item.bookId, receiptError);
+                continue;
+              }
+            }
+          } catch (reconcileError) {
+            if (signal.aborted) break;
+            if (reconcileError instanceof KavitaError && reconcileError.transportDenied) {
+              stoppedByTransport = true;
+              break;
+            }
+            attempted.set(item.bookId, item);
+            try {
+              await markSyncFailure(
+                item.bookId,
+                reconcileError instanceof Error ? reconcileError.message : 'Sync failed',
+                item.revision,
+                item.updatedAt,
+              );
+            } catch {
+              // Keep syncing remaining books even if SQLite cannot record this failure yet.
+            }
+            failures.set(item.bookId, reconcileError);
+            continue;
+          }
+        }
+      }
+
       if (!serverUpdatedAt) {
         if (signal.aborted) break;
         attempted.set(item.bookId, item);
+        const hadExistingIntent = matchingUpload?.status === 'intent';
+        if (!hadExistingIntent) {
+          try {
+            await recordUnconfirmedUpload(serverId, item.bookId, {
+              status: 'intent',
+              revision: item.revision,
+              updatedAt: item.updatedAt,
+              payload: item.payload,
+              intentRecordedAt: new Date().toISOString(),
+            });
+          } catch (intentError) {
+            if (signal.aborted) break;
+            failures.set(item.bookId, intentError);
+            continue;
+          }
+          if (signal.aborted) {
+            await deleteUnconfirmedUpload(serverId, item.bookId).catch(() => {});
+            break;
+          }
+        } else if (signal.aborted) {
+          break;
+        }
+
         try {
-          const payload = JSON.parse(item.payload) as KavitaProgress;
           await client.saveProgress(payload, signal);
-          // Even if `signal` aborted while a non-cancellable native POST was in
-          // flight, resolving here means Kavita accepted the write: persist and
-          // confirm this item before exiting on the next loop check.
-          serverUpdatedAt = new Date().toISOString();
-          await recordUnconfirmedUpload(serverId, item.bookId, {
-            revision: item.revision,
-            updatedAt: item.updatedAt,
-            payload: item.payload,
-            serverUpdatedAt,
-          });
         } catch (uploadError) {
+          if (isDefiniteUploadRejection(uploadError)) {
+            await deleteUnconfirmedUpload(serverId, item.bookId).catch(() => {});
+          }
           if (signal.aborted) break;
           if (uploadError instanceof KavitaError && uploadError.transportDenied) {
             stoppedByTransport = true;
@@ -209,13 +382,32 @@ async function run(client: KavitaClient, serverId: string, signal: AbortSignal):
           failures.set(item.bookId, uploadError);
           continue;
         }
+
+        // Even if `signal` aborted while a non-cancellable native POST was in
+        // flight, resolving here means Kavita accepted the write: require a
+        // durable receipt before local SQLite confirmation.
+        const acceptedAt = new Date().toISOString();
+        try {
+          await recordUnconfirmedUpload(serverId, item.bookId, {
+            status: 'accepted',
+            revision: item.revision,
+            updatedAt: item.updatedAt,
+            payload: item.payload,
+            serverUpdatedAt: acceptedAt,
+          });
+          serverUpdatedAt = acceptedAt;
+        } catch (receiptError) {
+          if (signal.aborted) break;
+          failures.set(item.bookId, receiptError);
+          continue;
+        }
       } else {
         attempted.set(item.bookId, item);
       }
 
       try {
         await confirmSync(item.bookId, serverUpdatedAt, item.revision, item.updatedAt);
-        await deleteUnconfirmedUpload(serverId, item.bookId);
+        await deleteUnconfirmedUpload(serverId, item.bookId).catch(() => {});
         failures.delete(item.bookId);
       } catch (confirmError) {
         failures.set(item.bookId, confirmError);

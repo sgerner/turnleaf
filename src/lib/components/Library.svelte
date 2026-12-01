@@ -1591,6 +1591,28 @@
           )
         : client;
       const flushClient = Object.create(baseFlushClient, {
+        getProgress: {
+          value: async (chapterId: number, signal?: AbortSignal) => {
+            if (
+              !Capacitor.isNativePlatform() &&
+              (disconnectRevision !== disconnectAtFlushStart ||
+                !webNetworkAvailable({ manual: true }))
+            ) {
+              stoppedByTransport = true;
+              throw new KavitaError('No network connection.', 'network', undefined, true);
+            }
+            try {
+              const progress = await baseFlushClient.getProgress(chapterId, signal);
+              uploadedCount += 1;
+              return progress;
+            } catch (cause) {
+              if (cause instanceof KavitaError && cause.transportDenied) {
+                stoppedByTransport = true;
+              }
+              throw cause;
+            }
+          },
+        },
         saveProgress: {
           value: async (progress: KavitaProgress, signal?: AbortSignal) => {
             if (

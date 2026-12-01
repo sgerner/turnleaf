@@ -1,6 +1,14 @@
 // @vitest-environment node
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -62,6 +70,15 @@ vi.mock('@capacitor/filesystem', () => ({
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, data, 'utf8');
       return { uri: target };
+    }),
+    rename: vi.fn(async ({ from, to }: { from: string; to: string }) => {
+      const source = join(nativeEnv.dataDir, from);
+      const destination = join(nativeEnv.dataDir, to);
+      if (!existsSync(source)) {
+        throw new Error('File does not exist');
+      }
+      mkdirSync(dirname(destination), { recursive: true });
+      renameSync(source, destination);
     }),
     deleteFile: vi.fn(async ({ path }: { path: string }) => {
       const target = join(nativeEnv.dataDir, path);
@@ -403,6 +420,301 @@ it('stops between queued books via beforeNativeRequest when connectivity drops w
   expect(await getReadingState(thirdBook.id)).toMatchObject({
     cfi: 'epubcfi(/6/6!/4/8)',
     xpath: '//body/p[8]',
+    pendingSync: false,
+  });
+});
+
+function resetNativeProcess(): void {
+  nativeEnv.database?.close();
+  nativeEnv.database = null;
+  nativeEnv.isOpen = false;
+  vi.resetModules();
+}
+
+it.each(['mkdir-before-post', 'write-before-post'] as const)(
+  'withholds POST on %s, then survives confirmSync failure and fresh-process retries with one POST',
+  async (faultKind) => {
+    const { Filesystem } = await import('@capacitor/filesystem');
+    const dbProcess1 = await import('../database/database');
+    const { KavitaClient: ClientProcess1 } = await import('../kavita/client');
+    const { UNCONFIRMED_SYNC_FILE_PATH, flushProgress: flushProcess1 } = await import('./sync');
+
+    await dbProcess1.saveServer(server);
+    await dbProcess1.reconcileBooks(server.id, [book]);
+    await dbProcess1.saveLocalProgress(book, 'epubcfi(/6/2!/4/14)', '//body/p[14]', 0.45);
+
+    let postCount = 0;
+    nativeEnv.httpRequest.mockImplementation(async (options: { method?: string }) => {
+      if ((options.method ?? 'GET').toUpperCase() === 'POST') {
+        postCount += 1;
+      }
+      return { status: 200, headers: {}, url: '', data: '' };
+    });
+
+    if (faultKind === 'mkdir-before-post') {
+      vi.mocked(Filesystem.mkdir).mockRejectedValueOnce(new Error('ENOSPC: mkdir failed'));
+    } else {
+      vi.mocked(Filesystem.writeFile).mockRejectedValueOnce(new Error('ENOSPC: writeFile failed'));
+    }
+    nativeEnv.failConfirmSyncOnce = true;
+
+    await expect(
+      flushProcess1(new ClientProcess1(server.baseUrl, 'native-key'), server.id),
+    ).rejects.toThrow('1 reading progress item failed to sync.');
+
+    expect(postCount).toBe(0);
+    expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(false);
+    expect(existsSync(join(nativeEnv.dataDir, `${UNCONFIRMED_SYNC_FILE_PATH}.tmp`))).toBe(false);
+    expect(await dbProcess1.getPendingSync(server.id)).toHaveLength(1);
+
+    // Fresh process #2: journal write recovers, POST succeeds once, receipt persists, confirmSync fails once.
+    resetNativeProcess();
+
+    const dbProcess2 = await import('../database/database');
+    const { KavitaClient: ClientProcess2 } = await import('../kavita/client');
+    const { flushProgress: flushProcess2 } = await import('./sync');
+
+    await expect(
+      flushProcess2(new ClientProcess2(server.baseUrl, 'native-key'), server.id),
+    ).rejects.toThrow('1 reading progress item failed to sync.');
+
+    expect(postCount).toBe(1);
+    expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(true);
+    expect(await dbProcess2.getPendingSync(server.id)).toHaveLength(1);
+
+    // Fresh process #3: durable receipt confirms locally without sending a duplicate POST.
+    resetNativeProcess();
+
+    const dbProcess3 = await import('../database/database');
+    const { KavitaClient: ClientProcess3 } = await import('../kavita/client');
+    const { flushProgress: flushProcess3 } = await import('./sync');
+
+    await expect(
+      flushProcess3(new ClientProcess3(server.baseUrl, 'native-key'), server.id),
+    ).resolves.toBeUndefined();
+
+    expect(postCount).toBe(1);
+    expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(false);
+    expect(await dbProcess3.getPendingSync(server.id)).toEqual([]);
+    expect(await dbProcess3.getReadingState(book.id)).toMatchObject({
+      cfi: 'epubcfi(/6/2!/4/14)',
+      xpath: '//body/p[14]',
+      pendingSync: false,
+    });
+  },
+);
+
+it.each(['mkdir-after-post', 'write-after-post', 'rename-after-post'] as const)(
+  'requires a durable receipt on %s, preserves pre-POST intent, and reconciles across confirmSync failure and fresh-process retries with one POST',
+  async (faultKind) => {
+    const { Filesystem } = await import('@capacitor/filesystem');
+    const dbProcess1 = await import('../database/database');
+    const { KavitaClient: ClientProcess1 } = await import('../kavita/client');
+    const { UNCONFIRMED_SYNC_FILE_PATH, flushProgress: flushProcess1 } = await import('./sync');
+
+    await dbProcess1.saveServer(server);
+    await dbProcess1.reconcileBooks(server.id, [book]);
+    await dbProcess1.saveLocalProgress(book, 'epubcfi(/6/2!/4/16)', '//body/p[16]', 0.5);
+
+    let remoteProgress = {
+      libraryId: book.libraryId,
+      seriesId: book.seriesId,
+      volumeId: book.volumeId,
+      chapterId: book.chapterId,
+      pageNum: 0,
+      bookScrollId: null as string | null,
+      lastModifiedUtc: '2026-09-07T00:00:00.000Z',
+    };
+    let postCount = 0;
+    let getCount = 0;
+
+    nativeEnv.httpRequest.mockImplementation(
+      async (options: { url?: string; method?: string; data?: Record<string, unknown> }) => {
+        const method = (options.method ?? 'GET').toUpperCase();
+        if (method === 'POST' && options.url?.includes('/api/Reader/progress')) {
+          postCount += 1;
+          const body = options.data ?? {};
+          remoteProgress = {
+            libraryId: Number(body.libraryId ?? book.libraryId),
+            seriesId: Number(body.seriesId ?? book.seriesId),
+            volumeId: Number(body.volumeId ?? book.volumeId),
+            chapterId: Number(body.chapterId ?? book.chapterId),
+            pageNum: Number(body.pageNum ?? 0),
+            bookScrollId: typeof body.bookScrollId === 'string' ? body.bookScrollId : null,
+            lastModifiedUtc: '2026-09-07T00:10:00.000Z',
+          };
+          return { status: 200, headers: {}, url: options.url, data: '' };
+        }
+        if (method === 'GET' && options.url?.includes('/api/Reader/get-progress')) {
+          getCount += 1;
+          return { status: 200, headers: {}, url: options.url, data: { ...remoteProgress } };
+        }
+        throw new Error(`Unexpected request: ${method} ${options.url ?? ''}`);
+      },
+    );
+
+    const baseMkdir = vi.mocked(Filesystem.mkdir).getMockImplementation()!;
+    const baseWriteFile = vi.mocked(Filesystem.writeFile).getMockImplementation()!;
+    const baseRename = vi.mocked(Filesystem.rename).getMockImplementation()!;
+    let mkdirCalls = 0;
+    let writeCalls = 0;
+    let renameCalls = 0;
+    if (faultKind === 'mkdir-after-post') {
+      vi.mocked(Filesystem.mkdir).mockImplementation(async (opts) => {
+        mkdirCalls += 1;
+        if (mkdirCalls === 2) {
+          throw new Error('EACCES: post-POST mkdir failed');
+        }
+        return baseMkdir(opts);
+      });
+    } else if (faultKind === 'write-after-post') {
+      vi.mocked(Filesystem.writeFile).mockImplementation(async (opts) => {
+        writeCalls += 1;
+        if (writeCalls === 2) {
+          // Simulate partial/corrupt staging write before ENOSPC.
+          const partialTarget = join(nativeEnv.dataDir, opts.path);
+          mkdirSync(dirname(partialTarget), { recursive: true });
+          writeFileSync(partialTarget, '{corrupt', 'utf8');
+          throw new Error('ENOSPC: post-POST receipt write failed');
+        }
+        return baseWriteFile(opts);
+      });
+    } else {
+      vi.mocked(Filesystem.rename).mockImplementation(async (opts) => {
+        renameCalls += 1;
+        if (renameCalls === 2) {
+          throw new Error('EIO: post-POST rename failed');
+        }
+        return baseRename(opts);
+      });
+    }
+    nativeEnv.failConfirmSyncOnce = true;
+
+    // Process #1: pre-POST intent persists, POST succeeds (postCount === 1), receipt write fails -> confirmSync withheld.
+    await expect(
+      flushProcess1(new ClientProcess1(server.baseUrl, 'native-key'), server.id),
+    ).rejects.toThrow('1 reading progress item failed to sync.');
+
+    expect(postCount).toBe(1);
+    expect(getCount).toBe(0);
+    expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(true);
+    expect(existsSync(join(nativeEnv.dataDir, `${UNCONFIRMED_SYNC_FILE_PATH}.tmp`))).toBe(false);
+    expect(await dbProcess1.getPendingSync(server.id)).toHaveLength(1);
+
+    // Fresh process #2: reconciles surviving intent via GET, upgrades to durable receipt without re-POSTing, then hits confirmSync SQLITE_BUSY.
+    resetNativeProcess();
+
+    const dbProcess2 = await import('../database/database');
+    const { KavitaClient: ClientProcess2 } = await import('../kavita/client');
+    const { flushProgress: flushProcess2 } = await import('./sync');
+
+    await expect(
+      flushProcess2(new ClientProcess2(server.baseUrl, 'native-key'), server.id),
+    ).rejects.toThrow('1 reading progress item failed to sync.');
+
+    expect(postCount).toBe(1);
+    expect(getCount).toBe(1);
+    expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(true);
+    expect(await dbProcess2.getPendingSync(server.id)).toHaveLength(1);
+
+    // Fresh process #3: durable receipt confirms locally without another GET or POST.
+    resetNativeProcess();
+
+    const dbProcess3 = await import('../database/database');
+    const { KavitaClient: ClientProcess3 } = await import('../kavita/client');
+    const { flushProgress: flushProcess3 } = await import('./sync');
+
+    await expect(
+      flushProcess3(new ClientProcess3(server.baseUrl, 'native-key'), server.id),
+    ).resolves.toBeUndefined();
+
+    expect(postCount).toBe(1);
+    expect(getCount).toBe(1);
+    expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(false);
+    expect(await dbProcess3.getPendingSync(server.id)).toEqual([]);
+    expect(await dbProcess3.getReadingState(book.id)).toMatchObject({
+      cfi: 'epubcfi(/6/2!/4/16)',
+      xpath: '//body/p[16]',
+      pendingSync: false,
+    });
+  },
+);
+
+it('reconciles a surviving pre-POST intent when the prior POST never reached Kavita and uploads once', async () => {
+  const dbProcess1 = await import('../database/database');
+  const { KavitaClient: ClientProcess1 } = await import('../kavita/client');
+  const { UNCONFIRMED_SYNC_FILE_PATH, flushProgress: flushProcess1 } = await import('./sync');
+
+  await dbProcess1.saveServer(server);
+  await dbProcess1.reconcileBooks(server.id, [book]);
+  await dbProcess1.saveLocalProgress(book, 'epubcfi(/6/2!/4/20)', '//body/p[20]', 0.6);
+
+  let failFirstPost = true;
+  let postCount = 0;
+  let getCount = 0;
+  let remoteProgress = {
+    libraryId: book.libraryId,
+    seriesId: book.seriesId,
+    volumeId: book.volumeId,
+    chapterId: book.chapterId,
+    pageNum: 0,
+    bookScrollId: null as string | null,
+    lastModifiedUtc: '0001-01-01T00:00:00',
+  };
+
+  nativeEnv.httpRequest.mockImplementation(
+    async (options: { url?: string; method?: string; data?: Record<string, unknown> }) => {
+      const method = (options.method ?? 'GET').toUpperCase();
+      if (method === 'POST' && options.url?.includes('/api/Reader/progress')) {
+        if (failFirstPost) {
+          failFirstPost = false;
+          throw new Error('Socket closed before request reached Kavita');
+        }
+        postCount += 1;
+        const body = options.data ?? {};
+        remoteProgress = {
+          libraryId: Number(body.libraryId ?? book.libraryId),
+          seriesId: Number(body.seriesId ?? book.seriesId),
+          volumeId: Number(body.volumeId ?? book.volumeId),
+          chapterId: Number(body.chapterId ?? book.chapterId),
+          pageNum: Number(body.pageNum ?? 0),
+          bookScrollId: typeof body.bookScrollId === 'string' ? body.bookScrollId : null,
+          lastModifiedUtc: '2026-09-07T00:20:00.000Z',
+        };
+        return { status: 200, headers: {}, url: options.url, data: '' };
+      }
+      if (method === 'GET' && options.url?.includes('/api/Reader/get-progress')) {
+        getCount += 1;
+        return { status: 200, headers: {}, url: options.url, data: { ...remoteProgress } };
+      }
+      throw new Error(`Unexpected request: ${method} ${options.url ?? ''}`);
+    },
+  );
+
+  await expect(
+    flushProcess1(new ClientProcess1(server.baseUrl, 'native-key'), server.id),
+  ).rejects.toThrow('1 reading progress item failed to sync.');
+
+  expect(postCount).toBe(0);
+  expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(true);
+
+  resetNativeProcess();
+
+  const dbProcess2 = await import('../database/database');
+  const { KavitaClient: ClientProcess2 } = await import('../kavita/client');
+  const { flushProgress: flushProcess2 } = await import('./sync');
+
+  await expect(
+    flushProcess2(new ClientProcess2(server.baseUrl, 'native-key'), server.id),
+  ).resolves.toBeUndefined();
+
+  expect(getCount).toBe(1);
+  expect(postCount).toBe(1);
+  expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(false);
+  expect(await dbProcess2.getPendingSync(server.id)).toEqual([]);
+  expect(await dbProcess2.getReadingState(book.id)).toMatchObject({
+    cfi: 'epubcfi(/6/2!/4/20)',
+    xpath: '//body/p[20]',
     pendingSync: false,
   });
 });
