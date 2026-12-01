@@ -3,6 +3,7 @@
 ## Unreleased
 
 - ci: add retarget-aware master CodeQL triggers and execution guards
+- chore(deps): patch transitive npm audit advisories
 - fix: share generation-bound reader sync and gate recovery reachability on I/O
 - fix: serialize download ownership, handover probes, and offline sync retries
 - fix: ignore superseded offline probe results in networkAvailable
