@@ -36,9 +36,9 @@ const mocks = vi.hoisted(() => {
   const displayServerPercentageImpl = vi.fn<(pct: number) => Promise<void>>(() =>
     Promise.resolve(),
   );
-  const focusLinkReturnTargetImpl = vi.fn<(target: ReaderLinkReturnTarget) => Promise<boolean>>(
-    () => Promise.resolve(true),
-  );
+  const focusLinkReturnTargetImpl = vi.fn<
+    (target: ReaderLinkReturnTarget, canFocus?: () => boolean) => Promise<boolean>
+  >(() => Promise.resolve(true));
   const getPreferencesMock = vi.fn<(keys: string[]) => Promise<Map<string, string>>>(() =>
     Promise.resolve(new Map()),
   );
@@ -70,7 +70,8 @@ const mocks = vi.hoisted(() => {
     displayCfi = (cfi: string) => displayCfiImpl(cfi);
     displayServerLocation = (xpath: string) => displayServerLocationImpl(xpath);
     displayServerPercentage = (pct: number) => displayServerPercentageImpl(pct);
-    focusLinkReturnTarget = (target: ReaderLinkReturnTarget) => focusLinkReturnTargetImpl(target);
+    focusLinkReturnTarget = (target: ReaderLinkReturnTarget, canFocus?: () => boolean) =>
+      focusLinkReturnTargetImpl(target, canFocus);
     applyAppearance = vi.fn();
     updateHighlights = vi.fn();
     clearTextSelection = vi.fn();
@@ -644,24 +645,33 @@ describe('Reader alert modals and focus containment', () => {
     remountedReturnLinkBtn!.click();
     await settle();
 
-    expect(mocks.focusLinkReturnTargetImpl).toHaveBeenCalledWith({
-      cfi: 'epubcfi(/6/2!/4/2)',
-      href: 'ch1.xhtml',
-      linkId: 'fn-ref-1',
-      linkCfi: 'epubcfi(/6/2!/4/2/2/1:0)',
-      linkHref: 'ch2.xhtml#fn-1',
-    });
+    expect(mocks.focusLinkReturnTargetImpl).toHaveBeenCalledWith(
+      {
+        cfi: 'epubcfi(/6/2!/4/2)',
+        href: 'ch1.xhtml',
+        linkId: 'fn-ref-1',
+        linkCfi: 'epubcfi(/6/2!/4/2/2/1:0)',
+        linkHref: 'ch2.xhtml#fn-1',
+      },
+      expect.any(Function),
+    );
     expect(target.querySelector('[aria-label="Return to link origin"]')).toBeNull();
     expect(document.activeElement).toBe(target.querySelector('[aria-label="Back to library"]'));
 
-    // Deferred returnToLink does not steal focus if a sync conflict modal opens before focusLinkReturnTarget settles
-    let resolveDelayedReturnFocus!: (focused: boolean) => void;
-    mocks.focusLinkReturnTargetImpl.mockImplementationOnce(
-      () =>
-        new Promise<boolean>((resolve) => {
-          resolveDelayedReturnFocus = resolve;
-        }),
-    );
+    // Deferred returnToLink suppresses focus side effects when a sync conflict modal opens before display resolves
+    const readerFrame = document.createElement('iframe');
+    readerFrame.tabIndex = -1;
+    target.querySelector('.reader-viewport')!.append(readerFrame);
+    const frameFocusSpy = vi.spyOn(readerFrame, 'focus');
+    let resolveDelayedDisplay!: () => void;
+    mocks.focusLinkReturnTargetImpl.mockImplementationOnce(async (_target, canFocus) => {
+      await new Promise<void>((resolve) => {
+        resolveDelayedDisplay = resolve;
+      });
+      if (canFocus && !canFocus()) return false;
+      readerFrame.focus();
+      return true;
+    });
     mocks.getHandlers()?.onRelocated(
       {
         cfi: 'epubcfi(/6/4!/4/2)',
@@ -679,7 +689,7 @@ describe('Reader alert modals and focus containment', () => {
     target.querySelector<HTMLButtonElement>('[aria-label="Return to link origin"]')!.click();
     await settle();
 
-    // Open sync conflict alertdialog before focusLinkReturnTarget resolves
+    // Open sync conflict alertdialog before display inside focusLinkReturnTarget resolves
     target.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!.click();
     await settle();
     const conflictStayBtn = Array.from(
@@ -687,9 +697,12 @@ describe('Reader alert modals and focus containment', () => {
     ).find((btn) => btn.textContent?.includes('Stay here'))!;
     expect(document.activeElement).toBe(conflictStayBtn);
 
-    resolveDelayedReturnFocus(false);
+    resolveDelayedDisplay();
     await settle();
+    expect(frameFocusSpy).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(conflictStayBtn);
+    frameFocusSpy.mockRestore();
+    readerFrame.remove();
     conflictStayBtn.click();
     await settle();
 

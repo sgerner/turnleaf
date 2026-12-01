@@ -1383,9 +1383,11 @@
       }
       showControls();
       await tick();
-      if (destroyed || session !== reader || hasOpenReaderPanel()) return;
-      const focusedOrigin = (await reader.focusLinkReturnTarget?.(target)) ?? false;
-      if (destroyed || session !== reader || hasOpenReaderPanel()) return;
+      const canFocusReturnTarget = () => !destroyed && session === reader && !hasOpenReaderPanel();
+      if (!canFocusReturnTarget()) return;
+      const focusedOrigin =
+        (await reader.focusLinkReturnTarget?.(target, canFocusReturnTarget)) ?? false;
+      if (!canFocusReturnTarget()) return;
       if (!focusedOrigin) {
         const frame = viewport?.querySelector<HTMLElement>('iframe') ?? null;
         if (!frame || document.activeElement !== frame) {

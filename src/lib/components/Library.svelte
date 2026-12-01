@@ -1134,19 +1134,23 @@
     if (destroyed) return;
     const seq = ++connectivityEventSeq;
     clearNativeConnectivityRecheckTimer();
-    if (!Capacitor.isNativePlatform() || connected) {
+    if (!Capacitor.isNativePlatform()) {
       applyConnectivityState(connected);
       return;
     }
-    // On Android, @capacitor/network emits { connected: false } unconditionally from
-    // ConnectivityCallback.onLost even when another validated network (e.g. Wi-Fi replacing
-    // cellular) remains active. Confirm against Network.getStatus() before going offline.
+    // On Android, @capacitor/network callbacks can emit transient or out-of-order states
+    // during Wi-Fi/cellular transitions (e.g. unconditional { connected: false } from onLost,
+    // or a brief failover { connected: true } while radios are tearing down). Confirm against
+    // Network.getStatus() before applying native connectivity transitions.
     void Network.getStatus()
       .catch(() => null)
       .then((status) => {
         if (destroyed || seq !== connectivityEventSeq) return;
-        applyConnectivityState(Boolean(status?.connected));
-        scheduleNativeConnectivityRecheck(seq);
+        const confirmedConnected = Boolean(status?.connected);
+        applyConnectivityState(confirmedConnected);
+        if (!connected || !confirmedConnected) {
+          scheduleNativeConnectivityRecheck(seq);
+        }
       });
   }
 
@@ -1179,6 +1183,10 @@
     const wasOffline = offline;
     offline = nextOffline;
     if (nextOffline) {
+      if (syncTimer !== null) {
+        window.clearTimeout(syncTimer);
+        syncTimer = null;
+      }
       clearReconnectSyncRetryTimer();
       reconnectSyncRetryCount = 0;
       refreshController?.abort();
@@ -1974,8 +1982,13 @@
         book: { ...reading.book, pagesRead, lastReadAt, hasLocalData: true },
       };
     }
-    if (syncTimer !== null) window.clearTimeout(syncTimer);
-    syncTimer = window.setTimeout(() => void syncProgress(false), 2_500);
+    if (syncTimer !== null) {
+      window.clearTimeout(syncTimer);
+      syncTimer = null;
+    }
+    if (!offline) {
+      syncTimer = window.setTimeout(() => void syncProgress(false), 2_500);
+    }
   }
 
   async function syncLatestForReader(

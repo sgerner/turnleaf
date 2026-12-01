@@ -960,7 +960,6 @@ describe('ReaderSession', () => {
     const missingLink = doc.getElementById('missing-ref') as HTMLAnchorElement;
     const chapterLink = doc.getElementById('ch-2-link') as HTMLAnchorElement;
     const footnote = doc.getElementById('fn-1') as HTMLElement;
-    const listItemFootnote = doc.getElementById('fn-2') as HTMLElement;
     const originRects = vi
       .spyOn(originLink, 'getClientRects')
       .mockReturnValue([new DOMRect(20, 40, 20, 18)] as unknown as DOMRectList);
@@ -1061,18 +1060,85 @@ describe('ReaderSession', () => {
       expect(doc.body.hasAttribute('tabindex')).toBe(false);
     }
 
-    // 3. focusLinkReturnTarget aligns off-screen origin anchors after reflow and falls back when removed.
+    // 3. focusLinkReturnTarget aligns off-screen origin anchors, reacquires replaced contents after display, and suppresses focus if a modal opens before display resolves.
     originRects.mockReturnValue([new DOMRect(420, 40, 20, 18)] as unknown as DOMRectList);
+    const modalButton = document.createElement('button');
+    modalButton.type = 'button';
+    modalButton.textContent = 'Stay here';
+    document.body.append(modalButton);
+    let modalOpen = false;
+    let resolvePendingDisplay!: () => void;
+    mockRendition.display.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePendingDisplay = resolve;
+        }),
+    );
+    const frameFocusSpy = vi.spyOn(frame, 'focus');
+    const originFocusSpy = vi.spyOn(originLink, 'focus');
+    const bodyFocusSpy = vi.spyOn(doc.body, 'focus');
+
+    const guardedReturnPromise = session.focusLinkReturnTarget(returnTarget, () => !modalOpen);
+    modalOpen = true;
+    modalButton.focus();
+    expect(document.activeElement).toBe(modalButton);
+    originRects.mockReturnValue([new DOMRect(20, 40, 20, 18)] as unknown as DOMRectList);
+    resolvePendingDisplay();
+
+    await expect(guardedReturnPromise).resolves.toBe(false);
+    expect(document.activeElement).toBe(modalButton);
+    expect(frameFocusSpy).not.toHaveBeenCalled();
+    expect(originFocusSpy).not.toHaveBeenCalled();
+    expect(bodyFocusSpy).not.toHaveBeenCalled();
+    frameFocusSpy.mockRestore();
+    originFocusSpy.mockRestore();
+    bodyFocusSpy.mockRestore();
+    modalButton.remove();
+
+    // Reacquires origin in newly rendered contents when display replaces the active section DOM while allowed to focus.
+    originRects.mockReturnValue([new DOMRect(420, 40, 20, 18)] as unknown as DOMRectList);
+    let reacquiredLink!: HTMLAnchorElement;
     mockRendition.display.mockImplementationOnce(async () => {
-      originRects.mockReturnValue([new DOMRect(20, 40, 20, 18)] as unknown as DOMRectList);
+      doc.body.innerHTML = `
+        <p>
+          <a id="fn-ref-1" href="#fn-1">1</a>
+          <a id="fn-ref-2" href="#fn-2">2</a>
+        </p>
+        <aside id="fn-1">Footnote body text.</aside>
+        <ol><li id="fn-2">Second footnote list item.</li></ol>
+      `;
+      reacquiredLink = doc.getElementById('fn-ref-1') as HTMLAnchorElement;
+      vi.spyOn(reacquiredLink, 'getClientRects').mockReturnValue([
+        new DOMRect(20, 40, 20, 18),
+      ] as unknown as DOMRectList);
+      const refreshedContents = {
+        ...contents,
+        document: doc,
+        range: (cfi: string) => {
+          if (!cfi.includes('/4/2/2/')) return null;
+          const range = doc.createRange();
+          range.selectNodeContents(reacquiredLink);
+          return range;
+        },
+      } as unknown as Contents;
+      mockRendition.getContents.mockReturnValue([refreshedContents]);
+      await prepareContents(refreshedContents);
     });
     doc.body.focus();
-    await expect(session.focusLinkReturnTarget(returnTarget)).resolves.toBe(true);
+    await expect(session.focusLinkReturnTarget(returnTarget, () => true)).resolves.toBe(true);
     expect(mockRendition.display).toHaveBeenCalledWith('epubcfi(/6/2!/4/2/2/1:0,/1:0,/1:1)');
-    expect(doc.activeElement).toBe(originLink);
+    expect(originLink.isConnected).toBe(false);
+    expect(document.activeElement).toBe(frame);
+    expect(doc.activeElement).toBe(reacquiredLink);
 
     // 4. Unloading a section removes temporary tabindex="-1" on <li> fragment targets even before blur.
-    secondLink.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    const refreshedSecondLink = doc.getElementById('fn-ref-2') as HTMLAnchorElement;
+    const refreshedListItemFootnote = doc.getElementById('fn-2') as HTMLElement;
+    vi.spyOn(refreshedSecondLink, 'getClientRects').mockReturnValue([
+      new DOMRect(45, 40, 20, 18),
+    ] as unknown as DOMRectList);
+    mockRendition.getContents.mockReturnValue([contents]);
+    refreshedSecondLink.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
     relocated({
       start: {
         cfi: 'epubcfi(/6/2!/4/6/1:0)',
@@ -1082,13 +1148,13 @@ describe('ReaderSession', () => {
         displayed: { page: 2, total: 2 },
       },
     } as Location);
-    expect(doc.activeElement).toBe(listItemFootnote);
-    expect(listItemFootnote.getAttribute('tabindex')).toBe('-1');
+    expect(doc.activeElement).toBe(refreshedListItemFootnote);
+    expect(refreshedListItemFootnote.getAttribute('tabindex')).toBe('-1');
     unloadedHook?.({ contents });
-    expect(listItemFootnote.hasAttribute('tabindex')).toBe(false);
+    expect(refreshedListItemFootnote.hasAttribute('tabindex')).toBe(false);
 
     await prepareContents(contents);
-    originLink.remove();
+    reacquiredLink.remove();
     await expect(session.focusLinkReturnTarget(returnTarget)).resolves.toBe(false);
     expect(doc.activeElement).toBe(doc.body);
 

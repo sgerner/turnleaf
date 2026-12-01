@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { Capacitor } from '@capacitor/core';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -1620,6 +1621,75 @@ describe('Library reading progress helpers and reconciliation flows', () => {
         pagesRead: 200,
         lastReadAt: '2026-04-20T08:00:00.000Z',
       });
+    });
+
+    it('confirms native networkStatusChange connected events via Network.getStatus before syncing offline progress', async () => {
+      const nativeSpy = vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true);
+      const originalOnLine = Object.getOwnPropertyDescriptor(window.navigator, 'onLine');
+      Object.defineProperty(window.navigator, 'onLine', {
+        configurable: true,
+        value: true,
+      });
+      try {
+        let statusConnected = false;
+        networkGetStatusMock.mockImplementation(async () => ({
+          connected: statusConnected,
+          connectionType: statusConnected ? 'wifi' : 'none',
+        }));
+        let networkChangeListener:
+          ((status: { connected: boolean; connectionType: string }) => void) | undefined;
+        networkAddListenerMock.mockImplementation(
+          async (
+            event: string,
+            listener: (status: { connected: boolean; connectionType: string }) => void,
+          ) => {
+            if (event === 'networkStatusChange') networkChangeListener = listener;
+            return { remove: async () => {} };
+          },
+        );
+
+        mounted = mount(Library, {
+          target,
+          props: {
+            server,
+            apiKey: 'secret-api-key',
+            theme: 'fennec',
+            mode: 'dark',
+            onThemeChange: vi.fn(),
+            onModeChange: vi.fn(),
+            onApiKeyChange: vi.fn(),
+            onServerDeleted: vi.fn(),
+            onChangeServerAddress: vi.fn(),
+          },
+        });
+
+        await vi.waitFor(() => {
+          expect(target.querySelector('[data-book-open]')).not.toBeNull();
+          expect(networkChangeListener).toBeDefined();
+        });
+        flushSync();
+        expect(flushProgressMock).not.toHaveBeenCalled();
+        expect(getBookSeriesMock).not.toHaveBeenCalled();
+
+        // Simulate a transient native failover { connected: true } event while Network.getStatus() is already false
+        networkChangeListener!({ connected: true, connectionType: 'cellular' });
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        expect(flushProgressMock).not.toHaveBeenCalled();
+        expect(getBookSeriesMock).not.toHaveBeenCalled();
+
+        // Genuinely restore native connectivity -> queued progress uploads and catalog refreshes
+        statusConnected = true;
+        networkChangeListener!({ connected: true, connectionType: 'wifi' });
+        await vi.waitFor(() => {
+          expect(flushProgressMock).toHaveBeenCalled();
+          expect(getBookSeriesMock).toHaveBeenCalledTimes(1);
+        });
+      } finally {
+        nativeSpy.mockRestore();
+        if (originalOnLine) {
+          Object.defineProperty(window.navigator, 'onLine', originalOnLine);
+        }
+      }
     });
   });
 });

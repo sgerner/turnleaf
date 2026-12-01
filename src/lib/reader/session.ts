@@ -1188,10 +1188,13 @@ export class ReaderSession {
     }
   }
 
-  async focusLinkReturnTarget(target: ReaderLinkReturnTarget): Promise<boolean> {
-    if (!this.rendition) return false;
+  async focusLinkReturnTarget(
+    target: ReaderLinkReturnTarget,
+    canFocus: () => boolean = () => true,
+  ): Promise<boolean> {
+    if (!this.rendition || !canFocus()) return false;
     const generation = this.locationGeneration;
-    const contentsList = this.getActiveContents();
+    let contentsList = this.getActiveContents();
 
     for (const contents of contentsList) {
       const doc = contents.document;
@@ -1207,17 +1210,32 @@ export class ReaderSession {
           } catch {
             // Keep current page if fine-grained anchor CFI alignment fails.
           }
-          if (!this.isCurrentLocationOperation(generation)) return false;
+          if (!this.isCurrentLocationOperation(generation) || !canFocus()) return false;
+          contentsList = this.getActiveContents();
+          for (const nextContents of contentsList) {
+            if (!nextContents.document) continue;
+            const reacquiredOrigin = this.findReturnLinkElement(nextContents, target);
+            if (!reacquiredOrigin?.isConnected) continue;
+            if (!canFocus()) return false;
+            if (this.focusContentElement(reacquiredOrigin, nextContents)) {
+              return true;
+            }
+          }
+          break;
         }
       }
+      if (!canFocus()) return false;
       if (origin.isConnected && this.focusContentElement(origin, contents)) {
         return true;
       }
     }
 
+    if (!canFocus()) return false;
+    contentsList = this.getActiveContents();
     for (const contents of contentsList) {
       const body = contents.document?.body;
       if (body) {
+        if (!canFocus()) return false;
         this.focusContentElement(body, contents);
         break;
       }
@@ -1640,10 +1658,24 @@ export class ReaderSession {
   ): Promise<void> {
     if (!this.rendition) return;
     try {
-      await this.navigate(() => this.rendition!.display(cfi));
+      const pending = this.navigate(() => this.rendition!.display(cfi));
+      const generation = this.locationGeneration;
+      await pending;
+      if (!this.isCurrentLocationOperation(generation)) return;
       const container = this.bindEpubContainer(contents);
       if (container) this.lockedScrollLeft = container.scrollLeft;
       this.syncVisibleColumnLinks();
+      const frame = contents.window?.frameElement as HTMLElement | null | undefined;
+      const hostDoc = frame?.ownerDocument;
+      const hostActive = hostDoc?.activeElement;
+      if (
+        hostActive &&
+        hostActive !== frame &&
+        hostActive !== hostDoc?.body &&
+        hostActive !== hostDoc?.documentElement
+      ) {
+        return;
+      }
       if (element.isConnected && contents.document?.activeElement !== element) {
         this.aligningFocusTarget = element;
         try {
