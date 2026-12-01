@@ -423,11 +423,16 @@
     session?.destroy();
   });
 
-  function showControls(): void {
-    const restoreToolbarFocus = document.activeElement === topRevealButton;
+  function showControls(restoreToolbarFocus = document.activeElement === topRevealButton): void {
     controlsVisible = true;
     scheduleChromeHide();
-    if (restoreToolbarFocus) void tick().then(() => focusFirstElement(readerToolbar));
+    if (restoreToolbarFocus) {
+      void tick().then(() => {
+        if (!destroyed && controlsVisible && !hasOpenReaderPanel()) {
+          focusFirstElement(readerToolbar);
+        }
+      });
+    }
   }
 
   function restorePanelFocus(opener: HTMLElement | null, fallbackSelector: string): void {
@@ -1810,7 +1815,8 @@
       bind:this={topRevealButton}
       inert={hasOpenReaderPanel()}
       aria-label={t('reader.showControls')}
-      onclick={showControls}
+      onmousedown={(event) => event.preventDefault()}
+      onclick={(event) => showControls(event.detail === 0)}
     ></button>
   {/if}
 
@@ -3078,16 +3084,30 @@
     left: 0;
     right: 0;
     height: var(--reader-safe-top);
+    min-height: 0;
+    padding: 0;
     border: 0;
     background: transparent;
-    pointer-events: none;
+    pointer-events: auto;
     -webkit-tap-highlight-color: transparent;
   }
 
-  .reader-top-reveal:focus,
   .reader-top-reveal:focus-visible {
+    outline: none;
+    box-shadow: none;
+  }
+
+  .reader-top-reveal:focus-visible::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
     height: max(var(--reader-safe-top), 2.75rem);
-    pointer-events: auto;
+    pointer-events: none;
+    outline: 3px solid var(--focus-ring-outer, currentColor);
+    outline-offset: -5px;
+    box-shadow: inset 0 0 0 2px var(--focus-ring-inner, transparent);
   }
 
   .reader-bottom-reveal {
@@ -3109,8 +3129,7 @@
     -webkit-tap-highlight-color: transparent;
   }
 
-  .tap-zones button:focus-visible,
-  .reader-top-reveal:focus-visible {
+  .tap-zones button:focus-visible {
     outline-offset: -5px;
     box-shadow: inset 0 0 0 2px var(--focus-ring-inner, transparent);
   }

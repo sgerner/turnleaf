@@ -1361,19 +1361,103 @@ describe('Reader mount lifecycle', () => {
     expect(document.activeElement).toBe(target.querySelector('[data-reader-focus="sync-latest"]'));
   });
 
-  it('defines non-blocking edge strips, bottom gutter clearance, and 48px compact landscape toolbar targets', () => {
+  it('confines top-reveal tap strip to the reserved gutter and supports touch, keyboard, and TalkBack activation without intercepting EPUB content', async () => {
     expect(readerSource).toMatch(/--reader-bottom-gutter:\s*3rem;/);
     expect(readerSource).toMatch(
-      /\.reader-viewport\s*\{[^}]*bottom:\s*calc\(var\(--reader-safe-bottom\)\s*\+\s*var\(--reader-bottom-gutter\)\);/s,
+      /\.reader-viewport\s*\{[^}]*top:\s*var\(--reader-safe-top\);\s*bottom:\s*calc\(var\(--reader-safe-bottom\)\s*\+\s*var\(--reader-bottom-gutter\)\);/s,
     );
     expect(readerSource).toMatch(
-      /\.reader-top-reveal\s*\{[^}]*height:\s*var\(--reader-safe-top\);[^}]*pointer-events:\s*none;/s,
+      /\.reader-top-reveal\s*\{[^}]*height:\s*var\(--reader-safe-top\);[^}]*pointer-events:\s*auto;/s,
+    );
+    expect(readerSource).not.toMatch(/\.reader-top-reveal\s*\{[^}]*pointer-events:\s*none;/s);
+    expect(readerSource).not.toMatch(/\.reader-top-reveal:focus(?![-\w])[^{]*\{[^}]*height:/s);
+    expect(readerSource).toMatch(
+      /\.reader-top-reveal:focus-visible::after\s*\{[^}]*height:\s*max\(var\(--reader-safe-top\),\s*2\.75rem\);[^}]*pointer-events:\s*none;/s,
     );
     expect(readerSource).toMatch(
       /\.reader-bottom-reveal\s*\{[^}]*height:\s*max\(2\.5rem,\s*calc\(var\(--reader-inset-bottom\)\s*\+\s*1\.5rem\)\);/s,
     );
     expect(readerSource).toMatch(
       /@media\s*\(max-height:\s*28rem\)\s*\{[\s\S]*?\.reader-toolbar-actions\s*:global\(button\)\s*\{[^}]*min-height:\s*48px;/,
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-top-reveal',
+        title: 'Dawn',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    const session = sessionInstances[0]!;
+    session.onLocation?.(makeLocation(), 'restore');
+    flushSync();
+
+    const frame = target.querySelector<HTMLIFrameElement>('.reader-viewport iframe')!;
+    frame.setAttribute('tabindex', '-1');
+
+    // 1. Touch tap in the reserved top gutter (detail: 1, unfocused) reveals controls without stealing EPUB frame focus,
+    // and even if pointerdown focuses the button before click, toolbar focus is not forced so auto-hide keeps .reader-top-reveal unfocused.
+    vi.useFakeTimers();
+    try {
+      frame.focus();
+      const touchReveal = target.querySelector<HTMLButtonElement>('.reader-top-reveal')!;
+      touchReveal.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+      await settle();
+      expect(target.querySelector('.reader-top')).not.toBeNull();
+      expect(document.activeElement).toBe(frame);
+
+      session.onTap?.('next');
+      await settle();
+      expect(session.next).toHaveBeenCalledOnce();
+
+      session.onTap?.('center');
+      await settle();
+      expect(target.querySelector('.reader-top')).toBeNull();
+
+      const mouseReveal = target.querySelector<HTMLButtonElement>('.reader-top-reveal')!;
+      mouseReveal.focus();
+      mouseReveal.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+      await settle();
+      expect(target.querySelector('.reader-top')).not.toBeNull();
+      expect(target.querySelector('.reader-top')!.contains(document.activeElement)).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      await settle();
+      expect(target.querySelector('.reader-top')).toBeNull();
+      expect(document.activeElement).not.toBe(target.querySelector('.reader-top-reveal'));
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 2. Keyboard activation (focused top-reveal + Enter/Space detail: 0 click) reveals controls and focuses the toolbar.
+    const keyboardReveal = target.querySelector<HTMLButtonElement>('.reader-top-reveal')!;
+    keyboardReveal.focus();
+    expect(document.activeElement).toBe(keyboardReveal);
+    keyboardReveal.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }));
+    await settle();
+    expect(target.querySelector('.reader-top')).not.toBeNull();
+    expect(document.activeElement).toBe(
+      target.querySelector<HTMLButtonElement>('[aria-label="Back to library"]'),
+    );
+
+    session.onTap?.('center');
+    await settle();
+    expect(target.querySelector('.reader-top')).toBeNull();
+
+    // 3. TalkBack ACTION_CLICK (detail: 0 click without prior DOM focus on topRevealButton) reveals controls
+    // and transfers focus to the toolbar instead of stranding focus when .reader-top-reveal unmounts.
+    frame.focus();
+    const talkBackReveal = target.querySelector<HTMLButtonElement>('.reader-top-reveal')!;
+    talkBackReveal.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }));
+    await settle();
+    expect(target.querySelector('.reader-top')).not.toBeNull();
+    expect(document.activeElement).toBe(
+      target.querySelector<HTMLButtonElement>('[aria-label="Back to library"]'),
     );
   });
 
