@@ -1,6 +1,5 @@
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { verifyGitCleanAndroid } from './check-capacitor-manifests.mjs';
 import { runCommand } from './run-command.mjs';
 import {
   detectJavaCompatibility,
@@ -75,7 +74,7 @@ export async function main(
     validateSdk = () => validateAndroidSdk(sdkCandidates({ env: environment, platform })),
     detectJava = detectJavaCompatibility,
     run = runCommand,
-    verifyAndroidGitClean = verifyGitCleanAndroid,
+    verifyAndroidGitClean,
     log = console.log,
     errorLog = console.error,
   } = {},
@@ -114,13 +113,18 @@ export async function main(
   log(`Using Android SDK at ${sdk.sdk.path} for Capacitor and Gradle.`);
 
   try {
+    const runAndroidGitCleanCheck =
+      verifyAndroidGitClean ??
+      (checkAndroidGitClean
+        ? (await import('./check-capacitor-manifests.mjs')).verifyGitCleanAndroid
+        : null);
     if (!reuseWebBuild) await run(npm, ['run', 'build'], { cwd: projectRoot, env: baseEnv });
     await run(npm, ['exec', '--', 'cap', 'sync', 'android'], {
       cwd: projectRoot,
       env: baseEnv,
     });
     if (checkAndroidGitClean) {
-      verifyAndroidGitClean({ cwd: projectRoot, errorLog });
+      runAndroidGitCleanCheck({ cwd: projectRoot, errorLog });
     }
     let buildError;
     let stopError;
@@ -140,7 +144,7 @@ export async function main(
     if (buildError) throw buildError;
     if (stopError) throw stopError;
     if (checkAndroidGitClean) {
-      verifyAndroidGitClean({ cwd: projectRoot, errorLog });
+      runAndroidGitCleanCheck({ cwd: projectRoot, errorLog });
     }
   } catch (error) {
     errorLog(error.message);
