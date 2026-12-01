@@ -95,6 +95,7 @@
     initialXPath = null,
     initialPercentage = null,
     nextBook = null,
+    syncSupported = true,
     onBack,
     onRelocated,
     onBookCompleted,
@@ -112,6 +113,7 @@
     initialXPath?: string | null;
     initialPercentage?: number | null;
     nextBook?: NextReaderBook | null;
+    syncSupported?: boolean | undefined;
     onBack: () => void;
     onRelocated: (location: ReaderLocation) => void;
     onBookCompleted?: (() => void) | undefined;
@@ -2083,14 +2085,14 @@
               </svg>
               <span class="reader-toolbar-label">{t('reader.toolbar.search')}</span>
             </button>
-            {#if onSyncLatest}
+            {#if syncSupported}
               <button
                 class="btn preset-tonal-surface min-h-12"
                 type="button"
                 onclick={() => syncLatestLocation()}
                 aria-label={t('reader.toolbar.syncTitle')}
                 title={t('reader.toolbar.syncTitle')}
-                disabled={syncingLatest}
+                disabled={syncingLatest || !onSyncLatest}
               >
                 <svg
                   aria-hidden="true"

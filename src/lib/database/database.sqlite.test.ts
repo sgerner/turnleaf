@@ -2493,4 +2493,188 @@ describe('idempotent v10 schema upgrades across earlier versions', () => {
       file_size: 340000,
     });
   });
+
+  it('preserves downstream v11-v14 study tables, sync_queue error keys, and same-series has_cover_image during lineage remaps and unmapped retention', async () => {
+    const opened = await createMemorySqliteDatabase({
+      id: 'primary',
+      displayName: 'Primary server',
+      baseUrl: 'https://primary.example.com',
+      credentialRef: 'primary-credential',
+      kavitaVersion: null,
+      lastConnectedAt: baseBook.createdAt,
+    });
+    db = opened.db;
+    const { adapter } = opened;
+    db.exec(`
+      CREATE TABLE annotations (
+        id TEXT PRIMARY KEY NOT NULL,
+        book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+        sync_state TEXT NOT NULL DEFAULT 'synced'
+      );
+      CREATE TABLE bookmarks (
+        id TEXT PRIMARY KEY NOT NULL,
+        book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+        sync_state TEXT NOT NULL DEFAULT 'synced'
+      );
+      ALTER TABLE books ADD COLUMN writers_json TEXT;
+      ALTER TABLE books ADD COLUMN has_cover_image INTEGER;
+      ALTER TABLE sync_queue ADD COLUMN last_error_key TEXT;
+      ALTER TABLE sync_queue ADD COLUMN last_error_params TEXT;
+    `);
+
+    const sameSeriesOld: BookRecord = {
+      id: 'primary:60:600',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 60,
+      volumeId: 6,
+      chapterId: 600,
+      fileId: 6001,
+      fileName: 'vol1.epub',
+      title: 'Hyperion',
+      author: 'Dan Simmons',
+      series: 'Hyperion Cantos',
+      descriptionHtml: null,
+      format: 'EPUB',
+      pages: 300,
+      pagesRead: 120,
+      createdAt: '2026-09-05',
+      lastReadAt: '2026-09-06T00:00:00.000Z',
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: 400000,
+      remoteFileSize: 400000,
+      chapterKey: 'isbn:9780553283686',
+      sortOrder: 1,
+      minNumber: 1,
+      volumeNumber: 1,
+    };
+    const crossSeriesOld: BookRecord = {
+      ...sameSeriesOld,
+      id: 'primary:61:610',
+      seriesId: 61,
+      volumeId: 7,
+      chapterId: 610,
+      fileId: 6101,
+      fileName: 'fall.epub',
+      title: 'The Fall of Hyperion',
+      chapterKey: 'isbn:9780553288209',
+      sortOrder: 2,
+      minNumber: 2,
+      volumeNumber: 2,
+    };
+    const retainedByAnnotation: BookRecord = {
+      ...sameSeriesOld,
+      id: 'primary:62:620',
+      seriesId: 62,
+      chapterId: 620,
+      fileId: 6201,
+      title: 'Endymion',
+      chapterKey: 'isbn:9780553572940',
+    };
+    const prunedPendingDelete: BookRecord = {
+      ...sameSeriesOld,
+      id: 'primary:63:630',
+      seriesId: 63,
+      chapterId: 630,
+      fileId: 6301,
+      title: 'The Rise of Endymion',
+      chapterKey: 'isbn:9780553572988',
+    };
+
+    await replaceBooksInTransaction(adapter, 'primary', [
+      sameSeriesOld,
+      crossSeriesOld,
+      retainedByAnnotation,
+      prunedPendingDelete,
+    ]);
+    db.prepare('UPDATE books SET writers_json = ?, has_cover_image = 1 WHERE id IN (?, ?)').run(
+      '["Dan Simmons"]',
+      sameSeriesOld.id,
+      crossSeriesOld.id,
+    );
+    db.prepare(
+      `INSERT INTO sync_queue
+        (book_id, payload_json, attempt_count, last_error, last_error_key, last_error_params, created_at, updated_at, revision)
+        VALUES (?, '{"pageNum":120}', 2, 'Network error', 'sync.err', '{"code":1}', '2026-09-06T00:00:00.000Z', '2026-09-06T00:00:00.000Z', 1)`,
+    ).run(sameSeriesOld.id);
+    db.prepare('INSERT INTO annotations (id, book_id, sync_state) VALUES (?, ?, ?)').run(
+      'ann-same',
+      sameSeriesOld.id,
+      'synced',
+    );
+    db.prepare('INSERT INTO annotations (id, book_id, sync_state) VALUES (?, ?, ?)').run(
+      'ann-retained',
+      retainedByAnnotation.id,
+      'synced',
+    );
+    db.prepare('INSERT INTO annotations (id, book_id, sync_state) VALUES (?, ?, ?)').run(
+      'ann-deleted',
+      prunedPendingDelete.id,
+      'pending_delete',
+    );
+
+    const remapped = await reconcileBooksInTransaction(
+      adapter,
+      'primary',
+      [
+        { ...sameSeriesOld, id: 'primary:60:601', chapterId: 601, fileId: 6002 },
+        { ...crossSeriesOld, id: 'primary:70:710', seriesId: 70, chapterId: 710, fileId: 7102 },
+      ],
+      '2026-09-07T00:00:00.000Z',
+    );
+
+    expect(remapped).toEqual(
+      new Map([
+        ['primary:60:600', 'primary:60:601'],
+        ['primary:61:610', 'primary:70:710'],
+      ]),
+    );
+    expect(
+      db
+        .prepare(
+          'SELECT id, writers_json, has_cover_image, sort_order, remote_available FROM books ORDER BY id',
+        )
+        .all(),
+    ).toEqual([
+      {
+        id: 'primary:60:601',
+        writers_json: '["Dan Simmons"]',
+        has_cover_image: 1,
+        sort_order: 1,
+        remote_available: 1,
+      },
+      {
+        id: 'primary:62:620',
+        writers_json: null,
+        has_cover_image: null,
+        sort_order: 1,
+        remote_available: 0,
+      },
+      {
+        id: 'primary:70:710',
+        writers_json: '["Dan Simmons"]',
+        has_cover_image: null,
+        sort_order: 2,
+        remote_available: 1,
+      },
+    ]);
+    expect(
+      db
+        .prepare(
+          'SELECT attempt_count, last_error, last_error_key, last_error_params FROM sync_queue WHERE book_id=?',
+        )
+        .get('primary:60:601'),
+    ).toEqual({
+      attempt_count: 0,
+      last_error: null,
+      last_error_key: null,
+      last_error_params: null,
+    });
+    expect(db.prepare('SELECT id, book_id FROM annotations ORDER BY id').all()).toEqual([
+      { id: 'ann-retained', book_id: 'primary:62:620' },
+      { id: 'ann-same', book_id: 'primary:60:601' },
+    ]);
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
 });

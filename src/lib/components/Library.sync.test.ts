@@ -775,7 +775,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(progressUploads).toBe(1);
   });
 
-  it('suppresses transient native cellular handoff requests when connectivity drops before settling', async () => {
+  it('suppresses transient native cellular handoff requests when connectivity drops before status confirmation', async () => {
     nativeRuntime.enabled = true;
     let navOnline = true;
     Object.defineProperty(window.navigator, 'onLine', {
@@ -808,13 +808,11 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     }
     await new Promise((resolve) => setTimeout(resolve, 20));
 
-    networkConnected = true;
+    // Transient cellular event fires, then transport drops before live Network.getStatus() confirms it
+    networkConnected = false;
     for (const listener of networkListeners) {
       listener({ connected: true, connectionType: 'cellular' });
     }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-
-    networkConnected = false;
     navOnline = false;
     for (const listener of networkListeners) {
       listener({ connected: false, connectionType: 'none' });

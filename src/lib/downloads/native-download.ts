@@ -35,6 +35,7 @@ export class EpubTransferError extends Error {
   constructor(
     readonly status: number | undefined,
     readonly connectionFailed: boolean,
+    readonly transportDenied = false,
   ) {
     super('The EPUB transfer failed.');
   }
@@ -317,6 +318,7 @@ async function downloadFileWithRedirects(options: {
   readTimeout?: number;
   signal?: AbortSignal | undefined;
   onHop?: ((url: string) => void) | undefined;
+  beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined;
 }): Promise<void> {
   const redirects = createRedirectState(
     options.initialUrl,
@@ -325,6 +327,11 @@ async function downloadFileWithRedirects(options: {
     options.normalizedInitialUrl,
   );
   while (true) {
+    if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (options.beforeTransfer && !(await options.beforeTransfer(options.signal))) {
+      if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      throw new EpubTransferError(undefined, true, true);
+    }
     if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     options.onHop?.(redirects.currentUrl);
     try {
@@ -358,6 +365,7 @@ export async function downloadEpub(
   onProgress?: (percent: number) => void,
   serverOrigin?: string,
   archiveTarget?: EpubArchiveTarget,
+  beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
 ): Promise<DownloadedBookFile> {
   if (!Capacitor.isNativePlatform()) throw new Error('Downloads require the native application.');
   const transferTarget = assertSafeTransferTarget(
@@ -404,10 +412,11 @@ export async function downloadEpub(
               onHop: (url) => {
                 activeHopUrl = url;
               },
+              beforeTransfer,
             });
             break;
           } catch (error) {
-            if (error instanceof KavitaError) throw error;
+            if (error instanceof KavitaError || error instanceof EpubTransferError) throw error;
             const { code, status } = readTransferFailure(error);
             const connectionFailed = code === 'OS-PLUG-FLTR-0008';
             const retryable =
@@ -516,6 +525,7 @@ async function cacheCoverAtKey(
   allowDownload: CoverDownloadAllowance = true,
   serverOrigin?: string,
   canDownload?: () => boolean | Promise<boolean>,
+  beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
 ): Promise<string> {
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   const target = assertSafeTransferTarget(
@@ -545,6 +555,7 @@ async function cacheCoverAtKey(
           connectTimeout: 5_000,
           readTimeout: 5_000,
           signal,
+          beforeTransfer,
         });
       },
       verify: (downloaded) => {
@@ -570,6 +581,7 @@ export async function cacheCover(
   allowDownload: CoverDownloadAllowance = true,
   serverOrigin?: string,
   canDownload?: () => boolean | Promise<boolean>,
+  beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
 ): Promise<string> {
   return cacheCoverAtKey(
     downloadUrl,
@@ -580,6 +592,7 @@ export async function cacheCover(
     allowDownload,
     serverOrigin,
     canDownload,
+    beforeTransfer,
   );
 }
 
@@ -594,6 +607,7 @@ export interface CacheBookCoverOptions {
   allowDownload?: CoverDownloadAllowance;
   serverOrigin?: string;
   canDownload?: () => boolean | Promise<boolean>;
+  beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined;
 }
 
 export async function cacheBookCover({
@@ -607,6 +621,7 @@ export async function cacheBookCover({
   allowDownload = true,
   serverOrigin,
   canDownload,
+  beforeTransfer,
 }: CacheBookCoverOptions): Promise<string> {
   const chapterKey = `chapter-${chapterId}`;
   try {
@@ -619,9 +634,20 @@ export async function cacheBookCover({
       allowDownload,
       serverOrigin,
       canDownload,
+      beforeTransfer,
     );
   } catch (error) {
-    if (signal?.aborted || error instanceof KavitaError) throw error;
+    if (
+      signal?.aborted ||
+      error instanceof KavitaError ||
+      (error instanceof EpubTransferError &&
+        (error.transportDenied ||
+          error.connectionFailed ||
+          error.status === 401 ||
+          error.status === 403))
+    ) {
+      throw error;
+    }
     const failure = error as { code?: unknown; data?: { httpStatus?: unknown } } | null;
     const httpStatus = failure?.data?.httpStatus;
     if (httpStatus === 401 || httpStatus === 403 || failure?.code === 'OS-PLUG-FLTR-0008') {
@@ -636,6 +662,7 @@ export async function cacheBookCover({
       allowDownload,
       serverOrigin,
       canDownload,
+      beforeTransfer,
     );
   }
 }

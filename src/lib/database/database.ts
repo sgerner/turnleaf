@@ -1345,20 +1345,25 @@ const bookColumnsWithoutId = BASE_BOOK_COLUMNS_WITHOUT_ID.join(', ');
 const OPTIONAL_STUDY_TABLES = ['annotations', 'bookmarks', 'reading_history'] as const;
 
 interface IdentityMigrationSchema {
+  extraBookColumns: readonly string[];
   bookColumnsCsv: string;
   studyTables: ReadonlySet<string>;
+  hasSyncQueueErrorKeys: boolean;
 }
 
 const DEFAULT_IDENTITY_MIGRATION_SCHEMA: IdentityMigrationSchema = {
+  extraBookColumns: [],
   bookColumnsCsv: bookColumnsWithoutId,
   studyTables: new Set(),
+  hasSyncQueueErrorKeys: false,
 };
 
 async function queryIdentityMigrationSchema(
   db: Pick<SQLiteDBConnection, 'query'>,
 ): Promise<IdentityMigrationSchema> {
-  const [tableInfo, studyTableInfo] = await Promise.all([
+  const [tableInfo, syncQueueInfo, studyTableInfo] = await Promise.all([
     db.query("PRAGMA table_info('books')"),
+    db.query("PRAGMA table_info('sync_queue')"),
     db.query(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('annotations', 'bookmarks', 'reading_history')",
     ),
@@ -1376,9 +1381,15 @@ async function queryIdentityMigrationSchema(
       .map((row) => String(row.name))
       .filter((name) => (OPTIONAL_STUDY_TABLES as readonly string[]).includes(name)),
   );
+  const syncQueueColumns = new Set(
+    (syncQueueInfo.values ?? []).map((row) => String(row.name).toLowerCase()),
+  );
   return {
+    extraBookColumns,
     bookColumnsCsv: allColumns,
     studyTables,
+    hasSyncQueueErrorKeys:
+      syncQueueColumns.has('last_error_key') && syncQueueColumns.has('last_error_params'),
   };
 }
 
@@ -1420,7 +1431,7 @@ function moveBookIdentityTasks(
   for (const studyTable of OPTIONAL_STUDY_TABLES) {
     if (schema.studyTables.has(studyTable)) {
       tasks.push({
-        statement: `UPDATE ${studyTable} SET book_id = ? WHERE book_id = ?`,
+        statement: `UPDATE OR IGNORE ${studyTable} SET book_id = ? WHERE book_id = ?`,
         values: [targetId, sourceId],
       });
     }
@@ -1690,6 +1701,22 @@ const retainedBookCondition = `(download_path IS NOT NULL OR download_status='av
     AND TRIM(preferences.value) NOT IN ('', '[]')
   ))`;
 
+function buildRetainedBookCondition(schema: IdentityMigrationSchema): string {
+  const studyChecks: string[] = [];
+  if (schema.studyTables.has('annotations')) {
+    studyChecks.push(
+      "EXISTS (SELECT 1 FROM annotations WHERE annotations.book_id=books.id AND annotations.sync_state!='pending_delete')",
+    );
+  }
+  if (schema.studyTables.has('bookmarks')) {
+    studyChecks.push(
+      "EXISTS (SELECT 1 FROM bookmarks WHERE bookmarks.book_id=books.id AND bookmarks.sync_state!='pending_delete')",
+    );
+  }
+  if (studyChecks.length === 0) return retainedBookCondition;
+  return `(${retainedBookCondition} OR ${studyChecks.join(' OR ')})`;
+}
+
 interface ExistingBookSnapshot extends LineageCandidate {
   libraryId: number;
   volumeId: number;
@@ -1721,6 +1748,7 @@ export async function reconcileBooksInTransaction(
     const remapped = new Map<string, string>();
     let lineageRemapped = new Map<string, string>();
     let identityTasks: capTask[] = [];
+    let schema = DEFAULT_IDENTITY_MIGRATION_SCHEMA;
     const existingById = new Map<string, ExistingBookSnapshot>();
     const readingByBookId = new Map<
       string,
@@ -1775,11 +1803,10 @@ export async function reconcileBooksInTransaction(
       const plan = hasFileIds
         ? planBookFileReconciliation(serverId, existingSnapshots, books)
         : null;
+      if ((plan && plan.rekeys.length > 0) || !preserveMissing) {
+        schema = await queryIdentityMigrationSchema(queryDb);
+      }
       if (plan) {
-        const schema =
-          plan.rekeys.length > 0
-            ? await queryIdentityMigrationSchema(queryDb)
-            : DEFAULT_IDENTITY_MIGRATION_SCHEMA;
         identityTasks = plannedNativeIdentityTasks(serverId, plan, schema);
         for (const { oldId, newId } of plan.rekeys) {
           if (oldId !== newId) remapped.set(oldId, newId);
@@ -1938,6 +1965,24 @@ export async function reconcileBooksInTransaction(
     for (const [oldId, newId] of lineageRemapped) {
       const newBook = incomingById.get(newId);
       if (!newBook) continue;
+      if (schema.extraBookColumns.length > 0) {
+        const oldRow = existingById.get(oldId);
+        const columnsToPreserve = schema.extraBookColumns.filter(
+          (col) => col !== 'has_cover_image' || oldRow?.seriesId === newBook.seriesId,
+        );
+        if (columnsToPreserve.length > 0) {
+          const assignments = columnsToPreserve
+            .map(
+              (col) =>
+                `${col} = COALESCE(books.${col}, (SELECT old.${col} FROM books AS old WHERE old.id = ?))`,
+            )
+            .join(', ');
+          tasks.push({
+            statement: `UPDATE books SET ${assignments} WHERE id=?`,
+            values: [...columnsToPreserve.map(() => oldId), newId],
+          });
+        }
+      }
       if (readingByBookId.has(oldId)) {
         tasks.push({
           statement: 'UPDATE OR REPLACE reading_state SET book_id=? WHERE book_id=?',
@@ -1960,9 +2005,12 @@ export async function reconcileBooksInTransaction(
             pages: newBook.pages,
             pagesRead: mergedPagesReadByNewId.get(newId) ?? newBook.pagesRead,
           });
+          const clearErrorKeys = schema.hasSyncQueueErrorKeys
+            ? ', last_error_key=NULL, last_error_params=NULL'
+            : '';
           tasks.push({
             statement: `UPDATE OR REPLACE sync_queue
-              SET book_id=?, payload_json=?, attempt_count=0, last_attempt_at=NULL, last_error=NULL
+              SET book_id=?, payload_json=?, attempt_count=0, last_attempt_at=NULL, last_error=NULL${clearErrorKeys}
               WHERE book_id=?`,
             values: [newId, rewrittenPayload, oldId],
           });
@@ -1997,6 +2045,14 @@ export async function reconcileBooksInTransaction(
           ],
         });
       }
+      for (const studyTable of OPTIONAL_STUDY_TABLES) {
+        if (schema.studyTables.has(studyTable)) {
+          tasks.push({
+            statement: `UPDATE OR IGNORE ${studyTable} SET book_id = ? WHERE book_id = ?`,
+            values: [newId, oldId],
+          });
+        }
+      }
       tasks.push({
         statement: 'DELETE FROM books WHERE id=?',
         values: [oldId],
@@ -2004,22 +2060,23 @@ export async function reconcileBooksInTransaction(
     }
 
     if (!preserveMissing) {
+      const effectiveRetainedCondition = buildRetainedBookCondition(schema);
       tasks.push({
         statement: `DELETE FROM preferences WHERE key IN (
           SELECT 'readerBookmarks:' || id FROM books
-            WHERE server_id=? AND remote_available=0 AND NOT ${retainedBookCondition}
+            WHERE server_id=? AND remote_available=0 AND NOT ${effectiveRetainedCondition}
           UNION ALL
           SELECT 'readerAnnotations:' || id FROM books
-            WHERE server_id=? AND remote_available=0 AND NOT ${retainedBookCondition}
+            WHERE server_id=? AND remote_available=0 AND NOT ${effectiveRetainedCondition}
           UNION ALL
           SELECT 'readerHistory:' || id FROM books
-            WHERE server_id=? AND remote_available=0 AND NOT ${retainedBookCondition}
+            WHERE server_id=? AND remote_available=0 AND NOT ${effectiveRetainedCondition}
         )`,
         values: [serverId, serverId, serverId],
       });
       tasks.push({
         statement: `DELETE FROM books WHERE server_id=? AND remote_available=0
-          AND NOT ${retainedBookCondition}`,
+          AND NOT ${effectiveRetainedCondition}`,
         values: [serverId],
       });
     }
@@ -3076,6 +3133,8 @@ export async function removeDownload(bookId: string): Promise<void> {
   const db = await openDatabase();
   await enqueueNativeWrite(async () => {
     const effectiveId = await resolveNativeRemappedBookId(db, bookId);
+    const schema = await queryIdentityMigrationSchema(db);
+    const effectiveRetainedCondition = buildRetainedBookCondition(schema);
     await runNativeStatementSet(db, [
       {
         statement: `UPDATE books SET
@@ -3097,12 +3156,12 @@ export async function removeDownload(bookId: string): Promise<void> {
           'readerAnnotations:' || ?,
           'readerHistory:' || ?
         ) AND EXISTS (
-          SELECT 1 FROM books WHERE id=? AND remote_available=0 AND NOT ${retainedBookCondition}
+          SELECT 1 FROM books WHERE id=? AND remote_available=0 AND NOT ${effectiveRetainedCondition}
         )`,
         values: [effectiveId, effectiveId, effectiveId, effectiveId],
       },
       {
-        statement: `DELETE FROM books WHERE id=? AND remote_available=0 AND NOT ${retainedBookCondition}`,
+        statement: `DELETE FROM books WHERE id=? AND remote_available=0 AND NOT ${effectiveRetainedCondition}`,
         values: [effectiveId],
       },
     ]);

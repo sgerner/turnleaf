@@ -339,7 +339,7 @@ describe('Library native reconnect while Reader is open', () => {
       bookScrollId: '//body/DocFragment[2]/body/h1',
     });
     expect(state.pendingItems).toHaveLength(0);
-    // Catalog refresh remains deferred while Reader is open
-    expect(state.seriesRequests).toBe(0);
+    await waitForCondition(() => state.seriesRequests >= 1);
+    expect(state.seriesRequests).toBe(1);
   });
 });

@@ -30,7 +30,7 @@ const {
 
 vi.mock('@capacitor/network', () => ({
   Network: {
-    getStatus: vi.fn(async () => ({ connected: false, connectionType: 'none' })),
+    getStatus: vi.fn(async () => ({ connected: false, connectionType: 'wifi' })),
     addListener: vi.fn(async () => ({ remove: async () => {} })),
   },
 }));
@@ -225,8 +225,9 @@ beforeEach(async () => {
   });
   Object.defineProperty(window.navigator, 'onLine', {
     configurable: true,
-    value: false,
+    value: true,
   });
+  vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'));
   if (!Element.prototype.animate) {
     Element.prototype.animate = () =>
       ({

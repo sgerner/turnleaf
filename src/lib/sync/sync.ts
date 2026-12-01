@@ -4,7 +4,7 @@ import {
   markSyncFailure,
   type PendingSyncItem,
 } from '../database/database';
-import type { KavitaClient } from '../kavita/client';
+import { KavitaError, type KavitaClient } from '../kavita/client';
 import type { KavitaProgress } from '../kavita/types';
 
 const flushing = new Map<string, Promise<void>>();
@@ -32,7 +32,8 @@ async function run(
 ): Promise<void> {
   const failures: unknown[] = [];
   const attempted = new Map<string, PendingSyncItem>();
-  while (true) {
+  let stoppedByTransport = false;
+  while (!stoppedByTransport) {
     if (canSync) {
       const allowed = canSync();
       if (allowed instanceof Promise ? !(await allowed) : !allowed) break;
@@ -55,6 +56,10 @@ async function run(
         await client.saveProgress(JSON.parse(item.payload) as KavitaProgress);
         await confirmSync(item.bookId, new Date().toISOString(), item.revision, item.updatedAt);
       } catch (error) {
+        if (error instanceof KavitaError && error.transportDenied) {
+          stoppedByTransport = true;
+          break;
+        }
         await markSyncFailure(
           item.bookId,
           error instanceof Error ? error.message : 'Sync failed',
