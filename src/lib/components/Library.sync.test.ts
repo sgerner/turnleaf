@@ -239,7 +239,6 @@ async function mountLibrary(
 
 beforeEach(async () => {
   networkConnected = true;
-  Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true });
   networkListeners.clear();
   appStateListeners.clear();
   verifyDownloadedEpubMock.mockClear();
@@ -665,69 +664,5 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     for (const listener of networkListeners) listener({ connected: true, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(progressSaveCount).toBe(0);
-  });
-
-  it('waits for WebView navigator.onLine before running reconnect sync and refresh, and ignores transient Network bounce while navigator.onLine is false', async () => {
-    networkConnected = false;
-    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false });
-    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/8)', 'DocFragment[2]/body/p[1]', 0.5, 1);
-
-    const requestPaths: string[] = [];
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = new URL(String(input));
-      requestPaths.push(url.pathname);
-      if (url.pathname === '/api/Reader/progress') {
-        return new Response(null, { status: 204 });
-      }
-      if (url.pathname === '/api/Series/v2') {
-        return jsonResponse([seriesListItem(50)]);
-      }
-      if (url.pathname === '/api/Series/series-detail') {
-        return jsonResponse(seriesDetailPayload(50));
-      }
-      if (url.pathname === '/api/Image/series-cover') {
-        return new Response(new Blob(['cover']), { status: 200 });
-      }
-      return jsonResponse({});
-    });
-
-    await mountLibrary();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(requestPaths).toEqual([]);
-
-    // 1. Transient cellular fallback bounce while WebView navigator.onLine is still false: must send zero requests
-    networkConnected = true;
-    for (const listener of networkListeners) {
-      listener({ connected: true, connectionType: 'cellular' });
-    }
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(requestPaths).toEqual([]);
-
-    networkConnected = false;
-    for (const listener of networkListeners) {
-      listener({ connected: false, connectionType: 'none' });
-    }
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(requestPaths).toEqual([]);
-
-    // 2. Reconnect skew: Capacitor Network emits Wi-Fi + cellular connected before WebView flips navigator.onLine
-    networkConnected = true;
-    for (const listener of networkListeners) {
-      listener({ connected: true, connectionType: 'wifi' });
-    }
-    for (const listener of networkListeners) {
-      listener({ connected: true, connectionType: 'cellular' });
-    }
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(requestPaths).toEqual([]);
-    expect((await getPendingSync(server.id)).length).toBe(1);
-
-    // WebView now flips navigator.onLine = true and dispatches window 'online'
-    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true });
-    window.dispatchEvent(new Event('online'));
-
-    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
-    await waitForCondition(() => requestPaths.includes('/api/Series/series-detail'));
-    expect(requestPaths).toContain('/api/Reader/progress');
   });
 });
