@@ -1109,16 +1109,19 @@
             const preDisconnectState = reachability;
             const preDisconnectBanner = offlineMessage;
             const preDisconnectBannerCause = bannerCause;
+            const hadActiveCoverLoad = coverLoadController !== null;
             lastKnownNativeStatus = nextStatus;
             latestAppliedProbeId = ++statusProbeSequence;
             applyAcceptedNetworkStatus(nextStatus);
-            void verifyNativeDisconnect(
-              revision,
-              preDisconnectState,
-              preDisconnectBanner,
-              preDisconnectBannerCause,
-            );
-            scheduleNativeConnectivityRecheck(revision);
+            scheduleNativeConnectivityRecheck(revision, 300, hadActiveCoverLoad);
+            if (!preDisconnectState.offline) {
+              void verifyNativeDisconnect(
+                revision,
+                preDisconnectState,
+                preDisconnectBanner,
+                preDisconnectBannerCause,
+              );
+            }
             return;
           }
           const isPotentialLoss = !hasActiveTransport(nextStatus, {
@@ -1258,13 +1261,28 @@
     return (current?.pendingCount ?? 0) > 0;
   }
 
-  function scheduleNativeConnectivityRecheck(revision: number, delayMs = 300): void {
+  function scheduleNativeConnectivityRecheck(
+    revision: number,
+    delayMs = 300,
+    reloadCoversIfOnline = false,
+  ): void {
     if (!Capacitor.isNativePlatform() || destroyed) return;
     clearNativeConnectivityRecheckTimer();
     nativeConnectivityRecheckTimer = window.setTimeout(() => {
       nativeConnectivityRecheckTimer = null;
       if (destroyed || revision !== networkStatusRevision) return;
-      void confirmNativeNetworkStatus(revision, false);
+      void confirmNativeNetworkStatus(revision, false).then(() => {
+        if (
+          reloadCoversIfOnline &&
+          !destroyed &&
+          revision === networkStatusRevision &&
+          !loading &&
+          !reachability.offline &&
+          !reachability.kavitaUnreachable
+        ) {
+          coverReloadRequest += 1;
+        }
+      });
     }, delayMs);
   }
 
@@ -1336,7 +1354,7 @@
         offlineMessage = '';
       }
       launchReconnectSyncAndRefresh();
-    } else if (transportChanged) {
+    } else if (transportChanged && nativeConnectivityRecheckTimer === null) {
       void hasQueuedSyncItems().then((queued) => {
         if (!destroyed && queued && !reachability.offline) {
           void syncProgress(false);
@@ -1369,33 +1387,11 @@
       return;
     }
     latestAppliedProbeId = probeId;
-    clearNativeConnectivityRecheckTimer();
-    const transition = applyNetworkStatusChange(preDisconnectState, liveStatus, transportOptions());
-    reachability = transition.state;
-    if (transition.shouldReconnect) {
-      clearReconnectSyncRetryTimer();
-      reconnectSyncRetryCount = 0;
-      reconnectBringUpActive = Capacitor.isNativePlatform() && preDisconnectState.offline;
-      reconnectRefreshNeeded = reconnectBringUpActive;
-      initialRefreshPending = true;
-      if (
-        preDisconnectBannerCause !== 'authentication' &&
-        preDisconnectBannerCause !== 'invalid-response'
-      ) {
-        bannerCause = null;
-        offlineMessage = '';
-      } else {
-        bannerCause = preDisconnectBannerCause;
-        offlineMessage = preDisconnectBanner;
-      }
-      launchReconnectSyncAndRefresh();
-    } else {
-      bannerCause = preDisconnectBannerCause;
-      offlineMessage = preDisconnectBanner;
-      if (!loading && !transition.state.kavitaUnreachable) {
-        coverReloadRequest += 1;
-      }
-    }
+    // Keep the 300ms connectivity recheck armed and avoid launching unsolicited requests on an
+    // onLost callback, because Android can still report a departing transport briefly during teardown.
+    reachability = preDisconnectState;
+    bannerCause = preDisconnectBannerCause;
+    offlineMessage = preDisconnectBanner;
   }
 
   async function confirmNativeNetworkStatus(revision: number, recheckAfter = false): Promise<void> {
@@ -1790,7 +1786,7 @@
     requestedRevision = messageRevision,
     requestedMessage = message,
   ): Promise<boolean> {
-    if (destroyed) return Promise.resolve(false);
+    if (destroyed || offline) return Promise.resolve(false);
     if (refreshWork && refreshController?.signal.aborted) {
       return refreshWork.then(() =>
         startRefresh(preserveMessage, requestedRevision, requestedMessage),

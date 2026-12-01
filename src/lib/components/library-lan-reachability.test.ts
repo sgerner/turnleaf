@@ -2447,4 +2447,166 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       vi.mocked(CapacitorHttp.request).mockImplementation(defaultNativeRequest);
     }
   });
+
+  it('sends zero authenticated requests and settles offline when Android onLost callbacks race departing cellular teardown', async () => {
+    fixture = await startKavitaFixture('lan-key-1', { seriesCount: 1 });
+    harness.networkStatus = { connected: true, connectionType: 'wifi' };
+
+    const database = await import('../database/database');
+    const { Network } = await import('@capacitor/network');
+    const { saveApiKey } = await import('../native/credentials');
+    const { default: Library } = await import('./Library.svelte');
+
+    const server: ServerConfig = {
+      id: 'primary',
+      displayName: 'Books',
+      baseUrl: fixture.baseUrl,
+      credentialRef: 'server_primary_api_key',
+      kavitaVersion: '0.8.4',
+      lastConnectedAt: '2026-01-01T00:00:00.000Z',
+    };
+    await saveApiKey(server.credentialRef, 'lan-key-1');
+    await database.saveServer(server);
+
+    const downloadedBook: BookRecord = {
+      id: 'primary:1:101',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 10,
+      chapterId: 101,
+      title: 'LAN Odyssey',
+      author: 'Author One',
+      series: 'LAN Odyssey',
+      descriptionHtml: null,
+      format: 'epub',
+      pages: 10,
+      pagesRead: 0,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastReadAt: null,
+      downloadPath: 'books/primary-1-101.epub',
+      downloadStatus: 'available',
+      fileSize: epubBytes.byteLength,
+    };
+    harness.files.set(downloadedBook.downloadPath!, epubBytes);
+    await database.reconcileBooks('primary', [downloadedBook], {
+      snapshotStartedAt: '2026-01-01T00:00:00.000Z',
+    });
+    await database.markDownloaded(
+      downloadedBook.id,
+      downloadedBook.downloadPath!,
+      epubBytes.byteLength,
+    );
+
+    mountedComponent = mount(Library, {
+      target: container!,
+      props: {
+        server,
+        apiKey: 'lan-key-1',
+        theme: 'vintage',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onChangeServerAddress: vi.fn(),
+      },
+    });
+
+    await waitForCondition(() => harness.files.has('covers/primary/1.img'));
+    await waitForCondition(
+      () =>
+        !container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
+          .disabled,
+    );
+
+    // Queue reading progress and simulate Android `svc wifi disable` + `svc data disable`:
+    // 1. Wi-Fi onLost arrives while getStatus() probe is still pending on the native bridge.
+    // 2. Cellular onLost arrives before Wi-Fi's probe resolves, while ConnectivityManager.getActiveNetwork()
+    //    still transiently reports the departing cellular interface (`{ connected: false, connectionType: 'cellular' }`)
+    //    for a few milliseconds before settling to `{ connected: false, connectionType: 'none' }`.
+    await database.saveLocalProgress(
+      downloadedBook,
+      'epubcfi(/6/4!/4/2:0)',
+      '/body/DocFragment[2]/body/p[1]',
+      0.5,
+      1,
+    );
+    fixture.requests.length = 0;
+    fixture.uploads.length = 0;
+
+    const wifiVerifyProbe = createDeferred<ConnectionStatus>();
+    let teardownStatusCalls = 0;
+    vi.mocked(Network.getStatus).mockImplementation(async () => {
+      teardownStatusCalls += 1;
+      if (teardownStatusCalls === 1) {
+        return wifiVerifyProbe.promise;
+      }
+      if (teardownStatusCalls <= 3) {
+        return { connected: false, connectionType: 'cellular' };
+      }
+      return { ...harness.networkStatus };
+    });
+
+    for (const listener of harness.networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    for (const listener of harness.networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    wifiVerifyProbe.resolve({ connected: true, connectionType: 'cellular' });
+
+    // Android finishes tearing down cellular shortly afterward with no further callback.
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    harness.networkStatus = { connected: false, connectionType: 'none' };
+
+    // Wait past the 300ms native connectivity recheck window: zero authenticated requests
+    // may be sent during teardown, and the 300ms recheck must settle Library into offline mode.
+    await waitForCondition(
+      () =>
+        Boolean(container!.textContent?.includes('No network connection')) &&
+        container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
+          .disabled,
+      1_500,
+    );
+    expect(fixture.requests).toHaveLength(0);
+    expect(fixture.uploads).toHaveLength(0);
+
+    // Also verify single-interface teardown where a single onLost sees departing cellular at T=0ms
+    // and OS status settles to 'none' 20ms later with no subsequent callback: the 300ms recheck
+    // must remain scheduled and transition Library cleanly to offline.
+    vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
+    harness.emitNetworkChange({ connected: true, connectionType: 'cellular' });
+    await waitForCondition(
+      () =>
+        !container!.textContent?.includes('No network connection') &&
+        !container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
+          .disabled,
+    );
+    fixture.requests.length = 0;
+
+    let singleTeardownCalls = 0;
+    vi.mocked(Network.getStatus).mockImplementation(async () => {
+      singleTeardownCalls += 1;
+      if (singleTeardownCalls === 1) {
+        return { connected: true, connectionType: 'cellular' };
+      }
+      return { ...harness.networkStatus };
+    });
+
+    for (const listener of harness.networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    harness.networkStatus = { connected: false, connectionType: 'none' };
+
+    await waitForCondition(
+      () =>
+        Boolean(container!.textContent?.includes('No network connection')) &&
+        container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
+          .disabled,
+      1_500,
+    );
+    expect(fixture.requests).toHaveLength(0);
+  });
 });

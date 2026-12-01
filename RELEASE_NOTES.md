@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: avoid unsolicited requests and preserve recheck on native onLost
 - fix: scope pre-download transport check to native platforms
 - fix: coordinate OS transport availability and Kavita server reachability
 - fix: share generation-bound reader sync and gate recovery reachability on I/O
