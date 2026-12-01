@@ -22,7 +22,7 @@ export const en = {
   'app.resetLocalData': 'Reset local data',
   'app.resetting': 'Resetting...',
   'app.resetLocalDataConfirm':
-    'Reset local data? This clears saved reading progress, settings, and server configuration. Downloaded EPUB files stay on this device but may need to be downloaded again.',
+    'Reset local data? This clears saved reading progress, settings, and server configuration. Valid downloaded EPUB files stay on this device and reconnect after library sync.',
   'app.error.credentialReadFailed':
     'Turnleaf could not read the saved Kavita key. Retry or enter the key again.',
   'app.error.databaseOpenFailed':
@@ -206,6 +206,7 @@ export const en = {
   'library.msg.refreshFailed': 'The Kavita library could not be refreshed. {savedBooks}',
   'library.msg.downloadBusy':
     'A book is already downloading or being cleaned up. Try again when it finishes.',
+  'library.msg.downloadOffline': 'No network connection. Connect to Kavita to download this book.',
   'library.msg.downloadingBook': 'Downloading {title}...',
   'library.msg.downloadAuthRejected':
     'Kavita rejected authentication for this download. Check your API key.',
@@ -261,6 +262,8 @@ export const en = {
     '{succeeded} download removed; {failed} could not be removed ({names}). Try again.',
   'library.msg.removedPartialOther':
     '{succeeded} downloads removed; {failed} could not be removed ({names}). Try again.',
+  'library.msg.removeAllCleanupFailed':
+    'Could not clear all local book files: {detail}. Try again.',
   'library.msg.coverCacheCleared': 'Cover cache cleared.',
   'library.msg.apiKeyUpdated': 'API key updated.',
   'library.msg.serverRemoved': 'Server removed. Add it again to browse the library.',
@@ -338,6 +341,8 @@ export const en = {
   'settings.testing': 'Testing...',
   'settings.newKeyHelp': 'The new key is tested before it is saved.',
   'settings.error.enterNewKey': 'Enter a new Kavita auth key.',
+  'settings.error.updateApiKeyOffline':
+    'No network connection. Connect to Kavita to update the API key.',
   'settings.error.noBookLibraries':
     'This account has no book or light novel libraries. Only EPUB books are supported.',
   'settings.error.updateApiKeyFailed': 'Turnleaf could not update the API key.',

@@ -35,11 +35,14 @@ const {
   setPreferenceMock,
   setPreferencesMock,
   verifyDownloadedEpubMock,
+  bookDownloadPathMock,
   cleanupInterruptedEpubDownloadsMock,
   clearCoverCacheMock,
+  clearDownloadedBooksMock,
   cacheCoverMock,
   deleteDownloadedEpubMock,
   downloadEpubMock,
+  listDownloadedEpubsMock,
   flushProgressMock,
   loadThemeMock,
   getBookSeriesMock,
@@ -75,8 +78,10 @@ const {
   setPreferenceMock: vi.fn<(key: string, value: string) => Promise<void>>(),
   setPreferencesMock: vi.fn(),
   verifyDownloadedEpubMock: vi.fn(),
+  bookDownloadPathMock: vi.fn<(bookId: string) => string | null>(),
   cleanupInterruptedEpubDownloadsMock: vi.fn(),
   clearCoverCacheMock: vi.fn(),
+  clearDownloadedBooksMock: vi.fn(),
   cacheCoverMock: vi.fn(),
   deleteDownloadedEpubMock: vi.fn(),
   downloadEpubMock:
@@ -88,6 +93,7 @@ const {
         onProgress?: (percent: number | null) => void,
       ) => Promise<{ relativePath: string; size: number }>
     >(),
+  listDownloadedEpubsMock: vi.fn(),
   flushProgressMock: vi.fn(),
   loadThemeMock: vi.fn(),
   getBookSeriesMock: vi.fn(),
@@ -148,13 +154,16 @@ vi.mock('../downloads/native-download', () => {
   }
 
   return {
+    bookDownloadPath: bookDownloadPathMock,
     cacheCover: cacheCoverMock,
     clearCoverCache: clearCoverCacheMock,
+    clearDownloadedBooks: clearDownloadedBooksMock,
     cleanupInterruptedEpubDownloads: cleanupInterruptedEpubDownloadsMock,
     deleteDownloadedEpub: deleteDownloadedEpubMock,
     downloadEpub: downloadEpubMock,
     EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
     EpubTransferError: MockEpubTransferError,
+    listDownloadedEpubs: listDownloadedEpubsMock,
     verifyDownloadedEpub: verifyDownloadedEpubMock,
   };
 });
@@ -275,11 +284,14 @@ function resetAllMocks(): void {
     setPreferenceMock,
     setPreferencesMock,
     verifyDownloadedEpubMock,
+    bookDownloadPathMock,
     cleanupInterruptedEpubDownloadsMock,
     clearCoverCacheMock,
+    clearDownloadedBooksMock,
     cacheCoverMock,
     deleteDownloadedEpubMock,
     downloadEpubMock,
+    listDownloadedEpubsMock,
     flushProgressMock,
     loadThemeMock,
     getBookSeriesMock,
@@ -463,10 +475,15 @@ describe('Library card snippets', () => {
     setPreferenceMock.mockResolvedValue(undefined);
     setPreferencesMock.mockResolvedValue(undefined);
 
+    bookDownloadPathMock.mockImplementation(
+      (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
+    );
     cacheCoverMock.mockResolvedValue('');
     clearCoverCacheMock.mockResolvedValue(undefined);
+    clearDownloadedBooksMock.mockResolvedValue(undefined);
     cleanupInterruptedEpubDownloadsMock.mockResolvedValue(undefined);
     deleteDownloadedEpubMock.mockResolvedValue(undefined);
+    listDownloadedEpubsMock.mockResolvedValue(null);
     verifyDownloadedEpubMock.mockResolvedValue({ webViewUrl: 'blob:test-book' });
     flushProgressMock.mockResolvedValue(undefined);
     loadThemeMock.mockResolvedValue(true);
@@ -787,9 +804,8 @@ describe('Library card snippets', () => {
         }),
     );
 
+    mocks.connected = true;
     const root = await mountLibrary();
-
-    // With 140px viewport height in list view (~152px rows + 2 overscan rows), rows 0..2 render initially
     expect(root.querySelector('article[data-book-id="book-3"]')).not.toBeNull();
     expect(root.querySelector('article[data-book-id="book-4"]')).toBeNull();
 
@@ -1066,13 +1082,18 @@ describe('Library reading progress helpers and reconciliation flows', () => {
     saveLocalProgressMock.mockResolvedValue(undefined);
     flushProgressMock.mockResolvedValue(undefined);
 
+    bookDownloadPathMock.mockImplementation(
+      (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
+    );
     verifyDownloadedEpubMock.mockImplementation(async (path: string) => ({
       relativePath: path,
       webViewUrl: `blob:${path}`,
     }));
     cleanupInterruptedEpubDownloadsMock.mockResolvedValue(undefined);
     clearCoverCacheMock.mockResolvedValue(undefined);
+    clearDownloadedBooksMock.mockResolvedValue(undefined);
     deleteDownloadedEpubMock.mockResolvedValue(undefined);
+    listDownloadedEpubsMock.mockResolvedValue(null);
     loadThemeMock.mockResolvedValue(true);
 
     // Return [] so onMount catalog refresh succeeds and keeps kavitaUnreachable = false.

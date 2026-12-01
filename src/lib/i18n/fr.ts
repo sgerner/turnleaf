@@ -24,7 +24,7 @@ export const fr: PartialMessages = {
   'app.resetLocalData': 'Réinitialiser les données locales',
   'app.resetting': 'Réinitialisation…',
   'app.resetLocalDataConfirm':
-    'Réinitialiser les données locales ? Cela efface la progression de lecture, les paramètres et la configuration du serveur enregistrés. Les fichiers EPUB téléchargés restent sur cet appareil mais peuvent devoir être téléchargés à nouveau.',
+    'Réinitialiser les données locales ? Cela efface la progression de lecture, les paramètres et la configuration du serveur enregistrés. Les fichiers EPUB téléchargés valides restent sur cet appareil et sont rétablis après la synchronisation de la bibliothèque.',
   'app.error.credentialReadFailed':
     'Turnleaf n’a pas pu lire la clé Kavita enregistrée. Réessayez ou saisissez à nouveau la clé.',
   'app.error.databaseOpenFailed':
@@ -214,6 +214,8 @@ export const fr: PartialMessages = {
   'library.msg.refreshFailed': 'Impossible d’actualiser la bibliothèque Kavita. {savedBooks}',
   'library.msg.downloadBusy':
     'Un livre est déjà en cours de téléchargement ou de nettoyage. Réessayez une fois terminé.',
+  'library.msg.downloadOffline':
+    'Aucune connexion réseau. Connectez-vous à Kavita pour télécharger ce livre.',
   'library.msg.downloadingBook': 'Téléchargement de {title}…',
   'library.msg.downloadAuthRejected':
     'Kavita a rejeté l’authentification pour ce téléchargement. Vérifiez votre clé API.',
@@ -274,6 +276,8 @@ export const fr: PartialMessages = {
     '{succeeded} téléchargement supprimé ; {failed} n’ont pas pu être supprimés ({names}). Réessayez.',
   'library.msg.removedPartialOther':
     '{succeeded} téléchargements supprimés ; {failed} n’ont pas pu être supprimés ({names}). Réessayez.',
+  'library.msg.removeAllCleanupFailed':
+    'Impossible de supprimer tous les fichiers locaux de livres : {detail}. Réessayez.',
   'library.msg.coverCacheCleared': 'Cache des couvertures effacé.',
   'library.msg.apiKeyUpdated': 'Clé API mise à jour.',
   'library.msg.serverRemoved':
@@ -352,6 +356,8 @@ export const fr: PartialMessages = {
   'settings.testing': 'Test…',
   'settings.newKeyHelp': 'La nouvelle clé est testée avant d’être enregistrée.',
   'settings.error.enterNewKey': 'Saisissez une nouvelle clé d’authentification Kavita.',
+  'settings.error.updateApiKeyOffline':
+    'Aucune connexion réseau. Connectez-vous à Kavita pour mettre à jour la clé API.',
   'settings.error.noBookLibraries':
     'Ce compte ne possède aucune bibliothèque de livres ou de light novels. Seuls les livres EPUB sont pris en charge.',
   'settings.error.updateApiKeyFailed': 'Turnleaf n’a pas pu mettre à jour la clé API.',

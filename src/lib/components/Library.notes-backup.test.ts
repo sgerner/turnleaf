@@ -14,9 +14,17 @@ const mocks = vi.hoisted(() => {
   const events: string[] = [];
   let books: BookRecord[] = [];
   const preferences = new Map<string, string>();
+  const clearDownloadedBooks = vi.fn(async () => {
+    events.push('clearDownloadedBooks');
+  });
   const deleteDownloadedEpub = vi.fn(async (path: string) => {
     events.push(`deleteDownloadedEpub:${path}`);
   });
+  const listDownloadedEpubs = vi.fn(async () =>
+    books
+      .filter((book): book is BookRecord & { downloadPath: string } => Boolean(book.downloadPath))
+      .map((book) => ({ relativePath: book.downloadPath, size: book.fileSize ?? 0 })),
+  );
   const removeApiKey = vi.fn(async (ref: string) => {
     events.push(`removeApiKey:${ref}`);
   });
@@ -26,9 +34,11 @@ const mocks = vi.hoisted(() => {
   const writeFile = vi.fn(async () => ({ uri: 'file:///Documents/backup.json' }));
 
   return {
+    clearDownloadedBooks,
     deleteDownloadedEpub,
     events,
     getBooks: () => books,
+    listDownloadedEpubs,
     preferences,
     removeApiKey,
     removeServer,
@@ -36,10 +46,22 @@ const mocks = vi.hoisted(() => {
       events.length = 0;
       books = [];
       preferences.clear();
+      clearDownloadedBooks.mockReset();
+      clearDownloadedBooks.mockImplementation(async () => {
+        events.push('clearDownloadedBooks');
+      });
       deleteDownloadedEpub.mockReset();
       deleteDownloadedEpub.mockImplementation(async (path: string) => {
         events.push(`deleteDownloadedEpub:${path}`);
       });
+      listDownloadedEpubs.mockReset();
+      listDownloadedEpubs.mockImplementation(async () =>
+        books
+          .filter((book): book is BookRecord & { downloadPath: string } =>
+            Boolean(book.downloadPath),
+          )
+          .map((book) => ({ relativePath: book.downloadPath, size: book.fileSize ?? 0 })),
+      );
       removeApiKey.mockReset();
       removeApiKey.mockImplementation(async (ref: string) => {
         events.push(`removeApiKey:${ref}`);
@@ -95,11 +117,14 @@ vi.mock('@capacitor/filesystem', () => ({
 vi.mock('../downloads/native-download', () => ({
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
   EpubTransferError: class extends Error {},
+  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
   cacheCover: vi.fn(async () => 'blob:cover'),
   cleanupInterruptedEpubDownloads: vi.fn(async () => undefined),
   clearCoverCache: vi.fn(async () => undefined),
+  clearDownloadedBooks: mocks.clearDownloadedBooks,
   deleteDownloadedEpub: mocks.deleteDownloadedEpub,
-  downloadEpub: vi.fn(async () => ({ path: 'books/test.epub', size: 1024 })),
+  downloadEpub: vi.fn(async () => ({ relativePath: 'books/test.epub', size: 1024 })),
+  listDownloadedEpubs: mocks.listDownloadedEpubs,
   verifyDownloadedEpub: vi.fn(async () => null),
 }));
 
@@ -153,6 +178,7 @@ vi.mock('../database/database', () => ({
     lastError: null,
     lastUpdatedAt: null,
   })),
+  isBookDownloadOutdated: vi.fn(() => false),
   markBookCompleted: vi.fn(async () => undefined),
   markDownloaded: vi.fn(async () => undefined),
   reconcileBooks: vi.fn(async () => new Map<string, string>()),
@@ -452,8 +478,21 @@ describe('Library.svelte notes retention, backup/restore, and safe server remova
     expect(document.body.textContent).toContain('Restored Notes Book');
   });
 
-  it('aborts deleteServer before deleting any downloaded EPUB when credential or DB removal fails, and surfaces file cleanup errors afterward', async () => {
+  it('offers inline notes backup before deleteServer, preserves notes and server config when file cleanup fails, and completes removal on retry', async () => {
     mocks.setBooks([sampleBook]);
+    mocks.preferences.set(
+      `readerBookmarks:${sampleBook.id}`,
+      JSON.stringify([
+        {
+          id: 'epubcfi(/6/2)|ch1.xhtml',
+          cfi: 'epubcfi(/6/2)',
+          href: 'ch1.xhtml',
+          percentage: 0.25,
+          label: 'Keep safe before server delete',
+          savedAt: '2026-03-01T00:00:00.000Z',
+        },
+      ]),
+    );
     const onServerDeleted = vi.fn();
     mounted = mountLibrary(onServerDeleted);
     await settle();
@@ -462,8 +501,8 @@ describe('Library.svelte notes retention, backup/restore, and safe server remova
     settingsBtn!.click();
     await settle();
 
-    // 1. Credential removal failure -> zero EPUBs deleted
-    mocks.removeApiKey.mockRejectedValueOnce(new Error('Keystore locked'));
+    // 1. Per-book EPUB deletion fails -> credentials, server_config, and saved notes stay intact.
+    mocks.deleteDownloadedEpub.mockRejectedValueOnce(new Error('EBUSY'));
     const deleteServerBtn = [...document.querySelectorAll('button')].find(
       (btn) => btn.textContent?.trim() === 'Delete server',
     )!;
@@ -471,17 +510,52 @@ describe('Library.svelte notes retention, backup/restore, and safe server remova
     await settle();
 
     expect(document.body.textContent).toContain('Export your bookmarks and reading notes first');
+
+    // Inline JSON backup button inside the Delete server confirmation works before deletion.
+    const confirmCard = [...document.querySelectorAll('div')].find((el) =>
+      el.textContent?.includes('Delete this server?'),
+    );
+    const inlineExportBtn = [...(confirmCard?.querySelectorAll('button') ?? [])].find((btn) =>
+      btn.textContent?.includes('Export JSON backup'),
+    );
+    expect(inlineExportBtn).toBeTruthy();
+    inlineExportBtn!.click();
+    await settle();
+    expect(mocks.writeFile).toHaveBeenCalledOnce();
+
     let deleteNowBtn = [...document.querySelectorAll('button')].find(
       (btn) => btn.textContent?.trim() === 'Delete now',
     )!;
     deleteNowBtn.click();
     await settle();
 
-    expect(mocks.deleteDownloadedEpub).not.toHaveBeenCalled();
+    expect(mocks.removeApiKey).not.toHaveBeenCalled();
     expect(mocks.removeServer).not.toHaveBeenCalled();
     expect(onServerDeleted).not.toHaveBeenCalled();
+    expect(mocks.preferences.get(`readerBookmarks:${sampleBook.id}`)).toContain(
+      'Keep safe before server delete',
+    );
+    expect(document.querySelector('#settings-key-error')?.textContent).toContain('EBUSY');
 
-    // 2. Credential removal succeeds, DB removeServer fails -> zero EPUBs deleted
+    // 2. Per-book removal succeeds, clearDownloadedBooks fails -> credentials and server_config still preserved.
+    mocks.clearDownloadedBooks.mockRejectedValueOnce(new Error('Books directory busy'));
+    deleteServerBtn.click();
+    await settle();
+    deleteNowBtn = [...document.querySelectorAll('button')].find(
+      (btn) => btn.textContent?.trim() === 'Delete now',
+    )!;
+    deleteNowBtn.click();
+    await settle();
+
+    expect(mocks.removeApiKey).not.toHaveBeenCalled();
+    expect(mocks.removeServer).not.toHaveBeenCalled();
+    expect(onServerDeleted).not.toHaveBeenCalled();
+    expect(document.querySelector('#settings-key-error')?.textContent).toContain(
+      'Books directory busy',
+    );
+
+    // 3. File cleanup and removeApiKey succeed, DB removeServer fails -> surfaces partial cleanup error.
+    mocks.events.length = 0;
     mocks.removeServer.mockRejectedValueOnce(new Error('SQLite busy'));
     deleteServerBtn.click();
     await settle();
@@ -491,18 +565,14 @@ describe('Library.svelte notes retention, backup/restore, and safe server remova
     deleteNowBtn.click();
     await settle();
 
-    expect(mocks.deleteDownloadedEpub).not.toHaveBeenCalled();
+    expect(mocks.events).toEqual(['clearDownloadedBooks', 'removeApiKey:kavita-primary']);
     expect(onServerDeleted).not.toHaveBeenCalled();
     expect(document.querySelector('#settings-key-error')?.textContent).toContain(
       'local server configuration could not be cleared',
     );
 
-    // 3. DB removeServer succeeds, EPUB deletion fails -> surfaces file cleanup error
+    // 4. Retry succeeds without re-deleting already-removed credentials and completes server removal.
     mocks.events.length = 0;
-    mocks.deleteDownloadedEpub.mockImplementationOnce(async (path: string) => {
-      mocks.events.push(`deleteDownloadedEpub:${path}`);
-      throw new Error('EBUSY');
-    });
     deleteServerBtn.click();
     await settle();
     deleteNowBtn = [...document.querySelectorAll('button')].find(
@@ -511,24 +581,7 @@ describe('Library.svelte notes retention, backup/restore, and safe server remova
     deleteNowBtn.click();
     await settle();
 
-    expect(mocks.events).toEqual([
-      'removeServer:primary',
-      'deleteDownloadedEpub:books/primary-1-10.epub',
-    ]);
-    expect(onServerDeleted).not.toHaveBeenCalled();
-    expect(document.querySelector('#settings-key-error')?.textContent).toContain(
-      'downloaded EPUB file could not be deleted',
-    );
-
-    // 4. Retry succeeds and completes server removal
-    deleteServerBtn.click();
-    await settle();
-    deleteNowBtn = [...document.querySelectorAll('button')].find(
-      (btn) => btn.textContent?.trim() === 'Delete now',
-    )!;
-    deleteNowBtn.click();
-    await settle();
-
+    expect(mocks.events).toEqual(['clearDownloadedBooks', 'removeServer:primary']);
     expect(onServerDeleted).toHaveBeenCalledOnce();
   });
 });
