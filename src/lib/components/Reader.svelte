@@ -2,7 +2,7 @@
   import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
   import { App } from '@capacitor/app';
   import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
-  import { tick, onDestroy, onMount } from 'svelte';
+  import { tick, onDestroy, onMount, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import { fade, fly } from 'svelte/transition';
   import { Animation, StatusBar } from '@capacitor/status-bar';
@@ -40,8 +40,10 @@
   import {
     MAX_BOOKMARKS,
     findBookmark,
+    mergeReaderPreferenceValue,
     parseBookmarks,
     parseLocationHistory,
+    READER_PREFERENCE_PREFIXES,
     recordLocation,
     removeBookmark,
     renameBookmark,
@@ -186,12 +188,14 @@
   let hideTimer: number | null = null;
   let footerVisible = $state(false);
   let bottomSwipeStart: { id: number; x: number; y: number } | null = null;
+  let appearanceFrame: number | null = null;
   let saveTimer: number | null = null;
   let resumeHandle: PluginListenerHandle | null = null;
   let removeBackHandler: (() => void) | null = null;
   let syncingLatest = $state(false);
   let destroyed = false;
   let localNavigationDuringSession = false;
+  let activeBookId = untrack(() => bookId);
   const nativeFeatures = Capacitor.isNativePlatform()
     ? createReaderNativeFeatures({
         hideStatusBar: () => StatusBar.hide({ animation: Animation.None }),
@@ -210,18 +214,24 @@
     document.title = `${title} · Turnleaf`;
     if (registerBackHandler) removeBackHandler = registerBackHandler(handleBackButton);
     window.addEventListener('keydown', handleKeyboardNavigation);
+    const requestedBookId = bookId;
+    const requestedKeys = readerPreferenceKeys(requestedBookId);
     const preferences = await getPreferences([
       'appearance',
-      preferenceKeys.bookmarks,
-      preferenceKeys.history,
-      preferenceKeys.annotations,
+      requestedKeys.bookmarks,
+      requestedKeys.history,
+      requestedKeys.annotations,
     ]);
     if (destroyed) return;
     const saved = preferences.get('appearance');
     appearance = saved ? parseAppearance(saved) : { ...defaultAppearance, mode: defaultMode };
-    bookmarks = parseBookmarks(preferences.get(preferenceKeys.bookmarks) ?? null);
-    locationHistory = parseLocationHistory(preferences.get(preferenceKeys.history) ?? null);
-    annotations = parseAnnotations(preferences.get(preferenceKeys.annotations) ?? null);
+    bookmarks = parseBookmarks(preferences.get(requestedKeys.bookmarks) ?? null);
+    locationHistory = parseLocationHistory(preferences.get(requestedKeys.history) ?? null);
+    annotations = parseAnnotations(preferences.get(requestedKeys.annotations) ?? null);
+    if (bookId !== requestedBookId) {
+      await syncReaderPreferencesForBook(bookId);
+      if (destroyed) return;
+    }
     await enableNativeReaderChrome();
     try {
       await openReaderSession();
@@ -250,7 +260,13 @@
       appearance,
       (next, origin, returnTarget) => {
         if (destroyed) return;
-        if (location?.cfi !== next.cfi && !hasSelectionDraft()) selectedText = null;
+        if (
+          location?.cfi !== next.cfi &&
+          !hasSelectionDraft() &&
+          !(origin === 'restore' && annotationsVisible)
+        ) {
+          selectedText = null;
+        }
         location = next;
         if (annotationsVisible) refreshVisiblePassages();
         updateDocumentTitle();
@@ -315,7 +331,10 @@
       const handle = await App.addListener('appStateChange', ({ isActive }) => {
         if (destroyed) return;
         if (isActive) void syncLatestLocation(false);
-        else flushPendingPreferences();
+        else {
+          flushPendingAppearance();
+          flushPendingPreferences();
+        }
       });
       if (destroyed) {
         await handle.remove();
@@ -326,6 +345,15 @@
       // Resume syncing is optional; the reader itself should keep working.
     }
   }
+
+  $effect(() => {
+    const nextBookId = bookId;
+    if (nextBookId === activeBookId) return;
+    const previousBookId = activeBookId;
+    activeBookId = nextBookId;
+    rekeyPendingReaderPreferences(previousBookId, nextBookId);
+    void syncReaderPreferencesForBook(nextBookId);
+  });
 
   $effect(() => {
     if (!nativeFeatures || !androidReader) return;
@@ -376,6 +404,7 @@
   }
 
   onDestroy(() => {
+    flushPendingAppearance();
     destroyed = true;
     onMountChange?.(false);
     removeBackHandler?.();
@@ -400,15 +429,20 @@
     if (restoreToolbarFocus) void tick().then(() => focusFirstElement(readerToolbar));
   }
 
-  function focusReaderTarget(panel: HTMLElement | null, target: string, id?: string): void {
-    void tick().then(() => {
-      const controls = panel?.querySelectorAll<HTMLElement>('[data-reader-focus]') ?? [];
-      const element = [...controls].find(
-        (control) =>
-          control.dataset.readerFocus === target &&
-          (id === undefined || control.dataset.readerFocusId === id),
+  function focusReaderTarget(
+    panel: HTMLElement | null | (() => HTMLElement | null),
+    target: string,
+    id?: string,
+  ): void {
+    focusModal(typeof panel === 'function' ? panel : () => panel, (container) => {
+      const controls = container.querySelectorAll<HTMLElement>('[data-reader-focus]');
+      return (
+        [...controls].find(
+          (control) =>
+            control.dataset.readerFocus === target &&
+            (id === undefined || control.dataset.readerFocusId === id),
+        ) ?? null
       );
-      (element ?? panel)?.focus();
     });
   }
 
@@ -502,6 +536,7 @@
   }
 
   function closeSettings(): void {
+    flushPendingAppearance();
     settingsVisible = false;
     const opener = settingsOpener;
     settingsOpener = null;
@@ -510,6 +545,7 @@
   }
 
   function openToc(): void {
+    flushPendingAppearance();
     pauseChromeHide();
     tocOpener = activeElement();
     tocVisible = true;
@@ -539,6 +575,7 @@
   }
 
   function openBookmarks(): void {
+    flushPendingAppearance();
     pauseChromeHide();
     bookmarksOpener = activeElement();
     bookmarksVisible = true;
@@ -578,6 +615,7 @@
   }
 
   function openAnnotations(focusAnnotationId?: string): void {
+    flushPendingAppearance();
     controlsVisible = true;
     pauseChromeHide();
     annotationsOpener = activeElement();
@@ -596,7 +634,7 @@
     searchController = null;
     searching = false;
     if (focusAnnotationId) {
-      focusReaderTarget(annotationsPanel, 'annotation-editor', focusAnnotationId);
+      focusReaderTarget(() => annotationsPanel, 'annotation-editor', focusAnnotationId);
     } else {
       focusModal(() => annotationsPanel);
     }
@@ -616,15 +654,18 @@
     exportMessage = '';
     const opener = annotationsOpener;
     annotationsOpener = null;
-    void tick().then(() => {
-      if (opener?.isConnected && opener !== document.body) restoreFocus(opener);
-      else
-        readerToolbar?.querySelector<HTMLElement>('[aria-controls="reader-annotations"]')?.focus();
-    });
+    restoreModalFocus(
+      opener,
+      () =>
+        readerToolbar?.querySelector<HTMLElement>('[aria-controls="reader-annotations"]') ??
+        readerToolbar ??
+        topRevealButton,
+    );
     resumeChromeHide();
   }
 
   function openSearch(): void {
+    flushPendingAppearance();
     pauseChromeHide();
     searchOpener = activeElement();
     searchVisible = true;
@@ -652,6 +693,7 @@
   }
 
   function closeOpenSubpanels(): void {
+    flushPendingAppearance();
     settingsVisible = false;
     tocVisible = false;
     focusedTocIndex = -1;
@@ -871,15 +913,43 @@
     }, 5_000);
   }
 
-  function updateAppearance(patch: Partial<Appearance>): void {
+  function flushPendingAppearance(): void {
+    if (appearanceFrame === null) return;
+    window.cancelAnimationFrame(appearanceFrame);
+    appearanceFrame = null;
+    if (!destroyed) session?.applyAppearance(appearance);
+  }
+
+  function updateAppearance(patch: Partial<Appearance>, deferSessionUpdate = false): void {
     appearance = { ...appearance, ...patch };
-    session?.applyAppearance(appearance);
+    if (deferSessionUpdate) {
+      if (appearanceFrame === null) {
+        appearanceFrame = window.requestAnimationFrame(() => {
+          appearanceFrame = null;
+          if (!destroyed) session?.applyAppearance(appearance);
+        });
+      }
+    } else {
+      if (appearanceFrame !== null) {
+        window.cancelAnimationFrame(appearanceFrame);
+        appearanceFrame = null;
+      }
+      session?.applyAppearance(appearance);
+    }
     if (patch.keepAwake !== undefined) {
       void nativeFeatures?.setKeepAwake(patch.keepAwake);
     }
     if (saveTimer !== null) window.clearTimeout(saveTimer);
     saveTimer = window.setTimeout(flushPendingPreferences, 500);
     showControls();
+  }
+
+  function commitSliderAppearance(patch: Partial<Appearance>): void {
+    const changed = (Object.keys(patch) as Array<keyof Appearance>).some(
+      (key) => appearance[key] !== patch[key],
+    );
+    if (changed) updateAppearance(patch);
+    else flushPendingAppearance();
   }
 
   function readerLocation(
@@ -895,6 +965,82 @@
   const pendingPreferences = new SvelteMap<string, string>();
   let preferenceWrite = Promise.resolve();
 
+  function rekeyPendingReaderPreferences(fromBookId: string, toBookId: string): void {
+    if (fromBookId === toBookId) return;
+    let moved = false;
+    for (const prefix of READER_PREFERENCE_PREFIXES) {
+      const fromKey = `${prefix}${fromBookId}`;
+      const toKey = `${prefix}${toBookId}`;
+      const pendingFrom = pendingPreferences.get(fromKey);
+      if (pendingFrom === undefined) continue;
+      const merged =
+        mergeReaderPreferenceValue(prefix, pendingFrom, pendingPreferences.get(toKey)) ??
+        pendingFrom;
+      pendingPreferences.delete(fromKey);
+      pendingPreferences.set(toKey, merged);
+      moved = true;
+    }
+    if (moved) flushPreferences();
+  }
+
+  async function syncReaderPreferencesForBook(targetBookId: string): Promise<void> {
+    try {
+      const targetKeys = readerPreferenceKeys(targetBookId);
+      const stored = await getPreferences([
+        targetKeys.bookmarks,
+        targetKeys.history,
+        targetKeys.annotations,
+      ]);
+      if (destroyed || bookId !== targetBookId) return;
+      const currentBookmarksJson = bookmarks.length ? serializeLocations(bookmarks) : undefined;
+      const currentHistoryJson = locationHistory.length
+        ? serializeLocations(locationHistory)
+        : undefined;
+      const currentAnnotationsJson = annotations.length
+        ? serializeAnnotations(annotations)
+        : undefined;
+
+      const storedBookmarks = stored.get(targetKeys.bookmarks);
+      const storedHistory = stored.get(targetKeys.history);
+      const storedAnnotations = stored.get(targetKeys.annotations);
+
+      const mergedBookmarks = mergeReaderPreferenceValue(
+        'readerBookmarks:',
+        storedBookmarks,
+        currentBookmarksJson,
+      );
+      const mergedHistory = mergeReaderPreferenceValue(
+        'readerHistory:',
+        storedHistory,
+        currentHistoryJson,
+      );
+      const mergedAnnotations = mergeReaderPreferenceValue(
+        'readerAnnotations:',
+        storedAnnotations,
+        currentAnnotationsJson,
+      );
+
+      if (mergedBookmarks !== undefined) bookmarks = parseBookmarks(mergedBookmarks);
+      if (mergedHistory !== undefined) locationHistory = parseLocationHistory(mergedHistory);
+      if (mergedAnnotations !== undefined) {
+        annotations = parseAnnotations(mergedAnnotations);
+        session?.updateHighlights(annotations);
+      }
+
+      if (mergedBookmarks !== undefined && mergedBookmarks !== storedBookmarks) {
+        queuePreference(targetKeys.bookmarks, mergedBookmarks);
+      }
+      if (mergedHistory !== undefined && mergedHistory !== storedHistory) {
+        queuePreference(targetKeys.history, mergedHistory);
+      }
+      if (mergedAnnotations !== undefined && mergedAnnotations !== storedAnnotations) {
+        queuePreference(targetKeys.annotations, mergedAnnotations);
+      }
+    } catch {
+      // Keep in-memory reader notes and bookmarks intact if preference reload fails.
+    }
+  }
+
   function queuePreference(key: string, value: string): void {
     pendingPreferences.set(key, value);
     flushPreferences();
@@ -902,10 +1048,29 @@
 
   function flushPreferences(): void {
     preferenceWrite = preferenceWrite.then(async () => {
-      const batch = new Map(pendingPreferences);
+      const currentId = activeBookId;
+      const snapshot = new Map(pendingPreferences);
+      const mergedEntries: Record<string, string> = {};
+      for (const [key, value] of snapshot) {
+        const matchedPrefix = READER_PREFERENCE_PREFIXES.find((prefix) => key.startsWith(prefix));
+        if (matchedPrefix && key !== `${matchedPrefix}${currentId}`) {
+          const targetKey = `${matchedPrefix}${currentId}`;
+          mergedEntries[targetKey] =
+            mergeReaderPreferenceValue(matchedPrefix, value, mergedEntries[targetKey]) ?? value;
+          continue;
+        }
+        const existing = mergedEntries[key];
+        if (existing !== undefined && matchedPrefix) {
+          mergedEntries[key] = mergeReaderPreferenceValue(matchedPrefix, existing, value) ?? value;
+        } else {
+          mergedEntries[key] = value;
+        }
+      }
+      const batch = new Map(Object.entries(mergedEntries));
+      if (batch.size === 0) return;
       try {
         await setPreferences(batch);
-        for (const [key, value] of batch) {
+        for (const [key, value] of snapshot) {
           if (pendingPreferences.get(key) === value) pendingPreferences.delete(key);
         }
       } catch {
@@ -946,14 +1111,14 @@
   function startBookmarkEdit(bookmark: StoredReaderLocation): void {
     editingBookmarkId = bookmark.id;
     bookmarkDraft = bookmark.label;
-    focusReaderTarget(bookmarksPanel, 'bookmark-editor', bookmark.id);
+    focusReaderTarget(() => bookmarksPanel, 'bookmark-editor', bookmark.id);
   }
 
   function saveBookmarkName(bookmark: StoredReaderLocation): void {
     bookmarks = renameBookmark(bookmarks, bookmark.id, bookmarkDraft);
     editingBookmarkId = null;
     queuePreference(preferenceKeys.bookmarks, serializeLocations(bookmarks));
-    focusReaderTarget(bookmarksPanel, 'bookmark-rename', bookmark.id);
+    focusReaderTarget(() => bookmarksPanel, 'bookmark-rename', bookmark.id);
   }
 
   function deleteBookmark(bookmark: StoredReaderLocation): void {
@@ -963,7 +1128,11 @@
     if (bookmarks.length < MAX_BOOKMARKS) bookmarkLimitMessage = '';
     queuePreference(preferenceKeys.bookmarks, serializeLocations(bookmarks));
     const next = bookmarks[Math.min(Math.max(index, 0), bookmarks.length - 1)];
-    focusReaderTarget(bookmarksPanel, next ? 'bookmark-location' : 'bookmark-current', next?.id);
+    focusReaderTarget(
+      () => bookmarksPanel,
+      next ? 'bookmark-location' : 'bookmark-current',
+      next?.id,
+    );
   }
 
   function saveAnnotation(
@@ -989,12 +1158,20 @@
       annotationDrafts.set(saved.id, saved.note);
     }
     session?.updateHighlights(annotations);
+    const unmountedSelection = annotationsVisible && selectedText !== null;
     annotationDraft = '';
     selectedText = null;
     annotationMessage = hadNote
       ? t('reader.annotations.highlightAndNoteSaved')
       : t('reader.annotations.highlightSaved');
     queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
+    if (unmountedSelection) {
+      focusReaderTarget(
+        () => annotationsPanel,
+        editingAnnotationId === saved.id ? 'annotation-editor' : 'annotation-edit',
+        saved.id,
+      );
+    }
     return saved;
   }
 
@@ -1028,7 +1205,7 @@
     editingAnnotationId = null;
     annotationLimitMessage = '';
     queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
-    focusReaderTarget(annotationsPanel, 'annotation-edit', annotation.id);
+    focusReaderTarget(() => annotationsPanel, 'annotation-edit', annotation.id);
   }
 
   function startAnnotationEdit(annotation: StoredAnnotation): void {
@@ -1036,13 +1213,13 @@
     if (!annotationDrafts.has(annotation.id)) {
       annotationDrafts.set(annotation.id, annotation.note);
     }
-    focusReaderTarget(annotationsPanel, 'annotation-editor', annotation.id);
+    focusReaderTarget(() => annotationsPanel, 'annotation-editor', annotation.id);
   }
 
   function cancelAnnotationEdit(annotation: StoredAnnotation): void {
     annotationDrafts.delete(annotation.id);
     editingAnnotationId = null;
-    focusReaderTarget(annotationsPanel, 'annotation-edit', annotation.id);
+    focusReaderTarget(() => annotationsPanel, 'annotation-edit', annotation.id);
   }
 
   function deleteAnnotation(annotation: StoredAnnotation): void {
@@ -1054,7 +1231,11 @@
     session?.updateHighlights(annotations);
     queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
     const next = annotations[Math.min(Math.max(index, 0), annotations.length - 1)];
-    focusReaderTarget(annotationsPanel, next ? 'annotation-edit' : 'annotations-heading', next?.id);
+    focusReaderTarget(
+      () => annotationsPanel,
+      next ? 'annotation-edit' : 'annotations-heading',
+      next?.id,
+    );
   }
 
   async function copySelection(): Promise<void> {
@@ -1156,6 +1337,7 @@
 
   async function openSearchResult(result: ReaderSearchResult): Promise<void> {
     if (!session) return;
+    flushPendingAppearance();
     try {
       await session.displayCfi(result.cfi);
       closeSearch();
@@ -1167,6 +1349,7 @@
 
   async function returnToLocation(saved: StoredReaderLocation): Promise<void> {
     if (!session) return;
+    flushPendingAppearance();
     const opener = activeElement();
     try {
       const restored = await session.displayCfi(saved.cfi);
@@ -1180,6 +1363,7 @@
 
   async function returnToLink(): Promise<void> {
     if (!session || !linkReturnTarget) return;
+    flushPendingAppearance();
     const opener = activeElement();
     const restoreLink = opener === returnToLinkButton;
     const target = linkReturnTarget;
@@ -1197,6 +1381,7 @@
     if (!session || Boolean(error)) return;
     const opener = activeElement();
     try {
+      flushPendingAppearance();
       if (direction === 'next') await session.next();
       else await session.previous();
     } catch (cause) {
@@ -1338,6 +1523,19 @@
     }
   }
 
+  function activeReaderModal(): { panel: HTMLElement | null; close: () => void } | null {
+    if (error) return { panel: errorPanel, close: handleErrorDialogClose };
+    if (pendingSyncLocation) {
+      return { panel: syncConfirmationPanel, close: () => closeSyncConfirmation() };
+    }
+    if (settingsVisible) return { panel: settingsPanel, close: closeSettings };
+    if (tocVisible) return { panel: tocPanel, close: closeToc };
+    if (bookmarksVisible) return { panel: bookmarksPanel, close: closeBookmarks };
+    if (annotationsVisible) return { panel: annotationsPanel, close: closeAnnotations };
+    if (searchVisible) return { panel: searchPanel, close: closeSearch };
+    return null;
+  }
+
   function handleKeyboardNavigation(event: KeyboardEvent): void {
     if (destroyed || event.defaultPrevented) return;
     if (
@@ -1363,6 +1561,19 @@
       else if (annotationsVisible) closeAnnotations();
       else if (searchVisible) closeSearch();
       showControls();
+      return;
+    }
+    if (
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      event.key === 'Tab' &&
+      hasOpenReaderPanel()
+    ) {
+      const modal = activeReaderModal();
+      if (modal?.panel && !modal.panel.contains(document.activeElement)) {
+        trapModalKeydown(event, modal.panel, modal.close);
+      }
       return;
     }
     const action = resolveReaderKeyboardAction(event, {
@@ -1447,20 +1658,25 @@
   });
 </script>
 
-<main class="reader-shell" data-mode={appearance.mode} aria-describedby="reader-keyboard-help">
-  <h1 class="sr-only">{title}</h1>
+<main
+  class="reader-shell"
+  data-mode={appearance.mode}
+  style:--reader-margin={`${appearance.margin}px`}
+  aria-describedby={hasOpenReaderPanel() ? undefined : 'reader-keyboard-help'}
+>
+  <h1 class="sr-only" inert={hasOpenReaderPanel()}>{title}</h1>
   <div class="reader-viewport" bind:this={viewport} inert={hasOpenReaderPanel()}></div>
 
-  <p class="sr-only" role="status">{selectionMessage}</p>
+  <p class="sr-only" role="status" inert={hasOpenReaderPanel()}>{selectionMessage}</p>
   {#if selectedText && !hasOpenReaderPanel()}
     <div
       bind:this={selectedTextGroup}
-      class="absolute inset-x-0 bottom-[max(2rem,env(safe-area-inset-bottom))] z-30 mx-auto flex w-fit max-w-full flex-wrap justify-center gap-1 preset-filled-surface-50-950 p-2 shadow-lg"
+      class="reader-banner reader-selection-banner z-30 mx-auto flex w-fit flex-wrap justify-center gap-1 rounded-lg preset-filled-surface-50-950 preset-outlined-surface-300-700 p-2 shadow-lg"
       role="group"
       aria-label={t('reader.selectedTextAriaLabel')}
     >
       <button
-        class="btn btn-sm preset-filled-primary-700-300 min-h-11"
+        class="btn btn-sm preset-tonal-surface active-mode min-h-11"
         type="button"
         onpointerdown={(event) => event.preventDefault()}
         onclick={highlightSelection}
@@ -1468,7 +1684,7 @@
         {t('reader.highlight')}
       </button>
       <button
-        class="btn btn-sm preset-tonal-surface min-h-11"
+        class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11"
         type="button"
         onpointerdown={(event) => event.preventDefault()}
         onclick={startSelectionNote}
@@ -1476,7 +1692,7 @@
         {t('reader.addNote')}
       </button>
       <button
-        class="btn btn-sm preset-tonal-surface min-h-11"
+        class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11"
         type="button"
         onpointerdown={(event) => event.preventDefault()}
         onclick={() => void copySelection()}
@@ -1486,7 +1702,7 @@
     </div>
   {/if}
 
-  <p class="sr-only" aria-live="polite" aria-atomic="true">
+  <p class="sr-only" aria-live="polite" aria-atomic="true" inert={hasOpenReaderPanel()}>
     {#if location}
       {t('reader.liveLocation', {
         section: activeSectionLabel,
@@ -1497,7 +1713,7 @@
     {/if}
   </p>
 
-  <p id="reader-keyboard-help" class="sr-only">
+  <p id="reader-keyboard-help" class="sr-only" inert={hasOpenReaderPanel()}>
     {t('reader.keyboardHelp')}
   </p>
 
@@ -1529,7 +1745,7 @@
   {#if linkReturnTarget && !hasOpenReaderPanel()}
     <button
       bind:this={returnToLinkButton}
-      class="absolute right-[max(1rem,env(safe-area-inset-right))] bottom-[calc(var(--reader-safe-bottom)+0.75rem)] z-30 btn min-h-11 preset-filled-primary-700-300 shadow"
+      class="reader-link-return z-30 btn min-h-11 preset-filled-surface-50-950 preset-outlined-surface-300-700 shadow"
       type="button"
       aria-label={t('reader.returnToLinkAriaLabel')}
       onclick={() => void returnToLink()}
@@ -1540,8 +1756,9 @@
 
   {#if readerSyncMessage && controlsVisible}
     <p
-      class="absolute inset-x-4 bottom-[max(3rem,env(safe-area-inset-bottom))] z-30 mx-auto w-fit rounded-md preset-filled-surface-50-950 px-3 py-2 text-sm shadow"
+      class="reader-banner reader-sync-banner z-30 mx-auto w-fit rounded-md preset-filled-surface-50-950 preset-outlined-surface-300-700 px-3 py-2 text-sm shadow"
       role="status"
+      inert={hasOpenReaderPanel()}
     >
       {readerSyncMessage}
     </p>
@@ -1551,6 +1768,7 @@
     <div
       class="reader-progress"
       role="progressbar"
+      inert={hasOpenReaderPanel()}
       aria-label={t('reader.bookProgressAriaLabel')}
       aria-valuemin="0"
       aria-valuemax="100"
@@ -1710,18 +1928,17 @@
               <span class="reader-toolbar-label">{t('reader.toolbar.sync')}</span>
             </button>
           </div>
-          <p class="reader-toolbar-title">
+          <p class="reader-toolbar-title rounded-md preset-filled-surface-50-950 px-3 py-1.5">
             {title}
           </p>
         </div>
       </header>
 
       {#if settingsVisible || tocVisible || bookmarksVisible || annotationsVisible || searchVisible}
-        <button
+        <div
           class="reader-panel-backdrop"
-          type="button"
-          tabindex="-1"
-          aria-label={t('reader.closePanelAriaLabel')}
+          role="presentation"
+          aria-hidden="true"
           onclick={() =>
             settingsVisible
               ? closeSettings()
@@ -1732,7 +1949,7 @@
                   : annotationsVisible
                     ? closeAnnotations()
                     : closeSearch()}
-        ></button>
+        ></div>
       {/if}
 
       {#snippet readerPanelHeader(
@@ -1784,7 +2001,7 @@
             {#each ['light', 'dark'] as mode (mode)}
               <button
                 class:active-mode={appearance.mode === mode}
-                class="btn btn-multiline preset-outlined-surface-300-700 capitalize"
+                class="btn btn-multiline preset-tonal-surface preset-outlined-surface-300-700 capitalize"
                 type="button"
                 aria-pressed={appearance.mode === mode}
                 onclick={() => updateAppearance({ mode: mode as ReadingMode })}
@@ -1823,7 +2040,10 @@
               min="14"
               max="34"
               value={appearance.fontSize}
-              oninput={(event) => updateAppearance({ fontSize: Number(event.currentTarget.value) })}
+              oninput={(event) =>
+                updateAppearance({ fontSize: Number(event.currentTarget.value) }, true)}
+              onchange={(event) =>
+                commitSliderAppearance({ fontSize: Number(event.currentTarget.value) })}
             />
           </label>
           <label class="label mt-4">
@@ -1841,7 +2061,9 @@
               step="0.1"
               value={appearance.lineHeight}
               oninput={(event) =>
-                updateAppearance({ lineHeight: Number(event.currentTarget.value) })}
+                updateAppearance({ lineHeight: Number(event.currentTarget.value) }, true)}
+              onchange={(event) =>
+                commitSliderAppearance({ lineHeight: Number(event.currentTarget.value) })}
             />
           </label>
           <label class="label mt-4">
@@ -1859,7 +2081,10 @@
               min="8"
               max="56"
               value={appearance.margin}
-              oninput={(event) => updateAppearance({ margin: Number(event.currentTarget.value) })}
+              oninput={(event) =>
+                updateAppearance({ margin: Number(event.currentTarget.value) }, true)}
+              onchange={(event) =>
+                commitSliderAppearance({ margin: Number(event.currentTarget.value) })}
             />
           </label>
           <label class="label mt-4">
@@ -1879,7 +2104,9 @@
               step="2"
               value={appearance.bottomMargin}
               oninput={(event) =>
-                updateAppearance({ bottomMargin: Number(event.currentTarget.value) })}
+                updateAppearance({ bottomMargin: Number(event.currentTarget.value) }, true)}
+              onchange={(event) =>
+                commitSliderAppearance({ bottomMargin: Number(event.currentTarget.value) })}
             />
           </label>
           <label class="label mt-4">
@@ -1899,7 +2126,9 @@
               step="0.1"
               value={appearance.paragraphSpacing}
               oninput={(event) =>
-                updateAppearance({ paragraphSpacing: Number(event.currentTarget.value) })}
+                updateAppearance({ paragraphSpacing: Number(event.currentTarget.value) }, true)}
+              onchange={(event) =>
+                commitSliderAppearance({ paragraphSpacing: Number(event.currentTarget.value) })}
             />
           </label>
           <label class="label mt-4">
@@ -1994,9 +2223,8 @@
                   activeSectionHref !== '' && itemSectionHref === activeSectionHref}
                 <li class="min-w-0">
                   <button
-                    class="btn btn-multiline min-w-0 w-full justify-start whitespace-normal text-left {isCurrent
-                      ? 'preset-filled-primary-700-300'
-                      : ''}"
+                    class:active-mode={isCurrent}
+                    class="btn btn-multiline preset-tonal-surface min-w-0 w-full justify-start whitespace-normal text-left"
                     aria-current={isCurrent ? 'location' : undefined}
                     type="button"
                     onclick={() => {
@@ -2046,9 +2274,8 @@
                         style:margin-left={row.depth > 0 ? `${row.depth}rem` : undefined}
                       >
                         <button
-                          class="btn min-w-0 w-full justify-start text-left {isCurrent
-                            ? 'preset-filled-primary-700-300'
-                            : ''}"
+                          class:active-mode={isCurrent}
+                          class="btn preset-tonal-surface min-w-0 w-full justify-start text-left"
                           aria-current={isCurrent ? 'location' : undefined}
                           data-toc-index={row.index}
                           type="button"
@@ -2068,7 +2295,7 @@
                 {@render contentsList(toc)}
               {/if}
             {:else}
-              <p class="py-3 text-sm text-surface-700-300">
+              <p class="py-3 text-sm">
                 {t('reader.toc.empty')}
               </p>
             {/if}
@@ -2111,7 +2338,7 @@
               autocomplete="off"
             />
             <button
-              class="btn btn-multiline preset-filled-primary-700-300"
+              class="btn btn-multiline preset-tonal-surface active-mode"
               type="submit"
               disabled={searching}
             >
@@ -2119,9 +2346,14 @@
             </button>
           </form>
           {#if searchError}
-            <p class="mt-3 break-words text-sm text-error-700-300" role="alert">{searchError}</p>
+            <p
+              class="mt-3 break-words rounded-md preset-tonal-surface preset-outlined-surface-300-700 px-3 py-2 text-sm font-medium"
+              role="alert"
+            >
+              {searchError}
+            </p>
           {/if}
-          <p class="mt-3 text-sm text-surface-700-300" role="status">
+          <p class="mt-3 text-sm" role="status">
             {#if searched && !searching && !searchError}
               {searchResults.length === 0
                 ? t('reader.search.noMatches')
@@ -2138,13 +2370,13 @@
               {#each searchResults as result, index (result.cfi)}
                 <li class="min-w-0">
                   <button
-                    class="btn btn-multiline min-w-0 w-full items-start justify-start whitespace-normal text-left"
+                    class="btn btn-multiline preset-tonal-surface preset-outlined-surface-300-700 min-w-0 w-full items-start justify-start whitespace-normal text-left"
                     type="button"
                     onclick={() => void openSearchResult(result)}
                   >
-                    <span class="mr-2 shrink-0 text-xs text-surface-700-300">{index + 1}</span>
+                    <span class="mr-2 shrink-0 text-xs">{index + 1}</span>
                     <span class="min-w-0 flex-1">
-                      <span class="mb-1 block break-words text-xs text-surface-700-300">
+                      <span class="mb-1 block break-words text-xs">
                         {searchResultSectionLabel(result)}
                       </span>
                       <span class="line-clamp-3 whitespace-normal break-words">
@@ -2177,12 +2409,12 @@
             t('reader.bookmarks.closeAriaLabel'),
             closeBookmarks,
           )}
-          <p class="mt-2 text-sm text-surface-700-300">
+          <p class="mt-2 text-sm">
             {t('reader.bookmarks.description')}
           </p>
           {#if location}
             <button
-              class="btn btn-multiline mt-4 min-w-0 w-full whitespace-normal preset-tonal-primary"
+              class="btn btn-multiline mt-4 min-w-0 w-full whitespace-normal preset-tonal-surface active-mode"
               type="button"
               data-reader-focus="bookmark-current"
               onclick={toggleCurrentBookmark}
@@ -2193,7 +2425,12 @@
             </button>
           {/if}
           {#if bookmarkLimitMessage}
-            <p class="mt-3 text-sm text-error-700-300" role="alert">{bookmarkLimitMessage}</p>
+            <p
+              class="mt-3 rounded-md preset-tonal-surface preset-outlined-surface-300-700 px-3 py-2 text-sm font-medium"
+              role="alert"
+            >
+              {bookmarkLimitMessage}
+            </p>
           {/if}
 
           <section class="mt-5" aria-labelledby="reader-bookmark-list-title">
@@ -2204,11 +2441,13 @@
               {t('reader.bookmarks.listTitle')}
             </h3>
             {#if bookmarks.length === 0}
-              <p class="mt-2 text-sm text-surface-700-300">{t('reader.bookmarks.empty')}</p>
+              <p class="mt-2 text-sm">{t('reader.bookmarks.empty')}</p>
             {:else}
               <ul class="mt-2 grid min-w-0 list-none gap-2 p-0">
                 {#each bookmarks as bookmark (bookmark.id)}
-                  <li class="min-w-0 rounded-lg preset-tonal-surface p-2">
+                  <li
+                    class="min-w-0 rounded-lg preset-tonal-surface preset-outlined-surface-300-700 p-2"
+                  >
                     {#if editingBookmarkId === bookmark.id}
                       <form
                         class="responsive-input-row"
@@ -2225,7 +2464,7 @@
                           bind:value={bookmarkDraft}
                         />
                         <button
-                          class="btn btn-sm btn-multiline preset-filled-primary-700-300"
+                          class="btn btn-sm btn-multiline preset-tonal-surface active-mode"
                           type="submit"
                         >
                           {t('common.save')}
@@ -2234,7 +2473,7 @@
                     {:else}
                       <div class="flex flex-wrap items-center gap-2">
                         <button
-                          class="btn btn-multiline min-w-[min(100%,8rem)] flex-1 justify-start whitespace-normal px-2 py-1.5 text-left text-sm font-medium"
+                          class="btn btn-multiline preset-tonal-surface min-w-[min(100%,8rem)] flex-1 justify-start whitespace-normal px-2 py-1.5 text-left text-sm font-medium"
                           type="button"
                           data-reader-focus="bookmark-location"
                           data-reader-focus-id={bookmark.id}
@@ -2244,7 +2483,7 @@
                         </button>
                         <div class="ml-auto flex shrink-0 items-center gap-2">
                           <button
-                            class="btn btn-sm preset-tonal-surface h-11 w-11 shrink-0 p-0"
+                            class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 h-11 w-11 shrink-0 p-0"
                             type="button"
                             aria-label={t('reader.bookmarks.renameAriaLabel', {
                               label: bookmark.label,
@@ -2256,7 +2495,7 @@
                             <span aria-hidden="true">✎</span>
                           </button>
                           <button
-                            class="btn btn-sm preset-tonal-error h-11 w-11 shrink-0 p-0"
+                            class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 h-11 w-11 shrink-0 p-0"
                             type="button"
                             aria-label={t('reader.bookmarks.deleteAriaLabel', {
                               label: bookmark.label,
@@ -2284,13 +2523,13 @@
               {t('reader.bookmarks.recentTitle')}
             </h3>
             {#if locationHistory.length === 0}
-              <p class="mt-2 text-sm text-surface-700-300">{t('reader.bookmarks.recentEmpty')}</p>
+              <p class="mt-2 text-sm">{t('reader.bookmarks.recentEmpty')}</p>
             {:else}
               <ul class="mt-2 grid min-w-0 list-none gap-1 p-0">
                 {#each locationHistory as entry (entry.id + entry.savedAt)}
                   <li class="min-w-0">
                     <button
-                      class="btn btn-multiline min-w-0 w-full justify-start whitespace-normal text-left text-sm"
+                      class="btn btn-multiline preset-tonal-surface min-w-0 w-full justify-start whitespace-normal text-left text-sm"
                       type="button"
                       onclick={() => void returnToLocation(entry)}
                     >
@@ -2322,16 +2561,21 @@
             t('reader.annotations.closeAriaLabel'),
             closeAnnotations,
           )}
-          <p class="mt-2 text-sm text-surface-700-300">
+          <p class="mt-2 text-sm">
             {t('reader.annotations.description')}
           </p>
           {#if annotationLimitMessage}
-            <p class="mt-3 text-sm text-error-700-300" role="alert">{annotationLimitMessage}</p>
+            <p
+              class="mt-3 rounded-md preset-tonal-surface preset-outlined-surface-300-700 px-3 py-2 text-sm font-medium"
+              role="alert"
+            >
+              {annotationLimitMessage}
+            </p>
           {/if}
 
           {#if selectedText}
             <form
-              class="mt-4 rounded-lg preset-tonal-primary p-3"
+              class="mt-4 rounded-lg preset-tonal-surface preset-outlined-surface-300-700 p-3"
               onsubmit={(event) => {
                 event.preventDefault();
                 if (saveAnnotation()) {
@@ -2346,18 +2590,19 @@
               </label>
               <div class="mt-3 flex flex-wrap gap-2">
                 <button
-                  class="btn btn-multiline preset-filled-primary-700-300 flex-1"
+                  class="btn btn-multiline preset-tonal-surface active-mode flex-1"
                   type="submit"
                 >
                   {t('reader.annotations.saveHighlight')}
                 </button>
                 <button
-                  class="btn btn-multiline preset-tonal-surface"
+                  class="btn btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
                   type="button"
                   onclick={() => {
                     selectedText = null;
                     annotationDraft = '';
                     annotationLimitMessage = '';
+                    focusReaderTarget(() => annotationsPanel, 'passage-select');
                   }}
                 >
                   {t('common.cancel')}
@@ -2368,7 +2613,7 @@
             {@const activePassage =
               visiblePassages[selectedPassageIndex] ?? visiblePassages[0] ?? null}
             <form
-              class="mt-4 rounded-lg preset-tonal-primary p-3"
+              class="mt-4 rounded-lg preset-tonal-surface preset-outlined-surface-300-700 p-3"
               onsubmit={(event) => {
                 event.preventDefault();
                 saveAnnotation(activePassage);
@@ -2379,6 +2624,7 @@
                 <select
                   class="select"
                   aria-label={t('reader.annotations.passageOnPage')}
+                  data-reader-focus="passage-select"
                   value={String(selectedPassageIndex)}
                   onchange={(event) => {
                     selectedPassageIndex = Number(event.currentTarget.value);
@@ -2402,7 +2648,7 @@
               </label>
               <div class="mt-3 flex flex-wrap gap-2">
                 <button
-                  class="btn btn-multiline preset-filled-primary-700-300 flex-1"
+                  class="btn btn-multiline preset-tonal-surface active-mode flex-1"
                   type="submit"
                 >
                   {t('reader.annotations.saveHighlight')}
@@ -2410,7 +2656,7 @@
               </div>
             </form>
           {/if}
-          <p class="mt-2 text-sm text-surface-700-300" role="status">{annotationMessage}</p>
+          <p class="mt-2 text-sm" role="status">{annotationMessage}</p>
 
           <div class="mt-4 flex flex-wrap items-center gap-2">
             <h3
@@ -2421,7 +2667,7 @@
               {t('reader.annotations.savedTitle')}
             </h3>
             <button
-              class="btn btn-sm btn-multiline preset-tonal-surface"
+              class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
               type="button"
               onclick={() => void exportAnnotations()}
               disabled={annotations.length === 0 || exporting}
@@ -2429,7 +2675,7 @@
               {t('reader.annotations.exportMarkdown')}
             </button>
             <button
-              class="btn btn-sm btn-multiline preset-tonal-surface"
+              class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
               type="button"
               onclick={() => void exportAnnotations(true)}
               disabled={annotations.length === 0 || exporting}
@@ -2445,13 +2691,15 @@
             </label>
           {/if}
           {#if annotations.length === 0}
-            <p class="mt-2 text-sm text-surface-700-300">{t('reader.annotations.empty')}</p>
+            <p class="mt-2 text-sm">{t('reader.annotations.empty')}</p>
           {:else}
             <div class="mt-2 grid min-w-0 gap-2">
               {#each annotations as annotation (annotation.id)}
-                <article class="min-w-0 rounded-lg preset-tonal-surface p-3">
+                <article
+                  class="min-w-0 rounded-lg preset-tonal-surface preset-outlined-surface-300-700 p-3"
+                >
                   <button
-                    class="min-h-11 min-w-0 w-full whitespace-normal break-words text-left text-sm italic"
+                    class="btn btn-multiline preset-tonal-surface min-h-11 min-w-0 w-full justify-start whitespace-normal break-words text-left text-sm italic"
                     type="button"
                     onclick={() => {
                       void session?.displayCfi(annotation.cfi);
@@ -2481,13 +2729,13 @@
                       </label>
                       <div class="flex flex-wrap gap-2">
                         <button
-                          class="btn btn-sm btn-multiline preset-filled-primary-700-300"
+                          class="btn btn-sm btn-multiline preset-tonal-surface active-mode"
                           type="submit"
                         >
                           {t('common.save')}
                         </button>
                         <button
-                          class="btn btn-sm btn-multiline preset-tonal-surface"
+                          class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
                           type="button"
                           onclick={() => cancelAnnotationEdit(annotation)}
                         >
@@ -2501,7 +2749,7 @@
                     {/if}
                     <div class="mt-2 flex flex-wrap justify-end gap-2">
                       <button
-                        class="btn btn-sm btn-multiline preset-tonal-surface"
+                        class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
                         type="button"
                         aria-label={t('reader.annotations.editNoteAriaLabel', {
                           excerpt: annotation.excerpt,
@@ -2513,7 +2761,7 @@
                         {t('reader.annotations.editNote')}
                       </button>
                       <button
-                        class="btn btn-sm btn-multiline preset-tonal-error"
+                        class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
                         type="button"
                         aria-label={t('reader.annotations.deleteHighlightAriaLabel', {
                           excerpt: annotation.excerpt,
@@ -2539,8 +2787,12 @@
       inert={hasOpenReaderPanel()}
       transition:fly={{ y: 8, duration: 140 }}
     >
-      <span class="truncate text-xs">{activeSectionLabel}</span>
-      <span class="text-xs tabular-nums">{currentProgressLabel()}</span>
+      <span class="truncate rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs">
+        {activeSectionLabel}
+      </span>
+      <span class="rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs tabular-nums">
+        {currentProgressLabel()}
+      </span>
     </footer>
   {/if}
 
@@ -2570,8 +2822,9 @@
 
   {#if pendingSyncLocation}
     <div
-      class="fixed inset-0 z-40 grid place-items-center bg-black/55 p-4"
+      class="reader-alert-backdrop fixed inset-0 z-40 grid place-items-center bg-black/55"
       role="presentation"
+      inert={Boolean(error)}
       transition:fade={{ duration: 120 }}
       onclick={(event) => event.target === event.currentTarget && closeSyncConfirmation()}
     >
@@ -2618,7 +2871,7 @@
 
   {#if error}
     <div
-      class="fixed inset-0 z-40 grid place-items-center bg-black/55 p-4"
+      class="reader-alert-backdrop fixed inset-0 z-40 grid place-items-center bg-black/55"
       role="presentation"
       transition:fade={{ duration: 120 }}
       onclick={(event) => {
@@ -2696,25 +2949,53 @@
     --reader-text: var(--color-surface-950);
     --reader-overlay-top: color-mix(in oklab, var(--reader-text) 34%, transparent);
     --reader-overlay-bottom: color-mix(in oklab, var(--reader-text) 28%, transparent);
-    --reader-bar-text: var(--color-surface-950);
-    --reader-safe-top: max(0.5rem, env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
-    --reader-safe-bottom: max(
-      1rem,
+    --reader-inset-top: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+    --reader-inset-right: max(env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
+    --reader-inset-bottom: max(
       env(safe-area-inset-bottom, 0px),
       var(--safe-area-inset-bottom, 0px)
     );
+    --reader-inset-left: max(env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
+    --reader-safe-top: max(0.5rem, var(--reader-inset-top));
+    --reader-safe-right: max(1rem, var(--reader-inset-right));
+    --reader-safe-bottom: max(1rem, var(--reader-inset-bottom));
+    --reader-safe-left: max(1rem, var(--reader-inset-left));
+    --reader-bottom-gutter: 3rem;
     --reader-progress-height: 0.25rem;
   }
 
   .reader-viewport {
     position: absolute;
-    inset: var(--reader-safe-top) 0 var(--reader-safe-bottom) 0;
+    top: var(--reader-safe-top);
+    bottom: calc(var(--reader-safe-bottom) + var(--reader-bottom-gutter));
+    left: max(
+      var(--reader-inset-left),
+      min(
+        var(--reader-margin, 24px),
+        max(0px, calc((100% - 120px) / 2)),
+        max(0px, calc(100% - 120px - var(--reader-inset-right)))
+      )
+    );
+    right: max(
+      var(--reader-inset-right),
+      min(
+        var(--reader-margin, 24px),
+        max(0px, calc((100% - 120px) / 2)),
+        max(0px, calc(100% - 120px - var(--reader-inset-left)))
+      )
+    );
     overflow: hidden;
-    width: 100%;
+    width: auto;
     height: auto;
     min-width: 0;
-    max-width: 100%;
+    max-width: none;
     contain: layout paint;
+    background: var(--reader-background);
+    color-scheme: light;
+  }
+
+  .reader-shell[data-mode='dark'] .reader-viewport {
+    color-scheme: dark;
   }
 
   .reader-viewport :global(.epub-container) {
@@ -2724,6 +3005,16 @@
     height: 100% !important;
     max-width: 100% !important;
     overflow: hidden !important;
+  }
+
+  .reader-viewport :global(.epub-view > svg) {
+    z-index: 0;
+  }
+
+  .reader-viewport :global(.epub-view > iframe) {
+    position: relative;
+    z-index: 1;
+    background: transparent !important;
   }
 
   .reader-viewport :global(iframe) {
@@ -2736,7 +3027,6 @@
     --reader-text: var(--color-surface-50);
     --reader-overlay-top: color-mix(in oklab, var(--reader-text) 38%, transparent);
     --reader-overlay-bottom: color-mix(in oklab, var(--reader-text) 32%, transparent);
-    --reader-bar-text: var(--color-surface-50);
   }
 
   .reader-overlay {
@@ -2767,7 +3057,7 @@
     top: 0;
     left: 0;
     right: 0;
-    height: max(4rem, calc(env(safe-area-inset-top) + 3rem));
+    height: max(4rem, calc(var(--reader-inset-top) + 3rem));
     border: 0;
     background: transparent;
     -webkit-tap-highlight-color: transparent;
@@ -2779,7 +3069,7 @@
     left: 0;
     right: 0;
     bottom: 0;
-    height: max(2.5rem, calc(env(safe-area-inset-bottom) + 1.5rem));
+    height: max(2.5rem, calc(var(--reader-inset-bottom) + 1.5rem));
     border: 0;
     background: transparent;
     -webkit-tap-highlight-color: transparent;
@@ -2790,6 +3080,12 @@
     border: 0;
     background: transparent;
     -webkit-tap-highlight-color: transparent;
+  }
+
+  .tap-zones button:focus-visible,
+  .reader-top-reveal:focus-visible {
+    outline-offset: -5px;
+    box-shadow: inset 0 0 0 2px var(--focus-ring-inner, transparent);
   }
 
   .reader-overlay {
@@ -2823,13 +3119,13 @@
     display: flex;
     align-items: center;
     gap: 0.75rem;
-    padding-inline: max(1rem, env(safe-area-inset-left));
-    color: var(--reader-bar-text);
+    padding-inline-start: var(--reader-safe-left);
+    padding-inline-end: var(--reader-safe-right);
   }
 
   .reader-top {
     top: 0;
-    padding-top: env(safe-area-inset-top);
+    padding-top: var(--reader-inset-top);
   }
 
   .reader-toolbar {
@@ -2889,7 +3185,6 @@
     text-align: center;
     font-size: 0.875rem;
     font-weight: 700;
-    color: var(--color-primary-500);
   }
 
   @container (min-width: 44rem) {
@@ -2928,15 +3223,45 @@
   }
 
   .reader-bottom {
-    bottom: calc(var(--reader-progress-height) + max(1.5rem, env(safe-area-inset-bottom) + 1rem));
+    bottom: calc(var(--reader-progress-height) + max(3rem, var(--reader-inset-bottom) + 2.75rem));
     justify-content: space-between;
     padding-bottom: 0;
   }
 
+  .reader-link-return {
+    position: absolute;
+    left: var(--reader-safe-left);
+    right: var(--reader-safe-right);
+    bottom: calc(var(--reader-safe-bottom) + var(--reader-bottom-gutter));
+    margin-left: auto;
+    width: fit-content;
+    max-width: calc(100% - var(--reader-safe-left) - var(--reader-safe-right));
+  }
+
+  .reader-banner {
+    position: absolute;
+    left: var(--reader-safe-left);
+    right: var(--reader-safe-right);
+    max-width: calc(100% - var(--reader-safe-left) - var(--reader-safe-right));
+  }
+
+  .reader-alert-backdrop {
+    padding: max(1rem, var(--reader-inset-top)) var(--reader-safe-right) var(--reader-safe-bottom)
+      var(--reader-safe-left);
+  }
+
+  .reader-sync-banner {
+    bottom: calc(var(--reader-safe-bottom) + var(--reader-bottom-gutter));
+  }
+
+  .reader-selection-banner {
+    bottom: max(3.25rem, calc(var(--reader-inset-bottom) + 3rem));
+  }
+
   .reader-progress {
     position: absolute;
-    left: 0;
-    right: 0;
+    left: var(--reader-inset-left);
+    right: var(--reader-inset-right);
     bottom: 0;
     z-index: 18;
     pointer-events: none;
@@ -2958,22 +3283,28 @@
 
   .reader-progress-reveal {
     position: absolute;
-    right: max(1rem, env(safe-area-inset-right));
-    bottom: max(0.25rem, env(safe-area-inset-bottom));
+    right: var(--reader-safe-right);
+    bottom: max(0.25rem, var(--reader-inset-bottom));
     z-index: 19;
     min-width: 3rem;
-    min-height: 2.75rem;
-    color: var(--reader-bar-text);
+    min-height: max(44px, 2.75rem);
+    padding-block: 0.25rem;
+    line-height: 1;
   }
 
   .reader-settings {
     position: absolute;
-    left: clamp(0.5rem, 3vw, 1rem);
-    right: clamp(0.5rem, 3vw, 1rem);
-    bottom: max(4rem, calc(env(safe-area-inset-bottom) + 3rem));
+    left: max(clamp(0.5rem, 3vw, 1rem), var(--reader-inset-left));
+    right: max(clamp(0.5rem, 3vw, 1rem), var(--reader-inset-right));
+    bottom: max(4rem, calc(var(--reader-inset-bottom) + 3rem));
     margin-inline: auto;
     max-width: 30rem;
-    max-height: min(75dvh, calc(100dvh - max(4rem, env(safe-area-inset-bottom) + 3rem) - 1rem));
+    max-height: min(
+      75dvh,
+      calc(
+        100dvh - max(4rem, var(--reader-inset-bottom) + 3rem) - max(1rem, var(--reader-inset-top))
+      )
+    );
     overflow-x: hidden;
     overflow-y: auto;
     padding: clamp(0.75rem, 4vw, 1.25rem);
@@ -2982,8 +3313,10 @@
 
   @media (max-height: 28rem) {
     .reader-settings {
-      bottom: max(0.5rem, env(safe-area-inset-bottom));
-      max-height: calc(100dvh - max(1rem, env(safe-area-inset-bottom) + 0.5rem));
+      bottom: max(0.5rem, var(--reader-inset-bottom));
+      max-height: calc(
+        100dvh - max(0.5rem, var(--reader-inset-bottom)) - max(0.5rem, var(--reader-inset-top))
+      );
     }
   }
 
@@ -2997,6 +3330,7 @@
   }
 
   .active-mode {
-    box-shadow: inset 0 0 0 2px currentColor;
+    border: 2px solid currentColor;
+    font-weight: 600;
   }
 </style>

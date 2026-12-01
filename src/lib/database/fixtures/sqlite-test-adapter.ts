@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
-import type { capTask } from '@capacitor-community/sqlite';
+import type { capSQLiteSet } from '@capacitor-community/sqlite';
 import type { ServerConfig } from '../database';
 import { migrations } from '../schema';
 import { testServer } from './test-records';
@@ -10,7 +10,16 @@ export interface SqliteTestConnectionState {
   database: DatabaseSync | null;
   isOpen: boolean;
   failTransactionAt?: number | null;
+  failStatementMatching?: string | null;
   onTransactionTask?: ((index: number) => void | Promise<void>) | null;
+}
+
+function splitStatements(statements: string): string[] {
+  return statements
+    .split(';\n')
+    .map((statement) => statement.trim())
+    .filter(Boolean)
+    .map((statement) => (statement.endsWith(';') ? statement : `${statement};`));
 }
 
 export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnectionState) {
@@ -38,9 +47,36 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
         { user_version?: number } | undefined;
       return { version: Number(row?.user_version ?? 0) };
     },
-    async execute(statement: string): Promise<{ changes: { changes: number } }> {
-      state.database?.exec(statement);
-      return { changes: { changes: 0 } };
+    async execute(
+      statements: string,
+      transaction = true,
+    ): Promise<{ changes: { changes: number } }> {
+      const database = state.database;
+      if (!database) throw new Error('database is not open');
+      if (!transaction) {
+        database.exec(statements);
+        return { changes: { changes: 0 } };
+      }
+      const failAt = state.failTransactionAt ?? null;
+      state.failTransactionAt = null;
+      const parts = splitStatements(statements);
+      database.exec('BEGIN');
+      await Promise.resolve();
+      try {
+        for (const [index, part] of parts.entries()) {
+          if (index === failAt) throw new Error(`injected transaction failure at ${index}`);
+          database.exec(part);
+          await Promise.resolve();
+          await state.onTransactionTask?.(index);
+        }
+        await Promise.resolve();
+        database.exec('COMMIT');
+        return { changes: { changes: 0 } };
+      } catch (error) {
+        await Promise.resolve();
+        database.exec('ROLLBACK');
+        throw error;
+      }
     },
     async run(
       statement: string,
@@ -57,30 +93,39 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
         Record<string, unknown>[] | undefined;
       return { values: rows ?? [] };
     },
-    async executeTransaction(tasks: capTask[]): Promise<{ changes: { changes: number } }> {
+    async executeSet(
+      tasks: capSQLiteSet[],
+      transaction = true,
+    ): Promise<{ changes: { changes: number } }> {
       const database = state.database;
       if (!database) throw new Error('database is not open');
       const failAt = state.failTransactionAt ?? null;
+      const failMatch = state.failStatementMatching ?? null;
       state.failTransactionAt = null;
-      database.exec('BEGIN');
+      state.failStatementMatching = null;
+      if (transaction) database.exec('BEGIN');
       await Promise.resolve();
       try {
         for (const [index, task] of tasks.entries()) {
-          if (index === failAt) throw new Error(`injected transaction failure at ${index}`);
-          if (task.values && task.values.length > 0) {
-            database.prepare(task.statement).run(...(task.values as SQLInputValue[]));
-          } else {
-            database.exec(task.statement);
+          if (!task.statement || !Array.isArray(task.values)) {
+            throw new Error('ExecuteSet: Must provide a set as Array of {statement,values}');
           }
+          if (index === failAt) throw new Error(`injected transaction failure at ${index}`);
+          if (failMatch && task.statement.includes(failMatch)) {
+            throw Object.assign(new Error(`SQLITE_IOERR: ${failMatch}`), {
+              code: 'SQLITE_IOERR',
+            });
+          }
+          database.prepare(task.statement).run(...(task.values as SQLInputValue[]));
           await Promise.resolve();
           await state.onTransactionTask?.(index);
         }
         await Promise.resolve();
-        database.exec('COMMIT');
+        if (transaction) database.exec('COMMIT');
         return { changes: { changes: tasks.length } };
       } catch (error) {
         await Promise.resolve();
-        database.exec('ROLLBACK');
+        if (transaction) database.exec('ROLLBACK');
         throw error;
       }
     },
@@ -91,12 +136,12 @@ export async function createMemorySqliteDatabase(server: ServerConfig | null = t
   const db = new DatabaseSync(':memory:');
   const adapter = createSqliteTestAdapter(db);
   try {
-    await adapter.execute('PRAGMA foreign_keys = ON;');
+    await adapter.execute('PRAGMA foreign_keys = ON;', false);
     for (const migration of migrations) {
-      await adapter.executeTransaction([
-        { statement: migration.statements },
-        { statement: `PRAGMA user_version = ${migration.version};` },
-      ]);
+      await adapter.execute(
+        `${migration.statements.trim()}\nPRAGMA user_version = ${migration.version};`,
+        true,
+      );
     }
     if (server) {
       await adapter.run(

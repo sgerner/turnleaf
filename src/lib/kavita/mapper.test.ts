@@ -1,12 +1,57 @@
 import { expect, it } from 'vitest';
+import { bookActionsLabel, distinctBookSeries, openBookLabel } from '../a11y/book-labels';
 import { issue51VolumeDetail } from './fixtures/issue-51-volume-detail';
 import { mapSeriesToBooks } from './mapper';
 import { normalizeSeriesPage, normalizeSeriesDetail } from './normalization';
 import type { KavitaSeries, KavitaSeriesDetail } from './types';
 
-it.each([null, 0])(
-  'carries unknown progress through normalized mapping while preserving explicit zero (%s)',
-  (pagesRead) => {
+it.each([
+  {
+    label: 'both omitted',
+    pagesRead: null,
+    lastReadingProgressUtc: null,
+    expectedPagesRead: 0,
+    expectedLastReadAt: null,
+    hasProgressFlag: true,
+    hasReadDateFlag: true,
+  },
+  {
+    label: 'explicit zero and unread sentinel',
+    pagesRead: 0,
+    lastReadingProgressUtc: '0001-01-01T00:00:00',
+    expectedPagesRead: 0,
+    expectedLastReadAt: null,
+    hasProgressFlag: false,
+    hasReadDateFlag: false,
+  },
+  {
+    label: 'known progress with omitted read date',
+    pagesRead: 6,
+    lastReadingProgressUtc: null,
+    expectedPagesRead: 6,
+    expectedLastReadAt: null,
+    hasProgressFlag: false,
+    hasReadDateFlag: true,
+  },
+  {
+    label: 'omitted progress with known read date',
+    pagesRead: null,
+    lastReadingProgressUtc: '2026-09-04T10:00:00Z',
+    expectedPagesRead: 0,
+    expectedLastReadAt: '2026-09-04T10:00:00Z',
+    hasProgressFlag: true,
+    hasReadDateFlag: false,
+  },
+])(
+  'carries unknown progress flags and omits known markers ($label)',
+  ({
+    pagesRead,
+    lastReadingProgressUtc,
+    expectedPagesRead,
+    expectedLastReadAt,
+    hasProgressFlag,
+    hasReadDateFlag,
+  }) => {
     const series = normalizeSeriesPage([{ id: 1, libraryId: 1, format: 3 }])[0]!;
     const detail = normalizeSeriesDetail({
       volumes: [
@@ -16,7 +61,7 @@ it.each([null, 0])(
             {
               id: 9,
               pagesRead,
-              lastReadingProgressUtc: pagesRead === 0 ? '0001-01-01T00:00:00' : null,
+              lastReadingProgressUtc,
               files: [{ id: 9, format: 3 }],
             },
           ],
@@ -24,9 +69,12 @@ it.each([null, 0])(
       ],
     });
     const book = mapSeriesToBooks('primary', series, detail)[0]!;
-    expect(book.pagesRead).toBe(0);
-    expect(book.remoteProgressKnown).toBe(pagesRead === null ? false : undefined);
-    expect(book.remoteReadDateKnown).toBe(pagesRead === null ? false : undefined);
+    expect(book.pagesRead).toBe(expectedPagesRead);
+    expect(book.lastReadAt).toBe(expectedLastReadAt);
+    expect('remoteProgressKnown' in book).toBe(hasProgressFlag);
+    expect('remoteReadDateKnown' in book).toBe(hasReadDateFlag);
+    expect(book.remoteProgressKnown).toBe(hasProgressFlag ? false : undefined);
+    expect(book.remoteReadDateKnown).toBe(hasReadDateFlag ? false : undefined);
     expect(book.volumeId).toBe(7);
   },
 );
@@ -220,6 +268,165 @@ it('prefers flat collections in order and keeps non-EPUB chapter IDs out of seen
   expect(books.every((book) => book.remoteReadDateKnown === undefined)).toBe(true);
 });
 
+it('retains nested chapter volumeTitle when a preferred flat row omits it while keeping flat field precedence', () => {
+  const series = {
+    id: 19,
+    name: 'Legend of the Galactic Heroes',
+    libraryId: 1,
+    format: 3,
+    pages: 600,
+    pagesRead: 0,
+    created: '2026-09-05',
+    latestReadDate: '0001-01-01T00:00:00',
+    coverImage: 'cover.png',
+  } satisfies KavitaSeries;
+
+  const duplicateRepresentationFixture = normalizeSeriesDetail({
+    chapters: [
+      {
+        id: 1901,
+        volumeId: 2901,
+        title: 'Book -100000',
+        titleName: '',
+        pages: 240,
+        pagesRead: 45,
+        summary: '<p>Flat summary wins</p>',
+        format: 3,
+        files: [{ id: 3901, bytes: 4096, extension: '.epub', format: 3 }],
+        writers: [{ name: 'Yoshiki Tanaka' }],
+        lastReadingProgressUtc: '2026-09-10T12:00:00Z',
+      },
+      {
+        id: 1902,
+        volumeId: 2902,
+        title: 'Book -100000',
+        titleName: '',
+        volumeTitle: 'Flat Explicit Volume II',
+        pages: 260,
+        pagesRead: 0,
+        summary: '<p>Second flat summary</p>',
+        format: 3,
+        files: [{ id: 3902, bytes: 8192, extension: '.epub', format: 3 }],
+        writers: [{ name: 'Yoshiki Tanaka' }],
+        lastReadingProgressUtc: '0001-01-01T00:00:00Z',
+      },
+    ],
+    storylineChapters: [
+      {
+        id: 1903,
+        volumeId: 2903,
+        title: 'Book Legend of the Galactic Heroes',
+        titleName: 'Legend of the Galactic Heroes',
+        pages: 280,
+        pagesRead: 10,
+        summary: '<p>Storyline flat summary</p>',
+        format: 3,
+        files: [{ id: 3903, bytes: 6144, extension: '.epub', format: 3 }],
+        writers: [{ name: 'Yoshiki Tanaka' }],
+        lastReadingProgressUtc: '2026-09-11T12:00:00Z',
+      },
+    ],
+    volumes: [
+      {
+        id: 2901,
+        name: '1',
+        minNumber: 1,
+        chapters: [
+          {
+            id: 1901,
+            volumeId: 9999,
+            title: 'Nested Title Ignored',
+            titleName: 'Nested TitleName Ignored',
+            volumeTitle: 'Dawn (Volume 1)',
+            pages: 999,
+            pagesRead: 0,
+            summary: '<p>Nested summary ignored</p>',
+            format: 3,
+            files: [{ id: 9901, bytes: 1024, extension: '.epub', format: 3 }],
+            writers: [{ name: 'Nested Writer Ignored' }],
+            lastReadingProgressUtc: '0001-01-01T00:00:00Z',
+          },
+        ],
+      },
+      {
+        id: 2902,
+        name: '2',
+        minNumber: 2,
+        chapters: [
+          {
+            id: 1902,
+            volumeId: 2902,
+            title: 'Book -100000',
+            titleName: '',
+            volumeTitle: 'Nested Volume II Ignored',
+            pages: 260,
+            pagesRead: 0,
+            summary: '',
+            format: 3,
+            files: [{ id: 3902, bytes: 8192, extension: '.epub', format: 3 }],
+            writers: [{ name: 'Yoshiki Tanaka' }],
+            lastReadingProgressUtc: '0001-01-01T00:00:00Z',
+          },
+        ],
+      },
+      {
+        id: 2903,
+        chapters: [
+          {
+            id: 1903,
+            volumeId: 2903,
+            title: 'Book Legend of the Galactic Heroes',
+            titleName: 'Legend of the Galactic Heroes',
+            volumeTitle: 'Endurance (Volume 3)',
+            pages: 280,
+            pagesRead: 10,
+            summary: '<p>Nested storyline summary</p>',
+            format: 3,
+            files: [{ id: 3903, bytes: 6144, extension: '.epub', format: 3 }],
+            writers: [{ name: 'Yoshiki Tanaka' }],
+            lastReadingProgressUtc: '2026-09-11T12:00:00Z',
+          },
+        ],
+      },
+    ],
+  });
+
+  const books = mapSeriesToBooks('primary', series, duplicateRepresentationFixture);
+  expect(books).toHaveLength(3);
+  expect(books[0]).toMatchObject({
+    id: 'primary:19:1901',
+    volumeId: 2901,
+    chapterId: 1901,
+    title: 'Dawn (Volume 1)',
+    author: 'Yoshiki Tanaka',
+    series: 'Legend of the Galactic Heroes',
+    descriptionHtml: '<p>Flat summary wins</p>',
+    pages: 240,
+    pagesRead: 45,
+    lastReadAt: '2026-09-10T12:00:00Z',
+    fileSize: 4096,
+  });
+  expect(books[1]).toMatchObject({
+    id: 'primary:19:1902',
+    volumeId: 2902,
+    chapterId: 1902,
+    title: 'Flat Explicit Volume II',
+    series: 'Legend of the Galactic Heroes',
+    fileSize: 8192,
+  });
+  expect(books[2]).toMatchObject({
+    id: 'primary:19:1903',
+    volumeId: 2903,
+    chapterId: 1903,
+    title: 'Endurance (Volume 3)',
+    series: 'Legend of the Galactic Heroes',
+    descriptionHtml: '<p>Storyline flat summary</p>',
+    pagesRead: 10,
+    lastReadAt: '2026-09-11T12:00:00Z',
+    fileSize: 6144,
+  });
+});
+
 it('maps the minimized volume-only payload reported in issue #51', () => {
   const series = {
     id: 82,
@@ -235,7 +442,257 @@ it('maps the minimized volume-only payload reported in issue #51', () => {
 
   const books = mapSeriesToBooks('primary', series, issue51VolumeDetail);
   expect(books.map((book) => book.chapterId)).toEqual([1406, 1407, 1409, 1408]);
+  expect(books.map((book) => book.title)).toEqual([
+    'The Seven Great Monarchies Of The Ancient Eastern World, Vol 3',
+    'The Seven Great Monarchies Of The Ancient Eastern World, Vol 5',
+    'The Seven Great Monarchies Of The Ancient Eastern World, Vol 6',
+    'The Seven Great Monarchies Of The Ancient Eastern World, Vol 7',
+  ]);
   expect(books.map((book) => book.series)).toEqual(Array(4).fill(series.name));
+  expect(distinctBookSeries(books[0]!)).toBe(series.name);
+  expect(openBookLabel(books[0]!)).toBe(
+    'Open The Seven Great Monarchies Of The Ancient Eastern World, Vol 3, by George Rawlinson, The Seven Great Monarchies Of The Ancient Eastern World',
+  );
+});
+
+it('suppresses -100000 and bare Book placeholders and formats numeric volume labels as Volume N', () => {
+  const series = {
+    id: 21,
+    name: 'Spice and Wolf',
+    libraryId: 1,
+    format: 3,
+    pages: 500,
+    pagesRead: 0,
+    created: '2026-09-05',
+    latestReadDate: '0001-01-01T00:00:00',
+    coverImage: 'cover.png',
+  } satisfies KavitaSeries;
+
+  const detail = normalizeSeriesDetail({
+    volumes: [
+      {
+        id: 201,
+        name: '1',
+        minNumber: 1,
+        chapters: [
+          {
+            id: 301,
+            volumeId: 201,
+            title: 'Book -100000',
+            titleName: '',
+            volumeTitle: '1',
+            pages: 240,
+            pagesRead: 0,
+            summary: '',
+            format: 3,
+            files: [{ id: 401, bytes: 1000, extension: '.epub', format: 3 }],
+            writers: [{ name: 'Isuna Hasekura' }],
+            lastReadingProgressUtc: '0001-01-01T00:00:00',
+          },
+        ],
+      },
+      {
+        id: 202,
+        name: '2',
+        minNumber: 2,
+        chapters: [
+          {
+            id: 302,
+            volumeId: 202,
+            title: 'Book',
+            titleName: '',
+            pages: 260,
+            pagesRead: 0,
+            summary: '',
+            format: 3,
+            files: [{ id: 402, bytes: 1000, extension: '.epub', format: 3 }],
+            writers: [{ name: 'Isuna Hasekura' }],
+            lastReadingProgressUtc: '0001-01-01T00:00:00',
+          },
+        ],
+      },
+      {
+        id: 203,
+        name: '-100000',
+        minNumber: 1.5,
+        chapters: [
+          {
+            id: 303,
+            volumeId: 203,
+            title: 'Volume -100000',
+            titleName: '',
+            volumeTitle: '-100000',
+            pages: 180,
+            pagesRead: 0,
+            summary: '',
+            format: 3,
+            files: [{ id: 403, bytes: 1000, extension: '.epub', format: 3 }],
+            writers: [{ name: 'Isuna Hasekura' }],
+            lastReadingProgressUtc: '0001-01-01T00:00:00',
+          },
+        ],
+      },
+    ],
+  });
+
+  const books = mapSeriesToBooks('primary', series, detail);
+  expect(books.map((book) => [book.id, book.title, book.series])).toEqual([
+    ['primary:21:301', 'Volume 1', 'Spice and Wolf'],
+    ['primary:21:302', 'Volume 2', 'Spice and Wolf'],
+    ['primary:21:303', 'Volume 1.5', 'Spice and Wolf'],
+  ]);
+  expect(openBookLabel(books[0]!)).toBe('Open Volume 1, by Isuna Hasekura, Spice and Wolf');
+  expect(bookActionsLabel(books[1]!)).toBe(
+    'Book actions for Volume 2, by Isuna Hasekura, Spice and Wolf',
+  );
+});
+
+it('falls back to series.name or Book <id> for standalone untitled loose-leaf EPUBs', () => {
+  const namedSeries = {
+    id: 22,
+    name: 'Standalone Novel',
+    libraryId: 1,
+    format: 3,
+    pages: 180,
+    pagesRead: 0,
+    created: '2026-09-05',
+    latestReadDate: '0001-01-01T00:00:00',
+    coverImage: null,
+  } satisfies KavitaSeries;
+  const unnamedSeries = { ...namedSeries, id: 23, name: null } satisfies KavitaSeries;
+
+  const looseLeafDetail = normalizeSeriesDetail({
+    volumes: [
+      {
+        id: 220,
+        name: '-100000',
+        minNumber: -100000,
+        chapters: [
+          {
+            id: 320,
+            volumeId: 220,
+            title: 'Book -100000',
+            titleName: '',
+            volumeTitle: '-100000',
+            pages: 180,
+            pagesRead: 90,
+            summary: '',
+            format: 3,
+            files: [{ id: 420, bytes: 2048, extension: '.epub', format: 3 }],
+            writers: [],
+            lastReadingProgressUtc: '2026-09-05T12:00:00Z',
+          },
+        ],
+      },
+    ],
+  });
+
+  const [namedBook] = mapSeriesToBooks('primary', namedSeries, looseLeafDetail);
+  expect(namedBook).toMatchObject({
+    id: 'primary:22:320',
+    title: 'Standalone Novel',
+    series: null,
+  });
+  expect(distinctBookSeries(namedBook!)).toBeNull();
+  expect(openBookLabel({ ...namedBook!, downloadPath: 'books/primary-22-320.epub' })).toBe(
+    'Open Standalone Novel, downloaded for offline reading, 50% complete',
+  );
+
+  const [unnamedBook] = mapSeriesToBooks('primary', unnamedSeries, looseLeafDetail);
+  expect(unnamedBook).toMatchObject({
+    id: 'primary:23:320',
+    title: 'Book 320',
+    series: null,
+  });
+});
+
+it('disambiguates multi-volume books when titleName repeats series.name and keeps book.series', () => {
+  const series = {
+    id: 24,
+    name: 'Ascendance of a Bookworm',
+    libraryId: 1,
+    format: 3,
+    pages: 600,
+    pagesRead: 0,
+    created: '2026-09-05',
+    latestReadDate: '0001-01-01T00:00:00',
+    coverImage: 'cover.png',
+  } satisfies KavitaSeries;
+
+  const detail = normalizeSeriesDetail({
+    specials: [
+      {
+        id: 340,
+        volumeId: 240,
+        title: 'Ascendance of a Bookworm',
+        titleName: 'Ascendance of a Bookworm',
+        volumeTitle: '-100000',
+        pages: 100,
+        pagesRead: 0,
+        summary: '',
+        format: 3,
+        files: [{ id: 440, bytes: 1000, extension: '.epub', format: 3 }],
+        writers: [{ name: 'Miya Kazuki' }],
+        lastReadingProgressUtc: '0001-01-01T00:00:00',
+      },
+    ],
+    volumes: [
+      {
+        id: 241,
+        name: '1',
+        minNumber: 1,
+        chapters: [
+          {
+            id: 341,
+            volumeId: 241,
+            title: 'Book Ascendance of a Bookworm',
+            titleName: 'Ascendance of a Bookworm',
+            volumeTitle: '1',
+            pages: 250,
+            pagesRead: 0,
+            summary: '',
+            format: 3,
+            files: [{ id: 441, bytes: 1000, extension: '.epub', format: 3 }],
+            writers: [{ name: 'Miya Kazuki' }],
+            lastReadingProgressUtc: '0001-01-01T00:00:00',
+          },
+        ],
+      },
+      {
+        id: 242,
+        // Kavita FormatBookVolumeName can copy TitleName into volume.name while minNumber stays 2.
+        name: 'Ascendance of a Bookworm',
+        minNumber: 2,
+        chapters: [
+          {
+            id: 342,
+            volumeId: 242,
+            title: 'Book Ascendance of a Bookworm',
+            titleName: 'Ascendance of a Bookworm',
+            volumeTitle: 'Ascendance of a Bookworm',
+            pages: 250,
+            pagesRead: 0,
+            summary: '',
+            format: 3,
+            files: [{ id: 442, bytes: 1000, extension: '.epub', format: 3 }],
+            writers: [{ name: 'Miya Kazuki' }],
+            lastReadingProgressUtc: '0001-01-01T00:00:00',
+          },
+        ],
+      },
+    ],
+  });
+
+  const books = mapSeriesToBooks('primary', series, detail);
+  expect(books.map((book) => [book.chapterId, book.title, book.series])).toEqual([
+    [340, 'Ascendance of a Bookworm', 'Ascendance of a Bookworm'],
+    [341, 'Volume 1', 'Ascendance of a Bookworm'],
+    [342, 'Volume 2', 'Ascendance of a Bookworm'],
+  ]);
+  expect(distinctBookSeries(books[0]!)).toBeNull();
+  expect(distinctBookSeries(books[1]!)).toBe('Ascendance of a Bookworm');
+  expect(openBookLabel(books[0]!)).toBe('Open Ascendance of a Bookworm, by Miya Kazuki');
+  expect(openBookLabel(books[1]!)).toBe('Open Volume 1, by Miya Kazuki, Ascendance of a Bookworm');
 });
 
 it('keeps chapter progress and dates separate from series aggregates', () => {
@@ -358,6 +815,70 @@ it('maps EPUBs when Kavita omits optional names, covers, or file extensions', ()
       title: 'Book 140',
       series: null,
       fileSize: 1000,
+    },
+  ]);
+});
+
+it('derives stable chapterKey markers while keeping composite server:series:chapter IDs', () => {
+  const series = {
+    id: 42,
+    name: 'Hainish Cycle',
+    libraryId: 1,
+    format: 3,
+    pages: 20,
+    pagesRead: 0,
+    created: '2026-09-05',
+    latestReadDate: '0001-01-01T00:00:00',
+    coverImage: null,
+  } satisfies KavitaSeries;
+  const detail = {
+    chapters: [],
+    specials: [
+      {
+        id: 100,
+        title: 'Replaced Filename v1',
+        titleName: 'The Dispossessed',
+        volumeId: 420,
+        pages: 10,
+        pagesRead: 0,
+        summary: '',
+        format: 3,
+        isbn: '978-0-06-105488-4',
+        range: 'the-dispossessed-v1.epub',
+        number: '-100000',
+        isSpecial: true,
+        files: [{ id: 100, bytes: 153600, extension: '.epub', format: 3 }],
+        writers: [{ name: 'Ursula K. Le Guin' }],
+      },
+      {
+        id: 101,
+        title: 'Book 2',
+        titleName: 'Book 2',
+        volumeId: 421,
+        pages: 12,
+        pagesRead: 0,
+        summary: '',
+        format: 3,
+        number: '2',
+        range: 'Book 2',
+        files: [{ id: 101, bytes: 160000, extension: '.epub', format: 3 }],
+        writers: [{ name: 'Ursula K. Le Guin' }],
+      },
+    ],
+    volumes: [],
+    storylineChapters: [],
+  } satisfies KavitaSeriesDetail;
+
+  expect(mapSeriesToBooks('primary', series, detail)).toMatchObject([
+    {
+      id: 'primary:42:100',
+      chapterKey: 'isbn:9780061054884',
+      remoteFileSize: 153600,
+    },
+    {
+      id: 'primary:42:101',
+      chapterKey: 'number:2',
+      remoteFileSize: 160000,
     },
   ]);
 });
