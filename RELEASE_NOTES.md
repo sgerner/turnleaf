@@ -5,6 +5,7 @@
 - fix(i18n): validate locale and message keys with own-key membership
 - fix(i18n): guard boot storage access against restricted-storage SecurityError
 - feat(i18n): add reactive locales, script search, localized errors, and data selectors
+- chore(deps): patch transitive npm audit advisories
 - fix: share generation-bound reader sync and gate recovery reachability on I/O
 - fix: serialize download ownership, handover probes, and offline sync retries
 - fix: ignore superseded offline probe results in networkAvailable
