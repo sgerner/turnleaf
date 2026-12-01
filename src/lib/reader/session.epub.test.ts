@@ -1782,11 +1782,13 @@ describe('ReaderSession', () => {
         return { doc, svgImage, contents };
       };
 
-      const makePngResponse = () =>
-        new Response(new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }), {
+      const makePngResponse = (): Response =>
+        ({
+          ok: true,
           status: 200,
-          headers: { 'Content-Type': 'image/png' },
-        });
+          headers: new Headers({ 'Content-Type': 'image/png' }),
+          blob: async () => new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }),
+        }) as unknown as Response;
 
       // 1. Held SVG extraction -> page turn + chapter unload -> extraction finishes
       const chapter1 = createChapterContents('first.xhtml');
