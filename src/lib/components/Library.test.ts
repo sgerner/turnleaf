@@ -1026,9 +1026,8 @@ describe('Library card snippets', () => {
         }),
     );
 
+    mocks.connected = true;
     const root = await mountLibrary();
-
-    // With 140px viewport height in list view (~152px rows + 2 overscan rows), rows 0..2 render initially
     expect(root.querySelector('article[data-book-id="book-3"]')).not.toBeNull();
     expect(root.querySelector('article[data-book-id="book-4"]')).toBeNull();
 
@@ -1502,11 +1501,13 @@ describe('Library.svelte raw catalog state and batched cleanup', () => {
 
       // 2. Relocated inside Reader: persists first, updates continueBook and visibleBooks without localeCompare.
       const downloadedBook = catalog[0]!;
+      mocks.readerProps = null;
       target
         .querySelector<HTMLButtonElement>(`[aria-label="${openBookLabel(downloadedBook)}"]`)!
         .click();
-      await settle();
-      expect(mocks.readerProps).not.toBeNull();
+      await vi.waitFor(() => {
+        expect(mocks.readerProps).not.toBeNull();
+      });
 
       const progressDeferred = createDeferred<void>();
       mocks.saveLocalProgress.mockImplementationOnce(() => progressDeferred.promise);
@@ -1524,6 +1525,7 @@ describe('Library.svelte raw catalog state and batched cleanup', () => {
       await settle();
 
       mocks.readerProps!.onBack();
+      mocks.readerProps = null;
       await settle();
 
       const findContinueButton = (expectedProgress: string) =>
@@ -1575,7 +1577,9 @@ describe('Library.svelte raw catalog state and batched cleanup', () => {
 
       expect(document.body.textContent).toContain('Saving choice');
       acceptDeferred.resolve(true);
-      await settle();
+      await vi.waitFor(() => {
+        expect(mocks.readerProps).not.toBeNull();
+      });
       mocks.readerProps!.onBack();
       await settle();
 
