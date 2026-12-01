@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(reader): capture CFI before font reflow and discard when superseded
 - fix(reader): preserve navigation origin across deferred font reflow and bound font decode waits
 - fix(reader): synchronize font readiness, resize recovery, and navigation origin
 - Bundle curated reading and accessible WOFF2 fonts

@@ -687,6 +687,7 @@ export class ReaderSession {
   private readonly stylesheetCache: StylesheetCache = new Map();
   private readonly contentReadiness = new WeakMap<Contents, ContentReadiness>();
   private readonly pendingViewWaits = new Set<() => void>();
+  private readonly pendingPreReflowCaptures = new Set<() => void>();
   private readonly activeReflowTokens = new Set<symbol>();
   private resizeRevision = 0;
   private activeInitialDisplay = false;
@@ -712,6 +713,7 @@ export class ReaderSession {
   private readonly paletteCache = new Map<string, ResolvedReaderPalette>();
   private themeCss = '';
   private reflowPending = false;
+  private pendingReflowAnchor: { cfi: string; generation: number } | null = null;
   private appearance: Appearance | null = null;
   private highlightStyleKey: string | null = null;
   private resizeObserver: ResizeObserver | null = null;
@@ -907,6 +909,7 @@ export class ReaderSession {
       }
       const container = this.bindEpubContainer();
       if (container) this.lockedScrollLeft = container.scrollLeft;
+      this.flushPreReflowCaptures();
       this.syncVisibleColumnLinks();
       this.reportLocation(location, origin, returnTarget);
       if (this.reflowPending) {
@@ -1264,6 +1267,22 @@ export class ReaderSession {
       nextCss !== this.themeCss;
     if (!themeChanged && !highlightsNeedUpdate) return;
     const fontChanged = !previous || previous.fontFamily !== value.fontFamily;
+    const deferToPendingNavigation = this.userNavigationPending;
+    const preReflowGeneration = this.locationGeneration;
+    let preReflowCfi: string | null = null;
+    if (layoutChanged && !deferToPendingNavigation) {
+      if (
+        this.pendingReflowAnchor &&
+        this.isCurrentLocationOperation(this.pendingReflowAnchor.generation)
+      ) {
+        preReflowCfi = this.pendingReflowAnchor.cfi;
+      } else {
+        preReflowCfi = this.resolveCurrentLocation()?.start.cfi ?? null;
+        if (preReflowCfi) {
+          this.pendingReflowAnchor = { cfi: preReflowCfi, generation: preReflowGeneration };
+        }
+      }
+    }
 
     this.appliedThemeKey = nextThemeKey;
 
@@ -1301,6 +1320,9 @@ export class ReaderSession {
           value.fontSize,
           fontGen,
           layoutChanged && hasFontLoadingApi,
+          preReflowCfi,
+          preReflowGeneration,
+          deferToPendingNavigation,
         );
         if (hasFontLoadingApi) {
           return;
@@ -1312,13 +1334,13 @@ export class ReaderSession {
 
     if (!layoutChanged) return;
     this.syncVisibleColumnLinks();
-    const cfi = this.resolveCurrentLocation()?.start.cfi ?? null;
-    if (!cfi) return;
-    if (this.userNavigationPending) {
+    if (deferToPendingNavigation) {
       this.reflowPending = true;
       return;
     }
-    this.preserveCfi(cfi, this.locationGeneration);
+    this.pendingReflowAnchor = null;
+    if (!preReflowCfi || this.activeInitialDisplay) return;
+    this.preserveCfi(preReflowCfi, preReflowGeneration);
   }
 
   destroy(): void {
@@ -1327,6 +1349,8 @@ export class ReaderSession {
     this.synchronousNavigationDepth = 0;
     this.fontGeneration += 1;
     this.activeReflowTokens.clear();
+    this.pendingPreReflowCaptures.clear();
+    this.pendingReflowAnchor = null;
     for (const abort of [...this.pendingViewWaits]) {
       abort();
     }
@@ -1398,8 +1422,8 @@ export class ReaderSession {
     const readiness = this.getContentReadiness(contents);
     try {
       await this.harden(contents);
-      await this.applyFontsToDocumentBeforeDisplay(contents);
       this.registerContentFocusAndLinks(contents);
+      await this.applyFontsToDocumentBeforeDisplay(contents);
       this.syncVisibleColumnLinks();
     } finally {
       readiness.resolve();
@@ -1475,6 +1499,7 @@ export class ReaderSession {
       }
       const { fontFamily, fontSize } = appearance;
       const fontGen = this.fontGeneration;
+      const loadGeneration = this.locationGeneration;
       const cachedCss = getCachedReaderFontCss(fontFamily);
       let css: string;
       if (cachedCss === null) {
@@ -1489,6 +1514,7 @@ export class ReaderSession {
             fontFamily,
             fontSize,
             fontGen,
+            loadGeneration,
           );
           return;
         }
@@ -1514,6 +1540,7 @@ export class ReaderSession {
           fontFamily,
           fontSize,
           fontGen,
+          loadGeneration,
           decodePromise,
         );
       }
@@ -1527,50 +1554,95 @@ export class ReaderSession {
     fontFamily: Appearance['fontFamily'],
     fontSize: number,
     fontGen: number,
+    initialGeneration: number,
     pendingDecode?: Promise<void>,
   ): Promise<void> {
-    const css = await cssPromise;
-    if (
-      !css ||
-      !this.rendition ||
-      fontGen !== this.fontGeneration ||
-      !this.trackedContents.has(contents) ||
-      !contents.document
-    ) {
-      return;
+    let reflowGeneration = initialGeneration;
+    const captured: { location: Location | null; scrollLeft: number } = {
+      location: null,
+      scrollLeft: 0,
+    };
+    let decodeSettled = false;
+
+    const tryCapturePreReflow = () => {
+      if (
+        decodeSettled ||
+        captured.location !== null ||
+        !this.isCurrentLocationOperation(reflowGeneration) ||
+        this.activeInitialDisplay ||
+        this.userNavigationPending ||
+        this.displayOperationCount > 0
+      ) {
+        return;
+      }
+      const location = this.resolveCurrentLocation();
+      if (location?.start?.cfi) {
+        captured.location = location;
+        captured.scrollLeft = this.epubContainer?.scrollLeft ?? 0;
+      }
+    };
+
+    this.pendingPreReflowCaptures.add(tryCapturePreReflow);
+    try {
+      const css = await cssPromise;
+      if (
+        !css ||
+        !this.rendition ||
+        fontGen !== this.fontGeneration ||
+        !this.trackedContents.has(contents) ||
+        !contents.document
+      ) {
+        return;
+      }
+      if (
+        !pendingDecode &&
+        !this.isCurrentLocationOperation(reflowGeneration) &&
+        !this.activeInitialDisplay &&
+        !this.userNavigationPending &&
+        this.displayOperationCount === 0
+      ) {
+        reflowGeneration = this.locationGeneration;
+        captured.location = null;
+      }
+      tryCapturePreReflow();
+      syncDocumentFontStyles(contents.document, css);
+      if (pendingDecode) {
+        await Promise.race([
+          pendingDecode,
+          new Promise<void>((resolve) => setTimeout(resolve, DEFERRED_FONT_DECODE_BUDGET_MS)),
+        ]);
+      } else {
+        await awaitDocumentFonts(
+          contents.document,
+          fontFamily,
+          this.appearance?.fontSize ?? fontSize,
+          DEFERRED_FONT_DECODE_BUDGET_MS,
+        );
+      }
+      decodeSettled = true;
+    } finally {
+      decodeSettled = true;
+      this.pendingPreReflowCaptures.delete(tryCapturePreReflow);
     }
-    syncDocumentFontStyles(contents.document, css);
-    if (pendingDecode) {
-      await Promise.race([
-        pendingDecode,
-        new Promise<void>((resolve) => setTimeout(resolve, DEFERRED_FONT_DECODE_BUDGET_MS)),
-      ]);
-    } else {
-      await awaitDocumentFonts(
-        contents.document,
-        fontFamily,
-        this.appearance?.fontSize ?? fontSize,
-        DEFERRED_FONT_DECODE_BUDGET_MS,
-      );
-    }
+
     if (!this.rendition || fontGen !== this.fontGeneration || !this.trackedContents.has(contents)) {
       return;
     }
     this.expandActiveViews(this.rendition);
     this.syncVisibleColumnLinks();
-    if (this.activeInitialDisplay || !this.current) {
+    const preReflowLocation = captured.location;
+    if (
+      !preReflowLocation ||
+      !this.isCurrentLocationOperation(reflowGeneration) ||
+      this.activeInitialDisplay ||
+      this.userNavigationPending
+    ) {
       return;
     }
-    const cfi = this.resolveCurrentLocation()?.start.cfi ?? null;
-    if (!cfi) return;
-    if (this.userNavigationPending || this.displayOperationCount > 0) {
-      this.reflowPending = true;
+    if (preReflowLocation.start.displayed.page <= 1 && captured.scrollLeft === 0) {
       return;
     }
-    if (this.current.start.displayed.page <= 1 && (this.epubContainer?.scrollLeft ?? 0) === 0) {
-      return;
-    }
-    this.preserveCfi(cfi, this.locationGeneration);
+    this.preserveCfi(preReflowLocation.start.cfi, reflowGeneration);
   }
 
   private async updateActiveDocumentFonts(
@@ -1579,9 +1651,24 @@ export class ReaderSession {
     fontSize: number,
     fontGen: number,
     shouldReflow: boolean,
+    preReflowCfi: string | null,
+    preReflowGeneration: number,
+    deferToPendingNavigation: boolean,
   ): Promise<void> {
     const css = await loadReaderFontCss(fontFamily);
     if (!this.rendition || fontGen !== this.fontGeneration) return;
+    let anchorCfi = preReflowCfi;
+    let waitingForPendingNavigation = deferToPendingNavigation;
+    if (
+      waitingForPendingNavigation &&
+      !anchorCfi &&
+      !this.userNavigationPending &&
+      !this.activeInitialDisplay &&
+      this.isCurrentLocationOperation(preReflowGeneration)
+    ) {
+      anchorCfi = this.resolveCurrentLocation()?.start.cfi ?? null;
+      waitingForPendingNavigation = false;
+    }
     const activeDocs = new Set([...docs, ...this.getLoadedContentDocuments()]);
     for (const doc of activeDocs) {
       syncDocumentFontStyles(doc, css);
@@ -1600,13 +1687,23 @@ export class ReaderSession {
     this.expandActiveViews(this.rendition);
     if (!shouldReflow) return;
     this.syncVisibleColumnLinks();
-    const cfi = this.resolveCurrentLocation()?.start.cfi ?? null;
-    if (!cfi) return;
-    if (this.userNavigationPending || this.displayOperationCount > 0) {
-      this.reflowPending = true;
+    if (!this.isCurrentLocationOperation(preReflowGeneration)) {
+      if (this.pendingReflowAnchor?.generation === preReflowGeneration) {
+        this.pendingReflowAnchor = null;
+      }
       return;
     }
-    this.preserveCfi(cfi, this.locationGeneration);
+    if (waitingForPendingNavigation) {
+      if (this.userNavigationPending) {
+        this.reflowPending = true;
+      }
+      return;
+    }
+    this.pendingReflowAnchor = null;
+    if (!anchorCfi || this.activeInitialDisplay || this.userNavigationPending) {
+      return;
+    }
+    this.preserveCfi(anchorCfi, preReflowGeneration);
   }
 
   private getContentReadiness(contents: Contents): ContentReadiness {
@@ -1886,6 +1983,7 @@ export class ReaderSession {
       const container = this.bindEpubContainer();
       if (container) this.lockedScrollLeft = container.scrollLeft;
       this.displayOperationCount = Math.max(0, this.displayOperationCount - 1);
+      this.flushPreReflowCaptures();
       this.syncVisibleColumnLinks();
     }
   }
@@ -2166,6 +2264,7 @@ export class ReaderSession {
         throw error;
       } finally {
         this.activeInitialDisplay = false;
+        this.flushPreReflowCaptures();
       }
     }
     return false;
@@ -2278,6 +2377,7 @@ export class ReaderSession {
 
   private beginLocationOperation(userNavigation: boolean): number {
     this.locationGeneration += 1;
+    this.pendingReflowAnchor = null;
     this.userNavigationPending = userNavigation;
     this.userNavigationOrigin = userNavigation ? 'navigation' : 'restore';
     this.pendingLinkReturnTarget = null;
@@ -2291,6 +2391,7 @@ export class ReaderSession {
     const start = this.resolveCurrentLocation()?.start;
     if (!start) return;
     this.locationGeneration += 1;
+    this.pendingReflowAnchor = null;
     this.userNavigationPending = true;
     this.userNavigationStartCfi = start.cfi;
     this.userNavigationOrigin = 'link';
@@ -2299,6 +2400,12 @@ export class ReaderSession {
 
   private isCurrentLocationOperation(generation: number): boolean {
     return generation === this.locationGeneration && this.rendition !== null;
+  }
+
+  private flushPreReflowCaptures(): void {
+    for (const capture of [...this.pendingPreReflowCaptures]) {
+      capture();
+    }
   }
 
   private trackReflowDisplayPromise(rendition: Rendition, promise: Promise<unknown>): void {

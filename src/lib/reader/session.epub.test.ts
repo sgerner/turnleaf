@@ -1731,4 +1731,328 @@ describe('ReaderSession', () => {
     delete (mockRendition as unknown as { q?: object }).q;
     session.destroy();
   });
+
+  it('captures the mid-chapter CFI before font insertion, decode, and view expansion move the visible anchor', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(new Uint8Array([0x77, 0x4f, 0x46, 0x32]), { status: 200 })),
+    );
+    let blobId = 0;
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      blobId += 1;
+      return `blob:http://localhost/pre-reflow-font-${blobId}`;
+    });
+
+    const midChapterCfi = 'epubcfi(/6/2!/4/2/12:0)';
+    const driftedDuringDecodeCfi = 'epubcfi(/6/2!/4/2/4:0)';
+    const driftedDuringExpandCfi = 'epubcfi(/6/2!/4/2/2:0)';
+
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      vi.fn(),
+      vi.fn(),
+    );
+
+    const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+    const relocated = getRenditionListener('relocated');
+
+    const doc = document.implementation.createHTMLDocument('chapter');
+    const fontsLoad = vi.fn<() => Promise<unknown>>(() => Promise.resolve([]));
+    Object.defineProperty(doc, 'fonts', {
+      value: { load: fontsLoad },
+      configurable: true,
+    });
+    const contents = {
+      window: { frameElement: document.createElement('iframe') },
+      document: doc,
+      sectionIndex: 0,
+      cfiFromRange: () => 'cfi',
+    } as unknown as Contents;
+
+    const expandSpy = vi.fn(() => {
+      const expandedLoc = {
+        start: {
+          cfi: driftedDuringExpandCfi,
+          href: 'first.xhtml',
+          index: 0,
+          percentage: 0.1,
+          displayed: { page: 2, total: 6 },
+        },
+      } as Location;
+      mockRendition.location = expandedLoc;
+      mockRendition.currentLocation.mockReturnValue(expandedLoc);
+    });
+    (mockRendition as unknown as { views?: () => unknown }).views = () => ({
+      forEach: (cb: (view: unknown) => void) =>
+        cb({ displayed: true, contents, expand: expandSpy }),
+    });
+
+    mockRendition.setContents([contents]);
+    await prepareContents(contents);
+
+    relocated({
+      start: {
+        cfi: midChapterCfi,
+        href: 'first.xhtml',
+        index: 0,
+        percentage: 0.4,
+        displayed: { page: 5, total: 10 },
+      },
+    } as Location);
+    mockRendition.display.mockClear();
+    expandSpy.mockClear();
+
+    let resolveDyslexicDecode!: () => void;
+    fontsLoad.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDyslexicDecode = () => resolve([]);
+        }),
+    );
+
+    session.applyAppearance({ ...defaultAppearance, fontFamily: 'dyslexic', fontSize: 22 });
+
+    await vi.waitFor(() => {
+      expect(fontsLoad).toHaveBeenCalledWith('22px "OpenDyslexic"');
+    });
+
+    // Simulate CSS/font reflow clamping scroll and moving the visible anchor before decode settles.
+    relocated({
+      start: {
+        cfi: driftedDuringDecodeCfi,
+        href: 'first.xhtml',
+        index: 0,
+        percentage: 0.2,
+        displayed: { page: 3, total: 6 },
+      },
+    } as Location);
+    expect(mockRendition.display).not.toHaveBeenCalled();
+
+    resolveDyslexicDecode();
+    await vi.waitFor(() => {
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(midChapterCfi);
+    });
+    expect(expandSpy).toHaveBeenCalled();
+
+    // Verify back-to-back font switches before the first decode finishes still keep the pre-reflow anchor.
+    relocated({
+      start: {
+        cfi: midChapterCfi,
+        href: 'first.xhtml',
+        index: 0,
+        percentage: 0.4,
+        displayed: { page: 5, total: 10 },
+      },
+    } as Location);
+    mockRendition.display.mockClear();
+
+    let resolveFirstSwitch!: () => void;
+    let resolveSecondSwitch!: () => void;
+    fontsLoad
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirstSwitch = () => resolve([]);
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecondSwitch = () => resolve([]);
+          }),
+      );
+
+    session.applyAppearance({ ...defaultAppearance, fontFamily: 'sans', fontSize: 24 });
+    await vi.waitFor(() => {
+      expect(fontsLoad).toHaveBeenCalledWith('24px "Inter Variable"');
+    });
+    // Intermediate reflow moves the visible anchor before the second font switch is requested.
+    relocated({
+      start: {
+        cfi: driftedDuringDecodeCfi,
+        href: 'first.xhtml',
+        index: 0,
+        percentage: 0.2,
+        displayed: { page: 3, total: 6 },
+      },
+    } as Location);
+
+    session.applyAppearance({ ...defaultAppearance, fontFamily: 'accessible', fontSize: 24 });
+    await vi.waitFor(() => {
+      expect(fontsLoad).toHaveBeenCalledWith('24px "Atkinson Hyperlegible"');
+    });
+
+    resolveFirstSwitch();
+    resolveSecondSwitch();
+    await vi.waitFor(() => {
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(midChapterCfi);
+    });
+
+    delete (mockRendition as unknown as { views?: unknown }).views;
+    createObjectUrlSpy.mockRestore();
+    session.destroy();
+  });
+
+  it('discards the pre-reflow CFI when a user turn supersedes a late font decode', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(new Uint8Array([0x77, 0x4f, 0x46, 0x32]), { status: 200 })),
+    );
+    let blobId = 0;
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      blobId += 1;
+      return `blob:http://localhost/turn-supersede-font-${blobId}`;
+    });
+
+    const page5Cfi = 'epubcfi(/6/2!/4/2/12:0)';
+    const page6Cfi = 'epubcfi(/6/2!/4/2/14:0)';
+    const chapter2Cfi = 'epubcfi(/6/4!/4/2/1:0)';
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+
+    const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+    const relocated = getRenditionListener('relocated');
+
+    const doc = document.implementation.createHTMLDocument('chapter');
+    const fontsLoad = vi.fn<() => Promise<unknown>>(() => Promise.resolve([]));
+    Object.defineProperty(doc, 'fonts', {
+      value: { load: fontsLoad },
+      configurable: true,
+    });
+    const expandSpy = vi.fn();
+    const contents = {
+      window: { frameElement: document.createElement('iframe') },
+      document: doc,
+      sectionIndex: 0,
+      cfiFromRange: () => 'cfi',
+    } as unknown as Contents;
+    (mockRendition as unknown as { views?: () => unknown }).views = () => ({
+      forEach: (cb: (view: unknown) => void) =>
+        cb({ displayed: true, contents, expand: expandSpy }),
+    });
+
+    mockRendition.setContents([contents]);
+    await prepareContents(contents);
+
+    relocated({
+      start: {
+        cfi: page5Cfi,
+        href: 'first.xhtml',
+        index: 0,
+        percentage: 0.4,
+        displayed: { page: 5, total: 10 },
+      },
+    } as Location);
+    mockRendition.display.mockClear();
+    onLocation.mockClear();
+    expandSpy.mockClear();
+
+    // Case 1: User turns to the next page and settles before late font decode finishes.
+    let resolveLateDecode1!: () => void;
+    fontsLoad.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveLateDecode1 = () => resolve([]);
+        }),
+    );
+
+    session.applyAppearance({ ...defaultAppearance, fontFamily: 'dyslexic', fontSize: 20 });
+    await vi.waitFor(() => {
+      expect(fontsLoad).toHaveBeenCalledWith('20px "OpenDyslexic"');
+    });
+
+    await session.next();
+    relocated({
+      start: {
+        cfi: page6Cfi,
+        href: 'first.xhtml',
+        index: 0,
+        percentage: 0.5,
+        displayed: { page: 6, total: 10 },
+      },
+    } as Location);
+
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: page6Cfi, pageIndex: 5 }),
+      'navigation',
+    );
+
+    resolveLateDecode1();
+    await vi.waitFor(() => {
+      expect(expandSpy).toHaveBeenCalled();
+    });
+    await Promise.resolve();
+
+    expect(mockRendition.display).not.toHaveBeenCalled();
+    expect(onLocation).toHaveBeenCalledOnce();
+
+    // Case 2: Late font decode finishes while a user turn is still in flight.
+    onLocation.mockClear();
+    expandSpy.mockClear();
+
+    let resolveLateDecode2!: () => void;
+    fontsLoad.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveLateDecode2 = () => resolve([]);
+        }),
+    );
+
+    session.applyAppearance({ ...defaultAppearance, fontFamily: 'accessible', fontSize: 20 });
+    await vi.waitFor(() => {
+      expect(fontsLoad).toHaveBeenCalledWith('20px "Atkinson Hyperlegible"');
+    });
+
+    let resolveInFlightNext!: () => void;
+    mockRendition.next.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveInFlightNext = resolve;
+        }),
+    );
+
+    const nextPromise = session.next();
+    resolveLateDecode2();
+    await vi.waitFor(() => {
+      expect(expandSpy).toHaveBeenCalled();
+    });
+    expect(mockRendition.display).not.toHaveBeenCalled();
+
+    resolveInFlightNext();
+    await nextPromise;
+    relocated({
+      start: {
+        cfi: chapter2Cfi,
+        href: 'second.xhtml',
+        index: 1,
+        percentage: 0.5,
+        displayed: { page: 1, total: 4 },
+      },
+    } as Location);
+
+    expect(mockRendition.display).not.toHaveBeenCalled();
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: chapter2Cfi, href: 'second.xhtml', spineIndex: 1 }),
+      'navigation',
+    );
+
+    delete (mockRendition as unknown as { views?: unknown }).views;
+    createObjectUrlSpy.mockRestore();
+    session.destroy();
+  });
 });
