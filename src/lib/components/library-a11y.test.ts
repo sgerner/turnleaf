@@ -23,7 +23,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@capacitor/network', () => ({
   Network: {
-    getStatus: vi.fn(async () => ({ connected: mocks.connected })),
+    getStatus: vi.fn(async () => ({
+      connected: mocks.connected,
+      connectionType: mocks.connected ? 'wifi' : 'none',
+    })),
     addListener: vi.fn(async () => ({ remove: async () => {} })),
   },
 }));
@@ -220,7 +223,7 @@ describe('Library virtualized focus, feed semantics, sticky banner, and modal is
   beforeEach(() => {
     document.body.innerHTML = '';
     mocks.backListener = null;
-    mocks.connected = false;
+    mocks.connected = true;
     mocks.books = makeBooks(500);
     mocks.preferences = new Map([['syncFurthest', 'false']]);
     mocks.localReadingState = null;
