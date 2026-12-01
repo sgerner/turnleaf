@@ -748,4 +748,279 @@ describe('Unified DialogShell headers, scroll containers, and focus behavior', (
     expect(target.querySelector('[aria-labelledby="sync-conflict-title"]')).toBeNull();
     expect(document.activeElement).toBe(conflictOpenBtn);
   });
+
+  it('carries initiating opener through delayed Actions-to-conflict handoff, preserves newer focus when moved while opening, and falls back when virtualized out', async () => {
+    const server = {
+      id: 'server-1',
+      displayName: 'Kavita',
+      baseUrl: 'https://kavita.example',
+      credentialRef: 'cred-1',
+      kavitaVersion: '0.8.4',
+      lastConnectedAt: '2026-09-01T00:00:00.000Z',
+    };
+    const catalogBooks: DatabaseModule.BookRecord[] = Array.from({ length: 60 }, (_, index) => ({
+      id: `server-1:1:${index + 1}`,
+      serverId: server.id,
+      libraryId: 1,
+      seriesId: index + 1,
+      volumeId: index + 1,
+      chapterId: index + 1,
+      title: `Catalog Book ${String(index + 1).padStart(2, '0')}`,
+      author: 'Ursula K. Le Guin',
+      series: null,
+      descriptionHtml: null,
+      format: 'epub',
+      pages: 100,
+      pagesRead: index === 0 ? 25 : 0,
+      createdAt: '2026-09-01T00:00:00.000Z',
+      lastReadAt: index === 0 ? '2026-09-02T00:00:00.000Z' : null,
+      downloadPath: index < 2 ? `books/book-${index + 1}.epub` : null,
+      downloadStatus: index < 2 ? 'available' : 'none',
+      fileSize: index < 2 ? 2048 : null,
+      remoteAvailable: true,
+    }));
+    const conflictBook = catalogBooks[0]!;
+
+    mocks.getBooksMock.mockResolvedValue(catalogBooks);
+    mocks.getReadingStateMock.mockImplementation(async (bookId: string) =>
+      bookId === conflictBook.id
+        ? {
+            cfi: 'epubcfi(/6/4!/4/2)',
+            xpath: '//body/p[2]',
+            percentage: 0.25,
+            localUpdatedAt: '2026-09-05T00:00:00.000Z',
+            syncedLocalUpdatedAt: '2026-09-01T00:00:00.000Z',
+            serverUpdatedAt: '2026-09-01T00:00:00.000Z',
+            pendingSync: true,
+            syncRevision: 3,
+          }
+        : null,
+    );
+
+    const createDeferred = <T>() => {
+      let resolve!: (value: T) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+
+    const pendingProgressQueue: Array<ReturnType<typeof createDeferred<Response>>> = [];
+    const resolveConflictProgress = () => {
+      pendingProgressQueue.shift()?.resolve(
+        new Response(
+          JSON.stringify({
+            libraryId: 1,
+            seriesId: 1,
+            volumeId: 1,
+            chapterId: 1,
+            pageNum: 80,
+            bookScrollId: '//body/p[80]',
+            lastModifiedUtc: '2026-09-08T00:00:00.000Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/get-progress') {
+        const next = createDeferred<Response>();
+        pendingProgressQueue.push(next);
+        return next.promise;
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({}), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    });
+
+    target.classList.add('app-stage');
+    Object.defineProperty(target, 'clientHeight', { value: 500, configurable: true });
+
+    mounted = mount(Library, {
+      target,
+      props: {
+        server,
+        apiKey: 'test-key',
+        theme: 'fennec',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onChangeServerAddress: vi.fn(),
+      },
+    });
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-book-index="0"] [data-book-actions]')).not.toBeNull();
+    });
+    await settle();
+
+    // 1. Delayed Actions -> Open -> Conflict with unchanged focus restores the initiating Actions opener
+    const firstActionsBtn = target.querySelector<HTMLButtonElement>(
+      '[data-book-index="0"] [data-book-actions]',
+    )!;
+    firstActionsBtn.focus();
+    firstActionsBtn.click();
+    await settle();
+
+    let openMenuBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>(
+        '[role="dialog"][aria-labelledby="book-actions-title"] button',
+      ),
+    ).find((button) => button.textContent?.includes('Open book'))!;
+    openMenuBtn.focus();
+    openMenuBtn.click();
+    await settle();
+
+    expect(target.querySelector('[aria-labelledby="book-actions-title"]')).toBeNull();
+    expect(pendingProgressQueue.length).toBe(1);
+    expect(target.querySelector('[aria-labelledby="sync-conflict-title"]')).toBeNull();
+
+    resolveConflictProgress();
+    await vi.waitFor(() => {
+      expect(
+        target.querySelector('[role="dialog"][aria-labelledby="sync-conflict-title"]'),
+      ).not.toBeNull();
+    });
+    await settle();
+
+    target
+      .querySelector<HTMLButtonElement>(
+        '[role="dialog"][aria-labelledby="sync-conflict-title"] button[aria-label="Close"]',
+      )!
+      .click();
+    await settle();
+    expect(document.activeElement).toBe(firstActionsBtn);
+
+    // 2. Delayed Actions -> Open -> Conflict when user moves focus while opening preserves newer focus
+    const secondOpenBtn = target.querySelector<HTMLButtonElement>(
+      '[data-book-index="1"] [data-book-open]',
+    )!;
+    firstActionsBtn.focus();
+    firstActionsBtn.click();
+    await settle();
+
+    openMenuBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>(
+        '[role="dialog"][aria-labelledby="book-actions-title"] button',
+      ),
+    ).find((button) => button.textContent?.includes('Open book'))!;
+    openMenuBtn.focus();
+    openMenuBtn.click();
+
+    // Move focus immediately while menu close + async open are in flight
+    secondOpenBtn.focus();
+    await settle();
+    expect(document.activeElement).toBe(secondOpenBtn);
+    expect(pendingProgressQueue.length).toBe(1);
+
+    resolveConflictProgress();
+    await vi.waitFor(() => {
+      expect(
+        target.querySelector('[role="dialog"][aria-labelledby="sync-conflict-title"]'),
+      ).not.toBeNull();
+    });
+    await settle();
+
+    target
+      .querySelector<HTMLButtonElement>(
+        '[role="dialog"][aria-labelledby="sync-conflict-title"] button[aria-label="Close"]',
+      )!
+      .click();
+    await settle();
+    expect(document.activeElement).toBe(secondOpenBtn);
+
+    // 3. Delayed Actions -> Open failure when user moves focus while opening preserves newer focus
+    const searchInput = target.querySelector<HTMLInputElement>('#library-search')!;
+    const verifyDeferred = createDeferred<{ relativePath: string; webViewUrl: string }>();
+    mocks.verifyDownloadedEpubMock.mockImplementationOnce(() => verifyDeferred.promise);
+
+    firstActionsBtn.focus();
+    firstActionsBtn.click();
+    await settle();
+
+    openMenuBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>(
+        '[role="dialog"][aria-labelledby="book-actions-title"] button',
+      ),
+    ).find((button) => button.textContent?.includes('Open book'))!;
+    openMenuBtn.focus();
+    openMenuBtn.click();
+    await settle();
+
+    searchInput.focus();
+    expect(document.activeElement).toBe(searchInput);
+
+    verifyDeferred.reject(new Error('corrupt epub'));
+    pendingProgressQueue.shift()?.resolve(new Response('{}', { status: 500 }));
+    await settle();
+    expect(document.activeElement).toBe(searchInput);
+
+    // 4. Delayed Actions -> Open -> Conflict when opener is removed by virtualization falls back to #library-results
+    const virtualizedActionsBtn = target.querySelector<HTMLButtonElement>(
+      '[data-book-index="0"] [data-book-actions]',
+    )!;
+    virtualizedActionsBtn.focus();
+    virtualizedActionsBtn.click();
+    await settle();
+
+    openMenuBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>(
+        '[role="dialog"][aria-labelledby="book-actions-title"] button',
+      ),
+    ).find((button) => button.textContent?.includes('Open book'))!;
+    openMenuBtn.focus();
+    openMenuBtn.click();
+    await settle();
+    expect(pendingProgressQueue.length).toBe(1);
+
+    // Scroll far down so row 0 is virtualized out of the DOM while open is still pending
+    const feed = target.querySelector<HTMLElement>('#library-results')!;
+    expect(feed).not.toBeNull();
+    vi.spyOn(feed, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, -target.scrollTop, 800, 12_000),
+    );
+    target.scrollTop = 9000;
+    target.dispatchEvent(new Event('scroll'));
+    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+    await settle();
+    expect(virtualizedActionsBtn.isConnected).toBe(false);
+    expect(target.querySelector('[data-book-index="0"]')).toBeNull();
+
+    resolveConflictProgress();
+    await vi.waitFor(() => {
+      expect(
+        target.querySelector('[role="dialog"][aria-labelledby="sync-conflict-title"]'),
+      ).not.toBeNull();
+    });
+    await settle();
+
+    target
+      .querySelector<HTMLButtonElement>(
+        '[role="dialog"][aria-labelledby="sync-conflict-title"] button[aria-label="Close"]',
+      )!
+      .click();
+    await settle();
+    const firstVisibleCardControl = feed.querySelector<HTMLButtonElement>(
+      '[data-book-open]:not(:disabled), [data-book-actions]',
+    );
+    expect(firstVisibleCardControl).not.toBeNull();
+    expect(document.activeElement).toBe(firstVisibleCardControl);
+    expect(feed.contains(document.activeElement)).toBe(true);
+  });
 });
