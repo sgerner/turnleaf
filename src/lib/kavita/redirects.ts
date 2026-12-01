@@ -8,8 +8,19 @@ export class KavitaError extends Error {
     message: string,
     readonly kind: 'network' | 'authentication' | 'server' | 'invalid-response',
     readonly status?: number | undefined,
+    readonly transportDenied = false,
   ) {
     super(message);
+  }
+}
+
+export class EpubTransferError extends Error {
+  constructor(
+    readonly status: number | undefined,
+    readonly connectionFailed: boolean,
+    readonly transportDenied = false,
+  ) {
+    super('The EPUB transfer failed.');
   }
 }
 

@@ -4,6 +4,9 @@
 
 - Preload reader in parallel, trim bundles, and enable Android R8
 - fix: serialize native SQLite resets and guard clear/reset interleaving
+- fix: share generation-bound reader sync and gate recovery reachability on I/O
+- fix: serialize download ownership, handover probes, and offline sync retries
+- fix: ignore superseded offline probe results in networkAvailable
 - test: align Library storage and recovery mocks with upstream master
 - fix: serialize local EPUB adoption and download cleanup boundary
 - fix: reconcile local EPUBs and gate server deletion on file cleanup

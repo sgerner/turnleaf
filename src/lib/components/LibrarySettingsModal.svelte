@@ -19,7 +19,8 @@
 
   let {
     server,
-    downloadingBookId,
+    downloadActive,
+    offline,
     cleanupInProgress,
     deletingServer,
     confirmDeleteServer,
@@ -33,6 +34,9 @@
     onModeSelected,
     onAutoSyncSelected,
     onChangeServerAddress,
+    checkManualNetworkAvailable,
+    ensureClientTransport,
+    onKavitaNetworkFailure,
     onApiKeySaved,
     onClearCache,
     onRemoveAllDownloads,
@@ -40,7 +44,8 @@
     onDeleteServer,
   }: {
     server: ServerConfig;
-    downloadingBookId: string | null;
+    downloadActive: boolean;
+    offline: boolean;
     cleanupInProgress: boolean;
     deletingServer: boolean;
     confirmDeleteServer: boolean;
@@ -54,6 +59,9 @@
     onModeSelected: (mode: 'light' | 'dark') => void;
     onAutoSyncSelected: (autoSync: boolean) => void;
     onChangeServerAddress: () => void;
+    checkManualNetworkAvailable: () => Promise<boolean>;
+    ensureClientTransport: (signal?: AbortSignal) => Promise<boolean>;
+    onKavitaNetworkFailure: (cause: unknown) => void;
     onApiKeySaved: (nextKey: string) => Promise<void>;
     onClearCache: () => Promise<void>;
     onRemoveAllDownloads: () => Promise<void>;
@@ -123,8 +131,15 @@
     try {
       const nextKey = replacementApiKey.trim();
       if (!nextKey) throw new Error(t('settings.error.enterNewKey'));
+      if (!(await checkManualNetworkAvailable())) {
+        throw new Error(t('settings.error.updateApiKeyOffline'));
+      }
 
-      const result = await new KavitaClient(server.baseUrl, nextKey).testConnection();
+      const result = await new KavitaClient(
+        server.baseUrl,
+        nextKey,
+        ensureClientTransport,
+      ).testConnection();
       if (result.bookLibraries.length === 0) {
         throw new Error(t('settings.error.noBookLibraries'));
       }
@@ -139,10 +154,13 @@
       replacementApiKey = '';
       await onApiKeySaved(nextKey);
     } catch (cause) {
-      settingsError =
-        cause instanceof Error ? cause.message : t('settings.error.updateApiKeyFailed');
+      onKavitaNetworkFailure(cause);
+      if (!destroyed) {
+        settingsError =
+          cause instanceof Error ? cause.message : t('settings.error.updateApiKeyFailed');
+      }
     } finally {
-      replacingApiKey = false;
+      if (!destroyed) replacingApiKey = false;
     }
   }
 
@@ -329,10 +347,7 @@
     <button
       class="btn btn-multiline min-h-11 preset-tonal-surface mt-3"
       type="button"
-      disabled={Boolean(downloadingBookId) ||
-        cleanupInProgress ||
-        replacingApiKey ||
-        deletingServer}
+      disabled={downloadActive || cleanupInProgress || replacingApiKey || deletingServer}
       onclick={onChangeServerAddress}
     >
       {t('settings.changeServerAddress')}
@@ -369,7 +384,7 @@
           <button
             class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
             type="submit"
-            disabled={replacingApiKey}
+            disabled={replacingApiKey || offline}
           >
             {replacingApiKey ? t('settings.testing') : t('common.save')}
           </button>
@@ -391,7 +406,7 @@
         class="btn btn-multiline min-h-11 preset-tonal-error"
         type="button"
         onclick={() => onConfirmDeleteServerChange(true)}
-        disabled={Boolean(downloadingBookId) || cleanupInProgress || deletingServer}
+        disabled={downloadActive || cleanupInProgress || deletingServer}
       >
         {t('settings.deleteServer')}
       </button>
@@ -416,7 +431,7 @@
       <button
         class="btn btn-multiline min-h-11 preset-tonal-error"
         type="button"
-        disabled={Boolean(downloadingBookId) ||
+        disabled={downloadActive ||
           cleanupInProgress ||
           deletingServer ||
           removableDownloadCount === 0}
@@ -448,7 +463,7 @@
           class="btn btn-multiline min-h-11 preset-outlined-error-500"
           type="button"
           onclick={() => void handleDeleteServer()}
-          disabled={Boolean(downloadingBookId) || cleanupInProgress || deletingServer}
+          disabled={downloadActive || cleanupInProgress || deletingServer}
         >
           {deletingServer ? t('settings.deleting') : t('settings.deleteNow')}
         </button>
