@@ -9,11 +9,13 @@
   import { getDiagnosticCount, recordDiagnostic, subscribeDiagnostics } from '../diagnostics/log';
   import {
     getLocalePreference,
+    hasMessageDescriptor,
     LOCALE_PREFERENCE_KEY,
     normalizeLocalePreference,
     setLocalePreference,
     SUPPORTED_LOCALES,
     t,
+    translateDescriptor,
     type MessageKey,
   } from '../i18n/index.svelte';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
@@ -67,6 +69,9 @@
     }
     if (cause instanceof CredentialSaveError) {
       return t('onboarding.error.credentialSaveFailed');
+    }
+    if (hasMessageDescriptor(cause)) {
+      return translateDescriptor(cause.descriptor);
     }
     if (cause instanceof ServerUrlError) {
       return t('onboarding.error.invalidServerUrl');

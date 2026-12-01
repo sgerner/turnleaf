@@ -92,6 +92,25 @@ export const pt: PartialMessages = {
   'kavita.error.serverStatus': 'O Kavita retornou HTTP {status}.',
   'kavita.error.server': 'O Kavita retornou um erro do servidor.',
   'kavita.error.invalidResponse': 'O Kavita retornou uma resposta inesperada.',
+  'kavita.error.redirectHttpsToHttp':
+    'O Kavita redirecionou de HTTPS para HTTP inseguro. Verifique a configuração de proxy do servidor.',
+  'kavita.error.redirectHttpToHttps':
+    'O Kavita redirecionou de HTTP para HTTPS. Atualize o endereço salvo para o endereço HTTPS final.',
+  'kavita.error.redirectDifferentServer':
+    'O Kavita redirecionou para um servidor diferente. Atualize o endereço salvo para o endereço final.',
+  'kavita.error.redirectOpaque':
+    'O Kavita redirecionou, mas o navegador não pôde verificar o destino com segurança. Atualize o endereço salvo para o endereço final do Kavita.',
+  'kavita.error.redirectUnsupportedStatus':
+    'O Kavita retornou um tipo de redirecionamento que o Turnleaf não pode seguir. Atualize o endereço salvo para o endereço final da API.',
+  'kavita.error.redirectMissingLocation': 'O Kavita redirecionou sem um endereço de destino.',
+  'kavita.error.redirectInvalidLocation':
+    'O Kavita retornou um endereço de redirecionamento inválido.',
+  'kavita.error.redirectPostMethodChanged':
+    'O Kavita redirecionou uma solicitação POST com um status que altera seu método. Atualize o endereço salvo para o endereço final da API.',
+  'kavita.error.redirectTooMany':
+    'O Kavita redirecionou vezes demais. Verifique o endereço do servidor salvo.',
+  'kavita.error.redirectLoop':
+    'O Kavita redirecionou em loop. Verifique o endereço do servidor salvo.',
 
   // Diagnostics panel
   'diagnostics.title': 'Diagnóstico',

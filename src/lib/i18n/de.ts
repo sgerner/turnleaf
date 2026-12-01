@@ -92,6 +92,25 @@ export const de: PartialMessages = {
   'kavita.error.serverStatus': 'Kavita hat HTTP {status} zurückgegeben.',
   'kavita.error.server': 'Kavita hat einen Serverfehler zurückgegeben.',
   'kavita.error.invalidResponse': 'Kavita hat eine unerwartete Antwort zurückgegeben.',
+  'kavita.error.redirectHttpsToHttp':
+    'Kavita hat von HTTPS auf unsicheres HTTP weitergeleitet. Prüfe die Proxy-Konfiguration des Servers.',
+  'kavita.error.redirectHttpToHttps':
+    'Kavita hat von HTTP auf HTTPS weitergeleitet. Aktualisiere die gespeicherte Adresse auf die endgültige HTTPS-Adresse.',
+  'kavita.error.redirectDifferentServer':
+    'Kavita hat auf einen anderen Server weitergeleitet. Aktualisiere die gespeicherte Adresse auf die endgültige Adresse.',
+  'kavita.error.redirectOpaque':
+    'Kavita hat weitergeleitet, aber der Browser konnte das Ziel nicht sicher prüfen. Aktualisiere die gespeicherte Adresse auf die endgültige Adresse von Kavita.',
+  'kavita.error.redirectUnsupportedStatus':
+    'Kavita hat einen Weiterleitungstyp zurückgegeben, dem Turnleaf nicht folgen kann. Aktualisiere die gespeicherte Adresse auf die endgültige API-Adresse.',
+  'kavita.error.redirectMissingLocation': 'Kavita hat ohne Zieladresse weitergeleitet.',
+  'kavita.error.redirectInvalidLocation':
+    'Kavita hat eine ungültige Weiterleitungsadresse zurückgegeben.',
+  'kavita.error.redirectPostMethodChanged':
+    'Kavita hat eine POST-Anfrage mit einem Status weitergeleitet, der die Methode ändert. Aktualisiere die gespeicherte Adresse auf die endgültige API-Adresse.',
+  'kavita.error.redirectTooMany':
+    'Kavita hat zu oft weitergeleitet. Prüfe die gespeicherte Serveradresse.',
+  'kavita.error.redirectLoop':
+    'Kavita hat in einer Schleife weitergeleitet. Prüfe die gespeicherte Serveradresse.',
 
   // Diagnostics panel
   'diagnostics.title': 'Diagnose',

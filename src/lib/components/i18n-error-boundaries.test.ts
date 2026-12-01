@@ -186,6 +186,7 @@ import Onboarding from './Onboarding.svelte';
 import Library from './Library.svelte';
 import Reader from './Reader.svelte';
 import { KavitaError } from '../kavita/client';
+import { assertSafeTransferTarget, redirectTarget } from '../kavita/redirects';
 import { EpubValidationError } from '../downloads/epub-validation';
 import { EpubTransferError } from '../downloads/native-download';
 import { ServerUrlError } from '../kavita/url';
@@ -194,6 +195,7 @@ import {
   setLocalePreference,
   translate,
   type LocaleCode,
+  type MessageKey,
 } from '../i18n/index.svelte';
 import type { BookRecord, ServerConfig } from '../database/database';
 
@@ -210,6 +212,9 @@ const ENGLISH_LEAK_FRAGMENTS = [
   'Keychain failure',
   'Keystore locked',
   'Could not remove the saved Kavita auth key.',
+  'Kavita redirected to another server.',
+  'Kavita redirected from HTTP to HTTPS.',
+  'Kavita redirected from HTTPS to insecure HTTP.',
 ];
 
 const server: ServerConfig = {
@@ -807,5 +812,345 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
         1.6,
       ),
     );
+  });
+
+  it('preserves typed, localized guidance for changed origin, HTTP upgrade, and insecure downgrade redirects across Onboarding and Library in non-English locales', async () => {
+    function captureError(run: () => void): KavitaError {
+      try {
+        run();
+      } catch (caught) {
+        if (caught instanceof KavitaError) return caught;
+        throw caught;
+      }
+      throw new Error('Expected redirect helper to throw KavitaError');
+    }
+
+    const redirectCases: ReadonlyArray<{
+      readonly name: string;
+      readonly key: MessageKey;
+      readonly status: number;
+      readonly makeRedirectError: () => KavitaError;
+      readonly makeTransferTargetError: () => KavitaError;
+    }> = [
+      {
+        name: 'changed origin',
+        key: 'kavita.error.redirectDifferentServer',
+        status: 302,
+        makeRedirectError: () =>
+          captureError(() =>
+            redirectTarget(
+              302,
+              'https://other.example.com/api/Plugin/version',
+              'https://books.example.com/api/Plugin/version',
+              'https://books.example.com',
+              'GET',
+            ),
+          ),
+        makeTransferTargetError: () =>
+          captureError(() =>
+            assertSafeTransferTarget(
+              'https://other.example.com/api/Download/chapter?chapterId=202',
+              'https://books.example.com',
+            ),
+          ),
+      },
+      {
+        name: 'HTTP upgrade',
+        key: 'kavita.error.redirectHttpToHttps',
+        status: 301,
+        makeRedirectError: () =>
+          captureError(() =>
+            redirectTarget(
+              301,
+              'https://books.example.com/api/Plugin/version',
+              'http://books.example.com/api/Plugin/version',
+              'http://books.example.com',
+              'GET',
+            ),
+          ),
+        makeTransferTargetError: () =>
+          captureError(() =>
+            assertSafeTransferTarget(
+              'https://books.example.com/api/Download/chapter?chapterId=202',
+              'http://books.example.com',
+            ),
+          ),
+      },
+      {
+        name: 'insecure downgrade',
+        key: 'kavita.error.redirectHttpsToHttp',
+        status: 302,
+        makeRedirectError: () =>
+          captureError(() =>
+            redirectTarget(
+              302,
+              'http://books.example.com/api/Plugin/version',
+              'https://books.example.com/api/Plugin/version',
+              'https://books.example.com',
+              'GET',
+            ),
+          ),
+        makeTransferTargetError: () =>
+          captureError(() =>
+            assertSafeTransferTarget(
+              'http://books.example.com/api/Download/chapter?chapterId=202',
+              'https://books.example.com',
+            ),
+          ),
+      },
+    ];
+
+    // 1. Onboarding preserves distinct redirect guidance instead of generic HTTP status
+    mounted = mount(Onboarding, {
+      target,
+      props: {
+        onConnected: vi.fn(),
+      },
+    });
+    flushSync();
+
+    const onboardingForm = target.querySelector('form')!;
+    const urlInput = target.querySelector<HTMLInputElement>('input[type="url"]')!;
+    const onboardingKeyInput = target.querySelector<HTMLInputElement>('#kavita-auth-key')!;
+    const onboardingAlert = target.querySelector<HTMLElement>('#connection-error')!;
+
+    urlInput.value = 'https://books.example.com';
+    urlInput.dispatchEvent(new Event('input', { bubbles: true }));
+    onboardingKeyInput.value = 'test-auth-key';
+    onboardingKeyInput.dispatchEvent(new Event('input', { bubbles: true }));
+
+    for (const redirectCase of redirectCases) {
+      setLocalePreference('de');
+      flushSync();
+      testConnectionMock.mockRejectedValueOnce(redirectCase.makeRedirectError());
+      onboardingForm.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+      await vi.waitFor(() => {
+        expect(onboardingAlert.textContent?.trim()).toBe(translate('de', redirectCase.key));
+      });
+
+      for (const locale of NON_ENGLISH_LOCALES) {
+        setLocalePreference(locale);
+        flushSync();
+        const text = onboardingAlert.textContent?.trim() ?? '';
+        expect(text, `Onboarding ${redirectCase.name} in ${locale}`).toBe(
+          translate(locale, redirectCase.key),
+        );
+        expect(text).not.toBe(
+          translate(locale, 'kavita.error.serverStatus', { status: redirectCase.status }),
+        );
+        for (const fragment of ENGLISH_LEAK_FRAGMENTS) {
+          expect(text).not.toContain(fragment);
+        }
+      }
+    }
+
+    await unmount(mounted);
+    mounted = null;
+
+    // 2. Library refresh, download, settings key update, and sync preserve distinct redirect guidance
+    const remoteBook: BookRecord = {
+      ...sampleBook,
+      id: 'server-1:2:2',
+      chapterId: 202,
+      title: 'Remote Redirect Book',
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: null,
+    };
+    getBooksMock.mockResolvedValue([sampleBook, remoteBook]);
+    getSyncStatusMock.mockResolvedValue({
+      pendingCount: 1,
+      failedCount: 1,
+      lastError: 'Redirect failed',
+      lastUpdatedAt: '2026-01-02T00:00:00.000Z',
+    });
+    getBookSeriesMock.mockRejectedValueOnce(redirectCases[0]!.makeRedirectError());
+
+    setLocalePreference('de');
+    mounted = mount(Library, {
+      target,
+      props: {
+        server,
+        apiKey: 'test-auth-key',
+        theme: 'fennec',
+        mode: 'light',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onChangeServerAddress: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      const warnings = [...target.querySelectorAll('.alert.preset-tonal-warning')].map(
+        (node) => node.textContent ?? '',
+      );
+      expect(warnings.join(' ')).toContain(translate('de', redirectCases[0]!.key));
+    });
+
+    // Verify initial refresh banner & live locale switching for all 3 redirect cases
+    for (let index = 0; index < redirectCases.length; index += 1) {
+      const redirectCase = redirectCases[index]!;
+      if (index > 0) {
+        setLocalePreference('de');
+        flushSync();
+        getBookSeriesMock.mockRejectedValueOnce(redirectCase.makeRedirectError());
+        const refreshBtn = target.querySelector<HTMLButtonElement>(
+          `button[aria-label="${translate('de', 'library.refreshLibraryButton')}"]`,
+        )!;
+        refreshBtn.click();
+        await vi.waitFor(() => {
+          const warnings = [...target.querySelectorAll('.alert.preset-tonal-warning')].map(
+            (node) => node.textContent ?? '',
+          );
+          expect(warnings.join(' ')).toContain(translate('de', redirectCase.key));
+        });
+      }
+
+      for (const locale of NON_ENGLISH_LOCALES) {
+        setLocalePreference(locale);
+        flushSync();
+        const bannerText = [...target.querySelectorAll('.alert.preset-tonal-warning')]
+          .map((node) => node.textContent ?? '')
+          .join(' ');
+        const expectedRefreshBanner = `${translate(locale, redirectCase.key)} ${translate(
+          locale,
+          'library.msg.showingSaved',
+        )}`;
+        expect(bannerText, `Library refresh ${redirectCase.name} in ${locale}`).toContain(
+          expectedRefreshBanner,
+        );
+        expect(bannerText).not.toContain(
+          translate(locale, 'library.msg.refreshHttpStatus', {
+            status: redirectCase.status,
+            savedBooks: translate(locale, 'library.msg.showingSaved'),
+          }),
+        );
+        for (const fragment of ENGLISH_LEAK_FRAGMENTS) {
+          expect(bannerText).not.toContain(fragment);
+        }
+      }
+    }
+
+    // Verify Library download preserves redirect guidance for both redirectTarget and assertSafeTransferTarget
+    for (const redirectCase of redirectCases) {
+      for (const errorFactory of [
+        redirectCase.makeRedirectError,
+        redirectCase.makeTransferTargetError,
+      ]) {
+        for (const locale of ['de', 'ja', 'zh-Hans'] as const) {
+          setLocalePreference(locale);
+          flushSync();
+          downloadEpubMock.mockRejectedValueOnce(errorFactory());
+          const menuButtons = [
+            ...target.querySelectorAll<HTMLButtonElement>('[data-book-actions]'),
+          ];
+          menuButtons[0]!.click();
+          flushSync();
+          const dialogButtons = [
+            ...target.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+          ];
+          const downloadBtn = dialogButtons.find((btn) =>
+            btn.textContent?.includes(translate(locale, 'bookActions.downloadAndOpen')),
+          )!;
+          downloadBtn.click();
+
+          await vi.waitFor(() => {
+            const alertText = target.querySelector('[role="alert"]')?.textContent ?? '';
+            expect(alertText, `Library download ${redirectCase.name} in ${locale}`).toContain(
+              translate(locale, redirectCase.key),
+            );
+            expect(alertText).not.toContain(
+              translate(locale, 'library.msg.downloadHttpStatus', {
+                status: redirectCase.status,
+              }),
+            );
+            for (const fragment of ENGLISH_LEAK_FRAGMENTS) {
+              expect(alertText).not.toContain(fragment);
+            }
+          });
+        }
+      }
+    }
+
+    // Verify active sync failure preserves redirect guidance across non-English locales
+    for (const redirectCase of redirectCases) {
+      setLocalePreference('de');
+      flushSync();
+      flushProgressMock.mockRejectedValueOnce(
+        new AggregateError([redirectCase.makeRedirectError()]),
+      );
+      const retrySyncBtn = [...target.querySelectorAll<HTMLButtonElement>('button')].find((btn) =>
+        btn.textContent?.includes(translate('de', 'library.retrySync')),
+      )!;
+      retrySyncBtn.click();
+      await vi.waitFor(() => {
+        const syncBannerText = [...target.querySelectorAll('.alert.preset-tonal-warning')]
+          .map((node) => node.textContent ?? '')
+          .join(' ');
+        expect(syncBannerText).toContain(
+          translate('de', 'library.lastError', {
+            error: translate('de', redirectCase.key),
+          }),
+        );
+      });
+
+      for (const locale of NON_ENGLISH_LOCALES) {
+        setLocalePreference(locale);
+        flushSync();
+        const syncBannerText = [...target.querySelectorAll('.alert.preset-tonal-warning')]
+          .map((node) => node.textContent ?? '')
+          .join(' ');
+        expect(syncBannerText, `Library sync ${redirectCase.name} in ${locale}`).toContain(
+          translate(locale, 'library.lastError', {
+            error: translate(locale, redirectCase.key),
+          }),
+        );
+        expect(syncBannerText).not.toContain(
+          translate(locale, 'kavita.error.serverStatus', { status: redirectCase.status }),
+        );
+      }
+    }
+
+    // Verify Settings updateApiKey preserves redirect guidance across non-English locales
+    setLocalePreference('de');
+    flushSync();
+    const settingsBtn = target.querySelector<HTMLButtonElement>(
+      `button[aria-label="${translate('de', 'library.openSettingsAriaLabel')}"]`,
+    )!;
+    settingsBtn.click();
+    flushSync();
+
+    const replacementKeyInput = target.querySelector<HTMLInputElement>('#replacement-api-key')!;
+    for (const redirectCase of redirectCases) {
+      setLocalePreference('de');
+      flushSync();
+      replacementKeyInput.value = 'replacement-auth-key';
+      replacementKeyInput.dispatchEvent(new Event('input', { bubbles: true }));
+      testConnectionMock.mockRejectedValueOnce(redirectCase.makeRedirectError());
+      replacementKeyInput
+        .closest('form')!
+        .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+
+      await vi.waitFor(() => {
+        expect(target.querySelector('#settings-key-error')?.textContent?.trim()).toBe(
+          translate('de', redirectCase.key),
+        );
+      });
+
+      for (const locale of NON_ENGLISH_LOCALES) {
+        setLocalePreference(locale);
+        flushSync();
+        const errText = target.querySelector('#settings-key-error')?.textContent?.trim() ?? '';
+        expect(errText, `Settings key update ${redirectCase.name} in ${locale}`).toBe(
+          translate(locale, redirectCase.key),
+        );
+        expect(errText).not.toBe(
+          translate(locale, 'kavita.error.serverStatus', { status: redirectCase.status }),
+        );
+      }
+    }
   });
 });

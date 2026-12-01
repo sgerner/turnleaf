@@ -91,6 +91,24 @@ export const ja: PartialMessages = {
   'kavita.error.serverStatus': 'Kavita が HTTP {status} を返しました。',
   'kavita.error.server': 'Kavita がサーバーエラーを返しました。',
   'kavita.error.invalidResponse': 'Kavita から予期しない応答が返されました。',
+  'kavita.error.redirectHttpsToHttp':
+    'Kavita が HTTPS から安全でない HTTP へリダイレクトしました。サーバーのプロキシ設定を確認してください。',
+  'kavita.error.redirectHttpToHttps':
+    'Kavita が HTTP から HTTPS へリダイレクトしました。保存済みアドレスを最終的な HTTPS アドレスに更新してください。',
+  'kavita.error.redirectDifferentServer':
+    'Kavita が別のサーバーへリダイレクトしました。保存済みアドレスを最終的なアドレスに更新してください。',
+  'kavita.error.redirectOpaque':
+    'Kavita がリダイレクトしましたが、ブラウザが転送先を安全に検証できませんでした。保存済みアドレスを Kavita の最終アドレスに更新してください。',
+  'kavita.error.redirectUnsupportedStatus':
+    'Kavita が Turnleaf で追跡できない種類のリダイレクトを返しました。保存済みアドレスを最終的な API アドレスに更新してください。',
+  'kavita.error.redirectMissingLocation': 'Kavita が転送先アドレスなしでリダイレクトしました。',
+  'kavita.error.redirectInvalidLocation': 'Kavita が無効なリダイレクト先アドレスを返しました。',
+  'kavita.error.redirectPostMethodChanged':
+    'Kavita がメソッドを変更するステータスで POST リクエストをリダイレクトしました。保存済みアドレスを最終的な API アドレスに更新してください。',
+  'kavita.error.redirectTooMany':
+    'Kavita のリダイレクト回数が上限を超えました。保存済みのサーバーアドレスを確認してください。',
+  'kavita.error.redirectLoop':
+    'Kavita がリダイレクトループしています。保存済みのサーバーアドレスを確認してください。',
 
   // Diagnostics panel
   'diagnostics.title': '診断情報',

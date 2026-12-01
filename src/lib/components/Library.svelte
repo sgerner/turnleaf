@@ -105,11 +105,13 @@
   import {
     getLocalePreference,
     getResolvedLocale,
+    hasMessageDescriptor,
     LOCALE_PREFERENCE_KEY,
     normalizeLocalePreference,
     setLocalePreference,
     SUPPORTED_LOCALES,
     t,
+    translateDescriptor,
     type MessageKey,
   } from '../i18n/index.svelte';
   import { activeElement, focusModal, restoreModalFocus } from '../a11y/modal-focus';
@@ -127,6 +129,9 @@
   }
 
   function formatKavitaError(cause: KavitaError): string {
+    if (hasMessageDescriptor(cause)) {
+      return translateDescriptor(cause.descriptor);
+    }
     switch (cause.kind) {
       case 'authentication':
         return t('kavita.error.authRejected');
@@ -148,6 +153,9 @@
     if (cause instanceof KavitaError) {
       return formatKavitaError(cause);
     }
+    if (hasMessageDescriptor(cause)) {
+      return translateDescriptor(cause.descriptor);
+    }
     return t('kavita.error.network');
   }
 
@@ -162,6 +170,9 @@
       return cause.transportDenied
         ? t('settings.error.updateApiKeyOffline')
         : formatKavitaError(cause);
+    }
+    if (hasMessageDescriptor(cause)) {
+      return translateDescriptor(cause.descriptor);
     }
     return t('settings.error.updateApiKeyFailed');
   }
@@ -238,8 +249,47 @@
         book.remoteAvailable !== false || Boolean(book.downloadPath) || Boolean(book.hasLocalData),
     ),
   );
+  type OfflineBannerState =
+    | { readonly kind: 'disconnected'; readonly hasSavedBooks: boolean }
+    | { readonly kind: 'refresh-error'; readonly cause: unknown; readonly hasSavedBooks: boolean };
   let query = $state('');
-  let offlineMessage = $state('');
+  let offlineState = $state<OfflineBannerState | null>(null);
+  let offlineMessage = $derived.by(() => {
+    if (!offlineState) return '';
+    if (offlineState.kind === 'disconnected') {
+      return offlineState.hasSavedBooks
+        ? t('library.msg.offlineShowingSaved')
+        : t('library.msg.offlineConnectToLoad');
+    }
+    const savedBooks = offlineState.hasSavedBooks
+      ? t('library.msg.showingSaved')
+      : t('library.msg.noSavedBooksYet');
+    const { cause } = offlineState;
+    if (cause instanceof ServerUrlError) {
+      return t('library.msg.refreshInvalidUrl', { savedBooks });
+    }
+    if (cause instanceof KavitaError) {
+      switch (cause.kind) {
+        case 'authentication':
+          return t('library.msg.refreshAuthRejected', { savedBooks });
+        case 'invalid-response':
+          return t('library.msg.refreshInvalidResponse', { savedBooks });
+        case 'network':
+          return t('library.msg.refreshNetworkFailed', { savedBooks });
+        case 'server':
+          if (hasMessageDescriptor(cause)) {
+            return `${translateDescriptor(cause.descriptor)} ${savedBooks}`;
+          }
+          return cause.status !== undefined
+            ? t('library.msg.refreshHttpStatus', { status: cause.status, savedBooks })
+            : t('library.msg.refreshFailed', { savedBooks });
+      }
+    }
+    if (hasMessageDescriptor(cause)) {
+      return `${translateDescriptor(cause.descriptor)} ${savedBooks}`;
+    }
+    return t('library.msg.refreshFailed', { savedBooks });
+  });
   let downloadedOnly = $state(false);
   let hideCompleted = $state(true);
   let queryTerms = $derived(normalizeLibrarySearch(query).split(' ').filter(Boolean));
@@ -1154,7 +1204,7 @@
     initialRefreshPending = !reachability.offline;
     loading = false;
     void refreshSyncStatus();
-    offlineMessage = reachability.offline ? disconnectedLibraryMessage() : '';
+    offlineState = reachability.offline ? disconnectedLibraryState() : null;
     if (destroyed) return;
     window.addEventListener('online', handleWindowConnectivityEvent);
     window.addEventListener('offline', handleWindowConnectivityEvent);
@@ -1264,10 +1314,11 @@
     }
   }
 
-  function disconnectedLibraryMessage(): string {
-    return displayableBooks.length
-      ? t('library.msg.offlineShowingSaved')
-      : t('library.msg.offlineConnectToLoad');
+  function disconnectedLibraryState(): OfflineBannerState {
+    return {
+      kind: 'disconnected',
+      hasSavedBooks: displayableBooks.length > 0,
+    };
   }
 
   function abortActiveNetworkProbes(): void {
@@ -1342,7 +1393,7 @@
     if (!wasOffline) {
       abortActiveNetworkProbes();
     }
-    offlineMessage = disconnectedLibraryMessage();
+    offlineState = disconnectedLibraryState();
   }
 
   function launchReconnectSyncAndRefresh(): void {
@@ -1372,7 +1423,7 @@
       reconnectBringUpActive = Capacitor.isNativePlatform() && recoveringFromOffline;
       reconnectRefreshNeeded = reconnectBringUpActive;
       initialRefreshPending = true;
-      offlineMessage = '';
+      offlineState = null;
       launchReconnectSyncAndRefresh();
     }
   }
@@ -1411,7 +1462,7 @@
     const wasUnreachable = reachability.kavitaUnreachable;
     reachability = applyKavitaSuccess(reachability);
     if (wasUnreachable) {
-      offlineMessage = '';
+      offlineState = null;
       coverReloadRequest += 1;
     }
   }
@@ -1890,7 +1941,7 @@
       initialRefreshPending = false;
       reconnectRefreshNeeded = false;
       reachability = applyKavitaSuccess(reachability);
-      offlineMessage = '';
+      offlineState = null;
       coverReloadRequest += 1;
       if (!syncWork && reconnectSyncRetryTimer === null) {
         reconnectBringUpActive = false;
@@ -1930,37 +1981,20 @@
         detail:
           cause instanceof KavitaError ? cause.kind.replace('_', '-') : 'library-refresh-failed',
       });
-      const savedBooks = displayableBooks.length
-        ? t('library.msg.showingSaved')
-        : t('library.msg.noSavedBooksYet');
-      if (cause instanceof ServerUrlError) {
-        offlineMessage = t('library.msg.refreshInvalidUrl', { savedBooks });
-      } else if (cause instanceof KavitaError) {
-        switch (cause.kind) {
-          case 'authentication':
-            offlineMessage = t('library.msg.refreshAuthRejected', { savedBooks });
-            break;
-          case 'invalid-response':
-            offlineMessage = t('library.msg.refreshInvalidResponse', { savedBooks });
-            coverReloadRequest += 1;
-            break;
-          case 'network':
-            markKavitaUnreachable();
-            offlineMessage = t('library.msg.refreshNetworkFailed', { savedBooks });
-            if (reconnectBringUpActive && reconnectSyncRetryTimer === null) {
-              scheduleReconnectSyncRetry(true);
-            }
-            break;
-          case 'server':
-            offlineMessage =
-              cause.status !== undefined
-                ? t('library.msg.refreshHttpStatus', { status: cause.status, savedBooks })
-                : t('library.msg.refreshFailed', { savedBooks });
-            coverReloadRequest += 1;
-            break;
+      offlineState = {
+        kind: 'refresh-error',
+        cause,
+        hasSavedBooks: displayableBooks.length > 0,
+      };
+      if (cause instanceof KavitaError) {
+        if (cause.kind === 'invalid-response' || cause.kind === 'server') {
+          coverReloadRequest += 1;
+        } else if (cause.kind === 'network') {
+          markKavitaUnreachable();
+          if (reconnectBringUpActive && reconnectSyncRetryTimer === null) {
+            scheduleReconnectSyncRetry(true);
+          }
         }
-      } else {
-        offlineMessage = t('library.msg.refreshFailed', { savedBooks });
       }
     }
   }
@@ -2330,8 +2364,9 @@
             message = t('library.msg.downloadConnectionFailed');
             break;
           case 'server':
-            message =
-              status !== undefined
+            message = hasMessageDescriptor(error)
+              ? translateDescriptor(error.descriptor)
+              : status !== undefined
                 ? t('library.msg.downloadHttpStatus', { status })
                 : t('library.msg.downloadTransferFailed');
             break;
@@ -2342,6 +2377,9 @@
       } else if (error instanceof EpubValidationError) {
         detail = 'download-validation';
         message = t('library.msg.downloadValidationFailed');
+      } else if (hasMessageDescriptor(error)) {
+        detail = 'download-transfer';
+        message = translateDescriptor(error.descriptor);
       } else {
         message = t('library.msg.downloadSaveFailed');
       }

@@ -91,6 +91,24 @@ export const es: PartialMessages = {
   'kavita.error.serverStatus': 'Kavita devolvió HTTP {status}.',
   'kavita.error.server': 'Kavita devolvió un error del servidor.',
   'kavita.error.invalidResponse': 'Kavita devolvió una respuesta inesperada.',
+  'kavita.error.redirectHttpsToHttp':
+    'Kavita redirigió de HTTPS a HTTP no seguro. Comprueba la configuración del proxy del servidor.',
+  'kavita.error.redirectHttpToHttps':
+    'Kavita redirigió de HTTP a HTTPS. Actualiza la dirección guardada a su dirección HTTPS final.',
+  'kavita.error.redirectDifferentServer':
+    'Kavita redirigió a un servidor diferente. Actualiza la dirección guardada a su dirección final.',
+  'kavita.error.redirectOpaque':
+    'Kavita redirigió, pero el navegador no pudo verificar el destino de forma segura. Actualiza la dirección guardada a la dirección final de Kavita.',
+  'kavita.error.redirectUnsupportedStatus':
+    'Kavita devolvió un tipo de redirección que Turnleaf no puede seguir. Actualiza la dirección guardada a la dirección final de la API.',
+  'kavita.error.redirectMissingLocation': 'Kavita redirigió sin una dirección de destino.',
+  'kavita.error.redirectInvalidLocation': 'Kavita devolvió una dirección de redirección no válida.',
+  'kavita.error.redirectPostMethodChanged':
+    'Kavita redirigió una solicitud POST con un estado que cambia su método. Actualiza la dirección guardada a la dirección final de la API.',
+  'kavita.error.redirectTooMany':
+    'Kavita redirigió demasiadas veces. Comprueba la dirección del servidor guardada.',
+  'kavita.error.redirectLoop':
+    'Kavita redirigió en bucle. Comprueba la dirección del servidor guardada.',
 
   // Diagnostics panel
   'diagnostics.title': 'Diagnóstico',

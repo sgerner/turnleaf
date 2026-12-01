@@ -88,6 +88,23 @@ export const en = {
   'kavita.error.serverStatus': 'Kavita returned HTTP {status}.',
   'kavita.error.server': 'Kavita returned a server error.',
   'kavita.error.invalidResponse': 'Kavita returned an unexpected response.',
+  'kavita.error.redirectHttpsToHttp':
+    'Kavita redirected from HTTPS to insecure HTTP. Check the server’s proxy configuration.',
+  'kavita.error.redirectHttpToHttps':
+    'Kavita redirected from HTTP to HTTPS. Update the saved address to its final HTTPS address.',
+  'kavita.error.redirectDifferentServer':
+    'Kavita redirected to a different server. Update the saved address to its final address.',
+  'kavita.error.redirectOpaque':
+    'Kavita redirected, but the browser could not safely verify the destination. Update the saved address to Kavita’s final address.',
+  'kavita.error.redirectUnsupportedStatus':
+    'Kavita returned a redirect type Turnleaf cannot follow. Update the saved address to the final API address.',
+  'kavita.error.redirectMissingLocation': 'Kavita redirected without a destination address.',
+  'kavita.error.redirectInvalidLocation': 'Kavita returned an invalid redirect address.',
+  'kavita.error.redirectPostMethodChanged':
+    'Kavita redirected a POST request with a status that changes its method. Update the saved address to the final API address.',
+  'kavita.error.redirectTooMany':
+    'Kavita redirected too many times. Check the saved server address.',
+  'kavita.error.redirectLoop': 'Kavita redirected in a loop. Check the saved server address.',
 
   // Diagnostics panel
   'diagnostics.title': 'Diagnostics',

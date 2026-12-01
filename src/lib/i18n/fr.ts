@@ -91,6 +91,24 @@ export const fr: PartialMessages = {
   'kavita.error.serverStatus': 'Kavita a renvoyé HTTP {status}.',
   'kavita.error.server': 'Kavita a renvoyé une erreur serveur.',
   'kavita.error.invalidResponse': 'Kavita a renvoyé une réponse inattendue.',
+  'kavita.error.redirectHttpsToHttp':
+    'Kavita a redirigé de HTTPS vers du HTTP non sécurisé. Vérifiez la configuration du proxy du serveur.',
+  'kavita.error.redirectHttpToHttps':
+    'Kavita a redirigé de HTTP vers HTTPS. Mettez à jour l’adresse enregistrée avec son adresse HTTPS finale.',
+  'kavita.error.redirectDifferentServer':
+    'Kavita a redirigé vers un autre serveur. Mettez à jour l’adresse enregistrée avec son adresse finale.',
+  'kavita.error.redirectOpaque':
+    'Kavita a redirigé, mais le navigateur n’a pas pu vérifier la destination en toute sécurité. Mettez à jour l’adresse enregistrée avec l’adresse finale de Kavita.',
+  'kavita.error.redirectUnsupportedStatus':
+    'Kavita a renvoyé un type de redirection que Turnleaf ne peut pas suivre. Mettez à jour l’adresse enregistrée avec l’adresse finale de l’API.',
+  'kavita.error.redirectMissingLocation': 'Kavita a redirigé sans adresse de destination.',
+  'kavita.error.redirectInvalidLocation': 'Kavita a renvoyé une adresse de redirection invalide.',
+  'kavita.error.redirectPostMethodChanged':
+    'Kavita a redirigé une requête POST avec un statut qui modifie sa méthode. Mettez à jour l’adresse enregistrée avec l’adresse finale de l’API.',
+  'kavita.error.redirectTooMany':
+    'Kavita a effectué trop de redirections. Vérifiez l’adresse du serveur enregistrée.',
+  'kavita.error.redirectLoop':
+    'Kavita a redirigé en boucle. Vérifiez l’adresse du serveur enregistrée.',
 
   // Diagnostics panel
   'diagnostics.title': 'Diagnostics',

@@ -89,6 +89,22 @@ export const hi: PartialMessages = {
   'kavita.error.serverStatus': 'Kavita ने HTTP {status} लौटाया।',
   'kavita.error.server': 'Kavita ने सर्वर त्रुटि लौटाई।',
   'kavita.error.invalidResponse': 'Kavita ने अनपेक्षित प्रतिक्रिया लौटाई।',
+  'kavita.error.redirectHttpsToHttp':
+    'Kavita ने HTTPS से असुरक्षित HTTP पर रीडायरेक्ट किया। सर्वर की प्रॉक्सी कॉन्फ़िगरेशन जांचें।',
+  'kavita.error.redirectHttpToHttps':
+    'Kavita ने HTTP से HTTPS पर रीडायरेक्ट किया। सहेजे गए पते को उसके अंतिम HTTPS पते पर अपडेट करें।',
+  'kavita.error.redirectDifferentServer':
+    'Kavita ने किसी अन्य सर्वर पर रीडायरेक्ट किया। सहेजे गए पते को उसके अंतिम पते पर अपडेट करें।',
+  'kavita.error.redirectOpaque':
+    'Kavita ने रीडायरेक्ट किया, लेकिन ब्राउज़र गंतव्य को सुरक्षित रूप से सत्यापित नहीं कर सका। सहेजे गए पते को Kavita के अंतिम पते पर अपडेट करें।',
+  'kavita.error.redirectUnsupportedStatus':
+    'Kavita ने एक ऐसा रीडायरेक्ट प्रकार लौटाया जिसका Turnleaf अनुसरण नहीं कर सकता। सहेजे गए पते को अंतिम API पते पर अपडेट करें।',
+  'kavita.error.redirectMissingLocation': 'Kavita ने बिना गंतव्य पते के रीडायरेक्ट किया।',
+  'kavita.error.redirectInvalidLocation': 'Kavita ने अमान्य रीडायरेक्ट पता लौटाया।',
+  'kavita.error.redirectPostMethodChanged':
+    'Kavita ने POST अनुरोध को ऐसी स्थिति के साथ रीडायरेक्ट किया जो उसकी विधि बदल देती है। सहेजे गए पते को अंतिम API पते पर अपडेट करें।',
+  'kavita.error.redirectTooMany': 'Kavita ने बहुत अधिक बार रीडायरेक्ट किया। सहेजा गया सर्वर पता जांचें।',
+  'kavita.error.redirectLoop': 'Kavita ने लूप में रीडायरेक्ट किया। सहेजा गया सर्वर पता जांचें।',
 
   // Diagnostics panel
   'diagnostics.title': 'निदान (डायग्नोस्टिक्स)',

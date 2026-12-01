@@ -13,12 +13,16 @@ import {
   formatMessage,
   getLocalePreference,
   getResolvedLocale,
+  hasMessageDescriptor,
   initLocale,
+  isLocaleCode,
+  isMessageKey,
   normalizeLocalePreference,
   resolveSystemLocale,
   setLocalePreference,
   t,
   translate,
+  translateDescriptor,
 } from './index.svelte';
 
 function extractPlaceholders(value: string): string[] {
@@ -65,6 +69,36 @@ describe('i18n locale resolution and fallback', () => {
     expect(normalizeLocalePreference('de')).toBe('de');
     expect(normalizeLocalePreference('ja')).toBe('ja');
     expect(normalizeLocalePreference('ko')).toBe('system');
+    expect(normalizeLocalePreference('toString')).toBe('system');
+    expect(isLocaleCode('de')).toBe(true);
+    expect(isLocaleCode('toString')).toBe(false);
+  });
+
+  it('validates and translates MessageDescriptor objects across locales', () => {
+    expect(isMessageKey('kavita.error.redirectHttpToHttps')).toBe(true);
+    expect(isMessageKey('toString')).toBe(false);
+    expect(isMessageKey('unknown.key')).toBe(false);
+    expect(isMessageKey(42)).toBe(false);
+
+    expect(hasMessageDescriptor(null)).toBe(false);
+    expect(hasMessageDescriptor({})).toBe(false);
+    expect(hasMessageDescriptor({ descriptor: { key: 'toString' } })).toBe(false);
+    expect(
+      hasMessageDescriptor({
+        descriptor: { key: 'kavita.error.serverStatus', params: { status: 502 } },
+      }),
+    ).toBe(true);
+
+    setLocalePreference('de');
+    expect(
+      translateDescriptor({
+        key: 'kavita.error.serverStatus',
+        params: { status: 502 },
+      }),
+    ).toBe(translate('de', 'kavita.error.serverStatus', { status: 502 }));
+    expect(translateDescriptor({ key: 'kavita.error.redirectDifferentServer' })).toBe(
+      translate('de', 'kavita.error.redirectDifferentServer'),
+    );
   });
 
   it('interpolates named parameters and leaves missing parameters intact', () => {
@@ -140,6 +174,16 @@ describe('i18n locale resolution and fallback', () => {
       'kavita.error.serverStatus',
       'kavita.error.server',
       'kavita.error.invalidResponse',
+      'kavita.error.redirectHttpsToHttp',
+      'kavita.error.redirectHttpToHttps',
+      'kavita.error.redirectDifferentServer',
+      'kavita.error.redirectOpaque',
+      'kavita.error.redirectUnsupportedStatus',
+      'kavita.error.redirectMissingLocation',
+      'kavita.error.redirectInvalidLocation',
+      'kavita.error.redirectPostMethodChanged',
+      'kavita.error.redirectTooMany',
+      'kavita.error.redirectLoop',
       'library.syncErrorHint',
       'library.msg.refreshInvalidUrl',
       'library.msg.refreshNetworkFailed',

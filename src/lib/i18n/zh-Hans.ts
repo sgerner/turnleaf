@@ -81,6 +81,22 @@ export const zhHans: PartialMessages = {
   'kavita.error.serverStatus': 'Kavita 返回了 HTTP {status}。',
   'kavita.error.server': 'Kavita 返回了服务器错误。',
   'kavita.error.invalidResponse': 'Kavita 返回了意外的响应。',
+  'kavita.error.redirectHttpsToHttp':
+    'Kavita 从 HTTPS 重定向到了不安全的 HTTP。请检查服务器的代理配置。',
+  'kavita.error.redirectHttpToHttps':
+    'Kavita 从 HTTP 重定向到了 HTTPS。请将已保存的地址更新为最终的 HTTPS 地址。',
+  'kavita.error.redirectDifferentServer':
+    'Kavita 重定向到了另一台服务器。请将已保存的地址更新为最终地址。',
+  'kavita.error.redirectOpaque':
+    'Kavita 发生了重定向，但浏览器无法安全验证目标地址。请将已保存的地址更新为 Kavita 的最终地址。',
+  'kavita.error.redirectUnsupportedStatus':
+    'Kavita 返回了 Turnleaf 无法跟随的重定向类型。请将已保存的地址更新为最终的 API 地址。',
+  'kavita.error.redirectMissingLocation': 'Kavita 重定向时未提供目标地址。',
+  'kavita.error.redirectInvalidLocation': 'Kavita 返回了无效的重定向地址。',
+  'kavita.error.redirectPostMethodChanged':
+    'Kavita 对 POST 请求返回了会改变请求方法的重定向状态码。请将已保存的地址更新为最终的 API 地址。',
+  'kavita.error.redirectTooMany': 'Kavita 重定向次数过多。请检查已保存的服务器地址。',
+  'kavita.error.redirectLoop': 'Kavita 发生了循环重定向。请检查已保存的服务器地址。',
 
   // Diagnostics panel
   'diagnostics.title': '诊断信息',
