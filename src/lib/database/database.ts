@@ -631,6 +631,8 @@ export async function migrateDatabase(
 export interface SaveServerOptions {
   staleCredentialRefs?: readonly string[];
   replaceServerId?: string;
+  serverIdentityBinding?: string | null;
+  pendingIdentityGate?: string | null;
 }
 
 function purgeBrowserServerData(
@@ -665,6 +667,8 @@ function purgeBrowserServerData(
     state.books = [];
     state.readingState = {};
     state.syncQueue = {};
+    delete state.preferences.serverIdentityBinding;
+    delete state.preferences.pendingServerIdentityGate;
   } else {
     state.books = state.books.filter((book) => book.serverId !== serverId);
   }
@@ -701,6 +705,8 @@ export async function saveServer(config: ServerConfig, options?: SaveServerOptio
     options?.replaceServerId && options.replaceServerId !== config.id
       ? options.replaceServerId
       : undefined;
+  const serverIdentityBinding = options?.serverIdentityBinding;
+  const pendingIdentityGate = options?.pendingIdentityGate;
 
   if (!Capacitor.isNativePlatform()) {
     updateBrowserState((state) => {
@@ -710,6 +716,20 @@ export async function saveServer(config: ServerConfig, options?: SaveServerOptio
       state.serverConfig = config;
       if (normalizedStaleRefs !== undefined) {
         state.preferences.staleCredentialRefs = JSON.stringify(normalizedStaleRefs);
+      }
+      if (serverIdentityBinding !== undefined) {
+        if (serverIdentityBinding === null) {
+          delete state.preferences.serverIdentityBinding;
+        } else {
+          state.preferences.serverIdentityBinding = serverIdentityBinding;
+        }
+      }
+      if (pendingIdentityGate !== undefined) {
+        if (pendingIdentityGate === null) {
+          delete state.preferences.pendingServerIdentityGate;
+        } else {
+          state.preferences.pendingServerIdentityGate = pendingIdentityGate;
+        }
       }
     });
     if (replacedServerId) {
@@ -735,24 +755,54 @@ export async function saveServer(config: ServerConfig, options?: SaveServerOptio
     config.kavitaVersion,
     config.lastConnectedAt,
   ];
-  if (normalizedStaleRefs === undefined && !replacedServerId) {
+  if (
+    normalizedStaleRefs === undefined &&
+    !replacedServerId &&
+    serverIdentityBinding === undefined &&
+    pendingIdentityGate === undefined
+  ) {
     await executeNativeRun(db, serverStatement, serverValues);
     return;
   }
-  const tasks: capTask[] = [{ statement: serverStatement, values: serverValues }];
-  if (normalizedStaleRefs !== undefined) {
-    tasks.push({
-      statement: `INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)
-        ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
-      values: [
-        'staleCredentialRefs',
-        JSON.stringify(normalizedStaleRefs),
-        new Date().toISOString(),
-      ],
-    });
-  }
+  const tasks: capTask[] = [];
   if (replacedServerId) {
     tasks.push(...removeServerTasks(replacedServerId));
+  }
+  tasks.push({ statement: serverStatement, values: serverValues });
+  const now = new Date().toISOString();
+  const upsertPreferenceSql = `INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`;
+  if (normalizedStaleRefs !== undefined) {
+    tasks.push({
+      statement: upsertPreferenceSql,
+      values: ['staleCredentialRefs', JSON.stringify(normalizedStaleRefs), now],
+    });
+  }
+  if (serverIdentityBinding !== undefined) {
+    if (serverIdentityBinding === null) {
+      tasks.push({
+        statement: 'DELETE FROM preferences WHERE key=?',
+        values: ['serverIdentityBinding'],
+      });
+    } else {
+      tasks.push({
+        statement: upsertPreferenceSql,
+        values: ['serverIdentityBinding', serverIdentityBinding, now],
+      });
+    }
+  }
+  if (pendingIdentityGate !== undefined) {
+    if (pendingIdentityGate === null) {
+      tasks.push({
+        statement: 'DELETE FROM preferences WHERE key=?',
+        values: ['pendingServerIdentityGate'],
+      });
+    } else {
+      tasks.push({
+        statement: upsertPreferenceSql,
+        values: ['pendingServerIdentityGate', pendingIdentityGate, now],
+      });
+    }
   }
   await executeNativeTransaction(db, tasks);
   if (replacedServerId) {
@@ -762,12 +812,26 @@ export async function saveServer(config: ServerConfig, options?: SaveServerOptio
 
 export async function removeServer(serverId: string): Promise<void> {
   if (!Capacitor.isNativePlatform()) {
-    updateBrowserState((state) => purgeBrowserServerData(state, serverId, true));
+    updateBrowserState((state) => {
+      const changed = purgeBrowserServerData(state, serverId, true);
+      const hadIdentityState =
+        'serverIdentityBinding' in state.preferences ||
+        'pendingServerIdentityGate' in state.preferences;
+      delete state.preferences.serverIdentityBinding;
+      delete state.preferences.pendingServerIdentityGate;
+      return changed || hadIdentityState;
+    });
     clearServerLineageRemaps(serverId);
     return;
   }
   const db = await openDatabase();
-  await executeNativeTransaction(db, removeServerTasks(serverId));
+  await executeNativeTransaction(db, [
+    ...removeServerTasks(serverId),
+    {
+      statement: 'DELETE FROM preferences WHERE key IN (?, ?)',
+      values: ['serverIdentityBinding', 'pendingServerIdentityGate'],
+    },
+  ]);
   clearServerLineageRemaps(serverId);
 }
 

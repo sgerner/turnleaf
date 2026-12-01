@@ -1416,6 +1416,47 @@ describe('native progress transactions against SQLite', () => {
     expect(committedPrefs.get('uiTheme')).toBe('eink');
     expect(committedPrefs.get('staleCredentialRefs')).toBe(JSON.stringify([server.credentialRef]));
     expect(committedPrefs.has(`readerBookmarks:${book.id}`)).toBe(false);
+
+    // Persist pendingServerIdentityGate atomically in SQLite; rollback leaves gate unset on mid-transaction failure
+    native.failTransactionAt = 2;
+    await expect(
+      reopened.saveServer(
+        { ...rotatedServer, baseUrl: 'https://replacement.example/kavita' },
+        {
+          serverIdentityBinding: '{"serverId":"server_rotated","accountKey":"1:reader"}',
+          pendingIdentityGate: '{"serverId":"server_rotated","expectedAccountKey":"1:reader"}',
+        },
+      ),
+    ).rejects.toThrow('injected transaction failure at 2');
+    expect(await reopened.getServer()).toEqual(rotatedServer);
+    expect(
+      (await reopened.getPreferences(['pendingServerIdentityGate'])).has(
+        'pendingServerIdentityGate',
+      ),
+    ).toBe(false);
+
+    await reopened.saveServer(
+      { ...rotatedServer, baseUrl: 'https://replacement.example/kavita' },
+      {
+        serverIdentityBinding: '{"serverId":"server_rotated","accountKey":"1:reader"}',
+        pendingIdentityGate: '{"serverId":"server_rotated","expectedAccountKey":"1:reader"}',
+      },
+    );
+    const gatePrefs = await reopened.getPreferences([
+      'serverIdentityBinding',
+      'pendingServerIdentityGate',
+    ]);
+    expect(gatePrefs.get('serverIdentityBinding')).toBe(
+      '{"serverId":"server_rotated","accountKey":"1:reader"}',
+    );
+    expect(gatePrefs.get('pendingServerIdentityGate')).toBe(
+      '{"serverId":"server_rotated","expectedAccountKey":"1:reader"}',
+    );
+
+    await reopened.removeServer(rotatedServer.id);
+    expect(
+      (await reopened.getPreferences(['serverIdentityBinding', 'pendingServerIdentityGate'])).size,
+    ).toBe(0);
     expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
 });

@@ -119,6 +119,9 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
       case '/api/Health':
         body = { version: '0.0.0-ci' };
         break;
+      case '/api/Account/refresh-account':
+        body = { id: 1, username: 'reader' };
+        break;
       case '/api/Library/libraries':
         body = [{ id: 1, name: 'Books', type: 2 }];
         break;

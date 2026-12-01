@@ -26,6 +26,8 @@ const mocks = vi.hoisted(() => {
     removeApiKey: vi.fn(),
     fetchLatestGithubRelease: vi.fn(),
     loadTheme: vi.fn(),
+    clearCoverCache: vi.fn(async () => {}),
+    clearDownloadedBooks: vi.fn(async () => {}),
     networkConnected: true,
   };
 });
@@ -128,9 +130,11 @@ vi.mock('./lib/downloads/native-download', () => ({
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
   EpubTransferError: class extends Error {},
   bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
+  isServerBookDownloadPath: (path: string, serverId: string) =>
+    path.startsWith(`books/${serverId.replaceAll(':', '-')}-`),
   cacheCover: vi.fn(async () => ''),
-  clearCoverCache: vi.fn(async () => {}),
-  clearDownloadedBooks: vi.fn(async () => {}),
+  clearCoverCache: mocks.clearCoverCache,
+  clearDownloadedBooks: mocks.clearDownloadedBooks,
   cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
   deleteDownloadedEpub: vi.fn(async () => {}),
   downloadEpub: vi.fn(async () => ''),
@@ -205,6 +209,8 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     mocks.removeApiKey.mockReset().mockResolvedValue(undefined);
     mocks.fetchLatestGithubRelease.mockReset().mockResolvedValue(null);
     mocks.loadTheme.mockReset().mockResolvedValue(true);
+    mocks.clearCoverCache.mockReset().mockResolvedValue(undefined);
+    mocks.clearDownloadedBooks.mockReset().mockResolvedValue(undefined);
     syncMocks.flushProgress.mockReset().mockResolvedValue(undefined);
     mocks.networkConnected = true;
 
@@ -244,6 +250,14 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
             status: 200,
             headers: { get: () => null },
             json: async () => ({ version: '0.8.5' }),
+          };
+        }
+        if (url.endsWith('/api/Account/refresh-account')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: async () => ({ id: 1, username: 'reader' }),
           };
         }
         if (url.includes('/api/Series/v2')) {
@@ -316,6 +330,10 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     expect(mocks.saveServer).toHaveBeenCalledWith(
       expect.objectContaining({
         baseUrl: 'https://192.168.1.8:5000',
+      }),
+      expect.objectContaining({
+        serverIdentityBinding: expect.any(String),
+        pendingIdentityGate: null,
       }),
     );
   });
@@ -455,7 +473,11 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
         id: 'primary',
         baseUrl: 'https://192.168.1.8:5000/kavita',
       }),
-      { staleCredentialRefs: ['server_primary_api_key'] },
+      expect.objectContaining({
+        staleCredentialRefs: ['server_primary_api_key'],
+        serverIdentityBinding: expect.any(String),
+        pendingIdentityGate: null,
+      }),
     );
     expect(target.textContent).toContain('https://192.168.1.8:5000/kavita');
     expect(document.activeElement).not.toBe(document.body);
@@ -648,10 +670,12 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
       expect.objectContaining({
         baseUrl: 'https://books.example.com/kavita',
       }),
-      {
+      expect.objectContaining({
         replaceServerId: 'primary',
         staleCredentialRefs: ['server_primary_api_key'],
-      },
+        serverIdentityBinding: expect.any(String),
+        pendingIdentityGate: null,
+      }),
     );
     expect(mocks.saveServer.mock.calls.at(-1)?.[0]?.baseUrl).not.toContain('pasted-settings-key');
   });
@@ -1054,5 +1078,423 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     expect(target.querySelector('#settings-address-error')?.textContent).toContain(
       '在此地址未找到 Kavita API (404)',
     );
+  });
+
+  it('persists pendingServerIdentityGate atomically before activation, honors it across app restart, and rotates on post-restart mismatch', async () => {
+    const persistedPrefs = new Map<string, string>([
+      [
+        'serverIdentityBinding',
+        JSON.stringify({
+          serverId: 'primary',
+          accountKey: '1:reader',
+          libraryFingerprint: '1:2:books',
+          libraries: [{ id: 1, name: 'Books', type: 2 }],
+          verifiedAt: '2026-09-01T00:00:00.000Z',
+        }),
+      ],
+    ]);
+    let persistedServer = {
+      id: 'primary',
+      displayName: 'Books',
+      baseUrl: 'https://books.example.com',
+      credentialRef: 'server_primary_api_key',
+      kavitaVersion: '0.8.5',
+      lastConnectedAt: '2026-09-01T00:00:00.000Z',
+    };
+    const savedBooksByServer = new Map<string, Array<Record<string, unknown>>>([
+      [
+        'primary',
+        [
+          {
+            id: 'primary:1:10',
+            serverId: 'primary',
+            libraryId: 1,
+            seriesId: 1,
+            volumeId: 1,
+            chapterId: 10,
+            title: 'The Left Hand of Darkness',
+            author: 'Ursula K. Le Guin',
+            series: 'Hainish Cycle',
+            descriptionHtml: null,
+            format: 'epub',
+            pages: 100,
+            pagesRead: 40,
+            createdAt: '2026-09-01T00:00:00.000Z',
+            lastReadAt: null,
+            downloadPath: 'books/primary-1-10.epub',
+            downloadStatus: 'available',
+            fileSize: 2048,
+          },
+        ],
+      ],
+    ]);
+
+    mocks.getServer.mockImplementation(async () => ({ ...persistedServer }));
+    mocks.getApiKey.mockResolvedValue('saved-active-key');
+    mocks.getPreferences.mockImplementation(async (keys: string[]) => {
+      const result = new Map<string, string>();
+      for (const key of keys) {
+        const value = persistedPrefs.get(key);
+        if (value !== undefined) result.set(key, value);
+      }
+      return result;
+    });
+    mocks.setPreference.mockImplementation(async (key: string, value: string) => {
+      persistedPrefs.set(key, value);
+    });
+    mocks.getBooks.mockImplementation(async (serverId: string) => [
+      ...(savedBooksByServer.get(serverId) ?? []),
+    ]);
+    mocks.saveServer.mockImplementation(
+      async (
+        next: typeof persistedServer,
+        options?: {
+          replaceServerId?: string;
+          serverIdentityBinding?: string | null;
+          pendingIdentityGate?: string | null;
+        },
+      ) => {
+        persistedServer = { ...next };
+        if (options?.replaceServerId && options.replaceServerId !== next.id) {
+          savedBooksByServer.delete(options.replaceServerId);
+        }
+        if (options?.serverIdentityBinding !== undefined) {
+          if (options.serverIdentityBinding === null) {
+            persistedPrefs.delete('serverIdentityBinding');
+          } else {
+            persistedPrefs.set('serverIdentityBinding', options.serverIdentityBinding);
+          }
+        }
+        if (options?.pendingIdentityGate !== undefined) {
+          if (options.pendingIdentityGate === null) {
+            persistedPrefs.delete('pendingServerIdentityGate');
+          } else {
+            persistedPrefs.set('pendingServerIdentityGate', options.pendingIdentityGate);
+          }
+        }
+      },
+    );
+
+    let releaseGatedDetail!: () => void;
+    let gatedAccount = { id: 1, username: 'reader' };
+    const noHeaders = { get: (): string | null => null };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/api/Library/libraries')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: noHeaders,
+            json: async () => [{ id: 1, name: 'Books', type: 2 }],
+          };
+        }
+        if (url.endsWith('/api/Health')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: noHeaders,
+            json: async () => ({ version: '0.8.8' }),
+          };
+        }
+        if (url.endsWith('/api/Account/refresh-account')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: noHeaders,
+            json: async () =>
+              url.includes('/kavita/') || url.includes('/other/')
+                ? gatedAccount
+                : { id: 1, username: 'reader' },
+          };
+        }
+        if (url.includes('/api/Series/v2')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: noHeaders,
+            json: async () => [
+              {
+                id: 1,
+                libraryId: 1,
+                name: 'The Left Hand of Darkness',
+                format: 3,
+                pages: 100,
+                pagesRead: 40,
+              },
+            ],
+          };
+        }
+        if (
+          url.includes('/kavita/api/Series/series-detail') ||
+          url.includes('/other/api/Series/series-detail')
+        ) {
+          await new Promise<void>((resolve) => {
+            releaseGatedDetail = resolve;
+          });
+          return {
+            ok: true,
+            status: 200,
+            headers: noHeaders,
+            json: async () => ({
+              volumes: [
+                {
+                  id: 1,
+                  chapters: [
+                    {
+                      id: 10,
+                      volumeId: 1,
+                      title: 'The Left Hand of Darkness',
+                      titleName: 'The Left Hand of Darkness',
+                      pages: 100,
+                      pagesRead: 40,
+                      format: 3,
+                      files: [{ id: 1, format: 3, extension: '.epub', bytes: 2048 }],
+                    },
+                  ],
+                },
+              ],
+            }),
+          };
+        }
+        if (url.includes('/api/Series/series-detail')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: noHeaders,
+            json: async () => ({
+              volumes: [
+                {
+                  id: 1,
+                  chapters: [
+                    {
+                      id: 10,
+                      volumeId: 1,
+                      title: 'The Left Hand of Darkness',
+                      titleName: 'The Left Hand of Darkness',
+                      pages: 100,
+                      pagesRead: 40,
+                      format: 3,
+                      files: [{ id: 1, format: 3, extension: '.epub', bytes: 2048 }],
+                    },
+                  ],
+                },
+              ],
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: noHeaders,
+          blob: async () => new Blob(['cover']),
+          json: async () => ({}),
+        };
+      }) as unknown as typeof fetch,
+    );
+
+    instance = mount(App, { target });
+    await settle();
+
+    target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
+    await settle();
+    Array.from(target.querySelectorAll('button'))
+      .find((btn) => btn.textContent?.trim() === 'Change server address')!
+      .click();
+    await settle();
+
+    syncMocks.flushProgress.mockClear();
+    setInputValue(
+      target.querySelector<HTMLInputElement>('#settings-server-url')!,
+      'https://books.example.com/kavita',
+    );
+    target
+      .querySelector<HTMLInputElement>('#settings-server-url')!
+      .closest('form')!
+      .querySelector<HTMLButtonElement>('button[type="submit"]')!
+      .click();
+    await settle();
+
+    // 1. Pending gate was atomically committed BEFORE verification completed, and survives app restart
+    expect(persistedPrefs.get('pendingServerIdentityGate')).toContain('"serverId":"primary"');
+    expect(syncMocks.flushProgress).not.toHaveBeenCalled();
+
+    unmount(instance);
+    instance = null;
+    target.innerHTML = '';
+
+    instance = mount(App, { target });
+    await settle();
+    expect(syncMocks.flushProgress).not.toHaveBeenCalled();
+
+    // Matching account + catalog after restart clears the gate and flushes 'primary' progress
+    releaseGatedDetail();
+    await settle();
+    expect(persistedServer.id).toBe('primary');
+    expect(persistedPrefs.has('pendingServerIdentityGate')).toBe(false);
+    expect(syncMocks.flushProgress).toHaveBeenCalledWith(expect.anything(), 'primary');
+
+    // 2. Second address update + restart where post-restart account identity differs rotates namespace
+    target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
+    await settle();
+    Array.from(target.querySelectorAll('button'))
+      .find((btn) => btn.textContent?.trim() === 'Change server address')!
+      .click();
+    await settle();
+
+    syncMocks.flushProgress.mockClear();
+    setInputValue(
+      target.querySelector<HTMLInputElement>('#settings-server-url')!,
+      'https://books.example.com/other',
+    );
+    target
+      .querySelector<HTMLInputElement>('#settings-server-url')!
+      .closest('form')!
+      .querySelector<HTMLButtonElement>('button[type="submit"]')!
+      .click();
+    await settle();
+
+    expect(persistedPrefs.get('pendingServerIdentityGate')).toContain('"serverId":"primary"');
+    expect(syncMocks.flushProgress).not.toHaveBeenCalled();
+
+    unmount(instance);
+    instance = null;
+    target.innerHTML = '';
+
+    gatedAccount = { id: 2, username: 'different-reader' };
+    instance = mount(App, { target });
+    await settle();
+    expect(syncMocks.flushProgress).not.toHaveBeenCalled();
+
+    releaseGatedDetail();
+    await settle();
+
+    expect(persistedServer.id).not.toBe('primary');
+    expect(persistedPrefs.has('pendingServerIdentityGate')).toBe(false);
+    expect(syncMocks.flushProgress).not.toHaveBeenCalledWith(expect.anything(), 'primary');
+    expect(mocks.clearDownloadedBooks).toHaveBeenCalledWith({
+      serverId: 'primary',
+      trackedPaths: ['books/primary-1-10.epub'],
+    });
+  });
+
+  it('rotates namespace during Onboarding same-address key replacement when catalog matches but account identity differs', async () => {
+    mocks.getServer.mockResolvedValue({
+      id: 'primary',
+      displayName: 'Books',
+      baseUrl: 'https://books.example.com',
+      credentialRef: 'server_primary_api_key',
+      kavitaVersion: '0.8.5',
+      lastConnectedAt: '2026-09-01T00:00:00.000Z',
+    });
+    mocks.getApiKey.mockResolvedValue(null);
+    mocks.getPreferences.mockResolvedValue(
+      new Map([
+        [
+          'serverIdentityBinding',
+          JSON.stringify({
+            serverId: 'primary',
+            accountKey: '1:alice',
+            libraryFingerprint: '1:2:books',
+            libraries: [{ id: 1, name: 'Books', type: 2 }],
+            verifiedAt: '2026-09-01T00:00:00.000Z',
+          }),
+        ],
+      ]),
+    );
+    mocks.getBooks.mockResolvedValue([
+      {
+        id: 'primary:1:10',
+        serverId: 'primary',
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 1,
+        chapterId: 10,
+        title: 'The Left Hand of Darkness',
+        author: 'Ursula K. Le Guin',
+        series: 'Hainish Cycle',
+        descriptionHtml: null,
+        format: 'epub',
+        pages: 100,
+        pagesRead: 50,
+        createdAt: '2026-09-01T00:00:00.000Z',
+        lastReadAt: null,
+        downloadPath: 'books/primary-1-10.epub',
+        downloadStatus: 'available',
+        fileSize: 2048,
+      },
+    ]);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/api/Library/libraries')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: async () => [{ id: 1, name: 'Books', type: 2 }],
+          };
+        }
+        if (url.endsWith('/api/Health')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: async () => ({ version: '0.8.8' }),
+          };
+        }
+        if (url.endsWith('/api/Account/refresh-account')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: async () => ({ id: 2, username: 'bob' }),
+          };
+        }
+        if (url.includes('/api/Series/v2')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: async () => [],
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          json: async () => ({}),
+        };
+      }) as unknown as typeof fetch,
+    );
+
+    instance = mount(App, { target });
+    await settle();
+
+    // Same-address Onboarding reconnect (without clicking "Change server address")
+    expect(target.querySelector('input[type="url"]')).toBeNull();
+    setInputValue(target.querySelector<HTMLInputElement>('#kavita-auth-key')!, 'bob-key');
+    target.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+    await settle();
+
+    const saved = mocks.saveServer.mock.calls.at(-1) as [
+      { id: string; baseUrl: string },
+      { replaceServerId?: string; pendingIdentityGate?: string | null },
+    ];
+    expect(saved[0].baseUrl).toBe('https://books.example.com');
+    expect(saved[0].id).not.toBe('primary');
+    expect(saved[1]).toMatchObject({
+      replaceServerId: 'primary',
+      pendingIdentityGate: null,
+    });
+    expect(mocks.clearCoverCache).toHaveBeenCalledWith('primary');
+    expect(mocks.clearDownloadedBooks).toHaveBeenCalledWith({
+      serverId: 'primary',
+      trackedPaths: ['books/primary-1-10.epub'],
+    });
+    expect(syncMocks.flushProgress).not.toHaveBeenCalledWith(expect.anything(), 'primary');
   });
 });

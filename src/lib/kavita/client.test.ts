@@ -1420,3 +1420,48 @@ it('continues trailing sequential fetches past short pages until advertised tota
   expect(series[0]?.id).toBe(1);
   expect(series[329]?.id).toBe(1530);
 });
+
+it('probes Kavita account identity via /api/Account/refresh-account, handles omitted user id, and fails closed without polluting diagnostics on HTTP errors', async () => {
+  const client = new KavitaClient('https://books.example.com', 'reader-key');
+
+  vi.mocked(fetch)
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({ id: 7, username: ' alice ', oidcId: ' oidc-sub-7 ' }),
+    } as unknown as Response)
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({ username: 'reader-without-id' }),
+    } as unknown as Response)
+    .mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      headers: { get: () => null },
+      json: async () => ({}),
+    } as unknown as Response);
+
+  await expect(client.getAccountIdentity()).resolves.toEqual({
+    userId: 7,
+    username: 'alice',
+    oidcId: 'oidc-sub-7',
+  });
+  await expect(client.getAccountIdentity()).resolves.toEqual({
+    userId: null,
+    username: 'reader-without-id',
+    oidcId: null,
+  });
+  await expect(client.getAccountIdentity()).resolves.toBeNull();
+  expect(exportDiagnostics({ appVersion: '0.3.5', platform: 'web' })).not.toContain(
+    '/api/Account/refresh-account',
+  );
+
+  const controller = new AbortController();
+  controller.abort();
+  await expect(client.getAccountIdentity(controller.signal)).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+});

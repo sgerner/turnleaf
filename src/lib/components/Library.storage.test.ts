@@ -449,14 +449,21 @@ import { FileTransfer } from '@capacitor/file-transfer';
 import { Filesystem } from '@capacitor/filesystem';
 import {
   getBooks,
+  getPendingSync,
   getServer,
   markDownloaded,
   reconcileBooks,
   resetLocalDatabase,
+  saveLocalProgress,
   saveServer,
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
+import {
+  createLibraryFingerprint,
+  serializePendingServerIdentityGate,
+  serializeServerIdentityBinding,
+} from '../kavita/connection';
 
 const server: ServerConfig = {
   id: 'server-1',
@@ -567,7 +574,12 @@ function padBytes(base: Uint8Array, totalBytes: number): Uint8Array {
 const mountedInstances: Array<Record<string, unknown>> = [];
 const containers: HTMLElement[] = [];
 
-async function mountLibrary(options: { onServerDeleted?: () => void } = {}) {
+async function mountLibrary(
+  options: {
+    onServerDeleted?: () => void;
+    onServerChange?: (server: ServerConfig, apiKey: string) => void;
+  } = {},
+) {
   const Library = (await import('./Library.svelte')).default;
   const target = document.createElement('div');
   target.className = 'app-stage';
@@ -584,7 +596,7 @@ async function mountLibrary(options: { onServerDeleted?: () => void } = {}) {
       onThemeChange: () => {},
       onModeChange: () => {},
       onApiKeyChange: () => {},
-      onServerChange: () => {},
+      onServerChange: options.onServerChange ?? (() => {}),
       onServerDeleted: options.onServerDeleted ?? (() => {}),
     },
   });
@@ -1336,5 +1348,243 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     await new Promise((resolve) => setTimeout(resolve, 600));
 
     expect(recordedOfflineUrls).toEqual([]);
+  });
+
+  it('serializes and scopes old-namespace EPUB and cover cleanup during server rotation without deleting new-namespace files', async () => {
+    const book = createCatalogBook(1, 'The Left Hand of Darkness');
+    const oldEpubPath = `books/${book.id.replaceAll(':', '-')}.epub`;
+    const oldCoverPath = `covers/${server.id}/1.img`;
+    harness.files.set(oldEpubPath, validEpubBytes);
+    harness.files.set(oldCoverPath, new Uint8Array([9, 8, 7]));
+
+    const libraries = [{ id: 1, name: 'Books', type: 2 }];
+    await saveServer(server, {
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: server.id,
+        accountKey: '1:alice',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        libraries,
+        verifiedAt: '2026-09-01T00:00:00.000Z',
+      }),
+      pendingIdentityGate: null,
+    });
+    await reconcileBooks(server.id, [book]);
+    await markDownloaded(book.id, oldEpubPath, validEpubBytes.byteLength);
+
+    harness.httpHandler = async ({ url }) => {
+      const parsed = new URL(url);
+      if (parsed.pathname === '/api/Library/libraries') {
+        return { status: 200, headers: {}, data: libraries };
+      }
+      if (parsed.pathname === '/api/Health') {
+        return { status: 200, headers: {}, data: { version: '0.8.8' } };
+      }
+      if (parsed.pathname === '/api/Account/refresh-account') {
+        return { status: 200, headers: {}, data: { id: 2, username: 'bob' } };
+      }
+      if (parsed.pathname === '/api/Series/v2') {
+        return {
+          status: 200,
+          headers: {},
+          data: [
+            {
+              id: book.seriesId,
+              libraryId: book.libraryId,
+              name: book.title,
+              format: 3,
+              pages: book.pages,
+              pagesRead: 0,
+            },
+          ],
+        };
+      }
+      if (parsed.pathname === '/api/Series/series-detail') {
+        return {
+          status: 200,
+          headers: {},
+          data: {
+            volumes: [
+              {
+                id: book.volumeId,
+                chapters: [
+                  {
+                    id: book.chapterId,
+                    volumeId: book.volumeId,
+                    title: book.title,
+                    titleName: book.title,
+                    pages: book.pages,
+                    pagesRead: 0,
+                    format: 3,
+                    files: [{ id: 1, format: 3, extension: '.epub', bytes: 4096 }],
+                  },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      return { status: 200, headers: {}, data: {} };
+    };
+
+    const onServerChange = vi.fn();
+    const { target } = await mountLibrary({ onServerChange });
+    await vi.waitFor(() => {
+      expect(target.textContent).toContain('The Left Hand of Darkness');
+    });
+
+    // Gate deletion of the old-namespace EPUB to deterministically overlap old cleanup with the new rotated namespace
+    const enteredOldDelete = deferred<void>();
+    const releaseOldDelete = deferred<void>();
+    const originalDeleteImpl = vi.mocked(Filesystem.deleteFile).getMockImplementation()!;
+    vi.mocked(Filesystem.deleteFile).mockImplementation(async (arg) => {
+      if (arg.path === oldEpubPath) {
+        enteredOldDelete.resolve();
+        await releaseOldDelete.promise;
+      }
+      return originalDeleteImpl(arg);
+    });
+
+    openSettings(target);
+    const keyInput = target.querySelector<HTMLInputElement>('#replacement-api-key')!;
+    keyInput.value = 'bob-api-key';
+    keyInput.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    keyInput
+      .closest('form')!
+      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+
+    await enteredOldDelete.promise;
+    // Cleanup is awaited via enqueueLocalReconcileWork BEFORE updateApiKey activates onServerChange / syncAndRefresh
+    expect(onServerChange).not.toHaveBeenCalled();
+
+    const committedRotatedServer = (await getServer())!;
+    expect(committedRotatedServer.id).not.toBe(server.id);
+    const newEpubPath = `books/${committedRotatedServer.id.replaceAll(':', '-')}-1-10.epub`;
+    const newCoverPath = `covers/${committedRotatedServer.id}/1.img`;
+    harness.files.set(newEpubPath, validEpubBytes);
+    harness.files.set(newCoverPath, new Uint8Array([1, 2, 3]));
+
+    releaseOldDelete.resolve();
+
+    await vi.waitFor(() => {
+      expect(onServerChange).toHaveBeenCalledOnce();
+    });
+    await vi.waitFor(async () => {
+      const rotatedBooks = await getBooks(committedRotatedServer.id);
+      expect(rotatedBooks[0]?.downloadPath).toBe(newEpubPath);
+    });
+
+    // Root-wide rmdir('books') or rmdir('covers') was never called; only old namespace files were removed
+    expect(Filesystem.rmdir).not.toHaveBeenCalledWith(expect.objectContaining({ path: 'books' }));
+    expect(Filesystem.rmdir).not.toHaveBeenCalledWith(expect.objectContaining({ path: 'covers' }));
+    expect(harness.files.has(oldEpubPath)).toBe(false);
+    expect(harness.files.has(oldCoverPath)).toBe(false);
+    expect(harness.files.has(newEpubPath)).toBe(true);
+    expect(harness.files.has(newCoverPath)).toBe(true);
+  });
+
+  it('fails closed and rotates namespace when reading local SQLite catalog fails during pending gate resolution', async () => {
+    const book = createCatalogBook(1, 'The Tombs of Atuan');
+    const libraries = [{ id: 1, name: 'Books', type: 2 }];
+    await saveServer(server, {
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: server.id,
+        accountKey: '1:alice',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        libraries,
+        verifiedAt: '2026-09-01T00:00:00.000Z',
+      }),
+      pendingIdentityGate: serializePendingServerIdentityGate({
+        serverId: server.id,
+        expectedAccountKey: '1:alice',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        createdAt: '2026-09-02T00:00:00.000Z',
+      }),
+    });
+    await reconcileBooks(server.id, [book]);
+    await saveLocalProgress(book, 'epubcfi(/6/4!/4/2)', '//body/p[2]', 0.5, 1);
+    expect((await getPendingSync(server.id)).length).toBe(1);
+
+    const progressRequests: string[] = [];
+    let failNextBooksReadInGate = false;
+    const originalQueryImpl = harness.dbConnection.query.getMockImplementation()!;
+    harness.dbConnection.query.mockImplementation(async (statement, values) => {
+      if (failNextBooksReadInGate && statement.includes('FROM books WHERE server_id = ?')) {
+        failNextBooksReadInGate = false;
+        throw new Error('SQLITE_CORRUPT: failed to read local books');
+      }
+      return originalQueryImpl(statement, values);
+    });
+
+    harness.httpHandler = async ({ url }) => {
+      const parsed = new URL(url);
+      if (parsed.pathname === '/api/Reader/progress') {
+        progressRequests.push(url);
+        return { status: 204, headers: {}, data: '' };
+      }
+      if (parsed.pathname === '/api/Account/refresh-account') {
+        // Trigger local SQLite read failure right when pending gate resolution reads persistedBooks
+        failNextBooksReadInGate = true;
+        return { status: 200, headers: {}, data: { id: 1, username: 'alice' } };
+      }
+      if (parsed.pathname === '/api/Series/v2') {
+        return {
+          status: 200,
+          headers: {},
+          data: [
+            {
+              id: book.seriesId,
+              libraryId: book.libraryId,
+              name: book.title,
+              format: 3,
+              pages: book.pages,
+              pagesRead: 0,
+            },
+          ],
+        };
+      }
+      if (parsed.pathname === '/api/Series/series-detail') {
+        return {
+          status: 200,
+          headers: {},
+          data: {
+            volumes: [
+              {
+                id: book.volumeId,
+                chapters: [
+                  {
+                    id: book.chapterId,
+                    volumeId: book.volumeId,
+                    title: book.title,
+                    titleName: book.title,
+                    pages: book.pages,
+                    pagesRead: 0,
+                    format: 3,
+                    files: [{ id: 1, format: 3, extension: '.epub', bytes: 4096 }],
+                  },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      return { status: 200, headers: {}, data: {} };
+    };
+
+    const onServerChange = vi.fn();
+    await mountLibrary({ onServerChange });
+
+    await vi.waitFor(() => {
+      expect(onServerChange).toHaveBeenCalledOnce();
+    });
+    const [rotatedServer] = onServerChange.mock.calls[0] as [ServerConfig, string];
+    expect(rotatedServer.id).not.toBe(server.id);
+
+    await vi.waitFor(async () => {
+      expect((await getBooks(rotatedServer.id)).length).toBe(1);
+    });
+    expect(progressRequests).toEqual([]);
+    expect(await getPendingSync(server.id)).toEqual([]);
+    expect(await getPendingSync(rotatedServer.id)).toEqual([]);
   });
 });

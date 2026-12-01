@@ -507,17 +507,82 @@ export async function cacheCover(
   return webViewUrl;
 }
 
-export async function clearDownloadedBooks(): Promise<void> {
-  if (!Capacitor.isNativePlatform()) return;
-  try {
-    await rmdirDataDirectory(BOOK_DIRECTORY);
-  } catch (error) {
-    if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return;
-    throw error;
-  }
+export interface ClearDownloadedBooksOptions {
+  serverId?: string;
+  trackedPaths?: readonly string[];
 }
 
-export async function clearCoverCache(): Promise<void> {
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function isServerBookFileName(fileName: string, serverId: string): boolean {
+  const namespacePrefix = serverId.replaceAll(':', '-');
+  assertSafeBookId(namespacePrefix);
+  const pattern = new RegExp(
+    `^${escapeRegExp(namespacePrefix)}-\\d+-\\d+\\.epub(?:${escapeRegExp(PARTIAL_SUFFIX)})?$`,
+    'i',
+  );
+  return pattern.test(fileName);
+}
+
+export function isServerBookDownloadPath(relativePath: string, serverId: string): boolean {
+  if (!relativePath.startsWith(`${BOOK_DIRECTORY}/`)) return false;
+  const fileName = relativePath.slice(BOOK_DIRECTORY.length + 1);
+  if (!fileName || fileName.includes('/') || fileName.includes('\\')) return false;
+  return isServerBookFileName(fileName, serverId);
+}
+
+export async function clearDownloadedBooks(options?: ClearDownloadedBooksOptions): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
-  await rmdirDataDirectory('covers').catch(() => {});
+  if (!options?.serverId) {
+    try {
+      await rmdirDataDirectory(BOOK_DIRECTORY);
+    } catch (error) {
+      if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return;
+      throw error;
+    }
+    return;
+  }
+
+  const namespacePrefix = options.serverId.replaceAll(':', '-');
+  assertSafeBookId(namespacePrefix);
+  const targets = new Set<string>();
+  for (const trackedPath of options.trackedPaths ?? []) {
+    try {
+      assertSafeBookPath(trackedPath);
+      targets.add(trackedPath);
+    } catch {
+      // Ignore invalid or empty paths; directory scan still catches namespace files.
+    }
+  }
+
+  try {
+    const { files } = await readdirDataDirectory(BOOK_DIRECTORY);
+    for (const file of files) {
+      if (file.type !== 'file' || !isServerBookFileName(file.name, options.serverId)) continue;
+      targets.add(`${BOOK_DIRECTORY}/${file.name}`);
+    }
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code !== 'OS-PLUG-FILE-0008') {
+      throw error;
+    }
+  }
+
+  let firstError: unknown = null;
+  for (const path of targets) {
+    try {
+      await deleteDataFile(path);
+    } catch (error) {
+      if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') continue;
+      firstError ??= error;
+    }
+  }
+  if (firstError !== null) throw firstError;
+}
+
+export async function clearCoverCache(serverId?: string): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  const targetDirectory = serverId ? `covers/${safeCoverNamespace(serverId)}` : 'covers';
+  await rmdirDataDirectory(targetDirectory).catch(() => {});
 }

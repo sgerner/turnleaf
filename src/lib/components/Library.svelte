@@ -37,6 +37,7 @@
     downloadEpub,
     EPUB_DOWNLOAD_ENDPOINT,
     EpubTransferError,
+    isServerBookDownloadPath,
     listDownloadedEpubs,
     verifyDownloadedEpub,
     type LocalBookFile,
@@ -51,15 +52,25 @@
   import {
     classifyConnectionError,
     cleanupStaleCredentials,
+    createLibraryFingerprint,
     createRotatedServerId,
     doesCatalogMatchSavedServer,
-    hasIncompatibleLibraries,
+    evaluateServerContinuity,
+    formatAccountIdentityKey,
+    parsePendingServerIdentityGate,
+    parseServerIdentityBinding,
     parseStaleCredentialRefs,
+    PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
+    probeKavitaAccountIdentity,
     rotateServerConnection,
     saveStaleCredentialRefs,
+    serializeServerIdentityBinding,
+    SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
     STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
     verifyKavitaConnection,
     type InvalidConnectionField,
+    type PendingServerIdentityGate,
+    type ServerIdentityBinding,
   } from '../kavita/connection';
   import { mapSeriesToBooks } from '../kavita/mapper';
   import type { KavitaLibrary, KavitaProgress } from '../kavita/types';
@@ -71,7 +82,7 @@
   } from '../kavita/url';
   import type { ReaderLocation } from '../reader/session';
   import { handleLibraryBack, type RegisterBackHandler } from '../native/back-button';
-  import { removeApiKey, saveApiKey } from '../native/credentials';
+  import { removeApiKey } from '../native/credentials';
   import { clearDiagnostics, recordDiagnostic, subscribeDiagnostics } from '../diagnostics/log';
   import { chooseOpenProgress, shouldPreferFurthest, toKavitaPageNumber } from '../sync/conflict';
   import { flushProgress } from '../sync/sync';
@@ -362,6 +373,8 @@
   let pendingServerIdentityVerification = $state(
     untrack(() => Boolean(initialVerifyServerIdentity)),
   );
+  let activePendingGate: PendingServerIdentityGate | null = null;
+  let currentIdentityBinding: ServerIdentityBinding | null = null;
   let lastVerifiedLibraries: KavitaLibrary[] | null = null;
   let credentialCleanupWarning = $state(
     untrack(
@@ -771,7 +784,7 @@
 
   $effect(() => {
     const [, ids] = visibleCoverKey.split(':');
-    if (loading) return;
+    if (loading || pendingServerIdentityVerification) return;
     const items = ids ? ids.split(',').map((id) => ({ seriesId: Number(id) })) : [];
     untrack(() => void loadCovers(items));
   });
@@ -970,6 +983,92 @@
     ];
   }
 
+  async function readLocalContinuitySnapshot(serverId: string): Promise<{
+    localStateReadFailed: boolean;
+    existingBooks: BookRecord[];
+    trackedPaths: string[];
+    pendingSyncCount: number;
+    hasLocalDownloads: boolean;
+    previousBinding: ServerIdentityBinding | null;
+    previousPendingGate: PendingServerIdentityGate | null;
+  }> {
+    const inMemoryPaths = books
+      .filter((item) => item.serverId === serverId && Boolean(item.downloadPath))
+      .map((item) => item.downloadPath as string);
+    try {
+      const [persistedBooks, status, prefs, diskFiles] = await Promise.all([
+        getBooks(serverId, { includeDescription: false }),
+        getSyncStatus(serverId),
+        getPreferences([
+          SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+          PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
+        ]),
+        listDownloadedEpubs(),
+      ]);
+      if (!Array.isArray(persistedBooks) || !status || typeof status.pendingCount !== 'number') {
+        return {
+          localStateReadFailed: true,
+          existingBooks: [],
+          trackedPaths: [...new Set(inMemoryPaths)],
+          pendingSyncCount: 0,
+          hasLocalDownloads: inMemoryPaths.length > 0,
+          previousBinding: null,
+          previousPendingGate: null,
+        };
+      }
+      const trackedPaths = [
+        ...new Set([
+          ...persistedBooks
+            .map((item) => item.downloadPath)
+            .filter((path): path is string => Boolean(path)),
+          ...inMemoryPaths,
+        ]),
+      ];
+      const observedFiles = diskFiles ?? localEpubFiles;
+      const hasLocalDownloads =
+        trackedPaths.length > 0 ||
+        Boolean(
+          observedFiles?.some((file) => isServerBookDownloadPath(file.relativePath, serverId)),
+        );
+      const previousBinding =
+        parseServerIdentityBinding(prefs.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY), serverId) ??
+        (currentIdentityBinding?.serverId === serverId ? currentIdentityBinding : null);
+      const parsedGate = parsePendingServerIdentityGate(
+        prefs.get(PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY),
+        serverId,
+      );
+      const previousPendingGate =
+        parsedGate ??
+        (pendingServerIdentityVerification
+          ? (activePendingGate ?? {
+              serverId,
+              expectedAccountKey: previousBinding?.accountKey ?? null,
+              libraryFingerprint: previousBinding?.libraryFingerprint ?? '',
+              createdAt: '',
+            })
+          : null);
+      return {
+        localStateReadFailed: false,
+        existingBooks: persistedBooks,
+        trackedPaths,
+        pendingSyncCount: status.pendingCount + (status.failedCount ?? 0),
+        hasLocalDownloads,
+        previousBinding,
+        previousPendingGate,
+      };
+    } catch {
+      return {
+        localStateReadFailed: true,
+        existingBooks: [],
+        trackedPaths: [...new Set(inMemoryPaths)],
+        pendingSyncCount: 0,
+        hasLocalDownloads: inMemoryPaths.length > 0,
+        previousBinding: null,
+        previousPendingGate: null,
+      };
+    }
+  }
+
   function reconcileLocalDownloads(currentBooks: BookRecord[]): Promise<BookRecord[]> {
     const requestedCleanupRevision = cleanupRevision;
     return enqueueLocalReconcileWork(async () => {
@@ -978,11 +1077,23 @@
         if (destroyed) return baseBooks;
         baseBooks = await getBooks(activeServer.id, { includeDescription: false });
       }
-      if (destroyed || cleanupInProgress || deletingServer) return baseBooks;
+      if (destroyed || cleanupInProgress || deletingServer || pendingServerIdentityVerification) {
+        return baseBooks;
+      }
       await cleanupInterruptedEpubDownloads();
-      if (destroyed || cleanupInProgress || deletingServer) return baseBooks;
+      if (destroyed || cleanupInProgress || deletingServer || pendingServerIdentityVerification) {
+        return baseBooks;
+      }
       const files = await listDownloadedEpubs().catch(() => null);
-      if (files === null || destroyed || cleanupInProgress || deletingServer) return baseBooks;
+      if (
+        files === null ||
+        destroyed ||
+        cleanupInProgress ||
+        deletingServer ||
+        pendingServerIdentityVerification
+      ) {
+        return baseBooks;
+      }
       localEpubFiles = files;
       if (files.length === 0) return baseBooks;
 
@@ -1072,19 +1183,62 @@
     scheduleVirtualWindow();
 
     const initialCleanupRevision = cleanupRevision;
-    const [preferences, savedBooks] = await Promise.all([
-      getPreferences([
-        'syncFurthest',
-        'librarySort',
-        'libraryAuthor',
-        'librarySeries',
-        'libraryView',
-        'libraryDownloadedOnly',
-        'libraryHideCompleted',
-        STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
-      ]),
-      getBooks(activeServer.id, { includeDescription: false }),
-    ]);
+    let preferences = new Map<string, string>();
+    let savedBooks: BookRecord[] = [];
+    try {
+      const [loadedPreferences, loadedBooks] = await Promise.all([
+        getPreferences([
+          'syncFurthest',
+          'librarySort',
+          'libraryAuthor',
+          'librarySeries',
+          'libraryView',
+          'libraryDownloadedOnly',
+          'libraryHideCompleted',
+          STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
+          SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+          PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
+        ]),
+        getBooks(activeServer.id, { includeDescription: false }),
+      ]);
+      preferences = loadedPreferences;
+      if (!Array.isArray(loadedBooks)) {
+        throw new Error('Invalid local books response');
+      }
+      savedBooks = loadedBooks;
+      currentIdentityBinding = parseServerIdentityBinding(
+        preferences.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY),
+        activeServer.id,
+      );
+      if (currentIdentityBinding?.libraries.length && !lastVerifiedLibraries) {
+        lastVerifiedLibraries = [...currentIdentityBinding.libraries];
+      }
+      const persistedGate = parsePendingServerIdentityGate(
+        preferences.get(PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY),
+        activeServer.id,
+      );
+      if (persistedGate !== null) {
+        activePendingGate = persistedGate;
+        pendingServerIdentityVerification = true;
+      } else if (pendingServerIdentityVerification) {
+        activePendingGate = {
+          serverId: activeServer.id,
+          expectedAccountKey: currentIdentityBinding?.accountKey ?? null,
+          libraryFingerprint: currentIdentityBinding?.libraryFingerprint ?? '',
+          createdAt: '',
+        };
+      }
+    } catch {
+      // Fail closed if local catalog or identity preferences cannot be read at startup.
+      activePendingGate = {
+        serverId: activeServer.id,
+        expectedAccountKey: null,
+        libraryFingerprint: '',
+        createdAt: '',
+        corrupted: true,
+      };
+      pendingServerIdentityVerification = true;
+    }
     if (destroyed) return;
     const savedStaleRefs = parseStaleCredentialRefs(
       preferences.get(STALE_CREDENTIAL_REFS_PREFERENCE_KEY),
@@ -1339,7 +1493,11 @@
     }
   }
 
-  function resetStateForRotatedServer(): void {
+  async function resetStateForRotatedServer(
+    previousServerId: string,
+    trackedPaths: readonly string[] = [],
+  ): Promise<void> {
+    const trackedSet = new Set(trackedPaths);
     books = [];
     reading = null;
     conflict = null;
@@ -1348,17 +1506,35 @@
     downloadFailureBook = null;
     failedDownloadCleanupPath = null;
     downloadNeedsRefresh = false;
-    if (localEpubFiles !== null) localEpubFiles = [];
+    if (localEpubFiles !== null) {
+      localEpubFiles = localEpubFiles.filter(
+        (file) =>
+          !trackedSet.has(file.relativePath) &&
+          !isServerBookDownloadPath(file.relativePath, previousServerId),
+      );
+    }
     syncStatus = {
       pendingCount: 0,
       failedCount: 0,
       lastError: null,
       lastUpdatedAt: null,
     };
+    cancelCoverLoading();
+    sharedCoverLoader.retain(new Set());
     clearCovers();
     coverReloadRequest += 1;
-    void clearCoverCache().catch(() => {});
-    void clearDownloadedBooks().catch(() => {});
+    cleanupRevision += 1;
+    await enqueueLocalReconcileWork(async () => {
+      try {
+        await sharedCoverLoader.waitForIdle();
+        await Promise.all([
+          clearCoverCache(previousServerId),
+          clearDownloadedBooks({ serverId: previousServerId, trackedPaths }).catch(() => {}),
+        ]);
+      } finally {
+        cleanupRevision += 1;
+      }
+    });
   }
 
   function syncProgress(showFeedback = true): Promise<void> {
@@ -1554,18 +1730,90 @@
       // Errors and lifecycle cancellation leave the last known local library intact.
       diagnosticEndpoint = '/api/unknown';
       if (pendingServerIdentityVerification) {
-        if (incomplete) return;
-        const persisted =
-          (await getBooks(targetServerId, { includeDescription: false }).catch(() => [])) ?? [];
-        const existingBooks = Array.isArray(persisted) && persisted.length > 0 ? persisted : books;
-        if (!doesCatalogMatchSavedServer(existingBooks, mapped)) {
+        if (!(await networkAvailable()) || controller.signal.aborted) return;
+        let identityVerified = false;
+        let existingBooksForCleanup: BookRecord[] = [...books];
+        let verifiedAccountKey: string | null = null;
+        let verifiedLibraries: KavitaLibrary[] =
+          lastVerifiedLibraries ?? currentIdentityBinding?.libraries ?? [];
+
+        const probedAccount = await probeKavitaAccountIdentity(
+          activeServer.baseUrl,
+          activeApiKey,
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        const probedAccountKey = formatAccountIdentityKey(probedAccount);
+
+        if (!incomplete && !activePendingGate?.corrupted) {
+          try {
+            const [persistedBooks, gatePrefs] = await Promise.all([
+              getBooks(targetServerId, { includeDescription: false }),
+              getPreferences([
+                PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
+                SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+              ]),
+            ]);
+            if (Array.isArray(persistedBooks)) {
+              existingBooksForCleanup = persistedBooks;
+              const storedGate = parsePendingServerIdentityGate(
+                gatePrefs.get(PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY),
+                targetServerId,
+              );
+              const storedBinding = parseServerIdentityBinding(
+                gatePrefs.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY),
+                targetServerId,
+              );
+              if (storedBinding?.libraries.length && verifiedLibraries.length === 0) {
+                verifiedLibraries = storedBinding.libraries;
+              }
+              const effectiveGate = storedGate ?? activePendingGate;
+              const gateCorrupted = Boolean(effectiveGate?.corrupted);
+              const expectedAccountKey =
+                effectiveGate?.expectedAccountKey ?? storedBinding?.accountKey ?? null;
+              if (
+                !gateCorrupted &&
+                effectiveGate !== null &&
+                expectedAccountKey !== null &&
+                probedAccountKey !== null &&
+                probedAccountKey === expectedAccountKey &&
+                doesCatalogMatchSavedServer(persistedBooks, mapped)
+              ) {
+                identityVerified = true;
+                verifiedAccountKey = probedAccountKey;
+              }
+            }
+          } catch {
+            identityVerified = false;
+          }
+        }
+
+        if (!identityVerified) {
+          const trackedPaths = [
+            ...new Set(
+              [...existingBooksForCleanup, ...books]
+                .filter((item) => item.serverId === targetServerId && Boolean(item.downloadPath))
+                .map((item) => item.downloadPath as string),
+            ),
+          ];
           const previousServerId = targetServerId;
           const nextServerId = createRotatedServerId(targetServerId);
           const rotatedServer: ServerConfig = {
             ...activeServer,
             id: nextServerId,
           };
-          await saveServer(rotatedServer, { replaceServerId: previousServerId });
+          const nextBindingRaw = serializeServerIdentityBinding({
+            serverId: nextServerId,
+            accountKey: probedAccountKey,
+            libraryFingerprint: createLibraryFingerprint(verifiedLibraries),
+            libraries: verifiedLibraries,
+            verifiedAt: new Date().toISOString(),
+          });
+          await saveServer(rotatedServer, {
+            replaceServerId: previousServerId,
+            serverIdentityBinding: nextBindingRaw,
+            pendingIdentityGate: null,
+          });
           targetServerId = nextServerId;
           for (const index of mapped.keys()) {
             const item = mapped[index]!;
@@ -1575,18 +1823,69 @@
               serverId: nextServerId,
             };
           }
+          currentIdentityBinding = parseServerIdentityBinding(nextBindingRaw, nextServerId);
+          activePendingGate = null;
+          pendingServerIdentityVerification = false;
           activeServer = rotatedServer;
           onServerChange(rotatedServer, activeApiKey);
-          resetStateForRotatedServer();
+          onServerIdentityVerified?.();
+          await resetStateForRotatedServer(previousServerId, trackedPaths);
+        } else {
+          const verifiedBindingRaw = serializeServerIdentityBinding({
+            serverId: targetServerId,
+            accountKey: verifiedAccountKey,
+            libraryFingerprint: createLibraryFingerprint(verifiedLibraries),
+            libraries: verifiedLibraries,
+            verifiedAt: new Date().toISOString(),
+          });
+          await saveServer(activeServer, {
+            serverIdentityBinding: verifiedBindingRaw,
+            pendingIdentityGate: null,
+          });
+          currentIdentityBinding = parseServerIdentityBinding(verifiedBindingRaw, targetServerId);
+          activePendingGate = null;
+          pendingServerIdentityVerification = false;
+          onServerIdentityVerified?.();
         }
-        pendingServerIdentityVerification = false;
-        onServerIdentityVerified?.();
       }
       const remapped = await reconcileBooks(targetServerId, mapped, {
         preserveMissing: incomplete,
         snapshotStartedAt,
       });
       if (destroyed) return;
+      if (
+        !pendingServerIdentityVerification &&
+        (!currentIdentityBinding ||
+          currentIdentityBinding.serverId !== targetServerId ||
+          currentIdentityBinding.accountKey === null) &&
+        (await networkAvailable()) &&
+        !controller.signal.aborted
+      ) {
+        const probedAccount = await probeKavitaAccountIdentity(
+          activeServer.baseUrl,
+          activeApiKey,
+          controller.signal,
+        );
+        const probedAccountKey = formatAccountIdentityKey(probedAccount);
+        if (
+          !destroyed &&
+          !controller.signal.aborted &&
+          !pendingServerIdentityVerification &&
+          activeServer.id === targetServerId &&
+          probedAccountKey !== null
+        ) {
+          const librariesToBind = lastVerifiedLibraries ?? currentIdentityBinding?.libraries ?? [];
+          const bindingRaw = serializeServerIdentityBinding({
+            serverId: targetServerId,
+            accountKey: probedAccountKey,
+            libraryFingerprint: createLibraryFingerprint(librariesToBind),
+            libraries: librariesToBind,
+            verifiedAt: new Date().toISOString(),
+          });
+          await setPreference(SERVER_IDENTITY_BINDING_PREFERENCE_KEY, bindingRaw).catch(() => {});
+          currentIdentityBinding = parseServerIdentityBinding(bindingRaw, targetServerId);
+        }
+      }
       const refreshCleanupRevision = cleanupRevision;
       const savedBooks = await getBooks(targetServerId, { includeDescription: false });
       if (destroyed) return;
@@ -1702,7 +2001,7 @@
   }
 
   async function loadCovers(items: CoverLoadItem[]): Promise<void> {
-    if (destroyed) return;
+    if (destroyed || pendingServerIdentityVerification) return;
     const visibleSeriesIds = new Set(items.map((item) => item.seriesId));
     const offscreen = [...covers.keys()].filter((seriesId) => !visibleSeriesIds.has(seriesId));
     for (const seriesId of offscreen.slice(
@@ -1740,7 +2039,12 @@
   }
 
   async function download(book: BookRecord): Promise<BookRecord | null> {
-    if (downloadingBookId || cleanupInProgress) {
+    if (
+      downloadingBookId ||
+      cleanupInProgress ||
+      pendingServerIdentityVerification ||
+      book.serverId !== activeServer.id
+    ) {
       message = t('library.msg.downloadBusy');
       return null;
     }
@@ -1762,6 +2066,10 @@
         },
         serverOrigin,
       );
+      if (destroyed || activeServer.id !== book.serverId || pendingServerIdentityVerification) {
+        await deleteDownloadedEpub(file.relativePath).catch(() => {});
+        return null;
+      }
       const downloadedBytes = book.remoteFileSize ?? file.transferredSize ?? file.size;
       const downloadedPages = book.pages > 0 ? book.pages : null;
       downloadedPath = file.relativePath;
@@ -2446,14 +2754,27 @@
       }
 
       const result = await verifyKavitaConnection(normalized.baseUrl, candidateKey);
-      const persisted =
-        (await getBooks(activeServer.id, { includeDescription: false }).catch(() => [])) ?? [];
-      const existingBooks = Array.isArray(persisted) && persisted.length > 0 ? persisted : books;
-      const rotateIdentity =
-        !sameOrigin ||
-        hasIncompatibleLibraries(existingBooks, result.bookLibraries, lastVerifiedLibraries);
+      const keyChanged = candidateKey !== activeApiKey;
+      const [nextAccountIdentity, snapshot] = await Promise.all([
+        probeKavitaAccountIdentity(normalized.baseUrl, candidateKey),
+        readLocalContinuitySnapshot(activeServer.id),
+      ]);
+      const continuity = evaluateServerContinuity({
+        savedServerId: activeServer.id,
+        previousBaseUrl: activeServer.baseUrl,
+        nextBaseUrl: normalized.baseUrl,
+        keyChanged,
+        localStateReadFailed: snapshot.localStateReadFailed,
+        existingBooks: snapshot.existingBooks,
+        pendingSyncCount: snapshot.pendingSyncCount,
+        hasLocalDownloads: snapshot.hasLocalDownloads,
+        bookLibraries: result.bookLibraries,
+        lastVerifiedLibraries,
+        previousBinding: snapshot.previousBinding,
+        previousPendingGate: snapshot.previousPendingGate,
+        nextAccountIdentity,
+      });
       const previousServerId = activeServer.id;
-      const previousBaseUrl = activeServer.baseUrl;
       const rotation = await rotateServerConnection(
         activeServer,
         normalized.baseUrl,
@@ -2464,9 +2785,13 @@
           cleanupFailed: t('onboarding.error.reconnectCleanupFailed'),
         },
         staleCredentialRefs,
-        { rotateIdentity },
+        {
+          rotateIdentity: continuity.rotateIdentity,
+          identitySaveOptions: continuity.buildSaveOptions,
+        },
       );
       const updatedServer = rotation.server;
+      const savedIdentityOptions = continuity.buildSaveOptions(updatedServer.id);
       lastVerifiedLibraries = [...result.bookLibraries];
 
       // Persist and surface failed cleanup references before waiting on an upload
@@ -2484,19 +2809,25 @@
       clearCovers();
       coverReloadRequest += 1;
 
-      const keyChanged = candidateKey !== activeApiKey;
       const identityRotated = updatedServer.id !== previousServerId;
-      pendingServerIdentityVerification =
-        !identityRotated &&
-        (normalized.baseUrl !== previousBaseUrl || keyChanged) &&
-        (existingBooks.length > 0 || syncStatus.pendingCount > 0);
+      if (savedIdentityOptions.serverIdentityBinding !== undefined) {
+        currentIdentityBinding = parseServerIdentityBinding(
+          savedIdentityOptions.serverIdentityBinding ?? undefined,
+          updatedServer.id,
+        );
+      }
+      activePendingGate = parsePendingServerIdentityGate(
+        savedIdentityOptions.pendingIdentityGate ?? undefined,
+        updatedServer.id,
+      );
+      pendingServerIdentityVerification = continuity.requiresCatalogGate;
       if (!pendingServerIdentityVerification) {
         onServerIdentityVerified?.();
       }
       activeServer = updatedServer;
       activeApiKey = candidateKey;
       if (identityRotated) {
-        resetStateForRotatedServer();
+        await resetStateForRotatedServer(previousServerId, snapshot.trackedPaths);
       }
       onServerChange(updatedServer, candidateKey);
       if (keyChanged) onApiKeyChange(candidateKey);
@@ -2737,49 +3068,79 @@
         undefined,
         t('settings.error.noBookLibraries'),
       );
-      const persisted =
-        (await getBooks(activeServer.id, { includeDescription: false }).catch(() => [])) ?? [];
-      const existingBooks = Array.isArray(persisted) && persisted.length > 0 ? persisted : books;
-      const rotateIdentity = hasIncompatibleLibraries(
-        existingBooks,
-        result.bookLibraries,
+      const [nextAccountIdentity, snapshot] = await Promise.all([
+        probeKavitaAccountIdentity(activeServer.baseUrl, nextKey),
+        readLocalContinuitySnapshot(activeServer.id),
+      ]);
+      const continuity = evaluateServerContinuity({
+        savedServerId: activeServer.id,
+        previousBaseUrl: activeServer.baseUrl,
+        nextBaseUrl: activeServer.baseUrl,
+        keyChanged: true,
+        localStateReadFailed: snapshot.localStateReadFailed,
+        existingBooks: snapshot.existingBooks,
+        pendingSyncCount: snapshot.pendingSyncCount,
+        hasLocalDownloads: snapshot.hasLocalDownloads,
+        bookLibraries: result.bookLibraries,
         lastVerifiedLibraries,
-      );
+        previousBinding: snapshot.previousBinding,
+        previousPendingGate: snapshot.previousPendingGate,
+        nextAccountIdentity,
+      });
       lastVerifiedLibraries = [...result.bookLibraries];
 
-      const previousKey = activeApiKey;
       const previousServerId = activeServer.id;
-      const nextServerId = rotateIdentity
-        ? createRotatedServerId(activeServer.id)
-        : activeServer.id;
-      const updatedServer: ServerConfig = {
-        ...activeServer,
-        id: nextServerId,
-        kavitaVersion: result.version,
-        lastConnectedAt: new Date().toISOString(),
-      };
-      await saveApiKey(activeServer.credentialRef, nextKey);
-      try {
-        if (rotateIdentity) {
-          await saveServer(updatedServer, { replaceServerId: previousServerId });
-        } else {
-          await saveServer(updatedServer);
-        }
-      } catch (storageError) {
-        await saveApiKey(activeServer.credentialRef, previousKey).catch(() => {});
-        throw storageError;
+      const rotation = await rotateServerConnection(
+        activeServer,
+        activeServer.baseUrl,
+        nextKey,
+        result.version,
+        {
+          saveFailed: t('onboarding.error.reconnectSaveFailed'),
+          cleanupFailed: t('onboarding.error.reconnectCleanupFailed'),
+        },
+        staleCredentialRefs,
+        {
+          rotateIdentity: continuity.rotateIdentity,
+          identitySaveOptions: continuity.buildSaveOptions,
+        },
+      );
+      const updatedServer = rotation.server;
+      const savedIdentityOptions = continuity.buildSaveOptions(updatedServer.id);
+      staleCredentialRefs = rotation.staleCredentialRefs;
+      if (rotation.cleanupWarning) {
+        credentialCleanupWarning = rotation.cleanupWarning;
+      } else {
+        credentialCleanupWarning = '';
       }
+      onStaleCredentialRefsChange?.([...rotation.staleCredentialRefs]);
+
       // An upload started with the previous key may still be finishing.
       clearReconnectSyncRetryTimer();
       reconnectSyncRetryCount = 0;
       while (syncWork) await syncWork;
       refreshController?.abort();
+      cancelCoverLoading();
+      clearCovers();
+      coverReloadRequest += 1;
+      if (savedIdentityOptions.serverIdentityBinding !== undefined) {
+        currentIdentityBinding = parseServerIdentityBinding(
+          savedIdentityOptions.serverIdentityBinding ?? undefined,
+          updatedServer.id,
+        );
+      }
+      activePendingGate = parsePendingServerIdentityGate(
+        savedIdentityOptions.pendingIdentityGate ?? undefined,
+        updatedServer.id,
+      );
+      pendingServerIdentityVerification = continuity.requiresCatalogGate;
+      if (!pendingServerIdentityVerification) {
+        onServerIdentityVerified?.();
+      }
       activeServer = updatedServer;
       activeApiKey = nextKey;
-      if (rotateIdentity) {
-        pendingServerIdentityVerification = false;
-        onServerIdentityVerified?.();
-        resetStateForRotatedServer();
+      if (updatedServer.id !== previousServerId) {
+        await resetStateForRotatedServer(previousServerId, snapshot.trackedPaths);
       }
       onServerChange(updatedServer, nextKey);
       onApiKeyChange(nextKey);

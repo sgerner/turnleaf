@@ -23,7 +23,9 @@
     t,
   } from './lib/i18n/index.svelte';
   import {
+    hasPendingServerIdentityGate,
     parseStaleCredentialRefs,
+    PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
     STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
   } from './lib/kavita/connection';
   import { createBackButtonStack } from './lib/native/back-button';
@@ -109,6 +111,7 @@
           modePreferenceKey,
           LOCALE_PREFERENCE_KEY,
           STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
+          PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
         ]),
       ]);
       initLocale(preferences.get(LOCALE_PREFERENCE_KEY));
@@ -130,6 +133,10 @@
       );
       if (saved) {
         server = saved;
+        verifyServerIdentity = hasPendingServerIdentityGate(
+          preferences.get(PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY),
+          saved.id,
+        );
         try {
           apiKey = await getApiKey(saved.credentialRef);
         } catch {

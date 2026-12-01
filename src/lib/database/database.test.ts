@@ -1710,4 +1710,24 @@ it('purges replaced-server books, reading state, queued progress, and reader pre
   expect(prefs.has('readerBookmarks:primary:1:10')).toBe(false);
   expect(prefs.has('readerAnnotations:primary:1:10')).toBe(false);
   expect(prefs.has('readerHistory:primary:1:10')).toBe(false);
+
+  // Persist pendingServerIdentityGate atomically with server_config, then clear on removeServer
+  await saveServer(rotatedServer, {
+    serverIdentityBinding: '{"serverId":"server_rotated","accountKey":"1:reader"}',
+    pendingIdentityGate: '{"serverId":"server_rotated","expectedAccountKey":"1:reader"}',
+  });
+  const gatedPrefs = await getPreferences(['serverIdentityBinding', 'pendingServerIdentityGate']);
+  expect(gatedPrefs.get('serverIdentityBinding')).toBe(
+    '{"serverId":"server_rotated","accountKey":"1:reader"}',
+  );
+  expect(gatedPrefs.get('pendingServerIdentityGate')).toBe(
+    '{"serverId":"server_rotated","expectedAccountKey":"1:reader"}',
+  );
+
+  await removeServer('server_rotated');
+  const clearedIdentityPrefs = await getPreferences([
+    'serverIdentityBinding',
+    'pendingServerIdentityGate',
+  ]);
+  expect(clearedIdentityPrefs.size).toBe(0);
 });

@@ -1,7 +1,19 @@
 import { Capacitor, CapacitorHttp, type HttpOptions, type HttpResponse } from '@capacitor/core';
 import { Network } from '@capacitor/network';
-import type { ConnectedServer, KavitaProgress, KavitaSeries, KavitaSeriesDetail } from './types';
-import { isInteger, isKavitaProgress, isRecord, readHealthVersion } from './validation';
+import type {
+  ConnectedServer,
+  KavitaAccountIdentity,
+  KavitaProgress,
+  KavitaSeries,
+  KavitaSeriesDetail,
+} from './types';
+import {
+  isInteger,
+  isKavitaProgress,
+  isRecord,
+  readAccountIdentity,
+  readHealthVersion,
+} from './validation';
 import {
   KavitaPayloadError,
   normalizeLibraries,
@@ -95,6 +107,22 @@ export class KavitaClient {
           library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
       ),
     };
+  }
+
+  async getAccountIdentity(signal?: AbortSignal): Promise<KavitaAccountIdentity | null> {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    try {
+      const { data } = await this.requestWithHeaders<unknown>(
+        '/api/Account/refresh-account',
+        signal ? { signal } : {},
+        false,
+      );
+      return readAccountIdentity(data);
+    } catch (error) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (error instanceof DOMException && error.name === 'AbortError') throw error;
+      return null;
+    }
   }
 
   async getBookSeries(signal?: AbortSignal): Promise<KavitaSeries[]> {
@@ -332,8 +360,9 @@ export class KavitaClient {
   private async requestWithHeaders<T>(
     path: string,
     init: RequestInit = {},
+    recordErrors = true,
   ): Promise<KavitaResponse<T>> {
-    if (Capacitor.isNativePlatform()) return this.nativeRequest<T>(path, init);
+    if (Capacitor.isNativePlatform()) return this.nativeRequest<T>(path, init, recordErrors);
     return this.withBrowserTimeout(init.signal, async (signal, timeoutSignal) => {
       try {
         const response = await this.browserFetchWithRedirects(this.resolveUrl(path), {
@@ -348,15 +377,21 @@ export class KavitaClient {
         });
 
         const getHeader = (name: string): string | null => response.headers.get(name);
-        this.assertStatus(response.status, path);
+        this.assertStatus(response.status, recordErrors ? path : undefined);
         if (response.status === 204 || getHeader('content-length') === '0') {
           return { data: undefined as T, getHeader };
         }
-        const data = await this.parseJsonPayload<T>(path, () => response.json() as Promise<T>);
+        const data = await this.parseJsonPayload<T>(
+          path,
+          () => response.json() as Promise<T>,
+          recordErrors,
+        );
         return { data, getHeader };
       } catch (error) {
         if (error instanceof KavitaError) throw error;
-        recordDiagnostic({ category: 'request', endpoint: path, detail: 'network-error' });
+        if (recordErrors) {
+          recordDiagnostic({ category: 'request', endpoint: path, detail: 'network-error' });
+        }
         const message = timeoutSignal.aborted
           ? 'Kavita did not respond in time.'
           : 'Kavita could not be reached. Check the address and network.';
@@ -365,7 +400,11 @@ export class KavitaClient {
     });
   }
 
-  private async nativeRequest<T>(path: string, init: RequestInit): Promise<KavitaResponse<T>> {
+  private async nativeRequest<T>(
+    path: string,
+    init: RequestInit,
+    recordErrors = true,
+  ): Promise<KavitaResponse<T>> {
     if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const method = init.method ?? 'GET';
     const options: HttpOptions = {
@@ -398,19 +437,25 @@ export class KavitaClient {
           break;
         }
       }
-      this.assertStatus(response.status, path);
+      this.assertStatus(response.status, recordErrors ? path : undefined);
       if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       const headers = response.headers ?? {};
       const getHeader = (name: string): string | null => nativeHeader(headers, name);
       if (typeof response.data === 'string') {
         if (!response.data.trim()) return { data: undefined as T, getHeader };
-        const data = await this.parseJsonPayload<T>(path, () => JSON.parse(response.data) as T);
+        const data = await this.parseJsonPayload<T>(
+          path,
+          () => JSON.parse(response.data) as T,
+          recordErrors,
+        );
         return { data, getHeader };
       }
       return { data: response.data as T, getHeader };
     } catch (error) {
       if (error instanceof KavitaError || error instanceof DOMException) throw error;
-      recordDiagnostic({ category: 'request', endpoint: path, detail: 'network-error' });
+      if (recordErrors) {
+        recordDiagnostic({ category: 'request', endpoint: path, detail: 'network-error' });
+      }
       throw new KavitaError(
         'Kavita could not be reached. Check the address and network.',
         'network',
@@ -449,11 +494,15 @@ export class KavitaClient {
     }
   }
 
-  private async parseJsonPayload<T>(endpoint: string, parse: () => T | Promise<T>): Promise<T> {
+  private async parseJsonPayload<T>(
+    endpoint: string,
+    parse: () => T | Promise<T>,
+    recordErrors = true,
+  ): Promise<T> {
     try {
       return await parse();
     } catch {
-      if (endpoint === '/api/Health') return undefined as T;
+      if (endpoint === '/api/Health' || !recordErrors) return undefined as T;
       recordDiagnostic({ category: 'validation', endpoint, detail: 'invalid-json' });
       throw new KavitaError(
         `Kavita returned malformed JSON at ${endpoint.split('?')[0]}.`,

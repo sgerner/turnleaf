@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import type * as ThemesModule from '../themes/themes';
+import { createLibraryFingerprint, serializeServerIdentityBinding } from '../kavita/connection';
 import {
   getBooks,
   getPendingSync,
@@ -61,13 +62,18 @@ const verifyDownloadedEpubMock = vi.fn(async (path: string) => ({
   webViewUrl: `blob:${path}`,
 }));
 
+const clearCoverCacheMock = vi.fn(async () => {});
+const clearDownloadedBooksMock = vi.fn(async () => {});
+
 vi.mock('../downloads/native-download', () => ({
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
   EpubTransferError: class EpubTransferError extends Error {},
   bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
+  isServerBookDownloadPath: (path: string, serverId: string) =>
+    path.startsWith(`books/${serverId.replaceAll(':', '-')}-`),
   cacheCover: vi.fn(async () => 'cover'),
-  clearCoverCache: vi.fn(async () => {}),
-  clearDownloadedBooks: vi.fn(async () => {}),
+  clearCoverCache: (...args: unknown[]) => clearCoverCacheMock(...(args as [])),
+  clearDownloadedBooks: (...args: unknown[]) => clearDownloadedBooksMock(...(args as [])),
   cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
   deleteDownloadedEpub: vi.fn(async () => {}),
   downloadEpub: vi.fn(async () => ({ relativePath: 'books/book-1.epub', size: 1024 })),
@@ -244,6 +250,8 @@ beforeEach(async () => {
   networkListeners.clear();
   appStateListeners.clear();
   verifyDownloadedEpubMock.mockClear();
+  clearCoverCacheMock.mockClear();
+  clearDownloadedBooksMock.mockClear();
   Object.defineProperty(window, 'localStorage', {
     configurable: true,
     value: new MemoryStorage(),
@@ -257,7 +265,17 @@ beforeEach(async () => {
         finished: Promise.resolve(),
       }) as unknown as Animation;
   }
-  await saveServer(server);
+  const initialLibraries = [{ id: 1, name: 'Books', type: 2 }];
+  await saveServer(server, {
+    serverIdentityBinding: serializeServerIdentityBinding({
+      serverId: server.id,
+      accountKey: '1:reader',
+      libraryFingerprint: createLibraryFingerprint(initialLibraries),
+      libraries: initialLibraries,
+      verifiedAt: '2026-09-01T00:00:00.000Z',
+    }),
+    pendingIdentityGate: null,
+  });
   await reconcileBooks(server.id, [seededBook]);
 });
 
@@ -448,6 +466,9 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       if (url.pathname === '/api/Library/libraries') {
         return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
       }
+      if (url.pathname === '/api/Account/refresh-account') {
+        return jsonResponse({ id: 1, username: 'reader' });
+      }
       if (url.pathname === '/api/Health') {
         return jsonResponse({ version: '0.8.4' });
       }
@@ -509,20 +530,20 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     // Finish old upload with 401 auth rejection
     finishOldUpload.resolve(jsonResponse({}, 401));
 
-    // New key takes effect and uploads progress immediately while catalog detail is still stalled
-    await newKeyUploadCompleted.promise;
-    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
-
+    // New key activates and persists a fail-closed identity gate until catalog + account verify
+    await waitForCondition(() => onApiKeyChange.mock.calls.length === 1);
     expect(onApiKeyChange).toHaveBeenCalledWith('valid-replacement-key');
     expect(target.textContent).toContain('API key updated.');
-
-    stalledNewKeyCatalogDetail.resolve();
-    await waitForCondition(() =>
+    expect(
       observedCalls.some(
-        (call) =>
-          call.path === '/api/Series/series-detail' && call.apiKey === 'valid-replacement-key',
+        (call) => call.path === '/api/Reader/progress' && call.apiKey === 'valid-replacement-key',
       ),
-    );
+    ).toBe(false);
+
+    // Once catalog detail resolves and proves continuity, queued progress flushes with the new key
+    stalledNewKeyCatalogDetail.resolve();
+    await newKeyUploadCompleted.promise;
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     // Catalog refresh preserved the newer 'API key updated.' status notice
@@ -769,6 +790,9 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       if (url.pathname === '/api/Reader/progress') {
         initialAttempted = true;
       }
+      if (url.pathname.endsWith('/api/Account/refresh-account')) {
+        return jsonResponse({ id: 1, username: 'reader' });
+      }
       if (url.pathname === '/kavita/api/Library/libraries') {
         return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
       }
@@ -897,5 +921,166 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(otherBooks[0]?.title).toBe('Unrelated Replacement Book');
     expect(otherBooks[0]?.pagesRead).toBe(0);
     await expect(getReadingState(`${rotated.id}:1:10`)).resolves.toBeNull();
+  });
+
+  it('rotates server namespace and isolates queued progress on same-address key replacement when catalog matches but account identity differs', async () => {
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/8)', '//body/p[8]', 0.65, 1);
+    expect((await getPendingSync(server.id)).length).toBe(1);
+
+    let initialAttempted = false;
+    const bobProgressCalls: string[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      const key = new Headers(init?.headers).get('x-api-key');
+      if (url.pathname === '/api/Reader/progress') {
+        if (key === 'bob-replacement-key') {
+          bobProgressCalls.push(url.pathname);
+          return new Response(null, { status: 204 });
+        }
+        initialAttempted = true;
+        return jsonResponse({}, 401);
+      }
+      if (key === 'bob-replacement-key') {
+        if (url.pathname === '/api/Library/libraries') {
+          return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+        }
+        if (url.pathname === '/api/Health') {
+          return jsonResponse({ version: '0.8.8' });
+        }
+        if (url.pathname === '/api/Account/refresh-account') {
+          return jsonResponse({ id: 2, username: 'bob' });
+        }
+        if (url.pathname === '/api/Series/v2') {
+          return jsonResponse([seriesListItem(0)]);
+        }
+        if (url.pathname === '/api/Series/series-detail') {
+          return jsonResponse(seriesDetailPayload(0));
+        }
+        if (url.pathname === '/api/Image/series-cover') {
+          return new Response(new Blob(['cover']), { status: 200 });
+        }
+      }
+      return jsonResponse({}, 401);
+    });
+
+    const onServerChange = vi.fn();
+    const { target } = await mountLibrary({ onServerChange });
+    await waitForCondition(() => initialAttempted);
+
+    target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
+    flushSync();
+
+    const keyInput = target.querySelector<HTMLInputElement>('#replacement-api-key')!;
+    keyInput.value = 'bob-replacement-key';
+    keyInput.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    keyInput
+      .closest('form')!
+      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+
+    await waitForCondition(() => onServerChange.mock.calls.length === 1);
+    const [rotatedServer, nextKey] = onServerChange.mock.calls[0] as [ServerConfig, string];
+    expect(rotatedServer.id).not.toBe(server.id);
+    expect(rotatedServer.baseUrl).toBe(server.baseUrl);
+    expect(nextKey).toBe('bob-replacement-key');
+
+    await waitForCondition(async () => (await getBooks(rotatedServer.id)).length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    // Even though Bob's account sees the exact same catalog at the exact same address,
+    // Alice's queued progress, reading state, and downloads were isolated and cleaned up.
+    expect(bobProgressCalls).toEqual([]);
+    await expect(getPendingSync(server.id)).resolves.toEqual([]);
+    await expect(getPendingSync(rotatedServer.id)).resolves.toEqual([]);
+    await expect(getReadingState(`${rotatedServer.id}:1:10`)).resolves.toBeNull();
+    expect((await getBooks(rotatedServer.id))[0]?.pagesRead).toBe(0);
+    expect(clearCoverCacheMock).toHaveBeenCalledWith(server.id);
+    expect(clearDownloadedBooksMock).toHaveBeenCalledWith({
+      serverId: server.id,
+      trackedPaths: ['books/book-1.epub'],
+    });
+  });
+
+  it('rejects partially overlapping catalogs during pending gate resolution and rotates namespace without leaking queued progress', async () => {
+    const secondBook: BookRecord = {
+      ...seededBook,
+      id: 'server-1:2:20',
+      seriesId: 2,
+      volumeId: 2,
+      chapterId: 20,
+      title: 'The Dispossessed',
+      downloadPath: null,
+      downloadStatus: 'none',
+    };
+    await reconcileBooks(server.id, [seededBook, secondBook]);
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/8)', '//body/p[8]', 0.55, 1);
+
+    let initialAttempted = false;
+    const progressUploads: string[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        initialAttempted = true;
+        return jsonResponse({}, 401);
+      }
+      if (url.pathname === '/overlap/api/Reader/progress') {
+        progressUploads.push(url.pathname);
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/overlap/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/overlap/api/Health') {
+        return jsonResponse({ version: '0.8.8' });
+      }
+      if (url.pathname === '/overlap/api/Account/refresh-account') {
+        return jsonResponse({ id: 1, username: 'reader' });
+      }
+      if (url.pathname === '/overlap/api/Series/v2') {
+        // Only seededBook is present; secondBook is missing (partial overlap with another Kavita server)
+        return jsonResponse([seriesListItem(0)]);
+      }
+      if (url.pathname === '/overlap/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(0));
+      }
+      if (url.pathname.endsWith('/api/Image/series-cover')) {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({}, 401);
+    });
+
+    const onServerChange = vi.fn();
+    const { target } = await mountLibrary({ onServerChange });
+    await waitForCondition(() => initialAttempted);
+
+    target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
+    flushSync();
+    Array.from(target.querySelectorAll('button'))
+      .find((btn) => btn.textContent?.trim() === 'Change server address')!
+      .click();
+    flushSync();
+
+    const urlInput = target.querySelector<HTMLInputElement>('#settings-server-url')!;
+    urlInput.value = 'https://kavita.example/overlap';
+    urlInput.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    urlInput
+      .closest('form')!
+      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+
+    await waitForCondition(() =>
+      onServerChange.mock.calls.some(([cfg]) => (cfg as ServerConfig).id !== server.id),
+    );
+    const rotated = onServerChange.mock.calls.at(-1)?.[0] as ServerConfig;
+    expect(rotated.id).not.toBe(server.id);
+
+    await waitForCondition(async () => (await getBooks(rotated.id)).length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(progressUploads).toEqual([]);
+    await expect(getPendingSync(server.id)).resolves.toEqual([]);
+    await expect(getPendingSync(rotated.id)).resolves.toEqual([]);
   });
 });

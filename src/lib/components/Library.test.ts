@@ -155,6 +155,8 @@ vi.mock('../downloads/native-download', () => {
 
   return {
     bookDownloadPath: bookDownloadPathMock,
+    isServerBookDownloadPath: (path: string, serverId: string) =>
+      path.startsWith(`books/${serverId.replaceAll(':', '-')}-`),
     cacheCover: cacheCoverMock,
     clearCoverCache: clearCoverCacheMock,
     clearDownloadedBooks: clearDownloadedBooksMock,

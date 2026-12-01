@@ -10,8 +10,9 @@ import { en } from '../i18n/en';
 import { t } from '../i18n/index.svelte';
 import { removeApiKey, saveApiKey } from '../native/credentials';
 import { KavitaClient, KavitaError } from './client';
-import type { ConnectedServer, KavitaLibrary } from './types';
+import type { ConnectedServer, KavitaAccountIdentity, KavitaLibrary } from './types';
 import { hasSameServerOrigin, ServerUrlError } from './url';
+import { isInteger, isRecord } from './validation';
 
 export type InvalidConnectionField = 'address' | 'key' | null;
 
@@ -31,6 +32,8 @@ export const INITIAL_SETUP_MESSAGES: SaveConnectionMessages = {
 };
 
 export const STALE_CREDENTIAL_REFS_PREFERENCE_KEY = 'staleCredentialRefs';
+export const SERVER_IDENTITY_BINDING_PREFERENCE_KEY = 'serverIdentityBinding';
+export const PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY = 'pendingServerIdentityGate';
 
 export const STALE_CREDENTIAL_CLEANUP_WARNING = en['settings.warning.staleCredentialCleanup'];
 
@@ -53,13 +56,160 @@ export interface RotateServerConnectionResult {
   cleanupPersisted: boolean;
 }
 
+export interface ServerIdentityBinding {
+  serverId: string;
+  accountKey: string | null;
+  libraryFingerprint: string;
+  libraries: KavitaLibrary[];
+  verifiedAt: string;
+}
+
+export interface PendingServerIdentityGate {
+  serverId: string;
+  expectedAccountKey: string | null;
+  libraryFingerprint: string;
+  createdAt: string;
+  corrupted?: boolean;
+}
+
 export type CatalogIdentityBook = Pick<
   BookRecord,
   'libraryId' | 'seriesId' | 'chapterId' | 'title' | 'author' | 'series' | 'chapterKey'
->;
+> & {
+  remoteAvailable?: boolean | undefined;
+};
 
 function normalizeIdentityText(value: string | null | undefined): string {
   return (value ?? '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+export function formatAccountIdentityKey(
+  identity: KavitaAccountIdentity | null | undefined,
+): string | null {
+  if (!identity) return null;
+  if (identity.userId !== null && !isInteger(identity.userId, 1)) return null;
+  const username = normalizeIdentityText(identity.username);
+  if (!username) return null;
+  const userIdPrefix = identity.userId !== null ? String(identity.userId) : 'user';
+  const oidcSuffix =
+    typeof identity.oidcId === 'string' && identity.oidcId.trim()
+      ? `:${identity.oidcId.trim()}`
+      : '';
+  return `${userIdPrefix}:${username}${oidcSuffix}`;
+}
+
+export function serializeServerIdentityBinding(binding: ServerIdentityBinding): string {
+  return JSON.stringify({
+    serverId: binding.serverId,
+    accountKey: binding.accountKey,
+    libraryFingerprint: binding.libraryFingerprint,
+    libraries: binding.libraries.map((library) => ({
+      id: library.id,
+      name: library.name ?? null,
+      type: library.type,
+    })),
+    verifiedAt: binding.verifiedAt,
+  });
+}
+
+export function parseServerIdentityBinding(
+  raw: string | undefined,
+  expectedServerId?: string,
+): ServerIdentityBinding | null {
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed)) return null;
+    if (typeof parsed.serverId !== 'string' || !parsed.serverId) return null;
+    if (expectedServerId !== undefined && parsed.serverId !== expectedServerId) return null;
+    if (parsed.accountKey !== null && typeof parsed.accountKey !== 'string') return null;
+    const accountKey =
+      typeof parsed.accountKey === 'string' && parsed.accountKey.trim()
+        ? parsed.accountKey.trim()
+        : null;
+    const libraryFingerprint =
+      typeof parsed.libraryFingerprint === 'string' ? parsed.libraryFingerprint : '';
+    const libraries: KavitaLibrary[] = Array.isArray(parsed.libraries)
+      ? parsed.libraries.flatMap((entry) => {
+          if (!isRecord(entry) || !isInteger(entry.id) || !isInteger(entry.type)) return [];
+          return [
+            {
+              id: entry.id,
+              name: typeof entry.name === 'string' ? entry.name : null,
+              type: entry.type,
+            },
+          ];
+        })
+      : [];
+    const verifiedAt = typeof parsed.verifiedAt === 'string' ? parsed.verifiedAt : '';
+    return {
+      serverId: parsed.serverId,
+      accountKey,
+      libraryFingerprint,
+      libraries,
+      verifiedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function serializePendingServerIdentityGate(
+  gate: Omit<PendingServerIdentityGate, 'corrupted'>,
+): string {
+  return JSON.stringify({
+    serverId: gate.serverId,
+    expectedAccountKey: gate.expectedAccountKey,
+    libraryFingerprint: gate.libraryFingerprint,
+    createdAt: gate.createdAt,
+  });
+}
+
+export function parsePendingServerIdentityGate(
+  raw: string | undefined,
+  activeServerId?: string,
+): PendingServerIdentityGate | null {
+  if (raw === undefined || raw === '' || raw === 'null') return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed) || typeof parsed.serverId !== 'string' || !parsed.serverId) {
+      return {
+        serverId: activeServerId ?? '',
+        expectedAccountKey: null,
+        libraryFingerprint: '',
+        createdAt: '',
+        corrupted: true,
+      };
+    }
+    if (activeServerId !== undefined && parsed.serverId !== activeServerId) {
+      return null;
+    }
+    return {
+      serverId: parsed.serverId,
+      expectedAccountKey:
+        typeof parsed.expectedAccountKey === 'string' && parsed.expectedAccountKey.trim()
+          ? parsed.expectedAccountKey.trim()
+          : null,
+      libraryFingerprint:
+        typeof parsed.libraryFingerprint === 'string' ? parsed.libraryFingerprint : '',
+      createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : '',
+    };
+  } catch {
+    return {
+      serverId: activeServerId ?? '',
+      expectedAccountKey: null,
+      libraryFingerprint: '',
+      createdAt: '',
+      corrupted: true,
+    };
+  }
+}
+
+export function hasPendingServerIdentityGate(
+  raw: string | undefined,
+  activeServerId?: string,
+): boolean {
+  return parsePendingServerIdentityGate(raw, activeServerId) !== null;
 }
 
 function formatLibrarySignature(library: KavitaLibrary): string {
@@ -70,8 +220,12 @@ export function createLibraryFingerprint(bookLibraries: readonly KavitaLibrary[]
   return [...bookLibraries].map(formatLibrarySignature).sort().join('|');
 }
 
+let rotationSequence = 0;
+
 export function createRotatedServerId(previousId: string): string {
-  const candidate = `server_${Date.now().toString(36)}`;
+  rotationSequence = (rotationSequence + 1) % 1_000_000;
+  const suffix = rotationSequence > 1 ? `_${rotationSequence.toString(36)}` : '';
+  const candidate = `server_${Date.now().toString(36)}${suffix}`;
   return candidate === previousId ? `${candidate}_next` : candidate;
 }
 
@@ -102,20 +256,27 @@ export function hasIncompatibleLibraries(
   return false;
 }
 
-function buildWorkIdentityKey(book: CatalogIdentityBook): string {
-  return `${book.libraryId}|${normalizeIdentityText(book.title)}|${normalizeIdentityText(book.author)}|${normalizeIdentityText(book.series)}`;
-}
-
 function hasSameChapterWorkIdentity(
   first: CatalogIdentityBook,
   second: CatalogIdentityBook,
 ): boolean {
-  if (first.libraryId !== second.libraryId) return false;
+  if (
+    first.libraryId !== second.libraryId ||
+    first.seriesId !== second.seriesId ||
+    first.chapterId !== second.chapterId
+  ) {
+    return false;
+  }
   if (
     first.chapterKey &&
     second.chapterKey &&
     normalizeIdentityText(first.chapterKey) !== normalizeIdentityText(second.chapterKey)
   ) {
+    return false;
+  }
+  const firstAuthor = normalizeIdentityText(first.author);
+  const secondAuthor = normalizeIdentityText(second.author);
+  if (firstAuthor && secondAuthor && firstAuthor !== secondAuthor) {
     return false;
   }
   const firstTitle = normalizeIdentityText(first.title);
@@ -132,31 +293,197 @@ export function doesCatalogMatchSavedServer(
   existingBooks: readonly CatalogIdentityBook[],
   incomingBooks: readonly CatalogIdentityBook[],
 ): boolean {
-  if (existingBooks.length === 0) return true;
-  if (incomingBooks.length === 0) return false;
+  const activeExisting = existingBooks.filter((book) => book.remoteAvailable !== false);
+  if (activeExisting.length === 0 || incomingBooks.length === 0) return false;
+  if (activeExisting.length !== incomingBooks.length) return false;
 
   const incomingByChapter = new Map<string, CatalogIdentityBook>();
-  const incomingWorkKeys = new Set<string>();
   for (const book of incomingBooks) {
-    incomingByChapter.set(`${book.seriesId}:${book.chapterId}`, book);
-    incomingWorkKeys.add(buildWorkIdentityKey(book));
+    const key = `${book.libraryId}:${book.seriesId}:${book.chapterId}`;
+    if (incomingByChapter.has(key)) return false;
+    incomingByChapter.set(key, book);
   }
 
-  let matchedCount = 0;
   for (const oldBook of existingBooks) {
-    const sameChapter = incomingByChapter.get(`${oldBook.seriesId}:${oldBook.chapterId}`);
-    if (sameChapter) {
-      if (!hasSameChapterWorkIdentity(oldBook, sameChapter)) {
-        return false;
-      }
-      matchedCount += 1;
-      continue;
-    }
-    if (incomingWorkKeys.has(buildWorkIdentityKey(oldBook))) {
-      matchedCount += 1;
+    const sameChapter = incomingByChapter.get(
+      `${oldBook.libraryId}:${oldBook.seriesId}:${oldBook.chapterId}`,
+    );
+    if (sameChapter && !hasSameChapterWorkIdentity(oldBook, sameChapter)) {
+      return false;
     }
   }
-  return matchedCount > 0;
+
+  const matchedKeys = new Set<string>();
+  for (const oldBook of activeExisting) {
+    const key = `${oldBook.libraryId}:${oldBook.seriesId}:${oldBook.chapterId}`;
+    if (matchedKeys.has(key)) return false;
+    const sameChapter = incomingByChapter.get(key);
+    if (!sameChapter || !hasSameChapterWorkIdentity(oldBook, sameChapter)) {
+      return false;
+    }
+    matchedKeys.add(key);
+  }
+
+  return matchedKeys.size === incomingByChapter.size;
+}
+
+export interface ContinuityDecisionInput {
+  savedServerId: string;
+  previousBaseUrl: string;
+  nextBaseUrl: string;
+  keyChanged: boolean;
+  localStateReadFailed: boolean;
+  existingBooks: readonly Pick<BookRecord, 'libraryId' | 'downloadPath'>[];
+  pendingSyncCount: number;
+  hasLocalDownloads?: boolean;
+  bookLibraries: readonly KavitaLibrary[];
+  lastVerifiedLibraries?: readonly KavitaLibrary[] | null;
+  previousBinding: ServerIdentityBinding | null;
+  previousPendingGate: PendingServerIdentityGate | null;
+  nextAccountIdentity: KavitaAccountIdentity | null;
+}
+
+export interface ContinuityDecision {
+  rotateIdentity: boolean;
+  requiresCatalogGate: boolean;
+  nextAccountKey: string | null;
+  libraryFingerprint: string;
+  buildSaveOptions: (targetServerId: string) => {
+    serverIdentityBinding?: string | null;
+    pendingIdentityGate: string | null;
+  };
+}
+
+export function evaluateServerContinuity(input: ContinuityDecisionInput): ContinuityDecision {
+  const nextAccountKey = formatAccountIdentityKey(input.nextAccountIdentity);
+  const libraryFingerprint = createLibraryFingerprint(input.bookLibraries);
+  const sameOrigin = hasSameServerOrigin(input.previousBaseUrl, input.nextBaseUrl);
+  const addressChanged = input.nextBaseUrl !== input.previousBaseUrl;
+  const hasNamespaceState =
+    input.existingBooks.length > 0 ||
+    input.pendingSyncCount > 0 ||
+    Boolean(input.hasLocalDownloads);
+  const baselineLibraries =
+    input.lastVerifiedLibraries && input.lastVerifiedLibraries.length > 0
+      ? input.lastVerifiedLibraries
+      : input.previousBinding && input.previousBinding.libraries.length > 0
+        ? input.previousBinding.libraries
+        : null;
+  const librariesIncompatible = hasIncompatibleLibraries(
+    input.existingBooks,
+    input.bookLibraries,
+    baselineLibraries,
+  );
+
+  const expectedAccountKey =
+    input.previousPendingGate?.expectedAccountKey ?? input.previousBinding?.accountKey ?? null;
+
+  let rotateIdentity = false;
+  let requiresCatalogGate = false;
+
+  if (
+    input.localStateReadFailed ||
+    input.previousPendingGate?.corrupted ||
+    !sameOrigin ||
+    librariesIncompatible
+  ) {
+    rotateIdentity = true;
+  } else if (input.keyChanged) {
+    const accountProven =
+      input.previousPendingGate === null &&
+      input.previousBinding !== null &&
+      input.previousBinding.serverId === input.savedServerId &&
+      input.previousBinding.accountKey !== null &&
+      nextAccountKey !== null &&
+      input.previousBinding.accountKey === nextAccountKey;
+    if (!accountProven) {
+      rotateIdentity = true;
+    } else {
+      requiresCatalogGate = hasNamespaceState;
+    }
+  } else if (addressChanged || input.previousPendingGate !== null) {
+    if (hasNamespaceState || input.previousPendingGate !== null) {
+      const accountProven =
+        expectedAccountKey !== null &&
+        nextAccountKey !== null &&
+        expectedAccountKey === nextAccountKey;
+      if (!accountProven) {
+        rotateIdentity = true;
+      } else {
+        requiresCatalogGate = true;
+      }
+    } else if (
+      (expectedAccountKey !== null && nextAccountKey !== expectedAccountKey) ||
+      nextAccountKey === null
+    ) {
+      rotateIdentity = true;
+    }
+  } else if (
+    hasNamespaceState
+      ? expectedAccountKey === null ||
+        nextAccountKey === null ||
+        expectedAccountKey !== nextAccountKey
+      : expectedAccountKey !== null && nextAccountKey !== expectedAccountKey
+  ) {
+    rotateIdentity = true;
+  }
+
+  return {
+    rotateIdentity,
+    requiresCatalogGate,
+    nextAccountKey,
+    libraryFingerprint,
+    buildSaveOptions: (targetServerId: string) => {
+      const now = new Date().toISOString();
+      if (rotateIdentity) {
+        return {
+          serverIdentityBinding: serializeServerIdentityBinding({
+            serverId: targetServerId,
+            accountKey: nextAccountKey,
+            libraryFingerprint,
+            libraries: [...input.bookLibraries],
+            verifiedAt: now,
+          }),
+          pendingIdentityGate: null,
+        };
+      }
+      if (requiresCatalogGate) {
+        return {
+          pendingIdentityGate: serializePendingServerIdentityGate({
+            serverId: targetServerId,
+            expectedAccountKey:
+              input.previousPendingGate?.expectedAccountKey ??
+              input.previousBinding?.accountKey ??
+              nextAccountKey,
+            libraryFingerprint,
+            createdAt: now,
+          }),
+        };
+      }
+      return {
+        serverIdentityBinding: serializeServerIdentityBinding({
+          serverId: targetServerId,
+          accountKey: nextAccountKey ?? input.previousBinding?.accountKey ?? null,
+          libraryFingerprint,
+          libraries: [...input.bookLibraries],
+          verifiedAt: now,
+        }),
+        pendingIdentityGate: null,
+      };
+    },
+  };
+}
+
+export async function probeKavitaAccountIdentity(
+  baseUrl: string,
+  key: string,
+  signal?: AbortSignal,
+): Promise<KavitaAccountIdentity | null> {
+  const client = new KavitaClient(baseUrl, key) as Partial<
+    Pick<KavitaClient, 'getAccountIdentity'>
+  >;
+  if (typeof client.getAccountIdentity !== 'function') return null;
+  return await client.getAccountIdentity(signal);
 }
 
 export async function saveConnection(
@@ -318,6 +645,10 @@ export async function rotateServerConnection(
   previousStaleCredentialRefs: readonly string[] = [],
   options: {
     rotateIdentity?: boolean;
+    identitySaveOptions?: (targetServerId: string) => {
+      serverIdentityBinding?: string | null;
+      pendingIdentityGate?: string | null;
+    };
   } = {},
 ): Promise<RotateServerConnectionResult> {
   const rotateIdentity =
@@ -344,9 +675,16 @@ export async function rotateServerConnection(
       ...(savedServer.credentialRef !== credentialRef ? [savedServer.credentialRef] : []),
     ]),
   ].filter((ref) => Boolean(ref) && ref !== credentialRef);
+  const identityOptions = options.identitySaveOptions?.(connectedServer.id);
   await saveConnection(connectedServer, key, messages, {
     staleCredentialRefs: candidates,
     ...(connectedServer.id !== savedServer.id ? { replaceServerId: savedServer.id } : {}),
+    ...(identityOptions?.serverIdentityBinding !== undefined
+      ? { serverIdentityBinding: identityOptions.serverIdentityBinding }
+      : {}),
+    ...(identityOptions?.pendingIdentityGate !== undefined
+      ? { pendingIdentityGate: identityOptions.pendingIdentityGate }
+      : {}),
   });
   const remaining = await cleanupStaleCredentials(candidates, credentialRef);
   const persistedState = await saveStaleCredentialRefs(remaining, {

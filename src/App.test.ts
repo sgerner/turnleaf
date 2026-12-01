@@ -89,6 +89,8 @@ vi.mock('./lib/database/database', () => ({
 
 vi.mock('./lib/downloads/native-download', () => ({
   bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
+  isServerBookDownloadPath: (path: string, serverId: string) =>
+    path.startsWith(`books/${serverId.replaceAll(':', '-')}-`),
   cacheCover: vi.fn(),
   clearCoverCache: clearCoverCacheMock,
   clearDownloadedBooks: vi.fn().mockResolvedValue(undefined),

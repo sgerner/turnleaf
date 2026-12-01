@@ -7,11 +7,16 @@ import {
   cleanupStaleCredentials,
   createLibraryFingerprint,
   doesCatalogMatchSavedServer,
+  evaluateServerContinuity,
+  formatAccountIdentityKey,
   hasIncompatibleLibraries,
   INITIAL_SETUP_MESSAGES,
+  parsePendingServerIdentityGate,
+  parseServerIdentityBinding,
   parseStaleCredentialRefs,
   rotateServerConnection,
   saveConnection,
+  serializeServerIdentityBinding,
   STALE_CREDENTIAL_CLEANUP_WARNING,
   STALE_CREDENTIAL_PERSIST_FAILED_WARNING,
   STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
@@ -394,6 +399,122 @@ describe('connection helpers', () => {
         ],
       ),
     ).toBe(false);
+    // Reject partial/overlapping catalogs and different chapter IDs for same title
+    const secondBook = {
+      ...savedBook,
+      seriesId: 2,
+      chapterId: 20,
+      title: 'The Dispossessed',
+    };
+    expect(doesCatalogMatchSavedServer([savedBook, secondBook], [savedBook])).toBe(false);
+    expect(doesCatalogMatchSavedServer([savedBook], [savedBook, secondBook])).toBe(false);
+    expect(
+      doesCatalogMatchSavedServer([savedBook], [{ ...savedBook, seriesId: 99, chapterId: 990 }]),
+    ).toBe(false);
     expect(doesCatalogMatchSavedServer([savedBook], [])).toBe(false);
+  });
+
+  it('parses pending identity gates fail-closed and enforces account+catalog continuity across credential and endpoint changes', () => {
+    expect(formatAccountIdentityKey({ userId: 1, username: 'Reader', oidcId: null })).toBe(
+      '1:reader',
+    );
+    expect(formatAccountIdentityKey({ userId: null, username: 'Reader', oidcId: 'sub-1' })).toBe(
+      'user:reader:sub-1',
+    );
+    expect(parsePendingServerIdentityGate('{not-json', 'primary')).toMatchObject({
+      serverId: 'primary',
+      corrupted: true,
+    });
+    expect(parsePendingServerIdentityGate('{"unexpected":1}', 'primary')).toMatchObject({
+      serverId: 'primary',
+      corrupted: true,
+    });
+
+    const libraries = [{ id: 1, name: 'Books', type: 2 }];
+    const verifiedBinding = parseServerIdentityBinding(
+      serializeServerIdentityBinding({
+        serverId: 'primary',
+        accountKey: '1:alice',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        libraries,
+        verifiedAt: '2026-09-01T00:00:00.000Z',
+      }),
+      'primary',
+    )!;
+
+    // 1. Same-catalog / different-account key replacement at the same address MUST rotate
+    const differentAccountDecision = evaluateServerContinuity({
+      savedServerId: 'primary',
+      previousBaseUrl: 'https://books.example.com',
+      nextBaseUrl: 'https://books.example.com',
+      keyChanged: true,
+      localStateReadFailed: false,
+      existingBooks: [{ libraryId: 1, downloadPath: 'books/primary-1-10.epub' }],
+      pendingSyncCount: 1,
+      hasLocalDownloads: true,
+      bookLibraries: libraries,
+      previousBinding: verifiedBinding,
+      previousPendingGate: null,
+      nextAccountIdentity: { userId: 2, username: 'bob', oidcId: null },
+    });
+    expect(differentAccountDecision.rotateIdentity).toBe(true);
+    expect(differentAccountDecision.requiresCatalogGate).toBe(false);
+
+    // 2. Same-address key replacement for the SAME account with local state persists a durable catalog gate
+    const sameAddressSameAccount = evaluateServerContinuity({
+      savedServerId: 'primary',
+      previousBaseUrl: 'https://books.example.com',
+      nextBaseUrl: 'https://books.example.com',
+      keyChanged: true,
+      localStateReadFailed: false,
+      existingBooks: [{ libraryId: 1, downloadPath: null }],
+      pendingSyncCount: 1,
+      hasLocalDownloads: false,
+      bookLibraries: libraries,
+      previousBinding: verifiedBinding,
+      previousPendingGate: null,
+      nextAccountIdentity: { userId: 1, username: 'alice', oidcId: null },
+    });
+    expect(sameAddressSameAccount.rotateIdentity).toBe(false);
+    expect(sameAddressSameAccount.requiresCatalogGate).toBe(true);
+    const gateOptions = sameAddressSameAccount.buildSaveOptions('primary');
+    expect(
+      parsePendingServerIdentityGate(gateOptions.pendingIdentityGate ?? undefined, 'primary'),
+    ).toMatchObject({
+      serverId: 'primary',
+      expectedAccountKey: '1:alice',
+    });
+
+    // 3. Failed local read fails closed and rotates even when account and URL match
+    const failedLocalRead = evaluateServerContinuity({
+      savedServerId: 'primary',
+      previousBaseUrl: 'https://books.example.com',
+      nextBaseUrl: 'https://books.example.com/kavita',
+      keyChanged: false,
+      localStateReadFailed: true,
+      existingBooks: [],
+      pendingSyncCount: 0,
+      bookLibraries: libraries,
+      previousBinding: verifiedBinding,
+      previousPendingGate: null,
+      nextAccountIdentity: { userId: 1, username: 'alice', oidcId: null },
+    });
+    expect(failedLocalRead.rotateIdentity).toBe(true);
+
+    // 4. Unprovable account identity on same-origin address change rotates
+    const unprovableEndpointAccount = evaluateServerContinuity({
+      savedServerId: 'primary',
+      previousBaseUrl: 'https://books.example.com',
+      nextBaseUrl: 'https://books.example.com/kavita',
+      keyChanged: false,
+      localStateReadFailed: false,
+      existingBooks: [{ libraryId: 1, downloadPath: null }],
+      pendingSyncCount: 0,
+      bookLibraries: libraries,
+      previousBinding: verifiedBinding,
+      previousPendingGate: null,
+      nextAccountIdentity: null,
+    });
+    expect(unprovableEndpointAccount.rotateIdentity).toBe(true);
   });
 });

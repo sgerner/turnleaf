@@ -2,26 +2,42 @@
   import { onMount, tick } from 'svelte';
   import { fade, fly } from 'svelte/transition';
   import { focusFirstElement, restoreFocus } from '../a11y/modal-focus';
-  import { getBooks, type ServerConfig } from '../database/database';
+  import {
+    getBooks,
+    getPreferences,
+    getSyncStatus,
+    type BookRecord,
+    type ServerConfig,
+  } from '../database/database';
   import { getDiagnosticCount, recordDiagnostic, subscribeDiagnostics } from '../diagnostics/log';
+  import {
+    clearCoverCache,
+    clearDownloadedBooks,
+    isServerBookDownloadPath,
+    listDownloadedEpubs,
+  } from '../downloads/native-download';
   import { t } from '../i18n/index.svelte';
   import { KavitaError } from '../kavita/client';
   import {
     classifyConnectionError,
-    hasIncompatibleLibraries,
+    createLibraryFingerprint,
+    evaluateServerContinuity,
+    formatAccountIdentityKey,
+    parsePendingServerIdentityGate,
+    parseServerIdentityBinding,
+    PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
+    probeKavitaAccountIdentity,
     rotateServerConnection,
     saveConnection,
+    serializeServerIdentityBinding,
+    SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
     verifyKavitaConnection,
     type InvalidConnectionField,
+    type PendingServerIdentityGate,
+    type ServerIdentityBinding,
   } from '../kavita/connection';
-  import {
-    extractPastedOpdsUrl,
-    hasSameServerOrigin,
-    normalizeServerUrl,
-    ServerUrlError,
-  } from '../kavita/url';
+  import { extractPastedOpdsUrl, normalizeServerUrl, ServerUrlError } from '../kavita/url';
   import { handleOnboardingBack, type RegisterBackHandler } from '../native/back-button';
-  import { saveApiKey } from '../native/credentials';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
   import TurnleafLogo from './TurnleafLogo.svelte';
 
@@ -145,79 +161,144 @@
       }
 
       const result = await verifyKavitaConnection(normalized.baseUrl, key);
+      const nextAccountIdentity = await probeKavitaAccountIdentity(normalized.baseUrl, key);
 
       if (savedServer) {
-        const savedBooks =
-          (await getBooks(savedServer.id, { includeDescription: false }).catch(() => [])) ?? [];
-        const existingBooks = Array.isArray(savedBooks) ? savedBooks : [];
-        const sameOrigin = hasSameServerOrigin(savedServer.baseUrl, normalized.baseUrl);
-        const librariesIncompatible = hasIncompatibleLibraries(existingBooks, result.bookLibraries);
-        let connectedServer = savedServer;
-        let staleCredentialRefs = [...previousStaleCredentialRefs];
-        let cleanupWarning: string | null = null;
-        let verifyServerIdentity = false;
-        if (changingServerAddress || librariesIncompatible) {
-          const rotateIdentity = !sameOrigin || librariesIncompatible;
-          const rotation = await rotateServerConnection(
-            savedServer,
-            normalized.baseUrl,
-            key,
-            result.version,
-            {
-              saveFailed: t('onboarding.error.reconnectSaveFailed'),
-              cleanupFailed: t('onboarding.error.reconnectCleanupFailed'),
-            },
-            previousStaleCredentialRefs,
-            { rotateIdentity },
-          );
-          connectedServer = rotation.server;
-          staleCredentialRefs = rotation.staleCredentialRefs;
-          cleanupWarning = rotation.cleanupWarning;
-          verifyServerIdentity =
-            !rotateIdentity &&
-            (changingServerAddress || normalized.baseUrl !== savedServer.baseUrl) &&
-            existingBooks.length > 0;
-          if (changingServerAddress) {
-            serverUrl = normalized.baseUrl;
+        let existingBooks: BookRecord[] = [];
+        let trackedPaths: string[] = [];
+        let pendingSyncCount = 0;
+        let hasLocalDownloads = false;
+        let previousBinding: ServerIdentityBinding | null = null;
+        let previousPendingGate: PendingServerIdentityGate | null = null;
+        let localStateReadFailed = false;
+        try {
+          const [persistedBooks, preferences, status, localFiles] = await Promise.all([
+            getBooks(savedServer.id, { includeDescription: false }),
+            getPreferences([
+              SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+              PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
+            ]),
+            getSyncStatus(savedServer.id),
+            listDownloadedEpubs(),
+          ]);
+          if (
+            !Array.isArray(persistedBooks) ||
+            !status ||
+            typeof status.pendingCount !== 'number'
+          ) {
+            localStateReadFailed = true;
+          } else {
+            existingBooks = persistedBooks;
+            trackedPaths = [
+              ...new Set(
+                persistedBooks
+                  .map((book) => book.downloadPath)
+                  .filter((path): path is string => Boolean(path)),
+              ),
+            ];
+            pendingSyncCount = status.pendingCount + (status.failedCount ?? 0);
+            hasLocalDownloads =
+              trackedPaths.length > 0 ||
+              Boolean(
+                localFiles?.some((file) =>
+                  isServerBookDownloadPath(file.relativePath, savedServer.id),
+                ),
+              );
+            previousBinding = parseServerIdentityBinding(
+              preferences.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY),
+              savedServer.id,
+            );
+            previousPendingGate = parsePendingServerIdentityGate(
+              preferences.get(PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY),
+              savedServer.id,
+            );
           }
-        } else {
-          try {
-            await saveApiKey(savedServer.credentialRef, key);
-          } catch (credentialError) {
-            recordDiagnostic({
-              category: 'startup',
-              endpoint: 'local/credentials',
-              detail: 'credential-save-failed',
-            });
-            throw credentialError;
-          }
+        } catch {
+          localStateReadFailed = true;
+        }
+
+        const continuity = evaluateServerContinuity({
+          savedServerId: savedServer.id,
+          previousBaseUrl: savedServer.baseUrl,
+          nextBaseUrl: normalized.baseUrl,
+          keyChanged: true,
+          localStateReadFailed,
+          existingBooks,
+          pendingSyncCount,
+          hasLocalDownloads,
+          bookLibraries: result.bookLibraries,
+          previousBinding,
+          previousPendingGate,
+          nextAccountIdentity,
+        });
+
+        const previousServerId = savedServer.id;
+        const rotation = await rotateServerConnection(
+          savedServer,
+          normalized.baseUrl,
+          key,
+          result.version,
+          {
+            saveFailed: t('onboarding.error.reconnectSaveFailed'),
+            cleanupFailed: t('onboarding.error.reconnectCleanupFailed'),
+          },
+          previousStaleCredentialRefs,
+          {
+            rotateIdentity: continuity.rotateIdentity,
+            identitySaveOptions: continuity.buildSaveOptions,
+          },
+        );
+        if (rotation.server.id !== previousServerId) {
+          await Promise.all([
+            clearCoverCache(previousServerId),
+            clearDownloadedBooks({ serverId: previousServerId, trackedPaths }).catch(() => {}),
+          ]);
+        }
+        if (changingServerAddress) {
+          serverUrl = normalized.baseUrl;
         }
         apiKey = '';
         onConnected(
-          connectedServer,
+          rotation.server,
           key,
-          staleCredentialRefs,
-          cleanupWarning,
-          verifyServerIdentity,
+          rotation.staleCredentialRefs,
+          rotation.cleanupWarning,
+          continuity.requiresCatalogGate,
         );
         return;
       }
 
       const id = 'primary';
       const credentialRef = `server_${id}_api_key`;
+      const connectedAt = new Date().toISOString();
       const server: ServerConfig = {
         id,
         displayName: displayName.trim() || t('onboarding.defaultLibraryName'),
         baseUrl: normalized.baseUrl,
         credentialRef,
         kavitaVersion: result.version,
-        lastConnectedAt: new Date().toISOString(),
+        lastConnectedAt: connectedAt,
       };
-
-      await saveConnection(server, key, {
-        saveFailed: t('onboarding.error.setupSaveFailed'),
-        cleanupFailed: t('onboarding.error.setupCleanupFailed'),
+      const initialBinding = serializeServerIdentityBinding({
+        serverId: id,
+        accountKey: formatAccountIdentityKey(nextAccountIdentity),
+        libraryFingerprint: createLibraryFingerprint(result.bookLibraries),
+        libraries: [...result.bookLibraries],
+        verifiedAt: connectedAt,
       });
+
+      await saveConnection(
+        server,
+        key,
+        {
+          saveFailed: t('onboarding.error.setupSaveFailed'),
+          cleanupFailed: t('onboarding.error.setupCleanupFailed'),
+        },
+        {
+          serverIdentityBinding: initialBinding,
+          pendingIdentityGate: null,
+        },
+      );
       serverUrl = normalized.baseUrl;
       apiKey = '';
       onConnected(server, key);

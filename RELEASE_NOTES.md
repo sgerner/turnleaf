@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: bind progress and downloads to verified server and account identity
 - Edit Kavita server addresses inline from Settings with OPDS URL paste support, retryable credential cleanup, and server-identity isolation.
 - test: align Library storage and recovery mocks with upstream master
 - fix: serialize local EPUB adoption and download cleanup boundary
