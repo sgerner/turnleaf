@@ -1,5 +1,6 @@
+import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -16,6 +17,8 @@ import {
   verifyBuiltSimulatorApp,
 } from './ios-simulator-build.mjs';
 import {
+  IOS_CAP_SYNC_TIMEOUT_MS,
+  IOS_WEB_BUILD_TIMEOUT_MS,
   canReuseWebBuild,
   computeIosCacheKeys,
   computeIosIntermediatesCacheKeys,
@@ -23,6 +26,7 @@ import {
   extractIosLockfileEntries,
   formatPackageResolved,
   parseGitLsRemoteTags,
+  projectRoot,
   readIosManifestState,
   resolvePackageResolvedPins,
   syncIosProject,
@@ -151,6 +155,161 @@ describe('iOS sync and manifest validation', () => {
     expect(state.localPackageManifests.length).toBe(6);
     const validation = validateIosManifests(state);
     expect(validation).toEqual({ ok: true, errors: [] });
+  });
+
+  it('fails when any resolved plugin package or product is removed from Package.swift', () => {
+    const state = readIosManifestState();
+    expect(state.iosPlugins.length).toBeGreaterThanOrEqual(6);
+
+    for (const plugin of state.iosPlugins) {
+      const withoutPackage = validateIosManifests({
+        ...state,
+        packageSwiftContent: state.packageSwiftContent.replace(
+          new RegExp(`^.*\\.package\\(name:\\s*"${plugin.packageName}".*$\\n?`, 'm'),
+          '',
+        ),
+      });
+      expect(withoutPackage.ok).toBe(false);
+      expect(withoutPackage.errors.join('\n')).toContain(plugin.packageName);
+
+      const withoutProduct = validateIosManifests({
+        ...state,
+        packageSwiftContent: state.packageSwiftContent.replace(
+          new RegExp(`^.*\\.product\\(name:\\s*"${plugin.productName}".*$\\n?`, 'm'),
+          '',
+        ),
+      });
+      expect(withoutProduct.ok).toBe(false);
+      expect(withoutProduct.errors.join('\n')).toContain(plugin.productName);
+    }
+  });
+
+  it('rejects unexpected SPM plugins, commented-out plugins, and mismatched package paths', () => {
+    const state = readIosManifestState();
+    const commentedOut = state.packageSwiftContent.replace(
+      '.package(name: "CapacitorApp"',
+      '// .package(name: "CapacitorApp"',
+    );
+    const commentedResult = validateIosManifests({
+      ...state,
+      packageSwiftContent: commentedOut,
+    });
+    expect(commentedResult.ok).toBe(false);
+    expect(commentedResult.errors.join('\n')).toContain(
+      'missing Swift package "CapacitorApp" for plugin "@capacitor/app"',
+    );
+
+    const wrongPath = state.packageSwiftContent.replace(
+      'path: "../../../node_modules/@capacitor/app"',
+      'path: "../../../node_modules/@capacitor/wrong-path"',
+    );
+    const wrongPathResult = validateIosManifests({
+      ...state,
+      packageSwiftContent: wrongPath,
+    });
+    expect(wrongPathResult.ok).toBe(false);
+    expect(wrongPathResult.errors.join('\n')).toContain('maps Swift package "CapacitorApp"');
+
+    const extraPlugin = state.packageSwiftContent.replace(
+      '.package(name: "CapacitorStatusBar", path: "../../../node_modules/@capacitor/status-bar")',
+      '.package(name: "CapacitorStatusBar", path: "../../../node_modules/@capacitor/status-bar"),\n        .package(name: "CapacitorCamera", path: "../../../node_modules/@capacitor/camera")',
+    );
+    const extraResult = validateIosManifests({
+      ...state,
+      packageSwiftContent: extraPlugin,
+      checkPathsOnDisk: false,
+    });
+    expect(extraResult.ok).toBe(false);
+    expect(extraResult.errors.join('\n')).toContain(
+      'declares unexpected Swift package "CapacitorCamera"',
+    );
+  });
+
+  it('rejects malformed XML and missing bundle/privacy keys in Info.plist and PrivacyInfo.xcprivacy', () => {
+    const state = readIosManifestState();
+
+    const malformedInfo = validateIosManifests({
+      ...state,
+      infoPlistContent: state.infoPlistContent.replace('</dict>', '<unclosed></dict>'),
+    });
+    expect(malformedInfo.ok).toBe(false);
+    expect(malformedInfo.errors.join('\n')).toContain(
+      'ios/App/App/Info.plist contains malformed XML',
+    );
+
+    const malformedPrivacy = validateIosManifests({
+      ...state,
+      privacyManifestContent: state.privacyManifestContent.replace('<false/>', '<false></true>'),
+    });
+    expect(malformedPrivacy.ok).toBe(false);
+    expect(malformedPrivacy.errors.join('\n')).toContain(
+      'ios/App/App/PrivacyInfo.xcprivacy contains malformed XML',
+    );
+
+    const missingBundleIdKey = validateIosManifests({
+      ...state,
+      infoPlistContent: state.infoPlistContent.replace(
+        /<key>CFBundleIdentifier<\/key>\s*<string>\$\(PRODUCT_BUNDLE_IDENTIFIER\)<\/string>/,
+        '',
+      ),
+    });
+    expect(missingBundleIdKey.ok).toBe(false);
+    expect(missingBundleIdKey.errors).toContain(
+      'ios/App/App/Info.plist must set CFBundleIdentifier to $(PRODUCT_BUNDLE_IDENTIFIER).',
+    );
+  });
+
+  it('rejects PRODUCT_BUNDLE_IDENTIFIER drift against capacitor.config.ts appId', () => {
+    const state = readIosManifestState();
+    const driftedReleaseOnly = state.pbxprojContent.replace(
+      'PRODUCT_BUNDLE_IDENTIFIER = app.turnleaf.reader;',
+      'PRODUCT_BUNDLE_IDENTIFIER = com.example.drifted;',
+    );
+    const result = validateIosManifests({
+      ...state,
+      pbxprojContent: driftedReleaseOnly,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.errors).toContain(
+      'ios/App/App.xcodeproj/project.pbxproj PRODUCT_BUNDLE_IDENTIFIER (com.example.drifted, app.turnleaf.reader) does not match capacitor.config.ts appId app.turnleaf.reader.',
+    );
+  });
+
+  it('bounds web build and Capacitor iOS sync child commands with timeoutMs', async () => {
+    const runSpy = vi.fn().mockResolvedValue(undefined);
+    await syncIosProject({
+      check: true,
+      env: {},
+      execFileSyncImpl: () => '',
+      run: runSpy,
+    });
+
+    expect(runSpy).toHaveBeenCalledTimes(2);
+    expect(runSpy.mock.calls[0][1]).toEqual(['run', 'build']);
+    expect(runSpy.mock.calls[0][2]).toMatchObject({
+      label: 'npm run build',
+      timeoutMs: IOS_WEB_BUILD_TIMEOUT_MS,
+    });
+    expect(runSpy.mock.calls[1][1]).toEqual(['exec', '--', 'cap', 'sync', 'ios']);
+    expect(runSpy.mock.calls[1][2]).toMatchObject({
+      label: 'cap sync ios',
+      timeoutMs: IOS_CAP_SYNC_TIMEOUT_MS,
+    });
+
+    const reuseRunSpy = vi.fn().mockResolvedValue(undefined);
+    await syncIosProject({
+      check: true,
+      env: { TURNLEAF_REUSE_WEB_BUILD: 'true' },
+      execFileSyncImpl: () => '',
+      run: reuseRunSpy,
+    });
+
+    expect(reuseRunSpy).toHaveBeenCalledTimes(1);
+    expect(reuseRunSpy.mock.calls[0][1]).toEqual(['exec', '--', 'cap', 'sync', 'ios']);
+    expect(reuseRunSpy.mock.calls[0][2]).toMatchObject({
+      label: 'cap sync ios',
+      timeoutMs: IOS_CAP_SYNC_TIMEOUT_MS,
+    });
   });
 
   it('validates Package.resolved pins against CapApp-SPM and plugin manifests', () => {
@@ -683,6 +842,65 @@ let package = Package(
     expect(repoKeys.spmKey).toMatch(/^[0-9a-f]{64}$/);
     expect(repoKeys.xcodeKey).toMatch(/^[0-9a-f]{64}$/);
     expect(repoKeys.intermediatesKey).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('computes --cache-keys from CLI before npm ci when node_modules is absent', () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'turnleaf-ios-cache-keys-'));
+    try {
+      mkdirSync(join(tempRoot, 'scripts'), { recursive: true });
+      mkdirSync(join(tempRoot, 'ios', 'App', 'CapApp-SPM'), { recursive: true });
+      mkdirSync(
+        join(
+          tempRoot,
+          'ios',
+          'App',
+          'App.xcodeproj',
+          'project.xcworkspace',
+          'xcshareddata',
+          'swiftpm',
+        ),
+        { recursive: true },
+      );
+      mkdirSync(join(tempRoot, 'ios', 'App', 'App'), { recursive: true });
+
+      for (const relPath of [
+        'scripts/ios-sync.mjs',
+        'scripts/capacitor-plugins.mjs',
+        'scripts/run-command.mjs',
+        'ios/App/CapApp-SPM/Package.swift',
+        'ios/App/App.xcodeproj/project.pbxproj',
+        'ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved',
+        'ios/debug.xcconfig',
+        'ios/App/App/AppDelegate.swift',
+        'package-lock.json',
+      ]) {
+        copyFileSync(join(projectRoot, relPath), join(tempRoot, relPath));
+      }
+
+      const spmOnlyRun = spawnSync(
+        process.execPath,
+        [join(tempRoot, 'scripts', 'ios-sync.mjs'), '--cache-keys', '--spm-only'],
+        { cwd: tempRoot, encoding: 'utf8' },
+      );
+      expect(spmOnlyRun.status).toBe(0);
+      expect(spmOnlyRun.stdout).toMatch(/^spm_key=[0-9a-f]{64}\n$/);
+
+      const fullRun = spawnSync(
+        process.execPath,
+        [join(tempRoot, 'scripts', 'ios-sync.mjs'), '--cache-keys'],
+        {
+          cwd: tempRoot,
+          encoding: 'utf8',
+          env: { ...process.env, TURNLEAF_XCODE_VERSION: 'Xcode 16.2\nBuild version 16C5032a' },
+        },
+      );
+      expect(fullRun.status).toBe(0);
+      expect(fullRun.stdout).toMatch(
+        /^spm_key=[0-9a-f]{64}\nxcode_key=[0-9a-f]{64}\nintermediates_key=[0-9a-f]{64}\n$/,
+      );
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
   });
 });
 
