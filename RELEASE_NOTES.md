@@ -5,6 +5,7 @@
 - test: extract cover-key fixture in native-download test
 - fix: coordinate per-book versioned cover caching with queue bypass
 - fix: bypass download queue for locally cached covers
+- chore(deps): patch transitive npm audit advisories
 - fix: share generation-bound reader sync and gate recovery reachability on I/O
 - fix: serialize download ownership, handover probes, and offline sync retries
 - fix: ignore superseded offline probe results in networkAvailable
