@@ -199,6 +199,7 @@
   let resumeHandle: PluginListenerHandle | null = null;
   let removeBackHandler: (() => void) | null = null;
   let syncingLatest = $state(false);
+  let preferencesLoaded = $state(false);
   let destroyed = false;
   let localNavigationDuringSession = false;
   let activeBookId = untrack(() => bookId);
@@ -238,6 +239,7 @@
       if (destroyed) return;
     }
     const chromeEnabling = enableNativeReaderChrome();
+    preferencesLoaded = true;
     try {
       await openReaderSession();
     } catch {
@@ -355,7 +357,7 @@
   });
 
   $effect(() => {
-    if (!nativeFeatures || !androidReader) return;
+    if (!nativeFeatures || !androidReader || !preferencesLoaded) return;
     void nativeFeatures.setVolumeButtons(appearance.volumeButtons && !hasOpenReaderPanel());
   });
 

@@ -404,7 +404,7 @@ describe('reader native features', () => {
 
     await firstReader.enable(true, false);
     await firstReader.disable();
-    // Retrying disable() when no newer reader has opened retries teardown until all states are false.
+    // Retrying disable() when no newer reader has opened retries only the still-unknown capability.
     await firstReader.disable();
     // Subsequent disable() after clean teardown is a no-op.
     await firstReader.disable();
@@ -433,11 +433,19 @@ describe('reader native features', () => {
 
     await secondReader.enable(true, false);
     await secondReader.disable();
-    // Third reader opens with keepAwake=false (cleaning up unknown keepAwake) and claims window ownership.
-    await thirdReader.enable(false, false);
-    // Stale secondReader.disable() must not tear down thirdReader's active chrome.
+    // Third reader opens with keepAwake=false (cleaning up unknown keepAwake) while stale secondReader
+    // concurrently attempts disable() and restore() before and after thirdReader resolves.
+    const thirdEnabling = thirdReader.enable(false, false);
+    const concurrentStaleDisable = secondReader.disable();
+    const concurrentStaleRestore = secondReader.restore();
+    await Promise.all([thirdEnabling, concurrentStaleDisable, concurrentStaleRestore]);
+
+    // Stale secondReader.disable()/restore() must not tear down thirdReader's active chrome,
+    // nor emit spurious teardown calls after thirdReader cleanly disables.
     await secondReader.disable();
     await thirdReader.disable();
+    await secondReader.disable();
+    await secondReader.restore();
 
     expect(calls).toEqual([
       'first:chrome:true',
@@ -445,8 +453,6 @@ describe('reader native features', () => {
       'first:chrome:false',
       'first:volume:false',
       'first:awake:false',
-      'first:chrome:false',
-      'first:volume:false',
       'first:awake:false',
       'second:chrome:true',
       'second:awake:true',
@@ -458,6 +464,109 @@ describe('reader native features', () => {
       'third:chrome:false',
       'third:volume:false',
       'third:awake:false',
+    ]);
+  });
+
+  it('retries only the failed toggle on partial teardown failure and retries cross-instance teardown when a new reader aborts before enable', async () => {
+    let failVolumeDisableOnce = true;
+    const calls: string[] = [];
+
+    const readerA = createReaderNativeFeatures(
+      actions({
+        setReaderChrome: async (enabled) => void calls.push(`a:chrome:${enabled}`),
+        setVolumeButtons: async (enabled) => {
+          calls.push(`a:volume:${enabled}`);
+          if (!enabled && failVolumeDisableOnce) {
+            failVolumeDisableOnce = false;
+            throw new Error('volume disable error');
+          }
+        },
+        setKeepAwake: async (enabled) => void calls.push(`a:awake:${enabled}`),
+      }),
+    );
+
+    await readerA.enable(true, true);
+    // Volume disable fails while chrome:false and awake:false succeed.
+    await readerA.disable();
+
+    const readerB = createReaderNativeFeatures(
+      actions({
+        setReaderChrome: async (enabled) => void calls.push(`b:chrome:${enabled}`),
+        setVolumeButtons: async (enabled) => void calls.push(`b:volume:${enabled}`),
+        setKeepAwake: async (enabled) => void calls.push(`b:awake:${enabled}`),
+      }),
+    );
+
+    // Reopening with both disabled explicitly applies volume:false while skipping already-false keepAwake.
+    await readerB.enable(false, false);
+
+    let failAllDisableOnce = true;
+    const readerC = createReaderNativeFeatures(
+      actions({
+        setReaderChrome: async (enabled) => {
+          calls.push(`c:chrome:${enabled}`);
+          if (!enabled && failAllDisableOnce) throw new Error('chrome disable error');
+        },
+        setVolumeButtons: async (enabled) => {
+          calls.push(`c:volume:${enabled}`);
+          if (!enabled && failAllDisableOnce) throw new Error('volume disable error');
+        },
+        setKeepAwake: async (enabled) => {
+          calls.push(`c:awake:${enabled}`);
+          if (!enabled && failAllDisableOnce) {
+            failAllDisableOnce = false;
+            throw new Error('awake disable error');
+          }
+        },
+      }),
+    );
+
+    await readerB.disable();
+    await readerC.enable(true, true);
+    // readerC fails all three teardown calls and is discarded; readerD aborts before enable() and retries teardown.
+    await readerC.disable();
+
+    let failReaderDAwakeOnce = true;
+    const readerD = createReaderNativeFeatures(
+      actions({
+        setReaderChrome: async (enabled) => void calls.push(`d:chrome:${enabled}`),
+        setVolumeButtons: async (enabled) => void calls.push(`d:volume:${enabled}`),
+        setKeepAwake: async (enabled) => {
+          calls.push(`d:awake:${enabled}`);
+          if (!enabled && failReaderDAwakeOnce) {
+            failReaderDAwakeOnce = false;
+            throw new Error('d awake disable error');
+          }
+        },
+      }),
+    );
+
+    await readerD.disable();
+    // Second disable() on readerD retries only the still-unknown awake:false state.
+    await readerD.disable();
+
+    expect(calls).toEqual([
+      'a:chrome:true',
+      'a:volume:true',
+      'a:awake:true',
+      'a:chrome:false',
+      'a:volume:false',
+      'a:awake:false',
+      'b:chrome:true',
+      'b:volume:false',
+      'b:chrome:false',
+      'b:volume:false',
+      'b:awake:false',
+      'c:chrome:true',
+      'c:volume:true',
+      'c:awake:true',
+      'c:chrome:false',
+      'c:volume:false',
+      'c:awake:false',
+      'd:chrome:false',
+      'd:volume:false',
+      'd:awake:false',
+      'd:awake:false',
     ]);
   });
 });

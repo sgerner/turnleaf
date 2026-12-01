@@ -486,6 +486,17 @@ describe('Reader mount lifecycle', () => {
     setVolumeButtonsMock.mockClear();
     setKeepAwakeMock.mockClear();
 
+    const reopenOrder: string[] = [];
+    setReaderChromeMock.mockImplementation(async ({ enabled }) => {
+      reopenOrder.push(`chrome:${enabled}`);
+    });
+    setVolumeButtonsMock.mockImplementation(async ({ enabled }) => {
+      reopenOrder.push(`volume:${enabled}`);
+    });
+    setKeepAwakeMock.mockImplementation(async ({ enabled }) => {
+      reopenOrder.push(`awake:${enabled}`);
+    });
+
     getPreferencesMock.mockResolvedValueOnce(
       new Map([
         [
@@ -512,13 +523,22 @@ describe('Reader mount lifecycle', () => {
     flushSync();
 
     await vi.waitFor(() => {
-      expect(setReaderChromeMock).toHaveBeenCalledWith({ enabled: true });
-      expect(setVolumeButtonsMock).toHaveBeenCalledWith({ enabled: false });
-      expect(setKeepAwakeMock).toHaveBeenCalledWith({ enabled: false });
+      expect(reopenOrder).toEqual(['chrome:true', 'volume:false', 'awake:false']);
     });
 
     await unmount(mounted);
     mounted = null;
+
+    await vi.waitFor(() => {
+      expect(reopenOrder).toEqual([
+        'chrome:true',
+        'volume:false',
+        'awake:false',
+        'chrome:false',
+        'volume:false',
+        'awake:false',
+      ]);
+    });
   });
 
   it('batches slider input via requestAnimationFrame and flushes combined state when toggling publisher formatting', async () => {
