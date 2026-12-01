@@ -1700,9 +1700,9 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
+        const parsed = new URL(String(input));
         const signal = init?.signal;
-        if (url.startsWith('https://old.example.com/api/Series/v2')) {
+        if (parsed.origin === 'https://old.example.com' && parsed.pathname === '/api/Series/v2') {
           return new Promise((resolve, reject) => {
             releaseOldRefresh = resolve;
             signal?.addEventListener('abort', () =>
@@ -1710,7 +1710,10 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
             );
           });
         }
-        if (url.startsWith('https://server-a.example.com/api/Series/v2')) {
+        if (
+          parsed.origin === 'https://server-a.example.com' &&
+          parsed.pathname === '/api/Series/v2'
+        ) {
           return new Promise((resolve, reject) => {
             releaseServerARefresh = resolve;
             signal?.addEventListener('abort', () =>
@@ -1718,7 +1721,7 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
             );
           });
         }
-        if (url.endsWith('/api/Library/libraries')) {
+        if (parsed.pathname === '/api/Library/libraries') {
           return {
             ok: true,
             status: 200,
@@ -1726,7 +1729,7 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
             json: async () => [{ id: 1, name: 'Books', type: 2 }],
           };
         }
-        if (url.endsWith('/api/Health')) {
+        if (parsed.pathname === '/api/Health') {
           return {
             ok: true,
             status: 200,
@@ -1734,9 +1737,10 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
             json: async () => ({ version: '0.8.8' }),
           };
         }
-        if (url.endsWith('/api/Account/refresh-account')) {
-          const username = url.startsWith('https://server-a.example.com') ? 'bob' : 'carol';
-          const id = url.startsWith('https://server-a.example.com') ? 2 : 3;
+        if (parsed.pathname === '/api/Account/refresh-account') {
+          const isServerA = parsed.origin === 'https://server-a.example.com';
+          const username = isServerA ? 'bob' : 'carol';
+          const id = isServerA ? 2 : 3;
           return {
             ok: true,
             status: 200,
