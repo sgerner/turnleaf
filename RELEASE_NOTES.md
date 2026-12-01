@@ -6,6 +6,14 @@
 - fix(library): serialize reader close progress writes and guard native settling
 - feat(library): replay v10 series metadata atop v9 per-file EPUB mapping
 - fix(database): reconcile v8 and v9 predecessor columns during v10 upgrade
+- fix: settle native WebView connectivity before uploading queued progress on reconnect
+- Move series metadata migration to SQLite v10 with idempotent column checks
+- Persist series metadata, chapter covers, book details, and continuation
+- chore(release): v0.4.1
+
+## 0.4.1
+
+- fix: gate APK update banner to online Android and persist dismissals
 - refactor: remove unreachable guards in Kavita module
 - test(android): cover CLI cert pin override precedence and CI step flags
 - ci(android): enforce release cert pin and upfront master check on tags
@@ -24,9 +32,6 @@
 - fix: override dark-mode CSS cascade and underlay SVG highlights
 - refactor: prune dead code in Android SDK preflight
 - ci: restrict iOS simulator slices and scope Swift caches
-- fix: settle native WebView connectivity before uploading queued progress on reconnect
-- Move series metadata migration to SQLite v10 with idempotent column checks
-- Persist series metadata, chapter covers, book details, and continuation
 - refactor: consolidate reader preference and bookmark helpers
 - chore(release): v0.4.0
 
