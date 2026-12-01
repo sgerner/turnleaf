@@ -82,6 +82,8 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
   let coverRedirects = 0;
   let downloadRedirects = 0;
   let foreignAuthHeaders = 0;
+  let requestCount = 0;
+  let inFlightRequests = 0;
   let offline = false;
   let redirectCrossOrigin = crossOriginRedirects;
   const offlineRequests = [];
@@ -108,6 +110,16 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
       response.writeHead(503).end();
       return;
     }
+    requestCount += 1;
+    inFlightRequests += 1;
+    let settled = false;
+    const onDone = () => {
+      if (settled) return;
+      settled = true;
+      inFlightRequests -= 1;
+    };
+    response.once('finish', onDone);
+    response.once('close', onDone);
     if (request.headers['x-api-key'] !== key) {
       response.writeHead(401).end();
       return;
@@ -230,6 +242,12 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
     get foreignAuthHeaders() {
       return foreignAuthHeaders;
     },
+    get requestCount() {
+      return requestCount;
+    },
+    get inFlightRequests() {
+      return inFlightRequests;
+    },
     offlineRequests,
     notFoundPaths,
     foreignRequests,
@@ -315,18 +333,32 @@ const readerPositionState = `(() => {
 const networkOfflineCheck =
   "Capacitor.Plugins.Network.getStatus().then(status => status?.connected === false && status?.connectionType === 'none')";
 
-export async function waitForOfflineState(web, { settleMs = 350, now = Date.now } = {}) {
+export async function waitForOfflineState(
+  web,
+  { fixture = null, settleMs = 350, now = Date.now } = {},
+) {
   let disconnectedSince = null;
+  let previousRequestCount = -1;
   await waitFor('offline state', async () => {
     const disconnected = Boolean(await web.evaluate(networkOfflineCheck));
-    if (!disconnected) {
+    if (!disconnected || (fixture && fixture.inFlightRequests > 0)) {
       disconnectedSince = null;
+      previousRequestCount = -1;
       return false;
+    }
+    if (fixture) {
+      const currentRequestCount = fixture.requestCount;
+      if (previousRequestCount !== -1 && currentRequestCount !== previousRequestCount) {
+        disconnectedSince = null;
+        previousRequestCount = currentRequestCount;
+        return false;
+      }
+      previousRequestCount = currentRequestCount;
     }
     const currentTime = now();
     if (disconnectedSince === null) {
       disconnectedSince = currentTime;
-      return settleMs <= 0;
+      return settleMs <= 0 && !fixture;
     }
     return currentTime - disconnectedSince >= settleMs;
   });
@@ -471,7 +503,7 @@ async function run() {
       fill('#kavita-auth-key', ${JSON.stringify(key)});
     })()`);
     await waitFor('HTTP consent control', () => web.evaluate(click('input[type=checkbox]')));
-    await web.evaluate(click('button[type=submit]'));
+    await waitFor('submit onboarding', () => web.evaluate(click('button[type=submit]')));
 
     await waitFor('catalog book card', () =>
       web.evaluate("Boolean(document.querySelector('[data-book-open]'))"),
@@ -500,9 +532,9 @@ async function run() {
     if (fixture.downloads !== 1) throw new Error('Expected one EPUB transfer.');
 
     disabledNetwork = true;
-    await adb('shell', 'svc', 'wifi', 'disable');
     await adb('shell', 'svc', 'data', 'disable');
-    await waitForOfflineState(web);
+    await adb('shell', 'svc', 'wifi', 'disable');
+    await waitForOfflineState(web, { fixture });
     fixture.setOffline(true);
     const uploadCount = fixture.uploads.length;
     // The outer reader margins change how many pages a chapter needs on each device.

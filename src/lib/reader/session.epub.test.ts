@@ -3090,4 +3090,62 @@ describe('ReaderSession unmocked EPUB layout', () => {
       navRafSpy.mockRestore();
     }
   });
+
+  it('settles sequential cross-chapter and mid-chapter next() relocations with navigation origin before resolving', async () => {
+    const events: Array<{ location: ReaderLocation; origin: ReaderLocationOrigin }> = [];
+    const viewport = createMountedViewport();
+    const session = new ReaderSession(`${baseUrl}/books/lorem-ipsum.epub`);
+
+    await session.open(
+      viewport,
+      null,
+      null,
+      null,
+      defaultAppearance,
+      (loc, origin) => events.push({ location: loc, origin }),
+      vi.fn(),
+    );
+    const initial = await waitForRelocated(events, 0);
+    expect(initial.location.spineIndex).toBe(0);
+
+    // Step across Chapter 1 -> Chapter 2 and two columns into Chapter 2 without extra post-next() polling.
+    const totalSteps = initial.location.pageCount + 2;
+    for (let step = 0; step < totalSteps; step += 1) {
+      const countBefore = events.length;
+      await session.next();
+      const container = viewport.querySelector<HTMLElement>('.epub-container')!;
+      container.dispatchEvent(new Event('scroll'));
+      expect(events.length).toBeGreaterThan(countBefore);
+      const latest = events.at(-1)!;
+      expect(latest.origin).toBe('navigation');
+      expect(latest.location.pageIndex).toBe(Math.round(container.scrollLeft / VIEWPORT_WIDTH));
+    }
+
+    const immediateSaved = events.at(-1)!.location;
+    const savedScrollLeft = viewport.querySelector<HTMLElement>('.epub-container')!.scrollLeft;
+    expect(immediateSaved.spineIndex).toBe(1);
+    expect(immediateSaved.pageIndex).toBe(2);
+    expect(savedScrollLeft).toBe(2 * VIEWPORT_WIDTH);
+    session.destroy();
+
+    const reopenEvents: Array<{ location: ReaderLocation; origin: ReaderLocationOrigin }> = [];
+    const reopenViewport = createMountedViewport();
+    const reopened = new ReaderSession(`${baseUrl}/books/lorem-ipsum.epub`);
+    await reopened.open(
+      reopenViewport,
+      immediateSaved.cfi,
+      immediateSaved.xpath,
+      immediateSaved.percentage,
+      defaultAppearance,
+      (loc, origin) => reopenEvents.push({ location: loc, origin }),
+      vi.fn(),
+    );
+    const restored = reopenEvents.at(-1)!;
+    const reopenContainer = reopenViewport.querySelector<HTMLElement>('.epub-container')!;
+    expect(restored.origin).toBe('restore');
+    expect(restored.location.spineIndex).toBe(1);
+    expect(restored.location.pageIndex).toBe(2);
+    expect(reopenContainer.scrollLeft).toBe(savedScrollLeft);
+    reopened.destroy();
+  });
 });

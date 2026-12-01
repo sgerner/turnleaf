@@ -2258,43 +2258,49 @@ export class ReaderSession {
       return this.queuedPageSteps;
     };
 
-    let pendingRelocation: Promise<void> | null = null;
     try {
-      await this.navigate(async (releaseNavigationToken) => {
+      const deferredRelocation = await this.navigate<{
+        pendingRelocation: Promise<void>;
+        releaseNavigationToken: () => void;
+      } | null>(async (releaseNavigationToken, retainNavigationToken) => {
         for (let attempt = 0; attempt < 3; attempt += 1) {
           if (this.destroyed || this.rendition !== rendition) {
             releaseNavigationToken();
-            return;
+            return null;
           }
           while (this.activeResizeWork) {
             await this.activeResizeWork;
             if (this.destroyed || this.rendition !== rendition) {
               releaseNavigationToken();
-              return;
+              return null;
             }
           }
           const resizeGenBefore = this.resizeGeneration;
           const stepOutcome = await this.raceUntilDestroyed(
             Promise.resolve(
               rendition.q!.enqueue!(async () => {
-                if (this.destroyed || this.rendition !== rendition) return 'aborted' as const;
+                if (this.destroyed || this.rendition !== rendition) {
+                  return { status: 'aborted' as const };
+                }
                 this.ensureSerializeHookRegistered();
                 if (
                   !rendition.manager?.views?.length ||
                   this.resizeGeneration !== resizeGenBefore
                 ) {
-                  return 'retry-after-resize' as const;
+                  return { status: 'retry-after-resize' as const };
                 }
                 const movePromise = Promise.resolve(
                   direction === 'next' ? rendition.manager.next!() : rendition.manager.prev!(),
                 );
                 await this.raceUntilDestroyed(movePromise, undefined);
-                if (this.destroyed || this.rendition !== rendition) return 'aborted' as const;
+                if (this.destroyed || this.rendition !== rendition) {
+                  return { status: 'aborted' as const };
+                }
                 if (
                   !rendition.manager?.views?.length ||
                   this.resizeGeneration !== resizeGenBefore
                 ) {
-                  return 'retry-after-resize' as const;
+                  return { status: 'retry-after-resize' as const };
                 }
                 const cfi = this.captureRenderedLocationCfi();
                 if (cfi) {
@@ -2302,26 +2308,43 @@ export class ReaderSession {
                   this.lastDisplayTarget = cfi;
                 }
                 const remainingQueuedSteps = releaseQueuedStep();
-                return remainingQueuedSteps === 0 ? ('report' as const) : ('coalesced' as const);
+                if (remainingQueuedSteps > 0) {
+                  return { status: 'coalesced' as const };
+                }
+                return {
+                  status: 'report' as const,
+                  reportPromise: Promise.resolve(rendition.reportLocation!()),
+                };
               }),
             ),
-            'aborted' as const,
+            { status: 'aborted' as const },
           );
-          if (stepOutcome === 'aborted' || stepOutcome === 'coalesced') {
+          if (stepOutcome.status === 'aborted' || stepOutcome.status === 'coalesced') {
             releaseNavigationToken();
-            return;
+            return null;
           }
-          if (stepOutcome === 'report') {
-            pendingRelocation = this.awaitQueuedRelocation();
-            const reportPromise = Promise.resolve(rendition.reportLocation!());
-            await this.raceUntilDestroyed(reportPromise, undefined);
-            return;
+          if (stepOutcome.status === 'report') {
+            await this.raceUntilDestroyed(stepOutcome.reportPromise, undefined);
+            if (this.destroyed || this.rendition !== rendition) {
+              releaseNavigationToken();
+              return null;
+            }
+            retainNavigationToken();
+            return {
+              pendingRelocation: this.awaitQueuedRelocation(),
+              releaseNavigationToken,
+            };
           }
         }
         releaseNavigationToken();
+        return null;
       }, false);
-      if (pendingRelocation) {
-        await pendingRelocation;
+      if (deferredRelocation) {
+        try {
+          await deferredRelocation.pendingRelocation;
+        } finally {
+          deferredRelocation.releaseNavigationToken();
+        }
       }
     } finally {
       releaseQueuedStep();
@@ -2732,10 +2755,10 @@ export class ReaderSession {
     }
   }
 
-  private async navigate(
-    display: (releaseNavigationToken: () => void) => Promise<unknown>,
+  private async navigate<T>(
+    display: (releaseNavigationToken: () => void, retainNavigationToken: () => void) => Promise<T>,
     preserveExplicitAnchor = false,
-  ): Promise<void> {
+  ): Promise<T> {
     const generation = this.beginLocationOperation(true);
     this.preserveExplicitAnchor = preserveExplicitAnchor;
     const token = Symbol('user-navigation');
@@ -2753,8 +2776,20 @@ export class ReaderSession {
         this.preserveExplicitAnchor = false;
       }
     };
+    const retainNavigationToken = () => {
+      if (!this.isCurrentLocationOperation(generation)) return;
+      if (!this.pendingUserNavigations.has(token)) {
+        this.pendingUserNavigations.add(token);
+        if (this.current !== null) {
+          this.hasRelocatedInUserNavigationChain = true;
+        }
+      }
+      this.userNavigationPending = true;
+    };
     try {
-      await this.runDisplayOperation(() => display(releaseNavigationToken));
+      return await this.runDisplayOperation(() =>
+        display(releaseNavigationToken, retainNavigationToken),
+      );
     } catch (error) {
       releaseNavigationToken();
       throw error;

@@ -16,6 +16,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class MainActivity extends BridgeActivity {
+    private static final int MAX_CHROME_LAYOUT_ATTEMPTS = 45;
+    private static final long CHROME_LAYOUT_POLL_MS = 16L;
+
     private int chromeTransitionId = 0;
     private boolean hasPendingChromeTarget = false;
     private boolean pendingChromeEnabled = false;
@@ -158,7 +161,7 @@ public class MainActivity extends BridgeActivity {
                 && !insets.isVisible(WindowInsetsCompat.Type.statusBars())
                 && !insets.isVisible(WindowInsetsCompat.Type.navigationBars()))
             : (insets == null || insets.isVisible(WindowInsetsCompat.Type.statusBars()));
-        if (settled || attempt >= 16) {
+        if (settled || attempt >= MAX_CHROME_LAYOUT_ATTEMPTS) {
             if (
                 !targetView.post(
                     () -> {
@@ -182,7 +185,7 @@ public class MainActivity extends BridgeActivity {
                         transitionId,
                         attempt + 1
                     ),
-                16L
+                CHROME_LAYOUT_POLL_MS
             )
         ) {
             completeChromeTransition(transitionId);
