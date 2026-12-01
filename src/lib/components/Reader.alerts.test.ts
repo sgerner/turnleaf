@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { flushSync, mount, tick, unmount } from 'svelte';
+import { SvelteSet } from 'svelte/reactivity';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DatabaseModule from '../database/database';
 import type * as SessionModule from '../reader/session';
@@ -658,5 +659,138 @@ describe('Reader alert modals and focus containment', () => {
     expect(target.querySelector('[role="alertdialog"]')).toBeNull();
     expect(target.querySelector('.reader-overlay')).toBeNull();
     expect(document.activeElement).toBe(target.querySelector('.reader-top-reveal'));
+  });
+
+  it('keeps focus off body during async toolbar Sync, falls back to toolbar when subpanel openers become disabled, and preserves selection draft and highlights across stacked alertdialogs', async () => {
+    let resolveSync!: (value: null) => void;
+    const syncState = new SvelteSet(['enabled']);
+    let backHandler: (() => boolean) | undefined;
+    const onSyncLatest = vi.fn(
+      () =>
+        new Promise<null>((resolve) => {
+          resolveSync = resolve;
+        }),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-1',
+        title: 'Test Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+        get onSyncLatest() {
+          return syncState.has('enabled') ? onSyncLatest : undefined;
+        },
+        registerBackHandler: (handler: () => boolean) => {
+          backHandler = handler;
+          return () => {
+            if (backHandler === handler) backHandler = undefined;
+          };
+        },
+      },
+    });
+    await settle();
+
+    mocks.getHandlers()?.onRelocated(
+      {
+        cfi: 'epubcfi(/6/2!/4/2)',
+        xpath: '/body/DocFragment[1]/body/p[1]',
+        href: 'ch1.xhtml',
+        percentage: 0.2,
+        spineIndex: 0,
+        pageIndex: 0,
+        pageCount: 4,
+      },
+      'restore',
+    );
+    await settle();
+
+    // 1. Reveal toolbar, focus Sync button, and trigger async sync: while Sync is disabled in-flight,
+    // focus moves immediately into readerToolbar (not document.body), and when onSyncLatest becomes
+    // undefined offline before completion, focus stays in readerToolbar instead of dropping to body.
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    await settle();
+
+    const syncBtn = target.querySelector<HTMLButtonElement>(
+      '[aria-label="Sync latest reading position"]',
+    )!;
+    syncBtn.focus();
+    expect(document.activeElement).toBe(syncBtn);
+
+    syncBtn.click();
+    await settle();
+    expect(syncBtn.disabled).toBe(true);
+    const toolbar = target.querySelector<HTMLElement>('header.reader-bar')!;
+    expect(toolbar.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(document.body);
+
+    syncState.delete('enabled');
+    resolveSync(null);
+    await settle();
+    expect(syncBtn.disabled).toBe(true);
+    expect(toolbar.contains(document.activeElement)).toBe(true);
+
+    // 2. Open Contents subpanel, disable its opener while open, and dismiss via hardware Back -> focus lands in readerToolbar.
+    const contentsBtn = target.querySelector<HTMLButtonElement>(
+      '[aria-controls="reader-contents"]',
+    )!;
+    contentsBtn.focus();
+    contentsBtn.click();
+    await settle();
+    expect(target.querySelector('#reader-contents')).not.toBeNull();
+
+    contentsBtn.disabled = true;
+    expect(backHandler?.()).toBe(true);
+    await settle();
+    expect(target.querySelector('#reader-contents')).toBeNull();
+    expect(toolbar.contains(document.activeElement)).toBe(true);
+    contentsBtn.disabled = false;
+
+    // 3. Create an EPUB text selection + annotation draft, save a highlight, then trigger a stacked
+    // runtime error alertdialog over the annotations panel: Escape/Back closes ONLY the topmost error
+    // dialog while keeping selection/draft and updateHighlights intact (#294 coexistence).
+    mocks.getHandlers()?.onSelection({
+      cfi: 'epubcfi(/6/2!/4/2,/1:0,/1:12)',
+      text: 'Highlighted passage',
+    });
+    await settle();
+
+    const selectionAddNote = Array.from(target.querySelectorAll<HTMLButtonElement>('button')).find(
+      (btn) => btn.textContent?.includes('Add note'),
+    );
+    expect(selectionAddNote).toBeDefined();
+    selectionAddNote!.click();
+    await settle();
+    expect(target.querySelector('#reader-annotations')).not.toBeNull();
+
+    const draftTextarea = target.querySelector<HTMLTextAreaElement>('#reader-annotations textarea');
+    expect(draftTextarea).not.toBeNull();
+    draftTextarea!.value = 'Draft note kept across alert';
+    draftTextarea!.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+
+    // Trigger a stacked runtime navigation error alertdialog while annotations panel is open.
+    mocks.nextImpl.mockRejectedValueOnce(new Error('Chapter render failed'));
+    mocks.getHandlers()?.onZoneTap('next');
+    await settle();
+
+    const errorDialog = target.querySelector<HTMLElement>('[role="alertdialog"]');
+    expect(errorDialog).not.toBeNull();
+    expect(errorDialog!.contains(document.activeElement)).toBe(true);
+
+    // Escape at document level dismisses ONLY the topmost errorDialog, leaving #reader-annotations open with its draft!
+    document.body.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    await settle();
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(target.querySelector('#reader-annotations')).not.toBeNull();
+    expect(target.querySelector<HTMLTextAreaElement>('#reader-annotations textarea')?.value).toBe(
+      'Draft note kept across alert',
+    );
   });
 });

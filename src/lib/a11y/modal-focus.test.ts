@@ -470,4 +470,166 @@ describe('declarative focus actions', () => {
     document.body.dispatchEvent(escapeAfterDestroy);
     expect(onClose).toHaveBeenCalledOnce();
   });
+
+  it('restores focus immediately when a focused retry control becomes disabled or inert without explicit blur, and resets when re-enabled', async () => {
+    document.body.replaceChildren();
+    const results = document.createElement('section');
+    results.id = 'library-results';
+    results.tabIndex = -1;
+    const banner = document.createElement('div');
+    const retryButton = document.createElement('button');
+    banner.append(retryButton);
+    document.body.append(banner, results);
+
+    const action = focusAfterUnmount(retryButton, '#library-results');
+    retryButton.focus();
+    expect(document.activeElement).toBe(retryButton);
+
+    // 1. Disabling the focused button during an async retry moves focus off body/disabled control immediately.
+    retryButton.disabled = true;
+    await Promise.resolve();
+    expect(document.activeElement).toBe(results);
+
+    // 2. Re-enabling and re-focusing the button allows subsequent inert transitions (without blur()) to restore again.
+    retryButton.disabled = false;
+    await Promise.resolve();
+    retryButton.focus();
+    expect(document.activeElement).toBe(retryButton);
+
+    banner.setAttribute('inert', '');
+    await Promise.resolve();
+    expect(document.activeElement).toBe(results);
+
+    // 3. Subsequent unmount does not steal focus if the user already moved focus elsewhere.
+    const otherButton = document.createElement('button');
+    document.body.append(otherButton);
+    otherButton.focus();
+    banner.remove();
+    action?.destroy?.();
+    expect(document.activeElement).toBe(otherButton);
+  });
+
+  it('falls back to a stable landmark or sibling card action when a modal opener became disabled while open', async () => {
+    document.body.replaceChildren();
+    const searchInput = document.createElement('input');
+    searchInput.id = 'library-search';
+    const card = document.createElement('article');
+    card.setAttribute('data-book-id', 'book-1');
+    const openBookBtn = document.createElement('button');
+    openBookBtn.setAttribute('data-book-open', '');
+    const bookActionsBtn = document.createElement('button');
+    bookActionsBtn.setAttribute('data-book-actions', '');
+    card.append(openBookBtn, bookActionsBtn);
+
+    const standaloneOpener = document.createElement('button');
+    document.body.append(searchInput, card, standaloneOpener);
+
+    // Case 1: Book card open button became disabled offline while modal was open -> sibling card actions button gets focus.
+    openBookBtn.focus();
+    openBookBtn.disabled = true;
+    openBookBtn.blur();
+    expect(document.activeElement).toBe(document.body);
+    restoreFocus(openBookBtn);
+    expect(document.activeElement).toBe(bookActionsBtn);
+
+    // Case 2: Standalone opener became disabled with no explicit fallback -> default landmark (#library-search) gets focus.
+    standaloneOpener.focus();
+    standaloneOpener.disabled = true;
+    standaloneOpener.blur();
+    await Promise.resolve();
+    restoreModalFocus(standaloneOpener);
+    await tick();
+    expect(document.activeElement).toBe(searchInput);
+  });
+
+  it('scopes Tab and Escape trapping to the topmost active modal across sibling and DOM-nested dialogs', async () => {
+    document.body.replaceChildren();
+    const outerModal = document.createElement('div');
+    outerModal.setAttribute('role', 'dialog');
+    outerModal.setAttribute('aria-modal', 'true');
+    outerModal.tabIndex = -1;
+    const outerClose = document.createElement('button');
+    const outerAction = document.createElement('button');
+    outerModal.append(outerClose, outerAction);
+
+    const innerModal = document.createElement('div');
+    innerModal.setAttribute('role', 'alertdialog');
+    innerModal.setAttribute('aria-modal', 'true');
+    innerModal.tabIndex = -1;
+    const innerFirst = document.createElement('button');
+    const innerLast = document.createElement('button');
+    innerModal.append(innerFirst, innerLast);
+
+    // Mount innerModal DOM-nested inside outerModal without marking outerModal inert,
+    // plus attach inline trapModalKeydown on outerModal to verify bubbling events are also scoped.
+    const onCloseOuter = vi.fn();
+    const onCloseInner = vi.fn();
+    outerModal.addEventListener('keydown', (event) =>
+      trapModalKeydown(event, outerModal, onCloseOuter),
+    );
+    document.body.append(outerModal);
+
+    const outerTrap = modalFocusTrap(outerModal, onCloseOuter);
+    expect(document.activeElement).toBe(outerClose);
+
+    outerModal.append(innerModal);
+    const innerTrap = modalFocusTrap(innerModal, onCloseInner);
+    expect(document.activeElement).toBe(innerFirst);
+
+    // Forward Tab on innerLast wraps to innerFirst, NOT outerClose!
+    innerLast.focus();
+    const forwardTab = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    innerLast.dispatchEvent(forwardTab);
+    expect(forwardTab.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(innerFirst);
+
+    // Backward Shift+Tab on innerFirst wraps to innerLast, NOT outerAction!
+    const backwardTab = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    innerFirst.dispatchEvent(backwardTab);
+    expect(backwardTab.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(innerLast);
+
+    // Tab from document.body enters innerFirst (topmost), NOT outerClose (registered first)!
+    innerLast.blur();
+    document.body.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }),
+    );
+    expect(document.activeElement).toBe(innerFirst);
+
+    // Escape closes ONLY innerModal, NOT outerModal!
+    innerFirst.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    expect(onCloseInner).toHaveBeenCalledTimes(1);
+    expect(onCloseOuter).not.toHaveBeenCalled();
+
+    // Marking innerModal inert shifts topmost trap back to outerModal; unmounting innerModal restores focus into outerModal.
+    innerModal.setAttribute('inert', '');
+    document.body.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }),
+    );
+    expect(document.activeElement).toBe(outerClose);
+
+    innerModal.removeAttribute('inert');
+    innerFirst.focus();
+    innerModal.remove();
+    innerTrap?.destroy?.();
+    await Promise.resolve();
+    expect(outerModal.contains(document.activeElement)).toBe(true);
+
+    document.body.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    expect(onCloseOuter).toHaveBeenCalledTimes(1);
+    outerTrap?.destroy?.();
+  });
 });

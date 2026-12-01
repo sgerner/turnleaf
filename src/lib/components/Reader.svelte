@@ -58,6 +58,7 @@
     focusFirstElement,
     focusModal,
     focusViewEntry,
+    hasLostFocus,
     modalFocusTrap,
     restoreFocus,
     restoreModalFocus,
@@ -542,7 +543,7 @@
     settingsVisible = false;
     const opener = settingsOpener;
     settingsOpener = null;
-    restoreModalFocus(opener);
+    restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
     resumeChromeHide();
   }
 
@@ -572,7 +573,7 @@
     }
     const opener = tocOpener;
     tocOpener = null;
-    restoreModalFocus(opener);
+    restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
     resumeChromeHide();
   }
 
@@ -597,7 +598,7 @@
     bookmarkLimitMessage = '';
     const opener = bookmarksOpener;
     bookmarksOpener = null;
-    restoreModalFocus(opener);
+    restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
     resumeChromeHide();
   }
 
@@ -686,7 +687,7 @@
     searching = false;
     const opener = searchOpener;
     searchOpener = null;
-    restoreModalFocus(opener);
+    restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
     resumeChromeHide();
   }
 
@@ -1503,7 +1504,11 @@
         resumeChromeHide();
         if (showFeedback && !hasOpenReaderPanel() && opener) {
           void tick().then(() => {
-            if (!destroyed && !hasOpenReaderPanel() && document.activeElement === document.body) {
+            if (
+              !destroyed &&
+              !hasOpenReaderPanel() &&
+              (hasLostFocus() || readerToolbar?.contains(document.activeElement))
+            ) {
               restoreFocus(opener, readerToolbar ?? topRevealButton);
             }
           });
@@ -1912,6 +1917,7 @@
             <button
               class="btn preset-tonal-surface min-h-12"
               type="button"
+              use:focusAfterUnmount={() => readerToolbar ?? topRevealButton}
               onclick={() => syncLatestLocation()}
               aria-label={t('reader.toolbar.syncTitle')}
               title={t('reader.toolbar.syncTitle')}

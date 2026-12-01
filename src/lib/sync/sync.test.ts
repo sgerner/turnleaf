@@ -2,7 +2,7 @@
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { saveLocalProgress } from '../database/database';
-import { KavitaError } from '../kavita/client';
+import { KavitaClient, KavitaError } from '../kavita/client';
 import { flushProgress } from './sync';
 
 const STORAGE_KEY = 'turnleaf_browser_database_v1';
@@ -397,4 +397,154 @@ it('reports onUploaded only after confirmed saveProgress calls and chains behind
   const finalState = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ExpandableFixture;
   expect(finalState.syncQueue['book-1']).toBeUndefined();
   expect(finalState.syncQueue['book-2']).toBeUndefined();
+});
+
+it('threads signal into saveProgress, cancels hung pre-dispatch probes without post-abort failure bookkeeping, and drains in order on reconnect', async () => {
+  type PendingFixture = ReturnType<typeof pendingState>;
+  type ExpandableFixture = Omit<PendingFixture, 'readingState' | 'syncQueue'> & {
+    readingState: Record<string, PendingFixture['readingState']['book-1']>;
+    syncQueue: Record<string, PendingFixture['syncQueue']['book-1']>;
+  };
+  const state = pendingState('2026-09-08T00:00:00.000Z', '{"pageNum":11}') as ExpandableFixture;
+  state.books.push({ ...book, id: 'book-2' });
+  state.readingState['book-2'] = {
+    ...state.readingState['book-1']!,
+    localUpdatedAt: '2026-09-08T00:00:01.000Z',
+  };
+  state.syncQueue['book-2'] = {
+    ...state.syncQueue['book-1']!,
+    bookId: 'book-2',
+    serverId: 'server',
+    payloadJson: '{"pageNum":22}',
+    createdAt: '2026-09-08T00:00:01.000Z',
+    updatedAt: '2026-09-08T00:00:01.000Z',
+    revision: 1,
+  };
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+
+  // Never-resolving status probe simulating an obsolete pre-disconnect native Network.getStatus() call.
+  const neverSettlingProbe = new Promise<boolean>(() => {});
+  let probeEntered!: () => void;
+  const probeEnteredPromise = new Promise<void>((resolve) => {
+    probeEntered = resolve;
+  });
+
+  const receivedSignals: Array<AbortSignal | undefined> = [];
+  const stalledClient = new KavitaClient('https://books.example.com', 'abc123', async (signal) => {
+    receivedSignals.push(signal);
+    probeEntered();
+    if (!signal) return neverSettlingProbe;
+    return await Promise.race([
+      neverSettlingProbe,
+      new Promise<boolean>((resolve) => {
+        if (signal.aborted) {
+          resolve(false);
+          return;
+        }
+        signal.addEventListener('abort', () => resolve(false), { once: true });
+      }),
+    ]);
+  });
+
+  const preDisconnectController = new AbortController();
+  const stalledFlush = flushProgress(stalledClient, 'server', preDisconnectController.signal);
+  await probeEnteredPromise;
+  expect(receivedSignals[0]).toBe(preDisconnectController.signal);
+
+  // Abort pre-disconnect flush: it must unblock immediately without waiting on neverSettlingProbe
+  // and without recording attemptCount or lastError on book-1 or book-2.
+  preDisconnectController.abort();
+  await expect(stalledFlush).resolves.toBeUndefined();
+
+  const afterAbort = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ExpandableFixture;
+  expect(afterAbort.syncQueue['book-1']).toMatchObject({ attemptCount: 0, lastError: null });
+  expect(afterAbort.syncQueue['book-2']).toMatchObject({ attemptCount: 0, lastError: null });
+
+  // Also verify caller-aborted browser fetch wrapped by KavitaClient does not record markSyncFailure.
+  const browserAbortController = new AbortController();
+  const originalFetch = globalThis.fetch;
+  let fetchEntered!: () => void;
+  const fetchEnteredPromise = new Promise<void>((resolve) => {
+    fetchEntered = resolve;
+  });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((_input: unknown, init?: RequestInit) => {
+      fetchEntered();
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          'abort',
+          () => reject(new DOMException('Aborted', 'AbortError')),
+          { once: true },
+        );
+      });
+    }),
+  );
+  try {
+    const abortingBrowserFlush = flushProgress(
+      new KavitaClient('https://books.example.com', 'abc123', () => true),
+      'server',
+      browserAbortController.signal,
+    );
+    await fetchEnteredPromise;
+    browserAbortController.abort();
+    await expect(abortingBrowserFlush).resolves.toBeUndefined();
+  } finally {
+    vi.stubGlobal('fetch', originalFetch);
+  }
+
+  const afterFetchAbort = JSON.parse(
+    localStorage.getItem(STORAGE_KEY) ?? '{}',
+  ) as ExpandableFixture;
+  expect(afterFetchAbort.syncQueue['book-1']).toMatchObject({ attemptCount: 0, lastError: null });
+  expect(afterFetchAbort.syncQueue['book-2']).toMatchObject({ attemptCount: 0, lastError: null });
+
+  // Also verify a late ordinary failure (e.g. native socket reset after radio drop) post-abort never marks the item failed.
+  const lateFailureController = new AbortController();
+  let rejectLateUpload!: (reason?: unknown) => void;
+  let lateUploadStarted!: () => void;
+  const lateUploadEntered = new Promise<void>((resolve) => {
+    lateUploadStarted = resolve;
+  });
+  const lateFailureFlush = flushProgress(
+    {
+      saveProgress: vi.fn(() => {
+        lateUploadStarted();
+        return new Promise<void>((_resolve, reject) => {
+          rejectLateUpload = reject;
+        });
+      }),
+    } as never,
+    'server',
+    lateFailureController.signal,
+  );
+  await lateUploadEntered;
+  lateFailureController.abort();
+  rejectLateUpload(
+    new KavitaError('Kavita could not be reached. Check the address and network.', 'network'),
+  );
+  await expect(lateFailureFlush).resolves.toBeUndefined();
+
+  const afterLateFailure = JSON.parse(
+    localStorage.getItem(STORAGE_KEY) ?? '{}',
+  ) as ExpandableFixture;
+  expect(afterLateFailure.syncQueue['book-1']).toMatchObject({ attemptCount: 0, lastError: null });
+  expect(afterLateFailure.syncQueue['book-2']).toMatchObject({ attemptCount: 0, lastError: null });
+
+  // Reconnect flush drains queued items immediately in exact [11, 22] order.
+  const drainedOrder: number[] = [];
+  const reconnectController = new AbortController();
+  await flushProgress(
+    {
+      saveProgress: vi.fn(async (payload: { pageNum: number }, signal?: AbortSignal) => {
+        expect(signal).toBe(reconnectController.signal);
+        drainedOrder.push(payload.pageNum);
+      }),
+    } as never,
+    'server',
+    reconnectController.signal,
+  );
+  expect(drainedOrder).toEqual([11, 22]);
+  const drainedState = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ExpandableFixture;
+  expect(drainedState.syncQueue).toEqual({});
 });

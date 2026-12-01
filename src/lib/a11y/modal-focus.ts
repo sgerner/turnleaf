@@ -24,6 +24,10 @@ const DEFAULT_FALLBACK_SELECTORS = [
   'main',
 ] as const;
 
+const FOCUS_AVAILABILITY_ATTRIBUTES = ['disabled', 'hidden', 'inert', 'aria-hidden'];
+
+const activeModalStack: HTMLElement[] = [];
+
 export type FocusViewEntryOptions = {
   force?: boolean;
   target?: string;
@@ -65,15 +69,36 @@ function focusElement(element: HTMLElement | null | undefined): boolean {
   return document.activeElement === element;
 }
 
-function hasLostFocus(): boolean {
+export function hasLostFocus(): boolean {
   const active = document.activeElement;
   return (
     !active ||
     active === document.body ||
     active === document.documentElement ||
     !active.isConnected ||
+    active.hasAttribute('disabled') ||
+    active.matches(':disabled') ||
     isHiddenOrInert(active)
   );
+}
+
+function getTopmostActiveModal(): HTMLElement | null {
+  for (let index = activeModalStack.length - 1; index >= 0; index -= 1) {
+    const candidate = activeModalStack[index];
+    if (!candidate || !candidate.isConnected) {
+      activeModalStack.splice(index, 1);
+      continue;
+    }
+    if (!isHiddenOrInert(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function isTopmostModalContainer(container: HTMLElement): boolean {
+  const topmost = getTopmostActiveModal();
+  return topmost === null || topmost === container;
 }
 
 function queryAvailableElement(selector: string, root: ParentNode = document): HTMLElement | null {
@@ -195,15 +220,36 @@ export function focusModal(
 }
 
 export function restoreFocus(element: HTMLElement | null, fallback?: HTMLElement | null): void {
-  if (canRestoreFocusTarget(element) && focusElement(element)) {
+  const activeModal = getTopmostActiveModal();
+  if (
+    canRestoreFocusTarget(element) &&
+    (!activeModal || activeModal.contains(element)) &&
+    focusElement(element)
+  ) {
     return;
   }
-  if (!canRestoreFocusTarget(fallback)) return;
-  if (fallback.matches(FOCUSABLE_SELECTOR) && fallback.tabIndex >= 0) {
-    focusElement(fallback);
+  if (canRestoreFocusTarget(fallback) && (!activeModal || activeModal.contains(fallback))) {
+    if (fallback.matches(FOCUSABLE_SELECTOR) && fallback.tabIndex >= 0) {
+      focusElement(fallback);
+      return;
+    }
+    focusFirstElement(fallback);
     return;
   }
-  focusFirstElement(fallback);
+  if (!hasLostFocus() && (!activeModal || activeModal.contains(document.activeElement))) return;
+
+  if (activeModal) {
+    focusFirstElement(activeModal);
+    return;
+  }
+
+  if (element?.isConnected && !isHiddenOrInert(element) && element.hasAttribute('data-book-open')) {
+    const card = element.closest<HTMLElement>('[data-book-id]');
+    const cardActions = card ? queryAvailableElement('[data-book-actions]', card) : null;
+    if (focusElement(cardActions)) return;
+  }
+
+  focusElement(resolveDefaultFallback());
 }
 
 export function restoreModalFocus(
@@ -220,7 +266,7 @@ export function trapModalKeydown(
   container: HTMLElement,
   close: () => void,
 ): void {
-  if (event.defaultPrevented) return;
+  if (event.defaultPrevented || !isTopmostModalContainer(container)) return;
   if (event.key === 'Escape') {
     event.preventDefault();
     close();
@@ -239,10 +285,11 @@ export function trapModalKeydown(
   const first = firstMatch.element;
   const last = findLastFocusableElement(candidates, firstMatch.index + 1) ?? first;
   const active = document.activeElement;
-  if (event.shiftKey && (active === first || !container.contains(active))) {
+  const outsideModal = !container.contains(active) || hasLostFocus();
+  if (event.shiftKey && (active === first || outsideModal)) {
     event.preventDefault();
     focusElement(last);
-  } else if (!event.shiftKey && (active === last || !container.contains(active))) {
+  } else if (!event.shiftKey && (active === last || outsideModal)) {
     event.preventDefault();
     focusElement(first);
   }
@@ -283,47 +330,106 @@ export function focusAfterUnmount(
 ): ActionReturn<FocusFallbackTarget | undefined> {
   let currentTarget = target;
   let hadFocus = node.contains(document.activeElement);
-  let restoredOnInert = false;
+  let restoredWhileUnavailable = false;
+  let observer: MutationObserver | null = null;
+  let destroyed = false;
+
+  const stopObserving = (): void => {
+    observer?.disconnect();
+    observer = null;
+  };
+
+  const resolveContainedFallback = (): boolean => {
+    const candidate = resolveFallbackElement(currentTarget);
+    const activeModal =
+      getTopmostActiveModal() ??
+      (node.isConnected ? node.closest<HTMLElement>('[aria-modal="true"]') : null);
+    if (activeModal && isAvailableElement(activeModal)) {
+      if (candidate && activeModal.contains(candidate) && focusElement(candidate)) {
+        return true;
+      }
+      focusFirstElement(activeModal);
+      return activeModal.contains(document.activeElement);
+    }
+    return focusElement(candidate);
+  };
 
   const restoreToFallback = (): boolean => {
     if (!hasLostFocus() && !node.contains(document.activeElement)) return false;
-    return focusElement(resolveFallbackElement(currentTarget));
+    return resolveContainedFallback();
+  };
+
+  const syncFocusAvailability = (): void => {
+    if (destroyed || !node.isConnected) return;
+    if (!isAvailableElement(node)) {
+      if (hadFocus && !restoredWhileUnavailable) {
+        if (restoreToFallback()) {
+          restoredWhileUnavailable = true;
+          hadFocus = false;
+          stopObserving();
+        } else {
+          queueMicrotask(() => {
+            if (destroyed || !hadFocus || restoredWhileUnavailable || isAvailableElement(node)) {
+              return;
+            }
+            if (restoreToFallback()) {
+              restoredWhileUnavailable = true;
+              hadFocus = false;
+              stopObserving();
+            }
+          });
+        }
+      }
+      return;
+    }
+    restoredWhileUnavailable = false;
+    if (!node.contains(document.activeElement)) {
+      hadFocus = false;
+      stopObserving();
+    }
+  };
+
+  const startObserving = (): void => {
+    if (observer || destroyed || typeof MutationObserver === 'undefined' || !document.body) return;
+    observer = new MutationObserver(() => {
+      syncFocusAvailability();
+    });
+    observer.observe(document.body, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: FOCUS_AVAILABILITY_ATTRIBUTES,
+    });
   };
 
   const onFocusIn = (): void => {
     hadFocus = true;
-    restoredOnInert = false;
+    restoredWhileUnavailable = false;
+    startObserving();
   };
 
   const onFocusOut = (): void => {
     queueMicrotask(() => {
-      if (!node.isConnected || node.matches(':disabled') || node.hasAttribute('disabled')) {
-        return;
-      }
-      if (isHiddenOrInert(node)) {
-        if (hadFocus && !restoredOnInert && restoreToFallback()) {
-          restoredOnInert = true;
-          hadFocus = false;
-        }
-        return;
-      }
-      if (!node.contains(document.activeElement)) {
-        hadFocus = false;
-      }
+      syncFocusAvailability();
     });
   };
 
   node.addEventListener('focusin', onFocusIn);
   node.addEventListener('focusout', onFocusOut);
+  if (hadFocus) {
+    startObserving();
+  }
 
   return {
     update(next) {
       currentTarget = next;
+      syncFocusAvailability();
     },
     destroy() {
+      destroyed = true;
+      stopObserving();
       node.removeEventListener('focusin', onFocusIn);
       node.removeEventListener('focusout', onFocusOut);
-      if (restoredOnInert || (!hadFocus && !node.contains(document.activeElement))) return;
+      if (restoredWhileUnavailable || (!hadFocus && !node.contains(document.activeElement))) return;
       hadFocus = false;
       if (!restoreToFallback()) {
         queueMicrotask(() => {
@@ -341,13 +447,32 @@ export function modalFocusTrap(
   let getClose = (): (() => void) => (typeof options === 'function' ? options : options.onClose);
   let destroyed = false;
 
+  const existingIndex = activeModalStack.indexOf(node);
+  if (existingIndex !== -1) {
+    activeModalStack.splice(existingIndex, 1);
+  }
+  activeModalStack.push(node);
+
   const focusInitial = (): void => {
-    if (destroyed || !isAvailableElement(node) || node.contains(document.activeElement)) return;
+    if (
+      destroyed ||
+      !isAvailableElement(node) ||
+      !isTopmostModalContainer(node) ||
+      node.contains(document.activeElement)
+    ) {
+      return;
+    }
     focusFirstElement(node);
   };
 
   const onKeydown = (event: KeyboardEvent): void => {
-    if (destroyed || event.defaultPrevented || !node.isConnected || isHiddenOrInert(node)) {
+    if (
+      destroyed ||
+      event.defaultPrevented ||
+      !node.isConnected ||
+      isHiddenOrInert(node) ||
+      !isTopmostModalContainer(node)
+    ) {
       return;
     }
     trapModalKeydown(event, node, getClose());
@@ -363,7 +488,17 @@ export function modalFocusTrap(
     },
     destroy() {
       destroyed = true;
+      const stackIndex = activeModalStack.indexOf(node);
+      if (stackIndex !== -1) {
+        activeModalStack.splice(stackIndex, 1);
+      }
       document.removeEventListener('keydown', onKeydown);
+      queueMicrotask(() => {
+        const nextTopmost = getTopmostActiveModal();
+        if (nextTopmost && hasLostFocus()) {
+          focusFirstElement(nextTopmost);
+        }
+      });
     },
   };
 }

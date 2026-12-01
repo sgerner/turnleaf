@@ -646,11 +646,14 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
   });
 
   it('marks releaseBanner inert while Settings DialogShell is open, restores focus inside DialogShell for Delete server confirmation, and focuses Library heading on banner dismiss', async () => {
+    runtimeState.platform = 'android';
+    networkGetStatusMock.mockResolvedValueOnce({ connected: true, connectionType: 'wifi' });
     fetchLatestGithubReleaseMock.mockResolvedValue({
-      version: '0.4.0',
+      version: '0.5.0',
       title: 'Accessibility Update',
-      releaseUrl: 'https://github.com/sgerner/turnleaf/releases/tag/v0.4.0',
-      downloadUrl: 'https://github.com/sgerner/turnleaf/releases/download/v0.4.0/turnleaf.apk',
+      publishedAt: '2026-12-01T00:00:00Z',
+      releaseUrl: 'https://github.com/sgerner/turnleaf/releases/tag/v0.5.0',
+      downloadUrl: 'https://github.com/sgerner/turnleaf/releases/download/v0.5.0/turnleaf.apk',
     });
 
     mounted = mount(App, { target });

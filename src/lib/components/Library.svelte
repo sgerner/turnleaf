@@ -1140,13 +1140,13 @@
       await registerListener(
         await App.addListener('backButton', () => {
           if (destroyed) return;
-          if (conflict) closeConflict();
+          if (settingsVisible) closeSettings();
+          else if (conflict) closeConflict();
           else if (actionMenuBook) closeMenu();
           else if (reading) {
             if (readerBackHandler?.()) return;
             void closeReader();
-          } else if (settingsVisible) closeSettings();
-          else if (filtersVisible) filtersVisible = false;
+          } else if (filtersVisible) filtersVisible = false;
           else void App.exitApp();
         }),
       ),
@@ -1276,7 +1276,16 @@
   }
 
   function handleWindowConnectivityEvent(): void {
-    if (!Capacitor.isNativePlatform() || destroyed) return;
+    if (destroyed) return;
+    if (!Capacitor.isNativePlatform()) {
+      const online = transportOptions().browserOnline;
+      latestAppliedProbeId = ++statusProbeSequence;
+      applyAcceptedNetworkStatus({
+        connected: online,
+        connectionType: online ? 'unknown' : 'none',
+      });
+      return;
+    }
     if (!isNativeWebViewOffline() && !hasNativeOsTransport(lastKnownNativeStatus)) {
       clearNativeConnectivityRecheckTimer();
       void confirmNativeNetworkStatus(++networkStatusRevision, false);
@@ -1334,14 +1343,22 @@
     }
   }
 
-  async function probeNativeNetworkStatus(): Promise<{
+  async function probeNativeNetworkStatus(signal?: AbortSignal): Promise<{
     accepted: boolean;
     status: ConnectionStatus | null;
   }> {
+    if (signal?.aborted) {
+      return { accepted: false, status: null };
+    }
     const disconnectAtStart = disconnectRevision;
     const probeId = ++statusProbeSequence;
     const liveStatus = await Network.getStatus().catch(() => null);
-    if (destroyed || liveStatus === null || disconnectRevision !== disconnectAtStart) {
+    if (
+      destroyed ||
+      signal?.aborted ||
+      liveStatus === null ||
+      disconnectRevision !== disconnectAtStart
+    ) {
       return { accepted: false, status: null };
     }
     if (probeId > latestAppliedProbeId) {
@@ -1349,7 +1366,7 @@
       lastKnownNativeStatus = liveStatus;
       applyAcceptedNetworkStatus(liveStatus);
     }
-    return { accepted: !destroyed, status: lastKnownNativeStatus };
+    return { accepted: !destroyed && !signal?.aborted, status: lastKnownNativeStatus };
   }
 
   async function confirmNativeNetworkStatus(revision: number, recheckAfter = false): Promise<void> {
@@ -1394,7 +1411,7 @@
     if (options.signal?.aborted) return false;
     if (!Capacitor.isNativePlatform()) return webNetworkAvailable(options);
     if (destroyed || !canAttemptKavitaRequest(reachability, options)) return false;
-    const probePromise = probeNativeNetworkStatus();
+    const probePromise = probeNativeNetworkStatus(options.signal);
     let probeResult: { accepted: boolean; status: ConnectionStatus | null } | null;
     if (options.signal) {
       const signal = options.signal;
@@ -1427,13 +1444,35 @@
     return !destroyed && canAttemptKavitaRequest(reachability, options);
   }
 
-  async function ensureClientTransport(signal?: AbortSignal): Promise<boolean> {
-    if (destroyed || signal?.aborted) return false;
+  function combineAbortSignals(primary: AbortSignal, secondary?: AbortSignal): AbortSignal {
+    if (!secondary || secondary === primary) return primary;
+    if (primary.aborted) return primary;
+    if (secondary.aborted) return secondary;
+    const combined = new AbortController();
+    const abort = () => {
+      primary.removeEventListener('abort', abort);
+      secondary.removeEventListener('abort', abort);
+      combined.abort();
+    };
+    primary.addEventListener('abort', abort, { once: true });
+    secondary.addEventListener('abort', abort, { once: true });
+    return combined.signal;
+  }
+
+  async function ensureNativeClientTransport(signal?: AbortSignal): Promise<boolean> {
     const available = await networkAvailable({
       manual: true,
       ...(signal ? { signal } : {}),
     });
     return available && !destroyed && !signal?.aborted;
+  }
+
+  function ensureClientTransport(signal?: AbortSignal): Promise<boolean> | boolean {
+    if (destroyed || signal?.aborted) return false;
+    if (!Capacitor.isNativePlatform()) {
+      return webNetworkAvailable({ manual: true }) && !destroyed && !signal?.aborted;
+    }
+    return ensureNativeClientTransport(signal);
   }
 
   async function refreshSyncStatus(): Promise<void> {
@@ -1646,30 +1685,35 @@
         }
         return { status: 'unavailable' };
       }
-      const baseFlushClient = Capacitor.isNativePlatform()
-        ? new KavitaClient(
-            server.baseUrl,
-            activeApiKey,
-            async (signal) =>
-              !controller.signal.aborted &&
-              disconnectRevision === disconnectAtFlushStart &&
-              (await ensureClientTransport(signal)) &&
-              !controller.signal.aborted &&
-              disconnectRevision === disconnectAtFlushStart,
-          )
-        : client;
+      let activeFlushGateSignal: AbortSignal = controller.signal;
+      const checkNativeFlushTransport = async (gateSignal: AbortSignal): Promise<boolean> => {
+        const ready = await ensureNativeClientTransport(gateSignal);
+        const allowed =
+          ready && !gateSignal.aborted && disconnectRevision === disconnectAtFlushStart;
+        if (!allowed) stoppedByTransport = true;
+        return allowed;
+      };
+      const baseFlushClient = new KavitaClient(server.baseUrl, activeApiKey, (hopSignal) => {
+        const gateSignal = combineAbortSignals(activeFlushGateSignal, hopSignal);
+        if (gateSignal.aborted || disconnectRevision !== disconnectAtFlushStart) {
+          stoppedByTransport = true;
+          return false;
+        }
+        if (!Capacitor.isNativePlatform()) {
+          const allowed =
+            webNetworkAvailable({ manual: true }) &&
+            !destroyed &&
+            !gateSignal.aborted &&
+            disconnectRevision === disconnectAtFlushStart;
+          if (!allowed) stoppedByTransport = true;
+          return allowed;
+        }
+        return checkNativeFlushTransport(gateSignal);
+      });
       const flushClient = Object.create(baseFlushClient, {
         saveProgress: {
-          value: async (progress: KavitaProgress) => {
-            if (
-              !Capacitor.isNativePlatform() &&
-              (controller.signal.aborted ||
-                disconnectRevision !== disconnectAtFlushStart ||
-                !webNetworkAvailable({ manual: true }))
-            ) {
-              stoppedByTransport = true;
-              throw new KavitaError('No network connection.', 'network', undefined, true);
-            }
+          value: async (progress: KavitaProgress, signal?: AbortSignal) => {
+            activeFlushGateSignal = combineAbortSignals(controller.signal, signal);
             try {
               await baseFlushClient.saveProgress(progress);
             } catch (cause) {
@@ -2812,6 +2856,17 @@
         if (manual) throw new Error(t('library.msg.newerPositionSavedHere'));
         return null;
       }
+      const availableAfterLocalRead = Capacitor.isNativePlatform()
+        ? await networkAvailable({ manual, signal: controller.signal })
+        : webNetworkAvailable({ manual });
+      if (
+        !availableAfterLocalRead ||
+        controller.signal.aborted ||
+        disconnectRevision !== generation
+      ) {
+        if (manual) throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
+        return null;
+      }
       let remote: KavitaProgress;
       try {
         remote = await client.getProgress(book.chapterId, controller.signal);
@@ -2982,7 +3037,13 @@
     showReplacementKey = false;
     const opener = settingsOpener;
     settingsOpener = null;
-    restoreModalFocus(opener);
+    restoreModalFocus(
+      opener,
+      () =>
+        libraryMain?.querySelector<HTMLElement>('#library-search') ??
+        libraryMain?.querySelector<HTMLElement>('#library-results') ??
+        libraryMain,
+    );
   }
 
   async function removeAllDownloads(): Promise<void> {
@@ -3513,6 +3574,7 @@
         class="preset-tonal-surface mt-3 rounded-xl border border-surface-300/40 p-4"
         role="region"
         aria-labelledby="library-filter-panel-title"
+        use:focusAfterUnmount={'[aria-controls="library-filter-panel"]'}
         transition:fly={{ y: -8, duration: 160 }}
       >
         <div class="flex items-center justify-between gap-3">
@@ -4237,6 +4299,7 @@
   panelClass="p-4 sm:p-6"
   backdropClass="z-40 bg-black/55"
   onClose={closeConflict}
+  onAfterClose={ensureLibraryFocusAfterMenuClose}
 >
   {#if conflict}
     <h2 id="sync-conflict-title" class="break-words font-serif text-2xl">

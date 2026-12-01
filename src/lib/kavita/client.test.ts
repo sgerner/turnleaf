@@ -1598,3 +1598,107 @@ it('re-checks native transport via beforeNativeRequest before each request and r
   });
   expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
 });
+
+it('gates every browser request and redirect hop with zero authenticated fetches while offline', async () => {
+  capacitorRuntime.native = false;
+  let transportReady = true;
+  const gateSignals: Array<AbortSignal | undefined> = [];
+  const authenticatedOfflineFetches: string[] = [];
+
+  const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const headers = new Headers(init?.headers);
+    const hasAuthKey = headers.get('x-api-key') === 'abc123';
+    if (!transportReady || !navigator.onLine) {
+      if (hasAuthKey) authenticatedOfflineFetches.push(String(input));
+    }
+    const url = new URL(String(input));
+    if (url.pathname === '/api/Series/v2' && url.searchParams.get('PageNumber') === '1') {
+      transportReady = false;
+      return {
+        ok: true,
+        status: 200,
+        type: 'basic',
+        headers: new Headers({
+          Pagination: JSON.stringify({ totalPages: 2, currentPage: 1, totalItems: 600 }),
+        }),
+        json: async () => [{ id: 1, name: 'Book 1', libraryId: 1, format: 3 }],
+      } as unknown as Response;
+    }
+    if (url.pathname === '/api/Series/series-detail') {
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+      return {
+        ok: false,
+        status: 307,
+        type: 'basic',
+        headers: new Headers({ Location: '/api/Series/series-detail/?seriesId=1' }),
+        json: async () => ({}),
+      } as unknown as Response;
+    }
+    return {
+      ok: true,
+      status: 200,
+      type: 'basic',
+      headers: new Headers(),
+      blob: async () => new Blob(['cover']),
+      json: async () => ({
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 1,
+        chapterId: 10,
+        pageNum: 4,
+      }),
+    } as unknown as Response;
+  });
+  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+  const browserClient = new KavitaClient('https://books.example.com', 'abc123', (signal) => {
+    gateSignals.push(signal);
+    return transportReady && navigator.onLine;
+  });
+
+  // 1. Disconnect between Series/v2 page 1 and page 2 stops before page 2 fetch dispatches.
+  await expect(browserClient.getBookSeries()).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+    message: 'No network connection.',
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+
+  // 2. While offline, getSeriesDetail, getProgress (no retry), saveProgress, and getCover send 0 fetches.
+  await expect(browserClient.getSeriesDetail(1)).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  await expect(browserClient.getProgress(10)).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  await expect(
+    browserClient.saveProgress({
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 1,
+      chapterId: 10,
+      pageNum: 5,
+    }),
+  ).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  await expect(browserClient.getCover(1)).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+
+  // 3. Re-enable transport, then drop navigator.onLine after 307 redirect hop 1: hop 2 never dispatches.
+  transportReady = true;
+  const callerController = new AbortController();
+  await expect(browserClient.getSeriesDetail(1, callerController.signal)).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(gateSignals.some((signal) => signal === callerController.signal)).toBe(true);
+  expect(authenticatedOfflineFetches).toEqual([]);
+});

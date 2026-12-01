@@ -227,15 +227,26 @@ beforeEach(async () => {
     value: true,
   });
   vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'));
-  if (!Element.prototype.animate) {
-    Element.prototype.animate = () =>
-      ({
-        cancel: () => {},
-        finish: () => {},
-        onfinish: null,
-        finished: Promise.resolve(),
-      }) as unknown as Animation;
-  }
+  Element.prototype.animate = () => {
+    let canceled = false;
+    const animation = {
+      currentTime: 0,
+      playState: 'finished',
+      effect: null,
+      onfinish: null as ((event: AnimationPlaybackEvent) => void) | null,
+      cancel: () => {
+        canceled = true;
+      },
+      finish: () => {
+        if (!canceled) animation.onfinish?.(new Event('finish') as AnimationPlaybackEvent);
+      },
+      finished: Promise.resolve(),
+    };
+    queueMicrotask(() => {
+      if (!canceled) animation.onfinish?.(new Event('finish') as AnimationPlaybackEvent);
+    });
+    return animation as unknown as Animation;
+  };
 
   vi.clearAllMocks();
   getBooksSpy.mockImplementation(actualDb.getBooks);
@@ -389,5 +400,101 @@ describe('Library single-book getBookById recovery paths', () => {
     expect(getBookByIdSpy).toHaveBeenCalledWith(bookAlpha.id, { includeDescription: false });
     expect(getBooksSpy).not.toHaveBeenCalled();
     expect(deleteDownloadedEpubMock).not.toHaveBeenCalled();
+  });
+
+  it('moves focus off body during async Retry download disabled state and restores focus across disabled openers, Escape, and hardware Back', async () => {
+    const { App } = await import('@capacitor/app');
+    const actualDb = await vi.importActual<typeof DatabaseModule>('../database/database');
+    await actualDb.reconcileBooks(server.id, [
+      { ...bookAlpha, downloadPath: null, downloadStatus: 'none', fileSize: null },
+      bookBeta,
+    ]);
+
+    const { target } = await mountLibrary();
+    await waitForCondition(
+      () => target.querySelectorAll<HTMLButtonElement>('[data-book-open]').length === 2,
+    );
+
+    // 1. Trigger a failed leftover cleanup so the recovery alert with Retry cleanup mounts.
+    downloadEpubMock.mockResolvedValueOnce({ relativePath: 'books/alpha.epub', size: 4096 });
+    markDownloadedSpy.mockRejectedValueOnce(new Error('Database busy'));
+    deleteDownloadedEpubMock.mockRejectedValueOnce(new Error('File busy'));
+    const getAlphaOpen = () =>
+      Array.from(target.querySelectorAll<HTMLButtonElement>('[data-book-open]')).find((button) =>
+        button.getAttribute('aria-label')?.includes(bookAlpha.title),
+      )!;
+    getAlphaOpen().click();
+
+    await waitForCondition(() =>
+      Array.from(target.querySelectorAll<HTMLButtonElement>('button')).some((btn) =>
+        btn.textContent?.includes('Retry cleanup'),
+      ),
+    );
+    const retryCleanupBtn = Array.from(target.querySelectorAll<HTMLButtonElement>('button')).find(
+      (btn) => btn.textContent?.includes('Retry cleanup'),
+    )!;
+    retryCleanupBtn.focus();
+    expect(document.activeElement).toBe(retryCleanupBtn);
+
+    // Hold the async retry cleanup in flight: retryCleanupBtn stays mounted and becomes disabled,
+    // and focus must immediately move to #library-results instead of lingering on document.body!
+    let resolveCleanup!: () => void;
+    deleteDownloadedEpubMock.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveCleanup = resolve;
+        }),
+    );
+    retryCleanupBtn.click();
+    await waitForCondition(() => retryCleanupBtn.disabled === true);
+    const libraryResults = target.querySelector<HTMLElement>('section#library-results')!;
+    expect(document.activeElement).toBe(libraryResults);
+    expect(document.activeElement).not.toBe(document.body);
+
+    resolveCleanup();
+    await waitForCondition(
+      () =>
+        !Array.from(target.querySelectorAll('button')).some((btn) =>
+          btn.textContent?.includes('Retry cleanup'),
+        ),
+    );
+    expect(document.activeElement).not.toBe(document.body);
+
+    // 2. Hardware Back from inside #library-filter-panel restores focus to the filter toggle button.
+    const backListenerCall = vi
+      .mocked(App.addListener)
+      .mock.calls.find(([eventName]) => (eventName as string) === 'backButton');
+    expect(backListenerCall).toBeDefined();
+    const triggerHardwareBack = backListenerCall![1] as () => void;
+
+    const filterToggle = target.querySelector<HTMLButtonElement>(
+      'button[aria-controls="library-filter-panel"]',
+    )!;
+    filterToggle.click();
+    flushSync();
+    const sortSelect = target.querySelector<HTMLSelectElement>('#library-filter-panel select')!;
+    sortSelect.focus();
+    expect(document.activeElement).toBe(sortSelect);
+
+    triggerHardwareBack();
+    flushSync();
+    await waitForCondition(() => target.querySelector('#library-filter-panel') === null);
+    expect(document.activeElement).toBe(filterToggle);
+
+    // 3. Open Settings, disable its opener while Settings is open, and dismiss via hardware Back -> #library-search fallback.
+    const settingsBtn = target.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open settings"]',
+    )!;
+    settingsBtn.focus();
+    settingsBtn.click();
+    flushSync();
+    await waitForCondition(() => target.querySelector('[role="dialog"]') !== null);
+
+    settingsBtn.disabled = true;
+    triggerHardwareBack();
+    flushSync();
+    await waitForCondition(() => target.querySelector('[role="dialog"]') === null);
+    expect(document.activeElement).toBe(target.querySelector('#library-search'));
+    settingsBtn.disabled = false;
   });
 });

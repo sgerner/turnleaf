@@ -145,4 +145,81 @@ describe('Android reading journey fixture', () => {
     await turnUntilChapter({ evaluate }, 2);
     expect(page).toBe(2);
   });
+
+  it('serves a second book, intercepts progress 307 redirects once, and simulates cellular LAN unreachability', async () => {
+    const fixture = await startFixture({ secondBook: true });
+    fixtures.push(fixture);
+
+    const headers = {
+      'Content-Type': 'application/json',
+      'x-api-key': 'turnleaf-ci-only',
+    };
+
+    const seriesResponse = await fetch(`http://127.0.0.1:${fixture.port}/api/Series/v2`, {
+      method: 'POST',
+      headers,
+      body: '{}',
+    });
+    const series = await seriesResponse.json();
+    expect(series.map((item) => item.id)).toEqual([1, 2]);
+
+    let hookCalled = 0;
+    fixture.interceptNextProgressRedirect(async () => {
+      hookCalled += 1;
+    });
+
+    const firstAttempt = await fetch(`http://127.0.0.1:${fixture.port}/api/Reader/progress`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ chapterId: 1, pageNum: 1, bookScrollId: '//DocFragment[2]' }),
+      redirect: 'manual',
+    });
+    expect(firstAttempt.status).toBe(307);
+    expect(firstAttempt.headers.get('location')).toBe('/api/Reader/progress?redirected=1');
+    expect(hookCalled).toBe(1);
+    expect(fixture.progressRedirectIntercepts).toBe(1);
+    expect(fixture.uploads).toEqual([]);
+
+    const redirectedHop = await fetch(
+      `http://127.0.0.1:${fixture.port}/api/Reader/progress?redirected=1`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ chapterId: 1, pageNum: 1, bookScrollId: '//DocFragment[2]' }),
+      },
+    );
+    expect(redirectedHop.status).toBe(200);
+    expect(fixture.uploads).toEqual([
+      { chapterId: 1, pageNum: 1, bookScrollId: '//DocFragment[2]' },
+    ]);
+
+    const secondBookUpload = await fetch(`http://127.0.0.1:${fixture.port}/api/Reader/progress`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ chapterId: 2, pageNum: 1, bookScrollId: '//DocFragment[2]' }),
+    });
+    expect(secondBookUpload.status).toBe(200);
+    expect(fixture.uploads.map((item) => item.chapterId)).toEqual([1, 2]);
+
+    const progressRead = await fetch(
+      `http://127.0.0.1:${fixture.port}/api/Reader/get-progress?chapterId=2`,
+      { headers },
+    );
+    expect(await progressRead.json()).toEqual({
+      chapterId: 2,
+      pageNum: 1,
+      bookScrollId: '//DocFragment[2]',
+    });
+
+    fixture.setCellularUnreachable(true);
+    await expect(
+      fetch(`http://127.0.0.1:${fixture.port}/api/Health`, { headers }),
+    ).rejects.toThrow();
+    expect(fixture.cellularBlockedRequests).toBe(1);
+    expect(fixture.inFlightRequests).toBe(0);
+
+    fixture.setCellularUnreachable(false);
+    const recovered = await fetch(`http://127.0.0.1:${fixture.port}/api/Health`, { headers });
+    expect(recovered.status).toBe(200);
+  });
 });

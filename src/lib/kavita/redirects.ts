@@ -9,8 +9,9 @@ export class KavitaError extends Error {
     readonly kind: 'network' | 'authentication' | 'server' | 'invalid-response',
     readonly status?: number | undefined,
     readonly transportDenied = false,
+    options?: ErrorOptions | undefined,
   ) {
-    super(message);
+    super(message, options);
   }
 }
 

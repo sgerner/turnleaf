@@ -1941,40 +1941,42 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       return defaultNativeRequest(options);
     });
 
-    harness.emitAppState(false);
-    await droppedBridgeDispatched.promise;
+    try {
+      harness.emitAppState(false);
+      await droppedBridgeDispatched.promise;
 
-    harness.emitNetworkChange({ connected: false, connectionType: 'none' });
-    fixture.requests.length = 0;
-    harness.emitNetworkChange({ connected: false, connectionType: 'wifi' });
-    await waitForCondition(() => fixture!.requests.some((item) => item.path === '/api/Series/v2'));
+      harness.emitNetworkChange({ connected: false, connectionType: 'none' });
+      fixture.requests.length = 0;
+      harness.emitNetworkChange({ connected: false, connectionType: 'wifi' });
+      await waitForCondition(() =>
+        fixture!.requests.some((item) => item.path === '/api/Series/v2'),
+      );
 
-    rejectDroppedBridge.reject(new Error('Socket closed during interface teardown'));
+      rejectDroppedBridge.reject(new Error('Socket closed during interface teardown'));
 
-    await droppedRetryDispatched.promise;
-    const queueAfterDroppedSocket = harness
-      .database!.prepare(
-        'SELECT book_id, attempt_count, last_error FROM sync_queue ORDER BY book_id',
-      )
-      .all() as Array<{ book_id: string; attempt_count: number; last_error: string | null }>;
-    expect(queueAfterDroppedSocket).toEqual([
-      {
-        book_id: bookOne.id,
-        attempt_count: 1,
-        last_error: 'Kavita could not be reached. Check the address and network.',
-      },
-      { book_id: bookTwo.id, attempt_count: 0, last_error: null },
-    ]);
+      await droppedRetryDispatched.promise;
+      const queueAfterDroppedSocket = harness
+        .database!.prepare(
+          'SELECT book_id, attempt_count, last_error FROM sync_queue ORDER BY book_id',
+        )
+        .all() as Array<{ book_id: string; attempt_count: number; last_error: string | null }>;
+      expect(queueAfterDroppedSocket).toEqual([
+        { book_id: bookOne.id, attempt_count: 0, last_error: null },
+        { book_id: bookTwo.id, attempt_count: 0, last_error: null },
+      ]);
 
-    releaseDroppedRetry.resolve();
-    await waitForCondition(
-      () =>
-        fixture!.uploads.length === 2 &&
-        harness.database!.prepare('SELECT * FROM sync_queue').all().length === 0,
-    );
-    expect(fixture.uploads.map((item) => item.chapterId)).toEqual([101, 202]);
-    expect(harness.database!.prepare('SELECT * FROM sync_queue').all()).toEqual([]);
-    vi.mocked(CapacitorHttp.request).mockImplementation(defaultNativeRequest);
+      releaseDroppedRetry.resolve();
+      await waitForCondition(
+        () =>
+          fixture!.uploads.length === 2 &&
+          harness.database!.prepare('SELECT * FROM sync_queue').all().length === 0,
+      );
+      expect(fixture.uploads.map((item) => item.chapterId)).toEqual([101, 202]);
+      expect(harness.database!.prepare('SELECT * FROM sync_queue').all()).toEqual([]);
+    } finally {
+      releaseDroppedRetry.resolve();
+      vi.mocked(CapacitorHttp.request).mockImplementation(defaultNativeRequest);
+    }
   });
 
   it('routes manual Reader sync through generation-bound syncWork, preserves upload failures, and keeps unreachable set across void flushes', async () => {

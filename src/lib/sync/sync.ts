@@ -45,6 +45,11 @@ function isAbortError(error: unknown): boolean {
   );
 }
 
+function isFlushCancellation(error: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted || isAbortError(error)) return true;
+  return error instanceof KavitaError && error.transportDenied;
+}
+
 async function run(
   client: KavitaClient,
   serverId: string,
@@ -64,11 +69,14 @@ async function run(
       if (signal?.aborted) break cancelled;
       attempted.set(item.bookId, item);
       try {
-        await client.saveProgress(JSON.parse(item.payload) as KavitaProgress);
+        const parsedPayload = JSON.parse(item.payload) as KavitaProgress;
+        await (signal
+          ? client.saveProgress(parsedPayload, signal)
+          : client.saveProgress(parsedPayload));
         onUploaded?.();
         await confirmSync(item.bookId, new Date().toISOString(), item.revision, item.updatedAt);
       } catch (error) {
-        if (isAbortError(error) || (error instanceof KavitaError && error.transportDenied)) {
+        if (isFlushCancellation(error, signal)) {
           break cancelled;
         }
         await markSyncFailure(

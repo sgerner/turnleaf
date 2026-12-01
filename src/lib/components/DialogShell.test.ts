@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRawSnippet, flushSync, mount, unmount } from 'svelte';
+import { SvelteSet } from 'svelte/reactivity';
 import DialogShell from './DialogShell.svelte';
 import { focusFirstElement } from '../a11y/modal-focus';
 
@@ -173,5 +174,81 @@ describe('DialogShell', () => {
     document.body.dispatchEvent(escapeFromBody);
     expect(escapeFromBody.defaultPrevented).toBe(true);
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('keeps Tab and Escape scoped to a stacked ModalDialog over DialogShell and restores focus when the opener became disabled', async () => {
+    const ModalDialog = (await import('./ModalDialog.svelte')).default;
+    const searchFallback = document.createElement('input');
+    searchFallback.id = 'library-search';
+    const disabledOpener = document.createElement('button');
+    disabledOpener.textContent = 'Open conflict';
+    host.append(searchFallback, disabledOpener);
+
+    const onCloseShell = vi.fn();
+    const { closeButton } = flushSync(() => mountShell(onCloseShell));
+    expect(document.activeElement).toBe(closeButton);
+
+    const modalHost = document.createElement('div');
+    host.append(modalHost);
+    const onCloseTopModal = vi.fn();
+    disabledOpener.focus();
+
+    const modalState = new SvelteSet(['open']);
+    const modalChildren = createRawSnippet(() => ({
+      render: () => `
+        <div>
+          <h2 id="nested-modal-title">Confirm</h2>
+          <button type="button" data-testid="nested-cancel">Cancel</button>
+          <button type="button" data-testid="nested-confirm">Confirm</button>
+        </div>
+      `,
+    }));
+
+    const modalInstance = mount(ModalDialog, {
+      target: modalHost,
+      props: {
+        get open() {
+          return modalState.has('open');
+        },
+        labelledBy: 'nested-modal-title',
+        onClose: () => {
+          onCloseTopModal();
+          modalState.delete('open');
+        },
+        children: modalChildren,
+      },
+    });
+    flushSync();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const nestedCancel = modalHost.querySelector<HTMLButtonElement>(
+      '[data-testid="nested-cancel"]',
+    )!;
+    const nestedConfirm = modalHost.querySelector<HTMLButtonElement>(
+      '[data-testid="nested-confirm"]',
+    )!;
+    expect(document.activeElement).toBe(nestedCancel);
+
+    // Tab wraps within the topmost ModalDialog rather than jumping to DialogShell's closeButton.
+    nestedConfirm.focus();
+    nestedConfirm.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }),
+    );
+    expect(document.activeElement).toBe(nestedCancel);
+
+    // Disable the opener before pressing Escape: Escape dismisses ONLY ModalDialog and keeps focus inside active DialogShell!
+    disabledOpener.disabled = true;
+    nestedCancel.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    flushSync();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(onCloseTopModal).toHaveBeenCalledTimes(1);
+    expect(onCloseShell).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(closeButton);
+
+    await unmount(modalInstance);
+    modalHost.remove();
   });
 });

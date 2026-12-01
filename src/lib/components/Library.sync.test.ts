@@ -135,6 +135,7 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
 let latestReaderRelocate:
   | ((location: SessionModule.ReaderLocation, origin: SessionModule.ReaderLocationOrigin) => void)
   | null = null;
+let latestOpenedSessionArgs: [string | null, string | null, number | null] | null = null;
 
 vi.mock('../reader/session', async (importOriginal) => {
   const actual = await importOriginal<typeof SessionModule>();
@@ -144,15 +145,16 @@ vi.mock('../reader/session', async (importOriginal) => {
       open = vi.fn(
         async (
           _container: HTMLElement,
-          _initialCfi: string | null,
-          _initialXPath: string | null,
-          _initialPercentage: number | null,
+          initialCfi: string | null,
+          initialXPath: string | null,
+          initialPercentage: number | null,
           _appearance: unknown,
           onRelocated: (
             location: SessionModule.ReaderLocation,
             origin: SessionModule.ReaderLocationOrigin,
           ) => void,
         ) => {
+          latestOpenedSessionArgs = [initialCfi, initialXPath, initialPercentage];
           latestReaderRelocate = onRelocated;
         },
       );
@@ -337,6 +339,7 @@ beforeEach(async () => {
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
   vi.mocked(CapacitorHttp.get).mockReset();
   networkConnected = true;
+  Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true });
   latestReaderRelocate = null;
   vi.mocked(CapacitorHttp.request).mockReset();
   vi.mocked(Network.getStatus).mockImplementation(async () => ({
@@ -1593,5 +1596,364 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(progressUploads).toBe(1);
     await waitForCondition(() => cacheCoverMock.mock.calls.length > 0);
     expect(liveStatusText()).not.toContain('Kavita could not be reached');
+  });
+
+  it('blocks browser authenticated fetches when connectivity drops between catalog, redirect, and manual reader stages', async () => {
+    nativeRuntime.enabled = false;
+    networkConnected = true;
+
+    const downloadedBook: BookRecord = {
+      ...seededBook,
+      downloadPath: 'books/server-1-1-10.epub',
+      downloadStatus: 'available',
+      fileSize: 2048,
+    };
+    await reconcileBooks(server.id, [downloadedBook]);
+
+    const offlineAuthenticatedRequests: string[] = [];
+    let disconnectAfterFirstSeriesList = true;
+    let allowSeriesRedirect = false;
+    let disconnectDuringManualReaderSync = false;
+
+    const goBrowserOffline = () => {
+      networkConnected = false;
+      Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false });
+      window.dispatchEvent(new Event('offline'));
+    };
+    const goBrowserOnline = () => {
+      networkConnected = true;
+      Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true });
+      window.dispatchEvent(new Event('online'));
+    };
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      const headers = new Headers(init?.headers);
+      if ((!networkConnected || !window.navigator.onLine) && headers.has('x-api-key')) {
+        offlineAuthenticatedRequests.push(`${url.pathname}${url.search}`);
+      }
+      if (url.pathname === '/api/Series/v2' && !url.pathname.endsWith('/')) {
+        if (allowSeriesRedirect) {
+          goBrowserOffline();
+          return new Response(null, {
+            status: 307,
+            headers: { Location: '/api/Series/v2/?PageNumber=1&PageSize=500' },
+          });
+        }
+        if (disconnectAfterFirstSeriesList) {
+          // Stage 1: disconnect right as Series/v2 finishes so getSeriesDetail batch must not dispatch.
+          disconnectAfterFirstSeriesList = false;
+          goBrowserOffline();
+        }
+        return jsonResponse([seriesListItem(0)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(0));
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse({
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: 10,
+          pageNum: 45,
+          bookScrollId: '//body/p[45]',
+          lastModifiedUtc: '2026-09-09T00:00:00.000Z',
+        });
+      }
+      if (url.pathname === '/api/Reader/progress') {
+        if (disconnectDuringManualReaderSync) {
+          goBrowserOffline();
+        }
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => fetchSpy.mock.calls.length >= 1);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    // getSeriesDetail must NOT have been dispatched after Series/v2 dropped connectivity.
+    expect(
+      fetchSpy.mock.calls.some(([input]) => String(input).includes('/api/Series/series-detail')),
+    ).toBe(false);
+
+    // Stage 2: Reconnect with a 307 redirect on Series/v2 that drops offline mid-redirect.
+    allowSeriesRedirect = true;
+    goBrowserOnline();
+    await waitForCondition(
+      () =>
+        fetchSpy.mock.calls.filter(([input]) => String(input).includes('/api/Series/v2')).length >=
+        2,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(fetchSpy.mock.calls.some(([input]) => String(input).includes('/api/Series/v2/?'))).toBe(
+      false,
+    );
+    allowSeriesRedirect = false;
+
+    // Stage 3: Open downloaded book, go online, queue progress, and drop offline right after saveProgress
+    // so manual Reader sync's follow-up getProgress after getReadingState never dispatches offline.
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(() => target.querySelector('.reader-shell') !== null);
+
+    goBrowserOnline();
+    await waitForCondition(() =>
+      fetchSpy.mock.calls.some(([input]) => String(input).includes('/api/Series/series-detail')),
+    );
+
+    await saveLocalProgress(downloadedBook, 'epubcfi(/6/4!/4/12)', '//body/p[12]', 0.3, 1);
+    latestReaderRelocate?.(
+      {
+        cfi: 'epubcfi(/6/4!/4/12)',
+        href: 'chapter-1.xhtml',
+        xpath: '//body/p[12]',
+        percentage: 0.3,
+        spineIndex: 0,
+        pageIndex: 29,
+        pageCount: 100,
+      },
+      'restore',
+    );
+    flushSync();
+    const revealControls = target.querySelector<HTMLButtonElement>(
+      '.reader-top-reveal[aria-label="Show reading controls"]',
+    );
+    revealControls?.click();
+    flushSync();
+    const syncButton = target.querySelector<HTMLButtonElement>(
+      'button[aria-label="Sync latest reading position"]',
+    );
+    expect(syncButton).not.toBeNull();
+    await waitForCondition(() => !syncButton!.disabled);
+    disconnectDuringManualReaderSync = true;
+    fetchSpy.mockClear();
+    syncButton!.click();
+    flushSync();
+
+    await waitForCondition(() =>
+      Boolean(
+        target.textContent?.includes('Kavita is unavailable. Your reading position is saved here.'),
+      ),
+    );
+    expect(
+      fetchSpy.mock.calls.some(([input]) => String(input).includes('/api/Reader/get-progress')),
+    ).toBe(false);
+    expect(offlineAuthenticatedRequests).toEqual([]);
+  });
+
+  it('cancels a deferred pre-dispatch Network.getStatus() probe on disconnect or unmount so reconnect drains in order and restores latest progress on reopen', async () => {
+    nativeRuntime.enabled = true;
+    networkConnected = true;
+
+    const firstBook: BookRecord = {
+      ...seededBook,
+      downloadPath: 'books/server-1-1-10.epub',
+      downloadStatus: 'available',
+      fileSize: 2048,
+    };
+    const secondBook: BookRecord = {
+      ...seededBook,
+      id: 'server-1:2:20',
+      seriesId: 2,
+      volumeId: 2,
+      chapterId: 20,
+      title: 'Binti',
+      series: 'Binti',
+      downloadPath: 'books/server-1-2-20.epub',
+      downloadStatus: 'available',
+      fileSize: 2048,
+    };
+    await reconcileBooks(server.id, [firstBook, secondBook]);
+
+    let seriesDetailCalls = 0;
+    const uploadedPayloads: Array<{ chapterId: number; pageNum: number; bookScrollId: string }> =
+      [];
+    const offlineNativeRequests: string[] = [];
+
+    vi.mocked(CapacitorHttp.request).mockImplementation(async (options) => {
+      const url = new URL(options.url);
+      if (!networkConnected) {
+        offlineNativeRequests.push(url.pathname);
+      }
+      if (url.pathname === '/api/Reader/progress') {
+        const data =
+          typeof options.data === 'string'
+            ? (JSON.parse(options.data) as {
+                chapterId: number;
+                pageNum: number;
+                bookScrollId: string;
+              })
+            : (options.data as { chapterId: number; pageNum: number; bookScrollId: string });
+        uploadedPayloads.push(data);
+        return { status: 200, headers: {}, data: '', url: options.url };
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return {
+          status: 200,
+          headers: {},
+          data: JSON.stringify([
+            seriesListItem(0),
+            { ...seriesListItem(0), id: 2, name: secondBook.title },
+          ]),
+          url: options.url,
+        };
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        seriesDetailCalls += 1;
+        const seriesId = Number(url.searchParams.get('seriesId') ?? '1');
+        const chapterId = seriesId === 2 ? secondBook.chapterId : firstBook.chapterId;
+        const bookTitle = seriesId === 2 ? secondBook.title : firstBook.title;
+        return {
+          status: 200,
+          headers: {},
+          data: JSON.stringify({
+            volumes: [
+              {
+                id: seriesId,
+                chapters: [
+                  {
+                    id: chapterId,
+                    volumeId: seriesId,
+                    title: bookTitle,
+                    titleName: bookTitle,
+                    pages: 100,
+                    pagesRead: seriesId === 1 ? 65 : 70,
+                    format: 3,
+                    files: [{ id: seriesId * 100, format: 3, extension: '.epub', bytes: 2048 }],
+                  },
+                ],
+              },
+            ],
+          }),
+          url: options.url,
+        };
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        return {
+          status: 200,
+          headers: {},
+          data: JSON.stringify({
+            libraryId: 1,
+            seriesId: 1,
+            volumeId: 1,
+            chapterId: 10,
+            pageNum: 65,
+            bookScrollId: '//body/p[65]',
+            lastModifiedUtc: '2026-09-10T00:00:05.000Z',
+          }),
+          url: options.url,
+        };
+      }
+      return { status: 200, headers: {}, data: '{}', url: options.url };
+    });
+
+    const { target, instance } = await mountLibrary();
+    await waitForCondition(() => seriesDetailCalls >= 2);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    // Queue progress across both books (with distinct timestamps so queue order is deterministic)
+    // and start background sync while holding the pre-dispatch baseFlushClient Network.getStatus() probe.
+    await saveLocalProgress(firstBook, 'epubcfi(/6/4!/4/10)', '//body/p[10]', 0.3);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await saveLocalProgress(secondBook, 'epubcfi(/6/4!/4/20)', '//body/p[20]', 0.7);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    const hungUploadProbe = deferred<{
+      connected: boolean;
+      connectionType: 'wifi' | 'cellular' | 'none' | 'unknown';
+    }>();
+    const hungProbeEntered = deferred<void>();
+    let syncProbeCalls = 0;
+    vi.mocked(Network.getStatus).mockImplementation(async () => {
+      syncProbeCalls += 1;
+      // Call 1: runProgressSync initial networkAvailable; Call 2: baseFlushClient pre-dispatch probe!
+      if (syncProbeCalls === 2) {
+        hungProbeEntered.resolve();
+        return await hungUploadProbe.promise;
+      }
+      return {
+        connected: networkConnected,
+        connectionType: networkConnected ? ('wifi' as const) : ('none' as const),
+      };
+    });
+
+    for (const listener of appStateListeners) {
+      listener({ isActive: false });
+    }
+    await hungProbeEntered.promise;
+    expect(uploadedPayloads).toEqual([]);
+
+    // Update book-1 locally to a newer position (65%) before disconnect, then disconnect while
+    // Call 2 (hungUploadProbe) is still unresolved!
+    await saveLocalProgress(firstBook, 'epubcfi(/6/4!/4/65)', '//body/p[65]', 0.65);
+    networkConnected = false;
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+
+    // Reconnect on unvalidated LAN Wi-Fi while hungUploadProbe is STILL unresolved:
+    // reconnect must NOT block behind hungUploadProbe, must record zero sync failures, and must
+    // drain [secondBook (00:02), firstBook latest 65% (00:03)] in exact updatedAt queue order!
+    networkConnected = true;
+    vi.mocked(Network.getStatus).mockImplementation(async () => ({
+      connected: false,
+      connectionType: 'wifi',
+    }));
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'wifi' });
+    }
+
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+    expect(uploadedPayloads).toEqual([
+      expect.objectContaining({ chapterId: 20, pageNum: 70, bookScrollId: '//body/p[20]' }),
+      expect.objectContaining({ chapterId: 10, pageNum: 65, bookScrollId: '//body/p[65]' }),
+    ]);
+
+    // Resolve the obsolete pre-disconnect probe late with offline status: it must be ignored completely.
+    hungUploadProbe.resolve({ connected: false, connectionType: 'none' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // Reopen firstBook and verify Reader opens at the latest 65% CFI/XPath progress.
+    latestOpenedSessionArgs = null;
+    const firstOpenButton = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('[data-book-open]'),
+    ).find((btn) => btn.getAttribute('aria-label')?.includes(firstBook.title));
+    expect(firstOpenButton).toBeDefined();
+    firstOpenButton!.click();
+    await waitForCondition(() => latestOpenedSessionArgs !== null);
+    expect(latestOpenedSessionArgs).toEqual(['epubcfi(/6/4!/4/65)', '//body/p[65]', 0.65]);
+    await waitForCondition(() => target.querySelector('.reader-shell') !== null);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    // Queue another save and unmount while a deferred probe is pending: zero requests after unmount.
+    const unmountProbeEntered = deferred<void>();
+    const neverUnmountProbe = deferred<{
+      connected: boolean;
+      connectionType: 'wifi' | 'cellular' | 'none' | 'unknown';
+    }>();
+    vi.mocked(Network.getStatus).mockImplementation(async () => {
+      unmountProbeEntered.resolve();
+      return await neverUnmountProbe.promise;
+    });
+    await saveLocalProgress(firstBook, 'epubcfi(/6/4!/4/80)', '//body/p[80]', 0.8);
+    for (const listener of appStateListeners) {
+      listener({ isActive: false });
+    }
+    await unmountProbeEntered.promise;
+    uploadedPayloads.length = 0;
+
+    const index = mountedInstances.indexOf(instance);
+    if (index !== -1) mountedInstances.splice(index, 1);
+    await unmount(instance);
+    neverUnmountProbe.resolve({ connected: true, connectionType: 'wifi' });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(uploadedPayloads).toEqual([]);
+    expect(offlineNativeRequests).toEqual([]);
   });
 });

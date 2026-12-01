@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: gate browser requests, cancel stale sync probes, and scope modal focus
 - Preserve keyboard focus across view switches, conditional controls, and modals, and serialize progress flushes and native connectivity transitions across offline and unvalidated LAN reconnects.
 - chore(release): v0.4.1
 
