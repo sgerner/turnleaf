@@ -128,7 +128,7 @@ describe('Android reading journey fixture', () => {
     expect(adbCalls).toContainEqual(['forward', '--remove', 'tcp:49152']);
   });
 
-  it('polls button[type=submit], disables data before Wi-Fi, awaits connected === true on reconnect, and restores radios', async () => {
+  it('polls button[type=submit], disables data before Wi-Fi, awaits unvalidated Wi-Fi on reconnect, and restores radios', async () => {
     const submitExpression = click('button[type=submit]');
     expect(submitExpression).toContain('"button[type=submit]"');
 
@@ -155,7 +155,9 @@ describe('Android reading journey fixture', () => {
       web: {
         evaluate: async () => {
           offlinePolls += 1;
-          return offlinePolls < 2 ? true : false;
+          return offlinePolls < 2
+            ? { connected: true, connectionType: 'wifi' }
+            : { connected: false, connectionType: 'none' };
         },
       },
       waitForImpl: (label, check) => waitFor(label, check, { timeoutMs: 250, pollMs: 5 }),
@@ -168,7 +170,9 @@ describe('Android reading journey fixture', () => {
       web: {
         evaluate: async () => {
           onlinePolls += 1;
-          return onlinePolls >= 2;
+          return onlinePolls < 2
+            ? { connected: false, connectionType: 'none' }
+            : { connected: false, connectionType: 'wifi' };
         },
       },
       waitForImpl: (label, check) => waitFor(label, check, { timeoutMs: 250, pollMs: 5 }),
