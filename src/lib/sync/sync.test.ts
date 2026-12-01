@@ -691,3 +691,28 @@ it('stops flushing at a transport denial without counting skipped items as uploa
     lastError: null,
   });
 });
+
+it('awaits an asynchronous canContinue gate after getPendingSync and sends zero dispatches when it resolves false', async () => {
+  await reconcileBooks('server', [book]);
+  await saveLocalProgress(book, 'cfi-15', '/html/body/p[15]', 0.15);
+
+  let gateCalls = 0;
+  const asyncGate = vi.fn(async () => {
+    gateCalls += 1;
+    await Promise.resolve();
+    return gateCalls === 1;
+  });
+  const saveProgress = vi.fn();
+
+  await expect(
+    flushProgress({ saveProgress } as never, 'server', asyncGate),
+  ).resolves.toBeUndefined();
+
+  expect(asyncGate).toHaveBeenCalledTimes(2);
+  expect(saveProgress).not.toHaveBeenCalled();
+  await expect(getSyncStatus('server')).resolves.toMatchObject({
+    pendingCount: 1,
+    failedCount: 0,
+    lastError: null,
+  });
+});

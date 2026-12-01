@@ -17,6 +17,7 @@ const native = vi.hoisted(() => ({
   failTransactionAt: null as number | null,
   failStatementMatching: null as string | null,
   onTransactionTask: null as ((index: number) => void | Promise<void>) | null,
+  onQuery: null as ((statement: string) => void | Promise<void>) | null,
   createAdapter: null as (() => unknown) | null,
 }));
 
@@ -59,7 +60,17 @@ vi.mock('@capacitor-community/sqlite', () => ({
 const server = testServer;
 const book = createTestBook();
 
-native.createAdapter = () => createSqliteTestAdapter(native);
+native.createAdapter = () => {
+  const adapter = createSqliteTestAdapter(native);
+  return {
+    ...adapter,
+    async query(statement: string, values: unknown[] = []) {
+      const result = await adapter.query(statement, values);
+      await native.onQuery?.(statement);
+      return result;
+    },
+  };
+};
 
 async function importDatabase() {
   vi.resetModules();
@@ -89,6 +100,7 @@ describe('native progress transactions against SQLite', () => {
     native.failTransactionAt = null;
     native.failStatementMatching = null;
     native.onTransactionTask = null;
+    native.onQuery = null;
   });
 
   afterEach(() => {
@@ -1840,5 +1852,118 @@ describe('native progress transactions against SQLite', () => {
       cfi: 'cfi-4',
       pendingSync: true,
     });
+  });
+
+  it('sends zero stale dispatches when a held SQLite getPendingSync read resolves across disconnect or database/server reset', async () => {
+    const database = await importDatabase();
+    const { flushProgress } = await import('../sync/sync');
+    await seedDatabase(database);
+
+    // 1. Held SQLite read across disconnect with an asynchronous canContinue gate
+    let online = true;
+    let releaseDisconnectRead!: () => void;
+    const heldDisconnectRead = new Promise<void>((resolve) => {
+      releaseDisconnectRead = resolve;
+    });
+    let markDisconnectReadHeld!: () => void;
+    const disconnectReadHeld = new Promise<void>((resolve) => {
+      markDisconnectReadHeld = resolve;
+    });
+    native.onQuery = async (statement) => {
+      if (statement.includes('FROM sync_queue CROSS JOIN books')) {
+        native.onQuery = null;
+        markDisconnectReadHeld();
+        await heldDisconnectRead;
+      }
+    };
+
+    const saveProgress = vi.fn<KavitaClient['saveProgress']>().mockResolvedValue(undefined);
+    const asyncCanContinue = vi.fn(async () => {
+      await Promise.resolve();
+      return online;
+    });
+
+    const disconnectFlush = flushProgress(
+      { saveProgress } as unknown as KavitaClient,
+      server.id,
+      asyncCanContinue,
+    );
+    await disconnectReadHeld;
+
+    online = false;
+    releaseDisconnectRead();
+    await disconnectFlush;
+
+    expect(asyncCanContinue).toHaveBeenCalledTimes(2);
+    expect(saveProgress).not.toHaveBeenCalled();
+    expect(await database.getSyncStatus(server.id)).toMatchObject({
+      pendingCount: 1,
+      failedCount: 0,
+      lastError: null,
+    });
+
+    // 2. Held SQLite read across resetLocalDatabase() (rows already fetched by SQLite before reset)
+    online = true;
+    let releaseResetRead!: () => void;
+    const heldResetRead = new Promise<void>((resolve) => {
+      releaseResetRead = resolve;
+    });
+    let markResetReadHeld!: () => void;
+    const resetReadHeld = new Promise<void>((resolve) => {
+      markResetReadHeld = resolve;
+    });
+    native.onQuery = async (statement) => {
+      if (statement.includes('FROM sync_queue CROSS JOIN books')) {
+        native.onQuery = null;
+        markResetReadHeld();
+        await heldResetRead;
+      }
+    };
+
+    const resetFlush = flushProgress({ saveProgress } as unknown as KavitaClient, server.id);
+    await resetReadHeld;
+
+    await database.resetLocalDatabase();
+    releaseResetRead();
+    await resetFlush;
+
+    expect(saveProgress).not.toHaveBeenCalled();
+
+    // 3. Held SQLite read across removeServer() while an async gate is active
+    await seedDatabase(database);
+    let serverActive = true;
+    let releaseRemoveServerRead!: () => void;
+    const heldRemoveServerRead = new Promise<void>((resolve) => {
+      releaseRemoveServerRead = resolve;
+    });
+    let markRemoveServerReadHeld!: () => void;
+    const removeServerReadHeld = new Promise<void>((resolve) => {
+      markRemoveServerReadHeld = resolve;
+    });
+    native.onQuery = async (statement) => {
+      if (statement.includes('FROM sync_queue CROSS JOIN books')) {
+        native.onQuery = null;
+        markRemoveServerReadHeld();
+        await heldRemoveServerRead;
+      }
+    };
+
+    const removeFlush = flushProgress(
+      { saveProgress } as unknown as KavitaClient,
+      server.id,
+      async () => {
+        await Promise.resolve();
+        return serverActive;
+      },
+    );
+    await removeServerReadHeld;
+
+    const removing = database.removeServer(server.id).then(() => {
+      serverActive = false;
+    });
+    releaseRemoveServerRead();
+    await Promise.all([removeFlush, removing]);
+
+    expect(saveProgress).not.toHaveBeenCalled();
   });
 });

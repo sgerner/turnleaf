@@ -252,6 +252,20 @@ let connection: SQLiteDBConnection | null = null;
 let opening: Promise<SQLiteDBConnection> | null = null;
 let nativeTransactionQueue: Promise<void> = Promise.resolve();
 const recentLineageRemaps = new Map<string, string>();
+let localDatabaseEpoch = 0;
+const serverSyncEpochs = new Map<string, number>();
+
+function bumpServerSyncEpoch(serverId?: string): void {
+  if (!serverId) {
+    localDatabaseEpoch += 1;
+    return;
+  }
+  serverSyncEpochs.set(serverId, (serverSyncEpochs.get(serverId) ?? 0) + 1);
+}
+
+export function getSyncEpoch(serverId: string): number {
+  return localDatabaseEpoch + (serverSyncEpochs.get(serverId) ?? 0);
+}
 
 function recordLineageRemaps(
   serverId: string,
@@ -497,6 +511,7 @@ async function openNativeDatabase(): Promise<SQLiteDBConnection> {
 }
 
 export async function resetLocalDatabase(): Promise<void> {
+  bumpServerSyncEpoch();
   if (!Capacitor.isNativePlatform()) {
     writeBrowserState(createBrowserState());
     clearServerLineageRemaps();
@@ -504,10 +519,13 @@ export async function resetLocalDatabase(): Promise<void> {
     return;
   }
 
+  const closing = connection;
+  connection = null;
+  opening = null;
   try {
-    if (connection) {
+    if (closing) {
       try {
-        await connection.close();
+        await closing.close();
       } catch {
         // Best effort only; a broken connection can still be removed.
       }
@@ -515,6 +533,7 @@ export async function resetLocalDatabase(): Promise<void> {
     connection = null;
     opening = null;
     await CapacitorSQLite.deleteDatabase({ database: 'turnleaf', readonly: false });
+    bumpServerSyncEpoch();
     clearServerLineageRemaps();
     clearBootThemeCache();
   } catch (error) {
@@ -671,8 +690,10 @@ export async function saveServer(config: ServerConfig): Promise<void> {
 
 export async function removeServer(serverId: string): Promise<void> {
   if (!Capacitor.isNativePlatform()) {
+    let removed = false;
     updateBrowserState((state) => {
       if (state.serverConfig?.id !== serverId) return false;
+      removed = true;
       for (const book of state.books) {
         for (const prefix of READER_PREFERENCE_PREFIXES) {
           delete state.preferences[`${prefix}${book.id}`];
@@ -683,9 +704,11 @@ export async function removeServer(serverId: string): Promise<void> {
       state.readingState = {};
       state.syncQueue = {};
     });
+    if (removed) bumpServerSyncEpoch(serverId);
     clearServerLineageRemaps(serverId);
     return;
   }
+  bumpServerSyncEpoch(serverId);
   const db = await openDatabase();
   await executeNativeTransaction(db, [
     {
@@ -703,6 +726,7 @@ export async function removeServer(serverId: string): Promise<void> {
       values: [serverId],
     },
   ]);
+  bumpServerSyncEpoch(serverId);
   clearServerLineageRemaps(serverId);
 }
 
@@ -2101,8 +2125,10 @@ function getNativeEffectiveSyncPayload(row: Record<string, unknown>): string {
 }
 
 export async function getPendingSync(serverId: string): Promise<PendingSyncItem[]> {
+  const epoch = getSyncEpoch(serverId);
   if (!Capacitor.isNativePlatform()) {
     const state = readBrowserState();
+    if (getSyncEpoch(serverId) !== epoch) return [];
     return getBrowserSyncRows(state, serverId)
       .sort((a, b) => a.row.updatedAt.localeCompare(b.row.updatedAt))
       .map(({ bookId, row, book }) => ({
@@ -2113,6 +2139,7 @@ export async function getPendingSync(serverId: string): Promise<PendingSyncItem[
       }));
   }
   const db = await openDatabase();
+  if (getSyncEpoch(serverId) !== epoch || connection !== db) return [];
   const result = await executeNativeQuery(
     db,
     `SELECT books.*,
@@ -2124,6 +2151,7 @@ export async function getPendingSync(serverId: string): Promise<PendingSyncItem[
     WHERE books.server_id=? AND books.remote_available=1 ORDER BY sync_queue.updated_at`,
     [serverId],
   );
+  if (getSyncEpoch(serverId) !== epoch || connection !== db) return [];
   return (result.values ?? []).map((row) => {
     const bookId = String(row.sync_book_id);
     return {

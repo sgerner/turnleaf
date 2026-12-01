@@ -1,6 +1,7 @@
 import {
   confirmSync,
   getPendingSync,
+  getSyncEpoch,
   markSyncFailure,
   resolveRemappedBookId,
   type PendingSyncItem,
@@ -54,6 +55,7 @@ async function run(
     ) {
       break;
     }
+    const epochBeforeRead = getSyncEpoch(serverId);
     const eligible = (await getPendingSync(serverId)).filter((candidate) => {
       const previous = attempted.get(candidate.bookId);
       return (
@@ -63,13 +65,19 @@ async function run(
       );
     });
     const item = eligible.find((candidate) => !attempted.has(candidate.bookId)) ?? eligible[0];
-    if (!item) break;
-    if (typeof checkBeforeItem === 'boolean' && canContinue?.() === false) {
+    if (!item || getSyncEpoch(serverId) !== epochBeforeRead) break;
+    const checkAfterRead = canContinue?.();
+    if (
+      checkAfterRead === false ||
+      (checkAfterRead !== undefined && checkAfterRead !== true && !(await checkAfterRead)) ||
+      getSyncEpoch(serverId) !== epochBeforeRead
+    ) {
       break;
     }
     attempted.set(item.bookId, item);
     try {
       await client.saveProgress(JSON.parse(item.payload) as KavitaProgress);
+      if (getSyncEpoch(serverId) !== epochBeforeRead) break;
       await confirmSync(
         item.bookId,
         new Date().toISOString(),
@@ -82,6 +90,7 @@ async function run(
       if (error instanceof KavitaError && error.transportDenied) {
         break;
       }
+      if (getSyncEpoch(serverId) !== epochBeforeRead) break;
       const recorded = await markSyncFailure(
         item.bookId,
         error instanceof Error ? error.message : 'Sync failed',
