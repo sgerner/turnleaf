@@ -9,10 +9,10 @@ import {
   normalizeSeriesDetail,
 } from './normalization';
 import { recordDiagnostic } from '../diagnostics/log';
-import { abortError, OFFLINE_NETWORK_MESSAGE, settleOnAbort } from './abort';
+import { abortError, settleOnAbort } from './abort';
 import { advanceRedirect, createRedirectState, KavitaError, nativeHeader } from './redirects';
 
-export { KavitaError, OFFLINE_NETWORK_MESSAGE, settleOnAbort };
+export { KavitaError, settleOnAbort };
 
 const REQUEST_TIMEOUT_MS = 12_000;
 const BOOK_LIBRARY_TYPE = 2;
@@ -312,7 +312,8 @@ export class KavitaClient {
     } catch (error) {
       const retryable =
         error instanceof KavitaError &&
-        ((error.kind === 'network' && error.message !== OFFLINE_NETWORK_MESSAGE) ||
+        !error.transportDenied &&
+        (error.kind === 'network' ||
           (error.kind === 'server' &&
             error.status !== undefined &&
             error.status >= 500 &&
@@ -414,20 +415,50 @@ export class KavitaClient {
       let response: HttpResponse;
       while (true) {
         if (init.signal?.aborted) throw abortError();
-        const allowed = this.beforeNativeRequest
-          ? await settleOnAbort(
-              Promise.resolve(this.beforeNativeRequest(init.signal ?? undefined)),
-              init.signal,
-            )
-          : (
-              await settleOnAbort(
-                Network.getStatus().catch(() => null),
-                init.signal,
-              )
-            )?.connected === true;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          throw new KavitaError(
+            'Kavita could not be reached while offline.',
+            'network',
+            undefined,
+            true,
+          );
+        }
+        if (this.beforeNativeRequest) {
+          const allowed = await settleOnAbort(
+            Promise.resolve(this.beforeNativeRequest(init.signal ?? undefined)),
+            init.signal,
+          );
+          if (!allowed) {
+            if (init.signal?.aborted) throw abortError();
+            throw new KavitaError('No network connection.', 'network', undefined, true);
+          }
+        } else {
+          const networkStatus = await settleOnAbort(
+            Network.getStatus().catch(() => null),
+            init.signal,
+          );
+          if (init.signal?.aborted) throw abortError();
+          if (
+            networkStatus == null ||
+            networkStatus.connectionType === 'none' ||
+            (typeof navigator !== 'undefined' && navigator.onLine === false)
+          ) {
+            throw new KavitaError(
+              'Kavita could not be reached while offline.',
+              'network',
+              undefined,
+              true,
+            );
+          }
+        }
         if (init.signal?.aborted) throw abortError();
-        if (!allowed || navigator.onLine === false) {
-          throw new KavitaError(OFFLINE_NETWORK_MESSAGE, 'network');
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          throw new KavitaError(
+            'Kavita could not be reached while offline.',
+            'network',
+            undefined,
+            true,
+          );
         }
         const pendingHop = CapacitorHttp.request({ ...options, url: redirects.currentUrl });
         response = canSettleInFlight

@@ -174,7 +174,15 @@ vi.mock('../database/database', () => ({
 
 vi.mock('../downloads/native-download', () => ({
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
-  EpubTransferError: class EpubTransferError extends Error {},
+  EpubTransferError: class EpubTransferError extends Error {
+    constructor(
+      readonly status?: number,
+      readonly connectionFailed = false,
+      readonly transportDenied = false,
+    ) {
+      super('The EPUB transfer failed.');
+    }
+  },
   bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
   cacheCover: vi.fn(async () => 'file:///cover.img'),
   clearCoverCache: vi.fn(async () => {}),
@@ -368,7 +376,8 @@ it('settles stalled native refresh on disconnect, ignores stale reconnect events
 
   runtime.connected = false;
   emitNetwork(false);
-  await vi.waitFor(() => expect(refreshBtn?.disabled).toBe(false));
+  await vi.waitFor(() => expect(container.textContent).toContain('No network connection.'));
+  expect(refreshBtn?.disabled).toBe(true);
   expect(runtime.reconcileCalls).toBe(0);
   expect(container.textContent).toContain('Saved Offline Book');
 
@@ -388,6 +397,7 @@ it('settles stalled native refresh on disconnect, ignores stale reconnect events
   runtime.connected = true;
   emitNetwork(true);
   await vi.waitFor(() => expect(runtime.reconcileCalls).toBe(1));
+  await vi.waitFor(() => expect(refreshBtn?.disabled).toBe(false));
   flushSync();
 
   expect(cacheCover).toHaveBeenCalledWith(
@@ -398,6 +408,7 @@ it('settles stalled native refresh on disconnect, ignores stale reconnect events
     'primary',
     expect.any(Function),
     'https://books.example.com',
+    expect.any(Function),
   );
   const allowDownload = vi.mocked(cacheCover).mock.calls.at(-1)?.[5];
   await expect(typeof allowDownload === 'function' ? allowDownload() : allowDownload).resolves.toBe(
@@ -420,6 +431,7 @@ it('settles stalled native refresh on disconnect, ignores stale reconnect events
       'primary-1-20',
       expect.any(Function),
       'https://books.example.com',
+      expect.any(Function),
     ),
   );
 });

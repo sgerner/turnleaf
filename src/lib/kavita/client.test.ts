@@ -3,7 +3,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { CapacitorHttp } from '@capacitor/core';
 import { Network } from '@capacitor/network';
-import { KavitaClient, OFFLINE_NETWORK_MESSAGE, settleOnAbort } from './client';
+import { KavitaClient, settleOnAbort } from './client';
 import { clearDiagnostics, exportDiagnostics, getDiagnosticCount } from '../diagnostics/log';
 
 const capacitorRuntime = vi.hoisted(() => ({ native: false, connected: true }));
@@ -323,6 +323,22 @@ it('blocks native requests when WebView is offline despite a stale connected plu
 
   expect(CapacitorHttp.request).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it('allows native authenticated requests on unvalidated local Wi-Fi when transport is active', async () => {
+  capacitorRuntime.native = true;
+  vi.mocked(Network.getStatus).mockResolvedValue({ connected: false, connectionType: 'wifi' });
+  vi.mocked(CapacitorHttp.request).mockResolvedValueOnce({
+    status: 200,
+    headers: {},
+    data: '[]',
+    url: '',
+  });
+
+  await expect(
+    new KavitaClient('http://192.168.1.20:5000', 'abc123').getBookSeries(),
+  ).resolves.toEqual([]);
+  expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
 });
 
 it('preserves a Kavita base path in URLs used for covers and downloads', () => {
@@ -1429,7 +1445,8 @@ it('gates every native hop through beforeNativeRequest and settles aborts during
 
   await expect(client.getProgress(7)).rejects.toMatchObject({
     kind: 'network',
-    message: OFFLINE_NETWORK_MESSAGE,
+    message: 'No network connection.',
+    transportDenied: true,
   });
   expect(gate).toHaveBeenCalledOnce();
   expect(CapacitorHttp.request).not.toHaveBeenCalled();
@@ -1447,7 +1464,8 @@ it('gates every native hop through beforeNativeRequest and settles aborts during
   });
   await expect(client.getSeriesDetail(4)).rejects.toMatchObject({
     kind: 'network',
-    message: OFFLINE_NETWORK_MESSAGE,
+    message: 'No network connection.',
+    transportDenied: true,
   });
   expect(gate).toHaveBeenCalledTimes(3);
   expect(CapacitorHttp.request).toHaveBeenCalledOnce();

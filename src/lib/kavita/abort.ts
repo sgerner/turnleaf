@@ -1,5 +1,3 @@
-export const OFFLINE_NETWORK_MESSAGE = 'Kavita could not be reached while offline.';
-
 export function abortError(): DOMException {
   return new DOMException('Aborted', 'AbortError');
 }
