@@ -5,6 +5,7 @@
 - fix(i18n): validate locale and message keys with own-key membership
 - fix(i18n): guard boot storage access against restricted-storage SecurityError
 - feat(i18n): add reactive locales, script search, localized errors, and data selectors
+- refactor: remove unreachable guards in Kavita module
 - test(android): cover CLI cert pin override precedence and CI step flags
 - ci(android): enforce release cert pin and upfront master check on tags
 - ci(android): support Build-Tools 37+ apksigner certificate output formats

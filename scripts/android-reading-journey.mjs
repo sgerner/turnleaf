@@ -106,6 +106,8 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
   let coverRedirects = 0;
   let downloadRedirects = 0;
   let foreignAuthHeaders = 0;
+  let requestCount = 0;
+  let inFlightRequests = 0;
   let offline = false;
   let redirectCrossOrigin = crossOriginRedirects;
   const offlineRequests = [];
@@ -132,6 +134,16 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
       response.writeHead(503).end();
       return;
     }
+    requestCount += 1;
+    inFlightRequests += 1;
+    let settled = false;
+    const onDone = () => {
+      if (settled) return;
+      settled = true;
+      inFlightRequests -= 1;
+    };
+    response.once('finish', onDone);
+    response.once('close', onDone);
     if (request.headers['x-api-key'] !== key) {
       response.writeHead(401).end();
       return;
@@ -265,6 +277,12 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
     get foreignAuthHeaders() {
       return foreignAuthHeaders;
     },
+    get requestCount() {
+      return requestCount;
+    },
+    get inFlightRequests() {
+      return inFlightRequests;
+    },
     offlineRequests,
     notFoundPaths,
     foreignRequests,
@@ -280,6 +298,7 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
       covers = 0;
       coverRedirects = 0;
       downloadRedirects = 0;
+      requestCount = 0;
       offline = false;
       offlineRequests.length = 0;
       redirectCrossOrigin = nextRedirects;
@@ -460,7 +479,9 @@ async function run() {
       await waitFor(`HTTP consent control (${pass.appLocales})`, () =>
         web.evaluate(click('input[type=checkbox]')),
       );
-      await web.evaluate(click('button[type=submit]'));
+      await waitFor(`submit onboarding (${pass.appLocales})`, () =>
+        web.evaluate(click('button[type=submit]')),
+      );
 
       const bookOpenSelector = `article[data-book-id="${JOURNEY_BOOK_ID}"] [data-book-open]`;
       await waitFor(`catalog book card (${pass.appLocales})`, () =>
@@ -504,11 +525,23 @@ async function run() {
       }
 
       disabledNetwork = true;
-      await adb('shell', 'svc', 'wifi', 'disable');
       await adb('shell', 'svc', 'data', 'disable');
+      await adb('shell', 'svc', 'wifi', 'disable');
+      let previousRequestCount = -1;
       await waitFor(`disconnected state (${pass.appLocales})`, async () => {
         const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
-        return status?.connected === false && status?.connectionType === 'none';
+        if (
+          status?.connected !== false ||
+          status?.connectionType !== 'none' ||
+          fixture.inFlightRequests > 0
+        ) {
+          previousRequestCount = -1;
+          return false;
+        }
+        const currentRequestCount = fixture.requestCount;
+        const settled = currentRequestCount === previousRequestCount;
+        previousRequestCount = currentRequestCount;
+        return settled;
       });
       fixture.setOffline(true);
       const uploadCount = fixture.uploads.length;
