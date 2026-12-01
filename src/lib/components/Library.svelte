@@ -2291,7 +2291,7 @@
     }
     if (openProgress === 'local') {
       reading = buildLocalReading(book, file.webViewUrl, local);
-      if (preferFurthest) void syncProgress(false);
+      if (preferFurthest || local?.chapterZeroBootstrap) void syncProgress(false);
       return;
     }
     if (openProgress === 'conflict' && local && remote) {

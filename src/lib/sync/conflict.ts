@@ -75,6 +75,7 @@ export interface OpenLocalProgress {
   percentage: number;
   pendingSync: boolean;
   xpath: string | null;
+  chapterZeroBootstrap?: 'pending' | 'sent' | null;
 }
 
 export interface OpenRemoteProgress {
@@ -123,6 +124,10 @@ export function chooseOpenProgress(
   if (!local && hasRemoteLocation) return 'remote';
   if (!local) return 'none';
   if (!hasRemoteLocation || !remote) return 'local';
+
+  if (local.chapterZeroBootstrap && remote.pageNum === 1 && !remote.bookScrollId?.trim()) {
+    return 'local';
+  }
 
   if (local.pendingSync) {
     return sameKavitaLocation(local, remote, bookPages) ? 'local' : 'conflict';

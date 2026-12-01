@@ -8,6 +8,8 @@ import {
   saveLocalProgress,
 } from '../database/database';
 import { KavitaError } from '../kavita/client';
+import type { KavitaProgress } from '../kavita/types';
+import { chooseOpenProgress } from './conflict';
 import { flushProgress } from './sync';
 
 const STORAGE_KEY = 'turnleaf_browser_database_v1';
@@ -424,5 +426,293 @@ it('stops flushing at a transport denial without counting skipped items as uploa
   expect(saved.syncQueue['book-3']).toMatchObject({
     attemptCount: 0,
     lastError: null,
+  });
+});
+
+it('never bootstraps page 1 on single-spine EPUBs when catalog read fails or book is missing', async () => {
+  const singleSpine = { ...book, pages: 1 };
+  localStorage.setItem(
+    STORAGE_KEY,
+    JSON.stringify({
+      serverConfig: { id: 'server' },
+      books: [singleSpine],
+      readingState: {},
+      syncQueue: {},
+      preferences: {},
+    }),
+  );
+  await saveLocalProgress(singleSpine, 'epubcfi(/6/2!/4/6)', '//body/p[3]', 0.4, 0);
+
+  const originalGetItem = localStorage.getItem.bind(localStorage);
+  let mode: 'throw' | 'missing' | 'ok' = 'throw';
+  vi.spyOn(localStorage, 'getItem').mockImplementation((key: string) => {
+    const raw = originalGetItem(key);
+    if (key === STORAGE_KEY && mode !== 'ok' && new Error().stack?.includes('getBookById')) {
+      if (mode === 'throw') throw new Error('catalog read failure');
+      if (raw) return JSON.stringify({ ...(JSON.parse(raw) as object), books: [] });
+    }
+    return raw;
+  });
+
+  const getProgress = vi.fn().mockResolvedValue({ ...singleSpine, pageNum: 0, bookScrollId: null });
+  const saveProgress = vi.fn().mockResolvedValue(undefined);
+  const client = { getProgress, saveProgress } as never;
+
+  await expect(flushProgress(client, 'server')).rejects.toThrow('1 reading progress item failed');
+  expect(saveProgress).not.toHaveBeenCalled();
+  expect(getProgress).not.toHaveBeenCalled();
+
+  mode = 'missing';
+  await expect(flushProgress(client, 'server')).rejects.toThrow('1 reading progress item failed');
+  expect(saveProgress).not.toHaveBeenCalled();
+
+  mode = 'ok';
+  await expect(flushProgress(client, 'server')).resolves.toBeUndefined();
+  expect(saveProgress).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ pageNum: 0, bookScrollId: '//body/p[3]' }),
+  );
+});
+
+it('recovers idempotently when interrupted by error or app stop between page-1 bootstrap and page-0 write', async () => {
+  const seed = () =>
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        serverConfig: { id: 'server' },
+        books: [{ ...book }],
+        readingState: {},
+        syncQueue: {},
+        preferences: {},
+      }),
+    );
+
+  // 1. Final page-0 write fails: remote is temporarily at page 1, chooseOpenProgress keeps local,
+  // and retry (even without getProgress) skips repeating page 1 and restores page 0.
+  seed();
+  await saveLocalProgress(book, 'epubcfi(/6/2!/4/6)', '//body/p[3]', 0.04, 0);
+  let remote: KavitaProgress | null = null;
+  const writes: Array<[number, string | null | undefined]> = [];
+  const applyRemote = (payload: KavitaProgress) => {
+    writes.push([payload.pageNum, payload.bookScrollId]);
+    if (remote !== null || payload.pageNum > 0) {
+      remote = {
+        ...payload,
+        bookScrollId: payload.pageNum >= book.pages ? null : (payload.bookScrollId ?? null),
+      };
+    }
+  };
+
+  let failFinalWrite = true;
+  await expect(
+    flushProgress(
+      {
+        getProgress: vi.fn(async () => remote ?? { ...book, pageNum: 0, bookScrollId: null }),
+        saveProgress: vi.fn(async (payload: KavitaProgress) => {
+          if (failFinalWrite && payload.pageNum === 0) {
+            throw new Error('interrupted before final page-0 write');
+          }
+          applyRemote(payload);
+        }),
+      } as never,
+      'server',
+    ),
+  ).rejects.toThrow('1 reading progress item failed');
+
+  expect(remote).toMatchObject({ pageNum: 1, bookScrollId: null });
+  const midState = await getReadingState(book.id);
+  expect(midState).toMatchObject({ pendingSync: true, chapterZeroBootstrap: 'sent' });
+  expect(chooseOpenProgress(midState, remote, book.pages, false)).toBe('local');
+
+  failFinalWrite = false;
+  await flushProgress(
+    {
+      saveProgress: vi.fn(async (payload: KavitaProgress) => {
+        applyRemote(payload);
+      }),
+    } as never,
+    'server',
+  );
+  expect(writes).toEqual([
+    [1, null],
+    [0, '//body/p[3]'],
+  ]);
+  expect(remote).toMatchObject({ pageNum: 0, bookScrollId: '//body/p[3]' });
+  expect((await getReadingState(book.id))?.chapterZeroBootstrap).toBeUndefined();
+
+  // 2. App stops mid-bootstrap right after page-1 POST reaches the server (before page-0 dispatch):
+  // snapshot disk state at the interruption boundary and recover in a fresh module session.
+  seed();
+  await saveLocalProgress(book, 'epubcfi(/6/2!/4/8)', '//body/p[4]', 0.05, 0);
+  remote = null;
+  writes.length = 0;
+  let stoppedSnapshot = '';
+  let holdStoppedProcess!: () => void;
+  const stoppedFlush = flushProgress(
+    {
+      getProgress: vi.fn(async () => remote ?? { ...book, pageNum: 0, bookScrollId: null }),
+      saveProgress: vi.fn(async (payload: KavitaProgress) => {
+        applyRemote(payload);
+        stoppedSnapshot = localStorage.getItem(STORAGE_KEY) ?? '';
+        await new Promise<void>((resolve) => {
+          holdStoppedProcess = resolve;
+        });
+      }),
+    } as never,
+    'server',
+  );
+  await vi.waitFor(() => expect(writes).toEqual([[1, null]]));
+  expect(remote).toMatchObject({ pageNum: 1, bookScrollId: null });
+
+  // Simulate terminating the old process and restarting from the persisted snapshot.
+  localStorage.clear();
+  await resetLocalDatabase();
+  holdStoppedProcess();
+  await stoppedFlush;
+
+  vi.resetModules();
+  localStorage.setItem(STORAGE_KEY, stoppedSnapshot);
+  const freshDb = await import('../database/database');
+  const freshSync = await import('./sync');
+  const restartedState = await freshDb.getReadingState(book.id);
+  expect(restartedState).toMatchObject({ pendingSync: true, chapterZeroBootstrap: 'pending' });
+  expect(chooseOpenProgress(restartedState, remote, book.pages, false)).toBe('local');
+
+  await freshSync.flushProgress(
+    {
+      getProgress: vi.fn(async () => remote ?? { ...book, pageNum: 0, bookScrollId: null }),
+      saveProgress: vi.fn(async (payload: KavitaProgress) => {
+        applyRemote(payload);
+      }),
+    } as never,
+    'server',
+  );
+  expect(writes).toEqual([
+    [1, null],
+    [0, '//body/p[4]'],
+  ]);
+  expect(remote).toMatchObject({ pageNum: 0, bookScrollId: '//body/p[4]' });
+  expect((await freshDb.getReadingState(book.id))?.chapterZeroBootstrap).toBeUndefined();
+});
+
+it('fences each bootstrap await and dispatch on generation across reset and concurrent fresh generation B', async () => {
+  const seedFreshServer = () =>
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        serverConfig: { id: 'server' },
+        books: [{ ...book }],
+        readingState: {},
+        syncQueue: {},
+        preferences: {},
+      }),
+    );
+
+  // Case 1: Hold first probe (getProgress) across reset + concurrent B upload + queued B2.
+  seedFreshServer();
+  await saveLocalProgress(book, 'cfi-stale-a', '//body/p[3]', 0.04, 0);
+  let remote: KavitaProgress | null = null;
+  const applyRemote = (payload: KavitaProgress) => {
+    if (remote !== null || payload.pageNum > 0) {
+      remote = { ...payload };
+    }
+  };
+
+  let releaseProbeA!: (value: KavitaProgress) => void;
+  const getProgressA = vi.fn(
+    () =>
+      new Promise<KavitaProgress>((resolve) => {
+        releaseProbeA = resolve;
+      }),
+  );
+  const saveProgressA = vi.fn(async (payload: KavitaProgress) => {
+    applyRemote(payload);
+  });
+  const flushA = flushProgress(
+    { getProgress: getProgressA, saveProgress: saveProgressA } as never,
+    'server',
+  );
+  await vi.waitFor(() => expect(getProgressA).toHaveBeenCalledOnce());
+
+  localStorage.clear();
+  await resetLocalDatabase();
+  seedFreshServer();
+  await saveLocalProgress(book, 'cfi-fresh-b', '//body/p[8]', 0.45, 4);
+  await flushProgress(
+    {
+      saveProgress: vi.fn(async (payload: KavitaProgress) => {
+        applyRemote(payload);
+      }),
+    } as never,
+    'server',
+  );
+  expect(remote).toMatchObject({ pageNum: 4, bookScrollId: '//body/p[8]' });
+
+  await saveLocalProgress(book, 'cfi-queued-b2', '//body/p[9]', 0.55, 5);
+  const [queuedBeforeReleaseProbe] = await getPendingSync('server');
+  expect(queuedBeforeReleaseProbe).toBeDefined();
+
+  releaseProbeA({ ...book, pageNum: 0, bookScrollId: null });
+  await flushA;
+
+  expect(saveProgressA).not.toHaveBeenCalled();
+  expect(remote).toMatchObject({ pageNum: 4, bookScrollId: '//body/p[8]' });
+  expect(await getPendingSync('server')).toEqual([queuedBeforeReleaseProbe]);
+
+  // Case 2: Hold first bootstrap POST (pageNum = 1) across reset + concurrent fresh chapter-0 B.
+  localStorage.clear();
+  await resetLocalDatabase();
+  seedFreshServer();
+  remote = null;
+  await saveLocalProgress(book, 'cfi-stale-post-a', '//body/p[3]', 0.04, 0);
+
+  let releaseFirstPostA!: () => void;
+  const saveFirstPostA = vi.fn(async (payload: KavitaProgress) => {
+    applyRemote(payload);
+    if (payload.pageNum === 1) {
+      await new Promise<void>((resolve) => {
+        releaseFirstPostA = resolve;
+      });
+    }
+  });
+  const flushPostA = flushProgress(
+    {
+      getProgress: vi.fn(async () => ({ ...book, pageNum: 0, bookScrollId: null })),
+      saveProgress: saveFirstPostA,
+    } as never,
+    'server',
+  );
+  await vi.waitFor(() => expect(saveFirstPostA).toHaveBeenCalledOnce());
+  expect(remote).toMatchObject({ pageNum: 1, bookScrollId: null });
+
+  localStorage.clear();
+  await resetLocalDatabase();
+  seedFreshServer();
+  await saveLocalProgress(book, 'cfi-fresh-ch0-b', '//body/p[7]', 0.08, 0);
+  await flushProgress(
+    {
+      getProgress: vi.fn(async () => remote ?? { ...book, pageNum: 0, bookScrollId: null }),
+      saveProgress: vi.fn(async (payload: KavitaProgress) => {
+        applyRemote(payload);
+      }),
+    } as never,
+    'server',
+  );
+  expect(remote).toMatchObject({ pageNum: 0, bookScrollId: '//body/p[7]' });
+
+  await saveLocalProgress(book, 'cfi-fresh-queued-b', '//body/p[10]', 0.12, 1);
+  const [queuedBeforeReleasePost] = await getPendingSync('server');
+  expect(queuedBeforeReleasePost).toBeDefined();
+
+  releaseFirstPostA();
+  await flushPostA;
+
+  expect(saveFirstPostA).toHaveBeenCalledOnce();
+  expect(remote).toMatchObject({ pageNum: 0, bookScrollId: '//body/p[7]' });
+  expect(await getPendingSync('server')).toEqual([queuedBeforeReleasePost]);
+  expect(await getReadingState(book.id)).toMatchObject({
+    cfi: 'cfi-fresh-queued-b',
+    pageNum: 1,
+    pendingSync: true,
+    syncRevision: 2,
   });
 });

@@ -1,10 +1,11 @@
 import {
   confirmSync,
-  getBooks,
+  getBookById,
   getPendingSync,
   getReadingState,
   getSyncGeneration,
   markSyncFailure,
+  recordChapterZeroBootstrap,
   type PendingSyncItem,
 } from '../database/database';
 import { KavitaError, type KavitaClient } from '../kavita/client';
@@ -44,22 +45,41 @@ async function saveProgressWithBootstrap(
   serverId: string,
   bookId: string,
   payload: KavitaProgress,
-): Promise<void> {
+  generation: number,
+): Promise<boolean> {
+  if (getSyncGeneration() !== generation) return false;
+
   if (payload.pageNum === 0) {
     const readingState = await getReadingState(bookId);
+    if (getSyncGeneration() !== generation) return false;
+
     if (isNonZeroChapterZeroProgress(payload, readingState?.percentage)) {
-      const books = await getBooks(serverId, { includeDescription: false }).catch(() => []);
-      const bookPages = books.find((book) => book.id === bookId)?.pages;
-      // Never bootstrap single-spine EPUBs (pages === 1) with pageNum = 1,
-      // which Kavita treats as explicit book completion (pageNum >= pages).
-      if (bookPages === undefined || bookPages > 1) {
-        const needsBootstrap =
-          typeof client.getProgress === 'function'
-            ? await client
-                .getProgress(payload.chapterId)
-                .then((remote) => remote.pageNum <= 0 && !remote.bookScrollId?.trim())
-            : !readingState?.serverUpdatedAt;
+      const book = await getBookById(bookId, { includeDescription: false });
+      if (getSyncGeneration() !== generation) return false;
+      if (!book || book.serverId !== serverId || book.remoteAvailable === false) {
+        throw new Error(`Book "${bookId}" is unavailable in the local catalog.`);
+      }
+      // Never bootstrap single-spine (pages === 1) or unknown-page (pages <= 0)
+      // EPUBs with pageNum = 1, which Kavita treats as explicit book completion.
+      if (book.pages > 1) {
+        const alreadyBootstrapped = readingState?.chapterZeroBootstrap === 'sent';
+        let needsBootstrap: boolean;
+        if (typeof client.getProgress === 'function') {
+          if (getSyncGeneration() !== generation) return false;
+          const remote = await client.getProgress(payload.chapterId);
+          if (getSyncGeneration() !== generation) return false;
+          needsBootstrap = remote.pageNum <= 0 && !remote.bookScrollId?.trim();
+          if (!needsBootstrap && readingState?.chapterZeroBootstrap === 'pending') {
+            await recordChapterZeroBootstrap(bookId, 'sent', generation);
+            if (getSyncGeneration() !== generation) return false;
+          }
+        } else {
+          needsBootstrap = !alreadyBootstrapped && !readingState?.serverUpdatedAt;
+        }
+
         if (needsBootstrap) {
+          await recordChapterZeroBootstrap(bookId, 'pending', generation);
+          if (getSyncGeneration() !== generation) return false;
           await client.saveProgress({
             libraryId: payload.libraryId,
             seriesId: payload.seriesId,
@@ -68,11 +88,17 @@ async function saveProgressWithBootstrap(
             pageNum: 1,
             bookScrollId: null,
           });
+          if (getSyncGeneration() !== generation) return false;
+          await recordChapterZeroBootstrap(bookId, 'sent', generation);
+          if (getSyncGeneration() !== generation) return false;
         }
       }
     }
   }
+
+  if (getSyncGeneration() !== generation) return false;
   await client.saveProgress(payload);
+  return getSyncGeneration() === generation;
 }
 
 async function run(client: KavitaClient, serverId: string, generation: number): Promise<void> {
@@ -81,22 +107,26 @@ async function run(client: KavitaClient, serverId: string, generation: number): 
   let stoppedByTransport = false;
 
   while (!stoppedByTransport && getSyncGeneration() === generation) {
-    const pending = (await getPendingSync(serverId)).filter((item) => {
+    const queued = await getPendingSync(serverId);
+    if (getSyncGeneration() !== generation) break;
+    const pending = queued.filter((item) => {
       const previous = attempted.get(item.bookId);
       return !previous || previous.revision !== item.revision;
     });
-    if (pending.length === 0 || getSyncGeneration() !== generation) break;
+    if (pending.length === 0) break;
 
     for (const item of pending) {
       if (getSyncGeneration() !== generation) break;
       attempted.set(item.bookId, item);
       try {
-        await saveProgressWithBootstrap(
+        const completed = await saveProgressWithBootstrap(
           client,
           serverId,
           item.bookId,
           JSON.parse(item.payload) as KavitaProgress,
+          generation,
         );
+        if (!completed || getSyncGeneration() !== generation) break;
         await confirmSync(
           item.bookId,
           new Date().toISOString(),
@@ -105,6 +135,7 @@ async function run(client: KavitaClient, serverId: string, generation: number): 
           generation,
         );
       } catch (error) {
+        if (getSyncGeneration() !== generation) break;
         if (error instanceof KavitaError && error.transportDenied) {
           stoppedByTransport = true;
           break;
@@ -115,13 +146,13 @@ async function run(client: KavitaClient, serverId: string, generation: number): 
           item.revision,
           item.updatedAt,
           generation,
-        );
+        ).catch(() => undefined);
         failures.push(error);
       }
     }
   }
 
-  if (failures.length > 0) {
+  if (failures.length > 0 && getSyncGeneration() === generation) {
     throw new AggregateError(
       failures,
       `${failures.length} reading progress item${failures.length === 1 ? '' : 's'} failed to sync.`,

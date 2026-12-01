@@ -393,8 +393,18 @@ async function executeNativeQuery(
   );
 }
 
+const CHAPTER_ZERO_BOOTSTRAP_PENDING = '__turnleaf_chapter0_bootstrap_pending__';
+const CHAPTER_ZERO_BOOTSTRAP_SENT = '__turnleaf_chapter0_bootstrap_sent__';
+
+function parseChapterZeroBootstrap(serverXPath: unknown): 'pending' | 'sent' | undefined {
+  if (serverXPath === CHAPTER_ZERO_BOOTSTRAP_PENDING) return 'pending';
+  if (serverXPath === CHAPTER_ZERO_BOOTSTRAP_SENT) return 'sent';
+  return undefined;
+}
+
 function parseReadingStateRow(row: Record<string, unknown> | undefined): StoredReadingState | null {
   if (!row) return null;
+  const chapterZeroBootstrap = parseChapterZeroBootstrap(row.server_xpath);
   return {
     cfi: String(row.cfi),
     pageNum: row.server_page_num == null ? null : Number(row.server_page_num),
@@ -405,6 +415,7 @@ function parseReadingStateRow(row: Record<string, unknown> | undefined): StoredR
     serverUpdatedAt: row.server_updated_at ? String(row.server_updated_at) : null,
     pendingSync: Number(row.pending_sync) === 1,
     syncRevision: Number(row.sync_revision ?? 0),
+    ...(chapterZeroBootstrap ? { chapterZeroBootstrap } : {}),
   };
 }
 
@@ -1591,6 +1602,8 @@ export interface StoredReadingState {
   pendingSync: boolean;
   /** Monotonic reading revision, retained after the queue row is acknowledged. */
   syncRevision?: number | null;
+  /** Tracks an in-progress two-step chapter-zero bootstrap until sync confirms. */
+  chapterZeroBootstrap?: 'pending' | 'sent';
 }
 
 export interface PendingProgressPayload {
@@ -1759,6 +1772,7 @@ export async function saveLocalProgress(
           Number(state.readingState[effectiveId]?.syncRevision ?? 0),
           Number(state.syncQueue[effectiveId]?.revision ?? 0),
         ) + 1;
+      const existingBootstrap = state.readingState[effectiveId]?.chapterZeroBootstrap;
       state.readingState[effectiveId] = {
         cfi,
         pageNum: localPageNum,
@@ -1769,6 +1783,7 @@ export async function saveLocalProgress(
         serverUpdatedAt: state.readingState[effectiveId]?.serverUpdatedAt ?? null,
         pendingSync: true,
         syncRevision,
+        ...(existingBootstrap ? { chapterZeroBootstrap: existingBootstrap } : {}),
       };
       state.syncQueue[effectiveId] = {
         bookId: effectiveId,
@@ -1867,6 +1882,7 @@ export async function markBookCompleted(book: BookRecord): Promise<void> {
           Number(state.readingState[effectiveId]?.syncRevision ?? 0),
           Number(state.syncQueue[effectiveId]?.revision ?? 0),
         ) + 1;
+      const existingBootstrap = state.readingState[effectiveId]?.chapterZeroBootstrap;
       updateBrowserBookProgress(state, effectiveId, completedPages, now);
       state.readingState[effectiveId] = {
         cfi: '',
@@ -1878,6 +1894,7 @@ export async function markBookCompleted(book: BookRecord): Promise<void> {
         serverUpdatedAt: state.readingState[effectiveId]?.serverUpdatedAt ?? null,
         pendingSync: true,
         syncRevision,
+        ...(existingBootstrap ? { chapterZeroBootstrap: existingBootstrap } : {}),
       };
       state.syncQueue[effectiveId] = {
         bookId: effectiveId,
@@ -1928,8 +1945,58 @@ export interface PendingSyncItem {
 }
 
 export function getSyncGeneration(): number {
-  if (!Capacitor.isNativePlatform()) readBrowserState();
+  if (!Capacitor.isNativePlatform() && typeof window !== 'undefined') {
+    try {
+      const raw = window.localStorage.getItem(BROWSER_STORAGE_KEY);
+      if (!raw) {
+        if (hasBrowserSnapshot) {
+          hasBrowserSnapshot = false;
+          syncGeneration += 1;
+        }
+      } else {
+        hasBrowserSnapshot = true;
+      }
+    } catch {
+      // Transient storage read failures do not advance reset generation.
+    }
+  }
   return syncGeneration;
+}
+
+export async function recordChapterZeroBootstrap(
+  bookId: string,
+  stage: 'pending' | 'sent',
+  expectedGeneration: number,
+): Promise<void> {
+  if (!Capacitor.isNativePlatform()) {
+    updateBrowserState((state) => {
+      if (
+        expectedGeneration !== syncGeneration ||
+        !state.books.some((item) => item.id === bookId)
+      ) {
+        return false;
+      }
+      const reading = state.readingState[bookId];
+      if (!reading || !reading.pendingSync) return false;
+      state.readingState[bookId] = {
+        ...reading,
+        chapterZeroBootstrap: stage,
+      };
+    });
+    return;
+  }
+  const epoch = resetEpoch;
+  if (expectedGeneration !== syncGeneration) return;
+  const db = await openDatabase();
+  if (epoch !== resetEpoch || expectedGeneration !== syncGeneration) return;
+  const marker = stage === 'sent' ? CHAPTER_ZERO_BOOTSTRAP_SENT : CHAPTER_ZERO_BOOTSTRAP_PENDING;
+  await enqueueNativeWrite(async () => {
+    if (epoch !== resetEpoch || expectedGeneration !== syncGeneration) return;
+    await db.run(
+      'UPDATE reading_state SET server_xpath=? WHERE book_id=? AND pending_sync=1 AND EXISTS (SELECT 1 FROM books WHERE id=?)',
+      [marker, bookId, bookId],
+    );
+  });
 }
 
 type BookProgressRouting = Pick<BookRecord, 'libraryId' | 'seriesId' | 'volumeId' | 'chapterId'> &
@@ -2299,13 +2366,15 @@ export async function confirmSync(
       }
       delete state.syncQueue[bookId];
       if (state.readingState[bookId]) {
-        state.readingState[bookId] = {
+        const nextReadingState: StoredReadingState = {
           ...state.readingState[bookId],
           pendingSync: false,
           syncedLocalUpdatedAt: expectedUpdatedAt,
           serverUpdatedAt,
           syncRevision: expectedRevision,
         };
+        delete nextReadingState.chapterZeroBootstrap;
+        state.readingState[bookId] = nextReadingState;
       }
     });
     return;

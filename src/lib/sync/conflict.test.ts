@@ -253,6 +253,39 @@ describe('reader open progress selection', () => {
       'conflict',
     );
   });
+
+  it('keeps local chapter-zero progress when remote holds an interrupted page-1 bootstrap placeholder', () => {
+    expect(
+      chooseOpenProgress(
+        {
+          cfi: 'epubcfi(/6/2!/4/6)',
+          pageNum: 0,
+          percentage: 0.04,
+          pendingSync: true,
+          xpath: '//body/p[3]',
+          chapterZeroBootstrap: 'pending',
+        },
+        { pageNum: 1, bookScrollId: null },
+        100,
+        false,
+      ),
+    ).toBe('local');
+    expect(
+      chooseOpenProgress(
+        {
+          cfi: 'epubcfi(/6/2!/4/6)',
+          pageNum: 0,
+          percentage: 0.04,
+          pendingSync: true,
+          xpath: '//body/p[3]',
+          chapterZeroBootstrap: 'sent',
+        },
+        { pageNum: 1, bookScrollId: '//body/p[2]' },
+        100,
+        false,
+      ),
+    ).toBe('conflict');
+  });
 });
 
 describe('Kavita page updates', () => {

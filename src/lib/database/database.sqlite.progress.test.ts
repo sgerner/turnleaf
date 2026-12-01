@@ -1470,4 +1470,120 @@ describe('native progress transactions against SQLite', () => {
     expect(versionRow.user_version).toBe(8);
     expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
+
+  it('blocks page-1 bootstrap on SQLite catalog read failure for single-spine EPUBs and recovers interrupted chapter-zero writes across reopen', async () => {
+    const database = await importDatabase();
+    const { flushProgress } = await import('../sync/sync');
+    const singleSpineBook = { ...book, id: 'server:1:single', chapterId: 11, pages: 1 };
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [singleSpineBook, book]);
+    await database.saveLocalProgress(singleSpineBook, 'epubcfi(/6/2!/4/6)', '//body/p[3]', 0.4, 0);
+
+    const originalCreateAdapter = native.createAdapter;
+    const baseAdapter = createSqliteTestAdapter(native);
+    let failBookById = true;
+    native.createAdapter = () => ({
+      ...baseAdapter,
+      async query(statement: string, values?: unknown[]) {
+        if (failBookById && statement.includes('FROM books WHERE id = ? LIMIT 1')) {
+          throw new Error('SQLITE_IOERR: catalog read failed');
+        }
+        return baseAdapter.query(statement, values);
+      },
+    });
+    await database.resetLocalDatabase();
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [singleSpineBook, book]);
+    await database.saveLocalProgress(singleSpineBook, 'epubcfi(/6/2!/4/6)', '//body/p[3]', 0.4, 0);
+
+    const singleSpineSaves: Array<{ pageNum: number; bookScrollId?: string | null }> = [];
+    const singleClient = {
+      getProgress: vi.fn(async () => ({
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 10,
+        chapterId: 11,
+        pageNum: 0,
+        bookScrollId: null,
+      })),
+      saveProgress: vi.fn(async (payload: { pageNum: number; bookScrollId?: string | null }) => {
+        singleSpineSaves.push(payload);
+      }),
+    } as unknown as KavitaClient;
+
+    await expect(flushProgress(singleClient, server.id)).rejects.toThrow(
+      '1 reading progress item failed',
+    );
+    expect(singleSpineSaves).toEqual([]);
+
+    failBookById = false;
+    native.createAdapter = originalCreateAdapter;
+    await flushProgress(singleClient, server.id);
+    expect(singleSpineSaves).toEqual([
+      expect.objectContaining({ chapterId: 11, pageNum: 0, bookScrollId: '//body/p[3]' }),
+    ]);
+
+    // Multi-chapter book: interrupt between page-1 bootstrap and page-0 write, then reopen DB.
+    await database.saveLocalProgress(book, 'epubcfi(/6/2!/4/6)', '//body/p[3]', 0.04, 0);
+    let remoteMulti: { pageNum: number; bookScrollId: string | null } | null = null;
+    let failSecondWrite = true;
+    const multiSaves: Array<{ pageNum: number; bookScrollId?: string | null }> = [];
+    const applyKavitaSave = (payload: { pageNum: number; bookScrollId?: string | null }) => {
+      multiSaves.push(payload);
+      if (remoteMulti !== null || payload.pageNum > 0) {
+        remoteMulti = {
+          pageNum: payload.pageNum,
+          bookScrollId: payload.pageNum >= book.pages ? null : (payload.bookScrollId ?? null),
+        };
+      }
+    };
+    await expect(
+      flushProgress(
+        {
+          getProgress: vi.fn(async () => remoteMulti ?? { pageNum: 0, bookScrollId: null }),
+          saveProgress: vi.fn(
+            async (payload: { pageNum: number; bookScrollId?: string | null }) => {
+              if (failSecondWrite && payload.pageNum === 0) {
+                throw new Error('app stopped before page-0 write');
+              }
+              applyKavitaSave(payload);
+            },
+          ),
+        } as unknown as KavitaClient,
+        server.id,
+      ),
+    ).rejects.toThrow('1 reading progress item failed');
+    expect(remoteMulti).toEqual({ pageNum: 1, bookScrollId: null });
+    expect(await database.getReadingState(book.id)).toMatchObject({
+      pendingSync: true,
+      chapterZeroBootstrap: 'sent',
+    });
+
+    if (native.database) native.database.close();
+    native.database = null;
+    native.isOpen = false;
+    vi.resetModules();
+    const reopenedDb = await importDatabase();
+    const { flushProgress: reopenedFlush } = await import('../sync/sync');
+    expect(await reopenedDb.getReadingState(book.id)).toMatchObject({
+      pendingSync: true,
+      chapterZeroBootstrap: 'sent',
+    });
+
+    failSecondWrite = false;
+    await reopenedFlush(
+      {
+        saveProgress: vi.fn(async (payload: { pageNum: number; bookScrollId?: string | null }) => {
+          applyKavitaSave(payload);
+        }),
+      } as unknown as KavitaClient,
+      server.id,
+    );
+    expect(multiSaves.map((item) => [item.pageNum, item.bookScrollId])).toEqual([
+      [1, null],
+      [0, '//body/p[3]'],
+    ]);
+    expect(remoteMulti).toEqual({ pageNum: 0, bookScrollId: '//body/p[3]' });
+    expect((await reopenedDb.getReadingState(book.id))?.chapterZeroBootstrap).toBeUndefined();
+  });
 });
