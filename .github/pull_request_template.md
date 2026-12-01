@@ -2,7 +2,8 @@
 
 ## Checks
 
-- [ ] `npm run verify`
+- [ ] `npm run verify` (includes `npm run cap:check`)
+- [ ] `npm run cap:sync` and `npm run ios:check` (when changing Capacitor packages, `capacitor.config.ts`, or native manifests)
 - [ ] `npm run android:debug` (when changing Capacitor or Android behavior)
 - [ ] `npm run android:lint` (when changing Capacitor or Android behavior)
 - [ ] `npm run android:smoke` (when an emulator or device is available)
