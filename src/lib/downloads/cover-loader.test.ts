@@ -208,4 +208,80 @@ describe('createSharedCoverLoader', () => {
     releases.get('s1-v3-c3.cvs')?.();
     await expect(retained).resolves.toBe('s1-v3-c3.cvs');
   });
+
+  it('aborts superseded active revisions for the same cover slot without running them concurrently', async () => {
+    const started: string[] = [];
+    const signals = new Map<string, AbortSignal>();
+    const releases = new Map<string, () => void>();
+    const activeSlots = new Set<string>();
+    let sameSlotOverlap = false;
+
+    const shared = createSharedCoverLoader<string>(async (coverKey, signal) => {
+      const slot = coverKey.split('.')[0]!;
+      if (activeSlots.has(slot)) sameSlotOverlap = true;
+      activeSlots.add(slot);
+      started.push(coverKey);
+      signals.set(coverKey, signal);
+      try {
+        await new Promise<void>((resolve) => releases.set(coverKey, resolve));
+        return coverKey;
+      } finally {
+        activeSlots.delete(slot);
+      }
+    }, 6);
+
+    const oldRevision = shared.load('s82-v188-c1406.cvs--rev1');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(started).toEqual(['s82-v188-c1406.cvs--rev1']);
+
+    shared.retain(new Set(['s82-v188-c1406.cvs--rev2', 's82-v189-c1407.cvs--rev1']));
+    await expect(oldRevision).rejects.toMatchObject({ name: 'AbortError' });
+    expect(signals.get('s82-v188-c1406.cvs--rev1')?.aborted).toBe(true);
+
+    const newRevision = shared.load('s82-v188-c1406.cvs--rev2');
+    const siblingBook = shared.load('s82-v189-c1407.cvs--rev1');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Sibling slot starts immediately, while the updated revision waits for the unwinding slot transfer.
+    expect(started).toEqual(['s82-v188-c1406.cvs--rev1', 's82-v189-c1407.cvs--rev1']);
+    expect(sameSlotOverlap).toBe(false);
+
+    releases.get('s82-v188-c1406.cvs--rev1')?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(started).toEqual([
+      's82-v188-c1406.cvs--rev1',
+      's82-v189-c1407.cvs--rev1',
+      's82-v188-c1406.cvs--rev2',
+    ]);
+    expect(sameSlotOverlap).toBe(false);
+
+    releases.get('s82-v188-c1406.cvs--rev2')?.();
+    releases.get('s82-v189-c1407.cvs--rev1')?.();
+    await expect(Promise.all([newRevision, siblingBook])).resolves.toEqual([
+      's82-v188-c1406.cvs--rev2',
+      's82-v189-c1407.cvs--rev1',
+    ]);
+  });
+
+  it('supersedes an active request when load is called directly with a newer revision of the same slot', async () => {
+    const signals = new Map<string, AbortSignal>();
+    const releases = new Map<string, () => void>();
+    const shared = createSharedCoverLoader<string>(async (coverKey, signal) => {
+      signals.set(coverKey, signal);
+      await new Promise<void>((resolve) => releases.set(coverKey, resolve));
+      return coverKey;
+    }, 6);
+
+    const oldRevision = shared.load('s82-v188-c1406.cvs--rev1');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const newRevision = shared.load('s82-v188-c1406.vs--rev2');
+    await expect(oldRevision).rejects.toMatchObject({ name: 'AbortError' });
+    expect(signals.get('s82-v188-c1406.cvs--rev1')?.aborted).toBe(true);
+
+    releases.get('s82-v188-c1406.cvs--rev1')?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    releases.get('s82-v188-c1406.vs--rev2')?.();
+    await expect(newRevision).resolves.toBe('s82-v188-c1406.vs--rev2');
+  });
 });

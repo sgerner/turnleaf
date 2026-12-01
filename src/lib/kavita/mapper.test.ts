@@ -1,7 +1,13 @@
 import { expect, it } from 'vitest';
 import { bookActionsLabel, distinctBookSeries, openBookLabel } from '../a11y/book-labels';
 import { issue51VolumeDetail } from './fixtures/issue-51-volume-detail';
-import { bookCoverKey, computeCoverKey, mapSeriesToBooks, parseCoverKey } from './mapper';
+import {
+  bookCoverKey,
+  computeCoverKey,
+  coverSlotKey,
+  mapSeriesToBooks,
+  parseCoverKey,
+} from './mapper';
 import { normalizeSeriesPage, normalizeSeriesDetail } from './normalization';
 import type { KavitaSeries, KavitaSeriesDetail } from './types';
 
@@ -870,6 +876,15 @@ it('computes distinct per-book coverKeys across volumes and updates revisions on
   });
   expect(volumeCoverUpdated).not.toBe(keys[0]);
   expect(volumeCoverUpdated).not.toBe(chapterCoverUpdated);
+  expect(coverSlotKey(keys[0]!)).toBe('s82-v188-c1406');
+  expect(coverSlotKey(chapterCoverUpdated)).toBe('s82-v188-c1406');
+  expect(coverSlotKey(volumeCoverUpdated)).toBe('s82-v188-c1406');
+  expect(keys.map((key) => coverSlotKey(key ?? ''))).toEqual([
+    's82-v188-c1406',
+    's82-v189-c1407',
+    's82-v191-c1409',
+    's82-v190-c1408',
+  ]);
 });
 
 it('encodes skipped cover scopes for zero volumeId and hasCoverImage === false', () => {

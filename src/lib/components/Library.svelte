@@ -59,7 +59,7 @@
     isKavitaNetworkFailure,
     type ReachabilityState,
   } from '../kavita/reachability';
-  import { bookCoverKey, mapSeriesToBooks } from '../kavita/mapper';
+  import { bookCoverKey, coverSlotKey, mapSeriesToBooks } from '../kavita/mapper';
   import type { KavitaProgress } from '../kavita/types';
   import type { ReaderLocation } from '../reader/session';
   import { removeApiKey, saveApiKey } from '../native/credentials';
@@ -135,6 +135,13 @@
   let activeApiKey = $derived(apiKey);
   const client = $derived(new KavitaClient(server.baseUrl, activeApiKey, ensureClientTransport));
   const serverOrigin = $derived(new URL(server.baseUrl).origin);
+  function currentCoverKeyForSlot(slotPrefix: string): string | null {
+    for (const item of untrack(() => books)) {
+      const key = bookCoverKey(item);
+      if (key && coverSlotKey(key) === slotPrefix) return key;
+    }
+    return null;
+  }
   const sharedCoverLoader = createSharedCoverLoader<string | Blob>(async (coverKey, signal) => {
     const allowCoverDownload = async (): Promise<boolean> =>
       !initialRefreshPending &&
@@ -151,6 +158,7 @@
           allowCoverDownload,
           serverOrigin,
           (transferSignal) => !transferSignal?.aborted && networkAvailable({ manual: false }),
+          currentCoverKeyForSlot,
         );
       } catch (error) {
         if (!signal.aborted && isKavitaNetworkFailure(error)) {

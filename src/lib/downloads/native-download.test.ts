@@ -949,6 +949,155 @@ describe('native cover cache', () => {
     ]);
   });
 
+  it.each([
+    { completionOrder: 'new-first', useLiveResolver: false },
+    { completionOrder: 'old-first', useLiveResolver: false },
+    { completionOrder: 'new-first', useLiveResolver: true },
+    { completionOrder: 'old-first', useLiveResolver: true },
+  ] as const)(
+    'retains the current cover revision when overlapping slot downloads complete ($completionOrder, resolver=$useLiveResolver)',
+    async ({ completionOrder, useLiveResolver }) => {
+      const filesOnDisk = new Map<string, { size: number; mtime: number }>([
+        ['covers/server-1/s82-v188-c1406--seed.img', { size: 70, mtime: 1 }],
+        ['covers/server-1/s82-v189-c1407--sibling.img', { size: 95, mtime: 5 }],
+      ]);
+      const transferGates = new Map<
+        string,
+        { started: Promise<void>; release: () => void; markStarted: () => void }
+      >();
+      const makeGate = (key: string) => {
+        let markStarted!: () => void;
+        let release!: () => void;
+        const started = new Promise<void>((resolve) => {
+          markStarted = resolve;
+        });
+        const wait = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const gate = { started, release, markStarted, wait };
+        transferGates.set(key, gate);
+        return gate;
+      };
+      const oldGate = makeGate('oldrev');
+      const newGate = makeGate('newrev');
+
+      vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+        if (path === 'covers/server-1') {
+          return { type: 'directory', size: 0, name: path, mtime: 0, uri: `file://${path}` };
+        }
+        const entry = filesOnDisk.get(path);
+        if (!entry) throw new Error('missing');
+        return {
+          type: 'file',
+          size: entry.size,
+          name: path.split('/').pop() ?? path,
+          mtime: entry.mtime,
+          uri: `file://${path}`,
+        };
+      });
+      vi.mocked(Filesystem.readdir).mockImplementation(async ({ path }) => ({
+        files: [...filesOnDisk.entries()]
+          .filter(([fullPath]) => fullPath.startsWith(`${path}/`))
+          .map(([fullPath, entry]) => ({
+            type: 'file' as const,
+            name: fullPath.slice(path.length + 1),
+            size: entry.size,
+            mtime: entry.mtime,
+            uri: `file://${fullPath}`,
+          })),
+      }));
+      vi.mocked(Filesystem.rename).mockImplementation(async ({ from, to }) => {
+        native.renamed = true;
+        const entry = filesOnDisk.get(from);
+        filesOnDisk.delete(from);
+        if (entry) filesOnDisk.set(to, entry);
+      });
+      vi.mocked(Filesystem.deleteFile).mockImplementation(async ({ path }) => {
+        native.deleted.push(path);
+        filesOnDisk.delete(path);
+      });
+      vi.mocked(FileTransfer.downloadFile).mockImplementation(async ({ url, path }) => {
+        const targetPath = path.replace(/^file:\/\//, '');
+        if (url.includes('rev=oldrev')) {
+          oldGate.markStarted();
+          await oldGate.wait;
+          filesOnDisk.set(targetPath, { size: 120, mtime: 10 });
+          return {};
+        }
+        if (url.includes('rev=newrev')) {
+          newGate.markStarted();
+          await newGate.wait;
+          filesOnDisk.set(targetPath, { size: 160, mtime: 20 });
+          return {};
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      });
+
+      const client = new KavitaClient('https://books.example.com', 'secret');
+      const oldKey = 's82-v188-c1406.cvs--oldrev';
+      const newKey = 's82-v188-c1406.cvs--newrev';
+      let currentKey = oldKey;
+
+      const resolveKey = useLiveResolver ? () => currentKey : undefined;
+
+      const oldDownload = cacheCover(
+        client.coverUrls(oldKey),
+        'secret',
+        oldKey,
+        undefined,
+        'server-1',
+        true,
+        'https://books.example.com',
+        undefined,
+        resolveKey,
+      );
+      await oldGate.started;
+
+      currentKey = newKey;
+      const newDownload = cacheCover(
+        client.coverUrls(newKey),
+        'secret',
+        newKey,
+        undefined,
+        'server-1',
+        true,
+        'https://books.example.com',
+        undefined,
+        resolveKey,
+      );
+      await newGate.started;
+
+      if (completionOrder === 'new-first') {
+        newGate.release();
+        await expect(newDownload).resolves.toBe(
+          'web://file://covers/server-1/s82-v188-c1406--newrev.img',
+        );
+        expect(filesOnDisk.has('covers/server-1/s82-v188-c1406--newrev.img')).toBe(true);
+
+        oldGate.release();
+        await expect(oldDownload).resolves.toBe(
+          'web://file://covers/server-1/s82-v188-c1406--newrev.img',
+        );
+      } else {
+        oldGate.release();
+        await expect(oldDownload).resolves.toBe(
+          'web://file://covers/server-1/s82-v188-c1406--oldrev.img',
+        );
+        expect(filesOnDisk.has('covers/server-1/s82-v188-c1406--oldrev.img')).toBe(true);
+
+        newGate.release();
+        await expect(newDownload).resolves.toBe(
+          'web://file://covers/server-1/s82-v188-c1406--newrev.img',
+        );
+      }
+
+      expect([...filesOnDisk.keys()].sort()).toEqual([
+        'covers/server-1/s82-v188-c1406--newrev.img',
+        'covers/server-1/s82-v189-c1407--sibling.img',
+      ]);
+    },
+  );
+
   it('serves an existing prior versioned or legacy {seriesId}.img file offline with zero network requests', async () => {
     const client = new KavitaClient('https://books.example.com', 'secret');
     const refreshedKey = 's82-v188-c1406.cvs--rev2';

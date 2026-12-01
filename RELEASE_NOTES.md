@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: coordinate cover transfers and cleanup by book slot
 - feat: load per-book Kavita covers with versioned caching
 - chore(deps): patch transitive npm audit advisories
 - fix: share generation-bound reader sync and gate recovery reachability on I/O

@@ -354,4 +354,135 @@ describe('Library per-book covers and versioned refresh', () => {
     expect(new Set(updatedListSrcs).size).toBe(4);
     expect(revokedObjectUrls).toContain(initialVol3Src);
   });
+
+  it('aborts an in-flight older cover revision on refresh and keeps the refreshed cover', async () => {
+    let coverGeneration = 'gen1';
+    let releaseHeldGen1Cover: (() => void) | undefined;
+    let gen1Signal: AbortSignal | null | undefined;
+    let gen1Started = false;
+
+    const buildDetail = (generation: string) => ({
+      ...issue51VolumeDetail,
+      volumes: issue51VolumeDetail.volumes.slice(0, 1).map((volume) => ({
+        ...volume,
+        coverImage: `v${volume.id}-${generation}.webp`,
+        chapters: volume.chapters.map((chapter) => ({
+          ...chapter,
+          pagesRead: 4,
+          lastReadingProgressUtc: '2026-09-10T10:00:00Z',
+          lastModifiedUtc: generation === 'gen2' ? '2026-09-12T15:00:00Z' : '2026-09-05T10:00:00Z',
+        })),
+      })),
+    });
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/Series/v2')) {
+        return jsonResponse([
+          {
+            id: 82,
+            libraryId: 1,
+            name: 'The Seven Great Monarchies Of The Ancient Eastern World',
+            format: 3,
+            pages: 44,
+            pagesRead: 4,
+            created: '2026-09-05T00:00:00Z',
+            latestReadDate: '2026-09-10T10:00:00Z',
+            coverImage: 'series82.webp',
+          },
+        ]);
+      }
+      if (url.includes('/api/Series/series-detail')) {
+        return jsonResponse(buildDetail(coverGeneration));
+      }
+      if (url.includes('/api/Image/chapter-cover')) {
+        if (!gen1Started) {
+          gen1Started = true;
+          gen1Signal = init?.signal;
+          await new Promise<void>((resolve) => {
+            releaseHeldGen1Cover = resolve;
+          });
+          return new Response(new TextEncoder().encode('stale-gen1-cover-bytes'), {
+            status: 200,
+            headers: { 'Content-Type': 'image/png' },
+          });
+        }
+        return new Response(new TextEncoder().encode('fresh-gen2-cover-bytes-updated'), {
+          status: 200,
+          headers: { 'Content-Type': 'image/png' },
+        });
+      }
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+    const [initialSeries] = normalizeSeriesPage([
+      {
+        id: 82,
+        libraryId: 1,
+        name: 'The Seven Great Monarchies Of The Ancient Eastern World',
+        format: 3,
+        pages: 44,
+        pagesRead: 4,
+        created: '2026-09-05T00:00:00Z',
+        latestReadDate: '2026-09-10T10:00:00Z',
+        coverImage: 'series82.webp',
+      },
+    ]);
+    await reconcileBooks(
+      server.id,
+      mapSeriesToBooks(server.id, initialSeries!, normalizeSeriesDetail(buildDetail('gen1'))),
+    );
+    await markDownloaded('server-1:82:1406', 'books/vol3.epub', 1955734);
+
+    const Library = (await import('./Library.svelte')).default;
+    const target = document.createElement('div');
+    target.className = 'app-stage';
+    Object.defineProperties(target, {
+      clientWidth: { configurable: true, value: 1024 },
+      clientHeight: { configurable: true, value: 900 },
+    });
+    document.body.appendChild(target);
+    containers.push(target);
+
+    const instance = mount(Library, {
+      target,
+      props: {
+        server,
+        apiKey: 'secret-key',
+        theme: 'fennec',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onChangeServerAddress: vi.fn(),
+      },
+    });
+    mountedInstances.push(instance);
+
+    await waitForCondition(() => gen1Started);
+
+    coverGeneration = 'gen2';
+    const refreshButton = [...target.querySelectorAll<HTMLButtonElement>('header button')].find(
+      (btn) => btn.getAttribute('aria-label')?.toLowerCase().includes('refresh'),
+    );
+    expect(refreshButton).toBeTruthy();
+    refreshButton?.click();
+
+    await waitForCondition(() => Boolean(gen1Signal?.aborted));
+    releaseHeldGen1Cover?.();
+
+    await waitForCondition(() => {
+      const img = target.querySelector<HTMLImageElement>(
+        '#library-results article[data-book-id] img',
+      );
+      return Boolean(img?.getAttribute('src')?.includes('cover-size-30-'));
+    });
+
+    const cardImg = target.querySelector<HTMLImageElement>(
+      '#library-results article[data-book-id] img',
+    );
+    expect(cardImg?.getAttribute('src')).toMatch(/^blob:cover-size-30-/);
+  });
 });

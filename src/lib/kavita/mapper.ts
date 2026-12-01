@@ -292,6 +292,20 @@ export function parseCoverKey(coverKey: string): ParsedCoverKey | null {
   };
 }
 
+export function coverSlotKey(coverKey: string): string {
+  const trimmed = coverKey.trim();
+  if (!trimmed) return '';
+  const parsed = parseCoverKey(trimmed);
+  if (parsed) {
+    return `s${parsed.seriesId}-v${parsed.volumeId}-c${parsed.chapterId}`;
+  }
+  const separatorMatch = /^(.*?)(?:--|:|@)(.+)$/.exec(trimmed);
+  if (separatorMatch?.[1] && separatorMatch[2]) {
+    return separatorMatch[1].trim() || trimmed;
+  }
+  return trimmed;
+}
+
 export function bookCoverKey(
   book: Pick<BookRecord, 'seriesId' | 'volumeId' | 'chapterId' | 'coverKey'>,
 ): string | null {

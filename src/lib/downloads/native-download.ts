@@ -203,9 +203,74 @@ function isSameCoverSlotFile(entryName: string, slotPrefix: string): boolean {
   );
 }
 
+interface CoverSlotState {
+  currentFileName: string;
+  activeCount: number;
+  hadOverlap: boolean;
+  commitChain: Promise<void>;
+}
+
+const coverSlotStates = new Map<string, CoverSlotState>();
+
+function acquireCoverSlot(directory: string, slotPrefix: string, fileName: string): CoverSlotState {
+  const key = `${directory}/${slotPrefix}`;
+  let state = coverSlotStates.get(key);
+  if (!state) {
+    state = {
+      currentFileName: fileName,
+      activeCount: 1,
+      hadOverlap: false,
+      commitChain: Promise.resolve(),
+    };
+    coverSlotStates.set(key, state);
+    return state;
+  }
+  state.currentFileName = fileName;
+  state.activeCount += 1;
+  state.hadOverlap = true;
+  return state;
+}
+
+function releaseCoverSlot(directory: string, slotPrefix: string, state: CoverSlotState): void {
+  state.activeCount = Math.max(0, state.activeCount - 1);
+  const key = `${directory}/${slotPrefix}`;
+  if (state.activeCount === 0 && coverSlotStates.get(key) === state) {
+    coverSlotStates.delete(key);
+  }
+}
+
+function runSerializedSlotCommit<T>(state: CoverSlotState, task: () => Promise<T>): Promise<T> {
+  const next = state.commitChain.then(task, task);
+  state.commitChain = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
+function resolveAuthoritativeSlotFileName(
+  slotPrefix: string,
+  state: CoverSlotState,
+  resolveCurrentCoverKey?: ((slotPrefix: string) => number | string | null | undefined) | undefined,
+): string {
+  if (resolveCurrentCoverKey) {
+    try {
+      const liveKey = resolveCurrentCoverKey(slotPrefix);
+      if (liveKey !== null && liveKey !== undefined && String(liveKey).trim() !== '') {
+        const resolved = resolveCoverCacheKey(liveKey);
+        state.currentFileName = resolved.fileName;
+        return resolved.fileName;
+      }
+    } catch {
+      // Fall back to the latest slot file tracked by cacheCover.
+    }
+  }
+  return state.currentFileName;
+}
+
 async function deleteSupersededCovers(
   directory: string,
-  activeFileName: string,
+  keepFileNames: ReadonlySet<string>,
   slotPrefix: string,
 ): Promise<void> {
   if (typeof Filesystem.readdir !== 'function') return;
@@ -214,7 +279,7 @@ async function deleteSupersededCovers(
   for (const file of listing.files) {
     if (
       file.type !== 'file' ||
-      file.name === activeFileName ||
+      keepFileNames.has(file.name) ||
       !isSameCoverSlotFile(file.name, slotPrefix)
     ) {
       continue;
@@ -334,6 +399,7 @@ async function stagePartialFile<T = void>(options: {
   clearExistingPartial?: boolean;
   transfer: (temporaryUri: string, temporaryPath: string) => Promise<void>;
   verify: (stat: StatResult, temporaryPath: string) => Promise<T> | T;
+  commit?: ((temporaryPath: string, finalPath: string) => Promise<void>) | undefined;
 }): Promise<T> {
   const temporaryPath = `${options.finalPath}${PARTIAL_SUFFIX}`;
   await ensureDataDirectory(options.directory);
@@ -345,7 +411,11 @@ async function stagePartialFile<T = void>(options: {
     await options.transfer(destination.uri, temporaryPath);
     const stat = await statDataPath(temporaryPath);
     const verified = await options.verify(stat, temporaryPath);
-    await renameDataPath(temporaryPath, options.finalPath);
+    if (options.commit) {
+      await options.commit(temporaryPath, options.finalPath);
+    } else {
+      await renameDataPath(temporaryPath, options.finalPath);
+    }
     return verified;
   } catch (error) {
     await deleteDataFileQuietly(temporaryPath);
@@ -610,6 +680,7 @@ export async function cacheCover(
   allowDownload: boolean | (() => boolean | Promise<boolean>) = true,
   serverOrigin?: string,
   beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
+  resolveCurrentCoverKey?: ((slotPrefix: string) => number | string | null | undefined) | undefined,
 ): Promise<string> {
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   const candidateUrls = typeof downloadUrl === 'string' ? [downloadUrl] : [...downloadUrl];
@@ -623,63 +694,130 @@ export async function cacheCover(
   const namespace = safeCoverNamespace(cacheNamespace);
   const directory = `covers/${namespace}`;
   const path = `${directory}/${fileName}`;
-  const valid = await statDataPath(path).catch(() => null);
-  if (!valid || valid.type !== 'file' || valid.size === 0) {
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    const canDownload = typeof allowDownload === 'function' ? await allowDownload() : allowDownload;
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    if (!canDownload) {
-      const fallback = await findOfflineCachedCover(directory, fileName, slotPrefix, seriesId);
+  const slotState = slotPrefix ? acquireCoverSlot(directory, slotPrefix, fileName) : null;
+  try {
+    let resolvedPath = path;
+    const valid = await statDataPath(path).catch(() => null);
+    if (!valid || valid.type !== 'file' || valid.size === 0) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      if (fallback) return fallback;
-      throw new Error('Offline');
-    }
-    await stagePartialFile({
-      directory,
-      finalPath: path,
-      clearExistingPartial: true,
-      transfer: async (temporaryUri, temporaryPath) => {
-        for (let index = 0; index < targets.length; index += 1) {
-          const target = targets[index]!;
-          try {
-            await downloadFileWithRedirects({
-              initialUrl: target.url,
-              normalizedInitialUrl: target.normalizedUrl,
-              serverOrigin: target.serverOrigin,
-              path: temporaryUri,
-              apiKey,
-              connectTimeout: 5_000,
-              readTimeout: 5_000,
-              signal,
-              beforeTransfer,
-            });
-            break;
-          } catch (error) {
-            if (error instanceof KavitaError || error instanceof EpubTransferError) throw error;
-            const { status } = readTransferFailure(error);
-            if (status === 404 && index + 1 < targets.length) {
-              await deleteDataFileQuietly(temporaryPath);
-              continue;
+      const canDownload =
+        typeof allowDownload === 'function' ? await allowDownload() : allowDownload;
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (!canDownload) {
+        const fallback = await findOfflineCachedCover(directory, fileName, slotPrefix, seriesId);
+        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        if (fallback) return fallback;
+        throw new Error('Offline');
+      }
+      await stagePartialFile({
+        directory,
+        finalPath: path,
+        clearExistingPartial: true,
+        transfer: async (temporaryUri, temporaryPath) => {
+          for (let index = 0; index < targets.length; index += 1) {
+            const target = targets[index]!;
+            try {
+              await downloadFileWithRedirects({
+                initialUrl: target.url,
+                normalizedInitialUrl: target.normalizedUrl,
+                serverOrigin: target.serverOrigin,
+                path: temporaryUri,
+                apiKey,
+                connectTimeout: 5_000,
+                readTimeout: 5_000,
+                signal,
+                beforeTransfer,
+              });
+              break;
+            } catch (error) {
+              if (error instanceof KavitaError || error instanceof EpubTransferError) throw error;
+              const { status } = readTransferFailure(error);
+              if (status === 404 && index + 1 < targets.length) {
+                await deleteDataFileQuietly(temporaryPath);
+                continue;
+              }
+              throw error;
             }
-            throw error;
           }
+        },
+        verify: (downloaded) => {
+          if (downloaded.type !== 'file' || downloaded.size === 0)
+            throw new Error('Kavita returned an empty cover.');
+        },
+        commit:
+          slotPrefix && slotState
+            ? (temporaryPath, finalPath) =>
+                runSerializedSlotCommit(slotState, async () => {
+                  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+                  const currentFileName = resolveAuthoritativeSlotFileName(
+                    slotPrefix,
+                    slotState,
+                    resolveCurrentCoverKey,
+                  );
+                  if (currentFileName !== fileName) {
+                    const currentPath = `${directory}/${currentFileName}`;
+                    const currentStat = await statDataPath(currentPath).catch(() => null);
+                    if (currentStat?.type === 'file' && currentStat.size > 0) {
+                      await deleteDataFileQuietly(temporaryPath);
+                      await deleteSupersededCovers(
+                        directory,
+                        new Set([currentFileName]),
+                        slotPrefix,
+                      );
+                      resolvedPath = currentPath;
+                      return;
+                    }
+                    await renameDataPath(temporaryPath, finalPath);
+                    await deleteSupersededCovers(
+                      directory,
+                      new Set([currentFileName, fileName]),
+                      slotPrefix,
+                    );
+                    resolvedPath = finalPath;
+                    return;
+                  }
+                  await renameDataPath(temporaryPath, finalPath);
+                  const verifiedCurrent = resolveAuthoritativeSlotFileName(
+                    slotPrefix,
+                    slotState,
+                    resolveCurrentCoverKey,
+                  );
+                  if (verifiedCurrent === fileName) {
+                    await deleteSupersededCovers(directory, new Set([fileName]), slotPrefix);
+                  } else {
+                    await deleteSupersededCovers(
+                      directory,
+                      new Set([verifiedCurrent, fileName]),
+                      slotPrefix,
+                    );
+                  }
+                  resolvedPath = finalPath;
+                })
+            : undefined,
+      });
+    } else if (slotPrefix && slotState && slotState.hadOverlap) {
+      await runSerializedSlotCommit(slotState, async () => {
+        const currentFileName = resolveAuthoritativeSlotFileName(
+          slotPrefix,
+          slotState,
+          resolveCurrentCoverKey,
+        );
+        if (currentFileName === fileName) {
+          await deleteSupersededCovers(directory, new Set([fileName]), slotPrefix);
         }
-      },
-      verify: (downloaded) => {
-        if (downloaded.type !== 'file' || downloaded.size === 0)
-          throw new Error('Kavita returned an empty cover.');
-      },
-    });
-    if (slotPrefix) {
-      await deleteSupersededCovers(directory, fileName, slotPrefix);
+      });
+    }
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (valid?.type === 'file' && valid.size > 0 && valid.uri && resolvedPath === path) {
+      return Capacitor.convertFileSrc(valid.uri);
+    }
+    const { webViewUrl } = await resolveDataFileUrls(resolvedPath);
+    return webViewUrl;
+  } finally {
+    if (slotPrefix && slotState) {
+      releaseCoverSlot(directory, slotPrefix, slotState);
     }
   }
-  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-  if (valid?.type === 'file' && valid.size > 0 && valid.uri) {
-    return Capacitor.convertFileSrc(valid.uri);
-  }
-  const { webViewUrl } = await resolveDataFileUrls(path);
-  return webViewUrl;
 }
 
 export async function clearDownloadedBooks(): Promise<void> {
@@ -693,6 +831,7 @@ export async function clearDownloadedBooks(): Promise<void> {
 }
 
 export async function clearCoverCache(): Promise<void> {
+  coverSlotStates.clear();
   if (!Capacitor.isNativePlatform()) return;
   await rmdirDataDirectory('covers').catch(() => {});
 }
