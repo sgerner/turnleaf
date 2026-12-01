@@ -4,6 +4,7 @@
 
 - feat(database): move sync_queue error columns to SQLite v13 and expand upgrade tests
 - feat(i18n): add typed error descriptors, SQLite v13 sync error columns, and live locale updates
+- chore(deps): patch transitive npm audit advisories
 - fix: share generation-bound reader sync and gate recovery reachability on I/O
 - fix: serialize download ownership, handover probes, and offline sync retries
 - fix: ignore superseded offline probe results in networkAvailable
