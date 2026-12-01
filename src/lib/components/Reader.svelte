@@ -81,6 +81,16 @@
     accept?: () => Promise<void>;
   };
 
+  type TocSelectionOperation = {
+    session: ReaderSession;
+    dialogId: number;
+    requestId: number;
+    href: string;
+    rowIndex: number;
+    hasFragment: boolean;
+    settled: boolean;
+  };
+
   let {
     bookUrl,
     bookId,
@@ -144,7 +154,10 @@
   let selectedTocHref = $state<string | null>(null);
   let selectedTocRowIndex = $state(-1);
   let selectedTocCfi = $state<string | null>(null);
-  let pendingTocSelection: { href: string; rowIndex: number; settled: boolean } | null = null;
+  let tocDialogId = 0;
+  let tocFocusRequestId = 0;
+  let tocSelectionRequestId = 0;
+  let pendingTocSelection: TocSelectionOperation | null = null;
   let awaitingPostDisplayRelocation = false;
   let tocVirtualWindow = $state<VirtualWindow>(
     calculateVirtualWindow(0, 1, TOC_ROW_HEIGHT_PX, 0, 0, TOC_OVERSCAN_ROWS),
@@ -264,6 +277,7 @@
     selectedTocHref = null;
     selectedTocRowIndex = -1;
     selectedTocCfi = null;
+    tocSelectionRequestId += 1;
     pendingTocSelection = null;
     awaitingPostDisplayRelocation = false;
     await nextSession.open(
@@ -281,11 +295,23 @@
         ) {
           selectedText = null;
         }
-        if (pendingTocSelection) {
-          selectedTocHref = pendingTocSelection.href;
-          selectedTocRowIndex = pendingTocSelection.rowIndex;
-          selectedTocCfi = next.cfi;
-          pendingTocSelection.settled = true;
+        const activePendingToc =
+          pendingTocSelection &&
+          ownsTocSelection(pendingTocSelection) &&
+          matchesPendingTocSection(pendingTocSelection.href, next.href)
+            ? pendingTocSelection
+            : null;
+        if (activePendingToc) {
+          if (activePendingToc.hasFragment) {
+            selectedTocHref = activePendingToc.href;
+            selectedTocRowIndex = activePendingToc.rowIndex;
+            selectedTocCfi = next.cfi;
+          } else {
+            selectedTocHref = null;
+            selectedTocRowIndex = -1;
+            selectedTocCfi = null;
+          }
+          activePendingToc.settled = true;
           awaitingPostDisplayRelocation = false;
         } else if (
           awaitingPostDisplayRelocation &&
@@ -338,7 +364,7 @@
     );
     if (!destroyed) {
       sessionReady = true;
-      spineHrefs = typeof nextSession.spineHrefs === 'function' ? nextSession.spineHrefs() : [];
+      spineHrefs = nextSession.spineHrefs?.() ?? [];
       toc = nextSession.tableOfContents();
       nextSession.updateHighlights(annotations);
       updateDocumentTitle();
@@ -447,6 +473,7 @@
     document.title = previousDocumentTitle;
     if (hideTimer !== null) window.clearTimeout(hideTimer);
     if (tocVirtualizationFrame !== null) window.cancelAnimationFrame(tocVirtualizationFrame);
+    pendingTocSelection = null;
     flushPendingPreferences();
     searchController?.abort();
     const handle = resumeHandle;
@@ -554,15 +581,56 @@
     if (controlsVisible && !hasOpenReaderPanel()) scheduleChromeHide();
   }
 
+  function resetTocDialogState(): void {
+    tocDialogId += 1;
+    tocFocusRequestId += 1;
+    tocSelectionRequestId += 1;
+    pendingTocSelection = null;
+    tocVisible = false;
+    tocOpener = null;
+    focusedTocIndex = -1;
+    if (tocVirtualizationFrame !== null) {
+      window.cancelAnimationFrame(tocVirtualizationFrame);
+      tocVirtualizationFrame = null;
+    }
+  }
+
+  function isActiveTocDialog(dialogId: number): boolean {
+    return !destroyed && tocVisible && tocDialogId === dialogId;
+  }
+
+  function isTopTocDialog(dialogId: number): boolean {
+    return isActiveTocDialog(dialogId) && !hasTopLevelAlert();
+  }
+
+  function ownsTocSelection(operation: TocSelectionOperation): boolean {
+    return (
+      isTopTocDialog(operation.dialogId) &&
+      session === operation.session &&
+      tocSelectionRequestId === operation.requestId &&
+      pendingTocSelection === operation
+    );
+  }
+
+  function matchesPendingTocSection(pendingHref: string, relocatedHref: string): boolean {
+    const pendingSection = canonicalSectionHref(pendingHref);
+    const relocatedSection = canonicalSectionHref(relocatedHref);
+    if (!pendingSection || !relocatedSection) return true;
+    return (
+      pendingSection === relocatedSection ||
+      relocatedSection.endsWith(`/${pendingSection}`) ||
+      pendingSection.endsWith(`/${relocatedSection}`)
+    );
+  }
+
   function openSettings(): void {
     pauseChromeHide();
     settingsOpener = activeElement();
+    resetTocDialogState();
     settingsVisible = true;
-    tocVisible = false;
     bookmarksVisible = false;
     annotationsVisible = false;
     searchVisible = false;
-    tocOpener = null;
     bookmarksOpener = null;
     annotationsOpener = null;
     searchOpener = null;
@@ -581,7 +649,9 @@
   function openToc(): void {
     flushPendingAppearance();
     pauseChromeHide();
-    tocOpener = activeElement();
+    const opener = activeElement();
+    resetTocDialogState();
+    tocOpener = opener;
     tocVisible = true;
     settingsVisible = false;
     bookmarksVisible = false;
@@ -591,19 +661,12 @@
     bookmarksOpener = null;
     annotationsOpener = null;
     searchOpener = null;
-    focusedTocIndex = -1;
-    void initializeTocDialog();
+    void initializeTocDialog(tocDialogId, tocFocusRequestId);
   }
 
   function closeToc(): void {
-    tocVisible = false;
-    focusedTocIndex = -1;
-    if (tocVirtualizationFrame !== null) {
-      window.cancelAnimationFrame(tocVirtualizationFrame);
-      tocVirtualizationFrame = null;
-    }
     const opener = tocOpener;
-    tocOpener = null;
+    resetTocDialogState();
     restoreModalFocus(opener);
     resumeChromeHide();
   }
@@ -612,13 +675,12 @@
     flushPendingAppearance();
     pauseChromeHide();
     bookmarksOpener = activeElement();
+    resetTocDialogState();
     bookmarksVisible = true;
     settingsVisible = false;
-    tocVisible = false;
     annotationsVisible = false;
     searchVisible = false;
     settingsOpener = null;
-    tocOpener = null;
     annotationsOpener = null;
     searchOpener = null;
     focusModal(() => bookmarksPanel);
@@ -655,13 +717,12 @@
     annotationsOpener = activeElement();
     refreshVisiblePassages();
     annotationMessage = '';
+    resetTocDialogState();
     annotationsVisible = true;
     settingsVisible = false;
-    tocVisible = false;
     bookmarksVisible = false;
     searchVisible = false;
     settingsOpener = null;
-    tocOpener = null;
     bookmarksOpener = null;
     searchOpener = null;
     searchController?.abort();
@@ -702,13 +763,12 @@
     flushPendingAppearance();
     pauseChromeHide();
     searchOpener = activeElement();
+    resetTocDialogState();
     searchVisible = true;
     settingsVisible = false;
-    tocVisible = false;
     bookmarksVisible = false;
     annotationsVisible = false;
     settingsOpener = null;
-    tocOpener = null;
     bookmarksOpener = null;
     annotationsOpener = null;
     searchError = '';
@@ -729,17 +789,11 @@
   function closeOpenSubpanels(): void {
     flushPendingAppearance();
     settingsVisible = false;
-    tocVisible = false;
-    focusedTocIndex = -1;
-    if (tocVirtualizationFrame !== null) {
-      window.cancelAnimationFrame(tocVirtualizationFrame);
-      tocVirtualizationFrame = null;
-    }
+    resetTocDialogState();
     bookmarksVisible = false;
     annotationsVisible = false;
     searchVisible = false;
     settingsOpener = null;
-    tocOpener = null;
     bookmarksOpener = null;
     annotationsOpener = null;
     searchOpener = null;
@@ -876,9 +930,12 @@
     });
   }
 
-  async function initializeTocDialog(): Promise<void> {
+  async function initializeTocDialog(
+    dialogId = tocDialogId,
+    focusRequestId = tocFocusRequestId,
+  ): Promise<void> {
     await tick();
-    if (destroyed || !tocVisible) return;
+    if (!isActiveTocDialog(dialogId)) return;
     const container = tocScrollContainer;
     if (container) {
       const viewportHeight = tocViewportHeight(container);
@@ -911,7 +968,7 @@
         container.scrollTop = 0;
       }
     }
-    if (destroyed || !tocVisible || hasTopLevelAlert()) return;
+    if (!isTopTocDialog(dialogId) || tocFocusRequestId !== focusRequestId) return;
     const currentItem = container?.querySelector<HTMLElement>('[aria-current="location"]') ?? null;
     if (currentItem) {
       currentItem.focus({ preventScroll: true });
@@ -936,9 +993,13 @@
     updateTocVirtualWindow(index);
   }
 
-  async function scrollToTocRow(index: number): Promise<HTMLButtonElement | null> {
+  async function scrollToTocRow(
+    index: number,
+    dialogId = tocDialogId,
+    requestId = tocFocusRequestId,
+  ): Promise<HTMLButtonElement | null> {
     const container = tocScrollContainer;
-    if (!container) return null;
+    if (!container || !isTopTocDialog(dialogId)) return null;
     const viewportHeight = tocViewportHeight(container);
     const rowTop = index * TOC_ROW_HEIGHT_PX;
     const rowBottom = rowTop + TOC_ROW_HEIGHT_PX;
@@ -949,22 +1010,53 @@
     }
     updateTocVirtualWindow(index);
     await tick();
+    if (
+      !isTopTocDialog(dialogId) ||
+      tocFocusRequestId !== requestId ||
+      tocScrollContainer !== container
+    ) {
+      return null;
+    }
     return container.querySelector<HTMLButtonElement>(`[data-toc-index="${index}"]`);
   }
 
-  async function selectTocItem(href: string, rowIndex: number): Promise<void> {
-    if (!session) return;
+  async function focusTocRow(index: number): Promise<void> {
+    const dialogId = tocDialogId;
+    if (!isTopTocDialog(dialogId)) return;
+    tocFocusRequestId += 1;
+    const requestId = tocFocusRequestId;
+    const button = await scrollToTocRow(index, dialogId, requestId);
+    if (!isTopTocDialog(dialogId) || tocFocusRequestId !== requestId) return;
+    button?.focus();
+  }
+
+  async function selectTocItem(
+    href: string,
+    rowIndex: number,
+    triggerElement: HTMLElement | null = null,
+  ): Promise<void> {
+    const activeSession = session;
+    if (!activeSession || !tocVisible || hasTopLevelAlert()) return;
     flushPendingAppearance();
-    const opener = activeElement();
-    const hasFragment = Boolean(decodeHrefFragment(href));
-    const pending = hasFragment ? { href, rowIndex, settled: false } : null;
-    pendingTocSelection = pending;
+    const opener = triggerElement ?? activeElement();
+    tocFocusRequestId += 1;
+    tocSelectionRequestId += 1;
+    const operation: TocSelectionOperation = {
+      session: activeSession,
+      dialogId: tocDialogId,
+      requestId: tocSelectionRequestId,
+      href,
+      rowIndex,
+      hasFragment: Boolean(decodeHrefFragment(href)),
+      settled: false,
+    };
+    pendingTocSelection = operation;
     awaitingPostDisplayRelocation = false;
     try {
-      await session.display(href);
-      if (destroyed) return;
-      if (pending) {
-        if (!pending.settled) {
+      await activeSession.display(href);
+      if (!ownsTocSelection(operation)) return;
+      if (operation.hasFragment) {
+        if (!operation.settled) {
           selectedTocHref = href;
           selectedTocRowIndex = rowIndex;
           selectedTocCfi = location?.cfi ?? null;
@@ -974,27 +1066,49 @@
         selectedTocHref = null;
         selectedTocRowIndex = -1;
         selectedTocCfi = null;
+        awaitingPostDisplayRelocation = false;
       }
       closeToc();
     } catch (cause) {
-      selectedTocHref = null;
-      selectedTocRowIndex = -1;
-      selectedTocCfi = null;
+      if (!ownsTocSelection(operation)) return;
+      if (operation.settled) {
+        selectedTocHref = null;
+        selectedTocRowIndex = -1;
+        selectedTocCfi = null;
+      }
       awaitingPostDisplayRelocation = false;
-      if (destroyed) return;
+      tocSelectionRequestId += 1;
+      pendingTocSelection = null;
+      const liveRowButton =
+        rowIndex >= 0
+          ? (tocScrollContainer?.querySelector<HTMLElement>(`[data-toc-index="${rowIndex}"]`) ??
+            null)
+          : null;
+      const errorReturnTarget =
+        opener && opener.isConnected && tocPanel?.contains(opener)
+          ? opener
+          : (liveRowButton ?? opener);
       openReaderError(
         cause instanceof Error && cause.message
           ? cause.message
           : t('reader.error.pageDisplayFailed'),
-        opener,
+        errorReturnTarget,
       );
     } finally {
-      pendingTocSelection = null;
+      if (pendingTocSelection === operation) {
+        pendingTocSelection = null;
+      }
     }
   }
 
   async function continueTocTabbing(event: KeyboardEvent, index: number): Promise<void> {
-    if (event.key !== 'Tab' || event.defaultPrevented || !tocVirtualized || !tocScrollContainer) {
+    if (
+      event.key !== 'Tab' ||
+      event.defaultPrevented ||
+      !tocVirtualized ||
+      !tocScrollContainer ||
+      !isTopTocDialog(tocDialogId)
+    ) {
       return;
     }
     const nextIndex = index + (event.shiftKey ? -1 : 1);
@@ -1002,8 +1116,7 @@
     if (renderedTocIndices.includes(nextIndex)) return;
 
     event.preventDefault();
-    const nextButton = await scrollToTocRow(nextIndex);
-    nextButton?.focus();
+    await focusTocRow(nextIndex);
   }
 
   function searchResultSectionLabel(result: ReaderSearchResult): string {
@@ -1459,6 +1572,7 @@
 
   async function openSearchResult(result: ReaderSearchResult): Promise<void> {
     if (!session) return;
+    awaitingPostDisplayRelocation = false;
     flushPendingAppearance();
     try {
       await session.displayCfi(result.cfi);
@@ -1471,6 +1585,7 @@
 
   async function returnToLocation(saved: StoredReaderLocation): Promise<void> {
     if (!session) return;
+    awaitingPostDisplayRelocation = false;
     flushPendingAppearance();
     const opener = activeElement();
     try {
@@ -1485,6 +1600,7 @@
 
   async function returnToLink(): Promise<void> {
     if (!session || !linkReturnTarget) return;
+    awaitingPostDisplayRelocation = false;
     flushPendingAppearance();
     const opener = activeElement();
     const restoreLink = opener === returnToLinkButton;
@@ -1556,6 +1672,7 @@
     reader: ReaderSession,
     progress: { xpath: string | null; percentage: number | null },
   ): Promise<void> {
+    awaitingPostDisplayRelocation = false;
     if (progress.xpath) {
       const restored = await reader.displayServerLocation(progress.xpath);
       if (restored) return;
@@ -2350,7 +2467,8 @@
                     aria-current={isCurrent ? 'location' : undefined}
                     data-toc-index={rowIndex >= 0 ? rowIndex : undefined}
                     type="button"
-                    onclick={() => void selectTocItem(item.href, rowIndex)}
+                    onclick={(event) =>
+                      void selectTocItem(item.href, rowIndex, event.currentTarget)}
                   >
                     {item.label}
                   </button>
@@ -2399,7 +2517,8 @@
                           data-toc-index={row.index}
                           type="button"
                           onkeydown={(event) => void continueTocTabbing(event, row.index)}
-                          onclick={() => void selectTocItem(row.href, row.index)}
+                          onclick={(event) =>
+                            void selectTocItem(row.href, row.index, event.currentTarget)}
                         >
                           <span class="truncate">{row.label}</span>
                         </button>

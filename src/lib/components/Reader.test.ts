@@ -1528,4 +1528,325 @@ describe('Reader mount lifecycle', () => {
     expect(target.querySelector('#reader-contents')).not.toBeNull();
     expect(document.activeElement).toBe(nextRowBtn);
   });
+
+  it('ignores stale TOC selection completions and errors after another selection or close/reopen', async () => {
+    const createDeferred = () => {
+      let resolve!: () => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<void>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+
+    spineHrefsSessionMock.mockReturnValue(['Text/part-1.xhtml', 'Text/epilogue.xhtml']);
+    tocSessionMock.mockReturnValue([
+      {
+        label: 'Part I',
+        href: 'Text/part-1.xhtml#part-1',
+        children: [
+          { label: 'Chapter 1', href: 'Text/part-1.xhtml#ch-1', children: [] },
+          { label: 'Scene 1.2', href: 'Text/part-1.xhtml#scene-2', children: [] },
+        ],
+      },
+      { label: 'Epilogue', href: 'Text/epilogue.xhtml', children: [] },
+    ]);
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:toc-races',
+        bookId: 'book-toc-races',
+        title: 'Race Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    const samePageLocation: ReaderLocation = {
+      cfi: 'epubcfi(/6/2!/4/2/1:0)',
+      xpath: '/body/DocFragment[1]/body/h1[1]',
+      href: 'Text/part-1.xhtml',
+      percentage: 0.25,
+      spineIndex: 0,
+      pageIndex: 0,
+      pageCount: 1,
+      passedAnchors: ['part-1'],
+    };
+    currentHandlers()?.onRelocated(samePageLocation, 'restore');
+    await settle();
+
+    const openContents = async () => {
+      target
+        .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')
+        ?.click();
+      await settle();
+      const contentsBtn = target.querySelector<HTMLButtonElement>(
+        '[aria-controls="reader-contents"]',
+      );
+      expect(contentsBtn).not.toBeNull();
+      contentsBtn!.click();
+      await settle();
+    };
+
+    const findTocButton = (label: string): HTMLButtonElement => {
+      const btn = Array.from(
+        target.querySelectorAll<HTMLButtonElement>('#reader-contents button'),
+      ).find((candidate) => candidate.textContent?.trim() === label);
+      expect(btn).toBeDefined();
+      return btn!;
+    };
+
+    // 1. Delayed selection followed by another selection where older settles while newer is still pending
+    await openContents();
+    const firstSelection = createDeferred();
+    const secondSelection = createDeferred();
+    displaySessionMock
+      .mockImplementationOnce(() => firstSelection.promise)
+      .mockImplementationOnce(() => secondSelection.promise);
+
+    findTocButton('Chapter 1').click();
+    await settle();
+    expect(target.querySelector('#reader-contents')).not.toBeNull();
+
+    findTocButton('Scene 1.2').click();
+    await settle();
+    expect(displaySessionMock).toHaveBeenNthCalledWith(1, 'Text/part-1.xhtml#ch-1');
+    expect(displaySessionMock).toHaveBeenNthCalledWith(2, 'Text/part-1.xhtml#scene-2');
+
+    // Older selection resolves while newer selection is still in flight:
+    // must not close TOC or clear pendingTocSelection owned by Scene 1.2
+    firstSelection.resolve();
+    await settle();
+    expect(target.querySelector('#reader-contents')).not.toBeNull();
+
+    // Newer selection relocates on same single-page CFI and resolves -> closes TOC and retains Scene 1.2
+    currentHandlers()?.onRelocated(samePageLocation, 'navigation');
+    secondSelection.resolve();
+    await settle();
+    expect(target.querySelector('#reader-contents')).toBeNull();
+
+    await openContents();
+    expect(
+      target.querySelector('#reader-contents [aria-current="location"]')?.textContent?.trim(),
+    ).toBe('Scene 1.2');
+
+    // 2. Delayed bare selection settles AFTER a newer fragment selection already completed and TOC reopened
+    const staleBareSelection = createDeferred();
+    displaySessionMock
+      .mockImplementationOnce(() => staleBareSelection.promise)
+      .mockImplementationOnce(async () => {
+        currentHandlers()?.onRelocated(samePageLocation, 'navigation');
+      });
+
+    findTocButton('Epilogue').click();
+    await settle();
+    expect(target.querySelector('#reader-contents')).not.toBeNull();
+
+    findTocButton('Scene 1.2').click();
+    await settle();
+    expect(target.querySelector('#reader-contents')).toBeNull();
+
+    // Reopen TOC before stale bare selection resolves
+    await openContents();
+    const reopenedSceneBtn = findTocButton('Scene 1.2');
+    expect(document.activeElement).toBe(reopenedSceneBtn);
+
+    staleBareSelection.resolve();
+    await settle();
+
+    // Older bare selection must neither close the reopened panel nor clear Scene 1.2 state
+    expect(target.querySelector('#reader-contents')).not.toBeNull();
+    expect(document.activeElement).toBe(reopenedSceneBtn);
+    expect(
+      target.querySelector('#reader-contents [aria-current="location"]')?.textContent?.trim(),
+    ).toBe('Scene 1.2');
+
+    // 3. Delayed failing selection followed by newer succeeding selection: must not show stale error or clear newer state
+    const staleFailingSelection = createDeferred();
+    displaySessionMock
+      .mockImplementationOnce(() => staleFailingSelection.promise)
+      .mockImplementationOnce(async () => {
+        currentHandlers()?.onRelocated(samePageLocation, 'navigation');
+      });
+
+    findTocButton('Chapter 1').click();
+    await settle();
+    findTocButton('Scene 1.2').click();
+    await settle();
+    expect(target.querySelector('#reader-contents')).toBeNull();
+
+    staleFailingSelection.reject(new Error('Stale selection failure'));
+    await settle();
+
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+    await openContents();
+    expect(
+      target.querySelector('#reader-contents [aria-current="location"]')?.textContent?.trim(),
+    ).toBe('Scene 1.2');
+
+    // 4. Delayed selection followed by close/reopen (both resolve and reject)
+    const delayedBeforeReopenResolve = createDeferred();
+    displaySessionMock.mockImplementationOnce(() => delayedBeforeReopenResolve.promise);
+    findTocButton('Chapter 1').click();
+    await settle();
+
+    // Close TOC and immediately reopen it while Chapter 1 display() is still pending
+    target.querySelector<HTMLButtonElement>('[aria-label="Close table of contents"]')!.click();
+    await settle();
+    expect(target.querySelector('#reader-contents')).toBeNull();
+
+    await openContents();
+    const activeAfterReopen = findTocButton('Scene 1.2');
+    expect(document.activeElement).toBe(activeAfterReopen);
+
+    delayedBeforeReopenResolve.resolve();
+    await settle();
+
+    // Must not close the reopened TOC or overwrite Scene 1.2 with Chapter 1
+    expect(target.querySelector('#reader-contents')).not.toBeNull();
+    expect(document.activeElement).toBe(activeAfterReopen);
+    expect(
+      target.querySelector('#reader-contents [aria-current="location"]')?.textContent?.trim(),
+    ).toBe('Scene 1.2');
+
+    const delayedBeforeReopenReject = createDeferred();
+    displaySessionMock.mockImplementationOnce(() => delayedBeforeReopenReject.promise);
+    findTocButton('Chapter 1').click();
+    await settle();
+
+    target.querySelector<HTMLButtonElement>('[aria-label="Close table of contents"]')!.click();
+    await settle();
+    await openContents();
+    const activeAfterSecondReopen = findTocButton('Scene 1.2');
+    expect(document.activeElement).toBe(activeAfterSecondReopen);
+
+    delayedBeforeReopenReject.reject(new Error('Closed panel failure'));
+    await settle();
+
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(target.querySelector('#reader-contents')).not.toBeNull();
+    expect(document.activeElement).toBe(activeAfterSecondReopen);
+    expect(
+      target.querySelector('#reader-contents [aria-current="location"]')?.textContent?.trim(),
+    ).toBe('Scene 1.2');
+  });
+
+  it('guards asynchronous virtualized TOC Tab focus completion across Escape, reopen, and top-level alerts', async () => {
+    const totalChapters = 180;
+    spineHrefsSessionMock.mockReturnValue(
+      Array.from({ length: totalChapters }, (_, idx) => `Text/ch-${idx + 1}.xhtml`),
+    );
+    tocSessionMock.mockReturnValue(
+      Array.from({ length: totalChapters }, (_, idx) => ({
+        label: `Chapter ${idx + 1}`,
+        href: `Text/ch-${idx + 1}.xhtml`,
+        children: [],
+      })),
+    );
+
+    const onSyncLatest = vi.fn(() =>
+      Promise.resolve({
+        xpath: '/body/DocFragment[5]/body/p[1]',
+        percentage: 0.2,
+        accept: () => Promise.resolve(),
+      }),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:virtual-toc-focus-race',
+        bookId: 'book-virtual-toc-focus-race',
+        title: 'Focus Race Serial',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+        onSyncLatest,
+      },
+    });
+    await settle();
+
+    currentHandlers()?.onRelocated(
+      {
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        xpath: '/body/DocFragment[1]/body/p[1]',
+        href: 'Text/ch-1.xhtml',
+        percentage: 0.01,
+        spineIndex: 0,
+        pageIndex: 0,
+        pageCount: 1,
+      },
+      'restore',
+    );
+    await settle();
+
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    await settle();
+    const contentsBtn = target.querySelector<HTMLButtonElement>(
+      '[aria-controls="reader-contents"]',
+    )!;
+    contentsBtn.focus();
+    contentsBtn.click();
+    await settle();
+
+    const getTailRenderedRow = (): HTMLButtonElement => {
+      const buttons = Array.from(
+        target.querySelectorAll<HTMLButtonElement>('#reader-contents [data-toc-index]'),
+      );
+      // Exclude sentinel index 179 so we pick the last contiguous window row (next index not yet rendered)
+      const nonSentinel = buttons.filter((btn) => Number(btn.dataset.tocIndex) < totalChapters - 1);
+      return nonSentinel.at(-1)!;
+    };
+
+    // 1. Tab at window boundary raced by Escape before tick settles must not move focus away from opener
+    const tailRow = getTailRenderedRow();
+    tailRow.focus();
+    tailRow.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }),
+    );
+    target
+      .querySelector<HTMLElement>('#reader-contents')!
+      .dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+    await settle();
+
+    expect(target.querySelector('#reader-contents')).toBeNull();
+    expect(document.activeElement).toBe(contentsBtn);
+
+    // 2. Tab at window boundary raced by panel close + reopen must keep focus on the newly opened active row
+    contentsBtn.click();
+    await settle();
+    const tailRowBeforeReopen = getTailRenderedRow();
+    tailRowBeforeReopen.focus();
+    tailRowBeforeReopen.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }),
+    );
+    target.querySelector<HTMLButtonElement>('[aria-label="Close table of contents"]')!.click();
+    contentsBtn.click();
+    await settle();
+
+    expect(document.activeElement).toBe(
+      target.querySelector<HTMLButtonElement>('#reader-contents [data-toc-index="0"]'),
+    );
+
+    // 3. Tab at window boundary raced by a top-level alert must not steal focus from the alertdialog
+    const tailRowBeforeAlert = getTailRenderedRow();
+    tailRowBeforeAlert.focus();
+    tailRowBeforeAlert.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }),
+    );
+    target.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!.click();
+    await settle();
+
+    const alertDialog = target.querySelector<HTMLElement>(
+      '[role="alertdialog"][aria-modal="true"]',
+    );
+    expect(alertDialog).not.toBeNull();
+    expect(alertDialog!.contains(document.activeElement)).toBe(true);
+  });
 });
