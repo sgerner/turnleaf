@@ -49,7 +49,9 @@ vi.mock('@capacitor/network', () => ({
 
 import { FileTransfer } from '@capacitor/file-transfer';
 import { Filesystem } from '@capacitor/filesystem';
+import { Network, type ConnectionStatus } from '@capacitor/network';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
+import { recordTransportDisconnect } from '../kavita/reachability';
 import {
   getCredentialState,
   markCredentialMissing,
@@ -78,6 +80,12 @@ beforeEach(() => {
   native.deleted = [];
   native.renamed = false;
   native.connected = true;
+  vi.mocked(Network.getStatus)
+    .mockReset()
+    .mockImplementation(async () => ({
+      connected: native.connected,
+      connectionType: native.connected ? 'wifi' : 'none',
+    }));
   vi.mocked(FileTransfer.downloadFile)
     .mockReset()
     .mockResolvedValue({} as never);
@@ -1187,5 +1195,166 @@ describe('local EPUB directory listing and bulk cleanup', () => {
 
     vi.mocked(Filesystem.rmdir).mockRejectedValueOnce(new Error('Permission denied'));
     await expect(clearDownloadedBooks()).rejects.toThrow('Permission denied');
+  });
+
+  it('blocks native transfers on disconnect-during-probe across initial and redirect hops', async () => {
+    let resolveBeforeGate: ((allowed: boolean) => void) | undefined;
+    const beforeGatePromise = downloadEpub(
+      'https://books.example.com/api/Download/chapter?chapterId=42',
+      'secret',
+      'server-book',
+      undefined,
+      'https://books.example.com',
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveBeforeGate = resolve;
+        }),
+    );
+    await vi.waitFor(() => {
+      expect(resolveBeforeGate).toBeDefined();
+    });
+    recordTransportDisconnect();
+    resolveBeforeGate!(true);
+
+    await expect(beforeGatePromise).rejects.toMatchObject({
+      connectionFailed: true,
+      transportDenied: true,
+    });
+    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+    expect(native.deleted).toContain('books/server-book.epub.partial');
+
+    native.deleted = [];
+    let resolveRedirectProbe: ((status: ConnectionStatus) => void) | undefined;
+    vi.mocked(Network.getStatus)
+      .mockResolvedValueOnce({ connected: true, connectionType: 'wifi' })
+      .mockImplementationOnce(
+        () =>
+          new Promise<ConnectionStatus>((resolve) => {
+            resolveRedirectProbe = resolve;
+          }),
+      );
+    vi.mocked(FileTransfer.downloadFile).mockRejectedValueOnce({
+      code: 'OS-PLUG-FLTR-0010',
+      data: { httpStatus: 302, headers: { Location: '/api/Download/step-2' } },
+    });
+
+    const redirectPromise = downloadEpub(
+      'https://books.example.com/api/Download/chapter?chapterId=42',
+      'secret',
+      'server-book',
+      undefined,
+      'https://books.example.com',
+      async () => true,
+    );
+    await vi.waitFor(() => {
+      expect(resolveRedirectProbe).toBeDefined();
+    });
+
+    recordTransportDisconnect();
+    resolveRedirectProbe!({ connected: true, connectionType: 'wifi' });
+
+    await expect(redirectPromise).rejects.toMatchObject({
+      connectionFailed: true,
+      transportDenied: true,
+    });
+    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
+    expect(native.deleted).toContain('books/server-book.epub.partial');
+  });
+
+  it('revalidates native reachability on disconnect-at-dispatch across cover and EPUB redirect hops', async () => {
+    vi.mocked(Filesystem.stat).mockRejectedValue({ code: 'OS-PLUG-FILE-0008' });
+    vi.mocked(Network.getStatus).mockResolvedValueOnce({
+      connected: false,
+      connectionType: 'none',
+    });
+
+    await expect(
+      cacheCover(
+        'https://books.example.com/api/Image/series-cover?seriesId=1',
+        'secret',
+        1,
+        undefined,
+        'server-1',
+        true,
+        'https://books.example.com',
+        async () => true,
+      ),
+    ).rejects.toMatchObject({
+      connectionFailed: true,
+      transportDenied: true,
+    });
+    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+
+    vi.mocked(Network.getStatus)
+      .mockResolvedValueOnce({ connected: false, connectionType: 'wifi' })
+      .mockResolvedValueOnce({ connected: false, connectionType: 'none' });
+    vi.mocked(FileTransfer.downloadFile).mockRejectedValueOnce({
+      code: 'OS-PLUG-FLTR-0010',
+      data: { httpStatus: 302, headers: { Location: '/api/Image/series-cover-final?seriesId=1' } },
+    });
+
+    await expect(
+      cacheCover(
+        'http://192.168.1.20:5000/api/Image/series-cover?seriesId=1',
+        'secret',
+        1,
+        undefined,
+        'server-1',
+        true,
+        'http://192.168.1.20:5000',
+        async () => true,
+      ),
+    ).rejects.toMatchObject({
+      connectionFailed: true,
+      transportDenied: true,
+    });
+    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
+
+    vi.mocked(FileTransfer.downloadFile).mockClear();
+    vi.mocked(Network.getStatus)
+      .mockResolvedValueOnce({ connected: false, connectionType: 'wifi' })
+      .mockResolvedValueOnce({ connected: false, connectionType: 'none' });
+    vi.mocked(FileTransfer.downloadFile).mockRejectedValueOnce({
+      code: 'OS-PLUG-FLTR-0010',
+      data: { httpStatus: 302, headers: { Location: '/api/Download/final' } },
+    });
+
+    await expect(
+      downloadEpub(
+        'http://192.168.1.20:5000/api/Download/chapter?chapterId=42',
+        'secret',
+        'server-book',
+        undefined,
+        'http://192.168.1.20:5000',
+        async () => true,
+      ),
+    ).rejects.toMatchObject({
+      connectionFailed: true,
+      transportDenied: true,
+    });
+    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
+
+    vi.mocked(FileTransfer.downloadFile).mockClear();
+    vi.mocked(Network.getStatus).mockResolvedValueOnce({
+      connected: true,
+      connectionType: 'wifi',
+    });
+    await expect(
+      downloadEpub(
+        'https://books.example.com/api/Download/chapter?chapterId=42',
+        'secret',
+        'server-book',
+        undefined,
+        'https://books.example.com',
+        async () => true,
+        undefined,
+        undefined,
+        () => false,
+      ),
+    ).rejects.toMatchObject({
+      connectionFailed: true,
+      transportDenied: true,
+    });
+    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
   });
 });

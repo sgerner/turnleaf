@@ -9,7 +9,13 @@ import {
   type StatResult,
   type WriteFileResult,
 } from '@capacitor/filesystem';
+import { Network } from '@capacitor/network';
 import { recordDiagnostic } from '../diagnostics/log';
+import {
+  getTransportDisconnectEpoch,
+  hasActiveTransport,
+  recordTransportDisconnect,
+} from '../kavita/reachability';
 import {
   advanceRedirect,
   assertSafeTransferTarget,
@@ -300,6 +306,7 @@ async function downloadFileWithRedirects(options: {
   signal?: AbortSignal | undefined;
   onHop?: ((url: string) => void) | undefined;
   beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined;
+  canDispatch?: (() => boolean) | undefined;
   assertCredential?: (() => void) | undefined;
   onHttpError?: ((status: number) => void) | undefined;
 }): Promise<void> {
@@ -312,6 +319,11 @@ async function downloadFileWithRedirects(options: {
   while (true) {
     if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     options.assertCredential?.();
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      recordTransportDisconnect();
+      throw new EpubTransferError(undefined, true, true);
+    }
+    const epochBeforeGate = getTransportDisconnectEpoch();
     if (options.beforeTransfer && !(await options.beforeTransfer(options.signal))) {
       if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       options.assertCredential?.();
@@ -319,6 +331,33 @@ async function downloadFileWithRedirects(options: {
     }
     if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     options.assertCredential?.();
+    if (getTransportDisconnectEpoch() !== epochBeforeGate) {
+      throw new EpubTransferError(undefined, true, true);
+    }
+    const epochAtDispatchProbe = getTransportDisconnectEpoch();
+    const networkStatus = await Network.getStatus().catch(() => null);
+    if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    options.assertCredential?.();
+    const browserOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+    const transportActive = hasActiveTransport(networkStatus, {
+      native: true,
+      browserOnline,
+    });
+    if (
+      !transportActive ||
+      getTransportDisconnectEpoch() !== epochBeforeGate ||
+      getTransportDisconnectEpoch() !== epochAtDispatchProbe
+    ) {
+      if (!transportActive) {
+        recordTransportDisconnect();
+      }
+      throw new EpubTransferError(undefined, true, true);
+    }
+    if (options.canDispatch && !options.canDispatch()) {
+      if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      options.assertCredential?.();
+      throw new EpubTransferError(undefined, true, true);
+    }
     options.onHop?.(redirects.currentUrl);
     try {
       await FileTransfer.downloadFile({
@@ -354,6 +393,7 @@ export async function downloadEpub(
   beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
   credentialEpoch?: number,
   signal?: AbortSignal,
+  canDispatch?: (() => boolean) | undefined,
 ): Promise<DownloadedBookFile> {
   if (!Capacitor.isNativePlatform()) throw new Error('Downloads require the native application.');
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -407,6 +447,7 @@ export async function downloadEpub(
               progress: Boolean(listener),
               signal,
               beforeTransfer,
+              canDispatch,
               assertCredential,
               onHop: (url) => {
                 activeHopUrl = url;
@@ -433,7 +474,13 @@ export async function downloadEpub(
             if (attempt > 0 || !retryable || signal?.aborted || !canSendCredential(apiKey, epoch)) {
               throw new EpubTransferError(status, connectionFailed);
             }
+            const epochBeforeRetryProbe = getTransportDisconnectEpoch();
             if (beforeTransfer && !(await beforeTransfer(signal))) {
+              if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+              assertCredential();
+              throw new EpubTransferError(status, true, true);
+            }
+            if (getTransportDisconnectEpoch() !== epochBeforeRetryProbe) {
               if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
               assertCredential();
               throw new EpubTransferError(status, true, true);
@@ -534,6 +581,7 @@ export async function cacheCover(
   serverOrigin?: string,
   beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
   credentialEpoch?: number,
+  canDispatch?: (() => boolean) | undefined,
 ): Promise<string> {
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   const target = assertSafeTransferTarget(
@@ -573,6 +621,7 @@ export async function cacheCover(
           readTimeout: 5_000,
           signal,
           beforeTransfer,
+          canDispatch,
           assertCredential,
           onHttpError: (httpStatus) => {
             if (!recordedAuthRejection && (httpStatus === 401 || httpStatus === 403)) {

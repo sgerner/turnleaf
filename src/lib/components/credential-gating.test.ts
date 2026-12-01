@@ -4,6 +4,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DatabaseModule from '../database/database';
 import type * as NativeDownloadModule from '../downloads/native-download';
+import type * as ReleasesModule from '../github/releases';
 import type * as ThemesModule from '../themes/themes';
 
 const runtime = vi.hoisted(() => ({
@@ -161,9 +162,13 @@ vi.mock('../themes/themes', async (importOriginal) => {
   };
 });
 
-vi.mock('../github/releases', () => ({
-  fetchLatestGithubRelease: vi.fn(async () => null),
-}));
+vi.mock('../github/releases', async (importOriginal) => {
+  const actual = await importOriginal<typeof ReleasesModule>();
+  return {
+    ...actual,
+    fetchLatestGithubRelease: vi.fn(async () => null),
+  };
+});
 
 vi.mock('../database/database', async (importOriginal) => {
   const actual = await importOriginal<typeof DatabaseModule>();
@@ -1152,7 +1157,7 @@ describe('credential state and 401 gating across App, Library, Onboarding, and R
     let networkCheckCalls = 0;
     vi.mocked(Network.getStatus).mockImplementation(() => {
       networkCheckCalls += 1;
-      if (networkCheckCalls === 1) {
+      if (networkCheckCalls <= 2) {
         return Promise.resolve({ connected: true, connectionType: 'wifi' as const });
       }
       return new Promise((resolve) => {

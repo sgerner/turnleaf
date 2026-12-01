@@ -4,6 +4,7 @@ import { flushSync, mount, unmount, type Component } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as CredentialsModule from '../native/credentials';
+import type * as ReleasesModule from '../github/releases';
 import type * as ThemesModule from '../themes/themes';
 import type * as DiagnosticsLogModule from './log';
 
@@ -73,6 +74,7 @@ vi.mock('../database/database', () => ({
     return env.savedServer;
   }),
   getPreferences: vi.fn(async () => new Map<string, string>()),
+  setPreference: vi.fn(async () => undefined),
   saveServer: vi.fn(async (server) => {
     if (env.failSaveServer) throw new Error('SQLite write error');
     env.savedServer = server;
@@ -102,9 +104,13 @@ vi.mock('../native/credentials', async (importOriginal) => {
   };
 });
 
-vi.mock('../github/releases', () => ({
-  fetchLatestGithubRelease: vi.fn(async () => null),
-}));
+vi.mock('../github/releases', async (importOriginal) => {
+  const actual = await importOriginal<typeof ReleasesModule>();
+  return {
+    ...actual,
+    fetchLatestGithubRelease: vi.fn(async () => null),
+  };
+});
 
 vi.mock('../themes/themes', async (importOriginal) => {
   const actual = await importOriginal<typeof ThemesModule>();

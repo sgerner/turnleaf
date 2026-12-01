@@ -1,7 +1,7 @@
 {
   "name": "turnleaf",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.4.1",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -9,6 +9,7 @@
     "check": "svelte-check --tsconfig ./tsconfig.app.json --fail-on-warnings && tsc -p tsconfig.node.json",
     "lint": "eslint --max-warnings=0 .",
     "workflow:check": "node scripts/check-workflow-pins.mjs",
+    "cap:check": "node scripts/check-capacitor-manifests.mjs",
     "security:audit": "node scripts/security-audit.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -16,7 +17,7 @@
     "test:watch": "vitest",
     "benchmark:library": "vitest bench src/lib/components/library-virtualization.bench.ts",
     "build": "npm run check && vite build",
-    "verify": "npm run workflow:check && npm run security:audit && npm run format:check && npm run lint && npm run check && npm test && vite build",
+    "verify": "npm run workflow:check && npm run cap:check && npm run security:audit && npm run format:check && npm run lint && npm run check && npm test && vite build",
     "dev:kavita": "docker compose -f dev/docker-compose.yml up -d",
     "dev:kavita:down": "docker compose -f dev/docker-compose.yml down",
     "dev:kavita:logs": "docker compose -f dev/docker-compose.yml logs -f kavita",
@@ -76,6 +77,7 @@
   "overrides": {
     "epubjs": {
       "@xmldom/xmldom": "0.9.12"
-    }
+    },
+    "tar": "8.0.4"
   }
 }

@@ -84,6 +84,8 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
   let coverRedirects = 0;
   let downloadRedirects = 0;
   let foreignAuthHeaders = 0;
+  let requestCount = 0;
+  let inFlightRequests = 0;
   let offline = false;
   let activeKey = key;
   let version = '0.0.0-ci';
@@ -113,6 +115,16 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
       response.writeHead(503).end();
       return;
     }
+    requestCount += 1;
+    inFlightRequests += 1;
+    let settled = false;
+    const onDone = () => {
+      if (settled) return;
+      settled = true;
+      inFlightRequests -= 1;
+    };
+    response.once('finish', onDone);
+    response.once('close', onDone);
     if (offline) {
       offlineRequests.push(path);
       response.writeHead(503).end();
@@ -236,6 +248,12 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
     get foreignAuthHeaders() {
       return foreignAuthHeaders;
     },
+    get requestCount() {
+      return requestCount;
+    },
+    get inFlightRequests() {
+      return inFlightRequests;
+    },
     offlineRequests,
     unauthorizedRequests,
     notFoundPaths,
@@ -268,22 +286,29 @@ const chapter = (number) => `Array.from(document.querySelectorAll('iframe')).som
   frame => frame.contentDocument?.querySelector('h1')?.textContent === 'Chapter ${number}'
 )`;
 
-export async function turnUntilChapter(web, number) {
+export async function turnUntilChapter(web, number, direction = 'next') {
   const targetChapter = chapter(number);
+  const controlSelector =
+    direction === 'previous' ? '[aria-label="Previous page"]' : '[aria-label="Next page"]';
   for (let turn = 0; turn < 20; turn += 1) {
     if (await web.evaluate(targetChapter)) return;
     const previousProgress = await web.evaluate(
       "Number(document.querySelector('.reader-progress')?.getAttribute('aria-valuenow'))",
     );
-    if (!(await web.evaluate(click('[aria-label="Next page"]')))) {
-      throw new Error('The next-page control is unavailable.');
+    if (!(await web.evaluate(click(controlSelector)))) {
+      throw new Error(`The ${direction}-page control is unavailable.`);
     }
     await waitFor(`chapter ${number} page turn`, async () => {
       if (await web.evaluate(targetChapter)) return true;
       const nextProgress = await web.evaluate(
         "Number(document.querySelector('.reader-progress')?.getAttribute('aria-valuenow'))",
       );
-      return Number.isFinite(previousProgress) && nextProgress > previousProgress;
+      return (
+        Number.isFinite(previousProgress) &&
+        (direction === 'previous'
+          ? nextProgress < previousProgress
+          : nextProgress > previousProgress)
+      );
     });
   }
   throw new Error(`Could not reach chapter ${number} after 20 page turns.`);
@@ -383,6 +408,29 @@ async function run() {
     });
   }
 
+  async function enterOfflineState(label = 'disconnected state') {
+    disabledNetwork = true;
+    await adb('shell', 'svc', 'data', 'disable');
+    await adb('shell', 'svc', 'wifi', 'disable');
+    let previousRequestCount = -1;
+    await waitFor(label, async () => {
+      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
+      if (
+        status?.connected !== false ||
+        status?.connectionType !== 'none' ||
+        fixture.inFlightRequests > 0
+      ) {
+        previousRequestCount = -1;
+        return false;
+      }
+      const currentRequestCount = fixture.requestCount;
+      const settled = currentRequestCount === previousRequestCount;
+      previousRequestCount = currentRequestCount;
+      return settled;
+    });
+    fixture.setOffline(true);
+  }
+
   try {
     deviceSerial = await resolveDeviceSerial({ emulatorOnly: true });
     throwIfInterrupted();
@@ -412,7 +460,7 @@ async function run() {
       fill('#kavita-auth-key', ${JSON.stringify(key)});
     })()`);
     await waitFor('HTTP consent control', () => web.evaluate(click('input[type=checkbox]')));
-    await web.evaluate(click('button[type=submit]'));
+    await waitFor('submit onboarding', () => web.evaluate(click('button[type=submit]')));
 
     await waitFor('catalog book card', () =>
       web.evaluate("Boolean(document.querySelector('[data-book-open]'))"),
@@ -440,14 +488,7 @@ async function run() {
     await waitFor('downloaded first chapter', () => web.evaluate(chapter(1)));
     if (fixture.downloads !== 1) throw new Error('Expected one EPUB transfer.');
 
-    disabledNetwork = true;
-    await adb('shell', 'svc', 'wifi', 'disable');
-    await adb('shell', 'svc', 'data', 'disable');
-    await waitFor('disconnected state', async () => {
-      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
-      return status?.connected === false && status?.connectionType === 'none';
-    });
-    fixture.setOffline(true);
+    await enterOfflineState();
     const uploadCount = fixture.uploads.length;
     // The outer reader margins change how many pages a chapter needs on each device.
     await turnUntilChapter(web, 2);
@@ -626,6 +667,101 @@ async function run() {
       ),
     );
     await waitFor('rendered cover after reconnect', () => web.evaluate(renderedCover));
+
+    // Phase 5: offline journey 2/3 — disconnect, turn back to chapter 1, verify zero offline requests, reconnect & sync.
+    await waitFor('open book for offline journey 2', () => web.evaluate(click('[data-book-open]')));
+    await waitFor('restored chapter 2 before offline journey 2', () => web.evaluate(chapter(2)));
+    await enterOfflineState('disconnected state (offline journey 2)');
+    const uploadCountJourney2 = fixture.uploads.length;
+    await turnUntilChapter(web, 1, 'previous');
+    await waitFor('reader position in chapter 1 (offline journey 2)', () =>
+      web.evaluate(
+        'Number(document.querySelector(".reader-progress")?.getAttribute("aria-valuenow")) < 50',
+      ),
+    );
+    await returnToLibrary('return to library after offline journey 2');
+    await waitFor('queued offline progress in library (journey 2)', () =>
+      web.evaluate(
+        "document.body.textContent.includes('No network connection. Showing your saved library.') && document.body.textContent.includes('1 reading progress update waiting to sync.')",
+      ),
+    );
+    if (fixture.offlineRequests.length > 0) {
+      throw new Error(
+        `Turnleaf sent requests while offline in journey 2: ${fixture.offlineRequests.join(', ')}.`,
+      );
+    }
+    if (fixture.uploads.length !== uploadCountJourney2) {
+      throw new Error('Queued progress uploaded while offline in journey 2.');
+    }
+    fixture.setOffline(false);
+    await adb('shell', 'svc', 'wifi', 'enable');
+    await waitFor('unvalidated Wi-Fi reconnect (journey 2)', async () => {
+      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
+      return status?.connectionType === 'wifi' && status?.connected === false;
+    });
+    await waitFor('queued chapter 1 passage uploaded after reconnect (journey 2)', () =>
+      fixture.uploads
+        .slice(uploadCountJourney2)
+        .some(
+          (progress) =>
+            progress.chapterId === 1 && progress.bookScrollId?.includes('DocFragment[1]'),
+        ),
+    );
+    await waitFor('library online and sync queue drained (journey 2)', () =>
+      web.evaluate(
+        "!document.body.textContent.includes('No network connection') && !document.body.textContent.includes('waiting to sync')",
+      ),
+    );
+
+    // Phase 6: offline journey 3/3 — disconnect, turn forward to chapter 2, verify zero offline requests, reconnect & sync.
+    await waitFor('open book for offline journey 3', () => web.evaluate(click('[data-book-open]')));
+    await waitFor('restored chapter 1 before offline journey 3', () => web.evaluate(chapter(1)));
+    await enterOfflineState('disconnected state (offline journey 3)');
+    const uploadCountJourney3 = fixture.uploads.length;
+    await turnUntilChapter(web, 2, 'next');
+    await waitFor('reader position in chapter 2 (offline journey 3)', () =>
+      web.evaluate(
+        'Number(document.querySelector(".reader-progress")?.getAttribute("aria-valuenow")) >= 50',
+      ),
+    );
+    await returnToLibrary('return to library after offline journey 3');
+    await waitFor('queued offline progress in library (journey 3)', () =>
+      web.evaluate(
+        `document.body.textContent.includes('No network connection. Showing your saved library.') && document.body.textContent.includes('1 reading progress update waiting to sync.') && Boolean(document.querySelector('[aria-label="Open ${title}, downloaded for offline reading, 50% complete"]'))`,
+      ),
+    );
+    if (fixture.offlineRequests.length > 0) {
+      throw new Error(
+        `Turnleaf sent requests while offline in journey 3: ${fixture.offlineRequests.join(', ')}.`,
+      );
+    }
+    if (fixture.uploads.length !== uploadCountJourney3) {
+      throw new Error('Queued progress uploaded while offline in journey 3.');
+    }
+    fixture.setOffline(false);
+    await adb('shell', 'svc', 'wifi', 'enable');
+    await waitFor('unvalidated Wi-Fi reconnect (journey 3)', async () => {
+      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
+      return status?.connectionType === 'wifi' && status?.connected === false;
+    });
+    await waitFor('queued chapter 2 passage uploaded after reconnect (journey 3)', () =>
+      fixture.uploads
+        .slice(uploadCountJourney3)
+        .some(
+          (progress) =>
+            progress.chapterId === 1 && progress.bookScrollId?.includes('DocFragment[2]'),
+        ),
+    );
+    await waitFor('library online and sync queue drained (journey 3)', () =>
+      web.evaluate(
+        `!document.body.textContent.includes('No network connection') && !document.body.textContent.includes('waiting to sync') && Boolean(document.querySelector('[aria-label="Open ${title}, downloaded for offline reading, 50% complete"]'))`,
+      ),
+    );
+    if (fixture.offlineRequests.length > 0) {
+      throw new Error(
+        `Turnleaf sent requests while offline across 3 consecutive journeys: ${fixture.offlineRequests.join(', ')}.`,
+      );
+    }
     assertRedirectIsolation(fixture);
     if (fixture.notFoundPaths.length > 0) {
       throw new Error(
@@ -687,7 +823,7 @@ async function run() {
   }
   if (cleanupError) throw cleanupError;
   console.log(
-    'Android reading journey passed: connect, download, missing-key offline startup, 401 gating, rotate key, sync.',
+    'Android reading journey passed: connect, download, missing-key offline startup, 401 gating, rotate key, 3 consecutive offline sync journeys.',
   );
 }
 

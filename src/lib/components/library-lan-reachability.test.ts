@@ -759,7 +759,7 @@ afterEach(async () => {
   }
 });
 
-describe('LAN transport and Kavita reachability component journeys', () => {
+describe('LAN transport and Kavita reachability component journeys', { timeout: 15_000 }, () => {
   it('completes HTTP onboarding and Library catalog load, cover caching, download/open check, key update, and sync on unvalidated Wi-Fi', async () => {
     fixture = await startKavitaFixture('lan-key-1');
     harness.networkStatus = { connected: false, connectionType: 'wifi' };
@@ -2446,6 +2446,167 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     } finally {
       setTimeoutSpy.mockRestore();
       clearTimeoutSpy.mockRestore();
+      vi.mocked(CapacitorHttp.request).mockImplementation(defaultNativeRequest);
+    }
+  });
+
+  it('blocks authenticated requests across disconnect-during-probe and disconnect-at-dispatch, then syncs queued progress on reconnect', async () => {
+    fixture = await startKavitaFixture('lan-key-1', { seriesCount: 1 });
+    harness.networkStatus = { connected: false, connectionType: 'wifi' };
+
+    const { CapacitorHttp } = await import('@capacitor/core');
+    const { Network } = await import('@capacitor/network');
+    const database = await import('../database/database');
+    const { saveApiKey } = await import('../native/credentials');
+    const { default: Library } = await import('./Library.svelte');
+
+    function createDeferred<T>() {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((res) => {
+        resolve = res;
+      });
+      return { promise, resolve };
+    }
+
+    const server: ServerConfig = {
+      id: 'primary',
+      displayName: 'Books',
+      baseUrl: fixture.baseUrl,
+      credentialRef: 'server_primary_api_key',
+      kavitaVersion: '0.8.4',
+      lastConnectedAt: '2026-01-01T00:00:00.000Z',
+    };
+    await saveApiKey(server.credentialRef, 'lan-key-1');
+    await database.saveServer(server);
+
+    const defaultGetStatus = vi.mocked(Network.getStatus).getMockImplementation()!;
+    const defaultNativeRequest = vi.mocked(CapacitorHttp.request).getMockImplementation()!;
+
+    try {
+      mountedComponent = mount(Library, {
+        target: container!,
+        props: {
+          server,
+          apiKey: 'lan-key-1',
+          theme: 'vintage',
+          mode: 'dark',
+          onThemeChange: vi.fn(),
+          onModeChange: vi.fn(),
+          onApiKeyChange: vi.fn(),
+          onServerDeleted: vi.fn(),
+          onChangeServerAddress: vi.fn(),
+        },
+      });
+
+      await waitForCondition(
+        () =>
+          container!.textContent?.includes('LAN Odyssey') === true &&
+          harness.files.has('covers/primary/1.img'),
+      );
+
+      const books = await database.getBooks('primary', { includeDescription: false });
+      expect(books).toHaveLength(1);
+      const book = books[0]!;
+      await database.markDownloaded(book.id, 'books/primary-1-101.epub', epubBytes.byteLength);
+      harness.files.set('books/primary-1-101.epub', epubBytes);
+
+      // Go offline and queue reading progress while disconnected.
+      harness.emitNetworkChange({ connected: false, connectionType: 'none' });
+      await waitForCondition(
+        () => container!.textContent?.includes('No network connection') === true,
+      );
+      await database.saveLocalProgress(
+        book,
+        'epubcfi(/6/4!/4/6:0)',
+        '//body/DocFragment[2]/body/p[2]',
+        0.5,
+        1,
+      );
+      fixture.requests.length = 0;
+
+      // 1. disconnect-during-probe:
+      // Emit a transient cellular handover while offline, let the 250ms settle timer start
+      // confirmNativeNetworkStatus(), hold Network.getStatus() in flight, drop back to 'none',
+      // and then resolve the stale pre-disconnect probe with active cellular.
+      const probeInFlight = createDeferred<void>();
+      const holdStaleProbe = createDeferred<ConnectionStatus>();
+      vi.mocked(Network.getStatus).mockImplementationOnce(async () => {
+        probeInFlight.resolve();
+        return holdStaleProbe.promise;
+      });
+
+      harness.emitNetworkChange({ connected: true, connectionType: 'cellular' });
+      await probeInFlight.promise;
+
+      harness.emitNetworkChange({ connected: false, connectionType: 'none' });
+      holdStaleProbe.resolve({ connected: true, connectionType: 'cellular' });
+
+      // Also verify a WebView 'online' event whose probe started before disconnect cannot authorize sync.
+      const webViewProbeInFlight = createDeferred<void>();
+      const holdWebViewProbe = createDeferred<ConnectionStatus>();
+      vi.mocked(Network.getStatus).mockImplementationOnce(async () => {
+        webViewProbeInFlight.resolve();
+        return holdWebViewProbe.promise;
+      });
+      window.dispatchEvent(new Event('online'));
+      await webViewProbeInFlight.promise;
+
+      harness.emitNetworkChange({ connected: false, connectionType: 'none' });
+      holdWebViewProbe.resolve({ connected: false, connectionType: 'wifi' });
+
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(fixture.requests).toEqual([]);
+      expect(fixture.uploads).toHaveLength(0);
+      expect(container!.textContent).toContain('No network connection');
+
+      // 2. disconnect-at-dispatch:
+      // Allow confirmNativeNetworkStatus() and ensureClientTransport() to observe active Wi-Fi,
+      // then drop Network.getStatus() to 'none' right as client.ts revalidates dispatch for
+      // /api/Reader/progress and /api/Series/v2.
+      let reconnectProbes = 0;
+      vi.mocked(Network.getStatus).mockImplementation(async () => {
+        reconnectProbes += 1;
+        // Probe 1: confirmNativeNetworkStatus after 250ms settle
+        // Probes 2 & 3: networkAvailable + ensureClientTransport
+        if (reconnectProbes <= 3) {
+          return { connected: false, connectionType: 'wifi' };
+        }
+        harness.networkStatus = { connected: false, connectionType: 'none' };
+        return { connected: false, connectionType: 'none' };
+      });
+
+      harness.emitNetworkChange({ connected: false, connectionType: 'wifi' });
+      await waitForCondition(() => reconnectProbes >= 4);
+      await waitForCondition(
+        () => container!.textContent?.includes('No network connection') === true,
+      );
+
+      expect(fixture.requests).toEqual([]);
+      expect(fixture.uploads).toHaveLength(0);
+      const pendingAfterDeniedDispatch = await database.getSyncStatus('primary');
+      expect(pendingAfterDeniedDispatch.pendingCount).toBe(1);
+      expect(pendingAfterDeniedDispatch.failedCount).toBe(0);
+
+      // 3. Clean reconnect on unvalidated Wi-Fi flushes the queued reading progress and refreshes Series/v2.
+      vi.mocked(Network.getStatus).mockImplementation(defaultGetStatus);
+      harness.emitNetworkChange({ connected: false, connectionType: 'wifi' });
+
+      await waitForCondition(
+        () =>
+          fixture!.uploads.length === 1 &&
+          !container!.textContent?.includes('No network connection'),
+      );
+      expect(fixture.uploads[0]).toMatchObject({
+        chapterId: book.chapterId,
+        bookScrollId: '//body/DocFragment[2]/body/p[2]',
+      });
+      expect(fixture.requests.some((request) => request.path === '/api/Series/v2')).toBe(true);
+      await expect(database.getSyncStatus('primary')).resolves.toMatchObject({
+        pendingCount: 0,
+        failedCount: 0,
+      });
+    } finally {
+      vi.mocked(Network.getStatus).mockImplementation(defaultGetStatus);
       vi.mocked(CapacitorHttp.request).mockImplementation(defaultNativeRequest);
     }
   });

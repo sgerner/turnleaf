@@ -1,6 +1,17 @@
 import type { ConnectionStatus, ConnectionType } from '@capacitor/network';
 import { EpubTransferError } from '../downloads/native-download';
-import { KavitaError } from './client';
+import { KavitaError } from './redirects';
+
+let transportDisconnectEpoch = 0;
+
+export function getTransportDisconnectEpoch(): number {
+  return transportDisconnectEpoch;
+}
+
+export function recordTransportDisconnect(): number {
+  transportDisconnectEpoch += 1;
+  return transportDisconnectEpoch;
+}
 
 export interface TransportCheckOptions {
   native?: boolean;
@@ -68,6 +79,7 @@ export function applyNetworkStatusChange(
 ): ReachabilityTransition {
   const active = hasActiveTransport(status, options);
   if (!active) {
+    recordTransportDisconnect();
     return {
       state: {
         offline: true,
@@ -102,8 +114,20 @@ export function isKavitaNetworkFailure(error: unknown): boolean {
   if (error instanceof KavitaError) {
     return error.kind === 'network' && !error.transportDenied;
   }
+  if (error instanceof Error && 'kind' in error && typeof error.kind === 'string') {
+    const transportDenied = 'transportDenied' in error && Boolean(error.transportDenied);
+    return error.kind === 'network' && !transportDenied;
+  }
   if (error instanceof EpubTransferError) {
     return error.connectionFailed && !error.transportDenied;
+  }
+  if (
+    error instanceof Error &&
+    'connectionFailed' in error &&
+    typeof error.connectionFailed === 'boolean'
+  ) {
+    const transportDenied = 'transportDenied' in error && Boolean(error.transportDenied);
+    return error.connectionFailed && !transportDenied;
   }
   if (error instanceof AggregateError) {
     return error.errors.some((cause) => isKavitaNetworkFailure(cause));

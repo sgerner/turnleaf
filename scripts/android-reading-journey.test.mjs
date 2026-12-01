@@ -139,6 +139,56 @@ describe('Android reading journey fixture', () => {
     expect(fixture.foreignAuthHeaders).toBe(1);
   });
 
+  it('tracks requestCount and inFlightRequests until request bodies finish', async () => {
+    const fixture = await startFixture();
+    fixtures.push(fixture);
+
+    expect(fixture.requestCount).toBe(0);
+    expect(fixture.inFlightRequests).toBe(0);
+
+    const portalProbe = await fetch(`http://127.0.0.1:${fixture.port}/connectivity-check`);
+    expect(portalProbe.status).toBe(503);
+    expect(fixture.requestCount).toBe(0);
+    expect(fixture.inFlightRequests).toBe(0);
+
+    let releaseBody;
+    const bodyGate = new Promise((resolve) => {
+      releaseBody = resolve;
+    });
+    const stream = new ReadableStream({
+      async start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"chapterId":1,'));
+        await bodyGate;
+        controller.enqueue(new TextEncoder().encode('"pageNum":1}'));
+        controller.close();
+      },
+    });
+
+    const uploadPromise = fetch(`http://127.0.0.1:${fixture.port}/api/Reader/progress`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': 'turnleaf-ci-only',
+      },
+      body: stream,
+      duplex: 'half',
+    });
+
+    const deadline = Date.now() + 2_000;
+    while (fixture.inFlightRequests === 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(fixture.requestCount).toBe(1);
+    expect(fixture.inFlightRequests).toBe(1);
+
+    releaseBody();
+    const response = await uploadPromise;
+    expect(response.status).toBe(200);
+    expect(fixture.requestCount).toBe(1);
+    expect(fixture.inFlightRequests).toBe(0);
+    expect(fixture.uploads).toEqual([{ chapterId: 1, pageNum: 1 }]);
+  });
+
   it('turns across multiple pages in chapter 1 until chapter 2 is visible', async () => {
     let page = 0;
     const evaluate = vi.fn(async (expression) => {
@@ -157,5 +207,25 @@ describe('Android reading journey fixture', () => {
 
     await turnUntilChapter({ evaluate }, 2);
     expect(page).toBe(2);
+  });
+
+  it('turns backward across pages until chapter 1 is visible', async () => {
+    let page = 2;
+    const evaluate = vi.fn(async (expression) => {
+      if (expression.includes("textContent === 'Chapter 1'")) {
+        return page <= 0;
+      }
+      if (expression.includes('.reader-progress')) {
+        return page * 25;
+      }
+      if (expression.includes('Previous page')) {
+        page -= 1;
+        return true;
+      }
+      return false;
+    });
+
+    await turnUntilChapter({ evaluate }, 1, 'previous');
+    expect(page).toBe(0);
   });
 });
