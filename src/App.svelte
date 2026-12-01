@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Capacitor } from '@capacitor/core';
-  import { Network } from '@capacitor/network';
+  import { Network, type ConnectionStatus } from '@capacitor/network';
   import { onMount, tick, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
   import Onboarding from './lib/components/Onboarding.svelte';
@@ -25,6 +25,7 @@
     t,
   } from './lib/i18n/index.svelte';
   import { getApiKey, prepare as prepareCredentials } from './lib/native/credentials';
+  import { hasActiveTransport } from './lib/kavita/reachability';
   import {
     DEFAULT_MODE,
     DEFAULT_THEME,
@@ -81,7 +82,7 @@
     serverId: string;
     books: BookRecord[];
     preferences: ReadonlyMap<string, string>;
-    offline: boolean;
+    networkStatus: ConnectionStatus | null;
   };
 
   let server = $state<ServerConfig | null>(null);
@@ -110,26 +111,30 @@
 
     const credentialsReady = prepareCredentials();
     void credentialsReady.catch(() => {});
-    let latestNetworkConnected: boolean | undefined;
+    let latestNetworkStatus: ConnectionStatus | null | undefined;
     let startupNetworkEventSeq = 0;
     let pendingNetworkConfirm: Promise<void> | null = null;
     const startupNetworkListener = Promise.resolve(
-      Network.addListener('networkStatusChange', ({ connected }) => {
+      Network.addListener('networkStatusChange', (nextStatus) => {
         const seq = ++startupNetworkEventSeq;
-        if (!Capacitor.isNativePlatform() || connected) {
-          latestNetworkConnected = connected;
+        if (
+          !Capacitor.isNativePlatform() ||
+          nextStatus.connectionType === 'none' ||
+          hasActiveTransport(nextStatus, { native: true, browserOnline: true })
+        ) {
+          latestNetworkStatus = nextStatus;
           pendingNetworkConfirm = null;
           return;
         }
         pendingNetworkConfirm = Network.getStatus()
           .then((status) => {
             if (seq === startupNetworkEventSeq) {
-              latestNetworkConnected = Boolean(status?.connected);
+              latestNetworkStatus = status;
             }
           })
           .catch(() => {
             if (seq === startupNetworkEventSeq) {
-              latestNetworkConnected = false;
+              latestNetworkStatus = null;
             }
           });
       }),
@@ -176,14 +181,15 @@
       }
 
       if (saved) {
-        const effectiveConnected = latestNetworkConnected ?? networkStatus?.connected === true;
+        const effectiveNetworkStatus =
+          latestNetworkStatus === undefined ? networkStatus : latestNetworkStatus;
         server = saved;
         apiKey = loadedKey;
         startupLibrary = {
           serverId: saved.id,
           books: savedBooks,
           preferences,
-          offline: !effectiveConnected,
+          networkStatus: effectiveNetworkStatus,
         };
         if (credentialFailed) {
           recordDiagnostic({
@@ -338,7 +344,7 @@
         mode={uiMode}
         initialBooks={preloaded?.books}
         initialPreferences={preloaded?.preferences}
-        initialOffline={preloaded?.offline}
+        initialNetworkStatus={preloaded?.networkStatus}
         onThemeChange={(value) => (uiTheme = value)}
         onModeChange={(value) => (uiMode = value)}
         onApiKeyChange={(value) => (apiKey = value)}

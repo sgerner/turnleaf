@@ -24,7 +24,7 @@ export const ja: PartialMessages = {
   'app.resetLocalData': 'ローカルデータをリセット',
   'app.resetting': 'リセット中…',
   'app.resetLocalDataConfirm':
-    'ローカルデータをリセットしますか？保存された読書進捗、設定、サーバー構成が消去されます。ダウンロード済みの EPUB ファイルは端末に残りますが、再ダウンロードが必要になる場合があります。',
+    'ローカルデータをリセットしますか？保存された読書進捗、設定、サーバー構成が消去されます。有効なダウンロード済み EPUB ファイルは端末に残り、ライブラリ同期後に再接続されます。',
   'app.error.credentialReadFailed':
     '保存された Kavita キーを読み取れませんでした。再試行するか、キーを再入力してください。',
   'app.error.databaseOpenFailed':
@@ -205,6 +205,8 @@ export const ja: PartialMessages = {
   'library.msg.refreshFailed': 'Kavita ライブラリを更新できませんでした。{savedBooks}',
   'library.msg.downloadBusy':
     '別の書籍をダウンロードまたはクリーンアップ中です。完了してから再試行してください。',
+  'library.msg.downloadOffline':
+    'ネットワーク接続がありません。この書籍をダウンロードするには Kavita に接続してください。',
   'library.msg.downloadingBook': '{title} をダウンロード中…',
   'library.msg.downloadAuthRejected':
     'このダウンロードの認証が Kavita に拒否されました。API キーを確認してください。',
@@ -267,6 +269,8 @@ export const ja: PartialMessages = {
     '{succeeded} 件削除しました。{failed} 件は削除できませんでした（{names}）。再試行してください。',
   'library.msg.removedPartialOther':
     '{succeeded} 件削除しました。{failed} 件は削除できませんでした（{names}）。再試行してください。',
+  'library.msg.removeAllCleanupFailed':
+    'ローカルの書籍ファイルをすべて消去できませんでした: {detail}。再試行してください。',
   'library.msg.coverCacheCleared': '表紙キャッシュを消去しました。',
   'library.msg.apiKeyUpdated': 'API キーを更新しました。',
   'library.msg.serverRemoved': 'サーバーを削除しました。ライブラリを見るには再追加してください。',
@@ -334,6 +338,8 @@ export const ja: PartialMessages = {
   'settings.testing': 'テスト中…',
   'settings.newKeyHelp': '新しいキーは保存前に接続テストされます。',
   'settings.error.enterNewKey': '新しい Kavita 認証キーを入力してください。',
+  'settings.error.updateApiKeyOffline':
+    'ネットワーク接続がありません。API キーを更新するには Kavita に接続してください。',
   'settings.error.noBookLibraries':
     'このアカウントには書籍またはライトノベルのライブラリがありません。EPUB 書籍のみ対応しています。',
   'settings.error.updateApiKeyFailed': 'API キーを更新できませんでした。',

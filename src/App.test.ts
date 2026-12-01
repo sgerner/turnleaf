@@ -124,6 +124,7 @@ vi.mock('./lib/database/database', () => ({
   removeServer: removeServerMock,
   resetLocalDatabase: resetLocalDatabaseMock,
   acceptRemoteProgress: vi.fn(),
+  isBookDownloadOutdated: vi.fn(() => false),
   markDownloaded: vi.fn(),
   markBookCompleted: vi.fn(),
   removeDownload: vi.fn(),
@@ -134,13 +135,16 @@ vi.mock('./lib/database/database', () => ({
 }));
 
 vi.mock('./lib/downloads/native-download', () => ({
+  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
   cacheCover: vi.fn(),
   clearCoverCache: clearCoverCacheMock,
+  clearDownloadedBooks: vi.fn().mockResolvedValue(undefined),
   cleanupInterruptedEpubDownloads: cleanupInterruptedEpubDownloadsMock,
   deleteDownloadedEpub: vi.fn().mockResolvedValue(undefined),
   downloadEpub: vi.fn(),
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
   EpubTransferError: class EpubTransferError extends Error {},
+  listDownloadedEpubs: vi.fn().mockResolvedValue(null),
   verifyDownloadedEpub: verifyDownloadedEpubMock,
 }));
 
@@ -534,6 +538,36 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
     expect(target.querySelector('.app-ambient')).not.toBeNull();
   });
 
+  it('prompts before resetting local data that valid downloaded EPUB files remain and reconnect after sync', async () => {
+    getServerMock.mockRejectedValueOnce(new Error('corrupt database'));
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    try {
+      mounted = mount(App, { target });
+
+      const findResetButton = () =>
+        [...target.querySelectorAll<HTMLButtonElement>('button')].find(
+          (btn) => btn.textContent?.trim() === 'Reset local data',
+        ) ?? null;
+
+      await vi.waitFor(() => {
+        expect(findResetButton()).not.toBeNull();
+      });
+
+      findResetButton()?.click();
+      flushSync();
+
+      expect(confirmSpy).toHaveBeenCalledWith(
+        'Reset local data? This clears saved reading progress, settings, and server configuration. Valid downloaded EPUB files stay on this device and reconnect after library sync.',
+      );
+      await vi.waitFor(() => {
+        expect(resetLocalDatabaseMock).toHaveBeenCalledOnce();
+      });
+    } finally {
+      confirmSpy.mockRestore();
+    }
+  });
+
   it('hydrates Library from a single concurrent startup pass and discards stale loadLocalData generations', async () => {
     let resolveSlowBooks!: (books: BookRecord[]) => void;
     const slowBooksPromise = new Promise<BookRecord[]>((res) => {
@@ -730,7 +764,7 @@ describe('App cold-launch parallel hydration', () => {
     expect(getBooksMock).toHaveBeenCalledOnce();
     expect(networkGetStatusMock).toHaveBeenCalledOnce();
     expect(fetchLatestGithubReleaseMock).toHaveBeenCalledOnce();
-    expect(cleanupInterruptedEpubDownloadsMock).toHaveBeenCalledOnce();
+    expect(cleanupInterruptedEpubDownloadsMock).toHaveBeenCalled();
   });
 
   it('preserves Retry, Enter auth key, Reset local data, and post-unmount diagnostic guards', async () => {
@@ -793,7 +827,7 @@ describe('App cold-launch parallel hydration', () => {
     );
   });
 
-  it('reconciles WebView offline state and stale startup Network.getStatus so offline launch blocks requests and refreshes on reconnect', async () => {
+  it('reconciles WebView offline state, unvalidated LAN Wi-Fi, and stale startup Network.getStatus', async () => {
     Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false });
     networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
 
@@ -829,6 +863,17 @@ describe('App cold-launch parallel hydration', () => {
     for (const listener of networkListeners) {
       listener({ connected: true, connectionType: 'wifi' });
     }
+    await vi.waitFor(() => {
+      expect(capacitorHttpRequestMock).toHaveBeenCalled();
+    });
+
+    await unmount(mounted);
+    mounted = null;
+    container.innerHTML = '';
+    capacitorHttpRequestMock.mockClear();
+
+    networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'wifi' });
+    mounted = mount(App, { target: container });
     await vi.waitFor(() => {
       expect(capacitorHttpRequestMock).toHaveBeenCalled();
     });

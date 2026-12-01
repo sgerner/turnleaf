@@ -24,7 +24,7 @@ export const zhHans: PartialMessages = {
   'app.resetLocalData': '重置本地数据',
   'app.resetting': '正在重置…',
   'app.resetLocalDataConfirm':
-    '确定要重置本地数据吗？这将清除已保存的阅读进度、设置和服务器配置。已下载的 EPUB 文件会保留在设备上，但可能需要重新下载。',
+    '确定要重置本地数据吗？这将清除已保存的阅读进度、设置和服务器配置。有效的已下载 EPUB 文件会保留在此设备上，并在书库同步后重新关联。',
   'app.error.credentialReadFailed': 'Turnleaf 无法读取已保存的 Kavita 密钥。请重试或重新输入密钥。',
   'app.error.databaseOpenFailed':
     'Turnleaf 无法打开本地数据。请先重试；重置为最后手段，会清除已保存的阅读进度和设置。',
@@ -185,6 +185,7 @@ export const zhHans: PartialMessages = {
   'library.msg.refreshInvalidResponse': '{message} 请打开设置复制诊断信息。{savedBooks}',
   'library.msg.refreshFailed': '无法刷新 Kavita 书库。{savedBooks}',
   'library.msg.downloadBusy': '已有书籍正在下载或清理中。请等待完成后重试。',
+  'library.msg.downloadOffline': '无网络连接。请连接到 Kavita 以下载此书。',
   'library.msg.downloadingBook': '正在下载《{title}》…',
   'library.msg.downloadAuthRejected': 'Kavita 拒绝了此次下载的认证。请检查您的 API 密钥。',
   'library.msg.downloadDenied': 'Kavita 拒绝了下载请求。请检查账号的下载权限。',
@@ -226,6 +227,7 @@ export const zhHans: PartialMessages = {
     '已移除 {succeeded} 个下载；{failed} 个无法移除（{names}）。请重试。',
   'library.msg.removedPartialOther':
     '已移除 {succeeded} 个下载；{failed} 个无法移除（{names}）。请重试。',
+  'library.msg.removeAllCleanupFailed': '无法清除全部本地书籍文件：{detail}。请重试。',
   'library.msg.coverCacheCleared': '已清除封面缓存。',
   'library.msg.apiKeyUpdated': 'API 密钥已更新。',
   'library.msg.serverRemoved': '服务器已移除。重新添加后即可浏览书库。',
@@ -288,6 +290,7 @@ export const zhHans: PartialMessages = {
   'settings.testing': '正在测试…',
   'settings.newKeyHelp': '新密钥会在保存前进行连接测试。',
   'settings.error.enterNewKey': '请输入新的 Kavita 认证密钥。',
+  'settings.error.updateApiKeyOffline': '无网络连接。请连接到 Kavita 以更新 API 密钥。',
   'settings.error.noBookLibraries': '此账号没有书籍或轻小说书库。仅支持 EPUB 书籍。',
   'settings.error.updateApiKeyFailed': 'Turnleaf 无法更新 API 密钥。',
   'settings.deleteServer': '删除服务器',

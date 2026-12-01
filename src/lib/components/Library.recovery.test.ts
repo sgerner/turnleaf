@@ -30,7 +30,7 @@ const {
 
 vi.mock('@capacitor/network', () => ({
   Network: {
-    getStatus: vi.fn(async () => ({ connected: false, connectionType: 'none' })),
+    getStatus: vi.fn(async () => ({ connected: false, connectionType: 'wifi' })),
     addListener: vi.fn(async () => ({ remove: async () => {} })),
   },
 }));
@@ -45,11 +45,14 @@ vi.mock('@capacitor/app', () => ({
 vi.mock('../downloads/native-download', () => ({
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
   EpubTransferError: class EpubTransferError extends Error {},
+  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
   cacheCover: vi.fn(async () => 'cover'),
   clearCoverCache: vi.fn(async () => {}),
+  clearDownloadedBooks: vi.fn(async () => {}),
   cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
   deleteDownloadedEpub: (...args: unknown[]) => deleteDownloadedEpubMock(...args),
   downloadEpub: (...args: unknown[]) => downloadEpubMock(...args),
+  listDownloadedEpubs: vi.fn(async () => null),
   verifyDownloadedEpub: (...args: unknown[]) => verifyDownloadedEpubMock(...args),
 }));
 
@@ -221,8 +224,9 @@ beforeEach(async () => {
   });
   Object.defineProperty(window.navigator, 'onLine', {
     configurable: true,
-    value: false,
+    value: true,
   });
+  vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'));
   if (!Element.prototype.animate) {
     Element.prototype.animate = () =>
       ({

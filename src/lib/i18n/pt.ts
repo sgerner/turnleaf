@@ -24,7 +24,7 @@ export const pt: PartialMessages = {
   'app.resetLocalData': 'Redefinir dados locais',
   'app.resetting': 'Redefinindo…',
   'app.resetLocalDataConfirm':
-    'Redefinir os dados locais? Isso apaga o progresso de leitura, as configurações e a configuração do servidor salvos. Os arquivos EPUB baixados permanecem neste dispositivo, mas podem precisar ser baixados novamente.',
+    'Redefinir os dados locais? Isso apaga o progresso de leitura, as configurações e a configuração do servidor salvos. Os arquivos EPUB baixados válidos permanecem neste dispositivo e são reconectados após a sincronização da biblioteca.',
   'app.error.credentialReadFailed':
     'O Turnleaf não conseguiu ler a chave Kavita salva. Tente novamente ou insira a chave outra vez.',
   'app.error.databaseOpenFailed':
@@ -209,6 +209,8 @@ export const pt: PartialMessages = {
   'library.msg.refreshFailed': 'Não foi possível atualizar a biblioteca do Kavita. {savedBooks}',
   'library.msg.downloadBusy':
     'Um livro já está sendo baixado ou limpo. Tente novamente quando terminar.',
+  'library.msg.downloadOffline':
+    'Sem conexão de rede. Conecte-se ao Kavita para baixar este livro.',
   'library.msg.downloadingBook': 'Baixando {title}…',
   'library.msg.downloadAuthRejected':
     'O Kavita rejeitou a autenticação para este download. Verifique sua chave de API.',
@@ -266,6 +268,8 @@ export const pt: PartialMessages = {
     '{succeeded} download removido; {failed} não puderam ser removidos ({names}). Tente novamente.',
   'library.msg.removedPartialOther':
     '{succeeded} downloads removidos; {failed} não puderam ser removidos ({names}). Tente novamente.',
+  'library.msg.removeAllCleanupFailed':
+    'Não foi possível limpar todos os arquivos locais de livros: {detail}. Tente novamente.',
   'library.msg.coverCacheCleared': 'Cache de capas limpo.',
   'library.msg.apiKeyUpdated': 'Chave de API atualizada.',
   'library.msg.serverRemoved':
@@ -334,6 +338,8 @@ export const pt: PartialMessages = {
   'settings.testing': 'Testando…',
   'settings.newKeyHelp': 'A nova chave é testada antes de ser salva.',
   'settings.error.enterNewKey': 'Insira uma nova chave de autenticação do Kavita.',
+  'settings.error.updateApiKeyOffline':
+    'Sem conexão de rede. Conecte-se ao Kavita para atualizar a chave de API.',
   'settings.error.noBookLibraries':
     'Esta conta não tem bibliotecas de livros ou light novels. Apenas livros EPUB são suportados.',
   'settings.error.updateApiKeyFailed': 'O Turnleaf não conseguiu atualizar a chave de API.',

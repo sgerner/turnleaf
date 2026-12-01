@@ -24,7 +24,7 @@ export const hi: PartialMessages = {
   'app.resetLocalData': 'स्थानीय डेटा रीसेट करें',
   'app.resetting': 'रीसेट हो रहा है…',
   'app.resetLocalDataConfirm':
-    'क्या स्थानीय डेटा रीसेट करें? इससे सहेजी गई पठन प्रगति, सेटिंग्स और सर्वर कॉन्फ़िगरेशन हट जाएंगे। डाउनलोड की गई EPUB फ़ाइलें इस डिवाइस पर रहेंगी, लेकिन उन्हें फिर से डाउनलोड करना पड़ सकता है।',
+    'क्या स्थानीय डेटा रीसेट करें? इससे सहेजी गई पठन प्रगति, सेटिंग्स और सर्वर कॉन्फ़िगरेशन हट जाएंगे। मान्य डाउनलोड की गई EPUB फ़ाइलें इस डिवाइस पर बनी रहेंगी और लाइब्रेरी सिंक के बाद फिर से जुड़ जाएंगी।',
   'app.error.credentialReadFailed':
     'Turnleaf सहेजी गई Kavita कुंजी नहीं पढ़ सका। पुनः प्रयास करें या कुंजी फिर से दर्ज करें।',
   'app.error.databaseOpenFailed':
@@ -199,6 +199,7 @@ export const hi: PartialMessages = {
   'library.msg.refreshInvalidResponse': '{message} निदान कॉपी करने के लिए सेटिंग्स खोलें। {savedBooks}',
   'library.msg.refreshFailed': 'Kavita लाइब्रेरी रीफ़्रेश नहीं हो सकी। {savedBooks}',
   'library.msg.downloadBusy': 'एक पुस्तक पहले से डाउनलोड या साफ हो रही है। इसके पूरा होने के बाद प्रयास करें।',
+  'library.msg.downloadOffline': 'नेटवर्क कनेक्शन नहीं है। इस पुस्तक को डाउनलोड करने के लिए Kavita से जुड़ें।',
   'library.msg.downloadingBook': '{title} डाउनलोड हो रही है…',
   'library.msg.downloadAuthRejected':
     'Kavita ने इस डाउनलोड के लिए प्रमाणीकरण अस्वीकार कर दिया। अपनी API कुंजी जांचें।',
@@ -250,6 +251,8 @@ export const hi: PartialMessages = {
     '{succeeded} डाउनलोड हटाया गया; {failed} हटाए नहीं जा सके ({names})। पुनः प्रयास करें।',
   'library.msg.removedPartialOther':
     '{succeeded} डाउनलोड हटाए गए; {failed} हटाए नहीं जा सके ({names})। पुनः प्रयास करें।',
+  'library.msg.removeAllCleanupFailed':
+    'सभी स्थानीय पुस्तक फ़ाइलें साफ नहीं की जा सकीं: {detail}। पुनः प्रयास करें।',
   'library.msg.coverCacheCleared': 'कवर कैश साफ किया गया।',
   'library.msg.apiKeyUpdated': 'API कुंजी अपडेट हो गई।',
   'library.msg.serverRemoved': 'सर्वर हटा दिया गया। लाइब्रेरी ब्राउज़ करने के लिए इसे फिर से जोड़ें।',
@@ -314,6 +317,7 @@ export const hi: PartialMessages = {
   'settings.testing': 'जांच हो रही है…',
   'settings.newKeyHelp': 'सहेजने से पहले नई कुंजी की जांच की जाती है।',
   'settings.error.enterNewKey': 'नई Kavita ऑथ कुंजी दर्ज करें।',
+  'settings.error.updateApiKeyOffline': 'नेटवर्क कनेक्शन नहीं है। API कुंजी अपडेट करने के लिए Kavita से जुड़ें।',
   'settings.error.noBookLibraries':
     'इस खाते में कोई पुस्तक या लाइट नॉवेल लाइब्रेरी नहीं है। केवल EPUB पुस्तकें समर्थित हैं।',
   'settings.error.updateApiKeyFailed': 'Turnleaf API कुंजी अपडेट नहीं कर सका।',
