@@ -29,6 +29,7 @@ export class EpubTransferError extends Error {
   constructor(
     readonly status: number | undefined,
     readonly connectionFailed: boolean,
+    readonly transportDenied = false,
   ) {
     super('The EPUB transfer failed.');
   }
@@ -279,6 +280,7 @@ async function downloadFileWithRedirects(options: {
   signal?: AbortSignal | undefined;
   beforeHop?: (() => Promise<void>) | undefined;
   onHop?: ((url: string) => void) | undefined;
+  beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined;
 }): Promise<void> {
   const redirects = createRedirectState(
     options.initialUrl,
@@ -289,6 +291,11 @@ async function downloadFileWithRedirects(options: {
   while (true) {
     if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     await options.beforeHop?.();
+    if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (options.beforeTransfer && !(await options.beforeTransfer(options.signal))) {
+      if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      throw new EpubTransferError(undefined, true, true);
+    }
     if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     options.onHop?.(redirects.currentUrl);
     try {
@@ -321,7 +328,7 @@ export async function downloadEpub(
   bookId: string,
   onProgress?: (percent: number) => void,
   serverOrigin?: string,
-  canDownload?: () => boolean | Promise<boolean>,
+  beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
 ): Promise<DownloadedBookFile> {
   if (!Capacitor.isNativePlatform()) throw new Error('Downloads require the native application.');
   const target = assertSafeTransferTarget(
@@ -357,9 +364,6 @@ export async function downloadEpub(
 
       try {
         for (let attempt = 0; ; attempt += 1) {
-          if (canDownload && !(await canDownload())) {
-            throw new EpubTransferError(undefined, true);
-          }
           try {
             await downloadFileWithRedirects({
               initialUrl: target.url,
@@ -368,14 +372,10 @@ export async function downloadEpub(
               path: temporaryUri,
               apiKey,
               progress: Boolean(listener),
-              beforeHop: async () => {
-                if (canDownload && !(await canDownload())) {
-                  throw new EpubTransferError(undefined, true);
-                }
-              },
               onHop: (url) => {
                 activeHopUrl = url;
               },
+              beforeTransfer,
             });
             break;
           } catch (error) {
@@ -473,6 +473,7 @@ export async function cacheCover(
   cacheNamespace = 'default',
   allowDownload: boolean | (() => boolean | Promise<boolean>) = true,
   serverOrigin?: string,
+  beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
 ): Promise<string> {
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   const target = assertSafeTransferTarget(
@@ -510,6 +511,7 @@ export async function cacheCover(
           beforeHop: async () => {
             if (hop++ > 0 && !(await isDownloadAllowed())) throw new Error('Offline');
           },
+          beforeTransfer,
         });
       },
       verify: (downloaded) => {

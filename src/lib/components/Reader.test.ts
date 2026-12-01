@@ -1398,7 +1398,7 @@ describe('Reader mount lifecycle', () => {
     );
   });
 
-  it('omits the toolbar sync button for local-only books without onSyncLatest while keeping bookmarks and notes controls', async () => {
+  it('omits the toolbar sync button for local-only books (syncEligible: false) while disabling it when offline', async () => {
     mounted = mount(Reader, {
       target,
       props: {
@@ -1407,6 +1407,7 @@ describe('Reader mount lifecycle', () => {
         title: 'Local Sibling EPUB',
         onBack: vi.fn(),
         onRelocated: vi.fn(),
+        syncEligible: false,
       },
     });
     await settle();

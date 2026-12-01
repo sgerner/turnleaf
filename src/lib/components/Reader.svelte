@@ -91,6 +91,7 @@
     onBack,
     onRelocated,
     onSyncLatest,
+    syncEligible = true,
     onStudyChanged,
     onSyncStudy,
     onRetryDownload,
@@ -107,6 +108,7 @@
     onBack: () => void;
     onRelocated: (location: ReaderLocation) => void;
     onSyncLatest?: ((manual: boolean) => Promise<SyncedLocation | null>) | undefined;
+    syncEligible?: boolean | undefined;
     onStudyChanged?: (() => void) | undefined;
     onSyncStudy?:
       | ((
@@ -1999,14 +2001,14 @@
               </svg>
               <span class="reader-toolbar-label">{t('reader.toolbar.search')}</span>
             </button>
-            {#if onSyncLatest}
+            {#if syncEligible !== false}
               <button
                 class="btn preset-tonal-surface min-h-12"
                 type="button"
                 onclick={() => syncLatestLocation()}
                 aria-label={t('reader.toolbar.syncTitle')}
                 title={t('reader.toolbar.syncTitle')}
-                disabled={syncingLatest}
+                disabled={syncingLatest || !onSyncLatest}
               >
                 <svg
                   aria-hidden="true"

@@ -210,6 +210,8 @@ export const ja: PartialMessages = {
   'library.msg.refreshFailed': 'Kavita ライブラリを更新できませんでした。{savedBooks}',
   'library.msg.downloadBusy':
     '別の書籍をダウンロードまたはクリーンアップ中です。完了してから再試行してください。',
+  'library.msg.downloadOffline':
+    'ネットワーク接続がありません。この書籍をダウンロードするには Kavita に接続してください。',
   'library.msg.downloadingBook': '{title} をダウンロード中…',
   'library.msg.downloadAuthRejected':
     'このダウンロードの認証が Kavita に拒否されました。API キーを確認してください。',
@@ -343,6 +345,8 @@ export const ja: PartialMessages = {
   'settings.testing': 'テスト中…',
   'settings.newKeyHelp': '新しいキーは保存前に接続テストされます。',
   'settings.error.enterNewKey': '新しい Kavita 認証キーを入力してください。',
+  'settings.error.updateApiKeyOffline':
+    'ネットワーク接続がありません。API キーを更新するには Kavita に接続してください。',
   'settings.error.noBookLibraries':
     'このアカウントには書籍またはライトノベルのライブラリがありません。EPUB 書籍のみ対応しています。',
   'settings.error.updateApiKeyFailed': 'API キーを更新できませんでした。',

@@ -3844,13 +3844,11 @@ export async function reconcileSeriesAnnotations(
     }
     const tasks: capTask[] = [];
     for (const book of seriesBooks) {
+      const current = currentByBook.get(book.id) ?? [];
+      const incoming = byChapter.get(book.chapterId) ?? [];
+      if (current.length === 0 && incoming.length === 0) continue;
       tasks.push({ statement: 'DELETE FROM annotations WHERE book_id=?', values: [book.id] });
-      const next = reconcileAnnotationRecords(
-        book.id,
-        currentByBook.get(book.id) ?? [],
-        byChapter.get(book.chapterId) ?? [],
-        now,
-      );
+      const next = reconcileAnnotationRecords(book.id, current, incoming, now);
       for (const record of next) {
         tasks.push(insertAnnotationRecordTask(record));
       }

@@ -252,6 +252,7 @@ async function run(
 
   while (true) {
     let stoppedOffline = false;
+    let stoppedByTransport = false;
     let nextProgress: PendingSyncItem[] = [];
 
     if (includeProgress) {
@@ -272,6 +273,10 @@ async function run(
           await client.saveProgress(JSON.parse(item.payload) as KavitaProgress);
           await confirmSync(item.bookId, new Date().toISOString(), item.revision, item.updatedAt);
         } catch (error) {
+          if (error instanceof KavitaError && error.transportDenied) {
+            stoppedByTransport = true;
+            break;
+          }
           await markSyncFailure(
             item.bookId,
             error instanceof Error ? error.message : 'Sync failed',
@@ -283,6 +288,8 @@ async function run(
         }
       }
     }
+
+    if (stoppedByTransport) break;
 
     if (stoppedOffline) {
       if (failures.length > 0) break;
@@ -324,6 +331,10 @@ async function run(
       try {
         await syncPendingAnnotation(client, item);
       } catch (error) {
+        if (error instanceof KavitaError && error.transportDenied) {
+          stoppedByTransport = true;
+          break;
+        }
         await markAnnotationSyncFailure(
           item.id,
           item.bookId,
@@ -334,6 +345,8 @@ async function run(
         failures.push(error);
       }
     }
+
+    if (stoppedByTransport) break;
 
     if (!stoppedOffline) {
       for (const item of nextBookmarks) {
@@ -346,6 +359,10 @@ async function run(
         try {
           await syncPendingBookmark(client, item);
         } catch (error) {
+          if (error instanceof KavitaError && error.transportDenied) {
+            stoppedByTransport = true;
+            break;
+          }
           await markBookmarkSyncFailure(
             item.id,
             item.bookId,
@@ -357,6 +374,8 @@ async function run(
         }
       }
     }
+
+    if (stoppedByTransport) break;
 
     if (stoppedOffline) {
       if (failures.length > 0) break;
