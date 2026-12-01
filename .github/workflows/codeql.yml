@@ -101,7 +101,16 @@ jobs:
 
       - name: Sync Capacitor Android
         if: matrix.language == 'java-kotlin'
-        run: npx cap sync android
+        run: |
+          set -eu
+          npx cap sync android
+          ANDROID_STATUS="$(git status --porcelain -- android)"
+          if [ -n "$ANDROID_STATUS" ]; then
+            printf '%s\n' "$ANDROID_STATUS" >&2
+            git --no-pager diff -- android >&2
+            echo "Android project files have out-of-sync changes. Run 'npm run cap:sync' and commit updated files in android/." >&2
+            exit 1
+          fi
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
