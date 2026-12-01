@@ -621,10 +621,12 @@ async function run() {
       web.evaluate(chapter(1)),
     );
     if (fixture.downloads !== 2) throw new Error('Expected second chapter archive transfer.');
-    await waitFor('companion next-page control', () =>
-      web.evaluate(click('[aria-label="Next page"]')),
+    await turnUntilChapter(web, 2);
+    await waitFor('companion reader position in the second chapter', () =>
+      web.evaluate(
+        'Number(document.querySelector(".reader-progress")?.getAttribute("aria-valuenow")) >= 50',
+      ),
     );
-    await waitFor('companion second chapter', () => web.evaluate(chapter(2)));
     await waitFor('return to library from companion EPUB', async () => {
       if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
       await web.evaluate(click('[aria-label="Show reading controls"]'));

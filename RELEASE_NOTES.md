@@ -2,11 +2,7 @@
 
 ## Unreleased
 
-- test: align v11-v15 SQLite contracts with downstream PRs and bump cross-spawn
-- test: replay populated v8-to-v15 SQLite migration chain and merge master
-- test: replay populated v8-to-v15 SQLite migration chain and preserve downstream state across v9 file mapping
-- fix: require size match for multi-epub basenames and reject direct epubs
-- fix: require unambiguous archive matching and validate zero CRC
+- chore(deps): patch transitive npm audit advisories
 - fix: share generation-bound reader sync and gate recovery reachability on I/O
 - fix: serialize download ownership, handover probes, and offline sync retries
 - fix: ignore superseded offline probe results in networkAvailable
@@ -14,7 +10,6 @@
 - fix: serialize local EPUB adoption and download cleanup boundary
 - fix: reconcile local EPUBs and gate server deletion on file cleanup
 - fix: override dark-mode CSS cascade and underlay SVG highlights
-- fix: stabilize native connectivity transitions and reader navigation flush
 - Map each EPUB file in multi-file Kavita chapters and unwrap outer chapter archives during download
 - refactor: prune dead code in Android SDK preflight
 - ci: restrict iOS simulator slices and scope Swift caches

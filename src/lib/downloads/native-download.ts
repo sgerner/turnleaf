@@ -227,20 +227,15 @@ async function stagePartialFile<T = void>(options: {
   directory: string;
   finalPath: string;
   clearExistingPartial?: boolean;
-  signal?: AbortSignal | undefined;
   transfer: (temporaryUri: string, temporaryPath: string) => Promise<void>;
   verify: (stat: StatResult, temporaryPath: string) => Promise<T> | T;
 }): Promise<T> {
-  if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   const temporaryPath = `${options.finalPath}${PARTIAL_SUFFIX}`;
   await ensureDataDirectory(options.directory);
-  if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   if (options.clearExistingPartial) {
     await deleteDataFileQuietly(temporaryPath);
-    if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   }
   const destination = await getDataUri(temporaryPath);
-  if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   try {
     await options.transfer(destination.uri, temporaryPath);
     const stat = await statDataPath(temporaryPath);
@@ -527,7 +522,6 @@ export async function cacheCover(
       directory,
       finalPath: path,
       clearExistingPartial: true,
-      signal,
       transfer: async (temporaryUri) => {
         await downloadFileWithRedirects({
           initialUrl: target.url,

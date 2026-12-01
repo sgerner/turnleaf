@@ -306,7 +306,6 @@
   let downloadNeedsRefresh = $state(false);
   const RECONNECT_FAST_POLL_CHECKS = 30;
   const MAX_RECONNECT_SETTLE_CHECKS = 84;
-  const NATIVE_HANDOFF_COOLDOWN_MS = 250;
   let reachability = $state<ReachabilityState>(
     createReachabilityState(
       { connected: true, connectionType: 'unknown' },
@@ -319,8 +318,6 @@
   let nativeConnectivityRecheckTimer: number | null = null;
   let reconnectSettleTimer: number | null = null;
   let reconnectSettleChecks = 0;
-  let handoffSettleTimer: number | null = null;
-  let lastNativeDisconnectAt: number | null = null;
   type ProgressSyncOptions = {
     manual?: boolean;
     showFeedback?: boolean;
@@ -1209,13 +1206,6 @@
     }
   }
 
-  function clearHandoffSettleTimer(): void {
-    if (handoffSettleTimer !== null) {
-      window.clearTimeout(handoffSettleTimer);
-      handoffSettleTimer = null;
-    }
-  }
-
   function clearReconnectSyncRetryTimer(): void {
     if (reconnectSyncRetryTimer !== null) {
       window.clearTimeout(reconnectSyncRetryTimer);
@@ -1290,14 +1280,6 @@
     const wasOffline = reachability.offline;
     if (!wasOffline) {
       disconnectRevision += 1;
-      if (Capacitor.isNativePlatform()) {
-        lastNativeDisconnectAt = Date.now();
-      }
-    }
-    clearHandoffSettleTimer();
-    if (syncTimer !== null) {
-      window.clearTimeout(syncTimer);
-      syncTimer = null;
     }
     pendingReconnectSync = false;
     reconnectBringUpActive = false;
@@ -1313,7 +1295,6 @@
   }
 
   function launchReconnectSyncAndRefresh(): void {
-    lastNativeDisconnectAt = null;
     if (syncWork) {
       pendingReconnectSync = true;
     }
@@ -1335,25 +1316,12 @@
     const recoveringFromOffline = reachability.offline;
     reachability = transition.state;
     if (transition.shouldReconnect) {
-      clearHandoffSettleTimer();
       clearReconnectSyncRetryTimer();
       reconnectSyncRetryCount = 0;
       reconnectBringUpActive = Capacitor.isNativePlatform() && recoveringFromOffline;
       reconnectRefreshNeeded = reconnectBringUpActive;
       initialRefreshPending = true;
       offlineMessage = '';
-      const remainingCooldownMs =
-        recoveringFromOffline && Capacitor.isNativePlatform() && lastNativeDisconnectAt !== null
-          ? lastNativeDisconnectAt + NATIVE_HANDOFF_COOLDOWN_MS - Date.now()
-          : 0;
-      if (remainingCooldownMs > 0) {
-        handoffSettleTimer = window.setTimeout(() => {
-          handoffSettleTimer = null;
-          if (destroyed || reachability.offline) return;
-          launchReconnectSyncAndRefresh();
-        }, remainingCooldownMs);
-        return;
-      }
       launchReconnectSyncAndRefresh();
     }
   }
@@ -1696,7 +1664,6 @@
     if (syncTimer !== null) window.clearTimeout(syncTimer);
     clearNativeConnectivityRecheckTimer();
     clearReconnectSettleTimer();
-    clearHandoffSettleTimer();
     clearReconnectSyncRetryTimer();
     if (virtualizationFrame !== null) window.cancelAnimationFrame(virtualizationFrame);
     scrollTarget?.removeEventListener('scroll', scheduleVirtualWindow);
@@ -2773,6 +2740,11 @@
     await setPreference('syncFurthest', String(next));
   }
 
+  function handleRelocated(location: ReaderLocation): void {
+    if (!reading) return;
+    void relocated(reading.book, location);
+  }
+
   function registerReaderBackHandler(handler: () => boolean): () => void {
     readerBackHandler = handler;
     return () => {
@@ -2894,27 +2866,26 @@
 </script>
 
 {#if reading}
-  {@const activeReading = reading}
   {#await import('./Reader.svelte')}
     <p class="m-8" role="status">{t('library.openingReader')}</p>
   {:then { default: Reader }}
     <Reader
-      bookUrl={activeReading.url}
-      bookId={activeReading.book.id}
-      title={activeReading.book.title}
+      bookUrl={reading.url}
+      bookId={reading.book.id}
+      title={reading.book.title}
       defaultMode={mode}
-      initialCfi={activeReading.cfi}
-      initialXPath={activeReading.xpath}
-      initialPercentage={activeReading.percentage}
+      initialCfi={reading.cfi}
+      initialXPath={reading.xpath}
+      initialPercentage={reading.percentage}
       onBack={() => void closeReader()}
-      onRelocated={(location) => void relocated(activeReading.book, location)}
-      syncSupported={activeReading.book.syncProgress !== false}
-      onSyncLatest={activeReading.book.syncProgress === false ||
+      onRelocated={handleRelocated}
+      syncSupported={reading.book.syncProgress !== false}
+      onSyncLatest={reading.book.syncProgress === false ||
       offline ||
-      activeReading.book.remoteAvailable === false
+      reading.book.remoteAvailable === false
         ? undefined
-        : (manual) => syncLatestForReader(activeReading.book, manual)}
-      onRetryDownload={offline || activeReading.book.remoteAvailable === false
+        : (manual) => syncLatestForReader(reading!.book, manual)}
+      onRetryDownload={offline || reading.book.remoteAvailable === false
         ? undefined
         : retryReaderDownload}
       onMountChange={onReaderOpenChange}

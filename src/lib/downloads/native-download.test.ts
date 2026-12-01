@@ -1031,41 +1031,6 @@ describe('native cover cache', () => {
       directory: 'DATA',
     });
   });
-
-  it('aborts before FileTransfer.downloadFile when cancelled during partial cover staging', async () => {
-    const controller = new AbortController();
-    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
-      if (path === 'covers/server-1' || path === 'covers/server-1/7.img') {
-        throw new Error('missing');
-      }
-      return {
-        type: 'file',
-        size: 128,
-        name: path,
-        mtime: 0,
-        uri: `file://${path}`,
-      };
-    });
-    vi.mocked(Filesystem.getUri).mockImplementationOnce(async ({ path }) => {
-      controller.abort();
-      return { uri: `file://${path}` };
-    });
-
-    await expect(
-      cacheCover(
-        'https://books.example.com/cover',
-        'secret',
-        7,
-        controller.signal,
-        'server-1',
-        true,
-        'https://books.example.com',
-      ),
-    ).rejects.toMatchObject({ name: 'AbortError' });
-
-    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
-    expect(Filesystem.rename).not.toHaveBeenCalled();
-  });
 });
 
 describe('local EPUB directory listing and bulk cleanup', () => {

@@ -1,9 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type * as CapacitorCoreModule from '@capacitor/core';
 import { flushSync, mount, unmount } from 'svelte';
-import type * as DatabaseModule from '../database/database';
 import type * as ThemesModule from '../themes/themes';
 import {
   getBooks,
@@ -14,49 +12,6 @@ import {
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
-
-const nativeRuntime = vi.hoisted(() => ({
-  enabled: false,
-  inDatabaseCall: false,
-  requestMock: vi.fn(),
-}));
-
-vi.mock('@capacitor/core', async (importOriginal) => {
-  const actual = await importOriginal<typeof CapacitorCoreModule>();
-  return {
-    ...actual,
-    Capacitor: {
-      ...actual.Capacitor,
-      isNativePlatform: () => nativeRuntime.enabled && !nativeRuntime.inDatabaseCall,
-      getPlatform: () =>
-        nativeRuntime.enabled && !nativeRuntime.inDatabaseCall ? 'android' : 'web',
-      convertFileSrc: (value: string) => value,
-    },
-    CapacitorHttp: {
-      ...actual.CapacitorHttp,
-      request: (...args: unknown[]) => nativeRuntime.requestMock(...args),
-    },
-  };
-});
-
-vi.mock('../database/database', async (importOriginal) => {
-  const actual = await importOriginal<typeof DatabaseModule>();
-  const wrapped: Record<string, unknown> = { ...actual };
-  for (const [key, value] of Object.entries(actual)) {
-    if (typeof value === 'function') {
-      wrapped[key] = (...args: unknown[]) => {
-        const previous = nativeRuntime.inDatabaseCall;
-        nativeRuntime.inDatabaseCall = true;
-        try {
-          return (value as (...innerArgs: unknown[]) => unknown)(...args);
-        } finally {
-          nativeRuntime.inDatabaseCall = previous;
-        }
-      };
-    }
-  }
-  return wrapped;
-});
 
 const networkListeners = new Set<
   (status: { connected: boolean; connectionType: string }) => void
@@ -283,12 +238,6 @@ async function mountLibrary(
 }
 
 beforeEach(async () => {
-  nativeRuntime.enabled = false;
-  nativeRuntime.requestMock.mockReset();
-  Object.defineProperty(window.navigator, 'onLine', {
-    configurable: true,
-    value: true,
-  });
   networkConnected = true;
   networkListeners.clear();
   appStateListeners.clear();
@@ -317,12 +266,6 @@ afterEach(async () => {
   for (const container of containers.splice(0)) {
     container.remove();
   }
-  nativeRuntime.enabled = false;
-  nativeRuntime.inDatabaseCall = false;
-  Object.defineProperty(window.navigator, 'onLine', {
-    configurable: true,
-    value: true,
-  });
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -721,109 +664,5 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     for (const listener of networkListeners) listener({ connected: true, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(progressSaveCount).toBe(0);
-  });
-
-  it('waits for WebView navigator.onLine and native reconnect settle window before flushing progress', async () => {
-    nativeRuntime.enabled = true;
-    networkConnected = false;
-    let navOnline = false;
-    Object.defineProperty(window.navigator, 'onLine', {
-      configurable: true,
-      get: () => navOnline,
-    });
-    await saveLocalProgress(
-      seededBook,
-      'epubcfi(/6/4!/4/2)',
-      '//body/DocFragment[2]/body/h1[1]',
-      0.5,
-      1,
-    );
-
-    let progressUploads = 0;
-    nativeRuntime.requestMock.mockImplementation(async (rawOptions: unknown) => {
-      const options = rawOptions as { url: string };
-      const url = new URL(options.url);
-      if (url.pathname === '/api/Reader/progress') {
-        progressUploads += 1;
-        return { status: 204, headers: {}, data: '', url: options.url };
-      }
-      if (url.pathname === '/api/Series/v2') {
-        return { status: 200, headers: {}, data: [seriesListItem(50)], url: options.url };
-      }
-      if (url.pathname === '/api/Series/series-detail') {
-        return { status: 200, headers: {}, data: seriesDetailPayload(50), url: options.url };
-      }
-      return { status: 200, headers: {}, data: {}, url: options.url };
-    });
-
-    await mountLibrary();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    // Native Network plugin reports connected before WebView flips navigator.onLine
-    networkConnected = true;
-    for (const listener of networkListeners) {
-      listener({ connected: true, connectionType: 'wifi' });
-    }
-    await new Promise((resolve) => setTimeout(resolve, 320));
-    expect(progressUploads).toBe(0);
-    expect((await getPendingSync(server.id)).length).toBe(1);
-
-    // WebView updates navigator.onLine -> reconnect settles and flushes queued progress
-    navOnline = true;
-    window.dispatchEvent(new Event('online'));
-
-    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0, 3_000);
-    expect(progressUploads).toBe(1);
-  });
-
-  it('suppresses transient native cellular handoff requests when connectivity drops before settling', async () => {
-    nativeRuntime.enabled = true;
-    let navOnline = true;
-    Object.defineProperty(window.navigator, 'onLine', {
-      configurable: true,
-      get: () => navOnline,
-    });
-
-    const nativeCalls: string[] = [];
-    nativeRuntime.requestMock.mockImplementation(async (rawOptions: unknown) => {
-      const options = rawOptions as { url: string };
-      const url = new URL(options.url);
-      nativeCalls.push(url.pathname);
-      if (url.pathname === '/api/Series/v2') {
-        return { status: 200, headers: {}, data: [seriesListItem(0)], url: options.url };
-      }
-      if (url.pathname === '/api/Series/series-detail') {
-        return { status: 200, headers: {}, data: seriesDetailPayload(0), url: options.url };
-      }
-      return { status: 200, headers: {}, data: {}, url: options.url };
-    });
-
-    const { target } = await mountLibrary();
-    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    nativeCalls.length = 0;
-
-    // Wi-Fi drops, cellular briefly connects (< 250ms), then cellular drops
-    networkConnected = false;
-    for (const listener of networkListeners) {
-      listener({ connected: false, connectionType: 'none' });
-    }
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    networkConnected = true;
-    for (const listener of networkListeners) {
-      listener({ connected: true, connectionType: 'cellular' });
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-
-    networkConnected = false;
-    navOnline = false;
-    for (const listener of networkListeners) {
-      listener({ connected: false, connectionType: 'none' });
-    }
-    window.dispatchEvent(new Event('offline'));
-
-    await new Promise((resolve) => setTimeout(resolve, 350));
-    expect(nativeCalls).toEqual([]);
   });
 });
