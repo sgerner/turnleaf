@@ -2088,4 +2088,228 @@ describe('ReaderSession', () => {
 
     session.destroy();
   });
+
+  it('invalidates cached link geometry on fixed-dimension image/font layout shifts and preserves sequential tab order and focusability', async () => {
+    const viewport = document.createElement('div');
+    document.body.append(viewport);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 600));
+
+    const frame = document.createElement('iframe');
+    viewport.append(frame);
+    // Fixed two-column 600x600 iframe inside a fixed 300x600 viewport across the entire test.
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 600));
+
+    const doc = document;
+    const host = doc.createElement('article');
+    host.innerHTML = `
+      <img
+        id="hero-image"
+        width="260"
+        height="220"
+        alt="Diagram"
+        src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+      />
+      <p><a id="link-lead" href="chapter-1.xhtml#lead">Lead note</a></p>
+      <p><a id="link-priority" href="chapter-1.xhtml#priority" tabindex="2">Priority note</a></p>
+      <p><a id="link-pushed" href="chapter-1.xhtml#pushed" tabindex="0">Pushed note</a></p>
+      <p><a id="link-pulled" href="chapter-1.xhtml#pulled" tabindex="1">Pulled note</a></p>
+    `;
+    viewport.append(host);
+
+    const heroImage = host.querySelector<HTMLImageElement>('#hero-image')!;
+    const linkLead = host.querySelector<HTMLAnchorElement>('#link-lead')!;
+    const linkPriority = host.querySelector<HTMLAnchorElement>('#link-priority')!;
+    const linkPushed = host.querySelector<HTMLAnchorElement>('#link-pushed')!;
+    const linkPulled = host.querySelector<HTMLAnchorElement>('#link-pulled')!;
+    const allLinks = [linkLead, linkPriority, linkPushed, linkPulled];
+
+    const rectsByLink = new Map<HTMLElement, DOMRect[]>([
+      [linkLead, [new DOMRect(20, 40, 90, 18)]],
+      [linkPriority, [new DOMRect(40, 90, 90, 18)]],
+      [linkPushed, [new DOMRect(80, 280, 90, 18)]],
+      [linkPulled, [new DOMRect(340, 60, 90, 18)]],
+    ]);
+    const rectSpies = new Map(
+      allLinks.map((link) => [
+        link,
+        vi
+          .spyOn(link, 'getClientRects')
+          .mockImplementation(() => (rectsByLink.get(link) ?? []) as unknown as DOMRectList),
+      ]),
+    );
+
+    const fontListeners = new Map<string, Set<EventListener>>();
+    let resolveFontsReady!: () => void;
+    const fontsReady = new Promise<void>((resolve) => {
+      resolveFontsReady = resolve;
+    });
+    const mockFonts = {
+      status: 'loading',
+      ready: fontsReady,
+      addEventListener: vi.fn((type: string, listener: EventListener) => {
+        let listeners = fontListeners.get(type);
+        if (!listeners) {
+          listeners = new Set();
+          fontListeners.set(type, listeners);
+        }
+        listeners.add(listener);
+      }),
+      removeEventListener: vi.fn((type: string, listener: EventListener) => {
+        fontListeners.get(type)?.delete(listener);
+      }),
+      dispatch(type: string) {
+        for (const listener of fontListeners.get(type) ?? []) {
+          listener(new Event(type));
+        }
+      },
+    };
+    const originalFontsDescriptor = Object.getOwnPropertyDescriptor(doc, 'fonts');
+    Object.defineProperty(doc, 'fonts', {
+      configurable: true,
+      value: mockFonts,
+    });
+
+    const sequentialTabOrder = (): string[] => {
+      const candidates = allLinks.filter((link) => link.tabIndex >= 0);
+      const positive = candidates
+        .filter((link) => link.tabIndex > 0)
+        .map((link, domOrder) => ({ link, domOrder }))
+        .sort((a, b) => a.link.tabIndex - b.link.tabIndex || a.domOrder - b.domOrder)
+        .map(({ link }) => link.id);
+      const zero = candidates.filter((link) => link.tabIndex === 0).map((link) => link.id);
+      return [...positive, ...zero];
+    };
+
+    const assertTabStopsAndFocusability = (expectedTabOrder: string[]) => {
+      expect(sequentialTabOrder()).toEqual(expectedTabOrder);
+      mockRendition.display.mockClear();
+      const visibleSet = new Set(expectedTabOrder);
+      for (const id of expectedTabOrder) {
+        const link = host.querySelector<HTMLAnchorElement>(`#${id}`)!;
+        expect(link.hasAttribute('data-turnleaf-tabindex')).toBe(false);
+        expect(link.tabIndex).toBeGreaterThanOrEqual(0);
+        link.focus();
+        expect(doc.activeElement).toBe(link);
+      }
+      expect(mockRendition.display).not.toHaveBeenCalled();
+
+      for (const link of allLinks) {
+        if (!visibleSet.has(link.id)) {
+          expect(link.getAttribute('tabindex')).toBe('-1');
+          expect(link.tabIndex).toBe(-1);
+          expect(link.hasAttribute('data-turnleaf-tabindex')).toBe(true);
+        }
+      }
+    };
+
+    const contents = {
+      window: {
+        frameElement: frame,
+        getSelection: () => ({ isCollapsed: true, rangeCount: 0, toString: () => '' }),
+      },
+      document: doc,
+      sectionIndex: 0,
+      cfiFromRange: () => 'epubcfi(/6/2!/4/2/1:0)',
+      cfiFromNode: () => 'epubcfi(/6/2!/4/2)',
+    } as unknown as Contents;
+    mockRendition.getContents.mockReturnValue([contents]);
+
+    try {
+      const session = new ReaderSession('book.epub');
+      await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+      const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+      expect(prepareContents).toBeTypeOf('function');
+      if (!prepareContents) throw new Error('Expected content hook to be registered');
+      await prepareContents(contents);
+
+      // Initial column 0 state: tabindex="2" precedes default/0 links; column 1 link is disabled.
+      assertTabStopsAndFocusability(['link-priority', 'link-lead', 'link-pushed']);
+      expect(linkPulled.getAttribute('data-turnleaf-tabindex')).toBe('1');
+
+      // Stage 1: Fixed-dimension <img> finishes decoding/loading (non-bubbling load event) and pushes
+      // link-pushed into column 1 without changing viewport (300x600) or iframe (600x600) metrics.
+      for (const spy of rectSpies.values()) spy.mockClear();
+      rectsByLink.set(linkPushed, [new DOMRect(330, 60, 90, 18)]);
+      heroImage.dispatchEvent(new Event('load', { bubbles: false }));
+
+      for (const spy of rectSpies.values()) {
+        expect(spy).toHaveBeenCalledTimes(1);
+      }
+      assertTabStopsAndFocusability(['link-priority', 'link-lead']);
+      expect(linkPushed.getAttribute('data-turnleaf-tabindex')).toBe('0');
+
+      // Stage 2: Late @font-face swap (document.fonts loadingdone + ready settlement) moves
+      // link-priority into column 1 and pulls link-pulled (tabindex="1") into column 0 at fixed metrics.
+      for (const spy of rectSpies.values()) spy.mockClear();
+      rectsByLink.set(linkPriority, [new DOMRect(360, 20, 90, 18)]);
+      rectsByLink.set(linkPulled, [new DOMRect(190, 240, 90, 18)]);
+      mockFonts.status = 'loaded';
+      mockFonts.dispatch('loadingdone');
+      resolveFontsReady();
+      await fontsReady;
+      await Promise.resolve();
+
+      // Deduplicated between loadingdone and fonts.ready: each link measured once.
+      for (const spy of rectSpies.values()) {
+        expect(spy).toHaveBeenCalledTimes(1);
+      }
+      assertTabStopsAndFocusability(['link-pulled', 'link-lead']);
+      expect(linkPulled.getAttribute('tabindex')).toBe('1');
+      expect(linkPriority.getAttribute('data-turnleaf-tabindex')).toBe('2');
+
+      // Stage 3: Explicit invalidateContentLinks() re-syncs after a fixed-dimension layout change
+      // where ordinary syncVisibleColumnLinks() returns early at unchanged viewport/frame metrics.
+      for (const spy of rectSpies.values()) spy.mockClear();
+      rectsByLink.set(linkPushed, [new DOMRect(210, 300, 90, 18)]);
+      session.syncVisibleColumnLinks();
+      for (const spy of rectSpies.values()) {
+        expect(spy).not.toHaveBeenCalled();
+      }
+      expect(linkPushed.getAttribute('tabindex')).toBe('-1');
+
+      session.invalidateContentLinks();
+      for (const spy of rectSpies.values()) {
+        expect(spy).toHaveBeenCalledTimes(1);
+      }
+      assertTabStopsAndFocusability(['link-pulled', 'link-lead', 'link-pushed']);
+      expect(linkPushed.getAttribute('tabindex')).toBe('0');
+
+      // Stage 4: Unloading contents removes late-layout listeners and restores original tabindex attributes.
+      for (const spy of rectSpies.values()) spy.mockClear();
+      const unloadedHook = mockRendition.hooks.unloaded.register.mock.calls[0]?.[0];
+      expect(unloadedHook).toBeTypeOf('function');
+      if (!unloadedHook) throw new Error('Expected unloaded hook to be registered');
+      unloadedHook({ contents });
+      expect(mockFonts.removeEventListener).toHaveBeenCalledWith(
+        'loadingdone',
+        expect.any(Function),
+      );
+      expect(mockFonts.removeEventListener).toHaveBeenCalledWith(
+        'loadingerror',
+        expect.any(Function),
+      );
+      expect(linkLead.getAttribute('tabindex')).toBeNull();
+      expect(linkPriority.getAttribute('tabindex')).toBe('2');
+      expect(linkPushed.getAttribute('tabindex')).toBe('0');
+      expect(linkPulled.getAttribute('tabindex')).toBe('1');
+      for (const link of allLinks) {
+        expect(link.hasAttribute('data-turnleaf-tabindex')).toBe(false);
+      }
+
+      heroImage.dispatchEvent(new Event('load', { bubbles: false }));
+      mockFonts.dispatch('loadingdone');
+      for (const spy of rectSpies.values()) {
+        expect(spy).not.toHaveBeenCalled();
+      }
+
+      session.destroy();
+    } finally {
+      if (originalFontsDescriptor) {
+        Object.defineProperty(doc, 'fonts', originalFontsDescriptor);
+      } else {
+        delete (doc as { fonts?: unknown }).fonts;
+      }
+      viewport.remove();
+    }
+  });
 });

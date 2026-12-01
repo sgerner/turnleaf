@@ -8,11 +8,27 @@ import { redirectTarget } from './redirects';
 import { readHealthVersion } from './validation';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
 
-const capacitorRuntime = vi.hoisted(() => ({ native: false, connected: true }));
+const capacitorRuntime = vi.hoisted(() => ({
+  native: false,
+  connected: true,
+  transportPluginAvailable: false,
+  verifiedStatus: null as { connected: boolean; connectionType: string } | null,
+}));
 
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
     isNativePlatform: () => capacitorRuntime.native,
+    getPlatform: () => (capacitorRuntime.native ? 'android' : 'web'),
+    isPluginAvailable: (name: string) =>
+      capacitorRuntime.native &&
+      name === 'NetworkTransport' &&
+      capacitorRuntime.transportPluginAvailable,
+    registerPlugin: (name: string) =>
+      name === 'NetworkTransport'
+        ? {
+            getStatus: vi.fn(async () => capacitorRuntime.verifiedStatus),
+          }
+        : {},
     convertFileSrc: (value: string) => value,
   },
   CapacitorHttp: {
@@ -35,6 +51,8 @@ beforeEach(() => {
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
   capacitorRuntime.native = false;
   capacitorRuntime.connected = true;
+  capacitorRuntime.transportPluginAvailable = false;
+  capacitorRuntime.verifiedStatus = null;
   vi.mocked(CapacitorHttp.get).mockReset();
   vi.mocked(CapacitorHttp.request).mockReset();
   vi.mocked(Network.getStatus).mockReset();
@@ -1561,4 +1579,32 @@ it('continues trailing sequential fetches past short pages until advertised tota
   expect(series).toHaveLength(330);
   expect(series[0]?.id).toBe(1);
   expect(series[329]?.id).toBe(1530);
+});
+
+it('blocks native requests when verified Android NetworkTransport reports none despite stale @capacitor/network transport', async () => {
+  capacitorRuntime.native = true;
+  capacitorRuntime.transportPluginAvailable = true;
+  capacitorRuntime.verifiedStatus = { connected: false, connectionType: 'none' };
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+  vi.mocked(Network.getStatus).mockResolvedValue({
+    connected: false,
+    connectionType: 'cellular',
+  });
+
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+
+  await expect(
+    client.saveProgress({
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 1,
+      chapterId: 10,
+      pageNum: 12,
+      bookScrollId: null,
+    }),
+  ).rejects.toMatchObject({ kind: 'network' });
+  await expect(client.getBookSeries()).rejects.toMatchObject({ kind: 'network' });
+  expect(CapacitorHttp.request).not.toHaveBeenCalled();
+  expect(CapacitorHttp.get).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
 });

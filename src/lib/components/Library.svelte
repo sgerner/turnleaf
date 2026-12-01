@@ -63,6 +63,7 @@
   import type { KavitaProgress } from '../kavita/types';
   import type { ReaderLocation } from '../reader/session';
   import { removeApiKey, saveApiKey } from '../native/credentials';
+  import { getVerifiedNativeNetworkStatus } from '../native/network-transport';
   import { clearDiagnostics, recordDiagnostic } from '../diagnostics/log';
   import { chooseOpenProgress, shouldPreferFurthest, toKavitaPageNumber } from '../sync/conflict';
   import { flushProgress } from '../sync/sync';
@@ -1069,7 +1070,9 @@
     authorFilter = preferences.get('libraryAuthor') ?? '';
     seriesFilter = preferences.get('librarySeries') ?? '';
     viewMode = parseViewMode(preferences.get('libraryView') ?? null);
-    const status = await Network.getStatus().catch(() => null);
+    const status = Capacitor.isNativePlatform()
+      ? await getVerifiedNativeNetworkStatus()
+      : await Network.getStatus().catch(() => null);
     if (destroyed) return;
     lastKnownNativeStatus = status;
     reachability = createReachabilityState(status, transportOptions());
@@ -1113,7 +1116,7 @@
             native: true,
             browserOnline: true,
           });
-          void confirmNativeNetworkStatus(revision, isPotentialLoss);
+          void confirmNativeNetworkStatus(revision, isPotentialLoss ? 1 : 3, !isPotentialLoss);
         }),
       ),
     );
@@ -1239,13 +1242,18 @@
     }, delayMs);
   }
 
-  function scheduleNativeConnectivityRecheck(revision: number, delayMs = 300): void {
+  function scheduleNativeConnectivityRecheck(
+    revision: number,
+    delayMs = 300,
+    remainingChecks = 0,
+    expectTransport = false,
+  ): void {
     if (!Capacitor.isNativePlatform() || destroyed) return;
     clearNativeConnectivityRecheckTimer();
     nativeConnectivityRecheckTimer = window.setTimeout(() => {
       nativeConnectivityRecheckTimer = null;
       if (destroyed || revision !== networkStatusRevision) return;
-      void confirmNativeNetworkStatus(revision, false);
+      void confirmNativeNetworkStatus(revision, remainingChecks, expectTransport);
     }, delayMs);
   }
 
@@ -1253,7 +1261,7 @@
     if (!Capacitor.isNativePlatform() || destroyed) return;
     if (!isNativeWebViewOffline() && !hasNativeOsTransport(lastKnownNativeStatus)) {
       clearNativeConnectivityRecheckTimer();
-      void confirmNativeNetworkStatus(++networkStatusRevision, false);
+      void confirmNativeNetworkStatus(++networkStatusRevision, 0, false);
       return;
     }
     latestAppliedProbeId = ++statusProbeSequence;
@@ -1310,10 +1318,14 @@
     }
   }
 
-  async function confirmNativeNetworkStatus(revision: number, recheckAfter = false): Promise<void> {
+  async function confirmNativeNetworkStatus(
+    revision: number,
+    remainingRechecks = 0,
+    recheckOnlyWhileNone = false,
+  ): Promise<void> {
     const disconnectAtStart = disconnectRevision;
     const probeId = ++statusProbeSequence;
-    const liveStatus = await Network.getStatus().catch(() => null);
+    const liveStatus = await getVerifiedNativeNetworkStatus();
     if (
       destroyed ||
       revision !== networkStatusRevision ||
@@ -1326,8 +1338,11 @@
       latestAppliedProbeId = probeId;
       applyAcceptedNetworkStatus(liveStatus);
     }
-    if (recheckAfter) {
-      scheduleNativeConnectivityRecheck(revision);
+    const shouldRecheck =
+      remainingRechecks > 0 &&
+      (!recheckOnlyWhileNone || liveStatus === null || liveStatus.connectionType === 'none');
+    if (shouldRecheck) {
+      scheduleNativeConnectivityRecheck(revision, 300, remainingRechecks - 1, recheckOnlyWhileNone);
     }
   }
 
@@ -1364,7 +1379,7 @@
     if (destroyed || !canAttemptKavitaRequest(reachability, options)) return false;
     const disconnectAtStart = disconnectRevision;
     const probeId = ++statusProbeSequence;
-    const status = await Network.getStatus().catch(() => null);
+    const status = await getVerifiedNativeNetworkStatus();
     if (destroyed || disconnectRevision !== disconnectAtStart) return false;
     if (probeId > latestAppliedProbeId) {
       latestAppliedProbeId = probeId;

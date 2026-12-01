@@ -19,12 +19,28 @@ import {
 const nativeRuntime = vi.hoisted(() => ({
   enabled: false,
   inDatabase: false,
+  platform: 'android',
+  transportPluginAvailable: false,
+  verifiedStatus: null as { connected: boolean; connectionType: string } | null,
   getSyncStatusGate: null as (() => Promise<void>) | null,
 }));
 
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
     isNativePlatform: () => nativeRuntime.enabled && !nativeRuntime.inDatabase,
+    getPlatform: () =>
+      nativeRuntime.enabled && !nativeRuntime.inDatabase ? nativeRuntime.platform : 'web',
+    isPluginAvailable: (name: string) =>
+      nativeRuntime.enabled &&
+      !nativeRuntime.inDatabase &&
+      name === 'NetworkTransport' &&
+      nativeRuntime.transportPluginAvailable,
+    registerPlugin: (name: string) =>
+      name === 'NetworkTransport'
+        ? {
+            getStatus: vi.fn(async () => nativeRuntime.verifiedStatus),
+          }
+        : {},
   },
   CapacitorHttp: {
     get: vi.fn(),
@@ -287,6 +303,9 @@ async function mountLibrary(
 
 beforeEach(async () => {
   nativeRuntime.enabled = false;
+  nativeRuntime.platform = 'android';
+  nativeRuntime.transportPluginAvailable = false;
+  nativeRuntime.verifiedStatus = null;
   nativeRuntime.getSyncStatusGate = null;
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
   vi.mocked(CapacitorHttp.request).mockReset();
@@ -890,6 +909,81 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     // Release the unwinding syncWork; queued reconnect retry immediately flushes progress
     releaseUnwind.resolve();
     await waitForCondition(() => uploaded);
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+  });
+
+  it('blocks offline Android cold-restart requests when @capacitor/network reports stale transport and flushes once verified LAN Wi-Fi returns', async () => {
+    const { Network } = await import('@capacitor/network');
+    nativeRuntime.enabled = true;
+    nativeRuntime.transportPluginAvailable = true;
+    nativeRuntime.verifiedStatus = { connected: false, connectionType: 'none' };
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+
+    vi.mocked(Network.getStatus).mockImplementation(async () => ({
+      connected: false,
+      connectionType: 'cellular',
+    }));
+
+    const requestedPaths: string[] = [];
+    vi.mocked(CapacitorHttp.request).mockImplementation(
+      async (options: HttpOptions): Promise<HttpResponse> => {
+        const url = new URL(options.url);
+        requestedPaths.push(url.pathname);
+        if (url.pathname === '/api/Reader/progress') {
+          return { status: 204, data: '', headers: {}, url: options.url };
+        }
+        if (url.pathname === '/api/Series/v2') {
+          return { status: 200, data: [seriesListItem(35)], headers: {}, url: options.url };
+        }
+        if (url.pathname === '/api/Series/series-detail') {
+          return { status: 200, data: seriesDetailPayload(35), headers: {}, url: options.url };
+        }
+        return { status: 200, data: {}, headers: {}, url: options.url };
+      },
+    );
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/4)', '//body/p[4]', 0.35, 35);
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() =>
+      Boolean(
+        target.querySelector('[data-book-open]') &&
+        target.textContent?.includes('No network connection. Showing your saved library.'),
+      ),
+    );
+
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'cellular' });
+    }
+    window.dispatchEvent(new Event('online'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(requestedPaths).toEqual([]);
+    expect(CapacitorHttp.get).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect((await getPendingSync(server.id)).length).toBe(1);
+
+    // Unvalidated LAN / captive-portal Wi-Fi returns: even if networkStatusChange fires slightly
+    // before LinkProperties provisioning finishes (verifiedStatus still 'none' on first read),
+    // zero requests fire while 'none' and the bounded local OS recheck flushes once 'wifi' settles.
+    vi.mocked(Network.getStatus).mockImplementation(async () => ({
+      connected: false,
+      connectionType: 'wifi',
+    }));
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'wifi' });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(requestedPaths).toEqual([]);
+
+    nativeRuntime.verifiedStatus = { connected: false, connectionType: 'wifi' };
+
+    await waitForCondition(
+      () =>
+        requestedPaths.includes('/api/Reader/progress') &&
+        requestedPaths.includes('/api/Series/v2'),
+    );
     await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
   });
 });

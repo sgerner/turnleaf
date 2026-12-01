@@ -156,6 +156,17 @@ const DESCENDANT_COLOR_RESET_SELECTOR =
   ':where(body *:not(a):not(a *):not(svg):not(svg *):not(img):not(video):not(canvas))';
 const PASSAGE_BLOCK_SELECTOR = 'p, li, blockquote, pre, h1, h2, h3, h4, h5, h6, dt, dd, figcaption';
 const FOCUSABLE_LINK_SELECTOR = 'a[href], area[href]';
+const LATE_LAYOUT_RESOURCE_TAGS = new Set([
+  'img',
+  'image',
+  'svg',
+  'object',
+  'video',
+  'audio',
+  'iframe',
+  'input',
+  'link',
+]);
 const SAVED_TABINDEX_ATTR = 'data-turnleaf-tabindex';
 const VIEWPORT_RECT_EPSILON = 0.5;
 const MAX_LINK_BUCKET_SPAN = 256;
@@ -182,14 +193,17 @@ interface ContentLinkState {
   buckets: Map<number, IndexedLink[]>;
   wideLinks: IndexedLink[];
   bucketWidth: number;
+  layoutRevision: number;
   indexed: boolean;
   indexedLayoutGeneration: number;
+  indexedLayoutRevision: number;
   indexedFrameWidth: number;
   indexedFrameHeight: number;
   indexedViewportWidth: number;
   indexedViewportHeight: number;
   hasSynced: boolean;
   syncedLayoutGeneration: number;
+  syncedLayoutRevision: number;
   syncedFrameWidth: number;
   syncedFrameHeight: number;
   syncedViewportWidth: number;
@@ -1104,6 +1118,29 @@ export class ReaderSession {
     }
   }
 
+  invalidateContentLinks(contents?: Contents): void {
+    if (contents) {
+      this.invalidateSingleContentLinks(contents);
+      if (!this.rendition || this.hardeningContents.has(contents)) return;
+      if (this.contentReadiness.get(contents)?.awaitingExpansion) return;
+      const activeContents = this.getActiveContents();
+      if (activeContents.includes(contents) || activeContents.length === 0) {
+        this.syncContentsVisibleColumnLinks(contents);
+      }
+      return;
+    }
+
+    const targets = new Set<Contents>([
+      ...this.trackedContents,
+      ...this.contentLinkStates.keys(),
+      ...this.getActiveContents(),
+    ]);
+    for (const target of targets) {
+      this.invalidateSingleContentLinks(target);
+    }
+    this.syncVisibleColumnLinks();
+  }
+
   async search(query: string, signal?: AbortSignal, limit = 100): Promise<ReaderSearchResult[]> {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const normalizedQuery = normalizeReaderSearchQuery(query);
@@ -1456,9 +1493,31 @@ export class ReaderSession {
     view.pane?.render?.();
     const state = this.contentLinkStates.get(view.contents);
     if (state) {
+      state.layoutRevision += 1;
       state.hasSynced = false;
-      state.indexedLayoutGeneration = -1;
     }
+  }
+
+  private invalidateSingleContentLinks(contents: Contents): void {
+    const state = this.contentLinkStates.get(contents);
+    if (state) {
+      state.layoutRevision += 1;
+      state.hasSynced = false;
+    }
+    if (!this.rendition || this.hardeningContents.has(contents)) return;
+    if (this.contentReadiness.get(contents)?.awaitingExpansion) return;
+    const views = (this.rendition as unknown as ExpandableRendition).views?.();
+    if (!views || typeof views.forEach !== 'function') return;
+    views.forEach((view) => {
+      if (
+        view &&
+        typeof view === 'object' &&
+        view.contents === contents &&
+        view.displayed !== false
+      ) {
+        this.expandStyledView(view);
+      }
+    });
   }
 
   private expandActiveViews(rendition: Rendition): void {
@@ -1521,9 +1580,69 @@ export class ReaderSession {
       void this.alignOffscreenFocus(cfi, focusTarget, contents);
     };
 
+    const handleResourceLayout = (event: Event) => {
+      if (!this.trackedContents.has(contents) || this.hardeningContents.has(contents)) return;
+      const target = event.target;
+      if (target && typeof (target as Element).tagName === 'string') {
+        const element = target as Element;
+        const tagName = (element.localName || element.tagName).toLowerCase();
+        if (!LATE_LAYOUT_RESOURCE_TAGS.has(tagName)) return;
+      } else if (target !== doc && target !== contents.window) {
+        return;
+      }
+      this.invalidateContentLinks(contents);
+    };
+
+    const fonts = (
+      doc as Document & {
+        fonts?: {
+          status?: string;
+          ready?: PromiseLike<unknown>;
+          addEventListener?: (type: string, listener: EventListener) => void;
+          removeEventListener?: (type: string, listener: EventListener) => void;
+        };
+      }
+    ).fonts;
+    let fontsActive = true;
+    let fontEventHandled = false;
+    const handleFontLayout = () => {
+      if (
+        !fontsActive ||
+        !this.trackedContents.has(contents) ||
+        this.hardeningContents.has(contents)
+      ) {
+        return;
+      }
+      fontEventHandled = true;
+      this.invalidateContentLinks(contents);
+    };
+
     doc.addEventListener('focusin', handleFocusIn);
+    doc.addEventListener('load', handleResourceLayout, true);
+    doc.addEventListener('error', handleResourceLayout, true);
+    if (fonts && typeof fonts.addEventListener === 'function') {
+      fonts.addEventListener('loadingdone', handleFontLayout);
+      fonts.addEventListener('loadingerror', handleFontLayout);
+    }
+    if (fonts?.status !== 'loaded' && fonts?.ready && typeof fonts.ready.then === 'function') {
+      void fonts.ready.then(
+        () => {
+          if (!fontEventHandled) handleFontLayout();
+        },
+        () => {
+          if (!fontEventHandled) handleFontLayout();
+        },
+      );
+    }
     this.addContentCleanup(contents, () => {
+      fontsActive = false;
       doc.removeEventListener('focusin', handleFocusIn);
+      doc.removeEventListener('load', handleResourceLayout, true);
+      doc.removeEventListener('error', handleResourceLayout, true);
+      if (fonts && typeof fonts.removeEventListener === 'function') {
+        fonts.removeEventListener('loadingdone', handleFontLayout);
+        fonts.removeEventListener('loadingerror', handleFontLayout);
+      }
     });
   }
 
@@ -1573,6 +1692,7 @@ export class ReaderSession {
     if (
       state?.hasSynced &&
       state.syncedLayoutGeneration === this.layoutGeneration &&
+      state.syncedLayoutRevision === state.layoutRevision &&
       state.syncedFrameWidth === metrics.frameWidth &&
       state.syncedFrameHeight === metrics.frameHeight &&
       state.syncedViewportWidth === metrics.viewportWidth &&
@@ -1598,14 +1718,17 @@ export class ReaderSession {
         buckets: new Map(),
         wideLinks: [],
         bucketWidth: metrics.viewportWidth,
+        layoutRevision: 0,
         indexed: false,
         indexedLayoutGeneration: -1,
+        indexedLayoutRevision: -1,
         indexedFrameWidth: -1,
         indexedFrameHeight: -1,
         indexedViewportWidth: -1,
         indexedViewportHeight: -1,
         hasSynced: false,
         syncedLayoutGeneration: -1,
+        syncedLayoutRevision: -1,
         syncedFrameWidth: -1,
         syncedFrameHeight: -1,
         syncedViewportWidth: -1,
@@ -1621,6 +1744,7 @@ export class ReaderSession {
     const needsReindex =
       !state.indexed ||
       state.indexedLayoutGeneration !== this.layoutGeneration ||
+      state.indexedLayoutRevision !== state.layoutRevision ||
       state.indexedFrameWidth !== metrics.frameWidth ||
       state.indexedFrameHeight !== metrics.frameHeight ||
       state.indexedViewportWidth !== metrics.viewportWidth ||
@@ -1704,6 +1828,7 @@ export class ReaderSession {
 
     state.indexed = true;
     state.indexedLayoutGeneration = this.layoutGeneration;
+    state.indexedLayoutRevision = state.layoutRevision;
     state.indexedFrameWidth = metrics.frameWidth;
     state.indexedFrameHeight = metrics.frameHeight;
     state.indexedViewportWidth = metrics.viewportWidth;
@@ -1748,6 +1873,7 @@ export class ReaderSession {
   private recordSyncedLinkMetrics(state: ContentLinkState, metrics: ViewportMetrics): void {
     state.hasSynced = true;
     state.syncedLayoutGeneration = this.layoutGeneration;
+    state.syncedLayoutRevision = state.layoutRevision;
     state.syncedFrameWidth = metrics.frameWidth;
     state.syncedFrameHeight = metrics.frameHeight;
     state.syncedViewportWidth = metrics.viewportWidth;

@@ -1,5 +1,4 @@
 import { Capacitor, CapacitorHttp, type HttpOptions, type HttpResponse } from '@capacitor/core';
-import { Network } from '@capacitor/network';
 import type { ConnectedServer, KavitaProgress, KavitaSeries, KavitaSeriesDetail } from './types';
 import { isInteger, isKavitaProgress, isRecord, readHealthVersion } from './validation';
 import {
@@ -9,6 +8,7 @@ import {
   normalizeSeriesDetail,
 } from './normalization';
 import { recordDiagnostic } from '../diagnostics/log';
+import { getVerifiedNativeNetworkStatus } from '../native/network-transport';
 import { advanceRedirect, createRedirectState, KavitaError, nativeHeader } from './redirects';
 
 export { KavitaError };
@@ -403,7 +403,7 @@ export class KavitaClient {
             throw new KavitaError('No network connection.', 'network', undefined, true);
           }
         } else {
-          const networkStatus = await Network.getStatus().catch(() => null);
+          const networkStatus = await getVerifiedNativeNetworkStatus();
           if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
           if (
             networkStatus == null ||

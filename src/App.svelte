@@ -1,6 +1,5 @@
 <script lang="ts">
   import { Capacitor } from '@capacitor/core';
-  import { Network } from '@capacitor/network';
   import { onMount, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
   import Onboarding from './lib/components/Onboarding.svelte';
@@ -28,6 +27,7 @@
     t,
   } from './lib/i18n/index.svelte';
   import { getApiKey } from './lib/native/credentials';
+  import { getVerifiedNativeNetworkStatus } from './lib/native/network-transport';
   import {
     DEFAULT_MODE,
     DEFAULT_THEME,
@@ -178,7 +178,7 @@
   ): Promise<void> {
     if (Capacitor.getPlatform() !== 'android') return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-    const status = await Network.getStatus().catch(() => null);
+    const status = await getVerifiedNativeNetworkStatus();
     if (
       !mounted ||
       checkRevision !== releaseCheckRevision ||

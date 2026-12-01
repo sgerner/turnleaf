@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(reader,android): invalidate late-layout links and verify offline Android transport
 - perf(reader): index chapter links and sync visible columns incrementally
 - chore(release): v0.4.1
 
