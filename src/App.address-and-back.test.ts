@@ -1324,9 +1324,26 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     instance = null;
     target.innerHTML = '';
 
+    // Restarting offline while pendingServerIdentityGate is unresolved keeps unverified downloads fail-closed
+    mocks.networkConnected = false;
     instance = mount(App, { target });
     await settle();
     expect(syncMocks.flushProgress).not.toHaveBeenCalled();
+    expect(target.textContent).not.toContain('The Left Hand of Darkness');
+    expect(target.querySelector('[data-book-open]')).toBeNull();
+    expect(target.textContent).toContain(
+      'No network connection. Connect to Kavita to load your library.',
+    );
+
+    unmount(instance);
+    instance = null;
+    target.innerHTML = '';
+    mocks.networkConnected = true;
+
+    instance = mount(App, { target });
+    await settle();
+    expect(syncMocks.flushProgress).not.toHaveBeenCalled();
+    expect(target.querySelector('[data-book-open]')).toBeNull();
 
     // Matching account + catalog after restart clears the gate and flushes 'primary' progress
     releaseGatedDetail();
@@ -1496,5 +1513,46 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
       trackedPaths: ['books/primary-1-10.epub'],
     });
     expect(syncMocks.flushProgress).not.toHaveBeenCalledWith(expect.anything(), 'primary');
+  });
+
+  it('blocks inline Settings server address probes when offline without sending authenticated requests', async () => {
+    mocks.networkConnected = false;
+    mocks.getServer.mockResolvedValue({
+      id: 'primary',
+      displayName: 'Books',
+      baseUrl: 'https://books.example.com',
+      credentialRef: 'server_primary_api_key',
+      kavitaVersion: '0.8.5',
+      lastConnectedAt: '2026-09-01T00:00:00.000Z',
+    });
+    mocks.getApiKey.mockResolvedValue('saved-active-key');
+
+    instance = mount(App, { target });
+    await settle();
+    vi.mocked(fetch).mockClear();
+
+    target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
+    await settle();
+    Array.from(target.querySelectorAll('button'))
+      .find((btn) => btn.textContent?.trim() === 'Change server address')!
+      .click();
+    await settle();
+
+    const inlineUrlInput = target.querySelector<HTMLInputElement>('#settings-server-url')!;
+    setInputValue(inlineUrlInput, 'https://books.example.com/kavita');
+    await settle();
+
+    const form = inlineUrlInput.closest('form')!;
+    const submitBtn = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(submitBtn.disabled).toBe(true);
+
+    form.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+    await settle();
+
+    expect(fetch).not.toHaveBeenCalled();
+    expect(mocks.saveServer).not.toHaveBeenCalled();
+    expect(target.querySelector('#settings-address-error')?.textContent).toContain(
+      'No network connection.',
+    );
   });
 });

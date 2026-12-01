@@ -186,6 +186,9 @@
     new KavitaClient(activeServer.baseUrl, activeApiKey, ensureClientTransport),
   );
   const serverOrigin = $derived(new URL(activeServer.baseUrl).origin);
+  let pendingServerIdentityVerification = $state(
+    untrack(() => Boolean(initialVerifyServerIdentity)),
+  );
   const sharedCoverLoader = createSharedCoverLoader<string | Blob>(async (seriesId, signal) => {
     const allowCoverDownload = async (): Promise<boolean> =>
       !initialRefreshPending &&
@@ -229,10 +232,14 @@
   });
   let books = $state<BookRecord[]>([]);
   let displayableBooks = $derived(
-    books.filter(
-      (book) =>
-        book.remoteAvailable !== false || Boolean(book.downloadPath) || Boolean(book.hasLocalData),
-    ),
+    pendingServerIdentityVerification
+      ? []
+      : books.filter(
+          (book) =>
+            book.remoteAvailable !== false ||
+            Boolean(book.downloadPath) ||
+            Boolean(book.hasLocalData),
+        ),
   );
   let query = $state('');
   let offlineMessage = $state('');
@@ -344,11 +351,14 @@
   let localEpubFiles = $state<LocalBookFile[] | null>(null);
   let localReconcileWork: Promise<void> = Promise.resolve();
   let downloadedStorageBytes = $derived(
-    localEpubFiles !== null
-      ? localEpubFiles.reduce((sum, file) => sum + file.size, 0)
-      : books.reduce((sum, book) => sum + (book.downloadPath ? (book.fileSize ?? 0) : 0), 0),
+    pendingServerIdentityVerification
+      ? 0
+      : localEpubFiles !== null
+        ? localEpubFiles.reduce((sum, file) => sum + file.size, 0)
+        : books.reduce((sum, book) => sum + (book.downloadPath ? (book.fileSize ?? 0) : 0), 0),
   );
   let removableDownloadCount = $derived.by(() => {
+    if (pendingServerIdentityVerification) return 0;
     const candidates = books.filter((book) => Boolean(book.downloadPath));
     if (localEpubFiles === null) return candidates.length;
     const trackedPaths = new Set(
@@ -431,9 +441,6 @@
         (ref) => Boolean(ref) && ref !== activeServer.credentialRef,
       ),
     ),
-  );
-  let pendingServerIdentityVerification = $state(
-    untrack(() => Boolean(initialVerifyServerIdentity)),
   );
   let activePendingGate: PendingServerIdentityGate | null = null;
   let currentIdentityBinding: ServerIdentityBinding | null = null;
@@ -2620,7 +2627,11 @@
   }
 
   async function remove(book: BookRecord, allowDuringCleanup = false): Promise<boolean> {
-    if (downloadActive || (cleanupInProgress && !allowDuringCleanup)) {
+    if (
+      downloadActive ||
+      (cleanupInProgress && !allowDuringCleanup) ||
+      (pendingServerIdentityVerification && !allowDuringCleanup)
+    ) {
       message = t('library.msg.removeBusy');
       return false;
     }
@@ -2727,6 +2738,7 @@
   }
 
   async function open(book: BookRecord, options: { preferFurthest?: boolean } = {}): Promise<void> {
+    if (pendingServerIdentityVerification || book.serverId !== activeServer.id) return;
     if (!book.downloadPath) {
       if (book.remoteAvailable === false) {
         message = t('library.msg.removedNotesRetained', { title: book.title });
@@ -2867,6 +2879,7 @@
   }
 
   async function relocated(book: BookRecord, location: ReaderLocation): Promise<void> {
+    if (pendingServerIdentityVerification || book.serverId !== activeServer.id) return;
     const activeBook =
       books.find((item) => item.id === book.id) ??
       (reading
@@ -2994,6 +3007,7 @@
   }
 
   async function markDone(book: BookRecord): Promise<void> {
+    if (pendingServerIdentityVerification || book.serverId !== activeServer.id) return;
     await markBookCompleted(book);
     void refreshSyncStatus();
     const savedBook = books.find((item) => item.id === book.id);
@@ -3198,6 +3212,9 @@
         });
         throw new Error(t('onboarding.error.missingAuthKey'));
       }
+      if (!(await networkAvailable({ manual: true }))) {
+        throw new KavitaError(t('library.msg.offlineConnectToLoad'), 'network', undefined, true);
+      }
 
       const result = await verifyKavitaConnection(
         normalized.baseUrl,
@@ -3284,7 +3301,12 @@
         updatedServer.id,
       );
       pendingServerIdentityVerification = continuity.requiresCatalogGate;
-      if (!pendingServerIdentityVerification) {
+      if (pendingServerIdentityVerification) {
+        reading = null;
+        conflict = null;
+        conflictError = '';
+        actionMenuBook = null;
+      } else {
         onServerIdentityVerified?.();
       }
       activeServer = updatedServer;
@@ -3318,7 +3340,9 @@
           detail: 'invalid-server-url',
         });
       } else if (eventsRecorded === 0) {
-        if (cause instanceof KavitaError) {
+        if (cause instanceof KavitaError && cause.transportDenied) {
+          // Local offline transport gate denied the probe before sending a request.
+        } else if (cause instanceof KavitaError) {
           recordDiagnostic({
             category: cause.kind === 'invalid-response' ? 'response' : 'request',
             endpoint: '/api/Library/libraries',
@@ -3388,7 +3412,8 @@
   }
 
   async function removeAllDownloads(): Promise<void> {
-    if (downloadActive || cleanupInProgress || deletingServer) return;
+    if (downloadActive || cleanupInProgress || deletingServer || pendingServerIdentityVerification)
+      return;
     const totalCount = removableDownloadCount;
     if (
       totalCount === 0 ||
@@ -3609,7 +3634,12 @@
         updatedServer.id,
       );
       pendingServerIdentityVerification = continuity.requiresCatalogGate;
-      if (!pendingServerIdentityVerification) {
+      if (pendingServerIdentityVerification) {
+        reading = null;
+        conflict = null;
+        conflictError = '';
+        actionMenuBook = null;
+      } else {
         onServerIdentityVerified?.();
       }
       activeServer = updatedServer;
@@ -4263,7 +4293,7 @@
         </button>
       </div>
     {/if}
-    {#if syncStatus.pendingCount > 0}
+    {#if syncStatus.pendingCount > 0 && !pendingServerIdentityVerification}
       <div
         class="alert preset-tonal-warning mt-4 flex flex-wrap items-center justify-between gap-3"
         role="status"
@@ -5034,7 +5064,7 @@
             <button
               class="btn btn-multiline preset-filled-primary-700-300 min-h-11"
               type="submit"
-              disabled={savingServerAddress}
+              disabled={savingServerAddress || offline}
             >
               {savingServerAddress ? t('settings.testing') : t('settings.saveAddress')}
             </button>
