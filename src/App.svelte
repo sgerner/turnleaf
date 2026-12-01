@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Capacitor } from '@capacitor/core';
+  import { Network } from '@capacitor/network';
   import { onMount, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
   import Onboarding from './lib/components/Onboarding.svelte';
@@ -7,7 +8,11 @@
   import DiagnosticsPanel from './lib/components/DiagnosticsPanel.svelte';
   import TurnleafLogo from './lib/components/TurnleafLogo.svelte';
   import { clearDiagnostics, hydrateDiagnostics, recordDiagnostic } from './lib/diagnostics/log';
-  import { fetchLatestGithubRelease, type ReleaseBanner } from './lib/github/releases';
+  import {
+    fetchLatestGithubRelease,
+    isReleaseDismissed,
+    type ReleaseBanner,
+  } from './lib/github/releases';
   import * as database from './lib/database/database';
   import type { ServerConfig } from './lib/database/database';
   import {
@@ -47,6 +52,7 @@
 
   const themePreferenceKey = 'uiTheme';
   const modePreferenceKey = 'uiMode';
+  const dismissedReleasePreferenceKey = 'dismissedReleaseVersion';
 
   let {
     initialTheme,
@@ -88,6 +94,9 @@
   let readerOpen = $state(false);
   let releaseBanner = $state<ReleaseBanner | null>(null);
   let stageOverlayActive = $state(false);
+  let mounted = true;
+  let releaseCheckRevision = 0;
+  let dismissedReleaseVersion: string | null = null;
 
   async function trySalvageReadingNotes(): Promise<{
     preferences: Map<string, string>;
@@ -129,12 +138,21 @@
     server = null;
     apiKey = null;
     readerOpen = false;
-    void checkForRelease();
+    const checkRevision = ++releaseCheckRevision;
     try {
-      const [saved, preferences] = await Promise.all([
-        database.getServer(),
-        database.getPreferences([themePreferenceKey, modePreferenceKey, LOCALE_PREFERENCE_KEY]),
+      const preferencesPromise = database.getPreferences([
+        themePreferenceKey,
+        modePreferenceKey,
+        LOCALE_PREFERENCE_KEY,
+        dismissedReleasePreferenceKey,
       ]);
+      void preferencesPromise.catch(() => undefined);
+      void checkForRelease(preferencesPromise, checkRevision);
+      const [saved, preferences] = await Promise.all([database.getServer(), preferencesPromise]);
+      const savedDismissedRelease = preferences.get(dismissedReleasePreferenceKey);
+      if (savedDismissedRelease && !dismissedReleaseVersion) {
+        dismissedReleaseVersion = savedDismissedRelease;
+      }
       if (!options?.skipRecoveryReplay) {
         const pendingRecovery = await readDurableReadingNotesRecovery();
         if (pendingRecovery && pendingRecovery.books.length > 0) {
@@ -211,8 +229,12 @@
   }
 
   onMount(() => {
+    mounted = true;
     void hydrateDiagnostics();
     void loadLocalData();
+    return () => {
+      mounted = false;
+    };
   });
 
   async function exportSalvagedStartupNotes(
@@ -270,6 +292,8 @@
           recoveryBackup = await writeDurableReadingNotesRecovery(salvagedNotes);
         }
         await database.resetLocalDatabase();
+        dismissedReleaseVersion = null;
+        releaseBanner = null;
         await clearDiagnostics();
         if (salvagedNotes.length > 0) {
           salvagedRestorePending = true;
@@ -328,13 +352,67 @@
     void loadLocalData();
   }
 
-  async function checkForRelease(): Promise<void> {
-    const latest = await fetchLatestGithubRelease(__APP_VERSION__);
-    if (latest) releaseBanner = latest;
+  async function checkForRelease(
+    preferencesPromise: Promise<Map<string, string>>,
+    checkRevision: number,
+  ): Promise<void> {
+    if (Capacitor.getPlatform() !== 'android') return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const status = await Network.getStatus().catch(() => null);
+    if (
+      !mounted ||
+      checkRevision !== releaseCheckRevision ||
+      status?.connected !== true ||
+      (typeof navigator !== 'undefined' && navigator.onLine === false)
+    ) {
+      return;
+    }
+    const [latest, savedPreferences] = await Promise.all([
+      fetchLatestGithubRelease(__APP_VERSION__),
+      preferencesPromise.catch(() => null),
+    ]);
+    if (!mounted || checkRevision !== releaseCheckRevision || !latest) return;
+    const savedDismissed = savedPreferences?.get(dismissedReleasePreferenceKey) ?? null;
+    if (savedDismissed && !dismissedReleaseVersion) {
+      dismissedReleaseVersion = savedDismissed;
+    }
+    if (isReleaseDismissed(latest.version, dismissedReleaseVersion ?? savedDismissed)) {
+      return;
+    }
+    releaseBanner = latest;
+  }
+
+  function dismissReleaseBanner(): void {
+    if (!releaseBanner) return;
+    const version = releaseBanner.version;
+    dismissedReleaseVersion = version;
+    releaseBanner = null;
+    if ('setPreference' in database && typeof database.setPreference === 'function') {
+      void database.setPreference(dismissedReleasePreferenceKey, version).catch(() => undefined);
+    }
   }
 
   function displayVersion(version: string): string {
     return version.split('+', 1)[0] ?? version;
+  }
+
+  function normalizeReleaseTitle(version: string, title: string | null): string | null {
+    const trimmed = title?.trim();
+    if (!trimmed) return null;
+    const normalizedTitle = trimmed.replace(/\s+/g, ' ').toLowerCase();
+    const rawVersion = version.trim().replace(/^v/i, '').toLowerCase();
+    const baseVersion = displayVersion(rawVersion);
+    const redundantTitles = [
+      baseVersion,
+      `v${baseVersion}`,
+      rawVersion,
+      `v${rawVersion}`,
+      `turnleaf ${baseVersion}`,
+      `turnleaf v${baseVersion}`,
+      `turnleaf ${rawVersion}`,
+      `turnleaf v${rawVersion}`,
+    ];
+    return redundantTitles.includes(normalizedTitle) ? null : trimmed;
   }
 
   $effect(() => {
@@ -356,6 +434,7 @@
   {/if}
 
   {#if releaseBanner}
+    {@const bannerTitle = normalizeReleaseTitle(releaseBanner.version, releaseBanner.title)}
     <div class="release-banner" inert={stageOverlayActive} transition:fade>
       <div class="mx-auto w-full max-w-4xl px-4 pb-2 pt-[max(1rem,env(safe-area-inset-top))]">
         <div
@@ -366,8 +445,8 @@
               {t('app.updateAvailable')}
             </p>
             <p class="mt-1 break-words font-medium text-surface-950-50">
-              Turnleaf {displayVersion(releaseBanner.version)}{releaseBanner.title
-                ? ` · ${releaseBanner.title}`
+              Turnleaf {displayVersion(releaseBanner.version)}{bannerTitle
+                ? ` · ${bannerTitle}`
                 : ''}
             </p>
             <p class="text-sm text-surface-700-300">{t('app.updateFoundAtStartup')}</p>
@@ -394,7 +473,7 @@
             <button
               class="btn btn-sm btn-multiline min-h-11 preset-tonal-error !text-sm"
               type="button"
-              onclick={() => (releaseBanner = null)}
+              onclick={dismissReleaseBanner}
             >
               {t('common.dismiss')}
             </button>
