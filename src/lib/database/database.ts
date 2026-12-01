@@ -646,31 +646,32 @@ async function teardownOpenWalConnection(
       }
       const checkpoint = await db.query('PRAGMA wal_checkpoint(TRUNCATE);');
       const checkpointRow = checkpoint.values?.[0];
-      if (checkpointRow !== undefined && 'busy' in checkpointRow) {
-        const busy = Number(checkpointRow.busy ?? 1);
-        const logFrames = Number(checkpointRow.log ?? -1);
-        const checkpointedFrames = Number(checkpointRow.checkpointed ?? -1);
-        if (
-          !Number.isFinite(busy) ||
-          busy !== 0 ||
-          (logFrames > 0 && checkpointedFrames !== logFrames)
-        ) {
-          refusalError = new Error(
-            `WAL checkpoint busy or incomplete (busy=${String(checkpointRow.busy ?? 'unknown')}, log=${String(checkpointRow.log ?? 'unknown')}, checkpointed=${String(checkpointRow.checkpointed ?? 'unknown')}).`,
-          );
-          continue;
-        }
+      if (!checkpointRow) {
+        // Android's Database.selectSQL returns [] when _db is already null/closed.
+        refusalError = null;
+        break;
+      }
+      const busy = Number(checkpointRow.busy ?? 1);
+      const logFrames = Number(checkpointRow.log ?? -1);
+      const checkpointedFrames = Number(checkpointRow.checkpointed ?? -1);
+      if (
+        !Number.isFinite(busy) ||
+        busy !== 0 ||
+        (logFrames > 0 && checkpointedFrames !== logFrames)
+      ) {
+        refusalError = new Error(
+          `WAL checkpoint busy or incomplete (busy=${String(checkpointRow.busy ?? 'unknown')}, log=${String(checkpointRow.log ?? 'unknown')}, checkpointed=${String(checkpointRow.checkpointed ?? 'unknown')}).`,
+        );
+        continue;
       }
       const modeResult = await db.query('PRAGMA journal_mode = DELETE;');
       const journalMode = modeResult.values?.[0]?.journal_mode;
-      if (typeof journalMode === 'string') {
-        const normalizedMode = journalMode.toLowerCase();
-        if (normalizedMode !== 'delete' && normalizedMode !== 'memory') {
-          refusalError = new Error(
-            `SQLite refused journal_mode=DELETE transition (journal_mode=${journalMode}).`,
-          );
-          continue;
-        }
+      const normalizedMode = typeof journalMode === 'string' ? journalMode.toLowerCase() : '';
+      if (normalizedMode !== 'delete' && normalizedMode !== 'memory') {
+        refusalError = new Error(
+          `SQLite refused journal_mode=DELETE transition (journal_mode=${String(journalMode ?? 'unknown')}).`,
+        );
+        continue;
       }
       refusalError = null;
       break;
@@ -795,12 +796,12 @@ async function openNativeDatabase(openGeneration: number): Promise<SQLiteDBConne
     }
     const walResult = await db.query('PRAGMA journal_mode = WAL;');
     const journalMode = walResult.values?.[0]?.journal_mode;
-    if (typeof journalMode === 'string') {
-      const normalizedMode = journalMode.toLowerCase();
-      // File-backed native databases transition to 'wal'; ':memory:' SQLite test harnesses retain 'memory'.
-      if (normalizedMode !== 'wal' && normalizedMode !== 'memory') {
-        throw new Error(`SQLite refused WAL journal mode (journal_mode=${journalMode}).`);
-      }
+    const normalizedMode = typeof journalMode === 'string' ? journalMode.toLowerCase() : '';
+    // File-backed native databases transition to 'wal'; ':memory:' SQLite test harnesses retain 'memory'.
+    if (normalizedMode !== 'wal' && normalizedMode !== 'memory') {
+      throw new Error(
+        `SQLite refused WAL journal mode (journal_mode=${String(journalMode ?? 'unknown')}).`,
+      );
     }
     if (resetting || openGeneration !== databaseResetGeneration) {
       return null;

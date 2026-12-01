@@ -192,12 +192,17 @@ it('round-trips library filter preferences through native SQLite upserts and bat
     }
     return { changes: { changes: 1 } };
   });
-  mocks.db.query.mockImplementation(async (_statement: string, values?: unknown[]) => ({
-    values: (values ?? [])
-      .map((key) => String(key))
-      .filter((key) => stored.has(key))
-      .map((key) => ({ key, value: stored.get(key)! })),
-  }));
+  mocks.db.query.mockImplementation(async (statement: string, values?: unknown[]) => {
+    if (statement.startsWith('PRAGMA ')) {
+      return { values: mocks.defaultPragmaRows(statement) };
+    }
+    return {
+      values: (values ?? [])
+        .map((key) => String(key))
+        .filter((key) => stored.has(key))
+        .map((key) => ({ key, value: stored.get(key)! })),
+    };
+  });
 
   const initial = await getPreferences(['libraryDownloadedOnly', 'libraryHideCompleted']);
   expect(initial.size).toBe(0);
@@ -597,7 +602,7 @@ it('configures WAL, synchronous mode, and busy timeout outside transactions befo
   mocks.db.open.mockImplementationOnce(async () => void events.push('open'));
   mocks.db.query.mockImplementation(async (statement: string) => {
     events.push(`query:${statement}`);
-    return { values: [] };
+    return { values: mocks.defaultPragmaRows(statement) };
   });
   mocks.db.execute.mockImplementation(async (statement: string, transaction?: boolean) => {
     events.push(transaction ? 'migrate' : `execute:${String(transaction)}:${statement}`);
@@ -644,7 +649,7 @@ it('drains queued writes and reverts WAL mode before closing and deleting on res
   });
   mocks.db.query.mockImplementation(async (statement: string) => {
     events.push(`query:${statement}`);
-    return { values: [] };
+    return { values: mocks.defaultPragmaRows(statement) };
   });
   mocks.db.close.mockImplementationOnce(async () => void events.push('close'));
   mocks.deleteDatabase.mockImplementationOnce(async () => void events.push('deleteDatabase'));
@@ -734,7 +739,7 @@ it('gates concurrent openDatabase, reads, and writes until resetLocalDatabase fi
     if (statement.startsWith('SELECT key, value FROM preferences')) {
       return { values: [{ key: 'uiTheme', value: 'eink' }] };
     }
-    return { values: [] };
+    return { values: mocks.defaultPragmaRows(statement) };
   });
   mocks.db.execute.mockImplementation(async (statement: string, transaction?: boolean) => {
     events.push(transaction ? 'migrate' : `execute:${String(transaction)}:${statement}`);
@@ -983,7 +988,7 @@ it('cleans up partially opened connections and avoids returning deleted handles 
       return { version: 8 };
     }),
     open: vi.fn(async () => undefined),
-    query: vi.fn(async () => ({ values: [] })),
+    query: vi.fn(async (statement: string) => ({ values: mocks.defaultPragmaRows(statement) })),
     run: vi.fn(async () => ({ changes: { changes: 1 } })),
   });
   const firstDb = makeDb(async () => {
@@ -1054,7 +1059,7 @@ it('serializes resetLocalDatabase and new-generation opens/writes through one li
           values: (values ?? []).map((key) => ({ key: String(key), value: `db:${String(key)}` })),
         };
       }
-      return { values: [] };
+      return { values: mocks.defaultPragmaRows(statement) };
     }),
     run: vi.fn<
       (statement: string, values?: unknown[]) => Promise<{ changes: { changes: number } }>
@@ -1076,7 +1081,7 @@ it('serializes resetLocalDatabase and new-generation opens/writes through one li
   });
   mocks.db.query.mockImplementation(async (statement: string) => {
     events.push(`old:query:${statement}`);
-    return { values: [] };
+    return { values: mocks.defaultPragmaRows(statement) };
   });
   mocks.db.close.mockImplementationOnce(async () => void events.push('old:close'));
   mocks.deleteDatabase.mockImplementationOnce(async () => {
@@ -1447,6 +1452,87 @@ it('holds pre-reset non-preference writes awaiting the old database across reset
     postResetDb.executeSet.mockResolvedValueOnce({ changes: { changes: 0 } });
     expect(await saveRemoteProgress(staleBook, staleRemote, null)).toBe(false);
 
+    // Phase 1b: Existing registered old database (isConnection -> true, retrieveConnection hold)
+    // across reset, deletion, and new-generation writes before releasing the held old writes.
+    await resetLocalDatabase();
+    mocks.reset();
+    storedServers = new Map([
+      [
+        staleDistinctServer.id,
+        {
+          id: staleDistinctServer.id,
+          display_name: 'Registered Old Server',
+          base_url: staleDistinctServer.baseUrl,
+        },
+      ],
+    ]);
+
+    const preResetRetrieve = createGate();
+    const retrieveDelete = createGate();
+    const retrievedPostResetDb = makeConn();
+    let registeredInPlugin = true;
+    mocks.sqlite.isConnection.mockImplementation(async () => ({ result: registeredInPlugin }));
+    mocks.sqlite.retrieveConnection.mockImplementationOnce(async () => {
+      preResetRetrieve.markEntered();
+      await preResetRetrieve.gate;
+      return retrievedPostResetDb;
+    });
+    mocks.sqlite.createConnection.mockImplementation(async () => {
+      registeredInPlugin = true;
+      return retrievedPostResetDb;
+    });
+    mocks.sqlite.closeConnection.mockImplementation(async () => {
+      registeredInPlugin = false;
+    });
+    mocks.deleteDatabase.mockImplementationOnce(async () => {
+      storedServers = new Map();
+      retrieveDelete.markEntered();
+      await retrieveDelete.gate;
+    });
+
+    const staleRetrieveOps = Promise.all([
+      saveServer(staleOverwriteServer),
+      saveServer(staleDistinctServer),
+      reconcileBooks(staleDistinctServer.id, [staleBook]),
+      saveLocalProgress(staleBook, 'retrieve-stale-cfi', '/retrieve-stale', 0.4),
+      markBookCompleted(staleBook),
+      saveRemoteProgress(staleBook, staleRemote, null),
+    ]);
+    await preResetRetrieve.entered;
+
+    const retrieveResetting = resetLocalDatabase();
+    await retrieveDelete.entered;
+
+    const retrieveNewGenOps = Promise.all([
+      saveServer(freshServer),
+      reconcileBooks(freshServer.id, [freshBook]),
+      saveLocalProgress(freshBook, 'retrieve-fresh-cfi', '/retrieve-fresh', 0.75),
+    ]);
+    retrieveDelete.release();
+    await Promise.all([retrieveResetting, retrieveNewGenOps]);
+
+    retrievedPostResetDb.open.mockClear();
+    retrievedPostResetDb.close.mockClear();
+    retrievedPostResetDb.run.mockClear();
+    retrievedPostResetDb.execute.mockClear();
+    retrievedPostResetDb.executeSet.mockClear();
+    mocks.sqlite.closeConnection.mockClear();
+
+    preResetRetrieve.release();
+    const [, , retrieveStaleRemap, , , retrieveStaleRemote] = await staleRetrieveOps;
+    expect(retrieveStaleRemap).toEqual(new Map());
+    expect(retrieveStaleRemote).toBe(false);
+    expect(retrievedPostResetDb.open).not.toHaveBeenCalled();
+    expect(retrievedPostResetDb.close).not.toHaveBeenCalled();
+    expect(retrievedPostResetDb.run).not.toHaveBeenCalled();
+    expect(retrievedPostResetDb.execute).not.toHaveBeenCalled();
+    expect(retrievedPostResetDb.executeSet).not.toHaveBeenCalled();
+    expect(mocks.sqlite.closeConnection).not.toHaveBeenCalled();
+    expect(await getServer()).toMatchObject({
+      id: 'fresh-server',
+      displayName: 'Fresh New-Generation Server',
+    });
+
     // Phase 2: Mid-open (post-db.open() / getVersion()) hold + shared-open resolution where reset +
     // deletion drain the partially opened handle, gate new-generation writes, and drop stale writes.
     await resetLocalDatabase();
@@ -1733,12 +1819,17 @@ it('drops exhausted open-retry revisions before subsequent reads and unrelated w
     }
     return { changes: { changes: 1 } };
   });
-  mocks.db.query.mockImplementation(async (_statement: string, values?: unknown[]) => ({
-    values: (values ?? [])
-      .map((key) => String(key))
-      .filter((key) => stored.has(key))
-      .map((key) => ({ key, value: stored.get(key)! })),
-  }));
+  mocks.db.query.mockImplementation(async (statement: string, values?: unknown[]) => {
+    if (statement.startsWith('PRAGMA ')) {
+      return { values: mocks.defaultPragmaRows(statement) };
+    }
+    return {
+      values: (values ?? [])
+        .map((key) => String(key))
+        .filter((key) => stored.has(key))
+        .map((key) => ({ key, value: stored.get(key)! })),
+    };
+  });
 
   let openAttempts = 0;
   mocks.db.open.mockImplementation(async () => {
@@ -1798,12 +1889,17 @@ it('removes only failed revisions and reschedules newer entries on open retry ex
     }
     return { changes: { changes: 1 } };
   });
-  mocks.db.query.mockImplementation(async (_statement: string, values?: unknown[]) => ({
-    values: (values ?? [])
-      .map((key) => String(key))
-      .filter((key) => stored.has(key))
-      .map((key) => ({ key, value: stored.get(key)! })),
-  }));
+  mocks.db.query.mockImplementation(async (statement: string, values?: unknown[]) => {
+    if (statement.startsWith('PRAGMA ')) {
+      return { values: mocks.defaultPragmaRows(statement) };
+    }
+    return {
+      values: (values ?? [])
+        .map((key) => String(key))
+        .filter((key) => stored.has(key))
+        .map((key) => ({ key, value: stored.get(key)! })),
+    };
+  });
 
   let openAttempts = 0;
   let newerWrite: Promise<void> | undefined;
@@ -1952,7 +2048,7 @@ it('cleans up failed startup handles deterministically without reset and succeed
   await resetLocalDatabase();
   mocks.reset();
 
-  const makeAttemptDb = (label: string, failStep?: 'wal' | 'busy' | 'migrate') => ({
+  const makeAttemptDb = (label: string, failStep?: 'wal' | 'wal-empty' | 'busy' | 'migrate') => ({
     ...mocks.db,
     label,
     close: vi.fn(async () => undefined),
@@ -1961,6 +2057,9 @@ it('cleans up failed startup handles deterministically without reset and succeed
     query: vi.fn(async (statement: string) => {
       if (failStep === 'wal' && statement === 'PRAGMA journal_mode = WAL;') {
         return { values: [{ journal_mode: 'delete' }] };
+      }
+      if (failStep === 'wal-empty' && statement === 'PRAGMA journal_mode = WAL;') {
+        return { values: [] };
       }
       if (failStep === 'busy' && statement === 'PRAGMA busy_timeout = 5000;') {
         throw new Error('busy_timeout failed');
@@ -1976,12 +2075,14 @@ it('cleans up failed startup handles deterministically without reset and succeed
   });
 
   const walRefusedDb = makeAttemptDb('wal-refused', 'wal');
+  const walEmptyDb = makeAttemptDb('wal-empty', 'wal-empty');
   const busyFailedDb = makeAttemptDb('busy-failed', 'busy');
   const migrateFailedDb = makeAttemptDb('migrate-failed', 'migrate');
   const healthyDb = makeAttemptDb('healthy');
 
   mocks.sqlite.createConnection
     .mockResolvedValueOnce(walRefusedDb)
+    .mockResolvedValueOnce(walEmptyDb)
     .mockResolvedValueOnce(busyFailedDb)
     .mockResolvedValueOnce(migrateFailedDb)
     .mockResolvedValueOnce(healthyDb);
@@ -1990,19 +2091,25 @@ it('cleans up failed startup handles deterministically without reset and succeed
   expect(walRefusedDb.close).toHaveBeenCalledOnce();
   expect(mocks.sqlite.closeConnection).toHaveBeenCalledTimes(1);
 
+  await expect(openDatabase()).rejects.toThrow(
+    'SQLite refused WAL journal mode (journal_mode=unknown).',
+  );
+  expect(walEmptyDb.close).toHaveBeenCalledOnce();
+  expect(mocks.sqlite.closeConnection).toHaveBeenCalledTimes(2);
+
   await expect(openDatabase()).rejects.toThrow('busy_timeout failed');
   expect(busyFailedDb.close).toHaveBeenCalledOnce();
-  expect(mocks.sqlite.closeConnection).toHaveBeenCalledTimes(2);
+  expect(mocks.sqlite.closeConnection).toHaveBeenCalledTimes(3);
 
   await expect(openDatabase()).rejects.toThrow('migration v8 failed');
   expect(migrateFailedDb.close).toHaveBeenCalledOnce();
-  expect(mocks.sqlite.closeConnection).toHaveBeenCalledTimes(3);
+  expect(mocks.sqlite.closeConnection).toHaveBeenCalledTimes(4);
 
   const resolved = await openDatabase();
   expect(resolved).toBe(healthyDb);
   expect(healthyDb.close).not.toHaveBeenCalled();
   expect(await openDatabase()).toBe(healthyDb);
-  expect(mocks.sqlite.createConnection).toHaveBeenCalledTimes(4);
+  expect(mocks.sqlite.createConnection).toHaveBeenCalledTimes(5);
 });
 
 it('verifies checkpoint busy status, refused journal_mode transitions, missing native connections, and iOS sidecar cleanup on reset', async () => {
@@ -2051,7 +2158,7 @@ it('verifies checkpoint busy status, refused journal_mode transitions, missing n
   expect(mocks.sqlite.closeConnection).toHaveBeenCalledOnce();
   expect(mocks.deleteDatabase).not.toHaveBeenCalled();
 
-  // 3. Persistent refused journal_mode=DELETE transition also aborts before deleteDatabase.
+  // 3. Persistent refused or missing journal_mode=DELETE transition also aborts before deleteDatabase.
   await openDatabase();
   mocks.reset();
   mocks.db.query.mockImplementation(async (statement: string) => {
@@ -2062,6 +2169,22 @@ it('verifies checkpoint busy status, refused journal_mode transitions, missing n
   });
 
   await expect(resetLocalDatabase()).rejects.toThrow('SQLite refused journal_mode=DELETE');
+  expect(mocks.db.close).toHaveBeenCalledOnce();
+  expect(mocks.sqlite.closeConnection).toHaveBeenCalledOnce();
+  expect(mocks.deleteDatabase).not.toHaveBeenCalled();
+
+  await openDatabase();
+  mocks.reset();
+  mocks.db.query.mockImplementation(async (statement: string) => {
+    if (statement === 'PRAGMA journal_mode = DELETE;') {
+      return { values: [] };
+    }
+    return { values: mocks.defaultPragmaRows(statement) };
+  });
+
+  await expect(resetLocalDatabase()).rejects.toThrow(
+    'SQLite refused journal_mode=DELETE transition (journal_mode=unknown).',
+  );
   expect(mocks.db.close).toHaveBeenCalledOnce();
   expect(mocks.sqlite.closeConnection).toHaveBeenCalledOnce();
   expect(mocks.deleteDatabase).not.toHaveBeenCalled();
