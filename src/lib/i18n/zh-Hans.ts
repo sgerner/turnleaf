@@ -265,6 +265,7 @@ export const zhHans: PartialMessages = {
   'library.confirm.removePermanentBody':
     'Kavita 已不再提供此书，Turnleaf 无法重新下载该 EPUB。移除唯一的本地副本会将此书从您的书库中永久移除。',
   'library.confirm.removePermanentAction': '永久移除',
+  'library.confirm.removeFailedRetry': '无法移除《{title}》：{detail}。请重试。',
   'library.confirm.removeAllTitleOne': '移除 {count} 本已下载的书籍？',
   'library.confirm.removeAllTitleOther': '移除 {count} 本已下载的书籍？',
   'library.confirm.removeAllBodyOne':
@@ -277,6 +278,8 @@ export const zhHans: PartialMessages = {
     '这将从本设备删除 {count} 个本地 EPUB 文件。其中 {missing} 本书在 Kavita 上已不可用，将从您的书库中永久移除。',
   'library.confirm.removeAllMissingOtherOfOther':
     '这将从本设备删除 {count} 个本地 EPUB 文件。其中 {missing} 本书在 Kavita 上已不可用，将从您的书库中永久移除。',
+  'library.confirm.removeAllChanged':
+    '在此确认窗口打开期间，已下载的书籍发生了变化。请查看更新后的提示并再次确认。',
   'library.confirm.removeAllAction': '移除下载',
 
   // Sync conflict modal

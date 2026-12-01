@@ -295,6 +295,7 @@ export const en = {
   'library.confirm.removePermanentBody':
     'Kavita no longer serves this book, so Turnleaf cannot re-download this EPUB. Removing the sole local copy permanently removes this book from your library.',
   'library.confirm.removePermanentAction': 'Remove permanently',
+  'library.confirm.removeFailedRetry': 'Could not remove {title}: {detail}. Try again.',
   'library.confirm.removeAllTitleOne': 'Remove {count} downloaded book?',
   'library.confirm.removeAllTitleOther': 'Remove {count} downloaded books?',
   'library.confirm.removeAllBodyOne':
@@ -307,6 +308,8 @@ export const en = {
     'This deletes {count} local EPUB files from this device. {missing} book is no longer available on Kavita and will be permanently removed from your library.',
   'library.confirm.removeAllMissingOtherOfOther':
     'This deletes {count} local EPUB files from this device. {missing} books are no longer available on Kavita and will be permanently removed from your library.',
+  'library.confirm.removeAllChanged':
+    'Downloaded books changed while this confirmation was open. Review the updated warning and confirm again.',
   'library.confirm.removeAllAction': 'Remove downloads',
 
   // Sync conflict modal

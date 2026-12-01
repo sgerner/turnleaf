@@ -104,7 +104,12 @@
     SUPPORTED_LOCALES,
     t,
   } from '../i18n/index.svelte';
-  import { activeElement, focusModal, restoreModalFocus } from '../a11y/modal-focus';
+  import {
+    activeElement,
+    focusFirstElement,
+    focusModal,
+    restoreModalFocus,
+  } from '../a11y/modal-focus';
 
   let {
     server,
@@ -172,6 +177,7 @@
     }
   });
   let books = $state<BookRecord[]>([]);
+  let seededBooks = $state.raw<BookRecord[]>([]);
   let displayableBooks = $derived(
     books.filter(
       (book) =>
@@ -294,7 +300,8 @@
       : books.reduce((sum, book) => sum + (book.downloadPath ? (book.fileSize ?? 0) : 0), 0),
   );
   let removableDownloadCount = $derived.by(() => {
-    const candidates = books.filter((book) => Boolean(book.downloadPath));
+    const catalogBooks = books.length > 0 ? books : seededBooks;
+    const candidates = catalogBooks.filter((book) => Boolean(book.downloadPath));
     if (localEpubFiles === null) return candidates.length;
     const trackedPaths = new Set(
       candidates.map((book) => book.downloadPath).filter((path): path is string => Boolean(path)),
@@ -363,31 +370,65 @@
   let appearanceError = $state('');
   let settingsError = $state('');
   let themeSwitchSequence = 0;
+  type RemoveAllDownloadsSnapshot = {
+    count: number;
+    unavailableCount: number;
+    items: readonly string[];
+  };
+
   type LibraryConfirmation =
     | {
+        id: number;
         kind: 'mark-done';
         book: BookRecord;
         opener: HTMLElement | null;
+        menuSessionId: number;
+        error?: string | undefined;
       }
     | {
+        id: number;
         kind: 'remove-book';
         book: BookRecord;
         opener: HTMLElement | null;
+        menuSessionId: number;
+        error?: string | undefined;
       }
     | {
+        id: number;
         kind: 'remove-all-downloads';
-        count: number;
-        unavailableCount: number;
+        snapshot: RemoveAllDownloadsSnapshot;
         opener: HTMLElement | null;
+        settingsSessionId: number;
+        error?: string | undefined;
       }
     | {
+        id: number;
         kind: 'delete-server';
         opener: HTMLElement | null;
+        settingsSessionId: number;
+        error?: string | undefined;
       };
 
   let replacingApiKey = $state(false);
   let deletingServer = $state(false);
+  let confirmSubmitting = $state(false);
+  let markingDone = $state(false);
+  let removingBook = $state(false);
+  let actionMenuError = $state('');
   let libraryConfirm = $state<LibraryConfirmation | null>(null);
+  let libraryConfirmDialog = $state<HTMLElement | null>(null);
+  let libraryConfirmRef = $state<{ requestCancel: () => void } | null>(null);
+  let libraryConfirmSequence = 0;
+  let actionMenuSequence = 0;
+  let settingsSequence = 0;
+  const actionMenuBusy = $derived(markingDone || removingBook);
+  const libraryConfirmBusy = $derived(
+    confirmSubmitting ||
+      markingDone ||
+      removingBook ||
+      deletingServer ||
+      (cleanupInProgress && libraryConfirm?.kind === 'remove-all-downloads'),
+  );
   let credentialCleanupComplete = false;
   let actionMenuBook = $state<BookRecord | null>(null);
   let settingsDialog = $state<HTMLElement | null>(null);
@@ -941,13 +982,74 @@
     return run;
   }
 
+  function buildRemoveAllDownloadsSnapshot(
+    catalogBooks: BookRecord[],
+    diskFiles: LocalBookFile[] | null,
+  ): RemoveAllDownloadsSnapshot {
+    const availableDiskPaths: ReadonlySet<string> | null =
+      diskFiles !== null ? new Set(diskFiles.map((file) => file.relativePath)) : null;
+    const candidateBooks = catalogBooks.filter((book) => {
+      if (book.downloadPath) return true;
+      if (!availableDiskPaths) return false;
+      const expectedPath = bookDownloadPath(book.id);
+      return Boolean(expectedPath && availableDiskPaths.has(expectedPath));
+    });
+    const bookItems = candidateBooks.map(
+      (book) => `book:${book.id}:${book.remoteAvailable === false ? 'unavailable' : 'available'}`,
+    );
+    const unavailableCount = candidateBooks.filter((book) => book.remoteAvailable === false).length;
+    if (diskFiles === null) {
+      return {
+        count: bookItems.length,
+        unavailableCount,
+        items: [...bookItems].sort(),
+      };
+    }
+    const claimedPaths: ReadonlySet<string> = new Set(
+      candidateBooks.flatMap((book) => {
+        const expectedPath = bookDownloadPath(book.id);
+        return [book.downloadPath, expectedPath].filter((path): path is string => Boolean(path));
+      }),
+    );
+    const orphanFileItems = diskFiles
+      .filter((file) => !claimedPaths.has(file.relativePath))
+      .map((file) => `file:${file.relativePath}`);
+    const items = [...bookItems, ...orphanFileItems].sort();
+    return {
+      count: items.length,
+      unavailableCount,
+      items,
+    };
+  }
+
+  function isSameRemoveAllSnapshot(
+    left: RemoveAllDownloadsSnapshot,
+    right: RemoveAllDownloadsSnapshot,
+  ): boolean {
+    if (left.count !== right.count || left.unavailableCount !== right.unavailableCount) {
+      return false;
+    }
+    if (left.items.length !== right.items.length) return false;
+    return left.items.every((item, index) => item === right.items[index]);
+  }
+
   async function collectCleanupCandidates(): Promise<BookRecord[]> {
     const persistedBooks = await getBooks(server.id, { includeDescription: false });
     const persistedDownloaded = persistedBooks.filter((item) => item.downloadPath);
-    const seenIds = new Set(persistedDownloaded.map((item) => item.id));
+    const seenIds: ReadonlySet<string> = new Set(persistedDownloaded.map((item) => item.id));
+    const seenPaths: ReadonlySet<string> = new Set(
+      persistedDownloaded
+        .map((item) => item.downloadPath)
+        .filter((path): path is string => Boolean(path)),
+    );
     return [
       ...persistedDownloaded,
-      ...books.filter((item) => item.downloadPath && !seenIds.has(item.id)),
+      ...books.filter(
+        (item) =>
+          Boolean(item.downloadPath) &&
+          !seenIds.has(item.id) &&
+          (!item.downloadPath || !seenPaths.has(item.downloadPath)),
+      ),
     ];
   }
 
@@ -959,11 +1061,13 @@
         if (destroyed) return baseBooks;
         baseBooks = await getBooks(server.id, { includeDescription: false });
       }
-      if (destroyed || cleanupInProgress || deletingServer) return baseBooks;
+      if (destroyed || cleanupInProgress || removingBook || deletingServer) return baseBooks;
       await cleanupInterruptedEpubDownloads();
-      if (destroyed || cleanupInProgress || deletingServer) return baseBooks;
+      if (destroyed || cleanupInProgress || removingBook || deletingServer) return baseBooks;
       const files = await listDownloadedEpubs().catch(() => null);
-      if (files === null || destroyed || cleanupInProgress || deletingServer) return baseBooks;
+      if (files === null || destroyed || cleanupInProgress || removingBook || deletingServer) {
+        return baseBooks;
+      }
       localEpubFiles = files;
       if (files.length === 0) return baseBooks;
 
@@ -978,7 +1082,7 @@
       };
 
       for (const book of baseBooks) {
-        if (destroyed || cleanupInProgress || deletingServer) break;
+        if (destroyed || cleanupInProgress || removingBook || deletingServer) break;
         if (book.downloadPath) continue;
         if (downloadingBookId === book.id || downloadProbeBookIds.includes(book.id)) continue;
         const candidatePath = bookDownloadPath(book.id);
@@ -992,7 +1096,7 @@
           // Transient read error: keep the file on disk so a future scan can retry.
           continue;
         }
-        if (destroyed || cleanupInProgress || deletingServer) break;
+        if (destroyed || cleanupInProgress || removingBook || deletingServer) break;
         if (
           downloadingBookId === book.id ||
           downloadProbeBookIds.includes(book.id) ||
@@ -1036,14 +1140,14 @@
           hasLocalData: true,
         };
         nextBooks = nextBooks.map((item) => (item.id === book.id ? adopted : item));
-        if (destroyed || cleanupInProgress || deletingServer) break;
+        if (destroyed || cleanupInProgress || removingBook || deletingServer) break;
       }
 
-      if (!destroyed && !cleanupInProgress && !deletingServer) {
+      if (!destroyed && !cleanupInProgress && !removingBook && !deletingServer) {
         const refreshedFiles = deletedInvalidFile
           ? await listDownloadedEpubs().catch(() => null)
           : null;
-        if (!destroyed && !cleanupInProgress && !deletingServer) {
+        if (!destroyed && !cleanupInProgress && !removingBook && !deletingServer) {
           localEpubFiles = refreshedFiles ?? nextFiles;
         }
       }
@@ -1074,6 +1178,7 @@
       getBooks(server.id, { includeDescription: false }),
     ]);
     if (destroyed) return;
+    seededBooks = savedBooks;
     let reconciledBooks = await reconcileLocalDownloads(savedBooks);
     if (destroyed) return;
     pendingAutoSync = (preferences.get('syncFurthest') ?? 'true') === 'true';
@@ -1097,6 +1202,7 @@
       if (destroyed) return;
     }
     books = mergeConcurrentDownloads(reconciledBooks);
+    seededBooks = [];
     retainCoversFor(books);
     initialRefreshPending = !reachability.offline;
     loading = false;
@@ -1142,8 +1248,10 @@
       await registerListener(
         await App.addListener('backButton', () => {
           if (destroyed) return;
-          if (libraryConfirm) cancelLibraryConfirm();
-          else if (conflict) closeConflict();
+          if (libraryConfirm) {
+            if (libraryConfirmRef) libraryConfirmRef.requestCancel();
+            else cancelLibraryConfirm();
+          } else if (conflict) closeConflict();
           else if (actionMenuBook) closeMenu();
           else if (reading) {
             if (readerBackHandler?.()) return;
@@ -1949,7 +2057,7 @@
   }
 
   async function download(book: BookRecord): Promise<BookRecord | null> {
-    if (downloadingBookId || cleanupInProgress || deletingServer) {
+    if (downloadingBookId || cleanupInProgress || removingBook || deletingServer) {
       message = t('library.msg.downloadBusy');
       return null;
     }
@@ -1966,7 +2074,7 @@
       }
     }
     if (destroyed) return null;
-    if (downloadingBookId || cleanupInProgress || deletingServer) {
+    if (downloadingBookId || cleanupInProgress || removingBook || deletingServer) {
       message = t('library.msg.downloadBusy');
       return null;
     }
@@ -2129,7 +2237,7 @@
 
   async function retryDownloadCleanup(): Promise<void> {
     const path = failedDownloadCleanupPath;
-    if (!path || downloadingBookId || cleanupInProgress) return;
+    if (!path || downloadingBookId || cleanupInProgress || removingBook || deletingServer) return;
     cleanupInProgress = true;
     message = t('library.msg.removingLeftover');
     try {
@@ -2145,7 +2253,7 @@
   }
 
   function cancelLibraryConfirm(): void {
-    if (deletingServer || (cleanupInProgress && libraryConfirm?.kind === 'remove-all-downloads')) {
+    if (libraryConfirmBusy) {
       return;
     }
     libraryConfirm = null;
@@ -2189,78 +2297,205 @@
     );
   }
 
+  type BookRemovalOutcome =
+    | { ok: true }
+    | { ok: false; retryMessage: string }
+    | { ok: false; requireConfirmation: BookRecord };
+
+  async function executeBookRemoval(
+    book: BookRecord,
+    options: { confirmed?: boolean; allowDuringCleanup?: boolean } = {},
+  ): Promise<BookRemovalOutcome> {
+    const { confirmed = false, allowDuringCleanup = false } = options;
+    if (
+      downloadActive ||
+      (!allowDuringCleanup && (cleanupInProgress || removingBook || markingDone || deletingServer))
+    ) {
+      const busyMessage = t('library.msg.removeBusy');
+      message = busyMessage;
+      return { ok: false, retryMessage: busyMessage };
+    }
+    const trackSingleRemoval = !allowDuringCleanup;
+    if (trackSingleRemoval) {
+      removingBook = true;
+      cleanupRevision += 1;
+    }
+    try {
+      if (!confirmed && !allowDuringCleanup) {
+        const persisted = await getBooks(server.id, { includeDescription: false }).catch(
+          () => null,
+        );
+        const latestBook =
+          persisted?.find((item) => item.id === book.id) ??
+          books.find((item) => item.id === book.id) ??
+          null;
+        if (latestBook?.remoteAvailable === false) {
+          return { ok: false, requireConfirmation: latestBook };
+        }
+      }
+      let fileCleared = false;
+      try {
+        if (book.downloadPath) {
+          try {
+            await deleteDownloadedEpub(book.downloadPath);
+          } catch (error) {
+            if (!isMissingNativeFile(error)) throw error;
+          }
+          fileCleared = true;
+          forgetLocalEpubFile(book.downloadPath);
+          if (failedDownloadCleanupPath === book.downloadPath) {
+            failedDownloadCleanupPath = null;
+          }
+        }
+        await removeDownload(book.id);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : t('library.msg.storageError');
+        if (fileCleared) {
+          const statusFailedMessage = t('library.msg.removeStatusFailed', { title: book.title });
+          message = statusFailedMessage;
+          return { ok: false, retryMessage: statusFailedMessage };
+        }
+        message = t('library.msg.removeFailed', { title: book.title, detail });
+        return {
+          ok: false,
+          retryMessage: t('library.confirm.removeFailedRetry', { title: book.title, detail }),
+        };
+      }
+      if (book.remoteAvailable === false) {
+        const savedBooks = await getBooks(server.id, { includeDescription: false }).catch(
+          () => null,
+        );
+        if (Array.isArray(savedBooks)) {
+          books = savedBooks;
+          return { ok: true };
+        }
+      }
+      books = books.flatMap((item) => {
+        if (item.id !== book.id) return [item];
+        if (item.remoteAvailable === false) return [];
+        return [
+          {
+            ...item,
+            downloadPath: null,
+            downloadStatus: 'none',
+            fileSize: item.remoteFileSize ?? null,
+            downloadedBytes: null,
+            downloadedPages: null,
+            downloadOutdated: false,
+          },
+        ];
+      });
+      return { ok: true };
+    } finally {
+      if (trackSingleRemoval) {
+        cleanupRevision += 1;
+        removingBook = false;
+      }
+    }
+  }
+
   async function remove(
     book: BookRecord,
     options: { confirmed?: boolean; allowDuringCleanup?: boolean } = {},
   ): Promise<boolean> {
     const { confirmed = false, allowDuringCleanup = false } = options;
-    if (downloadActive || (cleanupInProgress && !allowDuringCleanup)) {
+    if (
+      downloadActive ||
+      (!allowDuringCleanup && (cleanupInProgress || removingBook || markingDone || deletingServer))
+    ) {
       message = t('library.msg.removeBusy');
       return false;
     }
     if (book.remoteAvailable === false && !confirmed) {
+      if (libraryConfirmBusy) return false;
       libraryConfirm = {
+        id: ++libraryConfirmSequence,
         kind: 'remove-book',
         book,
         opener: activeElement(),
+        menuSessionId: actionMenuSequence,
       };
       return false;
     }
-    let fileCleared = false;
-    try {
-      if (book.downloadPath) {
-        try {
-          await deleteDownloadedEpub(book.downloadPath);
-        } catch (error) {
-          if (!isMissingNativeFile(error)) throw error;
-        }
-        fileCleared = true;
-        forgetLocalEpubFile(book.downloadPath);
-        if (failedDownloadCleanupPath === book.downloadPath) {
-          failedDownloadCleanupPath = null;
-        }
-      }
-      await removeDownload(book.id);
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : t('library.msg.storageError');
-      message = fileCleared
-        ? t('library.msg.removeStatusFailed', { title: book.title })
-        : t('library.msg.removeFailed', { title: book.title, detail });
-      return false;
-    }
-    if (book.remoteAvailable === false) {
-      const savedBooks = await getBooks(server.id, { includeDescription: false }).catch(() => null);
-      if (Array.isArray(savedBooks)) {
-        books = savedBooks;
-        return true;
-      }
-    }
-    books = books.flatMap((item) => {
-      if (item.id !== book.id) return [item];
-      if (item.remoteAvailable === false) return [];
-      return [
-        {
-          ...item,
-          downloadPath: null,
-          downloadStatus: 'none',
-          fileSize: item.remoteFileSize ?? null,
-          downloadedBytes: null,
-          downloadedPages: null,
-          downloadOutdated: false,
-        },
-      ];
-    });
-    return true;
+    const outcome = await executeBookRemoval(book, { confirmed, allowDuringCleanup });
+    return outcome.ok;
   }
 
-  async function removeFromMenu(book: BookRecord, confirmed = false): Promise<void> {
-    if (book.remoteAvailable === false && !confirmed) {
+  async function removeFromMenu(book: BookRecord): Promise<void> {
+    if (removingBook || markingDone) return;
+    if (book.remoteAvailable === false) {
       void remove(book);
       return;
     }
-    await remove(book, { confirmed: true });
-    libraryConfirm = null;
-    closeMenu();
+    const trigger = activeElement();
+    const initiatingMenuId = actionMenuSequence;
+    actionMenuError = '';
+    const outcome = await executeBookRemoval(book);
+    if (!outcome.ok) {
+      if (!destroyed && actionMenuBook && actionMenuSequence === initiatingMenuId) {
+        if ('requireConfirmation' in outcome) {
+          actionMenuBook = outcome.requireConfirmation;
+          if (!libraryConfirmBusy) {
+            libraryConfirm = {
+              id: ++libraryConfirmSequence,
+              kind: 'remove-book',
+              book: outcome.requireConfirmation,
+              opener: trigger,
+              menuSessionId: initiatingMenuId,
+            };
+          }
+          return;
+        }
+        actionMenuError = outcome.retryMessage;
+        await tick();
+        if (
+          trigger?.isConnected &&
+          !(trigger instanceof HTMLButtonElement && trigger.disabled) &&
+          !libraryConfirm
+        ) {
+          trigger.focus();
+        }
+      }
+      return;
+    }
+    if (
+      actionMenuBook?.id === book.id &&
+      actionMenuSequence === initiatingMenuId &&
+      libraryConfirm === null
+    ) {
+      closeMenu(true);
+    }
+  }
+
+  async function confirmRemoveBook(
+    initiatingConfirm: Extract<LibraryConfirmation, { kind: 'remove-book' }>,
+  ): Promise<boolean> {
+    if (removingBook || markingDone) return false;
+    const activeConfirm =
+      libraryConfirm?.id === initiatingConfirm.id && libraryConfirm.kind === 'remove-book'
+        ? libraryConfirm
+        : initiatingConfirm;
+    if (libraryConfirm?.id === initiatingConfirm.id && libraryConfirm.error) {
+      libraryConfirm = { ...libraryConfirm, error: undefined };
+    }
+    const outcome = await executeBookRemoval(activeConfirm.book, { confirmed: true });
+    if (!outcome.ok) {
+      if (!destroyed && libraryConfirm?.id === initiatingConfirm.id && 'retryMessage' in outcome) {
+        libraryConfirm = { ...libraryConfirm, error: outcome.retryMessage };
+      }
+      return false;
+    }
+    if (libraryConfirm?.id === initiatingConfirm.id) {
+      libraryConfirm = null;
+    }
+    if (
+      actionMenuBook &&
+      actionMenuSequence === initiatingConfirm.menuSessionId &&
+      libraryConfirm === null
+    ) {
+      closeMenu(true);
+    }
+    return true;
   }
 
   async function checkOpenProgress(book: BookRecord, force?: boolean) {
@@ -2570,29 +2805,60 @@
     }
   }
 
-  async function markDone(book: BookRecord, confirmed = false): Promise<void> {
-    if (!confirmed) {
-      libraryConfirm = {
-        kind: 'mark-done',
-        book,
-        opener: activeElement(),
-      };
-      return;
+  function requestMarkDone(book: BookRecord): void {
+    if (libraryConfirmBusy || actionMenuBusy) return;
+    actionMenuError = '';
+    libraryConfirm = {
+      id: ++libraryConfirmSequence,
+      kind: 'mark-done',
+      book,
+      opener: activeElement(),
+      menuSessionId: actionMenuSequence,
+    };
+  }
+
+  async function confirmMarkDone(
+    initiatingConfirm: Extract<LibraryConfirmation, { kind: 'mark-done' }>,
+  ): Promise<boolean> {
+    if (markingDone || removingBook) return false;
+    const activeConfirm =
+      libraryConfirm?.id === initiatingConfirm.id && libraryConfirm.kind === 'mark-done'
+        ? libraryConfirm
+        : initiatingConfirm;
+    const targetBook = activeConfirm.book;
+    if (libraryConfirm?.id === initiatingConfirm.id && libraryConfirm.error) {
+      libraryConfirm = { ...libraryConfirm, error: undefined };
     }
-    await markBookCompleted(book);
-    void refreshSyncStatus();
-    const savedBook = books.find((item) => item.id === book.id);
-    if (savedBook) {
-      savedBook.pagesRead = book.pages;
-      savedBook.lastReadAt = new Date().toISOString();
+    markingDone = true;
+    try {
+      await markBookCompleted(targetBook);
+      if (destroyed) return false;
+      void refreshSyncStatus();
+      const savedBook = books.find((item) => item.id === targetBook.id);
+      if (savedBook) {
+        savedBook.pagesRead = targetBook.pages;
+        savedBook.lastReadAt = new Date().toISOString();
+      }
+      void syncProgress(false);
+      message = t('library.msg.markedAsRead', { title: targetBook.title });
+      if (libraryConfirm?.id === initiatingConfirm.id) {
+        libraryConfirm = null;
+      }
+      if (
+        actionMenuBook &&
+        actionMenuSequence === initiatingConfirm.menuSessionId &&
+        libraryConfirm === null
+      ) {
+        closeMenu(true);
+      }
+      return true;
+    } finally {
+      markingDone = false;
     }
-    void syncProgress(false);
-    message = t('library.msg.markedAsRead', { title: book.title });
-    libraryConfirm = null;
-    closeMenu();
   }
 
   async function syncFurthest(book: BookRecord): Promise<void> {
+    if (actionMenuBusy) return;
     closeMenu();
     await open(book, { preferFurthest: true });
   }
@@ -2618,10 +2884,14 @@
   }
 
   function openMenu(book: BookRecord): void {
+    actionMenuSequence += 1;
+    actionMenuError = '';
     actionMenuBook = book;
   }
 
-  function closeMenu(): void {
+  function closeMenu(force = false): void {
+    if ((actionMenuBusy || libraryConfirmBusy) && !force) return;
+    actionMenuError = '';
     actionMenuBook = null;
   }
 
@@ -2683,12 +2953,14 @@
   }
 
   function openSettings(): void {
+    settingsSequence += 1;
     settingsOpener = activeElement();
     settingsVisible = true;
     focusModal(() => settingsDialog);
   }
 
-  function closeSettings(): void {
+  function closeSettings(force = false): void {
+    if (libraryConfirmBusy && !force) return;
     if (
       libraryConfirm?.kind === 'delete-server' ||
       libraryConfirm?.kind === 'remove-all-downloads'
@@ -2703,42 +2975,114 @@
   }
 
   function requestRemoveAllDownloads(): void {
-    if (downloadActive || cleanupInProgress || deletingServer) return;
-    const totalCount = removableDownloadCount;
-    if (totalCount === 0) return;
-    const unavailableCount = books.filter(
-      (item) => item.downloadPath && item.remoteAvailable === false,
-    ).length;
+    if (
+      downloadActive ||
+      cleanupInProgress ||
+      removingBook ||
+      deletingServer ||
+      libraryConfirmBusy
+    ) {
+      return;
+    }
+    const snapshot = buildRemoveAllDownloadsSnapshot(
+      books.length > 0 ? books : seededBooks,
+      localEpubFiles,
+    );
+    if (snapshot.count === 0) return;
     libraryConfirm = {
+      id: ++libraryConfirmSequence,
       kind: 'remove-all-downloads',
-      count: totalCount,
-      unavailableCount,
+      snapshot,
       opener: activeElement(),
+      settingsSessionId: settingsSequence,
     };
   }
 
-  async function removeAllDownloads(): Promise<void> {
-    const totalCount = removableDownloadCount;
-    if (totalCount === 0 || downloadActive || cleanupInProgress || deletingServer) {
-      libraryConfirm = null;
-      return;
+  async function removeAllDownloads(
+    initiatingConfirm: Extract<LibraryConfirmation, { kind: 'remove-all-downloads' }>,
+  ): Promise<boolean | void> {
+    if (downloadActive || cleanupInProgress || removingBook || deletingServer) {
+      return false;
+    }
+    if (libraryConfirm?.id === initiatingConfirm.id && libraryConfirm.error) {
+      libraryConfirm = { ...libraryConfirm, error: undefined };
     }
     cleanupInProgress = true;
     cleanupRevision += 1;
+    let outcome: boolean | void = undefined;
+    let revalidationTriggered = false;
     try {
       await enqueueLocalReconcileWork(async () => {
         try {
-          let candidates: BookRecord[];
+          let persistedBooks: BookRecord[];
           try {
-            candidates = await collectCleanupCandidates();
+            persistedBooks = await getBooks(server.id, { includeDescription: false });
           } catch (error) {
             await refreshDownloadedStorage();
             const detail = error instanceof Error ? error.message : t('library.msg.storageError');
             message = t('library.msg.removeAllCleanupFailed', { detail });
-            libraryConfirm = null;
-            closeSettings();
+            if (libraryConfirm?.id === initiatingConfirm.id) libraryConfirm = null;
+            if (
+              settingsVisible &&
+              settingsSequence === initiatingConfirm.settingsSessionId &&
+              libraryConfirm === null
+            ) {
+              closeSettings(true);
+            }
             return;
           }
+          const mergedPersisted = mergeConcurrentDownloads(persistedBooks);
+          const seenPersistedIds: ReadonlySet<string> = new Set(
+            mergedPersisted.map((item) => item.id),
+          );
+          const seenPersistedPaths: ReadonlySet<string> = new Set(
+            mergedPersisted
+              .map((item) => item.downloadPath)
+              .filter((path): path is string => Boolean(path)),
+          );
+          const mergedCatalog = [
+            ...mergedPersisted,
+            ...books.filter(
+              (item) =>
+                Boolean(item.downloadPath) &&
+                !seenPersistedIds.has(item.id) &&
+                (!item.downloadPath || !seenPersistedPaths.has(item.downloadPath)),
+            ),
+          ];
+          const listedDiskFiles = await listDownloadedEpubs().catch(() => null);
+          const currentDiskFiles = listedDiskFiles ?? localEpubFiles;
+          if (currentDiskFiles !== null && !destroyed) {
+            localEpubFiles = currentDiskFiles;
+          }
+          const freshSnapshot = buildRemoveAllDownloadsSnapshot(mergedCatalog, currentDiskFiles);
+          if (freshSnapshot.count === 0) {
+            if (!destroyed) books = mergedCatalog;
+            if (libraryConfirm?.id === initiatingConfirm.id) libraryConfirm = null;
+            if (
+              settingsVisible &&
+              settingsSequence === initiatingConfirm.settingsSessionId &&
+              libraryConfirm === null
+            ) {
+              closeSettings(true);
+            }
+            return;
+          }
+          if (!isSameRemoveAllSnapshot(initiatingConfirm.snapshot, freshSnapshot)) {
+            if (!destroyed) {
+              books = mergedCatalog;
+              if (libraryConfirm?.id === initiatingConfirm.id) {
+                libraryConfirm = {
+                  ...initiatingConfirm,
+                  snapshot: freshSnapshot,
+                  error: t('library.confirm.removeAllChanged'),
+                };
+                revalidationTriggered = true;
+              }
+            }
+            outcome = false;
+            return;
+          }
+          const candidates = mergedCatalog.filter((item) => Boolean(item.downloadPath));
           const failed: string[] = [];
           for (const book of candidates) {
             if (!(await remove(book, { confirmed: true, allowDuringCleanup: true }))) {
@@ -2750,7 +3094,7 @@
               await clearDownloadedBooks();
               failedDownloadCleanupPath = null;
               if (localEpubFiles !== null) localEpubFiles = [];
-              const removedCount = Math.max(totalCount, candidates.length);
+              const removedCount = Math.max(freshSnapshot.count, candidates.length);
               message = t(
                 removedCount === 1 ? 'library.msg.removedAllOne' : 'library.msg.removedAllOther',
                 { count: removedCount },
@@ -2775,8 +3119,14 @@
               { succeeded, failed: failed.length, names },
             );
           }
-          libraryConfirm = null;
-          closeSettings();
+          if (libraryConfirm?.id === initiatingConfirm.id) libraryConfirm = null;
+          if (
+            settingsVisible &&
+            settingsSequence === initiatingConfirm.settingsSessionId &&
+            libraryConfirm === null
+          ) {
+            closeSettings(true);
+          }
         } finally {
           cleanupRevision += 1;
         }
@@ -2784,6 +3134,16 @@
     } finally {
       cleanupInProgress = false;
     }
+    if (revalidationTriggered) {
+      void Promise.resolve()
+        .then(() => tick())
+        .then(() => {
+          if (!destroyed && libraryConfirm?.id === initiatingConfirm.id) {
+            focusFirstElement(libraryConfirmDialog);
+          }
+        });
+    }
+    return outcome;
   }
 
   async function clearCache(): Promise<void> {
@@ -2901,9 +3261,11 @@
     }
   }
 
-  async function deleteServer(): Promise<void> {
-    if (downloadActive || cleanupInProgress || deletingServer) return;
-    const opener = libraryConfirm?.kind === 'delete-server' ? libraryConfirm.opener : null;
+  async function deleteServer(
+    initiatingConfirm: Extract<LibraryConfirmation, { kind: 'delete-server' }>,
+  ): Promise<void> {
+    if (downloadActive || cleanupInProgress || removingBook || deletingServer) return;
+    const opener = initiatingConfirm.opener;
     settingsError = '';
     deletingServer = true;
     cleanupInProgress = true;
@@ -2935,10 +3297,16 @@
       }
       await removeServer(server.id);
       await clearDiagnostics();
-      libraryConfirm = null;
+      if (libraryConfirm?.id === initiatingConfirm.id) libraryConfirm = null;
       onServerDeleted();
       message = t('library.msg.serverRemoved');
-      closeSettings();
+      if (
+        settingsVisible &&
+        settingsSequence === initiatingConfirm.settingsSessionId &&
+        libraryConfirm === null
+      ) {
+        closeSettings(true);
+      }
     } catch (cause) {
       if (!credentialCleanupComplete) {
         const latestBooks = await getBooks(server.id, { includeDescription: false }).catch(
@@ -2954,7 +3322,7 @@
         : cause instanceof Error
           ? t('settings.error.deleteServerDetail', { detail: cause.message })
           : t('settings.error.deleteServerGeneric');
-      libraryConfirm = null;
+      if (libraryConfirm?.id === initiatingConfirm.id) libraryConfirm = null;
       restoreModalFocus(opener);
     } finally {
       cleanupInProgress = false;
@@ -3760,7 +4128,7 @@
   maxWidthClass="max-w-md"
   panelClass="p-4"
   backdropClass="z-40 bg-black/45"
-  onClose={closeMenu}
+  onClose={() => closeMenu()}
   onAfterClose={ensureLibraryFocusAfterMenuClose}
 >
   {#if actionMenuBook}
@@ -3786,7 +4154,8 @@
       <button
         class="btn btn-sm h-11 w-11 shrink-0 !p-0"
         type="button"
-        onclick={closeMenu}
+        disabled={actionMenuBusy}
+        onclick={() => closeMenu()}
         aria-label={t('bookActions.closeAriaLabel')}
         title={t('common.close')}
       >
@@ -3826,13 +4195,25 @@
       </p>
     {/if}
 
+    {#if actionMenuError && !actionMenuBusy}
+      <p
+        id="book-actions-error"
+        class="mt-3 break-words rounded-md p-2.5 text-sm text-error-700-300 preset-tonal-error"
+        role="alert"
+      >
+        {actionMenuError}
+      </p>
+    {/if}
+
     <div class="mt-4 grid gap-2">
       <button
         class="btn btn-multiline min-h-11 preset-filled-primary-700-300 justify-start text-left"
         type="button"
-        disabled={!actionMenuBook.downloadPath &&
-          (Boolean(downloadingBookId) || offline || actionMenuBook.remoteAvailable === false)}
+        disabled={actionMenuBusy ||
+          (!actionMenuBook.downloadPath &&
+            (Boolean(downloadingBookId) || offline || actionMenuBook.remoteAvailable === false))}
         onclick={() => {
+          if (actionMenuBusy) return;
           const book = actionMenuBook;
           closeMenu();
           if (book) void open(book);
@@ -3851,8 +4232,9 @@
         <button
           class="btn btn-multiline min-h-11 preset-tonal-warning justify-start text-left"
           type="button"
-          disabled={Boolean(downloadingBookId) || offline}
+          disabled={actionMenuBusy || Boolean(downloadingBookId) || offline}
           onclick={() => {
+            if (actionMenuBusy) return;
             const book = actionMenuBook;
             closeMenu();
             if (book) void download(book);
@@ -3868,10 +4250,12 @@
         <button
           class="btn btn-multiline min-h-11 preset-tonal-surface justify-start text-left"
           type="button"
-          disabled={Boolean(downloadingBookId) ||
+          disabled={actionMenuBusy ||
+            Boolean(downloadingBookId) ||
             offline ||
             actionMenuBook.remoteAvailable === false}
           onclick={() => {
+            if (actionMenuBusy) return;
             const book = actionMenuBook;
             closeMenu();
             if (book) void download(book);
@@ -3886,8 +4270,9 @@
       <button
         class="btn btn-multiline min-h-11 preset-tonal-primary justify-start text-left"
         type="button"
-        disabled={offline || actionMenuBook.remoteAvailable === false}
+        disabled={actionMenuBusy || offline || actionMenuBook.remoteAvailable === false}
         onclick={() => {
+          if (actionMenuBusy) return;
           const book = actionMenuBook;
           closeMenu();
           if (book) void syncFurthest(book);
@@ -3901,8 +4286,9 @@
       <button
         class="btn btn-multiline min-h-11 preset-tonal-tertiary justify-start text-left"
         type="button"
+        disabled={actionMenuBusy}
         onclick={() => {
-          if (actionMenuBook) void markDone(actionMenuBook);
+          if (actionMenuBook) requestMarkDone(actionMenuBook);
         }}
       >
         <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
@@ -3914,6 +4300,7 @@
         <button
           class="btn btn-multiline min-h-11 preset-outlined-error-500 justify-start text-left"
           type="button"
+          disabled={actionMenuBusy}
           aria-describedby={actionMenuBook.remoteAvailable === false
             ? 'book-actions-removed-warning'
             : undefined}
@@ -4014,7 +4401,7 @@
     bind:dialogElement={settingsDialog}
     labelledBy="library-settings-title"
     inert={libraryConfirm !== null}
-    onClose={closeSettings}
+    onClose={() => closeSettings()}
   >
     {#snippet header()}
       <div class="flex items-center justify-between gap-3">
@@ -4024,7 +4411,8 @@
         <button
           class="btn btn-sm preset-tonal-surface h-11 w-11 shrink-0 p-0"
           type="button"
-          onclick={closeSettings}
+          disabled={libraryConfirmBusy}
+          onclick={() => closeSettings()}
           aria-label={t('settings.closeAriaLabel')}
         >
           <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
@@ -4191,7 +4579,11 @@
       <button
         class="btn btn-multiline min-h-11 preset-tonal-surface mt-3"
         type="button"
-        disabled={downloadActive || cleanupInProgress || replacingApiKey || deletingServer}
+        disabled={downloadActive ||
+          cleanupInProgress ||
+          removingBook ||
+          replacingApiKey ||
+          deletingServer}
         onclick={onChangeServerAddress}
       >
         {t('settings.changeServerAddress')}
@@ -4250,12 +4642,15 @@
           class="btn btn-multiline min-h-11 preset-tonal-error"
           type="button"
           onclick={() => {
+            if (libraryConfirmBusy) return;
             libraryConfirm = {
+              id: ++libraryConfirmSequence,
               kind: 'delete-server',
               opener: activeElement(),
+              settingsSessionId: settingsSequence,
             };
           }}
-          disabled={downloadActive || cleanupInProgress || deletingServer}
+          disabled={downloadActive || cleanupInProgress || removingBook || deletingServer}
         >
           {t('settings.deleteServer')}
         </button>
@@ -4282,6 +4677,7 @@
           type="button"
           disabled={downloadActive ||
             cleanupInProgress ||
+            removingBook ||
             deletingServer ||
             removableDownloadCount === 0}
           onclick={requestRemoveAllDownloads}
@@ -4304,29 +4700,46 @@
 
 {#if libraryConfirm}
   {#if libraryConfirm.kind === 'mark-done'}
-    {@const targetBook = libraryConfirm.book}
+    {@const activeConfirm = libraryConfirm}
+    {@const targetBook = activeConfirm.book}
     <ConfirmDialog
+      bind:this={libraryConfirmRef}
+      bind:dialogElement={libraryConfirmDialog}
+      bind:submitting={confirmSubmitting}
       title={t('library.confirm.markDoneTitle', { title: targetBook.title })}
       description={markDoneDescription(targetBook)}
       confirmLabel={t('bookActions.markAsRead')}
-      opener={libraryConfirm.opener}
+      busy={markingDone}
+      errorMessage={activeConfirm.error}
+      opener={activeConfirm.opener}
       onCancel={cancelLibraryConfirm}
-      onConfirm={() => markDone(targetBook, true)}
+      onConfirm={() => confirmMarkDone(activeConfirm)}
     />
   {:else if libraryConfirm.kind === 'remove-book'}
-    {@const targetBook = libraryConfirm.book}
+    {@const activeConfirm = libraryConfirm}
+    {@const targetBook = activeConfirm.book}
     <ConfirmDialog
+      bind:this={libraryConfirmRef}
+      bind:dialogElement={libraryConfirmDialog}
+      bind:submitting={confirmSubmitting}
       title={t('library.confirm.removePermanentTitle', { title: targetBook.title })}
       description={t('library.confirm.removePermanentBody')}
       confirmLabel={t('library.confirm.removePermanentAction')}
-      opener={libraryConfirm.opener}
+      busy={removingBook}
+      confirmDisabled={downloadActive || cleanupInProgress}
+      errorMessage={activeConfirm.error}
+      opener={activeConfirm.opener}
       onCancel={cancelLibraryConfirm}
-      onConfirm={() => removeFromMenu(targetBook, true)}
+      onConfirm={() => confirmRemoveBook(activeConfirm)}
     />
   {:else if libraryConfirm.kind === 'remove-all-downloads'}
-    {@const totalCount = libraryConfirm.count}
-    {@const missingOnServer = libraryConfirm.unavailableCount}
+    {@const activeConfirm = libraryConfirm}
+    {@const totalCount = activeConfirm.snapshot.count}
+    {@const missingOnServer = activeConfirm.snapshot.unavailableCount}
     <ConfirmDialog
+      bind:this={libraryConfirmRef}
+      bind:dialogElement={libraryConfirmDialog}
+      bind:submitting={confirmSubmitting}
       title={t(
         totalCount === 1
           ? 'library.confirm.removeAllTitleOne'
@@ -4336,22 +4749,28 @@
       description={removeAllDownloadsDescription(totalCount, missingOnServer)}
       confirmLabel={t('library.confirm.removeAllAction')}
       busy={cleanupInProgress}
-      confirmDisabled={downloadActive}
-      opener={libraryConfirm.opener}
+      confirmDisabled={downloadActive || removingBook}
+      errorMessage={activeConfirm.error}
+      opener={activeConfirm.opener}
       onCancel={cancelLibraryConfirm}
-      onConfirm={removeAllDownloads}
+      onConfirm={() => removeAllDownloads(activeConfirm)}
     />
   {:else}
+    {@const activeConfirm = libraryConfirm}
     <ConfirmDialog
+      bind:this={libraryConfirmRef}
+      bind:dialogElement={libraryConfirmDialog}
+      bind:submitting={confirmSubmitting}
       title={t('settings.deleteServerConfirmTitle')}
       description={t('settings.deleteServerConfirmBody')}
       confirmLabel={t('settings.deleteNow')}
       busyLabel={t('settings.deleting')}
       busy={deletingServer}
-      confirmDisabled={downloadActive || cleanupInProgress}
-      opener={libraryConfirm.opener}
+      confirmDisabled={downloadActive || cleanupInProgress || removingBook}
+      errorMessage={activeConfirm.error}
+      opener={activeConfirm.opener}
       onCancel={cancelLibraryConfirm}
-      onConfirm={deleteServer}
+      onConfirm={() => deleteServer(activeConfirm)}
     />
   {/if}
 {/if}

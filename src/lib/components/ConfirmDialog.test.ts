@@ -292,4 +292,65 @@ describe('ConfirmDialog', () => {
     cancelButton!.click();
     expect(onCancel).toHaveBeenCalledOnce();
   });
+
+  it('renders custom errorMessage, hides it while submitting, and restores opener focus if canceled after onConfirm returns false', async () => {
+    let resolveAttempt: ((value: boolean) => void) | null = null;
+    const onConfirm = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveAttempt = resolve;
+        }),
+    );
+    const onCancel = vi.fn(() => {
+      if (mounted) {
+        void unmount(mounted);
+        mounted = null;
+      }
+    });
+
+    mounted = mount(ConfirmDialog, {
+      target: host,
+      props: {
+        title: 'Remove Out of Print Edition permanently?',
+        description: 'This book is no longer on Kavita.',
+        confirmLabel: 'Remove permanently',
+        errorMessage: 'Could not remove Out of Print Edition: Storage locked.',
+        opener: trigger,
+        onConfirm,
+        onCancel,
+      },
+    });
+    await tick();
+
+    const dialog = host.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    expect(dialog.querySelector('[role="alert"]')?.textContent?.trim()).toBe(
+      'Could not remove Out of Print Edition: Storage locked.',
+    );
+    const describedById = dialog.getAttribute('aria-describedby')!;
+    expect(document.getElementById(describedById)?.textContent).toContain(
+      'Could not remove Out of Print Edition: Storage locked.',
+    );
+
+    const [cancelButton, confirmButton] = Array.from(dialog.querySelectorAll('button'));
+    confirmButton!.click();
+    await tick();
+
+    // Error alert hides while retry is in flight and both buttons + external requestCancel() lock
+    expect(dialog.querySelector('[role="alert"]')).toBeNull();
+    expect(cancelButton?.disabled).toBe(true);
+    expect(confirmButton?.disabled).toBe(true);
+    (mounted as { requestCancel: () => void }).requestCancel();
+    expect(onCancel).not.toHaveBeenCalled();
+
+    resolveAttempt!(false);
+    await vi.waitFor(() => expect(cancelButton?.disabled).toBe(false));
+    expect(dialog.querySelector('[role="alert"]')?.textContent?.trim()).toBe(
+      'Could not remove Out of Print Edition: Storage locked.',
+    );
+
+    // Canceling after a soft-failed confirmation still restores focus to opener
+    (mounted as { requestCancel: () => void }).requestCancel();
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(onCancel).toHaveBeenCalledOnce();
+  });
 });

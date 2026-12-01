@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount, untrack, type Snippet } from 'svelte';
+  import { onDestroy, onMount, tick, untrack, type Snippet } from 'svelte';
   import { fade, fly } from 'svelte/transition';
   import {
     activeElement,
@@ -17,8 +17,10 @@
     cancelLabel,
     tone = 'danger',
     busy = false,
+    submitting = $bindable(false),
     busyLabel,
     confirmDisabled = false,
+    errorMessage = undefined,
     opener = undefined,
     fallbackFocus = undefined,
     inert = false,
@@ -34,14 +36,16 @@
     cancelLabel?: string | undefined;
     tone?: 'danger' | 'primary';
     busy?: boolean;
+    submitting?: boolean | undefined;
     busyLabel?: string | undefined;
     confirmDisabled?: boolean | undefined;
+    errorMessage?: string | undefined;
     opener?: HTMLElement | null | undefined;
     fallbackFocus?: HTMLElement | null | (() => HTMLElement | null) | undefined;
     inert?: boolean | undefined;
     dialogElement?: HTMLElement | null | undefined;
     zIndexClass?: 'z-40' | 'z-60' | undefined;
-    onConfirm: () => void | Promise<void>;
+    onConfirm: () => boolean | void | Promise<boolean | void>;
     onCancel: () => void;
     children?: Snippet | undefined;
   } = $props();
@@ -50,13 +54,16 @@
   const titleId = `${dialogId}-title`;
   const descriptionId = `${dialogId}-description`;
 
-  let submitting = $state(false);
   let confirmationFailed = $state(false);
   let confirmed = false;
+  let activeSubmission = 0;
   const capturedOpener = untrack(() => (opener !== undefined ? opener : activeElement()));
 
   const isBusy = $derived(busy || submitting);
   const resolvedCancelLabel = $derived(cancelLabel ?? t('common.cancel'));
+  const visibleError = $derived(
+    isBusy ? '' : errorMessage || (confirmationFailed ? t('confirm.errorFailed') : ''),
+  );
 
   onMount(() => {
     if (dialogElement) focusFirstElement(dialogElement);
@@ -64,6 +71,8 @@
   });
 
   onDestroy(() => {
+    activeSubmission += 1;
+    if (submitting) submitting = false;
     if (!confirmed) {
       restoreModalFocus(capturedOpener, fallbackFocus);
     }
@@ -71,21 +80,45 @@
 
   function handleCancel(): void {
     if (isBusy) return;
+    confirmed = false;
     onCancel();
+  }
+
+  export function requestCancel(): void {
+    handleCancel();
   }
 
   async function handleConfirm(): Promise<void> {
     if (isBusy || confirmDisabled) return;
+    const submissionId = ++activeSubmission;
     confirmed = true;
     submitting = true;
     confirmationFailed = false;
     try {
-      await onConfirm();
+      const result = await onConfirm();
+      if (result === false && submissionId === activeSubmission) {
+        confirmed = false;
+      }
     } catch {
-      confirmed = false;
-      confirmationFailed = true;
+      if (submissionId === activeSubmission) {
+        confirmed = false;
+        confirmationFailed = true;
+      }
     } finally {
-      submitting = false;
+      if (submissionId === activeSubmission) {
+        submitting = false;
+        if (!confirmed) {
+          await tick();
+          if (
+            submissionId === activeSubmission &&
+            !isBusy &&
+            dialogElement?.isConnected &&
+            !dialogElement.contains(activeElement())
+          ) {
+            focusFirstElement(dialogElement);
+          }
+        }
+      }
     }
   }
 </script>
@@ -117,8 +150,8 @@
     </h2>
     <div id={descriptionId} class="mt-3 grid gap-2 text-sm text-surface-700-300">
       <p>{description}</p>
-      {#if confirmationFailed}
-        <p class="text-error-700-300" role="alert">{t('confirm.errorFailed')}</p>
+      {#if visibleError}
+        <p class="text-error-700-300" role="alert">{visibleError}</p>
       {/if}
       {#if children}
         {@render children()}

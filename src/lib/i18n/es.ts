@@ -305,6 +305,7 @@ export const es: PartialMessages = {
   'library.confirm.removePermanentBody':
     'Kavita ya no ofrece este libro, por lo que Turnleaf no puede volver a descargar este EPUB. Eliminar la única copia local elimina este libro permanentemente de tu biblioteca.',
   'library.confirm.removePermanentAction': 'Eliminar permanentemente',
+  'library.confirm.removeFailedRetry': 'No se pudo eliminar {title}: {detail}. Inténtalo de nuevo.',
   'library.confirm.removeAllTitleOne': '¿Eliminar {count} libro descargado?',
   'library.confirm.removeAllTitleOther': '¿Eliminar {count} libros descargados?',
   'library.confirm.removeAllBodyOne':
@@ -317,6 +318,8 @@ export const es: PartialMessages = {
     'Esto elimina {count} archivos EPUB locales de este dispositivo. {missing} libro ya no está disponible en Kavita y se eliminará permanentemente de tu biblioteca.',
   'library.confirm.removeAllMissingOtherOfOther':
     'Esto elimina {count} archivos EPUB locales de este dispositivo. {missing} libros ya no están disponibles en Kavita y se eliminarán permanentemente de tu biblioteca.',
+  'library.confirm.removeAllChanged':
+    'Los libros descargados cambiaron mientras esta confirmación estaba abierta. Revisa el aviso actualizado y confirma de nuevo.',
   'library.confirm.removeAllAction': 'Eliminar descargas',
 
   // Sync conflict modal

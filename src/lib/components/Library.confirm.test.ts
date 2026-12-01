@@ -3,26 +3,35 @@
 import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectionStatus } from '@capacitor/network';
+import type * as DatabaseModule from '../database/database';
 import type * as NativeDownloadModule from '../downloads/native-download';
 import type * as ThemesModule from '../themes/themes';
 
 const {
   backListeners,
+  mockExitApp,
   mockGetNetworkStatus,
   mockDownloadEpub,
   mockDeleteDownloadedEpub,
+  mockClearDownloadedBooks,
   mockClearCoverCache,
   mockRemoveApiKey,
+  mockMarkBookCompleted,
+  mockRemoveDownload,
 } = vi.hoisted(() => ({
   backListeners: [] as Array<() => void>,
+  mockExitApp: vi.fn(async () => {}),
   mockGetNetworkStatus: vi.fn<() => Promise<ConnectionStatus>>(async () => ({
     connected: false,
     connectionType: 'none',
   })),
   mockDownloadEpub: vi.fn(),
   mockDeleteDownloadedEpub: vi.fn(async () => {}),
+  mockClearDownloadedBooks: vi.fn(async () => {}),
   mockClearCoverCache: vi.fn(async () => {}),
   mockRemoveApiKey: vi.fn(async () => {}),
+  mockMarkBookCompleted: vi.fn<typeof DatabaseModule.markBookCompleted>(),
+  mockRemoveDownload: vi.fn<typeof DatabaseModule.removeDownload>(),
 }));
 
 vi.mock('@capacitor/network', () => ({
@@ -43,9 +52,20 @@ vi.mock('@capacitor/app', () => ({
         }),
       };
     }),
-    exitApp: vi.fn(async () => {}),
+    exitApp: mockExitApp,
   },
 }));
+
+vi.mock('../database/database', async (importOriginal) => {
+  const actual = await importOriginal<typeof DatabaseModule>();
+  mockMarkBookCompleted.mockImplementation(actual.markBookCompleted);
+  mockRemoveDownload.mockImplementation(actual.removeDownload);
+  return {
+    ...actual,
+    markBookCompleted: mockMarkBookCompleted,
+    removeDownload: mockRemoveDownload,
+  };
+});
 
 vi.mock('../downloads/native-download', async (importOriginal) => {
   const actual = await importOriginal<typeof NativeDownloadModule>();
@@ -53,7 +73,7 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
     ...actual,
     cacheCover: vi.fn(),
     clearCoverCache: mockClearCoverCache,
-    clearDownloadedBooks: vi.fn(async () => {}),
+    clearDownloadedBooks: mockClearDownloadedBooks,
     cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
     deleteDownloadedEpub: mockDeleteDownloadedEpub,
     downloadEpub: mockDownloadEpub,
@@ -729,5 +749,486 @@ describe('Library destructive action confirmations', () => {
         (button) => button.textContent?.trim() === 'Remove all downloaded books',
       )!.disabled,
     ).toBe(false);
+  });
+
+  it('revalidates Remove all downloaded books when a catalog refresh changes candidate IDs or sole-offline-copy availability before confirmation', async () => {
+    const refreshActiveBook: BookRecord = {
+      ...activeBook,
+      id: 'primary:1:100',
+      seriesId: 1,
+      volumeId: 10,
+      chapterId: 100,
+      downloadPath: 'books/primary-1-100.epub',
+    };
+    const secondBook: BookRecord = {
+      ...refreshActiveBook,
+      id: 'primary:3:300',
+      seriesId: 3,
+      volumeId: 30,
+      chapterId: 300,
+      title: 'The Tombs of Atuan',
+      pagesRead: 0,
+      lastReadAt: null,
+      downloadPath: 'books/primary-3-300.epub',
+      downloadStatus: 'available',
+      fileSize: 1_048_576,
+      remoteAvailable: true,
+    };
+
+    await resetLocalDatabase();
+    await saveServer(server);
+    await reconcileBooks(server.id, [refreshActiveBook, secondBook]);
+
+    let catalogResponseBooks: BookRecord[] = [refreshActiveBook, secondBook];
+    let pauseSeriesFetch: Promise<void> | null = null;
+    let notifySeriesFetchEntered: (() => void) | null = null;
+
+    mockGetNetworkStatus.mockResolvedValue({ connected: true, connectionType: 'wifi' });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+      );
+      const jsonResponse = (body: unknown, status = 200) =>
+        new Response(JSON.stringify(body), {
+          status,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        notifySeriesFetchEntered?.();
+        if (pauseSeriesFetch) await pauseSeriesFetch;
+        return jsonResponse(
+          catalogResponseBooks.map((book) => ({
+            id: book.seriesId,
+            libraryId: book.libraryId,
+            name: book.title,
+            format: 3,
+            pages: book.pages,
+            pagesRead: book.pagesRead,
+          })),
+        );
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        const book = catalogResponseBooks.find((entry) => entry.seriesId === seriesId);
+        if (!book) return jsonResponse({}, 404);
+        return jsonResponse({
+          volumes: [
+            {
+              id: book.volumeId,
+              chapters: [
+                {
+                  id: book.chapterId,
+                  volumeId: book.volumeId,
+                  title: book.title,
+                  titleName: book.title,
+                  pages: book.pages,
+                  pagesRead: book.pagesRead,
+                  format: 3,
+                  files: [{ id: 1, format: 3, extension: '.epub', bytes: book.fileSize ?? 4096 }],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/Series/metadata') {
+        return jsonResponse({ writers: [{ name: 'Ursula K. Le Guin' }] });
+      }
+      return jsonResponse({});
+    });
+
+    mounted = mount(Library, {
+      target: host,
+      props: {
+        server,
+        apiKey: 'secret-key',
+        theme: 'fennec',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onChangeServerAddress: vi.fn(),
+      },
+    });
+    await flushUi();
+
+    const refreshButton = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Refresh library"]',
+    )!;
+    await vi.waitFor(() => expect(refreshButton.disabled).toBe(false));
+
+    // 1. Start a refresh that remaps secondBook's chapter ID (primary:3:300 -> primary:3:301) while counts stay 2 downloaded / 0 missing
+    let releaseRefresh!: () => void;
+    pauseSeriesFetch = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+    const enteredRefresh = new Promise<void>((resolve) => {
+      notifySeriesFetchEntered = resolve;
+    });
+    catalogResponseBooks = [
+      refreshActiveBook,
+      {
+        ...secondBook,
+        id: 'primary:3:301',
+        chapterId: 301,
+      },
+    ];
+
+    refreshButton.click();
+    await enteredRefresh;
+
+    // Open Settings -> Remove all downloaded books BEFORE the refresh completes
+    host.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
+    await flushUi();
+    const removeAllTrigger = Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(
+      (button) => button.textContent?.trim() === 'Remove all downloaded books',
+    )!;
+    removeAllTrigger.focus();
+    removeAllTrigger.click();
+    await flushUi();
+
+    const initialDialog = host.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    expect(initialDialog.textContent).toContain('Remove 2 downloaded books?');
+    expect(initialDialog.textContent).not.toContain('no longer available on Kavita');
+
+    // Finish the catalog refresh while the confirmation dialog is open
+    pauseSeriesFetch = null;
+    notifySeriesFetchEntered = null;
+    releaseRefresh();
+    await vi.waitFor(async () => {
+      const saved = await getBooks(server.id);
+      expect(saved.some((item) => item.id === 'primary:3:301')).toBe(true);
+    });
+    await flushUi();
+
+    // First confirmation detects changed candidate IDs even though count is still 2, refuses to delete, and requires fresh confirmation
+    const confirmRemoveAll = () =>
+      Array.from(host.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')).find(
+        (button) => button.textContent?.trim() === 'Remove downloads',
+      )!;
+    confirmRemoveAll().click();
+    await flushUi();
+
+    expect(mockDeleteDownloadedEpub).not.toHaveBeenCalled();
+    expect(mockClearDownloadedBooks).not.toHaveBeenCalled();
+    const revalidatedDialog = host.querySelector<HTMLElement>('[role="alertdialog"]');
+    expect(revalidatedDialog).not.toBeNull();
+    expect(revalidatedDialog?.querySelector('[role="alert"]')?.textContent).toContain(
+      'Downloaded books changed while this confirmation was open. Review the updated warning and confirm again.',
+    );
+
+    // Canceling after revalidation preserves both downloads and restores focus to Remove all downloaded books
+    const cancelRemoveAll = Array.from(
+      revalidatedDialog!.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((button) => button.textContent?.trim() === 'Cancel')!;
+    cancelRemoveAll.click();
+    await flushUi();
+    expect(host.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(document.activeElement).toBe(removeAllTrigger);
+    expect((await getBooks(server.id)).filter((item) => Boolean(item.downloadPath))).toHaveLength(
+      2,
+    );
+
+    // 2. Reopen, refresh so refreshActiveBook becomes sole offline copy (remoteAvailable -> false), then confirm twice to delete
+    removeAllTrigger.click();
+    await flushUi();
+    expect(host.querySelector('[role="alertdialog"]')?.textContent).not.toContain(
+      'no longer available on Kavita',
+    );
+
+    catalogResponseBooks = [
+      {
+        ...secondBook,
+        id: 'primary:3:301',
+        chapterId: 301,
+      },
+    ];
+    refreshButton.click();
+    await vi.waitFor(async () => {
+      const saved = await getBooks(server.id);
+      expect(saved.find((item) => item.id === refreshActiveBook.id)?.remoteAvailable).toBe(false);
+    });
+    await flushUi();
+
+    // First click re-surfaces the updated sole-offline-copy warning without deleting
+    confirmRemoveAll().click();
+    await flushUi();
+    expect(mockDeleteDownloadedEpub).not.toHaveBeenCalled();
+    expect(host.querySelector('[role="alertdialog"] [role="alert"]')?.textContent).toContain(
+      'Downloaded books changed while this confirmation was open. Review the updated warning and confirm again.',
+    );
+    expect(host.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      '1 book is no longer available on Kavita and will be permanently removed from your library.',
+    );
+
+    // Second click confirms the updated candidate set and deletes both downloads
+    confirmRemoveAll().click();
+    await vi.waitFor(() => expect(host.querySelector('[role="alertdialog"]')).toBeNull());
+    await flushUi();
+    expect(mockDeleteDownloadedEpub).toHaveBeenCalledTimes(2);
+    expect(mockClearDownloadedBooks).toHaveBeenCalledOnce();
+    expect(host.querySelector('[aria-label="Close settings"]')).toBeNull();
+  });
+
+  it('blocks Android Back, Escape, and repeat attempts while Mark as read or single-download removal is deferred', async () => {
+    const secondAvailableBook: BookRecord = {
+      ...activeBook,
+      id: 'primary:4:40',
+      seriesId: 4,
+      volumeId: 40,
+      chapterId: 400,
+      title: 'Tehanu',
+      pagesRead: 10,
+      downloadPath: 'books/primary-4-40.epub',
+      downloadStatus: 'available',
+      remoteAvailable: true,
+    };
+    await reconcileBooks(server.id, [activeBook, secondAvailableBook]);
+
+    mounted = mount(Library, {
+      target: host,
+      props: {
+        server,
+        apiKey: 'secret-key',
+        theme: 'fennec',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onChangeServerAddress: vi.fn(),
+      },
+    });
+    await flushUi();
+
+    // 1. Deferred Mark as read confirmation
+    host
+      .querySelector<HTMLButtonElement>(
+        '[aria-label^="Book actions for The Left Hand of Darkness"]',
+      )!
+      .click();
+    await flushUi();
+    Array.from(host.querySelectorAll<HTMLButtonElement>('button'))
+      .find((button) => button.textContent?.trim() === 'Mark as read')!
+      .click();
+    await flushUi();
+
+    let finishMarkDone!: () => void;
+    mockMarkBookCompleted.mockImplementationOnce(
+      async (book) =>
+        new Promise<void>((resolve) => {
+          finishMarkDone = () => {
+            resolve();
+          };
+          void book;
+        }),
+    );
+
+    const markDoneDialog = host.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    const markDoneConfirmBtn = Array.from(
+      markDoneDialog.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((button) => button.textContent?.trim() === 'Mark as read')!;
+    markDoneConfirmBtn.click();
+    await flushUi();
+
+    expect(markDoneConfirmBtn.disabled).toBe(true);
+    // Attempt repeat click, Escape, and Android Back while deferred
+    markDoneConfirmBtn.click();
+    markDoneDialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    for (const listener of backListeners) listener();
+    await flushUi();
+
+    expect(mockMarkBookCompleted).toHaveBeenCalledOnce();
+    expect(host.querySelector('[role="alertdialog"]')).not.toBeNull();
+    expect(host.querySelector('#book-actions-title')).not.toBeNull();
+    expect(mockExitApp).not.toHaveBeenCalled();
+
+    finishMarkDone();
+    await vi.waitFor(() => expect(host.querySelector('[role="alertdialog"]')).toBeNull());
+    await flushUi();
+    expect(host.querySelector('#book-actions-title')).toBeNull();
+
+    // 2. Deferred confirmed sole-offline-copy removal (remoteAvailable === false)
+    host
+      .querySelector<HTMLButtonElement>('[aria-label^="Book actions for Out of Print Edition"]')!
+      .click();
+    await flushUi();
+    Array.from(host.querySelectorAll<HTMLButtonElement>('button'))
+      .find((button) => button.textContent?.trim() === 'Remove download')!
+      .click();
+    await flushUi();
+
+    let finishPermanentRemove!: () => void;
+    mockDeleteDownloadedEpub.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishPermanentRemove = resolve;
+        }),
+    );
+
+    const removeDialog = host.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    const removePermanentBtn = Array.from(
+      removeDialog.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((button) => button.textContent?.trim() === 'Remove permanently')!;
+    removePermanentBtn.click();
+    await flushUi();
+
+    expect(removePermanentBtn.disabled).toBe(true);
+    removePermanentBtn.click();
+    removeDialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    for (const listener of backListeners) listener();
+    await flushUi();
+
+    expect(mockDeleteDownloadedEpub).toHaveBeenCalledOnce();
+    expect(host.querySelector('[role="alertdialog"]')).not.toBeNull();
+    expect(host.querySelector('#book-actions-title')).not.toBeNull();
+    expect(mockExitApp).not.toHaveBeenCalled();
+
+    finishPermanentRemove();
+    await vi.waitFor(() => expect(host.querySelector('[role="alertdialog"]')).toBeNull());
+    await flushUi();
+    expect(host.querySelector('#book-actions-title')).toBeNull();
+
+    // 3. Deferred unconfirmed single-download removal (remoteAvailable === true)
+    mockDeleteDownloadedEpub.mockClear();
+    host.querySelector<HTMLButtonElement>('[aria-label^="Book actions for Tehanu"]')!.click();
+    await flushUi();
+
+    let finishSingleRemove!: () => void;
+    mockDeleteDownloadedEpub.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSingleRemove = resolve;
+        }),
+    );
+
+    const removeDownloadBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(
+      (button) => button.textContent?.trim() === 'Remove download',
+    )!;
+    removeDownloadBtn.click();
+    await flushUi();
+
+    expect(removeDownloadBtn.disabled).toBe(true);
+    removeDownloadBtn.click();
+    host
+      .querySelector<HTMLElement>('[aria-labelledby="book-actions-title"]')!
+      .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    for (const listener of backListeners) listener();
+    await flushUi();
+
+    expect(mockDeleteDownloadedEpub).toHaveBeenCalledOnce();
+    expect(host.querySelector('#book-actions-title')).not.toBeNull();
+    expect(mockExitApp).not.toHaveBeenCalled();
+
+    finishSingleRemove();
+    await vi.waitFor(() => expect(host.querySelector('#book-actions-title')).toBeNull());
+  });
+
+  it('keeps confirmation and Book actions open with an actionable error when single-book removal fails, then closes on successful retry', async () => {
+    mounted = mount(Library, {
+      target: host,
+      props: {
+        server,
+        apiKey: 'secret-key',
+        theme: 'fennec',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onChangeServerAddress: vi.fn(),
+      },
+    });
+    await flushUi();
+
+    // 1. Sole-offline-copy ConfirmDialog: file deletion failure -> DB status failure -> successful retry
+    host
+      .querySelector<HTMLButtonElement>('[aria-label^="Book actions for Out of Print Edition"]')!
+      .click();
+    await flushUi();
+    const removeMenuTrigger = Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(
+      (button) => button.textContent?.trim() === 'Remove download',
+    )!;
+    removeMenuTrigger.focus();
+    removeMenuTrigger.click();
+    await flushUi();
+
+    mockDeleteDownloadedEpub.mockRejectedValueOnce(new Error('Storage locked'));
+
+    const getRemovePermanentBtn = () =>
+      Array.from(host.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')).find(
+        (button) => button.textContent?.trim() === 'Remove permanently',
+      )!;
+
+    getRemovePermanentBtn().click();
+    await flushUi();
+
+    // Confirmation dialog and Book actions stay open with actionable retry alert
+    const failedDialog = host.querySelector<HTMLElement>('[role="alertdialog"]');
+    expect(failedDialog).not.toBeNull();
+    expect(host.querySelector('#book-actions-title')).not.toBeNull();
+    expect(failedDialog?.querySelector('[role="alert"]')?.textContent).toContain(
+      'Could not remove Out of Print Edition: Storage locked. Try again.',
+    );
+    expect(getRemovePermanentBtn().disabled).toBe(false);
+    expect((await getBooks(server.id)).some((item) => item.id === serverRemovedBook.id)).toBe(true);
+
+    // Retry where file deletes cleanly, then removeDownload fails -> surfaces status retry alert while staying open
+    mockRemoveDownload.mockRejectedValueOnce(new Error('Database locked'));
+    getRemovePermanentBtn().click();
+    await flushUi();
+
+    expect(host.querySelector('[role="alertdialog"]')).not.toBeNull();
+    expect(host.querySelector('[role="alertdialog"] [role="alert"]')?.textContent).toContain(
+      "Out of Print Edition's file was removed, but Turnleaf could not update its saved status. Try removing it again.",
+    );
+
+    // Final retry succeeds -> removes book, closes confirmation + Book actions, and restores focus to #library-results
+    getRemovePermanentBtn().click();
+    await vi.waitFor(() => expect(host.querySelector('[role="alertdialog"]')).toBeNull());
+    await flushUi();
+
+    expect(host.querySelector('#book-actions-title')).toBeNull();
+    expect((await getBooks(server.id)).some((item) => item.id === serverRemovedBook.id)).toBe(
+      false,
+    );
+    expect(document.activeElement?.id).toBe('library-results');
+
+    // 2. Server-available Book actions removal: failure keeps Book actions open with alert -> retry closes cleanly
+    const activeActionsTrigger = host.querySelector<HTMLButtonElement>(
+      '[aria-label^="Book actions for The Left Hand of Darkness"]',
+    )!;
+    activeActionsTrigger.focus();
+    activeActionsTrigger.click();
+    await flushUi();
+
+    mockDeleteDownloadedEpub.mockRejectedValueOnce(new Error('Disk busy'));
+    const getRemoveDownloadBtn = () =>
+      Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(
+        (button) => button.textContent?.trim() === 'Remove download',
+      )!;
+
+    getRemoveDownloadBtn().click();
+    await flushUi();
+
+    expect(host.querySelector('#book-actions-title')).not.toBeNull();
+    expect(host.querySelector('#book-actions-error[role="alert"]')?.textContent).toContain(
+      'Could not remove The Left Hand of Darkness: Disk busy. Try again.',
+    );
+    expect(
+      (await getBooks(server.id)).find((item) => item.id === activeBook.id)?.downloadPath,
+    ).toBe(activeBook.downloadPath);
+
+    // Retry succeeds and closes Book actions
+    getRemoveDownloadBtn().click();
+    await vi.waitFor(() => expect(host.querySelector('#book-actions-title')).toBeNull());
+    await flushUi();
+    expect(
+      (await getBooks(server.id)).find((item) => item.id === activeBook.id)?.downloadPath,
+    ).toBeNull();
   });
 });

@@ -308,6 +308,8 @@ export const ja: PartialMessages = {
   'library.confirm.removePermanentBody':
     'Kavita でこの書籍が配信されなくなったため、Turnleaf はこの EPUB を再ダウンロードできません。唯一のローカルコピーを削除すると、ライブラリから完全に削除されます。',
   'library.confirm.removePermanentAction': '完全に削除',
+  'library.confirm.removeFailedRetry':
+    '{title} を削除できませんでした: {detail}。もう一度お試しください。',
   'library.confirm.removeAllTitleOne': 'ダウンロード済みの書籍 {count} 冊を削除しますか？',
   'library.confirm.removeAllTitleOther': 'ダウンロード済みの書籍 {count} 冊を削除しますか？',
   'library.confirm.removeAllBodyOne':
@@ -320,6 +322,8 @@ export const ja: PartialMessages = {
     'この端末からローカルの EPUB ファイル {count} 件を削除します。{missing} 冊は Kavita で利用できなくなっており、ライブラリから完全に削除されます。',
   'library.confirm.removeAllMissingOtherOfOther':
     'この端末からローカルの EPUB ファイル {count} 件を削除します。{missing} 冊は Kavita で利用できなくなっており、ライブラリから完全に削除されます。',
+  'library.confirm.removeAllChanged':
+    'この確認を開いている間にダウンロード済みの書籍が変更されました。更新された警告を確認して、もう一度確定してください。',
   'library.confirm.removeAllAction': 'ダウンロードを削除',
 
   // Sync conflict modal
