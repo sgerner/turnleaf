@@ -1317,12 +1317,99 @@ const DELETE_LEGACY_STUDY_PREFERENCES_SQL = `
        OR key LIKE 'readerHistory:%';
 `;
 
+const PR432_V12_STATEMENTS = `
+  ALTER TABLE books ADD COLUMN writers_json TEXT;
+
+  CREATE TABLE IF NOT EXISTS server_libraries (
+    server_id TEXT NOT NULL,
+    id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    type INTEGER NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(server_id, id),
+    FOREIGN KEY(server_id) REFERENCES server_config(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS shelves (
+    id TEXT PRIMARY KEY NOT NULL,
+    server_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    remote_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    item_count INTEGER NOT NULL DEFAULT 0,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    refreshed_at TEXT NOT NULL,
+    FOREIGN KEY(server_id) REFERENCES server_config(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS shelves_server_kind_idx
+    ON shelves(server_id, kind, sort_order);
+
+  CREATE TABLE IF NOT EXISTS shelf_items (
+    shelf_id TEXT NOT NULL,
+    item_order INTEGER NOT NULL,
+    series_id INTEGER NOT NULL,
+    chapter_id INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(shelf_id, item_order, series_id, chapter_id),
+    FOREIGN KEY(shelf_id) REFERENCES shelves(id) ON DELETE CASCADE
+  );
+`;
+
+const PR447_V13_STATEMENTS = `
+  ALTER TABLE sync_queue ADD COLUMN last_error_key TEXT;
+  ALTER TABLE sync_queue ADD COLUMN last_error_params TEXT;
+`;
+
+const PR393_V14_STATEMENTS = `
+  ALTER TABLE books ADD COLUMN has_cover_image INTEGER;
+`;
+
+const PR392_V15_STATEMENTS = `
+  ALTER TABLE reading_state ADD COLUMN local_synced_at TEXT;
+  UPDATE reading_state SET local_synced_at=synced_local_updated_at
+    WHERE synced_local_updated_at IS NOT NULL AND local_synced_at IS NULL;
+`;
+
 const EXPECTED_V8_TO_V10_BOOK_COLUMNS = [
   ...V8_BOOK_COLUMNS.map((column) => column.name),
   ...V9_BOOK_COLUMNS.map((column) => column.name),
   'sort_order',
   'min_number',
   'volume_number',
+] as const;
+
+const EXPECTED_FINAL_V14_BOOK_COLUMNS = [
+  ...EXPECTED_FINAL_V9_BOOK_COLUMNS,
+  'sort_order',
+  'min_number',
+  'volume_number',
+  'writers_json',
+  'has_cover_image',
+] as const;
+
+const EXPECTED_V14_TABLES = [
+  'annotations',
+  'bookmarks',
+  'books',
+  'preferences',
+  'reading_history',
+  'reading_state',
+  'server_config',
+  'server_libraries',
+  'shelf_items',
+  'shelves',
+  'sync_queue',
+] as const;
+
+const EXPECTED_V14_EXPLICIT_INDEXES = [
+  'annotations_book_created_idx',
+  'annotations_sync_state_idx',
+  'bookmarks_book_saved_idx',
+  'bookmarks_sync_state_idx',
+  'books_server_file_idx',
+  'books_server_title_idx',
+  'reading_history_book_saved_idx',
+  'shelves_server_kind_idx',
 ] as const;
 
 const createMigrationAdapter = createSqliteTestAdapter;
@@ -1657,14 +1744,23 @@ async function runDownstreamV10AndV11Upgrade(
               OR key LIKE 'readerHistory:%'`,
         )
       ).values ?? [];
+    const hasSyncProgressColumn = existingColumns.has('sync_progress') || !options.omitPr328V9;
     const activeBookRows =
       (
         await adapter.query(
-          `SELECT books.id FROM books
-           WHERE EXISTS (SELECT 1 FROM server_config WHERE server_config.id = books.server_id)`,
+          existingColumns.has('sync_progress')
+            ? `SELECT books.id, books.sync_progress FROM books
+               WHERE EXISTS (SELECT 1 FROM server_config WHERE server_config.id = books.server_id)`
+            : `SELECT books.id, 1 AS sync_progress FROM books
+               WHERE EXISTS (SELECT 1 FROM server_config WHERE server_config.id = books.server_id)`,
         )
       ).values ?? [];
-    const activeBookIds = new Set(activeBookRows.map((row) => String(row.id)));
+    const syncEnabledByBookId = new Map<string, boolean>(
+      activeBookRows.map((row) => [
+        String(row.id),
+        hasSyncProgressColumn ? Number(row.sync_progress ?? 1) !== 0 : true,
+      ]),
+    );
 
     const copyTasks: capSQLiteSet[] = [];
     for (const row of prefRows) {
@@ -1674,14 +1770,17 @@ async function runDownstreamV10AndV11Upgrade(
       if (sep < 0) continue;
       const prefix = key.slice(0, sep);
       const bookId = key.slice(sep + 1);
-      if (!activeBookIds.has(bookId)) continue;
+      const syncEnabled = syncEnabledByBookId.get(bookId);
+      if (syncEnabled === undefined) continue;
+      const syncState = syncEnabled ? 'pending_create' : 'synced';
+      const syncRevision = syncEnabled ? 1 : 0;
 
       if (prefix === 'readerAnnotations') {
         for (const item of parseAnnotations(raw)) {
           copyTasks.push({
             statement: `INSERT INTO annotations
               (id, book_id, cfi, xpath, ending_xpath, page_number, excerpt, note, created_at, updated_at, sync_state, sync_revision)
-              VALUES (?, ?, ?, '//body/DocFragment[1]/body', '//body/DocFragment[1]/body', 0, ?, ?, ?, ?, 'pending_create', 1)`,
+              VALUES (?, ?, ?, '//body/DocFragment[1]/body', '//body/DocFragment[1]/body', 0, ?, ?, ?, ?, ?, ?)`,
             values: [
               `${bookId}:${item.id}`,
               bookId,
@@ -1690,6 +1789,8 @@ async function runDownstreamV10AndV11Upgrade(
               item.note,
               item.createdAt,
               item.createdAt,
+              syncState,
+              syncRevision,
             ],
           });
         }
@@ -1698,7 +1799,7 @@ async function runDownstreamV10AndV11Upgrade(
           copyTasks.push({
             statement: `INSERT INTO bookmarks
               (id, book_id, cfi, xpath, href, percentage, page_number, label, saved_at, updated_at, sync_state, sync_revision)
-              VALUES (?, ?, ?, '//body/DocFragment[1]/body', ?, ?, 0, ?, ?, ?, 'pending_create', 1)`,
+              VALUES (?, ?, ?, '//body/DocFragment[1]/body', ?, ?, 0, ?, ?, ?, ?, ?)`,
             values: [
               `${bookId}:${item.id}`,
               bookId,
@@ -1708,6 +1809,8 @@ async function runDownstreamV10AndV11Upgrade(
               item.label,
               item.savedAt,
               item.savedAt,
+              syncState,
+              syncRevision,
             ],
           });
         }
@@ -1749,6 +1852,30 @@ async function runDownstreamV10AndV11Upgrade(
       true,
     );
   }
+}
+
+async function runOrderedDownstreamUpgrade(
+  adapter: ReturnType<typeof createMigrationAdapter>,
+  options: { omitPr328V9?: boolean; targetVersion?: 14 | 15 } = {},
+): Promise<void> {
+  const targetVersion = options.targetVersion ?? 14;
+  await runDownstreamV10AndV11Upgrade(adapter, options.omitPr328V9 ? { omitPr328V9: true } : {});
+  await runSimpleMigrations(adapter, [
+    { version: 12, statements: PR432_V12_STATEMENTS },
+    { version: 13, statements: PR447_V13_STATEMENTS },
+    { version: 14, statements: PR393_V14_STATEMENTS },
+    ...(targetVersion >= 15 ? [{ version: 15, statements: PR392_V15_STATEMENTS }] : []),
+  ]);
+}
+
+function listExplicitIndexNames(db: DatabaseSync): string[] {
+  return (
+    db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_autoindex_%' ORDER BY name",
+      )
+      .all() as Array<{ name: string }>
+  ).map((row) => row.name);
 }
 
 function listColumnNames(db: DatabaseSync, table: string): string[] {
@@ -2599,11 +2726,9 @@ describe('idempotent v8 and v9 schema upgrades across earlier versions', () => {
     await migrateDatabase(adapter);
     expect(await adapter.getVersion()).toEqual({ version: 9 });
 
-    // Simulate downstream #393 has_cover_image migration (v14) and verify multi-EPUB fileId re-keying + migrateDatabase preserve it.
-    await adapter.execute(
-      'ALTER TABLE books ADD COLUMN has_cover_image INTEGER;\nPRAGMA user_version = 14;',
-      true,
-    );
+    // Replay the ordered downstream chain (#339 v10 -> #345 v11 -> #432 v12 -> #447 v13 -> #393 v14)
+    // and verify multi-EPUB fileId re-keying + migrateDatabase preserve has_cover_image and all v10-v14 columns.
+    await runOrderedDownstreamUpgrade(adapter, { targetVersion: 14 });
     db.prepare("UPDATE books SET has_cover_image = 0 WHERE id = 'primary:42:100'").run();
 
     await migrateDatabase(adapter);
@@ -2734,6 +2859,759 @@ describe('idempotent v8 and v9 schema upgrades across earlier versions', () => {
     expect(
       db.prepare("SELECT remote_file_size FROM books WHERE id='primary:42:100'").get(),
     ).toEqual({ remote_file_size: 512000 });
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+});
+
+describe('populated cumulative migration chain across #330 (v8) -> #328 (v9) -> #339 (v10) -> #345 (v11) -> #432 (v12) -> #447 (v13) -> #393 (v14) -> #392 (v15)', () => {
+  let db: DatabaseSync | undefined;
+
+  afterEach(() => db?.close());
+
+  function assertCompleteIntegratedV14Schema(
+    targetDb: DatabaseSync,
+    expectedVersion: 14 | 15 = 14,
+  ): void {
+    const userVersion = Number(
+      (targetDb.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
+    );
+    expect(userVersion).toBe(expectedVersion);
+    expect(listTableNames(targetDb)).toEqual([...EXPECTED_V14_TABLES]);
+    expect(listExplicitIndexNames(targetDb)).toEqual([...EXPECTED_V14_EXPLICIT_INDEXES]);
+
+    const bookColumns = listColumnNames(targetDb, 'books');
+    expect(bookColumns).toEqual([...EXPECTED_FINAL_V14_BOOK_COLUMNS]);
+    expect(bookColumns.filter((name) => name === 'remote_file_size')).toHaveLength(1);
+
+    expect(listColumnNames(targetDb, 'sync_queue')).toEqual([
+      'book_id',
+      'payload_json',
+      'attempt_count',
+      'last_attempt_at',
+      'last_error',
+      'created_at',
+      'updated_at',
+      'revision',
+      'last_error_key',
+      'last_error_params',
+    ]);
+    expect(listColumnNames(targetDb, 'reading_state')).toEqual([
+      'book_id',
+      'cfi',
+      'kavita_xpath',
+      'percentage',
+      'chapter_label',
+      'spine_href',
+      'local_updated_at',
+      'synced_local_updated_at',
+      'server_page_num',
+      'server_xpath',
+      'server_updated_at',
+      'pending_sync',
+      'sync_revision',
+      ...(expectedVersion >= 15 ? ['local_synced_at'] : []),
+    ]);
+    expect(targetDb.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  }
+
+  function createMultiEpubChapterBooks(order: 'normal' | 'reversed' = 'normal'): BookRecord[] {
+    const primaryFirst = order === 'normal';
+    const file2114: BookRecord = {
+      id: 'srv_active:82:1406:2114',
+      serverId: 'srv_active',
+      libraryId: 1,
+      seriesId: 82,
+      volumeId: 188,
+      chapterId: 1406,
+      fileId: 2114,
+      fileName: 'pg16163-images-3.epub',
+      title: 'Vol 3 (pg16163-images-3)',
+      author: 'Rawlinson',
+      series: 'Ancient World',
+      descriptionHtml: null,
+      format: 'epub',
+      pages: 5,
+      pagesRead: 3,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastReadAt: '2026-01-05T00:00:00.000Z',
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: 1955734,
+      remoteFileSize: 1955734,
+      chapterKey: 'number:3',
+      chapterEpubIndex: primaryFirst ? 0 : 1,
+      multiFileChapter: true,
+      syncProgress: primaryFirst,
+    };
+    const file2115: BookRecord = {
+      id: 'srv_active:82:1406:2115',
+      serverId: 'srv_active',
+      libraryId: 1,
+      seriesId: 82,
+      volumeId: 188,
+      chapterId: 1406,
+      fileId: 2115,
+      fileName: 'vol3-secondary.epub',
+      title: 'Vol 3 (vol3-secondary)',
+      author: 'Rawlinson',
+      series: 'Ancient World',
+      descriptionHtml: null,
+      format: 'epub',
+      pages: 4,
+      pagesRead: 0,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastReadAt: null,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: 2169759,
+      remoteFileSize: 2169759,
+      chapterKey: 'number:3',
+      chapterEpubIndex: primaryFirst ? 1 : 0,
+      multiFileChapter: true,
+      syncProgress: !primaryFirst,
+    };
+    return primaryFirst ? [file2114, file2115] : [file2115, file2114];
+  }
+
+  it.each([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])(
+    'replays populated v%i databases through #328 v9 and ordered v10 -> v11 -> v12 -> v13 -> v14 -> v15 migrations',
+    async (startVersion) => {
+      db = new DatabaseSync(':memory:');
+      db.exec('PRAGMA foreign_keys = ON;');
+      for (const migration of migrations) {
+        if (migration.version > startVersion) break;
+        db.exec(migration.statements);
+        db.exec(`PRAGMA user_version = ${migration.version};`);
+      }
+
+      if (startVersion >= 1) {
+        const ts = '2026-01-05T00:00:00.000Z';
+        db.prepare(
+          `INSERT INTO server_config
+            (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+            VALUES ('srv_active', 'Active Kavita', 'https://active.example', 'cred', '0.8.8', ?)`,
+        ).run(ts);
+        db.prepare(
+          `INSERT INTO books
+            (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+             format, metadata_refreshed_at, download_path, download_status, file_size)
+            VALUES ('srv_active:82:1406', 'srv_active', 1, 82, 188, 1406, 'Vol 3', 'Rawlinson',
+             'Ancient World', 'epub', ?, 'books/legacy-vol3.epub', 'available', 1955734)`,
+        ).run(ts);
+        db.prepare(
+          `INSERT INTO reading_state
+            (book_id, cfi, kavita_xpath, percentage, local_updated_at, synced_local_updated_at, pending_sync)
+            VALUES ('srv_active:82:1406', 'epubcfi(/6/2!/4/8)', '//body/DocFragment[1]/body/p[8]', 0.6, ?, '2026-01-04T00:00:00.000Z', 1)`,
+        ).run(ts);
+        if (startVersion >= 3) {
+          db.prepare('INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)').run(
+            'readerBookmarks:srv_active:82:1406',
+            JSON.stringify([
+              {
+                id: 'bm-vol3',
+                cfi: 'epubcfi(/6/2!/4/8)',
+                href: 'Text/ch1.xhtml',
+                percentage: 0.6,
+                label: 'Vol 3 Bookmark',
+                savedAt: ts,
+              },
+            ]),
+            ts,
+          );
+        }
+        if (startVersion >= 8) {
+          db.prepare(
+            `UPDATE books
+               SET remote_file_size = 1955734, downloaded_bytes = 1955734,
+                   downloaded_pages = 9, chapter_key = 'number:3'
+             WHERE id = 'srv_active:82:1406'`,
+          ).run();
+        }
+        if (startVersion >= 9) {
+          db.prepare(
+            `UPDATE books
+               SET file_id = 2114, file_name = 'pg16163-images-3.epub',
+                   chapter_epub_index = 0, multi_file_chapter = 1, sync_progress = 1
+             WHERE id = 'srv_active:82:1406'`,
+          ).run();
+        }
+      }
+
+      const adapter = createMigrationAdapter(db);
+      await migrateDatabase(adapter);
+      expect(await adapter.getVersion()).toEqual({ version: V9_MIGRATION_VERSION });
+
+      await runOrderedDownstreamUpgrade(adapter, { targetVersion: 14 });
+      await migrateDatabase(adapter);
+      assertCompleteIntegratedV14Schema(db, 14);
+
+      await runSimpleMigrations(adapter, [{ version: 15, statements: PR392_V15_STATEMENTS }]);
+      await migrateDatabase(adapter);
+      assertCompleteIntegratedV14Schema(db, 15);
+
+      if (startVersion >= 1) {
+        expect(
+          db
+            .prepare('SELECT local_synced_at FROM reading_state WHERE book_id = ?')
+            .get('srv_active:82:1406'),
+        ).toEqual({ local_synced_at: '2026-01-04T00:00:00.000Z' });
+      }
+      if (startVersion >= 3) {
+        expect(
+          db
+            .prepare('SELECT id, sync_state, sync_revision FROM bookmarks WHERE book_id = ?')
+            .get('srv_active:82:1406'),
+        ).toEqual({
+          id: 'srv_active:82:1406:bm-vol3',
+          sync_state: 'pending_create',
+          sync_revision: 1,
+        });
+      }
+    },
+  );
+
+  it('preserves v9 multi-EPUB primary and secondary local state when replaying v10 -> v11 -> v12 -> v13 -> v14 -> v15 and reversing chapter.files order', async () => {
+    db = createPopulatedV7Database();
+    const adapter = createMigrationAdapter(db);
+
+    // Step 1: Landed #330 v8 with populated download baseline and chapter_key.
+    await runSimpleMigrations(adapter, [
+      ...migrations.slice(0, 7),
+      { version: 8, statements: PR330_V8_STATEMENTS },
+    ]);
+    db.prepare(
+      `UPDATE books
+         SET remote_file_size = 1955734, downloaded_bytes = 1955734,
+             downloaded_pages = 5, chapter_key = 'number:3'
+       WHERE id = 'srv_active:82:1406'`,
+    ).run();
+
+    // Step 2: #328 v9 migration + multi-EPUB chapter expansion.
+    await migrateDatabase(adapter);
+    expect(await adapter.getVersion()).toEqual({ version: 9 });
+    await reconcileBooksInTransaction(
+      adapter,
+      'srv_active',
+      createMultiEpubChapterBooks('normal'),
+      '2026-01-06T00:00:00.000Z',
+      true,
+    );
+    expect(readBook(db, 'srv_active:82:1406')).toBeUndefined();
+
+    // Populate local reading state + legacy study preferences on the secondary EPUB (sync_progress = 0)
+    // before v11 runs so v11 migrates both primary (pending_create) and secondary (synced local-only) study rows.
+    db.prepare(
+      `UPDATE books
+         SET download_path = 'books/vol3-secondary.epub', download_status = 'available',
+             downloaded_bytes = 2169759, downloaded_pages = 4, pages_read = 2
+       WHERE id = 'srv_active:82:1406:2115'`,
+    ).run();
+    db.prepare(
+      `INSERT INTO reading_state
+        (book_id, cfi, kavita_xpath, percentage, local_updated_at, synced_local_updated_at, pending_sync, sync_revision)
+        VALUES ('srv_active:82:1406:2115', 'epubcfi(/6/4!/4/6)', '//body/DocFragment[2]/body/p[3]', 0.5,
+                '2026-01-06T01:00:00.000Z', NULL, 0, 0)`,
+    ).run();
+    const insertPref = db.prepare(
+      'INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)',
+    );
+    insertPref.run(
+      'readerAnnotations:srv_active:82:1406:2115',
+      JSON.stringify([
+        {
+          id: 'ann-sec',
+          cfi: 'epubcfi(/6/4!/4/6/1:0)',
+          excerpt: 'Secondary companion note',
+          note: 'Device-only highlight',
+          createdAt: '2026-01-06T01:05:00.000Z',
+        },
+      ]),
+      '2026-01-06T01:05:00.000Z',
+    );
+    insertPref.run(
+      'readerBookmarks:srv_active:82:1406:2115',
+      JSON.stringify([
+        {
+          id: 'bm-sec',
+          cfi: 'epubcfi(/6/4!/4/6)',
+          href: 'Text/companion.xhtml',
+          percentage: 0.5,
+          label: 'Companion Bookmark',
+          savedAt: '2026-01-06T01:06:00.000Z',
+        },
+      ]),
+      '2026-01-06T01:06:00.000Z',
+    );
+    insertPref.run(
+      'readerHistory:srv_active:82:1406:2115',
+      JSON.stringify([
+        {
+          id: 'hist-sec',
+          cfi: 'epubcfi(/6/4!/4/2)',
+          href: 'Text/companion.xhtml',
+          percentage: 0.25,
+          label: '25% · companion.xhtml',
+          savedAt: '2026-01-06T01:02:00.000Z',
+        },
+      ]),
+      '2026-01-06T01:02:00.000Z',
+    );
+
+    // Step 3: Replay #339 v10 -> #345 v11 -> #432 v12 -> #447 v13 -> #393 v14 and populate each layer.
+    await runOrderedDownstreamUpgrade(adapter, { targetVersion: 14 });
+    assertCompleteIntegratedV14Schema(db, 14);
+
+    // Verify #345 v11 differentiated primary (sync_progress = 1) vs secondary (sync_progress = 0) EPUB study rows.
+    expect(
+      db
+        .prepare('SELECT book_id, sync_state, sync_revision FROM annotations ORDER BY book_id ASC')
+        .all(),
+    ).toEqual([
+      { book_id: 'srv_active:1:10', sync_state: 'pending_create', sync_revision: 1 },
+      { book_id: 'srv_active:82:1406:2114', sync_state: 'pending_create', sync_revision: 1 },
+      { book_id: 'srv_active:82:1406:2115', sync_state: 'synced', sync_revision: 0 },
+    ]);
+    expect(
+      db
+        .prepare('SELECT book_id, sync_state, sync_revision FROM bookmarks ORDER BY book_id ASC')
+        .all(),
+    ).toEqual([
+      { book_id: 'srv_active:1:10', sync_state: 'pending_create', sync_revision: 1 },
+      { book_id: 'srv_active:82:1406:2114', sync_state: 'pending_create', sync_revision: 1 },
+      { book_id: 'srv_active:82:1406:2115', sync_state: 'synced', sync_revision: 0 },
+    ]);
+    expect(db.prepare('SELECT key, value FROM preferences ORDER BY key ASC').all()).toEqual([
+      { key: 'readerFontScale', value: '1.15' },
+      { key: 'uiTheme', value: 'eink' },
+    ]);
+
+    // Populate v10/v12/v13/v14 columns and tables on the integrated v14 database.
+    db.prepare(
+      `UPDATE books
+         SET sort_order = 3, min_number = 3, volume_number = 188,
+             writers_json = '["Rawlinson"]', has_cover_image = 1
+       WHERE chapter_id = 1406`,
+    ).run();
+    db.prepare(
+      `INSERT INTO server_libraries (server_id, id, name, type, sort_order)
+       VALUES ('srv_active', 1, 'Ancient History', 2, 0)`,
+    ).run();
+    db.prepare(
+      `INSERT INTO shelves (id, server_id, kind, remote_id, name, item_count, sort_order, refreshed_at)
+       VALUES ('srv_active:collection:7', 'srv_active', 'collection', 7, 'Classics', 1, 0, '2026-01-06T02:00:00.000Z')`,
+    ).run();
+    db.prepare(
+      `INSERT INTO shelf_items (shelf_id, item_order, series_id, chapter_id)
+       VALUES ('srv_active:collection:7', 0, 82, 1406)`,
+    ).run();
+    db.prepare(
+      `UPDATE sync_queue
+         SET last_error_key = 'sync.error.unreachable', last_error_params = '{"retryInSec":30}'
+       WHERE book_id = 'srv_active:82:1406:2114'`,
+    ).run();
+
+    // Step 4: Re-reconcile at v14 with reversed chapter.files order ([2115, 2114]) and re-run migrateDatabase.
+    await reconcileBooksInTransaction(
+      adapter,
+      'srv_active',
+      createMultiEpubChapterBooks('reversed'),
+      '2026-01-07T00:00:00.000Z',
+      true,
+    );
+    await migrateDatabase(adapter);
+    assertCompleteIntegratedV14Schema(db, 14);
+
+    expect(readBook(db, 'srv_active:82:1406:2114')).toMatchObject({
+      file_id: 2114,
+      file_name: 'pg16163-images-3.epub',
+      download_path: 'books/legacy-vol3.epub',
+      downloaded_bytes: 1955734,
+      downloaded_pages: 5,
+      chapter_key: 'number:3',
+      chapter_epub_index: 1,
+      multi_file_chapter: 1,
+      sync_progress: 0,
+      sort_order: 3,
+      min_number: 3,
+      volume_number: 188,
+      writers_json: '["Rawlinson"]',
+      has_cover_image: 1,
+    });
+    expect(readBook(db, 'srv_active:82:1406:2115')).toMatchObject({
+      file_id: 2115,
+      file_name: 'vol3-secondary.epub',
+      download_path: 'books/vol3-secondary.epub',
+      downloaded_bytes: 2169759,
+      downloaded_pages: 4,
+      chapter_key: 'number:3',
+      chapter_epub_index: 0,
+      multi_file_chapter: 1,
+      sync_progress: 1,
+      sort_order: 3,
+      min_number: 3,
+      volume_number: 188,
+      writers_json: '["Rawlinson"]',
+      has_cover_image: 1,
+    });
+    expect(db.prepare('SELECT * FROM shelf_items').all()).toEqual([
+      {
+        shelf_id: 'srv_active:collection:7',
+        item_order: 0,
+        series_id: 82,
+        chapter_id: 1406,
+      },
+    ]);
+
+    // Step 5: Replay #392 v15 on top and verify reading_state.local_synced_at backfill + migrateDatabase idempotency.
+    await runSimpleMigrations(adapter, [{ version: 15, statements: PR392_V15_STATEMENTS }]);
+    await migrateDatabase(adapter);
+    assertCompleteIntegratedV14Schema(db, 15);
+    expect(
+      db
+        .prepare(
+          'SELECT book_id, local_synced_at FROM reading_state WHERE book_id LIKE ? ORDER BY book_id ASC',
+        )
+        .all('srv_active:82:1406:%'),
+    ).toEqual([
+      { book_id: 'srv_active:82:1406:2114', local_synced_at: '2026-01-04T00:00:00.000Z' },
+      { book_id: 'srv_active:82:1406:2115', local_synced_at: null },
+    ]);
+  });
+
+  it('verifies #328 v9 file mapping, fileId replacement eviction, lineage remaps, and study-row retention after v10 through v14 are integrated', async () => {
+    db = createPopulatedV7Database();
+    const adapter = createMigrationAdapter(db);
+
+    // Build a fully populated v14 database through the exact ordered chain (#330 v8 -> #328 v9 -> #339 v10 -> #345 v11 -> #432 v12 -> #447 v13 -> #393 v14)
+    // while legacy pre-v9 rows still have file_id = NULL prior to their first multi-file Kavita refresh.
+    await runSimpleMigrations(adapter, [
+      ...migrations.slice(0, 7),
+      { version: 8, statements: PR330_V8_STATEMENTS },
+    ]);
+    db.prepare(
+      `UPDATE books
+         SET remote_file_size = 1955734, downloaded_bytes = 1955734,
+             downloaded_pages = 5, chapter_key = 'number:3'
+       WHERE id = 'srv_active:82:1406'`,
+    ).run();
+    db.prepare(
+      `UPDATE books
+         SET remote_file_size = 20480, downloaded_bytes = 20480,
+             downloaded_pages = 100, chapter_key = 'number:10'
+       WHERE id = 'srv_active:1:10'`,
+    ).run();
+
+    await migrateDatabase(adapter);
+    expect(await adapter.getVersion()).toEqual({ version: 9 });
+
+    await runOrderedDownstreamUpgrade(adapter, { targetVersion: 14 });
+    assertCompleteIntegratedV14Schema(db, 14);
+
+    // Populate v10, v12, v13, and v14 state across legacy rows before running #328's file reconciliation.
+    db.prepare(
+      `UPDATE books
+         SET sort_order = 3, min_number = 3, volume_number = 188,
+             writers_json = '["Rawlinson"]', has_cover_image = 0
+       WHERE id = 'srv_active:82:1406'`,
+    ).run();
+    db.prepare(
+      `UPDATE books
+         SET file_id = 9001, file_name = 'book-ten-v1.epub',
+             sort_order = 10, min_number = 10, volume_number = 10,
+             writers_json = '["Author Ten"]', has_cover_image = 1
+       WHERE id = 'srv_active:1:10'`,
+    ).run();
+    db.prepare(
+      `INSERT INTO server_libraries (server_id, id, name, type, sort_order)
+       VALUES ('srv_active', 1, 'Main Library', 2, 0)`,
+    ).run();
+    db.prepare(
+      `INSERT INTO shelves (id, server_id, kind, remote_id, name, item_count, sort_order, refreshed_at)
+       VALUES ('srv_active:reading_list:4', 'srv_active', 'reading_list', 4, 'Weekend Reading', 2, 0, '2026-01-06T00:00:00.000Z')`,
+    ).run();
+    db.prepare(
+      `INSERT INTO shelf_items (shelf_id, item_order, series_id, chapter_id)
+       VALUES
+         ('srv_active:reading_list:4', 0, 82, 1406),
+         ('srv_active:reading_list:4', 1, 1, 10)`,
+    ).run();
+    db.prepare(
+      `UPDATE sync_queue
+         SET attempt_count = 2, last_error = 'HTTP 503',
+             last_error_key = 'sync.error.httpStatus', last_error_params = '{"status":503}'
+       WHERE book_id = 'srv_active:82:1406'`,
+    ).run();
+
+    // Add a pending_delete bookmark on srv_active:1:11 (which also has 2 reading_history rows and no download)
+    // so full catalog reconciliation verifies #345 retention rules at v14.
+    db.prepare(
+      `INSERT INTO bookmarks
+        (id, book_id, cfi, xpath, href, percentage, page_number, label, saved_at, updated_at, sync_state, sync_revision)
+        VALUES ('srv_active:1:11:bm-del', 'srv_active:1:11', 'epubcfi(/6/2!/4/2)', '//body/DocFragment[1]/body',
+                'Text/ch1.xhtml', 0.1, 0, 'Deleted Bookmark', '2026-01-05T00:00:00.000Z', '2026-01-05T00:00:00.000Z',
+                'pending_delete', 2)`,
+    ).run();
+
+    // 1) Reconcile on integrated v14:
+    //    - srv_active:82:1406 (file_id = NULL) expands into multi-EPUB 2114 + 2115
+    //    - srv_active:1:10 replaces fileId 9001 -> 9002 (evicting stale 9001 state & study rows)
+    //    - srv_active:1:11 is omitted from server snapshot and has only pending_delete bookmark + reading_history, so it is pruned
+    const remapped = await reconcileBooksInTransaction(
+      adapter,
+      'srv_active',
+      [
+        ...createMultiEpubChapterBooks('normal'),
+        {
+          id: 'srv_active:1:10',
+          serverId: 'srv_active',
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 10,
+          chapterId: 10,
+          fileId: 9002,
+          fileName: 'book-ten-v2.epub',
+          title: 'Book Ten',
+          author: 'Author Ten',
+          series: 'Series One',
+          descriptionHtml: null,
+          format: 'epub',
+          pages: 110,
+          pagesRead: 0,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          lastReadAt: null,
+          downloadPath: null,
+          downloadStatus: 'none',
+          fileSize: 24576,
+          remoteFileSize: 24576,
+          chapterKey: 'number:10',
+          chapterEpubIndex: 0,
+          multiFileChapter: false,
+          syncProgress: true,
+        },
+      ],
+      '2026-01-07T00:00:00.000Z',
+      false,
+    );
+
+    expect(remapped).toEqual(new Map([['srv_active:82:1406', 'srv_active:82:1406:2114']]));
+    expect(readBook(db, 'srv_active:82:1406')).toBeUndefined();
+    expect(readBook(db, 'srv_active:1:11')).toBeUndefined();
+
+    // Primary multi-EPUB row inherited legacy download, reading_state, sync_queue (with v13 error keys),
+    // v11 study rows, and all v10/v12/v14 book columns (including has_cover_image = 0).
+    expect(readBook(db, 'srv_active:82:1406:2114')).toMatchObject({
+      file_id: 2114,
+      file_name: 'pg16163-images-3.epub',
+      download_path: 'books/legacy-vol3.epub',
+      download_status: 'available',
+      downloaded_bytes: 1955734,
+      downloaded_pages: 5,
+      chapter_key: 'number:3',
+      sort_order: 3,
+      min_number: 3,
+      volume_number: 188,
+      writers_json: '["Rawlinson"]',
+      has_cover_image: 0,
+    });
+    expect(
+      db
+        .prepare(
+          'SELECT revision, last_error_key, last_error_params FROM sync_queue WHERE book_id = ?',
+        )
+        .get('srv_active:82:1406:2114'),
+    ).toEqual({
+      revision: 3,
+      last_error_key: 'sync.error.httpStatus',
+      last_error_params: '{"status":503}',
+    });
+    expect(
+      db
+        .prepare('SELECT excerpt FROM annotations WHERE book_id = ?')
+        .get('srv_active:82:1406:2114'),
+    ).toEqual({ excerpt: 'Media and Babylon' });
+    expect(
+      db.prepare('SELECT label FROM bookmarks WHERE book_id = ?').get('srv_active:82:1406:2114'),
+    ).toEqual({ label: 'Vol 3 Bookmark' });
+    expect(
+      db.prepare('SELECT id FROM reading_history WHERE book_id = ?').get('srv_active:82:1406:2114'),
+    ).toEqual({ id: 'hist-vol3' });
+
+    // Single-EPUB fileId replacement (9001 -> 9002) evicted stale download, reading_state, sync_queue, and v11 study rows.
+    expect(readBook(db, 'srv_active:1:10')).toMatchObject({
+      file_id: 9002,
+      file_name: 'book-ten-v2.epub',
+      download_path: null,
+      download_status: 'none',
+    });
+    expect(
+      db
+        .prepare('SELECT COUNT(*) AS total FROM annotations WHERE book_id = ?')
+        .get('srv_active:1:10'),
+    ).toEqual({ total: 0 });
+    expect(
+      db
+        .prepare('SELECT COUNT(*) AS total FROM bookmarks WHERE book_id = ?')
+        .get('srv_active:1:10'),
+    ).toEqual({ total: 0 });
+    expect(db.prepare('SELECT * FROM shelf_items ORDER BY item_order ASC').all()).toEqual([
+      { shelf_id: 'srv_active:reading_list:4', item_order: 0, series_id: 82, chapter_id: 1406 },
+      { shelf_id: 'srv_active:reading_list:4', item_order: 1, series_id: 1, chapter_id: 10 },
+    ]);
+
+    // 2) Same-series lineage remap on v14 (chapterId 1406 -> 1499, fileId 2114 -> 3114) preserves has_cover_image = 0
+    //    and clears v13 last_error_key / last_error_params when rewriting sync_queue routing.
+    const sameSeriesRemap = await reconcileBooksInTransaction(
+      adapter,
+      'srv_active',
+      [
+        {
+          id: 'srv_active:82:1499:3114',
+          serverId: 'srv_active',
+          libraryId: 1,
+          seriesId: 82,
+          volumeId: 189,
+          chapterId: 1499,
+          fileId: 3114,
+          fileName: 'pg16163-images-3-reindexed.epub',
+          title: 'Vol 3 (pg16163-images-3)',
+          author: 'Rawlinson',
+          series: 'Ancient World',
+          descriptionHtml: null,
+          format: 'epub',
+          pages: 5,
+          pagesRead: 0,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          lastReadAt: null,
+          downloadPath: null,
+          downloadStatus: 'none',
+          fileSize: 1955734,
+          remoteFileSize: 1955734,
+          chapterKey: 'number:3',
+          chapterEpubIndex: 0,
+          multiFileChapter: false,
+          syncProgress: true,
+        },
+      ],
+      '2026-01-08T00:00:00.000Z',
+      false,
+    );
+    expect(sameSeriesRemap).toEqual(
+      new Map([['srv_active:82:1406:2114', 'srv_active:82:1499:3114']]),
+    );
+    expect(readBook(db, 'srv_active:82:1499:3114')).toMatchObject({
+      sort_order: 3,
+      min_number: 3,
+      volume_number: 188,
+      writers_json: '["Rawlinson"]',
+      has_cover_image: 0,
+      download_path: 'books/legacy-vol3.epub',
+    });
+    expect(
+      db
+        .prepare(
+          'SELECT attempt_count, last_error, last_error_key, last_error_params FROM sync_queue WHERE book_id = ?',
+        )
+        .get('srv_active:82:1499:3114'),
+    ).toEqual({
+      attempt_count: 0,
+      last_error: null,
+      last_error_key: null,
+      last_error_params: null,
+    });
+
+    // 3) Cross-series lineage remap on v14 (seriesId 82 -> 999) preserves writers_json & study rows
+    //    while resetting series-scoped has_cover_image to NULL.
+    const crossSeriesRemap = await reconcileBooksInTransaction(
+      adapter,
+      'srv_active',
+      [
+        {
+          id: 'srv_active:999:2499:4114',
+          serverId: 'srv_active',
+          libraryId: 2,
+          seriesId: 999,
+          volumeId: 289,
+          chapterId: 2499,
+          fileId: 4114,
+          fileName: 'pg16163-images-3-reimported.epub',
+          title: 'Vol 3 (pg16163-images-3)',
+          author: 'Rawlinson',
+          series: 'Ancient World',
+          descriptionHtml: null,
+          format: 'epub',
+          pages: 5,
+          pagesRead: 0,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          lastReadAt: null,
+          downloadPath: null,
+          downloadStatus: 'none',
+          fileSize: 1955734,
+          remoteFileSize: 1955734,
+          chapterKey: 'number:3',
+          chapterEpubIndex: 0,
+          multiFileChapter: false,
+          syncProgress: true,
+        },
+      ],
+      '2026-01-09T00:00:00.000Z',
+      false,
+    );
+    expect(crossSeriesRemap).toEqual(
+      new Map([['srv_active:82:1499:3114', 'srv_active:999:2499:4114']]),
+    );
+    expect(readBook(db, 'srv_active:999:2499:4114')).toMatchObject({
+      writers_json: '["Rawlinson"]',
+      has_cover_image: null,
+      download_path: 'books/legacy-vol3.epub',
+    });
+    expect(
+      db
+        .prepare('SELECT excerpt FROM annotations WHERE book_id = ?')
+        .get('srv_active:999:2499:4114'),
+    ).toEqual({ excerpt: 'Media and Babylon' });
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+
+  it('heals missing #328 v9 columns and index on a populated v14 database without lowering user_version or duplicating columns', async () => {
+    db = createPopulatedV7Database();
+    const adapter = createMigrationAdapter(db);
+
+    await runOrderedDownstreamUpgrade(adapter, { omitPr328V9: true, targetVersion: 14 });
+    expect(await adapter.getVersion()).toEqual({ version: 14 });
+    expect(listColumnNames(db, 'books')).not.toContain('file_id');
+    expect(listIndexNames(db, 'books')).not.toContain('books_server_file_idx');
+
+    db.prepare(
+      `UPDATE books
+         SET remote_file_size = 1955734, downloaded_bytes = 1955734, downloaded_pages = 5,
+             chapter_key = 'number:3', sort_order = 3, min_number = 3, volume_number = 188,
+             writers_json = '["Rawlinson"]', has_cover_image = 1
+       WHERE id = 'srv_active:82:1406'`,
+    ).run();
+
+    await migrateDatabase(adapter);
+    await migrateDatabase(adapter);
+
+    expect(await adapter.getVersion()).toEqual({ version: 14 });
+    expect(new Set(listColumnNames(db, 'books'))).toEqual(new Set(EXPECTED_FINAL_V14_BOOK_COLUMNS));
+    expect(listColumnNames(db, 'books').filter((name) => name === 'remote_file_size')).toHaveLength(
+      1,
+    );
+    expect(listExplicitIndexNames(db)).toEqual([...EXPECTED_V14_EXPLICIT_INDEXES]);
+
+    await replaceBooksInTransaction(
+      adapter,
+      'srv_active',
+      createMultiEpubChapterBooks('normal'),
+      '2026-01-08T00:00:00.000Z',
+    );
+    expect(readBook(db, 'srv_active:82:1406')).toBeUndefined();
+    expect(readBook(db, 'srv_active:82:1406:2114')).toMatchObject({
+      file_id: 2114,
+      download_path: 'books/legacy-vol3.epub',
+      writers_json: '["Rawlinson"]',
+      has_cover_image: 1,
+    });
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 });

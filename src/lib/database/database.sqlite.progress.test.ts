@@ -1882,4 +1882,264 @@ describe('native progress transactions against SQLite', () => {
     expect(versionRow.user_version).toBe(9);
     expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
+
+  it('replays a populated on-disk SQLite file through #330 v8 -> #328 v9 -> #339 v10 -> #345 v11 -> #432 v12 -> #447 v13 -> #393 v14 -> #392 v15 and verifies multi-EPUB progress isolation and retention via openDatabase()', async () => {
+    const { migrations } = await import('./schema');
+    const seeded = new DatabaseSync(native.databasePath);
+    seeded.exec('PRAGMA foreign_keys = ON;');
+    for (const migration of migrations.slice(0, 8)) {
+      seeded.exec(migration.statements);
+      seeded.exec(`PRAGMA user_version = ${migration.version};`);
+    }
+    const ts = '2026-09-01T00:00:00.000Z';
+    seeded
+      .prepare(
+        `INSERT INTO server_config
+          (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+          VALUES (?, ?, ?, ?, '0.8.8', ?)`,
+      )
+      .run(server.id, server.displayName, server.baseUrl, server.credentialRef, ts);
+    seeded
+      .prepare(
+        `INSERT INTO books
+          (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+           format, metadata_refreshed_at, download_path, download_status, file_size,
+           remote_file_size, downloaded_bytes, downloaded_pages, chapter_key,
+           pages, pages_read, created_at, last_read_at, remote_available)
+          VALUES
+            ('server:82:1406', ?, 1, 82, 188, 1406, 'Vol 3', 'Rawlinson', 'Ancient World',
+             'epub', ?, 'books/legacy-vol3.epub', 'available', 1955734,
+             1955734, 1955734, 5, 'number:3', 9, 3, ?, ?, 1),
+            ('server:77:700', ?, 1, 77, 70, 700, 'Annotated Classic', 'Rawlinson', 'Ancient World',
+             'epub', ?, 'books/classic.epub', 'available', 40960,
+             40960, 40960, 60, 'number:700', 60, 10, ?, ?, 1)`,
+      )
+      .run(server.id, ts, ts, ts, server.id, ts, ts, ts);
+    seeded
+      .prepare(
+        `INSERT INTO reading_state
+          (book_id, cfi, kavita_xpath, percentage, local_updated_at, synced_local_updated_at, pending_sync, sync_revision)
+          VALUES ('server:82:1406', 'epubcfi(/6/2!/4/8)', '/body/p[8]', 0.6, ?, '2026-08-31T00:00:00.000Z', 1, 2)`,
+      )
+      .run(ts);
+    seeded
+      .prepare(
+        `INSERT INTO sync_queue
+          (book_id, payload_json, created_at, updated_at, revision)
+          VALUES ('server:82:1406', '{"libraryId":1,"seriesId":82,"volumeId":188,"chapterId":1406,"pageNum":3}', ?, ?, 2)`,
+      )
+      .run(ts, ts);
+    seeded.close();
+
+    // 1) Open at v8 -> upgrades to #328 v9 via openDatabase().
+    const database = await importDatabase();
+    await database.openDatabase();
+    expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 });
+
+    // 2) Replay ordered downstream #339 v10 -> #345 v11 -> #432 v12 -> #447 v13 -> #393 v14 on disk,
+    //    populate downstream tables/columns, and reopen via openDatabase().
+    native.database!.exec(`
+      ALTER TABLE books ADD COLUMN sort_order REAL;
+      ALTER TABLE books ADD COLUMN min_number REAL;
+      ALTER TABLE books ADD COLUMN volume_number REAL;
+      PRAGMA user_version = 10;
+
+      CREATE TABLE IF NOT EXISTS annotations (
+        id TEXT PRIMARY KEY NOT NULL,
+        book_id TEXT NOT NULL,
+        cfi TEXT NOT NULL DEFAULT '',
+        xpath TEXT NOT NULL DEFAULT '',
+        excerpt TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        sync_state TEXT NOT NULL DEFAULT 'synced',
+        sync_revision INTEGER NOT NULL DEFAULT 0,
+        FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
+      );
+      CREATE TABLE IF NOT EXISTS bookmarks (
+        id TEXT PRIMARY KEY NOT NULL,
+        book_id TEXT NOT NULL,
+        cfi TEXT NOT NULL DEFAULT '',
+        href TEXT NOT NULL DEFAULT '',
+        percentage REAL NOT NULL DEFAULT 0,
+        label TEXT NOT NULL,
+        saved_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        sync_state TEXT NOT NULL DEFAULT 'synced',
+        sync_revision INTEGER NOT NULL DEFAULT 0,
+        FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
+      );
+      CREATE TABLE IF NOT EXISTS reading_history (
+        book_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        cfi TEXT NOT NULL,
+        href TEXT NOT NULL,
+        percentage REAL NOT NULL,
+        label TEXT NOT NULL,
+        saved_at TEXT NOT NULL,
+        PRIMARY KEY(book_id, id),
+        FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
+      );
+      PRAGMA user_version = 11;
+
+      ALTER TABLE books ADD COLUMN writers_json TEXT;
+      CREATE TABLE IF NOT EXISTS server_libraries (
+        server_id TEXT NOT NULL,
+        id INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        type INTEGER NOT NULL,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(server_id, id),
+        FOREIGN KEY(server_id) REFERENCES server_config(id) ON DELETE CASCADE
+      );
+      CREATE TABLE IF NOT EXISTS shelves (
+        id TEXT PRIMARY KEY NOT NULL,
+        server_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        remote_id INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        item_count INTEGER NOT NULL DEFAULT 0,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        refreshed_at TEXT NOT NULL,
+        FOREIGN KEY(server_id) REFERENCES server_config(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS shelves_server_kind_idx ON shelves(server_id, kind, sort_order);
+      CREATE TABLE IF NOT EXISTS shelf_items (
+        shelf_id TEXT NOT NULL,
+        item_order INTEGER NOT NULL,
+        series_id INTEGER NOT NULL,
+        chapter_id INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(shelf_id, item_order, series_id, chapter_id),
+        FOREIGN KEY(shelf_id) REFERENCES shelves(id) ON DELETE CASCADE
+      );
+      PRAGMA user_version = 12;
+
+      ALTER TABLE sync_queue ADD COLUMN last_error_key TEXT;
+      ALTER TABLE sync_queue ADD COLUMN last_error_params TEXT;
+      PRAGMA user_version = 13;
+
+      ALTER TABLE books ADD COLUMN has_cover_image INTEGER;
+      PRAGMA user_version = 14;
+    `);
+    native
+      .database!.prepare(
+        `UPDATE books
+           SET sort_order = 3, min_number = 3, volume_number = 188,
+               writers_json = '["Rawlinson"]', has_cover_image = 0
+         WHERE id = 'server:82:1406'`,
+      )
+      .run();
+    native
+      .database!.prepare(
+        `INSERT INTO annotations (id, book_id, cfi, xpath, excerpt, note, created_at, updated_at, sync_state, sync_revision)
+         VALUES
+           ('ann-vol3', 'server:82:1406', 'epubcfi(/6/2!/4/8)', '/body/p[8]', 'Babylon', 'Primary note', ?, ?, 'pending_create', 1),
+           ('ann-classic', 'server:77:700', 'epubcfi(/6/4!/4/2)', '/body/p[2]', 'Classic quote', 'Retain me', ?, ?, 'synced', 0)`,
+      )
+      .run(ts, ts, ts, ts);
+    native
+      .database!.prepare(
+        `INSERT INTO shelves (id, server_id, kind, remote_id, name, item_count, sort_order, refreshed_at)
+         VALUES ('server:collection:1', ?, 'collection', 1, 'Ancient', 1, 0, ?)`,
+      )
+      .run(server.id, ts);
+    native
+      .database!.prepare(
+        `INSERT INTO shelf_items (shelf_id, item_order, series_id, chapter_id)
+         VALUES ('server:collection:1', 0, 82, 1406)`,
+      )
+      .run();
+
+    const v14Db = await reopenDatabase(database);
+    await v14Db.openDatabase();
+    expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({ user_version: 14 });
+
+    // 3) Reconcile multi-EPUB chapter on integrated v14 while dropping server:77:700 remotely.
+    const primaryEpub = {
+      ...book,
+      id: 'server:82:1406:2114',
+      serverId: server.id,
+      seriesId: 82,
+      volumeId: 188,
+      chapterId: 1406,
+      fileId: 2114,
+      fileName: 'pg16163-images-3.epub',
+      title: 'Vol 3 (pg16163-images-3)',
+      pages: 5,
+      pagesRead: 3,
+      fileSize: 1955734,
+      remoteFileSize: 1955734,
+      chapterKey: 'number:3',
+      chapterEpubIndex: 0,
+      multiFileChapter: true,
+      syncProgress: true,
+    };
+    const secondaryEpub = {
+      ...book,
+      id: 'server:82:1406:2115',
+      serverId: server.id,
+      seriesId: 82,
+      volumeId: 188,
+      chapterId: 1406,
+      fileId: 2115,
+      fileName: 'vol3-secondary.epub',
+      title: 'Vol 3 (vol3-secondary)',
+      pages: 4,
+      pagesRead: 0,
+      fileSize: 2169759,
+      remoteFileSize: 2169759,
+      chapterKey: 'number:3',
+      chapterEpubIndex: 1,
+      multiFileChapter: true,
+      syncProgress: false,
+    };
+    const remapped = await v14Db.reconcileBooks(server.id, [primaryEpub, secondaryEpub]);
+    expect(remapped).toEqual(new Map([['server:82:1406', 'server:82:1406:2114']]));
+
+    // Secondary EPUB saves local progress without enqueuing remote sync; annotated vanished book survives removeDownload.
+    await v14Db.saveLocalProgress(secondaryEpub, 'epubcfi(/6/4!/4/6)', '/body/p[4]', 0.5);
+    await v14Db.removeDownload('server:77:700');
+
+    const pending = await v14Db.getPendingSync(server.id);
+    expect(pending.map((item) => item.bookId)).toEqual(['server:82:1406:2114']);
+    expect(
+      native
+        .database!.prepare(
+          'SELECT sort_order, writers_json, has_cover_image, download_path FROM books WHERE id = ?',
+        )
+        .get('server:82:1406:2114'),
+    ).toEqual({
+      sort_order: 3,
+      writers_json: '["Rawlinson"]',
+      has_cover_image: 0,
+      download_path: 'books/legacy-vol3.epub',
+    });
+    expect(
+      native
+        .database!.prepare('SELECT id, remote_available, download_path FROM books WHERE id = ?')
+        .get('server:77:700'),
+    ).toEqual({
+      id: 'server:77:700',
+      remote_available: 0,
+      download_path: null,
+    });
+
+    // 4) Replay #392 v15 on disk and verify reopen via openDatabase() preserves user_version = 15 and local_synced_at.
+    native.database!.exec(`
+      ALTER TABLE reading_state ADD COLUMN local_synced_at TEXT;
+      UPDATE reading_state SET local_synced_at=synced_local_updated_at
+        WHERE synced_local_updated_at IS NOT NULL AND local_synced_at IS NULL;
+      PRAGMA user_version = 15;
+    `);
+    const v15Db = await reopenDatabase(v14Db);
+    await v15Db.openDatabase();
+    expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({ user_version: 15 });
+    expect(
+      native
+        .database!.prepare('SELECT local_synced_at FROM reading_state WHERE book_id = ?')
+        .get('server:82:1406:2114'),
+    ).toEqual({ local_synced_at: '2026-08-31T00:00:00.000Z' });
+    expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
+  });
 });

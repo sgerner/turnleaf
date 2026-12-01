@@ -17,8 +17,9 @@ export const V9_BOOK_COLUMNS = [
   { name: 'sync_progress', definition: 'INTEGER NOT NULL DEFAULT 1' },
 ] as const;
 
-export const BOOKS_SERVER_FILE_INDEX_SQL =
-  'CREATE INDEX IF NOT EXISTS books_server_file_idx ON books(server_id, file_id);';
+export const BOOKS_SERVER_FILE_INDEX_NAME = 'books_server_file_idx';
+
+export const BOOKS_SERVER_FILE_INDEX_SQL = `CREATE INDEX IF NOT EXISTS ${BOOKS_SERVER_FILE_INDEX_NAME} ON books(server_id, file_id);`;
 
 export const migrations = [
   {

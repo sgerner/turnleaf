@@ -2,8 +2,13 @@
 
 ## Unreleased
 
+- test: replay populated v8-to-v15 SQLite migration chain and merge master
+- test: replay populated v8-to-v15 SQLite migration chain and preserve downstream state across v9 file mapping
 - fix: require size match for multi-epub basenames and reject direct epubs
 - fix: require unambiguous archive matching and validate zero CRC
+- fix: share generation-bound reader sync and gate recovery reachability on I/O
+- fix: serialize download ownership, handover probes, and offline sync retries
+- fix: ignore superseded offline probe results in networkAvailable
 - test: align Library storage and recovery mocks with upstream master
 - fix: serialize local EPUB adoption and download cleanup boundary
 - fix: reconcile local EPUBs and gate server deletion on file cleanup

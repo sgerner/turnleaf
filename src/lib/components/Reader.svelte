@@ -89,6 +89,7 @@
     initialPercentage = null,
     onBack,
     onRelocated,
+    syncSupported = true,
     onSyncLatest,
     onRetryDownload,
     onMountChange,
@@ -103,6 +104,7 @@
     initialPercentage?: number | null;
     onBack: () => void;
     onRelocated: (location: ReaderLocation) => void;
+    syncSupported?: boolean | undefined;
     onSyncLatest?: ((manual: boolean) => Promise<SyncedLocation | null>) | undefined;
     onRetryDownload?: (() => Promise<void>) | undefined;
     onMountChange?: ((mounted: boolean) => void) | undefined;
@@ -1909,14 +1911,14 @@
               </svg>
               <span class="reader-toolbar-label">{t('reader.toolbar.search')}</span>
             </button>
-            {#if onSyncLatest}
+            {#if syncSupported}
               <button
                 class="btn preset-tonal-surface min-h-12"
                 type="button"
                 onclick={() => syncLatestLocation()}
                 aria-label={t('reader.toolbar.syncTitle')}
                 title={t('reader.toolbar.syncTitle')}
-                disabled={syncingLatest}
+                disabled={syncingLatest || !onSyncLatest}
               >
                 <svg
                   aria-hidden="true"
