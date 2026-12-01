@@ -1505,9 +1505,7 @@ describe('Reader.svelte stale bookmark and highlight recovery (real epubjs + mar
         savedAt: '2026-01-01T00:00:00.000Z',
       },
     ];
-    await setPreferences(
-      new Map([[`readerBookmarks:${bookId}`, JSON.stringify(staleBookmarks)]]),
-    );
+    await setPreferences(new Map([[`readerBookmarks:${bookId}`, JSON.stringify(staleBookmarks)]]));
 
     const sessions: ReaderSession[] = [];
     const origOpen = ReaderSession.prototype.open;
@@ -1640,7 +1638,9 @@ describe('Reader.svelte stale bookmark and highlight recovery (real epubjs + mar
           });
         }
         flushSync(() => {
-          host.querySelector<HTMLButtonElement>('button[aria-controls="reader-bookmarks"]')?.click();
+          host
+            .querySelector<HTMLButtonElement>('button[aria-controls="reader-bookmarks"]')
+            ?.click();
         });
         const missingBookmarkBtn = [
           ...host.querySelectorAll<HTMLButtonElement>('#reader-bookmarks button'),
@@ -1674,9 +1674,7 @@ describe('Reader.svelte stale bookmark and highlight recovery (real epubjs + mar
         await delayedCh4RenderPromise;
         await waitForCondition(() => {
           const frameDoc = host.querySelector('iframe')?.contentDocument;
-          return Boolean(
-            frameDoc?.body?.textContent?.includes('Chapter two active reading page'),
-          );
+          return Boolean(frameDoc?.body?.textContent?.includes('Chapter two active reading page'));
         });
         await new Promise<void>((resolve) => setTimeout(resolve, 80));
 
@@ -1728,7 +1726,9 @@ describe('Reader.svelte stale bookmark and highlight recovery (real epubjs + mar
         expect(persisted?.xpath).toContain('DocFragment[3]');
 
         const prefsAfter = await getPreferences([`readerHistory:${bookId}`]);
-        const historyAfter = parseLocationHistory(prefsAfter.get(`readerHistory:${bookId}`) ?? null);
+        const historyAfter = parseLocationHistory(
+          prefsAfter.get(`readerHistory:${bookId}`) ?? null,
+        );
         expect(historyAfter[0]?.href).toContain('chapter-3.xhtml');
         expect(historyAfter.some((entry) => entry.href.includes('chapter-4'))).toBe(false);
       } finally {
