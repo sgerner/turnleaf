@@ -1265,10 +1265,6 @@
     if (!wasOffline) {
       disconnectRevision += 1;
     }
-    if (syncTimer !== null) {
-      window.clearTimeout(syncTimer);
-      syncTimer = null;
-    }
     pendingReconnectSync = false;
     reconnectBringUpActive = false;
     reconnectRefreshNeeded = false;
@@ -2651,13 +2647,8 @@
         book: { ...reading.book, pagesRead, lastReadAt, hasLocalData: true },
       };
     }
-    if (syncTimer !== null) {
-      window.clearTimeout(syncTimer);
-      syncTimer = null;
-    }
-    if (!offline) {
-      syncTimer = window.setTimeout(() => void syncProgress(false), 2_500);
-    }
+    if (syncTimer !== null) window.clearTimeout(syncTimer);
+    syncTimer = window.setTimeout(() => void syncProgress(false), 2_500);
   }
 
   async function syncLatestForReader(

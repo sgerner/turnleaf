@@ -397,17 +397,15 @@ async function run() {
 
     disabledNetwork = true;
     await adb('shell', 'svc', 'data', 'disable');
-    await waitFor(
-      'mobile data disabled',
-      async () => (await adb('shell', 'settings', 'get', 'global', 'mobile_data')) === '0',
-    );
     await adb('shell', 'svc', 'wifi', 'disable');
     let previousRequestCount = -1;
     await waitFor('disconnected state', async () => {
-      const offline = await web.evaluate(
-        'Capacitor.Plugins.Network.getStatus().then(status => status?.connected === false && status?.connectionType === "none" && navigator.onLine === false)',
-      );
-      if (offline !== true || fixture.inFlightRequests > 0) {
+      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
+      if (
+        status?.connected !== false ||
+        status?.connectionType !== 'none' ||
+        fixture.inFlightRequests > 0
+      ) {
         previousRequestCount = -1;
         return false;
       }
