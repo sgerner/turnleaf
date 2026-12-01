@@ -88,6 +88,17 @@ jobs:
           TURNLEAF_REUSE_WEB_BUILD: 'true'
         run: npm run android:lint
 
+      - name: Verify Android Capacitor sync and manifests
+        run: |
+          set -eu
+          ANDROID_STATUS="$(git status --porcelain -- android)"
+          if [ -n "$ANDROID_STATUS" ]; then
+            printf '%s\n' "$ANDROID_STATUS" >&2
+            git --no-pager diff -- android >&2
+            echo "Android project files have out-of-sync changes. Run 'npm run cap:sync' and commit updated files in android/." >&2
+            exit 1
+          fi
+
       - name: Upload Android debug APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

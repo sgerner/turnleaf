@@ -1,5 +1,6 @@
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { verifyGitCleanAndroid } from './check-capacitor-manifests.mjs';
 import { runCommand } from './run-command.mjs';
 import {
   detectJavaCompatibility,
@@ -51,12 +52,23 @@ export function gradleTask(mode) {
 }
 
 export function gradleArgs(mode, extraArgs = []) {
-  const forwarded = extraArgs[0] === '--' ? extraArgs.slice(1) : extraArgs;
+  const forwarded = (extraArgs[0] === '--' ? extraArgs.slice(1) : extraArgs).filter(
+    (arg) => arg !== '--check-git-clean',
+  );
   return [gradleTask(mode), ...forwarded];
 }
 
 export function canReuseWebBuild(environment = process.env) {
   return environment.TURNLEAF_REUSE_WEB_BUILD === 'true';
+}
+
+export function shouldVerifyAndroidGitClean(environment = process.env, extraArgs = []) {
+  return (
+    environment.CI === 'true' ||
+    environment.GITHUB_ACTIONS === 'true' ||
+    environment.TURNLEAF_CHECK_ANDROID_GIT_CLEAN === 'true' ||
+    extraArgs.includes('--check-git-clean')
+  );
 }
 
 export async function main(
@@ -68,6 +80,7 @@ export async function main(
     validateSdk = () => validateAndroidSdk(sdkCandidates({ env: environment, platform })),
     detectJava = detectJavaCompatibility,
     run = runCommand,
+    verifyAndroidGitClean = verifyGitCleanAndroid,
     log = console.log,
     errorLog = console.error,
   } = {},
@@ -102,6 +115,7 @@ export async function main(
   const npm = platform === 'win32' ? 'npm.cmd' : 'npm';
   const gradle = platform === 'win32' ? 'gradlew.bat' : './gradlew';
   const reuseWebBuild = canReuseWebBuild(baseEnv);
+  const checkAndroidGitClean = shouldVerifyAndroidGitClean(baseEnv, extraArgs);
   log(`Using Android SDK at ${sdk.sdk.path} for Capacitor and Gradle.`);
 
   try {
@@ -119,6 +133,9 @@ export async function main(
       label: 'cap sync android',
       timeoutMs: ANDROID_CAP_SYNC_TIMEOUT_MS,
     });
+    if (checkAndroidGitClean) {
+      verifyAndroidGitClean({ cwd: projectRoot, errorLog });
+    }
     let buildError;
     let stopError;
     try {
@@ -146,6 +163,9 @@ export async function main(
     }
     if (buildError) throw buildError;
     if (stopError) throw stopError;
+    if (checkAndroidGitClean) {
+      verifyAndroidGitClean({ cwd: projectRoot, errorLog });
+    }
   } catch (error) {
     errorLog(error.message);
     process.exitCode = error.exitCode ?? 1;
