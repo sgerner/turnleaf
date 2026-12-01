@@ -5,7 +5,7 @@ import {
   resolveRemappedBookId,
   type PendingSyncItem,
 } from '../database/database';
-import type { KavitaClient } from '../kavita/client';
+import { KavitaError, type KavitaClient } from '../kavita/client';
 import type { KavitaProgress } from '../kavita/types';
 
 const flushing = new Map<string, Promise<void>>();
@@ -79,6 +79,9 @@ async function run(
       );
       clearMatchingFailures(failures, item.bookId, true);
     } catch (error) {
+      if (error instanceof KavitaError && error.transportDenied) {
+        break;
+      }
       const recorded = await markSyncFailure(
         item.bookId,
         error instanceof Error ? error.message : 'Sync failed',
