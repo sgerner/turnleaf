@@ -278,8 +278,8 @@ async function downloadFileWithRedirects(options: {
   connectTimeout?: number;
   readTimeout?: number;
   signal?: AbortSignal | undefined;
-  beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined;
   onHop?: ((url: string) => void) | undefined;
+  beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined;
 }): Promise<void> {
   const redirects = createRedirectState(
     options.initialUrl,
@@ -289,11 +289,11 @@ async function downloadFileWithRedirects(options: {
   );
   while (true) {
     if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    if (options.beforeTransfer) {
-      const allowed = await options.beforeTransfer(options.signal);
+    if (options.beforeTransfer && !(await options.beforeTransfer(options.signal))) {
       if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      if (!allowed) throw new EpubTransferError(undefined, true, true);
+      throw new EpubTransferError(undefined, true, true);
     }
+    if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     options.onHop?.(redirects.currentUrl);
     try {
       await FileTransfer.downloadFile({
@@ -369,10 +369,10 @@ export async function downloadEpub(
               path: temporaryUri,
               apiKey,
               progress: Boolean(listener),
-              beforeTransfer,
               onHop: (url) => {
                 activeHopUrl = url;
               },
+              beforeTransfer,
             });
             break;
           } catch (error) {

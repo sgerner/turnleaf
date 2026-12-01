@@ -68,11 +68,7 @@ async function run(
         onUploaded?.();
         await confirmSync(item.bookId, new Date().toISOString(), item.revision, item.updatedAt);
       } catch (error) {
-        if (
-          signal?.aborted ||
-          isAbortError(error) ||
-          (error instanceof KavitaError && error.transportDenied)
-        ) {
+        if (isAbortError(error) || (error instanceof KavitaError && error.transportDenied)) {
           break cancelled;
         }
         await markSyncFailure(
@@ -82,6 +78,7 @@ async function run(
           item.updatedAt,
         );
         failures.push(error);
+        if (signal?.aborted) break cancelled;
       }
     }
   }

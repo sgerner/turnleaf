@@ -29,14 +29,23 @@ export function hasActiveTransport(
   }
   const native = options.native ?? true;
   if (native) {
-    if (status == null) return false;
-  } else if (status == null) {
+    if (status == null) {
+      return false;
+    }
+    const connectionType = (status as Partial<ConnectionStatus>).connectionType;
+    if (connectionType === undefined) {
+      return Boolean(status.connected);
+    }
+    return connectionType !== 'none';
+  }
+  if (status == null) {
     return true;
   }
-  if (typeof status.connectionType === 'string') {
-    return status.connectionType !== 'none';
+  const connectionType = (status as Partial<ConnectionStatus>).connectionType;
+  if (connectionType === undefined) {
+    return Boolean(status.connected);
   }
-  return status.connected === true;
+  return connectionType !== 'none';
 }
 
 export function createReachabilityState(

@@ -389,18 +389,37 @@ export class KavitaClient {
       let response: HttpResponse;
       while (true) {
         if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-        const browserOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
-        const networkStatus = this.beforeNativeRequest
-          ? null
-          : await Network.getStatus().catch(() => null);
-        const allowed = this.beforeNativeRequest
-          ? await this.beforeNativeRequest(init.signal ?? undefined)
-          : networkStatus != null &&
-            (typeof networkStatus.connectionType === 'string'
-              ? networkStatus.connectionType !== 'none'
-              : networkStatus.connected === true);
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          throw new KavitaError(
+            'Kavita could not be reached while offline.',
+            'network',
+            undefined,
+            true,
+          );
+        }
+        if (this.beforeNativeRequest) {
+          if (!(await this.beforeNativeRequest(init.signal ?? undefined))) {
+            if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+            throw new KavitaError('No network connection.', 'network', undefined, true);
+          }
+        } else {
+          const networkStatus = await Network.getStatus().catch(() => null);
+          if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+          if (
+            networkStatus == null ||
+            networkStatus.connectionType === 'none' ||
+            (typeof navigator !== 'undefined' && navigator.onLine === false)
+          ) {
+            throw new KavitaError(
+              'Kavita could not be reached while offline.',
+              'network',
+              undefined,
+              true,
+            );
+          }
+        }
         if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-        if (!allowed || !browserOnline) {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
           throw new KavitaError(
             'Kavita could not be reached while offline.',
             'network',

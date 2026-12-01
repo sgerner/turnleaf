@@ -265,27 +265,17 @@ it('stops between queued uploads when transport drops or signal aborts without m
   };
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
 
-  let online = true;
-  const controller = new AbortController();
-  const saveProgress = vi.fn(async () => {
-    if (!online) {
-      throw new KavitaError(
-        'Kavita could not be reached while offline.',
-        'network',
-        undefined,
-        true,
-      );
-    }
-    online = false;
-  });
+  const saveProgress = vi
+    .fn()
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new KavitaError('No network connection.', 'network', undefined, true));
 
-  await expect(
-    flushProgress({ saveProgress } as never, 'server', controller.signal),
-  ).resolves.toBeUndefined();
-
+  await expect(flushProgress({ saveProgress } as never, 'server')).resolves.toBeUndefined();
   expect(saveProgress).toHaveBeenCalledTimes(2);
   expect(saveProgress).toHaveBeenNthCalledWith(1, expect.objectContaining({ pageNum: 1 }));
-  const afterDisconnect = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof state;
+  const afterDisconnect = JSON.parse(
+    localStorage.getItem(STORAGE_KEY) ?? '{}',
+  ) as ExpandableFixture;
   expect(afterDisconnect.syncQueue['book-1']).toBeUndefined();
   expect(afterDisconnect.readingState['book-1']?.pendingSync).toBe(false);
   expect(afterDisconnect.syncQueue['book-2']).toMatchObject({
@@ -301,10 +291,9 @@ it('stops between queued uploads when transport drops or signal aborts without m
   expect(afterDisconnect.readingState['book-2']?.pendingSync).toBe(true);
   expect(afterDisconnect.readingState['book-3']?.pendingSync).toBe(true);
 
-  online = true;
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   const abortBetweenController = new AbortController();
-  saveProgress.mockClear();
+  saveProgress.mockReset();
   saveProgress.mockImplementation(async () => {
     abortBetweenController.abort();
   });
@@ -313,7 +302,7 @@ it('stops between queued uploads when transport drops or signal aborts without m
     flushProgress({ saveProgress } as never, 'server', abortBetweenController.signal),
   ).resolves.toBeUndefined();
   expect(saveProgress).toHaveBeenCalledTimes(1);
-  const afterAbort = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof state;
+  const afterAbort = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ExpandableFixture;
   expect(afterAbort.syncQueue['book-1']).toBeUndefined();
   expect(afterAbort.syncQueue['book-2']).toMatchObject({
     bookId: 'book-2',
@@ -353,7 +342,7 @@ it('reports onUploaded only after confirmed saveProgress calls and chains behind
 
   const deniedUploads = vi.fn();
   const deniedSave = vi.fn(async () => {
-    throw new KavitaError('Kavita could not be reached while offline.', 'network', undefined, true);
+    throw new KavitaError('No network connection.', 'network', undefined, true);
   });
   await flushProgress({ saveProgress: deniedSave } as never, 'server', undefined, deniedUploads);
   expect(deniedUploads).not.toHaveBeenCalled();
@@ -405,7 +394,7 @@ it('reports onUploaded only after confirmed saveProgress calls and chains behind
   expect(firstGenUploads).toHaveBeenCalledTimes(1);
   expect(secondGenUploads).toHaveBeenCalledTimes(1);
   expect(saveOrder).toEqual([1, 2]);
-  const finalState = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof state;
+  const finalState = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ExpandableFixture;
   expect(finalState.syncQueue['book-1']).toBeUndefined();
   expect(finalState.syncQueue['book-2']).toBeUndefined();
 });
