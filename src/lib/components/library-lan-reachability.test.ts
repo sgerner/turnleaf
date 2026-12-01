@@ -1759,6 +1759,470 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     );
   });
 
+  it('retains queued reconnect retry when listener confirmation resolves first with the downloaded-reader progress probe held and serializes upload before accepting remote progress', async () => {
+    fixture = await startKavitaFixture('lan-key-1', { seriesCount: 2 });
+    harness.networkStatus = { connected: true, connectionType: 'cellular' };
+
+    const { CapacitorHttp } = await import('@capacitor/core');
+    const database = await import('../database/database');
+    const { Network } = await import('@capacitor/network');
+    const { saveApiKey } = await import('../native/credentials');
+    const { default: Library } = await import('./Library.svelte');
+
+    function createDeferred<T>() {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((res) => {
+        resolve = res;
+      });
+      return { promise, resolve };
+    }
+
+    const server: ServerConfig = {
+      id: 'primary',
+      displayName: 'Books',
+      baseUrl: fixture.baseUrl,
+      credentialRef: 'server_primary_api_key',
+      kavitaVersion: '0.8.4',
+      lastConnectedAt: '2026-01-01T00:00:00.000Z',
+    };
+    await saveApiKey(server.credentialRef, 'lan-key-1');
+    await database.saveServer(server);
+    await database.setPreference('syncFurthest', 'true');
+
+    const bookOne: BookRecord = {
+      id: 'primary:1:101',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 10,
+      chapterId: 101,
+      title: 'LAN Odyssey',
+      author: 'Author One',
+      series: 'LAN Odyssey',
+      descriptionHtml: null,
+      format: 'epub',
+      pages: 10,
+      pagesRead: 2,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastReadAt: '2026-01-02T00:00:00.000Z',
+      downloadPath: 'books/primary-1-101.epub',
+      downloadStatus: 'available',
+      fileSize: epubBytes.byteLength,
+    };
+    const bookTwo: BookRecord = {
+      id: 'primary:2:202',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 2,
+      volumeId: 20,
+      chapterId: 202,
+      title: 'Second Shelf',
+      author: 'Author Two',
+      series: 'Second Shelf',
+      descriptionHtml: null,
+      format: 'epub',
+      pages: 12,
+      pagesRead: 0,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastReadAt: null,
+      downloadPath: 'books/primary-2-202.epub',
+      downloadStatus: 'available',
+      fileSize: epubBytes.byteLength,
+    };
+    harness.files.set('books/primary-1-101.epub', epubBytes);
+    harness.files.set('books/primary-2-202.epub', epubBytes);
+    await database.reconcileBooks('primary', [bookOne, bookTwo], {
+      snapshotStartedAt: '2026-01-01T00:00:00.000Z',
+    });
+    await database.markDownloaded(bookOne.id, 'books/primary-1-101.epub', epubBytes.byteLength);
+    await database.markDownloaded(bookTwo.id, 'books/primary-2-202.epub', epubBytes.byteLength);
+
+    mountedComponent = mount(Library, {
+      target: container!,
+      props: {
+        server,
+        apiKey: 'lan-key-1',
+        theme: 'vintage',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onChangeServerAddress: vi.fn(),
+      },
+    });
+
+    await waitForCondition(
+      () =>
+        Boolean(container!.querySelector('img[src*="covers/primary/1.img"]')) &&
+        Boolean(container!.querySelector('img[src*="covers/primary/2.img"]')),
+    );
+
+    const defaultNativeRequest = vi.mocked(CapacitorHttp.request).getMockImplementation()!;
+
+    // Order A: Mark cellular unreachable (`attempt_count: 1`), hold both Wi-Fi listener confirmation
+    // and downloaded bookTwo's reader progress probe, resolve Wi-Fi listener confirmation FIRST,
+    // and verify the retained retry dispatches and settles BEFORE bookTwo accepts remote progress.
+    await database.saveLocalProgress(
+      bookOne,
+      'epubcfi(/6/4!/4/6:0)',
+      '/body/DocFragment[6]/body/p[1]',
+      0.6,
+      5,
+    );
+    fixture.setDropConnections(true);
+    harness.emitAppState(false);
+    await waitForCondition(() =>
+      Boolean(container!.textContent?.includes('failed and remain queued')),
+    );
+    fixture.setDropConnections(false);
+    fixture.requests.length = 0;
+    fixture.uploads.length = 0;
+
+    const orderAListenerProbe = createDeferred<ConnectionStatus>();
+    const orderAReaderProbe = createDeferred<ConnectionStatus>();
+    const orderAGetProgressStarted = createDeferred<void>();
+    const orderAReleaseGetProgress = createDeferred<void>();
+    const orderARetryDispatched = createDeferred<void>();
+    const orderAReleaseRetry = createDeferred<void>();
+
+    const orderBFirstUploadStarted = createDeferred<void>();
+    const orderBReleaseFirstUpload = createDeferred<void>();
+    const orderBListenerProbe = createDeferred<ConnectionStatus>();
+    const orderBReaderProbe = createDeferred<ConnectionStatus>();
+    const orderBGetProgressStarted = createDeferred<void>();
+    const orderBReleaseGetProgress = createDeferred<void>();
+    const orderBRetryDispatched = createDeferred<void>();
+    const orderBReleaseRetry = createDeferred<void>();
+
+    const phaseTwoFirstUploadStarted = createDeferred<void>();
+    const phaseTwoReleaseFirstUpload = createDeferred<void>();
+    const phaseTwoRetryDispatched = createDeferred<void>();
+    const phaseTwoReleaseRetry = createDeferred<void>();
+
+    try {
+      let orderAUploadAttempts = 0;
+      vi.mocked(CapacitorHttp.request).mockImplementation(async (options) => {
+        if (options.url.includes('/api/Reader/progress')) {
+          orderAUploadAttempts += 1;
+          if (orderAUploadAttempts === 1) {
+            orderARetryDispatched.resolve();
+            await orderAReleaseRetry.promise;
+          }
+        }
+        if (options.url.includes('/api/Reader/get-progress') && options.url.includes('202')) {
+          orderAGetProgressStarted.resolve();
+          await orderAReleaseGetProgress.promise;
+          return {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+            url: options.url,
+            data: JSON.stringify({
+              libraryId: 1,
+              seriesId: 2,
+              volumeId: 20,
+              chapterId: 202,
+              pageNum: 9,
+              bookScrollId: '/body/DocFragment[9]/body/p[1]',
+              lastModifiedUtc: '2026-04-10T00:00:00.000Z',
+            }),
+          };
+        }
+        return defaultNativeRequest(options);
+      });
+
+      let orderAProbeCalls = 0;
+      harness.networkStatus = { connected: false, connectionType: 'wifi' };
+      vi.mocked(Network.getStatus).mockImplementation(async () => {
+        orderAProbeCalls += 1;
+        if (orderAProbeCalls === 1) return orderAListenerProbe.promise;
+        if (orderAProbeCalls === 2) return orderAReaderProbe.promise;
+        return { ...harness.networkStatus };
+      });
+
+      for (const listener of harness.networkListeners) {
+        listener({ connected: false, connectionType: 'wifi' });
+      }
+      container!
+        .querySelector<HTMLButtonElement>('[data-book-id="primary:2:202"] [data-book-actions]')!
+        .click();
+      flushSync();
+      const openSyncFurthest = [...container!.querySelectorAll<HTMLButtonElement>('button')].find(
+        (button) => button.textContent?.includes('Sync furthest read'),
+      );
+      expect(openSyncFurthest).toBeDefined();
+      openSyncFurthest!.click();
+      await waitForCondition(() => orderAProbeCalls === 2);
+
+      // Resolve Wi-Fi listener confirmation FIRST while downloaded-reader progress probe remains held.
+      orderAListenerProbe.resolve({ connected: false, connectionType: 'wifi' });
+      await waitForCondition(() =>
+        fixture!.requests.some((item) => item.path === '/api/Series/v2'),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 30));
+
+      expect(
+        harness.database!.prepare('SELECT book_id, attempt_count FROM sync_queue').all(),
+      ).toEqual([{ book_id: bookOne.id, attempt_count: 1 }]);
+      expect(orderAUploadAttempts).toBe(0);
+
+      // Release downloaded-reader progress probe, then return remote progress for bookTwo.
+      orderAReaderProbe.resolve({ connected: false, connectionType: 'wifi' });
+      await orderAGetProgressStarted.promise;
+      expect(orderAUploadAttempts).toBe(0);
+
+      orderAReleaseGetProgress.resolve();
+
+      // Queued retry MUST dispatch and be awaited BEFORE bookTwo accepts the remote snapshot.
+      await orderARetryDispatched.promise;
+      expect(harness.readerProps).toBeNull();
+      expect(await database.getReadingState(bookTwo.id)).toBeNull();
+
+      orderAReleaseRetry.resolve();
+      await waitForCondition(() => harness.readerProps?.bookId === bookTwo.id);
+
+      expect(fixture.uploads).toHaveLength(1);
+      expect(fixture.uploads[0]).toMatchObject({ chapterId: 101, pageNum: 6 });
+      expect(harness.database!.prepare('SELECT * FROM sync_queue').all()).toEqual([]);
+      expect(await database.getReadingState(bookTwo.id)).toMatchObject({
+        xpath: '/body/DocFragment[9]/body/p[1]',
+        pendingSync: false,
+      });
+
+      // Order B: Return to library, hold an in-flight failed syncAttempt while Wi-Fi listener
+      // confirmation resolves first, then unwind startSingleProgressSync().finally() while
+      // resolvingOpenProgress is true and the downloaded-reader probe is held.
+      container!.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
+      await waitForCondition(() => harness.readerProps === null);
+
+      harness.emitNetworkChange({ connected: true, connectionType: 'cellular' });
+      vi.mocked(CapacitorHttp.request).mockImplementation(defaultNativeRequest);
+      await database.saveLocalProgress(
+        bookOne,
+        'epubcfi(/6/4!/4/7:0)',
+        '/body/DocFragment[7]/body/p[1]',
+        0.7,
+        6,
+      );
+      fixture.setDropConnections(true);
+      harness.emitAppState(false);
+      await waitForCondition(() =>
+        Boolean(container!.textContent?.includes('failed and remain queued')),
+      );
+      fixture.setDropConnections(false);
+      fixture.requests.length = 0;
+      fixture.uploads.length = 0;
+
+      let orderBUploadAttempts = 0;
+      vi.mocked(CapacitorHttp.request).mockImplementation(async (options) => {
+        if (options.url.includes('/api/Reader/progress')) {
+          orderBUploadAttempts += 1;
+          if (orderBUploadAttempts === 1) {
+            orderBFirstUploadStarted.resolve();
+            await orderBReleaseFirstUpload.promise;
+            throw new Error('Socket closed during cellular teardown');
+          }
+          if (orderBUploadAttempts === 2) {
+            orderBRetryDispatched.resolve();
+            await orderBReleaseRetry.promise;
+          }
+        }
+        if (options.url.includes('/api/Reader/get-progress') && options.url.includes('202')) {
+          orderBGetProgressStarted.resolve();
+          await orderBReleaseGetProgress.promise;
+          return {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+            url: options.url,
+            data: JSON.stringify({
+              libraryId: 1,
+              seriesId: 2,
+              volumeId: 20,
+              chapterId: 202,
+              pageNum: 10,
+              bookScrollId: '/body/DocFragment[10]/body/p[1]',
+              lastModifiedUtc: '2026-04-10T01:00:00.000Z',
+            }),
+          };
+        }
+        return defaultNativeRequest(options);
+      });
+
+      // Start manual sync on cellular so syncAttempt #1 is held in flight.
+      const retrySyncButton = [...container!.querySelectorAll<HTMLButtonElement>('button')].find(
+        (button) => button.textContent?.includes('Retry sync'),
+      );
+      expect(retrySyncButton).toBeDefined();
+      retrySyncButton!.click();
+      await orderBFirstUploadStarted.promise;
+
+      let holdNextReaderProbe = false;
+      let orderBReaderProbeHeld = false;
+      let orderBListenerIntercepted = false;
+      harness.networkStatus = { connected: false, connectionType: 'wifi' };
+      vi.mocked(Network.getStatus).mockImplementation(async () => {
+        if (!orderBListenerIntercepted) {
+          orderBListenerIntercepted = true;
+          return orderBListenerProbe.promise;
+        }
+        if (holdNextReaderProbe && !orderBReaderProbeHeld) {
+          orderBReaderProbeHeld = true;
+          return orderBReaderProbe.promise;
+        }
+        return { ...harness.networkStatus };
+      });
+
+      for (const listener of harness.networkListeners) {
+        listener({ connected: false, connectionType: 'wifi' });
+      }
+      container!
+        .querySelector<HTMLButtonElement>('[data-book-id="primary:2:202"] [data-book-actions]')!
+        .click();
+      flushSync();
+      const reopenSyncFurthest = [...container!.querySelectorAll<HTMLButtonElement>('button')].find(
+        (button) => button.textContent?.includes('Sync furthest read'),
+      );
+      expect(reopenSyncFurthest).toBeDefined();
+      reopenSyncFurthest!.click();
+      flushSync();
+
+      // Resolve Wi-Fi listener confirmation FIRST while syncAttempt #1 is in flight and open is active.
+      orderBListenerProbe.resolve({ connected: false, connectionType: 'wifi' });
+      await waitForCondition(() =>
+        fixture!.requests.some((item) => item.path === '/api/Series/v2'),
+      );
+
+      // Now hold checkOpenProgress's Network.getStatus probe and unwind syncAttempt #1's .finally().
+      holdNextReaderProbe = true;
+      orderBReleaseFirstUpload.resolve();
+      await waitForCondition(() => orderBReaderProbeHeld);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+
+      expect(
+        harness.database!.prepare('SELECT book_id, attempt_count FROM sync_queue').all(),
+      ).toEqual([{ book_id: bookOne.id, attempt_count: 2 }]);
+      expect(orderBUploadAttempts).toBe(1);
+
+      orderBReaderProbe.resolve({ connected: false, connectionType: 'wifi' });
+      await orderBGetProgressStarted.promise;
+      expect(orderBUploadAttempts).toBe(1);
+
+      orderBReleaseGetProgress.resolve();
+      await orderBRetryDispatched.promise;
+      expect(harness.readerProps).toBeNull();
+      expect(await database.getReadingState(bookTwo.id)).toMatchObject({
+        xpath: '/body/DocFragment[9]/body/p[1]',
+      });
+
+      orderBReleaseRetry.resolve();
+      await waitForCondition(() => harness.readerProps?.bookId === bookTwo.id);
+
+      expect(fixture.uploads).toHaveLength(1);
+      expect(fixture.uploads[0]).toMatchObject({ chapterId: 101, pageNum: 7 });
+      expect(harness.database!.prepare('SELECT * FROM sync_queue').all()).toEqual([]);
+      expect(await database.getReadingState(bookTwo.id)).toMatchObject({
+        xpath: '/body/DocFragment[10]/body/p[1]',
+        pendingSync: false,
+      });
+
+      // Phase 2: While Reader is mounted on bookTwo, verify onSyncLatest(...).accept() serializes
+      // both an active upload and a queued retry before saving a newer remote progress snapshot.
+      await database.saveLocalProgress(
+        bookOne,
+        'epubcfi(/6/4!/4/8:0)',
+        '/body/DocFragment[8]/body/p[1]',
+        0.8,
+        7,
+      );
+      let phaseTwoUploadCalls = 0;
+      vi.mocked(CapacitorHttp.request).mockImplementation(async (options) => {
+        if (options.url.includes('/api/Reader/progress')) {
+          phaseTwoUploadCalls += 1;
+          if (phaseTwoUploadCalls === 1) {
+            phaseTwoFirstUploadStarted.resolve();
+            await phaseTwoReleaseFirstUpload.promise;
+          } else if (phaseTwoUploadCalls === 2) {
+            phaseTwoRetryDispatched.resolve();
+            await phaseTwoReleaseRetry.promise;
+          }
+        }
+        if (options.url.includes('/api/Reader/get-progress') && options.url.includes('202')) {
+          return {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+            url: options.url,
+            data: JSON.stringify({
+              libraryId: 1,
+              seriesId: 2,
+              volumeId: 20,
+              chapterId: 202,
+              pageNum: 11,
+              bookScrollId: '/body/DocFragment[11]/body/p[1]',
+              lastModifiedUtc: '2026-04-11T00:00:00.000Z',
+            }),
+          };
+        }
+        return defaultNativeRequest(options);
+      });
+
+      const latestForReader = (await harness.readerProps!.onSyncLatest!(false)) as {
+        xpath: string | null;
+        percentage: number | null;
+        accept?: () => Promise<void>;
+      } | null;
+      expect(latestForReader?.accept).toBeTypeOf('function');
+
+      harness.emitAppState(false);
+      await phaseTwoFirstUploadStarted.promise;
+
+      await database.saveLocalProgress(
+        bookOne,
+        'epubcfi(/6/4!/4/9:0)',
+        '/body/DocFragment[9]/body/p[1]',
+        0.9,
+        8,
+      );
+      harness.emitAppState(false);
+
+      const acceptPromise = latestForReader!.accept!();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(await database.getReadingState(bookTwo.id)).toMatchObject({
+        xpath: '/body/DocFragment[10]/body/p[1]',
+      });
+
+      phaseTwoReleaseFirstUpload.resolve();
+      await phaseTwoRetryDispatched.promise;
+      expect(await database.getReadingState(bookTwo.id)).toMatchObject({
+        xpath: '/body/DocFragment[10]/body/p[1]',
+      });
+
+      phaseTwoReleaseRetry.resolve();
+      await acceptPromise;
+
+      expect(fixture.uploads).toHaveLength(3);
+      expect(fixture.uploads[1]).toMatchObject({ chapterId: 101, pageNum: 8 });
+      expect(fixture.uploads[2]).toMatchObject({ chapterId: 101, pageNum: 9 });
+      expect(await database.getReadingState(bookTwo.id)).toMatchObject({
+        xpath: '/body/DocFragment[11]/body/p[1]',
+        pendingSync: false,
+      });
+    } finally {
+      orderAListenerProbe.resolve({ ...harness.networkStatus });
+      orderAReaderProbe.resolve({ ...harness.networkStatus });
+      orderAReleaseGetProgress.resolve();
+      orderAReleaseRetry.resolve();
+      orderBReleaseFirstUpload.resolve();
+      orderBListenerProbe.resolve({ ...harness.networkStatus });
+      orderBReaderProbe.resolve({ ...harness.networkStatus });
+      orderBReleaseGetProgress.resolve();
+      orderBReleaseRetry.resolve();
+      phaseTwoReleaseFirstUpload.resolve();
+      phaseTwoReleaseRetry.resolve();
+      vi.mocked(CapacitorHttp.request).mockImplementation(defaultNativeRequest);
+      vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
+    }
+  });
+
   it('stops progress flush on transport denial without failure accounting and retries once after held native response settles across disconnect and reconnect', async () => {
     fixture = await startKavitaFixture('lan-key-1', { seriesCount: 3 });
     harness.networkStatus = { connected: false, connectionType: 'wifi' };
