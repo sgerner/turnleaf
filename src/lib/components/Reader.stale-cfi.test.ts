@@ -2,7 +2,7 @@
 
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mount, unmount } from 'svelte';
+import { flushSync, mount, unmount } from 'svelte';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   getPreferences,
@@ -1436,6 +1436,303 @@ describe('Reader.svelte stale bookmark and highlight recovery (real epubjs + mar
         expect(relocatedEvents.some((loc) => loc.href.includes('chapter-3'))).toBe(false);
       } finally {
         renderCh3Spy.mockRestore();
+      }
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('keeps final visible and persisted CFI on the Reader UI path when a page turn wins over an aborted correction and delayed completion', async () => {
+    books.set(
+      'reader-ui-turn-wins.epub',
+      buildTestEpub([
+        {
+          id: 'ch1',
+          href: 'chapter-1.xhtml',
+          title: 'Chapter One',
+          body: '<p data-page="0">Chapter one opening page.</p>',
+        },
+        {
+          id: 'ch2',
+          href: 'chapter-2.xhtml',
+          title: 'Chapter Two',
+          body: '<p data-page="0">Chapter two active reading page.</p>',
+        },
+        {
+          id: 'ch3',
+          href: 'chapter-3.xhtml',
+          title: 'Chapter Three',
+          body: '<p data-page="0">Chapter three winning page turn destination.</p>',
+        },
+        {
+          id: 'ch4',
+          href: 'chapter-4.xhtml',
+          title: 'Chapter Four',
+          body: '<p data-page="0">Chapter four slow aborted TOC target.</p>',
+        },
+      ]),
+    );
+
+    const bookId = 'book-reader-ui-turn-wins-1';
+    const bookRecord: BookRecord = {
+      id: bookId,
+      serverId: 'srv-1',
+      libraryId: 1,
+      seriesId: 10,
+      volumeId: 20,
+      chapterId: 33,
+      title: 'Reader UI Turn Wins Book',
+      author: 'Test Author',
+      series: null,
+      descriptionHtml: null,
+      format: 'EPUB',
+      pages: 40,
+      pagesRead: 0,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastReadAt: null,
+      downloadPath: '/books/reader-ui-turn-wins.epub',
+      downloadStatus: 'downloaded',
+      fileSize: 4096,
+    };
+
+    const staleBookmarks = [
+      {
+        id: 'deleted-edition-bm',
+        cfi: 'epubcfi(/6/99!/4/2/1:0)',
+        href: 'deleted-chapter.xhtml',
+        percentage: -1,
+        label: 'Deleted Edition Bookmark',
+        savedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ];
+    await setPreferences(
+      new Map([[`readerBookmarks:${bookId}`, JSON.stringify(staleBookmarks)]]),
+    );
+
+    const sessions: ReaderSession[] = [];
+    const origOpen = ReaderSession.prototype.open;
+    const openSpy = vi.spyOn(ReaderSession.prototype, 'open').mockImplementation(function (
+      this: ReaderSession,
+      ...args
+    ) {
+      sessions.push(this);
+      return origOpen.apply(this, args);
+    });
+
+    try {
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const instance = mount(Reader, {
+        target: host,
+        props: {
+          bookUrl: `${baseUrl}/reader-ui-turn-wins.epub`,
+          bookId,
+          title: bookRecord.title,
+          onBack: () => {},
+          onRelocated: (loc: ReaderLocation) => {
+            void saveLocalProgress(bookRecord, loc.cfi, loc.xpath, loc.percentage, loc.spineIndex);
+          },
+        },
+      });
+      mountedComponents.push(instance);
+
+      await waitForCondition(() => {
+        const frameDoc = host.querySelector('iframe')?.contentDocument;
+        return Boolean(frameDoc?.body?.textContent?.includes('Chapter one opening page'));
+      });
+
+      // Turn to Chapter 2 using Reader.svelte's Next page tap-zone button.
+      host.querySelector<HTMLButtonElement>('button[aria-label="Next page"]')?.click();
+      await waitForCondition(() => {
+        const frameDoc = host.querySelector('iframe')?.contentDocument;
+        return Boolean(frameDoc?.body?.textContent?.includes('Chapter two active reading page'));
+      });
+      await vi.waitFor(async () => {
+        const saved = await getReadingState(bookId);
+        expect(saved?.cfi).toContain('/6/4!');
+      });
+
+      const internalRendition = (
+        sessions[0]! as unknown as {
+          rendition: {
+            q: { _q: Array<{ task?: (...args: unknown[]) => unknown }> };
+            book: {
+              spine: {
+                get: (target: string) => {
+                  render: (request?: unknown) => Promise<string>;
+                };
+              };
+            };
+          };
+        }
+      ).rendition;
+
+      const spineCh4 = internalRendition.book.spine.get('chapter-4.xhtml');
+      const realRenderCh4 = spineCh4.render.bind(spineCh4);
+      let releaseCh4Render: (() => void) | null = null;
+      let delayedCh4RenderPromise: Promise<string> | null = null;
+      const renderCh4Spy = vi.spyOn(spineCh4, 'render').mockImplementation((request?: unknown) => {
+        delayedCh4RenderPromise = new Promise<void>((resolve) => {
+          releaseCh4Render = resolve;
+        }).then(() => realRenderCh4(request));
+        return delayedCh4RenderPromise;
+      });
+
+      const openTocAndClickChapterFour = async () => {
+        if (!host.querySelector('button[aria-controls="reader-contents"]')) {
+          host
+            .querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')
+            ?.click();
+        }
+        await waitForCondition(() =>
+          Boolean(host.querySelector('button[aria-controls="reader-contents"]')),
+        );
+        host.querySelector<HTMLButtonElement>('button[aria-controls="reader-contents"]')?.click();
+        await waitForCondition(() => Boolean(host.querySelector('#reader-contents')));
+        const tocCh4Btn = [
+          ...host.querySelectorAll<HTMLButtonElement>('#reader-contents button'),
+        ].find((btn) => btn.textContent?.includes('Chapter Four'))!;
+        tocCh4Btn.click();
+        await waitForCondition(() => !host.querySelector('#reader-contents'));
+      };
+
+      try {
+        // 1. Reader UI TOC jump to Chapter Four -> aborted mid-render by Reader UI "Next page" button (Chapter 2 -> Chapter 3) -> delayed Chapter Four render completes late.
+        await openTocAndClickChapterFour();
+        await waitForCondition(() => releaseCh4Render !== null);
+
+        host.querySelector<HTMLButtonElement>('button[aria-label="Next page"]')?.click();
+        await waitForCondition(() => {
+          const frameDoc = host.querySelector('iframe')?.contentDocument;
+          return Boolean(
+            frameDoc?.body?.textContent?.includes('Chapter three winning page turn destination'),
+          );
+        });
+
+        releaseCh4Render!();
+        await delayedCh4RenderPromise;
+        await new Promise<void>((resolve) => setTimeout(resolve, 80));
+
+        expect(
+          host
+            .querySelector('iframe')
+            ?.contentDocument?.body?.textContent?.includes(
+              'Chapter three winning page turn destination',
+            ),
+        ).toBe(true);
+        expect(host.textContent).toContain('Chapter Three');
+        let persisted = await getReadingState(bookId);
+        expect(persisted?.cfi).toContain('/6/6!');
+        expect(persisted?.xpath).toContain('DocFragment[3]');
+
+        // 2. Reader UI TOC jump to Chapter Four -> superseded by missing Bookmark click in Reader UI (which aborts Chapter Four and queues preserveCfi(ch3Cfi) onto real rendition.q._q)
+        // -> before rendition.q's next frame dequeues that queued preserveCfi(ch3Cfi) correction, user clicks Reader UI "Previous page" (Chapter 3 -> Chapter 2) -> delayed Chapter Four render finishes late.
+        releaseCh4Render = null;
+        delayedCh4RenderPromise = null;
+        await openTocAndClickChapterFour();
+        await waitForCondition(() => releaseCh4Render !== null);
+
+        if (!host.querySelector('button[aria-controls="reader-bookmarks"]')) {
+          flushSync(() => {
+            host
+              .querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')
+              ?.click();
+          });
+        }
+        flushSync(() => {
+          host.querySelector<HTMLButtonElement>('button[aria-controls="reader-bookmarks"]')?.click();
+        });
+        const missingBookmarkBtn = [
+          ...host.querySelectorAll<HTMLButtonElement>('#reader-bookmarks button'),
+        ].find((btn) => btn.textContent?.includes('Deleted Edition Bookmark'))!;
+        missingBookmarkBtn.click();
+
+        // Missing bookmark aborts Chapter Four, opens alertdialog, and queues preserveCfi(ch3Cfi) on real rendition.q._q!
+        await waitForCondition(
+          () =>
+            Boolean(host.querySelector('[role="alertdialog"]')) &&
+            internalRendition.q._q.length > 0,
+        );
+        flushSync(() => {
+          host.querySelector<HTMLButtonElement>('[role="alertdialog"] button')?.click();
+        });
+        if (host.querySelector('#reader-bookmarks')) {
+          flushSync(() => {
+            host
+              .querySelector<HTMLButtonElement>('button[aria-controls="reader-bookmarks"]')
+              ?.click();
+          });
+        }
+        expect(internalRendition.q._q.length).toBeGreaterThan(0);
+
+        // Click Reader UI "Previous page" BEFORE rendition.q dequeues preserveCfi(ch3Cfi)!
+        flushSync(() => {
+          host.querySelector<HTMLButtonElement>('button[aria-label="Previous page"]')?.click();
+        });
+
+        releaseCh4Render!();
+        await delayedCh4RenderPromise;
+        await waitForCondition(() => {
+          const frameDoc = host.querySelector('iframe')?.contentDocument;
+          return Boolean(
+            frameDoc?.body?.textContent?.includes('Chapter two active reading page'),
+          );
+        });
+        await new Promise<void>((resolve) => setTimeout(resolve, 80));
+
+        expect(
+          host
+            .querySelector('iframe')
+            ?.contentDocument?.body?.textContent?.includes('Chapter two active reading page'),
+        ).toBe(true);
+        expect(host.textContent).toContain('Chapter Two');
+        persisted = await getReadingState(bookId);
+        expect(persisted?.cfi).toContain('/6/4!');
+        expect(persisted?.xpath).toContain('DocFragment[2]');
+
+        // 3. Reader UI TOC jump to Chapter Four -> viewport resize aborts it and Rendition.onResized queues _display(ch2Cfi) onto real rendition.q._q
+        // -> before rendition.q dequeues onResized's correction, user clicks Reader UI "Next page" (Chapter 2 -> Chapter 3) -> delayed Chapter Four render finishes late.
+        releaseCh4Render = null;
+        delayedCh4RenderPromise = null;
+        await openTocAndClickChapterFour();
+        await waitForCondition(() => releaseCh4Render !== null);
+
+        const viewportEl = host.querySelector<HTMLElement>('.reader-viewport')!;
+        triggerTestViewportResize(viewportEl, 640, 720);
+        expect(internalRendition.q._q.length).toBeGreaterThan(0);
+
+        flushSync(() => {
+          host.querySelector<HTMLButtonElement>('button[aria-label="Next page"]')?.click();
+        });
+
+        releaseCh4Render!();
+        await delayedCh4RenderPromise;
+        await waitForCondition(() => {
+          const frameDoc = host.querySelector('iframe')?.contentDocument;
+          return Boolean(
+            frameDoc?.body?.textContent?.includes('Chapter three winning page turn destination'),
+          );
+        });
+        await new Promise<void>((resolve) => setTimeout(resolve, 80));
+
+        expect(
+          host
+            .querySelector('iframe')
+            ?.contentDocument?.body?.textContent?.includes(
+              'Chapter three winning page turn destination',
+            ),
+        ).toBe(true);
+        expect(host.textContent).toContain('Chapter Three');
+        persisted = await getReadingState(bookId);
+        expect(persisted?.cfi).toContain('/6/6!');
+        expect(persisted?.xpath).toContain('DocFragment[3]');
+
+        const prefsAfter = await getPreferences([`readerHistory:${bookId}`]);
+        const historyAfter = parseLocationHistory(prefsAfter.get(`readerHistory:${bookId}`) ?? null);
+        expect(historyAfter[0]?.href).toContain('chapter-3.xhtml');
+        expect(historyAfter.some((entry) => entry.href.includes('chapter-4'))).toBe(false);
+      } finally {
+        renderCh4Spy.mockRestore();
       }
     } finally {
       openSpy.mockRestore();

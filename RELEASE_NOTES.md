@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(reader): guard unowned rendition displays and add UI page-turn CFI regression
 - fix(reader): guard reportedLocation rAF callbacks, page turns, and fragment aborts
 - fix(reader): cancel and guard preserveCfi corrections at dequeue
 - fix(reader): cancel and guard session.display and underlying rendition ops
