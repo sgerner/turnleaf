@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { resolveDeviceSerial } from './android-device.mjs';
+import { isEmulatorSerial, resolveDeviceSerial } from './android-device.mjs';
 
 const projectRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const defaultApkPath = resolve(
@@ -14,7 +14,26 @@ const defaultApkPath = resolve(
 const defaultPackageName = process.env.ANDROID_PACKAGE_NAME || 'app.turnleaf.reader.debug';
 const SCREENSHOT_MAX_BUFFER = 25 * 1024 * 1024;
 
+export const REDACTED_DIAGNOSTIC_FILES = Object.freeze([
+  'crash-logcat.txt',
+  'logcat.txt',
+  'connectivity.txt',
+  'webview-state.json',
+]);
+
 const run = promisify(execFile);
+
+export function isTruthyEnv(value) {
+  return /^(?:1|true)$/i.test(String(value ?? '').trim());
+}
+
+export function canCaptureDeviceDiagnostics(
+  serial,
+  { allowAttachedDevice = isTruthyEnv(process.env.ANDROID_DIAGNOSTICS_ALLOW_ATTACHED_DEVICE) } = {},
+) {
+  if (!serial) return false;
+  return isEmulatorSerial(serial) || Boolean(allowAttachedDevice);
+}
 
 export function redactDiagnostics(value) {
   return String(value ?? '')
@@ -22,6 +41,10 @@ export function redactDiagnostics(value) {
     .replace(/"x-api-key"[ \t]*:[ \t]*"[^"]*"/gi, '"x-api-key":"[REDACTED]"')
     .replace(/'x-api-key'[ \t]*:[ \t]*'[^']*'/gi, "'x-api-key':'[REDACTED]'")
     .replace(/(\bx-api-key\b[ \t]*[:=][ \t]*)(?!\[REDACTED\])([^\s"',;}\]]+)/gi, '$1[REDACTED]')
+    .replace(
+      /(\bauthorization\b[ \t]*:[ \t]*bearer[ \t]+)(?!\[REDACTED\])([^\s"',;}\]]+)/gi,
+      '$1[REDACTED]',
+    )
     .replace(/([?&]apiKey=)(?!\[REDACTED\])([^&\s"'#]+)/gi, '$1[REDACTED]')
     .replace(/turnleaf-ci-only/gi, '[REDACTED]');
 }
@@ -47,9 +70,11 @@ export async function captureSmokeDiagnostics({
   serial,
   packageName,
   error,
+  allowAttachedDevice = isTruthyEnv(process.env.ANDROID_DIAGNOSTICS_ALLOW_ATTACHED_DEVICE),
+  includeScreenshot = isTruthyEnv(process.env.ANDROID_DIAGNOSTICS_INCLUDE_SCREENSHOT),
   execFileImpl = run,
 }) {
-  if (!diagnosticsDir || !serial) return;
+  if (!diagnosticsDir || !canCaptureDeviceDiagnostics(serial, { allowAttachedDevice })) return;
   const targetDir = resolve(diagnosticsDir);
   await mkdir(targetDir, { recursive: true });
   const adbText = async (...args) =>
@@ -90,13 +115,15 @@ export async function captureSmokeDiagnostics({
     ),
   ]);
 
-  const screenshot = await execFileImpl('adb', ['-s', serial, 'exec-out', 'screencap', '-p'], {
-    encoding: 'buffer',
-    timeout: 20_000,
-    maxBuffer: SCREENSHOT_MAX_BUFFER,
-  }).catch(() => null);
-  if (screenshot?.stdout?.length) {
-    await writeFile(join(targetDir, 'screencap.png'), Buffer.from(screenshot.stdout));
+  if (includeScreenshot) {
+    const screenshot = await execFileImpl('adb', ['-s', serial, 'exec-out', 'screencap', '-p'], {
+      encoding: 'buffer',
+      timeout: 20_000,
+      maxBuffer: SCREENSHOT_MAX_BUFFER,
+    }).catch(() => null);
+    if (screenshot?.stdout?.length) {
+      await writeFile(join(targetDir, 'screencap.png'), Buffer.from(screenshot.stdout));
+    }
   }
 }
 
@@ -107,6 +134,8 @@ export async function main({
   serial = process.env.ANDROID_SERIAL,
   diagnosticsDir = process.env.ANDROID_DIAGNOSTICS_DIR,
   captureDiagnostics = true,
+  allowAttachedDevice = isTruthyEnv(process.env.ANDROID_DIAGNOSTICS_ALLOW_ATTACHED_DEVICE),
+  includeScreenshot = isTruthyEnv(process.env.ANDROID_DIAGNOSTICS_INCLUDE_SCREENSHOT),
   execFileImpl = run,
   accessImpl = access,
   resolveSerial = resolveDeviceSerial,
@@ -116,6 +145,7 @@ export async function main({
   const targetApkPath = resolve(apkPath);
   const activity = `${packageName}/app.turnleaf.reader.MainActivity`;
   const targetSerial = await resolveSerial({ requestedSerial: serial });
+  const allowDeviceCapture = canCaptureDeviceDiagnostics(targetSerial, { allowAttachedDevice });
   const adb = (...args) => execFileImpl('adb', ['-s', targetSerial, ...args], { timeout: 90_000 });
 
   try {
@@ -140,21 +170,27 @@ export async function main({
           /(?:topResumedActivity|mResumedActivity)/.test(line) && line.includes(packageName + '/'),
       );
     if (!firstPid || !appProcess || firstPid !== appProcess || !resumed) {
-      const { stdout: crashes } = await adb('logcat', '-d', '-b', 'crash', '-t', '60').catch(
-        () => ({ stdout: '' }),
-      );
+      const crashes = allowDeviceCapture
+        ? (await adb('logcat', '-d', '-b', 'crash', '-t', '60').catch(() => ({ stdout: '' })))
+            .stdout
+        : '';
+      const redactedCrashes = redactDiagnostics(crashes.trim());
       throw new Error(
-        `Android app ${packageName} did not stay in the foreground.\n${redactDiagnostics(crashes.trim())}`,
+        redactedCrashes
+          ? `Android app ${packageName} did not stay in the foreground.\n${redactedCrashes}`
+          : `Android app ${packageName} did not stay in the foreground.`,
       );
     }
     console.log(`Android smoke check passed for ${packageName} (pid ${appProcess}).`);
   } catch (error) {
-    if (captureDiagnostics && diagnosticsDir) {
+    if (captureDiagnostics && diagnosticsDir && allowDeviceCapture) {
       await captureSmokeDiagnostics({
         diagnosticsDir,
         serial: targetSerial,
         packageName,
         error,
+        allowAttachedDevice,
+        includeScreenshot,
         execFileImpl,
       }).catch(() => {});
     }

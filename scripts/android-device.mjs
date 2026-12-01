@@ -1,6 +1,10 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
+export function isEmulatorSerial(serial) {
+  return typeof serial === 'string' && /^emulator-\d+$/.test(serial.trim());
+}
+
 export function selectDeviceSerial(
   devicesOutput,
   { requestedSerial = process.env.ANDROID_SERIAL, emulatorOnly = false } = {},
@@ -10,7 +14,7 @@ export function selectDeviceSerial(
     .slice(1)
     .map((line) => line.trim().split(/\s+/))
     .filter(([serial, state]) => serial && state === 'device');
-  const emulators = devices.filter(([serial]) => serial.startsWith('emulator-'));
+  const emulators = devices.filter(([serial]) => isEmulatorSerial(serial));
   const eligibleDevices = emulatorOnly ? emulators : devices;
   const requested = requestedSerial?.trim();
 
@@ -18,7 +22,7 @@ export function selectDeviceSerial(
     if (!devices.some(([serial]) => serial === requested)) {
       throw new Error(`ANDROID_SERIAL ${requested} is not an attached, ready device.`);
     }
-    if (emulatorOnly && !requested.startsWith('emulator-')) {
+    if (emulatorOnly && !isEmulatorSerial(requested)) {
       throw new Error('Use an Android emulator for the reading journey.');
     }
     return requested;

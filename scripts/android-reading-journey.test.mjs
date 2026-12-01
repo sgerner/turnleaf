@@ -1,9 +1,10 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runCleanup } from './android-cleanup.mjs';
 import {
+  REDACTED_DIAGNOSTIC_FILES,
   captureFailureDiagnostics,
   click,
   connectWebView,
@@ -195,7 +196,7 @@ describe('Android reading journey fixture', () => {
     expect(adbCommands.slice(-2)).toEqual(['shell svc wifi enable', 'shell svc data enable']);
   });
 
-  it('saves redacted logcat, connectivity, WebView state, and screencap -p snapshots to ANDROID_DIAGNOSTICS_DIR', async () => {
+  it('saves redacted logcat, connectivity, and WebView state snapshots without raw screenshots by default', async () => {
     const tempDir = await mkdtemp(join(tmpdir(), 'turnleaf-journey-diag-'));
     const fixture = await startFixture();
     fixtures.push(fixture);
@@ -203,8 +204,10 @@ describe('Android reading journey fixture', () => {
     try {
       const pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
       const loggedErrors = [];
+      const adbCommands = [];
       const execFileImpl = vi.fn(async (_cmd, args) => {
         const subcommand = args.slice(2).join(' ');
+        adbCommands.push(subcommand);
         if (subcommand === 'logcat -d -b crash -t 80') {
           return { stdout: 'Crash header x-api-key: turnleaf-ci-only\n', stderr: '' };
         }
@@ -231,6 +234,8 @@ describe('Android reading journey fixture', () => {
       await captureFailureDiagnostics({
         diagnosticsDir: tempDir,
         serial: 'emulator-5554',
+        allowAttachedDevice: false,
+        includeScreenshot: false,
         web: {
           evaluate: async () => ({
             href: 'https://localhost/',
@@ -248,11 +253,15 @@ describe('Android reading journey fixture', () => {
         logger: { error: (msg) => loggedErrors.push(msg) },
       });
 
+      const writtenFiles = (await readdir(tempDir)).sort();
+      expect(writtenFiles).toEqual([...REDACTED_DIAGNOSTIC_FILES].sort());
+      expect(writtenFiles).not.toContain('screencap.png');
+      expect(adbCommands).not.toContain('exec-out screencap -p');
+
       const logcat = await readFile(join(tempDir, 'logcat.txt'), 'utf8');
       const crashLogcat = await readFile(join(tempDir, 'crash-logcat.txt'), 'utf8');
       const connectivity = await readFile(join(tempDir, 'connectivity.txt'), 'utf8');
       const webViewRaw = await readFile(join(tempDir, 'webview-state.json'), 'utf8');
-      const screencap = await readFile(join(tempDir, 'screencap.png'));
 
       for (const content of [logcat, crashLogcat, connectivity, webViewRaw, ...loggedErrors]) {
         expect(content).not.toContain('turnleaf-ci-only');
@@ -268,10 +277,74 @@ describe('Android reading journey fixture', () => {
         connected: true,
         connectionType: 'wifi',
       });
-      expect(Buffer.compare(screencap, pngBytes)).toBe(0);
       expect(redactDiagnostics('{"x-api-key":"abc"}')).toBe('{"x-api-key":"[REDACTED]"}');
     } finally {
       await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('skips attached-device failure capture unless explicitly opted in and gates raw screenshots separately', async () => {
+    const blockedDir = await mkdtemp(join(tmpdir(), 'turnleaf-journey-blocked-'));
+    const optedInDir = await mkdtemp(join(tmpdir(), 'turnleaf-journey-optin-'));
+    const pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+
+    try {
+      const blockedExec = vi.fn(async () => ({ stdout: '', stderr: '' }));
+      const blockedEvaluate = vi.fn(async () => ({}));
+
+      await captureFailureDiagnostics({
+        diagnosticsDir: blockedDir,
+        serial: 'R5CT123456A',
+        allowAttachedDevice: false,
+        includeScreenshot: true,
+        web: { evaluate: blockedEvaluate },
+        error: new Error('physical device failure'),
+        execFileImpl: blockedExec,
+        logger: { error: () => {} },
+      });
+
+      expect(await readdir(blockedDir)).toEqual([]);
+      expect(blockedExec).not.toHaveBeenCalled();
+      expect(blockedEvaluate).not.toHaveBeenCalled();
+
+      const optedInExec = vi.fn(async (_cmd, args) => {
+        const subcommand = args.slice(2).join(' ');
+        if (subcommand === 'exec-out screencap -p') {
+          return { stdout: pngBytes, stderr: Buffer.alloc(0) };
+        }
+        return { stdout: 'x-api-key: opted-in-secret\n', stderr: '' };
+      });
+
+      await captureFailureDiagnostics({
+        diagnosticsDir: optedInDir,
+        serial: 'R5CT123456A',
+        allowAttachedDevice: true,
+        includeScreenshot: false,
+        error: new Error('physical device redacted diagnostics'),
+        execFileImpl: optedInExec,
+        logger: { error: () => {} },
+      });
+
+      expect((await readdir(optedInDir)).sort()).toEqual([...REDACTED_DIAGNOSTIC_FILES].sort());
+
+      await captureFailureDiagnostics({
+        diagnosticsDir: optedInDir,
+        serial: 'R5CT123456A',
+        allowAttachedDevice: true,
+        includeScreenshot: true,
+        error: new Error('physical device with local screenshot opt-in'),
+        execFileImpl: optedInExec,
+        logger: { error: () => {} },
+      });
+
+      expect((await readdir(optedInDir)).sort()).toEqual(
+        [...REDACTED_DIAGNOSTIC_FILES, 'screencap.png'].sort(),
+      );
+      const screencap = await readFile(join(optedInDir, 'screencap.png'));
+      expect(Buffer.compare(screencap, pngBytes)).toBe(0);
+    } finally {
+      await rm(blockedDir, { recursive: true, force: true });
+      await rm(optedInDir, { recursive: true, force: true });
     }
   });
 

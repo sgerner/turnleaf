@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(ci): exclude raw screenshots from diagnostic uploads and gate attached-device capture
 - fix: queue sync retries and upload Android failure snapshots
 - chore(deps): patch transitive npm audit advisories
 - fix: share generation-bound reader sync and gate recovery reachability on I/O

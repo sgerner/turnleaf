@@ -5,9 +5,13 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
+  DIAGNOSTIC_ARTIFACT_ALLOWED_FILES,
+  auditDiagnosticArtifactUploads,
   auditWorkflowContent,
   checkWorkflowPins,
+  extractUploadArtifactSteps,
   formatPinViolations,
+  resolveUploadArtifactFiles,
   validateUsesReference,
 } from './check-workflow-pins.mjs';
 
@@ -35,6 +39,112 @@ describe('workflow SHA pin verification', () => {
     expect(releaseWorkflow).toContain(
       "if: failure() && steps.release_preflight.outputs.already_released != 'true'",
     );
+  });
+
+  it('enforces an explicit diagnostic artifact allowlist so raw screenshots cannot be uploaded', async () => {
+    const [ciWorkflow, releaseWorkflow] = await Promise.all([
+      readFile(join(workflowsDir, 'ci.yml'), 'utf8'),
+      readFile(join(workflowsDir, 'android-release.yml'), 'utf8'),
+    ]);
+
+    expect(auditDiagnosticArtifactUploads(ciWorkflow, '.github/workflows/ci.yml')).toEqual([]);
+    expect(
+      auditDiagnosticArtifactUploads(releaseWorkflow, '.github/workflows/android-release.yml'),
+    ).toEqual([]);
+
+    const ciDiagStep = extractUploadArtifactSteps(ciWorkflow, '.github/workflows/ci.yml').find(
+      (step) => step.artifactName === 'android-emulator-diagnostics',
+    );
+    const releaseDiagStep = extractUploadArtifactSteps(
+      releaseWorkflow,
+      '.github/workflows/android-release.yml',
+    ).find((step) => step.artifactName === 'android-release-emulator-diagnostics');
+
+    expect(ciDiagStep).toBeDefined();
+    expect(releaseDiagStep).toBeDefined();
+
+    for (const [step, dir] of [
+      [ciDiagStep, '/tmp/runner/android-emulator-diagnostics'],
+      [releaseDiagStep, '/tmp/runner/android-release-emulator-diagnostics'],
+    ]) {
+      const candidateFiles = [
+        ...DIAGNOSTIC_ARTIFACT_ALLOWED_FILES.map((file) => `${dir}/${file}`),
+        `${dir}/screencap.png`,
+        `${dir}/screenshots/screencap.png`,
+        `${dir}/capture.jpg`,
+        `${dir}/frame.webp`,
+        `${dir}/unredacted-dump.txt`,
+      ];
+
+      const uploaded = resolveUploadArtifactFiles(step.pathPatterns, candidateFiles, {
+        'runner.temp': '/tmp/runner',
+      });
+
+      expect(uploaded).toEqual(
+        [...DIAGNOSTIC_ARTIFACT_ALLOWED_FILES].sort().map((file) => `${dir}/${file}`),
+      );
+      expect(uploaded.some((file) => file.endsWith('.png'))).toBe(false);
+      expect(uploaded).not.toContain(`${dir}/screencap.png`);
+      expect(uploaded).not.toContain(`${dir}/screenshots/screencap.png`);
+    }
+
+    const wholeDirWorkflow = [
+      'name: Unsafe directory upload',
+      'jobs:',
+      '  smoke:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - name: Upload Android emulator diagnostics',
+      '        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2',
+      '        with:',
+      '          name: android-emulator-diagnostics',
+      '          path: ${{ runner.temp }}/android-emulator-diagnostics',
+    ].join('\n');
+    expect(auditDiagnosticArtifactUploads(wholeDirWorkflow, 'ci.yml')).toEqual([
+      expect.objectContaining({
+        filePath: 'ci.yml',
+        line: 7,
+        reason: expect.stringContaining('must allowlist only'),
+      }),
+    ]);
+
+    const rawPngWorkflow = [
+      'name: Unsafe PNG upload',
+      'jobs:',
+      '  smoke:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - name: Upload Android emulator diagnostics',
+      '        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2',
+      '        with:',
+      '          name: android-emulator-diagnostics',
+      '          path: |',
+      '            ${{ runner.temp }}/android-emulator-diagnostics/logcat.txt',
+      '            ${{ runner.temp }}/android-emulator-diagnostics/screencap.png',
+    ].join('\n');
+    const pngViolations = auditDiagnosticArtifactUploads(rawPngWorkflow, 'ci.yml');
+    expect(pngViolations.length).toBeGreaterThan(0);
+    expect(pngViolations.map((item) => item.reason).join('\n')).toContain('screencap.png');
+
+    const wildcardAndEnvWorkflow = [
+      'name: Unsafe wildcard and opt-in env',
+      'jobs:',
+      '  smoke:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - name: Run journey',
+      '        env:',
+      "          ANDROID_DIAGNOSTICS_INCLUDE_SCREENSHOT: '1'",
+      "          ANDROID_DIAGNOSTICS_ALLOW_ATTACHED_DEVICE: '1'",
+      '        run: npm run android:journey',
+      '      - name: Upload Android emulator diagnostics',
+      '        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2',
+      '        with:',
+      '          name: android-emulator-diagnostics',
+      '          path: ${{ runner.temp }}/android-emulator-diagnostics/*',
+    ].join('\n');
+    const wildcardViolations = auditDiagnosticArtifactUploads(wildcardAndEnvWorkflow, 'ci.yml');
+    expect(wildcardViolations.map((item) => item.line)).toEqual([8, 9, 12]);
   });
 
   it('gates macos-latest jobs on iOS changes and skips closed pull_request runs without path filters', async () => {

@@ -9,7 +9,13 @@ import { promisify } from 'node:util';
 import { createCdpClient } from './android-cdp.mjs';
 import { runCleanup } from './android-cleanup.mjs';
 import { resolveDeviceSerial } from './android-device.mjs';
-import { main as smoke, redactDiagnostics } from './android-smoke.mjs';
+import {
+  REDACTED_DIAGNOSTIC_FILES,
+  canCaptureDeviceDiagnostics,
+  isTruthyEnv,
+  main as smoke,
+  redactDiagnostics,
+} from './android-smoke.mjs';
 
 const packageName = process.env.ANDROID_PACKAGE_NAME || 'app.turnleaf.reader.debug';
 const title = 'Turnleaf CI EPUB';
@@ -28,7 +34,7 @@ const adb = async (...args) =>
     })
   ).stdout.trim();
 
-export { redactDiagnostics };
+export { REDACTED_DIAGNOSTIC_FILES, redactDiagnostics };
 
 export async function waitFor(label, check, { timeoutMs = 30_000, pollMs = 250 } = {}) {
   const end = Date.now() + timeoutMs;
@@ -383,12 +389,17 @@ export async function captureFailureDiagnostics({
   web,
   fixture,
   error,
+  allowAttachedDevice = isTruthyEnv(process.env.ANDROID_DIAGNOSTICS_ALLOW_ATTACHED_DEVICE),
+  includeScreenshot = isTruthyEnv(process.env.ANDROID_DIAGNOSTICS_INCLUDE_SCREENSHOT),
   execFileImpl = execFileAsync,
   logger = console,
 } = {}) {
-  const serialArgs = serial ? ['-s', serial] : [];
+  const allowDeviceCapture = canCaptureDeviceDiagnostics(serial, { allowAttachedDevice });
+  if (serial && !allowDeviceCapture) return;
+
+  const serialArgs = allowDeviceCapture ? ['-s', serial] : [];
   const runAdbText = async (...args) =>
-    serial
+    allowDeviceCapture
       ? redactDiagnostics(
           (
             await execFileImpl('adb', [...serialArgs, ...args], {
@@ -407,7 +418,7 @@ export async function captureFailureDiagnostics({
   await mkdir(targetDir, { recursive: true });
 
   let webViewSnapshot = { connected: false };
-  if (web) {
+  if (web && allowDeviceCapture) {
     try {
       const state = await web.evaluate(webViewDiagnosticExpression);
       webViewSnapshot = { connected: true, state };
@@ -458,7 +469,7 @@ export async function captureFailureDiagnostics({
     ),
   ]);
 
-  if (serial) {
+  if (allowDeviceCapture && includeScreenshot) {
     const screenshot = await execFileImpl('adb', [...serialArgs, 'exec-out', 'screencap', '-p'], {
       encoding: 'buffer',
       timeout: 20_000,
