@@ -67,9 +67,7 @@
 
   const bootAppearance = resolveInitialAppearance();
   const initialBootLocale = readBootLocaleCache();
-  if (initialBootLocale) {
-    untrack(() => initLocale(initialBootLocale));
-  }
+  untrack(() => initLocale(initialBootLocale ?? 'system'));
 
   let server = $state<ServerConfig | null>(null);
   let booting = $state(Capacitor.isNativePlatform());

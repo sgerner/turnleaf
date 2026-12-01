@@ -54,7 +54,7 @@ const LOCALE_MESSAGES: Record<LocaleCode, PartialMessages> = {
 };
 
 export function isLocaleCode(value: string): value is LocaleCode {
-  return value in LOCALE_MESSAGES;
+  return typeof value === 'string' && Object.hasOwn(LOCALE_MESSAGES, value);
 }
 
 export function isMessageKey(value: unknown): value is MessageKey {
@@ -66,12 +66,12 @@ export function hasMessageDescriptor(
 ): value is { readonly descriptor: MessageDescriptor } {
   if (!value || typeof value !== 'object' || !('descriptor' in value)) return false;
   const candidate = (value as { descriptor?: unknown }).descriptor;
-  if (!candidate || typeof candidate !== 'object') return false;
+  if (!candidate || typeof candidate !== 'object' || !Object.hasOwn(candidate, 'key')) return false;
   return isMessageKey((candidate as { key?: unknown }).key);
 }
 
 export function normalizeLocalePreference(value: string | null | undefined): LocalePreference {
-  if (!value || value === 'system') return 'system';
+  if (typeof value !== 'string' || !value || value === 'system') return 'system';
   return isLocaleCode(value) ? value : 'system';
 }
 
@@ -120,7 +120,7 @@ export function resolveLocale(
 export function formatMessage(template: string, params?: MessageParams): string {
   if (!params) return template;
   return template.replace(/\{(\w+)\}/g, (match, name: string) => {
-    const value = params[name];
+    const value = Object.hasOwn(params, name) ? params[name] : undefined;
     return value === undefined ? match : String(value);
   });
 }
@@ -131,10 +131,15 @@ export function translateWithLang(
   params?: MessageParams,
   overrides?: Partial<Record<LocaleCode, PartialMessages>>,
 ): TranslatedText {
-  const table = overrides?.[locale] ?? LOCALE_MESSAGES[locale];
-  const localTemplate = table?.[key];
-  const usedEnglishFallback = locale !== 'en' && localTemplate === undefined;
-  const text = formatMessage(localTemplate ?? en[key], params);
+  const safeLocale: LocaleCode = isLocaleCode(locale) ? locale : 'en';
+  const table =
+    overrides && Object.hasOwn(overrides, safeLocale)
+      ? overrides[safeLocale]
+      : LOCALE_MESSAGES[safeLocale];
+  const localTemplate = table && Object.hasOwn(table, key) ? table[key] : undefined;
+  const fallbackTemplate = Object.hasOwn(en, key) ? en[key] : key;
+  const usedEnglishFallback = safeLocale !== 'en' && localTemplate === undefined;
+  const text = formatMessage(localTemplate ?? fallbackTemplate, params);
   return usedEnglishFallback ? { text, lang: 'en' } : { text };
 }
 
@@ -172,11 +177,16 @@ export function interpolateSegments(
   params?: SegmentParams,
   overrides?: Partial<Record<LocaleCode, PartialMessages>>,
 ): TranslatedText[] {
-  const table = overrides?.[locale] ?? LOCALE_MESSAGES[locale];
-  const localTemplate = table?.[key];
+  const safeLocale: LocaleCode = isLocaleCode(locale) ? locale : 'en';
+  const table =
+    overrides && Object.hasOwn(overrides, safeLocale)
+      ? overrides[safeLocale]
+      : LOCALE_MESSAGES[safeLocale];
+  const localTemplate = table && Object.hasOwn(table, key) ? table[key] : undefined;
+  const fallbackTemplate = Object.hasOwn(en, key) ? en[key] : key;
   const templateLang: 'en' | undefined =
-    locale !== 'en' && localTemplate === undefined ? 'en' : undefined;
-  const template = localTemplate ?? en[key];
+    safeLocale !== 'en' && localTemplate === undefined ? 'en' : undefined;
+  const template = localTemplate ?? fallbackTemplate;
   if (!params) {
     return mergeSegments([
       templateLang ? { text: template, lang: templateLang } : { text: template },
@@ -192,7 +202,7 @@ export function interpolateSegments(
       raw.push(templateLang ? { text: slice, lang: templateLang } : { text: slice });
     }
     const name = match[1]!;
-    const value = params[name];
+    const value = Object.hasOwn(params, name) ? params[name] : undefined;
     if (value === undefined) {
       raw.push(templateLang ? { text: match[0], lang: templateLang } : { text: match[0] });
     } else if (Array.isArray(value)) {

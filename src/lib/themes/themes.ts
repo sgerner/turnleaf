@@ -54,6 +54,7 @@ export interface BootThemeCache extends ThemeSurfaceTokens {
 }
 
 export const BOOT_THEME_STORAGE_KEY = 'turnleaf_boot_theme_v1';
+export const BOOT_LOCALE_STORAGE_KEY = 'turnleaf_boot_locale_v1';
 export const DEFAULT_THEME: SkeletonTheme = 'fennec';
 export const DEFAULT_MODE: UiMode = 'dark';
 
@@ -303,11 +304,20 @@ export function readBootLocaleCache(): LocaleCode | null {
   const storage = getSafeLocalStorage();
   if (!storage) return null;
   try {
+    const rawDedicated = storage.getItem(BOOT_LOCALE_STORAGE_KEY);
+    if (rawDedicated === 'system') return null;
+    if (typeof rawDedicated === 'string' && isLocaleCode(rawDedicated)) return rawDedicated;
+  } catch {
+    return null;
+  }
+  try {
     const raw = storage.getItem(BOOT_THEME_STORAGE_KEY);
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return null;
-    const candidate = (parsed as { uiLocale?: unknown }).uiLocale;
+    const candidate = Object.hasOwn(parsed, 'uiLocale')
+      ? (parsed as { uiLocale?: unknown }).uiLocale
+      : undefined;
     return typeof candidate === 'string' && isLocaleCode(candidate) ? candidate : null;
   } catch {
     return null;
@@ -324,10 +334,9 @@ export function readBootThemeCache(): BootThemeCache | null {
     if (typeof parsed.theme !== 'string' || !isSkeletonTheme(parsed.theme)) return null;
     if (parsed.mode !== 'light' && parsed.mode !== 'dark') return null;
     const defaults = themeTokens[parsed.theme];
+    const rawUiLocale = Object.hasOwn(parsed, 'uiLocale') ? parsed.uiLocale : undefined;
     const validLocale =
-      typeof parsed.uiLocale === 'string' && isLocaleCode(parsed.uiLocale)
-        ? parsed.uiLocale
-        : undefined;
+      typeof rawUiLocale === 'string' && isLocaleCode(rawUiLocale) ? rawUiLocale : undefined;
     return {
       theme: parsed.theme,
       mode: parsed.mode,
@@ -427,9 +436,7 @@ export function clearBootThemeCache(): void {
 export function applyCachedBootTheme(): { theme: SkeletonTheme; mode: UiMode } {
   const cached = readBootThemeCache();
   const bootLocale = cached?.uiLocale ?? readBootLocaleCache();
-  if (bootLocale) {
-    initLocale(bootLocale);
-  }
+  initLocale(bootLocale ?? 'system');
   const theme = cached?.theme ?? DEFAULT_THEME;
   const mode = cached?.mode ?? DEFAULT_MODE;
 

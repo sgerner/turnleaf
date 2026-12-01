@@ -213,12 +213,14 @@ export function localizeError(
   }
 
   if (error instanceof ServerUrlError) {
-    const key = SERVER_URL_ERROR_KEYS[error.code];
-    return translateWithLang(locale, key, undefined, overrides);
+    if (Object.hasOwn(SERVER_URL_ERROR_KEYS, error.code)) {
+      return translateWithLang(locale, SERVER_URL_ERROR_KEYS[error.code], undefined, overrides);
+    }
+    return unmappedEnglishFallback(error.message, locale);
   }
 
   if (error instanceof KavitaError) {
-    if (error.code) {
+    if (error.code && Object.hasOwn(KAVITA_ERROR_KEYS, error.code)) {
       return translateWithLang(locale, KAVITA_ERROR_KEYS[error.code], error.params, overrides);
     }
     const inferred = inferKavitaCodeFromMessage(error.message);
@@ -238,7 +240,7 @@ export function localizeError(
     if (inferredCode) {
       return translateWithLang(locale, EPUB_ERROR_KEYS[inferredCode], undefined, overrides);
     }
-    if (error.code !== 'corrupted-archive') {
+    if (error.code !== 'corrupted-archive' && Object.hasOwn(EPUB_ERROR_KEYS, error.code)) {
       return translateWithLang(locale, EPUB_ERROR_KEYS[error.code], undefined, overrides);
     }
     return unmappedEnglishFallback(error.message, locale);

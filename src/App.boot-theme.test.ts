@@ -189,8 +189,104 @@ describe('App cold boot appearance and reconciliation', () => {
       'turnleaf_boot_theme_v1',
       JSON.stringify({ theme: 'fennec', mode: 'dark', uiLocale: '<script>alert(1)</script>' }),
     );
+    document.documentElement.lang = 'ja';
     new Function(script)();
     expect(document.documentElement.lang).toBe('en');
+
+    for (const inheritedKey of [
+      'constructor',
+      'toString',
+      '__proto__',
+      'hasOwnProperty',
+      'valueOf',
+    ]) {
+      window.localStorage.setItem(
+        'turnleaf_boot_theme_v1',
+        `{"theme":"fennec","mode":"dark","uiLocale":"${inheritedKey}"}`,
+      );
+      document.documentElement.lang = 'ja';
+      new Function(script)();
+      expect(document.documentElement.lang).toBe('en');
+
+      window.localStorage.setItem('turnleaf_boot_locale_v1', inheritedKey);
+      document.documentElement.lang = 'ja';
+      new Function(script)();
+      expect(document.documentElement.lang).toBe('en');
+    }
+
+    window.localStorage.setItem('turnleaf_boot_locale_v1', 'fr');
+    window.localStorage.setItem(
+      'turnleaf_boot_theme_v1',
+      JSON.stringify({ theme: 'fennec', mode: 'dark' }),
+    );
+    new Function(script)();
+    expect(document.documentElement.lang).toBe('fr');
+  });
+
+  it('rejects inherited Object.prototype keys and corrupt saved locale values in both boot cache and runtime preference reconciliation', async () => {
+    const originalLanguagesDescriptor = Object.getOwnPropertyDescriptor(navigator, 'languages');
+    Object.defineProperty(navigator, 'languages', {
+      configurable: true,
+      value: ['es-ES', 'en-US'],
+    });
+
+    try {
+      for (const corrupt of ['constructor', 'toString', '__proto__', 'hasOwnProperty', 'valueOf']) {
+        window.localStorage.setItem(
+          'turnleaf_boot_theme_v1',
+          `{"theme":"eink","mode":"light","uiLocale":"${corrupt}"}`,
+        );
+        window.localStorage.setItem('turnleaf_boot_locale_v1', corrupt);
+        expect(readBootLocaleCache()).toBeNull();
+      }
+
+      window.localStorage.removeItem('turnleaf_boot_locale_v1');
+      writeBootThemeCache('eink', 'light', 'constructor');
+      expect(readBootLocaleCache()).toBeNull();
+      expect(
+        JSON.parse(window.localStorage.getItem('turnleaf_boot_theme_v1') ?? '{}'),
+      ).not.toHaveProperty('uiLocale');
+
+      // Seed corrupt boot cache and corrupt SQLite preference ('constructor' then 'toString')
+      window.localStorage.setItem(
+        'turnleaf_boot_theme_v1',
+        '{"theme":"eink","mode":"light","uiLocale":"constructor"}',
+      );
+      let resolvePreferences!: (value: Map<string, string>) => void;
+      mocks.getPreferences.mockImplementationOnce(
+        () =>
+          new Promise<Map<string, string>>((resolve) => {
+            resolvePreferences = resolve;
+          }),
+      );
+
+      instance = mount(App, { target });
+      flushSync();
+
+      // Cold splash falls back safely to resolved system locale ('es')
+      expect(document.documentElement.lang).toBe('es');
+      expect(target.querySelector('main')?.getAttribute('aria-label')).toBe('Abriendo Turnleaf');
+
+      // Runtime SQLite preference returns inherited key 'toString' -> falls back safely to 'es' and strips corrupt boot cache key
+      resolvePreferences(
+        new Map([
+          ['uiTheme', 'eink'],
+          ['uiMode', 'light'],
+          ['uiLocale', 'toString'],
+        ]),
+      );
+
+      await vi.waitFor(() => {
+        expect(target.querySelector('#onboarding-language[data-language-select]')).not.toBeNull();
+      });
+      expect(document.documentElement.lang).toBe('es');
+      expect(target.querySelector<HTMLSelectElement>('#onboarding-language')?.value).toBe('system');
+      expect(readBootLocaleCache()).toBeNull();
+    } finally {
+      if (originalLanguagesDescriptor) {
+        Object.defineProperty(navigator, 'languages', originalLanguagesDescriptor);
+      }
+    }
   });
 
   it('restores cached uiLocale during cold splash and preserves it on databaseOpenFailed recovery screen', async () => {

@@ -187,9 +187,11 @@ export function redirectTarget(
     );
   }
 
+  let current: URL;
   let destination: URL;
   try {
-    destination = new URL(location, currentUrl);
+    current = new URL(currentUrl);
+    destination = new URL(location, current);
   } catch {
     throw new KavitaError(
       'Kavita returned an invalid redirect address.',
@@ -199,28 +201,21 @@ export function redirectTarget(
     );
   }
 
-  let current: URL | null;
-  try {
-    current = new URL(currentUrl);
-  } catch {
-    current = null;
-  }
-
   if (
     (destination.protocol !== 'http:' && destination.protocol !== 'https:') ||
-    (current?.protocol === 'https:' && destination.protocol === 'http:') ||
+    (current.protocol === 'https:' && destination.protocol === 'http:') ||
     destination.origin !== serverOrigin ||
     destination.username ||
     destination.password ||
     hasSensitiveAuthQuery(destination)
   ) {
     const [message, code]: [string, KavitaErrorCode] =
-      current?.protocol === 'http:' && destination.protocol === 'https:'
+      current.protocol === 'http:' && destination.protocol === 'https:'
         ? [
             'Kavita redirected from HTTP to HTTPS. Update the saved address to its final HTTPS address.',
             'redirect-http-to-https',
           ]
-        : current?.protocol === 'https:' && destination.protocol === 'http:'
+        : current.protocol === 'https:' && destination.protocol === 'http:'
           ? [
               'Kavita redirected from HTTPS to insecure HTTP. Check the server’s proxy configuration.',
               'redirect-https-to-http',

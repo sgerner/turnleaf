@@ -26,6 +26,7 @@ import {
   hasMessageDescriptor,
   initLocale,
   interpolateSegments,
+  isLocaleCode,
   isMessageKey,
   normalizeLocalePreference,
   resolveSystemLocale,
@@ -80,6 +81,47 @@ describe('i18n locale resolution and fallback', () => {
     expect(normalizeLocalePreference('de')).toBe('de');
     expect(normalizeLocalePreference('ja')).toBe('ja');
     expect(normalizeLocalePreference('ko')).toBe('system');
+  });
+
+  it('rejects inherited Object.prototype keys across locale validation, message formatting, descriptors, and error localization', () => {
+    const inheritedKeys = ['constructor', 'toString', '__proto__', 'hasOwnProperty', 'valueOf'];
+    for (const key of inheritedKeys) {
+      expect(isLocaleCode(key)).toBe(false);
+      expect(isMessageKey(key)).toBe(false);
+      expect(normalizeLocalePreference(key)).toBe('system');
+      expect(initLocale(key)).toBe('en');
+      expect(getLocalePreference()).toBe('system');
+      expect(setLocalePreference(key as unknown as 'en')).toBe('en');
+      expect(getLocalePreference()).toBe('system');
+    }
+
+    expect(formatMessage('Hello {constructor} {toString} {name}', { name: 'World' })).toBe(
+      'Hello {constructor} {toString} World',
+    );
+    expect(
+      interpolateSegments('es', 'library.lastError', {
+        // Inherited keys on params object must not match {error}
+      }),
+    ).toEqual([{ text: 'Último error: {error}' }]);
+
+    const protoDescriptor = Object.create({ key: 'settings.title' }) as { key?: unknown };
+    expect(hasMessageDescriptor({ descriptor: protoDescriptor })).toBe(false);
+    expect(hasMessageDescriptor({ descriptor: { key: 'toString' } })).toBe(false);
+
+    expect(translateWithLang('constructor' as unknown as 'en', 'settings.title')).toEqual({
+      text: 'Settings',
+    });
+
+    const corruptKavitaErr = new KavitaError(
+      'Custom server failure',
+      'server',
+      500,
+      'constructor' as unknown as 'http-status',
+    );
+    expect(localizeError(corruptKavitaErr, 'library.msg.refreshFailed', 'es')).toEqual({
+      text: 'Custom server failure',
+      lang: 'en',
+    });
   });
 
   it('interpolates named parameters and leaves missing parameters intact', () => {
