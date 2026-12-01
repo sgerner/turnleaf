@@ -59,6 +59,9 @@ const harness = vi.hoisted(() => {
     readerProps: null as {
       bookId: string;
       title: string;
+      initialCfi?: string | null;
+      initialXPath?: string | null;
+      initialPercentage?: number | null;
       onBack: () => void;
       onRelocated: (location: {
         cfi: string;
@@ -67,6 +70,7 @@ const harness = vi.hoisted(() => {
         spineIndex: number;
       }) => void;
       onSyncLatest?: ((manual: boolean) => Promise<unknown>) | undefined;
+      registerFlushHandler?: ((handler: () => void) => () => void) | undefined;
     } | null,
     emitNetworkChange(status: ConnectionStatus) {
       this.networkStatus = status;
@@ -370,6 +374,9 @@ vi.mock('./Reader.svelte', async () => {
   interface MockReaderProps {
     bookId: string;
     title: string;
+    initialCfi?: string | null;
+    initialXPath?: string | null;
+    initialPercentage?: number | null;
     onBack: () => void;
     onRelocated: (location: {
       cfi: string;
@@ -378,6 +385,7 @@ vi.mock('./Reader.svelte', async () => {
       spineIndex: number;
     }) => void;
     onSyncLatest?: ((manual: boolean) => Promise<unknown>) | undefined;
+    registerFlushHandler?: ((handler: () => void) => () => void) | undefined;
   }
   const { createRawSnippet } = await import('svelte');
   const snippet = createRawSnippet((props: () => MockReaderProps) => ({
@@ -2445,6 +2453,221 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       setTimeoutSpy.mockRestore();
       clearTimeoutSpy.mockRestore();
       vi.mocked(CapacitorHttp.request).mockImplementation(defaultNativeRequest);
+    }
+  });
+
+  it('sends zero authenticated requests when Network.getStatus() transiently reports connected during teardown across app-background and window-online events, and awaits deferred SQLite writes across Reader close/reopen', async () => {
+    fixture = await startKavitaFixture('lan-key-1', { seriesCount: 1 });
+    harness.networkStatus = { connected: true, connectionType: 'wifi' };
+
+    const { Network } = await import('@capacitor/network');
+    const database = await import('../database/database');
+    const { saveApiKey } = await import('../native/credentials');
+    const { default: Library } = await import('./Library.svelte');
+
+    function createDeferred<T = void>() {
+      let resolve!: (value: T | PromiseLike<T>) => void;
+      const promise = new Promise<T>((res) => {
+        resolve = res;
+      });
+      return { promise, resolve };
+    }
+
+    const defaultGetStatus = vi.mocked(Network.getStatus).getMockImplementation()!;
+    const baseCreateAdapter = harness.createAdapter!;
+    let holdProgressExecuteSet: (() => Promise<void>) | null = null;
+    harness.createAdapter = () => {
+      const adapter = baseCreateAdapter() as {
+        executeSet: (tasks: capSQLiteSet[], transaction?: boolean) => Promise<unknown>;
+      };
+      const origExecuteSet = adapter.executeSet.bind(adapter);
+      return {
+        ...adapter,
+        async executeSet(tasks: capSQLiteSet[], transaction = true) {
+          if (
+            holdProgressExecuteSet &&
+            tasks.some((task) => task.statement?.includes('INSERT INTO reading_state'))
+          ) {
+            await holdProgressExecuteSet();
+          }
+          return origExecuteSet(tasks, transaction);
+        },
+      };
+    };
+
+    try {
+      const server: ServerConfig = {
+        id: 'primary',
+        displayName: 'Books',
+        baseUrl: fixture.baseUrl,
+        credentialRef: 'server_primary_api_key',
+        kavitaVersion: '0.8.4',
+        lastConnectedAt: '2026-01-01T00:00:00.000Z',
+      };
+      await saveApiKey(server.credentialRef, 'lan-key-1');
+      await database.saveServer(server);
+
+      const bookOne: BookRecord = {
+        id: 'primary:1:101',
+        serverId: 'primary',
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 10,
+        chapterId: 101,
+        title: 'LAN Odyssey',
+        author: 'Author',
+        series: 'LAN Odyssey',
+        descriptionHtml: null,
+        format: 'epub',
+        pages: 10,
+        pagesRead: 2,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        lastReadAt: '2026-01-02T00:00:00.000Z',
+        downloadPath: 'books/primary-1-101.epub',
+        downloadStatus: 'available',
+        fileSize: epubBytes.byteLength,
+      };
+      harness.files.set(bookOne.downloadPath!, epubBytes);
+      await database.reconcileBooks('primary', [bookOne], {
+        snapshotStartedAt: '2026-01-01T00:00:00.000Z',
+      });
+      await database.markDownloaded(bookOne.id, bookOne.downloadPath!, epubBytes.byteLength);
+      await database.saveLocalProgress(
+        bookOne,
+        'epubcfi(/6/4!/4/2:0)',
+        '/body/DocFragment[2]/body/p[1]',
+        0.2,
+        1,
+      );
+
+      mountedComponent = mount(Library, {
+        target: container!,
+        props: {
+          server,
+          apiKey: 'lan-key-1',
+          theme: 'vintage',
+          mode: 'dark',
+          onThemeChange: vi.fn(),
+          onModeChange: vi.fn(),
+          onApiKeyChange: vi.fn(),
+          onServerDeleted: vi.fn(),
+          onChangeServerAddress: vi.fn(),
+        },
+      });
+
+      await waitForCondition(
+        () =>
+          fixture!.uploads.length === 1 &&
+          harness.files.has('covers/primary/1.img') &&
+          Boolean(
+            container!.querySelector('button[aria-label="Refresh library"]:not(:disabled)'),
+          ) &&
+          Boolean(container!.querySelector('[data-book-id="primary:1:101"] [data-book-open]')),
+      );
+      fixture.uploads.length = 0;
+      fixture.requests.length = 0;
+
+      // Part 1: Radio teardown starts while Network.getStatus() transiently reports connected cellular.
+      let staleDuringTeardown = true;
+      vi.mocked(Network.getStatus).mockImplementation(async () =>
+        staleDuringTeardown
+          ? { connected: true, connectionType: 'cellular' }
+          : { ...harness.networkStatus },
+      );
+
+      for (const listener of harness.networkListeners) {
+        listener({ connected: false, connectionType: 'none' });
+      }
+      flushSync();
+
+      // Queue unsynced progress in SQLite and trigger app-background + window 'online' + trailing listener + active open probe
+      await database.saveLocalProgress(
+        bookOne,
+        'epubcfi(/6/4!/4/4:0)',
+        '/body/DocFragment[3]/body/p[1]',
+        0.4,
+        2,
+      );
+      harness.emitAppState(false);
+      window.dispatchEvent(new Event('online'));
+      for (const listener of harness.networkListeners) {
+        listener({ connected: true, connectionType: 'cellular' });
+      }
+      // Also trigger an active book-open probe during settling while Network.getStatus() is stale
+      container!
+        .querySelector<HTMLButtonElement>('[data-book-id="primary:1:101"] [data-book-open]')!
+        .click();
+      await waitForCondition(() => harness.readerProps !== null);
+      expect(harness.readerProps?.initialCfi).toBe('epubcfi(/6/4!/4/4:0)');
+      await new Promise((resolve) => setTimeout(resolve, 120));
+
+      // Still within the 300ms settling window: zero authenticated requests (including zero get-progress probes)!
+      expect(fixture.requests).toHaveLength(0);
+      expect(fixture.uploads).toHaveLength(0);
+
+      // Radio finishes tearing down before the 300ms recheck resolves
+      staleDuringTeardown = false;
+      harness.networkStatus = { connected: false, connectionType: 'none' };
+      await new Promise((resolve) => setTimeout(resolve, 240));
+
+      expect(fixture.requests).toHaveLength(0);
+      expect(fixture.uploads).toHaveLength(0);
+
+      // Part 2: Defer native SQLite executeSet on Reader close, then immediately reopen
+      const writeStarted = createDeferred<void>();
+      const releaseWrite = createDeferred<void>();
+      holdProgressExecuteSet = async () => {
+        writeStarted.resolve();
+        await releaseWrite.promise;
+      };
+
+      const unregisterFlush = harness.readerProps!.registerFlushHandler?.(() => {
+        harness.readerProps?.onRelocated({
+          cfi: 'epubcfi(/6/8!/4/6:0)',
+          xpath: '/body/DocFragment[5]/body/p[2]',
+          percentage: 0.7,
+          spineIndex: 4,
+        });
+      });
+
+      container!.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
+      await writeStarted.promise;
+
+      // Reopening is blocked until the deferred SQLite write completes
+      expect(
+        container!.querySelector('[data-book-id="primary:1:101"] [data-book-open]'),
+      ).toBeNull();
+
+      holdProgressExecuteSet = null;
+      releaseWrite.resolve();
+      unregisterFlush?.();
+
+      await waitForCondition(() =>
+        Boolean(container!.querySelector('[data-book-id="primary:1:101"] [data-book-open]')),
+      );
+      container!
+        .querySelector<HTMLButtonElement>('[data-book-id="primary:1:101"] [data-book-open]')!
+        .click();
+      await waitForCondition(() => harness.readerProps !== null);
+      expect(harness.readerProps?.initialCfi).toBe('epubcfi(/6/8!/4/6:0)');
+      expect(harness.readerProps?.initialPercentage).toBe(0.7);
+
+      container!.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
+      await waitForCondition(() => harness.readerProps === null);
+      expect(fixture.requests).toHaveLength(0);
+
+      // Part 3: Stable reconnection resumes queued sync with the latest 70% progress
+      harness.emitNetworkChange({ connected: true, connectionType: 'wifi' });
+      await waitForCondition(() => fixture!.uploads.length === 1);
+      expect(fixture.uploads[0]).toMatchObject({
+        chapterId: 101,
+        pageNum: 5,
+        bookScrollId: '/body/DocFragment[5]/body/p[2]',
+      });
+    } finally {
+      holdProgressExecuteSet = null;
+      harness.createAdapter = baseCreateAdapter;
+      vi.mocked(Network.getStatus).mockImplementation(defaultGetStatus);
     }
   });
 });

@@ -104,6 +104,7 @@
     onRetryDownload,
     onMountChange,
     registerBackHandler,
+    registerFlushHandler,
   }: {
     bookUrl: string;
     bookId: string;
@@ -122,6 +123,7 @@
     onRetryDownload?: (() => Promise<void>) | undefined;
     onMountChange?: ((mounted: boolean) => void) | undefined;
     registerBackHandler?: (handler: () => boolean) => () => void;
+    registerFlushHandler?: ((handler: () => void) => () => void) | undefined;
   } = $props();
 
   let viewport: HTMLDivElement;
@@ -213,6 +215,7 @@
   let saveTimer: number | null = null;
   let resumeHandle: PluginListenerHandle | null = null;
   let removeBackHandler: (() => void) | null = null;
+  let removeFlushHandler: (() => void) | null = null;
   let syncingLatest = $state(false);
   let destroyed = false;
   let localNavigationDuringSession = false;
@@ -234,6 +237,7 @@
     previousDocumentTitle = document.title;
     document.title = `${title} · Turnleaf`;
     if (registerBackHandler) removeBackHandler = registerBackHandler(handleBackButton);
+    if (registerFlushHandler) removeFlushHandler = registerFlushHandler(flushBeforeClose);
     window.addEventListener('keydown', handleKeyboardNavigation);
     const requestedBookId = bookId;
     const requestedKeys = readerPreferenceKeys(requestedBookId);
@@ -424,18 +428,24 @@
     }
   }
 
-  onDestroy(() => {
+  function flushBeforeClose(): void {
     flushPendingAppearance();
     session?.flushPendingNavigation?.();
+    flushPendingPreferences();
+  }
+
+  onDestroy(() => {
+    flushBeforeClose();
     destroyed = true;
     onMountChange?.(false);
     removeBackHandler?.();
     removeBackHandler = null;
+    removeFlushHandler?.();
+    removeFlushHandler = null;
     window.removeEventListener('keydown', handleKeyboardNavigation);
     document.title = previousDocumentTitle;
     if (hideTimer !== null) window.clearTimeout(hideTimer);
     if (tocVirtualizationFrame !== null) window.cancelAnimationFrame(tocVirtualizationFrame);
-    flushPendingPreferences();
     searchController?.abort();
     const handle = resumeHandle;
     resumeHandle = null;

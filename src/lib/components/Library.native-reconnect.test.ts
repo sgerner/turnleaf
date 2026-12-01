@@ -11,19 +11,49 @@ const state = vi.hoisted(() => {
   const networkListeners = new Set<
     (status: { connected: boolean; connectionType: string }) => void
   >();
+  const appStateListeners = new Set<(payload: { isActive: boolean }) => void>();
   let connected = false;
+  let connectionType = 'none';
   let onLine = false;
   let pendingItems: PendingSyncItem[] = [];
   const uploadedPayloads: unknown[] = [];
   let seriesRequests = 0;
+  let totalHttpRequests = 0;
+  let storedState = {
+    cfi: 'epubcfi(/6/4!/4/2)',
+    xpath: '//body/DocFragment[2]/body/h1',
+    percentage: 0.5,
+    localUpdatedAt: '2026-09-02T00:00:00.000Z',
+    syncedLocalUpdatedAt: null as string | null,
+    serverUpdatedAt: null as string | null,
+  };
+  const openedInitialLocations: Array<{
+    cfi: string | null;
+    xpath: string | null;
+    percentage: number | null;
+  }> = [];
+  let latestSession: {
+    emitLocation:
+      | ((next: SessionModule.ReaderLocation, origin: 'restore' | 'navigation' | 'link') => void)
+      | null;
+    pendingFlushLocation: SessionModule.ReaderLocation | null;
+  } | null = null;
 
   return {
     networkListeners,
+    appStateListeners,
     get connected() {
       return connected;
     },
     set connected(value: boolean) {
       connected = value;
+      connectionType = value ? 'wifi' : 'none';
+    },
+    get connectionType() {
+      return connectionType;
+    },
+    set connectionType(value: string) {
+      connectionType = value;
     },
     get onLine() {
       return onLine;
@@ -44,13 +74,45 @@ const state = vi.hoisted(() => {
     incrementSeriesRequests() {
       seriesRequests += 1;
     },
+    get totalHttpRequests() {
+      return totalHttpRequests;
+    },
+    incrementHttpRequests() {
+      totalHttpRequests += 1;
+    },
+    get storedState() {
+      return storedState;
+    },
+    set storedState(value: typeof storedState) {
+      storedState = value;
+    },
+    openedInitialLocations,
+    get latestSession() {
+      return latestSession;
+    },
+    set latestSession(value: typeof latestSession) {
+      latestSession = value;
+    },
     reset() {
       networkListeners.clear();
+      appStateListeners.clear();
       connected = false;
+      connectionType = 'none';
       onLine = false;
       pendingItems = [];
       uploadedPayloads.length = 0;
       seriesRequests = 0;
+      totalHttpRequests = 0;
+      storedState = {
+        cfi: 'epubcfi(/6/4!/4/2)',
+        xpath: '//body/DocFragment[2]/body/h1',
+        percentage: 0.5,
+        localUpdatedAt: '2026-09-02T00:00:00.000Z',
+        syncedLocalUpdatedAt: null,
+        serverUpdatedAt: null,
+      };
+      openedInitialLocations.length = 0;
+      latestSession = null;
     },
   };
 });
@@ -66,6 +128,7 @@ vi.mock('@capacitor/core', async (importOriginal) => {
     CapacitorHttp: {
       ...actual.CapacitorHttp,
       request: vi.fn(async (options: { url: string; method?: string; data?: unknown }) => {
+        state.incrementHttpRequests();
         const url = new URL(options.url);
         if (url.pathname === '/api/Reader/progress') {
           state.uploadedPayloads.push(options.data);
@@ -85,7 +148,7 @@ vi.mock('@capacitor/network', () => ({
   Network: {
     getStatus: vi.fn(async () => ({
       connected: state.connected,
-      connectionType: state.connected ? 'wifi' : 'none',
+      connectionType: state.connectionType,
     })),
     addListener: vi.fn(
       async (
@@ -105,7 +168,16 @@ vi.mock('@capacitor/network', () => ({
 
 vi.mock('@capacitor/app', () => ({
   App: {
-    addListener: vi.fn(async () => ({ remove: async () => undefined })),
+    addListener: vi.fn(
+      async (event: string, listener: (payload: { isActive: boolean }) => void) => {
+        if (event === 'appStateChange') state.appStateListeners.add(listener);
+        return {
+          remove: async () => {
+            state.appStateListeners.delete(listener);
+          },
+        };
+      },
+    ),
     exitApp: vi.fn(async () => undefined),
   },
 }));
@@ -147,15 +219,54 @@ vi.mock('../reader/session', async (importOriginal) => {
   return {
     ...actual,
     ReaderSession: class MockReaderSession {
-      open = vi.fn(async () => undefined);
-      next = vi.fn(async () => undefined);
+      emitLocation:
+        | ((next: SessionModule.ReaderLocation, origin: 'restore' | 'navigation' | 'link') => void)
+        | null = null;
+      pendingFlushLocation: SessionModule.ReaderLocation | null = null;
+
+      constructor() {
+        state.latestSession = this;
+      }
+
+      open = vi.fn(
+        async (
+          _viewport: HTMLElement,
+          initialCfi: string | null,
+          initialXPath: string | null,
+          initialPercentage: number | null,
+          _appearance: unknown,
+          onLocation: (
+            next: SessionModule.ReaderLocation,
+            origin: 'restore' | 'navigation' | 'link',
+          ) => void,
+        ) => {
+          this.emitLocation = onLocation;
+          state.openedInitialLocations.push({
+            cfi: initialCfi,
+            xpath: initialXPath,
+            percentage: initialPercentage,
+          });
+        },
+      );
+      next = vi.fn(async () => true);
       prev = vi.fn(async () => undefined);
+      previous = vi.fn(async () => undefined);
       goTo = vi.fn(async () => undefined);
+      applyAppearance = vi.fn();
       tableOfContents = () => [];
       getVisiblePassages = () => [];
       clearTextSelection = vi.fn();
       updateHighlights = vi.fn();
-      destroy = vi.fn();
+      flushPendingNavigation = vi.fn(() => {
+        if (this.pendingFlushLocation && this.emitLocation) {
+          const pending = this.pendingFlushLocation;
+          this.pendingFlushLocation = null;
+          this.emitLocation(pending, 'navigation');
+        }
+      });
+      destroy = vi.fn(() => {
+        this.flushPendingNavigation();
+      });
     },
   };
 });
@@ -172,8 +283,8 @@ const seededBook: BookRecord = {
   series: null,
   descriptionHtml: null,
   format: 'epub',
-  pages: 2,
-  pagesRead: 1,
+  pages: 10,
+  pagesRead: 2,
   createdAt: '2026-09-01T00:00:00.000Z',
   lastReadAt: '2026-09-02T00:00:00.000Z',
   downloadPath: 'books/book-1.epub',
@@ -183,17 +294,13 @@ const seededBook: BookRecord = {
 
 vi.mock('../database/database', () => ({
   getBooks: vi.fn(async () => [{ ...seededBook }]),
+  getBookById: vi.fn(async () => ({ ...seededBook })),
   getBookDescription: vi.fn(async () => null),
   getPreferences: vi.fn(async () => new Map<string, string>()),
   setPreference: vi.fn(async () => undefined),
   setPreferences: vi.fn(async () => undefined),
   getReadingState: vi.fn(async () => ({
-    cfi: 'epubcfi(/6/4!/4/2)',
-    xpath: '//body/DocFragment[2]/body/h1',
-    percentage: 0.5,
-    localUpdatedAt: '2026-09-02T00:00:00.000Z',
-    syncedLocalUpdatedAt: null,
-    serverUpdatedAt: null,
+    ...state.storedState,
     pendingSync: state.pendingItems.length > 0,
   })),
   getPendingSync: vi.fn(async () => [...state.pendingItems]),
@@ -208,8 +315,21 @@ vi.mock('../database/database', () => ({
     lastUpdatedAt: null,
   })),
   reconcileBooks: vi.fn(async () => undefined),
-  saveLocalProgress: vi.fn(async () => undefined),
+  isBookDownloadOutdated: vi.fn(() => false),
+  saveLocalProgress: vi.fn(
+    async (_book: BookRecord, cfi: string, xpath: string | null, percentage: number) => {
+      state.storedState = {
+        cfi,
+        xpath,
+        percentage,
+        localUpdatedAt: new Date().toISOString(),
+        syncedLocalUpdatedAt: null,
+        serverUpdatedAt: null,
+      };
+    },
+  ),
   saveRemoteProgress: vi.fn(async () => true),
+  acceptRemoteProgress: vi.fn(async () => true),
   markBookCompleted: vi.fn(async () => undefined),
   markDownloaded: vi.fn(async () => undefined),
   removeDownload: vi.fn(async () => undefined),
@@ -226,6 +346,16 @@ const server: ServerConfig = {
   lastConnectedAt: '2026-09-01T00:00:00.000Z',
 };
 
+function createDeferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 async function waitForCondition(check: () => boolean, timeoutMs = 2_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -235,7 +365,7 @@ async function waitForCondition(check: () => boolean, timeoutMs = 2_000): Promis
   expect(check()).toBe(true);
 }
 
-describe('Library native reconnect while Reader is open', () => {
+describe('Library native reconnect and Reader close/reopen serialization', () => {
   let target: HTMLDivElement;
   let mounted: Record<string, unknown> | null = null;
 
@@ -275,6 +405,7 @@ describe('Library native reconnect while Reader is open', () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     if (mounted) {
       await unmount(mounted);
       mounted = null;
@@ -341,5 +472,264 @@ describe('Library native reconnect while Reader is open', () => {
     expect(state.pendingItems).toHaveLength(0);
     await waitForCondition(() => state.seriesRequests >= 1);
     expect(state.seriesRequests).toBe(1);
+  });
+
+  it('flushes pending navigation and awaits deferred native saveLocalProgress on close before reopening is possible', async () => {
+    const database = await import('../database/database');
+    const Library = (await import('./Library.svelte')).default;
+
+    mounted = mount(Library, {
+      target,
+      props: {
+        server,
+        apiKey: 'test-key',
+        theme: 'fennec',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onChangeServerAddress: vi.fn(),
+      },
+    });
+
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    // 1. Open book initially at 50% (epubcfi(/6/4!/4/2))
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+    await waitForCondition(() => state.openedInitialLocations.length === 1);
+    expect(state.openedInitialLocations[0]?.cfi).toBe('epubcfi(/6/4!/4/2)');
+
+    // Reveal Reader controls so Back to library is clickable
+    const revealButton = target.querySelector<HTMLButtonElement>(
+      '[aria-label="Show reading controls"]',
+    );
+    revealButton?.click();
+    flushSync();
+    await waitForCondition(() => Boolean(target.querySelector('[aria-label="Back to library"]')));
+
+    // 2. Stage a pending navigation that flushes on close with a deferred native SQLite write
+    state.latestSession!.pendingFlushLocation = {
+      cfi: 'epubcfi(/6/8!/4/2)',
+      xpath: '//body/DocFragment[4]/body/p[1]',
+      percentage: 0.8,
+      spineIndex: 3,
+      href: 'chapter-4.xhtml',
+      chapterTitle: 'Chapter 4',
+      page: 4,
+      totalPages: 5,
+    };
+
+    const deferredFlushWrite = createDeferred<void>();
+    const flushWriteStarted = createDeferred<void>();
+    vi.mocked(database.saveLocalProgress).mockImplementationOnce(
+      async (_book, cfi, xpath, percentage) => {
+        flushWriteStarted.resolve();
+        await deferredFlushWrite.promise;
+        state.storedState = {
+          cfi,
+          xpath,
+          percentage,
+          localUpdatedAt: '2026-09-02T00:05:00.000Z',
+          syncedLocalUpdatedAt: null,
+          serverUpdatedAt: null,
+        };
+      },
+    );
+
+    target.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
+    flushSync();
+    await flushWriteStarted.promise;
+
+    // While the deferred native write is still in flight, close has NOT completed and reopening is impossible
+    expect(target.querySelector('[data-book-open]')).toBeNull();
+
+    // Resolve the deferred write and immediately reopen as soon as the Library card mounts
+    deferredFlushWrite.resolve();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+
+    await waitForCondition(() => state.openedInitialLocations.length === 2);
+    expect(state.openedInitialLocations[1]).toEqual({
+      cfi: 'epubcfi(/6/8!/4/2)',
+      xpath: '//body/DocFragment[4]/body/p[1]',
+      percentage: 0.8,
+    });
+
+    // 3. Also verify an already-in-flight deferred relocation started before clicking Back
+    target.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+    flushSync();
+    await waitForCondition(() => Boolean(target.querySelector('[aria-label="Back to library"]')));
+
+    const deferredInFlightWrite = createDeferred<void>();
+    const inFlightWriteStarted = createDeferred<void>();
+    vi.mocked(database.saveLocalProgress).mockImplementationOnce(
+      async (_book, cfi, xpath, percentage) => {
+        inFlightWriteStarted.resolve();
+        await deferredInFlightWrite.promise;
+        state.storedState = {
+          cfi,
+          xpath,
+          percentage,
+          localUpdatedAt: '2026-09-02T00:06:00.000Z',
+          syncedLocalUpdatedAt: null,
+          serverUpdatedAt: null,
+        };
+      },
+    );
+
+    state.latestSession!.emitLocation!(
+      {
+        cfi: 'epubcfi(/6/10!/4/2)',
+        xpath: '//body/DocFragment[5]/body/p[1]',
+        percentage: 0.9,
+        spineIndex: 4,
+        href: 'chapter-5.xhtml',
+        chapterTitle: 'Chapter 5',
+        page: 5,
+        totalPages: 5,
+      },
+      'navigation',
+    );
+    await inFlightWriteStarted.promise;
+
+    target.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
+    flushSync();
+    expect(target.querySelector('[data-book-open]')).toBeNull();
+
+    deferredInFlightWrite.resolve();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+
+    await waitForCondition(() => state.openedInitialLocations.length === 3);
+    expect(state.openedInitialLocations[2]).toEqual({
+      cfi: 'epubcfi(/6/10!/4/2)',
+      xpath: '//body/DocFragment[5]/body/p[1]',
+      percentage: 0.9,
+    });
+  });
+
+  it('preserves native settling guard across timer, app-background flush, and window-online events until accepted confirmation', async () => {
+    vi.useFakeTimers();
+    const { Network } = await import('@capacitor/network');
+    const Library = (await import('./Library.svelte')).default;
+
+    // Boot online cleanly and drain initial sync/refresh
+    state.connected = true;
+    state.connectionType = 'wifi';
+    state.onLine = true;
+    state.pendingItems = [];
+
+    mounted = mount(Library, {
+      target,
+      props: {
+        server,
+        apiKey: 'test-key',
+        theme: 'fennec',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onChangeServerAddress: vi.fn(),
+      },
+    });
+
+    await vi.advanceTimersByTimeAsync(50);
+    expect(state.seriesRequests).toBe(1);
+
+    // Queue unsynced local progress before radio teardown begins
+    state.pendingItems = [
+      {
+        bookId: seededBook.id,
+        payload: JSON.stringify({
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: 1,
+          pageNum: 4,
+          bookScrollId: '//body/DocFragment[4]/body/p[1]',
+        }),
+        revision: 2,
+        updatedAt: '2026-09-02T00:10:00.000Z',
+      },
+    ];
+    const baselineRequests = state.totalHttpRequests;
+
+    // Radio teardown starts: plugin emits potential loss / disconnect while Network.getStatus()
+    // transiently still reports an active cellular transport during the 300ms settling window.
+    state.connected = true;
+    state.connectionType = 'cellular';
+    for (const listener of state.networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    flushSync();
+
+    // 100ms into settling: fire app-background flush, window 'online', and a trailing cellular event
+    await vi.advanceTimersByTimeAsync(100);
+    for (const listener of state.appStateListeners) {
+      listener({ isActive: false });
+    }
+    window.dispatchEvent(new Event('online'));
+    for (const listener of state.networkListeners) {
+      listener({ connected: true, connectionType: 'cellular' });
+    }
+    await vi.advanceTimersByTimeAsync(150);
+
+    // Still inside the 300ms settling window (250ms elapsed): zero HTTP requests and still offline
+    expect(state.totalHttpRequests).toBe(baselineRequests);
+    expect(state.uploadedPayloads).toHaveLength(0);
+    expect(state.pendingItems).toHaveLength(1);
+
+    // Hold the 300ms recheck's Network.getStatus() call mid-flight and fire app-background + window 'online'
+    // to prove the settling guard is preserved all the way through accepted confirmation.
+    const heldConfirmation = createDeferred<{ connected: boolean; connectionType: string }>();
+    const confirmationStarted = createDeferred<void>();
+    vi.mocked(Network.getStatus).mockImplementationOnce(async () => {
+      confirmationStarted.resolve();
+      return heldConfirmation.promise;
+    });
+
+    await vi.advanceTimersByTimeAsync(60);
+    await confirmationStarted.promise;
+
+    for (const listener of state.appStateListeners) {
+      listener({ isActive: false });
+    }
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(20);
+
+    expect(state.totalHttpRequests).toBe(baselineRequests);
+    expect(state.uploadedPayloads).toHaveLength(0);
+
+    // Radio teardown completes as disconnected: confirmation resolves with 'none' -> zero requests
+    state.connected = false;
+    state.connectionType = 'none';
+    state.onLine = false;
+    heldConfirmation.resolve({ connected: false, connectionType: 'none' });
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(state.totalHttpRequests).toBe(baselineRequests);
+    expect(state.uploadedPayloads).toHaveLength(0);
+    expect(state.pendingItems).toHaveLength(1);
+
+    // Stable reconnection: queued sync and catalog refresh now resume cleanly
+    state.connected = true;
+    state.connectionType = 'wifi';
+    state.onLine = true;
+    for (const listener of state.networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+    await vi.advanceTimersByTimeAsync(350);
+
+    expect(state.uploadedPayloads).toHaveLength(1);
+    expect(state.uploadedPayloads[0]).toMatchObject({
+      chapterId: 1,
+      pageNum: 4,
+    });
+    expect(state.pendingItems).toHaveLength(0);
   });
 });
