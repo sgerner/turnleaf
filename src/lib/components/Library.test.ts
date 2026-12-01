@@ -812,9 +812,8 @@ describe('Library card snippets', () => {
         }),
     );
 
+    mocks.connected = true;
     const root = await mountLibrary();
-
-    // With 140px viewport height in list view (~152px rows + 2 overscan rows), rows 0..2 render initially
     expect(root.querySelector('article[data-book-id="book-3"]')).not.toBeNull();
     expect(root.querySelector('article[data-book-id="book-4"]')).toBeNull();
 

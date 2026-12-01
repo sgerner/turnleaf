@@ -32,7 +32,7 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
   const actual = await importOriginal<typeof NativeDownloadModule>();
   return {
     EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
-    EpubTransferError: class EpubTransferError extends Error {},
+    EpubTransferError: actual.EpubTransferError,
     bookDownloadPath: actual.bookDownloadPath,
     cacheCover: vi.fn(async () => 'cover'),
     clearCoverCache: vi.fn(async () => {}),
