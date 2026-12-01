@@ -36,22 +36,31 @@ export interface KavitaErrorParams {
 export class KavitaError extends Error {
   readonly code: KavitaErrorCode;
   readonly params: KavitaErrorParams | undefined;
+  readonly transportDenied: boolean;
 
   constructor(
     message: string,
     readonly kind: 'network' | 'authentication' | 'server' | 'invalid-response',
     readonly status?: number | undefined,
-    code?: KavitaErrorCode,
+    codeOrTransportDenied?: KavitaErrorCode | boolean,
     params?: KavitaErrorParams,
+    transportDenied = false,
   ) {
     super(message);
     this.name = 'KavitaError';
+    const resolvedTransportDenied =
+      typeof codeOrTransportDenied === 'boolean' ? codeOrTransportDenied : transportDenied;
+    const explicitCode =
+      typeof codeOrTransportDenied === 'string' ? codeOrTransportDenied : undefined;
+    this.transportDenied = resolvedTransportDenied;
     this.code =
-      code ??
+      explicitCode ??
       (kind === 'authentication'
         ? 'auth_rejected'
         : kind === 'network'
-          ? 'unreachable'
+          ? resolvedTransportDenied
+            ? 'offline'
+            : 'unreachable'
           : kind === 'invalid-response'
             ? 'payload_invalid'
             : 'http_status');

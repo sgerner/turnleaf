@@ -5,6 +5,9 @@
 - fix(i18n): validate locale and message keys with own-key membership
 - fix(i18n): guard boot storage access against restricted-storage SecurityError
 - feat(i18n): add reactive locales, script search, localized errors, and data selectors
+- fix: share generation-bound reader sync and gate recovery reachability on I/O
+- fix: serialize download ownership, handover probes, and offline sync retries
+- fix: ignore superseded offline probe results in networkAvailable
 - test: align Library storage and recovery mocks with upstream master
 - fix: serialize local EPUB adoption and download cleanup boundary
 - fix: reconcile local EPUBs and gate server deletion on file cleanup
