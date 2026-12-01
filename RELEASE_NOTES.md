@@ -4,6 +4,9 @@
 
 - Verify real `@capacitor-community/sqlite` wrappers, fence native and browser progress writes across storage clear/reset, and harden mid-chapter EPUB journey recovery
 - Fix Android reading journey DPR pagination, ReaderChrome inset sync, post-reflow progress persistence, and reconnect sync races
+- fix: share generation-bound reader sync and gate recovery reachability on I/O
+- fix: serialize download ownership, handover probes, and offline sync retries
+- fix: ignore superseded offline probe results in networkAvailable
 - test: align Library storage and recovery mocks with upstream master
 - fix: serialize local EPUB adoption and download cleanup boundary
 - fix: reconcile local EPUBs and gate server deletion on file cleanup

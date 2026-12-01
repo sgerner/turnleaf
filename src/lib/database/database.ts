@@ -570,7 +570,10 @@ export async function resetLocalDatabase(): Promise<void> {
         await manager.createConnection('turnleaf', false, 'no-encryption', 1, false);
       }
       await CapacitorSQLite.deleteDatabase({ database: 'turnleaf', readonly: false });
-      if ((await manager.isConnection('turnleaf', false)).result) {
+      if (
+        typeof manager.closeConnection === 'function' &&
+        (await manager.isConnection('turnleaf', false)).result
+      ) {
         await manager.closeConnection('turnleaf', false);
       }
       clearServerLineageRemaps();

@@ -39,6 +39,7 @@ import {
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
+import { KavitaError } from '../kavita/client';
 import { flushProgress } from './sync';
 
 class MemoryStorage implements Storage {
@@ -350,6 +351,39 @@ describe('SQLite executeSet rejection handling during confirmSync', () => {
     expect(await getPendingSync('server')).toEqual([]);
     expect(await getSyncStatus('server')).toMatchObject({
       pendingCount: 0,
+      failedCount: 0,
+      lastError: null,
+    });
+  });
+
+  it('stops flushing at a transport denial without counting skipped items as upload failures', async () => {
+    const secondBook: BookRecord = { ...book, id: 'book-2', chapterId: 2 };
+    const thirdBook: BookRecord = { ...book, id: 'book-3', chapterId: 3 };
+    await saveServer(server);
+    await reconcileBooks(server.id, [book, secondBook, thirdBook], { preserveMissing: true });
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-07T00:00:00.000Z'));
+    await saveLocalProgress(book, 'epubcfi(/6/2)', '//body/p[1]', 0.1, 0);
+    vi.setSystemTime(new Date('2026-09-07T00:00:01.000Z'));
+    await saveLocalProgress(secondBook, 'epubcfi(/6/4)', '//body/p[2]', 0.2, 0);
+    vi.setSystemTime(new Date('2026-09-07T00:00:02.000Z'));
+    await saveLocalProgress(thirdBook, 'epubcfi(/6/6)', '//body/p[3]', 0.3, 0);
+
+    const saveProgress = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new KavitaError('No network connection.', 'network', undefined, true));
+
+    await expect(flushProgress({ saveProgress } as never, 'server')).resolves.toBeUndefined();
+    expect(saveProgress).toHaveBeenCalledTimes(2);
+
+    expect(await getPendingSync('server')).toMatchObject([
+      { bookId: 'book-2' },
+      { bookId: 'book-3' },
+    ]);
+    expect(await getSyncStatus('server')).toMatchObject({
+      pendingCount: 2,
       failedCount: 0,
       lastError: null,
     });
