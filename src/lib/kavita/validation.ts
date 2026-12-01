@@ -78,8 +78,6 @@ export function normalizeKavitaProgress(value: unknown): KavitaProgress | null {
 }
 
 export function readHealthVersion(value: unknown): string | null {
-  if (value === null || value === undefined) return null;
   if (!isRecord(value)) return null;
-  if (value.version === undefined || value.version === null) return null;
   return isString(value.version) ? value.version : null;
 }
