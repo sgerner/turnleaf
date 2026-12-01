@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: recheck cached covers in slot commit queue and gate offline requests at dispatch
 - fix: coordinate cover transfers and cleanup by book slot
 - feat: load per-book Kavita covers with versioned caching
 - chore(release): v0.4.1

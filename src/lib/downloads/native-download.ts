@@ -206,11 +206,19 @@ function isSameCoverSlotFile(entryName: string, slotPrefix: string): boolean {
 interface CoverSlotState {
   currentFileName: string;
   activeCount: number;
+  pendingCommits: number;
   hadOverlap: boolean;
   commitChain: Promise<void>;
 }
 
 const coverSlotStates = new Map<string, CoverSlotState>();
+
+function maybeEvictCoverSlot(directory: string, slotPrefix: string, state: CoverSlotState): void {
+  const key = `${directory}/${slotPrefix}`;
+  if (state.activeCount === 0 && state.pendingCommits === 0 && coverSlotStates.get(key) === state) {
+    coverSlotStates.delete(key);
+  }
+}
 
 function acquireCoverSlot(directory: string, slotPrefix: string, fileName: string): CoverSlotState {
   const key = `${directory}/${slotPrefix}`;
@@ -219,6 +227,7 @@ function acquireCoverSlot(directory: string, slotPrefix: string, fileName: strin
     state = {
       currentFileName: fileName,
       activeCount: 1,
+      pendingCommits: 0,
       hadOverlap: false,
       commitChain: Promise.resolve(),
     };
@@ -233,18 +242,26 @@ function acquireCoverSlot(directory: string, slotPrefix: string, fileName: strin
 
 function releaseCoverSlot(directory: string, slotPrefix: string, state: CoverSlotState): void {
   state.activeCount = Math.max(0, state.activeCount - 1);
-  const key = `${directory}/${slotPrefix}`;
-  if (state.activeCount === 0 && coverSlotStates.get(key) === state) {
-    coverSlotStates.delete(key);
-  }
+  maybeEvictCoverSlot(directory, slotPrefix, state);
 }
 
-function runSerializedSlotCommit<T>(state: CoverSlotState, task: () => Promise<T>): Promise<T> {
+function runSerializedSlotCommit<T>(
+  directory: string,
+  slotPrefix: string,
+  state: CoverSlotState,
+  task: () => Promise<T>,
+): Promise<T> {
+  state.pendingCommits += 1;
   const next = state.commitChain.then(task, task);
-  state.commitChain = next.then(
+  const settled = next.then(
     () => undefined,
     () => undefined,
   );
+  state.commitChain = settled;
+  void settled.finally(() => {
+    state.pendingCommits = Math.max(0, state.pendingCommits - 1);
+    maybeEvictCoverSlot(directory, slotPrefix, state);
+  });
   return next;
 }
 
@@ -272,14 +289,20 @@ async function deleteSupersededCovers(
   directory: string,
   keepFileNames: ReadonlySet<string>,
   slotPrefix: string,
+  slotState?: CoverSlotState | null,
+  resolveCurrentCoverKey?: ((slotPrefix: string) => number | string | null | undefined) | undefined,
 ): Promise<void> {
   if (typeof Filesystem.readdir !== 'function') return;
   const listing = await readdirDataDirectory(directory).catch(() => null);
   if (!listing?.files) return;
   for (const file of listing.files) {
+    const liveCurrentFileName = slotState
+      ? resolveAuthoritativeSlotFileName(slotPrefix, slotState, resolveCurrentCoverKey)
+      : null;
     if (
       file.type !== 'file' ||
       keepFileNames.has(file.name) ||
+      file.name === liveCurrentFileName ||
       !isSameCoverSlotFile(file.name, slotPrefix)
     ) {
       continue;
@@ -498,11 +521,17 @@ async function downloadFileWithRedirects(options: {
   );
   while (true) {
     if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new EpubTransferError(undefined, true, true);
+    }
     if (options.beforeTransfer && !(await options.beforeTransfer(options.signal))) {
       if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       throw new EpubTransferError(undefined, true, true);
     }
     if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new EpubTransferError(undefined, true, true);
+    }
     options.onHop?.(redirects.currentUrl);
     try {
       await FileTransfer.downloadFile({
@@ -697,7 +726,77 @@ export async function cacheCover(
   const slotState = slotPrefix ? acquireCoverSlot(directory, slotPrefix, fileName) : null;
   try {
     let resolvedPath = path;
-    const valid = await statDataPath(path).catch(() => null);
+    let valid = await statDataPath(path).catch(() => null);
+    if (
+      slotPrefix &&
+      slotState &&
+      ((valid && valid.type === 'file' && valid.size > 0 && slotState.hadOverlap) ||
+        slotState.pendingCommits > 0)
+    ) {
+      await runSerializedSlotCommit(directory, slotPrefix, slotState, async () => {
+        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        const currentFileName = resolveAuthoritativeSlotFileName(
+          slotPrefix,
+          slotState,
+          resolveCurrentCoverKey,
+        );
+        const rechecked = await statDataPath(path).catch(() => null);
+        if (rechecked?.type === 'file' && rechecked.size > 0) {
+          valid = rechecked;
+          if (currentFileName === fileName) {
+            await deleteSupersededCovers(
+              directory,
+              new Set([fileName]),
+              slotPrefix,
+              slotState,
+              resolveCurrentCoverKey,
+            );
+            resolvedPath = path;
+            return;
+          }
+          const currentPath = `${directory}/${currentFileName}`;
+          const currentStat = await statDataPath(currentPath).catch(() => null);
+          if (currentStat?.type === 'file' && currentStat.size > 0) {
+            await deleteSupersededCovers(
+              directory,
+              new Set([currentFileName]),
+              slotPrefix,
+              slotState,
+              resolveCurrentCoverKey,
+            );
+            valid = currentStat;
+            resolvedPath = currentPath;
+            return;
+          }
+          await deleteSupersededCovers(
+            directory,
+            new Set([currentFileName, fileName]),
+            slotPrefix,
+            slotState,
+            resolveCurrentCoverKey,
+          );
+          resolvedPath = path;
+          return;
+        }
+        if (currentFileName !== fileName) {
+          const currentPath = `${directory}/${currentFileName}`;
+          const currentStat = await statDataPath(currentPath).catch(() => null);
+          if (currentStat?.type === 'file' && currentStat.size > 0) {
+            await deleteSupersededCovers(
+              directory,
+              new Set([currentFileName]),
+              slotPrefix,
+              slotState,
+              resolveCurrentCoverKey,
+            );
+            valid = currentStat;
+            resolvedPath = currentPath;
+            return;
+          }
+        }
+        valid = null;
+      });
+    }
     if (!valid || valid.type !== 'file' || valid.size === 0) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       const canDownload =
@@ -747,7 +846,7 @@ export async function cacheCover(
         commit:
           slotPrefix && slotState
             ? (temporaryPath, finalPath) =>
-                runSerializedSlotCommit(slotState, async () => {
+                runSerializedSlotCommit(directory, slotPrefix, slotState, async () => {
                   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
                   const currentFileName = resolveAuthoritativeSlotFileName(
                     slotPrefix,
@@ -763,6 +862,8 @@ export async function cacheCover(
                         directory,
                         new Set([currentFileName]),
                         slotPrefix,
+                        slotState,
+                        resolveCurrentCoverKey,
                       );
                       resolvedPath = currentPath;
                       return;
@@ -772,6 +873,8 @@ export async function cacheCover(
                       directory,
                       new Set([currentFileName, fileName]),
                       slotPrefix,
+                      slotState,
+                      resolveCurrentCoverKey,
                     );
                     resolvedPath = finalPath;
                     return;
@@ -783,28 +886,25 @@ export async function cacheCover(
                     resolveCurrentCoverKey,
                   );
                   if (verifiedCurrent === fileName) {
-                    await deleteSupersededCovers(directory, new Set([fileName]), slotPrefix);
+                    await deleteSupersededCovers(
+                      directory,
+                      new Set([fileName]),
+                      slotPrefix,
+                      slotState,
+                      resolveCurrentCoverKey,
+                    );
                   } else {
                     await deleteSupersededCovers(
                       directory,
                       new Set([verifiedCurrent, fileName]),
                       slotPrefix,
+                      slotState,
+                      resolveCurrentCoverKey,
                     );
                   }
                   resolvedPath = finalPath;
                 })
             : undefined,
-      });
-    } else if (slotPrefix && slotState && slotState.hadOverlap) {
-      await runSerializedSlotCommit(slotState, async () => {
-        const currentFileName = resolveAuthoritativeSlotFileName(
-          slotPrefix,
-          slotState,
-          resolveCurrentCoverKey,
-        );
-        if (currentFileName === fileName) {
-          await deleteSupersededCovers(directory, new Set([fileName]), slotPrefix);
-        }
       });
     }
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');

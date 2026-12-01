@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CapacitorHttp, type HttpOptions, type HttpResponse } from '@capacitor/core';
+import { Network } from '@capacitor/network';
 import { flushSync, mount, unmount } from 'svelte';
 import type * as DatabaseModule from '../database/database';
 import type * as NativeDownloadModule from '../downloads/native-download';
@@ -292,6 +293,10 @@ beforeEach(async () => {
   vi.mocked(CapacitorHttp.request).mockReset();
   vi.mocked(CapacitorHttp.get).mockReset();
   networkConnected = true;
+  vi.mocked(Network.getStatus).mockImplementation(async () => ({
+    connected: networkConnected,
+    connectionType: networkConnected ? 'wifi' : 'none',
+  }));
   networkListeners.clear();
   appStateListeners.clear();
   verifyDownloadedEpubMock.mockClear();
@@ -891,5 +896,102 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     releaseUnwind.resolve();
     await waitForCondition(() => uploaded);
     await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+  });
+
+  it('dispatches zero authenticated /api/Series/v2 requests when offline transition races with reconnect dispatch', async () => {
+    nativeRuntime.enabled = true;
+
+    const dispatchedWhileOffline: string[] = [];
+    let fixtureOffline = false;
+    vi.mocked(CapacitorHttp.request).mockImplementation(
+      async (options: HttpOptions): Promise<HttpResponse> => {
+        const url = new URL(options.url);
+        if (fixtureOffline && options.headers?.['x-api-key']) {
+          dispatchedWhileOffline.push(url.pathname);
+        }
+        if (url.pathname === '/api/Series/v2') {
+          return { data: [seriesListItem(0)], status: 200, headers: {}, url: options.url };
+        }
+        if (url.pathname === '/api/Series/series-detail') {
+          return { data: seriesDetailPayload(0), status: 200, headers: {}, url: options.url };
+        }
+        return { data: {}, status: 200, headers: {}, url: options.url };
+      },
+    );
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    // Phase 1: Wi-Fi drops, cellular briefly triggers a reconnect refresh, and radio teardown
+    // fires connectionType: 'none' on the microtask tick right after ensureClientTransport's
+    // Network.getStatus() resolves (immediately before CapacitorHttp.request would dispatch /api/Series/v2).
+    networkConnected = false;
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    await waitForCondition(() =>
+      Boolean(target.textContent?.includes('No network connection. Showing your saved library.')),
+    );
+
+    let statusCall = 0;
+    vi.mocked(Network.getStatus).mockImplementation(async () => {
+      statusCall += 1;
+      if (statusCall <= 2) {
+        // 1) confirmNativeNetworkStatus for transient cellular handover
+        // 2) refreshCatalog preflight networkAvailable()
+        return { connected: false, connectionType: 'cellular' };
+      }
+      if (statusCall === 3) {
+        // 3) ensureClientTransport inside KavitaClient.nativeRequest('/api/Series/v2'):
+        // resolves with cellular, then connectionType: 'none' fires before CapacitorHttp.request runs!
+        queueMicrotask(() => {
+          fixtureOffline = true;
+          for (const listener of networkListeners) {
+            listener({ connected: false, connectionType: 'none' });
+          }
+        });
+        return { connected: false, connectionType: 'cellular' };
+      }
+      return { connected: false, connectionType: 'none' };
+    });
+
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'cellular' });
+    }
+
+    await waitForCondition(() => fixtureOffline);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+
+    expect(dispatchedWhileOffline).toEqual([]);
+    expect(target.textContent).toContain('No network connection. Showing your saved library.');
+
+    // Phase 2: Cold restart while offline when a transient capability callback fires right as
+    // Network.addListener registers before onMount's initial Network.getStatus() resolves to 'none'.
+    const firstInstance = mountedInstances.pop();
+    if (firstInstance) await unmount(firstInstance);
+    target.remove();
+
+    let emittedSpuriousMountEvent = false;
+    vi.mocked(Network.getStatus).mockImplementation(async () => {
+      if (!emittedSpuriousMountEvent && networkListeners.size > 0) {
+        emittedSpuriousMountEvent = true;
+        for (const listener of networkListeners) {
+          listener({ connected: false, connectionType: 'cellular' });
+        }
+      }
+      return { connected: false, connectionType: 'none' };
+    });
+
+    const restarted = await mountLibrary();
+    await waitForCondition(() =>
+      Boolean(
+        restarted.target.textContent?.includes(
+          'No network connection. Showing your saved library.',
+        ),
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 350));
+
+    expect(dispatchedWhileOffline).toEqual([]);
   });
 });

@@ -1683,3 +1683,36 @@ it('continues trailing sequential fetches past short pages until advertised tota
   expect(series[0]?.id).toBe(1);
   expect(series[329]?.id).toBe(1530);
 });
+
+it('gates /api/Series/v2 at dispatch time when transport drops after beforeNativeRequest or on browser offline', async () => {
+  capacitorRuntime.native = true;
+  let online = true;
+  const nativeClient = new KavitaClient(
+    'https://books.example.com',
+    'abc123',
+    async () => {
+      const allowed = online;
+      // Simulate a disconnect event arriving on the microtask tick right as beforeNativeRequest resolves.
+      queueMicrotask(() => {
+        online = false;
+      });
+      return allowed;
+    },
+    () => online,
+  );
+
+  await expect(nativeClient.getBookSeries()).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  expect(CapacitorHttp.request).not.toHaveBeenCalled();
+
+  capacitorRuntime.native = false;
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+  const browserClient = new KavitaClient('https://books.example.com', 'abc123');
+  await expect(browserClient.getBookSeries()).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  expect(fetch).not.toHaveBeenCalled();
+});

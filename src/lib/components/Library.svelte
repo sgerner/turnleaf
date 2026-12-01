@@ -139,7 +139,9 @@
   } = $props();
   type LibrarySortOrder = 'title' | 'author' | 'recent';
   let activeApiKey = $derived(apiKey);
-  const client = $derived(new KavitaClient(server.baseUrl, activeApiKey, ensureClientTransport));
+  const client = $derived(
+    new KavitaClient(server.baseUrl, activeApiKey, ensureClientTransport, canDispatchClientRequest),
+  );
   const serverOrigin = $derived(new URL(server.baseUrl).origin);
   function currentCoverKeyForSlot(slotPrefix: string): string | null {
     for (const item of untrack(() => books)) {
@@ -1083,13 +1085,6 @@
     authorFilter = preferences.get('libraryAuthor') ?? '';
     seriesFilter = preferences.get('librarySeries') ?? '';
     viewMode = parseViewMode(preferences.get('libraryView') ?? null);
-    const status = await Network.getStatus().catch(() => null);
-    if (destroyed) return;
-    lastKnownNativeStatus = status;
-    reachability = createReachabilityState(status, transportOptions());
-    if (hasNativeOsTransport(status) && reachability.offline) {
-      scheduleWebViewOnlineCheck();
-    }
     if (cleanupRevision !== initialCleanupRevision) {
       await localReconcileWork;
       if (destroyed) return;
@@ -1098,11 +1093,6 @@
     }
     books = mergeConcurrentDownloads(reconciledBooks);
     retainCoversFor(books);
-    initialRefreshPending = !reachability.offline;
-    loading = false;
-    void refreshSyncStatus();
-    offlineMessage = reachability.offline ? disconnectedLibraryMessage() : '';
-    if (destroyed) return;
     window.addEventListener('online', handleWindowConnectivityEvent);
     window.addEventListener('offline', handleWindowConnectivityEvent);
     cleanups.push(
@@ -1131,6 +1121,23 @@
         }),
       ),
     );
+    if (destroyed) return;
+    const mountProbeId = ++statusProbeSequence;
+    const status = await Network.getStatus().catch(() => null);
+    if (destroyed) return;
+    if (mountProbeId > latestAppliedProbeId) {
+      latestAppliedProbeId = mountProbeId;
+      lastKnownNativeStatus = status;
+      reachability = createReachabilityState(status, transportOptions());
+      if (hasNativeOsTransport(status) && reachability.offline) {
+        scheduleWebViewOnlineCheck();
+      }
+    }
+    initialRefreshPending = !reachability.offline;
+    loading = false;
+    void refreshSyncStatus();
+    offlineMessage = reachability.offline ? disconnectedLibraryMessage() : '';
+    if (destroyed) return;
     cleanups.push(
       await registerListener(
         await App.addListener('appStateChange', ({ isActive }) => {
@@ -1394,10 +1401,19 @@
     return !destroyed && canAttemptKavitaRequest(reachability, options);
   }
 
+  function canDispatchClientRequest(signal?: AbortSignal): boolean {
+    return (
+      !destroyed && !signal?.aborted && !reachability.offline && transportOptions().browserOnline
+    );
+  }
+
   async function ensureClientTransport(signal?: AbortSignal): Promise<boolean> {
-    if (destroyed || signal?.aborted) return false;
+    if (!canDispatchClientRequest(signal)) return false;
+    const disconnectAtStart = disconnectRevision;
     const available = await networkAvailable({ manual: true });
-    return available && !destroyed && !signal?.aborted;
+    return (
+      available && disconnectRevision === disconnectAtStart && canDispatchClientRequest(signal)
+    );
   }
 
   async function refreshSyncStatus(): Promise<void> {
@@ -1579,6 +1595,8 @@
             async (signal) =>
               disconnectRevision === disconnectAtFlushStart &&
               (await ensureClientTransport(signal)),
+            (signal) =>
+              disconnectRevision === disconnectAtFlushStart && canDispatchClientRequest(signal),
           )
         : client;
       const flushClient = Object.create(baseFlushClient, {
@@ -1760,14 +1778,20 @@
     if (!preserveMessage && messageRevision === initialRevision && message === initialMessage) {
       message = '';
     }
+    const refreshDisconnectRevision = disconnectRevision;
+    const isRefreshStopped = () =>
+      destroyed ||
+      reachability.offline ||
+      disconnectRevision !== refreshDisconnectRevision ||
+      controller.signal.aborted;
     try {
-      if (!(await networkAvailable({ manual: true })) || controller.signal.aborted) return;
+      if (!(await networkAvailable({ manual: true })) || isRefreshStopped()) return;
       diagnosticEndpoint = '/api/Series/v2';
       const series = await client.getBookSeries(controller.signal);
       const mapped: BookRecord[] = [];
       let incomplete = false;
       for (let index = 0; index < series.length; index += SERIES_DETAIL_BATCH_SIZE) {
-        if (controller.signal.aborted) return;
+        if (isRefreshStopped()) return;
         const batch = series.slice(index, index + SERIES_DETAIL_BATCH_SIZE);
         diagnosticEndpoint = '/api/Series/series-detail';
         mapped.push(
@@ -1782,7 +1806,7 @@
           ).flat(),
         );
       }
-      if (controller.signal.aborted) return;
+      if (isRefreshStopped()) return;
       // Reconcile only after every series page and detail batch completed.
       // Errors and lifecycle cancellation leave the last known local library intact.
       diagnosticEndpoint = '/api/unknown';
@@ -3034,6 +3058,7 @@
         server.baseUrl,
         nextKey,
         ensureClientTransport,
+        canDispatchClientRequest,
       ).testConnection();
       if (result.bookLibraries.length === 0) {
         throw new Error(t('settings.error.noBookLibraries'));

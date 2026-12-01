@@ -1098,6 +1098,232 @@ describe('native cover cache', () => {
     },
   );
 
+  it.each([false, true] as const)(
+    'rechecks file existence and authoritative revision inside the serialized commit when a cache hit races with held directory listing (resolver=%s)',
+    async (useLiveResolver) => {
+      const revAPath = 'covers/server-1/s82-v188-c1406--reva.img';
+      const revBPath = 'covers/server-1/s82-v188-c1406--revb.img';
+      const siblingPath = 'covers/server-1/s82-v189-c1407--sibling.img';
+      const filesOnDisk = new Map<string, { size: number; mtime: number }>([
+        [revAPath, { size: 110, mtime: 10 }],
+        [siblingPath, { size: 95, mtime: 5 }],
+      ]);
+
+      let listingStarted!: () => void;
+      let releaseListing!: () => void;
+      const listingEntered = new Promise<void>((resolve) => {
+        listingStarted = resolve;
+      });
+      const listingGate = new Promise<void>((resolve) => {
+        releaseListing = resolve;
+      });
+      let holdNextListing = true;
+
+      const statCalls: string[] = [];
+      vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+        statCalls.push(path);
+        if (path === 'covers/server-1') {
+          return { type: 'directory', size: 0, name: path, mtime: 0, uri: `file://${path}` };
+        }
+        const entry = filesOnDisk.get(path);
+        if (!entry) throw new Error('missing');
+        return {
+          type: 'file',
+          size: entry.size,
+          name: path.split('/').pop() ?? path,
+          mtime: entry.mtime,
+          uri: `file://${path}`,
+        };
+      });
+      vi.mocked(Filesystem.readdir).mockImplementation(async ({ path }) => {
+        if (holdNextListing) {
+          holdNextListing = false;
+          listingStarted();
+          await listingGate;
+        }
+        return {
+          files: [...filesOnDisk.entries()]
+            .filter(([fullPath]) => fullPath.startsWith(`${path}/`))
+            .map(([fullPath, entry]) => ({
+              type: 'file' as const,
+              name: fullPath.slice(path.length + 1),
+              size: entry.size,
+              mtime: entry.mtime,
+              uri: `file://${fullPath}`,
+            })),
+        };
+      });
+      vi.mocked(Filesystem.rename).mockImplementation(async ({ from, to }) => {
+        native.renamed = true;
+        const entry = filesOnDisk.get(from);
+        filesOnDisk.delete(from);
+        if (entry) filesOnDisk.set(to, entry);
+      });
+      vi.mocked(Filesystem.deleteFile).mockImplementation(async ({ path }) => {
+        native.deleted.push(path);
+        filesOnDisk.delete(path);
+      });
+      vi.mocked(FileTransfer.downloadFile).mockImplementation(async ({ path }) => {
+        filesOnDisk.set(path.replace(/^file:\/\//, ''), { size: 150, mtime: 20 });
+        return {};
+      });
+
+      const client = new KavitaClient('https://books.example.com', 'secret');
+      const revAKey = 's82-v188-c1406.cvs--reva';
+      const revBKey = 's82-v188-c1406.cvs--revb';
+      let currentKey = revBKey;
+      const resolveKey = useLiveResolver ? () => currentKey : undefined;
+
+      const revBDownload = cacheCover(
+        client.coverUrls(revBKey),
+        'secret',
+        revBKey,
+        undefined,
+        'server-1',
+        true,
+        'https://books.example.com',
+        undefined,
+        resolveKey,
+      );
+      await listingEntered;
+
+      // Catalog reverts to existing revA while revB's cleanup is waiting on Filesystem.readdir.
+      currentKey = revAKey;
+      const revACacheHit = cacheCover(
+        client.coverUrls(revAKey),
+        'secret',
+        revAKey,
+        undefined,
+        'server-1',
+        true,
+        'https://books.example.com',
+        undefined,
+        resolveKey,
+      );
+
+      // Wait until the cache hit confirms revA via its initial stat before releasing readdir.
+      await vi.waitFor(() => {
+        expect(statCalls.filter((item) => item === revAPath).length).toBeGreaterThanOrEqual(1);
+      });
+
+      releaseListing();
+      await expect(revBDownload).resolves.toBe(`web://file://${revBPath}`);
+      await expect(revACacheHit).resolves.toBe(`web://file://${revAPath}`);
+
+      // Serialized commit rechecked revA's existence, kept revA on disk, removed revB, and avoided re-downloading revA.
+      expect(statCalls.filter((item) => item === revAPath).length).toBeGreaterThanOrEqual(2);
+      expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
+      expect([...filesOnDisk.keys()].sort()).toEqual([revAPath, siblingPath]);
+    },
+  );
+
+  it('re-downloads or falls back cleanly when an in-flight cleanup delete removes a cached revision after initial stat', async () => {
+    const revAPath = 'covers/server-1/s82-v188-c1406--reva.img';
+    const revBPath = 'covers/server-1/s82-v188-c1406--revb.img';
+    const filesOnDisk = new Map<string, { size: number; mtime: number }>([
+      [revAPath, { size: 110, mtime: 10 }],
+    ]);
+
+    let deleteStarted!: () => void;
+    let releaseDelete!: () => void;
+    const deleteEntered = new Promise<void>((resolve) => {
+      deleteStarted = resolve;
+    });
+    const deleteGate = new Promise<void>((resolve) => {
+      releaseDelete = resolve;
+    });
+    let holdRevADelete = true;
+    const statCalls: string[] = [];
+
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      statCalls.push(path);
+      if (path === 'covers/server-1') {
+        return { type: 'directory', size: 0, name: path, mtime: 0, uri: `file://${path}` };
+      }
+      const entry = filesOnDisk.get(path);
+      if (!entry) throw new Error('missing');
+      return {
+        type: 'file',
+        size: entry.size,
+        name: path.split('/').pop() ?? path,
+        mtime: entry.mtime,
+        uri: `file://${path}`,
+      };
+    });
+    vi.mocked(Filesystem.readdir).mockImplementation(async ({ path }) => ({
+      files: [...filesOnDisk.entries()]
+        .filter(([fullPath]) => fullPath.startsWith(`${path}/`))
+        .map(([fullPath, entry]) => ({
+          type: 'file' as const,
+          name: fullPath.slice(path.length + 1),
+          size: entry.size,
+          mtime: entry.mtime,
+          uri: `file://${fullPath}`,
+        })),
+    }));
+    vi.mocked(Filesystem.rename).mockImplementation(async ({ from, to }) => {
+      native.renamed = true;
+      const entry = filesOnDisk.get(from);
+      filesOnDisk.delete(from);
+      if (entry) filesOnDisk.set(to, entry);
+    });
+    vi.mocked(Filesystem.deleteFile).mockImplementation(async ({ path }) => {
+      native.deleted.push(path);
+      if (path === revAPath && holdRevADelete) {
+        holdRevADelete = false;
+        deleteStarted();
+        await deleteGate;
+      }
+      filesOnDisk.delete(path);
+    });
+    vi.mocked(FileTransfer.downloadFile).mockImplementation(async ({ path }) => {
+      filesOnDisk.set(path.replace(/^file:\/\//, ''), { size: 150, mtime: 30 });
+      return {};
+    });
+
+    const client = new KavitaClient('https://books.example.com', 'secret');
+    const revAKey = 's82-v188-c1406.cvs--reva';
+    const revBKey = 's82-v188-c1406.cvs--revb';
+    let currentKey = revBKey;
+
+    const revBDownload = cacheCover(
+      client.coverUrls(revBKey),
+      'secret',
+      revBKey,
+      undefined,
+      'server-1',
+      true,
+      'https://books.example.com',
+      undefined,
+      () => currentKey,
+    );
+    await deleteEntered;
+
+    // Catalog switches back to revA after deleteFile(revA) started, while revA is still visible to initial stat.
+    currentKey = revAKey;
+    const revARequest = cacheCover(
+      client.coverUrls(revAKey),
+      'secret',
+      revAKey,
+      undefined,
+      'server-1',
+      true,
+      'https://books.example.com',
+      undefined,
+      () => currentKey,
+    );
+    await vi.waitFor(() => {
+      expect(statCalls.filter((item) => item === revAPath).length).toBeGreaterThanOrEqual(1);
+    });
+
+    releaseDelete();
+    await expect(revBDownload).resolves.toBe(`web://file://${revBPath}`);
+    await expect(revARequest).resolves.toBe(`web://file://${revAPath}`);
+
+    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(2);
+    expect([...filesOnDisk.keys()]).toEqual([revAPath]);
+  });
+
   it('serves an existing prior versioned or legacy {seriesId}.img file offline with zero network requests', async () => {
     const client = new KavitaClient('https://books.example.com', 'secret');
     const refreshedKey = 's82-v188-c1406.cvs--rev2';

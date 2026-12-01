@@ -97,6 +97,7 @@ export class KavitaClient {
     private readonly apiKey: string,
     private readonly beforeNativeRequest?:
       ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
+    private readonly canDispatchRequest?: ((signal?: AbortSignal) => boolean) | undefined,
   ) {}
 
   async testConnection(signal?: AbortSignal): Promise<ConnectedServer> {
@@ -476,6 +477,10 @@ export class KavitaClient {
             true,
           );
         }
+        if (this.canDispatchRequest && !this.canDispatchRequest(init.signal ?? undefined)) {
+          if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+          throw new KavitaError('No network connection.', 'network', undefined, true);
+        }
         if (this.beforeNativeRequest) {
           if (!(await this.beforeNativeRequest(init.signal ?? undefined))) {
             if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -505,6 +510,10 @@ export class KavitaClient {
             undefined,
             true,
           );
+        }
+        if (this.canDispatchRequest && !this.canDispatchRequest(init.signal ?? undefined)) {
+          if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+          throw new KavitaError('No network connection.', 'network', undefined, true);
         }
         response = await CapacitorHttp.request({ ...options, url: redirects.currentUrl });
         if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -536,6 +545,45 @@ export class KavitaClient {
   private async browserFetchWithRedirects(url: string, init: RequestInit): Promise<Response> {
     const redirects = createRedirectState(url, new URL(this.baseUrl).origin, init.method ?? 'GET');
     while (true) {
+      if (!init.signal?.aborted) {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          throw new KavitaError(
+            'Kavita could not be reached while offline.',
+            'network',
+            undefined,
+            true,
+          );
+        }
+        if (this.canDispatchRequest && !this.canDispatchRequest(init.signal ?? undefined)) {
+          if (!init.signal?.aborted) {
+            throw new KavitaError('No network connection.', 'network', undefined, true);
+          }
+        }
+        if (
+          !init.signal?.aborted &&
+          this.beforeNativeRequest &&
+          !(await this.beforeNativeRequest(init.signal ?? undefined))
+        ) {
+          if (!init.signal?.aborted) {
+            throw new KavitaError('No network connection.', 'network', undefined, true);
+          }
+        }
+        if (!init.signal?.aborted) {
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            throw new KavitaError(
+              'Kavita could not be reached while offline.',
+              'network',
+              undefined,
+              true,
+            );
+          }
+          if (this.canDispatchRequest && !this.canDispatchRequest(init.signal ?? undefined)) {
+            if (!init.signal?.aborted) {
+              throw new KavitaError('No network connection.', 'network', undefined, true);
+            }
+          }
+        }
+      }
       const response = await fetch(redirects.currentUrl, { ...init, redirect: 'manual' });
       if (
         !advanceRedirect(
