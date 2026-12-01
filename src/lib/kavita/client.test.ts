@@ -8,9 +8,12 @@ import { redirectTarget } from './redirects';
 import { readHealthVersion } from './validation';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
 import {
+  NATIVE_NETWORK_SETTLE_DELAY_MS,
+  getSettledNativeTransportGeneration,
   isNativeNetworkConnected,
   normalizeNativeNetworkStatus,
   probeNativeNetworkStatus,
+  requestNativeNetworkSettle,
   resetNativeNetworkTracker,
   subscribeNativeNetworkTransitions,
   type NativeNetworkSnapshot,
@@ -1715,7 +1718,7 @@ it('keeps newer networkStatusChange transitions when initial Network.getStatus r
   await expect(client.getSeriesDetail(4)).rejects.toMatchObject({ kind: 'network' });
   expect(Network.getStatus).toHaveBeenCalledTimes(1);
 
-  vi.mocked(CapacitorHttp.request).mockResolvedValueOnce({
+  vi.mocked(CapacitorHttp.request).mockResolvedValue({
     status: 200,
     headers: {},
     url: '',
@@ -1724,8 +1727,21 @@ it('keeps newer networkStatusChange transitions when initial Network.getStatus r
   for (const listener of networkListeners) {
     listener({ connected: true, connectionType: 'wifi' });
   }
-  await expect(client.getBookSeries()).resolves.toEqual([]);
+  // Reconnect does not probe or authorize requests before the delayed settle check completes.
+  expect(getSettledNativeTransportGeneration()).toBeNull();
+  await expect(client.getBookSeries()).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  expect(CapacitorHttp.request).not.toHaveBeenCalled();
   expect(Network.getStatus).toHaveBeenCalledTimes(1);
+
+  await vi.waitFor(() => expect(getSettledNativeTransportGeneration()).not.toBeNull(), {
+    timeout: 1_000,
+  });
+  await expect(client.getBookSeries()).resolves.toEqual([]);
+  await expect(client.getBookSeries()).resolves.toEqual([]);
+  expect(Network.getStatus).toHaveBeenCalledTimes(2);
 });
 
 it('fails closed without caching a connected status when Network.getStatus rejects', async () => {
@@ -1891,7 +1907,12 @@ it('orders overlapping handover probes by sequence and rejects pre-disconnect pr
 
     const staleProbe = probeNativeNetworkStatus();
     await probeNativeNetworkStatus({ suspectDisconnect: true });
-    await probeNativeNetworkStatus();
+    // Immediate manual probe while disconnect settle timer is pending fails closed without polling.
+    await expect(probeNativeNetworkStatus()).resolves.toBeNull();
+
+    await vi.waitFor(() => expect(getSettledNativeTransportGeneration()).not.toBeNull(), {
+      timeout: 1_000,
+    });
 
     resolveStalePreDisconnect({ connected: false, connectionType: 'wifi' });
     await expect(staleProbe).resolves.toBeNull();
@@ -1905,4 +1926,158 @@ it('orders overlapping handover probes by sequence and rejects pre-disconnect pr
   } finally {
     await sub.remove();
   }
+});
+
+it('blocks transient positive probes and redirect hops before a subsequent disconnect settles', async () => {
+  vi.useFakeTimers();
+  capacitorRuntime.native = true;
+  try {
+    vi.mocked(CapacitorHttp.request).mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      url: '',
+      data: [],
+    });
+    const client = new KavitaClient('https://books.example.com', 'abc123');
+    await expect(client.getBookSeries()).resolves.toEqual([]);
+    const initialGeneration = getSettledNativeTransportGeneration();
+    expect(initialGeneration).toBe(1);
+    expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
+
+    // Hop 1 returns a 307 redirect while an untyped loss hint arrives and Network.getStatus()
+    // transiently still reports connected Wi-Fi before radio teardown completes.
+    vi.mocked(Network.getStatus).mockResolvedValue({
+      connected: true,
+      connectionType: 'wifi',
+    });
+    vi.mocked(CapacitorHttp.request).mockImplementationOnce(async () => {
+      for (const listener of networkListeners) {
+        listener({ connected: false } as never);
+      }
+      return {
+        status: 307,
+        headers: { Location: '/api/Series/v2/?PageNumber=1&PageSize=500' },
+        data: '',
+        url: '',
+      };
+    });
+
+    await expect(client.getBookSeries()).rejects.toMatchObject({
+      kind: 'network',
+      transportDenied: true,
+    });
+    // Hop 2 was never sent despite Network.getStatus() transiently returning connected: true.
+    expect(CapacitorHttp.request).toHaveBeenCalledTimes(2);
+    expect(getSettledNativeTransportGeneration()).toBeNull();
+
+    // Advance partway into the 300ms settle window and fire a transient online event,
+    // a window-online settle request, and a manual probe while getStatus is still positive.
+    await vi.advanceTimersByTimeAsync(100);
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+    requestNativeNetworkSettle();
+    await expect(probeNativeNetworkStatus()).resolves.toBeNull();
+    expect(getSettledNativeTransportGeneration()).toBeNull();
+    await expect(client.getProgress(7)).rejects.toMatchObject({
+      kind: 'network',
+      transportDenied: true,
+    });
+    expect(CapacitorHttp.request).toHaveBeenCalledTimes(2);
+
+    // Subsequent disconnect arrives before the delayed handoff settle check completes.
+    await vi.advanceTimersByTimeAsync(100);
+    capacitorRuntime.connected = false;
+    vi.mocked(Network.getStatus).mockResolvedValue({
+      connected: false,
+      connectionType: 'none',
+    });
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    await vi.advanceTimersByTimeAsync(NATIVE_NETWORK_SETTLE_DELAY_MS + 10);
+    expect(getSettledNativeTransportGeneration()).toBeNull();
+    expect(await isNativeNetworkConnected()).toBe(false);
+    expect(CapacitorHttp.request).toHaveBeenCalledTimes(2);
+
+    // A cellular reconnect arriving while a disconnect handoff check is still pending waits the full 300ms window.
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    await vi.advanceTimersByTimeAsync(50);
+    capacitorRuntime.connected = true;
+    vi.mocked(Network.getStatus).mockResolvedValue({
+      connected: true,
+      connectionType: 'cellular',
+    });
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'cellular' });
+    }
+    await vi.advanceTimersByTimeAsync(NATIVE_NETWORK_SETTLE_DELAY_MS - 1);
+    expect(getSettledNativeTransportGeneration()).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(1);
+    const settledCellularGen = getSettledNativeTransportGeneration();
+    expect(settledCellularGen).toBeGreaterThan(initialGeneration!);
+
+    vi.mocked(CapacitorHttp.request).mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      url: '',
+      data: [],
+    });
+    await expect(client.getBookSeries()).resolves.toEqual([]);
+    expect(CapacitorHttp.request).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('rejects redirect hops when settled transport generation changes mid-redirect', async () => {
+  capacitorRuntime.native = true;
+  vi.mocked(CapacitorHttp.request).mockResolvedValueOnce({
+    status: 200,
+    headers: {},
+    url: '',
+    data: [],
+  });
+
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+  await expect(client.getBookSeries()).resolves.toEqual([]);
+  const wifiGeneration = getSettledNativeTransportGeneration();
+  expect(wifiGeneration).toBe(1);
+
+  // During hop 1, transport completes an active-to-active handover from Wi-Fi to cellular.
+  vi.mocked(Network.getStatus).mockResolvedValueOnce({
+    connected: true,
+    connectionType: 'cellular',
+  });
+  vi.mocked(CapacitorHttp.request).mockImplementationOnce(async () => {
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'cellular' });
+    }
+    await vi.waitFor(() => expect(getSettledNativeTransportGeneration()).toBe(2));
+    return {
+      status: 307,
+      headers: { Location: '/api/Series/v2/?PageNumber=1&PageSize=500' },
+      data: '',
+      url: '',
+    };
+  });
+
+  await expect(client.getBookSeries()).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  expect(CapacitorHttp.request).toHaveBeenCalledTimes(2);
+
+  // A fresh request started on the new settled cellular generation succeeds.
+  vi.mocked(CapacitorHttp.request).mockResolvedValueOnce({
+    status: 200,
+    headers: {},
+    url: '',
+    data: [],
+  });
+  await expect(client.getBookSeries()).resolves.toEqual([]);
+  expect(CapacitorHttp.request).toHaveBeenCalledTimes(3);
 });

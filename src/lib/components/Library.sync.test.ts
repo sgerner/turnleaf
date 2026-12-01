@@ -15,10 +15,14 @@ import {
   reconcileBooks,
   saveLocalProgress,
   saveServer,
+  setPreference,
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
+import { cacheCover } from '../downloads/native-download';
 import {
+  NATIVE_NETWORK_SETTLE_DELAY_MS,
+  getSettledNativeTransportGeneration,
   isNativeNetworkConnected,
   probeNativeNetworkStatus,
   resetNativeNetworkTracker,
@@ -143,6 +147,12 @@ vi.mock('../native/credentials', () => ({
 
 interface CapturedReaderProps {
   onBack: () => void;
+  onRelocated?: (location: {
+    cfi: string;
+    xpath: string | null;
+    percentage: number;
+    spineIndex: number;
+  }) => void;
   onSyncLatest?: (manual: boolean) => Promise<{
     xpath: string | null;
     percentage: number | null;
@@ -1535,11 +1545,16 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     }
     await waitForCondition(() => vi.mocked(Network.getStatus).mock.calls.length >= 2);
 
-    // Reconnect while item 1 is STILL settling -> reconnect records pendingReconnectSync instead of riding generation 0.
+    // Reconnect while item 1 is STILL settling -> cellular settles after 300ms and records pendingReconnectSync instead of riding generation 0.
     networkConnected = true;
+    vi.mocked(Network.getStatus).mockResolvedValue({
+      connected: true,
+      connectionType: 'cellular',
+    });
     for (const listener of networkListeners) {
       listener({ connected: true, connectionType: 'cellular' });
     }
+    await waitForCondition(() => getSettledNativeTransportGeneration() !== null, 2_000);
     await new Promise((resolve) => setTimeout(resolve, 15));
 
     const pendingBeforeRelease = await getPendingSync(server.id);
@@ -1562,5 +1577,301 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       lastError: null,
     });
     expect(uploadedChapterIds).toEqual([10, 11]);
+  });
+
+  it('requires one settled transport generation across window events, background sync, manual probes, and redirect hops during positive-then-disconnect blips', async () => {
+    nativeRuntime.enabled = true;
+    networkConnected = true;
+    await reconcileBooks(server.id, [seededBook]);
+
+    const seenPaths: string[] = [];
+    let redirectNextUpload = true;
+
+    vi.mocked(CapacitorHttp.request).mockImplementation(
+      async (options: HttpOptions): Promise<HttpResponse> => {
+        const url = new URL(options.url);
+        seenPaths.push(url.pathname);
+        if (url.pathname === '/api/Series/v2') {
+          return { status: 200, headers: {}, url: options.url, data: [seriesListItem(0)] };
+        }
+        if (url.pathname === '/api/Series/series-detail') {
+          return { status: 200, headers: {}, url: options.url, data: seriesDetailPayload(0) };
+        }
+        if (url.pathname === '/api/Reader/get-progress') {
+          return {
+            status: 200,
+            headers: {},
+            url: options.url,
+            data: {
+              libraryId: 1,
+              seriesId: 1,
+              volumeId: 1,
+              chapterId: 10,
+              pageNum: 0,
+              bookScrollId: null,
+              lastModifiedUtc: '2026-09-01T00:00:00.000Z',
+            },
+          };
+        }
+        if (url.pathname === '/api/Reader/progress') {
+          if (redirectNextUpload) {
+            redirectNextUpload = false;
+            // Drop transport mid-redirect while Network.getStatus() is still transiently positive.
+            for (const listener of networkListeners) {
+              listener({ connected: false } as never);
+            }
+            return {
+              status: 307,
+              headers: { Location: '/api/Reader/progress?redirected=1' },
+              url: options.url,
+              data: '',
+            };
+          }
+          return { status: 204, headers: {}, url: options.url, data: '' };
+        }
+        return { status: 200, headers: {}, url: options.url, data: {} };
+      },
+    );
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    const openButton = target.querySelector<HTMLButtonElement>('[data-book-open]')!;
+    openButton.click();
+    flushSync();
+    await waitForCondition(() => latestReaderProps?.onSyncLatest !== undefined);
+
+    // 1) Start an upload on settled generation 1 whose 307 hop triggers an untyped disconnect hint
+    // while Network.getStatus() still transiently reports connected Wi-Fi.
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/8)', '//body/p[8]', 0.25, 0);
+    vi.mocked(Network.getStatus).mockResolvedValue({
+      connected: true,
+      connectionType: 'wifi',
+    });
+    seenPaths.length = 0;
+
+    await expect(latestReaderProps!.onSyncLatest!(true)).rejects.toThrow(
+      'Reading progress is saved here and still waiting to upload.',
+    );
+    // Hop 1 ran, hop 2 was blocked before sending an authenticated follow-up request, and attempt_count stayed 0.
+    expect(seenPaths).toEqual(['/api/Reader/progress']);
+    expect(await getPendingSync(server.id)).toHaveLength(1);
+    expect(await getSyncStatus(server.id)).toMatchObject({
+      pendingCount: 1,
+      failedCount: 0,
+      lastError: null,
+    });
+
+    // 2) Before the 300ms settle window finishes, fire transient positive reconnect signals across
+    // networkStatusChange, window 'online', appStateChange background sync, and manual reader sync,
+    // while Network.getStatus() STILL returns connected: true.
+    seenPaths.length = 0;
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+    window.dispatchEvent(new Event('online'));
+    for (const listener of appStateListeners) {
+      listener({ isActive: false });
+    }
+    await expect(probeNativeNetworkStatus()).resolves.toBeNull();
+    await expect(latestReaderProps!.onSyncLatest!(true)).rejects.toThrow(
+      'Kavita is unavailable. Your reading position is saved here.',
+    );
+    expect(seenPaths).toEqual([]);
+
+    // Now the subsequent disconnect settles before the 300ms handoff window completes.
+    networkConnected = false;
+    vi.mocked(Network.getStatus).mockResolvedValue({
+      connected: false,
+      connectionType: 'none',
+    });
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    await new Promise((resolve) => setTimeout(resolve, NATIVE_NETWORK_SETTLE_DELAY_MS + 40));
+    expect(seenPaths).toEqual([]);
+    expect(await getPendingSync(server.id)).toHaveLength(1);
+    expect(await getSyncStatus(server.id)).toMatchObject({
+      pendingCount: 1,
+      failedCount: 0,
+      lastError: null,
+    });
+
+    // 3) Cellular handoff arriving while a disconnect check is still pending sends zero requests
+    // before the 300ms settle check completes, then automatically uploads + refreshes once settled.
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    networkConnected = true;
+    vi.mocked(Network.getStatus).mockResolvedValue({
+      connected: true,
+      connectionType: 'cellular',
+    });
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'cellular' });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(seenPaths).toEqual([]);
+
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0, 2_000);
+    expect(seenPaths).toContain('/api/Reader/progress');
+    expect(await getSyncStatus(server.id)).toMatchObject({
+      pendingCount: 0,
+      failedCount: 0,
+      lastError: null,
+    });
+  });
+
+  it('reconciles reachability transitions across active transport handoffs, sticky auth/invalid-response banners, server outage recovery, and open progress probe failures', async () => {
+    nativeRuntime.enabled = true;
+    networkConnected = true;
+    await reconcileBooks(server.id, [seededBook]);
+    await setPreference('syncFurthest', 'true');
+
+    let seriesMode: 'ok' | 'auth' | 'invalid' | 'server' = 'ok';
+    let getProgressMode: 'ok' | 'fail' = 'ok';
+    const seenPaths: string[] = [];
+
+    vi.mocked(CapacitorHttp.request).mockImplementation(
+      async (options: HttpOptions): Promise<HttpResponse> => {
+        const url = new URL(options.url);
+        seenPaths.push(url.pathname);
+        if (url.pathname === '/api/Series/v2') {
+          if (seriesMode === 'auth') {
+            return { status: 401, headers: {}, url: options.url, data: '' };
+          }
+          if (seriesMode === 'invalid') {
+            return { status: 200, headers: {}, url: options.url, data: { unexpected: true } };
+          }
+          if (seriesMode === 'server') {
+            return { status: 500, headers: {}, url: options.url, data: '' };
+          }
+          return { status: 200, headers: {}, url: options.url, data: [seriesListItem(0)] };
+        }
+        if (url.pathname === '/api/Series/series-detail') {
+          return { status: 200, headers: {}, url: options.url, data: seriesDetailPayload(0) };
+        }
+        if (url.pathname === '/api/Reader/get-progress') {
+          if (getProgressMode === 'fail') {
+            return { status: 500, headers: {}, url: options.url, data: '' };
+          }
+          return {
+            status: 200,
+            headers: {},
+            url: options.url,
+            data: {
+              libraryId: 1,
+              seriesId: 1,
+              volumeId: 1,
+              chapterId: 10,
+              pageNum: 0,
+              bookScrollId: null,
+              lastModifiedUtc: '2026-09-01T00:00:00.000Z',
+            },
+          };
+        }
+        if (url.pathname === '/api/Reader/progress') {
+          return { status: 204, headers: {}, url: options.url, data: '' };
+        }
+        return { status: 200, headers: {}, url: options.url, data: {} };
+      },
+    );
+
+    vi.mocked(cacheCover).mockRejectedValue(new Error('cover unavailable'));
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    // 1) Active-to-active Wi-Fi -> cellular handoff flushes queued progress without starting a catalog refresh.
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/10)', '//body/p[10]', 0.3, 0);
+    seenPaths.length = 0;
+    vi.mocked(Network.getStatus).mockResolvedValue({
+      connected: true,
+      connectionType: 'cellular',
+    });
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'cellular' });
+    }
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0, 2_000);
+    expect(seenPaths).toEqual(['/api/Reader/progress']);
+
+    // 2) Sticky authentication banner survives a successful open getProgress probe (markKavitaReachable).
+    const refreshButton = () =>
+      target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')!;
+    seriesMode = 'auth';
+    refreshButton().click();
+    flushSync();
+    await waitForCondition(() =>
+      Boolean(target.textContent?.includes('Kavita rejected the saved auth key.')),
+    );
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+    await waitForCondition(
+      () => !target.querySelector('[data-book-open]') && latestReaderProps !== null,
+    );
+    latestReaderProps!.onBack();
+    flushSync();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    expect(target.textContent).toContain('Kavita rejected the saved auth key.');
+
+    // 3) Sticky invalid-response banner also survives markKavitaReachable on open.
+    seriesMode = 'invalid';
+    refreshButton().click();
+    flushSync();
+    await waitForCondition(() =>
+      Boolean(target.textContent?.includes('Kavita response at /api/Series/v2 could not be read')),
+    );
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+    await waitForCondition(
+      () => !target.querySelector('[data-book-open]') && latestReaderProps !== null,
+    );
+    latestReaderProps!.onBack();
+    flushSync();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    expect(target.textContent).toContain('Kavita response at /api/Series/v2 could not be read');
+
+    // 4) Server 500 outage banner clears and reloads missing covers when Kavita I/O succeeds.
+    vi.mocked(cacheCover).mockRejectedValue(new Error('cover unavailable'));
+    seriesMode = 'server';
+    refreshButton().click();
+    flushSync();
+    await waitForCondition(() =>
+      Boolean(target.textContent?.includes('Kavita returned an error (500).')),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    vi.mocked(cacheCover).mockImplementation(async () => 'cover');
+    const coverCallsBeforeRecovery = vi.mocked(cacheCover).mock.calls.length;
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+    await waitForCondition(
+      () => !target.querySelector('[data-book-open]') && latestReaderProps !== null,
+    );
+    latestReaderProps!.onBack();
+    flushSync();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    expect(target.textContent).not.toContain('Kavita returned an error (500).');
+    await waitForCondition(
+      () => vi.mocked(cacheCover).mock.calls.length > coverCallsBeforeRecovery,
+    );
+
+    // 5) With syncFurthest enabled and local progress ahead of server, failing getProgress opens local
+    // progress WITHOUT firing an unconfirmed pendingAutoSync upload.
+    expect(await getPendingSync(server.id)).toHaveLength(0);
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/30)', '//body/p[30]', 0.75, 0);
+    getProgressMode = 'fail';
+    seenPaths.length = 0;
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+    await waitForCondition(
+      () => !target.querySelector('[data-book-open]') && latestReaderProps !== null,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    expect(seenPaths.length).toBeGreaterThan(0);
+    expect(seenPaths.every((path) => path === '/api/Reader/get-progress')).toBe(true);
+    expect(await getPendingSync(server.id)).toHaveLength(1);
   });
 });

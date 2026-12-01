@@ -20,6 +20,27 @@ export interface ReachabilityTransition {
   shouldReconnect: boolean;
 }
 
+export type BannerCause =
+  'offline' | 'network' | 'server' | 'authentication' | 'invalid-response' | 'refresh-error' | null;
+
+export function isStickyBannerCause(cause: BannerCause): boolean {
+  return cause === 'authentication' || cause === 'invalid-response';
+}
+
+export function isOutageBannerCause(cause: BannerCause): boolean {
+  return cause === 'offline' || cause === 'network' || cause === 'server';
+}
+
+export function didReachabilityTransportChange(
+  previous: ReachabilityState,
+  next: ReachabilityState,
+): boolean {
+  if (previous.offline || next.offline) {
+    return false;
+  }
+  return previous.connectionType !== next.connectionType || (!previous.validated && next.validated);
+}
+
 export function hasActiveTransport(
   status: ConnectionStatus | null | undefined,
   options: TransportCheckOptions = {},

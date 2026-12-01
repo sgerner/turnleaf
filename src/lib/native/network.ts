@@ -1,6 +1,8 @@
 import type { PluginListenerHandle } from '@capacitor/core';
 import { Network, type ConnectionStatus, type ConnectionType } from '@capacitor/network';
 
+export const NATIVE_NETWORK_SETTLE_DELAY_MS = 300;
+
 export interface NativeNetworkSnapshot {
   connected: boolean;
   connectionType: ConnectionType;
@@ -21,11 +23,17 @@ let listenerPromise: Promise<boolean> | null = null;
 let listenerHandle: PluginListenerHandle | null = null;
 let listenerSubscribed = false;
 let settleRecheckTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingSettleProbe: Promise<NativeNetworkSnapshot | null> | null = null;
 let pendingDisconnectProbe: Promise<NativeNetworkSnapshot | null> | null = null;
 let pendingDisconnectProbeId = 0;
 let trackerEpoch = 0;
 let statusGeneration = 0;
 let disconnectGeneration = 0;
+let settledTransportGeneration = 0;
+let osTransportSettled = false;
+let awaitingWebViewOnline = false;
+let settleSequence = 0;
+let activeSettlingId: number | null = null;
 let probeSequence = 0;
 let latestAppliedProbeId = 0;
 const transitionSubscribers = new Set<NativeNetworkListener>();
@@ -39,6 +47,14 @@ function clearSettleRecheckTimer(): void {
     clearTimeout(settleRecheckTimer);
     settleRecheckTimer = null;
   }
+}
+
+function isSettling(): boolean {
+  return activeSettlingId !== null || settleRecheckTimer !== null || pendingSettleProbe !== null;
+}
+
+export function isNativeTransportSettling(): boolean {
+  return isSettling();
 }
 
 export function normalizeNativeNetworkStatus(
@@ -69,16 +85,43 @@ export function normalizeNativeNetworkStatus(
   };
 }
 
+function didSettledTransportChange(
+  previous: NativeNetworkSnapshot | null,
+  next: NativeNetworkSnapshot,
+): boolean {
+  if (previous === null || !previous.active) {
+    return true;
+  }
+  return previous.connectionType !== next.connectionType || (!previous.connected && next.connected);
+}
+
 function commitSnapshot(
   snapshot: NativeNetworkSnapshot,
-  options: { notifySubscribers?: boolean } = {},
+  options: { notifySubscribers?: boolean; settled?: boolean } = {},
 ): void {
-  const wasDisconnected = cachedSnapshot?.active === false;
+  const previous = cachedSnapshot;
+  const wasDisconnected = previous?.active === false;
   statusGeneration += 1;
   pendingSeed = null;
-  if (!snapshot.active && !wasDisconnected) {
-    disconnectGeneration += 1;
+
+  if (!snapshot.active) {
+    osTransportSettled = false;
+    awaitingWebViewOnline = false;
+    if (!wasDisconnected) {
+      disconnectGeneration += 1;
+    }
+  } else if (options.settled) {
+    const advanceGeneration =
+      !osTransportSettled ||
+      settledTransportGeneration === 0 ||
+      didSettledTransportChange(previous, snapshot);
+    osTransportSettled = true;
+    awaitingWebViewOnline = isWebViewOffline();
+    if (advanceGeneration) {
+      settledTransportGeneration += 1;
+    }
   }
+
   if (listenerSubscribed || typeof Network.addListener === 'function') {
     cachedSnapshot = snapshot;
     if (!listenerSubscribed) {
@@ -86,7 +129,11 @@ function commitSnapshot(
     }
   } else {
     cachedSnapshot = null;
+    if (!snapshot.active) {
+      osTransportSettled = false;
+    }
   }
+
   if (options.notifySubscribers !== false && transitionSubscribers.size > 0) {
     for (const subscriber of [...transitionSubscribers]) {
       subscriber(snapshot);
@@ -94,39 +141,72 @@ function commitSnapshot(
   }
 }
 
-function scheduleSettleRecheck(epoch: number, delayMs = 300): void {
+function scheduleSettleRecheck(
+  epoch: number,
+  options: { restart?: boolean; delayMs?: number } = {},
+): void {
+  const restart = options.restart ?? false;
+  const delayMs = options.delayMs ?? NATIVE_NETWORK_SETTLE_DELAY_MS;
+  osTransportSettled = false;
+  if (!restart && isSettling()) {
+    return;
+  }
   clearSettleRecheckTimer();
+  const settleId = ++settleSequence;
+  activeSettlingId = settleId;
   settleRecheckTimer = setTimeout(() => {
     settleRecheckTimer = null;
-    if (epoch !== trackerEpoch || transitionSubscribers.size === 0) return;
-    void probeNativeNetworkStatus();
+    if (epoch !== trackerEpoch || settleId !== settleSequence) return;
+    void runNativeSettleProbe(settleId);
   }, delayMs);
+}
+
+function runNativeSettleProbe(settleId: number): Promise<NativeNetworkSnapshot | null> {
+  const tracked: Promise<NativeNetworkSnapshot | null> = executeNativeNetworkProbe({
+    settleId,
+    onBeforeCommit: () => {
+      if (activeSettlingId === settleId) {
+        activeSettlingId = null;
+      }
+      if (pendingSettleProbe === tracked) {
+        pendingSettleProbe = null;
+      }
+    },
+  }).finally(() => {
+    if (activeSettlingId === settleId && settleRecheckTimer === null) {
+      activeSettlingId = null;
+    }
+    if (pendingSettleProbe === tracked) {
+      pendingSettleProbe = null;
+    }
+  });
+  pendingSettleProbe = tracked;
+  return tracked;
 }
 
 async function registerNetworkListener(epoch: number): Promise<boolean> {
   try {
     const handle = await Network.addListener('networkStatusChange', (rawStatus) => {
       if (epoch !== trackerEpoch) return;
-      if (transitionSubscribers.size === 0) {
-        clearSettleRecheckTimer();
-        latestAppliedProbeId = ++probeSequence;
-        commitSnapshot(normalizeNativeNetworkStatus(rawStatus), { notifySubscribers: false });
-        return;
-      }
       const normalized = normalizeNativeNetworkStatus(rawStatus);
       if (rawStatus?.connectionType === 'none') {
-        clearSettleRecheckTimer();
         latestAppliedProbeId = ++probeSequence;
         commitSnapshot(DISCONNECTED_SNAPSHOT);
-        if (epoch === trackerEpoch && transitionSubscribers.size > 0) {
-          scheduleSettleRecheck(epoch);
+        if (epoch === trackerEpoch) {
+          scheduleSettleRecheck(epoch, { restart: true });
         }
         return;
       }
-      void probeNativeNetworkStatus({
-        suspectDisconnect: !normalized.active,
-        scheduleSettleRecheck: !normalized.active,
-      });
+      if (!normalized.active) {
+        scheduleSettleRecheck(epoch, { restart: true });
+        void probeNativeNetworkStatus({ suspectDisconnect: true });
+        return;
+      }
+      if (isSettling()) {
+        scheduleSettleRecheck(epoch, { restart: true });
+        return;
+      }
+      void probeNativeNetworkStatus();
     });
     if (!handle || typeof handle.remove !== 'function') {
       return false;
@@ -165,6 +245,7 @@ async function readInitialConnectivity(
   epoch: number,
   seedGeneration: number,
   startDisconnectGen: number,
+  startSettleSeq: number,
   probeId: number,
   listenerReady: Promise<boolean>,
 ): Promise<NativeNetworkSnapshot> {
@@ -176,6 +257,8 @@ async function readInitialConnectivity(
     if (
       disconnectGeneration !== startDisconnectGen ||
       statusGeneration !== seedGeneration ||
+      settleSequence !== startSettleSeq ||
+      isSettling() ||
       probeId <= latestAppliedProbeId
     ) {
       return cachedSnapshot ?? DISCONNECTED_SNAPSHOT;
@@ -187,6 +270,23 @@ async function readInitialConnectivity(
     latestAppliedProbeId = probeId;
     if (subscribed) {
       cachedSnapshot = snapshot;
+      if (snapshot.active) {
+        osTransportSettled = true;
+        awaitingWebViewOnline = isWebViewOffline();
+        settledTransportGeneration += 1;
+      } else {
+        osTransportSettled = false;
+        awaitingWebViewOnline = false;
+        disconnectGeneration += 1;
+      }
+    } else {
+      cachedSnapshot = null;
+      osTransportSettled = false;
+      if (!snapshot.active) {
+        disconnectGeneration += 1;
+      } else if (!isWebViewOffline()) {
+        settledTransportGeneration += 1;
+      }
     }
     return snapshot;
   } catch {
@@ -208,6 +308,7 @@ function seedConnectivity(): Promise<NativeNetworkSnapshot> {
     trackerEpoch,
     statusGeneration,
     disconnectGeneration,
+    settleSequence,
     probeId,
     ensureListener(),
   ).finally(() => {
@@ -226,64 +327,140 @@ export function seedNativeNetworkStatus(): Promise<NativeNetworkSnapshot> {
   return seedConnectivity();
 }
 
-export function probeNativeNetworkStatus(
-  options: {
-    suspectDisconnect?: boolean;
-    scheduleSettleRecheck?: boolean;
-  } = {},
-): Promise<NativeNetworkSnapshot | null> {
+function executeNativeNetworkProbe(options: {
+  suspectDisconnect?: boolean;
+  scheduleSettleRecheck?: boolean;
+  settleId?: number;
+  onBeforeCommit?: () => void;
+}): Promise<NativeNetworkSnapshot | null> {
   const epoch = trackerEpoch;
   const startDisconnectGen = disconnectGeneration;
+  const isSettleCompletion = options.settleId !== undefined;
+
+  if (isWebViewOffline()) {
+    notifyNativeWebViewOffline();
+  }
+
+  const canProbeImmediately =
+    isSettleCompletion || Boolean(options.suspectDisconnect) || !isSettling();
+
+  if (!canProbeImmediately) {
+    void ensureListener();
+    scheduleSettleRecheck(epoch, { restart: false });
+    return Promise.resolve(null);
+  }
+
+  if (options.scheduleSettleRecheck) {
+    scheduleSettleRecheck(epoch, { restart: true });
+  }
+  const expectedSettleSeq = options.settleId ?? settleSequence;
   const probeId = ++probeSequence;
-  clearSettleRecheckTimer();
 
   const runProbe = (async (): Promise<NativeNetworkSnapshot | null> => {
     try {
       const [subscribed, rawStatus] = await Promise.all([ensureListener(), Network.getStatus()]);
-      if (epoch !== trackerEpoch || disconnectGeneration !== startDisconnectGen) {
+      if (epoch !== trackerEpoch) {
         return null;
       }
       if (!rawStatus || typeof rawStatus.connected !== 'boolean') {
-        if (options.suspectDisconnect && probeId > latestAppliedProbeId) {
-          latestAppliedProbeId = probeId;
+        if (options.suspectDisconnect) {
+          if (probeId > latestAppliedProbeId) {
+            latestAppliedProbeId = probeId;
+            commitSnapshot(DISCONNECTED_SNAPSHOT);
+          }
+          scheduleSettleRecheck(epoch, { restart: false });
+          return DISCONNECTED_SNAPSHOT;
+        }
+        if (isSettleCompletion && options.settleId === settleSequence) {
+          options.onBeforeCommit?.();
+          latestAppliedProbeId = Math.max(latestAppliedProbeId, probeId);
           commitSnapshot(DISCONNECTED_SNAPSHOT);
           return DISCONNECTED_SNAPSHOT;
         }
         return null;
       }
+
       const snapshot = normalizeNativeNetworkStatus(rawStatus);
+      if (!snapshot.active) {
+        if (
+          disconnectGeneration === startDisconnectGen ||
+          options.suspectDisconnect ||
+          (isSettleCompletion && options.settleId === settleSequence)
+        ) {
+          if (probeId > latestAppliedProbeId) {
+            options.onBeforeCommit?.();
+            latestAppliedProbeId = probeId;
+            if (subscribed) {
+              commitSnapshot(DISCONNECTED_SNAPSHOT);
+            } else {
+              osTransportSettled = false;
+              if (cachedSnapshot?.active !== false) {
+                disconnectGeneration += 1;
+              }
+              cachedSnapshot = null;
+              for (const subscriber of [...transitionSubscribers]) {
+                subscriber(DISCONNECTED_SNAPSHOT);
+              }
+            }
+          }
+          if (!isSettleCompletion) {
+            scheduleSettleRecheck(epoch, { restart: false });
+          }
+          return DISCONNECTED_SNAPSHOT;
+        }
+        return null;
+      }
+
+      // Active/online probe result: never authorize or commit while a delayed settle check is
+      // pending or if transport entered a disconnect/handoff generation mid-probe.
+      if (disconnectGeneration !== startDisconnectGen || settleSequence !== expectedSettleSeq) {
+        return null;
+      }
+      if (!isSettleCompletion && isSettling()) {
+        return null;
+      }
+      if (!isSettleCompletion && options.suspectDisconnect) {
+        scheduleSettleRecheck(epoch, { restart: false });
+        return null;
+      }
+
       if (probeId > latestAppliedProbeId) {
+        options.onBeforeCommit?.();
         latestAppliedProbeId = probeId;
         if (subscribed) {
-          commitSnapshot(snapshot);
+          commitSnapshot(snapshot, { settled: true });
         } else {
-          if (!snapshot.active && cachedSnapshot?.active !== false) {
-            disconnectGeneration += 1;
-          }
+          osTransportSettled = false;
+          settledTransportGeneration += 1;
           cachedSnapshot = null;
           for (const subscriber of [...transitionSubscribers]) {
             subscriber(snapshot);
           }
         }
-      }
-      if (
-        options.scheduleSettleRecheck &&
-        epoch === trackerEpoch &&
-        transitionSubscribers.size > 0
-      ) {
-        scheduleSettleRecheck(epoch);
+      } else if (isSettleCompletion && subscribed && cachedSnapshot?.active) {
+        options.onBeforeCommit?.();
+        commitSnapshot(cachedSnapshot, { settled: true });
       }
       return cachedSnapshot ?? snapshot;
     } catch {
+      if (epoch !== trackerEpoch) {
+        return null;
+      }
       if (
         options.suspectDisconnect &&
-        epoch === trackerEpoch &&
-        disconnectGeneration === startDisconnectGen &&
-        probeId > latestAppliedProbeId
+        (disconnectGeneration === startDisconnectGen || cachedSnapshot?.active === false)
       ) {
-        latestAppliedProbeId = probeId;
-        commitSnapshot(DISCONNECTED_SNAPSHOT);
+        if (probeId > latestAppliedProbeId) {
+          latestAppliedProbeId = probeId;
+          commitSnapshot(DISCONNECTED_SNAPSHOT);
+        }
+        scheduleSettleRecheck(epoch, { restart: false });
         return DISCONNECTED_SNAPSHOT;
+      }
+      if (isSettleCompletion && options.settleId === settleSequence) {
+        options.onBeforeCommit?.();
+        latestAppliedProbeId = Math.max(latestAppliedProbeId, probeId);
+        commitSnapshot(DISCONNECTED_SNAPSHOT);
       }
       return null;
     }
@@ -303,6 +480,65 @@ export function probeNativeNetworkStatus(
   return runProbe;
 }
 
+export function probeNativeNetworkStatus(
+  options: {
+    suspectDisconnect?: boolean;
+    scheduleSettleRecheck?: boolean;
+  } = {},
+): Promise<NativeNetworkSnapshot | null> {
+  return executeNativeNetworkProbe(options);
+}
+
+export function notifyNativeWebViewOffline(): void {
+  if (!isWebViewOffline()) return;
+  if (!listenerSubscribed && cachedSnapshot === null && disconnectGeneration === 0) {
+    return;
+  }
+  if (osTransportSettled && !awaitingWebViewOnline) {
+    latestAppliedProbeId = ++probeSequence;
+    commitSnapshot(DISCONNECTED_SNAPSHOT);
+    scheduleSettleRecheck(trackerEpoch, { restart: true });
+    return;
+  }
+  if (cachedSnapshot?.active && awaitingWebViewOnline) {
+    return;
+  }
+  osTransportSettled = false;
+}
+
+export function requestNativeNetworkSettle(): void {
+  if (isWebViewOffline()) {
+    notifyNativeWebViewOffline();
+    return;
+  }
+  if (osTransportSettled && !isSettling() && cachedSnapshot?.active) {
+    if (awaitingWebViewOnline) {
+      awaitingWebViewOnline = false;
+    }
+    return;
+  }
+  void ensureListener();
+  scheduleSettleRecheck(trackerEpoch, { restart: false });
+}
+
+export function isNativeNetworkTrackingActive(): boolean {
+  return listenerSubscribed;
+}
+
+export function getSettledNativeTransportGeneration(): number | null {
+  if (isWebViewOffline()) {
+    notifyNativeWebViewOffline();
+    return null;
+  }
+  if (!osTransportSettled || isSettling() || cachedSnapshot === null || !cachedSnapshot.active) {
+    return null;
+  }
+  if (awaitingWebViewOnline) {
+    awaitingWebViewOnline = false;
+  }
+  return settledTransportGeneration;
+}
+
 export async function subscribeNativeNetworkTransitions(
   listener: NativeNetworkListener,
 ): Promise<{ remove: () => Promise<void> }> {
@@ -320,30 +556,56 @@ export async function subscribeNativeNetworkTransitions(
 }
 
 export async function isNativeNetworkConnected(): Promise<boolean> {
-  if (isWebViewOffline()) return false;
+  if (isWebViewOffline()) {
+    notifyNativeWebViewOffline();
+    return false;
+  }
   if (pendingDisconnectProbe !== null && pendingDisconnectProbeId > latestAppliedProbeId) {
     await pendingDisconnectProbe;
-    if (isWebViewOffline()) return false;
+    if (isWebViewOffline()) {
+      notifyNativeWebViewOffline();
+      return false;
+    }
+  }
+  if (isSettling()) {
+    return false;
   }
   if (cachedSnapshot !== null && listenerSubscribed) {
-    return cachedSnapshot.active;
+    return getSettledNativeTransportGeneration() !== null;
+  }
+  if (disconnectGeneration > 0 && !osTransportSettled && listenerSubscribed) {
+    return false;
   }
   if (cachedSnapshot !== null && listenerPromise !== null) {
     const snapshotGeneration = statusGeneration;
     const snapshotValue = cachedSnapshot;
     const subscribed = await listenerPromise;
-    if (isWebViewOffline()) return false;
+    if (isWebViewOffline()) {
+      notifyNativeWebViewOffline();
+      return false;
+    }
     if (!subscribed) {
       if (statusGeneration === snapshotGeneration) {
         cachedSnapshot = null;
+        osTransportSettled = false;
       }
       const seeded = await seedConnectivity();
       return !isWebViewOffline() && seeded.active;
     }
+    if (isSettling() || !osTransportSettled) {
+      return false;
+    }
     return (cachedSnapshot ?? snapshotValue).active;
   }
   const seeded = await seedConnectivity();
-  return !isWebViewOffline() && seeded.active;
+  if (isWebViewOffline()) {
+    notifyNativeWebViewOffline();
+    return false;
+  }
+  if (listenerSubscribed) {
+    return getSettledNativeTransportGeneration() !== null;
+  }
+  return seeded.active;
 }
 
 export function updateNativeNetworkConnected(
@@ -351,24 +613,30 @@ export function updateNativeNetworkConnected(
   connectionType?: ConnectionType,
 ): void {
   clearSettleRecheckTimer();
+  activeSettlingId = null;
+  settleSequence += 1;
   latestAppliedProbeId = ++probeSequence;
-  commitSnapshot(
-    normalizeNativeNetworkStatus({
-      connected,
-      ...(connectionType !== undefined ? { connectionType } : {}),
-    }),
-    { notifySubscribers: false },
-  );
+  const snapshot = normalizeNativeNetworkStatus({
+    connected,
+    ...(connectionType !== undefined ? { connectionType } : {}),
+  });
+  commitSnapshot(snapshot, { notifySubscribers: false, settled: snapshot.active });
 }
 
 export function resetNativeNetworkTracker(): void {
   clearSettleRecheckTimer();
+  activeSettlingId = null;
   trackerEpoch += 1;
-  statusGeneration += 1;
-  disconnectGeneration += 1;
+  statusGeneration = 0;
+  disconnectGeneration = 0;
+  settledTransportGeneration = 0;
+  osTransportSettled = false;
+  awaitingWebViewOnline = false;
+  settleSequence += 1;
   latestAppliedProbeId = ++probeSequence;
   cachedSnapshot = null;
   pendingSeed = null;
+  pendingSettleProbe = null;
   pendingDisconnectProbe = null;
   pendingDisconnectProbeId = 0;
   listenerPromise = null;
