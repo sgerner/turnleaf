@@ -608,17 +608,22 @@ async function teardownOpenWalConnection(
       }
       const checkpoint = await db.query('PRAGMA wal_checkpoint(TRUNCATE);');
       const checkpointRow = checkpoint.values?.[0];
-      const busy = Number(checkpointRow?.busy ?? 1);
-      const logFrames = Number(checkpointRow?.log ?? -1);
-      const checkpointedFrames = Number(checkpointRow?.checkpointed ?? -1);
+      if (!checkpointRow) {
+        // An open SQLite handle always emits one (busy, log, checkpointed) row for wal_checkpoint;
+        // empty values means the underlying handle is already closed (e.g. Android selectSQL with _db == null).
+        refusalError = null;
+        break;
+      }
+      const busy = Number(checkpointRow.busy ?? 1);
+      const logFrames = Number(checkpointRow.log ?? -1);
+      const checkpointedFrames = Number(checkpointRow.checkpointed ?? -1);
       if (
-        !checkpointRow ||
         !Number.isFinite(busy) ||
         busy !== 0 ||
         (logFrames > 0 && checkpointedFrames !== logFrames)
       ) {
         refusalError = new Error(
-          `WAL checkpoint busy or incomplete (busy=${String(checkpointRow?.busy ?? 'unknown')}, log=${String(checkpointRow?.log ?? 'unknown')}, checkpointed=${String(checkpointRow?.checkpointed ?? 'unknown')}).`,
+          `WAL checkpoint busy or incomplete (busy=${String(checkpointRow.busy ?? 'unknown')}, log=${String(checkpointRow.log ?? 'unknown')}, checkpointed=${String(checkpointRow.checkpointed ?? 'unknown')}).`,
         );
         continue;
       }

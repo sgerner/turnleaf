@@ -1323,7 +1323,15 @@ it('verifies checkpoint busy status, refused journal_mode transitions, missing n
   expect(mocks.sqlite.closeConnection).toHaveBeenCalledOnce();
   expect(mocks.deleteDatabase).not.toHaveBeenCalled();
 
-  // 4. Cold-boot / post-close iOS reset registers missing RW_turnleaf connection and removes -wal/-shm/-journal sidecars.
+  // 4. Already-closed Android _db handle returning empty selectSQL values=[] proceeds cleanly to deleteDatabase.
+  await openDatabase();
+  mocks.reset();
+  mocks.db.query.mockResolvedValueOnce({ values: [] });
+  await expect(resetLocalDatabase()).resolves.toBeUndefined();
+  expect(mocks.db.close).toHaveBeenCalledOnce();
+  expect(mocks.deleteDatabase).toHaveBeenCalledOnce();
+
+  // 5. Cold-boot / post-close iOS reset registers missing RW_turnleaf connection and removes -wal/-shm/-journal sidecars.
   mocks.reset();
   mocks.setPlatform('ios');
   mocks.deleteDatabase
