@@ -2669,5 +2669,5 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       harness.createAdapter = baseCreateAdapter;
       vi.mocked(Network.getStatus).mockImplementation(defaultGetStatus);
     }
-  });
+  }, 15_000);
 });

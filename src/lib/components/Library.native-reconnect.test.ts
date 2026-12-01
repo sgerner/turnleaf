@@ -3,6 +3,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as CoreModule from '@capacitor/core';
+import type { ConnectionStatus } from '@capacitor/network';
 import type * as SessionModule from '../reader/session';
 import type * as ThemesModule from '../themes/themes';
 import type { BookRecord, PendingSyncItem, ServerConfig, SyncStatus } from '../database/database';
@@ -21,7 +22,7 @@ const state = vi.hoisted(() => {
   let totalHttpRequests = 0;
   let storedState = {
     cfi: 'epubcfi(/6/4!/4/2)',
-    xpath: '//body/DocFragment[2]/body/h1',
+    xpath: '//body/DocFragment[2]/body/h1' as string | null,
     percentage: 0.5,
     localUpdatedAt: '2026-09-02T00:00:00.000Z',
     syncedLocalUpdatedAt: null as string | null,
@@ -516,9 +517,8 @@ describe('Library native reconnect and Reader close/reopen serialization', () =>
       percentage: 0.8,
       spineIndex: 3,
       href: 'chapter-4.xhtml',
-      chapterTitle: 'Chapter 4',
-      page: 4,
-      totalPages: 5,
+      pageIndex: 3,
+      pageCount: 5,
     };
 
     const deferredFlushWrite = createDeferred<void>();
@@ -587,9 +587,8 @@ describe('Library native reconnect and Reader close/reopen serialization', () =>
         percentage: 0.9,
         spineIndex: 4,
         href: 'chapter-5.xhtml',
-        chapterTitle: 'Chapter 5',
-        page: 5,
-        totalPages: 5,
+        pageIndex: 4,
+        pageCount: 5,
       },
       'navigation',
     );
@@ -686,7 +685,7 @@ describe('Library native reconnect and Reader close/reopen serialization', () =>
 
     // Hold the 300ms recheck's Network.getStatus() call mid-flight and fire app-background + window 'online'
     // to prove the settling guard is preserved all the way through accepted confirmation.
-    const heldConfirmation = createDeferred<{ connected: boolean; connectionType: string }>();
+    const heldConfirmation = createDeferred<ConnectionStatus>();
     const confirmationStarted = createDeferred<void>();
     vi.mocked(Network.getStatus).mockImplementationOnce(async () => {
       confirmationStarted.resolve();

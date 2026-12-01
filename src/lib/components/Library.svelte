@@ -278,6 +278,7 @@
   let readerBackHandler: (() => boolean) | null = null;
   let readerFlushHandler: (() => void) | null = null;
   let relocationWork: Promise<void> = Promise.resolve();
+  let pendingRelocationCount = 0;
   let closingReader = $state(false);
   let closingReaderWork: Promise<void> | null = null;
   let conflict = $state<{
@@ -348,6 +349,8 @@
   let reconnectBringUpActive = false;
   let reconnectRefreshNeeded = false;
   let reconnectSyncRetryTimer: number | null = null;
+  let reconnectRetryPendingWave = false;
+  let reconnectSyncRetryWaveGeneration = 0;
   let reconnectSyncRetryCount = 0;
   let message = $state('');
   let messageRevision = 0;
@@ -361,6 +364,7 @@
   let syncWork: Promise<void> | null = null;
   let syncAttempt: Promise<ProgressSyncOutcome> | null = null;
   let syncAttemptAllowedProbe = false;
+  let syncAttemptRecoveryProbe = false;
   let syncAttemptShowFeedback = false;
   let pendingReconnectSync = false;
   let activeSyncStartRevision: number | null = null;
@@ -1157,11 +1161,16 @@
         await App.addListener('appStateChange', ({ isActive }) => {
           if (!destroyed && !isActive) {
             readerFlushHandler?.();
-            void relocationWork.finally(() => {
+            const triggerBackgroundSync = () => {
               if (!destroyed && !(Capacitor.isNativePlatform() && nativeSettling)) {
                 void syncProgress(false);
               }
-            });
+            };
+            if (pendingRelocationCount > 0) {
+              void relocationWork.finally(triggerBackgroundSync);
+            } else {
+              triggerBackgroundSync();
+            }
           }
         }),
       ),
@@ -1240,6 +1249,8 @@
   }
 
   function clearReconnectSyncRetryTimer(): void {
+    reconnectRetryPendingWave = false;
+    reconnectSyncRetryWaveGeneration += 1;
     if (reconnectSyncRetryTimer !== null) {
       window.clearTimeout(reconnectSyncRetryTimer);
       reconnectSyncRetryTimer = null;
@@ -1538,6 +1549,7 @@
     }
 
     syncAttemptAllowedProbe = allowUnreachableProbe;
+    syncAttemptRecoveryProbe = recoveryProbe;
     syncAttemptShowFeedback = showFeedback;
     const attempt = runProgressSync({ showFeedback, allowUnreachableProbe });
     syncAttempt = attempt;
@@ -1547,6 +1559,7 @@
         if (syncAttempt === attempt) {
           syncAttempt = null;
           syncAttemptAllowedProbe = false;
+          syncAttemptRecoveryProbe = false;
           syncAttemptShowFeedback = false;
         }
         if (syncWork === work) {
@@ -1576,13 +1589,13 @@
       const inFlightAttempt = syncAttempt;
       const inFlightWork = syncWork;
       const inFlightAllowedProbe = syncAttemptAllowedProbe;
+      const inFlightRecoveryProbe = syncAttemptRecoveryProbe;
       const inFlightShowFeedback = syncAttemptShowFeedback;
       const outcome = await inFlightAttempt;
       if (inFlightWork) await inFlightWork;
       if (
-        outcome.status === 'unavailable' &&
-        !inFlightAllowedProbe &&
-        allowUnreachableProbe &&
+        ((outcome.status === 'unavailable' && !inFlightAllowedProbe && allowUnreachableProbe) ||
+          (outcome.status === 'failed' && recoveryProbe && !inFlightRecoveryProbe)) &&
         !destroyed &&
         !reachability.offline
       ) {
@@ -1621,8 +1634,7 @@
     message = next;
   }
 
-  function scheduleReconnectSyncRetry(forceRefresh = false): void {
-    if (forceRefresh) reconnectRefreshNeeded = true;
+  function armReconnectSyncRetryTimer(): void {
     if (
       !reconnectBringUpActive ||
       !Capacitor.isNativePlatform() ||
@@ -1650,6 +1662,38 @@
     }, delayMs);
   }
 
+  function scheduleReconnectSyncRetry(forceRefresh = false): void {
+    if (forceRefresh) reconnectRefreshNeeded = true;
+    if (
+      !reconnectBringUpActive ||
+      !Capacitor.isNativePlatform() ||
+      offline ||
+      destroyed ||
+      reconnectSyncRetryCount >= 3
+    ) {
+      if (reconnectSyncRetryCount >= 3) {
+        reconnectBringUpActive = false;
+        reconnectRefreshNeeded = false;
+      }
+      return;
+    }
+    if (reconnectSyncRetryTimer !== null || reconnectRetryPendingWave) return;
+    const activeWave = [syncWork, refreshWork].filter(
+      (item): item is Promise<void> => item !== null,
+    );
+    if (activeWave.length > 0) {
+      reconnectRetryPendingWave = true;
+      const waveGeneration = reconnectSyncRetryWaveGeneration;
+      void Promise.allSettled(activeWave).then(() => {
+        if (waveGeneration !== reconnectSyncRetryWaveGeneration) return;
+        reconnectRetryPendingWave = false;
+        armReconnectSyncRetryTimer();
+      });
+      return;
+    }
+    armReconnectSyncRetryTimer();
+  }
+
   async function runProgressSync(options: {
     showFeedback: boolean;
     allowUnreachableProbe: boolean;
@@ -1661,7 +1705,7 @@
     let uploadedCount = 0;
     let stoppedByTransport = false;
     try {
-      await relocationWork;
+      if (pendingRelocationCount > 0) await relocationWork;
       const available = Capacitor.isNativePlatform()
         ? await networkAvailable({ manual: allowUnreachableProbe })
         : webNetworkAvailable({ manual: allowUnreachableProbe });
@@ -1802,7 +1846,12 @@
     ]);
     if (destroyed || offline || reachability.kavitaUnreachable) return;
     await syncProgress(false);
-    if (reconnectSyncRetryTimer === null && !offline && !reachability.kavitaUnreachable) {
+    if (
+      reconnectSyncRetryTimer === null &&
+      !reconnectRetryPendingWave &&
+      !offline &&
+      !reachability.kavitaUnreachable
+    ) {
       reconnectBringUpActive = false;
       reconnectRefreshNeeded = false;
       reconnectSyncRetryCount = 0;
@@ -1940,7 +1989,7 @@
       reachability = applyKavitaSuccess(reachability);
       offlineMessage = '';
       coverReloadRequest += 1;
-      if (!syncWork && reconnectSyncRetryTimer === null) {
+      if (!syncWork && reconnectSyncRetryTimer === null && !reconnectRetryPendingWave) {
         reconnectBringUpActive = false;
         reconnectSyncRetryCount = 0;
       }
@@ -1996,7 +2045,7 @@
           case 'network':
             markKavitaUnreachable();
             offlineMessage = `${cause.message} ${savedBooks}`;
-            if (reconnectBringUpActive && reconnectSyncRetryTimer === null) {
+            if (reconnectBringUpActive) {
               scheduleReconnectSyncRetry(true);
             }
             break;
@@ -2344,7 +2393,7 @@
 
   async function checkOpenProgress(book: BookRecord, force?: boolean) {
     try {
-      await relocationWork;
+      if (pendingRelocationCount > 0) await relocationWork;
       let remote: KavitaProgress | null = null;
       if (
         book.syncProgress !== false &&
@@ -2391,7 +2440,7 @@
           openProgressProbe = null;
         }
       }
-      await relocationWork;
+      if (pendingRelocationCount > 0) await relocationWork;
       return { ok: true as const, local: await getReadingState(book.id), remote };
     } catch (error) {
       return { ok: false as const, error };
@@ -2432,10 +2481,10 @@
     const prepareReaderTransition = async (): Promise<boolean> => {
       if (options.replaceReading && reading) {
         readerFlushHandler?.();
-        await relocationWork;
+        if (pendingRelocationCount > 0) await relocationWork;
         reading = null;
         await tick();
-        await relocationWork;
+        if (pendingRelocationCount > 0) await relocationWork;
       }
       return !destroyed;
     };
@@ -2700,7 +2749,13 @@
   }
 
   function enqueueRelocationWork(task: () => Promise<void>): Promise<void> {
-    const next = relocationWork.then(task, task).catch(() => {});
+    pendingRelocationCount += 1;
+    const next = relocationWork
+      .then(task, task)
+      .catch(() => {})
+      .finally(() => {
+        pendingRelocationCount = Math.max(0, pendingRelocationCount - 1);
+      });
     relocationWork = next;
     return next;
   }
@@ -2814,16 +2869,17 @@
     if (closingReaderWork) return closingReaderWork;
     if (!reading) return;
     const closingBook = reading.book;
-    const work = (async () => {
+    let work: Promise<void> | null = null;
+    work = (async () => {
       closingReader = true;
       try {
         readerFlushHandler?.();
-        await relocationWork;
+        if (pendingRelocationCount > 0) await relocationWork;
         if (reading?.book.id === closingBook.id) {
           reading = null;
         }
         await tick();
-        await relocationWork;
+        if (pendingRelocationCount > 0) await relocationWork;
         const targetBook = books.find((book) => book.id === closingBook.id) ?? closingBook;
         await restoreLibraryBookFocus(targetBook);
       } finally {
@@ -3159,7 +3215,7 @@
     cleanupInProgress = true;
     cleanupRevision += 1;
     try {
-      await relocationWork;
+      if (pendingRelocationCount > 0) await relocationWork;
       await enqueueLocalReconcileWork(async () => {
         try {
           const candidates = await collectCleanupCandidates();
