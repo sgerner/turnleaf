@@ -1370,4 +1370,275 @@ describe('native progress transactions against SQLite', () => {
     expect(versionRow.user_version).toBe(14);
     expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
+
+  it('replays v8..v13 in order and upgrades a populated v13 SQLite file to v14 across rollback, retry, and reopen while preserving cover and progress data', async () => {
+    const { migrations, V13_MIGRATION_VERSION, V14_MIGRATION_VERSION } = await import('./schema');
+    const ts = '2026-08-20T00:00:00.000Z';
+    const seeded = new DatabaseSync(native.databasePath);
+    seeded.exec('PRAGMA foreign_keys = ON;');
+    for (const migration of migrations.filter((entry) => entry.version <= 8)) {
+      seeded.exec(migration.statements);
+      seeded.exec(`PRAGMA user_version = ${migration.version};`);
+    }
+
+    seeded
+      .prepare(
+        `INSERT INTO server_config
+          (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+          VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(server.id, server.displayName, server.baseUrl, server.credentialRef, '0.8.4', ts);
+    seeded
+      .prepare(
+        `INSERT INTO books
+          (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+           description_html, cover_path, format, metadata_refreshed_at, download_path,
+           download_status, file_size, pages, pages_read, created_at, last_read_at,
+           remote_available, remote_file_size, downloaded_bytes, downloaded_pages, chapter_key)
+          VALUES
+          ('server:42:100', ?, 1, 42, 10, 100, 'Earthsea', 'Ursula K. Le Guin', 'Earthsea Cycle',
+           '<p>Ged</p>', 'covers/server/42.jpg', 'epub', ?, 'books/server-42-100.epub',
+           'available', 220000, 200, 90, ?, ?, 1, 220000, 220000, 200, 'isbn:9780547773742'),
+          ('server:43:101', ?, 1, 43, 11, 101, 'Tehanu', 'Ursula K. Le Guin', 'Earthsea Cycle',
+           '<p>Tenar</p>', NULL, 'epub', ?, NULL,
+           'none', 180000, 180, 45, ?, ?, 1, 180000, NULL, NULL, 'isbn:9780689845376')`,
+      )
+      .run(server.id, ts, ts, ts, server.id, ts, ts, ts);
+    seeded
+      .prepare(
+        `INSERT INTO reading_state
+          (book_id, cfi, kavita_xpath, percentage, local_updated_at, pending_sync, sync_revision)
+          VALUES ('server:42:100', 'epubcfi(/6/4!/4/2)', '/body/p[9]', 0.45, ?, 1, 3)`,
+      )
+      .run(ts);
+    seeded
+      .prepare(
+        `INSERT INTO sync_queue
+          (book_id, payload_json, attempt_count, last_attempt_at, last_error, created_at, updated_at, revision)
+          VALUES ('server:42:100', ?, 1, ?, 'HTTP 503', ?, ?, 3)`,
+      )
+      .run(
+        JSON.stringify({
+          libraryId: 1,
+          seriesId: 42,
+          volumeId: 10,
+          chapterId: 100,
+          pageNum: 90,
+          bookScrollId: '/body/p[9]',
+        }),
+        ts,
+        ts,
+        ts,
+      );
+
+    // Ordered replay through v9 -> v10 -> v11 -> v12 -> v13 (#328 -> #339 -> #345 -> #432 -> #447).
+    const orderedPredecessors = migrations.filter(
+      (entry) => entry.version >= 9 && entry.version <= V13_MIGRATION_VERSION,
+    );
+    expect(orderedPredecessors.map((entry) => entry.version)).toEqual([9, 10, 11, 12, 13]);
+    for (const migration of orderedPredecessors) {
+      seeded.exec(migration.statements);
+      seeded.exec(`PRAGMA user_version = ${migration.version};`);
+      if (migration.version === 9) {
+        seeded
+          .prepare(
+            `UPDATE books
+              SET file_id=777, file_name='earthsea.epub', chapter_epub_index=0,
+                  multi_file_chapter=0, sync_progress=1
+              WHERE id='server:42:100'`,
+          )
+          .run();
+      } else if (migration.version === 10) {
+        seeded
+          .prepare(
+            "UPDATE books SET sort_order=1, min_number=1, volume_number=1 WHERE id='server:42:100'",
+          )
+          .run();
+      } else if (migration.version === 11) {
+        seeded
+          .prepare(
+            `INSERT INTO annotations
+              (id, book_id, remote_id, cfi, xpath, excerpt, note, created_at, updated_at)
+              VALUES ('ann-42', 'server:42:100', 501, 'epubcfi(/6/4!/4/2)', '/body/p[9]',
+                      'Silence must be kept', 'Roke', ?, ?)`,
+          )
+          .run(ts, ts);
+        seeded
+          .prepare(
+            `INSERT INTO bookmarks
+              (id, book_id, remote_id, cfi, xpath, href, percentage, page_number, label, saved_at, updated_at)
+              VALUES ('bm-42', 'server:42:100', 601, 'epubcfi(/6/4!/4/2)', '/body/p[9]',
+                      'ch3.xhtml', 0.45, 90, 'Chapter 3', ?, ?)`,
+          )
+          .run(ts, ts);
+        seeded
+          .prepare(
+            `INSERT INTO reading_history
+              (book_id, id, cfi, href, percentage, label, saved_at)
+              VALUES ('server:42:100', 'hist-42', 'epubcfi(/6/4!/4/2)', 'ch3.xhtml', 0.45, '45%', ?)`,
+          )
+          .run(ts);
+      } else if (migration.version === 12) {
+        seeded
+          .prepare("UPDATE books SET writers_json=? WHERE id='server:42:100'")
+          .run('["Ursula K. Le Guin"]');
+        seeded
+          .prepare(
+            `INSERT INTO server_libraries (server_id, library_id, name, library_type)
+              VALUES (?, 1, 'Fantasy', 2)`,
+          )
+          .run(server.id);
+        seeded
+          .prepare(
+            `INSERT INTO shelves (id, server_id, kind, remote_id, title, promoted, sort_order, updated_at)
+              VALUES ('shelf-earthsea', ?, 'collection', 12, 'Earthsea', 1, 0, ?)`,
+          )
+          .run(server.id, ts);
+        seeded
+          .prepare(
+            `INSERT INTO shelf_items (shelf_id, item_order, series_id, chapter_id)
+              VALUES ('shelf-earthsea', 0, 42, 100)`,
+          )
+          .run();
+      } else if (migration.version === 13) {
+        seeded
+          .prepare(
+            `UPDATE sync_queue
+              SET last_error_key='sync.error.httpStatus', last_error_params='{"status":503}'
+              WHERE book_id='server:42:100'`,
+          )
+          .run();
+      }
+    }
+    seeded.close();
+
+    const currentDatabase = (): DatabaseSync | null => native.database;
+    const resetNativeConnection = (): void => {
+      native.database?.close();
+      native.database = null;
+      native.isOpen = false;
+    };
+
+    // 1. Fail mid-v14 upgrade after ALTER TABLE and verify complete rollback to v13.
+    const failedAttempt = await importDatabase();
+    native.failTransactionAt = 1;
+    await expect(failedAttempt.openDatabase()).rejects.toThrow('injected transaction failure at 1');
+    expect(
+      (currentDatabase()?.prepare('PRAGMA user_version').get() as { user_version: number })
+        .user_version,
+    ).toBe(V13_MIGRATION_VERSION);
+    const rolledBackColumns = (
+      currentDatabase()?.prepare("PRAGMA table_info('books')").all() as Array<{ name: string }>
+    ).map((col) => col.name);
+    expect(rolledBackColumns).not.toContain('has_cover_image');
+    resetNativeConnection();
+
+    // 2. Retry openDatabase() on the rolled-back v13 file and verify v14 upgrade preserves all rows.
+    const retried = await importDatabase();
+    await retried.openDatabase();
+    expect(
+      (currentDatabase()?.prepare('PRAGMA user_version').get() as { user_version: number })
+        .user_version,
+    ).toBe(V14_MIGRATION_VERSION);
+    expect(currentDatabase()?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
+
+    const upgradedCovered = await retried.getBookById('server:42:100');
+    const upgradedCoverless = await retried.getBookById('server:43:101');
+    expect(upgradedCovered).toMatchObject({
+      id: 'server:42:100',
+      downloadPath: 'books/server-42-100.epub',
+      downloadStatus: 'available',
+      pagesRead: 90,
+      lastReadAt: ts,
+    });
+    expect(upgradedCovered?.hasCoverImage).toBeUndefined();
+    expect(upgradedCoverless?.hasCoverImage).toBeUndefined();
+    expect(
+      currentDatabase()
+        ?.prepare(
+          `SELECT cover_path, file_id, sort_order, writers_json, has_cover_image
+           FROM books WHERE id='server:42:100'`,
+        )
+        .get(),
+    ).toEqual({
+      cover_path: 'covers/server/42.jpg',
+      file_id: 777,
+      sort_order: 1,
+      writers_json: '["Ursula K. Le Guin"]',
+      has_cover_image: null,
+    });
+    expect(
+      currentDatabase()
+        ?.prepare('SELECT last_error_key, last_error_params FROM sync_queue WHERE book_id=?')
+        .get('server:42:100'),
+    ).toEqual({
+      last_error_key: 'sync.error.httpStatus',
+      last_error_params: '{"status":503}',
+    });
+    expect(await retried.getReadingState('server:42:100')).toMatchObject({
+      cfi: 'epubcfi(/6/4!/4/2)',
+      xpath: '/body/p[9]',
+      percentage: 0.45,
+      pendingSync: true,
+      syncRevision: 3,
+    });
+    expect(await retried.getPendingSync(server.id)).toMatchObject([
+      { bookId: 'server:42:100', revision: 3 },
+    ]);
+
+    // 3. Persist cover presence + local progress and reopen the v14 database file.
+    await retried.reconcileBooks(server.id, [
+      {
+        ...upgradedCovered!,
+        downloadPath: null,
+        downloadStatus: 'none',
+        fileSize: 220000,
+        hasCoverImage: true,
+      },
+      {
+        ...upgradedCoverless!,
+        hasCoverImage: false,
+      },
+    ]);
+    await retried.saveLocalProgress(upgradedCoverless!, 'epubcfi(/6/8!/4/2)', '/body/p[12]', 0.5);
+
+    const reopened = await reopenDatabase(retried);
+    await reopened.openDatabase();
+    expect(
+      (currentDatabase()?.prepare('PRAGMA user_version').get() as { user_version: number })
+        .user_version,
+    ).toBe(V14_MIGRATION_VERSION);
+    expect(currentDatabase()?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
+
+    const reopenedBooks = [...(await reopened.getBooks(server.id))].sort((a, b) =>
+      a.id.localeCompare(b.id),
+    );
+    expect(
+      reopenedBooks.map((item) => [item.id, item.hasCoverImage, item.pagesRead, item.downloadPath]),
+    ).toEqual([
+      ['server:42:100', true, 90, 'books/server-42-100.epub'],
+      ['server:43:101', false, 90, null],
+    ]);
+    expect((await reopened.getBookById('server:42:100'))?.hasCoverImage).toBe(true);
+    expect((await reopened.getBookById('server:43:101'))?.hasCoverImage).toBe(false);
+    expect(
+      currentDatabase()
+        ?.prepare("SELECT cover_path, has_cover_image FROM books WHERE id='server:42:100'")
+        .get(),
+    ).toEqual({
+      cover_path: 'covers/server/42.jpg',
+      has_cover_image: 1,
+    });
+    expect(await reopened.getReadingState('server:42:100')).toMatchObject({
+      cfi: 'epubcfi(/6/4!/4/2)',
+      pendingSync: true,
+      syncRevision: 3,
+    });
+    expect(await reopened.getReadingState('server:43:101')).toMatchObject({
+      cfi: 'epubcfi(/6/8!/4/2)',
+      pendingSync: true,
+      syncRevision: 1,
+    });
+    expect(await reopened.getPendingSync(server.id)).toHaveLength(2);
+  });
 });
