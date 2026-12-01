@@ -173,6 +173,7 @@ interface EpubCfiPair {
 }
 
 interface EpubMappingLike {
+  layout?: EpubLayoutLike;
   horizontal?: boolean;
   direction?: string;
   page: (
@@ -191,6 +192,9 @@ interface EpubMappingLike {
 
 interface EpubLayoutLike {
   gap?: number;
+  columnWidth?: number;
+  pageWidth?: number;
+  delta?: number;
   props?: { gap?: number };
   format?: (contents: Contents, section?: unknown, axis?: string) => unknown;
 }
@@ -227,9 +231,39 @@ interface EpubManagerLike {
   resize?: (width?: number, height?: number, epubcfi?: string) => void;
 }
 
+interface VisualTextNodeEntry {
+  node: Text;
+  domIndex: number;
+  rect: DOMRect;
+  axisStart: number;
+  axisEnd: number;
+}
+
+interface SectionVisualIndex {
+  horizontal: boolean;
+  direction: string;
+  pageSpan: number;
+  entries: VisualTextNodeEntry[];
+  sortedEntries: VisualTextNodeEntry[];
+  sortedAxisStarts: Float64Array;
+  sortedAxisEnds: Float64Array;
+  prefixMaxEnds: Float64Array;
+  isDomMonotone: boolean;
+}
+
 interface CachedSectionTextNodes {
   root: Element;
   nodes: Text[];
+  visualIndex: SectionVisualIndex | null;
+}
+
+interface VisualWordCandidate {
+  range: Range;
+  rect: DOMRect;
+  axisStart: number;
+  axisEnd: number;
+  domIndex: number;
+  wordIndex: number;
 }
 
 interface AppliedLayoutState {
@@ -261,68 +295,204 @@ function measureTextNodeRect(node: Text, probeRange: Range): DOMRect {
   return probeRange.getBoundingClientRect();
 }
 
-function findNearestRenderedTextNode(
-  nodes: Text[],
-  low: number,
-  high: number,
-  mid: number,
-  probeRange: Range,
-): { index: number; rect: DOMRect; scannedRight: boolean } | null {
-  for (let index = mid - 1; index >= low; index -= 1) {
-    const rect = measureTextNodeRect(nodes[index]!, probeRange);
-    if (!isZeroRect(rect)) {
-      return { index, rect, scannedRight: false };
-    }
-  }
-  for (let index = mid + 1; index < high; index += 1) {
-    const rect = measureTextNodeRect(nodes[index]!, probeRange);
-    if (!isZeroRect(rect)) {
-      return { index, rect, scannedRight: true };
-    }
-  }
-  return null;
+function rectsApproximatelyEqual(a: DOMRect, b: DOMRect): boolean {
+  return (
+    Math.abs(a.left - b.left) <= 0.5 &&
+    Math.abs(a.right - b.right) <= 0.5 &&
+    Math.abs(a.top - b.top) <= 0.5 &&
+    Math.abs(a.bottom - b.bottom) <= 0.5
+  );
 }
 
-function lowerBoundTextNodes(
-  nodes: Text[],
-  startLow: number,
-  probeRange: Range,
-  predicate: (rect: DOMRect) => boolean,
-): { index: number; hasRenderedNode: boolean } {
-  let low = Math.max(0, Math.min(startLow, nodes.length));
-  let high = nodes.length;
-  let hasRenderedNode = false;
+function areRectsOnSameVisualLine(a: DOMRect, b: DOMRect): boolean {
+  const minHeight = Math.min(a.height, b.height);
+  if (minHeight <= 0) {
+    return Math.abs(a.top - b.top) <= 1;
+  }
+  const overlap = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+  return overlap > minHeight * 0.5;
+}
 
+function projectAxisInterval(
+  rect: DOMRect,
+  horizontal: boolean,
+  direction: string,
+): { axisStart: number; axisEnd: number } {
+  if (!horizontal) {
+    return { axisStart: rect.top, axisEnd: rect.bottom };
+  }
+  if (direction === 'rtl') {
+    return { axisStart: -rect.right, axisEnd: -rect.left };
+  }
+  return { axisStart: rect.left, axisEnd: rect.right };
+}
+
+function projectQueryInterval(
+  start: number,
+  end: number,
+  horizontal: boolean,
+  direction: string,
+): { queryStart: number; queryEnd: number } {
+  if (horizontal && direction === 'rtl') {
+    return { queryStart: -end, queryEnd: -start };
+  }
+  return { queryStart: start, queryEnd: end };
+}
+
+function lowerBoundFloat64(values: Float64Array, predicate: (value: number) => boolean): number {
+  let low = 0;
+  let high = values.length;
   while (low < high) {
     const mid = (low + high) >>> 1;
-    const rect = measureTextNodeRect(nodes[mid]!, probeRange);
-    if (isZeroRect(rect)) {
-      const nearest = findNearestRenderedTextNode(nodes, low, high, mid, probeRange);
-      if (!nearest) {
-        return { index: high, hasRenderedNode };
-      }
-      hasRenderedNode = true;
-      if (nearest.scannedRight) {
-        if (predicate(nearest.rect)) {
-          return { index: nearest.index, hasRenderedNode: true };
-        }
-        low = nearest.index + 1;
-      } else if (predicate(nearest.rect)) {
-        high = nearest.index;
-      } else {
-        low = mid + 1;
-      }
-      continue;
-    }
-    hasRenderedNode = true;
-    if (predicate(rect)) {
+    if (predicate(values[mid]!)) {
       high = mid;
     } else {
       low = mid + 1;
     }
   }
+  return low;
+}
 
-  return { index: low, hasRenderedNode };
+function compareVisualWordStart(
+  a: VisualWordCandidate,
+  b: VisualWordCandidate,
+  horizontal: boolean,
+  direction: string,
+): number {
+  if (horizontal) {
+    if (!areRectsOnSameVisualLine(a.rect, b.rect) && a.rect.top !== b.rect.top) {
+      return a.rect.top - b.rect.top;
+    }
+    if (a.axisStart !== b.axisStart) return a.axisStart - b.axisStart;
+    if (a.rect.top !== b.rect.top) return a.rect.top - b.rect.top;
+  } else {
+    if (a.axisStart !== b.axisStart) return a.axisStart - b.axisStart;
+    const inlineDiff =
+      direction === 'rtl' ? b.rect.right - a.rect.right : a.rect.left - b.rect.left;
+    if (inlineDiff !== 0) return inlineDiff;
+  }
+  return a.domIndex - b.domIndex || a.wordIndex - b.wordIndex;
+}
+
+function compareVisualWordEnd(
+  a: VisualWordCandidate,
+  b: VisualWordCandidate,
+  horizontal: boolean,
+  direction: string,
+): number {
+  if (horizontal) {
+    if (!areRectsOnSameVisualLine(a.rect, b.rect)) {
+      if (a.rect.bottom !== b.rect.bottom) return a.rect.bottom - b.rect.bottom;
+      if (a.rect.top !== b.rect.top) return a.rect.top - b.rect.top;
+    }
+    if (a.axisEnd !== b.axisEnd) return a.axisEnd - b.axisEnd;
+    if (a.rect.bottom !== b.rect.bottom) return a.rect.bottom - b.rect.bottom;
+  } else {
+    if (a.axisEnd !== b.axisEnd) return a.axisEnd - b.axisEnd;
+    const inlineDiff =
+      direction === 'rtl' ? b.rect.left - a.rect.left : a.rect.right - b.rect.right;
+    if (inlineDiff !== 0) return inlineDiff;
+  }
+  return a.domIndex - b.domIndex || a.wordIndex - b.wordIndex;
+}
+
+function buildSectionVisualIndex(
+  nodes: Text[],
+  horizontal: boolean,
+  direction: string,
+  pageSpan: number,
+  probeRange: Range,
+): SectionVisualIndex {
+  const entries: VisualTextNodeEntry[] = [];
+  for (let domIndex = 0; domIndex < nodes.length; domIndex += 1) {
+    const node = nodes[domIndex]!;
+    const rect = measureTextNodeRect(node, probeRange);
+    if (isZeroRect(rect)) continue;
+    const { axisStart, axisEnd } = projectAxisInterval(rect, horizontal, direction);
+    entries.push({ node, domIndex, rect, axisStart, axisEnd });
+  }
+
+  let isDomMonotone = true;
+  for (let i = 1; i < entries.length; i += 1) {
+    const prev = entries[i - 1]!;
+    const curr = entries[i]!;
+    if (pageSpan > 0) {
+      const prevStartCol = Math.floor((prev.axisStart + 0.5) / pageSpan);
+      const prevEndCol = Math.floor(Math.max(prev.axisStart, prev.axisEnd - 0.5) / pageSpan);
+      const currStartCol = Math.floor((curr.axisStart + 0.5) / pageSpan);
+      const currEndCol = Math.floor(Math.max(curr.axisStart, curr.axisEnd - 0.5) / pageSpan);
+      if (
+        currStartCol < prevStartCol ||
+        currEndCol < prevEndCol ||
+        currStartCol < prevEndCol ||
+        (horizontal && currStartCol <= prevEndCol && curr.rect.bottom <= prev.rect.top)
+      ) {
+        isDomMonotone = false;
+        break;
+      }
+      if (
+        prevStartCol === prevEndCol &&
+        currStartCol === currEndCol &&
+        prevStartCol === currStartCol
+      ) {
+        if (horizontal) {
+          if (areRectsOnSameVisualLine(prev.rect, curr.rect)) {
+            if (curr.axisStart < prev.axisStart - 0.5) {
+              isDomMonotone = false;
+              break;
+            }
+          } else if (curr.rect.top < prev.rect.top - 0.5) {
+            isDomMonotone = false;
+            break;
+          }
+        } else if (curr.axisStart < prev.axisStart - 0.5) {
+          isDomMonotone = false;
+          break;
+        }
+      }
+    } else {
+      if (curr.axisStart < prev.axisEnd - 0.5) {
+        isDomMonotone = false;
+        break;
+      }
+      if (horizontal && !areRectsOnSameVisualLine(prev.rect, curr.rect)) {
+        if (curr.rect.top < prev.rect.top - 0.5) {
+          isDomMonotone = false;
+          break;
+        }
+      }
+    }
+  }
+
+  const sortedEntries = [...entries].sort(
+    (a, b) => a.axisStart - b.axisStart || a.domIndex - b.domIndex,
+  );
+  const count = sortedEntries.length;
+  const sortedAxisStarts = new Float64Array(count);
+  const sortedAxisEnds = new Float64Array(count);
+  const prefixMaxEnds = new Float64Array(count);
+  let runningMaxEnd = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < count; i += 1) {
+    const entry = sortedEntries[i]!;
+    sortedAxisStarts[i] = entry.axisStart;
+    sortedAxisEnds[i] = entry.axisEnd;
+    if (entry.axisEnd > runningMaxEnd) {
+      runningMaxEnd = entry.axisEnd;
+    }
+    prefixMaxEnds[i] = runningMaxEnd;
+  }
+
+  return {
+    horizontal,
+    direction,
+    pageSpan,
+    entries,
+    sortedEntries,
+    sortedAxisStarts,
+    sortedAxisEnds,
+    prefixMaxEnds,
+    isDomMonotone,
+  };
 }
 
 function splitUntrimmedTextNodeIntoRanges(node: Node, splitter?: string): Range[] {
@@ -2721,45 +2891,69 @@ export class ReaderSession {
         mapping.direction ?? 'ltr',
       );
 
+    const resolvePageSpan = (start: number, end: number): number => {
+      const layout = mapping.layout ?? this.getManager()?.layout;
+      const layoutSpan = layout?.delta || layout?.columnWidth || layout?.pageWidth || 0;
+      if (layoutSpan > 0) return layoutSpan;
+      return end > start ? end - start : 0;
+    };
+
     mapping.findStart = (root: Node, start: number, end: number): Range => {
       const doc = root.ownerDocument ?? (root as Document);
       const elementRoot =
         root.nodeType === Node.ELEMENT_NODE ? (root as Element) : (doc.body ?? doc.documentElement);
-      const nodes = elementRoot ? this.getSectionTextNodes(doc, elementRoot) : [];
-      if (nodes.length === 0) {
+      if (!elementRoot) {
         const range = doc.createRange();
         range.selectNodeContents(root);
         return range;
       }
       const horizontal = mapping.horizontal !== false;
       const direction = mapping.direction ?? 'ltr';
-      const probeRange = doc.createRange();
-      const { node } = this.locateStartTextNode(
-        nodes,
+      const pageRanges = this.resolvePageRanges(
+        doc,
+        elementRoot,
         start,
         end,
         horizontal,
         direction,
-        probeRange,
+        resolvePageSpan(start, end),
+        'start',
       );
-      return findTextStartRangeBinary(node, start, end, horizontal, direction);
+      if (!pageRanges) {
+        const range = doc.createRange();
+        range.selectNodeContents(root);
+        return range;
+      }
+      return pageRanges.start;
     };
 
     mapping.findEnd = (root: Node, start: number, end: number): Range => {
       const doc = root.ownerDocument ?? (root as Document);
       const elementRoot =
         root.nodeType === Node.ELEMENT_NODE ? (root as Element) : (doc.body ?? doc.documentElement);
-      const nodes = elementRoot ? this.getSectionTextNodes(doc, elementRoot) : [];
-      if (nodes.length === 0) {
+      if (!elementRoot) {
         const range = doc.createRange();
         range.selectNodeContents(root);
         return range;
       }
       const horizontal = mapping.horizontal !== false;
       const direction = mapping.direction ?? 'ltr';
-      const probeRange = doc.createRange();
-      const node = this.locateEndTextNode(nodes, 0, start, end, horizontal, direction, probeRange);
-      return findTextEndRangeBinary(node, start, end, horizontal, direction);
+      const pageRanges = this.resolvePageRanges(
+        doc,
+        elementRoot,
+        start,
+        end,
+        horizontal,
+        direction,
+        resolvePageSpan(start, end),
+        'end',
+      );
+      if (!pageRanges) {
+        const range = doc.createRange();
+        range.selectNodeContents(root);
+        return range;
+      }
+      return pageRanges.end;
     };
 
     mapping.page = (
@@ -2772,8 +2966,19 @@ export class ReaderSession {
       const root = doc?.body;
       if (!doc || !root) return undefined;
 
-      const nodes = this.getSectionTextNodes(doc, root);
-      if (nodes.length === 0) {
+      const horizontal = mapping.horizontal !== false;
+      const direction = mapping.direction ?? 'ltr';
+      const pageRanges = this.resolvePageRanges(
+        doc,
+        root,
+        start,
+        end,
+        horizontal,
+        direction,
+        resolvePageSpan(start, end),
+        'both',
+      );
+      if (!pageRanges) {
         const startRange = doc.createRange();
         startRange.selectNodeContents(root);
         const endRange = doc.createRange();
@@ -2781,81 +2986,247 @@ export class ReaderSession {
         return mapping.rangePairToCfiPair(cfiBase, { start: startRange, end: endRange });
       }
 
-      const horizontal = mapping.horizontal !== false;
-      const direction = mapping.direction ?? 'ltr';
-      const probeRange = doc.createRange();
-      const { index: startNodeIndex, node: startNode } = this.locateStartTextNode(
-        nodes,
-        start,
-        end,
-        horizontal,
-        direction,
-        probeRange,
-      );
-      const endNode = this.locateEndTextNode(
-        nodes,
-        startNodeIndex,
-        start,
-        end,
-        horizontal,
-        direction,
-        probeRange,
-      );
-
-      return mapping.rangePairToCfiPair(cfiBase, {
-        start: findTextStartRangeBinary(startNode, start, end, horizontal, direction),
-        end: findTextEndRangeBinary(endNode, start, end, horizontal, direction),
-      });
+      return mapping.rangePairToCfiPair(cfiBase, pageRanges);
     };
   }
 
-  private locateStartTextNode(
-    nodes: Text[],
+  private resolvePageRanges(
+    doc: Document,
+    root: Element,
     start: number,
     end: number,
     horizontal: boolean,
     direction: string,
-    probeRange: Range,
-  ): { index: number; node: Text } {
-    const predicate =
-      horizontal && direction === 'ltr'
-        ? (rect: DOMRect) => rect.right > start || rect.left >= start
-        : horizontal && direction === 'rtl'
-          ? (rect: DOMRect) => rect.left < end || rect.right <= end
-          : (rect: DOMRect) => rect.bottom > start || rect.top >= start;
+    pageSpan: number,
+    mode: 'start' | 'end' | 'both',
+    allowRebuild = true,
+  ): { start: Range; end: Range } | null {
+    const sectionCache = this.getSectionCacheEntry(doc, root);
+    const { nodes } = sectionCache;
+    if (nodes.length === 0) return null;
 
-    const { index, hasRenderedNode } = lowerBoundTextNodes(nodes, 0, probeRange, predicate);
-    if (!hasRenderedNode) {
-      return { index: 0, node: nodes[0]! };
+    const probeRange = doc.createRange();
+    let index = sectionCache.visualIndex;
+    if (
+      !index ||
+      index.horizontal !== horizontal ||
+      index.direction !== direction ||
+      index.pageSpan !== pageSpan ||
+      !this.isVisualIndexFresh(index, probeRange)
+    ) {
+      index = buildSectionVisualIndex(nodes, horizontal, direction, pageSpan, probeRange);
+      sectionCache.visualIndex = index;
     }
-    const clampedIndex = index < nodes.length ? index : nodes.length - 1;
-    return { index: clampedIndex, node: nodes[clampedIndex]! };
+
+    if (index.entries.length === 0) {
+      const firstNode = nodes[0]!;
+      const lastNode = nodes[nodes.length - 1]!;
+      const startRange =
+        mode === 'end'
+          ? doc.createRange()
+          : findTextStartRangeBinary(firstNode, start, end, horizontal, direction);
+      const endRange =
+        mode === 'start'
+          ? startRange
+          : findTextEndRangeBinary(lastNode, start, end, horizontal, direction);
+      return { start: startRange, end: endRange };
+    }
+
+    const { queryStart, queryEnd } = projectQueryInterval(start, end, horizontal, direction);
+    const hasSpan = queryEnd > queryStart;
+    const hi = lowerBoundFloat64(index.sortedAxisStarts, (value) =>
+      hasSpan ? value >= queryEnd : value > queryEnd,
+    );
+    const lo = lowerBoundFloat64(index.prefixMaxEnds.subarray(0, hi), (value) =>
+      hasSpan ? value > queryStart : value >= queryStart,
+    );
+
+    const overlapping: VisualTextNodeEntry[] = [];
+    for (let i = lo; i < hi; i += 1) {
+      const axisEnd = index.sortedAxisEnds[i]!;
+      const axisStart = index.sortedAxisStarts[i]!;
+      if (hasSpan ? axisEnd > queryStart || axisStart >= queryStart : axisEnd >= queryStart) {
+        overlapping.push(index.sortedEntries[i]!);
+      }
+    }
+
+    if (allowRebuild && overlapping.length > 0) {
+      const firstCandidate = overlapping[0]!;
+      const lastCandidate = overlapping[overlapping.length - 1]!;
+      const firstLive = measureTextNodeRect(firstCandidate.node, probeRange);
+      const lastLive =
+        lastCandidate === firstCandidate
+          ? firstLive
+          : measureTextNodeRect(lastCandidate.node, probeRange);
+      if (
+        !rectsApproximatelyEqual(firstLive, firstCandidate.rect) ||
+        !rectsApproximatelyEqual(lastLive, lastCandidate.rect)
+      ) {
+        sectionCache.visualIndex = null;
+        return this.resolvePageRanges(
+          doc,
+          root,
+          start,
+          end,
+          horizontal,
+          direction,
+          pageSpan,
+          mode,
+          false,
+        );
+      }
+    }
+
+    if (overlapping.length > 0 && index.isDomMonotone) {
+      let minDomEntry = overlapping[0]!;
+      let maxDomEntry = overlapping[0]!;
+      for (let i = 1; i < overlapping.length; i += 1) {
+        const entry = overlapping[i]!;
+        if (entry.domIndex < minDomEntry.domIndex) minDomEntry = entry;
+        if (entry.domIndex > maxDomEntry.domIndex) maxDomEntry = entry;
+      }
+      const startRange =
+        mode === 'end'
+          ? doc.createRange()
+          : findTextStartRangeBinary(minDomEntry.node, start, end, horizontal, direction);
+      const endRange =
+        mode === 'start'
+          ? startRange
+          : findTextEndRangeBinary(maxDomEntry.node, start, end, horizontal, direction);
+      return { start: startRange, end: endRange };
+    }
+
+    if (overlapping.length > 0) {
+      const nonMonotone = this.resolveNonMonotoneOverlappingRanges(
+        overlapping,
+        queryStart,
+        queryEnd,
+        horizontal,
+        direction,
+        mode,
+      );
+      if (nonMonotone) return nonMonotone;
+    }
+
+    const fallbackStartEntry =
+      hi < index.sortedEntries.length
+        ? index.sortedEntries[hi]!
+        : this.findMaxAxisEndEntry(index.sortedEntries, index.sortedEntries.length);
+    const fallbackEndEntry =
+      hi > 0 ? this.findMaxAxisEndEntry(index.sortedEntries, hi) : index.sortedEntries[0]!;
+    const startRange =
+      mode === 'end'
+        ? doc.createRange()
+        : findTextStartRangeBinary(fallbackStartEntry.node, start, end, horizontal, direction);
+    const endRange =
+      mode === 'start'
+        ? startRange
+        : findTextEndRangeBinary(fallbackEndEntry.node, start, end, horizontal, direction);
+    return { start: startRange, end: endRange };
   }
 
-  private locateEndTextNode(
-    nodes: Text[],
-    startLow: number,
-    start: number,
-    end: number,
+  private resolveNonMonotoneOverlappingRanges(
+    overlapping: VisualTextNodeEntry[],
+    queryStart: number,
+    queryEnd: number,
     horizontal: boolean,
     direction: string,
-    probeRange: Range,
-  ): Text {
-    const predicate =
-      horizontal && direction === 'ltr'
-        ? (rect: DOMRect) => (end > start ? rect.left >= end : rect.left > end)
-        : horizontal && direction === 'rtl'
-          ? (rect: DOMRect) => (end > start ? rect.right <= start : rect.right < start)
-          : (rect: DOMRect) => (end > start ? rect.top >= end : rect.top > end);
+    mode: 'start' | 'end' | 'both',
+  ): { start: Range; end: Range } | null {
+    const hasSpan = queryEnd > queryStart;
+    let bestStrictStart: VisualWordCandidate | null = null;
+    let bestStraddleStart: VisualWordCandidate | null = null;
+    let bestEnd: VisualWordCandidate | null = null;
 
-    const { index, hasRenderedNode } = lowerBoundTextNodes(nodes, startLow, probeRange, predicate);
-    if (!hasRenderedNode) {
-      return nodes[nodes.length - 1]!;
+    for (const entry of overlapping) {
+      const wordRanges = splitUntrimmedTextNodeIntoRanges(entry.node);
+      for (let wordIndex = 0; wordIndex < wordRanges.length; wordIndex += 1) {
+        const range = wordRanges[wordIndex]!;
+        const rect = range.getBoundingClientRect();
+        if (isZeroRect(rect)) continue;
+        const { axisStart, axisEnd } = projectAxisInterval(rect, horizontal, direction);
+        const overlapsPage = hasSpan
+          ? axisStart < queryEnd && axisEnd > queryStart
+          : axisStart <= queryEnd && axisEnd >= queryStart;
+        if (!overlapsPage) continue;
+
+        const candidate: VisualWordCandidate = {
+          range,
+          rect,
+          axisStart,
+          axisEnd,
+          domIndex: entry.domIndex,
+          wordIndex,
+        };
+
+        if (mode !== 'end') {
+          if (axisStart >= queryStart) {
+            if (
+              !bestStrictStart ||
+              compareVisualWordStart(candidate, bestStrictStart, horizontal, direction) < 0
+            ) {
+              bestStrictStart = candidate;
+            }
+          } else if (
+            !bestStraddleStart ||
+            compareVisualWordStart(candidate, bestStraddleStart, horizontal, direction) < 0
+          ) {
+            bestStraddleStart = candidate;
+          }
+        }
+
+        if (mode !== 'start') {
+          if (!bestEnd || compareVisualWordEnd(candidate, bestEnd, horizontal, direction) > 0) {
+            bestEnd = candidate;
+          }
+        }
+      }
     }
-    return nodes[Math.max(0, index - 1)]!;
+
+    const chosenStart = bestStrictStart ?? bestStraddleStart;
+    if (mode === 'start') {
+      return chosenStart ? { start: chosenStart.range, end: chosenStart.range } : null;
+    }
+    if (mode === 'end') {
+      return bestEnd ? { start: bestEnd.range, end: bestEnd.range } : null;
+    }
+    if (!chosenStart || !bestEnd) return null;
+    return {
+      start: chosenStart.range,
+      end: chosenStart.range === bestEnd.range ? bestEnd.range.cloneRange() : bestEnd.range,
+    };
   }
 
-  private getSectionTextNodes(doc: Document, root: Element): Text[] {
+  private findMaxAxisEndEntry(entries: VisualTextNodeEntry[], limit: number): VisualTextNodeEntry {
+    let best = entries[0]!;
+    for (let i = 1; i < limit; i += 1) {
+      const candidate = entries[i]!;
+      if (
+        candidate.axisEnd > best.axisEnd ||
+        (candidate.axisEnd === best.axisEnd && candidate.domIndex > best.domIndex)
+      ) {
+        best = candidate;
+      }
+    }
+    return best;
+  }
+
+  private isVisualIndexFresh(index: SectionVisualIndex, probeRange: Range): boolean {
+    if (index.entries.length === 0) return true;
+    const first = index.entries[0]!;
+    if (!rectsApproximatelyEqual(measureTextNodeRect(first.node, probeRange), first.rect)) {
+      return false;
+    }
+    if (index.entries.length > 1) {
+      const last = index.entries[index.entries.length - 1]!;
+      if (!rectsApproximatelyEqual(measureTextNodeRect(last.node, probeRange), last.rect)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private getSectionCacheEntry(doc: Document, root: Element): CachedSectionTextNodes {
     const cached = this.sectionTextNodeCache.get(doc);
     if (
       cached &&
@@ -2864,7 +3235,7 @@ export class ReaderSession {
         ? (root.textContent?.trim().length ?? 0) === 0
         : root.contains(cached.nodes[0]!) && root.contains(cached.nodes[cached.nodes.length - 1]!))
     ) {
-      return cached.nodes;
+      return cached;
     }
 
     const nodes: Text[] = [];
@@ -2890,8 +3261,9 @@ export class ReaderSession {
       nodes.push(current as Text);
     }
 
-    this.sectionTextNodeCache.set(doc, { root, nodes });
-    return nodes;
+    const entry: CachedSectionTextNodes = { root, nodes, visualIndex: null };
+    this.sectionTextNodeCache.set(doc, entry);
+    return entry;
   }
 
   private invalidateTextNodeCache(doc?: Document | null): void {

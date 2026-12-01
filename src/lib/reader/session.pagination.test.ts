@@ -213,6 +213,7 @@ interface SectionFixture {
   markup: string;
   doc: Document;
   totalPages: number;
+  registerCustomLayouts?: (doc: Document) => void;
   next: () => SectionFixture | undefined;
   prev: () => SectionFixture | undefined;
 }
@@ -294,6 +295,7 @@ class SyntheticView {
           this.layout?.pageWidth || VIEWPORT_WIDTH,
           defaultAppearance.margin,
         );
+        this.section.registerCustomLayouts?.(frameDoc);
         this.section.doc = frameDoc;
       }
       this.contents = new Contents(
@@ -1236,5 +1238,250 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
     } finally {
       globalThis.ResizeObserver = PreviousResizeObserver;
     }
+  });
+
+  it('maps positioned and visually reordered EPUB text nodes to exact visual-order reference CFIs across pages', async () => {
+    const cfiBase = '/6/2[sec-reordered]';
+    const reorderedMarkup = [
+      '<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><body>',
+      '  <aside id="positioned-page3-callout">\n      Callout pulled to page three\n  </aside>',
+      '  <p id="p0-body">\n      Body paragraph on page one\n  </p>',
+      '  <aside id="p1-mid-positioned-page3">\n      Endnote anchored at bottom of page three\n  </aside>',
+      '  <div id="p1-reversed-stack">',
+      '    <p id="p1-visual-bottom">\n        Footer note visually last on page two\n    </p>',
+      '    <div id="p1-reversed-row">',
+      '      <span id="p1-row-right">\n          RightBadge omega\n      </span>',
+      '      <span id="p1-row-left">\n          LeftHeading alpha\n      </span>',
+      '    </div>',
+      '  </div>',
+      '  <header id="p0-late-visual-top">\n      Running header visually first on page one\n  </header>',
+      '</body></html>',
+    ].join('\n');
+
+    function assignWordsToBox(
+      doc: Document,
+      elementId: string,
+      pageIndex: number,
+      leftInPage: number,
+      top: number,
+    ): void {
+      const el = doc.getElementById(elementId);
+      const textNode = el?.firstChild as Text | null;
+      if (!textNode) throw new Error(`Missing text node for #${elementId}`);
+      const matches = [...textNode.data.matchAll(/\S+/g)];
+      const words = matches.map((match, idx) => {
+        const left = pageIndex * VIEWPORT_WIDTH + leftInPage + idx * 48;
+        const right = left + 42;
+        return {
+          start: match.index!,
+          end: match.index! + match[0].length,
+          rect: { left, right, top, bottom: top + 20 },
+        };
+      });
+      layoutRegistry.set(textNode, {
+        words,
+        union: {
+          left: Math.min(...words.map((w) => w.rect.left)),
+          right: Math.max(...words.map((w) => w.rect.right)),
+          top: Math.min(...words.map((w) => w.rect.top)),
+          bottom: Math.max(...words.map((w) => w.rect.bottom)),
+        },
+      });
+    }
+
+    function registerReorderedLayouts(doc: Document): void {
+      // DOM node 0 positioned onto Page 2 (top)
+      assignWordsToBox(doc, 'positioned-page3-callout', 2, 24, 18);
+      // DOM node 1 in normal flow on Page 0 (middle)
+      assignWordsToBox(doc, 'p0-body', 0, 24, 140);
+      // DOM node 2 positioned onto Page 2 (bottom), sitting BEFORE Page 1 nodes in DOM order
+      assignWordsToBox(doc, 'p1-mid-positioned-page3', 2, 24, 680);
+      // DOM node 3 visually at bottom of Page 1 (flex column-reverse)
+      assignWordsToBox(doc, 'p1-visual-bottom', 1, 24, 640);
+      // DOM node 4 visually on right side of Page 1's top row (flex row-reverse)
+      assignWordsToBox(doc, 'p1-row-right', 1, 220, 20);
+      // DOM node 5 visually on left side of Page 1's top row
+      assignWordsToBox(doc, 'p1-row-left', 1, 24, 20);
+      // DOM node 6 (last in DOM) positioned back at top of Page 0
+      assignWordsToBox(doc, 'p0-late-visual-top', 0, 24, 16);
+    }
+
+    function computeReferenceVisualPageCfiPair(
+      doc: Document,
+      base: string,
+      pageStart: number,
+      pageEnd: number,
+    ): { start: string; end: string; startWord: string; endWord: string } {
+      const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+      const visibleWords: Array<{
+        range: Range;
+        word: string;
+        rect: DOMRect;
+        domOrder: number;
+        wordOrder: number;
+      }> = [];
+      let domOrder = 0;
+      for (let current = walker.nextNode(); current; current = walker.nextNode()) {
+        const textNode = current as Text;
+        if (textNode.data.trim().length === 0) continue;
+        let wordOrder = 0;
+        for (const match of textNode.data.matchAll(/\S+/g)) {
+          const range = doc.createRange();
+          range.setStart(textNode, match.index!);
+          range.setEnd(textNode, match.index! + match[0].length);
+          const rect = range.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0 && rect.left < pageEnd && rect.right > pageStart) {
+            visibleWords.push({
+              range,
+              word: match[0],
+              rect,
+              domOrder,
+              wordOrder,
+            });
+          }
+          wordOrder += 1;
+        }
+        domOrder += 1;
+      }
+
+      const sameLine = (a: DOMRect, b: DOMRect): boolean =>
+        Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > Math.min(a.height, b.height) * 0.5;
+
+      const sortedForStart = [...visibleWords].sort((a, b) => {
+        if (!sameLine(a.rect, b.rect) && a.rect.top !== b.rect.top) {
+          return a.rect.top - b.rect.top;
+        }
+        return a.rect.left - b.rect.left || a.domOrder - b.domOrder || a.wordOrder - b.wordOrder;
+      });
+
+      const sortedForEnd = [...visibleWords].sort((a, b) => {
+        if (!sameLine(a.rect, b.rect) && a.rect.bottom !== b.rect.bottom) {
+          return a.rect.bottom - b.rect.bottom;
+        }
+        return a.rect.right - b.rect.right || a.domOrder - b.domOrder || a.wordOrder - b.wordOrder;
+      });
+
+      const first = sortedForStart[0]!;
+      const last = sortedForEnd[sortedForEnd.length - 1]!;
+      const startRange = first.range.cloneRange();
+      startRange.collapse(true);
+      const endRange = last.range.cloneRange();
+      endRange.collapse(false);
+      return {
+        start: new EpubCFI(startRange, base).toString(),
+        end: new EpubCFI(endRange, base).toString(),
+        startWord: first.word,
+        endWord: last.word,
+      };
+    }
+
+    const { book, sections } = createRealRenditionBook([
+      { href: 'reordered.xhtml', paragraphs: 1 },
+    ]);
+    const initialDoc = new DOMParser().parseFromString(reorderedMarkup, 'application/xhtml+xml');
+    Object.defineProperty(initialDoc, 'defaultView', { value: window, configurable: true });
+    registerReorderedLayouts(initialDoc);
+    sections[0]!.cfiBase = cfiBase;
+    sections[0]!.markup = reorderedMarkup;
+    sections[0]!.paragraphCount = 0;
+    sections[0]!.totalPages = 3;
+    sections[0]!.registerCustomLayouts = registerReorderedLayouts;
+    sections[0]!.doc = initialDoc;
+    activeBookRef.current = book;
+
+    const session = new ReaderSession('book.epub');
+    const reported: ReaderLocation[] = [];
+    await runWithFrames(
+      session.open(
+        viewport,
+        null,
+        null,
+        null,
+        defaultAppearance,
+        (location) => reported.push(location),
+        vi.fn(),
+      ),
+    );
+    await settleQueueAndFrames();
+
+    const manager = (
+      session as unknown as {
+        rendition: {
+          manager: {
+            mapping: {
+              page: (
+                contents: EpubContents,
+                base: string,
+                start: number,
+                end: number,
+              ) => { start: string; end: string };
+              findStart: (root: Node, start: number, end: number) => Range;
+              findEnd: (root: Node, start: number, end: number) => Range;
+            };
+            views: { first: () => { contents: EpubContents } };
+          };
+        };
+      }
+    ).rendition.manager;
+
+    const contents = manager.views.first().contents;
+    const liveDoc = contents.document;
+
+    const expectedWordsByPage = [
+      { startWord: 'Running', endWord: 'one' },
+      { startWord: 'LeftHeading', endWord: 'two' },
+      { startWord: 'Callout', endWord: 'three' },
+    ];
+
+    for (let page = 0; page < 3; page += 1) {
+      const pageStart = page * VIEWPORT_WIDTH;
+      const pageEnd = (page + 1) * VIEWPORT_WIDTH;
+      const reference = computeReferenceVisualPageCfiPair(liveDoc, cfiBase, pageStart, pageEnd);
+      expect(reference.startWord).toBe(expectedWordsByPage[page]!.startWord);
+      expect(reference.endWord).toBe(expectedWordsByPage[page]!.endWord);
+
+      const mapped = manager.mapping.page(contents, cfiBase, pageStart, pageEnd);
+      expect(mapped).toEqual({
+        start: reference.start,
+        end: reference.end,
+      });
+
+      const startRange = manager.mapping.findStart(liveDoc.body, pageStart, pageEnd).cloneRange();
+      startRange.collapse(true);
+      expect(new EpubCFI(startRange, cfiBase).toString()).toBe(reference.start);
+
+      const endRange = manager.mapping.findEnd(liveDoc.body, pageStart, pageEnd).cloneRange();
+      endRange.collapse(false);
+      expect(new EpubCFI(endRange, cfiBase).toString()).toBe(reference.end);
+    }
+
+    // Verify end-to-end ReaderSession navigation emits the exact visual-order start CFI on every page
+    const page0Ref = computeReferenceVisualPageCfiPair(liveDoc, cfiBase, 0, VIEWPORT_WIDTH);
+    const page1Ref = computeReferenceVisualPageCfiPair(
+      liveDoc,
+      cfiBase,
+      VIEWPORT_WIDTH,
+      VIEWPORT_WIDTH * 2,
+    );
+    const page2Ref = computeReferenceVisualPageCfiPair(
+      liveDoc,
+      cfiBase,
+      VIEWPORT_WIDTH * 2,
+      VIEWPORT_WIDTH * 3,
+    );
+
+    expect(reported.at(-1)?.cfi).toBe(page0Ref.start);
+
+    await runWithFrames(session.next());
+    await settleQueueAndFrames();
+    expect(reported.at(-1)?.pageIndex).toBe(1);
+    expect(reported.at(-1)?.cfi).toBe(page1Ref.start);
+
+    await runWithFrames(session.next());
+    await settleQueueAndFrames();
+    expect(reported.at(-1)?.pageIndex).toBe(2);
+    expect(reported.at(-1)?.cfi).toBe(page2Ref.start);
+
+    session.destroy();
   });
 });

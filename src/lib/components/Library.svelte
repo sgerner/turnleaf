@@ -1111,7 +1111,7 @@
       await registerListener(
         await App.addListener('appStateChange', ({ isActive }) => {
           if (!destroyed && !isActive) {
-            void localProgressWrite.then(() => {
+            void flushLocalProgressWrites().then(() => {
               if (!destroyed) void syncProgress(false);
             });
           }
@@ -2121,6 +2121,7 @@
     }
     let fileCleared = false;
     try {
+      await flushLocalProgressWrites();
       if (book.downloadPath) {
         try {
           await deleteDownloadedEpub(book.downloadPath);
@@ -2168,6 +2169,7 @@
 
   async function checkOpenProgress(book: BookRecord, force?: boolean) {
     try {
+      await flushLocalProgressWrites();
       let remote: KavitaProgress | null = null;
       if (
         book.remoteAvailable !== false &&
@@ -2212,6 +2214,7 @@
           openProgressProbe = null;
         }
       }
+      await flushLocalProgressWrites();
       return { ok: true as const, local: await getReadingState(book.id), remote };
     } catch (error) {
       return { ok: false as const, error };
@@ -2272,16 +2275,17 @@
       if (refreshed) await open(refreshed, options);
       return;
     }
+    const currentBook = books.find((item) => item.id === book.id) ?? book;
     const preferFurthest = shouldPreferFurthest(pendingAutoSync, options.preferFurthest);
-    const openProgress = chooseOpenProgress(local, remote, book.pages, preferFurthest);
+    const openProgress = chooseOpenProgress(local, remote, currentBook.pages, preferFurthest);
     if (openProgress === 'remote' && remote) {
       resolvingOpenProgress = true;
       try {
-        if (!(await saveRemoteProgress(book, remote, local))) {
+        if (!(await saveRemoteProgress(currentBook, remote, local))) {
           message = t('library.msg.savedPositionChangedReopen');
           return;
         }
-        updateRemoteBookProgress(book, remote);
+        updateRemoteBookProgress(currentBook, remote);
       } catch {
         message = t('library.msg.saveRemotePositionFailed');
         return;
@@ -2289,28 +2293,28 @@
         resolvingOpenProgress = false;
       }
       if (destroyed) return;
-      reading = buildRemoteReading(book, file.webViewUrl, remote);
+      reading = buildRemoteReading(currentBook, file.webViewUrl, remote);
       return;
     }
     if (openProgress === 'local') {
-      reading = buildLocalReading(book, file.webViewUrl, local);
+      reading = buildLocalReading(currentBook, file.webViewUrl, local);
       if (preferFurthest) void syncProgress(false);
       return;
     }
     if (openProgress === 'conflict' && local && remote) {
-      openConflict({ book, url: file.webViewUrl, local, remote });
+      openConflict({ book: currentBook, url: file.webViewUrl, local, remote });
       return;
     }
     reading = {
-      book,
+      book: currentBook,
       url: file.webViewUrl,
       cfi: local?.cfi ?? null,
       xpath: local ? null : (remote?.bookScrollId ?? null),
       percentage:
         !local && remote
-          ? pageRatio(book, remote.pageNum)
+          ? pageRatio(currentBook, remote.pageNum)
           : !local
-            ? pageRatio(book, book.pagesRead)
+            ? pageRatio(currentBook, currentBook.pagesRead)
             : null,
     };
   }
@@ -2394,7 +2398,7 @@
     }
     if (syncTimer !== null) window.clearTimeout(syncTimer);
     syncTimer = window.setTimeout(() => {
-      void localProgressWrite.then(() => {
+      void flushLocalProgressWrites().then(() => {
         if (!destroyed) void syncProgress(false);
       });
     }, 2_500);
@@ -2402,6 +2406,15 @@
 
   function queueRelocated(book: BookRecord, location: ReaderLocation): void {
     localProgressWrite = localProgressWrite.then(() => relocated(book, location)).catch(() => {});
+  }
+
+  async function flushLocalProgressWrites(): Promise<void> {
+    let pending = localProgressWrite;
+    await pending;
+    while (localProgressWrite !== pending) {
+      pending = localProgressWrite;
+      await pending;
+    }
   }
 
   async function syncLatestForReader(
@@ -2420,6 +2433,7 @@
     if (!manual && !(await networkAvailable({ manual: false }))) {
       return null;
     }
+    await flushLocalProgressWrites();
     if (manual) {
       const syncOutcome = await runSharedProgressSync({
         manual: true,
@@ -2440,6 +2454,7 @@
         throw new Error(t('library.msg.progressWaitingToUpload'));
       }
     }
+    await flushLocalProgressWrites();
     const local = await getReadingState(book.id);
     if (local?.pendingSync) {
       if (manual) throw new Error(t('library.msg.newerPositionSavedHere'));
@@ -2482,6 +2497,7 @@
   }
 
   async function markDone(book: BookRecord): Promise<void> {
+    await flushLocalProgressWrites();
     await markBookCompleted(book);
     void refreshSyncStatus();
     const savedBook = books.find((item) => item.id === book.id);
@@ -2503,7 +2519,8 @@
     const bookId = reading?.book.id;
     reading = null;
     await tick();
-    if (reading || !libraryMain) return;
+    await flushLocalProgressWrites();
+    if (reading || resolvingOpenProgress || !libraryMain) return;
 
     const index = visibleBooks.findIndex((book) => book.id === bookId);
     if (index >= 0 && virtualGrid) {

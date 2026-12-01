@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import type * as ThemesModule from '../themes/themes';
 import type * as SessionModule from '../reader/session';
+import type * as DatabaseModule from '../database/database';
 import {
   getPendingSync,
   getReadingState,
@@ -12,6 +13,23 @@ import {
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
+
+const persistenceHarness = vi.hoisted(() => ({
+  beforeSaveLocalProgress: null as (() => Promise<void>) | null,
+}));
+
+vi.mock('../database/database', async (importOriginal) => {
+  const actual = await importOriginal<typeof DatabaseModule>();
+  return {
+    ...actual,
+    saveLocalProgress: vi.fn(async (...args: Parameters<typeof actual.saveLocalProgress>) => {
+      if (persistenceHarness.beforeSaveLocalProgress) {
+        await persistenceHarness.beforeSaveLocalProgress();
+      }
+      return actual.saveLocalProgress(...args);
+    }),
+  };
+});
 
 vi.mock('@capacitor/network', () => ({
   Network: {
@@ -70,6 +88,11 @@ const sessionHarness = vi.hoisted(() => {
     onTap: null as ((zone: 'previous' | 'center' | 'next') => void) | null,
     page: 0,
     pendingFlushLocation: null as SessionModule.ReaderLocation | null,
+    openedTargets: [] as Array<{
+      cfi: string | null;
+      xpath: string | null;
+      percentage: number | null;
+    }>,
   };
 });
 
@@ -80,22 +103,23 @@ vi.mock('../reader/session', async (importOriginal) => {
     ReaderSession: class BurstReaderSession {
       async open(
         _target: HTMLElement,
-        _cfi: string | null,
-        _xpath: string | null,
-        _percentage: number | null,
+        cfi: string | null,
+        xpath: string | null,
+        percentage: number | null,
         _appearance: unknown,
         onLocation: typeof sessionHarness.onLocation,
         onTap: typeof sessionHarness.onTap,
       ): Promise<void> {
+        sessionHarness.openedTargets.push({ cfi, xpath, percentage });
         sessionHarness.onLocation = onLocation;
         sessionHarness.onTap = onTap;
         sessionHarness.page = 0;
         onLocation?.(
           {
-            cfi: 'epubcfi(/6/2!/4/2/1:11)',
-            xpath: '//body/DocFragment[1]/body/p[1]',
+            cfi: cfi ?? 'epubcfi(/6/2!/4/2/1:11)',
+            xpath: xpath ?? '//body/DocFragment[1]/body/p[1]',
             href: 'chapter-1.xhtml',
-            percentage: 0.01,
+            percentage: percentage ?? 0.01,
             spineIndex: 0,
             pageIndex: 0,
             pageCount: 100,
@@ -199,10 +223,12 @@ describe('Library + Reader burst turn local progress persistence', () => {
   let mounted: Record<string, unknown> | null = null;
 
   beforeEach(async () => {
+    persistenceHarness.beforeSaveLocalProgress = null;
     sessionHarness.onLocation = null;
     sessionHarness.onTap = null;
     sessionHarness.page = 0;
     sessionHarness.pendingFlushLocation = null;
+    sessionHarness.openedTargets = [];
     Object.defineProperty(window, 'localStorage', {
       configurable: true,
       value: new MemoryStorage(),
@@ -314,5 +340,111 @@ describe('Library + Reader burst turn local progress persistence', () => {
       pageNum: 1,
       bookScrollId: '//body/DocFragment[1]/body/p[15]',
     });
+  });
+
+  it('waits for pending deferred local progress persistence across immediate close and reopen so the final CFI is restored', async () => {
+    const Library = (await import('./Library.svelte')).default;
+    mounted = mount(Library, {
+      target,
+      props: {
+        server,
+        apiKey: 'test-key',
+        theme: 'fennec',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onChangeServerAddress: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(target.querySelector<HTMLButtonElement>('[data-book-open]')).not.toBeNull();
+    });
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(sessionHarness.onTap).not.toBeNull();
+    });
+    expect(sessionHarness.openedTargets).toHaveLength(1);
+    expect(sessionHarness.openedTargets[0]?.cfi).toBeNull();
+
+    // Advance one initial turn so an older baseline CFI is already persisted in storage
+    sessionHarness.onTap!('next');
+    await vi.waitFor(async () => {
+      const state = await getReadingState(seededBook.id);
+      expect(state?.cfi).toBe('epubcfi(/6/2!/4/4/1:11)');
+    });
+
+    // Gate subsequent saveLocalProgress writes on a deferred promise
+    let releaseDeferredWrites!: () => void;
+    let enteredDeferredWrite = false;
+    const deferredWriteGate = new Promise<void>((resolve) => {
+      releaseDeferredWrites = resolve;
+    });
+    persistenceHarness.beforeSaveLocalProgress = async () => {
+      enteredDeferredWrite = true;
+      await deferredWriteGate;
+    };
+
+    // Turn several pages and queue an un-flushed final exit CFI while persistence is blocked
+    sessionHarness.onTap!('next');
+    sessionHarness.onTap!('next');
+    sessionHarness.onTap!('next');
+    sessionHarness.pendingFlushLocation = {
+      cfi: 'epubcfi(/6/2!/4/36/1:11)',
+      xpath: '//body/DocFragment[1]/body/p[18]',
+      href: 'chapter-1.xhtml',
+      percentage: 0.18,
+      spineIndex: 0,
+      pageIndex: 17,
+      pageCount: 100,
+    };
+
+    await vi.waitFor(() => {
+      expect(enteredDeferredWrite).toBe(true);
+    });
+    // Storage still holds the old CFI while the deferred write is in flight
+    expect((await getReadingState(seededBook.id))?.cfi).toBe('epubcfi(/6/2!/4/4/1:11)');
+
+    // Close the reader and immediately click Open while the queued local progress writes are still pending
+    sessionHarness.onTap!('center');
+    flushSync();
+    await vi.waitFor(() => {
+      expect(target.querySelector('.reader-toolbar button')).not.toBeNull();
+    });
+    target.querySelector<HTMLButtonElement>('.reader-toolbar button')!.click();
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(target.querySelector<HTMLButtonElement>('[data-book-open]')).not.toBeNull();
+    });
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+
+    // Give microtasks a chance to run; reopen must NOT proceed with the stale CFI while writes are pending
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(sessionHarness.openedTargets).toHaveLength(1);
+    expect((await getReadingState(seededBook.id))?.cfi).toBe('epubcfi(/6/2!/4/4/1:11)');
+
+    // Release the deferred writes and assert reopen restores the exact final flushed CFI
+    persistenceHarness.beforeSaveLocalProgress = null;
+    releaseDeferredWrites();
+
+    await vi.waitFor(() => {
+      expect(sessionHarness.openedTargets).toHaveLength(2);
+    });
+
+    expect(sessionHarness.openedTargets[1]).toEqual({
+      cfi: 'epubcfi(/6/2!/4/36/1:11)',
+      xpath: '//body/DocFragment[1]/body/p[18]',
+      percentage: 0.18,
+    });
+    expect((await getReadingState(seededBook.id))?.cfi).toBe('epubcfi(/6/2!/4/36/1:11)');
   });
 });
