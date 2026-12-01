@@ -1,6 +1,5 @@
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { mergedManifestPath, verifyMergedManifestFile } from './check-android-manifest.mjs';
 import { runCommand } from './run-command.mjs';
 import {
   detectJavaCompatibility,
@@ -117,6 +116,8 @@ export async function main(
       const effectiveArgs = verifyManifests ? [args[0], ...manifestTasks, ...args.slice(1)] : args;
       await run(gradle, effectiveArgs, { cwd: androidDirectory, env: gradleEnv });
       if (verifyManifests) {
+        const { mergedManifestPath, verifyMergedManifestFile } =
+          await import('./check-android-manifest.mjs');
         for (const variant of ['debug', 'release']) {
           const permissions = verifyMergedManifestFile(
             mergedManifestPath(variant, projectRoot),

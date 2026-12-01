@@ -40,12 +40,14 @@ npm run android:lint
 
 Debug APK: `android/app/build/outputs/apk/debug/app-debug.apk`.
 
-For release readiness:
+For release readiness (setting explicit release version metadata so Gradle and Vite do not fall back to `versionCode = 1` or an unannotated `package.json` version, and overriding the pinned production certificate when using a local test keystore):
 
 ```bash
 keytool -genkeypair -v -keystore android/turnleaf-release.jks -alias turnleaf -keyalg RSA -keysize 4096 -validity 10000
+export TURNLEAF_VERSION_CODE=300
+export TURNLEAF_VERSION_NAME="0.4.0+local.300"
 npm run android:release -- --no-daemon
-npm run android:verify-release
+npm run android:verify-release -- --allow-any-cert
 ```
 
 Extra flags after `--` (such as `--no-daemon`) are forwarded to Gradle, and release builds stop the Gradle daemon after signing so credentials do not remain in background daemon memory.
@@ -66,9 +68,9 @@ GitHub Actions expects these repository secrets, decodes the keystore into an ow
 - `ANDROID_KEY_ALIAS`
 - `ANDROID_KEY_PASSWORD`
 
-The release script produces a signed APK when all four signing values are present and fails loudly if any release signing value is missing or empty. `npm run android:verify-release` verifies `android/app/build/outputs/apk/release/app-release.apk` (or a custom APK path) with `apksigner` against `minSdkVersion` from `android/variables.gradle` and validates an adjacent `.sha256` file when staged.
+The release script produces a signed APK when all four signing values are present and fails loudly if any release signing value is missing or empty. `npm run android:verify-release` verifies `android/app/build/outputs/apk/release/app-release.apk` (or a custom APK path) with `apksigner` against `minSdkVersion` from `android/variables.gradle`, enforces a single signer matching Turnleaf's production certificate SHA-256 (`062acb01b22c972bdfe81f224131eb0ea186c1493d046f6dff1ae64f77903e6c`) by default, inspects compiled manifest badging with `aapt2 dump badging` (`package: name='app.turnleaf.reader'`, non-debuggable, `versionCode > 1`, and expected `versionCode`/`versionName` via `--version-code` / `TURNLEAF_VERSION_CODE` and `--version-name` / `TURNLEAF_VERSION_NAME`), and validates an adjacent `.sha256` file when staged. For local test keystores, pass `--cert-sha256 <sha256>` (`ANDROID_EXPECTED_CERT_SHA256`) or `--allow-any-cert` (`ANDROID_ALLOW_ANY_CERT=true`).
 
-In `.github/workflows/android-release.yml`, `build-release-apk` signs an OIDC SLSA build provenance attestation for `app-release.apk` with [GitHub Artifact Attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations), exports immutable SHA-256 job outputs, and gates `publish-github-release` on digest matching, `apksigner verify`, and `gh attestation verify`. Artifact attestations are included on public repositories; private forks require GitHub Enterprise Cloud.
+In `.github/workflows/android-release.yml`, `build-release-apk` verifies `master` head alignment up front (before running repository code) and again before signing, verifies the staged APK with `npm run android:verify-release` passing `--cert-sha256 062acb01b22c972bdfe81f224131eb0ea186c1493d046f6dff1ae64f77903e6c` explicitly, signs an OIDC SLSA build provenance attestation for `app-release.apk` with [GitHub Artifact Attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations), exports immutable SHA-256 and release version (`version_code`, `version_name`) job outputs, and gates `publish-github-release` on digest matching, `node scripts/verify-release-apk.mjs --cert-sha256 062acb01b22c972bdfe81f224131eb0ea186c1493d046f6dff1ae64f77903e6c`, `gh attestation verify`, and a final `master` head check before promotion. Artifact attestations are included on public repositories; private forks require GitHub Enterprise Cloud.
 
 Device commands used:
 
