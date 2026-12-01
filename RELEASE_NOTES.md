@@ -2,12 +2,12 @@
 
 ## Unreleased
 
-- chore(deps-dev): bump cross-spawn to 7.1.2 for security audit
 - fix(reader): settle Queue.clear/stop promises and preserve pre-relocated targets
 - fix(reader): address PR #446 review findings and reconcile viewport reflow
 - fix(reader): reconcile viewport/CFI reflow, wide-column prose sizing, resource caching, and reader lifecycle teardown
 - fix(reader): merge master and guard concurrent ReaderChrome resize races
 - fix: run reader chrome concurrently and reflow EPUB columns in place
+- chore(deps): patch transitive npm audit advisories
 - fix: share generation-bound reader sync and gate recovery reachability on I/O
 - fix: serialize download ownership, handover probes, and offline sync retries
 - fix: ignore superseded offline probe results in networkAvailable
