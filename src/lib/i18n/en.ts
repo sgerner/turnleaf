@@ -84,8 +84,7 @@ export const en = {
   'onboarding.error.credentialSaveFailed':
     'Turnleaf could not save the Kavita auth key in secure storage.',
   'kavita.error.authRejected': 'Kavita rejected this auth key.',
-  'kavita.error.network':
-    'Could not reach the Kavita server. Check the address and your network connection.',
+  'kavita.error.network': 'Kavita could not be reached. Check the address and network.',
   'kavita.error.serverStatus': 'Kavita returned HTTP {status}.',
   'kavita.error.server': 'Kavita returned a server error.',
   'kavita.error.invalidResponse': 'Kavita returned an unexpected response.',
@@ -208,13 +207,15 @@ export const en = {
     'Kavita rejected the saved auth key. Update it in Settings. {savedBooks}',
   'library.msg.refreshInvalidUrl':
     'The saved Kavita server URL is invalid. Update it in Settings. {savedBooks}',
-  'library.msg.refreshNetworkFailed': 'Could not reach the Kavita server. {savedBooks}',
+  'library.msg.refreshNetworkFailed':
+    'Kavita could not be reached. Check the address and network. {savedBooks}',
   'library.msg.refreshHttpStatus': 'Kavita returned HTTP {status} while refreshing. {savedBooks}',
   'library.msg.refreshInvalidResponse':
     'Kavita returned an unexpected catalog response. Open Settings to copy diagnostics. {savedBooks}',
   'library.msg.refreshFailed': 'The Kavita library could not be refreshed. {savedBooks}',
   'library.msg.downloadBusy':
     'A book is already downloading or being cleaned up. Try again when it finishes.',
+  'library.msg.downloadOffline': 'No network connection. Connect to Kavita to download this book.',
   'library.msg.downloadingBook': 'Downloading {title}...',
   'library.msg.downloadAuthRejected':
     'Kavita rejected authentication for this download. Check your API key.',
@@ -343,6 +344,8 @@ export const en = {
   'settings.testing': 'Testing...',
   'settings.newKeyHelp': 'The new key is tested before it is saved.',
   'settings.error.enterNewKey': 'Enter a new Kavita auth key.',
+  'settings.error.updateApiKeyOffline':
+    'No network connection. Connect to Kavita to update the API key.',
   'settings.error.noBookLibraries':
     'This account has no book or light novel libraries. Only EPUB books are supported.',
   'settings.error.credentialSaveFailed':

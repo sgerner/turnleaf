@@ -198,6 +198,7 @@ const ENGLISH_LEAK_FRAGMENTS = [
   'Enter a full http:// or https:// Kavita server URL.',
   'Kavita rejected this auth key.',
   'Unable to reach Kavita',
+  'Kavita could not be reached',
   'Kavita request failed',
   'unexpected response',
   'not a valid EPUB',
