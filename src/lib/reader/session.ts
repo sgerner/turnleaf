@@ -659,6 +659,8 @@ export class ReaderSession {
   private highlightStyleKey: string | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private resizingViewport = false;
+  private activePageTurnCount = 0;
+  private pendingViewportResize: { width: number; height: number } | null = null;
   private viewportSize: { width: number; height: number } | null = null;
   private viewportTarget: HTMLElement | null = null;
   private epubContainer: HTMLElement | null = null;
@@ -863,7 +865,7 @@ export class ReaderSession {
       this.syncVisibleColumnLinks();
     };
     this.resizedListener = () => {
-      if (!this.resizingViewport) {
+      if (!this.resizingViewport && this.activePageTurnCount === 0) {
         this.handleViewportResizeStart();
       }
       const container = this.bindEpubContainer();
@@ -972,12 +974,12 @@ export class ReaderSession {
 
   async next(): Promise<void> {
     if (!this.rendition) throw new Error('Reader is not open.');
-    await this.navigate(() => this.rendition!.next());
+    await this.navigate(() => this.rendition!.next(), true);
   }
 
   async previous(): Promise<void> {
     if (!this.rendition) throw new Error('Reader is not open.');
-    await this.navigate(() => this.rendition!.prev());
+    await this.navigate(() => this.rendition!.prev(), true);
   }
 
   tableOfContents(): TocItem[] {
@@ -1245,6 +1247,10 @@ export class ReaderSession {
     this.applyLocation(location, true);
   }
 
+  flushPendingNavigation(): void {
+    this.flushPendingLocation();
+  }
+
   destroy(): void {
     this.flushPendingLocation();
     this.locationGeneration += 1;
@@ -1279,6 +1285,8 @@ export class ReaderSession {
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     this.resizingViewport = false;
+    this.activePageTurnCount = 0;
+    this.pendingViewportResize = null;
     this.viewportSize = null;
     this.viewportTarget = null;
     this.lockedScrollLeft = 0;
@@ -1842,21 +1850,32 @@ export class ReaderSession {
       const height = Math.floor(entry.contentRect.height);
       if (!width || !height) return;
       if (this.viewportSize?.width === width && this.viewportSize.height === height) return;
-      this.viewportSize = { width, height };
-      this.handleViewportResizeStart();
-      this.resizingViewport = true;
-      this.displayOperationCount += 1;
-      try {
-        this.rendition.resize(width, height);
-      } finally {
-        this.resizingViewport = false;
-        const container = this.bindEpubContainer();
-        if (container) this.lockedScrollLeft = container.scrollLeft;
-        this.displayOperationCount = Math.max(0, this.displayOperationCount - 1);
-        this.syncVisibleColumnLinks();
+      if (this.activePageTurnCount > 0) {
+        this.pendingViewportResize = { width, height };
+        return;
       }
+      this.applyViewportResize(width, height);
     });
     this.resizeObserver.observe(target);
+  }
+
+  private applyViewportResize(width: number, height: number): void {
+    if (!this.rendition) return;
+    if (this.viewportSize?.width === width && this.viewportSize.height === height) return;
+    this.viewportSize = { width, height };
+    this.pendingViewportResize = null;
+    this.handleViewportResizeStart();
+    this.resizingViewport = true;
+    this.displayOperationCount += 1;
+    try {
+      this.rendition.resize(width, height);
+    } finally {
+      this.resizingViewport = false;
+      const container = this.bindEpubContainer();
+      if (container) this.lockedScrollLeft = container.scrollLeft;
+      this.displayOperationCount = Math.max(0, this.displayOperationCount - 1);
+      this.syncVisibleColumnLinks();
+    }
   }
 
   private handleViewportResizeStart(): void {
@@ -1997,10 +2016,13 @@ export class ReaderSession {
     }
   }
 
-  private async navigate(display: () => Promise<unknown>): Promise<void> {
+  private async navigate(display: () => Promise<unknown>, relativeTurn = false): Promise<void> {
     const generation = this.beginLocationOperation(true);
     this.activeNavigationGeneration = generation;
     this.pendingRelocatedLocation = null;
+    if (relativeTurn) {
+      this.activePageTurnCount += 1;
+    }
     try {
       await this.runDisplayOperation(display);
       if (this.isCurrentLocationOperation(generation)) {
@@ -2020,6 +2042,14 @@ export class ReaderSession {
       if (this.activeNavigationGeneration === generation) {
         this.activeNavigationGeneration = null;
         this.pendingRelocatedLocation = null;
+      }
+      if (relativeTurn) {
+        this.activePageTurnCount = Math.max(0, this.activePageTurnCount - 1);
+        if (this.activePageTurnCount === 0 && this.pendingViewportResize && this.rendition) {
+          const { width, height } = this.pendingViewportResize;
+          this.pendingViewportResize = null;
+          this.applyViewportResize(width, height);
+        }
       }
     }
   }

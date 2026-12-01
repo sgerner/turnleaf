@@ -7,29 +7,56 @@ import {
 import { KavitaError, type KavitaClient } from '../kavita/client';
 import type { KavitaProgress } from '../kavita/types';
 
-const flushing = new Map<string, Promise<void>>();
+export interface FlushProgressOptions {
+  shouldSkipBook?: (bookId: string) => Promise<boolean> | boolean;
+}
 
-export function flushProgress(client: KavitaClient, serverId: string): Promise<void> {
+const flushing = new Map<string, Promise<void>>();
+const flushingOptions = new Map<string, FlushProgressOptions | undefined>();
+
+export function flushProgress(
+  client: KavitaClient,
+  serverId: string,
+  options?: FlushProgressOptions,
+): Promise<void> {
+  if (options) {
+    flushingOptions.set(serverId, options);
+  }
   const pending = flushing.get(serverId);
   if (pending) return pending;
-  const current = run(client, serverId).finally(() => {
-    if (flushing.get(serverId) === current) flushing.delete(serverId);
+  const current = run(client, serverId, () => flushingOptions.get(serverId)).finally(() => {
+    if (flushing.get(serverId) === current) {
+      flushing.delete(serverId);
+      flushingOptions.delete(serverId);
+    }
   });
   flushing.set(serverId, current);
   return current;
 }
 
-async function run(client: KavitaClient, serverId: string): Promise<void> {
+async function run(
+  client: KavitaClient,
+  serverId: string,
+  getOptions: () => FlushProgressOptions | undefined,
+): Promise<void> {
   const failures: unknown[] = [];
   const attempted = new Map<string, PendingSyncItem>();
   let stoppedByTransport = false;
   while (!stoppedByTransport) {
-    const pending = (await getPendingSync(serverId)).filter((item) => {
+    const allPending = await getPendingSync(serverId);
+    const pending: PendingSyncItem[] = [];
+    for (const item of allPending) {
+      const skip = getOptions()?.shouldSkipBook?.(item.bookId);
+      if (typeof skip === 'boolean' ? skip : skip ? await skip : false) continue;
       const previous = attempted.get(item.bookId);
-      return previous?.revision !== item.revision || previous.updatedAt !== item.updatedAt;
-    });
+      if (previous?.revision !== item.revision || previous.updatedAt !== item.updatedAt) {
+        pending.push(item);
+      }
+    }
     if (pending.length === 0) break;
     for (const item of pending) {
+      const skip = getOptions()?.shouldSkipBook?.(item.bookId);
+      if (typeof skip === 'boolean' ? skip : skip ? await skip : false) continue;
       attempted.set(item.bookId, item);
       try {
         await client.saveProgress(JSON.parse(item.payload) as KavitaProgress);

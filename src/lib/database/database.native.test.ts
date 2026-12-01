@@ -596,3 +596,51 @@ it('skips all ALTER TABLE ADD COLUMN statements and advances user_version when a
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(2, 'PRAGMA user_version = 8;', true);
 });
+
+it('fences deferred pre-reset native saveLocalProgress retries across resetLocalDatabase and tolerates close failure', async () => {
+  const { getDatabaseGeneration, openDatabase, resetLocalDatabase, saveLocalProgress } =
+    await import('./database');
+  await resetLocalDatabase();
+  mocks.setDatabaseVersion(8);
+  mocks.db.query.mockReset().mockResolvedValue({ values: [{ journal_mode: 'wal' }] });
+  mocks.db.execute.mockReset().mockResolvedValue({ changes: { changes: 0 } });
+  mocks.executeSet.mockReset().mockResolvedValue({ changes: { changes: 1 } });
+
+  await openDatabase();
+  const preResetGen = getDatabaseGeneration();
+
+  mocks.db.close.mockRejectedValueOnce(new Error('SQLite handle busy on close'));
+  await expect(resetLocalDatabase()).resolves.toBeUndefined();
+  expect(getDatabaseGeneration()).toBeGreaterThan(preResetGen);
+
+  mocks.executeSet.mockClear();
+  await saveLocalProgress(
+    {
+      id: 'book-1',
+      serverId: 'server-1',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 1,
+      chapterId: 1,
+      title: 'Book',
+      author: null,
+      series: null,
+      descriptionHtml: null,
+      format: 'epub',
+      pages: 100,
+      pagesRead: 0,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastReadAt: null,
+      downloadPath: 'books/book-1.epub',
+      downloadStatus: 'available',
+      fileSize: 1024,
+      downloadedPages: 100,
+    },
+    'epubcfi(/6/4!/4/2)',
+    '/body/p[1]',
+    0.4,
+    1,
+    { expectedGeneration: preResetGen },
+  );
+  expect(mocks.executeSet).not.toHaveBeenCalled();
+});

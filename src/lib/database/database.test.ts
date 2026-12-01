@@ -1643,3 +1643,42 @@ it('disqualifies title fallback for conflicting chapter numbers, redirects stale
   await removeDownload('primary:99:900');
   expect((await getBooks('primary')).some((b) => b.id === 'primary:99:900')).toBe(false);
 });
+
+it('fences pre-reset or superseded saveLocalProgress retries across resetLocalDatabase', async () => {
+  const { getDatabaseGeneration, getPendingSync, getReadingState } = await import('./database');
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+
+  await reconcileBooks('server', [existingBook]);
+  const preResetGeneration = getDatabaseGeneration();
+
+  await resetLocalDatabase();
+  await reconcileBooks('server', [existingBook]);
+
+  // Pre-reset retry using its captured expectedGeneration must not write stale progress after reset.
+  await saveLocalProgress(existingBook, 'stale-pre-reset-cfi', '/stale', 0.75, 1, {
+    expectedGeneration: preResetGeneration,
+  });
+  expect(await getReadingState(existingBook.id)).toBeNull();
+  expect(await getPendingSync('server')).toEqual([]);
+
+  // Superseded write rejected via shouldCommit must not write, while current generation write commits.
+  await saveLocalProgress(existingBook, 'superseded-cfi', '/superseded', 0.5, 0, {
+    shouldCommit: () => false,
+  });
+  expect(await getReadingState(existingBook.id)).toBeNull();
+
+  await saveLocalProgress(existingBook, 'fresh-post-reset-cfi', '/fresh', 0.3, 0, {
+    expectedGeneration: getDatabaseGeneration(),
+    shouldCommit: () => true,
+  });
+  expect(await getReadingState(existingBook.id)).toMatchObject({
+    cfi: 'fresh-post-reset-cfi',
+    xpath: '/fresh',
+    percentage: 0.3,
+    pendingSync: true,
+  });
+});

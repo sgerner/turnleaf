@@ -43,6 +43,8 @@ const {
   openSessionMock,
   flushPendingLocationMock,
   applyAppearanceMock,
+  nextSessionMock,
+  previousSessionMock,
   destroySessionMock,
   updateHighlightsMock,
   sessionState,
@@ -65,6 +67,8 @@ const {
   const openSessionMock = vi.fn();
   const flushPendingLocationMock = vi.fn();
   const applyAppearanceMock = vi.fn();
+  const nextSessionMock = vi.fn(() => Promise.resolve());
+  const previousSessionMock = vi.fn(() => Promise.resolve());
   const visiblePassagesMock = vi.fn<() => ReaderSelection[]>(() => []);
   const destroySessionMock = vi.fn();
   const updateHighlightsMock = vi.fn();
@@ -117,8 +121,8 @@ const {
     displayServerPercentage = vi.fn(() => Promise.resolve());
     applyAppearance = applyAppearanceMock;
     search = vi.fn(() => Promise.resolve([]));
-    next = vi.fn(() => Promise.resolve());
-    previous = vi.fn(() => Promise.resolve());
+    next = nextSessionMock;
+    previous = previousSessionMock;
     destroy = destroySessionMock;
   }
 
@@ -129,6 +133,8 @@ const {
     openSessionMock,
     flushPendingLocationMock,
     applyAppearanceMock,
+    nextSessionMock,
+    previousSessionMock,
     destroySessionMock,
     updateHighlightsMock,
     sessionState,
@@ -1331,5 +1337,151 @@ describe('Reader mount lifecycle', () => {
     expect(document.activeElement).toBe(
       emptyPassagesDialog.querySelector('[aria-label="Close highlights and notes"]'),
     );
+  });
+
+  it('flushes pending location, appearance, and preferences when document visibility becomes hidden', async () => {
+    vi.useFakeTimers();
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:test-book',
+          bookId: 'book-1',
+          title: 'Test Book',
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+        },
+      });
+      await settle();
+
+      currentHandlers()?.onRelocated(makeLocation(), 'restore');
+      flushSync();
+
+      // Reveal controls, open appearance panel, and adjust text size without letting the debounce timer fire
+      target
+        .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+        .click();
+      flushSync();
+      target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+      flushSync();
+
+      const sizeSlider = target.querySelector<HTMLInputElement>(
+        'input[type="range"][aria-label="Text size"]',
+      )!;
+      sizeSlider.value = '22';
+      sizeSlider.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+
+      applyAppearanceMock.mockClear();
+      setPreferencesMock.mockClear();
+      flushPendingLocationMock.mockClear();
+
+      // Queue a navigation relocation so locationHistory schedules a debounced preference write
+      currentHandlers()?.onRelocated(
+        makeLocation({ cfi: 'epubcfi(/6/2!/4/6/1:0)', pageIndex: 1 }),
+        'navigation',
+      );
+      expect(setPreferencesMock).not.toHaveBeenCalled();
+
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        value: 'hidden',
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+
+      expect(flushPendingLocationMock).toHaveBeenCalledTimes(1);
+      expect(applyAppearanceMock).toHaveBeenCalledTimes(1);
+      await Promise.resolve();
+      expect(setPreferencesMock).toHaveBeenCalledWith(expect.any(Map));
+    } finally {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        value: 'visible',
+      });
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores KeyboardEvent.repeat on page-turn keys while still handling Escape', async () => {
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-1',
+        title: 'Test Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+    nextSessionMock.mockClear();
+    previousSessionMock.mockClear();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', repeat: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', repeat: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', repeat: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', repeat: true }));
+    expect(nextSessionMock).not.toHaveBeenCalled();
+    expect(previousSessionMock).not.toHaveBeenCalled();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', repeat: false }));
+    expect(nextSessionMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('destroys session before flushing pending preferences on unmount so exit relocations persist in history', async () => {
+    vi.useFakeTimers();
+    try {
+      const onRelocated = vi.fn();
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:test-book',
+          bookId: 'book-1',
+          title: 'Test Book',
+          onBack: vi.fn(),
+          onRelocated,
+        },
+      });
+      await settle();
+
+      currentHandlers()?.onRelocated(makeLocation(), 'restore');
+      flushSync();
+      setPreferencesMock.mockClear();
+
+      destroySessionMock.mockImplementationOnce(() => {
+        currentHandlers()?.onRelocated(
+          makeLocation({
+            cfi: 'epubcfi(/6/4!/4/10/1:0)',
+            href: 'ch2.xhtml',
+            percentage: 0.6,
+            spineIndex: 1,
+          }),
+          'link',
+          {
+            cfi: 'epubcfi(/6/2!/4/2/1:0)',
+            href: 'chapter-1.xhtml',
+          },
+        );
+      });
+
+      await unmount(mounted);
+      mounted = null;
+      await Promise.resolve();
+
+      expect(onRelocated).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cfi: 'epubcfi(/6/4!/4/10/1:0)', spineIndex: 1 }),
+      );
+      const historyKey = readerPreferenceKeys('book-1').history;
+      const savedMaps = setPreferencesMock.mock.calls.map(
+        ([entries]) => entries as Map<string, string>,
+      );
+      const historyJson = savedMaps.map((m) => m.get(historyKey)).find(Boolean);
+      expect(historyJson).toBeDefined();
+      expect(parseLocationHistory(historyJson!)).toEqual([
+        expect.objectContaining({ cfi: 'epubcfi(/6/4!/4/10/1:0)' }),
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

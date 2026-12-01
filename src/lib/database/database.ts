@@ -250,7 +250,13 @@ function withoutRemoteProgressMarkers(book: BookRecord): BookRecord {
 
 let connection: SQLiteDBConnection | null = null;
 let opening: Promise<SQLiteDBConnection> | null = null;
+let activeReset: Promise<void> | null = null;
 let nativeTransactionQueue: Promise<void> = Promise.resolve();
+let resetGeneration = 0;
+
+export function getDatabaseGeneration(): number {
+  return resetGeneration;
+}
 const recentLineageRemaps = new Map<string, string>();
 
 function recordLineageRemaps(
@@ -468,15 +474,27 @@ export async function openDatabase(): Promise<SQLiteDBConnection> {
   if (!Capacitor.isNativePlatform()) {
     throw new Error('Browser preview uses localStorage-backed storage.');
   }
+  while (activeReset) {
+    await activeReset.catch(() => undefined);
+  }
   if (connection) return connection;
 
   if (opening) return opening;
-  opening = openNativeDatabase();
+  const generationAtOpen = resetGeneration;
+  const pendingOpen = openNativeDatabase();
+  opening = pendingOpen;
   try {
-    connection = await opening;
-    return connection;
+    const db = await pendingOpen;
+    if (generationAtOpen !== resetGeneration) {
+      await db.close().catch(() => undefined);
+      return openDatabase();
+    }
+    connection = db;
+    return db;
   } finally {
-    opening = null;
+    if (opening === pendingOpen) {
+      opening = null;
+    }
   }
 }
 
@@ -496,6 +514,7 @@ async function openNativeDatabase(): Promise<SQLiteDBConnection> {
 }
 
 export async function resetLocalDatabase(): Promise<void> {
+  resetGeneration += 1;
   if (!Capacitor.isNativePlatform()) {
     writeBrowserState(createBrowserState());
     clearServerLineageRemaps();
@@ -503,21 +522,37 @@ export async function resetLocalDatabase(): Promise<void> {
     return;
   }
 
-  try {
-    if (connection) {
+  const performReset = async (): Promise<void> => {
+    if (opening) await opening.catch(() => undefined);
+    await enqueueNativeWrite(async () => {
+      const dbToClose = connection;
+      connection = null;
+      opening = null;
       try {
-        await connection.close();
-      } catch {
-        // Best effort only; a broken connection can still be removed.
+        if (dbToClose) {
+          try {
+            await dbToClose.close();
+          } catch {
+            // Best effort only; a broken connection can still be removed.
+          }
+        }
+        await CapacitorSQLite.deleteDatabase({ database: 'turnleaf', readonly: false });
+        clearServerLineageRemaps();
+        clearBootThemeCache();
+      } catch (error) {
+        throw new Error(`Could not reset local storage: ${String(error)}`, { cause: error });
       }
+    });
+  };
+
+  const resetWork = (activeReset ?? Promise.resolve()).catch(() => undefined).then(performReset);
+  activeReset = resetWork;
+  try {
+    await resetWork;
+  } finally {
+    if (activeReset === resetWork) {
+      activeReset = null;
     }
-    connection = null;
-    opening = null;
-    await CapacitorSQLite.deleteDatabase({ database: 'turnleaf', readonly: false });
-    clearServerLineageRemaps();
-    clearBootThemeCache();
-  } catch (error) {
-    throw new Error(`Could not reset local storage: ${String(error)}`, { cause: error });
   }
 }
 
@@ -1659,16 +1694,27 @@ async function resolveNativeRemappedTargetBook(
   };
 }
 
+export interface SaveLocalProgressOptions {
+  shouldCommit?: () => boolean;
+  expectedGeneration?: number;
+}
+
 export async function saveLocalProgress(
   book: BookRecord,
   cfi: string,
   xpath: string | null,
   percentage: number,
   spineIndex?: number,
+  options?: SaveLocalProgressOptions,
 ): Promise<void> {
+  const generation = options?.expectedGeneration ?? resetGeneration;
+  const canCommit = () =>
+    generation === resetGeneration && (!options?.shouldCommit || options.shouldCommit());
+  if (!canCommit()) return;
   const now = new Date().toISOString();
   if (!Capacitor.isNativePlatform()) {
     updateBrowserState((state) => {
+      if (!canCommit()) return false;
       const candidateId = state.books.some((item) => item.id === book.id)
         ? book.id
         : resolveRemappedBookId(book.id);
@@ -1723,7 +1769,9 @@ export async function saveLocalProgress(
     return;
   }
   const db = await openDatabase();
+  if (!canCommit()) return;
   await enqueueNativeWrite(async () => {
+    if (!canCommit() || connection !== db) return;
     const targetBook = await resolveNativeRemappedTargetBook(db, book);
     let totalPages = targetBook.pages;
     let hasDownload = Boolean(targetBook.downloadPath) || targetBook.downloadStatus === 'available';
@@ -1743,6 +1791,7 @@ export async function saveLocalProgress(
           hasDownload && row.downloaded_pages != null ? Number(row.downloaded_pages) : null;
       }
     }
+    if (!canCommit() || connection !== db) return;
     const pagesRead = toKavitaPageNumber(percentage, totalPages, spineIndex, downloadedPages);
     const payload = {
       libraryId: targetBook.libraryId,

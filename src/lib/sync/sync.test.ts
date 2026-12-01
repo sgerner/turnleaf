@@ -284,3 +284,65 @@ it('stops flushing at a transport denial without counting skipped items as uploa
     lastError: null,
   });
 });
+
+it('withholds queued revisions for held books via shouldSkipBook while uploading unheld books', async () => {
+  type PendingFixture = ReturnType<typeof pendingState>;
+  type ExpandableFixture = Omit<PendingFixture, 'readingState' | 'syncQueue'> & {
+    readingState: Record<string, PendingFixture['readingState']['book-1']>;
+    syncQueue: Record<string, PendingFixture['syncQueue']['book-1']>;
+  };
+  const state = pendingState('2026-09-07T00:00:00.000Z', '{"pageNum":10}') as ExpandableFixture;
+  state.books.push({ ...book, id: 'book-2', chapterId: 2 });
+  state.readingState['book-2'] = {
+    ...state.readingState['book-1']!,
+    localUpdatedAt: '2026-09-07T00:00:01.000Z',
+  };
+  state.syncQueue['book-2'] = {
+    ...state.syncQueue['book-1']!,
+    bookId: 'book-2',
+    serverId: 'server',
+    payloadJson: '{"pageNum":25}',
+    createdAt: '2026-09-07T00:00:01.000Z',
+    updatedAt: '2026-09-07T00:00:01.000Z',
+    revision: 1,
+  };
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+
+  const heldBooks = new Set<string>(['book-1']);
+  const saveProgress = vi.fn().mockResolvedValue(undefined);
+
+  await expect(
+    flushProgress({ saveProgress } as never, 'server', {
+      shouldSkipBook: (bookId) => heldBooks.has(bookId),
+    }),
+  ).resolves.toBeUndefined();
+
+  expect(saveProgress).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ chapterId: 2, pageNum: 25 }),
+  );
+  const afterPartialFlush = JSON.parse(
+    localStorage.getItem(STORAGE_KEY) ?? '{}',
+  ) as ExpandableFixture;
+  expect(afterPartialFlush.syncQueue['book-2']).toBeUndefined();
+  expect(afterPartialFlush.syncQueue['book-1']).toMatchObject({
+    payloadJson: '{"pageNum":10}',
+    attemptCount: 0,
+    lastError: null,
+  });
+
+  // Once book-1's newer local save succeeds and the hold clears, flushProgress uploads only the newer revision.
+  await saveLocalProgress(book, 'cfi-ch2', 'xpath-ch2', 0.45);
+  heldBooks.delete('book-1');
+  saveProgress.mockClear();
+
+  await expect(
+    flushProgress({ saveProgress } as never, 'server', {
+      shouldSkipBook: (bookId) => heldBooks.has(bookId),
+    }),
+  ).resolves.toBeUndefined();
+  expect(saveProgress).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ pageNum: 45, bookScrollId: 'xpath-ch2' }),
+  );
+  const afterRecovery = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ExpandableFixture;
+  expect(afterRecovery.syncQueue['book-1']).toBeUndefined();
+});

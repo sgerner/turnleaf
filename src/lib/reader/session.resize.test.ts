@@ -18,6 +18,8 @@ const { mockBook, mockRendition } = vi.hoisted(() => {
     themes: { register: vi.fn(), select: vi.fn() },
     annotations: { highlight: vi.fn(), remove: vi.fn() },
     display: vi.fn(async () => {}),
+    next: vi.fn(async () => {}),
+    prev: vi.fn(async () => {}),
     getContents: vi.fn((): unknown[] => []),
     resize: vi.fn(),
     destroy: vi.fn(),
@@ -77,6 +79,8 @@ describe('ReaderSession in-flight display abort during viewport resize', () => {
     vi.clearAllMocks();
     resizeCallbacks = [];
     mockRendition.display.mockImplementation(async () => {});
+    mockRendition.next.mockImplementation(async () => {});
+    mockRendition.prev.mockImplementation(async () => {});
     mockRendition.getContents.mockReturnValue([]);
     mockRendition.location = undefined;
 
@@ -354,6 +358,68 @@ describe('ReaderSession in-flight display abort during viewport resize', () => {
     } finally {
       session.destroy();
       delete expandableRendition.views;
+      delete expandableRendition.currentLocation;
+    }
+  });
+
+  it('defers ResizeObserver viewport resizes during an in-flight next() page turn until the new CFI settles', async () => {
+    const initialCfi = 'epubcfi(/6/2!/4/2/1:0)';
+    const turnedCfi = 'epubcfi(/6/2!/4/8/1:0)';
+    const onLocation = vi.fn();
+    const expandableRendition = mockRendition as typeof mockRendition & {
+      currentLocation?: () => Location;
+    };
+    let liveLocation = makeLocation(initialCfi, 'first.xhtml', 0);
+    expandableRendition.currentLocation = () => liveLocation;
+
+    const session = new ReaderSession('book.epub');
+    try {
+      await session.open(
+        createViewport(360, 640),
+        initialCfi,
+        null,
+        null,
+        defaultAppearance,
+        onLocation,
+        vi.fn(),
+      );
+      const relocated = getRelocatedListener();
+      mockRendition.location = { start: { cfi: initialCfi } };
+      relocated(liveLocation);
+      onLocation.mockClear();
+
+      let resolveTurn!: () => void;
+      mockRendition.next.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveTurn = () => {
+              liveLocation = makeLocation(turnedCfi, 'first.xhtml', 0);
+              resolve();
+            };
+          }),
+      );
+
+      let cfiDuringDeferredResize: string | undefined;
+      mockRendition.resize.mockImplementationOnce(() => {
+        cfiDuringDeferredResize = mockRendition.location?.start.cfi;
+      });
+
+      const pendingTurn = session.next();
+      // Immersive system bar transition resizes the viewport while next() is still in flight.
+      triggerResize(360, 700);
+      expect(mockRendition.resize).not.toHaveBeenCalled();
+
+      resolveTurn();
+      await pendingTurn;
+
+      expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cfi: turnedCfi, href: 'first.xhtml' }),
+        'navigation',
+      );
+      expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(360, 700);
+      expect(cfiDuringDeferredResize).toBe(turnedCfi);
+    } finally {
+      session.destroy();
       delete expandableRendition.currentLocation;
     }
   });

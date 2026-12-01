@@ -271,4 +271,158 @@ describe('ProgressSyncCoordinator', () => {
     await syncPromise;
     expect(runSync).toHaveBeenCalledExactlyOnceWith(true);
   });
+
+  it('holds uploads on a failed chapter-boundary save with an older revision queued until retry succeeds', async () => {
+    vi.useFakeTimers();
+    const persistedQueue = new Map<string, string>();
+    const uploadedRevisions: string[] = [];
+    let failBook1Save = false;
+    const runSync = vi.fn(async () => {
+      for (const [queuedBookId, cfi] of [...persistedQueue]) {
+        if (coordinator.isBookHeld(queuedBookId)) continue;
+        uploadedRevisions.push(`${queuedBookId}:${cfi}`);
+        persistedQueue.delete(queuedBookId);
+      }
+    });
+
+    const coordinator = new ProgressSyncCoordinator({
+      saveLocal: async (targetBook, location, context) => {
+        if (!context.isCurrent()) return;
+        if (targetBook.id === book.id && failBook1Save) {
+          throw new Error('SQLite busy');
+        }
+        persistedQueue.set(targetBook.id, location.cfi);
+      },
+      hasUnheldUploads: (heldIds) => {
+        for (const queuedBookId of persistedQueue.keys()) {
+          if (!heldIds.has(queuedBookId)) return true;
+        }
+        return false;
+      },
+      runSync,
+    });
+
+    // Seed an older persisted Chapter 1 revision in the local queue without uploading yet.
+    await coordinator.recordRelocation(book, pos('ch1-p2', 0, 0.2));
+    expect(persistedQueue.get(book.id)).toBe('ch1-p2');
+    expect(uploadedRevisions).toEqual([]);
+    expect(runSync).not.toHaveBeenCalled();
+
+    // Chapter-boundary relocation (spineIndex 0 -> 1) fails locally.
+    failBook1Save = true;
+    await expect(coordinator.recordRelocation(book, pos('ch2-p1', 1, 0.45))).rejects.toThrow(
+      'SQLite busy',
+    );
+    expect(coordinator.isBookHeld(book.id)).toBe(true);
+
+    // Neither the immediate chapter-boundary flush, idle timer, nor flushOnExit may upload stale ch1-p2 while ch2-p1 is held.
+    await vi.advanceTimersByTimeAsync(IDLE_SYNC_DELAY_MS * 2);
+    await coordinator.flushOnExit(book.id);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(runSync).not.toHaveBeenCalled();
+    expect(uploadedRevisions).toEqual([]);
+    expect(persistedQueue.get(book.id)).toBe('ch1-p2');
+    expect(coordinator.isBookHeld(book.id)).toBe(true);
+
+    // Enqueue two rapid relocations where the first is superseded before running and the newest still fails:
+    // the superseded relocation must not clear the hold.
+    const supersededWrite = coordinator.recordRelocation(book, pos('ch2-p2', 1, 0.5));
+    const latestFailingWrite = coordinator.recordRelocation(book, pos('ch2-p3', 1, 0.55));
+    await expect(supersededWrite).resolves.toBeUndefined();
+    await expect(latestFailingWrite).rejects.toThrow('SQLite busy');
+    expect(coordinator.isBookHeld(book.id)).toBe(true);
+    expect(runSync).not.toHaveBeenCalled();
+    expect(uploadedRevisions).toEqual([]);
+    expect(persistedQueue.get(book.id)).toBe('ch1-p2');
+
+    // Once local storage recovers, the next sync retries ch2-p3 locally and uploads ch2-p3 (never ch1-p2).
+    failBook1Save = false;
+    await coordinator.sync(false);
+
+    expect(coordinator.isBookHeld(book.id)).toBe(false);
+    expect(runSync).toHaveBeenCalledTimes(1);
+    expect(uploadedRevisions).toEqual(['book-1:ch2-p3']);
+    expect(persistedQueue.size).toBe(0);
+  });
+
+  it('allows unaffected books to upload while preserving held state across rejected CAS and invalidating on generation reset', async () => {
+    const otherBook = { id: 'book-2' };
+    const persistedQueue = new Map<string, string>();
+    const uploadedRevisions: string[] = [];
+    let generation = 1;
+    let failBook1 = false;
+
+    const coordinator = new ProgressSyncCoordinator({
+      getGeneration: () => generation,
+      saveLocal: async (targetBook, location) => {
+        if (targetBook.id === book.id && failBook1) {
+          throw new Error('QuotaExceededError');
+        }
+        persistedQueue.set(targetBook.id, location.cfi);
+      },
+      hasUnheldUploads: (heldIds) => {
+        for (const queuedBookId of persistedQueue.keys()) {
+          if (!heldIds.has(queuedBookId)) return true;
+        }
+        return false;
+      },
+      runSync: async () => {
+        for (const [queuedBookId, cfi] of [...persistedQueue]) {
+          if (coordinator.isBookHeld(queuedBookId)) continue;
+          uploadedRevisions.push(`${queuedBookId}:${cfi}`);
+          persistedQueue.delete(queuedBookId);
+        }
+      },
+    });
+
+    await coordinator.recordRelocation(book, pos('b1-ch1', 0, 0.15));
+    failBook1 = true;
+    await expect(coordinator.recordRelocation(book, pos('b1-ch2', 1, 0.4))).rejects.toThrow(
+      'QuotaExceededError',
+    );
+    expect(coordinator.isBookHeld(book.id)).toBe(true);
+
+    // Unaffected book-2 saves and uploads while book-1 remains held with zero stale uploads.
+    await coordinator.recordRelocation(otherBook, pos('b2-ch1', 0, 0.3));
+    await coordinator.sync(false);
+    expect(uploadedRevisions).toEqual(['book-2:b2-ch1']);
+    expect(coordinator.isBookHeld(book.id)).toBe(true);
+    expect(persistedQueue.get(book.id)).toBe('b1-ch1');
+
+    // Rejected CAS or thrown authoritative write must preserve book-1's hold.
+    const casRejected = await coordinator.enqueueAuthoritativeWrite(book.id, async () => false, {
+      clearHoldWhen: Boolean,
+    });
+    expect(casRejected).toBe(false);
+    expect(coordinator.isBookHeld(book.id)).toBe(true);
+
+    await expect(
+      coordinator.enqueueAuthoritativeWrite(book.id, async () => {
+        throw new Error('CAS write failed');
+      }),
+    ).rejects.toThrow('CAS write failed');
+    expect(coordinator.isBookHeld(book.id)).toBe(true);
+
+    // Newer successful local save clears the hold and uploads immediately because the earlier chapter flush was overdue.
+    failBook1 = false;
+    await coordinator.recordRelocation(book, pos('b1-ch2-p2', 1, 0.5));
+    await vi.waitFor(() => {
+      expect(uploadedRevisions).toEqual(['book-2:b2-ch1', 'book-1:b1-ch2-p2']);
+    });
+    expect(coordinator.isBookHeld(book.id)).toBe(false);
+
+    // Pre-reset held writes are invalidated and dropped if database generation advances.
+    failBook1 = true;
+    await expect(coordinator.recordRelocation(book, pos('b1-ch3', 2, 0.8))).rejects.toThrow(
+      'QuotaExceededError',
+    );
+    expect(coordinator.isBookHeld(book.id)).toBe(true);
+
+    generation += 1;
+    persistedQueue.clear();
+    failBook1 = false;
+    expect(coordinator.isBookHeld(book.id)).toBe(false);
+    await coordinator.retryHeldWrites();
+    expect(persistedQueue.size).toBe(0);
+  });
 });

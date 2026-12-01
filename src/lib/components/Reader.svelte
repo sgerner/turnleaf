@@ -218,6 +218,7 @@
     if (registerBackHandler) removeBackHandler = registerBackHandler(handleBackButton);
     if (registerFlushHandler) removeFlushHandler = registerFlushHandler(flushPendingState);
     window.addEventListener('keydown', handleKeyboardNavigation);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     const requestedBookId = bookId;
     const requestedKeys = readerPreferenceKeys(requestedBookId);
     const preferences = await getPreferences([
@@ -417,6 +418,8 @@
   onDestroy(() => {
     session?.flushPendingLocation?.();
     flushPendingAppearance();
+    session?.destroy();
+    session = null;
     flushPendingPreferences();
     destroyed = true;
     onMountChange?.(false);
@@ -425,6 +428,7 @@
     removeFlushHandler?.();
     removeFlushHandler = null;
     window.removeEventListener('keydown', handleKeyboardNavigation);
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
     document.title = previousDocumentTitle;
     if (hideTimer !== null) window.clearTimeout(hideTimer);
     if (tocVirtualizationFrame !== null) window.cancelAnimationFrame(tocVirtualizationFrame);
@@ -433,7 +437,6 @@
     resumeHandle = null;
     void handle?.remove();
     void nativeFeatures?.disable();
-    session?.destroy();
   });
 
   function showControls(): void {
@@ -1541,6 +1544,11 @@
     }
   }
 
+  function handleVisibilityChange(): void {
+    if (destroyed || document.visibilityState !== 'hidden') return;
+    flushPendingState();
+  }
+
   function activeReaderModal(): { panel: HTMLElement | null; close: () => void } | null {
     if (error) return { panel: errorPanel, close: handleErrorDialogClose };
     if (pendingSyncLocation) {
@@ -1611,6 +1619,7 @@
       if (restoreFrameFocus) restoreViewportFrameFocus();
       return;
     }
+    if (event.repeat) return;
     void turn(action);
   }
 
