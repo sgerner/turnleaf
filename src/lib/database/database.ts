@@ -148,6 +148,7 @@ interface LineageCandidate {
   author: string | null;
   series: string | null;
   chapterKey?: string | null;
+  syncProgress?: boolean;
 }
 
 function normalizeLineageText(value: string | null | undefined): string {
@@ -267,6 +268,7 @@ function matchBookLineage(
       const oldBook = oldGroup[0]!;
       const newBook = newGroup[0]!;
       if (matchedOld.has(oldBook.id) || matchedNew.has(newBook.id)) continue;
+      if (oldBook.syncProgress === false || newBook.syncProgress === false) continue;
       if (hasConflictingChapterIdentity(oldBook, newBook)) continue;
       matchedOld.add(oldBook.id);
       matchedNew.add(newBook.id);
@@ -1047,7 +1049,7 @@ const replaceBookStatement = `INSERT INTO books
    chapter_key=COALESCE(excluded.chapter_key, books.chapter_key),
    pages=excluded.pages,
    pages_read=CASE
-     WHEN ?=0 OR ${preserveReadingProgress} THEN
+     WHEN books.sync_progress=0 OR ?=0 OR ${preserveReadingProgress} THEN
        CASE
          WHEN books.pages>0 AND books.pages_read>=books.pages AND excluded.pages>books.pages THEN excluded.pages
          ELSE books.pages_read
@@ -1055,7 +1057,7 @@ const replaceBookStatement = `INSERT INTO books
      ELSE excluded.pages_read
    END,
    created_at=excluded.created_at,
-   last_read_at=CASE WHEN ?=0 OR ?=0 OR ${preserveReadingProgress} THEN books.last_read_at ELSE excluded.last_read_at END,
+   last_read_at=CASE WHEN books.sync_progress=0 OR ?=0 OR ?=0 OR ${preserveReadingProgress} THEN books.last_read_at ELSE excluded.last_read_at END,
    remote_available=excluded.remote_available,
    writers_json=excluded.writers_json`;
 
@@ -1139,6 +1141,8 @@ export async function replaceBooksInTransaction(
 const retainedBookCondition = `(download_path IS NOT NULL OR download_status='available'
   OR EXISTS (SELECT 1 FROM reading_state WHERE reading_state.book_id=books.id)
   OR EXISTS (SELECT 1 FROM sync_queue WHERE sync_queue.book_id=books.id)
+  OR EXISTS (SELECT 1 FROM annotations WHERE annotations.book_id=books.id AND annotations.sync_state!='pending_delete')
+  OR EXISTS (SELECT 1 FROM bookmarks WHERE bookmarks.book_id=books.id AND bookmarks.sync_state!='pending_delete')
   OR EXISTS (
     SELECT 1 FROM preferences
     WHERE preferences.key IN (
@@ -1183,6 +1187,9 @@ export async function reconcileBooksInTransaction(
     >();
     const syncPayloadByBookId = new Map<string, string>();
     const readerPreferences = new Map<string, string>();
+    const annotatedOldIds = new Set<string>();
+    const bookmarkedOldIds = new Set<string>();
+    const historyOldIds = new Set<string>();
 
     if (!preserveMissing && typeof db.query === 'function') {
       const existingRows =
@@ -1190,7 +1197,7 @@ export async function reconcileBooksInTransaction(
           await db.query(
             `SELECT id, library_id, series_id, volume_id, chapter_id, title, author, series,
               pages, pages_read, created_at, last_read_at, download_path, download_status,
-              file_size, remote_file_size, downloaded_bytes, downloaded_pages, chapter_key
+              file_size, remote_file_size, downloaded_bytes, downloaded_pages, chapter_key, sync_progress
             FROM books WHERE server_id=?`,
             [serverId],
           )
@@ -1216,6 +1223,7 @@ export async function reconcileBooksInTransaction(
           downloadedBytes: row.downloaded_bytes == null ? null : Number(row.downloaded_bytes),
           downloadedPages: row.downloaded_pages == null ? null : Number(row.downloaded_pages),
           chapterKey: row.chapter_key ? String(row.chapter_key) : null,
+          syncProgress: Number(row.sync_progress ?? 1) !== 0,
         };
         existingById.set(snapshot.id, snapshot);
       }
@@ -1238,19 +1246,50 @@ export async function reconcileBooksInTransaction(
             ),
           );
         }
-        const [readingRows, queueRows, ...prefResults] = await Promise.all([
-          db.query(
-            `SELECT book_id, local_updated_at, server_updated_at, pending_sync
+        const remappedOldIds = [...remapped.keys()];
+        const queryStudyBookIds = async (
+          tableName: 'annotations' | 'bookmarks' | 'reading_history',
+        ): Promise<Set<string>> => {
+          const found = new Set<string>();
+          for (let offset = 0; offset < remappedOldIds.length; offset += 450) {
+            const chunk = remappedOldIds.slice(offset, offset + 450);
+            try {
+              const result = await db.query!(
+                `SELECT DISTINCT book_id FROM ${tableName} WHERE book_id IN (${chunk.map(() => '?').join(', ')})`,
+                chunk,
+              );
+              for (const row of result.values ?? []) {
+                found.add(String(row.book_id));
+              }
+            } catch (error) {
+              if (String(error).toLowerCase().includes(`no such table: ${tableName}`)) {
+                return new Set();
+              }
+              throw error;
+            }
+          }
+          return found;
+        };
+        const [readingRows, queueRows, annotatedIds, bookmarkedIds, historyIds, ...prefResults] =
+          await Promise.all([
+            db.query(
+              `SELECT book_id, local_updated_at, server_updated_at, pending_sync
             FROM reading_state WHERE book_id IN (SELECT id FROM books WHERE server_id=?)`,
-            [serverId],
-          ),
-          db.query(
-            `SELECT book_id, payload_json
+              [serverId],
+            ),
+            db.query(
+              `SELECT book_id, payload_json
             FROM sync_queue WHERE book_id IN (SELECT id FROM books WHERE server_id=?)`,
-            [serverId],
-          ),
-          ...prefChunks,
-        ]);
+              [serverId],
+            ),
+            queryStudyBookIds('annotations'),
+            queryStudyBookIds('bookmarks'),
+            queryStudyBookIds('reading_history'),
+            ...prefChunks,
+          ]);
+        for (const id of annotatedIds) annotatedOldIds.add(id);
+        for (const id of bookmarkedIds) bookmarkedOldIds.add(id);
+        for (const id of historyIds) historyOldIds.add(id);
         for (const row of readingRows.values ?? []) {
           readingByBookId.set(String(row.book_id), {
             localUpdatedAt: String(row.local_updated_at),
@@ -1399,6 +1438,24 @@ export async function reconcileBooksInTransaction(
             `readerAnnotations:${oldId}`,
             `readerHistory:${oldId}`,
           ],
+        });
+      }
+      if (annotatedOldIds.has(oldId)) {
+        tasks.push({
+          statement: 'UPDATE OR IGNORE annotations SET book_id=? WHERE book_id=?',
+          values: [newId, oldId],
+        });
+      }
+      if (bookmarkedOldIds.has(oldId)) {
+        tasks.push({
+          statement: 'UPDATE OR IGNORE bookmarks SET book_id=? WHERE book_id=?',
+          values: [newId, oldId],
+        });
+      }
+      if (historyOldIds.has(oldId)) {
+        tasks.push({
+          statement: 'UPDATE OR REPLACE reading_history SET book_id=? WHERE book_id=?',
+          values: [newId, oldId],
         });
       }
       tasks.push({
@@ -2037,7 +2094,7 @@ export async function getPendingSync(serverId: string): Promise<PendingSyncItem[
     `SELECT sync_queue.book_id,sync_queue.payload_json,sync_queue.updated_at,sync_queue.revision,
       books.library_id,books.series_id,books.volume_id,books.chapter_id
     FROM sync_queue CROSS JOIN books ON books.id=sync_queue.book_id
-    WHERE books.server_id=? AND books.remote_available=1 ORDER BY sync_queue.updated_at`,
+    WHERE books.server_id=? AND books.remote_available=1 AND books.sync_progress!=0 ORDER BY sync_queue.updated_at`,
     [serverId],
   );
   return (result.values ?? []).map((row) => {
@@ -2085,7 +2142,7 @@ export async function getSyncStatus(serverId: string): Promise<SyncStatus> {
     db,
     `SELECT sync_queue.updated_at,sync_queue.last_error
     FROM sync_queue CROSS JOIN books ON books.id=sync_queue.book_id
-    WHERE books.server_id=? AND books.remote_available=1 ORDER BY sync_queue.updated_at DESC`,
+    WHERE books.server_id=? AND books.remote_available=1 AND books.sync_progress!=0 ORDER BY sync_queue.updated_at DESC`,
     [serverId],
   );
   return summarizeSyncRows(

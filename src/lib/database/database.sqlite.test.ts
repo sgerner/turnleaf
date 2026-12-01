@@ -2309,13 +2309,40 @@ describe('native v12 list/point reads, shelf foreign keys, and transactional rol
              12, 1, 0, 'Fear is the mind-killer.', 'Litany', ?, ?, 'synced', 1)`,
         )
         .run(ts, ts);
+      seedDb
+        .prepare(
+          `INSERT INTO bookmarks
+            (id, book_id, remote_id, cfi, xpath, href, percentage, page_number, label,
+             saved_at, updated_at, sync_state, sync_revision)
+            VALUES ('bm-disk-1', 'server:42:100', 88, 'epubcfi(/6/6!/4/2)', '/body/p[2]',
+             'ch1.xhtml', 0.4, 80, 'Gom Jabbar', ?, ?, 'pending_create', 1)`,
+        )
+        .run(ts, ts);
+      seedDb
+        .prepare(
+          `INSERT INTO reading_history (book_id, id, cfi, href, percentage, label, saved_at)
+            VALUES ('server:42:100', 'hist-disk-1', 'epubcfi(/6/6!/4/2)', 'ch1.xhtml', 0.4, '40%', ?)`,
+        )
+        .run(ts);
+      seedDb
+        .prepare(
+          `INSERT INTO reading_state
+            (book_id, cfi, kavita_xpath, percentage, local_updated_at, pending_sync, sync_revision)
+            VALUES ('server:42:100', 'epubcfi(/6/6!/4/2)', '/body/p[2]', 0.4, ?, 1, 2)`,
+        )
+        .run(ts);
+      seedDb
+        .prepare(
+          `INSERT INTO sync_queue (book_id, payload_json, created_at, updated_at, revision)
+            VALUES ('server:42:100', '{"libraryId":1,"seriesId":42,"volumeId":10,"chapterId":100,"pageNum":80}', ?, ?, 2)`,
+        )
+        .run(ts, ts);
       seedDb.close();
 
       state = {
         databasePath,
         database: null,
         isOpen: false,
-        failStatementMatching: 'CREATE TABLE IF NOT EXISTS shelves',
       };
       const base = createSqliteTestAdapter(state);
       nativeHarness.adapter = {
@@ -2327,30 +2354,50 @@ describe('native v12 list/point reads, shelf foreign keys, and transactional rol
       };
       nativeHarness.enabled = true;
 
-      await expect(openDatabase()).rejects.toThrow('SQLITE_IOERR');
-      await base.close();
+      for (const failPattern of [
+        'ALTER TABLE books ADD COLUMN writers_json',
+        'CREATE TABLE IF NOT EXISTS server_libraries',
+        'CREATE TABLE IF NOT EXISTS shelves',
+        'CREATE TABLE IF NOT EXISTS shelf_items',
+        'CREATE INDEX IF NOT EXISTS shelves_server_kind_idx',
+        'PRAGMA user_version = 12',
+      ]) {
+        state.failStatementMatching = failPattern;
+        await expect(openDatabase()).rejects.toThrow('SQLITE_IOERR');
+        await base.close();
 
-      const inspectRolledBack = new DatabaseSync(databasePath);
-      expect(
-        (inspectRolledBack.prepare('PRAGMA user_version').get() as { user_version: number })
-          .user_version,
-      ).toBe(STUDY_STORAGE_MIGRATION_VERSION);
-      expect(
-        (
-          inspectRolledBack.prepare("PRAGMA table_info('books')").all() as Array<{ name: string }>
-        ).map((col) => col.name),
-      ).not.toContain('writers_json');
-      expect(
-        inspectRolledBack
-          .prepare(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('server_libraries', 'shelves', 'shelf_items')",
-          )
-          .all(),
-      ).toEqual([]);
-      expect(inspectRolledBack.prepare('SELECT id FROM annotations').all()).toEqual([
-        { id: 'ann-disk-1' },
-      ]);
-      inspectRolledBack.close();
+        const inspectRolledBack = new DatabaseSync(databasePath);
+        expect(
+          (inspectRolledBack.prepare('PRAGMA user_version').get() as { user_version: number })
+            .user_version,
+        ).toBe(STUDY_STORAGE_MIGRATION_VERSION);
+        expect(
+          (
+            inspectRolledBack.prepare("PRAGMA table_info('books')").all() as Array<{ name: string }>
+          ).map((col) => col.name),
+        ).not.toContain('writers_json');
+        expect(
+          inspectRolledBack
+            .prepare(
+              "SELECT name FROM sqlite_master WHERE name IN ('server_libraries', 'shelves', 'shelf_items', 'shelves_server_kind_idx')",
+            )
+            .all(),
+        ).toEqual([]);
+        expect(inspectRolledBack.prepare('SELECT id FROM annotations').all()).toEqual([
+          { id: 'ann-disk-1' },
+        ]);
+        expect(inspectRolledBack.prepare('SELECT id FROM bookmarks').all()).toEqual([
+          { id: 'bm-disk-1' },
+        ]);
+        expect(inspectRolledBack.prepare('SELECT id FROM reading_history').all()).toEqual([
+          { id: 'hist-disk-1' },
+        ]);
+        expect(inspectRolledBack.prepare('SELECT revision FROM sync_queue').all()).toEqual([
+          { revision: 2 },
+        ]);
+        expect(inspectRolledBack.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+        inspectRolledBack.close();
+      }
 
       await openDatabase();
       sqliteDb = state.database;
@@ -2364,6 +2411,11 @@ describe('native v12 list/point reads, shelf foreign keys, and transactional rol
         ).toLowerCase(),
       ).toBe('wal');
       expect(sqliteDb!.prepare('SELECT id FROM annotations').all()).toEqual([{ id: 'ann-disk-1' }]);
+      expect(sqliteDb!.prepare('SELECT id FROM bookmarks').all()).toEqual([{ id: 'bm-disk-1' }]);
+      expect(sqliteDb!.prepare('SELECT id FROM reading_history').all()).toEqual([
+        { id: 'hist-disk-1' },
+      ]);
+      expect(sqliteDb!.prepare('SELECT revision FROM sync_queue').all()).toEqual([{ revision: 2 }]);
 
       await saveServerLibraries(testServer.id, [{ id: 1, name: 'Sci-Fi', type: 2 }]);
       await saveWantToReadShelf(testServer.id, [42]);
