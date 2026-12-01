@@ -810,7 +810,7 @@ describe('native cover cache', () => {
     const offscreen = Array.from({ length: 6 }, (_, index) =>
       cacheCover(
         `https://books.example.com/api/Image/series-cover?seriesId=${index + 1}`,
-        'secret',
+        'placeholder',
         index + 1,
         undefined,
         'server-1',
@@ -828,7 +828,7 @@ describe('native cover cache', () => {
         const seriesId = 5_000 + index;
         return cacheCover(
           `https://books.example.com/api/Image/series-cover?seriesId=${seriesId}`,
-          'secret',
+          'placeholder',
           seriesId,
           undefined,
           'server-1',
@@ -889,7 +889,7 @@ describe('native cover cache', () => {
     const requests = Array.from({ length: 10 }, (_, index) =>
       cacheCover(
         `https://books.example.com/api/Image/series-cover?seriesId=${index + 1}`,
-        'secret',
+        'placeholder',
         index + 1,
         undefined,
         'server-1',
@@ -972,7 +972,7 @@ describe('native cover cache', () => {
     const firstController = new AbortController();
     const first = cacheCover(
       'https://books.example.com/api/Image/series-cover?seriesId=42',
-      'secret',
+      'placeholder',
       42,
       firstController.signal,
       'server-1',
@@ -988,7 +988,7 @@ describe('native cover cache', () => {
     const secondController = new AbortController();
     const second = cacheCover(
       'https://books.example.com/api/Image/series-cover?seriesId=42',
-      'secret',
+      'placeholder',
       42,
       secondController.signal,
       'server-1',
@@ -1012,19 +1012,21 @@ describe('native cover cache', () => {
   });
 
   it('coordinates per-book versioned cover keys, HTTP 404 candidate fallback, online exact probes, offline fallback, and superseded cleanup', async () => {
-    const refreshedCoverKey = 's1-v1-c1.cvs--r2';
+    const makeSyntheticSlotKey = (seriesId: number, rev: number): string =>
+      `s${seriesId}-v1-c1.cvs--v${rev}`;
+    const refreshedCoverKey = makeSyntheticSlotKey(1, 2);
     const candidateUrls = [
-      'https://books.example.com/api/Image/chapter-cover?chapterId=1&rev=r2',
-      'https://books.example.com/api/Image/volume-cover?volumeId=1&rev=r2',
+      'https://books.example.com/api/Image/chapter-cover?chapterId=1&rev=v2',
+      'https://books.example.com/api/Image/volume-cover?volumeId=1&rev=v2',
     ];
     expect(resolveCoverCacheKey(refreshedCoverKey)).toEqual({
-      fileName: 's1-v1-c1--r2.img',
+      fileName: 's1-v1-c1--v2.img',
       slotPrefix: 's1-v1-c1',
       seriesId: 1,
     });
 
     const storedFiles = new Map<string, { size: number; mtime: number }>([
-      ['covers/server-1/s1-v1-c1--r1.img', { size: 120, mtime: 10 }],
+      ['covers/server-1/s1-v1-c1--v1.img', { size: 120, mtime: 10 }],
     ]);
 
     vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
@@ -1069,11 +1071,11 @@ describe('native cover cache', () => {
       storedFiles.delete(path);
     });
 
-    // Online exact-match probe (offlineFallback: false) misses --r2 so updated covers refresh
+    // Online exact-match probe (offlineFallback: false) misses --v2 so updated covers refresh
     await expect(
       cacheCover(
         candidateUrls,
-        'example-key',
+        'placeholder',
         refreshedCoverKey,
         undefined,
         'server-1',
@@ -1083,28 +1085,28 @@ describe('native cover cache', () => {
       ),
     ).rejects.toThrow('Offline');
 
-    // Genuine offline lookup serves superseded --r1 cover without network calls
+    // Genuine offline lookup serves superseded --v1 cover without network calls
     await expect(
       cacheCover(
         candidateUrls,
-        'example-key',
+        'placeholder',
         refreshedCoverKey,
         undefined,
         'server-1',
         false,
         'https://books.example.com',
       ),
-    ).resolves.toBe('web://file://covers/server-1/s1-v1-c1--r1.img');
+    ).resolves.toBe('web://file://covers/server-1/s1-v1-c1--v1.img');
     expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
 
-    // Online refresh retries HTTP 404 from chapter-cover to volume-cover and deletes --r1.img
+    // Online refresh retries HTTP 404 from chapter-cover to volume-cover and deletes --v1.img
     vi.mocked(FileTransfer.downloadFile)
       .mockRejectedValueOnce({
         code: 'OS-PLUG-FLTR-0010',
         data: { httpStatus: 404 },
       })
       .mockImplementationOnce(async () => {
-        storedFiles.set('covers/server-1/s1-v1-c1--r2.img.partial', {
+        storedFiles.set('covers/server-1/s1-v1-c1--v2.img.partial', {
           size: 320,
           mtime: 20,
         });
@@ -1114,29 +1116,37 @@ describe('native cover cache', () => {
     await expect(
       cacheCover(
         candidateUrls,
-        'example-key',
+        'placeholder',
         refreshedCoverKey,
         undefined,
         'server-1',
         true,
         'https://books.example.com',
       ),
-    ).resolves.toBe('web://file://covers/server-1/s1-v1-c1--r2.img');
+    ).resolves.toBe('web://file://covers/server-1/s1-v1-c1--v2.img');
 
     expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(2);
-    expect(storedFiles.has('covers/server-1/s1-v1-c1--r1.img')).toBe(false);
-    expect(storedFiles.has('covers/server-1/s1-v1-c1--r2.img')).toBe(true);
+    expect(storedFiles.has('covers/server-1/s1-v1-c1--v1.img')).toBe(false);
+    expect(storedFiles.has('covers/server-1/s1-v1-c1--v2.img')).toBe(true);
   });
 
-  it.each(['older-first', 'newer-first'] as const)(
-    'serializes slot publication and cleanup so newer revision wins (%s completion order)',
-    async (completionOrder) => {
-      const namespace = `slot-order-${completionOrder}`;
+  it.each([
+    { completionOrder: 'older-first', useLiveResolver: false },
+    { completionOrder: 'newer-first', useLiveResolver: false },
+    { completionOrder: 'older-first', useLiveResolver: true },
+    { completionOrder: 'newer-first', useLiveResolver: true },
+  ] as const)(
+    'serializes slot publication and cleanup so newer revision wins ($completionOrder, resolver=$useLiveResolver)',
+    async ({ completionOrder, useLiveResolver }) => {
+      const namespace = `slot-${completionOrder}-${useLiveResolver ? 'live' : 'seq'}`;
       const directory = `covers/${namespace}`;
-      const olderKey = 's2-v1-c1.cvs--r1';
-      const newerKey = 's2-v1-c1.cvs--r2';
+      const makeSlotKey = (chapterId: number, rev: number): string =>
+        `s2-v1-c${chapterId}.cvs--v${rev}`;
+      const olderKey = makeSlotKey(1, 1);
+      const newerKey = makeSlotKey(1, 2);
       const storedFiles = new Map<string, { size: number; mtime: number }>([
-        [`${directory}/s2-v1-c1--r0.img`, { size: 100, mtime: 5 }],
+        [`${directory}/s2-v1-c1--v0.img`, { size: 100, mtime: 5 }],
+        [`${directory}/s2-v1-c2--v1.img`, { size: 110, mtime: 8 }],
       ]);
 
       vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
@@ -1187,32 +1197,43 @@ describe('native cover cache', () => {
         });
         const localPath = path.replace(/^file:\/\//, '');
         storedFiles.set(localPath, {
-          size: url.endsWith('r2') ? 320 : 240,
-          mtime: url.endsWith('r2') ? 30 : 20,
+          size: url.endsWith('v2') ? 320 : 240,
+          mtime: url.endsWith('v2') ? 30 : 20,
         });
         return {} as never;
       });
 
-      const olderUrl = 'https://books.example.com/api/Image/chapter-cover?chapterId=1&rev=r1';
-      const newerUrl = 'https://books.example.com/api/Image/chapter-cover?chapterId=1&rev=r2';
+      const olderUrl = 'https://books.example.com/api/Image/chapter-cover?chapterId=1&rev=v1';
+      const newerUrl = 'https://books.example.com/api/Image/chapter-cover?chapterId=1&rev=v2';
+      let currentCatalogKey = olderKey;
+      const liveResolver = useLiveResolver ? () => currentCatalogKey : undefined;
 
       const olderPromise = cacheCover(
         olderUrl,
-        'example-key',
+        'placeholder',
         olderKey,
         undefined,
         namespace,
         true,
         'https://books.example.com',
+        undefined,
+        liveResolver,
       );
+      await vi.waitFor(() => {
+        expect(transferGates.has(olderUrl)).toBe(true);
+      });
+
+      currentCatalogKey = newerKey;
       const newerPromise = cacheCover(
         newerUrl,
-        'example-key',
+        'placeholder',
         newerKey,
         undefined,
         namespace,
         true,
         'https://books.example.com',
+        undefined,
+        liveResolver,
       );
 
       await vi.waitFor(() => {
@@ -1221,21 +1242,138 @@ describe('native cover cache', () => {
 
       if (completionOrder === 'older-first') {
         transferGates.get(olderUrl)?.();
-        await expect(olderPromise).resolves.toBe(`web://file://${directory}/s2-v1-c1--r1.img`);
+        await expect(olderPromise).resolves.toBe(`web://file://${directory}/s2-v1-c1--v1.img`);
         transferGates.get(newerUrl)?.();
-        await expect(newerPromise).resolves.toBe(`web://file://${directory}/s2-v1-c1--r2.img`);
+        await expect(newerPromise).resolves.toBe(`web://file://${directory}/s2-v1-c1--v2.img`);
       } else {
         // Newer transfer finishes and leaves coverTransfers before older transfer completes
         transferGates.get(newerUrl)?.();
-        await expect(newerPromise).resolves.toBe(`web://file://${directory}/s2-v1-c1--r2.img`);
-        expect(storedFiles.has(`${directory}/s2-v1-c1--r2.img`)).toBe(true);
+        await expect(newerPromise).resolves.toBe(`web://file://${directory}/s2-v1-c1--v2.img`);
+        expect(storedFiles.has(`${directory}/s2-v1-c1--v2.img`)).toBe(true);
         transferGates.get(olderUrl)?.();
-        await expect(olderPromise).resolves.toBe(`web://file://${directory}/s2-v1-c1--r2.img`);
+        await expect(olderPromise).resolves.toBe(`web://file://${directory}/s2-v1-c1--v2.img`);
       }
 
-      expect([...storedFiles.keys()]).toEqual([`${directory}/s2-v1-c1--r2.img`]);
+      expect([...storedFiles.keys()].sort()).toEqual([
+        `${directory}/s2-v1-c1--v2.img`,
+        `${directory}/s2-v1-c2--v1.img`,
+      ]);
     },
   );
+
+  it('protects an existing cached revision when catalog switches during held directory listing cleanup', async () => {
+    const namespace = 'slot-readdir-race';
+    const directory = `covers/${namespace}`;
+    const makeSlotKey = (rev: number): string => `s3-v1-c1.cvs--v${rev}`;
+    const existingRevKey = makeSlotKey(1);
+    const transientRevKey = makeSlotKey(2);
+    const storedFiles = new Map<string, { size: number; mtime: number }>([
+      [`${directory}/s3-v1-c1--v0.img`, { size: 90, mtime: 5 }],
+      [`${directory}/s3-v1-c1--v1.img`, { size: 150, mtime: 10 }],
+    ]);
+
+    let markReaddirStarted!: () => void;
+    let releaseReaddir!: () => void;
+    const readdirStarted = new Promise<void>((resolve) => {
+      markReaddirStarted = resolve;
+    });
+    let holdFirstReaddir = true;
+
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === directory) {
+        return {
+          type: 'directory',
+          size: 0,
+          name: path,
+          mtime: 0,
+          uri: `file://${path}`,
+        };
+      }
+      const entry = storedFiles.get(path);
+      if (!entry) throw new Error('missing');
+      return {
+        type: 'file',
+        size: entry.size,
+        name: path.split('/').at(-1) ?? path,
+        mtime: entry.mtime,
+        uri: `file://${path}`,
+      };
+    });
+    vi.mocked(Filesystem.readdir).mockImplementation(async ({ path }) => {
+      const snapshot = [...storedFiles.entries()]
+        .filter(([filePath]) => filePath.startsWith(`${path}/`))
+        .map(([filePath, meta]) => ({
+          name: filePath.slice(path.length + 1),
+          type: 'file' as const,
+          size: meta.size,
+          mtime: meta.mtime,
+          uri: `file://${filePath}`,
+        }));
+      if (holdFirstReaddir) {
+        holdFirstReaddir = false;
+        markReaddirStarted();
+        await new Promise<void>((resolve) => {
+          releaseReaddir = resolve;
+        });
+      }
+      return { files: snapshot };
+    });
+    vi.mocked(Filesystem.rename).mockImplementation(async ({ from, to }) => {
+      const existing = storedFiles.get(from) ?? { size: 256, mtime: 20 };
+      storedFiles.delete(from);
+      storedFiles.set(to, existing);
+    });
+    vi.mocked(Filesystem.deleteFile).mockImplementation(async ({ path }) => {
+      native.deleted.push(path);
+      storedFiles.delete(path);
+    });
+    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async ({ path }) => {
+      storedFiles.set(path.replace(/^file:\/\//, ''), { size: 200, mtime: 20 });
+      return {} as never;
+    });
+
+    let currentCatalogKey = transientRevKey;
+    const transientDownload = cacheCover(
+      'https://books.example.com/api/Image/chapter-cover?chapterId=1&rev=v2',
+      'placeholder',
+      transientRevKey,
+      undefined,
+      namespace,
+      true,
+      'https://books.example.com',
+      undefined,
+      () => currentCatalogKey,
+    );
+
+    await readdirStarted;
+
+    // Switch catalog back to existing cached revision v1 while v2 cleanup is awaiting readdir
+    currentCatalogKey = existingRevKey;
+    let cacheHitSettled = false;
+    const concurrentCacheHit = cacheCover(
+      'https://books.example.com/api/Image/chapter-cover?chapterId=1&rev=v1',
+      'placeholder',
+      existingRevKey,
+      undefined,
+      namespace,
+      true,
+      'https://books.example.com',
+      undefined,
+      () => currentCatalogKey,
+    ).then((url) => {
+      cacheHitSettled = true;
+      return url;
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(cacheHitSettled).toBe(false);
+
+    releaseReaddir();
+    await expect(transientDownload).resolves.toBe(`web://file://${directory}/s3-v1-c1--v1.img`);
+    await expect(concurrentCacheHit).resolves.toBe(`web://file://${directory}/s3-v1-c1--v1.img`);
+    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
+    expect([...storedFiles.keys()]).toEqual([`${directory}/s3-v1-c1--v1.img`]);
+  });
 
   it('skips beforeTransfer on local cache hits and throws transportDenied EpubTransferError when beforeTransfer denies remote cover transfers', async () => {
     const beforeTransfer = vi.fn(async () => false);
@@ -1264,7 +1402,7 @@ describe('native cover cache', () => {
     await expect(
       cacheCover(
         'https://books.example.com/api/Image/series-cover?seriesId=10',
-        'test-token',
+        'placeholder',
         10,
         undefined,
         'server-1',
@@ -1278,7 +1416,7 @@ describe('native cover cache', () => {
     await expect(
       cacheCover(
         'https://books.example.com/api/Image/series-cover?seriesId=11',
-        'test-token',
+        'placeholder',
         11,
         undefined,
         'server-1',
@@ -1296,7 +1434,7 @@ describe('native cover cache', () => {
     await expect(
       cacheCover(
         'https://books.example.com/api/Image/series-cover?seriesId=12',
-        'test-token',
+        'placeholder',
         12,
         undefined,
         'server-1',

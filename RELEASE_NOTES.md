@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: serialize slot cache hits and replace test fixtures
 - fix: serialize cover slot publication and cleanup by revision
 - test: extract cover-key fixture in native-download test
 - fix: coordinate per-book versioned cover caching with queue bypass
