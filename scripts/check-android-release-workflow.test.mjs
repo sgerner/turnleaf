@@ -82,6 +82,76 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
       auditWorkflowContent(workflowRunValid, '.github/workflows/android-release.yml').violations,
     ).toEqual([]);
 
+    // Limiting early master check to workflow_dispatch leaves tag path running checked-out preflight unchecked
+    const dispatchOnlyEarlyMaster = validRelease.replace(
+      '      - name: Confirm release revision is current master\n        env:',
+      "      - name: Confirm release revision is current master\n        if: github.event_name == 'workflow_dispatch'\n        env:",
+    );
+    expect(
+      auditWorkflowContent(dispatchOnlyEarlyMaster, '.github/workflows/android-release.yml')
+        .violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining(
+          'Confirm release revision is current master must run unconditionally',
+        ),
+      }),
+    ]);
+
+    // Running checked-out repository tooling before confirming CURRENT_MASTER is rejected
+    const preflightBeforeMasterCheck = validRelease.replace(
+      [
+        '      - name: Confirm release revision is current master',
+        '        env:',
+        '          GH_TOKEN: ${{ github.token }}',
+        '          TESTED_REVISION: ${{ env.TESTED_REVISION }}',
+        '        run: |',
+        '          set -eu',
+        '          CURRENT_MASTER="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/master" --jq \'.object.sha\')"',
+        '          if [ "$CURRENT_MASTER" != "$TESTED_REVISION" ]; then',
+        '            echo "The tested revision is no longer current on master; refusing to build a release." >&2',
+        '            exit 1',
+        '          fi',
+        '',
+        '      - name: Check for existing release',
+        '        id: release_preflight',
+        '        env:',
+        '          GH_TOKEN: ${{ github.token }}',
+        '          TESTED_REVISION: ${{ env.TESTED_REVISION }}',
+        '        run: node scripts/github-release.mjs preflight',
+      ].join('\n'),
+      [
+        '      - name: Check for existing release',
+        '        id: release_preflight',
+        '        env:',
+        '          GH_TOKEN: ${{ github.token }}',
+        '          TESTED_REVISION: ${{ env.TESTED_REVISION }}',
+        '        run: node scripts/github-release.mjs preflight',
+        '',
+        '      - name: Confirm release revision is current master',
+        '        env:',
+        '          GH_TOKEN: ${{ github.token }}',
+        '          TESTED_REVISION: ${{ env.TESTED_REVISION }}',
+        '        run: |',
+        '          set -eu',
+        '          CURRENT_MASTER="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/master" --jq \'.object.sha\')"',
+        '          if [ "$CURRENT_MASTER" != "$TESTED_REVISION" ]; then',
+        '            echo "The tested revision is no longer current on master; refusing to build a release." >&2',
+        '            exit 1',
+        '          fi',
+      ].join('\n'),
+    );
+    expect(
+      auditWorkflowContent(preflightBeforeMasterCheck, '.github/workflows/android-release.yml')
+        .violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining(
+          'confirm TESTED_REVISION matches refs/heads/master before running repository tooling',
+        ),
+      }),
+    ]);
+
     // Omitted bundle-path staging to release-payload/app-release.apk.intoto.jsonl
     const missingBundleStage = validRelease.replace(
       'cp "$BUNDLE_PATH" release-payload/app-release.apk.intoto.jsonl',
@@ -180,6 +250,43 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
         "      already_released: ${{ steps.release_preflight.outputs.already_released }}\n      should_publish: ${{ steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.confirm_current_before_signing.outputs.is_current == 'true' }}",
       )
       .replace(
+        [
+          '      - name: Confirm release revision is current master',
+          '        env:',
+          '          GH_TOKEN: ${{ github.token }}',
+          '          TESTED_REVISION: ${{ env.TESTED_REVISION }}',
+          '        run: |',
+          '          set -eu',
+          '          CURRENT_MASTER="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/master" --jq \'.object.sha\')"',
+          '          if [ "$CURRENT_MASTER" != "$TESTED_REVISION" ]; then',
+          '            echo "The tested revision is no longer current on master; refusing to build a release." >&2',
+          '            exit 1',
+          '          fi',
+          '',
+          '      - name: Check for existing release',
+          '        id: release_preflight',
+        ].join('\n'),
+        [
+          '      - name: Confirm release revision is current master',
+          '        id: confirm_current_master',
+          '        env:',
+          '          GH_TOKEN: ${{ github.token }}',
+          '          TESTED_REVISION: ${{ env.TESTED_REVISION }}',
+          '        run: |',
+          '          set -eu',
+          '          CURRENT_MASTER="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/master" --jq \'.object.sha\')"',
+          '          if [ "$CURRENT_MASTER" != "$TESTED_REVISION" ]; then',
+          '            echo "is_current=false" >> "$GITHUB_OUTPUT"',
+          '            exit 0',
+          '          fi',
+          '          echo "is_current=true" >> "$GITHUB_OUTPUT"',
+          '',
+          '      - name: Check for existing release',
+          "        if: steps.confirm_current_master.outputs.is_current == 'true'",
+          '        id: release_preflight',
+        ].join('\n'),
+      )
+      .replace(
         "      - name: Attest release APK build provenance\n        if: steps.release_preflight.outputs.already_released != 'true'",
         `      - name: Attest release APK build provenance\n        if: ${postSignGuard}`,
       )
@@ -229,6 +336,47 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
     ]);
   });
 
+  it('validates the combined #384 + #388 workflow retaining certificate/manifest pins and online + bundle provenance checks', async () => {
+    const validRelease = await readFile(releaseWorkflowPath, 'utf8');
+    const certPin = '062acb01b22c972bdfe81f224131eb0ea186c1493d046f6dff1ae64f77903e6c';
+
+    const combinedWith388 = validRelease
+      .replace(
+        '      version_base: ${{ steps.release_version.outputs.version_base }}',
+        '      version_base: ${{ steps.release_version.outputs.version_base }}\n      version_code: ${{ steps.release_version.outputs.version_code }}\n      version_name: ${{ steps.release_version.outputs.version_name }}',
+      )
+      .replace(
+        '          echo "version_base=${BASE_VERSION}" >> "$GITHUB_OUTPUT"',
+        '          echo "version_base=${BASE_VERSION}" >> "$GITHUB_OUTPUT"\n          echo "version_code=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"\n          echo "version_name=${RELEASE_VERSION}" >> "$GITHUB_OUTPUT"',
+      )
+      .replace(
+        '        id: stage_release\n        env:\n          TESTED_REVISION: ${{ steps.release_version.outputs.tested_revision }}',
+        '        id: stage_release\n        env:\n          TESTED_REVISION: ${{ steps.release_version.outputs.tested_revision }}\n          VERSION_CODE: ${{ steps.release_version.outputs.version_code }}\n          VERSION_NAME: ${{ steps.release_version.outputs.version_name }}',
+      )
+      .replace(
+        '          npm run android:verify-release -- release-payload/app-release.apk',
+        `          npm run android:verify-release -- \\\n            --apk release-payload/app-release.apk \\\n            --sha256 "$APK_SHA256" \\\n            --sha256-file release-payload/app-release.apk.sha256 \\\n            --min-sdk-version "$MIN_SDK_VERSION" \\\n            --cert-sha256 ${certPin} \\\n            --version-code "$VERSION_CODE" \\\n            --version-name "$VERSION_NAME"`,
+      )
+      .replace(
+        '          sparse-checkout: |\n            scripts/github-release.mjs',
+        '          sparse-checkout: |\n            scripts/github-release.mjs\n            scripts/verify-release-apk.mjs\n            scripts/android-build.mjs\n            scripts/check-android-sdk.mjs\n            scripts/run-command.mjs\n            android/variables.gradle\n            package.json',
+      )
+      .replace(
+        '          MIN_SDK_VERSION: ${{ needs.build-release-apk.outputs.min_sdk_version }}',
+        '          MIN_SDK_VERSION: ${{ needs.build-release-apk.outputs.min_sdk_version }}\n          VERSION_CODE: ${{ needs.build-release-apk.outputs.version_code }}\n          VERSION_NAME: ${{ needs.build-release-apk.outputs.version_name }}',
+      )
+      .replace(
+        / {10}SDK_ROOT="\$[\s\S]*?"\$APKSIGNER" verify --min-sdk-version "\$MIN_SDK_VERSION" --print-certs release-payload\/app-release\.apk/,
+        `          node scripts/verify-release-apk.mjs \\\n            --apk release-payload/app-release.apk \\\n            --sha256 "$EXPECTED_APK_SHA256" \\\n            --sha256-file release-payload/app-release.apk.sha256 \\\n            --min-sdk-version "$MIN_SDK_VERSION" \\\n            --cert-sha256 ${certPin} \\\n            --version-code "$VERSION_CODE" \\\n            --version-name "$VERSION_NAME"`,
+      );
+
+    expect(combinedWith388).toContain('--bundle "release-payload/app-release.apk.intoto.jsonl"');
+    expect(auditWorkflowContent(combinedWith388, '.github/workflows/android-release.yml')).toEqual({
+      checkedCount: 12,
+      violations: [],
+    });
+  });
+
   it('reuses pre-parsed Prettier YAML ASTs and handles anchors, merge keys, and quoted keys (#419)', async () => {
     const validRelease = await readFile(releaseWorkflowPath, 'utf8');
     const ast = parsers.yaml.parse(validRelease);
@@ -249,6 +397,11 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
       '    outputs:',
       '      bundle_sha256: ${{ steps.stage_bundle.outputs.bundle_sha256 }}',
       '    steps:',
+      '      - name: Confirm release revision is current master',
+      '        env: { GH_TOKEN: "${{ github.token }}", TESTED_REVISION: "${{ github.sha }}" }',
+      '        run: |',
+      '          CURRENT_MASTER="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/master" --jq \'.object.sha\')"',
+      '          if [ "$CURRENT_MASTER" != "$TESTED_REVISION" ]; then exit 1; fi',
       '      - <<: *post_sign',
       '        id: attest_apk',
       '        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2',

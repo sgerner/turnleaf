@@ -428,8 +428,18 @@ describe('Android release APK verification', () => {
       'Confirm release revision is current master',
       'Check for existing release',
     ]);
-    expect(buildStepNames.indexOf('Confirm release revision is current before signing')).toBe(
-      buildStepNames.indexOf('Restore signing key') - 1,
+    const initialMasterCheckStep = buildSteps[1];
+    expect(initialMasterCheckStep.name).toBe('Confirm release revision is current master');
+    expect(initialMasterCheckStep.body).not.toContain('if:');
+    expect(initialMasterCheckStep.body).toContain(
+      'CURRENT_MASTER="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/master" --jq \'.object.sha\')"',
+    );
+    const preSigningMasterCheckIndex = buildStepNames.indexOf(
+      'Confirm release revision is current before signing',
+    );
+    expect(preSigningMasterCheckIndex).toBe(buildStepNames.indexOf('Restore signing key') - 1);
+    expect(buildSteps[preSigningMasterCheckIndex].body).toContain(
+      'CURRENT_MASTER="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/master" --jq \'.object.sha\')"',
     );
     expect(buildStepNames.slice(-4)).toEqual([
       'Stage release artifacts and notes',

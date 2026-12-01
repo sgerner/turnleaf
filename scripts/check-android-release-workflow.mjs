@@ -458,6 +458,27 @@ function extractShellCommands(step) {
   return commands;
 }
 
+function isEarlyMasterRevisionCheckStep(step, jobEnv) {
+  if (!step.run) return false;
+  if (/\b(?:node|npm|npx|gradlew)\b/.test(step.run) || /\.\/scripts\//.test(step.run)) {
+    return false;
+  }
+
+  const queriesMasterRef =
+    /gh\s+api\b[^\n]*repos\/\$\{?GITHUB_REPOSITORY\}?\/git\/ref\/heads\/master\b/.test(step.run);
+  const comparesTestedRevision =
+    /(?:\$CURRENT_MASTER|\$\{CURRENT_MASTER\})"?\s*!=\s*"?(?:\$TESTED_REVISION|\$\{TESTED_REVISION\})|(?:\$TESTED_REVISION|\$\{TESTED_REVISION\})"?\s*!=\s*"?(?:\$CURRENT_MASTER|\$\{CURRENT_MASTER\})/.test(
+      step.run,
+    );
+  const stepTestedRevision = step.env.get('TESTED_REVISION');
+  const hasTestedRevisionBinding =
+    stepTestedRevision !== undefined
+      ? Boolean(stepTestedRevision)
+      : Boolean(jobEnv.get('TESTED_REVISION'));
+
+  return queriesMasterRef && comparesTestedRevision && hasTestedRevisionBinding;
+}
+
 export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', options = {}) {
   const { ast: providedAst = null, skipAliasDiagnostics = false } = options;
   const violations = [];
@@ -667,8 +688,65 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
     }
   }
 
+  const buildEnv = readStringMap(buildJobFields.get('env'), aliasCtx);
   const buildOutputs = readStringMap(buildJobFields.get('outputs'), aliasCtx);
   const buildSteps = parseSteps(buildJobFields.get('steps'), aliasCtx);
+  const earlyMasterIndex = buildSteps.findIndex((step) =>
+    isEarlyMasterRevisionCheckStep(step, buildEnv),
+  );
+  const firstRepoToolingIndex = buildSteps.findIndex(
+    (step, index) => index !== earlyMasterIndex && Boolean(step.run || step.uses?.startsWith('./')),
+  );
+
+  if (
+    earlyMasterIndex === -1 ||
+    (firstRepoToolingIndex !== -1 && earlyMasterIndex > firstRepoToolingIndex)
+  ) {
+    violations.push({
+      filePath,
+      line: firstRepoToolingIndex !== -1 ? buildSteps[firstRepoToolingIndex].line : buildJobLine,
+      reason:
+        'build-release-apk must confirm TESTED_REVISION matches refs/heads/master before running repository tooling',
+    });
+  } else {
+    const earlyMasterStep = buildSteps[earlyMasterIndex];
+    if (earlyMasterStep.ifCondition !== null) {
+      violations.push({
+        filePath,
+        line: earlyMasterStep.ifLine ?? earlyMasterStep.line,
+        reason:
+          'Confirm release revision is current master must run unconditionally across tag and manual release events before repository tooling',
+      });
+    }
+
+    const usesSkipOutput = /\bis_current=false\b/.test(earlyMasterStep.run ?? '');
+    if (usesSkipOutput) {
+      const nextToolingStep =
+        firstRepoToolingIndex !== -1 ? buildSteps[firstRepoToolingIndex] : null;
+      const expectedSkipGuard = earlyMasterStep.id
+        ? new RegExp(`steps\\.${earlyMasterStep.id}\\.outputs\\.is_current\\s*==\\s*'true'`)
+        : null;
+      if (
+        !expectedSkipGuard ||
+        (nextToolingStep && !expectedSkipGuard.test(nextToolingStep.ifCondition ?? ''))
+      ) {
+        violations.push({
+          filePath,
+          line: nextToolingStep?.line ?? earlyMasterStep.line,
+          reason:
+            "repository tooling steps after a clean-skip master check must guard execution on steps.<id>.outputs.is_current == 'true'",
+        });
+      }
+    } else if (!/\bexit\s+1\b/.test(earlyMasterStep.run ?? '')) {
+      violations.push({
+        filePath,
+        line: earlyMasterStep.runLine ?? earlyMasterStep.line,
+        reason:
+          'Confirm release revision is current master must exit 1 when TESTED_REVISION does not match CURRENT_MASTER',
+      });
+    }
+  }
+
   const attestIndex = buildSteps.findIndex((step) =>
     step.uses?.startsWith('actions/attest-build-provenance@'),
   );

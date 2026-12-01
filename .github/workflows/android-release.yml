@@ -46,7 +46,6 @@ jobs:
           ref: ${{ env.TESTED_REVISION }}
 
       - name: Confirm release revision is current master
-        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
           TESTED_REVISION: ${{ env.TESTED_REVISION }}
