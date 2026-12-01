@@ -20,8 +20,8 @@ import {
   BOOKS_SERVER_FILE_INDEX_SQL,
   migrations,
   V8_BOOK_COLUMNS,
+  V8_MIGRATION_VERSION,
   V9_BOOK_COLUMNS,
-  V9_MIGRATION_VERSION,
   V10_BOOK_COLUMNS,
   V12_MIGRATION_VERSION,
 } from './schema';
@@ -695,7 +695,7 @@ export async function migrateDatabase(
     let candidateStatements: string = migration.statements;
     if (
       migration.version === V12_MIGRATION_VERSION &&
-      currentVersion >= V9_MIGRATION_VERSION &&
+      currentVersion >= V8_MIGRATION_VERSION &&
       typeof db.query === 'function'
     ) {
       if (!columnsByTable.has('books')) {

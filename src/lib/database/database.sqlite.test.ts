@@ -1,5 +1,8 @@
 // @vitest-environment node
 
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import type { capSQLiteSet } from '@capacitor-community/sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +10,7 @@ import {
   getBookById,
   getBooks,
   migrateDatabase,
+  openDatabase,
   reconcileBooks,
   reconcileBooksInTransaction,
   removeServer,
@@ -1946,6 +1950,25 @@ describe('coordinated v12 schema upgrades across v0..v12 (#330 v8 -> #328 v9 -> 
       },
     },
     {
+      name: 'out-of-order legacy v8 shelves database missing #330 v8 columns',
+      startVersion: 7,
+      expectedRemoteFileSize: null,
+      setup: (target: DatabaseSync) => {
+        const v12 = migrations.find((m) => m.version === V12_MIGRATION_VERSION)!;
+        target.exec(v12.statements);
+        target.exec('PRAGMA user_version = 8;');
+        target
+          .prepare(`UPDATE books SET writers_json='["Frank Herbert"]' WHERE id='primary:42:100'`)
+          .run();
+        target
+          .prepare(
+            `INSERT INTO server_libraries (server_id, library_id, name, library_type)
+             VALUES ('primary', 1, 'Legacy v8 Shelf Library', 2)`,
+          )
+          .run();
+      },
+    },
+    {
       name: 'out-of-order legacy v9 shelves database missing #328 v9 columns',
       startVersion: 8,
       setup: (target: DatabaseSync) => {
@@ -1967,9 +1990,11 @@ describe('coordinated v12 schema upgrades across v0..v12 (#330 v8 -> #328 v9 -> 
     'checks PRAGMA table_info idempotently when upgrading $name',
     async ({
       startVersion,
+      expectedRemoteFileSize = 512000,
       setup,
     }: {
       startVersion: number;
+      expectedRemoteFileSize?: number | null;
       setup: (target: DatabaseSync) => void;
     }) => {
       db = createDatabaseAtVersion(startVersion);
@@ -1988,7 +2013,7 @@ describe('coordinated v12 schema upgrades across v0..v12 (#330 v8 -> #328 v9 -> 
       expect(readTableColumnNames(db, 'books')).toHaveLength(EXPECTED_V12_BOOK_COLUMNS.length);
       expect(
         db.prepare("SELECT remote_file_size FROM books WHERE id='primary:42:100'").get(),
-      ).toEqual({ remote_file_size: 512000 });
+      ).toEqual({ remote_file_size: expectedRemoteFileSize });
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     },
   );
@@ -2233,5 +2258,134 @@ describe('native v12 list/point reads, shelf foreign keys, and transactional rol
     expect(secondarySnapshot.libraries.map((lib) => lib.name)).toEqual(['Reference']);
     expect(secondarySnapshot.collections.map((c) => c.title)).toEqual(['Manuals']);
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+
+  it('rolls back an on-disk WAL openDatabase() v11 -> v12 upgrade failure and completes cleanly on retry', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'turnleaf-v12-wal-'));
+    const databasePath = join(tempDir, 'turnleafSQLite.db');
+    try {
+      const seedDb = new DatabaseSync(databasePath);
+      seedDb.exec('PRAGMA foreign_keys = ON;');
+      for (const migration of migrations) {
+        if (migration.version > STUDY_STORAGE_MIGRATION_VERSION) break;
+        seedDb.exec(migration.statements);
+        seedDb.exec(`PRAGMA user_version = ${migration.version};`);
+      }
+      const ts = '2026-09-01T00:00:00.000Z';
+      seedDb
+        .prepare(
+          `INSERT INTO server_config
+            (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+            VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          testServer.id,
+          testServer.displayName,
+          testServer.baseUrl,
+          testServer.credentialRef,
+          testServer.kavitaVersion,
+          ts,
+        );
+      seedDb
+        .prepare(
+          `INSERT INTO books
+            (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+             description_html, format, metadata_refreshed_at, download_path, download_status,
+             file_size, pages, pages_read, created_at, last_read_at, remote_available,
+             remote_file_size, downloaded_bytes, downloaded_pages, chapter_key,
+             file_id, file_name, chapter_epub_index, multi_file_chapter, sync_progress,
+             sort_order, min_number, volume_number)
+            VALUES ('server:42:100', ?, 1, 42, 10, 100, 'Dune', 'Frank Herbert', 'Dune Chronicles',
+             '<p>Arrakis</p>', 'epub', ?, 'books/dune.epub', 'available', 512000, 200, 80, ?, ?, 1,
+             512000, 512000, 200, 'isbn:9780441172719', 2114, 'Dune.epub', 0, 0, 1, 1, 1, 1)`,
+        )
+        .run(testServer.id, ts, ts, ts);
+      seedDb
+        .prepare(
+          `INSERT INTO annotations
+            (id, book_id, remote_id, cfi, xpath, page_number, slot_index, contains_spoiler,
+             excerpt, note, created_at, updated_at, sync_state, sync_revision)
+            VALUES ('ann-disk-1', 'server:42:100', 77, 'epubcfi(/6/6!/4/2)', '/body/p[2]',
+             12, 1, 0, 'Fear is the mind-killer.', 'Litany', ?, ?, 'synced', 1)`,
+        )
+        .run(ts, ts);
+      seedDb.close();
+
+      state = {
+        databasePath,
+        database: null,
+        isOpen: false,
+        failStatementMatching: 'CREATE TABLE IF NOT EXISTS shelves',
+      };
+      const base = createSqliteTestAdapter(state);
+      nativeHarness.adapter = {
+        ...base,
+        async open() {
+          await base.open();
+          state?.database?.exec('PRAGMA foreign_keys = ON;');
+        },
+      };
+      nativeHarness.enabled = true;
+
+      await expect(openDatabase()).rejects.toThrow('SQLITE_IOERR');
+      await base.close();
+
+      const inspectRolledBack = new DatabaseSync(databasePath);
+      expect(
+        (inspectRolledBack.prepare('PRAGMA user_version').get() as { user_version: number })
+          .user_version,
+      ).toBe(STUDY_STORAGE_MIGRATION_VERSION);
+      expect(
+        (
+          inspectRolledBack.prepare("PRAGMA table_info('books')").all() as Array<{ name: string }>
+        ).map((col) => col.name),
+      ).not.toContain('writers_json');
+      expect(
+        inspectRolledBack
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('server_libraries', 'shelves', 'shelf_items')",
+          )
+          .all(),
+      ).toEqual([]);
+      expect(inspectRolledBack.prepare('SELECT id FROM annotations').all()).toEqual([
+        { id: 'ann-disk-1' },
+      ]);
+      inspectRolledBack.close();
+
+      await openDatabase();
+      sqliteDb = state.database;
+      expect(sqliteDb).not.toBeNull();
+      expect(
+        (sqliteDb!.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
+      ).toBe(V12_MIGRATION_VERSION);
+      expect(
+        String(
+          (sqliteDb!.prepare('PRAGMA journal_mode').get() as { journal_mode: string }).journal_mode,
+        ).toLowerCase(),
+      ).toBe('wal');
+      expect(sqliteDb!.prepare('SELECT id FROM annotations').all()).toEqual([{ id: 'ann-disk-1' }]);
+
+      await saveServerLibraries(testServer.id, [{ id: 1, name: 'Sci-Fi', type: 2 }]);
+      await saveWantToReadShelf(testServer.id, [42]);
+      await expect(getBookById('server:42:100')).resolves.toMatchObject({
+        id: 'server:42:100',
+        title: 'Dune',
+        author: 'Frank Herbert',
+      });
+      await expect(getServerShelves(testServer.id)).resolves.toMatchObject({
+        libraries: [{ id: 1, name: 'Sci-Fi', type: 2 }],
+        wantToReadSynced: true,
+        wantToReadSeriesIds: [42],
+      });
+      expect(sqliteDb!.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally {
+      if (state?.isOpen) {
+        state.database?.close();
+        state.database = null;
+        state.isOpen = false;
+      }
+      sqliteDb = null;
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });
