@@ -9,10 +9,14 @@ import {
 } from './search';
 import { parseKavitaXPath, resolveContentXPath, toKavitaXPath } from './kavita-xpath';
 import {
+  canonicalSectionHref,
   createSpineHrefLookup,
+  directorySegments,
   matchSpineHref,
+  normalizeEpubPath,
   resolveDisplayHref,
   resolveTocHref,
+  splitEpubHref,
   type TocItem,
 } from './toc';
 
@@ -54,7 +58,9 @@ export function resolveReaderKeyboardAction(
     return options.hasSelection ? 'clear-selection' : null;
   }
   const target = event.target as Element | null;
-  if (target?.closest?.('button, a, input, select, textarea, [contenteditable="true"]')) {
+  if (
+    target?.closest?.('button, a, area[href], input, select, textarea, [contenteditable="true"]')
+  ) {
     return null;
   }
   if (event.key === 'ArrowLeft' || event.key === 'PageUp') return 'previous';
@@ -87,6 +93,21 @@ type PaginatedRenditionOptions = RenditionOptions & {
 interface ContentReadiness {
   promise: Promise<void>;
   resolve: () => void;
+}
+
+interface PendingLinkOperation {
+  readonly id: number;
+  readonly generation: number;
+  readonly startCfi: string | null;
+  readonly destinationHref: string;
+  readonly resolvedTarget: string;
+  readonly targetSectionHref: string;
+  readonly targetFragment: { decoded: string; raw: string } | null;
+  readonly returnTarget: ReaderLinkReturnTarget;
+  readonly displayControlled: boolean;
+  activeAttemptId: number;
+  invokingAttemptId: number;
+  settledAttemptId: number;
 }
 
 interface ExpandableContents {
@@ -686,9 +707,9 @@ export class ReaderSession {
   private locationGeneration = 0;
   private userNavigationPending = false;
   private userNavigationStartCfi: string | null = null;
-  private userNavigationOrigin: ReaderLocationOrigin = 'navigation';
-  private pendingLinkReturnTarget: ReaderLinkReturnTarget | null = null;
-  private pendingLinkDestinationHref: string | null = null;
+  private nextLinkOperationId = 0;
+  private pendingLinkOperation: PendingLinkOperation | null = null;
+  private inResizeExecution = false;
   private readonly handledLinkEvents = new WeakSet<Event>();
   private readonly paletteCache = new Map<string, ResolvedReaderPalette>();
   private themeCss = '';
@@ -857,32 +878,43 @@ export class ReaderSession {
     }
     this.onLocation = onLocation;
     this.relocated = (location) => {
-      const startCfi = this.userNavigationStartCfi ?? this.current?.start.cfi ?? null;
-      const wasLinkNavigation = this.userNavigationPending && this.userNavigationOrigin === 'link';
-      const destinationHref = wasLinkNavigation ? this.pendingLinkDestinationHref : null;
-      const isUserNavigation =
-        this.userNavigationPending &&
-        (startCfi ? startCfi !== location.start.cfi : !this.reflowPending);
-      const origin = isUserNavigation ? this.userNavigationOrigin : 'restore';
-      const returnTarget = origin === 'link' ? this.pendingLinkReturnTarget : null;
-      if (startCfi !== location.start.cfi) onSelection?.(null);
+      const previousCfi = this.current?.start.cfi ?? null;
+      const matchedLink = this.matchPendingLinkRelocation(location);
+      let origin: ReaderLocationOrigin = 'restore';
+      let returnTarget: ReaderLinkReturnTarget | null = null;
+
+      if (matchedLink) {
+        this.pendingLinkOperation = null;
+        origin = 'link';
+        returnTarget = matchedLink.returnTarget;
+        if (matchedLink.startCfi !== location.start.cfi) {
+          onSelection?.(null);
+        }
+      } else {
+        const startCfi = this.userNavigationStartCfi ?? previousCfi;
+        const isUserNavigation =
+          this.userNavigationPending &&
+          (startCfi ? startCfi !== location.start.cfi : !this.reflowPending);
+        if (isUserNavigation) {
+          origin = 'navigation';
+          this.userNavigationPending = false;
+          this.userNavigationStartCfi = null;
+        }
+        if (startCfi !== location.start.cfi) {
+          onSelection?.(null);
+        }
+      }
+
       this.current = location;
       this.initialDisplayTarget = null;
-      if (isUserNavigation || this.userNavigationOrigin === 'link') {
-        this.userNavigationPending = false;
-        this.userNavigationStartCfi = null;
-        this.userNavigationOrigin = 'navigation';
-        this.pendingLinkReturnTarget = null;
-        this.pendingLinkDestinationHref = null;
-      }
       const container = this.bindEpubContainer();
       if (container) this.lockedScrollLeft = container.scrollLeft;
       this.syncVisibleColumnLinks();
-      if (wasLinkNavigation) {
-        this.focusLinkDestination(destinationHref);
+      if (matchedLink) {
+        this.focusLinkDestination(matchedLink);
       }
       this.reportLocation(location, origin, returnTarget);
-      if (this.reflowPending) {
+      if (this.reflowPending && !this.hasPendingNavigation()) {
         this.reflowPending = false;
         this.preserveCfi(location.start.cfi, this.locationGeneration);
       }
@@ -899,6 +931,21 @@ export class ReaderSession {
       const container = this.bindEpubContainer();
       if (container) this.lockedScrollLeft = container.scrollLeft;
       this.syncVisibleColumnLinks();
+      const pendingLink = this.pendingLinkOperation;
+      if (pendingLink && pendingLink.displayControlled && this.rendition) {
+        const retryAttemptId = pendingLink.activeAttemptId + 1;
+        pendingLink.activeAttemptId = retryAttemptId;
+        pendingLink.settledAttemptId = 0;
+        queueMicrotask(() => {
+          if (
+            this.pendingLinkOperation === pendingLink &&
+            pendingLink.activeAttemptId === retryAttemptId &&
+            this.isCurrentLocationOperation(pendingLink.generation)
+          ) {
+            void this.executeLinkNavigation(pendingLink, retryAttemptId);
+          }
+        });
+      }
       if (
         this.rendition &&
         !this.rendition.location?.start?.cfi &&
@@ -921,9 +968,12 @@ export class ReaderSession {
       const link = eventTarget?.closest?.(FOCUSABLE_LINK_SELECTOR) as HTMLElement | null;
       if (link) {
         const href = link.getAttribute('href') ?? '';
-        const alreadyHandled = event instanceof Event ? this.handledLinkEvents.has(event) : false;
+        const alreadyHandled =
+          typeof event === 'object' && event !== null
+            ? this.handledLinkEvents.has(event as Event)
+            : false;
         if (!alreadyHandled && isSafeEpubReference(href, 'link')) {
-          this.beginLinkedNavigation(link, contents);
+          this.activateContentLink(link, contents, false);
         }
         return;
       }
@@ -1194,7 +1244,15 @@ export class ReaderSession {
   ): Promise<boolean> {
     if (!this.rendition || !canFocus()) return false;
     const generation = this.locationGeneration;
-    let contentsList = this.getActiveContents();
+    const canonicalReturnHref = this.canonicalizeLocationHref(target.href);
+    const prioritizedContents = () =>
+      Array.from(
+        new Set([
+          ...this.getContentsForSection(canonicalReturnHref),
+          ...this.getRenderedContents(),
+        ]),
+      );
+    let contentsList = prioritizedContents();
 
     for (const contents of contentsList) {
       const doc = contents.document;
@@ -1211,7 +1269,7 @@ export class ReaderSession {
             // Keep current page if fine-grained anchor CFI alignment fails.
           }
           if (!this.isCurrentLocationOperation(generation) || !canFocus()) return false;
-          contentsList = this.getActiveContents();
+          contentsList = prioritizedContents();
           for (const nextContents of contentsList) {
             if (!nextContents.document) continue;
             const reacquiredOrigin = this.findReturnLinkElement(nextContents, target);
@@ -1231,7 +1289,7 @@ export class ReaderSession {
     }
 
     if (!canFocus()) return false;
-    contentsList = this.getActiveContents();
+    contentsList = prioritizedContents();
     for (const contents of contentsList) {
       const body = contents.document?.body;
       if (body) {
@@ -1314,7 +1372,7 @@ export class ReaderSession {
     this.syncVisibleColumnLinks();
     const cfi = this.current?.start.cfi ?? rendition.location?.start.cfi ?? null;
     if (!cfi) return;
-    if (this.userNavigationPending) {
+    if (this.hasPendingNavigation()) {
       this.reflowPending = true;
       return;
     }
@@ -1365,9 +1423,10 @@ export class ReaderSession {
     this.keyboardNavigation = null;
     this.onLocation = null;
     this.current = null;
+    this.userNavigationPending = false;
     this.userNavigationStartCfi = null;
-    this.pendingLinkReturnTarget = null;
-    this.pendingLinkDestinationHref = null;
+    this.pendingLinkOperation = null;
+    this.inResizeExecution = false;
     this.appearance = null;
     this.themeCss = '';
     this.appliedThemeKey = null;
@@ -1397,9 +1456,19 @@ export class ReaderSession {
     try {
       await this.harden(contents);
       this.registerContentFocusAndLinks(contents);
+      this.clearDefaultLinkHandlers(contents.document);
       this.syncVisibleColumnLinks();
     } finally {
       readiness.resolve();
+    }
+  }
+
+  private clearDefaultLinkHandlers(doc: Document | null | undefined): void {
+    if (!doc?.querySelectorAll) return;
+    for (const anchor of doc.querySelectorAll<HTMLElement>('a[href]')) {
+      if ('onclick' in anchor) {
+        anchor.onclick = null;
+      }
     }
   }
 
@@ -1578,7 +1647,18 @@ export class ReaderSession {
       void this.alignOffscreenFocus(cfi, focusTarget, contents);
     };
 
-    const handleLinkActivation = (event: MouseEvent) => {
+    this.clearDefaultLinkHandlers(doc);
+    let lastKeyboardActivation: { link: HTMLElement } | null = null;
+    let keyboardActivationTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearKeyboardActivation = () => {
+      if (keyboardActivationTimer !== null) {
+        clearTimeout(keyboardActivationTimer);
+        keyboardActivationTimer = null;
+      }
+      lastKeyboardActivation = null;
+    };
+
+    const handleLinkClick = (event: MouseEvent) => {
       if (event.defaultPrevented) return;
       if (typeof event.button === 'number' && event.button !== 0) return;
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -1593,21 +1673,53 @@ export class ReaderSession {
         event.stopPropagation();
         return;
       }
-      this.handledLinkEvents.add(event);
-      this.beginLinkedNavigation(link, contents);
-      if (link.localName === 'area' && this.rendition) {
+      if (lastKeyboardActivation?.link === link && event.detail === 0) {
+        clearKeyboardActivation();
         event.preventDefault();
-        const target = this.resolveDisplayTarget(href);
-        void this.runDisplayOperation(() => this.rendition!.display(target)).catch(() => {
-          // Ignore failed area link target navigation.
-        });
+        this.handledLinkEvents.add(event);
+        return;
       }
+      clearKeyboardActivation();
+      event.preventDefault();
+      this.handledLinkEvents.add(event);
+      this.activateContentLink(link, contents, true);
     };
 
-    doc.addEventListener('click', handleLinkActivation, true);
+    const handleLinkKeydown = (event: KeyboardEvent) => {
+      if (event.key !== 'Enter' || event.defaultPrevented || event.repeat) return;
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      const rawTarget = event.target as Element | null;
+      const link = rawTarget?.closest?.(FOCUSABLE_LINK_SELECTOR) as HTMLElement | null;
+      if (!link) return;
+      const selection = contents.window?.getSelection?.();
+      if (selection && !selection.isCollapsed) return;
+      const href = link.getAttribute('href') ?? '';
+      if (!isSafeEpubReference(href, 'link')) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      event.preventDefault();
+      this.handledLinkEvents.add(event);
+      clearKeyboardActivation();
+      const token = { link };
+      lastKeyboardActivation = token;
+      keyboardActivationTimer = setTimeout(() => {
+        if (lastKeyboardActivation === token) {
+          lastKeyboardActivation = null;
+          keyboardActivationTimer = null;
+        }
+      }, 0);
+      this.activateContentLink(link, contents, true);
+    };
+
+    doc.addEventListener('click', handleLinkClick, true);
+    doc.addEventListener('keydown', handleLinkKeydown, true);
     doc.addEventListener('focusin', handleFocusIn);
     this.addContentCleanup(contents, () => {
-      doc.removeEventListener('click', handleLinkActivation, true);
+      clearKeyboardActivation();
+      doc.removeEventListener('click', handleLinkClick, true);
+      doc.removeEventListener('keydown', handleLinkKeydown, true);
       doc.removeEventListener('focusin', handleFocusIn);
       if (doc.querySelectorAll) {
         for (const link of doc.querySelectorAll<HTMLElement>(`[${SAVED_TABINDEX_ATTR}]`)) {
@@ -1704,9 +1816,13 @@ export class ReaderSession {
     return this.epubContainer;
   }
 
+  private hasPendingNavigation(): boolean {
+    return this.userNavigationPending || this.pendingLinkOperation !== null;
+  }
+
   private isProgrammaticScrollAllowed(): boolean {
     const displaying = (this.rendition as unknown as ExpandableRendition | null)?.displaying;
-    return this.displayOperationCount > 0 || this.userNavigationPending || Boolean(displaying);
+    return this.displayOperationCount > 0 || this.hasPendingNavigation() || Boolean(displaying);
   }
 
   private async runDisplayOperation<T>(operation: () => Promise<T>): Promise<T> {
@@ -1721,7 +1837,7 @@ export class ReaderSession {
     }
   }
 
-  private getActiveContents(): Contents[] {
+  private getRenderedContents(): Contents[] {
     const rendition = this.rendition as
       (Rendition & { getContents?: () => Contents | Contents[] }) | null;
     const fromRendition =
@@ -1731,7 +1847,31 @@ export class ReaderSession {
       : fromRendition
         ? [fromRendition]
         : [];
-    const combined = list.length > 0 ? list : [...this.trackedContents];
+    return list.length > 0 ? list : [...this.trackedContents];
+  }
+
+  private getContentsForSection(
+    canonicalTargetHref: string,
+    preferredSectionIndex?: number,
+  ): Contents[] {
+    const all = this.getRenderedContents();
+    if (all.length <= 1) return all;
+    const { sections } = this.getSpine();
+    const matching = all.filter((item) => {
+      if (typeof item.sectionIndex !== 'number') return true;
+      if (preferredSectionIndex !== undefined && item.sectionIndex === preferredSectionIndex) {
+        return true;
+      }
+      const sectionHref = sections[item.sectionIndex]?.href;
+      return sectionHref
+        ? this.canonicalizeLocationHref(sectionHref) === canonicalTargetHref
+        : false;
+    });
+    return matching.length > 0 ? matching : all;
+  }
+
+  private getActiveContents(): Contents[] {
+    const combined = this.getRenderedContents();
     const currentIndex = this.current?.start?.index;
     if (typeof currentIndex === 'number') {
       const matching = combined.filter(
@@ -1904,9 +2044,11 @@ export class ReaderSession {
       this.viewportSize = { width, height };
       this.resizeRevision += 1;
       this.displayOperationCount += 1;
+      this.inResizeExecution = true;
       try {
         this.rendition.resize(width, height);
       } finally {
+        this.inResizeExecution = false;
         const container = this.bindEpubContainer();
         if (container) this.lockedScrollLeft = container.scrollLeft;
         this.displayOperationCount = Math.max(0, this.displayOperationCount - 1);
@@ -2048,14 +2190,22 @@ export class ReaderSession {
     }
   }
 
-  private focusLinkDestination(destinationHref: string | null): void {
-    const contentsList = this.getActiveContents();
-    const fragment = extractFragmentParts(destinationHref);
-    if (fragment) {
+  private focusLinkDestination(operation: PendingLinkOperation): void {
+    if (
+      Boolean((this.viewportTarget as (HTMLElement & { inert?: boolean }) | null)?.inert) ||
+      this.viewportTarget?.closest('[inert], [aria-hidden="true"]')
+    ) {
+      return;
+    }
+    const contentsList = this.getContentsForSection(
+      operation.targetSectionHref,
+      this.current?.start?.index,
+    );
+    if (operation.targetFragment) {
       for (const contents of contentsList) {
         const doc = contents.document;
         if (!doc) continue;
-        const target = findFragmentElement(doc, fragment);
+        const target = findFragmentElement(doc, operation.targetFragment);
         if (target && this.focusContentElement(target, contents)) {
           return;
         }
@@ -2178,33 +2328,263 @@ export class ReaderSession {
   private beginLocationOperation(userNavigation: boolean): number {
     this.locationGeneration += 1;
     this.userNavigationPending = userNavigation;
-    this.userNavigationOrigin = userNavigation ? 'navigation' : 'restore';
-    this.pendingLinkReturnTarget = null;
-    this.pendingLinkDestinationHref = null;
+    this.pendingLinkOperation = null;
     this.userNavigationStartCfi = userNavigation
       ? (this.current?.start.cfi ?? this.rendition?.location?.start.cfi ?? null)
       : null;
     return this.locationGeneration;
   }
 
-  private beginLinkedNavigation(link?: Element | null, contents?: Contents): void {
-    const start = this.current?.start ?? this.rendition?.location?.start;
-    if (!start) return;
-    const linkId = link?.getAttribute('id')?.trim() ?? '';
-    const linkHref = link?.getAttribute('href')?.trim() ?? '';
-    const linkCfi = link && contents ? this.cfiForElement(link, contents) : null;
-    this.locationGeneration += 1;
-    this.userNavigationPending = true;
-    this.userNavigationStartCfi = start.cfi;
-    this.userNavigationOrigin = 'link';
-    this.pendingLinkDestinationHref = linkHref || null;
-    this.pendingLinkReturnTarget = {
-      cfi: start.cfi,
-      href: start.href,
-      ...(linkId ? { linkId } : {}),
-      ...(linkCfi ? { linkCfi } : {}),
-      ...(linkHref ? { linkHref } : {}),
+  private sectionHrefForContents(contents?: Contents): string | null {
+    if (!contents || typeof contents.sectionIndex !== 'number') return null;
+    return this.getSpine().sections[contents.sectionIndex]?.href ?? null;
+  }
+
+  private canonicalizeLocationHref(rawHref: string): string {
+    const { indexes, hrefs } = this.getSpine();
+    const matched = indexes.has(rawHref) ? rawHref : (matchSpineHref(rawHref, hrefs) ?? rawHref);
+    return canonicalSectionHref(matched);
+  }
+
+  private resolveLinkDisplayTarget(
+    rawHref: string,
+    contents?: Contents,
+  ): { resolvedTarget: string; targetSectionHref: string } {
+    const trimmed = rawHref.trim();
+    const sourceSectionHref =
+      this.sectionHrefForContents(contents) ??
+      this.current?.start.href ??
+      this.rendition?.location?.start.href ??
+      null;
+    if (trimmed.startsWith('#')) {
+      const spineById = (
+        this.book.spine as typeof this.book.spine & {
+          spineById?: Record<string, number | undefined>;
+        }
+      ).spineById;
+      const spineIdIndex = spineById?.[trimmed.slice(1)];
+      if (spineIdIndex !== undefined) {
+        const spineHref = this.getSpine().sections[spineIdIndex]?.href ?? '';
+        return {
+          resolvedTarget: trimmed,
+          targetSectionHref: spineHref ? this.canonicalizeLocationHref(spineHref) : '',
+        };
+      }
+      const resolvedTarget = resolveDisplayHref(
+        trimmed,
+        this.navigationBasePath(),
+        this.getSpine().hrefs,
+        sourceSectionHref,
+      );
+      const targetSectionHref = sourceSectionHref
+        ? this.canonicalizeLocationHref(sourceSectionHref)
+        : this.canonicalizeLocationHref(resolvedTarget);
+      return { resolvedTarget, targetSectionHref };
+    }
+
+    if (sourceSectionHref) {
+      const sectionDir = directorySegments(sourceSectionHref);
+      if (sectionDir.length > 0) {
+        const { path, fragment } = splitEpubHref(trimmed);
+        const relativeCandidate = normalizeEpubPath(path, sectionDir);
+        const matchedRelative = relativeCandidate
+          ? matchSpineHref(relativeCandidate, this.getSpine().hrefs)
+          : null;
+        if (matchedRelative !== null) {
+          return {
+            resolvedTarget: `${matchedRelative}${fragment}`,
+            targetSectionHref: this.canonicalizeLocationHref(matchedRelative),
+          };
+        }
+      }
+    }
+
+    const resolvedTarget = this.resolveDisplayTarget(trimmed);
+    return {
+      resolvedTarget,
+      targetSectionHref: this.canonicalizeLocationHref(resolvedTarget),
     };
+  }
+
+  private activateContentLink(
+    link: Element,
+    contents: Contents | undefined,
+    driveDisplay: boolean,
+  ): void {
+    const linkHref = link.getAttribute('href')?.trim() ?? '';
+    if (!linkHref || !isSafeEpubReference(linkHref, 'link')) return;
+    const currentStart = this.current?.start ?? this.rendition?.location?.start ?? null;
+    const contentSectionHref = this.sectionHrefForContents(contents);
+    const linkCfi = contents?.document ? this.cfiForElement(link, contents) : null;
+    const startMatchesContents = Boolean(
+      currentStart &&
+      (!contentSectionHref ||
+        this.canonicalizeLocationHref(currentStart.href) ===
+          this.canonicalizeLocationHref(contentSectionHref)),
+    );
+    let originCfi: string | null = null;
+    let originHref: string | null = null;
+    if (startMatchesContents && currentStart) {
+      originCfi = currentStart.cfi;
+      originHref = currentStart.href;
+    } else if (contentSectionHref && (linkCfi || currentStart?.cfi)) {
+      originCfi = linkCfi ?? currentStart!.cfi;
+      originHref = contentSectionHref;
+    } else if (currentStart) {
+      originCfi = currentStart.cfi;
+      originHref = currentStart.href;
+    }
+    if (!originCfi || !originHref) return;
+
+    const linkId = link.getAttribute('id')?.trim() ?? '';
+    const { resolvedTarget, targetSectionHref } = this.resolveLinkDisplayTarget(linkHref, contents);
+    const targetFragment = extractFragmentParts(linkHref) ?? extractFragmentParts(resolvedTarget);
+
+    this.locationGeneration += 1;
+    this.userNavigationPending = false;
+    this.userNavigationStartCfi = null;
+    this.nextLinkOperationId += 1;
+    const operation: PendingLinkOperation = {
+      id: this.nextLinkOperationId,
+      generation: this.locationGeneration,
+      startCfi: originCfi,
+      destinationHref: linkHref,
+      resolvedTarget,
+      targetSectionHref,
+      targetFragment,
+      returnTarget: {
+        cfi: originCfi,
+        href: originHref,
+        ...(linkId ? { linkId } : {}),
+        ...(linkCfi ? { linkCfi } : {}),
+        ...(linkHref ? { linkHref } : {}),
+      },
+      displayControlled: driveDisplay,
+      activeAttemptId: 1,
+      invokingAttemptId: 0,
+      settledAttemptId: 0,
+    };
+    this.pendingLinkOperation = operation;
+    if (driveDisplay) {
+      void this.executeLinkNavigation(operation, operation.activeAttemptId);
+    }
+  }
+
+  private async executeLinkNavigation(
+    operation: PendingLinkOperation,
+    attemptId: number,
+  ): Promise<void> {
+    let currentAttemptId = attemptId;
+    while (
+      this.pendingLinkOperation === operation &&
+      operation.activeAttemptId === currentAttemptId &&
+      this.isCurrentLocationOperation(operation.generation)
+    ) {
+      const rendition = this.rendition;
+      if (!rendition) return;
+      const resizeRevisionBefore = this.resizeRevision;
+      try {
+        await this.runDisplayOperation(async () => {
+          operation.invokingAttemptId = currentAttemptId;
+          let displayPromise: Promise<unknown>;
+          try {
+            displayPromise = rendition.display(operation.resolvedTarget);
+          } finally {
+            if (operation.invokingAttemptId === currentAttemptId) {
+              operation.invokingAttemptId = 0;
+            }
+          }
+          await displayPromise;
+          if (
+            this.pendingLinkOperation === operation &&
+            operation.activeAttemptId === currentAttemptId &&
+            this.isCurrentLocationOperation(operation.generation)
+          ) {
+            operation.settledAttemptId = currentAttemptId;
+          }
+        });
+        return;
+      } catch (error) {
+        if (
+          this.pendingLinkOperation !== operation ||
+          !this.isCurrentLocationOperation(operation.generation)
+        ) {
+          return;
+        }
+        if (operation.activeAttemptId !== currentAttemptId) {
+          return;
+        }
+        if (isAbortedViewDisplayError(error) && this.resizeRevision !== resizeRevisionBefore) {
+          currentAttemptId = operation.activeAttemptId + 1;
+          operation.activeAttemptId = currentAttemptId;
+          operation.settledAttemptId = 0;
+          continue;
+        }
+        this.pendingLinkOperation = null;
+        return;
+      }
+    }
+  }
+
+  private matchPendingLinkRelocation(location: Location): PendingLinkOperation | null {
+    const operation = this.pendingLinkOperation;
+    if (!operation) return null;
+    if (!this.isCurrentLocationOperation(operation.generation)) {
+      this.pendingLinkOperation = null;
+      return null;
+    }
+    if (this.inResizeExecution) return null;
+
+    if (operation.displayControlled) {
+      const displayReady =
+        operation.settledAttemptId === operation.activeAttemptId ||
+        operation.invokingAttemptId === operation.activeAttemptId;
+      if (!displayReady) return null;
+    } else if (operation.startCfi && location.start.cfi === operation.startCfi) {
+      return null;
+    }
+
+    const locationSectionHref = this.canonicalizeLocationHref(location.start.href);
+    if (operation.targetSectionHref && locationSectionHref !== operation.targetSectionHref) {
+      return null;
+    }
+
+    const targetContents = this.getContentsForSection(
+      operation.targetSectionHref,
+      location.start.index,
+    );
+    if (operation.targetFragment) {
+      for (const contents of targetContents) {
+        const doc = contents.document;
+        if (!doc) continue;
+        const targetElement = findFragmentElement(doc, operation.targetFragment);
+        if (!targetElement) continue;
+        const metrics = this.getViewportMetrics(contents);
+        if (metrics && this.getElementRects(targetElement).length > 0) {
+          if (!this.isElementVisibleInViewport(targetElement, contents, metrics)) {
+            return null;
+          }
+          const startRange = this.resolveSingleCfiRange(location.start.cfi, contents);
+          const startElement = startRange
+            ? startRange.startContainer.nodeType === Node.ELEMENT_NODE
+              ? (startRange.startContainer as Element)
+              : startRange.startContainer.parentElement
+            : null;
+          if (
+            startElement &&
+            this.getElementRects(startElement).length > 0 &&
+            !this.isElementVisibleInViewport(startElement, contents, metrics)
+          ) {
+            return null;
+          }
+        }
+        break;
+      }
+    } else if (location.start.displayed.page > 1) {
+      return null;
+    }
+
+    return operation;
   }
 
   private isCurrentLocationOperation(generation: number): boolean {
@@ -2213,7 +2593,7 @@ export class ReaderSession {
 
   private preserveCfi(cfi: string, generation: number): void {
     const rendition = this.rendition;
-    if (!rendition || !this.isCurrentLocationOperation(generation) || this.userNavigationPending) {
+    if (!rendition || !this.isCurrentLocationOperation(generation) || this.hasPendingNavigation()) {
       return;
     }
     this.expandActiveViews(rendition);

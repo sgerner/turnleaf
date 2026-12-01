@@ -181,6 +181,8 @@
   let appearance = $state<Appearance>({ ...defaultAppearance });
   let location = $state<ReaderLocation | null>(null);
   let linkReturnTarget = $state<ReaderLinkReturnTarget | null>(null);
+  let linkReturnRevision = 0;
+  let activeReturnRevision = 0;
   let pendingSyncLocation = $state<SyncedLocation | null>(null);
   let error = $state('');
   let startupOpenFailed = $state(false);
@@ -271,8 +273,12 @@
         if (annotationsVisible) refreshVisiblePassages();
         updateDocumentTitle();
         if (origin === 'link') {
+          linkReturnRevision += 1;
           linkReturnTarget = returnTarget ?? null;
         } else if (origin === 'navigation') {
+          if (activeReturnRevision === 0) {
+            linkReturnRevision += 1;
+          }
           linkReturnTarget = null;
         }
         if (origin === 'navigation' || origin === 'link') {
@@ -1340,6 +1346,7 @@
 
   async function openSearchResult(result: ReaderSearchResult): Promise<void> {
     if (!session) return;
+    linkReturnRevision += 1;
     flushPendingAppearance();
     try {
       await session.displayCfi(result.cfi);
@@ -1352,6 +1359,7 @@
 
   async function returnToLocation(saved: StoredReaderLocation): Promise<void> {
     if (!session) return;
+    linkReturnRevision += 1;
     flushPendingAppearance();
     const opener = activeElement();
     try {
@@ -1371,19 +1379,25 @@
     const opener = activeElement();
     const restoreLink = opener === returnToLinkButton;
     const target = linkReturnTarget;
+    const revision = ++linkReturnRevision;
+    activeReturnRevision = revision;
     try {
       const restored = await reader.displayCfi(target.cfi);
-      if (destroyed || session !== reader) return;
-      if (!restored && target.href) {
+      if (destroyed || session !== reader || linkReturnRevision !== revision) return;
+      if (!restored) {
+        if (!target.href) throw new Error('Link return target unavailable.');
         await reader.display(target.href);
-        if (destroyed || session !== reader) return;
+        if (destroyed || session !== reader || linkReturnRevision !== revision) return;
       }
-      if (linkReturnTarget === target) {
-        linkReturnTarget = null;
-      }
+      linkReturnTarget = null;
       showControls();
       await tick();
-      const canFocusReturnTarget = () => !destroyed && session === reader && !hasOpenReaderPanel();
+      const canFocusReturnTarget = () =>
+        !destroyed &&
+        session === reader &&
+        !hasOpenReaderPanel() &&
+        linkReturnRevision === revision &&
+        linkReturnTarget === null;
       if (!canFocusReturnTarget()) return;
       const focusedOrigin =
         (await reader.focusLinkReturnTarget?.(target, canFocusReturnTarget)) ?? false;
@@ -1395,13 +1409,18 @@
         }
       }
     } catch {
-      if (destroyed || session !== reader) return;
+      if (destroyed || session !== reader || linkReturnRevision !== revision) return;
       openReaderError(t('reader.error.linkLocationUnavailable'), opener, restoreLink);
+    } finally {
+      if (activeReturnRevision === revision) {
+        activeReturnRevision = 0;
+      }
     }
   }
 
   async function turn(direction: 'next' | 'previous'): Promise<void> {
     if (!session || Boolean(error)) return;
+    linkReturnRevision += 1;
     const opener = activeElement();
     try {
       flushPendingAppearance();
@@ -1456,6 +1475,7 @@
     reader: ReaderSession,
     progress: { xpath: string | null; percentage: number | null },
   ): Promise<void> {
+    linkReturnRevision += 1;
     if (progress.xpath) {
       const restored = await reader.displayServerLocation(progress.xpath);
       if (restored) return;
@@ -2251,6 +2271,7 @@
                     aria-current={isCurrent ? 'location' : undefined}
                     type="button"
                     onclick={() => {
+                      linkReturnRevision += 1;
                       void session?.display(item.href);
                       closeToc();
                     }}
@@ -2304,6 +2325,7 @@
                           type="button"
                           onkeydown={(event) => void continueTocTabbing(event, row.index)}
                           onclick={() => {
+                            linkReturnRevision += 1;
                             void session?.display(row.href);
                             closeToc();
                           }}
@@ -2725,6 +2747,7 @@
                     class="btn btn-multiline preset-tonal-surface min-h-11 min-w-0 w-full justify-start whitespace-normal break-words text-left text-sm italic"
                     type="button"
                     onclick={() => {
+                      linkReturnRevision += 1;
                       void session?.displayCfi(annotation.cfi);
                       closeAnnotations();
                     }}

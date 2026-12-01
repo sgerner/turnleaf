@@ -36,7 +36,7 @@ const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
       loadedContents = next;
       rendition.getContents.mockImplementation(() => loadedContents);
     },
-    display: vi.fn(async () => {}),
+    display: vi.fn(async (_target?: string) => {}),
     resize: vi.fn(),
     destroy: vi.fn(),
   };
@@ -63,7 +63,7 @@ vi.mock('epubjs', () => ({ default: vi.fn(() => mockBook) }));
 import { ReaderSession, resolveReaderKeyboardAction } from './session';
 
 function getRenditionListener(
-  event: 'click' | 'keydown' | 'relocated',
+  event: 'click' | 'keydown' | 'relocated' | 'resized',
 ): (...args: unknown[]) => void {
   const listener = mockRendition.on.mock.calls.find(([name]) => name === event)?.[1];
   if (typeof listener !== 'function') {
@@ -91,6 +91,8 @@ describe('ReaderSession', () => {
     mockBook.navigation.toc = [];
     mockBook.spine.sections = [...defaultSpineSections];
     mockRendition.location = undefined;
+    mockRendition.display.mockReset().mockImplementation(async () => {});
+    mockRendition.resize.mockReset();
     mockRendition.setContents([]);
   });
 
@@ -949,7 +951,7 @@ describe('ReaderSession', () => {
       <p>
         <a id="fn-ref-1" href="#fn-1">1</a>
         <a id="fn-ref-2" href="#fn-2">2</a>
-        <a id="missing-ref" href="#missing-target">Missing</a>
+        <a id="missing-ref" href="notes.xhtml#missing-target">Missing</a>
         <a id="ch-2-link" href="notes.xhtml">Notes</a>
       </p>
       <aside id="fn-1">Footnote body text.</aside>
@@ -1004,6 +1006,8 @@ describe('ReaderSession', () => {
 
     // 1. Safe #fragment link jump moves focus to <aside id="fn-1"> with temporary tabindex="-1" and locks scrollLeft.
     originLink.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    await Promise.resolve();
     container.scrollLeft = 360;
     relocated({
       start: {
@@ -1044,11 +1048,13 @@ describe('ReaderSession', () => {
         },
       } as Location);
       trigger.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
       relocated({
         start: {
           cfi: 'epubcfi(/6/4!/4/2/1:0)',
           href: 'notes.xhtml',
-          index: 0,
+          index: 1,
           percentage: 0.6,
           displayed: { page: 1, total: 1 },
         },
@@ -1139,6 +1145,8 @@ describe('ReaderSession', () => {
     ] as unknown as DOMRectList);
     mockRendition.getContents.mockReturnValue([contents]);
     refreshedSecondLink.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    await Promise.resolve();
     relocated({
       start: {
         cfi: 'epubcfi(/6/2!/4/6/1:0)',
@@ -1160,6 +1168,433 @@ describe('ReaderSession', () => {
 
     session.destroy();
     viewport.remove();
+  });
+
+  it('binds focus and Return state to the link operation across reordered page-turn and resize relocations, keyboard Enter, and failed targets', async () => {
+    mockBook.spine.sections = [
+      { href: 'OEBPS/Text/chapter.xhtml', index: 0 },
+      { href: 'OEBPS/Notes/notes.xhtml', index: 1 },
+    ];
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    const chapterFrame = document.createElement('iframe');
+    const notesFrame = document.createElement('iframe');
+    container.append(chapterFrame, notesFrame);
+    viewport.append(container);
+    document.body.append(viewport);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 600));
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 600));
+    vi.spyOn(chapterFrame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1080, 600));
+    vi.spyOn(notesFrame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 600));
+
+    try {
+      await session.open(viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
+      const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+      const relocated = getRenditionListener('relocated');
+      const resized = getRenditionListener('resized');
+
+      const chapterDoc = chapterFrame.contentDocument!;
+      chapterDoc.body.innerHTML = `
+        <p id="p1">
+          <a id="cross-ref" href="../Notes/notes.xhtml#endnote-1">[1]</a>
+          <a id="same-ref" href="#inline-fn">[2]</a>
+          <a id="broken-ref" href="../Notes/missing.xhtml#gone">[3]</a>
+          <a id="unsafe-ref" href="#ok">Unsafe</a>
+        </p>
+        <p id="p2">Second column prose.</p>
+        <aside id="inline-fn">Third column inline footnote.</aside>
+      `;
+      const crossLink = chapterDoc.getElementById('cross-ref') as HTMLAnchorElement;
+      const sameLink = chapterDoc.getElementById('same-ref') as HTMLAnchorElement;
+      const brokenLink = chapterDoc.getElementById('broken-ref') as HTMLAnchorElement;
+      const unsafeLink = chapterDoc.getElementById('unsafe-ref') as HTMLAnchorElement;
+      const page2Paragraph = chapterDoc.getElementById('p2') as HTMLElement;
+      const inlineFootnote = chapterDoc.getElementById('inline-fn') as HTMLElement;
+
+      // Simulate epubjs replaceLinks attaching a legacy onclick before prepareContents runs.
+      const legacyOnClick = vi.fn(() => false);
+      crossLink.onclick = legacyOnClick;
+
+      vi.spyOn(crossLink, 'getClientRects').mockReturnValue([
+        new DOMRect(20, 40, 24, 18),
+      ] as unknown as DOMRectList);
+      vi.spyOn(sameLink, 'getClientRects').mockReturnValue([
+        new DOMRect(50, 40, 24, 18),
+      ] as unknown as DOMRectList);
+      vi.spyOn(brokenLink, 'getClientRects').mockReturnValue([
+        new DOMRect(80, 40, 24, 18),
+      ] as unknown as DOMRectList);
+      vi.spyOn(page2Paragraph, 'getClientRects').mockReturnValue([
+        new DOMRect(380, 40, 200, 20),
+      ] as unknown as DOMRectList);
+      vi.spyOn(inlineFootnote, 'getClientRects').mockReturnValue([
+        new DOMRect(740, 120, 220, 40),
+      ] as unknown as DOMRectList);
+
+      const chapterContents = {
+        window: chapterFrame.contentWindow!,
+        document: chapterDoc,
+        sectionIndex: 0,
+        cfiFromRange: (range: Range) => {
+          const text = range.toString().trim();
+          if (text === '[1]') return 'epubcfi(/6/2!/4/2/2/1:0,/1:0,/1:3)';
+          if (text === '[2]') return 'epubcfi(/6/2!/4/2/4/1:0,/1:0,/1:3)';
+          return 'epubcfi(/6/2!/4/2/6/1:0,/1:0,/1:3)';
+        },
+        range: (cfi: string) => {
+          const range = chapterDoc.createRange();
+          if (cfi.includes('/4/4/')) {
+            range.selectNodeContents(page2Paragraph);
+            return range;
+          }
+          if (cfi.includes('/4/6/')) {
+            range.selectNodeContents(inlineFootnote);
+            return range;
+          }
+          if (cfi.includes('/4/2/2/')) {
+            range.selectNodeContents(crossLink);
+            return range;
+          }
+          if (cfi.includes('/4/2/4/')) {
+            range.selectNodeContents(sameLink);
+            return range;
+          }
+          return null;
+        },
+      } as unknown as Contents;
+
+      const notesDoc = notesFrame.contentDocument!;
+      notesDoc.body.innerHTML = `<aside id="endnote-1">Endnote 1 destination body.</aside>`;
+      const endnote = notesDoc.getElementById('endnote-1') as HTMLElement;
+      vi.spyOn(endnote, 'getClientRects').mockReturnValue([
+        new DOMRect(24, 48, 240, 36),
+      ] as unknown as DOMRectList);
+      const notesContents = {
+        window: notesFrame.contentWindow!,
+        document: notesDoc,
+        sectionIndex: 1,
+        cfiFromRange: () => 'epubcfi(/6/4!/4/2/1:0)',
+        range: () => {
+          const range = notesDoc.createRange();
+          range.selectNodeContents(endnote);
+          return range;
+        },
+      } as unknown as Contents;
+
+      mockRendition.getContents.mockReturnValue([chapterContents]);
+      await prepareContents(chapterContents);
+      await prepareContents(notesContents);
+      expect(crossLink.onclick).toBeNull();
+
+      // Unsafe link activated after mutation via keyboard Enter fails closed.
+      const chapterWin = chapterFrame.contentWindow! as Window & typeof globalThis;
+      unsafeLink.setAttribute('href', 'https://attacker.example/phish');
+      mockRendition.display.mockClear();
+      const unsafeEnter = new chapterWin.KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      });
+      unsafeLink.dispatchEvent(unsafeEnter);
+      expect(unsafeEnter.defaultPrevented).toBe(true);
+      expect(mockRendition.display).not.toHaveBeenCalled();
+
+      container.scrollLeft = 0;
+      const initialChapterLocation = {
+        start: {
+          cfi: 'epubcfi(/6/2!/4/2/1:0)',
+          href: 'OEBPS/Text/chapter.xhtml',
+          index: 0,
+          percentage: 0.1,
+          displayed: { page: 1, total: 3 },
+        },
+      } as Location;
+      mockRendition.location = initialChapterLocation;
+      relocated(initialChapterLocation);
+      onLocation.mockClear();
+      mockRendition.display.mockClear();
+
+      // 1. Cross-chapter keyboard Enter activation + delayed page-turn relocation + resize abort/retry.
+      chapterFrame.focus();
+      crossLink.focus();
+      expect(document.activeElement).toBe(chapterFrame);
+      expect(chapterDoc.activeElement).toBe(crossLink);
+
+      let rejectAbortedLinkDisplay!: (reason?: unknown) => void;
+      let resolveRetriedLinkDisplay!: () => void;
+      mockRendition.display
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((_resolve, reject) => {
+              rejectAbortedLinkDisplay = reject;
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              resolveRetriedLinkDisplay = resolve;
+            }),
+        );
+
+      const enterEvent = new chapterWin.KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      });
+      crossLink.dispatchEvent(enterEvent);
+      expect(enterEvent.defaultPrevented).toBe(true);
+      expect(legacyOnClick).not.toHaveBeenCalled();
+      // Browser-synthesized detail=0 click immediately after Enter is deduplicated.
+      crossLink.dispatchEvent(
+        new chapterWin.MouseEvent('click', {
+          bubbles: true,
+          cancelable: true,
+          detail: 0,
+        }),
+      );
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(
+        'OEBPS/Notes/notes.xhtml#endnote-1',
+      );
+
+      // Delayed page-turn relocation on chapter.xhtml arrives BEFORE notes.xhtml#endnote-1 settles.
+      relocated({
+        start: {
+          cfi: 'epubcfi(/6/2!/4/4/1:0)',
+          href: 'OEBPS/Text/chapter.xhtml',
+          index: 0,
+          percentage: 0.2,
+          displayed: { page: 2, total: 3 },
+        },
+      } as Location);
+      expect(chapterDoc.activeElement).toBe(crossLink);
+      expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          cfi: 'epubcfi(/6/2!/4/4/1:0)',
+          href: 'OEBPS/Text/chapter.xhtml',
+        }),
+        'restore',
+      );
+      expect(onLocation.mock.calls.at(-1)).toHaveLength(2);
+      onLocation.mockClear();
+
+      // Viewport resize aborts the in-flight view display and emits a resize relocation on chapter.xhtml.
+      mockRendition.resize.mockImplementationOnce(() => {
+        const aborted = new Error('EPUB view destroyed before display completed.');
+        aborted.name = 'TurnleafViewDisplayAborted';
+        rejectAbortedLinkDisplay(aborted);
+        relocated(initialChapterLocation);
+      });
+      resizeCallbacks[0]?.(
+        [{ contentRect: { width: 420, height: 640 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+
+      expect(chapterDoc.activeElement).toBe(crossLink);
+      expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cfi: 'epubcfi(/6/2!/4/2/1:0)' }),
+        'restore',
+      );
+      expect(mockRendition.display.mock.calls).toEqual([
+        ['OEBPS/Notes/notes.xhtml#endnote-1'],
+        ['OEBPS/Notes/notes.xhtml#endnote-1'],
+      ]);
+      onLocation.mockClear();
+
+      // Retried display settles and emits destination relocation on notes.xhtml.
+      mockRendition.getContents.mockReturnValue([notesContents]);
+      container.scrollLeft = 0;
+      resolveRetriedLinkDisplay();
+      await Promise.resolve();
+      await Promise.resolve();
+      relocated({
+        start: {
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          href: 'OEBPS/Notes/notes.xhtml',
+          index: 1,
+          percentage: 0.75,
+          displayed: { page: 1, total: 1 },
+        },
+      } as Location);
+
+      expect(document.activeElement).toBe(notesFrame);
+      expect(notesDoc.activeElement).toBe(endnote);
+      expect(endnote.getAttribute('tabindex')).toBe('-1');
+      expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          href: 'OEBPS/Notes/notes.xhtml',
+        }),
+        'link',
+        {
+          cfi: 'epubcfi(/6/2!/4/2/1:0)',
+          href: 'OEBPS/Text/chapter.xhtml',
+          linkId: 'cross-ref',
+          linkCfi: 'epubcfi(/6/2!/4/2/2/1:0,/1:0,/1:3)',
+          linkHref: '../Notes/notes.xhtml#endnote-1',
+        },
+      );
+
+      // 2. Same-chapter #fragment link ignores reordered page-2 and onResized relocations until #inline-fn is displayed.
+      mockRendition.getContents.mockReturnValue([chapterContents]);
+      container.scrollLeft = 0;
+      mockRendition.location = initialChapterLocation;
+      relocated(initialChapterLocation);
+      chapterFrame.focus();
+      sameLink.focus();
+      onLocation.mockClear();
+      mockRendition.display.mockReset().mockImplementation(async () => {});
+
+      let resolveSameChapterLink!: () => void;
+      let resolvePostResizeSameChapterLink!: () => void;
+      mockRendition.display
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              resolveSameChapterLink = resolve;
+            }),
+        )
+        .mockImplementationOnce(async () => {
+          // Simulated epubjs onResized display(oldCfi)
+        })
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              resolvePostResizeSameChapterLink = resolve;
+            }),
+        );
+
+      sameLink.dispatchEvent(
+        new chapterWin.KeyboardEvent('keydown', {
+          key: 'Enter',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+
+      // Layout appearance change while link operation is pending defers reflow until destination lands.
+      session.applyAppearance({ ...defaultAppearance, fontSize: 22 });
+
+      // Delayed page-2 relocation arrives while link display is still queued.
+      container.scrollLeft = 360;
+      relocated({
+        start: {
+          cfi: 'epubcfi(/6/2!/4/4/1:0)',
+          href: 'OEBPS/Text/chapter.xhtml',
+          index: 0,
+          percentage: 0.2,
+          displayed: { page: 2, total: 3 },
+        },
+      } as Location);
+      expect(chapterDoc.activeElement).toBe(sameLink);
+      expect(onLocation.mock.calls.at(-1)?.[1]).toBe('restore');
+      expect(onLocation.mock.calls.at(-1)).toHaveLength(2);
+
+      // Rendition emits 'resized' (like epubjs onResized), queueing display(oldCfi) and our retry.
+      resized();
+      await mockRendition.display('epubcfi(/6/2!/4/2/1:0)');
+      resolveSameChapterLink();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Stale resize relocation arrives before post-resize link retry settles.
+      container.scrollLeft = 0;
+      relocated(initialChapterLocation);
+      expect(chapterDoc.activeElement).toBe(sameLink);
+      expect(onLocation.mock.calls.at(-1)?.[1]).toBe('restore');
+
+      // Post-resize link display moves column to page 3 (#inline-fn), but a stale page-2 Location snapshot arrives out of order first.
+      container.scrollLeft = 720;
+      resolvePostResizeSameChapterLink();
+      await Promise.resolve();
+      await Promise.resolve();
+      relocated({
+        start: {
+          cfi: 'epubcfi(/6/2!/4/4/1:0)',
+          href: 'OEBPS/Text/chapter.xhtml',
+          index: 0,
+          percentage: 0.2,
+          displayed: { page: 2, total: 3 },
+        },
+      } as Location);
+      expect(chapterDoc.activeElement).toBe(sameLink);
+      expect(onLocation.mock.calls.at(-1)?.[1]).toBe('restore');
+
+      // True page-3 destination relocation arrives: focuses #inline-fn, emits Return state, and flushes deferred reflow!
+      onLocation.mockClear();
+      mockRendition.display.mockClear();
+      relocated({
+        start: {
+          cfi: 'epubcfi(/6/2!/4/6/1:0)',
+          href: 'OEBPS/Text/chapter.xhtml',
+          index: 0,
+          percentage: 0.3,
+          displayed: { page: 3, total: 3 },
+        },
+      } as Location);
+      expect(chapterDoc.activeElement).toBe(inlineFootnote);
+      expect(inlineFootnote.getAttribute('tabindex')).toBe('-1');
+      expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          cfi: 'epubcfi(/6/2!/4/6/1:0)',
+          href: 'OEBPS/Text/chapter.xhtml',
+        }),
+        'link',
+        {
+          cfi: 'epubcfi(/6/2!/4/2/1:0)',
+          href: 'OEBPS/Text/chapter.xhtml',
+          linkId: 'same-ref',
+          linkCfi: 'epubcfi(/6/2!/4/2/4/1:0,/1:0,/1:3)',
+          linkHref: '#inline-fn',
+        },
+      );
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/2!/4/6/1:0)');
+
+      // 3. Failed link target rejects display and cleans up pendingLinkOperation so later relocations are unaffected.
+      mockRendition.display.mockRejectedValueOnce(new Error('No Section Found'));
+      brokenLink.dispatchEvent(
+        new chapterWin.MouseEvent('click', {
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      onLocation.mockClear();
+      relocated({
+        start: {
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          href: 'OEBPS/Notes/notes.xhtml',
+          index: 1,
+          percentage: 0.75,
+          displayed: { page: 1, total: 1 },
+        },
+      } as Location);
+      expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cfi: 'epubcfi(/6/4!/4/2/1:0)' }),
+        'restore',
+      );
+      expect(onLocation.mock.calls.at(-1)).toHaveLength(2);
+    } finally {
+      session.destroy();
+      viewport.remove();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('scopes Tab order to visible columns without aria-hidden or inert and restores tabindex on destroy', async () => {
