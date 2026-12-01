@@ -890,7 +890,16 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     const keyForm = replacementInput.closest('form')!;
     keyForm.requestSubmit();
 
-    await waitForCondition(() => fixture!.uploads.some((upload) => upload.pageNum === 8));
+    await waitForCondition(
+      () =>
+        fixture!.uploads.some((upload) => upload.pageNum === 8) &&
+        fixture!.requests.some(
+          (item) => item.path === '/api/Series/v2' && item.apiKey === 'lan-key-2',
+        ) &&
+        fixture!.requests.some(
+          (item) => item.path === '/api/Reader/progress' && item.apiKey === 'lan-key-2',
+        ),
+    );
     expect(latestApiKey).toBe('lan-key-2');
     expect(
       Boolean(container!.querySelector('[aria-label*="downloaded for offline reading"]')),
@@ -1047,7 +1056,11 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     harness.emitNetworkChange({ connected: false, connectionType: 'wifi' });
 
-    await waitForCondition(() => fixture!.uploads.length === 1);
+    await waitForCondition(
+      () =>
+        fixture!.uploads.length === 1 &&
+        fixture!.requests.some((item) => item.path === '/api/Series/v2'),
+    );
     expect(fixture.uploads[0]).toMatchObject({
       chapterId: 101,
       pageNum: 5,
