@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CapacitorHttp, type HttpOptions, type HttpResponse } from '@capacitor/core';
 import { flushSync, mount, unmount } from 'svelte';
 import type * as DatabaseModule from '../database/database';
+import type * as NativeDownloadModule from '../downloads/native-download';
 import type * as ThemesModule from '../themes/themes';
 import {
   getBooks,
@@ -106,19 +107,20 @@ const verifyDownloadedEpubMock = vi.fn(async (path: string) => ({
   webViewUrl: `blob:${path}`,
 }));
 
-vi.mock('../downloads/native-download', () => ({
-  EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
-  EpubTransferError: class EpubTransferError extends Error {},
-  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
-  cacheCover: vi.fn(async () => 'cover'),
-  clearCoverCache: vi.fn(async () => {}),
-  clearDownloadedBooks: vi.fn(async () => {}),
-  cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
-  deleteDownloadedEpub: vi.fn(async () => {}),
-  downloadEpub: vi.fn(async () => ({ relativePath: 'books/book-1.epub', size: 1024 })),
-  listDownloadedEpubs: vi.fn(async () => null),
-  verifyDownloadedEpub: (path: string) => verifyDownloadedEpubMock(path),
-}));
+vi.mock('../downloads/native-download', async (importOriginal) => {
+  const actual = await importOriginal<typeof NativeDownloadModule>();
+  return {
+    ...actual,
+    cacheCover: vi.fn(async () => 'cover'),
+    clearCoverCache: vi.fn(async () => {}),
+    clearDownloadedBooks: vi.fn(async () => {}),
+    cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
+    deleteDownloadedEpub: vi.fn(async () => {}),
+    downloadEpub: vi.fn(async () => ({ relativePath: 'books/book-1.epub', size: 1024 })),
+    listDownloadedEpubs: vi.fn(async () => null),
+    verifyDownloadedEpub: (path: string) => verifyDownloadedEpubMock(path),
+  };
+});
 
 vi.mock('../native/credentials', () => ({
   saveApiKey: vi.fn(async () => {}),
@@ -298,13 +300,16 @@ beforeEach(async () => {
     value: new MemoryStorage(),
   });
   if (!Element.prototype.animate) {
-    Element.prototype.animate = () =>
-      ({
-        cancel: () => {},
-        finish: () => {},
-        onfinish: null,
+    Element.prototype.animate = () => {
+      const animation = {
+        cancel: () => undefined,
+        finish: () => undefined,
+        onfinish: null as ((event: AnimationPlaybackEvent) => void) | null,
         finished: Promise.resolve(),
-      }) as unknown as Animation;
+      };
+      queueMicrotask(() => animation.onfinish?.(new Event('finish') as AnimationPlaybackEvent));
+      return animation as unknown as Animation;
+    };
   }
   await saveServer(server);
   await reconcileBooks(server.id, [seededBook]);
@@ -768,17 +773,22 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(nativePaths).toContain('/api/Reader/progress');
   });
 
-  it('ignores transient native disconnect events while Network.getStatus still reports an active connection', async () => {
+  it('recovers from transient native disconnect events when the recheck sees Network.getStatus still active', async () => {
     nativeRuntime.enabled = true;
 
+    let seriesRequests = 0;
     const seriesGate = deferred<HttpResponse>();
     const seriesStarted = deferred<void>();
     vi.mocked(CapacitorHttp.request).mockImplementation(
       async (options: HttpOptions): Promise<HttpResponse> => {
         const url = new URL(options.url);
         if (url.pathname === '/api/Series/v2') {
-          seriesStarted.resolve();
-          return seriesGate.promise;
+          seriesRequests += 1;
+          if (seriesRequests === 1) {
+            seriesStarted.resolve();
+            return seriesGate.promise;
+          }
+          return { data: [seriesListItem(0)], status: 200, headers: {}, url: options.url };
         }
         if (url.pathname === '/api/Series/series-detail') {
           return { data: seriesDetailPayload(0), status: 200, headers: {}, url: options.url };
@@ -790,24 +800,26 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     const { target } = await mountLibrary();
     await seriesStarted.promise;
 
-    // Lingering cellular onLost fires connected: false while Wi-Fi remains connected in getStatus()
+    // Lingering cellular onLost fires connectionType: 'none' while Wi-Fi remains active in getStatus():
+    // Library fail-closes immediately and recovers via the scheduled native connectivity recheck.
     networkConnected = true;
     for (const listener of networkListeners) {
       listener({ connected: false, connectionType: 'none' });
     }
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(target.textContent).not.toContain('No network connection.');
-
-    // Complete initial refresh cleanly
     seriesGate.resolve({
       data: [seriesListItem(0)],
       status: 200,
       headers: {},
       url: `${server.baseUrl}/api/Series/v2`,
     });
-    await new Promise((resolve) => setTimeout(resolve, 25));
 
-    // Real disconnect where getStatus() also reports connected: false transitions offline
+    await waitForCondition(
+      () =>
+        seriesRequests >= 2 &&
+        !target.textContent?.includes('No network connection. Showing your saved library.'),
+    );
+
+    // Real disconnect where getStatus() also reports connectionType: 'none' stays offline past recheck
     networkConnected = false;
     for (const listener of networkListeners) {
       listener({ connected: false, connectionType: 'none' });
@@ -815,16 +827,19 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     await waitForCondition(() =>
       Boolean(target.textContent?.includes('No network connection. Showing your saved library.')),
     );
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(target.textContent).toContain('No network connection. Showing your saved library.');
   });
 
   it('retries syncProgress when a reconnect arrives while an earlier syncWork is unwinding getSyncStatus', async () => {
-    networkConnected = false;
-    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/4)', '//body/p[4]', 0.45, 1);
-
+    let allowUpload = false;
     let uploaded = false;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = new URL(String(input));
       if (url.pathname === '/api/Reader/progress') {
+        if (!allowUpload) {
+          throw new TypeError('Failed to fetch');
+        }
         uploaded = true;
         return new Response(null, { status: 204 });
       }
@@ -840,10 +855,13 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       return jsonResponse({});
     });
 
-    await mountLibrary();
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
     await new Promise((resolve) => setTimeout(resolve, 20));
 
-    // Hold getSyncStatus inside runProgressSync's finally block during an offline background sync
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/4)', '//body/p[4]', 0.45, 1);
+
+    // Hold getSyncStatus inside runProgressSync's finally block after an upload attempt drops offline
     const unwindStarted = deferred<void>();
     const releaseUnwind = deferred<void>();
     nativeRuntime.getSyncStatusGate = async () => {
@@ -856,15 +874,20 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     }
     await unwindStarted.promise;
 
-    // Reconnect arrives while the offline syncWork is still unwinding
+    // Network drops and reconnects while the failed syncWork is still unwinding getSyncStatus
+    networkConnected = false;
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
     nativeRuntime.getSyncStatusGate = null;
+    allowUpload = true;
     networkConnected = true;
     for (const listener of networkListeners) {
       listener({ connected: true, connectionType: 'wifi' });
     }
     expect(uploaded).toBe(false);
 
-    // Release the unwinding syncWork; queued retry immediately flushes progress
+    // Release the unwinding syncWork; queued reconnect retry immediately flushes progress
     releaseUnwind.resolve();
     await waitForCondition(() => uploaded);
     await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);

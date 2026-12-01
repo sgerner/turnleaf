@@ -83,6 +83,11 @@ describe('Android reading journey fixture', () => {
     expect(fixture.requestCount).toBe(0);
     expect(fixture.inFlightRequests).toBe(0);
 
+    const portalProbe = await fetch(`http://127.0.0.1:${fixture.port}/connectivity-check`);
+    expect(portalProbe.status).toBe(503);
+    expect(fixture.requestCount).toBe(0);
+    expect(fixture.inFlightRequests).toBe(0);
+
     let releaseBody;
     const bodyGate = new Promise((resolve) => {
       releaseBody = resolve;
