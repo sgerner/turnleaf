@@ -334,7 +334,10 @@ jobs:
             scripts/github-release.mjs
             scripts/verify-release-apk.mjs
             scripts/android-build.mjs
+            scripts/check-capacitor-manifests.mjs
+            scripts/capacitor-plugins.mjs
             scripts/check-android-sdk.mjs
+            scripts/ios-sync.mjs
             scripts/run-command.mjs
             android/variables.gradle
             package.json

@@ -17,6 +17,8 @@ import {
   verifyBuiltSimulatorApp,
 } from './ios-simulator-build.mjs';
 import {
+  IOS_CAP_SYNC_TIMEOUT_MS,
+  IOS_WEB_BUILD_TIMEOUT_MS,
   canReuseWebBuild,
   computeIosCacheKeys,
   computeIosIntermediatesCacheKeys,
@@ -271,6 +273,43 @@ describe('iOS sync and manifest validation', () => {
     expect(result.errors).toContain(
       'ios/App/App.xcodeproj/project.pbxproj PRODUCT_BUNDLE_IDENTIFIER (com.example.drifted, app.turnleaf.reader) does not match capacitor.config.ts appId app.turnleaf.reader.',
     );
+  });
+
+  it('bounds web build and Capacitor iOS sync child commands with timeoutMs', async () => {
+    const runSpy = vi.fn().mockResolvedValue(undefined);
+    await syncIosProject({
+      check: true,
+      env: {},
+      execFileSyncImpl: () => '',
+      run: runSpy,
+    });
+
+    expect(runSpy).toHaveBeenCalledTimes(2);
+    expect(runSpy.mock.calls[0][1]).toEqual(['run', 'build']);
+    expect(runSpy.mock.calls[0][2]).toMatchObject({
+      label: 'npm run build',
+      timeoutMs: IOS_WEB_BUILD_TIMEOUT_MS,
+    });
+    expect(runSpy.mock.calls[1][1]).toEqual(['exec', '--', 'cap', 'sync', 'ios']);
+    expect(runSpy.mock.calls[1][2]).toMatchObject({
+      label: 'cap sync ios',
+      timeoutMs: IOS_CAP_SYNC_TIMEOUT_MS,
+    });
+
+    const reuseRunSpy = vi.fn().mockResolvedValue(undefined);
+    await syncIosProject({
+      check: true,
+      env: { TURNLEAF_REUSE_WEB_BUILD: 'true' },
+      execFileSyncImpl: () => '',
+      run: reuseRunSpy,
+    });
+
+    expect(reuseRunSpy).toHaveBeenCalledTimes(1);
+    expect(reuseRunSpy.mock.calls[0][1]).toEqual(['exec', '--', 'cap', 'sync', 'ios']);
+    expect(reuseRunSpy.mock.calls[0][2]).toMatchObject({
+      label: 'cap sync ios',
+      timeoutMs: IOS_CAP_SYNC_TIMEOUT_MS,
+    });
   });
 
   it('validates Package.resolved pins against CapApp-SPM and plugin manifests', () => {

@@ -1,5 +1,6 @@
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { verifyGitCleanAndroid } from './check-capacitor-manifests.mjs';
 import { runCommand } from './run-command.mjs';
 import {
   detectJavaCompatibility,
@@ -12,6 +13,11 @@ import {
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const projectRoot = dirname(scriptDirectory);
 const androidDirectory = join(projectRoot, 'android');
+
+export const ANDROID_WEB_BUILD_TIMEOUT_MS = 300_000;
+export const ANDROID_CAP_SYNC_TIMEOUT_MS = 180_000;
+export const ANDROID_GRADLE_TIMEOUT_MS = 900_000;
+export const ANDROID_GRADLE_STOP_TIMEOUT_MS = 60_000;
 
 const SIGNING_ENV_KEYS = [
   'TURNLEAF_STORE_FILE',
@@ -74,7 +80,7 @@ export async function main(
     validateSdk = () => validateAndroidSdk(sdkCandidates({ env: environment, platform })),
     detectJava = detectJavaCompatibility,
     run = runCommand,
-    verifyAndroidGitClean,
+    verifyAndroidGitClean = verifyGitCleanAndroid,
     log = console.log,
     errorLog = console.error,
   } = {},
@@ -113,29 +119,43 @@ export async function main(
   log(`Using Android SDK at ${sdk.sdk.path} for Capacitor and Gradle.`);
 
   try {
-    const runAndroidGitCleanCheck =
-      verifyAndroidGitClean ??
-      (checkAndroidGitClean
-        ? (await import('./check-capacitor-manifests.mjs')).verifyGitCleanAndroid
-        : null);
-    if (!reuseWebBuild) await run(npm, ['run', 'build'], { cwd: projectRoot, env: baseEnv });
+    if (!reuseWebBuild) {
+      await run(npm, ['run', 'build'], {
+        cwd: projectRoot,
+        env: baseEnv,
+        label: 'npm run build',
+        timeoutMs: ANDROID_WEB_BUILD_TIMEOUT_MS,
+      });
+    }
     await run(npm, ['exec', '--', 'cap', 'sync', 'android'], {
       cwd: projectRoot,
       env: baseEnv,
+      label: 'cap sync android',
+      timeoutMs: ANDROID_CAP_SYNC_TIMEOUT_MS,
     });
     if (checkAndroidGitClean) {
-      runAndroidGitCleanCheck({ cwd: projectRoot, errorLog });
+      verifyAndroidGitClean({ cwd: projectRoot, errorLog });
     }
     let buildError;
     let stopError;
     try {
-      await run(gradle, args, { cwd: androidDirectory, env: gradleEnv });
+      await run(gradle, args, {
+        cwd: androidDirectory,
+        env: gradleEnv,
+        label: `${gradle} ${args[0]}`,
+        timeoutMs: ANDROID_GRADLE_TIMEOUT_MS,
+      });
     } catch (error) {
       buildError = error;
     } finally {
       if (mode === 'release') {
         try {
-          await run(gradle, ['--stop'], { cwd: androidDirectory, env: baseEnv });
+          await run(gradle, ['--stop'], {
+            cwd: androidDirectory,
+            env: baseEnv,
+            label: `${gradle} --stop`,
+            timeoutMs: ANDROID_GRADLE_STOP_TIMEOUT_MS,
+          });
         } catch (error) {
           stopError = error;
         }
@@ -144,7 +164,7 @@ export async function main(
     if (buildError) throw buildError;
     if (stopError) throw stopError;
     if (checkAndroidGitClean) {
-      runAndroidGitCleanCheck({ cwd: projectRoot, errorLog });
+      verifyAndroidGitClean({ cwd: projectRoot, errorLog });
     }
   } catch (error) {
     errorLog(error.message);
