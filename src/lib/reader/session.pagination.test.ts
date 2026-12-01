@@ -1629,4 +1629,309 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
 
     session.destroy();
   });
+
+  it('rebuilds the visual index when chapter layout changes move unsampled text nodes into view while sampled and existing candidate nodes stay fixed', async () => {
+    const cfiBase = '/6/2[sec-unsampled-shift]';
+    const unsampledShiftMarkup = [
+      '<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><head><style id="chapter-rules">.callout { position: relative; }</style></head><body>',
+      '  <p id="node-0-sampled-first">\n      SampledFirst anchorZero\n  </p>',
+      '  <aside id="node-1-unsampled-banner" class="callout">\n      MovedBanner unsampledTop\n  </aside>',
+      '  <p id="node-2-fixed-p0-end">\n      FixedPageOne candidateEnd\n  </p>',
+      '  <p id="node-3-unsampled-caption">\n      ImageCaption unsampledLead\n  </p>',
+      '  <p id="node-4-sampled-mid">\n      SampledMiddle anchorFour\n  </p>',
+      '  <aside id="node-5-unsampled-footer">\n      MovedFooter unsampledBottom\n  </aside>',
+      '  <p id="node-6-fixed-p2-top">\n      FixedPageThree upperSix\n  </p>',
+      '  <p id="node-7-fixed-p2-mid">\n      FixedPageThree middleSeven\n  </p>',
+      '  <p id="node-8-sampled-last">\n      SampledLast anchorEight\n  </p>',
+      '  <figure><img id="chapter-diagram" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="Diagram" /></figure>',
+      '</body></html>',
+    ].join('\n');
+
+    let diagramLoaded = false;
+
+    function cssSheetHasMovedFooterRule(doc: Document): boolean {
+      const sheets = doc.styleSheets;
+      for (let i = 0; i < sheets.length; i += 1) {
+        const rules = sheets[i]?.cssRules;
+        if (!rules) continue;
+        for (let r = 0; r < rules.length; r += 1) {
+          if (rules[r]?.cssText?.includes('#node-5-unsampled-footer')) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    function applyChapterLayoutsFromLiveDom(doc: Document): void {
+      const assignBox = (elementId: string, pageIndex: number, leftInPage: number, top: number) => {
+        const el = doc.getElementById(elementId);
+        const textNode = el?.firstChild as Text | null;
+        if (!textNode) throw new Error(`Missing text node for #${elementId}`);
+        const matches = [...textNode.data.matchAll(/\S+/g)];
+        const words = matches.map((match, idx) => {
+          const left = pageIndex * VIEWPORT_WIDTH + leftInPage + idx * 96;
+          const right = left + 88;
+          return {
+            start: match.index!,
+            end: match.index! + match[0].length,
+            rect: { left, right, top, bottom: top + 20 },
+          };
+        });
+        layoutRegistry.set(textNode, {
+          words,
+          union: {
+            left: Math.min(...words.map((w) => w.rect.left)),
+            right: Math.max(...words.map((w) => w.rect.right)),
+            top: Math.min(...words.map((w) => w.rect.top)),
+            bottom: Math.max(...words.map((w) => w.rect.bottom)),
+          },
+        });
+      };
+
+      const bannerMoved =
+        doc.getElementById('node-1-unsampled-banner')?.classList.contains('pinned-page-one') ??
+        false;
+      const footerMoved = cssSheetHasMovedFooterRule(doc);
+
+      // Sampled checkpoints for 9 nodes (indices 0, 2, 4, 6, 8) AND Page 0's initial candidate endpoints (0 and 2) NEVER move!
+      assignBox('node-0-sampled-first', 0, 24, 140);
+      assignBox('node-1-unsampled-banner', bannerMoved ? 0 : 1, 24, bannerMoved ? 36 : 48);
+      assignBox('node-2-fixed-p0-end', 0, 24, 260);
+      assignBox('node-3-unsampled-caption', diagramLoaded ? 0 : 1, 24, diagramLoaded ? 12 : 160);
+      assignBox('node-4-sampled-mid', 1, 24, 300);
+      assignBox('node-5-unsampled-footer', footerMoved ? 0 : 2, 24, footerMoved ? 680 : 680);
+      assignBox('node-6-fixed-p2-top', 2, 24, 120);
+      assignBox('node-7-fixed-p2-mid', 2, 24, 280);
+      assignBox('node-8-sampled-last', 2, 24, 520);
+    }
+
+    function computeReferencePageCfiPair(
+      doc: Document,
+      base: string,
+      pageStart: number,
+      pageEnd: number,
+    ): { start: string; end: string; startWord: string; endWord: string } {
+      const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+      const visibleWords: Array<{
+        range: Range;
+        word: string;
+        rect: DOMRect;
+        domOrder: number;
+        wordOrder: number;
+      }> = [];
+      let domOrder = 0;
+      for (let current = walker.nextNode(); current; current = walker.nextNode()) {
+        if (current.parentElement?.localName.toLowerCase() === 'style') continue;
+        const textNode = current as Text;
+        if (textNode.data.trim().length === 0) continue;
+        let wordOrder = 0;
+        for (const match of textNode.data.matchAll(/\S+/g)) {
+          const range = doc.createRange();
+          range.setStart(textNode, match.index!);
+          range.setEnd(textNode, match.index! + match[0].length);
+          const rect = range.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0 && rect.left < pageEnd && rect.right > pageStart) {
+            visibleWords.push({
+              range,
+              word: match[0],
+              rect,
+              domOrder,
+              wordOrder,
+            });
+          }
+          wordOrder += 1;
+        }
+        domOrder += 1;
+      }
+
+      const sameLine = (a: DOMRect, b: DOMRect): boolean =>
+        Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > Math.min(a.height, b.height) * 0.5;
+
+      const sortedForStart = [...visibleWords].sort((a, b) => {
+        if (!sameLine(a.rect, b.rect) && a.rect.top !== b.rect.top) {
+          return a.rect.top - b.rect.top;
+        }
+        return a.rect.left - b.rect.left || a.domOrder - b.domOrder || a.wordOrder - b.wordOrder;
+      });
+      const sortedForEnd = [...visibleWords].sort((a, b) => {
+        if (!sameLine(a.rect, b.rect) && a.rect.bottom !== b.rect.bottom) {
+          return a.rect.bottom - b.rect.bottom;
+        }
+        return a.rect.right - b.rect.right || a.domOrder - b.domOrder || a.wordOrder - b.wordOrder;
+      });
+
+      const first = sortedForStart[0]!;
+      const last = sortedForEnd[sortedForEnd.length - 1]!;
+      const startRange = first.range.cloneRange();
+      startRange.collapse(true);
+      const endRange = last.range.cloneRange();
+      endRange.collapse(false);
+      return {
+        start: new EpubCFI(startRange, base).toString(),
+        end: new EpubCFI(endRange, base).toString(),
+        startWord: first.word,
+        endWord: last.word,
+      };
+    }
+
+    const { book, sections } = createRealRenditionBook([
+      { href: 'unsampled-shift.xhtml', paragraphs: 1 },
+    ]);
+    const initialDoc = new DOMParser().parseFromString(
+      unsampledShiftMarkup,
+      'application/xhtml+xml',
+    );
+    Object.defineProperty(initialDoc, 'defaultView', { value: window, configurable: true });
+    applyChapterLayoutsFromLiveDom(initialDoc);
+    sections[0]!.cfiBase = cfiBase;
+    sections[0]!.markup = unsampledShiftMarkup;
+    sections[0]!.paragraphCount = 0;
+    sections[0]!.totalPages = 3;
+    sections[0]!.registerCustomLayouts = (doc) => {
+      applyChapterLayoutsFromLiveDom(doc);
+      const img = doc.getElementById('chapter-diagram');
+      img?.addEventListener('load', () => {
+        diagramLoaded = true;
+        applyChapterLayoutsFromLiveDom(doc);
+      });
+    };
+    sections[0]!.doc = initialDoc;
+    activeBookRef.current = book;
+
+    const session = new ReaderSession('book.epub');
+    const reported: ReaderLocation[] = [];
+    await runWithFrames(
+      session.open(
+        viewport,
+        null,
+        null,
+        null,
+        defaultAppearance,
+        (location) => reported.push(location),
+        vi.fn(),
+      ),
+    );
+    await settleQueueAndFrames();
+
+    const manager = (
+      session as unknown as {
+        rendition: {
+          reportLocation: () => Promise<void>;
+          manager: {
+            mapping: {
+              page: (
+                contents: EpubContents,
+                base: string,
+                start: number,
+                end: number,
+              ) => { start: string; end: string };
+              findStart: (root: Node, start: number, end: number) => Range;
+              findEnd: (root: Node, start: number, end: number) => Range;
+            };
+            views: { first: () => { contents: EpubContents } };
+          };
+        };
+      }
+    ).rendition.manager;
+
+    const rendition = (
+      session as unknown as {
+        rendition: {
+          reportLocation: () => Promise<void>;
+        };
+      }
+    ).rendition;
+
+    const contents = manager.views.first().contents;
+    const liveDoc = contents.document;
+
+    const measureNodeBox = (elementId: string) => {
+      const range = liveDoc.createRange();
+      range.selectNodeContents(liveDoc.getElementById(elementId)!.firstChild!);
+      const rect = range.getBoundingClientRect();
+      return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
+    };
+
+    const fixedIds = [
+      'node-0-sampled-first',
+      'node-2-fixed-p0-end',
+      'node-4-sampled-mid',
+      'node-6-fixed-p2-top',
+      'node-7-fixed-p2-mid',
+      'node-8-sampled-last',
+    ];
+    const baselineFixedBoxes = Object.fromEntries(fixedIds.map((id) => [id, measureNodeBox(id)]));
+
+    // Baseline Page 0: starts at SampledFirst, ends at candidateEnd
+    const baselineRef = computeReferencePageCfiPair(liveDoc, cfiBase, 0, VIEWPORT_WIDTH);
+    expect(baselineRef.startWord).toBe('SampledFirst');
+    expect(baselineRef.endWord).toBe('candidateEnd');
+    expect(manager.mapping.page(contents, cfiBase, 0, VIEWPORT_WIDTH)).toEqual({
+      start: baselineRef.start,
+      end: baselineRef.end,
+    });
+
+    // 1. Move unsampled node-1 (index 1) from Page 1 into Page 0 via a chapter DOM class change
+    liveDoc.getElementById('node-1-unsampled-banner')!.classList.add('pinned-page-one');
+    applyChapterLayoutsFromLiveDom(liveDoc);
+
+    // Confirm all sampled nodes and existing Page 0 endpoints remain completely fixed
+    expect(Object.fromEntries(fixedIds.map((id) => [id, measureNodeBox(id)]))).toEqual(
+      baselineFixedBoxes,
+    );
+
+    const afterDomShiftRef = computeReferencePageCfiPair(liveDoc, cfiBase, 0, VIEWPORT_WIDTH);
+    expect(afterDomShiftRef.startWord).toBe('MovedBanner');
+    expect(afterDomShiftRef.endWord).toBe('candidateEnd');
+    expect(manager.mapping.page(contents, cfiBase, 0, VIEWPORT_WIDTH)).toEqual({
+      start: afterDomShiftRef.start,
+      end: afterDomShiftRef.end,
+    });
+    const startAfterDom = manager.mapping.findStart(liveDoc.body, 0, VIEWPORT_WIDTH).cloneRange();
+    startAfterDom.collapse(true);
+    expect(new EpubCFI(startAfterDom, cfiBase).toString()).toBe(afterDomShiftRef.start);
+
+    // 2. Move unsampled node-5 (index 5) from Page 2 into Page 0 via a CSSOM insertRule change (zero DOM mutations)
+    const chapterStyle = liveDoc.getElementById('chapter-rules') as HTMLStyleElement;
+    chapterStyle.sheet!.insertRule(
+      '#node-5-unsampled-footer { position: absolute; left: 24px; top: 680px; }',
+    );
+    applyChapterLayoutsFromLiveDom(liveDoc);
+    expect(Object.fromEntries(fixedIds.map((id) => [id, measureNodeBox(id)]))).toEqual(
+      baselineFixedBoxes,
+    );
+
+    const afterCssomShiftRef = computeReferencePageCfiPair(liveDoc, cfiBase, 0, VIEWPORT_WIDTH);
+    expect(afterCssomShiftRef.startWord).toBe('MovedBanner');
+    expect(afterCssomShiftRef.endWord).toBe('unsampledBottom');
+    expect(manager.mapping.page(contents, cfiBase, 0, VIEWPORT_WIDTH)).toEqual({
+      start: afterCssomShiftRef.start,
+      end: afterCssomShiftRef.end,
+    });
+    const endAfterCssom = manager.mapping.findEnd(liveDoc.body, 0, VIEWPORT_WIDTH).cloneRange();
+    endAfterCssom.collapse(false);
+    expect(new EpubCFI(endAfterCssom, cfiBase).toString()).toBe(afterCssomShiftRef.end);
+
+    // 3. Move unsampled node-3 (index 3) from Page 1 into Page 0 via an async chapter image load event (zero DOM/CSSOM mutations)
+    const diagramImg = liveDoc.getElementById('chapter-diagram')!;
+    diagramImg.dispatchEvent(new liveDoc.defaultView!.Event('load'));
+    expect(Object.fromEntries(fixedIds.map((id) => [id, measureNodeBox(id)]))).toEqual(
+      baselineFixedBoxes,
+    );
+
+    const afterLoadShiftRef = computeReferencePageCfiPair(liveDoc, cfiBase, 0, VIEWPORT_WIDTH);
+    expect(afterLoadShiftRef.startWord).toBe('ImageCaption');
+    expect(afterLoadShiftRef.endWord).toBe('unsampledBottom');
+    expect(manager.mapping.page(contents, cfiBase, 0, VIEWPORT_WIDTH)).toEqual({
+      start: afterLoadShiftRef.start,
+      end: afterLoadShiftRef.end,
+    });
+
+    await runWithFrames(rendition.reportLocation());
+    await settleQueueAndFrames();
+    expect(reported.at(-1)?.cfi).toBe(afterLoadShiftRef.start);
+
+    session.destroy();
+  });
 });

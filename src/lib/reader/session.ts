@@ -243,6 +243,7 @@ interface SectionVisualIndex {
   horizontal: boolean;
   direction: string;
   pageSpan: number;
+  layoutSignature: string;
   entries: VisualTextNodeEntry[];
   sortedEntries: VisualTextNodeEntry[];
   sortedAxisStarts: Float64Array;
@@ -254,7 +255,10 @@ interface SectionVisualIndex {
 interface CachedSectionTextNodes {
   root: Element;
   nodes: Text[];
+  nodesDirty: boolean;
   visualIndex: SectionVisualIndex | null;
+  drainMutations: (() => void) | null;
+  cleanup: (() => void) | null;
 }
 
 interface VisualWordCandidate {
@@ -404,11 +408,165 @@ function measureFirstWordRect(node: Text, probeRange: Range): DOMRect {
   return probeRange.getBoundingClientRect();
 }
 
+function fnv1aUpdateString(hash: number, value: string): number {
+  let h = hash >>> 0;
+  for (let i = 0; i < value.length; i += 1) {
+    h ^= value.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h;
+}
+
+function fnv1aUpdateNumber(hash: number, value: number): number {
+  const normalized = Number.isFinite(value) ? Math.round(value * 2) : 0;
+  let h = (hash ^ (normalized & 0xffff)) >>> 0;
+  h = Math.imul(h, 0x01000193) >>> 0;
+  h = (h ^ ((normalized >>> 16) & 0xffff)) >>> 0;
+  return Math.imul(h, 0x01000193) >>> 0;
+}
+
+function appendCssRulesHash(hash: number, rules: CSSRuleList | undefined | null): number {
+  if (!rules) return hash;
+  let h = fnv1aUpdateNumber(hash, rules.length);
+  for (let i = 0; i < rules.length; i += 1) {
+    const rule = rules[i];
+    if (!rule) continue;
+    h = fnv1aUpdateString(h, rule.cssText ?? '');
+  }
+  return h;
+}
+
+function documentStylesMentionTabIndex(doc: Document): boolean {
+  const sheets = doc.styleSheets;
+  if (sheets) {
+    for (let i = 0; i < sheets.length; i += 1) {
+      const sheet = sheets[i];
+      if (!sheet) continue;
+      try {
+        const rules = sheet.cssRules;
+        for (let r = 0; r < rules.length; r += 1) {
+          if (rules[r]?.cssText?.toLowerCase().includes('tabindex')) return true;
+        }
+      } catch {
+        return true;
+      }
+    }
+  }
+  const styleElements = doc.getElementsByTagName('style');
+  for (let i = 0; i < styleElements.length; i += 1) {
+    if (styleElements[i]?.textContent?.toLowerCase().includes('tabindex')) return true;
+  }
+  return false;
+}
+
+function hasRunningDocumentAnimations(doc: Document): boolean {
+  const animatable = doc as Document & {
+    getAnimations?: (() => Array<{ playState?: string }>) | undefined;
+  };
+  if (typeof animatable.getAnimations !== 'function') return false;
+  try {
+    return animatable.getAnimations().some((animation) => animation?.playState === 'running');
+  } catch {
+    return false;
+  }
+}
+
+function captureDocumentLayoutSignature(doc: Document, root: Element): string {
+  let hash = 0x811c9dc5;
+  const docEl = doc.documentElement as HTMLElement | null;
+  const rootEl = root as HTMLElement;
+  if (docEl) {
+    hash = fnv1aUpdateNumber(hash, docEl.clientWidth || 0);
+    hash = fnv1aUpdateNumber(hash, docEl.clientHeight || 0);
+    hash = fnv1aUpdateNumber(hash, docEl.scrollWidth || 0);
+    hash = fnv1aUpdateNumber(hash, docEl.scrollHeight || 0);
+    hash = fnv1aUpdateNumber(hash, docEl.offsetWidth || 0);
+    hash = fnv1aUpdateNumber(hash, docEl.offsetHeight || 0);
+  }
+  hash = fnv1aUpdateNumber(hash, rootEl.clientWidth || 0);
+  hash = fnv1aUpdateNumber(hash, rootEl.clientHeight || 0);
+  hash = fnv1aUpdateNumber(hash, rootEl.scrollWidth || 0);
+  hash = fnv1aUpdateNumber(hash, rootEl.scrollHeight || 0);
+  hash = fnv1aUpdateNumber(hash, rootEl.offsetWidth || 0);
+  hash = fnv1aUpdateNumber(hash, rootEl.offsetHeight || 0);
+
+  const win = doc.defaultView;
+  if (win) {
+    hash = fnv1aUpdateNumber(hash, win.innerWidth || 0);
+    hash = fnv1aUpdateNumber(hash, win.innerHeight || 0);
+    hash = fnv1aUpdateNumber(hash, (win.devicePixelRatio || 1) * 100);
+    hash = fnv1aUpdateString(hash, win.location?.hash ?? '');
+  }
+
+  const fonts = (doc as Document & { fonts?: { status?: string; size?: number } }).fonts;
+  if (fonts) {
+    hash = fnv1aUpdateString(hash, fonts.status ?? '');
+    hash = fnv1aUpdateNumber(hash, fonts.size ?? 0);
+  }
+
+  const sheets = doc.styleSheets;
+  if (sheets) {
+    hash = fnv1aUpdateNumber(hash, sheets.length);
+    for (let i = 0; i < sheets.length; i += 1) {
+      const sheet = sheets[i];
+      if (!sheet) continue;
+      hash = fnv1aUpdateNumber(hash, sheet.disabled ? 1 : 0);
+      hash = fnv1aUpdateString(hash, sheet.media?.mediaText ?? '');
+      try {
+        hash = appendCssRulesHash(hash, sheet.cssRules);
+      } catch {
+        const ownerText = (sheet.ownerNode as Element | null)?.textContent ?? '';
+        hash = fnv1aUpdateString(hash, ownerText);
+      }
+    }
+  }
+
+  const images = root.getElementsByTagName('img');
+  hash = fnv1aUpdateNumber(hash, images.length);
+  for (let i = 0; i < images.length; i += 1) {
+    const img = images[i]!;
+    hash = fnv1aUpdateNumber(hash, img.complete ? 1 : 0);
+    hash = fnv1aUpdateNumber(hash, img.naturalWidth || 0);
+    hash = fnv1aUpdateNumber(hash, img.naturalHeight || 0);
+    hash = fnv1aUpdateNumber(hash, img.width || 0);
+    hash = fnv1aUpdateNumber(hash, img.height || 0);
+  }
+
+  return hash.toString(36);
+}
+
+function collectEligibleSectionTextNodes(doc: Document, root: Element): Text[] {
+  const nodes: Text[] = [];
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+    acceptNode(node: Node): number {
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        const element = node as Element;
+        if (
+          SKIPPED_TEXT_PARENTS.has(element.localName.toLowerCase()) ||
+          element.hasAttribute('hidden')
+        ) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_SKIP;
+      }
+      return (node as Text).data.trim().length > 0
+        ? NodeFilter.FILTER_ACCEPT
+        : NodeFilter.FILTER_REJECT;
+    },
+  });
+
+  for (let current = walker.nextNode(); current; current = walker.nextNode()) {
+    nodes.push(current as Text);
+  }
+  return nodes;
+}
+
 function buildSectionVisualIndex(
   nodes: Text[],
   horizontal: boolean,
   direction: string,
   pageSpan: number,
+  layoutSignature: string,
   probeRange: Range,
 ): SectionVisualIndex {
   const entries: VisualTextNodeEntry[] = [];
@@ -524,6 +682,7 @@ function buildSectionVisualIndex(
     horizontal,
     direction,
     pageSpan,
+    layoutSignature,
     entries,
     sortedEntries,
     sortedAxisStarts,
@@ -1155,6 +1314,7 @@ export class ReaderSession {
   private epubContainer: HTMLElement | null = null;
   private lockedScrollLeft = 0;
   private displayOperationCount = 0;
+  private syncingColumnLinksDepth = 0;
   private aligningFocusTarget: Element | null = null;
   private startedListener: (() => void) | null = null;
   private renderedListener: (() => void) | null = null;
@@ -1608,22 +1768,28 @@ export class ReaderSession {
 
   syncVisibleColumnLinks(): void {
     if (!this.rendition) return;
-    for (const contents of this.getActiveContents()) {
-      const doc = contents.document;
-      if (!doc) continue;
-      const metrics = this.getViewportMetrics(contents);
-      if (!metrics) continue;
-      const links = doc.querySelectorAll<HTMLElement>(FOCUSABLE_LINK_SELECTOR);
-      for (const link of links) {
-        if (this.isElementVisibleInViewport(link, contents, metrics)) {
-          this.restoreSavedTabIndex(link);
-        } else {
-          if (!link.hasAttribute(SAVED_TABINDEX_ATTR)) {
-            link.setAttribute(SAVED_TABINDEX_ATTR, link.getAttribute('tabindex') ?? '');
+    this.syncingColumnLinksDepth += 1;
+    try {
+      for (const contents of this.getActiveContents()) {
+        const doc = contents.document;
+        if (!doc) continue;
+        const metrics = this.getViewportMetrics(contents);
+        if (!metrics) continue;
+        const links = doc.querySelectorAll<HTMLElement>(FOCUSABLE_LINK_SELECTOR);
+        for (const link of links) {
+          if (this.isElementVisibleInViewport(link, contents, metrics)) {
+            this.restoreSavedTabIndex(link);
+          } else {
+            if (!link.hasAttribute(SAVED_TABINDEX_ATTR)) {
+              link.setAttribute(SAVED_TABINDEX_ATTR, link.getAttribute('tabindex') ?? '');
+            }
+            link.setAttribute('tabindex', '-1');
           }
-          link.setAttribute('tabindex', '-1');
         }
+        this.sectionTextNodeCache.get(doc)?.drainMutations?.();
       }
+    } finally {
+      this.syncingColumnLinksDepth = Math.max(0, this.syncingColumnLinksDepth - 1);
     }
   }
 
@@ -1805,7 +1971,7 @@ export class ReaderSession {
     this.inFlightTurnSequences.length = 0;
     this.pendingReports.length = 0;
     this.appliedLayoutState = null;
-    this.sectionTextNodeCache.clear();
+    this.invalidateTextNodeCache();
     for (const abort of [...this.pendingViewWaits]) {
       abort();
     }
@@ -2003,6 +2169,7 @@ export class ReaderSession {
     if (!view.contents || view.displayed === false) return;
     (view.contents as unknown as ExpandableContents).resizeCheck?.();
     view.expand?.();
+    this.invalidateVisualIndex(view.contents.document);
     view.pane?.render?.();
   }
 
@@ -2789,6 +2956,7 @@ export class ReaderSession {
       manager.setLayout = (layout: EpubLayoutLike) => {
         this.patchLayout(layout);
         originalSetLayout(layout);
+        this.invalidateVisualIndex();
         if (manager.mapping) this.patchMapping(manager.mapping);
       };
     }
@@ -2797,6 +2965,7 @@ export class ReaderSession {
       const originalUpdateAxis = manager.updateAxis.bind(manager);
       manager.updateAxis = (axis: string, forceUpdate?: boolean) => {
         originalUpdateAxis(axis, forceUpdate);
+        this.invalidateVisualIndex();
         if (manager.mapping) this.patchMapping(manager.mapping);
       };
     }
@@ -2846,15 +3015,64 @@ export class ReaderSession {
         this.applyThemeCssToDocument(contents.document, this.themeCss);
       }
       this.wrapContentsColumns(contents);
-      return originalFormat(contents, section, axis);
+      const formatted = originalFormat(contents, section, axis);
+      this.invalidateVisualIndex(contents?.document);
+      return formatted;
     };
   }
 
   private wrapContentsColumns(contents: Contents | null | undefined): void {
-    if (!contents || this.patchedContents.has(contents) || typeof contents.columns !== 'function') {
+    if (!contents || this.patchedContents.has(contents)) {
       return;
     }
     this.patchedContents.add(contents);
+
+    const contentsWithEvents = contents as Contents & {
+      on?: ((event: string, listener: () => void) => void) | undefined;
+      off?: ((event: string, listener: () => void) => void) | undefined;
+    } & Record<string, unknown>;
+    if (typeof contentsWithEvents.on === 'function') {
+      const onContentsLayoutChange = () => {
+        this.invalidateVisualIndex(contents.document);
+      };
+      contentsWithEvents.on('expand', onContentsLayoutChange);
+      contentsWithEvents.on('resize', onContentsLayoutChange);
+      this.addContentCleanup(contents, () => {
+        contentsWithEvents.off?.('expand', onContentsLayoutChange);
+        contentsWithEvents.off?.('resize', onContentsLayoutChange);
+      });
+    }
+
+    for (const methodName of [
+      'expand',
+      'resizeCheck',
+      'scaler',
+      'fit',
+      'css',
+      'addClass',
+      'removeClass',
+      'addStylesheet',
+      'addStylesheetRules',
+    ]) {
+      const originalMethod = contentsWithEvents[methodName];
+      if (typeof originalMethod === 'function' && !('_isMockFunction' in originalMethod)) {
+        const boundMethod = (originalMethod as (...args: unknown[]) => unknown).bind(contents);
+        contentsWithEvents[methodName] = (...args: unknown[]) => {
+          const result = boundMethod(...args);
+          this.invalidateVisualIndex(contents.document);
+          if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+            return Promise.resolve(result).finally(() => {
+              this.invalidateVisualIndex(contents.document);
+            });
+          }
+          return result;
+        };
+      }
+    }
+
+    if (typeof contents.columns !== 'function') {
+      return;
+    }
     const originalColumns = contents.columns.bind(contents);
     contents.columns = (
       width: number,
@@ -2864,6 +3082,7 @@ export class ReaderSession {
       dir: string,
     ) => {
       originalColumns(width, height, columnWidth, gap, dir);
+      this.invalidateVisualIndex(contents.document);
       const appearance = this.appearance;
       const content = (contents.content ?? contents.document?.body) as HTMLElement | undefined;
       if (!appearance || !content?.style) return;
@@ -2900,6 +3119,7 @@ export class ReaderSession {
       if (view?.contents !== contents || view.displayed === false) return;
       manager.layout!.format!(contents, view.section, view.axis);
       view.expand?.();
+      this.invalidateVisualIndex(contents.document);
       view.pane?.render?.();
     });
   }
@@ -3050,9 +3270,16 @@ export class ReaderSession {
       index.horizontal !== horizontal ||
       index.direction !== direction ||
       index.pageSpan !== pageSpan ||
-      !this.isVisualIndexFresh(index, probeRange)
+      !this.isVisualIndexFresh(doc, root, index, probeRange)
     ) {
-      index = buildSectionVisualIndex(nodes, horizontal, direction, pageSpan, probeRange);
+      index = buildSectionVisualIndex(
+        nodes,
+        horizontal,
+        direction,
+        pageSpan,
+        captureDocumentLayoutSignature(doc, root),
+        probeRange,
+      );
       sectionCache.visualIndex = index;
     }
 
@@ -3089,17 +3316,29 @@ export class ReaderSession {
     }
 
     if (allowRebuild && overlapping.length > 0) {
-      const firstCandidate = overlapping[0]!;
-      const lastCandidate = overlapping[overlapping.length - 1]!;
-      const firstLive = measureTextNodeRect(firstCandidate.node, probeRange);
-      const lastLive =
-        lastCandidate === firstCandidate
-          ? firstLive
-          : measureTextNodeRect(lastCandidate.node, probeRange);
-      if (
-        !rectsApproximatelyEqual(firstLive, firstCandidate.rect) ||
-        !rectsApproximatelyEqual(lastLive, lastCandidate.rect)
-      ) {
+      let staleCandidate = false;
+      const stride = overlapping.length > 64 ? Math.ceil(overlapping.length / 32) : 1;
+      for (let i = 0; i < overlapping.length; i += stride) {
+        const candidate = overlapping[i]!;
+        if (
+          !rectsApproximatelyEqual(measureTextNodeRect(candidate.node, probeRange), candidate.rect)
+        ) {
+          staleCandidate = true;
+          break;
+        }
+      }
+      if (!staleCandidate && stride > 1) {
+        const lastCandidate = overlapping[overlapping.length - 1]!;
+        if (
+          !rectsApproximatelyEqual(
+            measureTextNodeRect(lastCandidate.node, probeRange),
+            lastCandidate.rect,
+          )
+        ) {
+          staleCandidate = true;
+        }
+      }
+      if (staleCandidate) {
         sectionCache.visualIndex = null;
         return this.resolvePageRanges(
           doc,
@@ -3340,70 +3579,250 @@ export class ReaderSession {
     return best;
   }
 
-  private isVisualIndexFresh(index: SectionVisualIndex, probeRange: Range): boolean {
-    if (index.entries.length === 0) return true;
-    const first = index.entries[0]!;
-    if (!rectsApproximatelyEqual(measureTextNodeRect(first.node, probeRange), first.rect)) {
-      return false;
-    }
-    if (index.entries.length > 2) {
-      const mid = index.entries[index.entries.length >>> 1]!;
-      if (!rectsApproximatelyEqual(measureTextNodeRect(mid.node, probeRange), mid.rect)) {
-        return false;
-      }
-    }
-    if (index.entries.length > 1) {
-      const last = index.entries[index.entries.length - 1]!;
-      if (!rectsApproximatelyEqual(measureTextNodeRect(last.node, probeRange), last.rect)) {
+  private isVisualIndexFresh(
+    doc: Document,
+    root: Element,
+    index: SectionVisualIndex,
+    probeRange: Range,
+  ): boolean {
+    if (hasRunningDocumentAnimations(doc)) return false;
+    if (index.layoutSignature !== captureDocumentLayoutSignature(doc, root)) return false;
+    const count = index.entries.length;
+    if (count === 0) return true;
+    const sampleIndices =
+      count <= 5
+        ? Array.from({ length: count }, (_, idx) => idx)
+        : [0, count >>> 2, count >>> 1, (count * 3) >>> 2, count - 1];
+    let prevIdx = -1;
+    for (const sampleIdx of sampleIndices) {
+      if (sampleIdx === prevIdx) continue;
+      prevIdx = sampleIdx;
+      const sample = index.entries[sampleIdx]!;
+      if (!rectsApproximatelyEqual(measureTextNodeRect(sample.node, probeRange), sample.rect)) {
         return false;
       }
     }
     return true;
   }
 
+  private attachSectionLayoutObservers(doc: Document, entry: CachedSectionTextNodes): void {
+    const cleanups: Array<() => void> = [];
+    const invalidateIndex = () => {
+      entry.visualIndex = null;
+    };
+
+    const observeTarget = doc.documentElement ?? entry.root;
+    if (typeof MutationObserver === 'function' && observeTarget) {
+      const handleRecords = (records: MutationRecord[]) => {
+        let shouldInvalidateIndex = false;
+        let shouldRebuildNodes = false;
+        for (const record of records) {
+          if (record.type === 'attributes') {
+            const attr = record.attributeName?.toLowerCase() ?? '';
+            if (attr === SAVED_TABINDEX_ATTR) continue;
+            if (
+              attr === 'tabindex' &&
+              this.syncingColumnLinksDepth > 0 &&
+              !documentStylesMentionTabIndex(doc)
+            ) {
+              continue;
+            }
+            shouldInvalidateIndex = true;
+            if (attr === 'hidden') {
+              shouldRebuildNodes = true;
+            }
+          } else if (record.type === 'characterData') {
+            shouldInvalidateIndex = true;
+            const parentTag = record.target.parentElement?.localName.toLowerCase() ?? '';
+            if (parentTag !== 'style') {
+              shouldRebuildNodes = true;
+            }
+          } else {
+            shouldInvalidateIndex = true;
+            shouldRebuildNodes = true;
+          }
+        }
+        if (shouldRebuildNodes) {
+          entry.nodesDirty = true;
+        }
+        if (shouldInvalidateIndex) {
+          entry.visualIndex = null;
+        }
+      };
+      const mutationObserver = new MutationObserver(handleRecords);
+      mutationObserver.observe(observeTarget, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+      });
+      entry.drainMutations = () => {
+        const pending = mutationObserver.takeRecords();
+        if (pending.length > 0) {
+          handleRecords(pending);
+        }
+      };
+      cleanups.push(() => {
+        mutationObserver.disconnect();
+        entry.drainMutations = null;
+      });
+    }
+
+    if (typeof ResizeObserver === 'function') {
+      const observedSizes = new WeakMap<Element, { width: number; height: number }>();
+      const recordElementSize = (el: Element): { width: number; height: number } => {
+        const htmlEl = el as HTMLElement;
+        return {
+          width: Math.round(htmlEl.scrollWidth || htmlEl.clientWidth || 0),
+          height: Math.round(htmlEl.scrollHeight || htmlEl.clientHeight || 0),
+        };
+      };
+      const resizeObserver = new ResizeObserver((entries) => {
+        for (const resizeEntry of entries) {
+          const target = resizeEntry.target;
+          const nextSize = recordElementSize(target);
+          const prevSize = observedSizes.get(target);
+          observedSizes.set(target, nextSize);
+          if (
+            !prevSize ||
+            prevSize.width !== nextSize.width ||
+            prevSize.height !== nextSize.height
+          ) {
+            entry.visualIndex = null;
+          }
+        }
+      });
+      const targets =
+        doc.documentElement && doc.documentElement !== entry.root
+          ? [doc.documentElement, entry.root]
+          : [entry.root];
+      for (const target of targets) {
+        observedSizes.set(target, recordElementSize(target));
+        resizeObserver.observe(target);
+      }
+      cleanups.push(() => resizeObserver.disconnect());
+    }
+
+    if (typeof doc.addEventListener === 'function') {
+      const docEvents = [
+        'load',
+        'error',
+        'toggle',
+        'focusin',
+        'focusout',
+        'transitionrun',
+        'transitionstart',
+        'transitionend',
+        'transitioncancel',
+        'animationstart',
+        'animationiteration',
+        'animationend',
+        'animationcancel',
+      ];
+      for (const eventName of docEvents) {
+        doc.addEventListener(eventName, invalidateIndex, true);
+      }
+      cleanups.push(() => {
+        for (const eventName of docEvents) {
+          doc.removeEventListener(eventName, invalidateIndex, true);
+        }
+      });
+    }
+
+    const win = doc.defaultView;
+    if (win && typeof win.addEventListener === 'function') {
+      const winEvents = ['resize', 'hashchange', 'popstate', 'orientationchange'];
+      for (const eventName of winEvents) {
+        win.addEventListener(eventName, invalidateIndex);
+      }
+      win.visualViewport?.addEventListener?.('resize', invalidateIndex);
+      cleanups.push(() => {
+        for (const eventName of winEvents) {
+          win.removeEventListener(eventName, invalidateIndex);
+        }
+        win.visualViewport?.removeEventListener?.('resize', invalidateIndex);
+      });
+    }
+
+    const fonts = (
+      doc as Document & {
+        fonts?: {
+          addEventListener?: (type: string, listener: () => void) => void;
+          removeEventListener?: (type: string, listener: () => void) => void;
+        };
+      }
+    ).fonts;
+    if (fonts && typeof fonts.addEventListener === 'function') {
+      fonts.addEventListener('loadingdone', invalidateIndex);
+      fonts.addEventListener('loadingerror', invalidateIndex);
+      cleanups.push(() => {
+        fonts.removeEventListener?.('loadingdone', invalidateIndex);
+        fonts.removeEventListener?.('loadingerror', invalidateIndex);
+      });
+    }
+
+    entry.cleanup = () => {
+      for (const fn of cleanups) {
+        fn();
+      }
+    };
+  }
+
   private getSectionCacheEntry(doc: Document, root: Element): CachedSectionTextNodes {
     const cached = this.sectionTextNodeCache.get(doc);
-    if (
-      cached &&
-      cached.root === root &&
-      (cached.nodes.length === 0
-        ? (root.textContent?.trim().length ?? 0) === 0
-        : root.contains(cached.nodes[0]!) && root.contains(cached.nodes[cached.nodes.length - 1]!))
-    ) {
+    if (cached && cached.root === root) {
+      cached.drainMutations?.();
+      const connected =
+        !cached.nodesDirty &&
+        (cached.nodes.length === 0
+          ? (root.textContent?.trim().length ?? 0) === 0
+          : root.contains(cached.nodes[0]!) &&
+            root.contains(cached.nodes[cached.nodes.length - 1]!));
+      if (connected) {
+        return cached;
+      }
+      cached.nodes = collectEligibleSectionTextNodes(doc, root);
+      cached.nodesDirty = false;
+      cached.visualIndex = null;
       return cached;
     }
 
-    const nodes: Text[] = [];
-    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
-      acceptNode(node: Node): number {
-        if (node.nodeType === Node.ELEMENT_NODE) {
-          const element = node as Element;
-          if (
-            SKIPPED_TEXT_PARENTS.has(element.localName.toLowerCase()) ||
-            element.hasAttribute('hidden')
-          ) {
-            return NodeFilter.FILTER_REJECT;
-          }
-          return NodeFilter.FILTER_SKIP;
-        }
-        return (node as Text).data.trim().length > 0
-          ? NodeFilter.FILTER_ACCEPT
-          : NodeFilter.FILTER_REJECT;
-      },
-    });
-
-    for (let current = walker.nextNode(); current; current = walker.nextNode()) {
-      nodes.push(current as Text);
-    }
-
-    const entry: CachedSectionTextNodes = { root, nodes, visualIndex: null };
+    cached?.cleanup?.();
+    const entry: CachedSectionTextNodes = {
+      root,
+      nodes: collectEligibleSectionTextNodes(doc, root),
+      nodesDirty: false,
+      visualIndex: null,
+      drainMutations: null,
+      cleanup: null,
+    };
+    this.attachSectionLayoutObservers(doc, entry);
     this.sectionTextNodeCache.set(doc, entry);
     return entry;
   }
 
+  private invalidateVisualIndex(doc?: Document | null): void {
+    if (doc) {
+      const entry = this.sectionTextNodeCache.get(doc);
+      if (entry) entry.visualIndex = null;
+      return;
+    }
+    for (const entry of this.sectionTextNodeCache.values()) {
+      entry.visualIndex = null;
+    }
+  }
+
   private invalidateTextNodeCache(doc?: Document | null): void {
-    if (doc) this.sectionTextNodeCache.delete(doc);
-    else this.sectionTextNodeCache.clear();
+    if (doc) {
+      const existing = this.sectionTextNodeCache.get(doc);
+      existing?.cleanup?.();
+      this.sectionTextNodeCache.delete(doc);
+      return;
+    }
+    for (const existing of this.sectionTextNodeCache.values()) {
+      existing.cleanup?.();
+    }
+    this.sectionTextNodeCache.clear();
   }
 
   private buildThemeCss(value: Appearance, palette: ResolvedReaderPalette): string {
@@ -3486,6 +3905,7 @@ export class ReaderSession {
     }
     if (style.textContent !== css) {
       style.textContent = css;
+      this.invalidateVisualIndex(document);
     }
   }
 

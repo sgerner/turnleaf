@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(reader): invalidate visual page index on chapter layout changes
 - fix(reader): tighten visual-order monotonicity check and serialize close/open teardown
 - fix(reader): index visual page order for CFI mapping and drain queued progress writes
 - fix(reader): defer viewport resize across pending page turns
