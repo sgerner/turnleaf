@@ -520,4 +520,716 @@ describe('ReaderSession search, stale-CFI validation, and jump focus', () => {
       viewport.remove();
     }
   });
+
+  it('preserves newer views and marks when overlapping displayCfi prechecks or searches race with display', async () => {
+    const viewport = document.createElement('div');
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    const ch1Frame = document.createElement('iframe');
+    const ch2Frame = document.createElement('iframe');
+    const ch3Frame = document.createElement('iframe');
+    const ch4Frame = document.createElement('iframe');
+    container.append(ch1Frame, ch2Frame, ch3Frame, ch4Frame);
+    viewport.append(container);
+    document.body.append(viewport);
+
+    try {
+      const writeFrameDoc = (frame: HTMLIFrameElement, bodyHtml: string): Document => {
+        const doc = frame.contentDocument!;
+        doc.open();
+        doc.write(`<!doctype html><html><body>${bodyHtml}</body></html>`);
+        doc.close();
+        return doc;
+      };
+
+      const ch1Doc = writeFrameDoc(ch1Frame, '<p id="c1p1">Chapter one ember intro.</p>');
+      const ch2Doc = writeFrameDoc(
+        ch2Frame,
+        `<p id="c2p1">Chapter two highlighted lead.</p>
+         <p id="c2p2">First jump anchor in chapter two.</p>
+         <p id="c2p3">Second jump <em>beacon</em> in chapter two.</p>`,
+      );
+      const ch3Doc = writeFrameDoc(
+        ch3Frame,
+        `<p id="c3p1">Chapter three highlighted ember note.</p>
+         <p id="c3p2">Third chapter jump phrase.</p>`,
+      );
+      const ch4Doc = writeFrameDoc(ch4Frame, '<p id="c4p1">Chapter four trailing ember.</p>');
+
+      const makeContents = (frame: HTMLIFrameElement, doc: Document, index: number) => {
+        const base = `/6/${(index + 1) * 2}[ch${index + 1}]`;
+        const cfiFromRange = (range: Range) =>
+          new EpubCFI(range, base, 'turnleaf-dom-mark').toString();
+        return {
+          document: doc,
+          window: frame.contentWindow!,
+          sectionIndex: index,
+          cfiFromRange,
+          range: (cfi: string, ignoreClass?: string) => new EpubCFI(cfi).toRange(doc, ignoreClass),
+        };
+      };
+
+      const ch1Contents = makeContents(ch1Frame, ch1Doc, 0);
+      const ch2Contents = makeContents(ch2Frame, ch2Doc, 1);
+      const ch3Contents = makeContents(ch3Frame, ch3Doc, 2);
+      const ch4Contents = makeContents(ch4Frame, ch4Doc, 3);
+
+      const makeSection = (
+        href: string,
+        index: number,
+        doc: Document,
+        cfiFromRange: (range: Range) => string,
+        initiallyLoaded = false,
+      ) => {
+        const section = {
+          href,
+          index,
+          contents: initiallyLoaded ? (doc.documentElement as Element | undefined) : undefined,
+          document: initiallyLoaded ? (doc as Document | undefined) : undefined,
+          load: vi.fn(async () => {
+            section.document = doc;
+            section.contents = doc.documentElement;
+            return doc.documentElement;
+          }),
+          unload: vi.fn(() => {
+            section.document = undefined;
+            section.contents = undefined;
+          }),
+          cfiFromRange,
+        };
+        return section;
+      };
+
+      const ch1Section = makeSection('ch1.xhtml', 0, ch1Doc, ch1Contents.cfiFromRange, true);
+      const ch2Section = makeSection('ch2.xhtml', 1, ch2Doc, ch2Contents.cfiFromRange);
+      const ch3Section = makeSection('ch3.xhtml', 2, ch3Doc, ch3Contents.cfiFromRange);
+      const ch4Section = makeSection('ch4.xhtml', 3, ch4Doc, ch4Contents.cfiFromRange);
+      const allSections = [ch1Section, ch2Section, ch3Section, ch4Section];
+
+      const rangeForElement = (doc: Document, id: string): Range => {
+        const element = doc.getElementById(id)!;
+        const walker = doc.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+        const firstText = walker.nextNode()!;
+        let lastText = firstText;
+        for (let next = walker.nextNode(); next; next = walker.nextNode()) {
+          lastText = next;
+        }
+        const range = doc.createRange();
+        range.setStart(firstText, 0);
+        range.setEnd(lastText, lastText.textContent?.length ?? 0);
+        return range;
+      };
+
+      const ch2HighlightCfi = ch2Contents.cfiFromRange(rangeForElement(ch2Doc, 'c2p1'));
+      const ch2FirstJumpCfi = ch2Contents.cfiFromRange(rangeForElement(ch2Doc, 'c2p2'));
+      const ch2SecondJumpCfi = ch2Contents.cfiFromRange(rangeForElement(ch2Doc, 'c2p3'));
+      const ch3HighlightCfi = ch3Contents.cfiFromRange(rangeForElement(ch3Doc, 'c3p1'));
+      const ch3JumpCfi = ch3Contents.cfiFromRange(rangeForElement(ch3Doc, 'c3p2'));
+
+      let activeContents = [ch1Contents];
+      let prepareContents!: (contents: typeof ch1Contents) => Promise<void>;
+      let unloadedHook:
+        | ((view: { contents?: typeof ch1Contents; section?: typeof ch1Section }) => void)
+        | undefined;
+      const listeners = new Map<string, (...args: unknown[]) => void>();
+
+      const emitRelocated = (section: typeof ch1Section, cfi: string) => {
+        listeners.get('relocated')?.({
+          start: {
+            cfi,
+            href: section.href,
+            index: section.index,
+            percentage: section.index / allSections.length,
+            displayed: { page: 1, total: 2 },
+          },
+        });
+      };
+
+      const mountSectionView = async (
+        section: typeof ch1Section,
+        contents: typeof ch1Contents,
+        cfi: string,
+      ) => {
+        section.document = contents.document;
+        section.contents = contents.document.documentElement;
+        activeContents = [contents];
+        await prepareContents(contents);
+        listeners.get('rendered')?.(section);
+        emitRelocated(section, cfi);
+      };
+
+      const displaySpy = vi.fn(async (target?: string) => {
+        if (!target || target === 'ch1.xhtml') {
+          await mountSectionView(ch1Section, ch1Contents, 'epubcfi(/6/2[ch1]!/4/2/1:0)');
+          return;
+        }
+        if (target === 'ch2.xhtml' || target.includes('/6/4')) {
+          await mountSectionView(
+            ch2Section,
+            ch2Contents,
+            target.startsWith('epubcfi(') ? target : ch2HighlightCfi,
+          );
+          return;
+        }
+        if (target === 'ch3.xhtml' || target.includes('/6/6')) {
+          await mountSectionView(
+            ch3Section,
+            ch3Contents,
+            target.startsWith('epubcfi(') ? target : ch3HighlightCfi,
+          );
+        }
+      });
+
+      const rendition = {
+        hooks: {
+          content: {
+            register: vi.fn((cb: typeof prepareContents) => {
+              prepareContents = cb;
+            }),
+          },
+          unloaded: {
+            register: vi.fn((cb: NonNullable<typeof unloadedHook>) => {
+              unloadedHook = cb;
+            }),
+          },
+        },
+        on: vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+          listeners.set(event, cb);
+        }),
+        off: vi.fn((event: string) => {
+          listeners.delete(event);
+        }),
+        started: Promise.resolve(),
+        themes: { register: vi.fn(), select: vi.fn() },
+        display: displaySpy,
+        next: vi.fn(async () => {
+          await mountSectionView(ch3Section, ch3Contents, ch3HighlightCfi);
+        }),
+        getContents: vi.fn(() => activeContents),
+        resize: vi.fn(),
+        destroy: vi.fn(),
+      };
+
+      const onLocation = vi.fn();
+      const session = new ReaderSession('book.epub');
+      (session as unknown as { book: unknown }).book = {
+        renderTo: vi.fn(() => rendition),
+        load: vi.fn(async () => ch1Doc),
+        destroy: vi.fn(),
+        spine: {
+          sections: allSections,
+          each: (visit: (item: typeof ch1Section) => void) => {
+            for (const item of allSections) visit(item);
+          },
+        },
+        navigation: { toc: [] },
+      };
+
+      await session.open(viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
+      session.updateHighlights([
+        { id: 'hl-ch2', cfi: ch2HighlightCfi, excerpt: 'Chapter two highlighted lead.' },
+        { id: 'hl-ch3', cfi: ch3HighlightCfi, excerpt: 'Chapter three highlighted ember note.' },
+      ]);
+      displaySpy.mockClear();
+      onLocation.mockClear();
+
+      // 1. Stale displayCfi precheck awaits an initially unloaded section while display() acquires it.
+      let resolveCh2PrecheckLoad!: (el: HTMLElement) => void;
+      ch2Section.load.mockImplementationOnce(
+        () =>
+          new Promise<HTMLElement>((resolve) => {
+            resolveCh2PrecheckLoad = resolve;
+          }),
+      );
+
+      const staleJump = session.displayCfi(ch2FirstJumpCfi);
+      expect(ch2Section.load).toHaveBeenCalledOnce();
+
+      await session.display('ch2.xhtml');
+      expect(ch2Doc.querySelector('mark.turnleaf-dom-mark')?.textContent).toBe(
+        'Chapter two highlighted lead.',
+      );
+      expect(ch2Doc.querySelector('[data-turnleaf-target]')).toBeNull();
+
+      resolveCh2PrecheckLoad(ch2Doc.documentElement);
+      await expect(staleJump).resolves.toBe(false);
+      expect(ch2Section.unload).not.toHaveBeenCalled();
+      expect(displaySpy).toHaveBeenCalledExactlyOnceWith('ch2.xhtml');
+      expect(ch2Doc.querySelector('mark.turnleaf-dom-mark')?.textContent).toBe(
+        'Chapter two highlighted lead.',
+      );
+      expect(ch2Doc.querySelector('[data-turnleaf-target]')).toBeNull();
+
+      // 2. Two overlapping displayCfi jumps on the same initially unloaded section share load and keep only the newer jump.
+      unloadedHook?.({ contents: ch2Contents, section: ch2Section });
+      ch2Section.unload();
+      ch2Section.unload.mockClear();
+      ch2Section.load.mockClear();
+      activeContents = [ch1Contents];
+      displaySpy.mockClear();
+
+      let resolveSharedCh2Load!: (el: HTMLElement) => void;
+      ch2Section.load.mockImplementationOnce(
+        () =>
+          new Promise<HTMLElement>((resolve) => {
+            resolveSharedCh2Load = resolve;
+          }),
+      );
+
+      const firstOverlapJump = session.displayCfi(ch2FirstJumpCfi);
+      const secondOverlapJump = session.displayCfi(ch2SecondJumpCfi, false);
+      expect(ch2Section.load).toHaveBeenCalledOnce();
+
+      ch2Section.document = ch2Doc;
+      ch2Section.contents = ch2Doc.documentElement;
+      resolveSharedCh2Load(ch2Doc.documentElement);
+
+      const targetTextIn = (doc: Document): string =>
+        Array.from(doc.querySelectorAll('mark.turnleaf-dom-mark[data-turnleaf-target]'))
+          .map((el) => el.textContent ?? '')
+          .join('');
+
+      await expect(firstOverlapJump).resolves.toBe(false);
+      await expect(secondOverlapJump).resolves.toBe(true);
+      expect(ch2Section.unload).not.toHaveBeenCalled();
+      expect(displaySpy).toHaveBeenCalledExactlyOnceWith(ch2SecondJumpCfi);
+      expect(onLocation.mock.calls.at(-1)?.[1]).toBe('restore');
+      expect(targetTextIn(ch2Doc)).toBe('Second jump ');
+      expect(
+        ch2Doc.querySelector('mark.turnleaf-dom-mark:not([data-turnleaf-target])')?.textContent,
+      ).toBe('Chapter two highlighted lead.');
+
+      // 3. Cross-section stale precheck unloads its unacquired section without disturbing the newer view or its marks.
+      let resolveCh3PrecheckLoad!: (el: HTMLElement) => void;
+      ch3Section.load.mockImplementationOnce(
+        () =>
+          new Promise<HTMLElement>((resolve) => {
+            resolveCh3PrecheckLoad = resolve;
+          }),
+      );
+
+      const staleCh3Jump = session.displayCfi(ch3JumpCfi);
+      expect(ch3Section.load).toHaveBeenCalledOnce();
+      await expect(session.displayCfi(ch2SecondJumpCfi)).resolves.toBe(true);
+
+      ch3Section.document = ch3Doc;
+      ch3Section.contents = ch3Doc.documentElement;
+      resolveCh3PrecheckLoad(ch3Doc.documentElement);
+
+      await expect(staleCh3Jump).resolves.toBe(false);
+      expect(ch3Section.unload).toHaveBeenCalledOnce();
+      expect(ch2Section.unload).not.toHaveBeenCalled();
+      expect(targetTextIn(ch2Doc)).toBe('Second jump ');
+
+      // 3b. An older displayCfi whose rendition.display finishes after a newer jump resolves false without overwriting marks.
+      let resolveSlowFirstDisplay!: () => void;
+      displaySpy.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveSlowFirstDisplay = resolve;
+          }),
+      );
+      const slowOlderJump = session.displayCfi(ch2FirstJumpCfi);
+      const newerWinningJump = session.displayCfi(ch2SecondJumpCfi);
+      await expect(newerWinningJump).resolves.toBe(true);
+      resolveSlowFirstDisplay();
+      await expect(slowOlderJump).resolves.toBe(false);
+      expect(targetTextIn(ch2Doc)).toBe('Second jump ');
+
+      // 4. In-flight search (both completed and aborted) does not unload a section acquired by display, while still unloading unacquired sections.
+      ch3Section.unload.mockClear();
+      ch3Section.load.mockClear();
+      ch4Section.unload.mockClear();
+      onLocation.mockClear();
+
+      let resolveSearchCh3Load!: (el: HTMLElement) => void;
+      ch3Section.load.mockImplementationOnce(
+        () =>
+          new Promise<HTMLElement>((resolve) => {
+            resolveSearchCh3Load = resolve;
+          }),
+      );
+
+      const runningSearch = session.search('ember');
+      await vi.waitFor(() => {
+        expect(ch3Section.load).toHaveBeenCalledOnce();
+      });
+
+      await session.display('ch3.xhtml', false);
+      expect(onLocation.mock.calls.at(-1)?.[1]).toBe('restore');
+      expect(ch3Doc.querySelector('mark.turnleaf-dom-mark')?.textContent).toBe(
+        'Chapter three highlighted ember note.',
+      );
+
+      resolveSearchCh3Load(ch3Doc.documentElement);
+      const searchHits = await runningSearch;
+      expect(searchHits.map((hit) => hit.href)).toEqual(['ch1.xhtml', 'ch3.xhtml', 'ch4.xhtml']);
+      expect(ch3Section.unload).not.toHaveBeenCalled();
+      expect(ch4Section.unload).toHaveBeenCalledOnce();
+      expect(ch3Doc.querySelector('mark.turnleaf-dom-mark')?.textContent).toBe(
+        'Chapter three highlighted ember note.',
+      );
+
+      // Once ch3 view is unloaded, a subsequent transient search unloads ch3 cleanly again.
+      unloadedHook?.({ contents: ch3Contents, section: ch3Section });
+      ch3Section.unload();
+      ch3Section.unload.mockClear();
+      activeContents = [ch1Contents];
+
+      let resolveAbortedCh3Load!: (el: HTMLElement) => void;
+      ch3Section.load.mockImplementationOnce(
+        () =>
+          new Promise<HTMLElement>((resolve) => {
+            resolveAbortedCh3Load = resolve;
+          }),
+      );
+      const abortController = new AbortController();
+      const abortedSearch = session.search('ember', abortController.signal);
+      await vi.waitFor(() => {
+        expect(ch3Section.load).toHaveBeenCalledTimes(2);
+      });
+      abortController.abort();
+      ch3Section.document = ch3Doc;
+      ch3Section.contents = ch3Doc.documentElement;
+      resolveAbortedCh3Load(ch3Doc.documentElement);
+
+      await expect(abortedSearch).rejects.toMatchObject({ name: 'AbortError' });
+      expect(ch3Section.unload).toHaveBeenCalledOnce();
+
+      // 5. Target-less next() page turn acquiring an unloaded section prevents stale precheck from unloading it.
+      ch3Section.unload.mockClear();
+      ch3Section.load.mockClear();
+      let resolveNextRaceCh3Load!: (el: HTMLElement) => void;
+      ch3Section.load.mockImplementationOnce(
+        () =>
+          new Promise<HTMLElement>((resolve) => {
+            resolveNextRaceCh3Load = resolve;
+          }),
+      );
+      const staleCh3JumpBeforeNext = session.displayCfi(ch3JumpCfi);
+      expect(ch3Section.load).toHaveBeenCalledOnce();
+
+      await session.next();
+      expect(ch3Doc.querySelector('mark.turnleaf-dom-mark')?.textContent).toBe(
+        'Chapter three highlighted ember note.',
+      );
+
+      resolveNextRaceCh3Load(ch3Doc.documentElement);
+      await expect(staleCh3JumpBeforeNext).resolves.toBe(false);
+      expect(ch3Section.unload).not.toHaveBeenCalled();
+      expect(ch3Doc.querySelector('mark.turnleaf-dom-mark')?.textContent).toBe(
+        'Chapter three highlighted ember note.',
+      );
+      expect(ch3Doc.querySelector('[data-turnleaf-target]')).toBeNull();
+
+      // 6. If rendition.display rejects without mounting a view, the transiently prechecked section is still unloaded.
+      ch4Section.unload.mockClear();
+      const ch4JumpCfi = ch4Contents.cfiFromRange(rangeForElement(ch4Doc, 'c4p1'));
+      displaySpy.mockRejectedValueOnce(new Error('Display aborted'));
+      await expect(session.displayCfi(ch4JumpCfi)).resolves.toBe(false);
+      expect(ch4Section.unload).toHaveBeenCalledOnce();
+
+      // 7. If a prechecked displayCfi is superseded while rendition.display is pending before mounting its section, the unmounted section still unloads cleanly.
+      ch4Section.unload.mockClear();
+      displaySpy.mockClear();
+      let resolveSupersededCh4Display!: () => void;
+      displaySpy.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveSupersededCh4Display = resolve;
+          }),
+      );
+      const supersededUnmountedCh4Jump = session.displayCfi(ch4JumpCfi);
+      await vi.waitFor(() => {
+        expect(displaySpy).toHaveBeenLastCalledWith(ch4JumpCfi);
+      });
+      await session.display('ch2.xhtml');
+      resolveSupersededCh4Display();
+      await expect(supersededUnmountedCh4Jump).resolves.toBe(false);
+      expect(ch4Section.unload).toHaveBeenCalledOnce();
+      expect(ch2Section.unload).not.toHaveBeenCalled();
+
+      session.destroy();
+    } finally {
+      viewport.remove();
+    }
+  });
+
+  it('guards epub.js Section.load/cfiFromRange/unload races so stale prechecks and searches keep live views, marks, canonical CFIs, and link return state', async () => {
+    const viewport = document.createElement('div');
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    const ch1Frame = document.createElement('iframe');
+    const ch2Frame = document.createElement('iframe');
+    const ch3Frame = document.createElement('iframe');
+    container.append(ch1Frame, ch2Frame, ch3Frame);
+    viewport.append(container);
+    document.body.append(viewport);
+
+    try {
+      const writeFrameDoc = (frame: HTMLIFrameElement, bodyHtml: string): Document => {
+        const doc = frame.contentDocument!;
+        doc.open();
+        doc.write(`<!doctype html><html><body>${bodyHtml}</body></html>`);
+        doc.close();
+        return doc;
+      };
+
+      const ch1Doc = writeFrameDoc(
+        ch1Frame,
+        '<p id="l1">Chapter one <a id="to-ch2" href="ch2.xhtml">go to chapter two</a>.</p>',
+      );
+      const ch2Doc = writeFrameDoc(
+        ch2Frame,
+        `<p id="l2">Signal lantern highlight with note.</p>
+         <p id="l2b">Target harbor phrase.</p>`,
+      );
+      const ch3Doc = writeFrameDoc(ch3Frame, '<p id="l3">Unmounted third chapter lantern.</p>');
+
+      const makeContents = (frame: HTMLIFrameElement, doc: Document, index: number) => {
+        const base = `/6/${(index + 1) * 2}[ch${index + 1}]`;
+        return {
+          document: doc,
+          window: frame.contentWindow!,
+          sectionIndex: index,
+          cfiFromRange: (range: Range, ignoreClass?: string) =>
+            new EpubCFI(range, base, ignoreClass).toString(),
+          range: (cfi: string, ignoreClass?: string) => new EpubCFI(cfi).toRange(doc, ignoreClass),
+        };
+      };
+
+      const ch1Contents = makeContents(ch1Frame, ch1Doc, 0);
+      const ch2Contents = makeContents(ch2Frame, ch2Doc, 1);
+      const ch3Contents = makeContents(ch3Frame, ch3Doc, 2);
+
+      let activeContents = [ch1Contents];
+      let prepareContents!: (contents: typeof ch1Contents) => Promise<void>;
+      const listeners = new Map<string, (...args: unknown[]) => void>();
+
+      // Real epub.js Section semantics:
+      // - load(req) calls req(url) whenever !section.contents and assigns section.document/contents on resolve
+      // - cfiFromRange(range) ignores any 2nd ignoreClass parameter (new EpubCFI(range, cfiBase))
+      // - unload() clears section.document/contents AND tears down any view backed by that section
+      const makeRealStyleSection = (
+        href: string,
+        index: number,
+        contentsObj: typeof ch1Contents,
+        initiallyLoaded = false,
+      ) => {
+        const cfiBase = `/6/${(index + 1) * 2}[ch${index + 1}]`;
+        const section = {
+          href,
+          url: href,
+          index,
+          cfiBase,
+          contents: initiallyLoaded
+            ? (contentsObj.document.documentElement as Element | undefined)
+            : undefined,
+          document: initiallyLoaded ? (contentsObj.document as Document | undefined) : undefined,
+          load: vi.fn(async (req: (url: string) => Promise<Document>) => {
+            if (section.contents) return section.contents;
+            const xml = await req(section.url);
+            section.document = xml;
+            section.contents = xml.documentElement;
+            return section.contents;
+          }),
+          unload: vi.fn(() => {
+            section.document = undefined;
+            section.contents = undefined;
+            if (activeContents.includes(contentsObj)) {
+              contentsObj.document.body.innerHTML = '';
+              activeContents = activeContents.filter((entry) => entry !== contentsObj);
+            }
+          }),
+          cfiFromRange: vi.fn((range: Range) => new EpubCFI(range, cfiBase).toString()),
+        };
+        return section;
+      };
+
+      const ch1Section = makeRealStyleSection('ch1.xhtml', 0, ch1Contents, true);
+      const ch2Section = makeRealStyleSection('ch2.xhtml', 1, ch2Contents, false);
+      const ch3Section = makeRealStyleSection('ch3.xhtml', 2, ch3Contents, false);
+      const allSections = [ch1Section, ch2Section, ch3Section];
+
+      const rangeForId = (doc: Document, id: string): Range => {
+        const el = doc.getElementById(id)!;
+        const text = el.firstChild!;
+        const range = doc.createRange();
+        range.setStart(text, 0);
+        range.setEnd(text, text.textContent?.length ?? 0);
+        return range;
+      };
+
+      const ch2HighlightCfi = ch2Contents.cfiFromRange(
+        rangeForId(ch2Doc, 'l2'),
+        'turnleaf-dom-mark',
+      );
+      const ch2TargetCfi = ch2Contents.cfiFromRange(rangeForId(ch2Doc, 'l2b'), 'turnleaf-dom-mark');
+
+      let deferredCh2Load: ((doc: Document) => void) | null = null;
+      const bookLoad = vi.fn(async (url: string): Promise<Document> => {
+        if (url === 'ch2.xhtml' && deferredCh2Load) {
+          const consume = deferredCh2Load;
+          deferredCh2Load = null;
+          return await new Promise<Document>((resolve) => {
+            // Hand back resolver via closure
+            consume(null as unknown as Document);
+            resolvePendingCh2BookLoad = resolve;
+          });
+        }
+        if (url === 'ch2.xhtml') return ch2Doc;
+        if (url === 'ch3.xhtml') return ch3Doc;
+        return ch1Doc;
+      });
+      let resolvePendingCh2BookLoad!: (doc: Document) => void;
+
+      const emitRelocated = (section: typeof ch1Section, cfi: string) => {
+        listeners.get('relocated')?.({
+          start: {
+            cfi,
+            href: section.href,
+            index: section.index,
+            percentage: section.index / allSections.length,
+            displayed: { page: 1, total: 1 },
+          },
+        });
+      };
+
+      const rendition = {
+        hooks: {
+          content: {
+            register: vi.fn((cb: typeof prepareContents) => {
+              prepareContents = cb;
+            }),
+          },
+        },
+        on: vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+          listeners.set(event, cb);
+        }),
+        off: vi.fn((event: string) => {
+          listeners.delete(event);
+        }),
+        started: Promise.resolve(),
+        themes: { register: vi.fn(), select: vi.fn() },
+        display: vi.fn(async (target?: string) => {
+          if (!target || target === 'ch1.xhtml') {
+            await ch1Section.load((u) => bookLoad(u));
+            activeContents = [ch1Contents];
+            await prepareContents(ch1Contents);
+            emitRelocated(ch1Section, 'epubcfi(/6/2[ch1]!/4/2[l1]/1:0)');
+            return;
+          }
+          if (target === 'ch2.xhtml' || target.includes('/6/4')) {
+            await ch2Section.load((u) => bookLoad(u));
+            activeContents = [ch2Contents];
+            await prepareContents(ch2Contents);
+            emitRelocated(ch2Section, target.startsWith('epubcfi(') ? target : ch2HighlightCfi);
+          }
+        }),
+        getContents: vi.fn(() => activeContents),
+        resize: vi.fn(),
+        destroy: vi.fn(),
+      };
+
+      const onLocation = vi.fn();
+      const session = new ReaderSession('book.epub');
+      (session as unknown as { book: unknown }).book = {
+        renderTo: vi.fn(() => rendition),
+        load: bookLoad,
+        destroy: vi.fn(),
+        spine: {
+          sections: allSections,
+          each: (visit: (item: typeof ch1Section) => void) => {
+            for (const item of allSections) visit(item);
+          },
+        },
+        navigation: { toc: [] },
+      };
+
+      await session.open(viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
+      session.updateHighlights([
+        {
+          id: 'hl-note-2',
+          cfi: ch2HighlightCfi,
+          excerpt: 'Signal lantern highlight with note.',
+          note: 'Keep watch',
+        },
+      ]);
+
+      // Start a displayCfi precheck whose book.load('ch2.xhtml') stalls while ch2Section.contents is still undefined.
+      let enteredSlowBookLoad = false;
+      deferredCh2Load = () => {
+        enteredSlowBookLoad = true;
+      };
+      const stalePrecheckJump = session.displayCfi(ch2TargetCfi);
+      expect(enteredSlowBookLoad).toBe(true);
+      expect(ch2Section.contents).toBeUndefined();
+
+      // Acquire ch2 via internal link click + rendition display while the precheck I/O is still in flight.
+      const linkEl = ch1Doc.getElementById('to-ch2')!;
+      listeners.get('click')?.(
+        { target: linkEl, defaultPrevented: false, clientX: 120 },
+        ch1Contents,
+      );
+
+      // Now clicking a stale CFI in ch3 while link navigation is pending must not wipe link return target if we first settle the link jump:
+      await rendition.display('ch2.xhtml');
+      expect(onLocation).toHaveBeenLastCalledWith(
+        expect.objectContaining({ href: 'ch2.xhtml' }),
+        'link',
+        { cfi: 'epubcfi(/6/2[ch1]!/4/2[l1]/1:0)', href: 'ch1.xhtml' },
+      );
+
+      // Resolve the stalled precheck with a detached stale Document; guardedRequest must keep ch2Doc and not unload ch2.
+      const detachedStaleDoc = new DOMParser().parseFromString(
+        '<html><body><p id="l2b">Detached copy</p></body></html>',
+        'text/html',
+      );
+      resolvePendingCh2BookLoad(detachedStaleDoc);
+      await expect(stalePrecheckJump).resolves.toBe(false);
+
+      expect(ch2Section.unload).not.toHaveBeenCalled();
+      expect(ch2Section.document).toBe(ch2Doc);
+      expect(activeContents).toEqual([ch2Contents]);
+      expect(
+        ch2Doc.querySelector('mark.turnleaf-dom-mark[data-has-note="true"]')?.textContent,
+      ).toBe('Signal lantern highlight with note.');
+      expect(ch2Doc.querySelector('button.turnleaf-note-trigger')).not.toBeNull();
+
+      // Searching across the live marked section produces a canonical mark-free CFI even though Section.cfiFromRange lacks ignoreClass.
+      const hits = await session.search('lantern');
+      expect(ch2Section.unload).not.toHaveBeenCalled();
+      expect(ch3Section.unload).toHaveBeenCalledOnce();
+      const ch2Hit = hits.find((hit) => hit.href === 'ch2.xhtml');
+      expect(ch2Hit).toBeDefined();
+
+      // Even if the highlight is removed later, the search hit CFI still resolves cleanly against unmarked DOM.
+      session.updateHighlights([]);
+      expect(ch2Doc.querySelector('.turnleaf-dom-mark')).toBeNull();
+      await expect(session.displayCfi(ch2Hit!.cfi)).resolves.toBe(true);
+      expect(
+        ch2Doc.querySelector('mark.turnleaf-dom-mark[data-turnleaf-target]')?.textContent,
+      ).toBe('lantern');
+
+      // Trigger another internal link navigation and verify a rejected cross-chapter stale CFI precheck restores link-return state.
+      await session.display('ch1.xhtml');
+      onLocation.mockClear();
+      listeners.get('click')?.(
+        { target: linkEl, defaultPrevented: false, clientX: 120 },
+        ch1Contents,
+      );
+      await expect(session.displayCfi('epubcfi(/6/6[ch3]!/4/99/1:0)')).resolves.toBe(false);
+      expect(ch3Section.unload).toHaveBeenCalledTimes(2);
+      await rendition.display('ch2.xhtml');
+      expect(onLocation).toHaveBeenLastCalledWith(
+        expect.objectContaining({ href: 'ch2.xhtml' }),
+        'link',
+        { cfi: 'epubcfi(/6/2[ch1]!/4/2[l1]/1:0)', href: 'ch1.xhtml' },
+      );
+
+      session.destroy();
+    } finally {
+      viewport.remove();
+    }
+  });
 });
