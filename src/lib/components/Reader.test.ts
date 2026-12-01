@@ -1295,6 +1295,46 @@ describe('Reader mount lifecycle', () => {
       expect(getComputedStyle(appearanceDialog).colorScheme).toBe('light');
       expect(lightBtn.getAttribute('aria-pressed')).toBe('true');
       expect(darkBtn.getAttribute('aria-pressed')).toBe('false');
+
+      // Toggle progress bar off and back on inside the mixed-mode appearance panel
+      const progressCheckbox = Array.from(
+        appearanceDialog.querySelectorAll<HTMLInputElement>('input.checkbox[type="checkbox"]'),
+      ).find((input) => input.closest('label')?.textContent?.toLowerCase().includes('progress'))!;
+      expect(getComputedStyle(progressCheckbox).colorScheme).toBe('light');
+      progressCheckbox.focus();
+      expect(document.activeElement).toBe(progressCheckbox);
+      progressCheckbox.checked = false;
+      progressCheckbox.dispatchEvent(new Event('change', { bubbles: true }));
+      await settle();
+      expect(shell.querySelector('.reader-progress[role="progressbar"]')).toBeNull();
+
+      progressCheckbox.checked = true;
+      progressCheckbox.dispatchEvent(new Event('change', { bubbles: true }));
+      await settle();
+      const restoredProgress = shell.querySelector<HTMLElement>(
+        '.reader-progress[role="progressbar"]',
+      )!;
+      expect(getComputedStyle(restoredProgress).colorScheme).toBe('light');
+      expect(
+        restoredProgress.querySelector<HTMLElement>('.reader-progress-fill')?.style.width,
+      ).toBe('42%');
+
+      // Keyboard Escape closes the panel and restores focus to the toolbar Text button
+      appearanceDialog.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+      await settle();
+      expect(shell.querySelector('#reader-appearance')).toBeNull();
+      expect(document.activeElement).toBe(textBtn);
+
+      const progressRevealBtn = shell.querySelector<HTMLButtonElement>('.reader-progress-reveal')!;
+      expect(getComputedStyle(progressRevealBtn).colorScheme).toBe('light');
+      progressRevealBtn.focus();
+      progressRevealBtn.click();
+      await settle();
+      const bottomBar = shell.querySelector<HTMLElement>('footer.reader-bottom')!;
+      expect(getComputedStyle(bottomBar).colorScheme).toBe('light');
+      expect(progressRevealBtn.getAttribute('aria-pressed')).toBe('true');
     } finally {
       delete document.documentElement.dataset.theme;
       delete document.documentElement.dataset.mode;

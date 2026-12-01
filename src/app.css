@@ -411,6 +411,9 @@
     color-mix(in oklab, var(--color-surface-200) 35%, oklch(1 0 0))
   );
   --switch-thumb-checked-bg: light-dark(oklch(1 0 0), oklch(0 0 0));
+
+  scrollbar-color: light-dark(var(--color-surface-300), var(--color-surface-700)) transparent;
+  -webkit-tap-highlight-color: color-mix(in oklab, var(--color-surface-50-950) 30%, transparent);
 }
 
 :root[data-theme='catppuccin'] {

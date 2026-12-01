@@ -494,6 +494,9 @@ describe('theme contrast and control boundary normalization', () => {
         'color-scheme',
       ),
     ).toBe('dark');
+    expect(extractPropertyFromSelector(appCss, "[data-mode='dark']", 'scrollbar-color')).toContain(
+      'light-dark(',
+    );
     expect(readerStyleCss).not.toContain(".reader-shell[data-mode='dark'] .reader-viewport");
 
     const failures: string[] = [];
