@@ -45,6 +45,10 @@ export class ProgressSyncCoordinator<TBook extends { id: string }> {
     return this.idleTimer !== null;
   }
 
+  get hasPendingWrites(): boolean {
+    return this.pendingWriteCount > 0;
+  }
+
   isGuarded(): boolean {
     return this.guards.size > 0;
   }
