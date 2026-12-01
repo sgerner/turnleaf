@@ -872,6 +872,139 @@ describe('native cover cache', () => {
       directory: 'DATA',
     });
   });
+
+  it('deduplicates concurrent cover directory creation across parallel chapter cover downloads', async () => {
+    let coverDirectoryCreated = false;
+    let activeMkdirCalls = 0;
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === 'covers/server-1') {
+        if (!coverDirectoryCreated) throw { code: 'OS-PLUG-FILE-0008' };
+        return {
+          type: 'directory',
+          size: 0,
+          name: path,
+          mtime: 0,
+          uri: `file://${path}`,
+        };
+      }
+      if (path === 'covers/server-1/chapter-1.img' || path === 'covers/server-1/chapter-2.img') {
+        throw { code: 'OS-PLUG-FILE-0008' };
+      }
+      return {
+        type: 'file',
+        size: 128,
+        name: path,
+        mtime: 0,
+        uri: `file://${path}`,
+      };
+    });
+    vi.mocked(Filesystem.mkdir).mockImplementation(async ({ path }) => {
+      activeMkdirCalls += 1;
+      await Promise.resolve();
+      try {
+        if (activeMkdirCalls > 1 || coverDirectoryCreated) {
+          throw Object.assign(new Error("'mkdir' failed withan unknown error."), {
+            code: 'OS-PLUG-FILE-0013',
+          });
+        }
+        if (path === 'covers/server-1') coverDirectoryCreated = true;
+      } finally {
+        activeMkdirCalls -= 1;
+      }
+    });
+
+    await expect(
+      Promise.all([
+        cacheCover(
+          'https://books.example.com/api/Image/chapter-cover?chapterId=1',
+          'secret',
+          1,
+          undefined,
+          'server-1',
+          true,
+          'https://books.example.com',
+        ),
+        cacheCover(
+          'https://books.example.com/api/Image/chapter-cover?chapterId=2',
+          'secret',
+          2,
+          undefined,
+          'server-1',
+          true,
+          'https://books.example.com',
+        ),
+      ]),
+    ).resolves.toEqual([
+      'web://file://covers/server-1/chapter-1.img',
+      'web://file://covers/server-1/chapter-2.img',
+    ]);
+
+    expect(Filesystem.mkdir).toHaveBeenCalledExactlyOnceWith({
+      path: 'covers/server-1',
+      directory: 'DATA',
+      recursive: true,
+    });
+    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(2);
+  });
+
+  it('treats non-0010 mkdir errors as benign only when a concurrent writer created the directory', async () => {
+    let statChecks = 0;
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === 'covers/server-1') {
+        statChecks += 1;
+        if (statChecks === 1) throw { code: 'OS-PLUG-FILE-0008' };
+        return {
+          type: 'directory',
+          size: 0,
+          name: path,
+          mtime: 0,
+          uri: `file://${path}`,
+        };
+      }
+      if (path === 'covers/server-1/chapter-7.img') {
+        throw { code: 'OS-PLUG-FILE-0008' };
+      }
+      return {
+        type: 'file',
+        size: 128,
+        name: path,
+        mtime: 0,
+        uri: `file://${path}`,
+      };
+    });
+    vi.mocked(Filesystem.mkdir).mockRejectedValueOnce(
+      Object.assign(new Error('Missing parent directory'), { code: 'OS-PLUG-FILE-0011' }),
+    );
+
+    await expect(
+      cacheCover(
+        'https://books.example.com/cover',
+        'secret',
+        7,
+        undefined,
+        'server-1',
+        true,
+        'https://books.example.com',
+      ),
+    ).resolves.toBe('web://file://covers/server-1/chapter-7.img');
+
+    vi.mocked(Filesystem.stat).mockRejectedValue({ code: 'OS-PLUG-FILE-0008' });
+    vi.mocked(Filesystem.mkdir).mockRejectedValueOnce(
+      Object.assign(new Error('Disk full'), { code: 'OS-PLUG-FILE-0013' }),
+    );
+
+    await expect(
+      cacheCover(
+        'https://books.example.com/cover',
+        'secret',
+        8,
+        undefined,
+        'server-2',
+        true,
+        'https://books.example.com',
+      ),
+    ).rejects.toThrow('Disk full');
+  });
 });
 
 describe('local EPUB directory listing and bulk cleanup', () => {

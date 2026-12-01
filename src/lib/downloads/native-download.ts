@@ -24,6 +24,8 @@ const BOOK_DIRECTORY = 'books';
 const PARTIAL_SUFFIX = '.partial';
 export const EPUB_DOWNLOAD_ENDPOINT = '/api/Download/chapter';
 const RETRYABLE_HTTP_STATUSES = new Set([408, 500, 502, 503, 504]);
+const inFlightDataDirectories = new Map<string, Promise<void>>();
+let dataDirectoryCreationQueue: Promise<void> = Promise.resolve();
 let interruptedDownloadCleanup: Promise<void> | undefined;
 
 export class EpubTransferError extends Error {
@@ -179,14 +181,36 @@ export async function listDownloadedEpubs(): Promise<LocalBookFile[] | null> {
   }
 }
 
-async function ensureDataDirectory(path: string): Promise<void> {
+function enqueueDataDirectoryCreation(task: () => Promise<void>): Promise<void> {
+  const run = dataDirectoryCreationQueue.then(task);
+  dataDirectoryCreationQueue = run.catch(() => {});
+  return run;
+}
+
+async function createDataDirectoryIfNeeded(path: string): Promise<void> {
   const existing = await statDataPath(path).catch(() => null);
   if (existing?.type === 'directory') return;
   try {
-    await mkdirDataDirectory(path);
+    await enqueueDataDirectoryCreation(() => mkdirDataDirectory(path));
   } catch (error) {
-    if ((error as { code?: unknown } | null)?.code !== 'OS-PLUG-FILE-0010') throw error;
+    if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0010') return;
+    const created = await statDataPath(path).catch(() => null);
+    if (created?.type === 'directory') return;
+    throw error;
   }
+}
+
+function ensureDataDirectory(path: string): Promise<void> {
+  let pending = inFlightDataDirectories.get(path);
+  if (!pending) {
+    pending = createDataDirectoryIfNeeded(path).finally(() => {
+      if (inFlightDataDirectories.get(path) === pending) {
+        inFlightDataDirectories.delete(path);
+      }
+    });
+    inFlightDataDirectories.set(path, pending);
+  }
+  return pending;
 }
 
 async function stagePartialFile<T = void>(options: {
