@@ -505,7 +505,7 @@ describe('App shell releaseBanner layout', () => {
     expect(banner.inert).toBe(false);
   });
 
-  it('marks .release-banner inert while Library overlays are open via onOverlayActiveChange and restores it on close', async () => {
+  it('keeps .release-banner inert across Library Settings and destructive ConfirmDialog transitions', async () => {
     getServerMock.mockResolvedValue(savedServer);
     getApiKeyMock.mockResolvedValue('secret-api-key');
     getBooksMock.mockResolvedValue([downloadedBook]);
@@ -522,18 +522,40 @@ describe('App shell releaseBanner layout', () => {
     expect(banner.inert).toBe(false);
 
     flushSync(() => {
-      host.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')?.click();
+      host.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')!.click();
     });
-    await tick();
-    expect(host.querySelector('[role="dialog"]')).not.toBeNull();
     expect(banner.inert).toBe(true);
 
+    const deleteServerButton = Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(
+      (button) => button.textContent?.trim() === 'Delete server',
+    )!;
     flushSync(() => {
-      host.querySelector<HTMLButtonElement>('button[aria-label="Close settings"]')?.click();
+      deleteServerButton.click();
     });
-    await tick();
-    expect(host.querySelector('[role="dialog"]')).toBeNull();
+
+    const confirmDialog = host.querySelector<HTMLElement>('[role="alertdialog"]');
+    const settingsDialog = host.querySelector<HTMLElement>(
+      '[aria-labelledby="library-settings-title"]',
+    )!;
+    expect(confirmDialog).not.toBeNull();
+    expect(banner.inert).toBe(true);
+    expect(settingsDialog.parentElement?.inert).toBe(true);
+    expect(confirmDialog!.closest('[inert]')).toBeNull();
+
+    flushSync(() => {
+      confirmDialog!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(host.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(banner.inert).toBe(true);
+    expect(settingsDialog.parentElement?.inert).toBe(false);
+
+    flushSync(() => {
+      host.querySelector<HTMLButtonElement>('button[aria-label="Close settings"]')!.click();
+    });
     expect(banner.inert).toBe(false);
+    await vi.waitFor(() => {
+      expect(host.querySelector('[aria-labelledby="library-settings-title"]')).toBeNull();
+    });
   });
 
   it('hides dismissed versions across restarts, marks .release-banner inert during overlays, and supports manual Check for updates in Android Settings', async () => {
