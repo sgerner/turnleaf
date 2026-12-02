@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat: add incremental search match stepping, page highlights, and progressive result streaming
 - fix: use per-book Kavita covers and refresh their cached revisions
 - ci(release): skip Android build and publication when shipping inputs do not change
 - fix: scale virtualized EPUB contents rows and preserve dialog focus

@@ -173,6 +173,33 @@ describe('color-contrast utilities', () => {
           contrastRatio(compositedText, compositedPage),
           `${theme} (${mode}) composited text over highlight contrast`,
         ).toBeGreaterThanOrEqual(4.5);
+
+        const searchStroke = parseCssColor(palette.searchHighlight.stroke)!;
+        const searchFill = parseCssColor(palette.searchHighlight.fill)!;
+        const searchOpacity = Number.parseFloat(palette.searchHighlight['fill-opacity']);
+        const compositedSearchPage = blendRgb(searchFill, bg, searchOpacity);
+        const compositedSearchText = blendRgb(searchFill, text, searchOpacity);
+        expect(palette.searchHighlight['stroke-width']).toBe('2');
+        expect(
+          contrastRatio(searchStroke, bg),
+          `${theme} (${mode}) search highlight stroke contrast`,
+        ).toBeGreaterThanOrEqual(3);
+        expect(
+          contrastRatio(searchFill, bg),
+          `${theme} (${mode}) search highlight fill contrast`,
+        ).toBeGreaterThanOrEqual(3);
+        expect(
+          contrastRatio(text, compositedSearchPage),
+          `${theme} (${mode}) raw text over search highlight contrast`,
+        ).toBeGreaterThanOrEqual(4.5);
+        expect(
+          contrastRatio(compositedSearchText, compositedSearchPage),
+          `${theme} (${mode}) composited text over search highlight contrast`,
+        ).toBeGreaterThanOrEqual(4.5);
+        expect(
+          contrastRatio(link, compositedSearchPage),
+          `${theme} (${mode}) inline link over search highlight contrast`,
+        ).toBeGreaterThanOrEqual(4.5);
       }
     }
   });

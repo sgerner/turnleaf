@@ -84,6 +84,26 @@ const mocks = vi.hoisted(() => {
       { label: 'Chapter 1', href: 'ch1.xhtml', children: [] },
     ]);
     search = vi.fn(() => Promise.resolve([]));
+    stepSearch = vi.fn(() =>
+      Promise.resolve({
+        match: null,
+        wrapped: false,
+        chapterMatchIndex: -1,
+        chapterMatchCount: 0,
+        scannedChapters: 0,
+        totalChapters: 0,
+      }),
+    );
+    streamSearch = vi.fn(() =>
+      Promise.resolve({
+        results: [],
+        scannedChapters: 0,
+        totalChapters: 0,
+        truncated: false,
+        limit: 1000,
+      }),
+    );
+    setSearchHighlight = vi.fn();
   }
 
   return {

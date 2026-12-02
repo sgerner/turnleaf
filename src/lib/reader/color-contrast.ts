@@ -21,6 +21,7 @@ export interface ResolvedReaderPalette {
   focusInner: string;
   calloutTint: string | null;
   highlight: HighlightSvgStyles;
+  searchHighlight: HighlightSvgStyles;
 }
 
 type ModeFallbackColors = {
@@ -286,6 +287,50 @@ export function resolveDarkCalloutTint(background: RgbColor): {
   return { css: 'rgba(255, 255, 255, 0.05)', rgb: [255, 255, 255], alpha: 0.05 };
 }
 
+export function computeSearchHighlightSvgStyles(
+  background: RgbColor,
+  text: RgbColor,
+  link: RgbColor,
+  accent: RgbColor,
+  calloutOverlay?: { rgb: RgbColor; alpha: number } | null,
+): HighlightSvgStyles {
+  const stroke = clampRgbContrast(accent, background, 4.6);
+  const fill = clampRgbContrast(accent, background, 3.5);
+  let chosenOpacity = 0.06;
+  for (
+    let candidate = 0.24;
+    candidate >= 0.06;
+    candidate = Math.round((candidate - 0.02) * 100) / 100
+  ) {
+    const compositedPage = blendRgb(fill, background, candidate);
+    const compositedText = blendRgb(fill, text, candidate);
+    const calloutSurface = calloutOverlay
+      ? blendRgb(calloutOverlay.rgb, compositedPage, calloutOverlay.alpha)
+      : null;
+    const calloutPasses =
+      !calloutSurface ||
+      (contrastRatio(text, calloutSurface) >= 4.55 && contrastRatio(link, calloutSurface) >= 4.55);
+    if (
+      contrastRatio(compositedText, compositedPage) >= 4.6 &&
+      contrastRatio(text, compositedPage) >= 4.6 &&
+      contrastRatio(link, compositedPage) >= 4.55 &&
+      contrastRatio(stroke, compositedPage) >= 3.2 &&
+      calloutPasses
+    ) {
+      chosenOpacity = candidate;
+      break;
+    }
+  }
+  return {
+    fill: formatHexColor(fill),
+    'fill-opacity': chosenOpacity.toFixed(2),
+    stroke: formatHexColor(stroke),
+    'stroke-opacity': '1',
+    'stroke-width': '2',
+    'mix-blend-mode': 'normal',
+  };
+}
+
 export function resolveReaderPalette(
   mode: ReadingMode,
   getPropertyValue: (token: string) => string,
@@ -330,6 +375,18 @@ export function resolveReaderPalette(
   }
   const text = clampRgbContrastAgainstSurfaces(initialText, surfaces, 4.6);
   const link = clampRgbContrastAgainstSurfaces(rawLink, surfaces, 4.55);
+  const rawSearchAccent = readTokenColor(
+    getPropertyValue,
+    mode === 'light' ? '--color-warning-600' : '--color-warning-400',
+    options?.eink ? defaults.accent : mode === 'light' ? [217, 119, 6] : [251, 191, 36],
+  );
+  const searchHighlight = computeSearchHighlightSvgStyles(
+    background,
+    text,
+    link,
+    rawSearchAccent,
+    darkCallout,
+  );
   const selection = readTokenColor(
     getPropertyValue,
     mode === 'light' ? '--color-primary-200' : '--color-primary-800',
@@ -345,5 +402,6 @@ export function resolveReaderPalette(
     focusInner: formatHexColor(background),
     calloutTint: darkCallout?.css ?? null,
     highlight,
+    searchHighlight,
   };
 }

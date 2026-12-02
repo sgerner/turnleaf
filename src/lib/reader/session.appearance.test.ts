@@ -503,4 +503,96 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
 
     session.destroy();
   });
+
+  it('renders dark-safe active search match SVG highlights, refreshes on mode switches, and preserves overlapping user highlights', async () => {
+    const doc = createChapterDocument();
+    const contents = { document: doc };
+    mockRendition.setContents([contents]);
+    const matchCfi = 'epubcfi(/6/2!/4/2/1:0)';
+
+    const viewContainer = document.createElement('div');
+    viewContainer.className = 'epub-view';
+    const iframe = document.createElement('iframe');
+    viewContainer.appendChild(iframe);
+    const viewport = document.createElement('div');
+    const epubContainer = document.createElement('div');
+    epubContainer.className = 'epub-container';
+    epubContainer.appendChild(viewContainer);
+    viewport.appendChild(epubContainer);
+    document.body.appendChild(viewport);
+
+    const mockRange = {
+      getClientRects: () => [new DOMRect(12, 24, 96, 18)],
+    } as unknown as Range;
+    const viewContents = {
+      ...contents,
+      document: doc,
+      window: window,
+      sectionIndex: 0,
+      range: vi.fn((cfi: string) => (cfi === matchCfi ? mockRange : null)),
+      resizeCheck: vi.fn(),
+    };
+    const mockView = {
+      index: 0,
+      displayed: true,
+      element: viewContainer,
+      iframe,
+      contents: viewContents,
+      on: vi.fn(),
+      off: vi.fn(),
+    };
+    (mockRendition as unknown as { views?: () => unknown[] }).views = () => [mockView];
+
+    const session = new ReaderSession('book.epub');
+    try {
+      await session.open(
+        viewport,
+        matchCfi,
+        null,
+        null,
+        { ...defaultAppearance, mode: 'light' },
+        vi.fn(),
+        vi.fn(),
+      );
+
+      // 1. Highlight active search match with 0 user annotations and verify mode switch refreshes styles
+      session.setSearchHighlight(matchCfi);
+      expect(session.getSearchHighlight()).toBe(matchCfi);
+      const lightSearchGroup = viewContainer.querySelector<SVGGElement>(
+        'svg.turnleaf-highlight-layer g.turnleaf-search-highlight[data-search-match="true"]',
+      );
+      expect(lightSearchGroup).not.toBeNull();
+      expect(lightSearchGroup?.dataset.epubcfi).toBe(matchCfi);
+      expect(lightSearchGroup?.getAttribute('stroke-width')).toBe('2');
+      const lightStroke = lightSearchGroup?.getAttribute('stroke');
+
+      document.documentElement.dataset.mode = 'dark';
+      session.applyAppearance({ ...defaultAppearance, mode: 'dark' });
+      const darkSearchGroup = viewContainer.querySelector<SVGGElement>(
+        'svg.turnleaf-highlight-layer g.turnleaf-search-highlight[data-search-match="true"]',
+      );
+      expect(darkSearchGroup).not.toBeNull();
+      expect(darkSearchGroup?.getAttribute('stroke')).not.toBe(lightStroke);
+
+      // 2. Add an overlapping saved user annotation at the exact same CFI, then clear search highlight
+      session.updateHighlights([{ cfi: matchCfi }]);
+      expect(
+        viewContainer.querySelectorAll('svg.turnleaf-highlight-layer g.turnleaf-highlight'),
+      ).toHaveLength(2);
+
+      session.setSearchHighlight(null);
+      expect(session.getSearchHighlight()).toBeNull();
+      expect(viewContainer.querySelector('g.turnleaf-search-highlight')).toBeNull();
+      const preservedUserGroup = viewContainer.querySelectorAll<SVGGElement>(
+        'svg.turnleaf-highlight-layer g.turnleaf-highlight',
+      );
+      expect(preservedUserGroup).toHaveLength(1);
+      expect(preservedUserGroup[0]?.dataset.epubcfi).toBe(matchCfi);
+      expect(preservedUserGroup[0]?.getAttribute('stroke-width')).toBe('1.5');
+    } finally {
+      session.destroy();
+      (mockRendition as unknown as { views?: unknown }).views = undefined;
+      viewport.remove();
+    }
+  });
 });
