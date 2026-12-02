@@ -73,6 +73,8 @@ export const en = {
   'onboarding.error.missingAuthKey': 'Enter a Kavita auth key.',
   'onboarding.error.noBookLibraries':
     'This account has no book or light novel libraries. Other media types are not supported.',
+  'onboarding.error.apiNotFound404':
+    'Kavita API was not found at this address (404). Check the server address or reverse-proxy subpath, or paste your Kavita OPDS URL.',
   'onboarding.error.reconnectSaveFailed':
     'The new address tested successfully, but local setup could not be saved. The saved connection and auth key were left in place; retry reconnect.',
   'onboarding.error.reconnectCleanupFailed':
@@ -298,6 +300,8 @@ export const en = {
     'Could not clear all local book files: {detail}. Try again.',
   'library.msg.coverCacheCleared': 'Cover cache cleared.',
   'library.msg.apiKeyUpdated': 'API key updated.',
+  'library.msg.serverAddressUpdated': 'Server address updated.',
+  'library.msg.previousAuthKeyRemoved': 'Previous auth key removed from this device.',
   'library.msg.serverRemoved': 'Server removed. Add it again to browse the library.',
 
   // Book actions modal
@@ -356,6 +360,9 @@ export const en = {
   'settings.serverLabel': 'Server',
   'settings.addressLabel': 'Address',
   'settings.changeServerAddress': 'Change server address',
+  'settings.changeAddressHelp':
+    'Use this only when the new address reaches the same Kavita server and libraries. Leave Replace API key blank to keep your current key, or paste a Kavita OPDS URL.',
+  'settings.saveAddress': 'Save address',
   'settings.plainHttpWarning':
     'Plain HTTP is enabled. Anyone on this network may be able to observe your reading traffic and Kavita auth key. HTTPS is strongly recommended.',
   'settings.replaceApiKey': 'Replace API key',
@@ -369,7 +376,18 @@ export const en = {
     'This account has no book or light novel libraries. Only EPUB books are supported.',
   'settings.error.credentialSaveFailed':
     'The new key worked, but Turnleaf could not save it in secure storage.',
+  'settings.error.updateAddressFailed': 'Turnleaf could not update the server address.',
   'settings.error.updateApiKeyFailed': 'Turnleaf could not update the API key.',
+  'settings.warning.staleCredentialCleanup':
+    'Server address updated, but the previous auth key could not be removed from this device. Retry cleanup to remove it.',
+  'settings.warning.staleCredentialPersistFailed':
+    'Server address updated, but the previous auth key could not be removed or recorded for later cleanup. Retry cleanup before closing Turnleaf.',
+  'settings.warning.staleCredentialRetryFailed':
+    'Turnleaf still could not remove the previous auth key from this device. Retry cleanup again later.',
+  'settings.warning.staleCredentialRetryPersistFailed':
+    'Turnleaf still could not remove the previous auth key or save local cleanup status. Retry cleanup before closing Turnleaf.',
+  'settings.warning.staleCredentialStatusPersistFailed':
+    'Previous auth key was removed, but local cleanup status could not be saved. Retry cleanup to clear this warning.',
   'settings.deleteServer': 'Delete server',
   'settings.storageTitle': 'Storage and maintenance',
   'settings.storageDescription':
@@ -551,6 +569,21 @@ export const en = {
   'reader.error.linkLocationUnavailable':
     'The location before this link is no longer available in the current EPUB.',
   'reader.error.pageDisplayFailed': 'This page could not be displayed. Try reopening the book.',
+
+  // Reader illustration viewer
+  'reader.imageViewer.title': 'Illustration viewer',
+  'reader.imageViewer.closeAriaLabel': 'Close illustration viewer',
+  'reader.imageViewer.zoomOut': 'Zoom out',
+  'reader.imageViewer.zoomIn': 'Zoom in',
+  'reader.imageViewer.fit': 'Fit',
+  'reader.imageViewer.fitAriaLabel': 'Fit illustration to screen',
+  'reader.imageViewer.actualSize': '100%',
+  'reader.imageViewer.actualSizeAriaLabel': 'Show illustration at 100% actual size',
+  'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.canvasAriaLabel': 'Interactive illustration canvas',
+  'reader.imageViewer.keyboardHelp':
+    'Use plus and minus or the toolbar buttons to zoom, arrow keys or drag to pan when zoomed in, and Escape to close.',
+  'reader.imageViewer.illustrationAlt': 'Book illustration',
 
   // Book accessibility labels
   'bookLabels.byAuthor': 'by {author}',

@@ -130,6 +130,10 @@ vi.mock('../kavita/client', async (importOriginal) => {
       getSeriesDetail = vi.fn(async () => ({ volumes: [], chapters: [], incomplete: false }));
       coverUrl = (seriesId: number) =>
         `${this.baseUrl}/api/Image/series-cover?seriesId=${seriesId}`;
+      coverUrls = (target: number | string) => [
+        `${this.baseUrl}/api/Image/series-cover?seriesId=${String(target)}`,
+      ];
+      getAccountIdentity = vi.fn(async () => ({ userId: 1, username: 'reader', oidcId: null }));
       getCover = vi.fn(async () => new Blob(['cover']));
       downloadUrl = (chapterId: number) =>
         `${this.baseUrl}/api/Download/chapter?chapterId=${chapterId}`;
@@ -558,8 +562,8 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
         onThemeChange: vi.fn(),
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
+        onServerChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
       },
     });
     flushSync();
@@ -713,6 +717,40 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
         expect(errText).not.toContain(fragment);
       }
     }
+
+    // Inline server address editing error reacts across all 7 non-English locales
+    setLocalePreference('de');
+    flushSync();
+    const changeAddressBtn = [...target.querySelectorAll<HTMLButtonElement>('button')].find((btn) =>
+      btn.textContent?.includes(translate('de', 'settings.changeServerAddress')),
+    )!;
+    changeAddressBtn.click();
+    flushSync();
+
+    const inlineAddressInput = target.querySelector<HTMLInputElement>('#settings-server-url')!;
+    inlineAddressInput.value = 'https://books.example.com/subpath';
+    inlineAddressInput.dispatchEvent(new Event('input', { bubbles: true }));
+    testConnectionMock.mockRejectedValueOnce(new KavitaError('Not Found', 'server', 404));
+    inlineAddressInput
+      .closest('form')!
+      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => {
+      expect(target.querySelector('#settings-address-error')?.textContent?.trim()).toBeTruthy();
+    });
+
+    for (const locale of NON_ENGLISH_LOCALES) {
+      setLocalePreference(locale);
+      flushSync();
+      const addrErrText =
+        target.querySelector('#settings-address-error')?.textContent?.trim() ?? '';
+      expect(addrErrText).toBe(translate(locale, 'onboarding.error.apiNotFound404'));
+    }
+
+    const cancelAddressBtn = inlineAddressInput
+      .closest('form')!
+      .querySelector<HTMLButtonElement>('button[type="button"]')!;
+    cancelAddressBtn.click();
+    flushSync();
 
     // Delete server cleanup failure & credential failure
     setLocalePreference('de');
@@ -977,8 +1015,8 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
         onThemeChange: vi.fn(),
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
+        onServerChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
       },
     });
     flushSync();
