@@ -2,9 +2,13 @@ import { expect, it } from 'vitest';
 import { bookActionsLabel, distinctBookSeries, openBookLabel } from '../a11y/book-labels';
 import { issue51VolumeDetail } from './fixtures/issue-51-volume-detail';
 import {
+  bookCoverKey,
+  computeCoverKey,
+  coverSlotKey,
   mapSeriesToBooks,
   matchesSeriesFingerprint,
   mergeBooksBatch,
+  parseCoverKey,
   partitionSeriesDelta,
   toSeriesFingerprint,
 } from './mapper';
@@ -825,7 +829,7 @@ it('maps EPUBs when Kavita omits optional names, covers, or file extensions', ()
   ]);
 });
 
-it('detects series summary changes across pages, pagesRead, latestReadDate, and lastChapterAddedUtc', () => {
+it('detects series summary changes across pages, pagesRead, latestReadDate, lastChapterAddedUtc, and cover metadata', () => {
   const baseline: KavitaSeries = {
     id: 21,
     name: 'Foundation',
@@ -856,6 +860,18 @@ it('detects series summary changes across pages, pagesRead, latestReadDate, and 
     matchesSeriesFingerprint(
       saved,
       toSeriesFingerprint({ ...baseline, lastChapterAddedUtc: '2026-02-10T00:00:00Z' }),
+    ),
+  ).toBe(false);
+  expect(
+    matchesSeriesFingerprint(
+      saved,
+      toSeriesFingerprint({ ...baseline, coverImage: 'cover-v2.png' }),
+    ),
+  ).toBe(false);
+  expect(
+    matchesSeriesFingerprint(
+      saved,
+      toSeriesFingerprint({ ...baseline, lastModifiedUtc: '2026-02-12T00:00:00Z' }),
     ),
   ).toBe(false);
 
@@ -920,6 +936,103 @@ it('merges progressive book batches by book ID without duplicating entries', () 
     title: 'Alpha Revised',
   });
   expect(merged.find((book) => book.id === bookB.id)).toMatchObject({ title: 'Beta' });
+});
+
+it('computes distinct per-book coverKeys across volumes and updates revisions only on cover metadata changes', () => {
+  const series = {
+    id: 82,
+    name: 'The Seven Great Monarchies Of The Ancient Eastern World',
+    libraryId: 1,
+    format: 3,
+    pages: 44,
+    pagesRead: 0,
+    created: '2026-09-05',
+    latestReadDate: '0001-01-01T00:00:00',
+    coverImage: 'series.webp',
+  } satisfies KavitaSeries;
+
+  const books = mapSeriesToBooks('primary', series, issue51VolumeDetail);
+  const keys = books.map((book) => bookCoverKey(book));
+  expect(keys).toHaveLength(4);
+  expect(new Set(keys).size).toBe(4);
+  expect(keys[0]).toMatch(/^s82-v188-c1406\.cvs--[a-z0-9]+$/);
+  expect(keys[1]).toMatch(/^s82-v189-c1407\.cvs--[a-z0-9]+$/);
+  expect(keys[2]).toMatch(/^s82-v191-c1409\.cvs--[a-z0-9]+$/);
+  expect(keys[3]).toMatch(/^s82-v190-c1408\.cvs--[a-z0-9]+$/);
+
+  const firstChapter = issue51VolumeDetail.volumes[0]!.chapters[0]!;
+  const firstVolume = issue51VolumeDetail.volumes[0]!;
+  const progressOnlyChanged = computeCoverKey(
+    series,
+    {
+      ...firstChapter,
+      pagesRead: 9,
+      lastReadingProgressUtc: '2026-09-12T10:00:00Z',
+    },
+    firstVolume,
+  );
+  expect(progressOnlyChanged).toBe(keys[0]);
+
+  const chapterCoverUpdated = computeCoverKey(
+    series,
+    {
+      ...firstChapter,
+      lastModifiedUtc: '2026-09-12T10:00:00Z',
+    },
+    firstVolume,
+  );
+  expect(chapterCoverUpdated).not.toBe(keys[0]);
+
+  const volumeCoverUpdated = computeCoverKey(series, firstChapter, {
+    ...firstVolume,
+    coverImage: 'volume-188-v2.webp',
+  });
+  expect(volumeCoverUpdated).not.toBe(keys[0]);
+  expect(volumeCoverUpdated).not.toBe(chapterCoverUpdated);
+  expect(coverSlotKey(keys[0]!)).toBe('s82-v188-c1406');
+  expect(coverSlotKey(chapterCoverUpdated)).toBe('s82-v188-c1406');
+  expect(coverSlotKey(volumeCoverUpdated)).toBe('s82-v188-c1406');
+  expect(keys.map((key) => coverSlotKey(key ?? ''))).toEqual([
+    's82-v188-c1406',
+    's82-v189-c1407',
+    's82-v191-c1409',
+    's82-v190-c1408',
+  ]);
+});
+
+it('encodes skipped cover scopes for zero volumeId and hasCoverImage === false', () => {
+  const series = {
+    id: 82,
+    name: 'Monarchies',
+    libraryId: 1,
+    format: 3,
+    pages: 10,
+    pagesRead: 0,
+    created: '2026-09-05',
+    latestReadDate: '0001-01-01T00:00:00',
+    coverImage: null,
+    hasCoverImage: true,
+  } satisfies KavitaSeries;
+  const chapter = {
+    ...issue51VolumeDetail.volumes[0]!.chapters[0]!,
+    volumeId: 0,
+    hasCoverImage: false,
+  };
+
+  const key = computeCoverKey(series, chapter);
+  expect(parseCoverKey(key)).toMatchObject({
+    seriesId: 82,
+    volumeId: 0,
+    chapterId: 1406,
+    chapterAllowed: false,
+    volumeAllowed: false,
+    seriesAllowed: true,
+  });
+
+  const noneKey = computeCoverKey({ ...series, hasCoverImage: false }, chapter);
+  expect(
+    bookCoverKey({ seriesId: 82, volumeId: 0, chapterId: 1406, coverKey: noneKey }),
+  ).toBeNull();
 });
 
 it('derives stable chapterKey markers while keeping composite server:series:chapter IDs', () => {

@@ -477,6 +477,7 @@ describe('shared diagnostics across onboarding and startup', () => {
       ),
     ).toBe(false);
 
+    await waitForUi(() => expect(resolveFetch).toBeTypeOf('function'));
     resolveFetch({
       ok: true,
       status: 200,
