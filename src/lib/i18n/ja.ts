@@ -569,12 +569,13 @@ export const ja: PartialMessages = {
   'reader.search.failed': '検索を完了できませんでした。',
   'reader.search.resultUnavailable': 'この検索結果は現在の EPUB では利用できません。',
   'reader.search.findAll': 'すべての結果',
+  'reader.search.continueResults': '結果を続けて表示',
   'reader.search.allResultsAriaLabel': 'すべての検索結果を表示',
   'reader.search.scanningProgress': '全 {total} 章中 {current} 章を検索中…',
   'reader.search.scanningProgressWithMatches':
     '全 {total} 章中 {current} 章を検索中（{count} 件一致）…',
   'reader.search.limitWarning':
-    '最初の {max} 件を表示しています。検索語を絞り込むか、「次へ」「前へ」ですべての一致箇所を移動してください。',
+    '一度に最大 {max} 件を表示します。続けて読み込むか、検索語を絞り込んでください。',
   'reader.search.matchBarAriaLabel': '検索一致ナビゲーション',
   'reader.search.previousMatch': '前へ',
   'reader.search.previousMatchAriaLabel': '前の検索一致',
