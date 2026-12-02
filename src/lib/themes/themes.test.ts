@@ -312,4 +312,22 @@ describe('normalized base typography and 200% text scaling rules', () => {
     expect(einkVars['--typo-base--font-size']).toBe('inherit');
     expect(einkVars['--typo-base--line-height']).toBe('inherit');
   });
+
+  it("omits shadowed :root color-scheme, @variant dark, and bare [data-theme='vintage'] rules in app.css", () => {
+    const appCss = readFileSync(join(repoRoot, 'src/app.css'), 'utf8');
+
+    expect(appCss).toContain('@custom-variant dark');
+    expect(appCss).not.toContain('@variant dark');
+    expect(appCss).not.toMatch(/(?:^|\n)\s*:root\s*\{[^}]*color-scheme:/);
+    expect(appCss).not.toMatch(/(?:^|[\s,])\[data-theme='vintage'\]\s*\{/);
+
+    expect(appCss).toMatch(
+      /:root\s*\{[\s\S]*?--typo-base--font-family:\s*var\(--turnleaf-font-sans\);[\s\S]*?font-family:\s*var\(--turnleaf-font-sans\);[\s\S]*?font-synthesis:\s*none;[\s\S]*?text-rendering:\s*optimizeLegibility;\s*\}/,
+    );
+    expect(appCss).toMatch(/:root,\s*\[data-mode='light'\]\s*\{\s*color-scheme:\s*light;/);
+    expect(appCss).toMatch(/\[data-mode='dark'\]\s*\{\s*color-scheme:\s*dark;/);
+    expect(appCss).toMatch(
+      /html\[data-theme='vintage'\]\s*\{[\s\S]*?--typo-heading--font-family:[^;]*serif;/,
+    );
+  });
 });
