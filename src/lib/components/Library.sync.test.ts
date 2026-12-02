@@ -204,6 +204,7 @@ vi.mock('@capacitor/core', async (importOriginal) => {
     Capacitor: {
       ...actual.Capacitor,
       isNativePlatform: () => nativeRuntime.enabled && !nativeRuntime.inDatabase,
+      getPlatform: () => (nativeRuntime.enabled ? 'android' : 'web'),
     },
     CapacitorHttp: {
       ...actual.CapacitorHttp,
@@ -1351,6 +1352,93 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     );
 
     uploadGate.resolve();
+  });
+
+  it('normalizes zoneless conflict timestamps and hides sentinel dates in the conflict dialog', async () => {
+    const previousTz = process.env.TZ;
+    process.env.TZ = 'America/Los_Angeles';
+    try {
+      let remoteTimestamp = '2026-09-08T14:30:00.1234567';
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname === '/api/Reader/get-progress') {
+          return jsonResponse({
+            libraryId: 1,
+            seriesId: 1,
+            volumeId: 1,
+            chapterId: 10,
+            pageNum: 62,
+            bookScrollId: '//body/p[62]',
+            lastModifiedUtc: remoteTimestamp,
+          });
+        }
+        if (url.pathname === '/api/Series/v2') {
+          return jsonResponse([seriesListItem(0)]);
+        }
+        if (url.pathname === '/api/Series/series-detail') {
+          return jsonResponse(seriesDetailPayload(0));
+        }
+        if (url.pathname === '/api/Image/series-cover') {
+          return new Response(new Blob(['cover']), { status: 200 });
+        }
+        return jsonResponse({});
+      });
+
+      const firstMount = await mountLibrary();
+      await waitForCondition(() => Boolean(firstMount.target.querySelector('[data-book-open]')));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/2)', '//body/p[2]', 0.25, 1);
+      firstMount.target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+      flushSync();
+
+      await waitForCondition(() =>
+        Boolean(firstMount.target.textContent?.includes('Continue from Kavita')),
+      );
+      const expectedFormatted = new Date('2026-09-08T14:30:00.123Z').toLocaleString();
+      const dialog = firstMount.target.querySelector('[role="dialog"]');
+      expect(dialog?.textContent).toContain(`Page 62 of 100 · ${expectedFormatted}`);
+
+      const continueKavitaButton = [...dialog!.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes('Continue from Kavita'),
+      )!;
+      continueKavitaButton.click();
+      flushSync();
+      await waitForCondition(
+        async () =>
+          (await getBooks(server.id)).find((b) => b.id === seededBook.id)?.lastReadAt ===
+          '2026-09-08T14:30:00.123Z',
+      );
+
+      await unmount(firstMount.instance);
+      mountedInstances.pop();
+      firstMount.target.remove();
+      containers.pop();
+
+      // Reopen with a 0001-01-01 sentinel timestamp: separator and date must be hidden.
+      remoteTimestamp = '0001-01-01T00:00:00';
+      const secondMount = await mountLibrary();
+      await waitForCondition(() => Boolean(secondMount.target.querySelector('[data-book-open]')));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/4)', '//body/p[4]', 0.3, 1);
+      secondMount.target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+      flushSync();
+
+      await waitForCondition(() =>
+        Boolean(secondMount.target.textContent?.includes('Continue from Kavita')),
+      );
+      const sentinelDialog = secondMount.target.querySelector('[role="dialog"]');
+      const kavitaTerm = [...sentinelDialog!.querySelectorAll('dt')].find(
+        (dt) => dt.textContent?.trim() === 'Kavita',
+      );
+      const kavitaDetail = kavitaTerm?.nextElementSibling?.textContent?.trim();
+      expect(kavitaDetail).toBe('Page 62 of 100');
+      expect(kavitaDetail).not.toContain('·');
+    } finally {
+      if (previousTz === undefined) delete process.env.TZ;
+      else process.env.TZ = previousTz;
+    }
   });
 
   it('waits for WebView online state when native Network reconnects before navigator.onLine flips', async () => {
