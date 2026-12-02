@@ -33,10 +33,14 @@
   let invalidField = $state<'address' | 'key' | null>(null);
   let showKey = $state(false);
   let diagnosticCount = $state(getDiagnosticCount());
+  let diagnosticsShown = $state(getDiagnosticCount() > 0);
 
   $effect(() =>
     subscribeDiagnostics((count) => {
       diagnosticCount = count;
+      if (count > 0) {
+        diagnosticsShown = true;
+      }
     }),
   );
 
@@ -81,6 +85,7 @@
     event.preventDefault();
     error = '';
     invalidField = null;
+    diagnosticsShown = false;
     busy = true;
     const changingServerAddress = Boolean(savedServer && changeServerAddress);
     let eventsRecorded = -1;
@@ -358,7 +363,7 @@
         {error}
       </div>
 
-      {#if error || diagnosticCount > 0}
+      {#if error || diagnosticCount > 0 || diagnosticsShown}
         <DiagnosticsPanel compact kavitaVersion={savedServer?.kavitaVersion} />
       {/if}
 

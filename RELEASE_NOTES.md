@@ -4,6 +4,8 @@
 
 - fix: gate browser requests, cancel stale sync probes, and scope modal focus
 - Preserve keyboard focus across view switches, conditional controls, and modals, and serialize progress flushes and native connectivity transitions across offline and unvalidated LAN reconnects.
+- fix: keep diagnostics disclosure target mounted when collapsed
+- fix: expose diagnostics disclosure state and scope startup alerts
 - chore(release): v0.4.1
 
 ## 0.4.1
