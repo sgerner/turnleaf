@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Stream EPUB downloads and cover caches directly into app-private storage without external storage permissions and export Markdown notes via system file and share sheets.
+- fix: keep diagnostics disclosure target mounted when collapsed
+- fix: expose diagnostics disclosure state and scope startup alerts
 - chore(release): v0.4.1
 
 ## 0.4.1
