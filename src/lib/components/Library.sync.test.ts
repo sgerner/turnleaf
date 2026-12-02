@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import type * as EpubJsModule from 'epubjs';
 import type { Location } from 'epubjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CapacitorHttp, type HttpOptions, type HttpResponse } from '@capacitor/core';
@@ -122,7 +123,13 @@ const epubMocks = vi.hoisted(() => {
   };
 });
 
-vi.mock('epubjs', () => ({ default: vi.fn(() => epubMocks.book) }));
+vi.mock('epubjs', async (importOriginal) => {
+  const actual = await importOriginal<typeof EpubJsModule>();
+  return {
+    ...actual,
+    default: vi.fn(() => epubMocks.book),
+  };
+});
 
 const readerMocks = vi.hoisted(() => {
   let onLocationHandler:
