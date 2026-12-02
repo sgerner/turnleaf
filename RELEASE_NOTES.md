@@ -7,6 +7,8 @@
 - fix(reader): index visual page order for CFI mapping and drain queued progress writes
 - fix(reader): defer viewport resize across pending page turns
 - fix(reader): optimize pagination hooks, binary-search CFI mapping, and burst turns
+- fix: keep diagnostics disclosure target mounted when collapsed
+- fix: expose diagnostics disclosure state and scope startup alerts
 - chore(release): v0.4.1
 
 ## 0.4.1
