@@ -45,6 +45,11 @@ const mocks = vi.hoisted(() => {
     Promise.resolve(),
   );
 
+  const getVisiblePassagesMock = vi.fn<() => ReaderSelection[]>(() => []);
+  const tableOfContentsMock = vi.fn<() => TocItem[]>(() => [
+    { label: 'Chapter 1', href: 'ch1.xhtml', children: [] },
+  ]);
+
   class MockReaderSession {
     open = vi.fn(
       async (
@@ -79,10 +84,8 @@ const mocks = vi.hoisted(() => {
     applyAppearance = vi.fn();
     updateHighlights = vi.fn();
     clearTextSelection = vi.fn();
-    getVisiblePassages = vi.fn<() => ReaderSelection[]>(() => []);
-    tableOfContents = vi.fn<() => TocItem[]>(() => [
-      { label: 'Chapter 1', href: 'ch1.xhtml', children: [] },
-    ]);
+    getVisiblePassages = getVisiblePassagesMock;
+    tableOfContents = tableOfContentsMock;
     search = vi.fn(() => Promise.resolve([]));
     stepSearch = vi.fn(() =>
       Promise.resolve({
@@ -117,6 +120,7 @@ const mocks = vi.hoisted(() => {
     displayServerPercentageImpl,
     getPreferencesMock,
     setPreferencesMock,
+    tableOfContentsMock,
     getHandlers: () => latestHandlers,
     resetHandlers: () => {
       latestHandlers = null;
@@ -202,6 +206,9 @@ describe('Reader alert modals and focus containment', () => {
     mocks.displayServerPercentageImpl.mockReset().mockResolvedValue(undefined);
     mocks.getPreferencesMock.mockReset().mockResolvedValue(new Map());
     mocks.setPreferencesMock.mockReset().mockResolvedValue(undefined);
+    mocks.tableOfContentsMock
+      .mockReset()
+      .mockReturnValue([{ label: 'Chapter 1', href: 'ch1.xhtml', children: [] }]);
 
     document.body.innerHTML = '';
     target = document.createElement('div');
@@ -835,5 +842,144 @@ describe('Reader alert modals and focus containment', () => {
     expect(target.querySelector('#reader-image-viewer')).toBeNull();
     expect(revokeSpy).toHaveBeenCalledWith('blob:svg-diagram-late');
     revokeSpy.mockRestore();
+  });
+
+  it('reports standard and virtualized TOC display rejections and unavailable highlight jumps via openReaderError while restoring opener focus', async () => {
+    const savedAnnotations = JSON.stringify([
+      {
+        id: '2026:epubcfi(/6/12!/4/2/1:0)',
+        cfi: 'epubcfi(/6/12!/4/2/1:0)',
+        excerpt: 'Unavailable highlighted quote',
+        note: 'Chapter removed in revised edition',
+        createdAt: '2026-11-21T00:00:00.000Z',
+      },
+    ]);
+    mocks.getPreferencesMock.mockResolvedValue(
+      new Map([['readerAnnotations:book-toc-highlights', savedAnnotations]]),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-toc-highlights',
+        title: 'TOC & Highlights Error Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    // 1. Non-virtualized TOC display rejection keeps #reader-contents open behind alertdialog and restores focus on Dismiss.
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-contents"]')!.click();
+    await settle();
+
+    const tocChapterBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('#reader-contents ul button'),
+    ).find((btn) => btn.textContent?.trim() === 'Chapter 1')!;
+    mocks.displayImpl.mockRejectedValueOnce(new Error('Chapter 1 missing from archive.'));
+    tocChapterBtn.focus();
+    tocChapterBtn.click();
+    await settle();
+
+    let errorDialog = target.querySelector<HTMLElement>('[role="alertdialog"][aria-modal="true"]');
+    expect(errorDialog).not.toBeNull();
+    expect(errorDialog!.textContent).toContain('Chapter 1 missing from archive.');
+    expect(target.querySelector('#reader-contents')).not.toBeNull();
+    expect(isMarkedInert(target.querySelector('.reader-overlay'))).toBe(true);
+
+    Array.from(errorDialog!.querySelectorAll<HTMLButtonElement>('button'))
+      .find((btn) => btn.textContent?.trim() === 'Dismiss')!
+      .click();
+    await settle();
+
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(target.querySelector('#reader-contents')).not.toBeNull();
+    expect(document.activeElement).toBe(tocChapterBtn);
+
+    // 2. Saved highlight displayCfi returning false opens alertdialog with savedLocationUnavailable and restores focus on Dismiss.
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')!.click();
+    await settle();
+
+    const highlightJumpBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('#reader-annotations article > button'),
+    ).find((btn) => btn.textContent?.includes('Unavailable highlighted quote'))!;
+    mocks.displayCfiImpl.mockResolvedValueOnce(false);
+    highlightJumpBtn.focus();
+    highlightJumpBtn.click();
+    await settle();
+
+    errorDialog = target.querySelector<HTMLElement>('[role="alertdialog"][aria-modal="true"]');
+    expect(errorDialog).not.toBeNull();
+    expect(errorDialog!.textContent).toContain(
+      'This saved location is no longer available in the current EPUB.',
+    );
+    expect(target.querySelector('#reader-annotations')).not.toBeNull();
+    expect(isMarkedInert(target.querySelector('.reader-overlay'))).toBe(true);
+
+    Array.from(errorDialog!.querySelectorAll<HTMLButtonElement>('button'))
+      .find((btn) => btn.textContent?.trim() === 'Dismiss')!
+      .click();
+    await settle();
+
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(target.querySelector('#reader-annotations')).not.toBeNull();
+    expect(document.activeElement).toBe(highlightJumpBtn);
+
+    // 3. Virtualized TOC (> 100 rows) display rejection also surfaces via openReaderError and restores treeitem focus.
+    unmount(mounted);
+    mounted = null;
+    mocks.tableOfContentsMock.mockReturnValue(
+      Array.from({ length: 120 }, (_, index) => ({
+        label: `Section ${index + 1}`,
+        href: `section-${index + 1}.xhtml`,
+        children: [],
+      })),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:virtual-toc-book',
+        bookId: 'book-virtual-toc',
+        title: 'Virtual TOC Error Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-contents"]')!.click();
+    await settle();
+
+    const virtualTreeItem = target.querySelector<HTMLButtonElement>(
+      '#reader-contents [role="treeitem"][data-toc-index="0"]',
+    )!;
+    expect(virtualTreeItem).not.toBeNull();
+    mocks.displayImpl.mockRejectedValueOnce(new Error('Virtualized section failed to render.'));
+    virtualTreeItem.focus();
+    virtualTreeItem.click();
+    await settle();
+
+    errorDialog = target.querySelector<HTMLElement>('[role="alertdialog"][aria-modal="true"]');
+    expect(errorDialog).not.toBeNull();
+    expect(errorDialog!.textContent).toContain('Virtualized section failed to render.');
+    expect(target.querySelector('#reader-contents')).not.toBeNull();
+
+    Array.from(errorDialog!.querySelectorAll<HTMLButtonElement>('button'))
+      .find((btn) => btn.textContent?.trim() === 'Dismiss')!
+      .click();
+    await settle();
+
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(document.activeElement).toBe(virtualTreeItem);
   });
 });

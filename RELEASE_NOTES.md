@@ -3,6 +3,9 @@
 ## Unreleased
 
 - feat: add incremental search match stepping, page highlights, and progressive result streaming
+- fix(reader): retry resize-aborted displays and guard sheet navigation
+- fix: normalize light publisher surfaces and clamp contrast
+- fix: anchor virtualized library rows and synchronize window updates
 - Guard destructive reading actions with confirmation dialogs
 - perf(library): decouple virtualized resize observers and preserve card heights across width updates
 - test(reader): consolidate resize tests and share session mock harnesses

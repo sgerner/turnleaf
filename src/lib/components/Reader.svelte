@@ -395,8 +395,10 @@
         } else if (origin === 'navigation') {
           linkReturnTarget = null;
         }
-        if (origin === 'navigation' || origin === 'link') {
+        if (origin === 'navigation' || origin === 'link' || origin === 'search') {
           localNavigationDuringSession = true;
+        }
+        if (origin === 'navigation' || origin === 'link') {
           onRelocated(next);
           locationHistory = recordLocation(locationHistory, next);
           queuePreference(preferenceKeys.history, serializeLocations(locationHistory));
@@ -2078,6 +2080,8 @@
     searchStepping = true;
     searchError = '';
 
+    const reader = session;
+    const attempt = ++navigationGeneration;
     const normalized = normalizeReaderSearchQuery(trimmed);
     const stayedOnMatchPage =
       activeSearchMatch !== null &&
@@ -2097,7 +2101,7 @@
         inclusive,
         signal: controller.signal,
       });
-      if (searchController !== controller) return;
+      if (searchController !== controller || !isCurrentNavigationAttempt(reader, attempt)) return;
 
       if (!outcome.match) {
         searched = true;
@@ -2116,15 +2120,15 @@
       }
 
       flushPendingAppearance();
+      const displayed = await reader.displayCfi(outcome.match.cfi, 'search');
+      if (searchController !== controller || !isCurrentNavigationAttempt(reader, attempt)) return;
+      if (!displayed) {
+        searchError = t('reader.search.resultUnavailable');
+        return;
+      }
       if (!searchReturnTarget && candidateReturn) {
         searchReturnTarget = candidateReturn;
       }
-      navigationGeneration += 1;
-      const displayed = await session.displayCfi(outcome.match.cfi);
-      if (displayed === false && outcome.match.href) {
-        await session.display(outcome.match.href);
-      }
-      if (searchController !== controller) return;
 
       applySearchHighlight(outcome.match.cfi);
       activeSearchQuery = trimmed;
@@ -2142,7 +2146,7 @@
       resumeChromeHide();
       void tick().then(() => nextMatchButton?.focus());
     } catch (cause) {
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && isCurrentNavigationAttempt(reader, attempt)) {
         searchError = cause instanceof Error ? cause.message : t('reader.search.failed');
       }
     } finally {
@@ -2160,6 +2164,30 @@
           });
         }
       }
+    }
+  }
+
+  function isCurrentNavigationAttempt(reader: ReaderSession, attempt: number): boolean {
+    return !destroyed && session === reader && attempt === navigationGeneration;
+  }
+
+  async function openTocItem(href: string): Promise<void> {
+    const reader = session;
+    if (!reader) return;
+    flushPendingAppearance();
+    const opener = activeElement();
+    const attempt = ++navigationGeneration;
+    try {
+      await reader.display(href);
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      closeToc();
+      showControls();
+    } catch (cause) {
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      openReaderError(
+        cause instanceof Error ? cause.message : t('reader.error.pageDisplayFailed'),
+        opener,
+      );
     }
   }
 
@@ -2234,7 +2262,9 @@
 
   async function stepActiveSearch(direction: ReaderSearchDirection): Promise<void> {
     const query = (activeSearchQuery || searchQuery).trim();
-    if (!session || !query) return;
+    const reader = session;
+    if (!reader || !query) return;
+    const attempt = ++navigationGeneration;
     searchController?.abort();
     const controller = new AbortController();
     searchController = controller;
@@ -2257,22 +2287,23 @@
         inclusive,
         signal: controller.signal,
       });
-      if (searchController !== controller) return;
+      if (searchController !== controller || !isCurrentNavigationAttempt(reader, attempt)) return;
       if (!outcome.match) {
         searchStatusAnnouncement = t('reader.search.noMatches');
         return;
       }
 
       flushPendingAppearance();
+      const displayed = await reader.displayCfi(outcome.match.cfi, 'search');
+      if (searchController !== controller || !isCurrentNavigationAttempt(reader, attempt)) return;
+      if (!displayed) {
+        searchError = t('reader.search.resultUnavailable');
+        searchStatusAnnouncement = searchError;
+        return;
+      }
       if (!searchReturnTarget && candidateReturn) {
         searchReturnTarget = candidateReturn;
       }
-      navigationGeneration += 1;
-      const displayed = await session.displayCfi(outcome.match.cfi);
-      if (displayed === false && outcome.match.href) {
-        await session.display(outcome.match.href);
-      }
-      if (searchController !== controller) return;
 
       applySearchHighlight(outcome.match.cfi);
       activeSearchQuery = query;
@@ -2288,7 +2319,7 @@
         : '';
       searchStatusAnnouncement = wrapNotice ? `${wrapNotice} ${summary}`.trim() : summary;
     } catch (cause) {
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && isCurrentNavigationAttempt(reader, attempt)) {
         openReaderError(cause instanceof Error ? cause.message : t('reader.search.failed'), opener);
       }
     } finally {
@@ -2313,23 +2344,22 @@
   }
 
   async function openSearchResult(result: ReaderSearchResult): Promise<void> {
-    if (!session) return;
+    const reader = session;
+    if (!reader) return;
     searchController?.abort();
     searchController = null;
     searching = false;
     searchStepping = false;
     flushPendingAppearance();
     const candidateReturn = captureSearchReturnTarget();
-    navigationGeneration += 1;
+    const attempt = ++navigationGeneration;
+    searchError = '';
     try {
-      const displayed = await session.displayCfi(result.cfi);
-      if (displayed === false) {
-        if (result.href) {
-          await session.display(result.href);
-        } else {
-          searchError = t('reader.search.resultUnavailable');
-          return;
-        }
+      const displayed = await reader.displayCfi(result.cfi, 'search');
+      if (!isCurrentNavigationAttempt(reader, attempt) || !searchVisible) return;
+      if (!displayed) {
+        searchError = t('reader.search.resultUnavailable');
+        return;
       }
       if (!searchReturnTarget && candidateReturn) {
         searchReturnTarget = candidateReturn;
@@ -2346,6 +2376,7 @@
       resumeChromeHide();
       void tick().then(() => nextMatchButton?.focus());
     } catch {
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       searchError = t('reader.search.resultUnavailable');
     }
   }
@@ -2371,7 +2402,8 @@
   }
 
   async function returnBeforeSearch(): Promise<void> {
-    if (!session) return;
+    const reader = session;
+    if (!reader) return;
     if (!searchReturnTarget) {
       closeSearchMatchBar();
       return;
@@ -2383,10 +2415,15 @@
     searchController = null;
     searching = false;
     searchStepping = false;
-    navigationGeneration += 1;
+    const attempt = ++navigationGeneration;
     try {
-      const restored = await session.displayCfi(target.cfi);
-      if (restored === false && target.href) await session.display(target.href);
+      const restored = await reader.displayCfi(target.cfi, 'search');
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      if (!restored) {
+        if (!target.href) throw new Error(t('reader.search.returnLocationUnavailable'));
+        await reader.display(target.href, 'search');
+        if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      }
       searchReturnTarget = null;
       searchMatchBarVisible = false;
       activeSearchMatch = null;
@@ -2396,51 +2433,74 @@
       applySearchHighlight(null);
       showControls();
     } catch {
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       openReaderError(t('reader.search.returnLocationUnavailable'), opener);
     }
   }
 
   async function returnToLocation(saved: StoredReaderLocation): Promise<void> {
-    if (!session) return;
+    const reader = session;
+    if (!reader) return;
     flushPendingAppearance();
     const opener = activeElement();
-    navigationGeneration += 1;
+    const attempt = ++navigationGeneration;
     try {
-      const restored = await session.displayCfi(saved.cfi);
-      if (!restored && saved.href) await session.display(saved.href);
+      const restored = await reader.displayCfi(saved.cfi);
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      if (!restored) {
+        if (!saved.href) {
+          openReaderError(t('reader.error.savedLocationUnavailable'), opener);
+          return;
+        }
+        await reader.display(saved.href);
+        if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      }
       closeBookmarks();
       showControls();
     } catch {
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       openReaderError(t('reader.error.savedLocationUnavailable'), opener);
     }
   }
 
   async function returnToLink(): Promise<void> {
-    if (!session || !linkReturnTarget) return;
+    const reader = session;
+    if (!reader || !linkReturnTarget) return;
     flushPendingAppearance();
     const opener = activeElement();
     const restoreLink = opener === returnToLinkButton;
     const target = linkReturnTarget;
-    navigationGeneration += 1;
+    const attempt = ++navigationGeneration;
     try {
-      const restored = await session.displayCfi(target.cfi);
-      if (!restored && target.href) await session.display(target.href);
+      const restored = await reader.displayCfi(target.cfi);
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      if (!restored) {
+        if (!target.href) {
+          openReaderError(t('reader.error.linkLocationUnavailable'), opener, restoreLink);
+          return;
+        }
+        await reader.display(target.href);
+        if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      }
       linkReturnTarget = null;
       showControls();
     } catch {
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       openReaderError(t('reader.error.linkLocationUnavailable'), opener, restoreLink);
     }
   }
 
   async function turn(direction: 'next' | 'previous'): Promise<void> {
-    if (!session || Boolean(error)) return;
+    const reader = session;
+    if (!reader || Boolean(error)) return;
     const opener = activeElement();
+    const attempt = ++navigationGeneration;
     try {
       flushPendingAppearance();
-      navigationGeneration += 1;
-      if (direction === 'next') await session.next();
-      else await session.previous();
+      if (direction === 'next') await reader.next();
+      else await reader.previous();
     } catch (cause) {
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       openReaderError(
         cause instanceof Error ? cause.message : t('reader.error.pageDisplayFailed'),
         opener,
@@ -2488,9 +2548,11 @@
   async function displaySyncedLocation(
     reader: ReaderSession,
     progress: { xpath: string | null; percentage: number | null },
+    attempt: number,
   ): Promise<void> {
     if (progress.xpath) {
       const restored = await reader.displayServerLocation(progress.xpath);
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       if (restored) return;
     }
     if (
@@ -2510,16 +2572,17 @@
       closeSyncConfirmation();
       return;
     }
+    const attempt = ++navigationGeneration;
     closeSyncConfirmation(false);
     try {
       await progress.accept?.();
-      if (destroyed || session !== reader) return;
-      navigationGeneration += 1;
-      await displaySyncedLocation(reader, progress);
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      await displaySyncedLocation(reader, progress, attempt);
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       showControls();
       restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
     } catch (cause) {
-      if (destroyed || session !== reader) return;
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       openReaderError(
         cause instanceof Error ? cause.message : t('reader.sync.latestOpenFailed'),
         opener,
@@ -2546,8 +2609,9 @@
       if (progress && !showFeedback && hasDivergentSyncLocation(progress)) {
         await progress.accept?.();
         if (destroyed || session !== reader || localNavigationDuringSession) return;
-        navigationGeneration += 1;
-        await displaySyncedLocation(reader, progress);
+        const attempt = ++navigationGeneration;
+        await displaySyncedLocation(reader, progress, attempt);
+        if (!isCurrentNavigationAttempt(reader, attempt)) return;
       }
       if (showFeedback) {
         readerSyncMessage = t('reader.sync.synced');
@@ -3671,11 +3735,7 @@
                     class="btn btn-multiline preset-tonal-surface min-w-0 w-full justify-start whitespace-normal text-left"
                     aria-current={isCurrent ? 'location' : undefined}
                     type="button"
-                    onclick={() => {
-                      navigationGeneration += 1;
-                      void session?.display(item.href);
-                      closeToc();
-                    }}
+                    onclick={() => void openTocItem(item.href)}
                   >
                     {item.displayLabel}
                   </button>
@@ -3735,11 +3795,7 @@
                           data-toc-index={row.index}
                           type="button"
                           onkeydown={(event) => void handleTocItemKeydown(event, row.index)}
-                          onclick={() => {
-                            navigationGeneration += 1;
-                            void session?.display(row.href);
-                            closeToc();
-                          }}
+                          onclick={() => void openTocItem(row.href)}
                         >
                           <span class="truncate">{row.displayLabel}</span>
                         </button>
