@@ -212,6 +212,47 @@ describe('Android Back handler stack', () => {
     expect(actions.hideFilters).toHaveBeenCalledOnce();
 
     const cancelDownload = vi.fn();
+    const cancelLibraryConfirm = vi.fn();
+    expect(
+      handleLibraryBack(
+        {
+          ...baseState,
+          hasLibraryConfirm: true,
+          libraryConfirmBusy: true,
+          hasActiveDownload: true,
+          settingsVisible: true,
+        },
+        { ...actions, cancelDownload, cancelLibraryConfirm },
+      ),
+    ).toBe(true);
+    expect(cancelLibraryConfirm).not.toHaveBeenCalled();
+    expect(cancelDownload).not.toHaveBeenCalled();
+
+    expect(
+      handleLibraryBack(
+        {
+          ...baseState,
+          hasLibraryConfirm: true,
+          hasActionMenu: true,
+          hasActiveDownload: true,
+          settingsVisible: true,
+        },
+        { ...actions, cancelDownload, cancelLibraryConfirm },
+      ),
+    ).toBe(true);
+    expect(cancelLibraryConfirm).toHaveBeenCalledOnce();
+    expect(cancelDownload).not.toHaveBeenCalled();
+
+    const menuBusyClose = vi.fn();
+    expect(
+      handleLibraryBack(
+        { ...baseState, hasActionMenu: true, actionMenuBusy: true, hasActiveDownload: true },
+        { ...actions, closeMenu: menuBusyClose, cancelDownload },
+      ),
+    ).toBe(true);
+    expect(menuBusyClose).not.toHaveBeenCalled();
+    expect(cancelDownload).not.toHaveBeenCalled();
+
     expect(
       handleLibraryBack(
         {

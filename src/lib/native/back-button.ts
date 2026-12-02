@@ -48,9 +48,12 @@ export function handleOnboardingBack(options: {
 }
 
 export interface LibraryBackState {
+  hasLibraryConfirm?: boolean;
+  libraryConfirmBusy?: boolean;
   hasConflict: boolean;
   acceptingRemoteProgress: boolean;
   hasActionMenu: boolean;
+  actionMenuBusy?: boolean;
   hasOpenReader: boolean;
   hasActiveDownload?: boolean;
   resolvingOpenProgress?: boolean;
@@ -64,6 +67,7 @@ export interface LibraryBackState {
 }
 
 export interface LibraryBackActions {
+  cancelLibraryConfirm?: () => void;
   closeConflict: () => void;
   closeMenu: () => void;
   closeReader: () => void;
@@ -76,12 +80,16 @@ export interface LibraryBackActions {
 }
 
 export function handleLibraryBack(state: LibraryBackState, actions: LibraryBackActions): boolean {
+  if (state.hasLibraryConfirm) {
+    if (!state.libraryConfirmBusy) actions.cancelLibraryConfirm?.();
+    return true;
+  }
   if (state.hasConflict) {
     if (!state.acceptingRemoteProgress) actions.closeConflict();
     return true;
   }
   if (state.hasActionMenu) {
-    actions.closeMenu();
+    if (!state.actionMenuBusy) actions.closeMenu();
     return true;
   }
   if (state.hasOpenReader) {

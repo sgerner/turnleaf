@@ -473,6 +473,11 @@ describe('Library abortable downloads, card cancel, sticky tray, and modal guard
       btn.textContent?.includes('Mark as read'),
     )!;
     markReadBtn.click();
+    await flushAsync(2);
+    const confirmMarkReadBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ).find((btn) => btn.textContent?.trim() === 'Mark as read')!;
+    confirmMarkReadBtn.click();
     await flushAsync();
 
     expect(target.textContent).toContain('Saved Book marked as read.');
