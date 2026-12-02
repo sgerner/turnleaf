@@ -57,6 +57,7 @@ vi.mock('../reader/session', () => ({
       return [];
     }
     updateHighlights() {}
+    setSearchHighlight() {}
     applyAppearance() {}
     async next() {
       await nextPage();

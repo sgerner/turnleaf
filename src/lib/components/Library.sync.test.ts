@@ -160,7 +160,9 @@ vi.mock('../reader/session', () => ({
     tableOfContents = () => [];
     getVisiblePassages = () => [];
     clearTextSelection = vi.fn();
+    applyAppearance = vi.fn();
     updateHighlights = vi.fn();
+    setSearchHighlight = vi.fn();
     displayServerLocation = vi.fn(async () => true);
     displayServerPercentage = vi.fn(async () => {});
     destroy = vi.fn();

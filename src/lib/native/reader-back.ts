@@ -9,6 +9,7 @@ export interface ReaderBackState {
   annotationsVisible: boolean;
   searchVisible: boolean;
   hasLinkReturnTarget: boolean;
+  searchMatchBarVisible: boolean;
   controlsVisible: boolean;
   footerVisible: boolean;
 }
@@ -24,6 +25,7 @@ export interface ReaderBackActions {
   closeAnnotations: () => void;
   closeSearch: () => void;
   returnToLink: () => void;
+  closeSearchMatchBar: () => void;
   hideChrome: () => void;
   pauseChromeHide: () => void;
   focusTopReveal: () => void;
@@ -75,6 +77,10 @@ export function handleReaderBack(state: ReaderBackState, actions: ReaderBackActi
   }
   if (state.hasLinkReturnTarget) {
     actions.returnToLink();
+    return true;
+  }
+  if (state.searchMatchBarVisible) {
+    actions.closeSearchMatchBar();
     return true;
   }
   if (state.controlsVisible || state.footerVisible) {

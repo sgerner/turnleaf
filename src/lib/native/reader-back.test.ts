@@ -30,6 +30,7 @@ vi.mock('../reader/session', () => ({
       return [];
     }
     updateHighlights() {}
+    setSearchHighlight() {}
     applyAppearance() {}
     destroy() {}
   },
@@ -51,6 +52,7 @@ function createState(overrides: Partial<ReaderBackState> = {}): ReaderBackState 
     annotationsVisible: false,
     searchVisible: false,
     hasLinkReturnTarget: false,
+    searchMatchBarVisible: false,
     controlsVisible: false,
     footerVisible: false,
     ...overrides,
@@ -69,6 +71,7 @@ function createActions(overrides: Partial<ReaderBackActions> = {}): ReaderBackAc
     closeAnnotations: vi.fn(),
     closeSearch: vi.fn(),
     returnToLink: vi.fn(),
+    closeSearchMatchBar: vi.fn(),
     hideChrome: vi.fn(),
     pauseChromeHide: vi.fn(),
     focusTopReveal: vi.fn(),
@@ -162,6 +165,7 @@ describe('reader back controller', () => {
       ['annotationsVisible', 'closeAnnotations', true],
       ['searchVisible', 'closeSearch', true],
       ['hasLinkReturnTarget', 'returnToLink', false],
+      ['searchMatchBarVisible', 'closeSearchMatchBar', false],
     ];
 
     for (const [stateKey, actionKey, expectsShowControls] of layers) {
