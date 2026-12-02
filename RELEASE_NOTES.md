@@ -3,7 +3,7 @@
 ## Unreleased
 
 - feat(sync): add incremental delta sync with progressive batch persistence
-- chore(deps): override @capacitor/cli tar to 8.0.5
+- chore(deps): update Capacitor CLI tar to 8.0.4
 - fix: keep diagnostics disclosure target mounted when collapsed
 - fix: expose diagnostics disclosure state and scope startup alerts
 - chore(release): v0.4.1
