@@ -16,6 +16,9 @@ export interface Appearance {
   volumeButtons: boolean;
 }
 
+export const MIN_PAGE_MARGIN = 8;
+export const MAX_PAGE_MARGIN = 56;
+
 export const defaultAppearance: Appearance = {
   mode: 'light',
   fontFamily: 'book',
@@ -31,9 +34,6 @@ export const defaultAppearance: Appearance = {
   keepAwake: false,
   volumeButtons: false,
 };
-
-export const MIN_PAGE_MARGIN = 8;
-export const MAX_PAGE_MARGIN = 56;
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
   if (typeof value !== 'number' && typeof value !== 'string') return fallback;

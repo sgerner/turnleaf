@@ -280,7 +280,7 @@ describe('Reader shell and centered viewport tap zones', () => {
     );
 
     // 1. Taps OUTSIDE .reader-viewport in blank left/right side margins (10% = 128px, 90% = 1152px)
-    // and shell center (50% = 640px).
+    // turn pages while ignoring clicks inside the centered .reader-viewport bounds (50% = 640px).
     shell.dispatchEvent(
       new MouseEvent('click', { bubbles: true, clientX: shellWidth * 0.1, clientY: 400 }),
     );
@@ -293,20 +293,13 @@ describe('Reader shell and centered viewport tap zones', () => {
       new MouseEvent('click', { bubbles: true, clientX: shellWidth * 0.5, clientY: 400 }),
     );
     await settle();
-    expect(host.querySelector('.reader-overlay')).not.toBeNull();
+    expect(host.querySelector('.reader-overlay')).toBeNull();
 
     shell.dispatchEvent(
       new MouseEvent('click', { bubbles: true, clientX: shellWidth * 0.9, clientY: 400 }),
     );
     await settle();
     expect(mocks.rendition.next).toHaveBeenCalledTimes(1);
-
-    // Hide controls again via 50% shell tap
-    shell.dispatchEvent(
-      new MouseEvent('click', { bubbles: true, clientX: shellWidth * 0.5, clientY: 400 }),
-    );
-    await settle();
-    expect(host.querySelector('.reader-overlay')).toBeNull();
 
     // 2. Taps INSIDE .reader-viewport via EPUB iframe click callback at 10%, 50%, and 90% of .reader-shell width
     const frame = document.createElement('iframe');

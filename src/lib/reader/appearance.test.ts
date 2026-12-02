@@ -64,6 +64,11 @@ describe('appearance serialization', () => {
     });
   });
 
+  it('rounds saved page margins to a whole CSS pixel', () => {
+    expect(parseAppearance('{"margin":24.6}').margin).toBe(25);
+    expect(parseAppearance('{"margin":"42.4"}').margin).toBe(42);
+  });
+
   it('defaults the bottom margin for older saved appearances', () => {
     expect(parseAppearance('{}').bottomMargin).toBe(defaultAppearance.bottomMargin);
     expect(parseAppearance('{"bottomMargin":-4}').bottomMargin).toBe(0);
