@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- chore(deps): override transitive tar to 8.0.5
 - fix(reader): guard unowned rendition displays and add UI page-turn CFI regression
 - fix(reader): guard reportedLocation rAF callbacks, page turns, and fragment aborts
 - fix(reader): cancel and guard preserveCfi corrections at dequeue
