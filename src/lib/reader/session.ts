@@ -520,7 +520,21 @@ export const EPUB_CONTENT_SECURITY_POLICY = [
   "style-src 'self' 'unsafe-inline' data: blob:",
   "worker-src 'none'",
 ].join('; ');
-const PASSAGE_BLOCK_SELECTOR = 'p, li, blockquote, pre, h1, h2, h3, h4, h5, h6, dt, dd, figcaption';
+const PASSAGE_BLOCK_TAGS = new Set([
+  'p',
+  'li',
+  'blockquote',
+  'pre',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'dt',
+  'dd',
+  'figcaption',
+]);
 const FOCUSABLE_LINK_SELECTOR = 'a[href], area[href]';
 const SAVED_TABINDEX_ATTR = 'data-turnleaf-tabindex';
 const LIGHT_NON_SURFACE_TAGS = new Set([
@@ -576,6 +590,16 @@ const POINTER_DRAG_THRESHOLD_PX = 8;
 const RECENT_SCROLL_GUARD_MS = 200;
 const HORIZONTAL_CLIP_OVERFLOWS = new Set(['auto', 'scroll', 'hidden', 'clip']);
 const SVG_DIMENSION_PATTERN = /^\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*$/i;
+
+function isPassageBlockElement(element: Element): boolean {
+  return PASSAGE_BLOCK_TAGS.has(element.localName);
+}
+
+function readNonEmptyBoundingRect(element: Element): DOMRect | null {
+  if (typeof element.getBoundingClientRect !== 'function') return null;
+  const rect = element.getBoundingClientRect();
+  return rect.width > 0 || rect.height > 0 ? rect : null;
+}
 
 function computeHorizontalBoxBorders(element: Element, win: Window): number {
   const style = win.getComputedStyle(element);
@@ -3931,6 +3955,13 @@ export class ReaderSession {
   private spineSanitizerError: Error | null = null;
   private rejectSpineSanitizerFailed: ((error: Error) => void) | null = null;
   private readonly spineSanitizerFailedPromise: Promise<never>;
+  private rejectBookOpen: ((error: Error) => void) | null = null;
+  private readonly bookOpenFailed = new Promise<never>((_, reject) => {
+    this.rejectBookOpen = reject;
+  });
+  private readonly handleBookOpenFailed = (cause: unknown): void => {
+    this.rejectBookOpen?.(normalizeError(cause, 'This EPUB could not be opened.'));
+  };
   private destroyed = false;
   private bookDestroyed = false;
   private resolveDestroyed: (() => void) | null = null;
@@ -4071,7 +4102,9 @@ export class ReaderSession {
     });
     this.spineSanitizerFailedPromise.catch(() => {});
 
+    this.bookOpenFailed.catch(() => {});
     this.book = ePub(bookUrl);
+    this.book.on?.('openFailed', this.handleBookOpenFailed);
     const book = this.book as unknown as EpubBookLike & object;
     interceptBookProperty(book, 'archive', (archive) => {
       this.installArchiveUrlTracker(archive);
@@ -4900,52 +4933,81 @@ export class ReaderSession {
       this.keyboardNavigation = onKeyboardNavigation;
       this.rendition.on('keydown', this.keyboardNavigation);
     }
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      this.applyAppearance(appearance);
-      const restoreGeneration = this.beginLocationOperation(false);
-      await this.rendition.started;
-      if (this.spineSanitizerError) throw this.spineSanitizerError;
-      if (this.destroyed) return;
-      this.renditionStarted = true;
-      this.assertSpineSanitizerReady();
-      this.bindEpubContainer();
-      if (!this.isCurrentLocationOperation(restoreGeneration)) return;
-      this.installViewExpansion(this.rendition);
-      this.activeTargetOperations += 1;
-      try {
-        if (cfi) {
-          try {
-            if (await this.displayAtGeneration(cfi, restoreGeneration)) {
-              this.finishInitialOpen(restoreGeneration);
-              return;
-            }
-          } catch (error) {
-            if (this.spineSanitizerError) throw this.spineSanitizerError;
-            void error;
-            // A saved CFI can name a section removed in a newer copy of the EPUB.
-          }
-        }
-        if (serverXPath && (await this.displayXPath(serverXPath, restoreGeneration))) {
-          this.finishInitialOpen(restoreGeneration);
-          return;
-        }
-        if (
-          serverPercentage &&
-          serverPercentage > 0 &&
-          (await this.displayPercentage(serverPercentage, restoreGeneration))
-        ) {
-          this.finishInitialOpen(restoreGeneration);
-          return;
-        }
-        if (await this.displayAtGeneration(undefined, restoreGeneration)) {
-          this.finishInitialOpen(restoreGeneration);
-        }
-      } finally {
-        this.activeTargetOperations = Math.max(0, this.activeTargetOperations - 1);
-      }
+      await Promise.race([
+        this.restoreInitialPosition(cfi, serverXPath, serverPercentage, appearance),
+        this.bookOpenFailed,
+        this.spineSanitizerFailedPromise,
+        this.destroyedPromise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Opening this EPUB timed out.')), 15000);
+        }),
+      ]);
     } catch (error) {
       this.destroy();
       throw error;
+    } finally {
+      clearTimeout(timer);
+      this.detachBookOpenError();
+    }
+  }
+
+  private detachBookOpenError(): void {
+    if (this.rejectBookOpen === null) return;
+    this.rejectBookOpen = null;
+    this.book.off?.('openFailed', this.handleBookOpenFailed);
+  }
+
+  private async restoreInitialPosition(
+    cfi: string | null,
+    serverXPath: string | null,
+    serverPercentage: number | null,
+    appearance: Appearance,
+  ): Promise<void> {
+    const rendition = this.rendition;
+    if (!rendition) return;
+    this.applyAppearance(appearance);
+    const restoreGeneration = this.beginLocationOperation(false);
+    await rendition.started;
+    if (this.spineSanitizerError) throw this.spineSanitizerError;
+    if (this.destroyed) return;
+    this.renditionStarted = true;
+    this.assertSpineSanitizerReady();
+    this.bindEpubContainer();
+    if (!this.isCurrentLocationOperation(restoreGeneration)) return;
+    this.installViewExpansion(rendition);
+    this.activeTargetOperations += 1;
+    try {
+      if (cfi) {
+        try {
+          if (await this.displayAtGeneration(cfi, restoreGeneration)) {
+            this.finishInitialOpen(restoreGeneration);
+            return;
+          }
+        } catch (error) {
+          if (this.spineSanitizerError) throw this.spineSanitizerError;
+          void error;
+          // A saved CFI can name a section removed in a newer copy of the EPUB.
+        }
+      }
+      if (serverXPath && (await this.displayXPath(serverXPath, restoreGeneration))) {
+        this.finishInitialOpen(restoreGeneration);
+        return;
+      }
+      if (
+        serverPercentage &&
+        serverPercentage > 0 &&
+        (await this.displayPercentage(serverPercentage, restoreGeneration))
+      ) {
+        this.finishInitialOpen(restoreGeneration);
+        return;
+      }
+      if (await this.displayAtGeneration(undefined, restoreGeneration)) {
+        this.finishInitialOpen(restoreGeneration);
+      }
+    } finally {
+      this.activeTargetOperations = Math.max(0, this.activeTargetOperations - 1);
     }
   }
 
@@ -5197,47 +5259,14 @@ export class ReaderSession {
       const pageRange =
         resolvedRange && resolvedRange.startContainer.ownerDocument === doc ? resolvedRange : null;
       if (metrics === null && pageRange === null) continue;
-
-      const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_ELEMENT);
-      let current = pageRange
-        ? this.positionPassageWalkerAtRangeStart(walker, doc.body, pageRange)
-        : walker.nextNode();
-
-      for (; current; current = walker.nextNode()) {
-        const block = current as HTMLElement;
-        if (!block.matches?.(PASSAGE_BLOCK_SELECTOR)) continue;
-        if (pageRange && typeof pageRange.comparePoint === 'function') {
-          try {
-            if (pageRange.comparePoint(block, 0) > 0) break;
-          } catch {
-            // Fall through when range cannot compare against block.
-          }
-        }
-        if (block.querySelector(PASSAGE_BLOCK_SELECTOR)) continue;
-        if (pageRange && typeof pageRange.intersectsNode === 'function') {
-          try {
-            if (!pageRange.intersectsNode(block)) continue;
-          } catch {
-            // Fall through when range belongs to another document.
-          }
-        }
-        if (metrics !== null && !this.isElementVisibleInViewport(block, contents, metrics)) {
-          continue;
-        }
-        const text = normalizePassageText(block.textContent ?? '');
-        if (!text) continue;
-        try {
-          const range = doc.createRange();
-          range.selectNodeContents(block);
-          const cfi = contents.cfiFromRange(range);
-          if (cfi && !seenCfis.has(cfi)) {
-            seenCfis.add(cfi);
-            passages.push({ cfi, text });
-          }
-        } catch {
-          // Skip blocks whose CFI range cannot be computed while unloading.
-        }
-      }
+      this.collectVisiblePassagesInContainer(
+        doc.body,
+        contents,
+        metrics,
+        pageRange,
+        seenCfis,
+        passages,
+      );
     }
 
     if (passages.length > 0) return passages;
@@ -5842,6 +5871,7 @@ export class ReaderSession {
 
   destroy(): void {
     this.destroyed = true;
+    this.detachBookOpenError();
     this.activeSearchAbort?.abort();
     this.activeSearchAbort = null;
     this.resolveDestroyed?.();
@@ -7677,6 +7707,7 @@ export class ReaderSession {
     displayErrorPromise.catch(() => {});
     if (rendition?.on && onDisplayError) {
       rendition.on('displayerror', onDisplayError);
+      rendition.on('displayError', onDisplayError);
     }
     try {
       const result = await Promise.race([
@@ -7696,6 +7727,7 @@ export class ReaderSession {
     } finally {
       if (rendition?.off && onDisplayError) {
         rendition.off('displayerror', onDisplayError);
+        rendition.off('displayError', onDisplayError);
       }
       this.finishDisplayOperation();
     }
@@ -7784,23 +7816,116 @@ export class ReaderSession {
     return [];
   }
 
+  private isRectVisibleInViewport(rect: CachedLinkRect, metrics: ViewportMetrics): boolean {
+    const left = metrics.frameOffsetLeft + rect.left;
+    const right = metrics.frameOffsetLeft + rect.right;
+    const horizontallyVisible =
+      right > VIEWPORT_RECT_EPSILON && left < metrics.viewportWidth - VIEWPORT_RECT_EPSILON;
+    if (!horizontallyVisible) return false;
+    if (metrics.viewportHeight <= 0) return true;
+    const top = metrics.frameOffsetTop + rect.top;
+    const bottom = metrics.frameOffsetTop + rect.bottom;
+    return bottom > VIEWPORT_RECT_EPSILON && top < metrics.viewportHeight - VIEWPORT_RECT_EPSILON;
+  }
+
   private areRectsVisibleInViewport(
     rects: ReadonlyArray<CachedLinkRect>,
     metrics: ViewportMetrics,
   ): boolean {
     if (rects.length === 0) return false;
-    const { viewportWidth, viewportHeight, frameOffsetLeft, frameOffsetTop } = metrics;
-    return rects.some((rect) => {
-      const left = frameOffsetLeft + rect.left;
-      const right = frameOffsetLeft + rect.right;
-      const horizontallyVisible =
-        right > VIEWPORT_RECT_EPSILON && left < viewportWidth - VIEWPORT_RECT_EPSILON;
-      if (!horizontallyVisible) return false;
-      if (viewportHeight <= 0) return true;
-      const top = frameOffsetTop + rect.top;
-      const bottom = frameOffsetTop + rect.bottom;
-      return bottom > VIEWPORT_RECT_EPSILON && top < viewportHeight - VIEWPORT_RECT_EPSILON;
-    });
+    return rects.some((rect) => this.isRectVisibleInViewport(rect, metrics));
+  }
+
+  private collectVisiblePassagesInContainer(
+    container: Element,
+    contents: Contents,
+    metrics: ViewportMetrics | null,
+    pageRange: Range | null,
+    seenCfis: Set<string>,
+    passages: ReaderSelection[],
+  ): void {
+    type Frame = {
+      element: Element;
+      nextSibling: Element | null;
+      isPassageBlock: boolean;
+      hasPassageDescendant: boolean;
+    };
+
+    const stack: Frame[] = [];
+    let element = container.firstElementChild;
+    while (element !== null || stack.length > 0) {
+      if (element !== null) {
+        stack.push({
+          element,
+          nextSibling: element.nextElementSibling,
+          isPassageBlock: isPassageBlockElement(element),
+          hasPassageDescendant: false,
+        });
+        element = element.firstElementChild;
+        continue;
+      }
+
+      const frame = stack[stack.length - 1]!;
+      if (frame.isPassageBlock && !frame.hasPassageDescendant) {
+        let visible = true;
+        if (metrics !== null) {
+          const bounds = readNonEmptyBoundingRect(frame.element);
+          if (bounds !== null) {
+            visible =
+              this.isRectVisibleInViewport(bounds, metrics) &&
+              this.isElementVisibleInViewport(frame.element, contents, metrics);
+          } else {
+            if (pageRange && typeof pageRange.intersectsNode === 'function') {
+              try {
+                visible = pageRange.intersectsNode(frame.element);
+              } catch {
+                // Fall through when range belongs to another document.
+              }
+            }
+            if (visible) {
+              visible = this.isElementVisibleInViewport(frame.element, contents, metrics);
+            }
+          }
+        } else if (pageRange && typeof pageRange.intersectsNode === 'function') {
+          try {
+            visible = pageRange.intersectsNode(frame.element);
+          } catch {
+            // Fall through when range belongs to another document.
+          }
+        }
+        if (visible) this.appendPassageForBlock(frame.element, contents, seenCfis, passages);
+      }
+
+      const hasPassageBlock = frame.isPassageBlock || frame.hasPassageDescendant;
+      stack.pop();
+      if (hasPassageBlock && stack.length > 0) {
+        stack[stack.length - 1]!.hasPassageDescendant = true;
+      }
+      element = frame.nextSibling;
+    }
+  }
+
+  private appendPassageForBlock(
+    block: Element,
+    contents: Contents,
+    seenCfis: Set<string>,
+    passages: ReaderSelection[],
+  ): void {
+    const doc = contents.document;
+    if (!doc) return;
+    const text = normalizePassageText(block.textContent ?? '');
+    if (!text) return;
+    try {
+      const range = doc.createRange();
+      range.selectNodeContents(block);
+      const cfi = contents.cfiFromRange(range);
+      if (cfi && !seenCfis.has(cfi)) {
+        seenCfis.add(cfi);
+        passages.push({ cfi, text });
+      }
+    } catch {
+      // Skip blocks whose CFI range cannot be computed while unloading.
+    }
   }
 
   private isElementVisibleInViewport(
@@ -7818,51 +7943,6 @@ export class ReaderSession {
       }
     }
     return this.areRectsVisibleInViewport(this.getElementRects(element), metrics);
-  }
-
-  private positionPassageWalkerAtRangeStart(
-    walker: TreeWalker,
-    body: HTMLElement,
-    pageRange: Range,
-  ): Node | null {
-    const startContainer = pageRange.startContainer;
-    const startElement =
-      startContainer.nodeType === Node.ELEMENT_NODE
-        ? (startContainer as Element)
-        : startContainer.parentElement;
-    const enclosingBlock = startElement?.closest<HTMLElement>(PASSAGE_BLOCK_SELECTOR) ?? null;
-    if (enclosingBlock && body.contains(enclosingBlock)) {
-      walker.currentNode = enclosingBlock;
-      return enclosingBlock;
-    }
-
-    if (startContainer === body) {
-      if (pageRange.startOffset <= 0) return walker.nextNode();
-      const childAtOffset = body.childNodes[pageRange.startOffset];
-      if (!childAtOffset) return null;
-      walker.currentNode = childAtOffset;
-      return childAtOffset.nodeType === Node.ELEMENT_NODE ? childAtOffset : walker.nextNode();
-    }
-
-    if (body.contains(startContainer)) {
-      if (startContainer.nodeType === Node.ELEMENT_NODE) {
-        const childAtOffset = startContainer.childNodes[pageRange.startOffset];
-        if (childAtOffset) {
-          walker.currentNode = childAtOffset;
-          return childAtOffset.nodeType === Node.ELEMENT_NODE ? childAtOffset : walker.nextNode();
-        }
-        walker.currentNode = startContainer;
-        let next = walker.nextSibling();
-        while (!next && walker.parentNode() && walker.currentNode !== body) {
-          next = walker.nextSibling();
-        }
-        return next;
-      }
-      walker.currentNode = startContainer;
-      return walker.nextNode();
-    }
-
-    return walker.nextNode();
   }
 
   private resolveSingleCfiRange(cfi: string, contents?: Contents): Range | null {
