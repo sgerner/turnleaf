@@ -8,6 +8,7 @@ import type { BookRecord, ServerConfig, StoredReadingState } from '../database/d
 import type * as NativeDownloadModule from '../downloads/native-download';
 import type * as KavitaClientModule from '../kavita/client';
 import type { KavitaProgress } from '../kavita/types';
+import type * as CredentialsModule from '../native/credentials';
 import type * as ReleasesModule from '../github/releases';
 import type * as ThemesModule from '../themes/themes';
 
@@ -115,11 +116,16 @@ vi.mock('../database/database', async (importOriginal) => {
   };
 });
 
-vi.mock('../native/credentials', () => ({
-  getApiKey: vi.fn(async () => 'test-api-key'),
-  saveApiKey: vi.fn(async () => {}),
-  removeApiKey: vi.fn(async () => {}),
-}));
+vi.mock('../native/credentials', async (importOriginal) => {
+  const actual = await importOriginal<typeof CredentialsModule>();
+  return {
+    ...actual,
+    prepare: vi.fn(async () => {}),
+    getApiKey: vi.fn(async () => 'test-api-key'),
+    saveApiKey: vi.fn(async () => {}),
+    removeApiKey: vi.fn(async () => {}),
+  };
+});
 
 vi.mock('../themes/themes', async (importOriginal) => {
   const actual = await importOriginal<typeof ThemesModule>();
