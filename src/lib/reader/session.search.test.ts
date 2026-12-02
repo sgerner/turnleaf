@@ -343,112 +343,129 @@ describe('ReaderSession search batches and transient highlights', () => {
 
   it('applies a distinct transient search highlight and restores overlapping user highlights on move and clear', async () => {
     const viewport = document.createElement('div');
-    const epubView = document.createElement('div');
-    epubView.className = 'epub-view';
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    const frame = document.createElement('iframe');
-    epubView.append(svg, frame);
-    viewport.append(epubView);
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    viewport.append(container);
+
+    const sharedCfi = 'epubcfi(/6/2!/4/2/1:0,/1:0,/1:6)';
+    const secondCfi = 'epubcfi(/6/4!/4/2/1:0,/1:4,/1:10)';
+    let firstRect = new DOMRect(20, 36, 140, 20);
+    const secondRect = new DOMRect(48, 72, 116, 20);
+
+    const makeHighlightView = (sectionIndex: number, getRect: (cfi: string) => DOMRect | null) => {
+      const viewElement = document.createElement('div');
+      viewElement.className = 'epub-view';
+      const frame = document.createElement('iframe');
+      viewElement.append(frame);
+      container.append(viewElement);
+      const doc = document.implementation.createHTMLDocument(`ch-${sectionIndex}`);
+      const resizeCheck = vi.fn();
+      return {
+        index: sectionIndex,
+        displayed: true,
+        element: viewElement,
+        iframe: frame,
+        resizeCheck,
+        contents: {
+          document: doc,
+          window: { frameElement: frame, scrollX: 0, scrollY: 0 },
+          sectionIndex,
+          resizeCheck,
+          range: (cfi: string) => {
+            const rect = getRect(cfi);
+            return rect ? ({ getClientRects: () => [rect] } as unknown as Range) : null;
+          },
+        },
+      };
+    };
+
+    const view0 = makeHighlightView(0, (cfi) => (cfi === sharedCfi ? firstRect : null));
+    const view1 = makeHighlightView(1, (cfi) => (cfi === secondCfi ? secondRect : null));
+    const renditionWithViews = mockRendition as MockRenditionState & {
+      views?: () => Array<typeof view0>;
+    };
+    renditionWithViews.views = () => [view0, view1];
 
     const session = new ReaderSession('book.epub');
     await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
 
-    const sharedCfi = 'epubcfi(/6/2!/4/2/1:0,/1:0,/1:6)';
-    const secondCfi = 'epubcfi(/6/4!/4/2/1:0,/1:4,/1:10)';
-    const annotationsStore = mockRendition.annotations as typeof mockRendition.annotations & {
-      _annotationsBySectionIndex?: Record<string, string[]>;
-    };
-    annotationsStore._annotationsBySectionIndex = {
-      '0': [encodeURI(`${sharedCfi}highlight`)],
-      '1': [encodeURI(`${secondCfi}highlight`)],
-    };
+    const rendered = mockRendition.on.mock.calls.find(([name]) => name === 'rendered')?.[1] as
+      ((section: { index: number }, view: unknown) => void) | undefined;
+    rendered?.({ index: 0 }, view0);
+    rendered?.({ index: 1 }, view1);
 
-    const expectedLightHighlight = expect.objectContaining({
-      fill: expect.stringMatching(/^#[0-9a-f]{6}$/),
-      'fill-opacity': expect.stringMatching(/^0\.\d{2}$/),
-      stroke: expect.stringMatching(/^#[0-9a-f]{6}$/),
-      'stroke-opacity': '1',
-      'stroke-width': '1.5',
-      'mix-blend-mode': 'normal',
+    const readGroupStyles = (group: Element | null) => ({
+      fill: group?.getAttribute('fill') ?? '',
+      'fill-opacity': group?.getAttribute('fill-opacity') ?? '',
+      stroke: group?.getAttribute('stroke') ?? '',
+      'stroke-opacity': group?.getAttribute('stroke-opacity') ?? '',
+      'stroke-width': group?.getAttribute('stroke-width') ?? '',
+      'mix-blend-mode': group?.getAttribute('mix-blend-mode') ?? '',
     });
 
     session.updateHighlights([{ cfi: sharedCfi }]);
-    expect(mockRendition.annotations.highlight).toHaveBeenLastCalledWith(
-      sharedCfi,
-      {},
-      undefined,
-      'turnleaf-highlight',
-      expectedLightHighlight,
+    expect(mockRendition.annotations.highlight).not.toHaveBeenCalled();
+    const userGroupLight = view0.element.querySelector('g.turnleaf-highlight');
+    expect(userGroupLight?.getAttribute('data-epubcfi')).toBe(sharedCfi);
+    const lightStyles = readGroupStyles(userGroupLight);
+    expect(lightStyles).toEqual(
+      expect.objectContaining({
+        fill: expect.stringMatching(/^#[0-9a-f]{6}$/),
+        'fill-opacity': expect.stringMatching(/^0\.\d{2}$/),
+        stroke: expect.stringMatching(/^#[0-9a-f]{6}$/),
+        'stroke-opacity': '1',
+        'stroke-width': '1.5',
+        'mix-blend-mode': 'normal',
+      }),
     );
-    const lightHighlightFill = (
-      mockRendition.annotations.highlight.mock.calls.at(-1)?.[4] as { fill: string }
-    ).fill;
 
-    mockRendition.annotations.highlight.mockClear();
-    mockRendition.annotations.remove.mockClear();
-
-    // Activating search highlight on an existing user highlight replaces the single EPUB.js slot cleanly.
+    // Activating search highlight on an existing user highlight replaces the rendered SVG group cleanly.
     session.setSearchHighlight(sharedCfi);
-    expect(mockRendition.annotations.remove).toHaveBeenCalledWith(sharedCfi, 'highlight');
-    expect(mockRendition.annotations.highlight).toHaveBeenCalledWith(
-      sharedCfi,
-      {},
-      undefined,
-      'turnleaf-search-highlight',
+    expect(mockRendition.annotations.highlight).not.toHaveBeenCalled();
+    expect(mockRendition.annotations.remove).not.toHaveBeenCalled();
+    expect(view0.element.querySelectorAll('g.turnleaf-highlight')).toHaveLength(0);
+    const searchGroupOnShared = view0.element.querySelector('g.turnleaf-search-highlight');
+    expect(searchGroupOnShared?.getAttribute('data-epubcfi')).toBe(sharedCfi);
+    expect(readGroupStyles(searchGroupOnShared)).toEqual(
       expect.objectContaining({ fill: '#0ea5e9', 'mix-blend-mode': 'normal' }),
     );
 
-    mockRendition.annotations.highlight.mockClear();
-    mockRendition.annotations.remove.mockClear();
-
-    // Switching reading mode while search highlight overlaps sharedCfi must not clobber turnleaf-search-highlight.
-    session.applyAppearance({ ...defaultAppearance, mode: 'dark' });
-    expect(mockRendition.annotations.remove).not.toHaveBeenCalledWith(sharedCfi, 'highlight');
-    expect(mockRendition.annotations.highlight).not.toHaveBeenCalled();
+    // Switching reading mode and reflowing font size while search highlight overlaps sharedCfi
+    // keeps turnleaf-search-highlight active and aligned without clobbering it.
+    firstRect = new DOMRect(28, 52, 164, 24);
+    session.applyAppearance({ ...defaultAppearance, mode: 'dark', fontSize: 22 });
+    expect(view0.element.querySelectorAll('g.turnleaf-highlight')).toHaveLength(0);
+    const reflowedSearchRect = view0.element.querySelector('g.turnleaf-search-highlight rect');
+    expect(reflowedSearchRect?.getAttribute('x')).toBe('28');
+    expect(reflowedSearchRect?.getAttribute('y')).toBe('52');
 
     // Stepping to another match restores the overlapping user highlight on sharedCfi using the active dark palette.
     session.setSearchHighlight(secondCfi);
-    expect(mockRendition.annotations.remove).toHaveBeenCalledWith(sharedCfi, 'highlight');
-    expect(mockRendition.annotations.highlight).toHaveBeenNthCalledWith(
-      1,
-      sharedCfi,
-      {},
-      undefined,
-      'turnleaf-highlight',
-      expectedLightHighlight,
-    );
-    const darkHighlightFill = (
-      mockRendition.annotations.highlight.mock.calls[0]?.[4] as { fill: string }
-    ).fill;
-    expect(darkHighlightFill).not.toBe(lightHighlightFill);
-    expect(mockRendition.annotations.highlight).toHaveBeenNthCalledWith(
-      2,
-      secondCfi,
-      {},
-      undefined,
-      'turnleaf-search-highlight',
+    const restoredUserGroupDark = view0.element.querySelector('g.turnleaf-highlight');
+    expect(restoredUserGroupDark?.getAttribute('data-epubcfi')).toBe(sharedCfi);
+    expect(view0.element.querySelectorAll('g.turnleaf-search-highlight')).toHaveLength(0);
+    const darkStyles = readGroupStyles(restoredUserGroupDark);
+    expect(darkStyles.fill).not.toBe(lightStyles.fill);
+
+    const secondSearchGroup = view1.element.querySelector('g.turnleaf-search-highlight');
+    expect(secondSearchGroup?.getAttribute('data-epubcfi')).toBe(secondCfi);
+    expect(readGroupStyles(secondSearchGroup)).toEqual(
       expect.objectContaining({ fill: '#0ea5e9', 'mix-blend-mode': 'normal' }),
     );
+    const overlay1 = view1.element.querySelector<SVGSVGElement>('svg.turnleaf-highlight-layer');
+    expect(overlay1?.style.zIndex).toBe('0');
+    expect(view1.iframe.style.zIndex).toBe('1');
+    expect(view1.iframe.style.backgroundColor).toBe('transparent');
 
-    mockRendition.annotations.highlight.mockClear();
-    mockRendition.annotations.remove.mockClear();
-
-    // Clearing the transient search highlight removes secondCfi without deleting sharedCfi.
+    // Clearing the transient search highlight removes secondCfi's overlay without deleting sharedCfi.
     session.setSearchHighlight(null);
-    expect(mockRendition.annotations.remove).toHaveBeenCalledExactlyOnceWith(
-      secondCfi,
-      'highlight',
+    expect(view1.element.querySelector('svg.turnleaf-highlight-layer')).toBeNull();
+    expect(view1.element.querySelectorAll('g.turnleaf-search-highlight')).toHaveLength(0);
+    expect(view0.element.querySelector('g.turnleaf-highlight')?.getAttribute('data-epubcfi')).toBe(
+      sharedCfi,
     );
-    expect(annotationsStore._annotationsBySectionIndex).toEqual({
-      '0': [],
-      '1': [],
-    });
-    expect(svg.style.zIndex).toBe('0');
-    expect(frame.style.zIndex).toBe('1');
-    expect(frame.style.backgroundColor).toBe('transparent');
-    expect(mockRendition.annotations.highlight).not.toHaveBeenCalled();
 
-    delete annotationsStore._annotationsBySectionIndex;
+    delete renditionWithViews.views;
     session.destroy();
   });
 
