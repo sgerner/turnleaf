@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- refactor: remove dead column helper and observer field
 - refactor(themes): extract shared color module and theme CSS test helper
 - test: remove obsolete Svelte shims in virtualization tests
 - refactor(i18n): remove dead locale keys and test bulk download removal
