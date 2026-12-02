@@ -3,6 +3,8 @@
 ## Unreleased
 
 - fix: scale virtualized TOC rows and restore hierarchy
+- fix: keep diagnostics disclosure target mounted when collapsed
+- fix: expose diagnostics disclosure state and scope startup alerts
 - chore(release): v0.4.1
 
 ## 0.4.1
