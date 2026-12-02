@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- refactor: prune dead exports and state in iOS scripts
 - refactor(ios): migrate deprecated Swift and MediaPlayer APIs
 - feat: add sortable chapter notes and structured Markdown exports
 - fix: retain supported EPUB styles through sanitization

@@ -151,7 +151,7 @@ export function runXcodeBuild(
   });
 }
 
-export function readPlistShortVersion(infoPlistPath, execFileSyncImpl = execFileSync) {
+function readPlistShortVersion(infoPlistPath, execFileSyncImpl = execFileSync) {
   return execFileSyncImpl(
     'plutil',
     ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', infoPlistPath],
@@ -159,7 +159,7 @@ export function readPlistShortVersion(infoPlistPath, execFileSyncImpl = execFile
   ).trim();
 }
 
-export function lintPlistFile(plistPath, execFileSyncImpl = execFileSync) {
+function lintPlistFile(plistPath, execFileSyncImpl = execFileSync) {
   execFileSyncImpl('plutil', ['-lint', plistPath], { encoding: 'utf8' });
 }
 
