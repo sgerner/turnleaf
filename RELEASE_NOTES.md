@@ -6,6 +6,8 @@
 - fix(reader): preserve navigation origin across deferred font reflow and bound font decode waits
 - fix(reader): synchronize font readiness, resize recovery, and navigation origin
 - Bundle curated reading and accessible WOFF2 fonts
+- feat: add sortable chapter notes and structured Markdown exports
+- fix: retain supported EPUB styles through sanitization
 - fix: use per-book Kavita covers and refresh their cached revisions
 - ci(release): skip Android build and publication when shipping inputs do not change
 - fix: scale virtualized EPUB contents rows and preserve dialog focus
