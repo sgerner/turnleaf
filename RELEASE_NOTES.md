@@ -9,6 +9,8 @@
 - fix(reader): reconcile viewport/CFI reflow, wide-column prose sizing, resource caching, and reader lifecycle teardown
 - fix(reader): merge master and guard concurrent ReaderChrome resize races
 - fix: run reader chrome concurrently and reflow EPUB columns in place
+- fix: keep diagnostics disclosure target mounted when collapsed
+- fix: expose diagnostics disclosure state and scope startup alerts
 - chore(release): v0.4.1
 
 ## 0.4.1
