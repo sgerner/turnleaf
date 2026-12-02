@@ -1,7 +1,8 @@
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { SQLInputValue } from 'node:sqlite';
 
 interface NativeConnectionEntry {
@@ -315,6 +316,11 @@ export function createSQLiteTestBridge(prefix = 'turnleaf-sqlite-'): SQLiteTestB
       const row = handle.prepare('PRAGMA user_version').get() as
         { user_version?: number } | undefined;
       return { version: Number(row?.user_version ?? 0) };
+    },
+
+    async getUrl(options: DbOptions): Promise<{ url: string }> {
+      const entry = requireConnection(options.database, options.readonly);
+      return { url: pathToFileURL(databasePath(entry.database)).href };
     },
 
     async beginTransaction(options: {
@@ -635,14 +641,23 @@ export function createSQLiteTestBridge(prefix = 'turnleaf-sqlite-'): SQLiteTestB
       path: string;
       directory?: string;
     }): Promise<void> {
+      if (directory === undefined) {
+        const targetPath = fileURLToPath(path);
+        if (!existsSync(targetPath)) {
+          throw Object.assign(new Error('File does not exist'), { code: 'OS-PLUG-FILE-0008' });
+        }
+        rmSync(targetPath, { force: true });
+        return;
+      }
       if (directory !== 'DOCUMENTS') {
         throw new Error(`Unexpected directory ${String(directory)}`);
       }
       deletedIosSidecars.push(path);
+      const dbFile = databasePath('turnleaf');
       const suffix = path.startsWith('turnleafSQLite.db')
         ? path.slice('turnleafSQLite.db'.length)
         : null;
-      const targetPath = suffix !== null ? `${databasePath('turnleaf')}${suffix}` : path;
+      const targetPath = suffix !== null ? `${dbFile}${suffix}` : join(dirname(dbFile), path);
       if (!existsSync(targetPath)) {
         throw Object.assign(new Error('File does not exist'), { code: 'OS-PLUG-FILE-0008' });
       }
