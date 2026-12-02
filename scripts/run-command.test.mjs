@@ -300,7 +300,7 @@ describe('workflow concurrency, timeout-minutes, and CodeQL retarget guards', ()
     const expectedJobTimeouts = [
       [ciYaml, 4, [25, 25, 25, 5]],
       [depReviewYaml, 1, [10]],
-      [codeqlYaml, 3, [5, 45, 45]],
+      [codeqlYaml, 4, [5, 45, 45, 5]],
       [releaseYaml, 2, [35, 10]],
     ];
 

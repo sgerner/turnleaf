@@ -76,46 +76,12 @@ export function createMockEpubHarness(options: MockEpubHarnessOptions = {}) {
   const defaultDisplay = options.display ?? (async () => {});
   const defaultGetContents = options.getContents ?? ((): unknown[] => loadedContents);
 
-  const rendition: {
-    hooks: {
-      content: { register: ReturnType<typeof vi.fn> };
-      unloaded: { register: ReturnType<typeof vi.fn> };
-    };
-    on: ReturnType<typeof vi.fn>;
-    off: ReturnType<typeof vi.fn>;
-    started: Promise<void>;
-    location: { start: { cfi: string; href?: string } } | undefined;
-    settings?: { width?: number | string; height?: number | string; gap?: number } | undefined;
-    manager?:
-      | {
-          rendered?: boolean;
-          _stageSize?: { width?: number; height?: number };
-          stage?: unknown;
-          layout?: unknown;
-          settings?: { gap?: number };
-          views?: unknown;
-          clear?: () => void;
-          createView?: (...args: never[]) => unknown;
-          updateLayout?: () => void;
-        }
-      | undefined;
-    views?: (() => unknown) | undefined;
-    currentLocation?: (() => unknown) | undefined;
-    themes: { register: ReturnType<typeof vi.fn>; select: ReturnType<typeof vi.fn> };
-    annotations: { highlight: ReturnType<typeof vi.fn>; remove: ReturnType<typeof vi.fn> };
-    getContents: ReturnType<typeof vi.fn<() => unknown[]>>;
-    setContents: (next: unknown[]) => void;
-    display: ReturnType<typeof vi.fn<(target?: string) => Promise<void>>>;
-    next: ReturnType<typeof vi.fn<() => Promise<void>>>;
-    prev: ReturnType<typeof vi.fn<() => Promise<void>>>;
-    resize: ReturnType<typeof vi.fn>;
-    destroy: ReturnType<typeof vi.fn>;
-  } = {
+  const rendition = {
     hooks: { content: { register: vi.fn() }, unloaded: { register: vi.fn() } },
     on: vi.fn(),
     off: vi.fn(),
     started: Promise.resolve(),
-    location: undefined,
+    location: undefined as { start: { cfi: string } } | undefined,
     themes: { register: vi.fn(), select: vi.fn() },
     annotations: { highlight: vi.fn(), remove: vi.fn() },
     getContents: vi.fn(defaultGetContents),
@@ -177,10 +143,7 @@ export function createMockEpubHarness(options: MockEpubHarnessOptions = {}) {
     rendition.resize.mockReset();
     rendition.resize.mockImplementation(() => {});
     rendition.destroy.mockReset();
-    delete rendition.settings;
-    delete rendition.manager;
-    delete rendition.views;
-    delete rendition.currentLocation;
+    delete (rendition as { views?: unknown }).views;
 
     spine.hooks.content = createMockSpineContentHook();
     spine.sections = [...initialSections];
