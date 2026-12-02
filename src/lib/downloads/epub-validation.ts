@@ -1089,20 +1089,29 @@ async function readXmlEntry(
   }
   const compressed = body.subarray(headerTailLength);
   let uncompressed = compressed;
-  if (entry.compressionMethod === 8 && typeof DecompressionStream !== 'undefined') {
+  if (entry.compressionMethod === 8) {
+    let decompressor: DecompressionStream | undefined;
+    if (typeof DecompressionStream !== 'undefined') {
+      try {
+        decompressor = new DecompressionStream('deflate-raw');
+      } catch (error) {
+        if (!(error instanceof TypeError)) throw error;
+      }
+    }
     try {
-      const stream = new Blob([new Uint8Array(compressed).buffer as ArrayBuffer])
-        .stream()
-        .pipeThrough(new DecompressionStream('deflate-raw'));
-      uncompressed = await readBoundedStream(stream);
+      if (decompressor) {
+        const stream = new Blob([new Uint8Array(compressed).buffer as ArrayBuffer])
+          .stream()
+          .pipeThrough(decompressor);
+        uncompressed = await readBoundedStream(stream);
+      } else {
+        // Older WebViews may lack support for raw DEFLATE.
+        uncompressed = inflateRawBounded(compressed, MAX_CONTAINER_XML_SIZE);
+      }
     } catch (error) {
       if (error instanceof EpubValidationError) throw error;
       throw new EpubValidationError('The EPUB container entry is malformed.', 'corrupted-archive');
     }
-  } else if (entry.compressionMethod === 8) {
-    // Older WebViews may not expose DecompressionStream; inflate within the same
-    // one-MiB bound so compressed container and OPF XML are still validated.
-    uncompressed = inflateRawBounded(compressed, MAX_CONTAINER_XML_SIZE);
   }
   if (
     uncompressed.length !== entry.uncompressedSize ||

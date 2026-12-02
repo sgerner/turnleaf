@@ -319,7 +319,14 @@ describe('EPUB container validation', () => {
       ]),
     );
 
-    vi.stubGlobal('DecompressionStream', undefined);
+    vi.stubGlobal(
+      'DecompressionStream',
+      class {
+        constructor() {
+          throw new TypeError('Unsupported compression format');
+        }
+      },
+    );
     await expect(
       validateEpubArchive(deflatedValid.length, async (offset, length) =>
         deflatedValid.slice(offset, offset + length),
