@@ -1210,6 +1210,13 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
 
     toggleBookmarkButton!.click();
     flushSync();
+
+    const confirmDeleteButton = [
+      ...target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ].find((button) => button.textContent?.trim() === 'Delete bookmark');
+    expect(confirmDeleteButton).toBeDefined();
+    confirmDeleteButton!.click();
+    flushSync();
     expect(toggleBookmarkButton?.textContent).toContain('Bookmark this page');
 
     await vi.waitFor(() => {
@@ -1390,8 +1397,15 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     );
     expect(setPreferencesMock).not.toHaveBeenCalled();
 
-    // Deleting a bookmark clears the limit message and frees a slot.
+    // Deleting a bookmark clears the limit message once confirmed and frees a slot.
     target.querySelector<HTMLButtonElement>('[aria-label="Delete Bookmark 1"]')?.click();
+    flushSync();
+    expect(target.querySelector('#reader-bookmarks [role="alert"]')).not.toBeNull();
+    const confirmDeleteBookmarkButton = [
+      ...target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ].find((button) => button.textContent?.trim() === 'Delete bookmark');
+    expect(confirmDeleteBookmarkButton).toBeDefined();
+    confirmDeleteBookmarkButton!.click();
     flushSync();
     expect(target.querySelector('#reader-bookmarks [role="alert"]')).toBeNull();
 
@@ -1503,6 +1517,12 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     target
       .querySelector<HTMLButtonElement>('[aria-label="Delete highlight Saved quote 2"]')
       ?.click();
+    flushSync();
+    const confirmDeleteHighlightButton = [
+      ...target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ].find((button) => button.textContent?.trim() === 'Delete highlight');
+    expect(confirmDeleteHighlightButton).toBeDefined();
+    confirmDeleteHighlightButton!.click();
     flushSync();
 
     sessionState.callbacks!.onSelection?.({
