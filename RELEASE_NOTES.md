@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- chore(deps): align package.json overrides with master
 - fix(reader,android): invalidate late-layout links and verify offline Android transport
 - perf(reader): index chapter links and sync visible columns incrementally
 - chore(deps): update Capacitor CLI tar to 8.0.4
