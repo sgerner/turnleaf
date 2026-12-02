@@ -46,6 +46,7 @@ describe('DialogShell', () => {
       width?: 'sm' | 'md' | 'lg';
       variant?: 'center' | 'reader-sheet';
       onClose?: () => void;
+      onDialogKeydown?: (event: KeyboardEvent) => void;
       onBodyScroll?: () => void;
     } = {},
   ) {
@@ -87,6 +88,7 @@ describe('DialogShell', () => {
         width: options.width,
         variant: options.variant,
         onClose,
+        onDialogKeydown: options.onDialogKeydown,
         onBodyScroll,
         header,
         children,

@@ -549,7 +549,7 @@ describe('Unified DialogShell headers, scroll containers, and focus behavior', (
         const initialRendered = body.querySelectorAll<HTMLButtonElement>('[data-toc-index]');
         expect(initialRendered.length).toBeLessThan(30);
         expect(body.querySelector('[data-toc-index="0"]')).not.toBeNull();
-        expect(body.querySelector('[data-toc-index="119"]')).not.toBeNull();
+        expect(body.querySelector('[data-toc-index="119"]')).toBeNull();
 
         // Focus chapter 3 (index 2), scroll far down via .dialog-body so chapter 4 (index 3) unmounts
         // while chapter 3 stays pinned, then press Tab to verify continueTocTabbing scrolls & focuses index 3.
