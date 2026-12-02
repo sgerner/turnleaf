@@ -523,6 +523,16 @@ describe('Library and Reader lineage UX', () => {
     );
     expect(removeBtn).toBeDefined();
     removeBtn!.click();
+    flushSync();
+
+    expect(mocks.deleteDownloadedEpub).not.toHaveBeenCalled();
+    const confirmDialog = target.querySelector('[role="alertdialog"]');
+    expect(confirmDialog).not.toBeNull();
+    const confirmRemoveBtn = [...confirmDialog!.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Remove permanently'),
+    );
+    expect(confirmRemoveBtn).toBeDefined();
+    confirmRemoveBtn!.click();
     await settle();
 
     expect(mocks.deleteDownloadedEpub).toHaveBeenCalledWith('epubs/vanished-only.epub');
