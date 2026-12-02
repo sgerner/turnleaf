@@ -211,7 +211,7 @@
 </script>
 
 <main
-  class="mx-auto flex min-h-full max-w-5xl flex-col px-4 pb-10 pt-[max(3rem,env(safe-area-inset-top))] sm:px-8 lg:grid lg:min-h-full lg:grid-cols-2 lg:items-center lg:gap-16 lg:py-16 xl:gap-24"
+  class="mx-auto flex min-h-full max-w-5xl flex-col px-4 pb-[calc(2.5rem+max(env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] pt-[max(3rem,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))] sm:px-8 lg:grid lg:min-h-full lg:grid-cols-2 lg:items-center lg:gap-16 lg:py-16 xl:gap-24"
 >
   <header class="flex min-w-0 flex-col lg:pr-4" in:fly={{ y: 12, duration: 280 }}>
     <TurnleafLogo size={80} />

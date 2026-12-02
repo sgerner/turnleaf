@@ -330,6 +330,24 @@ describe('reactive browser theme-color and native SystemBars synchronization', (
         'style:LIGHT',
       ]);
     });
+
+    const replacementReader = createReaderNativeFeatures({
+      hideSystemBars: async () => void order.push('replacement:hide'),
+      showSystemBars: async () => void order.push('replacement:show'),
+      setSystemBarsStyle: async (mode) => void order.push(`replacement:style:${mode}`),
+      setReaderChrome: async (enabled) => void order.push(`replacement:chrome:${enabled}`),
+      setVolumeButtons: async () => undefined,
+      setKeepAwake: async () => undefined,
+    });
+    await replacementReader.enable(false, false, 'light');
+    order.length = 0;
+
+    syncShellAppearanceChrome('fennec', 'dark', { readerActive: false });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(order).toEqual([]);
+
+    await replacementReader.disable('dark');
   });
 });
 

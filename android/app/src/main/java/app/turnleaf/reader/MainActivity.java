@@ -7,6 +7,7 @@ import android.view.KeyEvent;
 import android.view.Window;
 import android.view.WindowManager;
 import androidx.annotation.RequiresApi;
+import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -14,6 +15,7 @@ import androidx.core.view.WindowInsetsControllerCompat;
 public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        resetReaderSessionState();
         registerPlugin(ReaderChromePlugin.class);
         registerPlugin(VolumeButtonsPlugin.class);
         registerPlugin(KeepAwakePlugin.class);
@@ -22,6 +24,11 @@ public class MainActivity extends BridgeActivity {
         if (window != null) {
             WindowCompat.setDecorFitsSystemWindows(window, false);
         }
+    }
+
+    static void resetReaderSessionState() {
+        ReaderChromePlugin.enabled = false;
+        VolumeButtonsPlugin.enabled = false;
     }
 
     @Override
@@ -41,32 +48,45 @@ public class MainActivity extends BridgeActivity {
     }
 
     void applyReaderChrome(boolean enabled) {
+        applyReaderChrome(enabled, null);
+    }
+
+    void applyReaderChrome(boolean enabled, Runnable onComplete) {
         runOnUiThread(
             () -> {
-                Window window = getWindow();
-                if (window == null) {
-                    return;
-                }
-                WindowCompat.setDecorFitsSystemWindows(window, false);
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    applyDisplayCutoutMode(window, enabled);
-                }
-                WindowInsetsControllerCompat controller =
-                    WindowCompat.getInsetsController(window, window.getDecorView());
-                if (controller == null) {
-                    return;
-                }
-
-                if (enabled) {
-                    controller.setSystemBarsBehavior(
-                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                    );
-                    controller.hide(WindowInsetsCompat.Type.systemBars());
-                } else {
-                    controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_DEFAULT);
+                try {
+                    Window window = getWindow();
+                    if (window == null) {
+                        return;
+                    }
+                    WindowCompat.setDecorFitsSystemWindows(window, false);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        applyDisplayCutoutMode(window, enabled);
+                    }
+                    WindowInsetsControllerCompat controller =
+                        WindowCompat.getInsetsController(window, window.getDecorView());
+                    if (controller != null) {
+                        controller.setSystemBarsBehavior(systemBarsBehaviorForReaderChrome(enabled));
+                        if (enabled) {
+                            controller.hide(WindowInsetsCompat.Type.systemBars());
+                        } else {
+                            controller.show(WindowInsetsCompat.Type.systemBars());
+                        }
+                    }
+                    ViewCompat.requestApplyInsets(window.getDecorView());
+                } finally {
+                    if (onComplete != null) {
+                        onComplete.run();
+                    }
                 }
             }
         );
+    }
+
+    static int systemBarsBehaviorForReaderChrome(boolean enabled) {
+        return enabled
+            ? WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            : WindowInsetsControllerCompat.BEHAVIOR_DEFAULT;
     }
 
     @RequiresApi(Build.VERSION_CODES.P)

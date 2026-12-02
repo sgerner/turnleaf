@@ -55,9 +55,12 @@ public final class TurnleafReaderChromePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func setEnabled(_ call: CAPPluginCall) {
-        TurnleafReaderChromeController.shared.attach(to: bridge)
-        TurnleafReaderChromeController.shared.setEnabled(call.getBool("enabled", false))
-        call.resolve()
+        let enabled = call.getBool("enabled", false)
+        DispatchQueue.main.async { [weak self] in
+            TurnleafReaderChromeController.shared.attach(to: self?.bridge)
+            TurnleafReaderChromeController.shared.setEnabled(enabled)
+            call.resolve()
+        }
     }
 }
 
@@ -181,8 +184,8 @@ public final class TurnleafKeepAwakePlugin: CAPPlugin, CAPBridgedPlugin {
         let enabled = call.getBool("enabled", false)
         DispatchQueue.main.async {
             UIApplication.shared.isIdleTimerDisabled = enabled
+            call.resolve()
         }
-        call.resolve()
     }
 }
 
@@ -203,11 +206,16 @@ final class TurnleafReaderChromeController {
     }
 
     private func refresh() {
-        DispatchQueue.main.async { [weak self] in
+        let apply = { [weak self] in
             guard let self, let bridge = self.bridge, let viewController = bridge.viewController else {
                 return
             }
             viewController.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
         }
     }
 }

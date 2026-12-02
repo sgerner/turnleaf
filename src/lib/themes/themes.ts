@@ -1,5 +1,5 @@
 import { Capacitor, SystemBars, type SystemBarsStyle } from '@capacitor/core';
-import { enqueueNativeWindowAction } from '../native/reader-native-features';
+import { enqueueNativeWindowAction, hasActiveReaderWindow } from '../native/reader-native-features';
 
 const themeStyles = {
   catppuccin: () => import('@skeletonlabs/skeleton/themes/catppuccin'),
@@ -625,7 +625,7 @@ export function syncShellAppearanceChrome(
   const style = (mode === 'dark' ? 'DARK' : 'LIGHT') as SystemBarsStyle;
 
   void enqueueNativeWindowAction(async () => {
-    if (generation !== shellChromeGeneration) return;
+    if (generation !== shellChromeGeneration || hasActiveReaderWindow()) return;
     try {
       await SystemBars.setStyle({ style });
     } catch {

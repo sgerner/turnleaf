@@ -23,8 +23,13 @@ export interface ReaderNativeFeatures {
 }
 
 // Native controls belong to the app window, so an old reader's teardown must
-// finish before a newly opened reader enables them.
+// finish before a newly opened reader enables them, while delayed teardown from
+// a superseded reader must not override a replacement reader's window settings.
 let queue = Promise.resolve();
+let nextReaderOrder = 0;
+let nextClaimToken = 0;
+let latestClaim: { id: symbol; readerOrder: number; token: number } | null = null;
+let windowOwner: symbol | null = null;
 
 export function enqueueNativeWindowAction(operation: () => Promise<void>): Promise<void> {
   const next = queue.then(operation, operation);
@@ -32,10 +37,17 @@ export function enqueueNativeWindowAction(operation: () => Promise<void>): Promi
   return next;
 }
 
+export function hasActiveReaderWindow(): boolean {
+  return windowOwner !== null;
+}
+
 export function createReaderNativeFeatures(
   actions: ReaderNativeFeatureActions,
 ): ReaderNativeFeatures {
+  const id = Symbol('reader-native-features');
+  const readerOrder = ++nextReaderOrder;
   let active = true;
+  let lastClaimToken = 0;
 
   function enqueue(operation: () => Promise<void>): Promise<void> {
     return enqueueNativeWindowAction(operation);
@@ -49,49 +61,78 @@ export function createReaderNativeFeatures(
     }
   }
 
+  function isSuperseded(): boolean {
+    if (latestClaim === null || latestClaim.id === id) return false;
+    if (lastClaimToken > 0) {
+      return lastClaimToken < latestClaim.token;
+    }
+    return readerOrder < latestClaim.readerOrder;
+  }
+
+  function canApplyClaim(token: number): boolean {
+    return active && latestClaim?.token === token;
+  }
+
+  function canUpdateWindow(): boolean {
+    return active && !isSuperseded() && windowOwner === id;
+  }
+
   function enable(
     keepAwake: boolean,
     volumeButtons = false,
     mode: NativeSystemBarMode = 'light',
   ): Promise<void> {
+    if (!active || isSuperseded()) {
+      return enqueue(async () => undefined);
+    }
+    const token = ++nextClaimToken;
+    lastClaimToken = token;
+    latestClaim = { id, readerOrder, token };
+
     return enqueue(async () => {
-      if (!active) return;
+      if (!canApplyClaim(token)) return;
+      windowOwner = id;
 
       await attempt(() => actions.setSystemBarsStyle(mode));
-      if (!active) return;
+      if (!canApplyClaim(token)) return;
       await attempt(actions.hideSystemBars);
-      if (!active) return;
+      if (!canApplyClaim(token)) return;
       await attempt(() => actions.setReaderChrome(true));
-      if (!active) return;
+      if (!canApplyClaim(token)) return;
       await attempt(() => actions.setVolumeButtons(volumeButtons));
-      if (!active) return;
+      if (!canApplyClaim(token)) return;
       await attempt(() => actions.setKeepAwake(keepAwake));
     });
   }
 
   function setSystemBarsStyle(mode: NativeSystemBarMode): Promise<void> {
     return enqueue(async () => {
-      if (!active) return;
+      if (!canUpdateWindow()) return;
       await attempt(() => actions.setSystemBarsStyle(mode));
     });
   }
 
   function setKeepAwake(enabled: boolean): Promise<void> {
     return enqueue(async () => {
-      if (!active) return;
+      if (!canUpdateWindow()) return;
       await attempt(() => actions.setKeepAwake(enabled));
     });
   }
 
   function setVolumeButtons(enabled: boolean): Promise<void> {
     return enqueue(async () => {
-      if (!active) return;
+      if (!canUpdateWindow()) return;
       await attempt(() => actions.setVolumeButtons(enabled));
     });
   }
 
-  function restore(mode?: NativeSystemBarMode): Promise<void> {
+  function restoreInternal(mode?: NativeSystemBarMode): Promise<void> {
+    if (isSuperseded()) {
+      return enqueue(async () => undefined);
+    }
     return enqueue(async () => {
+      if (windowOwner !== null && windowOwner !== id) return;
+      windowOwner = null;
       if (mode !== undefined) {
         await attempt(() => actions.setSystemBarsStyle(mode));
       }
@@ -102,10 +143,15 @@ export function createReaderNativeFeatures(
     });
   }
 
+  function restore(mode?: NativeSystemBarMode): Promise<void> {
+    if (!active) return queue;
+    return restoreInternal(mode);
+  }
+
   function disable(mode?: NativeSystemBarMode): Promise<void> {
     if (!active) return queue;
     active = false;
-    return restore(mode);
+    return restoreInternal(mode);
   }
 
   return { enable, setSystemBarsStyle, setKeepAwake, setVolumeButtons, restore, disable };

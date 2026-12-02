@@ -44,6 +44,8 @@ const {
   systemBarsHideMock,
   systemBarsShowMock,
   readerChromeSetEnabledMock,
+  keepAwakeSetEnabledMock,
+  volumeButtonsSetEnabledMock,
   getPreferencesMock,
   setPreferencesMock,
   openSessionMock,
@@ -125,11 +127,13 @@ const {
 
   return {
     MockReaderSession,
-    nativeState: { isNative: false },
+    nativeState: { isNative: false, platform: 'android' as 'android' | 'ios' },
     systemBarsSetStyleMock: vi.fn(async () => undefined),
     systemBarsHideMock: vi.fn(async () => undefined),
     systemBarsShowMock: vi.fn(async () => undefined),
     readerChromeSetEnabledMock: vi.fn(async () => undefined),
+    keepAwakeSetEnabledMock: vi.fn(async () => undefined),
+    volumeButtonsSetEnabledMock: vi.fn(async () => undefined),
     getPreferencesMock: vi.fn(),
     setPreferencesMock: vi.fn(),
     openSessionMock,
@@ -152,7 +156,7 @@ vi.mock('@capacitor/core', async (importOriginal) => {
     Capacitor: {
       ...actual.Capacitor,
       isNativePlatform: () => nativeState.isNative,
-      getPlatform: () => (nativeState.isNative ? 'android' : 'web'),
+      getPlatform: () => (nativeState.isNative ? nativeState.platform : 'web'),
     },
     SystemBars: {
       setStyle: systemBarsSetStyleMock,
@@ -166,6 +170,18 @@ vi.mock('@capacitor/core', async (importOriginal) => {
 vi.mock('../native/reader-chrome', () => ({
   ReaderChrome: {
     setEnabled: readerChromeSetEnabledMock,
+  },
+}));
+
+vi.mock('../native/keep-awake', () => ({
+  KeepAwake: {
+    setEnabled: keepAwakeSetEnabledMock,
+  },
+}));
+
+vi.mock('../native/volume-buttons', () => ({
+  VolumeButtons: {
+    setEnabled: volumeButtonsSetEnabledMock,
   },
 }));
 
@@ -229,6 +245,7 @@ describe('Reader mount lifecycle', () => {
 
   beforeEach(() => {
     nativeState.isNative = false;
+    nativeState.platform = 'android';
     vi.clearAllMocks();
     resetHandlers();
     visiblePassagesMock.mockReturnValue([]);
@@ -749,6 +766,140 @@ describe('Reader mount lifecycle', () => {
       expect(systemBarsShowMock).toHaveBeenCalledWith({ animation: 'NONE' });
       expect(readerChromeSetEnabledMock).toHaveBeenLastCalledWith({ enabled: false });
     });
+  });
+
+  it('keeps replacement Reader bars, insets chrome, and window settings intact across delayed teardown on Android and iOS', async () => {
+    for (const platform of ['android', 'ios'] as const) {
+      nativeState.isNative = true;
+      nativeState.platform = platform;
+      vi.clearAllMocks();
+
+      getPreferencesMock
+        .mockResolvedValueOnce(
+          new Map([
+            ['appearance', JSON.stringify({ mode: 'dark', keepAwake: false, volumeButtons: true })],
+          ]),
+        )
+        .mockResolvedValueOnce(
+          new Map([
+            ['appearance', JSON.stringify({ mode: 'light', keepAwake: true, volumeButtons: true })],
+          ]),
+        );
+
+      let rejectFirstOpen!: (reason?: unknown) => void;
+      openSessionMock
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((_resolve, reject) => {
+              rejectFirstOpen = reject;
+            }),
+        )
+        .mockResolvedValueOnce(undefined);
+
+      const firstTarget = document.createElement('div');
+      const secondTarget = document.createElement('div');
+      document.body.append(firstTarget, secondTarget);
+
+      document.documentElement.style.setProperty(
+        '--safe-area-inset-top',
+        platform === 'android' ? '24px' : '59px',
+      );
+      document.documentElement.style.setProperty(
+        '--safe-area-inset-bottom',
+        platform === 'android' ? '16px' : '34px',
+      );
+
+      let firstReader: Record<string, unknown> | null = null;
+      let secondReader: Record<string, unknown> | null = null;
+      try {
+        firstReader = mount(Reader, {
+          target: firstTarget,
+          props: {
+            bookUrl: `blob:first-${platform}`,
+            bookId: `book-first-${platform}`,
+            title: 'First Book',
+            defaultMode: 'dark',
+            onBack: vi.fn(),
+            onRelocated: vi.fn(),
+          },
+        });
+        flushSync();
+
+        await vi.waitFor(() => {
+          expect(systemBarsSetStyleMock).toHaveBeenCalledWith({ style: 'DARK' });
+          expect(systemBarsHideMock).toHaveBeenCalledWith({ animation: 'NONE' });
+          expect(readerChromeSetEnabledMock).toHaveBeenCalledWith({ enabled: true });
+        });
+
+        secondReader = mount(Reader, {
+          target: secondTarget,
+          props: {
+            bookUrl: `blob:second-${platform}`,
+            bookId: `book-second-${platform}`,
+            title: 'Second Book',
+            defaultMode: 'dark',
+            onBack: vi.fn(),
+            onRelocated: vi.fn(),
+          },
+        });
+        flushSync();
+
+        await vi.waitFor(() => {
+          expect(openSessionMock).toHaveBeenCalledTimes(2);
+          expect(systemBarsSetStyleMock).toHaveBeenLastCalledWith({ style: 'LIGHT' });
+          expect(keepAwakeSetEnabledMock).toHaveBeenLastCalledWith({ enabled: true });
+          expect(volumeButtonsSetEnabledMock).toHaveBeenLastCalledWith({
+            enabled: platform === 'android',
+          });
+        });
+
+        systemBarsSetStyleMock.mockClear();
+        systemBarsHideMock.mockClear();
+        systemBarsShowMock.mockClear();
+        readerChromeSetEnabledMock.mockClear();
+        keepAwakeSetEnabledMock.mockClear();
+        volumeButtonsSetEnabledMock.mockClear();
+
+        rejectFirstOpen(new Error('delayed open failure'));
+        await settle();
+        await unmount(firstReader);
+        firstReader = null;
+        await settle();
+
+        expect(systemBarsShowMock).not.toHaveBeenCalled();
+        expect(systemBarsSetStyleMock).not.toHaveBeenCalled();
+        expect(readerChromeSetEnabledMock).not.toHaveBeenCalledWith({ enabled: false });
+        expect(keepAwakeSetEnabledMock).not.toHaveBeenCalledWith({ enabled: false });
+        expect(volumeButtonsSetEnabledMock).not.toHaveBeenCalledWith({ enabled: false });
+        expect(secondTarget.querySelector('.reader-shell')?.getAttribute('data-mode')).toBe(
+          'light',
+        );
+        expect(document.documentElement.style.getPropertyValue('--safe-area-inset-top')).toBe(
+          platform === 'android' ? '24px' : '59px',
+        );
+        expect(document.documentElement.style.getPropertyValue('--safe-area-inset-bottom')).toBe(
+          platform === 'android' ? '16px' : '34px',
+        );
+
+        await unmount(secondReader);
+        secondReader = null;
+
+        await vi.waitFor(() => {
+          expect(systemBarsSetStyleMock).toHaveBeenCalledWith({ style: 'DARK' });
+          expect(systemBarsShowMock).toHaveBeenCalledWith({ animation: 'NONE' });
+          expect(readerChromeSetEnabledMock).toHaveBeenCalledWith({ enabled: false });
+          expect(keepAwakeSetEnabledMock).toHaveBeenCalledWith({ enabled: false });
+          expect(volumeButtonsSetEnabledMock).toHaveBeenCalledWith({ enabled: false });
+        });
+      } finally {
+        if (firstReader) await unmount(firstReader);
+        if (secondReader) await unmount(secondReader);
+        document.documentElement.style.removeProperty('--safe-area-inset-top');
+        document.documentElement.style.removeProperty('--safe-area-inset-bottom');
+        firstTarget.remove();
+        secondTarget.remove();
+      }
+    }
   });
 
   it('preserves selection and note drafts across close, navigation, and resize/reflow while clearing unedited selections on navigation', async () => {
