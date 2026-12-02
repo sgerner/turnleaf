@@ -2,12 +2,15 @@ import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createCdpClient } from './android-cdp.mjs';
 import { runCleanup } from './android-cleanup.mjs';
 import {
   REDACTED_DIAGNOSTIC_FILES,
+  attachNetworkMonitor,
   captureFailureDiagnostics,
   click,
   connectWebView,
+  isOutboundWebViewRequest,
   reconnectEmulatorWifi,
   redactDiagnostics,
   setEmulatorOffline,
@@ -396,6 +399,69 @@ describe('Android reading journey fixture', () => {
     expect(fixture.requestCount).toBe(1);
     expect(fixture.inFlightRequests).toBe(0);
     expect(fixture.uploads).toEqual([{ chapterId: 1, pageNum: 1 }]);
+  });
+
+  it('flags outbound HTTP/HTTPS WebView requests while allowing bundled Capacitor and blob URLs', () => {
+    expect(
+      isOutboundWebViewRequest('https://api.github.com/repos/sgerner/turnleaf/releases/latest'),
+    ).toBe(true);
+    expect(isOutboundWebViewRequest('http://127.0.0.1:41234/api/Series/v2')).toBe(true);
+    expect(isOutboundWebViewRequest('http://localhost:5000/api/Health')).toBe(true);
+    expect(isOutboundWebViewRequest('https://localhost/index.html')).toBe(false);
+    expect(
+      isOutboundWebViewRequest('https://localhost/_capacitor_file_/data/user/0/files/cover.png'),
+    ).toBe(false);
+    expect(isOutboundWebViewRequest('blob:https://localhost/chapter-1')).toBe(false);
+    expect(isOutboundWebViewRequest('data:image/png;base64,AAAA')).toBe(false);
+  });
+
+  it('enables CDP Network.enable and fails when offline reloads emit HTTP or HTTPS requests', async () => {
+    class FakeSocket extends EventTarget {
+      sent = [];
+      send(raw) {
+        const msg = JSON.parse(raw);
+        this.sent.push(msg);
+        if (msg.method === 'Network.enable') {
+          queueMicrotask(() => this.emit({ id: msg.id, result: {} }));
+        }
+      }
+      emit(payload) {
+        const event = new Event('message');
+        Object.defineProperty(event, 'data', { value: JSON.stringify(payload) });
+        this.dispatchEvent(event);
+      }
+      close() {
+        this.dispatchEvent(new Event('close'));
+      }
+    }
+
+    const socket = new FakeSocket();
+    const cdp = createCdpClient(socket);
+    const monitor = await attachNetworkMonitor(cdp);
+    expect(socket.sent).toEqual([{ id: 1, method: 'Network.enable', params: {} }]);
+
+    socket.emit({
+      method: 'Network.requestWillBeSent',
+      params: { request: { url: 'https://localhost/index.html' } },
+    });
+    socket.emit({
+      method: 'Network.requestWillBeSent',
+      params: { request: { url: 'blob:https://localhost/1' } },
+    });
+    expect(() => monitor.assertNoOfflineRequests('offline reload')).not.toThrow();
+
+    socket.emit({
+      method: 'Network.requestWillBeSent',
+      params: { request: { url: 'https://api.github.com/repos/sgerner/turnleaf/releases/latest' } },
+    });
+    expect(() => monitor.assertNoOfflineRequests('offline reload')).toThrow(
+      /outbound WebView requests during offline reload.*api\.github\.com/,
+    );
+
+    monitor.clear();
+    expect(() => monitor.assertNoOfflineRequests('offline reload')).not.toThrow();
+    monitor.dispose();
+    cdp.close();
   });
 
   it('turns across multiple pages in chapter 1 until chapter 2 is visible', async () => {

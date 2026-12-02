@@ -4,6 +4,10 @@ import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } fr
 import { fileURLToPath } from 'node:url';
 import { parsers } from 'prettier/plugins/yaml';
 import { REDACTED_DIAGNOSTIC_FILES } from './android-smoke.mjs';
+import {
+  auditAndroidReleaseWorkflow,
+  isAndroidReleaseWorkflowPath,
+} from './check-android-release-workflow.mjs';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const defaultWorkflowsDir = join(projectRoot, '.github', 'workflows');
@@ -968,6 +972,12 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
         }
       }
     }
+  }
+
+  if (isAndroidReleaseWorkflowPath(filePath)) {
+    violations.push(
+      ...auditAndroidReleaseWorkflow(content, filePath, { ast, skipAliasDiagnostics: true }),
+    );
   }
 
   return { checkedCount, violations };
