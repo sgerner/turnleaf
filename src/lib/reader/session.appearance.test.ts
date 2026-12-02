@@ -407,12 +407,13 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     session.applyAppearance({ ...defaultAppearance, fontSize: 24 });
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(resizedAfterNavAbortCfi);
 
-    resizeObserver.trigger(520, 760);
+    Object.defineProperty(viewport, 'clientWidth', { value: 520 });
+    resizeObserver.trigger(519.7, 760);
 
     await vi.waitFor(() => {
       expect(onLocation).toHaveBeenCalledTimes(1);
     });
-    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(520, 760);
+    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(520, 760, resizedAfterNavAbortCfi);
     expect(onLocation.mock.calls.at(-1)).toEqual([
       expect.objectContaining({
         cfi: finalResizedCfi,
@@ -422,7 +423,47 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
       'restore',
     ]);
 
+    mockRendition.display.mockClear();
+    session.applyAppearance({ ...defaultAppearance, fontSize: 26 });
+    session.applyAppearance({ ...defaultAppearance, fontSize: 28 });
+    expect(mockRendition.display.mock.calls).toEqual([
+      [resizedAfterNavAbortCfi],
+      [resizedAfterNavAbortCfi],
+    ]);
+
+    const navigationCfi = 'epubcfi(/6/2!/4/2/10:0)';
+    await session.displayCfi(navigationCfi);
+    mockRendition.emit('relocated', makeLocation(navigationCfi, 4, 8));
+    mockRendition.display.mockClear();
+    session.applyAppearance({ ...defaultAppearance, fontSize: 30 });
+    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(navigationCfi);
     session.destroy();
+  });
+
+  it('stops retrying a display that is interrupted by every viewport resize', async () => {
+    const resizeObserver = stubResizeObserver();
+    const initialCfi = 'epubcfi(/6/2!/4/2/4:0)';
+    const targetCfi = 'epubcfi(/6/4!/4/2/4:0)';
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    await session.open(viewport, initialCfi, null, null, defaultAppearance, vi.fn(), vi.fn());
+    mockRendition.emit('relocated', makeLocation(initialCfi, 1, 10));
+    let attempts = 0;
+    mockRendition.display.mockImplementation(async (cfi) => {
+      if (cfi !== targetCfi) return;
+      attempts += 1;
+      resizeObserver.trigger(480 + attempts, 720);
+      throw Object.assign(new Error('Interrupted by resize'), {
+        name: 'TurnleafViewDisplayAborted',
+      });
+    });
+
+    try {
+      await expect(session.displayCfi(targetCfi)).resolves.toBe(false);
+      expect(attempts).toBe(4);
+    } finally {
+      session.destroy();
+    }
   });
 
   it('renders dark-safe active search match SVG highlights, refreshes on mode switches, and preserves overlapping user highlights', async () => {
