@@ -75,6 +75,8 @@ export const es: PartialMessages = {
   'onboarding.error.missingAuthKey': 'Introduce una clave de autenticación de Kavita.',
   'onboarding.error.noBookLibraries':
     'Esta cuenta no tiene bibliotecas de libros ni novelas ligeras. No se admiten otros tipos de contenido.',
+  'onboarding.error.apiNotFound404':
+    'No se encontró la API de Kavita en esta dirección (404). Comprueba la dirección del servidor o la subruta del proxy inverso, o pega tu URL OPDS de Kavita.',
   'onboarding.error.reconnectSaveFailed':
     'La nueva dirección funcionó, pero no se pudo guardar la configuración local. Se conservaron la conexión y la clave guardadas; reintenta reconectar.',
   'onboarding.error.reconnectCleanupFailed':
@@ -272,6 +274,9 @@ export const es: PartialMessages = {
     'No se pudieron borrar todos los archivos locales de libros: {detail}. Inténtalo de nuevo.',
   'library.msg.coverCacheCleared': 'Caché de portadas borrada.',
   'library.msg.apiKeyUpdated': 'Clave de API actualizada.',
+  'library.msg.serverAddressUpdated': 'Dirección del servidor actualizada.',
+  'library.msg.previousAuthKeyRemoved':
+    'Se eliminó la clave de autenticación anterior de este dispositivo.',
   'library.msg.serverRemoved': 'Servidor eliminado. Añádelo de nuevo para explorar la biblioteca.',
 
   // Book actions modal
@@ -330,6 +335,9 @@ export const es: PartialMessages = {
   'settings.serverLabel': 'Servidor',
   'settings.addressLabel': 'Dirección',
   'settings.changeServerAddress': 'Cambiar dirección del servidor',
+  'settings.changeAddressHelp':
+    'Usa esto solo cuando la nueva dirección apunte al mismo servidor y bibliotecas de Kavita. Deja «Reemplazar clave de API» en blanco para conservar tu clave actual o pega una URL OPDS de Kavita.',
+  'settings.saveAddress': 'Guardar dirección',
   'settings.plainHttpWarning':
     'HTTP sin cifrar está activado. Cualquier persona en esta red podría observar tu tráfico de lectura y tu clave de Kavita. Se recomienda encarecidamente usar HTTPS.',
   'settings.replaceApiKey': 'Reemplazar clave de API',
@@ -341,7 +349,18 @@ export const es: PartialMessages = {
     'Sin conexión de red. Conéctate a Kavita para actualizar la clave de API.',
   'settings.error.noBookLibraries':
     'Esta cuenta no tiene bibliotecas de libros ni novelas ligeras. Solo se admiten libros EPUB.',
+  'settings.error.updateAddressFailed': 'Turnleaf no pudo actualizar la dirección del servidor.',
   'settings.error.updateApiKeyFailed': 'Turnleaf no pudo actualizar la clave de API.',
+  'settings.warning.staleCredentialCleanup':
+    'Se actualizó la dirección del servidor, pero no se pudo eliminar la clave de autenticación anterior de este dispositivo. Reintenta la limpieza para eliminarla.',
+  'settings.warning.staleCredentialPersistFailed':
+    'Se actualizó la dirección del servidor, pero no se pudo eliminar la clave de autenticación anterior ni registrarla para limpiarla después. Reintenta la limpieza antes de cerrar Turnleaf.',
+  'settings.warning.staleCredentialRetryFailed':
+    'Turnleaf todavía no pudo eliminar la clave de autenticación anterior de este dispositivo. Reintenta la limpieza más tarde.',
+  'settings.warning.staleCredentialRetryPersistFailed':
+    'Turnleaf todavía no pudo eliminar la clave de autenticación anterior ni guardar el estado local de limpieza. Reintenta la limpieza antes de cerrar Turnleaf.',
+  'settings.warning.staleCredentialStatusPersistFailed':
+    'Se eliminó la clave de autenticación anterior, pero no se pudo guardar el estado local de limpieza. Reintenta la limpieza para borrar este aviso.',
   'settings.deleteServer': 'Eliminar servidor',
   'settings.storageTitle': 'Almacenamiento y mantenimiento',
   'settings.storageDescription':
@@ -523,6 +542,21 @@ export const es: PartialMessages = {
     'La ubicación de lectura anterior ya no está disponible en el EPUB actual.',
   'reader.error.pageDisplayFailed':
     'No se pudo mostrar esta página. Intenta volver a abrir el libro.',
+
+  // Reader illustration viewer
+  'reader.imageViewer.title': 'Visor de ilustraciones',
+  'reader.imageViewer.closeAriaLabel': 'Cerrar visor de ilustraciones',
+  'reader.imageViewer.zoomOut': 'Alejar',
+  'reader.imageViewer.zoomIn': 'Acercar',
+  'reader.imageViewer.fit': 'Ajustar',
+  'reader.imageViewer.fitAriaLabel': 'Ajustar ilustración a la pantalla',
+  'reader.imageViewer.actualSize': '100%',
+  'reader.imageViewer.actualSizeAriaLabel': 'Mostrar ilustración al 100 % de su tamaño real',
+  'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.canvasAriaLabel': 'Lienzo interactivo de ilustración',
+  'reader.imageViewer.keyboardHelp':
+    'Usa más y menos o los botones para acercar o alejar, las flechas o arrastrar para desplazar y Escape para cerrar.',
+  'reader.imageViewer.illustrationAlt': 'Ilustración del libro',
 
   // Book accessibility labels
   'bookLabels.byAuthor': 'por {author}',
