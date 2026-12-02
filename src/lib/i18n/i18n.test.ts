@@ -18,16 +18,21 @@ import {
   formatMessage,
   getLocalePreference,
   getResolvedLocale,
+  hasMessageDescriptor,
   initLocale,
+  isLocaleCode,
+  isMessageKey,
   LOCALE_LOADERS,
   loadLocale,
   normalizeLocalePreference,
   readBootLocaleCache,
+  refreshSystemLocale,
   resolveSystemLocale,
   setLocalePreference,
   SUPPORTED_LOCALES,
   t,
   translate,
+  translateDescriptor,
   writeBootLocaleCache,
   type LocaleCode,
 } from './index.svelte';
@@ -78,6 +83,36 @@ describe('i18n locale resolution and fallback', () => {
     expect(normalizeLocalePreference('de')).toBe('de');
     expect(normalizeLocalePreference('ja')).toBe('ja');
     expect(normalizeLocalePreference('ko')).toBe('system');
+    expect(normalizeLocalePreference('toString')).toBe('system');
+    expect(isLocaleCode('de')).toBe(true);
+    expect(isLocaleCode('toString')).toBe(false);
+  });
+
+  it('validates and translates MessageDescriptor objects across locales', async () => {
+    expect(isMessageKey('kavita.error.redirectHttpToHttps')).toBe(true);
+    expect(isMessageKey('toString')).toBe(false);
+    expect(isMessageKey('unknown.key')).toBe(false);
+    expect(isMessageKey(42)).toBe(false);
+
+    expect(hasMessageDescriptor(null)).toBe(false);
+    expect(hasMessageDescriptor({})).toBe(false);
+    expect(hasMessageDescriptor({ descriptor: { key: 'toString' } })).toBe(false);
+    expect(
+      hasMessageDescriptor({
+        descriptor: { key: 'kavita.error.serverStatus', params: { status: 502 } },
+      }),
+    ).toBe(true);
+
+    await expect(setLocalePreference('de')).resolves.toBe(true);
+    expect(
+      translateDescriptor({
+        key: 'kavita.error.serverStatus',
+        params: { status: 502 },
+      }),
+    ).toBe(translate('de', 'kavita.error.serverStatus', { status: 502 }));
+    expect(translateDescriptor({ key: 'kavita.error.redirectDifferentServer' })).toBe(
+      translate('de', 'kavita.error.redirectDifferentServer'),
+    );
   });
 
   it('interpolates named parameters and leaves missing parameters intact', () => {
@@ -163,6 +198,32 @@ describe('i18n locale resolution and fallback', () => {
     await expect(loadLocale('de', { de: flakyDeLoader })).rejects.toThrow('network error');
     await expect(loadLocale('de', { de: flakyDeLoader })).resolves.toBe(true);
     expect(flakyDeLoader).toHaveBeenCalledTimes(2);
+  });
+
+  it('follows OS language changes without overriding a pending explicit choice', async () => {
+    const languages = vi.spyOn(window.navigator, 'languages', 'get');
+    languages.mockReturnValue(['en-US']);
+    await setLocalePreference('system');
+    languages.mockReturnValue(['es-MX']);
+    await refreshSystemLocale();
+    expect(getLocalePreference()).toBe('system');
+    expect(document.documentElement.lang).toBe('es');
+
+    let finish!: (loaded: boolean) => void;
+    const pending = setLocalePreference(
+      'en',
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    languages.mockReturnValue(['fr-FR']);
+    await refreshSystemLocale();
+    expect(getResolvedLocale()).toBe('es');
+    finish(true);
+    await pending;
+    await refreshSystemLocale();
+    expect(document.documentElement.lang).toBe('en');
   });
 
   it('guards concurrent async setLocalePreference calls and retains active locale on load failure', async () => {
@@ -283,6 +344,55 @@ describe('i18n locale resolution and fallback', () => {
         ariaLabel.startsWith(visible),
         `WCAG 2.5.3 Return to link prefix mismatch for ${locale}: "${ariaLabel}" vs "${visible}"`,
       ).toBe(true);
+    }
+  });
+
+  it('uses singular verb agreement for library.syncFailedOne and keeps non-English error keys localized', () => {
+    expect(en['library.syncFailedOne']).toContain('remains queued.');
+    expect(en['library.syncFailedOne']).not.toContain('remain queued.');
+
+    const errorKeys: MessageKey[] = [
+      'onboarding.error.invalidServerUrl',
+      'onboarding.error.credentialSaveFailed',
+      'kavita.error.authRejected',
+      'kavita.error.network',
+      'kavita.error.serverStatus',
+      'kavita.error.server',
+      'kavita.error.invalidResponse',
+      'kavita.error.redirectHttpsToHttp',
+      'kavita.error.redirectHttpToHttps',
+      'kavita.error.redirectDifferentServer',
+      'kavita.error.redirectOpaque',
+      'kavita.error.redirectUnsupportedStatus',
+      'kavita.error.redirectMissingLocation',
+      'kavita.error.redirectInvalidLocation',
+      'kavita.error.redirectPostMethodChanged',
+      'kavita.error.redirectTooMany',
+      'kavita.error.redirectLoop',
+      'library.syncErrorHint',
+      'library.msg.refreshInvalidUrl',
+      'library.msg.refreshNetworkFailed',
+      'library.msg.refreshHttpStatus',
+      'library.msg.refreshInvalidResponse',
+      'library.msg.downloadInvalidUrl',
+      'library.msg.downloadInvalidResponse',
+      'library.msg.downloadValidationFailed',
+      'settings.error.credentialSaveFailed',
+      'settings.error.deleteServerCredentialFailed',
+    ];
+    const bundles: Array<[string, PartialMessages]> = [
+      ['zh-Hans', zhHans],
+      ['es', es],
+      ['fr', fr],
+      ['hi', hi],
+      ['pt', pt],
+      ['de', de],
+      ['ja', ja],
+    ];
+    for (const [locale, messages] of bundles) {
+      for (const key of errorKeys) {
+        expect(messages[key], `${locale}:${key} should differ from English`).not.toBe(en[key]);
+      }
     }
   });
 });
