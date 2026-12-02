@@ -12,6 +12,7 @@ export const hi: PartialMessages = {
   'common.light': 'हल्का',
   'common.dark': 'गहरा',
   'common.opensInNewTab': '(नए टैब में खुलता है)',
+  'confirm.errorFailed': 'यह क्रिया पूरी नहीं की जा सकी। पुनः प्रयास करें।',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Turnleaf खुल रहा है',
@@ -250,11 +251,11 @@ export const hi: PartialMessages = {
   'library.msg.savedPositionChangedResync':
     'सहेजी गई पठन स्थिति बदल गई। पुनः प्रयास के लिए फिर से सिंक करें।',
   'library.msg.markedAsRead': '{title} को पढ़ा हुआ चिह्नित किया गया।',
+  'library.msg.removedBook': '{title} को इस डिवाइस से हटा दिया गया।',
   'library.msg.removeAllConfirmOne': 'क्या इस डिवाइस से {count} डाउनलोड की गई पुस्तक हटाएं?',
   'library.msg.removeAllConfirmOther': 'क्या इस डिवाइस से {count} डाउनलोड की गई पुस्तकें हटाएं?',
   'library.msg.removedAllOne': '{count} डाउनलोड की गई पुस्तक हटाई गई। Kavita में कोई बदलाव नहीं हुआ।',
   'library.msg.removedAllOther': '{count} डाउनलोड की गई पुस्तकें हटाई गईं। Kavita में कोई बदलाव नहीं हुआ।',
-  'library.msg.noDownloadsToRemove': 'हटाने के लिए कोई डाउनलोड की गई पुस्तक नहीं है।',
   'library.msg.removedPartialOne':
     '{succeeded} डाउनलोड हटाया गया; {failed} हटाए नहीं जा सके ({names})। पुनः प्रयास करें।',
   'library.msg.removedPartialOther':
@@ -283,6 +284,37 @@ export const hi: PartialMessages = {
   'bookActions.syncFurthestRead': 'सबसे आगे की पठन स्थिति सिंक करें',
   'bookActions.markAsRead': 'पढ़ा हुआ चिह्नित करें',
   'bookActions.removeDownload': 'डाउनलोड हटाएं',
+
+  // Library destructive action confirmations
+  'library.confirm.markDoneTitle': 'क्या “{title}” को पढ़ा हुआ चिह्नित करें?',
+  'library.confirm.markDoneReplaceProgressHideOn':
+    'यह आपकी सहेजी गई पठन स्थिति ({percent}% पूर्ण) को 100% पूर्ण से बदल देता है और 100% प्रगति Kavita से सिंक करता है। “पूर्ण छिपाएं” सक्रिय है, इसलिए यह पुस्तक वर्तमान लाइब्रेरी दृश्य से छिप जाएगी।',
+  'library.confirm.markDoneReplaceProgressHideOff':
+    'यह आपकी सहेजी गई पठन स्थिति ({percent}% पूर्ण) को 100% पूर्ण से बदल देता है और 100% प्रगति Kavita से सिंक करता है। “पूर्ण छिपाएं” बंद है, इसलिए यह पुस्तक आपकी लाइब्रेरी में दिखाई देती रहेगी।',
+  'library.confirm.markDoneOverwriteProgressHideOn':
+    'यह किसी भी सहेजी गई पठन स्थिति को 100% पूर्ण से अधिलेखित करता है और 100% प्रगति Kavita से सिंक करता है। “पूर्ण छिपाएं” सक्रिय है, इसलिए यह पुस्तक वर्तमान लाइब्रेरी दृश्य से छिप जाएगी।',
+  'library.confirm.markDoneOverwriteProgressHideOff':
+    'यह किसी भी सहेजी गई पठन स्थिति को 100% पूर्ण से अधिलेखित करता है और 100% प्रगति Kavita से सिंक करता है। “पूर्ण छिपाएं” बंद है, इसलिए यह पुस्तक आपकी लाइब्रेरी में दिखाई देती रहेगी।',
+  'library.confirm.removePermanentTitle': 'क्या “{title}” को स्थायी रूप से हटाएं?',
+  'library.confirm.removePermanentBody':
+    'Kavita अब यह पुस्तक उपलब्ध नहीं कराता, इसलिए Turnleaf इस EPUB को दोबारा डाउनलोड नहीं कर सकता। एकमात्र स्थानीय प्रति हटाने से यह पुस्तक आपकी लाइब्रेरी से स्थायी रूप से हट जाएगी।',
+  'library.confirm.removePermanentAction': 'स्थायी रूप से हटाएं',
+  'library.confirm.removeFailedRetry': '{title} को हटाया नहीं जा सका: {detail}। पुनः प्रयास करें।',
+  'library.confirm.removeAllTitleOne': 'क्या {count} डाउनलोड की गई पुस्तक हटाएं?',
+  'library.confirm.removeAllTitleOther': 'क्या {count} डाउनलोड की गई पुस्तकें हटाएं?',
+  'library.confirm.removeAllBodyOne':
+    'इससे इस डिवाइस से {count} स्थानीय EPUB फ़ाइल हट जाएगी। आपकी पठन प्रगति सहेजी रहेगी और Kavita में कोई बदलाव नहीं होगा।',
+  'library.confirm.removeAllBodyOther':
+    'इससे इस डिवाइस से {count} स्थानीय EPUB फ़ाइलें हट जाएंगी। आपकी पठन प्रगति सहेजी रहेगी और Kavita में कोई बदलाव नहीं होगा।',
+  'library.confirm.removeAllMissingOneOfOne':
+    'इससे इस डिवाइस से {count} स्थानीय EPUB फ़ाइल हट जाएगी। {missing} पुस्तक अब Kavita पर उपलब्ध नहीं है और आपकी लाइब्रेरी से स्थायी रूप से हट जाएगी।',
+  'library.confirm.removeAllMissingOneOfOther':
+    'इससे इस डिवाइस से {count} स्थानीय EPUB फ़ाइलें हट जाएंगी। {missing} पुस्तक अब Kavita पर उपलब्ध नहीं है और आपकी लाइब्रेरी से स्थायी रूप से हट जाएगी।',
+  'library.confirm.removeAllMissingOtherOfOther':
+    'इससे इस डिवाइस से {count} स्थानीय EPUB फ़ाइलें हट जाएंगी। {missing} पुस्तकें अब Kavita पर उपलब्ध नहीं हैं और आपकी लाइब्रेरी से स्थायी रूप से हट जाएंगी।',
+  'library.confirm.removeAllChanged':
+    'इस पुष्टि संवाद के खुले रहने के दौरान डाउनलोड की गई पुस्तकें बदल गईं। अपडेट की गई चेतावनी देखें और फिर से पुष्टि करें।',
+  'library.confirm.removeAllAction': 'डाउनलोड हटाएं',
 
   // Sync conflict modal
   'conflict.title': 'चुनें कि कहां से जारी रखें',
@@ -406,7 +438,6 @@ export const hi: PartialMessages = {
   'reader.toolbar.search': 'खोजें',
   'reader.toolbar.syncTitle': 'नवीनतम पठन स्थिति सिंक करें',
   'reader.toolbar.sync': 'सिंक',
-  'reader.closePanelAriaLabel': 'रीडर पैनल बंद करें',
   'reader.showReadingDetails': 'पठन विवरण दिखाएं',
   'reader.hideReadingDetails': 'पठन विवरण छिपाएं',
   'reader.showReadingDetailsAriaLabel': 'पठन विवरण दिखाएं, {progress} पूर्ण',
@@ -467,6 +498,11 @@ export const hi: PartialMessages = {
   'reader.bookmarks.nameAriaLabel': 'बुकमार्क का नाम',
   'reader.bookmarks.renameAriaLabel': '{label} का नाम बदलें',
   'reader.bookmarks.deleteAriaLabel': '{label} हटाएं',
+  'reader.bookmarks.deleteConfirmTitle': 'क्या बुकमार्क हटाएं?',
+  'reader.bookmarks.deleteConfirmBody':
+    'क्या इस डिवाइस से बुकमार्क “{label}” हटाएं? इसे पूर्ववत नहीं किया जा सकता।',
+  'reader.bookmarks.deleteConfirmAction': 'बुकमार्क हटाएं',
+  'reader.bookmarks.deleted': 'बुकमार्क “{label}” हटाया गया।',
   'reader.bookmarks.limitReached':
     'आप प्रति पुस्तक अधिकतम {max} बुकमार्क सहेज सकते हैं। नया जोड़ने के लिए कोई बुकमार्क हटाएं।',
   'reader.bookmarks.recentTitle': 'हाल के स्थान',
@@ -504,6 +540,17 @@ export const hi: PartialMessages = {
   'reader.annotations.editNote': 'नोट संपादित करें',
   'reader.annotations.editNoteAriaLabel': '{excerpt} का नोट संपादित करें',
   'reader.annotations.deleteHighlightAriaLabel': 'हाइलाइट {excerpt} हटाएं',
+  'reader.annotations.deleteHighlightTitle': 'क्या हाइलाइट हटाएं?',
+  'reader.annotations.deleteHighlightAndNoteTitle': 'क्या हाइलाइट और नोट हटाएं?',
+  'reader.annotations.deleteHighlightBody':
+    'इससे आपका सहेजा गया हाइलाइट इस डिवाइस से स्थायी रूप से हट जाएगा।',
+  'reader.annotations.deleteHighlightAndNoteBody':
+    'इससे आपके सहेजे गए हाइलाइट और नोट इस डिवाइस से स्थायी रूप से हट जाएंगे।',
+  'reader.annotations.deleteHighlightConfirm': 'हाइलाइट हटाएं',
+  'reader.annotations.previewExcerpt': '“{excerpt}”',
+  'reader.annotations.previewNote': 'नोट: {note}',
+  'reader.annotations.highlightDeleted': 'हाइलाइट हटाया गया।',
+  'reader.annotations.highlightAndNoteDeleted': 'हाइलाइट और नोट हटाए गए।',
   'reader.annotations.highlightSaved': 'हाइलाइट सहेजा गया।',
   'reader.annotations.highlightAndNoteSaved': 'हाइलाइट और नोट सहेजे गए।',
   'reader.annotations.limitReached':

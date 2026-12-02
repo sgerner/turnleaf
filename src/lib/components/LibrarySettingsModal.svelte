@@ -32,8 +32,12 @@
     offline,
     internetOffline,
     cleanupInProgress,
+    removingBook,
     deletingServer,
-    confirmDeleteServer,
+    localAccessBlocked,
+    inert = false,
+    libraryConfirmActive = false,
+    libraryConfirmBusy = false,
     editingServerAddress,
     savingServerAddress,
     replacingApiKey,
@@ -51,6 +55,7 @@
     pendingMode,
     pendingAutoSync,
     onClose,
+    onDismissConfirm,
     onThemeSelected,
     onModeSelected,
     onAutoSyncSelected,
@@ -61,8 +66,6 @@
     onRetryCredentialCleanup,
     onUpdateApiKey,
     onStartDeleteServer,
-    onCancelDeleteServer,
-    onDeleteServer,
     onClearCache,
     onRemoveAllDownloads,
     checkInternetAvailable,
@@ -81,8 +84,12 @@
     offline: boolean;
     internetOffline: boolean;
     cleanupInProgress: boolean;
+    removingBook: boolean;
     deletingServer: boolean;
-    confirmDeleteServer: boolean;
+    localAccessBlocked: boolean;
+    inert?: boolean;
+    libraryConfirmActive?: boolean;
+    libraryConfirmBusy?: boolean;
     editingServerAddress: boolean;
     savingServerAddress: boolean;
     replacingApiKey: boolean;
@@ -100,6 +107,7 @@
     pendingMode: 'light' | 'dark';
     pendingAutoSync: boolean;
     onClose: () => void;
+    onDismissConfirm: () => void;
     onThemeSelected: (theme: SkeletonTheme) => void;
     onModeSelected: (mode: 'light' | 'dark') => void;
     onAutoSyncSelected: (autoSync: boolean) => void;
@@ -110,10 +118,8 @@
     onRetryCredentialCleanup: () => Promise<void>;
     onUpdateApiKey: (event: SubmitEvent) => Promise<void>;
     onStartDeleteServer: () => void;
-    onCancelDeleteServer: () => void;
-    onDeleteServer: () => Promise<void>;
     onClearCache: () => Promise<void>;
-    onRemoveAllDownloads: () => Promise<void>;
+    onRemoveAllDownloads: () => void;
     checkInternetAvailable: () => Promise<boolean>;
     onCheckForUpdates?: (() => Promise<ReleaseBanner | null>) | undefined;
   } = $props();
@@ -225,12 +231,14 @@
 <DialogShell
   bind:dialogElement={settingsDialog}
   labelledBy="library-settings-title"
+  {inert}
   onClose={() => {
-    if (editingServerAddress) {
+    if (libraryConfirmActive) {
+      onDismissConfirm();
+    } else if (editingServerAddress) {
       onCancelServerAddressEdit();
-    } else if (confirmDeleteServer) {
-      onCancelDeleteServer();
     } else if (
+      !libraryConfirmBusy &&
       !savingServerAddress &&
       !replacingApiKey &&
       !deletingServer &&
@@ -248,8 +256,9 @@
       <button
         class="btn btn-sm preset-tonal-surface h-11 w-11 shrink-0 p-0"
         type="button"
-        onclick={onClose}
-        disabled={savingServerAddress ||
+        onclick={() => onClose()}
+        disabled={libraryConfirmBusy ||
+          savingServerAddress ||
           replacingApiKey ||
           deletingServer ||
           retryingCredentialCleanup}
@@ -498,6 +507,7 @@
         type="button"
         disabled={downloadActive ||
           cleanupInProgress ||
+          removingBook ||
           retryingCredentialCleanup ||
           savingServerAddress ||
           replacingApiKey ||
@@ -599,8 +609,11 @@
         onclick={onStartDeleteServer}
         disabled={downloadActive ||
           cleanupInProgress ||
+          removingBook ||
           deletingServer ||
           savingServerAddress ||
+          replacingApiKey ||
+          transitioningConnection ||
           retryingCredentialCleanup}
       >
         {t('settings.deleteServer')}
@@ -628,9 +641,15 @@
         type="button"
         disabled={downloadActive ||
           cleanupInProgress ||
+          removingBook ||
           deletingServer ||
+          savingServerAddress ||
+          replacingApiKey ||
+          transitioningConnection ||
+          retryingCredentialCleanup ||
+          localAccessBlocked ||
           removableDownloadCount === 0}
-        onclick={() => void onRemoveAllDownloads()}
+        onclick={onRemoveAllDownloads}
       >
         {t('settings.removeAllDownloads')}
       </button>
@@ -671,34 +690,6 @@
     </section>
   {/if}
   <DiagnosticsPanel kavitaVersion={server.kavitaVersion} />
-  {#if confirmDeleteServer}
-    <div class="mt-7 rounded-xl border border-[var(--control-border-error)] p-4" transition:fade>
-      <p class="text-sm font-medium text-error-700-300">
-        {t('settings.deleteServerConfirmTitle')}
-      </p>
-      <p class="mt-2 text-sm text-surface-700-300">
-        {t('settings.deleteServerConfirmBody')}
-      </p>
-      <div class="mt-4 flex flex-wrap gap-2">
-        <button
-          class="btn btn-multiline min-h-11 preset-outlined-error-500"
-          type="button"
-          onclick={() => void onDeleteServer()}
-          disabled={downloadActive || cleanupInProgress || deletingServer}
-        >
-          {deletingServer ? t('settings.deleting') : t('settings.deleteNow')}
-        </button>
-        <button
-          class="btn btn-multiline min-h-11 preset-tonal-surface"
-          type="button"
-          onclick={onCancelDeleteServer}
-          disabled={deletingServer}
-        >
-          {t('common.cancel')}
-        </button>
-      </div>
-    </div>
-  {/if}
 </DialogShell>
 
 <style>

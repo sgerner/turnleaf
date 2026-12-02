@@ -11,6 +11,16 @@ export function assertSafeBookFileId(bookId: string): void {
   }
 }
 
+export function bookDownloadPath(bookId: string): string | null {
+  const fileId = bookId.replaceAll(':', '-');
+  try {
+    assertSafeBookFileId(fileId);
+  } catch {
+    return null;
+  }
+  return `${BOOK_DIRECTORY}/${fileId}.epub`;
+}
+
 export function isServerBookFileName(fileName: string, serverId: string): boolean {
   const namespacePrefix = serverId.replaceAll(':', '-');
   assertSafeBookFileId(namespacePrefix);

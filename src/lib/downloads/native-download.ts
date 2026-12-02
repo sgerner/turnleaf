@@ -21,6 +21,7 @@ import {
 import { EpubValidationError, validateEpubArchive } from './epub-validation';
 import {
   assertSafeBookFileId,
+  bookDownloadPath,
   isServerBookDownloadPath,
   isServerBookFileName,
   resolveCoverCacheKey,
@@ -28,6 +29,7 @@ import {
 } from './book-paths';
 
 export {
+  bookDownloadPath,
   isServerBookDownloadPath,
   isServerBookFileName,
   resolveCoverCacheKey,
@@ -141,16 +143,6 @@ export interface DownloadedBookFile {
 export interface LocalBookFile {
   relativePath: string;
   size: number;
-}
-
-export function bookDownloadPath(bookId: string): string | null {
-  const fileId = bookId.replaceAll(':', '-');
-  try {
-    assertSafeBookId(fileId);
-  } catch {
-    return null;
-  }
-  return `${BOOK_DIRECTORY}/${fileId}.epub`;
 }
 
 export async function listDownloadedEpubs(): Promise<LocalBookFile[] | null> {

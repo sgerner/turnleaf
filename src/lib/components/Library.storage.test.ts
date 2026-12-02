@@ -936,7 +936,20 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       removeAllBtn?.click();
       flushSync();
 
-      expect(confirmSpy).toHaveBeenCalledOnce();
+      expect(confirmSpy).not.toHaveBeenCalled();
+      const confirmRemoveAllBtn = findButton(target, 'Remove downloads');
+      expect(confirmRemoveAllBtn).not.toBeNull();
+      harness.readdirError = new Error('Storage scan failed');
+      confirmRemoveAllBtn?.click();
+      await vi.waitFor(() => {
+        expect(target.textContent).toContain('Could not clear all local book files');
+      });
+      expect(Filesystem.rmdir).not.toHaveBeenCalled();
+      expect(harness.files.has('books/orphan-server-99-990.epub')).toBe(true);
+
+      harness.readdirError = null;
+      findButton(target, 'Remove downloads')?.click();
+      flushSync();
       await vi.waitFor(() => {
         expect(Filesystem.rmdir).toHaveBeenCalledWith({
           path: 'books',
@@ -994,7 +1007,9 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
 
       removeAllBtn?.click();
       flushSync();
-      expect(confirmSpy).toHaveBeenCalledOnce();
+      expect(confirmSpy).not.toHaveBeenCalled();
+      findButton(target, 'Remove downloads')?.click();
+      flushSync();
 
       // Cleanup must wait for the in-flight reconciliation + deferred markDownloaded() before clearing books/.
       expect(Filesystem.rmdir).not.toHaveBeenCalled();
@@ -1073,6 +1088,8 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       await openSettings(target);
       findButton(target, 'Remove all downloaded books')?.click();
       flushSync();
+      findButton(target, 'Remove downloads')?.click();
+      flushSync();
 
       releaseMarkDownloaded.resolve();
 
@@ -1097,6 +1114,8 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       harness.deleteFileError = null;
       await openSettings(target);
       findButton(target, 'Remove all downloaded books')?.click();
+      flushSync();
+      findButton(target, 'Remove downloads')?.click();
       flushSync();
 
       await vi.waitFor(() => {
@@ -1150,11 +1169,13 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       ).not.toBeNull();
     });
 
-    // Open Delete server confirmation prompt first so both Delete now and Remove all downloaded books are rendered.
+    // Open Delete server confirmation dialog first and verify Delete now is enabled when idle.
     await openSettings(target);
     findButton(target, 'Delete server')?.click();
     flushSync();
     expect(findButton(target, 'Delete now')?.disabled).toBe(false);
+    findButton(target, 'Cancel')?.click();
+    flushSync();
 
     // Close settings, start downloading bookTwo, and re-open settings.
     closeSettingsDialog(target);
@@ -1163,11 +1184,6 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
 
     await openSettings(target);
     expect(findButton(target, 'Remove all downloaded books')?.disabled).toBe(true);
-    expect(findButton(target, 'Delete now')?.disabled).toBe(true);
-
-    // Cancel confirmation to check Delete server button directly while downloading.
-    findButton(target, 'Cancel')?.click();
-    flushSync();
     expect(findButton(target, 'Delete server')?.disabled).toBe(true);
 
     // Complete download and verify buttons re-enable, then verify cleanupInProgress disables them.
@@ -1176,9 +1192,6 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       expect(findButton(target, 'Delete server')?.disabled).toBe(false);
       expect(findButton(target, 'Remove all downloaded books')?.disabled).toBe(false);
     });
-
-    findButton(target, 'Delete server')?.click();
-    flushSync();
 
     const rmdirGate = deferred<void>();
     vi.mocked(Filesystem.rmdir).mockImplementationOnce(async () => {
@@ -1190,12 +1203,16 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     try {
       findButton(target, 'Remove all downloaded books')?.click();
       flushSync();
+      expect(confirmSpy).not.toHaveBeenCalled();
+      findButton(target, 'Remove downloads')?.click();
+      flushSync();
 
       await vi.waitFor(() => {
         expect(Filesystem.rmdir).toHaveBeenCalledOnce();
       });
       expect(findButton(target, 'Remove all downloaded books')?.disabled).toBe(true);
-      expect(findButton(target, 'Delete now')?.disabled).toBe(true);
+      expect(findButton(target, 'Delete server')?.disabled).toBe(true);
+      expect(findButton(target, 'Remove downloads')?.disabled).toBe(true);
 
       rmdirGate.resolve();
       await vi.waitFor(() => {
@@ -1203,6 +1220,9 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       });
       await openSettings(target);
       expect(target.textContent).toContain('0.0 MB');
+      expect(findButton(target, 'Delete server')?.disabled).toBe(false);
+      findButton(target, 'Delete server')?.click();
+      flushSync();
       expect(findButton(target, 'Delete now')?.disabled).toBe(false);
     } finally {
       confirmSpy.mockRestore();
