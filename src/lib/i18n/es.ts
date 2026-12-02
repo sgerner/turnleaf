@@ -16,6 +16,7 @@ export const es: PartialMessages = {
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Abriendo Turnleaf',
   'app.openingLibrary': 'Abriendo tu biblioteca…',
+  'app.startupErrorTitle': 'No se puede abrir Turnleaf',
   'app.updateAvailable': 'Actualización disponible',
   'app.updateFoundAtStartup': 'Se encontró una versión más reciente en GitHub al iniciar.',
   'app.downloadApk': 'Descargar APK',
