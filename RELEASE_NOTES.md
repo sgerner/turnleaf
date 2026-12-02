@@ -12,6 +12,7 @@
 - Stop in-flight Kavita sync and transfer requests when connectivity drops
 - Replace regex HTML tag stripping in annotation comment normalization
 - Sync annotations and bookmarks with Kavita and isolate study data per server
+- chore(deps): update Capacitor CLI tar to 8.0.4
 - fix: keep diagnostics disclosure target mounted when collapsed
 - fix: expose diagnostics disclosure state and scope startup alerts
 - chore(release): v0.4.1
