@@ -707,7 +707,9 @@ describe('Post-reset EPUB recovery, lineage preservation, and server-scoped stat
 
     await waitForCondition(() =>
       Boolean(
-        document.body.querySelector('#settings-key-error')?.textContent?.includes('Disk I/O error'),
+        document.body
+          .querySelector('#settings-key-error')
+          ?.textContent?.includes('Could not clear all local book files: storage error'),
       ),
     );
     const errorAlert = document.body.querySelector('#settings-key-error');
