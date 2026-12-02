@@ -288,7 +288,7 @@ describe('detect-ios-changes path and package rules', () => {
       },
     });
 
-    expect(
+    expect(() =>
       extractPackageLockIosSnapshot({
         lockfileVersion: 1,
         dependencies: {
@@ -300,11 +300,15 @@ describe('detect-ios-changes path and package rules', () => {
           },
         },
       }),
-    ).toEqual({
-      version: null,
-      rootPackages: {},
-      resolvedPackages: {},
+    ).toThrow('Expected a modern package-lock.json packages map.');
+
+    const legacyLock = JSON.stringify({
+      lockfileVersion: 1,
+      dependencies: { '@capacitor/ios': { version: '8.6.3' } },
     });
+    expect(compareManifestIosSnapshots(legacyLock, legacyLock, 'package-lock.json').changed).toBe(
+      true,
+    );
 
     expect(() => extractPackageLockIosSnapshot(null)).toThrow(
       'Expected package-lock.json root to be a JSON object.',

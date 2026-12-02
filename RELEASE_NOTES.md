@@ -2,7 +2,16 @@
 
 ## Unreleased
 
-- refactor(ci): remove legacy lockfile shim in iOS change detection
+- refactor(ci): simplify iOS lockfile change detection
+- chore: remove shadowed color-scheme and vintage CSS rules
+- refactor: remove dead column helper and observer field
+- refactor(themes): extract shared color module and theme CSS test helper
+- test: remove obsolete Svelte shims in virtualization tests
+- refactor(i18n): remove dead locale keys and test bulk download removal
+- refactor: prune dead exports and state in iOS scripts
+- refactor(ios): migrate deprecated Swift and MediaPlayer APIs
+- feat: add sortable chapter notes and structured Markdown exports
+- fix: retain supported EPUB styles through sanitization
 - fix: use per-book Kavita covers and refresh their cached revisions
 - ci(release): skip Android build and publication when shipping inputs do not change
 - fix: scale virtualized EPUB contents rows and preserve dialog focus
