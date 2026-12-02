@@ -16,126 +16,61 @@ function makeLocation(cfi: string, page = 3, total = 12): Location {
   } as Location;
 }
 
-const { mockBook, mockRendition, resetMocks } = vi.hoisted(() => {
-  type HookTask = (...args: unknown[]) => unknown;
-  function createMockSpineContentHook() {
-    const tasks: HookTask[] = [];
-    return {
-      register(...entries: unknown[]) {
-        for (const entry of entries) {
-          if (typeof entry === 'function') tasks.push(entry as HookTask);
-          else if (Array.isArray(entry)) {
-            for (const nested of entry) {
-              if (typeof nested === 'function') tasks.push(nested as HookTask);
-            }
-          }
-        }
-      },
-      deregister(fn: HookTask) {
-        const index = tasks.indexOf(fn);
-        if (index >= 0) tasks.splice(index, 1);
-      },
-      list() {
-        return tasks;
-      },
-      async trigger(...args: unknown[]) {
-        const promises: Promise<unknown>[] = [];
-        for (const task of tasks) {
-          const result = task(...args);
-          if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
-            promises.push(Promise.resolve(result));
-          }
-        }
-        return Promise.all(promises);
-      },
-      clear() {
-        tasks.length = 0;
-        return tasks;
-      },
-    };
-  }
+const createBookMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => unknown>());
+vi.mock('epubjs', () => ({ default: (...args: unknown[]) => createBookMock(...args) }));
 
-  let contentHooks: Array<(contents: Contents) => Promise<void> | void> = [];
-  const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
-  let loadedContents: Array<{ document: Document }> = [];
+import { createMockEpubHarness, stubResizeObserver } from './fixtures/session-test-helpers';
+import { ReaderSession } from './session';
 
-  const rendition = {
-    hooks: {
-      content: {
-        register: vi.fn((hook: (contents: Contents) => Promise<void> | void) => {
-          contentHooks.push(hook);
-        }),
-      },
-    },
-    on: vi.fn((event: string, callback: (...args: unknown[]) => void) => {
-      const group = listeners.get(event) ?? [];
-      group.push(callback);
-      listeners.set(event, group);
-    }),
-    off: vi.fn((event: string, callback: (...args: unknown[]) => void) => {
-      const group = listeners.get(event) ?? [];
-      listeners.set(
-        event,
-        group.filter((entry) => entry !== callback),
-      );
-    }),
-    emit(event: string, ...args: unknown[]) {
-      for (const callback of listeners.get(event) ?? []) {
-        callback(...args);
-      }
-    },
-    async runContentHooks(contents: Contents) {
-      for (const hook of contentHooks) {
-        await hook(contents);
-      }
-    },
-    setContents(next: Array<{ document: Document }>) {
-      loadedContents = next;
-    },
-    started: Promise.resolve(),
-    themes: { register: vi.fn(), select: vi.fn() },
-    annotations: { highlight: vi.fn(), remove: vi.fn() },
-    getContents: vi.fn(() => loadedContents),
-    display: vi.fn(async (_target?: string) => {}),
-    next: vi.fn(async () => {}),
-    prev: vi.fn(async () => {}),
-    resize: vi.fn(),
-    destroy: vi.fn(),
-  };
+let contentHooks: Array<(contents: Contents) => Promise<void> | void> = [];
+const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
 
-  const spine = {
-    hooks: { content: createMockSpineContentHook() },
-    each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
-      visit({ href: 'chapter-1.xhtml', index: 0 });
-      visit({ href: 'chapter-2.xhtml', index: 1 });
-    }),
-  };
-
-  const book = {
-    renderTo: vi.fn(() => rendition),
-    destroy: vi.fn(),
-    spine,
-    navigation: { toc: [] },
-  };
-
-  return {
-    mockBook: book,
-    mockRendition: rendition,
-    resetMocks() {
-      contentHooks = [];
-      listeners.clear();
-      loadedContents = [];
-      spine.hooks.content = createMockSpineContentHook();
-      rendition.display.mockReset();
-      rendition.display.mockImplementation(async () => {});
-      rendition.resize.mockReset();
-    },
-  };
+const { rendition: baseMockRendition, reset: resetBaseHarness } = createMockEpubHarness({
+  createBook: createBookMock,
+  spine: {
+    sections: [
+      { href: 'chapter-1.xhtml', index: 0 },
+      { href: 'chapter-2.xhtml', index: 1 },
+    ],
+  },
 });
 
-vi.mock('epubjs', () => ({ default: vi.fn(() => mockBook) }));
+const mockRendition = Object.assign(baseMockRendition, {
+  emit(event: string, ...args: unknown[]) {
+    for (const callback of listeners.get(event) ?? []) {
+      callback(...args);
+    }
+  },
+  async runContentHooks(contents: Contents) {
+    for (const hook of contentHooks) {
+      await hook(contents);
+    }
+  },
+});
 
-import { ReaderSession } from './session';
+function resetMocks(): void {
+  resetBaseHarness();
+  contentHooks = [];
+  listeners.clear();
+  mockRendition.hooks.content.register.mockImplementation(
+    (hook: (contents: Contents) => Promise<void> | void) => {
+      contentHooks.push(hook);
+    },
+  );
+  mockRendition.on.mockImplementation((event: string, callback: (...args: unknown[]) => void) => {
+    const group = listeners.get(event) ?? [];
+    group.push(callback);
+    listeners.set(event, group);
+  });
+  mockRendition.off.mockImplementation((event: string, callback: (...args: unknown[]) => void) => {
+    const group = listeners.get(event) ?? [];
+    listeners.set(
+      event,
+      group.filter((entry) => entry !== callback),
+    );
+  });
+}
+resetMocks();
 
 const mountedFrames: HTMLIFrameElement[] = [];
 
@@ -396,15 +331,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
   });
 
   it('aborts a display that is in flight during a resize and checks the final CFI', async () => {
-    const resizeCallbacks: ResizeObserverCallback[] = [];
-    class TestResizeObserver {
-      constructor(callback: ResizeObserverCallback) {
-        resizeCallbacks.push(callback);
-      }
-      observe(): void {}
-      disconnect(): void {}
-    }
-    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+    const resizeObserver = stubResizeObserver();
 
     const chapterDoc = createChapterDocument();
     mockRendition.setContents([{ document: chapterDoc }]);
@@ -440,10 +367,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     const navigationResultPromise = session.displayCfi('epubcfi(/6/4!/4/2/12:0)');
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/4!/4/2/12:0)');
 
-    resizeCallbacks[0]?.(
-      [{ contentRect: { width: 480, height: 720 } } as ResizeObserverEntry],
-      {} as ResizeObserver,
-    );
+    resizeObserver.trigger(480, 720);
 
     await expect(navigationResultPromise).resolves.toBe(false);
     await vi.waitFor(() => {
@@ -483,15 +407,13 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     session.applyAppearance({ ...defaultAppearance, fontSize: 24 });
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(resizedAfterNavAbortCfi);
 
-    resizeCallbacks[0]?.(
-      [{ contentRect: { width: 520, height: 760 } } as ResizeObserverEntry],
-      {} as ResizeObserver,
-    );
+    Object.defineProperty(viewport, 'clientWidth', { value: 520 });
+    resizeObserver.trigger(519.7, 760);
 
     await vi.waitFor(() => {
       expect(onLocation).toHaveBeenCalledTimes(1);
     });
-    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(520, 760);
+    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(520, 760, resizedAfterNavAbortCfi);
     expect(onLocation.mock.calls.at(-1)).toEqual([
       expect.objectContaining({
         cfi: finalResizedCfi,
@@ -501,6 +423,138 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
       'restore',
     ]);
 
+    mockRendition.display.mockClear();
+    session.applyAppearance({ ...defaultAppearance, fontSize: 26 });
+    session.applyAppearance({ ...defaultAppearance, fontSize: 28 });
+    expect(mockRendition.display.mock.calls).toEqual([
+      [resizedAfterNavAbortCfi],
+      [resizedAfterNavAbortCfi],
+    ]);
+
+    const navigationCfi = 'epubcfi(/6/2!/4/2/10:0)';
+    await session.displayCfi(navigationCfi);
+    mockRendition.emit('relocated', makeLocation(navigationCfi, 4, 8));
+    mockRendition.display.mockClear();
+    session.applyAppearance({ ...defaultAppearance, fontSize: 30 });
+    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(navigationCfi);
     session.destroy();
+  });
+
+  it('stops retrying a display that is interrupted by every viewport resize', async () => {
+    const resizeObserver = stubResizeObserver();
+    const initialCfi = 'epubcfi(/6/2!/4/2/4:0)';
+    const targetCfi = 'epubcfi(/6/4!/4/2/4:0)';
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    await session.open(viewport, initialCfi, null, null, defaultAppearance, vi.fn(), vi.fn());
+    mockRendition.emit('relocated', makeLocation(initialCfi, 1, 10));
+    let attempts = 0;
+    mockRendition.display.mockImplementation(async (cfi) => {
+      if (cfi !== targetCfi) return;
+      attempts += 1;
+      resizeObserver.trigger(480 + attempts, 720);
+      throw Object.assign(new Error('Interrupted by resize'), {
+        name: 'TurnleafViewDisplayAborted',
+      });
+    });
+
+    try {
+      await expect(session.displayCfi(targetCfi)).resolves.toBe(false);
+      expect(attempts).toBe(4);
+    } finally {
+      session.destroy();
+    }
+  });
+
+  it('renders dark-safe active search match SVG highlights, refreshes on mode switches, and preserves overlapping user highlights', async () => {
+    const doc = createChapterDocument();
+    const contents = { document: doc };
+    mockRendition.setContents([contents]);
+    const matchCfi = 'epubcfi(/6/2!/4/2/1:0)';
+
+    const viewContainer = document.createElement('div');
+    viewContainer.className = 'epub-view';
+    const iframe = document.createElement('iframe');
+    viewContainer.appendChild(iframe);
+    const viewport = document.createElement('div');
+    const epubContainer = document.createElement('div');
+    epubContainer.className = 'epub-container';
+    epubContainer.appendChild(viewContainer);
+    viewport.appendChild(epubContainer);
+    document.body.appendChild(viewport);
+
+    const mockRange = {
+      getClientRects: () => [new DOMRect(12, 24, 96, 18)],
+    } as unknown as Range;
+    const viewContents = {
+      ...contents,
+      document: doc,
+      window: window,
+      sectionIndex: 0,
+      range: vi.fn((cfi: string) => (cfi === matchCfi ? mockRange : null)),
+      resizeCheck: vi.fn(),
+    };
+    const mockView = {
+      index: 0,
+      displayed: true,
+      element: viewContainer,
+      iframe,
+      contents: viewContents,
+      on: vi.fn(),
+      off: vi.fn(),
+    };
+    (mockRendition as unknown as { views?: () => unknown[] }).views = () => [mockView];
+
+    const session = new ReaderSession('book.epub');
+    try {
+      await session.open(
+        viewport,
+        matchCfi,
+        null,
+        null,
+        { ...defaultAppearance, mode: 'light' },
+        vi.fn(),
+        vi.fn(),
+      );
+
+      // 1. Highlight active search match with 0 user annotations and verify mode switch refreshes styles
+      session.setSearchHighlight(matchCfi);
+      expect(session.getSearchHighlight()).toBe(matchCfi);
+      const lightSearchGroup = viewContainer.querySelector<SVGGElement>(
+        'svg.turnleaf-highlight-layer g.turnleaf-search-highlight[data-search-match="true"]',
+      );
+      expect(lightSearchGroup).not.toBeNull();
+      expect(lightSearchGroup?.dataset.epubcfi).toBe(matchCfi);
+      expect(lightSearchGroup?.getAttribute('stroke-width')).toBe('2');
+      const lightStroke = lightSearchGroup?.getAttribute('stroke');
+
+      document.documentElement.dataset.mode = 'dark';
+      session.applyAppearance({ ...defaultAppearance, mode: 'dark' });
+      const darkSearchGroup = viewContainer.querySelector<SVGGElement>(
+        'svg.turnleaf-highlight-layer g.turnleaf-search-highlight[data-search-match="true"]',
+      );
+      expect(darkSearchGroup).not.toBeNull();
+      expect(darkSearchGroup?.getAttribute('stroke')).not.toBe(lightStroke);
+
+      // 2. Add an overlapping saved user annotation at the exact same CFI, then clear search highlight
+      session.updateHighlights([{ cfi: matchCfi }]);
+      expect(
+        viewContainer.querySelectorAll('svg.turnleaf-highlight-layer g.turnleaf-highlight'),
+      ).toHaveLength(2);
+
+      session.setSearchHighlight(null);
+      expect(session.getSearchHighlight()).toBeNull();
+      expect(viewContainer.querySelector('g.turnleaf-search-highlight')).toBeNull();
+      const preservedUserGroup = viewContainer.querySelectorAll<SVGGElement>(
+        'svg.turnleaf-highlight-layer g.turnleaf-highlight',
+      );
+      expect(preservedUserGroup).toHaveLength(1);
+      expect(preservedUserGroup[0]?.dataset.epubcfi).toBe(matchCfi);
+      expect(preservedUserGroup[0]?.getAttribute('stroke-width')).toBe('1.5');
+    } finally {
+      session.destroy();
+      (mockRendition as unknown as { views?: unknown }).views = undefined;
+      viewport.remove();
+    }
   });
 });
