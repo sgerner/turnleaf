@@ -42,6 +42,7 @@ export interface BookRecord {
   author: string | null;
   series: string | null;
   descriptionHtml: string | null;
+  coverKey?: string | null;
   format: string;
   pages: number;
   pagesRead: number;
@@ -260,6 +261,7 @@ let walResetRefused = false;
 let corruptResetPending = false;
 let pendingCleanupDbUrl: string | null = null;
 let nativeTransactionQueue: Promise<void> = Promise.resolve();
+const connectionEpochs = new WeakMap<object, number>();
 const recentLineageRemaps = new Map<string, string>();
 
 function recordLineageRemaps(
@@ -333,8 +335,14 @@ interface BrowserSyncQueueRow {
 
 const BROWSER_STORAGE_KEY = 'turnleaf_browser_database_v1';
 
-function enqueueNativeWrite<T>(operation: () => Promise<T>): Promise<T> {
-  const next = nativeTransactionQueue.then(operation);
+function enqueueNativeWrite<T>(operation: () => Promise<T>, db?: object): Promise<T> {
+  const expectedEpoch = db ? connectionEpochs.get(db) : undefined;
+  const next = nativeTransactionQueue.then(() => {
+    if (expectedEpoch !== undefined && resetEpoch !== expectedEpoch && connection !== db) {
+      throw new Error('Local database connection was reset.');
+    }
+    return operation();
+  });
   nativeTransactionQueue = next.then(
     () => undefined,
     () => undefined,
@@ -361,7 +369,7 @@ async function executeNativeTransaction(
   db: Pick<SQLiteDBConnection, 'executeSet'>,
   tasks: readonly capTask[],
 ): Promise<void> {
-  await enqueueNativeWrite(() => runNativeStatementSet(db, tasks));
+  await enqueueNativeWrite(() => runNativeStatementSet(db, tasks), db);
 }
 
 async function executeNativeQuery(
@@ -369,8 +377,9 @@ async function executeNativeQuery(
   statement: string,
   values?: unknown[],
 ): Promise<DBSQLiteValues> {
-  return enqueueNativeWrite(() =>
-    values === undefined ? db.query(statement) : db.query(statement, values),
+  return enqueueNativeWrite(
+    () => (values === undefined ? db.query(statement) : db.query(statement, values)),
+    db,
   );
 }
 
@@ -484,6 +493,7 @@ function startNativeOpen(): Promise<SQLiteDBConnection> {
   void attempt.then(
     (db) => {
       if (opening === attempt && !resetting && resetEpoch === openEpoch) {
+        connectionEpochs.set(db, openEpoch);
         connection = db;
         openConnection = db;
         opening = null;
@@ -1092,6 +1102,7 @@ async function openNativeDatabase(): Promise<SQLiteDBConnection> {
 }
 
 export async function resetLocalDatabase(): Promise<void> {
+  resetEpoch += 1;
   if (!Capacitor.isNativePlatform()) {
     writeBrowserState(createBrowserState());
     clearServerLineageRemaps();
@@ -1099,7 +1110,6 @@ export async function resetLocalDatabase(): Promise<void> {
     return;
   }
 
-  resetEpoch += 1;
   const previousReset = resetting;
   let releaseReset: () => void = () => undefined;
   const currentReset = new Promise<void>((resolve) => {
@@ -1141,7 +1151,9 @@ export async function resetLocalDatabase(): Promise<void> {
       try {
         status = await teardownWalOnConnection(activeDb);
       } catch (error) {
-        if (!activeWasCommittedConnection) {
+        if (activeWasCommittedConnection) {
+          connectionEpochs.set(activeDb, resetEpoch);
+        } else {
           opening = null;
           await ensureRegistryAndHandlesClosed(sqlite, activeDb, true);
         }
@@ -1364,15 +1376,152 @@ export async function migrateDatabase(
   }
 }
 
-export async function saveServer(config: ServerConfig): Promise<void> {
+export class ServerCasMismatchError extends Error {
+  constructor() {
+    super('Concurrent server update superseded saveServer.');
+    this.name = 'ServerCasMismatchError';
+  }
+}
+
+export interface SaveServerOptions {
+  staleCredentialRefs?: readonly string[];
+  replaceServerId?: string;
+  serverIdentityBinding?: string | null;
+  pendingIdentityGate?: string | null;
+  pendingCleanupJournal?: string | null;
+  expectedCurrentServerId?: string;
+  expectedCurrentCredentialRef?: string;
+}
+
+function purgeBrowserServerData(
+  state: BrowserDatabaseState,
+  serverId: string,
+  clearActiveServer: boolean,
+): boolean {
+  const matchesActiveServer = clearActiveServer && state.serverConfig?.id === serverId;
+  const matchingBookIds = new Set(
+    state.books.filter((book) => book.serverId === serverId).map((book) => book.id),
+  );
+  const hasMatchingQueue = Object.values(state.syncQueue).some(
+    (row) => row.serverId === serverId || matchingBookIds.has(row.bookId),
+  );
+  if (!matchesActiveServer && matchingBookIds.size === 0 && !hasMatchingQueue) {
+    return false;
+  }
+  for (const bookId of matchingBookIds) {
+    for (const prefix of READER_PREFERENCE_PREFIXES) {
+      delete state.preferences[`${prefix}${bookId}`];
+    }
+    delete state.readingState[bookId];
+    delete state.syncQueue[bookId];
+  }
+  for (const [bookId, row] of Object.entries(state.syncQueue)) {
+    if (row.serverId === serverId) {
+      delete state.syncQueue[bookId];
+    }
+  }
+  if (matchesActiveServer) {
+    state.serverConfig = null;
+    state.books = [];
+    state.readingState = {};
+    state.syncQueue = {};
+    delete state.preferences.serverIdentityBinding;
+    delete state.preferences.pendingServerIdentityGate;
+  } else {
+    state.books = state.books.filter((book) => book.serverId !== serverId);
+  }
+  return true;
+}
+
+function removeServerTasks(serverId: string): capTask[] {
+  return [
+    {
+      statement: `DELETE FROM preferences WHERE key IN (
+        SELECT 'readerBookmarks:' || id FROM books WHERE server_id=?
+        UNION ALL
+        SELECT 'readerAnnotations:' || id FROM books WHERE server_id=?
+        UNION ALL
+        SELECT 'readerHistory:' || id FROM books WHERE server_id=?
+      )`,
+      values: [serverId, serverId, serverId],
+    },
+    {
+      statement: 'DELETE FROM server_config WHERE id=?',
+      values: [serverId],
+    },
+  ];
+}
+
+export async function saveServer(config: ServerConfig, options?: SaveServerOptions): Promise<void> {
+  const normalizedStaleRefs =
+    options?.staleCredentialRefs !== undefined
+      ? [...new Set(options.staleCredentialRefs)].filter(
+          (ref) => Boolean(ref) && ref !== config.credentialRef,
+        )
+      : undefined;
+  const replacedServerId =
+    options?.replaceServerId && options.replaceServerId !== config.id
+      ? options.replaceServerId
+      : undefined;
+  const serverIdentityBinding = options?.serverIdentityBinding;
+  const pendingIdentityGate = options?.pendingIdentityGate;
+  const pendingCleanupJournal = options?.pendingCleanupJournal;
+  const expectedCurrentServerId = options?.expectedCurrentServerId;
+  const expectedCurrentCredentialRef = options?.expectedCurrentCredentialRef;
+  const hasCasExpectation =
+    expectedCurrentServerId !== undefined || expectedCurrentCredentialRef !== undefined;
+
   if (!Capacitor.isNativePlatform()) {
-    updateBrowserState((state) => {
+    const committed = updateBrowserState((state) => {
+      if (hasCasExpectation) {
+        const current = state.serverConfig;
+        if (
+          !current ||
+          (expectedCurrentServerId !== undefined && current.id !== expectedCurrentServerId) ||
+          (expectedCurrentCredentialRef !== undefined &&
+            current.credentialRef !== expectedCurrentCredentialRef)
+        ) {
+          return false;
+        }
+      }
+      if (replacedServerId) {
+        purgeBrowserServerData(state, replacedServerId, false);
+      }
       state.serverConfig = config;
+      if (normalizedStaleRefs !== undefined) {
+        state.preferences.staleCredentialRefs = JSON.stringify(normalizedStaleRefs);
+      }
+      if (serverIdentityBinding !== undefined) {
+        if (serverIdentityBinding === null) {
+          delete state.preferences.serverIdentityBinding;
+        } else {
+          state.preferences.serverIdentityBinding = serverIdentityBinding;
+        }
+      }
+      if (pendingIdentityGate !== undefined) {
+        if (pendingIdentityGate === null) {
+          delete state.preferences.pendingServerIdentityGate;
+        } else {
+          state.preferences.pendingServerIdentityGate = pendingIdentityGate;
+        }
+      }
+      if (pendingCleanupJournal !== undefined) {
+        if (pendingCleanupJournal === null) {
+          delete state.preferences.pendingCleanupJournal;
+        } else {
+          state.preferences.pendingCleanupJournal = pendingCleanupJournal;
+        }
+      }
     });
+    if (!committed) {
+      throw new ServerCasMismatchError();
+    }
+    if (replacedServerId) {
+      clearServerLineageRemaps(replacedServerId);
+    }
     return;
   }
-  await runNativeWriteStatement(
-    `INSERT INTO server_config
+  const serverStatement = `INSERT INTO server_config
       (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
       VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
@@ -1380,50 +1529,123 @@ export async function saveServer(config: ServerConfig): Promise<void> {
         base_url=excluded.base_url,
         credential_ref=excluded.credential_ref,
         kavita_version=excluded.kavita_version,
-        last_connected_at=excluded.last_connected_at`,
-    [
-      config.id,
-      config.displayName,
-      config.baseUrl,
-      config.credentialRef,
-      config.kavitaVersion,
-      config.lastConnectedAt,
-    ],
-  );
+        last_connected_at=excluded.last_connected_at`;
+  const serverValues = [
+    config.id,
+    config.displayName,
+    config.baseUrl,
+    config.credentialRef,
+    config.kavitaVersion,
+    config.lastConnectedAt,
+  ];
+  if (
+    !hasCasExpectation &&
+    normalizedStaleRefs === undefined &&
+    !replacedServerId &&
+    serverIdentityBinding === undefined &&
+    pendingIdentityGate === undefined &&
+    pendingCleanupJournal === undefined
+  ) {
+    await runNativeWriteStatement(serverStatement, serverValues);
+    return;
+  }
+  const tasks: capTask[] = [];
+  if (replacedServerId) {
+    tasks.push(...removeServerTasks(replacedServerId));
+  }
+  tasks.push({ statement: serverStatement, values: serverValues });
+  const now = new Date().toISOString();
+  const upsertPreferenceSql = `INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`;
+  if (normalizedStaleRefs !== undefined) {
+    tasks.push({
+      statement: upsertPreferenceSql,
+      values: ['staleCredentialRefs', JSON.stringify(normalizedStaleRefs), now],
+    });
+  }
+  if (serverIdentityBinding !== undefined) {
+    if (serverIdentityBinding === null) {
+      tasks.push({
+        statement: 'DELETE FROM preferences WHERE key=?',
+        values: ['serverIdentityBinding'],
+      });
+    } else {
+      tasks.push({
+        statement: upsertPreferenceSql,
+        values: ['serverIdentityBinding', serverIdentityBinding, now],
+      });
+    }
+  }
+  if (pendingIdentityGate !== undefined) {
+    if (pendingIdentityGate === null) {
+      tasks.push({
+        statement: 'DELETE FROM preferences WHERE key=?',
+        values: ['pendingServerIdentityGate'],
+      });
+    } else {
+      tasks.push({
+        statement: upsertPreferenceSql,
+        values: ['pendingServerIdentityGate', pendingIdentityGate, now],
+      });
+    }
+  }
+  if (pendingCleanupJournal !== undefined) {
+    if (pendingCleanupJournal === null) {
+      tasks.push({
+        statement: 'DELETE FROM preferences WHERE key=?',
+        values: ['pendingCleanupJournal'],
+      });
+    } else {
+      tasks.push({
+        statement: upsertPreferenceSql,
+        values: ['pendingCleanupJournal', pendingCleanupJournal, now],
+      });
+    }
+  }
+  await withNativeWrite(undefined, async (db, targetEpoch) => {
+    if (hasCasExpectation) {
+      const currentResult = await db.query(
+        `SELECT id, credential_ref
+         FROM server_config ORDER BY last_connected_at DESC LIMIT 1`,
+      );
+      const currentRow = currentResult.values?.[0] as Record<string, unknown> | undefined;
+      if (
+        !currentRow ||
+        (expectedCurrentServerId !== undefined &&
+          String(currentRow.id) !== expectedCurrentServerId) ||
+        (expectedCurrentCredentialRef !== undefined &&
+          String(currentRow.credential_ref) !== expectedCurrentCredentialRef)
+      ) {
+        throw new ServerCasMismatchError();
+      }
+    }
+    await runNativeStatementSet(db, tasks);
+    if (replacedServerId && !resetting && resetEpoch === targetEpoch && connection === db) {
+      clearServerLineageRemaps(replacedServerId);
+    }
+  });
 }
 
 export async function removeServer(serverId: string): Promise<void> {
   if (!Capacitor.isNativePlatform()) {
     updateBrowserState((state) => {
-      if (state.serverConfig?.id !== serverId) return false;
-      for (const book of state.books) {
-        for (const prefix of READER_PREFERENCE_PREFIXES) {
-          delete state.preferences[`${prefix}${book.id}`];
-        }
-      }
-      state.serverConfig = null;
-      state.books = [];
-      state.readingState = {};
-      state.syncQueue = {};
+      const changed = purgeBrowserServerData(state, serverId, true);
+      const hadIdentityState =
+        'serverIdentityBinding' in state.preferences ||
+        'pendingServerIdentityGate' in state.preferences;
+      delete state.preferences.serverIdentityBinding;
+      delete state.preferences.pendingServerIdentityGate;
+      return changed || hadIdentityState;
     });
     clearServerLineageRemaps(serverId);
     return;
   }
   await withNativeWrite(undefined, async (db, targetEpoch) => {
     await runNativeStatementSet(db, [
+      ...removeServerTasks(serverId),
       {
-        statement: `DELETE FROM preferences WHERE key IN (
-          SELECT 'readerBookmarks:' || id FROM books WHERE server_id=?
-          UNION ALL
-          SELECT 'readerAnnotations:' || id FROM books WHERE server_id=?
-          UNION ALL
-          SELECT 'readerHistory:' || id FROM books WHERE server_id=?
-        )`,
-        values: [serverId, serverId, serverId],
-      },
-      {
-        statement: 'DELETE FROM server_config WHERE id=?',
-        values: [serverId],
+        statement: 'DELETE FROM preferences WHERE key IN (?, ?)',
+        values: ['serverIdentityBinding', 'pendingServerIdentityGate'],
       },
     ]);
     if (!resetting && resetEpoch === targetEpoch && connection === db) {
@@ -1616,6 +1838,9 @@ export async function reconcileBooks(
           downloadedBytes,
           downloadedPages,
           chapterKey: book.chapterKey ?? previous.chapterKey ?? null,
+          ...(sourceOldId && sourceOldId !== book.id && book.coverKey === undefined
+            ? { coverKey: null }
+            : {}),
           pagesRead: preserveProgress ? preservedPagesRead : book.pagesRead,
           lastReadAt: preserveReadDate ? previous.lastReadAt : book.lastReadAt,
         };
@@ -1656,8 +1881,8 @@ const replaceBookStatement = `INSERT INTO books
   (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
    description_html, format, metadata_refreshed_at, download_path, download_status, file_size,
    pages, pages_read, created_at, last_read_at, remote_available,
-   remote_file_size, downloaded_bytes, downloaded_pages, chapter_key)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+   remote_file_size, downloaded_bytes, downloaded_pages, chapter_key, cover_path)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(id) DO UPDATE SET
    library_id=excluded.library_id, series_id=excluded.series_id,
    volume_id=excluded.volume_id, chapter_id=excluded.chapter_id,
@@ -1690,7 +1915,8 @@ const replaceBookStatement = `INSERT INTO books
    END,
    created_at=excluded.created_at,
    last_read_at=CASE WHEN ?=0 OR ?=0 OR ${preserveReadingProgress} THEN books.last_read_at ELSE excluded.last_read_at END,
-   remote_available=excluded.remote_available`;
+   remote_available=excluded.remote_available,
+   cover_path=excluded.cover_path`;
 
 function replaceBookTask(
   serverId: string,
@@ -1740,6 +1966,7 @@ function replaceBookTask(
       downloadedBytes,
       downloadedPages,
       book.chapterKey ?? null,
+      book.coverKey ?? null,
       book.remoteProgressKnown === false ? 0 : 1,
       normalizedSnapshotStartedAt,
       normalizedSnapshotStartedAt,
@@ -2085,7 +2312,7 @@ export async function reconcileBooksInTransaction(
       recordLineageRemaps(serverId, books, remapped);
     }
     return remapped;
-  });
+  }, db);
 }
 
 function formatBrowserBook(
@@ -2120,9 +2347,9 @@ function formatBrowserBook(
 
 function bookSelectColumns(includeDescription: boolean): string {
   return `id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
-      format, pages, pages_read, created_at, last_read_at, download_path, download_status,
-      file_size, remote_file_size, downloaded_bytes, downloaded_pages, chapter_key,
-      remote_available,
+      cover_path, format, pages, pages_read, created_at, last_read_at, download_path,
+      download_status, file_size, remote_file_size, downloaded_bytes, downloaded_pages,
+      chapter_key, remote_available,
       CASE WHEN ${retainedBookCondition} THEN 1 ELSE 0 END AS has_local_data${includeDescription ? ', description_html' : ''}`;
 }
 
@@ -2157,6 +2384,7 @@ function parseBookRow(row: Record<string, unknown>): BookRecord {
     author: row.author ? String(row.author) : null,
     series: row.series ? String(row.series) : null,
     descriptionHtml: row.description_html ? String(row.description_html) : null,
+    coverKey: row.cover_path ? String(row.cover_path) : null,
     format: String(row.format),
     pages,
     pagesRead: Number(row.pages_read ?? 0),
@@ -2446,7 +2674,9 @@ export async function saveLocalProgress(
         ? book.id
         : resolveRemappedBookId(book.id);
       const stored = state.books.find((item) => item.id === candidateId);
-      if (!stored) return false;
+      if (!stored || (state.serverConfig !== null && state.serverConfig.id !== stored.serverId)) {
+        return false;
+      }
       const effectiveId = stored.id;
       const target = stored;
       const hasDownload = Boolean(target.downloadPath) || target.downloadStatus === 'available';
@@ -2544,7 +2774,9 @@ export async function markBookCompleted(book: BookRecord): Promise<void> {
         ? book.id
         : resolveRemappedBookId(book.id);
       const stored = state.books.find((item) => item.id === candidateId);
-      if (!stored) return false;
+      if (!stored || (state.serverConfig !== null && state.serverConfig.id !== stored.serverId)) {
+        return false;
+      }
       const effectiveId = stored.id;
       const target = stored;
       const completedPages = Math.max(book.pages, stored.pages);
