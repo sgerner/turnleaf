@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: preserve passage drafts and recover SQLite connections safely
 - feat: add incremental search match stepping, page highlights, and progressive result streaming
 - fix(reader): retry resize-aborted displays and guard sheet navigation
 - fix: normalize light publisher surfaces and clamp contrast
