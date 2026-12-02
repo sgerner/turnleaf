@@ -4,6 +4,8 @@
 
 - fix(reader,android): invalidate late-layout links and verify offline Android transport
 - perf(reader): index chapter links and sync visible columns incrementally
+- fix: keep diagnostics disclosure target mounted when collapsed
+- fix: expose diagnostics disclosure state and scope startup alerts
 - chore(release): v0.4.1
 
 ## 0.4.1
