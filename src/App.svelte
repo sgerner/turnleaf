@@ -1,19 +1,24 @@
 <script lang="ts">
   import { Capacitor } from '@capacitor/core';
   import type { ConnectionStatus } from '@capacitor/network';
-  import { onMount, tick, untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
   import Onboarding from './lib/components/Onboarding.svelte';
   import Library from './lib/components/Library.svelte';
   import DiagnosticsPanel from './lib/components/DiagnosticsPanel.svelte';
   import TurnleafLogo from './lib/components/TurnleafLogo.svelte';
   import { clearDiagnostics, hydrateDiagnostics, recordDiagnostic } from './lib/diagnostics/log';
-  import { fetchLatestGithubRelease, type ReleaseBanner } from './lib/github/releases';
+  import {
+    fetchLatestGithubRelease,
+    isReleaseDismissed,
+    type ReleaseBanner,
+  } from './lib/github/releases';
   import {
     getBooks,
     getPreferences,
     getServer,
     resetLocalDatabase,
+    setPreference,
     type BookRecord,
     type ServerConfig,
   } from './lib/database/database';
@@ -44,10 +49,12 @@
 
   const themePreferenceKey = 'uiTheme';
   const modePreferenceKey = 'uiMode';
+  const dismissedReleasePreferenceKey = 'dismissedReleaseVersion';
   const startupPreferenceKeys = [
     themePreferenceKey,
     modePreferenceKey,
     LOCALE_PREFERENCE_KEY,
+    dismissedReleasePreferenceKey,
     'syncFurthest',
     'librarySort',
     'libraryAuthor',
@@ -104,6 +111,7 @@
   let activeNetworkHandoff: StartupNetworkHandoff | null = null;
   let destroyed = false;
   let loadGeneration = 0;
+  let dismissedReleaseVersion: string | null = null;
 
   function disposeActiveNetworkHandoff(): void {
     activeNetworkHandoff?.dispose();
@@ -124,15 +132,21 @@
     void credentialsReady.catch(() => {});
     const networkHandoff = createStartupNetworkHandoff();
     activeNetworkHandoff = networkHandoff;
+    const initialStatusPromise = networkHandoff.readInitialStatus();
     let handedOffToLibrary = false;
 
+    const preferencesPromise = getPreferences(startupPreferenceKeys);
+    void preferencesPromise.catch(() => {});
+    void checkForRelease(preferencesPromise, initialStatusPromise, generation);
+
     try {
-      const [saved, preferences] = await Promise.all([
-        getServer(),
-        getPreferences(startupPreferenceKeys),
-      ]);
+      const [saved, preferences] = await Promise.all([getServer(), preferencesPromise]);
       if (destroyed || generation !== loadGeneration) return;
 
+      const savedDismissedRelease = preferences.get(dismissedReleasePreferenceKey);
+      if (savedDismissedRelease && !dismissedReleaseVersion) {
+        dismissedReleaseVersion = savedDismissedRelease;
+      }
       initLocale(preferences.get(LOCALE_PREFERENCE_KEY));
       const savedTheme = preferences.get(themePreferenceKey);
       const savedMode = preferences.get(modePreferenceKey);
@@ -151,7 +165,7 @@
               })
           : Promise.resolve(null),
         saved ? getBooks(saved.id, { includeDescription: false }) : Promise.resolve([]),
-        saved ? networkHandoff.readInitialStatus() : Promise.resolve(null),
+        saved ? initialStatusPromise : Promise.resolve(null),
       ]);
       if (destroyed || generation !== loadGeneration) return;
 
@@ -202,17 +216,10 @@
         booting = false;
       }
     }
-
-    if (!destroyed && generation === loadGeneration && !releaseBanner) {
-      void tick().then(() => {
-        if (!destroyed && generation === loadGeneration && !releaseBanner) {
-          void checkForRelease();
-        }
-      });
-    }
   }
 
   onMount(() => {
+    destroyed = false;
     void hydrateDiagnostics();
     void loadLocalData();
     return () => {
@@ -225,6 +232,8 @@
     repairing = true;
     try {
       await resetLocalDatabase();
+      dismissedReleaseVersion = null;
+      releaseBanner = null;
       await clearDiagnostics();
       await loadLocalData();
     } catch {
@@ -240,13 +249,66 @@
     }
   }
 
-  async function checkForRelease(): Promise<void> {
-    const latest = await fetchLatestGithubRelease(__APP_VERSION__);
-    if (latest) releaseBanner = latest;
+  async function checkForRelease(
+    preferencesPromise: Promise<ReadonlyMap<string, string>>,
+    statusPromise: Promise<ConnectionStatus | null>,
+    generation: number,
+  ): Promise<void> {
+    if (Capacitor.getPlatform() !== 'android') return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const status = await statusPromise;
+    if (
+      destroyed ||
+      generation !== loadGeneration ||
+      status?.connected !== true ||
+      (typeof navigator !== 'undefined' && navigator.onLine === false)
+    ) {
+      return;
+    }
+    const [latest, savedPreferences] = await Promise.all([
+      fetchLatestGithubRelease(__APP_VERSION__),
+      preferencesPromise.catch(() => null),
+    ]);
+    if (destroyed || generation !== loadGeneration || !latest) return;
+    const savedDismissed = savedPreferences?.get(dismissedReleasePreferenceKey) ?? null;
+    if (savedDismissed && !dismissedReleaseVersion) {
+      dismissedReleaseVersion = savedDismissed;
+    }
+    if (isReleaseDismissed(latest.version, dismissedReleaseVersion ?? savedDismissed)) {
+      return;
+    }
+    releaseBanner = latest;
+  }
+
+  function dismissReleaseBanner(): void {
+    if (!releaseBanner) return;
+    const version = releaseBanner.version;
+    dismissedReleaseVersion = version;
+    releaseBanner = null;
+    void setPreference(dismissedReleasePreferenceKey, version).catch(() => undefined);
   }
 
   function displayVersion(version: string): string {
     return version.split('+', 1)[0] ?? version;
+  }
+
+  function normalizeReleaseTitle(version: string, title: string | null): string | null {
+    const trimmed = title?.trim();
+    if (!trimmed) return null;
+    const normalizedTitle = trimmed.replace(/\s+/g, ' ').toLowerCase();
+    const rawVersion = version.trim().replace(/^v/i, '').toLowerCase();
+    const baseVersion = displayVersion(rawVersion);
+    const redundantTitles = [
+      baseVersion,
+      `v${baseVersion}`,
+      rawVersion,
+      `v${rawVersion}`,
+      `turnleaf ${baseVersion}`,
+      `turnleaf v${baseVersion}`,
+      `turnleaf ${rawVersion}`,
+      `turnleaf v${rawVersion}`,
+    ];
+    return redundantTitles.includes(normalizedTitle) ? null : trimmed;
   }
 
   $effect(() => {
@@ -268,6 +330,7 @@
   {/if}
 
   {#if releaseBanner}
+    {@const bannerTitle = normalizeReleaseTitle(releaseBanner.version, releaseBanner.title)}
     <div class="release-banner" inert={stageOverlayActive} transition:fade>
       <div class="mx-auto w-full max-w-4xl px-4 pb-2 pt-[max(1rem,env(safe-area-inset-top))]">
         <div
@@ -278,8 +341,8 @@
               {t('app.updateAvailable')}
             </p>
             <p class="mt-1 break-words font-medium text-surface-950-50">
-              Turnleaf {displayVersion(releaseBanner.version)}{releaseBanner.title
-                ? ` · ${releaseBanner.title}`
+              Turnleaf {displayVersion(releaseBanner.version)}{bannerTitle
+                ? ` · ${bannerTitle}`
                 : ''}
             </p>
             <p class="text-sm text-surface-700-300">{t('app.updateFoundAtStartup')}</p>
@@ -306,7 +369,7 @@
             <button
               class="btn btn-sm btn-multiline min-h-11 preset-tonal-error !text-sm"
               type="button"
-              onclick={() => (releaseBanner = null)}
+              onclick={dismissReleaseBanner}
             >
               {t('common.dismiss')}
             </button>
@@ -355,45 +418,45 @@
         onOverlayActiveChange={(active) => (stageOverlayActive = active)}
       />
     {:else if startupError}
-      <div
-        class="alert preset-tonal-error mx-4 mt-6 flex max-w-lg flex-col gap-3 sm:mx-auto"
-        role="alert"
-      >
-        <p class="break-words">{startupError}</p>
-        <div class="flex flex-wrap gap-2">
-          <button
-            class="btn btn-sm btn-multiline min-h-11 preset-filled-error-500 !text-sm"
-            type="button"
-            onclick={() => void loadLocalData()}
-            disabled={repairing}
-          >
-            {t('common.retry')}
-          </button>
-          {#if server}
+      <main class="px-4 pb-6 pt-[max(1.5rem,env(safe-area-inset-top))]">
+        <div class="alert preset-tonal-error mx-auto flex max-w-lg flex-col gap-3">
+          <h1 class="break-words font-serif text-xl">{t('app.startupErrorTitle')}</h1>
+          <p class="break-words" role="alert">{startupError}</p>
+          <div class="flex flex-wrap gap-2">
             <button
-              class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
+              class="btn btn-sm btn-multiline min-h-11 preset-filled-error-500 !text-sm"
               type="button"
-              onclick={() => (startupError = '')}
-            >
-              {t('app.enterAuthKey')}
-            </button>
-          {:else}
-            <button
-              class="btn btn-sm btn-multiline min-h-11 preset-tonal-error !text-sm"
-              type="button"
+              onclick={() => void loadLocalData()}
               disabled={repairing}
-              onclick={() => {
-                if (window.confirm(t('app.resetLocalDataConfirm'))) {
-                  void repairLocalData();
-                }
-              }}
             >
-              {repairing ? t('app.resetting') : t('app.resetLocalData')}
+              {t('common.retry')}
             </button>
-          {/if}
+            {#if server}
+              <button
+                class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
+                type="button"
+                onclick={() => (startupError = '')}
+              >
+                {t('app.enterAuthKey')}
+              </button>
+            {:else}
+              <button
+                class="btn btn-sm btn-multiline min-h-11 preset-tonal-error !text-sm"
+                type="button"
+                disabled={repairing}
+                onclick={() => {
+                  if (window.confirm(t('app.resetLocalDataConfirm'))) {
+                    void repairLocalData();
+                  }
+                }}
+              >
+                {repairing ? t('app.resetting') : t('app.resetLocalData')}
+              </button>
+            {/if}
+          </div>
+          <DiagnosticsPanel compact kavitaVersion={server?.kavitaVersion} />
         </div>
-        <DiagnosticsPanel compact kavitaVersion={server?.kavitaVersion} />
-      </div>
+      </main>
     {:else}
       <Onboarding
         savedServer={server}

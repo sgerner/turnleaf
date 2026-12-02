@@ -233,12 +233,12 @@ export function createStartupNetworkHandoff(): StartupNetworkHandoff {
   try {
     initialRead = Promise.resolve(Network.getStatus()).then(
       (status) => {
-        if (disposed || forwarder || initialSeq <= latestAppliedSeq) return;
+        if (forwarder || initialSeq <= latestAppliedSeq) return;
         latestAppliedSeq = initialSeq;
         currentStatus = status;
       },
       () => {
-        if (disposed || forwarder || initialSeq <= latestAppliedSeq) return;
+        if (forwarder || initialSeq <= latestAppliedSeq) return;
         latestAppliedSeq = initialSeq;
         currentStatus = null;
       },
