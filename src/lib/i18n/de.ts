@@ -275,7 +275,6 @@ export const de: PartialMessages = {
     '{count} heruntergeladenes Buch entfernt. Kavita wurde nicht verändert.',
   'library.msg.removedAllOther':
     '{count} heruntergeladene Bücher entfernt. Kavita wurde nicht verändert.',
-  'library.msg.noDownloadsToRemove': 'Keine heruntergeladenen Bücher zum Entfernen vorhanden.',
   'library.msg.removedPartialOne':
     '{succeeded} Download entfernt; {failed} konnten nicht entfernt werden ({names}). Erneut versuchen.',
   'library.msg.removedPartialOther':
@@ -432,7 +431,6 @@ export const de: PartialMessages = {
   'reader.toolbar.search': 'Suche',
   'reader.toolbar.syncTitle': 'Neueste Leseposition synchronisieren',
   'reader.toolbar.sync': 'Sync',
-  'reader.closePanelAriaLabel': 'Reader-Panel schließen',
   'reader.showReadingDetails': 'Lesedetails anzeigen',
   'reader.hideReadingDetails': 'Lesedetails ausblenden',
   'reader.showReadingDetailsAriaLabel': 'Lesedetails anzeigen, {progress} abgeschlossen',
