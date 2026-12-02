@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(reader): bind relocations per operation and order return/sync settlement
 - chore(release): v0.4.1
 
 ## 0.4.1

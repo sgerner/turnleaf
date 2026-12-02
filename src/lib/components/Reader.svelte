@@ -201,8 +201,16 @@
   let syncingLatest = $state(false);
   let destroyed = false;
   let localNavigationDuringSession = false;
+  let localNavigationRevision = 0;
   let hasCommittedPosition = false;
   let returningFromExcursion = false;
+  let pendingReturn: {
+    stackBeforeReturn: StoredReturnLocation[];
+    remaining: StoredReturnLocation[];
+    restoreFocusAfterClear: boolean;
+  } | null = null;
+  let staySupersededReturn = false;
+  let recordSyncedLocationOnRestore = false;
   let returnStackModified = false;
   let activeBookId = untrack(() => bookId);
   const nativeFeatures = Capacitor.isNativePlatform()
@@ -264,6 +272,9 @@
   async function openReaderSession(): Promise<void> {
     const nextSession = new ReaderSession(bookUrl);
     session = nextSession;
+    pendingReturn = null;
+    staySupersededReturn = false;
+    recordSyncedLocationOnRestore = false;
     let initialRestoreSettled = false;
     let seedPendingOnRestore = false;
     let restoredPosition = false;
@@ -287,6 +298,18 @@
         if (annotationsVisible) refreshVisiblePassages();
         updateDocumentTitle();
         if (origin === 'restore') {
+          if (!nextSession.hasPendingNavigation?.('return')) {
+            pendingReturn = null;
+            if (staySupersededReturn) {
+              staySupersededReturn = false;
+              commitLocationProgress(next);
+              recordHistoryLocation(next);
+            }
+          }
+          if (recordSyncedLocationOnRestore) {
+            recordSyncedLocationOnRestore = false;
+            recordHistoryLocation(next);
+          }
           if (initialRestoreSettled && seedPendingOnRestore) {
             seedPendingOnRestore = false;
             if (restoredPosition) {
@@ -297,8 +320,14 @@
           return;
         }
         seedPendingOnRestore = false;
+        recordSyncedLocationOnRestore = false;
         localNavigationDuringSession = true;
+        localNavigationRevision += 1;
         if (origin === 'jump' || origin === 'link') {
+          if (!nextSession.hasPendingNavigation?.('return')) {
+            pendingReturn = null;
+            staySupersededReturn = false;
+          }
           const isUnreadAtStart =
             !hasCommittedPosition &&
             returnStack.length === 0 &&
@@ -327,6 +356,34 @@
           return;
         }
         if (origin === 'return') {
+          if (staySupersededReturn) {
+            staySupersededReturn = false;
+            pendingReturn = null;
+            commitLocationProgress(next);
+            recordHistoryLocation(next);
+            return;
+          }
+          const settlingReturn = pendingReturn;
+          pendingReturn = null;
+          if (settlingReturn && returnStack === settlingReturn.stackBeforeReturn) {
+            const restoreExcursionFocus =
+              settlingReturn.remaining.length === 0 &&
+              (settlingReturn.restoreFocusAfterClear ||
+                Boolean(
+                  excursionControls &&
+                  document.activeElement &&
+                  excursionControls.contains(document.activeElement),
+                ));
+            setReturnStack(settlingReturn.remaining);
+            showControls();
+            if (restoreExcursionFocus) {
+              void tick().then(() => {
+                if (!destroyed && !hasOpenReaderPanel()) {
+                  focusFirstElement(readerToolbar);
+                }
+              });
+            }
+          }
           recordHistoryLocation(next);
         }
       },
@@ -1496,7 +1553,9 @@
 
   async function returnFromExcursion(): Promise<void> {
     const activeSession = session;
-    if (!activeSession || returnStack.length === 0 || returningFromExcursion) return;
+    if (!activeSession || returnStack.length === 0 || returningFromExcursion || pendingReturn) {
+      return;
+    }
     const stackBeforeReturn = returnStack;
     const { target, remaining } = popReturnLocation(stackBeforeReturn);
     if (!target) return;
@@ -1509,6 +1568,12 @@
       document.activeElement &&
       excursionControls.contains(document.activeElement),
     );
+    const activePendingReturn = {
+      stackBeforeReturn,
+      remaining,
+      restoreFocusAfterClear,
+    };
+    pendingReturn = activePendingReturn;
     returningFromExcursion = true;
     try {
       const restored = await activeSession.displayCfi(target.cfi, 'return');
@@ -1519,9 +1584,12 @@
           returnStack !== stackBeforeReturn ||
           activeSession.wasLastDisplayAborted?.()
         ) {
+          if (pendingReturn === activePendingReturn) pendingReturn = null;
           return;
         }
         if (!target.href) {
+          if (pendingReturn === activePendingReturn) pendingReturn = null;
+          if (!activeSession.hasPendingNavigation?.('return')) staySupersededReturn = false;
           openReaderError(
             t('reader.error.previousLocationUnavailable'),
             opener,
@@ -1531,13 +1599,25 @@
         }
         await activeSession.display(target.href, 'return');
       }
-      if (destroyed || session !== activeSession || returnStack !== stackBeforeReturn) return;
-      setReturnStack(remaining);
-      showControls();
-      if (restoreFocusAfterClear) {
-        void tick().then(() => focusFirstElement(readerToolbar));
+      if (!activeSession.hasPendingNavigation?.('return')) {
+        staySupersededReturn = false;
+      }
+      if (
+        (destroyed ||
+          session !== activeSession ||
+          returnStack !== stackBeforeReturn ||
+          !activeSession.hasPendingNavigation?.('return')) &&
+        pendingReturn === activePendingReturn
+      ) {
+        pendingReturn = null;
       }
     } catch {
+      if (pendingReturn === activePendingReturn) {
+        pendingReturn = null;
+      }
+      if (!activeSession.hasPendingNavigation?.('return')) {
+        staySupersededReturn = false;
+      }
       if (
         !destroyed &&
         session === activeSession &&
@@ -1562,6 +1642,12 @@
       document.activeElement &&
       excursionControls.contains(document.activeElement),
     );
+    if (pendingReturn !== null || Boolean(session?.hasPendingNavigation?.('return'))) {
+      staySupersededReturn = true;
+    }
+    pendingReturn = null;
+    localNavigationDuringSession = true;
+    localNavigationRevision += 1;
     setReturnStack([]);
     if (location) {
       commitLocationProgress(location);
@@ -1569,6 +1655,7 @@
     }
     if (restoreFocusAfterClear) {
       void tick().then(() => {
+        if (destroyed || hasOpenReaderPanel()) return;
         if (controlsVisible) focusFirstElement(readerToolbar);
         else topRevealButton?.focus();
       });
@@ -1630,18 +1717,23 @@
   async function displaySyncedLocation(
     reader: ReaderSession,
     progress: { xpath: string | null; percentage: number | null },
-  ): Promise<void> {
+    canContinue: () => boolean,
+  ): Promise<boolean> {
+    if (!canContinue()) return false;
     if (progress.xpath) {
       const restored = await reader.displayServerLocation(progress.xpath);
-      if (restored) return;
+      if (restored) return canContinue();
+      if (!canContinue()) return false;
     }
     if (
       typeof progress.percentage === 'number' &&
       Number.isFinite(progress.percentage) &&
       progress.percentage > 0
     ) {
-      await reader.displayServerPercentage(progress.percentage);
+      const restored = await reader.displayServerPercentage(progress.percentage);
+      return restored !== false && canContinue();
     }
+    return false;
   }
 
   async function confirmSyncLocation(): Promise<void> {
@@ -1652,14 +1744,29 @@
       closeSyncConfirmation();
       return;
     }
+    const navigationRevisionBeforeAccept = localNavigationRevision;
+    const canAdoptSyncLocation = () =>
+      !destroyed &&
+      session === reader &&
+      localNavigationRevision === navigationRevisionBeforeAccept &&
+      !reader.hasPendingNavigation?.();
     closeSyncConfirmation(false);
     try {
       await progress.accept?.();
+      const displayed = await displaySyncedLocation(reader, progress, canAdoptSyncLocation);
+      if (!displayed) {
+        if (canAdoptSyncLocation()) {
+          showControls();
+          restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
+        }
+        return;
+      }
+      pendingReturn = null;
+      staySupersededReturn = false;
       setReturnStack([]);
-      if (destroyed || session !== reader) return;
-      await displaySyncedLocation(reader, progress);
       if (hasSyncedLocation(progress)) {
         hasCommittedPosition = true;
+        recordSyncedLocationOnRestore = true;
         if (location) recordHistoryLocation(location);
       }
       showControls();
@@ -1675,7 +1782,12 @@
 
   async function syncLatestLocation(showFeedback = true): Promise<void> {
     if (!session || !onSyncLatest || syncingLatest) return;
-    if (!showFeedback && (initialCfi || localNavigationDuringSession)) return;
+    if (
+      !showFeedback &&
+      (initialCfi || localNavigationDuringSession || Boolean(session.hasPendingNavigation?.()))
+    ) {
+      return;
+    }
     const reader = session;
     const opener = showFeedback ? activeElement() : null;
     if (showFeedback) pauseChromeHide();
@@ -1683,19 +1795,33 @@
     readerSyncMessage = '';
     try {
       const progress = await onSyncLatest(showFeedback);
-      if (destroyed || session !== reader || (!showFeedback && localNavigationDuringSession))
+      if (
+        destroyed ||
+        session !== reader ||
+        (!showFeedback &&
+          (localNavigationDuringSession || Boolean(reader.hasPendingNavigation?.())))
+      ) {
         return;
+      }
       if (progress && showFeedback && hasDivergentSyncLocation(progress)) {
         openSyncConfirmation(progress, opener);
         return;
       }
       if (progress && !showFeedback && hasDivergentSyncLocation(progress)) {
+        const canAdoptSyncLocation = () =>
+          !destroyed &&
+          session === reader &&
+          !localNavigationDuringSession &&
+          !reader.hasPendingNavigation?.();
         await progress.accept?.();
+        const displayed = await displaySyncedLocation(reader, progress, canAdoptSyncLocation);
+        if (!displayed) return;
+        pendingReturn = null;
+        staySupersededReturn = false;
         setReturnStack([]);
-        if (destroyed || session !== reader || localNavigationDuringSession) return;
-        await displaySyncedLocation(reader, progress);
         if (hasSyncedLocation(progress)) {
           hasCommittedPosition = true;
+          recordSyncedLocationOnRestore = true;
           if (location) recordHistoryLocation(location);
         }
       }
