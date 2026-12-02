@@ -146,7 +146,7 @@ export async function loadLocale(
 }
 
 export function readBootLocaleCache(): LocalePreference | null {
-  if (typeof window === 'undefined' || !window.localStorage) return null;
+  if (typeof window === 'undefined') return null;
   try {
     const raw = window.localStorage.getItem(BOOT_LOCALE_STORAGE_KEY);
     if (!raw) return null;
@@ -157,7 +157,7 @@ export function readBootLocaleCache(): LocalePreference | null {
 }
 
 export function writeBootLocaleCache(preference: string | null | undefined): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
+  if (typeof window === 'undefined') return;
   const normalized = normalizeLocalePreference(preference);
   try {
     window.localStorage.setItem(BOOT_LOCALE_STORAGE_KEY, normalized);
@@ -167,7 +167,7 @@ export function writeBootLocaleCache(preference: string | null | undefined): voi
 }
 
 export function clearBootLocaleCache(): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
+  if (typeof window === 'undefined') return;
   try {
     window.localStorage.removeItem(BOOT_LOCALE_STORAGE_KEY);
   } catch {

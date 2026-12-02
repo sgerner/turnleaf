@@ -129,6 +129,7 @@ vi.mock('./lib/database/database', () => ({
 }));
 
 vi.mock('./lib/native/credentials', () => ({
+  prepare: vi.fn(async () => {}),
   getApiKey: mocks.getApiKey,
   saveApiKey: mocks.saveApiKey,
   removeApiKey: mocks.removeApiKey,
