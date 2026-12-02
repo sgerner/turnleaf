@@ -490,7 +490,12 @@
         }
         if (origin === 'navigation' || origin === 'link') {
           onRelocated(next);
-          locationHistory = recordLocation(locationHistory, next);
+          locationHistory = recordLocation(
+            locationHistory,
+            next,
+            undefined,
+            t('reader.bookmarks.currentPage'),
+          );
           queuePreference(preferenceKeys.history, serializeLocations(locationHistory));
           if (origin === 'link') showControls();
         }
@@ -1187,11 +1192,21 @@
     else showFooter();
   }
 
-  const tocIndex = $derived(indexToc(toc, spineHrefs));
+  function localizedSectionFallback(spineIndex: number): string {
+    return t('reader.sectionFallback', { index: spineIndex + 1 });
+  }
+
+  const tocIndex = $derived(indexToc(toc, spineHrefs, localizedSectionFallback));
   const tocRows = $derived(tocIndex.items);
   const tocVirtualized = $derived(tocRows.length > TOC_VIRTUALIZATION_THRESHOLD);
   const renderedTocIndices = $derived(
     tocVirtualized ? getRenderedTocIndices(tocRows.length, tocVirtualWindow, focusedTocIndex) : [],
+  );
+  const decimalFormatter = $derived(
+    new Intl.NumberFormat(getResolvedLocale(), {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+    }),
   );
   const activeTocIndex = $derived.by(() => {
     if (!location) return -1;
@@ -1216,7 +1231,13 @@
   const activeSectionLabel = $derived(
     location
       ? tocRows[activeTocIndex]?.label.trim() ||
-          sectionLabelForHref(tocIndex.labels, location.href, location.spineIndex, spineHrefs)
+          sectionLabelForHref(
+            tocIndex.labels,
+            location.href,
+            location.spineIndex,
+            spineHrefs,
+            localizedSectionFallback,
+          )
       : t('reader.openingBook'),
   );
 
@@ -1590,7 +1611,13 @@
   }
 
   function searchResultSectionLabel(result: ReaderSearchResult): string {
-    return sectionLabelForHref(tocIndex.labels, result.href, result.spineIndex, spineHrefs);
+    return sectionLabelForHref(
+      tocIndex.labels,
+      result.href,
+      result.spineIndex,
+      spineHrefs,
+      localizedSectionFallback,
+    );
   }
 
   function updateDocumentTitle(): void {
@@ -1765,8 +1792,9 @@
   function toggleCurrentBookmark(): void {
     if (!location) return;
     const target = readerLocation(location);
+    const currentPageLabel = t('reader.bookmarks.currentPage');
     const existing = findBookmark(bookmarks, target);
-    if (existing && hasCustomBookmarkLabel(existing)) {
+    if (existing && hasCustomBookmarkLabel(existing, currentPageLabel)) {
       pauseChromeHide();
       selectionMessage = '';
       bookmarkMessage = '';
@@ -1779,7 +1807,7 @@
       return;
     }
     const wasBookmarked = existing !== null;
-    const next = toggleBookmark(bookmarks, target);
+    const next = toggleBookmark(bookmarks, target, undefined, currentPageLabel);
     if (!wasBookmarked && !findBookmark(next, target)) {
       bookmarkLimitMessage = bookmarkLimitText();
       showControls();
@@ -2144,9 +2172,11 @@
     exportMessage = '';
     exportFallback = '';
     exporting = true;
+    const cleanExportTitle = title.replace(/\s+/g, ' ').trim() || 'Book';
     const markdown = annotationsMarkdown(title, annotations, {
       locale: getResolvedLocale(),
       defaultChapter: t('reader.annotations.savedTitle'),
+      heading: t('reader.annotations.markdownHeading', { title: cleanExportTitle }),
     });
     const name = title.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'book';
     try {
@@ -3905,13 +3935,13 @@
           <label class="label mt-4">
             <span class="label-text">
               {t('reader.appearance.lineHeight')}:
-              <span aria-hidden="true">{appearance.lineHeight.toFixed(1)}</span>
+              <span aria-hidden="true">{decimalFormatter.format(appearance.lineHeight)}</span>
             </span>
             <input
               class="range"
               type="range"
               aria-label={t('reader.appearance.lineHeight')}
-              aria-valuetext={appearance.lineHeight.toFixed(1)}
+              aria-valuetext={decimalFormatter.format(appearance.lineHeight)}
               min="1.2"
               max="2"
               step="0.1"
@@ -3968,14 +3998,14 @@
           <label class="label mt-4">
             <span class="label-text">
               {t('reader.appearance.paragraphSpacing')}:
-              <span aria-hidden="true">{appearance.paragraphSpacing.toFixed(1)}</span>
+              <span aria-hidden="true">{decimalFormatter.format(appearance.paragraphSpacing)}</span>
             </span>
             <input
               class="range"
               type="range"
               aria-label={t('reader.appearance.paragraphSpacing')}
               aria-valuetext={t('reader.appearance.em', {
-                value: appearance.paragraphSpacing.toFixed(1),
+                value: decimalFormatter.format(appearance.paragraphSpacing),
               })}
               min="0"
               max="1.5"
@@ -5279,7 +5309,7 @@
     color: var(--reader-bar-text);
   }
 
-  @container (min-width: 44rem) {
+  @container (min-width: 64rem) {
     .reader-toolbar {
       display: flex;
       flex-wrap: wrap;
