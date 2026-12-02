@@ -468,10 +468,10 @@ describe('release notes hooks, extraction, and workflow guards', () => {
       'utf8',
     );
     expect(workflow).toContain(
-      "- name: Finalize release notes\n        if: steps.release_preflight.outputs.already_released != 'true' && github.event_name == 'workflow_dispatch'\n        run: npm run release:finalize",
+      "- name: Finalize release notes\n        if: steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true' && github.event_name == 'workflow_dispatch'\n        run: npm run release:finalize",
     );
     expect(workflow).toContain(
-      "- name: Validate release notes\n        if: steps.release_preflight.outputs.already_released != 'true'\n        run: npm run --silent release:notes > /dev/null",
+      "- name: Validate release notes\n        if: steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'\n        run: npm run --silent release:notes > /dev/null",
     );
 
     const repoNotes = readFileSync(join(projectRoot, 'RELEASE_NOTES.md'), 'utf8');
