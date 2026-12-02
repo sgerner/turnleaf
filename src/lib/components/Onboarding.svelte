@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LanguageSelect from './LanguageSelect.svelte';
   import { Capacitor } from '@capacitor/core';
   import { Network } from '@capacitor/network';
   import { onMount, tick } from 'svelte';
@@ -21,7 +22,6 @@
     LOCALE_PREFERENCE_KEY,
     normalizeLocalePreference,
     setLocalePreference,
-    SUPPORTED_LOCALES,
     t,
     translateDescriptor,
     type MessageKey,
@@ -630,22 +630,9 @@
   <header class="flex min-w-0 flex-col lg:pr-4" in:fly={{ y: 12, duration: 280 }}>
     <div class="flex flex-wrap items-start justify-between gap-4">
       <TurnleafLogo size={80} />
-      <label class="label max-w-full sm:w-52" for="onboarding-language">
-        <span class="text-xs uppercase tracking-wider text-surface-700-300">
-          {t('settings.languageTitle')}
-        </span>
-        <select
-          id="onboarding-language"
-          class="select preset-tonal-surface mt-1"
-          value={getLocalePreference()}
-          onchange={(event) => void updateLocale(event)}
-        >
-          <option value="system">{t('settings.languageSystemDefault')}</option>
-          {#each SUPPORTED_LOCALES as option (option.code)}
-            <option value={option.code}>{option.nativeName}</option>
-          {/each}
-        </select>
-      </label>
+      <div class="max-w-full sm:w-52">
+        <LanguageSelect id="onboarding-language" onchange={(event) => void updateLocale(event)} />
+      </div>
     </div>
     <h1
       class="mt-6 break-words font-serif text-[clamp(1.75rem,8vw,2.25rem)] leading-[1.08] tracking-tight text-surface-950-50 sm:text-5xl lg:mt-10 lg:text-6xl"

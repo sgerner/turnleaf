@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LanguageSelect from './lib/components/LanguageSelect.svelte';
   import { App } from '@capacitor/app';
   import { Capacitor } from '@capacitor/core';
   import { Network, type ConnectionStatus } from '@capacitor/network';
@@ -31,8 +32,8 @@
     initLocale,
     LOCALE_PREFERENCE_KEY,
     normalizeLocalePreference,
+    refreshSystemLocale,
     setLocalePreference,
-    SUPPORTED_LOCALES,
     syncDocumentLang,
     t,
     type MessageKey,
@@ -386,9 +387,14 @@
       })
       .catch(() => {});
 
+    const onLanguageChange = (): void => {
+      if (!destroyed && !booting && !repairing) void refreshSystemLocale();
+    };
+    window.addEventListener('languagechange', onLanguageChange);
     void hydrateDiagnostics();
     void loadLocalData();
     return () => {
+      window.removeEventListener('languagechange', onLanguageChange);
       mounted = false;
       destroyed = true;
       releaseCheckRevision += 1;
@@ -670,22 +676,12 @@
       >
         <div class="alert preset-tonal-error mx-auto flex max-w-lg flex-col gap-3">
           <h1 class="break-words font-serif text-xl">{t('app.startupErrorTitle')}</h1>
-          <label class="label max-w-xs" for="startup-language">
-            <span class="text-xs uppercase tracking-wider text-surface-800-200">
-              {t('settings.languageTitle')}
-            </span>
-            <select
+          <div class="max-w-xs">
+            <LanguageSelect
               id="startup-language"
-              class="select preset-tonal-surface mt-1"
-              value={getLocalePreference()}
               onchange={(event) => void updateStartupLocale(event)}
-            >
-              <option value="system">{t('settings.languageSystemDefault')}</option>
-              {#each SUPPORTED_LOCALES as option (option.code)}
-                <option value={option.code}>{option.nativeName}</option>
-              {/each}
-            </select>
-          </label>
+            />
+          </div>
           <p class="break-words" role="alert">{t(startupError)}</p>
           <div class="flex flex-wrap gap-2">
             <button
