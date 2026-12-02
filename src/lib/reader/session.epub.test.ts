@@ -5,6 +5,7 @@ import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DatabaseModule from '../database/database';
 import { calculateVirtualWindow } from '../components/library-virtualization';
+import { cssColorToHex, skeletonThemes, themeTokens } from '../themes/themes';
 import { defaultAppearance, type Appearance } from './appearance';
 import { contrastRatio, parseCssColor } from './color-contrast';
 import {
@@ -95,6 +96,7 @@ function getRenditionListener(
     | 'mousemove'
     | 'mouseup'
     | 'relocated'
+    | 'resized'
     | 'touchend'
     | 'touchmove'
     | 'touchstart',
@@ -450,7 +452,12 @@ describe('ReaderSession', () => {
         getSelection: () => ({ isCollapsed: true }),
       },
     };
-    click({ target: document.createElement('a'), clientX: 250 }, contents);
+    const activeLink = document.createElement('a');
+    activeLink.setAttribute('href', '#note');
+    click({ target: activeLink, clientX: 250 }, contents);
+    const activeArea = document.createElement('area');
+    activeArea.setAttribute('href', '#map-zone');
+    click({ target: activeArea, clientX: 250 }, contents);
     click({ target: document.createElement('audio'), clientX: 40 }, contents);
     click({ target: document.createElement('video'), clientX: 250 }, contents);
     click(
@@ -465,8 +472,10 @@ describe('ReaderSession', () => {
     );
     expect(onTap).not.toHaveBeenCalled();
 
+    // Stripped external <a> without href passes clicks through to tap zones.
+    click({ target: document.createElement('a'), clientX: 250 }, contents);
     click({ target: document.createElement('p'), clientX: 250 }, contents);
-    expect(onTap).toHaveBeenCalledExactlyOnceWith('next');
+    expect(onTap.mock.calls).toEqual([['next'], ['next']]);
     session.destroy();
   });
 
@@ -559,6 +568,8 @@ describe('ReaderSession', () => {
     expect(cfiFromRange).not.toHaveBeenCalled();
 
     // Pending timers and listeners are cleaned up on destroy.
+    selection.removeAllRanges();
+    selection.addRange(range);
     onSelection.mockClear();
     document.dispatchEvent(new Event('selectionchange'));
     session.destroy();
@@ -2272,6 +2283,7 @@ describe('ReaderSession', () => {
     expect(onLocation.mock.calls.at(-1)?.[2]).toEqual({
       cfi: 'source-cfi',
       href: 'chapter.xhtml',
+      linkHref: '#footnote',
     });
 
     const externalLink = document.createElement('a');
@@ -2282,6 +2294,680 @@ describe('ReaderSession', () => {
     expect(onLocation.mock.calls.at(-1)?.[1]).toBe('restore');
     expect(onLocation.mock.calls.at(-1)).toHaveLength(2);
     session.destroy();
+  });
+
+  it('focuses #fragment or chapter body on link jumps and restores focus to the origin anchor on return', async () => {
+    mockBook.spine.sections = [
+      { href: 'chapter.xhtml', index: 0 },
+      { href: 'notes.xhtml', index: 1 },
+    ];
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    const frame = document.createElement('iframe');
+    container.append(frame);
+    viewport.append(container);
+    document.body.append(viewport);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 600));
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 600));
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 720, 600));
+
+    await session.open(viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
+    const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+    const unloadedHook = mockRendition.hooks.unloaded.register.mock.calls[0]?.[0];
+    const relocated = getRenditionListener('relocated');
+
+    const doc = frame.contentDocument!;
+    doc.body.innerHTML = `
+      <p>
+        <a id="fn-ref-1" href="#fn-1">1</a>
+        <a id="fn-ref-2" href="#fn-2">2</a>
+        <a id="missing-ref" href="notes.xhtml#missing-target">Missing</a>
+        <a id="ch-2-link" href="notes.xhtml">Notes</a>
+      </p>
+      <aside id="fn-1">Footnote body text.</aside>
+      <ol><li id="fn-2">Second footnote list item.</li></ol>
+    `;
+    const originLink = doc.getElementById('fn-ref-1') as HTMLAnchorElement;
+    const secondLink = doc.getElementById('fn-ref-2') as HTMLAnchorElement;
+    const missingLink = doc.getElementById('missing-ref') as HTMLAnchorElement;
+    const chapterLink = doc.getElementById('ch-2-link') as HTMLAnchorElement;
+    const footnote = doc.getElementById('fn-1') as HTMLElement;
+    const originRects = vi
+      .spyOn(originLink, 'getClientRects')
+      .mockReturnValue([new DOMRect(20, 40, 20, 18)] as unknown as DOMRectList);
+    vi.spyOn(secondLink, 'getClientRects').mockReturnValue([
+      new DOMRect(45, 40, 20, 18),
+    ] as unknown as DOMRectList);
+    vi.spyOn(missingLink, 'getClientRects').mockReturnValue([
+      new DOMRect(70, 40, 50, 18),
+    ] as unknown as DOMRectList);
+    vi.spyOn(chapterLink, 'getClientRects').mockReturnValue([
+      new DOMRect(130, 40, 50, 18),
+    ] as unknown as DOMRectList);
+
+    const contents = {
+      window: frame.contentWindow!,
+      document: doc,
+      sectionIndex: 0,
+      cfiFromRange: (range: Range) =>
+        range.toString().trim() === '1'
+          ? 'epubcfi(/6/2!/4/2/2/1:0,/1:0,/1:1)'
+          : 'epubcfi(/6/2!/4/2/4/1:0,/1:0,/1:5)',
+      range: (cfi: string) => {
+        if (!cfi.includes('/4/2/2/')) return null;
+        const range = doc.createRange();
+        range.selectNodeContents(originLink);
+        return range;
+      },
+    } as unknown as Contents;
+    mockRendition.getContents.mockReturnValue([contents]);
+    await prepareContents(contents);
+
+    container.scrollLeft = 0;
+    relocated({
+      start: {
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        href: 'chapter.xhtml',
+        index: 0,
+        percentage: 0.1,
+        displayed: { page: 1, total: 2 },
+      },
+    } as Location);
+
+    // 1. Safe #fragment link jump moves focus to <aside id="fn-1"> with temporary tabindex="-1" and locks scrollLeft.
+    originLink.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    await Promise.resolve();
+    container.scrollLeft = 360;
+    relocated({
+      start: {
+        cfi: 'epubcfi(/6/2!/4/4/1:0)',
+        href: 'chapter.xhtml',
+        index: 0,
+        percentage: 0.5,
+        displayed: { page: 2, total: 2 },
+      },
+    } as Location);
+
+    const returnTarget = onLocation.mock.calls.at(-1)?.[2];
+    expect(returnTarget).toEqual({
+      cfi: 'epubcfi(/6/2!/4/2/1:0)',
+      href: 'chapter.xhtml',
+      linkId: 'fn-ref-1',
+      linkCfi: 'epubcfi(/6/2!/4/2/2/1:0,/1:0,/1:1)',
+      linkHref: '#fn-1',
+    });
+    expect(document.activeElement).toBe(frame);
+    expect(doc.activeElement).toBe(footnote);
+    expect(footnote.getAttribute('tabindex')).toBe('-1');
+
+    // Blurring the #fragment target removes temporary tabindex="-1" to preserve Tab order.
+    originLink.focus({ preventScroll: true });
+    expect(footnote.hasAttribute('tabindex')).toBe(false);
+
+    // 2. Link without #fragment or with missing #fragment focuses destination iframe + body and removes body tabindex on blur.
+    for (const trigger of [missingLink, chapterLink]) {
+      container.scrollLeft = 0;
+      relocated({
+        start: {
+          cfi: 'epubcfi(/6/2!/4/2/1:0)',
+          href: 'chapter.xhtml',
+          index: 0,
+          percentage: 0.1,
+          displayed: { page: 1, total: 2 },
+        },
+      } as Location);
+      trigger.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+      relocated({
+        start: {
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          href: 'notes.xhtml',
+          index: 1,
+          percentage: 0.6,
+          displayed: { page: 1, total: 1 },
+        },
+      } as Location);
+      expect(document.activeElement).toBe(frame);
+      expect(doc.activeElement).toBe(doc.body);
+      expect(doc.body.getAttribute('tabindex')).toBe('-1');
+      originLink.focus({ preventScroll: true });
+      expect(doc.body.hasAttribute('tabindex')).toBe(false);
+    }
+
+    // 3. focusLinkReturnTarget aligns off-screen origin anchors, reacquires replaced contents after display, and suppresses focus if a modal opens before display resolves.
+    originRects.mockReturnValue([new DOMRect(420, 40, 20, 18)] as unknown as DOMRectList);
+    const modalButton = document.createElement('button');
+    modalButton.type = 'button';
+    modalButton.textContent = 'Stay here';
+    document.body.append(modalButton);
+    let modalOpen = false;
+    let resolvePendingDisplay!: () => void;
+    mockRendition.display.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePendingDisplay = resolve;
+        }),
+    );
+    const frameFocusSpy = vi.spyOn(frame, 'focus');
+    const originFocusSpy = vi.spyOn(originLink, 'focus');
+    const bodyFocusSpy = vi.spyOn(doc.body, 'focus');
+
+    const guardedReturnPromise = session.focusLinkReturnTarget(returnTarget, () => !modalOpen);
+    modalOpen = true;
+    modalButton.focus();
+    expect(document.activeElement).toBe(modalButton);
+    originRects.mockReturnValue([new DOMRect(20, 40, 20, 18)] as unknown as DOMRectList);
+    resolvePendingDisplay();
+
+    await expect(guardedReturnPromise).resolves.toBe(false);
+    expect(document.activeElement).toBe(modalButton);
+    expect(frameFocusSpy).not.toHaveBeenCalled();
+    expect(originFocusSpy).not.toHaveBeenCalled();
+    expect(bodyFocusSpy).not.toHaveBeenCalled();
+    frameFocusSpy.mockRestore();
+    originFocusSpy.mockRestore();
+    bodyFocusSpy.mockRestore();
+    modalButton.remove();
+
+    // Reacquires origin in newly rendered contents when display replaces the active section DOM while allowed to focus.
+    originRects.mockReturnValue([new DOMRect(420, 40, 20, 18)] as unknown as DOMRectList);
+    let reacquiredLink!: HTMLAnchorElement;
+    mockRendition.display.mockImplementationOnce(async () => {
+      doc.body.innerHTML = `
+        <p>
+          <a id="fn-ref-1" href="#fn-1">1</a>
+          <a id="fn-ref-2" href="#fn-2">2</a>
+        </p>
+        <aside id="fn-1">Footnote body text.</aside>
+        <ol><li id="fn-2">Second footnote list item.</li></ol>
+      `;
+      reacquiredLink = doc.getElementById('fn-ref-1') as HTMLAnchorElement;
+      vi.spyOn(reacquiredLink, 'getClientRects').mockReturnValue([
+        new DOMRect(20, 40, 20, 18),
+      ] as unknown as DOMRectList);
+      const refreshedContents = {
+        ...contents,
+        document: doc,
+        range: (cfi: string) => {
+          if (!cfi.includes('/4/2/2/')) return null;
+          const range = doc.createRange();
+          range.selectNodeContents(reacquiredLink);
+          return range;
+        },
+      } as unknown as Contents;
+      mockRendition.getContents.mockReturnValue([refreshedContents]);
+      await prepareContents(refreshedContents);
+    });
+    doc.body.focus();
+    await expect(session.focusLinkReturnTarget(returnTarget, () => true)).resolves.toBe(true);
+    expect(mockRendition.display).toHaveBeenCalledWith('epubcfi(/6/2!/4/2/2/1:0,/1:0,/1:1)');
+    expect(originLink.isConnected).toBe(false);
+    expect(document.activeElement).toBe(frame);
+    expect(doc.activeElement).toBe(reacquiredLink);
+
+    // 4. Unloading a section removes temporary tabindex="-1" on <li> fragment targets even before blur.
+    const refreshedSecondLink = doc.getElementById('fn-ref-2') as HTMLAnchorElement;
+    const refreshedListItemFootnote = doc.getElementById('fn-2') as HTMLElement;
+    vi.spyOn(refreshedSecondLink, 'getClientRects').mockReturnValue([
+      new DOMRect(45, 40, 20, 18),
+    ] as unknown as DOMRectList);
+    mockRendition.getContents.mockReturnValue([contents]);
+    refreshedSecondLink.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    await Promise.resolve();
+    relocated({
+      start: {
+        cfi: 'epubcfi(/6/2!/4/6/1:0)',
+        href: 'chapter.xhtml',
+        index: 0,
+        percentage: 0.8,
+        displayed: { page: 2, total: 2 },
+      },
+    } as Location);
+    expect(doc.activeElement).toBe(refreshedListItemFootnote);
+    expect(refreshedListItemFootnote.getAttribute('tabindex')).toBe('-1');
+    unloadedHook?.({ contents });
+    expect(refreshedListItemFootnote.hasAttribute('tabindex')).toBe(false);
+
+    await prepareContents(contents);
+    reacquiredLink.remove();
+    await expect(session.focusLinkReturnTarget(returnTarget)).resolves.toBe(false);
+    expect(doc.activeElement).toBe(doc.body);
+
+    session.destroy();
+    viewport.remove();
+  });
+
+  it('binds focus and Return state to the link operation across reordered page-turn and resize relocations, keyboard Enter, and failed targets', async () => {
+    mockBook.spine.sections = [
+      { href: 'OEBPS/Text/chapter.xhtml', index: 0 },
+      { href: 'OEBPS/Notes/notes.xhtml', index: 1 },
+    ];
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    const chapterFrame = document.createElement('iframe');
+    const notesFrame = document.createElement('iframe');
+    container.append(chapterFrame, notesFrame);
+    viewport.append(container);
+    document.body.append(viewport);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 600));
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 600));
+    vi.spyOn(chapterFrame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1080, 600));
+    vi.spyOn(notesFrame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 600));
+
+    try {
+      await session.open(viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
+      const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+      const relocated = getRenditionListener('relocated');
+      const resized = getRenditionListener('resized');
+
+      const chapterDoc = chapterFrame.contentDocument!;
+      chapterDoc.body.innerHTML = `
+        <p id="p1">
+          <a id="cross-ref" href="../Notes/notes.xhtml#endnote-1">[1]</a>
+          <a id="same-ref" href="#inline-fn">[2]</a>
+          <a id="broken-ref" href="../Notes/missing.xhtml#gone">[3]</a>
+          <a id="unsafe-ref" href="#ok">Unsafe</a>
+        </p>
+        <p id="p2">Second column prose.</p>
+        <aside id="inline-fn">Third column inline footnote.</aside>
+      `;
+      const crossLink = chapterDoc.getElementById('cross-ref') as HTMLAnchorElement;
+      const sameLink = chapterDoc.getElementById('same-ref') as HTMLAnchorElement;
+      const brokenLink = chapterDoc.getElementById('broken-ref') as HTMLAnchorElement;
+      const unsafeLink = chapterDoc.getElementById('unsafe-ref') as HTMLAnchorElement;
+      const page2Paragraph = chapterDoc.getElementById('p2') as HTMLElement;
+      const inlineFootnote = chapterDoc.getElementById('inline-fn') as HTMLElement;
+
+      // Simulate epubjs replaceLinks attaching a legacy onclick before prepareContents runs.
+      const legacyOnClick = vi.fn(() => false);
+      crossLink.onclick = legacyOnClick;
+
+      vi.spyOn(crossLink, 'getClientRects').mockReturnValue([
+        new DOMRect(20, 40, 24, 18),
+      ] as unknown as DOMRectList);
+      vi.spyOn(sameLink, 'getClientRects').mockReturnValue([
+        new DOMRect(50, 40, 24, 18),
+      ] as unknown as DOMRectList);
+      vi.spyOn(brokenLink, 'getClientRects').mockReturnValue([
+        new DOMRect(80, 40, 24, 18),
+      ] as unknown as DOMRectList);
+      vi.spyOn(page2Paragraph, 'getClientRects').mockReturnValue([
+        new DOMRect(380, 40, 200, 20),
+      ] as unknown as DOMRectList);
+      vi.spyOn(inlineFootnote, 'getClientRects').mockReturnValue([
+        new DOMRect(740, 120, 220, 40),
+      ] as unknown as DOMRectList);
+
+      const chapterContents = {
+        window: chapterFrame.contentWindow!,
+        document: chapterDoc,
+        sectionIndex: 0,
+        cfiFromRange: (range: Range) => {
+          const text = range.toString().trim();
+          if (text === '[1]') return 'epubcfi(/6/2!/4/2/2/1:0,/1:0,/1:3)';
+          if (text === '[2]') return 'epubcfi(/6/2!/4/2/4/1:0,/1:0,/1:3)';
+          return 'epubcfi(/6/2!/4/2/6/1:0,/1:0,/1:3)';
+        },
+        range: (cfi: string) => {
+          const range = chapterDoc.createRange();
+          if (cfi.includes('/4/4/')) {
+            range.selectNodeContents(page2Paragraph);
+            return range;
+          }
+          if (cfi.includes('/4/6/')) {
+            range.selectNodeContents(inlineFootnote);
+            return range;
+          }
+          if (cfi.includes('/4/2/2/')) {
+            range.selectNodeContents(crossLink);
+            return range;
+          }
+          if (cfi.includes('/4/2/4/')) {
+            range.selectNodeContents(sameLink);
+            return range;
+          }
+          return null;
+        },
+      } as unknown as Contents;
+
+      const notesDoc = notesFrame.contentDocument!;
+      notesDoc.body.innerHTML = `<aside id="endnote-1">Endnote 1 destination body.</aside>`;
+      const endnote = notesDoc.getElementById('endnote-1') as HTMLElement;
+      vi.spyOn(endnote, 'getClientRects').mockReturnValue([
+        new DOMRect(24, 48, 240, 36),
+      ] as unknown as DOMRectList);
+      const notesContents = {
+        window: notesFrame.contentWindow!,
+        document: notesDoc,
+        sectionIndex: 1,
+        cfiFromRange: () => 'epubcfi(/6/4!/4/2/1:0)',
+        range: () => {
+          const range = notesDoc.createRange();
+          range.selectNodeContents(endnote);
+          return range;
+        },
+      } as unknown as Contents;
+
+      mockRendition.getContents.mockReturnValue([chapterContents]);
+      await prepareContents(chapterContents);
+      await prepareContents(notesContents);
+      expect(crossLink.onclick).toBeNull();
+
+      // Unsafe link activated after mutation via keyboard Enter fails closed.
+      const chapterWin = chapterFrame.contentWindow! as Window & typeof globalThis;
+      unsafeLink.setAttribute('href', 'https://attacker.example/phish');
+      mockRendition.display.mockClear();
+      const unsafeEnter = new chapterWin.KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      });
+      unsafeLink.dispatchEvent(unsafeEnter);
+      expect(unsafeEnter.defaultPrevented).toBe(true);
+      expect(mockRendition.display).not.toHaveBeenCalled();
+
+      container.scrollLeft = 0;
+      const initialChapterLocation = {
+        start: {
+          cfi: 'epubcfi(/6/2!/4/2/1:0)',
+          href: 'OEBPS/Text/chapter.xhtml',
+          index: 0,
+          percentage: 0.1,
+          displayed: { page: 1, total: 3 },
+        },
+      } as Location;
+      mockRendition.location = initialChapterLocation;
+      relocated(initialChapterLocation);
+      onLocation.mockClear();
+      mockRendition.display.mockClear();
+
+      // 1. Cross-chapter keyboard Enter activation + delayed page-turn relocation + resize abort/retry.
+      chapterFrame.focus();
+      crossLink.focus();
+      expect(document.activeElement).toBe(chapterFrame);
+      expect(chapterDoc.activeElement).toBe(crossLink);
+
+      let rejectAbortedLinkDisplay!: (reason?: unknown) => void;
+      let resolveRetriedLinkDisplay!: () => void;
+      mockRendition.display
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((_resolve, reject) => {
+              rejectAbortedLinkDisplay = reject;
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              resolveRetriedLinkDisplay = resolve;
+            }),
+        );
+
+      const enterEvent = new chapterWin.KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      });
+      crossLink.dispatchEvent(enterEvent);
+      expect(enterEvent.defaultPrevented).toBe(true);
+      expect(legacyOnClick).not.toHaveBeenCalled();
+      // Browser-synthesized detail=0 click immediately after Enter is deduplicated.
+      crossLink.dispatchEvent(
+        new chapterWin.MouseEvent('click', {
+          bubbles: true,
+          cancelable: true,
+          detail: 0,
+        }),
+      );
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(
+        'OEBPS/Notes/notes.xhtml#endnote-1',
+      );
+
+      // Delayed page-turn relocation on chapter.xhtml arrives BEFORE notes.xhtml#endnote-1 settles.
+      relocated({
+        start: {
+          cfi: 'epubcfi(/6/2!/4/4/1:0)',
+          href: 'OEBPS/Text/chapter.xhtml',
+          index: 0,
+          percentage: 0.2,
+          displayed: { page: 2, total: 3 },
+        },
+      } as Location);
+      expect(chapterDoc.activeElement).toBe(crossLink);
+      expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          cfi: 'epubcfi(/6/2!/4/4/1:0)',
+          href: 'OEBPS/Text/chapter.xhtml',
+        }),
+        'restore',
+      );
+      expect(onLocation.mock.calls.at(-1)).toHaveLength(2);
+      onLocation.mockClear();
+
+      // Viewport resize aborts the in-flight view display and emits a resize relocation on chapter.xhtml.
+      mockRendition.resize.mockImplementationOnce(() => {
+        const aborted = new Error('EPUB view destroyed before display completed.');
+        aborted.name = 'TurnleafViewDisplayAborted';
+        rejectAbortedLinkDisplay(aborted);
+        relocated(initialChapterLocation);
+      });
+      resizeCallbacks[0]?.(
+        [{ contentRect: { width: 420, height: 640 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+
+      expect(chapterDoc.activeElement).toBe(crossLink);
+      expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cfi: 'epubcfi(/6/2!/4/2/1:0)' }),
+        'restore',
+      );
+      expect(mockRendition.display.mock.calls).toEqual([
+        ['OEBPS/Notes/notes.xhtml#endnote-1'],
+        ['OEBPS/Notes/notes.xhtml#endnote-1'],
+      ]);
+      onLocation.mockClear();
+
+      // Retried display settles and emits destination relocation on notes.xhtml.
+      mockRendition.getContents.mockReturnValue([notesContents]);
+      container.scrollLeft = 0;
+      resolveRetriedLinkDisplay();
+      await Promise.resolve();
+      await Promise.resolve();
+      relocated({
+        start: {
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          href: 'OEBPS/Notes/notes.xhtml',
+          index: 1,
+          percentage: 0.75,
+          displayed: { page: 1, total: 1 },
+        },
+      } as Location);
+
+      expect(document.activeElement).toBe(notesFrame);
+      expect(notesDoc.activeElement).toBe(endnote);
+      expect(endnote.getAttribute('tabindex')).toBe('-1');
+      expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          href: 'OEBPS/Notes/notes.xhtml',
+        }),
+        'link',
+        {
+          cfi: 'epubcfi(/6/2!/4/2/1:0)',
+          href: 'OEBPS/Text/chapter.xhtml',
+          linkId: 'cross-ref',
+          linkCfi: 'epubcfi(/6/2!/4/2/2/1:0,/1:0,/1:3)',
+          linkHref: '../Notes/notes.xhtml#endnote-1',
+        },
+      );
+
+      // 2. Same-chapter #fragment link ignores reordered page-2 and onResized relocations until #inline-fn is displayed.
+      mockRendition.getContents.mockReturnValue([chapterContents]);
+      container.scrollLeft = 0;
+      mockRendition.location = initialChapterLocation;
+      relocated(initialChapterLocation);
+      chapterFrame.focus();
+      sameLink.focus();
+      onLocation.mockClear();
+      mockRendition.display.mockReset().mockImplementation(async () => {});
+
+      let resolveSameChapterLink!: () => void;
+      let resolvePostResizeSameChapterLink!: () => void;
+      mockRendition.display
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              resolveSameChapterLink = resolve;
+            }),
+        )
+        .mockImplementationOnce(async () => {
+          // Simulated epubjs onResized display(oldCfi)
+        })
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              resolvePostResizeSameChapterLink = resolve;
+            }),
+        );
+
+      sameLink.dispatchEvent(
+        new chapterWin.KeyboardEvent('keydown', {
+          key: 'Enter',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+
+      // Layout appearance change while link operation is pending defers reflow until destination lands.
+      session.applyAppearance({ ...defaultAppearance, fontSize: 22 });
+
+      // Delayed page-2 relocation arrives while link display is still queued.
+      container.scrollLeft = 360;
+      relocated({
+        start: {
+          cfi: 'epubcfi(/6/2!/4/4/1:0)',
+          href: 'OEBPS/Text/chapter.xhtml',
+          index: 0,
+          percentage: 0.2,
+          displayed: { page: 2, total: 3 },
+        },
+      } as Location);
+      expect(chapterDoc.activeElement).toBe(sameLink);
+      expect(onLocation.mock.calls.at(-1)?.[1]).toBe('restore');
+      expect(onLocation.mock.calls.at(-1)).toHaveLength(2);
+
+      // Rendition emits 'resized' (like epubjs onResized), queueing display(oldCfi) and our retry.
+      resized();
+      await mockRendition.display('epubcfi(/6/2!/4/2/1:0)');
+      resolveSameChapterLink();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Stale resize relocation arrives before post-resize link retry settles.
+      container.scrollLeft = 0;
+      relocated(initialChapterLocation);
+      expect(chapterDoc.activeElement).toBe(sameLink);
+      expect(onLocation.mock.calls.at(-1)?.[1]).toBe('restore');
+
+      // Post-resize link display moves column to page 3 (#inline-fn), but a stale page-2 Location snapshot arrives out of order first.
+      container.scrollLeft = 720;
+      resolvePostResizeSameChapterLink();
+      await Promise.resolve();
+      await Promise.resolve();
+      relocated({
+        start: {
+          cfi: 'epubcfi(/6/2!/4/4/1:0)',
+          href: 'OEBPS/Text/chapter.xhtml',
+          index: 0,
+          percentage: 0.2,
+          displayed: { page: 2, total: 3 },
+        },
+      } as Location);
+      expect(chapterDoc.activeElement).toBe(sameLink);
+      expect(onLocation.mock.calls.at(-1)?.[1]).toBe('restore');
+
+      // True page-3 destination relocation arrives: focuses #inline-fn, emits Return state, and flushes deferred reflow!
+      onLocation.mockClear();
+      mockRendition.display.mockClear();
+      relocated({
+        start: {
+          cfi: 'epubcfi(/6/2!/4/6/1:0)',
+          href: 'OEBPS/Text/chapter.xhtml',
+          index: 0,
+          percentage: 0.3,
+          displayed: { page: 3, total: 3 },
+        },
+      } as Location);
+      expect(chapterDoc.activeElement).toBe(inlineFootnote);
+      expect(inlineFootnote.getAttribute('tabindex')).toBe('-1');
+      expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          cfi: 'epubcfi(/6/2!/4/6/1:0)',
+          href: 'OEBPS/Text/chapter.xhtml',
+        }),
+        'link',
+        {
+          cfi: 'epubcfi(/6/2!/4/2/1:0)',
+          href: 'OEBPS/Text/chapter.xhtml',
+          linkId: 'same-ref',
+          linkCfi: 'epubcfi(/6/2!/4/2/4/1:0,/1:0,/1:3)',
+          linkHref: '#inline-fn',
+        },
+      );
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/2!/4/6/1:0)');
+
+      // 3. Failed link target rejects display and cleans up pendingLinkOperation so later relocations are unaffected.
+      mockRendition.display.mockRejectedValueOnce(new Error('No Section Found'));
+      brokenLink.dispatchEvent(
+        new chapterWin.MouseEvent('click', {
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      onLocation.mockClear();
+      relocated({
+        start: {
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          href: 'OEBPS/Notes/notes.xhtml',
+          index: 1,
+          percentage: 0.75,
+          displayed: { page: 1, total: 1 },
+        },
+      } as Location);
+      expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cfi: 'epubcfi(/6/4!/4/2/1:0)' }),
+        'restore',
+      );
+      expect(onLocation.mock.calls.at(-1)).toHaveLength(2);
+    } finally {
+      session.destroy();
+      viewport.remove();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('scopes Tab order to visible columns without aria-hidden or inert and restores tabindex on destroy', async () => {
@@ -3014,11 +3700,16 @@ describe('ReaderSession', () => {
       expect(tapClick.defaultPrevented).toBe(true);
       expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('chapter.xhtml#footnote');
       expect(onTap).not.toHaveBeenCalled();
+      relocated(location('stale-page-cfi'));
+      expect(onLocation.mock.calls.at(-1)?.[1]).toBe('restore');
+      await vi.advanceTimersByTimeAsync(0);
       relocated(location('footnote-cfi'));
       expect(onLocation.mock.calls.at(-1)?.[1]).toBe('link');
       expect(onLocation.mock.calls.at(-1)?.[2]).toEqual({
         cfi: 'after-drag-cfi',
         href: 'chapter.xhtml',
+        linkCfi: 'cfi',
+        linkHref: '#footnote',
       });
 
       // 5. Keyboard activation (Enter -> detail=0 click without mousedown, even <400ms after a swipe or out-of-iframe dragstart) still navigates the link.
@@ -3059,11 +3750,14 @@ describe('ReaderSession', () => {
       link.dispatchEvent(keyboardClick);
       expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('chapter.xhtml#footnote');
       expect(onTap).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(0);
       relocated(location('footnote-2-cfi'));
       expect(onLocation.mock.calls.at(-1)?.[1]).toBe('link');
       expect(onLocation.mock.calls.at(-1)?.[2]).toEqual({
         cfi: 'footnote-cfi',
         href: 'chapter.xhtml',
+        linkCfi: 'cfi',
+        linkHref: '#footnote',
       });
 
       // 6. External EPUB <a target="_blank"> link also has default navigation prevented after a gesture.
@@ -3130,10 +3824,19 @@ describe('ReaderSession', () => {
       'padding: 0.5rem 0 0px 0 !important; box-sizing: border-box; touch-action: pan-y;',
     );
     expect(styleEl?.textContent).toContain(
-      'a { color: #1943ba !important; text-decoration: underline !important; text-decoration-line: underline !important; text-underline-offset: 0.15em; }',
+      'a[href] { color: #1943ba !important; text-decoration: underline !important; text-decoration-line: underline !important; text-underline-offset: 0.15em; }',
     );
     expect(styleEl?.textContent).toContain(
-      'a, a * { color: #1943ba !important; background-color: transparent !important; background-image: none !important; }',
+      'a[href], a[href] * { color: #1943ba !important; background-color: transparent !important; background-image: none !important; }',
+    );
+    expect(styleEl?.textContent).toContain(
+      'a[href]:link, a[href]:visited, a[href]:hover, a[href]:active { color: #1943ba !important; text-decoration: underline !important; text-decoration-line: underline !important; }',
+    );
+    expect(styleEl?.textContent).toContain(
+      'a:not([href]) { color: inherit !important; text-decoration: none !important; text-decoration-line: none !important; }',
+    );
+    expect(styleEl?.textContent).toContain(
+      'a[href]:focus-visible, area[href]:focus-visible, [tabindex]:not(body):focus-visible { outline: 3px solid #111827 !important; outline-offset: 2px !important; box-shadow: 0 0 0 2px #ffffff !important; border-radius: 2px; }',
     );
     expect(mockRendition.themes.register).not.toHaveBeenCalled();
     expect(mockRendition.themes.select).not.toHaveBeenCalled();
@@ -3152,11 +3855,32 @@ describe('ReaderSession', () => {
 
     session.applyAppearance({ ...defaultAppearance, mode: 'dark' });
     expect(styleEl?.textContent).toContain(
-      'a { color: #93c5fd !important; text-decoration: underline !important; text-decoration-line: underline !important; text-underline-offset: 0.15em; }',
+      'a[href] { color: #93c5fd !important; text-decoration: underline !important; text-decoration-line: underline !important; text-underline-offset: 0.15em; }',
+    );
+    expect(styleEl?.textContent).toContain(
+      'a[href], a[href] * { color: #93c5fd !important; background-color: transparent !important; background-image: none !important; }',
+    );
+    expect(styleEl?.textContent).toContain(
+      'a[href]:link, a[href]:visited, a[href]:hover, a[href]:active { color: #93c5fd !important; text-decoration: underline !important; text-decoration-line: underline !important; }',
+    );
+    expect(styleEl?.textContent).toContain(
+      'a:not([href]) { color: inherit !important; text-decoration: none !important; text-decoration-line: none !important; }',
+    );
+    expect(styleEl?.textContent).toContain(
+      'a[href]:focus-visible, area[href]:focus-visible, [tabindex]:not(body):focus-visible { outline: 3px solid #f4f4f5 !important; outline-offset: 2px !important; box-shadow: 0 0 0 2px #09090b !important; border-radius: 2px; }',
     );
     expect(mockRendition.themes.register).not.toHaveBeenCalled();
     expect(mockRendition.themes.select).not.toHaveBeenCalled();
     expect(mockRendition.display).not.toHaveBeenCalled();
+
+    for (const theme of skeletonThemes) {
+      const lightBg = parseCssColor(cssColorToHex(themeTokens[theme].surfaceLight)!)!;
+      const darkBg = parseCssColor(cssColorToHex(themeTokens[theme].surfaceDark)!)!;
+      expect(contrastRatio(darkBg, lightBg), `focus outline contrast for ${theme}`).toBeGreaterThan(
+        6.45,
+      );
+    }
+
     session.destroy();
   });
 
@@ -3821,12 +4545,19 @@ describe('ReaderSession', () => {
       expect(css).toContain(
         'background-color: transparent !important; background-image: none !important;',
       );
-      expect(css).toContain('a:link, a:visited, a:hover, a:active { color:');
+      expect(css).toContain(
+        'a[href]:link, a[href]:visited, a[href]:hover, a[href]:active { color:',
+      );
       expect(css).toContain('text-decoration-line: underline !important;');
-      expect(css).toContain('a:focus-visible { outline: 3px solid');
+      expect(css).toContain(
+        'a:not([href]) { color: inherit !important; text-decoration: none !important; text-decoration-line: none !important; }',
+      );
+      expect(css).toContain(
+        'a[href]:focus-visible, area[href]:focus-visible, [tabindex]:not(body):focus-visible { outline: 3px solid',
+      );
       expect(css).toContain('box-shadow: 0 0 0 2px');
 
-      const linkMatch = css.match(/\na \{ color:\s*([^;!]+?)\s*!important;/);
+      const linkMatch = css.match(/\na\[href\] \{ color:\s*([^;!]+?)\s*!important;/);
       const bg = parseCssColor(viewport.style.backgroundColor || viewport.style.background)!;
       const link = parseCssColor(linkMatch?.[1] ?? '')!;
       expect(contrastRatio(link, bg)).toBeGreaterThanOrEqual(4.5);
@@ -4074,7 +4805,7 @@ describe('ReaderSession', () => {
           <rect id="svg-shape" width="1600" height="1200" onclick="alert('xss')" />
         </svg>
       </figure>
-      <a id="linked-anchor" href="chapter2.xhtml#footnote-3">
+      <a id="linked-anchor" href="second.xhtml#footnote-3">
         <img id="linked-img" src="images/footnote-icon.png" alt="Footnote diagram" width="800" height="600" />
       </a>
     `;
@@ -4167,7 +4898,12 @@ describe('ReaderSession', () => {
     expect(onLocation).toHaveBeenCalledWith(
       expect.objectContaining({ cfi: 'epubcfi(/6/4!/4/6/1:0)', href: 'second.xhtml' }),
       'link',
-      { cfi: 'epubcfi(/6/2!/4/2/1:0)', href: 'chapter.xhtml' },
+      {
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        href: 'chapter.xhtml',
+        linkId: 'linked-anchor',
+        linkHref: 'second.xhtml#footnote-3',
+      },
     );
 
     session.destroy();
@@ -4411,13 +5147,13 @@ describe('ReaderSession', () => {
 
     const styleEl = chapterDoc.getElementById('epubjs-inserted-css-turnleaf');
     expect(styleEl?.textContent).toContain(
-      'a { color: #1943ba !important; text-decoration: underline !important; text-decoration-line: underline !important; text-underline-offset: 0.15em; }',
+      'a[href] { color: #1943ba !important; text-decoration: underline !important; text-decoration-line: underline !important; text-underline-offset: 0.15em; }',
     );
     expect(styleEl?.textContent).toContain(
-      'a:link, a:visited, a:hover, a:active { color: #1943ba !important; text-decoration: underline !important; text-decoration-line: underline !important; }',
+      'a[href]:link, a[href]:visited, a[href]:hover, a[href]:active { color: #1943ba !important; text-decoration: underline !important; text-decoration-line: underline !important; }',
     );
     expect(styleEl?.textContent).not.toMatch(
-      /a:link, a:visited, a:hover, a:active \{[^}]*text-underline-offset/,
+      /a\[href\]:link, a\[href\]:visited, a\[href\]:hover, a\[href\]:active \{[^}]*text-underline-offset/,
     );
     expect(expandSingleContents).not.toHaveBeenCalled();
 
@@ -4428,10 +5164,10 @@ describe('ReaderSession', () => {
       publisherStyles: false,
     });
     expect(styleEl?.textContent).toContain(
-      'a { color: #93c5fd !important; text-decoration: underline !important; text-decoration-line: underline !important; text-underline-offset: 0.15em; }',
+      'a[href] { color: #93c5fd !important; text-decoration: underline !important; text-decoration-line: underline !important; text-underline-offset: 0.15em; }',
     );
     expect(styleEl?.textContent).toContain(
-      'a:link, a:visited, a:hover, a:active { color: #93c5fd !important; text-decoration: underline !important; text-decoration-line: underline !important; }',
+      'a[href]:link, a[href]:visited, a[href]:hover, a[href]:active { color: #93c5fd !important; text-decoration: underline !important; text-decoration-line: underline !important; }',
     );
     expect(authorStyle.getAttribute('media')).toBe('not all');
     expect(expandSingleContents).toHaveBeenCalledOnce();
