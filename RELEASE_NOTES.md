@@ -3,6 +3,9 @@
 ## Unreleased
 
 - fix: buffer relocation writes and flush teardown positions
+- feat: share the language selector and follow system language changes
+- feat: translate startup and connection errors and reflow localized controls
+- fix: restore focus when opening and returning from EPUB links
 - fix: report failed EPUB startup and reopen verified downloads on retry
 - perf: store library catalog books in raw state and update progress immutably
 - fix(reader): bound visible passage discovery to active viewport
