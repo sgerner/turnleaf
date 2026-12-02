@@ -242,7 +242,7 @@ describe('Library destructive action confirmations', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
         onOverlayActiveChange,
       },
     });
@@ -335,7 +335,7 @@ describe('Library destructive action confirmations', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
     await flushUi();
@@ -416,7 +416,7 @@ describe('Library destructive action confirmations', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted,
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
     await flushUi();
@@ -557,7 +557,7 @@ describe('Library destructive action confirmations', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
     await flushUi();
@@ -660,7 +660,7 @@ describe('Library destructive action confirmations', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
     await flushUi();
@@ -854,7 +854,7 @@ describe('Library destructive action confirmations', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
     await flushUi();
@@ -1003,7 +1003,7 @@ describe('Library destructive action confirmations', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
     await flushUi();
@@ -1143,7 +1143,7 @@ describe('Library destructive action confirmations', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
     await flushUi();
@@ -1336,7 +1336,7 @@ describe('Library destructive action confirmations', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
     await flushUi();
