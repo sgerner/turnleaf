@@ -1,5 +1,6 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,6 +39,8 @@ describe('workflow SHA pin verification', () => {
     expect(codeqlWorkflow).not.toMatch(/^\s+paths\s*:/m);
 
     expect(ciWorkflow).toContain('- closed');
+    expect(ciWorkflow).toContain('actions: read');
+    expect(ciWorkflow).toContain('GITHUB_WORKFLOW_FILE: ci.yml');
     expect(ciWorkflow).toContain(
       "if: github.event.action != 'closed' && needs.web-and-android-checks.outputs.ios_changed == 'true'",
     );
@@ -47,10 +50,127 @@ describe('workflow SHA pin verification', () => {
 
     expect(codeqlWorkflow).toContain('- closed');
     expect(codeqlWorkflow).toContain('name: analyze (swift)');
+    expect(codeqlWorkflow).toContain("needs.detect-ios-changes.result == 'success'");
     expect(codeqlWorkflow).toContain(
-      "if: github.event.action != 'closed' && needs.detect-ios-changes.outputs.ios_changed == 'true'",
+      "(github.event_name != 'pull_request' || needs.detect-ios-changes.outputs.ios_changed == 'true')",
     );
+    expect(codeqlWorkflow).toContain("TURNLEAF_REUSE_WEB_BUILD: 'true'");
+    expect(codeqlWorkflow).toContain('dist/index.html');
     expect(codeqlWorkflow).toContain('category: /language:swift');
+    expect(codeqlWorkflow).toContain('codeql-gate:');
+    expect(codeqlWorkflow).toContain("if: always() && github.event.action != 'closed'");
+  });
+
+  it('executes codeql-gate shell logic deterministically across push, schedule, PR, and non-base edit events', async () => {
+    const codeqlWorkflow = await readFile(join(workflowsDir, 'codeql.yml'), 'utf8');
+    const ast = parsers.yaml.parse(codeqlWorkflow);
+    const rootMap = ast.children[0].children.find((node) => node.type === 'documentBody')
+      .children[0];
+    const jobsMap = rootMap.children.find((item) => item.children[0].children[0].value === 'jobs')
+      .children[1].children[0];
+    const gateJob = jobsMap.children.find(
+      (item) => item.children[0].children[0].value === 'codeql-gate',
+    ).children[1].children[0];
+    const stepsSeq = gateJob.children.find((item) => item.children[0].children[0].value === 'steps')
+      .children[1].children[0];
+    const runScript = stepsSeq.children[0].children[0].children.find(
+      (item) => item.children[0].children[0].value === 'run',
+    ).children[1].children[0].value;
+
+    const execGateSync = (envOverrides) =>
+      spawnSync('sh', ['-c', runScript], {
+        encoding: 'utf8',
+        env: {
+          PATH: process.env.PATH,
+          GITHUB_EVENT_NAME: 'pull_request',
+          GITHUB_EVENT_ACTION: 'synchronize',
+          BASE_REF_FROM: '',
+          DETECT_IOS_RESULT: 'success',
+          ANALYZE_RESULT: 'success',
+          ANALYZE_SWIFT_RESULT: 'skipped',
+          IOS_CHANGED: 'false',
+          ...envOverrides,
+        },
+      });
+
+    // Non-iOS PR passes when analyze-swift skips
+    expect(execGateSync({}).status).toBe(0);
+
+    // iOS PR fails if analyze-swift skips or fails, passes when analyze-swift succeeds
+    expect(execGateSync({ IOS_CHANGED: 'true', ANALYZE_SWIFT_RESULT: 'skipped' }).status).toBe(1);
+    expect(execGateSync({ IOS_CHANGED: 'true', ANALYZE_SWIFT_RESULT: 'failure' }).status).toBe(1);
+    expect(execGateSync({ IOS_CHANGED: 'true', ANALYZE_SWIFT_RESULT: 'success' }).status).toBe(0);
+
+    // Upstream detect-ios-changes or analyze failures always fail codeql-gate
+    expect(execGateSync({ DETECT_IOS_RESULT: 'failure' }).status).toBe(1);
+    expect(execGateSync({ ANALYZE_RESULT: 'cancelled' }).status).toBe(1);
+
+    // Default-branch push, schedule, and workflow_dispatch require analyze-swift=success even when ios_changed=false
+    for (const eventName of ['push', 'schedule', 'workflow_dispatch']) {
+      expect(
+        execGateSync({
+          GITHUB_EVENT_NAME: eventName,
+          GITHUB_EVENT_ACTION: '',
+          IOS_CHANGED: 'false',
+          ANALYZE_SWIFT_RESULT: 'skipped',
+        }).status,
+      ).toBe(1);
+      expect(
+        execGateSync({
+          GITHUB_EVENT_NAME: eventName,
+          GITHUB_EVENT_ACTION: '',
+          IOS_CHANGED: 'false',
+          ANALYZE_SWIFT_RESULT: 'success',
+        }).status,
+      ).toBe(0);
+    }
+
+    // Non-base PR title/body edit preserves prior passing CodeQL status and fails closed otherwise
+    let mockConclusion = 'success';
+    const server = createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          workflow_runs: [
+            { id: 502, conclusion: 'skipped' },
+            { id: 501, conclusion: mockConclusion },
+          ],
+        }),
+      );
+    });
+    await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+    try {
+      const { port } = server.address();
+      const execGateAsync = (extraEnv) =>
+        new Promise((resolveExit) => {
+          const child = spawn('sh', ['-c', runScript], {
+            stdio: ['ignore', 'pipe', 'pipe'],
+            env: {
+              PATH: process.env.PATH,
+              GITHUB_TOKEN: 'test-token',
+              GITHUB_API_URL: `http://127.0.0.1:${port}`,
+              GITHUB_REPOSITORY: 'sgerner/turnleaf',
+              GITHUB_RUN_ID: '502',
+              GITHUB_EVENT_NAME: 'pull_request',
+              GITHUB_EVENT_ACTION: 'edited',
+              BASE_REF_FROM: '',
+              PULL_REQUEST_HEAD_SHA: '1111111111111111111111111111111111111111',
+              DETECT_IOS_RESULT: 'skipped',
+              ANALYZE_RESULT: 'skipped',
+              ANALYZE_SWIFT_RESULT: 'skipped',
+              IOS_CHANGED: '',
+              ...extraEnv,
+            },
+          });
+          child.once('close', (code) => resolveExit(code));
+        });
+
+      expect(await execGateAsync({})).toBe(0);
+      mockConclusion = 'failure';
+      expect(await execGateAsync({})).toBe(1);
+    } finally {
+      await new Promise((resolveClose) => server.close(resolveClose));
+    }
   });
 
   it('accepts lowercase 40-hex commit SHAs with # vX.Y.Z comments and sub-actions', () => {

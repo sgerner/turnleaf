@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- ci: run Swift CodeQL on master with codeql-gate and CI push recovery
 - fix: use per-book Kavita covers and refresh their cached revisions
 - ci(release): skip Android build and publication when shipping inputs do not change
 - fix: scale virtualized EPUB contents rows and preserve dialog focus
