@@ -7568,7 +7568,11 @@ export class ReaderSession {
         this.activeTargetOperations === 0 &&
         !this.userNavigationPending
       ) {
-        rendition.resize(width, height, this.reflowAnchorCfi);
+        // epub.js forwards the optional anchor to the manager, but its type declaration omits it.
+        const anchoredRendition = rendition as Rendition & {
+          resize(width: number, height: number, epubcfi: string): void;
+        };
+        anchoredRendition.resize(width, height, this.reflowAnchorCfi);
       } else {
         rendition.resize(width, height);
       }
