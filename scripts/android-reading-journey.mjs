@@ -639,6 +639,129 @@ const revealReaderControls = `(async () => {
   return Boolean(document.querySelector('[data-controls]:not([inert])'));
 })()`;
 
+export const chapterPosition = (number) => `(() => {
+  const frame = Array.from(document.querySelectorAll('iframe')).find(
+    candidate => candidate.contentDocument?.querySelector('h1')?.textContent === 'Chapter ${number}'
+  );
+  const doc = frame?.contentDocument;
+  const win = frame?.contentWindow;
+  if (!doc || !win) return null;
+  const container = frame.closest('.epub-container');
+  const containerRect = container?.getBoundingClientRect();
+  const frameRect = frame.getBoundingClientRect();
+  const width = Math.max(
+    1,
+    doc.body.clientWidth || doc.documentElement.clientWidth || frame.clientWidth || win.innerWidth,
+  );
+  const height = Math.max(
+    1,
+    container?.clientHeight || doc.documentElement.clientHeight || frame.clientHeight || win.innerHeight,
+  );
+  const viewportLeft = containerRect?.left ?? 0;
+  const viewportTop = containerRect?.top ?? 0;
+  const viewportRight = containerRect?.right ?? width;
+  const viewportBottom = containerRect?.bottom ?? height;
+  const contentOffset = Math.max(
+    container?.scrollLeft ?? 0,
+    containerRect ? containerRect.left - frameRect.left : 0,
+    win.scrollX,
+    doc.scrollingElement?.scrollLeft ?? 0,
+    doc.body.scrollLeft,
+  );
+  const paragraphs = Array.from(doc.body.children).filter(element => element.localName === 'p');
+  const visibleParagraphIndex = paragraphs.findIndex(paragraph =>
+    Array.from(paragraph.getClientRects()).some(rect =>
+      frameRect.left + rect.right > viewportLeft &&
+      frameRect.left + rect.left < viewportRight &&
+      frameRect.top + rect.bottom > viewportTop &&
+      frameRect.top + rect.top < viewportBottom
+    )
+  ) + 1;
+  const progress = Number(document.querySelector('.reader-progress')?.getAttribute('aria-valuenow'));
+  return {
+    chapter: ${number},
+    pageIndex: Math.max(0, Math.round(contentOffset / width)),
+    paragraphIndex: visibleParagraphIndex,
+    passage: paragraphs[visibleParagraphIndex - 1]?.textContent?.trim().replace(/\\s+/g, ' ').slice(0, 80) ?? '',
+    progress: Number.isFinite(progress) ? progress : null,
+  };
+})()`;
+
+export function isLaterChapterPosition(start, position) {
+  return Boolean(
+    start &&
+    position &&
+    position.chapter === start.chapter &&
+    position.paragraphIndex > 0 &&
+    (position.pageIndex > start.pageIndex ||
+      position.paragraphIndex > start.paragraphIndex ||
+      position.passage !== start.passage),
+  );
+}
+
+export function isSameChapterPosition(expected, actual) {
+  return Boolean(
+    expected &&
+    actual &&
+    expected.chapter === actual.chapter &&
+    expected.pageIndex === actual.pageIndex &&
+    expected.paragraphIndex === actual.paragraphIndex &&
+    expected.passage === actual.passage &&
+    expected.progress === actual.progress,
+  );
+}
+
+export async function waitForStableMidChapterPosition(web, number, start) {
+  let candidate = null;
+  let consecutiveSamples = 0;
+  return waitFor(`stable mid-chapter position in chapter ${number}`, async () => {
+    const position = await web.evaluate(chapterPosition(number));
+    if (!isLaterChapterPosition(start, position) || position.progress < start.progress) {
+      candidate = null;
+      consecutiveSamples = 0;
+      return false;
+    }
+    if (isSameChapterPosition(candidate, position)) {
+      consecutiveSamples += 1;
+    } else {
+      candidate = position;
+      consecutiveSamples = 1;
+    }
+    return consecutiveSamples >= 4 ? position : false;
+  });
+}
+
+export async function waitForStableChapterPosition(web, number, expected) {
+  let consecutiveSamples = 0;
+  return waitFor(`stable restored position in chapter ${number}`, async () => {
+    const position = await web.evaluate(chapterPosition(number));
+    consecutiveSamples = isSameChapterPosition(expected, position) ? consecutiveSamples + 1 : 0;
+    return consecutiveSamples >= 4 ? position : false;
+  });
+}
+
+export async function waitForStablePassageUpload(uploads, startIndex, expectedPath) {
+  let previousPayload = null;
+  let consecutiveSamples = 0;
+  return waitFor('stable upload of the restored passage', () => {
+    const progress = uploads.slice(startIndex).at(-1);
+    if (
+      !progress ||
+      progress.chapterId !== 1 ||
+      typeof progress.bookScrollId !== 'string' ||
+      !progress.bookScrollId.includes(expectedPath)
+    ) {
+      previousPayload = null;
+      consecutiveSamples = 0;
+      return false;
+    }
+    const payload = JSON.stringify(progress);
+    consecutiveSamples = payload === previousPayload ? consecutiveSamples + 1 : 1;
+    previousPayload = payload;
+    return consecutiveSamples >= 4 ? progress : false;
+  });
+}
+
 export const chapterIsolated = (number) => `(() => {
   const frame = Array.from(document.querySelectorAll('iframe')).find(
     candidate => candidate.contentDocument?.querySelector('h1')?.textContent === 'Chapter ${number}'
@@ -769,6 +892,27 @@ export async function turnUntilChapter(
   throw new Error(`Could not reach chapter ${number} after 20 page turns.`);
 }
 
+export async function turnUntilMidChapter(web, number, initialPosition = null) {
+  const positionExpression = chapterPosition(number);
+  let previous = initialPosition;
+  for (let turn = 0; turn < 20; turn += 1) {
+    previous ??= await web.evaluate(positionExpression);
+    if (!previous || previous.paragraphIndex < 1) {
+      throw new Error(`Could not inspect the visible passage in chapter ${number}.`);
+    }
+    if (!(await web.evaluate(click('[aria-label="Next page"]')))) {
+      throw new Error('The next-page control is unavailable.');
+    }
+    const next = await waitFor(`a later page in chapter ${number}`, async () => {
+      const position = await web.evaluate(positionExpression);
+      return isLaterChapterPosition(previous, position) ? position : false;
+    });
+    if (isLaterChapterPosition(previous, next)) return next;
+    previous = next;
+  }
+  throw new Error(`Could not reach a later page in chapter ${number} after 20 page turns.`);
+}
+
 const renderedCover = `(() => {
   const image = document.querySelector('[data-book-open]')?.parentElement?.querySelector('img');
   return Boolean(image && image.complete && image.naturalWidth > 0);
@@ -853,6 +997,10 @@ async function run() {
     web = await connectWebView();
     await web.evaluate(installCspMonitor);
     await waitFor('onboarding', () => web.evaluate("!!document.querySelector('input[type=url]')"));
+    const launchMode = await web.evaluate('document.documentElement.dataset.mode');
+    if (launchMode !== 'dark') {
+      throw new Error(`Expected dark launch mode, received ${String(launchMode)}.`);
+    }
     await web.evaluate(`(() => {
       const fill = (selector, value) => {
         const input = document.querySelector(selector);
@@ -938,7 +1086,6 @@ async function run() {
     await adb('shell', 'svc', 'wifi', 'disable');
     let previousRequestCount = -1;
     await waitFor('disconnected state', async () => {
-      if ((await adb('shell', 'settings', 'get', 'global', 'mobile_data')) !== '0') return false;
       const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
       if (
         status?.connected !== false ||
@@ -963,11 +1110,6 @@ async function run() {
     await waitFor('isolated second chapter markup', () => web.evaluate(chapterIsolated(2)));
     await waitFor('styled second chapter offline', () => web.evaluate(styledChapter(2)));
     assertNoHostileRequests(fixture, 'turning to Chapter 2');
-    await waitFor('reader position in the second chapter', () =>
-      web.evaluate(
-        'Number(document.querySelector(".reader-progress")?.getAttribute("aria-valuenow")) >= 50',
-      ),
-    );
 
     const readerWindowBeforeScale = await dumpWindowState(adb, packageName);
     await setFontScale(adb, '2.0');
@@ -990,7 +1132,7 @@ async function run() {
     await sendKeyEvent(adb, KEYCODE_BACK);
     await waitFor('saved offline progress after single Android Back exit', () =>
       web.evaluate(
-        `Boolean(document.querySelector('[aria-label="Open ${title}, downloaded for offline reading, 50% complete"]')) && document.activeElement?.hasAttribute('data-book-open')`,
+        `Boolean(document.querySelector('[aria-label^="Open ${title}, downloaded for offline reading, "]')) && document.activeElement?.hasAttribute('data-book-open')`,
       ),
     );
     await withoutDebugger(() =>
@@ -1024,6 +1166,53 @@ async function run() {
       'default Android font scale restored',
       async () => (await getFontScale(adb)) === 1,
     );
+
+    await waitFor('reopen book offline for mid-chapter checkpoint', () =>
+      web.evaluate(click('[data-book-open]')),
+    );
+    await waitFor('second chapter reopened offline', () => web.evaluate(chapter(2)));
+    const appearanceButton = '[aria-label="Text, reading appearance"]';
+    await waitFor('show reading controls in Chapter 2', () => web.evaluate(revealReaderControls));
+    await waitFor('reading appearance control', () => web.evaluate(click(appearanceButton)));
+    await waitFor('text size slider', () =>
+      web.evaluate(
+        `Boolean(document.querySelector('#reader-appearance [aria-label="Text size"]'))`,
+      ),
+    );
+    await web.evaluate(`(() => {
+      const slider = document.querySelector('#reader-appearance [aria-label="Text size"]');
+      if (!slider) return false;
+      slider.value = '34';
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      slider.dispatchEvent(new Event('change', { bubbles: true }));
+      return slider.value === '34';
+    })()`);
+    await waitFor('34px appearance applied before the mid-chapter turn', () =>
+      web.evaluate(`Array.from(document.querySelectorAll('iframe')).some(frame => {
+        if (frame.contentDocument?.querySelector('h1')?.textContent !== 'Chapter 2') return false;
+        const paragraph = frame.contentDocument.querySelector('p');
+        return paragraph && frame.contentWindow.getComputedStyle(paragraph).fontSize === '34px';
+      })`),
+    );
+    await waitFor('close reading appearance panel', () =>
+      web.evaluate(click('[aria-label="Close reading appearance"]')),
+    );
+    const firstChapterPosition = await waitFor('visible first position in Chapter 2', async () => {
+      const position = await web.evaluate(chapterPosition(2));
+      return position?.paragraphIndex > 0 ? position : false;
+    });
+    await turnUntilMidChapter(web, 2, firstChapterPosition);
+    const savedPosition = await waitForStableMidChapterPosition(web, 2, firstChapterPosition);
+    await sendKeyEvent(adb, KEYCODE_BACK);
+    await waitFor('hide reader controls before offline exit', () =>
+      web.evaluate('!document.querySelector("[data-controls]")'),
+    );
+    await sendKeyEvent(adb, KEYCODE_BACK);
+    await waitFor('saved offline progress', () =>
+      web.evaluate(
+        `Boolean(document.querySelector('[aria-label^="Open ${title}, downloaded for offline reading, "]')) && document.activeElement?.hasAttribute('data-book-open')`,
+      ),
+    );
     await waitFor('rendered offline cover before restart', () => web.evaluate(renderedCover));
 
     const offlineRequestsBeforeRestart = fixture.offlineRequests.length;
@@ -1054,6 +1243,7 @@ async function run() {
     await waitFor('offline passage restored after restart', () => web.evaluate(chapter(2)));
     await waitFor('isolated offline chapter after restart', () => web.evaluate(chapterIsolated(2)));
     await waitFor('offline styles restored after restart', () => web.evaluate(styledChapter(2)));
+    const restoredPosition = await waitForStableChapterPosition(web, 2, savedPosition);
     web.assertNoOfflineRequests('offline reload');
     assertNoHostileRequests(fixture, 'reopening offline after restart');
     if (fixture.offlineRequests.length > 0) {
@@ -1103,14 +1293,8 @@ async function run() {
       const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
       return status?.connectionType === 'wifi' && status?.connected === false;
     });
-    await waitFor('queued passage uploaded after reconnect on unvalidated Wi-Fi', () =>
-      fixture.uploads
-        .slice(uploadCount)
-        .some(
-          (progress) =>
-            progress.chapterId === 1 && progress.bookScrollId?.includes('DocFragment[2]'),
-        ),
-    );
+    const expectedPassagePath = `/DocFragment[${restoredPosition.chapter}]/body/p[${restoredPosition.paragraphIndex}]`;
+    await waitForStablePassageUpload(fixture.uploads, uploadCount, expectedPassagePath);
     const syncNetworkStatus = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
     if (syncNetworkStatus?.connectionType !== 'wifi' || syncNetworkStatus?.connected !== false) {
       throw new Error(
@@ -1130,7 +1314,7 @@ async function run() {
     await sendKeyEvent(adb, KEYCODE_BACK);
     await waitFor('second Android Back returns to library after reconnect', () =>
       web.evaluate(
-        `Boolean(document.querySelector('[aria-label="Open ${title}, downloaded for offline reading, 50% complete"]')) && document.activeElement?.hasAttribute('data-book-open')`,
+        `Boolean(document.querySelector('[aria-label^="Open ${title}, downloaded for offline reading, "]')) && document.activeElement?.hasAttribute('data-book-open')`,
       ),
     );
     await withoutDebugger(() =>

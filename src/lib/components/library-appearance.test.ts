@@ -3,10 +3,16 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DatabaseModule from '../database/database';
+import type * as I18nModule from '../i18n/index.svelte';
 import type * as ThemesModule from '../themes/themes';
 
 const mocks = vi.hoisted(() => ({
   loadTheme: vi.fn<(theme: string) => Promise<boolean>>(async () => true),
+  setLocalePreference: vi.fn<(next: I18nModule.LocalePreference) => Promise<boolean>>(
+    async () => true,
+  ),
+  actualSetLocalePreference: null as
+    ((next: I18nModule.LocalePreference) => Promise<boolean>) | null,
   setPreference: vi.fn<(key: string, value: string) => Promise<void>>(async () => undefined),
   getPreferences: vi.fn(async () => new Map<string, string>()),
   getBooks: vi.fn(async () => []),
@@ -47,6 +53,15 @@ vi.mock('../themes/themes', async (importOriginal) => {
   };
 });
 
+vi.mock('../i18n/index.svelte', async (importOriginal) => {
+  const actual = await importOriginal<typeof I18nModule>();
+  mocks.actualSetLocalePreference = actual.setLocalePreference;
+  return {
+    ...actual,
+    setLocalePreference: mocks.setLocalePreference,
+  };
+});
+
 vi.mock('../database/database', async (importOriginal) => {
   const actual = await importOriginal<typeof DatabaseModule>();
   return {
@@ -59,7 +74,7 @@ vi.mock('../database/database', async (importOriginal) => {
 });
 
 import Library from './Library.svelte';
-import { LOCALE_PREFERENCE_KEY, setLocalePreference } from '../i18n/index.svelte';
+import { clearBootLocaleCache, LOCALE_PREFERENCE_KEY } from '../i18n/index.svelte';
 import { skeletonThemes } from '../themes/themes';
 
 const server = {
@@ -85,6 +100,10 @@ beforeEach(() => {
   }
   mocks.loadTheme.mockReset();
   mocks.loadTheme.mockResolvedValue(true);
+  mocks.setLocalePreference.mockReset();
+  mocks.setLocalePreference.mockImplementation((next) =>
+    mocks.actualSetLocalePreference ? mocks.actualSetLocalePreference(next) : Promise.resolve(true),
+  );
   mocks.setPreference.mockReset();
   mocks.setPreference.mockResolvedValue(undefined);
   mocks.getPreferences.mockReset();
@@ -96,12 +115,13 @@ beforeEach(() => {
   document.body.append(target);
 });
 
-afterEach(() => {
+afterEach(async () => {
   if (instance) {
     unmount(instance);
     instance = null;
   }
-  setLocalePreference('system');
+  await mocks.actualSetLocalePreference?.('system');
+  clearBootLocaleCache();
 });
 
 describe('Library Settings appearance and palette switching', () => {
@@ -360,10 +380,76 @@ describe('Library Settings appearance and palette switching', () => {
 
     languageSelect.value = 'zh-Hans';
     languageSelect.dispatchEvent(new Event('change', { bubbles: true }));
+
+    await vi.waitFor(() => {
+      expect(target.querySelector('#library-settings-title')?.textContent).toBe('设置');
+      expect(document.documentElement.lang).toBe('zh-Hans');
+      expect(mocks.setPreference).toHaveBeenCalledWith(LOCALE_PREFERENCE_KEY, 'zh-Hans');
+    });
+  });
+
+  it('keeps the loaded locale, resets #library-settings-language, and skips setPreference when a language switch fails or loses a race', async () => {
+    let finishSlowDe!: (applied: boolean) => void;
+    mocks.setLocalePreference.mockImplementation((next) => {
+      if (next === 'fr') return Promise.resolve(false);
+      if (next === 'de') {
+        return new Promise<boolean>((resolve) => {
+          finishSlowDe = resolve;
+        });
+      }
+      return mocks.actualSetLocalePreference
+        ? mocks.actualSetLocalePreference(next)
+        : Promise.resolve(true);
+    });
+
+    instance = mount(Library, {
+      target,
+      props: {
+        server,
+        apiKey: 'test-key',
+        theme: 'fennec',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onServerChange: vi.fn(),
+      },
+    });
     flushSync();
 
+    target.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')!.click();
+    flushSync();
+
+    const languageSelect = target.querySelector<HTMLSelectElement>('#library-settings-language')!;
+    expect(languageSelect.value).toBe('system');
+
+    languageSelect.value = 'fr';
+    languageSelect.dispatchEvent(new Event('change', { bubbles: true }));
+
+    await vi.waitFor(() => {
+      expect(languageSelect.value).toBe('system');
+    });
+    expect(target.querySelector('#library-settings-title')?.textContent).toBe('Settings');
+    expect(mocks.setPreference).not.toHaveBeenCalled();
+
+    languageSelect.value = 'de';
+    languageSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    languageSelect.value = 'zh-Hans';
+    languageSelect.dispatchEvent(new Event('change', { bubbles: true }));
+
+    await vi.waitFor(() => {
+      expect(target.querySelector('#library-settings-title')?.textContent).toBe('设置');
+      expect(mocks.setPreference).toHaveBeenCalledExactlyOnceWith(LOCALE_PREFERENCE_KEY, 'zh-Hans');
+    });
+
+    finishSlowDe(false);
+    await Promise.resolve();
+    await Promise.resolve();
+    flushSync();
+
+    expect(languageSelect.value).toBe('zh-Hans');
     expect(target.querySelector('#library-settings-title')?.textContent).toBe('设置');
-    expect(document.documentElement.lang).toBe('zh-Hans');
-    expect(mocks.setPreference).toHaveBeenCalledWith(LOCALE_PREFERENCE_KEY, 'zh-Hans');
+    expect(mocks.setPreference).toHaveBeenCalledExactlyOnceWith(LOCALE_PREFERENCE_KEY, 'zh-Hans');
   });
 });
