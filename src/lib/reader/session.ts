@@ -1376,6 +1376,288 @@ function sanitizeImageSetTokenRange(
   return safeCandidates.length > 0 ? `${fnName}(${safeCandidates.join(', ')})` : 'none';
 }
 
+function isCssTriviaOrHtmlComment(token: CssToken | undefined): boolean {
+  return isCssTrivia(token) || token?.type === 'cdo' || token?.type === 'cdc';
+}
+
+function hasDisallowedFontDescriptorInnerToken(
+  tokens: readonly CssToken[],
+  startIndex: number,
+  endIndex: number,
+): boolean {
+  for (let index = startIndex; index < endIndex; index += 1) {
+    const token = tokens[index]!;
+    if (
+      token.type === 'url' ||
+      token.type === 'bad-url' ||
+      token.type === 'bad-string' ||
+      token.type === 'at-keyword' ||
+      token.type === 'brace-open' ||
+      token.type === 'brace-close' ||
+      token.type === 'function'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sanitizeFontFaceModifiers(
+  tokens: readonly CssToken[],
+  startIndex: number,
+  endIndex: number,
+  closeIndices: Int32Array,
+  baseURI: string | undefined,
+  resolveResource: CssResourceResolver,
+  functionDepth: number,
+  importDepth: number,
+  budget: CssSanitizeBudget,
+): string | null {
+  if (functionDepth > MAX_CSS_FUNCTION_DEPTH) {
+    throw new CssComplexityLimitError();
+  }
+  const modifiers: string[] = [];
+  let cursor = startIndex;
+  while (cursor < endIndex) {
+    consumeCssWorkBudget(budget);
+    const token = tokens[cursor]!;
+    if (isCssTriviaOrHtmlComment(token)) {
+      cursor += 1;
+      continue;
+    }
+    if (token.type !== 'function') {
+      return null;
+    }
+    const modFn = token.value.toLowerCase();
+    if (modFn !== 'format' && modFn !== 'tech') {
+      return null;
+    }
+    const closeIdx = closeIndices[cursor]!;
+    const innerStart = cursor + 1;
+    const innerEnd = Math.min(closeIdx, endIndex);
+    cursor = closeIdx < endIndex ? closeIdx + 1 : endIndex;
+    if (hasDisallowedFontDescriptorInnerToken(tokens, innerStart, innerEnd)) {
+      return null;
+    }
+    const sanitizedInner = sanitizeCssTokenRange(
+      tokens,
+      innerStart,
+      innerEnd,
+      closeIndices,
+      baseURI,
+      resolveResource,
+      functionDepth + 1,
+      importDepth,
+      budget,
+    ).trim();
+    if (!sanitizedInner) {
+      return null;
+    }
+    modifiers.push(`${modFn}(${sanitizedInner})`);
+  }
+  return modifiers.join(' ');
+}
+
+function sanitizeFontFaceBlock(
+  tokens: readonly CssToken[],
+  startIndex: number,
+  endIndex: number,
+  closeIndices: Int32Array,
+  baseURI: string | undefined,
+  resolveResource: CssResourceResolver,
+  functionDepth: number,
+  importDepth: number,
+  budget: CssSanitizeBudget,
+): string {
+  const declarations: Array<{ start: number; end: number; hasSemicolon: boolean }> = [];
+  let declStart = startIndex;
+  let braceDepth = 0;
+  let parenDepth = 0;
+  for (let idx = startIndex; idx < endIndex; idx += 1) {
+    consumeCssWorkBudget(budget);
+    const token = tokens[idx]!;
+    if (braceDepth === 0 && parenDepth === 0 && token.type === 'semicolon') {
+      declarations.push({ start: declStart, end: idx, hasSemicolon: true });
+      declStart = idx + 1;
+      continue;
+    }
+    if (token.type === 'brace-open') braceDepth += 1;
+    else if (token.type === 'brace-close' && braceDepth > 0) braceDepth -= 1;
+    else if (token.type === 'function' || token.type === 'paren-open') parenDepth += 1;
+    else if (token.type === 'paren-close' && parenDepth > 0) parenDepth -= 1;
+  }
+  if (declStart < endIndex) {
+    declarations.push({ start: declStart, end: endIndex, hasSemicolon: false });
+  }
+
+  let output = '';
+  for (const decl of declarations) {
+    let identIdx = decl.start;
+    while (identIdx < decl.end && isCssTriviaOrHtmlComment(tokens[identIdx])) {
+      identIdx += 1;
+    }
+    if (
+      identIdx < decl.end &&
+      tokens[identIdx]?.type === 'ident' &&
+      tokens[identIdx]!.value.toLowerCase() === 'src'
+    ) {
+      let colonIdx = identIdx + 1;
+      while (colonIdx < decl.end && isCssTriviaOrHtmlComment(tokens[colonIdx])) {
+        colonIdx += 1;
+      }
+      if (
+        colonIdx < decl.end &&
+        tokens[colonIdx]?.type === 'other' &&
+        tokens[colonIdx]!.value === ':'
+      ) {
+        const candidateRanges: Array<[number, number]> = [];
+        let candStart = colonIdx + 1;
+        let candBraceDepth = 0;
+        let candParenDepth = 0;
+        for (let idx = colonIdx + 1; idx < decl.end; idx += 1) {
+          consumeCssWorkBudget(budget);
+          const token = tokens[idx]!;
+          if (candBraceDepth === 0 && candParenDepth === 0 && token.type === 'comma') {
+            candidateRanges.push([candStart, idx]);
+            candStart = idx + 1;
+            continue;
+          }
+          if (token.type === 'brace-open') candBraceDepth += 1;
+          else if (token.type === 'brace-close' && candBraceDepth > 0) candBraceDepth -= 1;
+          else if (token.type === 'function' || token.type === 'paren-open') candParenDepth += 1;
+          else if (token.type === 'paren-close' && candParenDepth > 0) candParenDepth -= 1;
+        }
+        candidateRanges.push([candStart, decl.end]);
+
+        const safeCandidates: string[] = [];
+        for (const [rangeStart, rangeEnd] of candidateRanges) {
+          let headIdx = rangeStart;
+          while (headIdx < rangeEnd && isCssTriviaOrHtmlComment(tokens[headIdx])) {
+            headIdx += 1;
+          }
+          const head = headIdx < rangeEnd ? tokens[headIdx] : undefined;
+          if (!head) continue;
+
+          if (head.type === 'url') {
+            const resolved = resolveResource(head.value);
+            if (!resolved) continue;
+            const modifiers = sanitizeFontFaceModifiers(
+              tokens,
+              headIdx + 1,
+              rangeEnd,
+              closeIndices,
+              baseURI,
+              resolveResource,
+              functionDepth + 1,
+              importDepth,
+              budget,
+            );
+            if (modifiers === null) continue;
+            const normalizedUrl = `url("${escapeCssString(resolved)}")`;
+            safeCandidates.push(modifiers ? `${normalizedUrl} ${modifiers}` : normalizedUrl);
+            continue;
+          }
+
+          if (head.type === 'function') {
+            const headFn = head.value.toLowerCase();
+            const closeIdx = closeIndices[headIdx]!;
+            const innerStart = headIdx + 1;
+            const innerEnd = Math.min(closeIdx, rangeEnd);
+            const afterHeadIdx = closeIdx < rangeEnd ? closeIdx + 1 : rangeEnd;
+
+            if (headFn === 'url' || headFn === 'src') {
+              let significant: CssToken | undefined;
+              let significantCount = 0;
+              for (let k = innerStart; k < innerEnd; k += 1) {
+                const entry = tokens[k]!;
+                if (!isCssTrivia(entry)) {
+                  significant = entry;
+                  significantCount += 1;
+                }
+              }
+              if (significantCount !== 1 || significant?.type !== 'string') continue;
+              const resolved = resolveResource(significant.value);
+              if (!resolved) continue;
+              const modifiers = sanitizeFontFaceModifiers(
+                tokens,
+                afterHeadIdx,
+                rangeEnd,
+                closeIndices,
+                baseURI,
+                resolveResource,
+                functionDepth + 1,
+                importDepth,
+                budget,
+              );
+              if (modifiers === null) continue;
+              const normalizedUrl = `url("${escapeCssString(resolved)}")`;
+              safeCandidates.push(modifiers ? `${normalizedUrl} ${modifiers}` : normalizedUrl);
+              continue;
+            }
+
+            if (headFn === 'local') {
+              let trailingIdx = afterHeadIdx;
+              while (trailingIdx < rangeEnd && isCssTriviaOrHtmlComment(tokens[trailingIdx])) {
+                trailingIdx += 1;
+              }
+              if (
+                trailingIdx < rangeEnd ||
+                hasDisallowedFontDescriptorInnerToken(tokens, innerStart, innerEnd)
+              ) {
+                continue;
+              }
+              const sanitizedLocal = sanitizeCssTokenRange(
+                tokens,
+                innerStart,
+                innerEnd,
+                closeIndices,
+                baseURI,
+                resolveResource,
+                functionDepth + 1,
+                importDepth,
+                budget,
+              ).trim();
+              if (sanitizedLocal) {
+                safeCandidates.push(`local(${sanitizedLocal})`);
+              }
+            }
+          }
+        }
+
+        if (safeCandidates.length > 0) {
+          const leading = sanitizeCssTokenRange(
+            tokens,
+            decl.start,
+            identIdx,
+            closeIndices,
+            baseURI,
+            resolveResource,
+            functionDepth,
+            importDepth,
+            budget,
+          );
+          output += `${leading}src: ${safeCandidates.join(', ')}${decl.hasSemicolon ? ';' : ''}`;
+        }
+        continue;
+      }
+    }
+
+    output += sanitizeCssTokenRange(
+      tokens,
+      decl.start,
+      decl.hasSemicolon ? decl.end + 1 : decl.end,
+      closeIndices,
+      baseURI,
+      resolveResource,
+      functionDepth,
+      importDepth,
+      budget,
+    );
+  }
+
+  return output;
+}
+
 function sanitizeCssTokenRange(
   tokens: readonly CssToken[],
   startIndex: number,
@@ -1475,6 +1757,58 @@ function sanitizeCssTokenRange(
         }
       }
       continue;
+    }
+    if (token.type === 'at-keyword' && token.value.toLowerCase() === 'font-face') {
+      let preludeEnd = index + 1;
+      while (preludeEnd < endIndex && isCssTriviaOrHtmlComment(tokens[preludeEnd])) {
+        preludeEnd += 1;
+      }
+      if (preludeEnd < endIndex && tokens[preludeEnd]?.type === 'brace-open') {
+        let cursor = preludeEnd + 1;
+        let braceDepth = 1;
+        let parenDepth = 0;
+        while (cursor < endIndex && braceDepth > 0) {
+          consumeCssWorkBudget(budget);
+          const current = tokens[cursor]!;
+          if (parenDepth === 0) {
+            if (current.type === 'brace-open') {
+              braceDepth += 1;
+            } else if (current.type === 'brace-close') {
+              braceDepth -= 1;
+              if (braceDepth === 0) break;
+            }
+          }
+          if (current.type === 'function' || current.type === 'paren-open') parenDepth += 1;
+          else if (current.type === 'paren-close' && parenDepth > 0) parenDepth -= 1;
+          cursor += 1;
+        }
+        const hasClosingBrace = cursor < endIndex && tokens[cursor]?.type === 'brace-close';
+        const preludeTrivia = sanitizeCssTokenRange(
+          tokens,
+          index + 1,
+          preludeEnd,
+          closeIndices,
+          baseURI,
+          resolveResource,
+          functionDepth,
+          importDepth,
+          budget,
+        );
+        const sanitizedBody = sanitizeFontFaceBlock(
+          tokens,
+          preludeEnd + 1,
+          cursor,
+          closeIndices,
+          baseURI,
+          resolveResource,
+          functionDepth,
+          importDepth,
+          budget,
+        );
+        output += `@font-face${preludeTrivia}{${sanitizedBody}${hasClosingBrace ? '}' : ''}`;
+        index = hasClosingBrace ? cursor + 1 : endIndex;
+        continue;
+      }
     }
     if (token.type === 'function') {
       const fnName = token.value.toLowerCase();

@@ -117,6 +117,36 @@ export function installLegacyWebViewShims(target: Record<string, unknown> = glob
       return controller.signal;
     };
   }
+
+  const replaceChildrenShim = function (
+    this: Node & { ownerDocument: Document | null },
+    ...nodes: Array<Node | string>
+  ): void {
+    const doc = this.ownerDocument ?? (this as unknown as Document);
+    const fragment = nodes.length > 0 ? doc.createDocumentFragment() : null;
+    if (fragment) {
+      for (const item of nodes) {
+        fragment.appendChild(
+          typeof item === 'object' && item !== null && 'nodeType' in item
+            ? item
+            : doc.createTextNode(String(item)),
+        );
+      }
+    }
+    while (this.firstChild) {
+      this.removeChild(this.firstChild);
+    }
+    if (fragment) {
+      this.appendChild(fragment);
+    }
+  };
+
+  for (const ctorName of ['Element', 'Document', 'DocumentFragment'] as const) {
+    const ctor = target[ctorName] as { prototype?: object } | undefined;
+    if (ctor?.prototype) {
+      defineMethod(ctor.prototype, 'replaceChildren', replaceChildrenShim);
+    }
+  }
 }
 
 installLegacyWebViewShims();

@@ -23,7 +23,7 @@ import {
   createMockSpineContentHook,
   stubResizeObserver,
 } from './fixtures/session-test-helpers';
-import { measureClampedContentsTextWidth, ReaderSession } from './session';
+import { measureClampedContentsTextWidth, ReaderSession, sanitizeCss } from './session';
 
 const testState = {
   sections: [] as Array<{ href: string; index: number; contents: EpubContents }>,
@@ -2119,5 +2119,24 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
     expect(onLocation).not.toHaveBeenCalled();
 
     session.destroy();
+  });
+
+  it('prunes rejected @font-face src candidates instead of emitting none descriptors', () => {
+    const mixedCss = [
+      '@\\66 ont-face {',
+      "  font-family: 'TurnleafSample';",
+      "  src: url('https://attacker.example/legacy.eot');",
+      "  src: local('TurnleafSample'), url('../fonts/sample.woff2') format('woff2'), url('https://attacker.example/remote.woff2') format('woff2');",
+      '  font-weight: 400 700;',
+      '}',
+    ].join('\n');
+
+    const sanitized = sanitizeCss(mixedCss, 'http://localhost/OEBPS/styles/book.css');
+    expect(sanitized).toContain('@font-face');
+    expect(sanitized).toContain(
+      'src: local("TurnleafSample"), url("../fonts/sample.woff2") format("woff2");',
+    );
+    expect(sanitized).not.toContain('attacker.example');
+    expect(sanitized).not.toContain('none');
   });
 });
