@@ -514,6 +514,27 @@ export const de: PartialMessages = {
   'reader.search.failed': 'Die Suche konnte nicht abgeschlossen werden.',
   'reader.search.resultUnavailable':
     'Dieses Suchergebnis ist im aktuellen EPUB nicht mehr verfügbar.',
+  'reader.search.findAll': 'Alle Treffer',
+  'reader.search.allResultsAriaLabel': 'Alle Suchergebnisse anzeigen',
+  'reader.search.scanningProgress': 'Kapitel {current} von {total} wird durchsucht…',
+  'reader.search.scanningProgressWithMatches':
+    'Kapitel {current} von {total} wird durchsucht ({count} gefunden)…',
+  'reader.search.limitWarning':
+    'Es werden die ersten {max} Treffer angezeigt. Verfeinern Sie die Suche oder nutzen Sie Weiter und Zurück, um jede Fundstelle durchzugehen.',
+  'reader.search.matchBarAriaLabel': 'Navigation durch Suchtreffer',
+  'reader.search.previousMatch': 'Zurück',
+  'reader.search.previousMatchAriaLabel': 'Vorheriger Suchtreffer',
+  'reader.search.nextMatch': 'Weiter',
+  'reader.search.nextMatchAriaLabel': 'Nächster Suchtreffer',
+  'reader.search.returnBeforeSearch': 'Rückkehr',
+  'reader.search.returnBeforeSearchAriaLabel': 'Zur Seite vor der Suche zurückkehren',
+  'reader.search.closeMatchBar': 'Schließen',
+  'reader.search.closeMatchBarAriaLabel': 'Suchtrefferleiste schließen',
+  'reader.search.matchPositionInSection': '{section} · {index} von {total}',
+  'reader.search.matchWrappedStart': 'Am Buchanfang fortgesetzt.',
+  'reader.search.matchWrappedEnd': 'Am Buchende fortgesetzt.',
+  'reader.search.returnLocationUnavailable':
+    'Die Seite vor dieser Suche ist im aktuellen EPUB nicht mehr verfügbar.',
 
   // Reader bookmarks & history panel
   'reader.bookmarks.title': 'Lesezeichen und Verlauf',
