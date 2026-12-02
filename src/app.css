@@ -9,10 +9,6 @@
   --typo-base--font-family: var(--turnleaf-font-sans);
   --typo-base--font-size: inherit;
   --typo-base--line-height: inherit;
-  color-scheme: light;
-  @variant dark {
-    color-scheme: dark;
-  }
   font-family: var(--turnleaf-font-sans);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
@@ -648,10 +644,6 @@
   --color-secondary-contrast-600: oklch(0 0 0);
   --color-success-contrast-700: oklch(0 0 0);
   --color-warning-contrast-700: oklch(0 0 0);
-}
-
-[data-theme='vintage'] {
-  --typo-base--font-family: var(--turnleaf-font-sans);
 }
 
 html[data-theme] {
