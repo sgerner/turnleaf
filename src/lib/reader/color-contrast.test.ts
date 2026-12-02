@@ -1,33 +1,19 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { loadThemeCssVariables } from '../themes/fixtures/theme-css';
 import { skeletonThemes } from '../themes/themes';
 import {
+  LIGHT_PUBLISHER_MAX_TINT_ALPHA,
   blendRgb,
   clampRgbContrast,
   computeHighlightSvgStyles,
   contrastRatio,
   parseCssColor,
+  parseCssColorWithAlpha,
   resolveReaderPalette,
+  unmixTranslucentSurfaceTint,
 } from './color-contrast';
-
-function extractCssVariables(css: string): Map<string, string> {
-  const tokens = new Map<string, string>();
-  for (const match of css.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
-    if (match[1] && match[2]) {
-      tokens.set(match[1].trim(), match[2].trim());
-    }
-  }
-  return tokens;
-}
-
-function loadThemeVariables(theme: string): Map<string, string> {
-  const filePath =
-    theme === 'eink'
-      ? resolve(process.cwd(), 'src/lib/themes/eink.css')
-      : resolve(process.cwd(), 'node_modules/@skeletonlabs/skeleton/src/themes', `${theme}.css`);
-  return extractCssVariables(readFileSync(filePath, 'utf8'));
-}
 
 describe('color-contrast utilities', () => {
   it('parses hex, rgb, hsl, oklch, oklab, lab, and lch CSS colors', () => {
@@ -55,7 +41,45 @@ describe('color-contrast utilities', () => {
 
     const lchAccent = parseCssColor('lch(55% 65 260)');
     expect(lchAccent).not.toBeNull();
+    expect(parseCssColor('hsl(100grad 100% 50%)')).toEqual(parseCssColor('hsl(90deg 100% 50%)'));
+    expect(parseCssColor('lch(55% 65 100grad)')).toEqual(parseCssColor('lch(55% 65 90deg)'));
+    expect(parseCssColor('hsl(100gon 100% 50%)')).toBeNull();
+    expect(parseCssColor('lch(55% 65 100gon)')).toBeNull();
+    expect(parseCssColor('oklch(0.6 0.15 100gon)')).toBeNull();
     expect(parseCssColor('not-a-color')).toBeNull();
+    expect(parseCssColorWithAlpha('transparent')).toEqual({ rgb: [0, 0, 0], alpha: 0 });
+    expect(parseCssColorWithAlpha('rgba(17, 24, 39, 0.25)')).toEqual({
+      rgb: [17, 24, 39],
+      alpha: 0.25,
+    });
+    expect(parseCssColorWithAlpha('#11182780')).toEqual({
+      rgb: [17, 24, 39],
+      alpha: 128 / 255,
+    });
+  });
+
+  it('unmixes opaque and translucent author surfaces into <= 0.14 alpha tints while preserving hue', () => {
+    expect(LIGHT_PUBLISHER_MAX_TINT_ALPHA).toBe(0.14);
+    const white = [255, 255, 255] as const;
+
+    const lightGray = unmixTranslucentSurfaceTint([244, 244, 244], white);
+    expect(lightGray.alpha).toBeGreaterThan(0);
+    expect(lightGray.alpha).toBeLessThanOrEqual(LIGHT_PUBLISHER_MAX_TINT_ALPHA);
+    expect(blendRgb(lightGray.rgb, white, lightGray.alpha)).toEqual([244, 244, 244]);
+
+    const warmAmber = unmixTranslucentSurfaceTint([254, 243, 199], white);
+    expect(warmAmber.alpha).toBe(LIGHT_PUBLISHER_MAX_TINT_ALPHA);
+    expect(warmAmber.rgb[0]).toBeGreaterThanOrEqual(warmAmber.rgb[1]);
+    expect(warmAmber.rgb[1]).toBeGreaterThan(warmAmber.rgb[2]);
+
+    const darkCallout = unmixTranslucentSurfaceTint([17, 24, 39], white);
+    expect(darkCallout.alpha).toBe(LIGHT_PUBLISHER_MAX_TINT_ALPHA);
+    expect(darkCallout.rgb[2]).toBeGreaterThan(darkCallout.rgb[1]);
+    expect(darkCallout.rgb[1]).toBeGreaterThan(darkCallout.rgb[0]);
+
+    const matchingPage = unmixTranslucentSurfaceTint(white, white);
+    expect(matchingPage.alpha).toBe(0);
+    expect(matchingPage.css).toBe('rgba(255, 255, 255, 0)');
   });
 
   it('clamps foreground colors to satisfy target WCAG 2.2 contrast ratios', () => {
@@ -98,9 +122,9 @@ describe('color-contrast utilities', () => {
     expect(skeletonThemes).toHaveLength(23);
 
     for (const theme of skeletonThemes) {
-      const vars = loadThemeVariables(theme);
+      const vars = loadThemeCssVariables(theme);
       for (const mode of ['light', 'dark'] as const) {
-        const palette = resolveReaderPalette(mode, (token) => vars.get(token) ?? '');
+        const palette = resolveReaderPalette(mode, (token) => vars[token] ?? '');
         const bg = parseCssColor(palette.background)!;
         const text = parseCssColor(palette.text)!;
         const link = parseCssColor(palette.link)!;
@@ -148,6 +172,48 @@ describe('color-contrast utilities', () => {
           ).toBeGreaterThanOrEqual(4.5);
         } else {
           expect(palette.calloutTint).toBeNull();
+          for (const authorSurface of [
+            [244, 244, 244],
+            [254, 243, 199],
+            [219, 234, 254],
+            [17, 24, 39],
+            [0, 0, 0],
+            [255, 255, 255],
+          ] as const) {
+            const tint = unmixTranslucentSurfaceTint(authorSurface, bg);
+            expect(tint.alpha).toBeLessThanOrEqual(LIGHT_PUBLISHER_MAX_TINT_ALPHA);
+            const compositedCallout = blendRgb(tint.rgb, bg, tint.alpha);
+            const compositedCalloutHighlight = blendRgb(tint.rgb, compositedPage, tint.alpha);
+            const compositedCalloutStroke = blendRgb(tint.rgb, stroke, tint.alpha);
+            expect(
+              contrastRatio(text, compositedCallout),
+              `${theme} (${mode}) light callout text contrast`,
+            ).toBeGreaterThanOrEqual(4.5);
+            expect(
+              contrastRatio(text, compositedCalloutHighlight),
+              `${theme} (${mode}) highlighted light callout text contrast`,
+            ).toBeGreaterThanOrEqual(4.5);
+            expect(
+              contrastRatio(link, compositedCallout),
+              `${theme} (${mode}) light callout link contrast`,
+            ).toBeGreaterThanOrEqual(4.5);
+            expect(
+              contrastRatio(link, compositedCalloutHighlight),
+              `${theme} (${mode}) highlighted light callout link contrast`,
+            ).toBeGreaterThanOrEqual(4.5);
+            expect(
+              contrastRatio(compositedCalloutStroke, compositedCallout),
+              `${theme} (${mode}) light callout highlight stroke outer boundary contrast`,
+            ).toBeGreaterThanOrEqual(3);
+            expect(
+              contrastRatio(compositedCalloutStroke, compositedCalloutHighlight),
+              `${theme} (${mode}) light callout highlight stroke inner boundary contrast`,
+            ).toBeGreaterThanOrEqual(3);
+            expect(
+              contrastRatio(fill, compositedCallout),
+              `${theme} (${mode}) light callout highlight fill contrast`,
+            ).toBeGreaterThanOrEqual(3);
+          }
         }
         expect(
           contrastRatio(focusOuter, bg),

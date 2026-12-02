@@ -7,109 +7,7 @@ import { parseKavitaXPath, resolveContentXPath, toKavitaXPath } from './kavita-x
 
 const PAGE_WIDTH = 300;
 
-const { testState, createMockSpineContentHook, mockBook, mockRendition, createBookMock } =
-  vi.hoisted(() => {
-    type HookTask = (...args: unknown[]) => unknown;
-    function createMockSpineContentHook() {
-      const tasks: HookTask[] = [];
-      return {
-        register(...entries: unknown[]) {
-          for (const entry of entries) {
-            if (typeof entry === 'function') tasks.push(entry as HookTask);
-            else if (Array.isArray(entry)) {
-              for (const nested of entry) {
-                if (typeof nested === 'function') tasks.push(nested as HookTask);
-              }
-            }
-          }
-        },
-        deregister(fn: HookTask) {
-          const index = tasks.indexOf(fn);
-          if (index >= 0) tasks.splice(index, 1);
-        },
-        list() {
-          return tasks;
-        },
-        async trigger(...args: unknown[]) {
-          const promises: Promise<unknown>[] = [];
-          for (const task of tasks) {
-            const result = task(...args);
-            if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
-              promises.push(Promise.resolve(result));
-            }
-          }
-          return Promise.all(promises);
-        },
-        clear() {
-          tasks.length = 0;
-          return tasks;
-        },
-      };
-    }
-
-    const state = {
-      sections: [] as Array<{ href: string; index: number; contents: EpubContents }>,
-      activeSectionIndex: 0,
-      displayedPage: 1,
-    };
-    const rendition = {
-      hooks: { content: { register: vi.fn() } },
-      on: vi.fn(),
-      off: vi.fn(),
-      started: Promise.resolve(),
-      themes: { register: vi.fn(), select: vi.fn() } as {
-        register: (...args: unknown[]) => void;
-        select: (name: string) => void;
-      },
-      annotations: { highlight: vi.fn(), remove: vi.fn() },
-      location: undefined as { start: { cfi: string } } | undefined,
-      getContents: vi.fn(() => {
-        const active = state.sections[state.activeSectionIndex];
-        return active ? [active.contents] : [];
-      }),
-      display: vi.fn(async (target?: string) => {
-        if (!target) {
-          state.activeSectionIndex = 0;
-          state.displayedPage = 1;
-          return;
-        }
-        if (target.startsWith('epubcfi(')) {
-          const active = state.sections[state.activeSectionIndex];
-          if (!active) throw new Error('No active section');
-          const offset = await active.contents.locationOf(target);
-          state.displayedPage = Math.floor(offset.left / PAGE_WIDTH) + 1;
-          return;
-        }
-        const found = state.sections.find((section) => section.href === target);
-        if (!found) throw new Error(`Unknown section: ${target}`);
-        state.activeSectionIndex = found.index;
-        state.displayedPage = 1;
-      }),
-      resize: vi.fn(),
-      destroy: vi.fn(),
-    };
-    const book = {
-      renderTo: vi.fn(() => rendition),
-      destroy: vi.fn(),
-      spine: {
-        hooks: { content: createMockSpineContentHook() },
-        each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
-          for (const section of state.sections) {
-            visit({ href: section.href, index: section.index });
-          }
-        }),
-      },
-      navigation: { toc: [] },
-    };
-    const createBookMock = vi.fn<(...args: unknown[]) => unknown>(() => book);
-    return {
-      testState: state,
-      createMockSpineContentHook,
-      mockBook: book,
-      mockRendition: rendition,
-      createBookMock,
-    };
-  });
+const createBookMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => unknown>());
 
 vi.mock('epubjs', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -120,7 +18,51 @@ vi.mock('epubjs', async (importOriginal) => {
 });
 
 import { Book, Contents, Rendition } from 'epubjs';
+import {
+  createMockEpubHarness,
+  createMockSpineContentHook,
+  stubResizeObserver,
+} from './fixtures/session-test-helpers';
 import { measureClampedContentsTextWidth, ReaderSession } from './session';
+
+const testState = {
+  sections: [] as Array<{ href: string; index: number; contents: EpubContents }>,
+  activeSectionIndex: 0,
+  displayedPage: 1,
+};
+
+const { rendition: mockRendition, reset: resetMockEpubHarness } = createMockEpubHarness({
+  createBook: createBookMock,
+  getContents: () => {
+    const active = testState.sections[testState.activeSectionIndex];
+    return active ? [active.contents] : [];
+  },
+  display: async (target?: string) => {
+    if (!target) {
+      testState.activeSectionIndex = 0;
+      testState.displayedPage = 1;
+      return;
+    }
+    if (target.startsWith('epubcfi(')) {
+      const active = testState.sections[testState.activeSectionIndex];
+      if (!active) throw new Error('No active section');
+      const offset = await active.contents.locationOf(target);
+      testState.displayedPage = Math.floor(offset.left / PAGE_WIDTH) + 1;
+      return;
+    }
+    const found = testState.sections.find((section) => section.href === target);
+    if (!found) throw new Error(`Unknown section: ${target}`);
+    testState.activeSectionIndex = found.index;
+    testState.displayedPage = 1;
+  },
+  spine: {
+    each: (visit) => {
+      for (const section of testState.sections) {
+        visit({ href: section.href, index: section.index });
+      }
+    },
+  },
+});
 
 function createSectionContents(
   xhtml: string,
@@ -641,8 +583,7 @@ describe('ReaderSession XPath restoration', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mockBook.spine.hooks.content = createMockSpineContentHook();
-    createBookMock.mockImplementation(() => mockBook);
+    resetMockEpubHarness();
     testState.activeSectionIndex = 0;
     testState.displayedPage = 1;
     Range.prototype.getBoundingClientRect = function (this: Range): DOMRect {
@@ -921,6 +862,14 @@ describe('ReaderSession XPath restoration', () => {
 });
 
 describe('ReaderSession publisher formatting cascade', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetMockEpubHarness();
+    testState.sections = [];
+    testState.activeSectionIndex = 0;
+    testState.displayedPage = 1;
+  });
+
   it('preserves .scene-break and .epigraph styles when publisherStyles is true and overrides cleanly on toggle', async () => {
     const frame = document.createElement('iframe');
     document.body.appendChild(frame);
@@ -1074,11 +1023,15 @@ describe('ReaderSession publisher formatting cascade', () => {
       chapterDoc.write(`<!doctype html><html><head><style id="author-style">
         h2 { color: #111111 !important; }
         .callout { background-color: #f4f4f4 !important; color: #222222 !important; border-color: rgb(12, 34, 56) !important; }
+        .dark-callout { background-color: #111827 !important; color: #f9fafb !important; }
+        .grad-callout { background-image: linear-gradient(135deg, #fef3c7, #fde68a) !important; }
         td, th { background: #efefef !important; color: #1a1a1a !important; }
-        a, a span { color: #002244 !important; text-decoration: none; }
-      </style></head><body>
+        a, a span { color: #002244 !important; background-color: #111827 !important; background-image: linear-gradient(90deg, #111827, #1f2937) !important; text-decoration: none; }
+      </style></head><body data-turnleaf-style="color: red">
         <h2 id="chapter-heading">Chapter Heading</h2>
         <div id="callout-box" class="callout"><p id="callout-copy">Callout body</p></div>
+        <div id="dark-callout" class="dark-callout" style="padding: 12px;"><p id="dark-callout-copy">Dark callout body</p><a id="dark-callout-link" href="#fn2"><span id="dark-callout-link-span">Footnote 2</span></a></div>
+        <div id="grad-callout" class="grad-callout" style="padding: 8px; background-image: linear-gradient(135deg, #fef3c7, #fde68a) !important;"><p id="grad-callout-copy">Gradient callout</p></div>
         <p><span id="inline-styled" style="color: #101010 !important; background: #fafafa !important; font-weight: 700 !important;">Inline span</span></p>
         <blockquote id="quote-callout" style="background-color: #f4f4f4 !important;"><p id="quote-copy">Quote text</p></blockquote>
         <aside id="aside-callout"><p>Aside note</p></aside>
@@ -1136,33 +1089,108 @@ describe('ReaderSession publisher formatting cascade', () => {
 
       const authorCss = chapterDoc.getElementById('author-style')!.textContent ?? '';
       expect(authorCss).not.toMatch(
-        /(?:^|[;{]\s*)(?:color|background(?:-color)?)\s*:[^;{}]*!important/i,
+        /(?:^|[;{]\s*)(?:color|background(?:-(?:color|image))?)\s*:[^;{}]*!important/i,
       );
       expect(authorCss).toContain('border-color: rgb(12, 34, 56) !important');
+      expect(chapterDoc.body.hasAttribute('data-turnleaf-style')).toBe(false);
       expect(chapterDoc.getElementById('inline-styled')!.getAttribute('style')).toContain(
         'font-weight: 700 !important',
       );
       expect(chapterDoc.getElementById('inline-styled')!.getAttribute('style')).not.toMatch(
-        /(?:color|background)\s*:[^;]*!important/i,
+        /(?:color|background(?:-image)?)\s*:[^;]*!important/i,
       );
 
       const styleOf = (id: string) =>
         frame.contentWindow!.getComputedStyle(chapterDoc.getElementById(id)!);
 
-      // Light mode with publisherStyles: true preserves author colors on headings/callouts/spans while clamping links.
-      expect(cssColorToHex(styleOf('callout-box').backgroundColor)).toBe('#f4f4f4');
-      expect(cssColorToHex(styleOf('chapter-heading').color)).toBe('#111111');
-      const lightBgHex = cssColorToHex(rootStyle.getPropertyValue('--color-surface-50'))!;
-      expect(
-        contrastRatio(cssColorToHex(styleOf('chapter-link').color)!, lightBgHex),
-      ).toBeGreaterThanOrEqual(4.5);
-      expect(
-        contrastRatio(cssColorToHex(styleOf('link-span').color)!, lightBgHex),
-      ).toBeGreaterThanOrEqual(4.5);
+      // Light mode across all 23 themes normalizes opaque/gradient surfaces to <= 0.14 alpha tints and clamps text/links.
+      for (const theme of skeletonThemes) {
+        applyThemeCssVars(theme);
+        session.applyAppearance({ ...defaultAppearance, mode: 'light', publisherStyles: true });
 
-      // Light mode with publisherStyles: false resets descendant colors and clears author callout backgrounds.
+        const lightViewportBgHex = cssColorToHex(
+          viewport.style.backgroundColor || viewport.style.background,
+        )!;
+        expect(cssColorToHex(styleOf('chapter-heading').color)).toBe('#111111');
+        expect(chapterDoc.getElementById('dark-callout')!.getAttribute('style')).toContain(
+          'padding: 12px;',
+        );
+
+        for (const surfaceId of [
+          'callout-box',
+          'dark-callout',
+          'grad-callout',
+          'inline-styled',
+          'quote-callout',
+          'table-head',
+          'table-cell',
+        ]) {
+          const surfaceTint = parseRgba(styleOf(surfaceId).backgroundColor);
+          expect(
+            surfaceTint.alpha,
+            `${theme} light ${surfaceId} alpha <= 0.14`,
+          ).toBeLessThanOrEqual(0.14);
+          expect(styleOf(surfaceId).backgroundImage).toBe('none');
+        }
+
+        const darkCalloutTint = parseRgba(styleOf('dark-callout').backgroundColor);
+        expect(darkCalloutTint.alpha, `${theme} light dark-callout tint`).toBeGreaterThan(0);
+        const normalizedDarkCalloutBg = compositeHex(
+          darkCalloutTint.hex,
+          darkCalloutTint.alpha,
+          lightViewportBgHex,
+        );
+        expect(
+          contrastRatio(
+            cssColorToHex(styleOf('dark-callout-copy').color)!,
+            normalizedDarkCalloutBg,
+          ),
+          `${theme} light normalized #111827 callout text contrast`,
+        ).toBeGreaterThanOrEqual(4.6);
+
+        for (const linkId of [
+          'chapter-link',
+          'link-span',
+          'dark-callout-link',
+          'dark-callout-link-span',
+        ]) {
+          expect(parseRgba(styleOf(linkId).backgroundColor).alpha).toBe(0);
+          expect(styleOf(linkId).backgroundImage).toBe('none');
+          const linkFg = cssColorToHex(styleOf(linkId).color)!;
+          expect(
+            contrastRatio(linkFg, lightViewportBgHex),
+            `${theme} light ${linkId} page contrast`,
+          ).toBeGreaterThanOrEqual(4.5);
+          expect(
+            contrastRatio(linkFg, normalizedDarkCalloutBg),
+            `${theme} light ${linkId} callout contrast`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+
+        // Media and SVG descendants keep author colors/fills untouched without data-turnleaf-* mutations.
+        expect(cssColorToHex(styleOf('diagram-rect').color)).toBe('#c80a14');
+        expect(cssColorToHex(styleOf('diagram-rect').backgroundColor)).toBe('#0ac81e');
+        expect(cssColorToHex(styleOf('chapter-img').backgroundColor)).toBe('#f0f0f0');
+        expect(
+          chapterDoc.getElementById('diagram-rect')!.hasAttribute('data-turnleaf-style-state'),
+        ).toBe(false);
+        expect(
+          chapterDoc.getElementById('chapter-img')!.hasAttribute('data-turnleaf-style-state'),
+        ).toBe(false);
+      }
+
+      applyThemeCssVars('fennec');
+      session.applyAppearance({ ...defaultAppearance, mode: 'light', publisherStyles: true });
+      const lightBgHex = cssColorToHex(
+        viewport.style.backgroundColor || viewport.style.background,
+      )!;
+
+      // Light mode with publisherStyles: false restores data-turnleaf-* state and resets descendant colors.
       session.applyAppearance({ ...defaultAppearance, mode: 'light', publisherStyles: false });
+      expect(chapterDoc.querySelectorAll('[data-turnleaf-style-state]')).toHaveLength(0);
+      expect(chapterDoc.querySelectorAll('[data-turnleaf-style]')).toHaveLength(0);
       expect(parseRgba(styleOf('callout-box').backgroundColor).alpha).toBe(0);
+      expect(parseRgba(styleOf('dark-callout').backgroundColor).alpha).toBe(0);
       expect(parseRgba(styleOf('inline-styled').backgroundColor).alpha).toBe(0);
       expect(
         contrastRatio(cssColorToHex(styleOf('callout-copy').color)!, lightBgHex),
@@ -1233,7 +1261,18 @@ describe('ReaderSession publisher formatting cascade', () => {
         expect(parseRgba(styleOf(calloutId).backgroundColor).alpha).toBe(0);
       }
 
+      // Switching back to light mode re-applies translucent surface tints, and destroy() restores inline styles.
+      session.applyAppearance({ ...defaultAppearance, mode: 'light', publisherStyles: true });
+      expect(chapterDoc.getElementById('dark-callout')!.getAttribute('style')).toContain(
+        'padding: 12px;',
+      );
       session.destroy();
+      expect(chapterDoc.querySelectorAll('[data-turnleaf-style-state]')).toHaveLength(0);
+      expect(chapterDoc.querySelectorAll('[data-turnleaf-style]')).toHaveLength(0);
+      expect(chapterDoc.getElementById('dark-callout')!.getAttribute('style')).toBe(
+        'padding: 12px;',
+      );
+      expect(chapterDoc.getElementById('callout-box')!.hasAttribute('style')).toBe(false);
     } finally {
       mockRendition.themes = originalThemes;
       testState.sections = [];
@@ -1324,8 +1363,11 @@ describe('ReaderSession publisher formatting cascade', () => {
     try {
       const chapterDoc = frame.contentDocument!;
       chapterDoc.open();
-      chapterDoc.write(`<!doctype html><html><head></head><body>
+      chapterDoc.write(`<!doctype html><html><head><style>
+        .shaded-callout { background-color: #111827; color: #f8fafc; }
+      </style></head><body>
         <p id="hl-para">Highlighted reading passage with <a id="hl-link" href="#note">inline link</a>.</p>
+        <div id="hl-callout" class="shaded-callout"><p id="hl-callout-para">Highlighted callout with <a id="hl-callout-link" href="#callout-note">callout link</a>.</p></div>
       </body></html>`);
       chapterDoc.close();
 
@@ -1447,6 +1489,45 @@ describe('ReaderSession publisher formatting cascade', () => {
             contrastRatio(linkHex, highlightBgHex),
             `${theme} ${mode} highlighted link contrast`,
           ).toBeGreaterThanOrEqual(4.5);
+
+          if (mode === 'light') {
+            const calloutCss = styleOf('hl-callout').backgroundColor.trim().toLowerCase();
+            const rgbaMatch = calloutCss.match(
+              /^rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([0-9.]+)\s*\)$/,
+            );
+            const tintHex = rgbaMatch
+              ? cssColorToHex(`rgb(${rgbaMatch[1]}, ${rgbaMatch[2]}, ${rgbaMatch[3]})`)!
+              : cssColorToHex(calloutCss)!;
+            const tintAlpha = rgbaMatch
+              ? Number(rgbaMatch[4])
+              : calloutCss === 'transparent'
+                ? 0
+                : 1;
+            expect(tintAlpha, `${theme} light callout underlay alpha`).toBeLessThanOrEqual(0.14);
+
+            const calloutBgHex = compositeHex(tintHex, tintAlpha, viewportBgHex);
+            const calloutHighlightBgHex = compositeHex(tintHex, tintAlpha, highlightBgHex);
+            const calloutStrokeHex = compositeHex(tintHex, tintAlpha, stroke);
+            const calloutTextHex = cssColorToHex(styleOf('hl-callout-para').color)!;
+            const calloutLinkHex = cssColorToHex(styleOf('hl-callout-link').color)!;
+
+            expect(
+              contrastRatio(calloutStrokeHex, calloutBgHex),
+              `${theme} light callout highlight stroke outer contrast`,
+            ).toBeGreaterThanOrEqual(3);
+            expect(
+              contrastRatio(calloutStrokeHex, calloutHighlightBgHex),
+              `${theme} light callout highlight stroke inner contrast`,
+            ).toBeGreaterThanOrEqual(3);
+            expect(
+              contrastRatio(calloutTextHex, calloutHighlightBgHex),
+              `${theme} light highlighted callout text contrast`,
+            ).toBeGreaterThanOrEqual(4.5);
+            expect(
+              contrastRatio(calloutLinkHex, calloutHighlightBgHex),
+              `${theme} light highlighted callout link contrast`,
+            ).toBeGreaterThanOrEqual(4.5);
+          }
         }
       }
 
@@ -1652,10 +1733,15 @@ describe('ReaderSession publisher formatting cascade', () => {
 });
 
 describe('ReaderSession styled iframe expansion before CFI positioning', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetMockEpubHarness();
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
-    createBookMock.mockImplementation(() => mockBook);
+    resetMockEpubHarness();
   });
 
   it.each([
@@ -1912,15 +1998,7 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
       vi.fn(() => chapter2Css.promise),
     );
 
-    const resizeCallbacks: ResizeObserverCallback[] = [];
-    class TestResizeObserver {
-      constructor(callback: ResizeObserverCallback) {
-        resizeCallbacks.push(callback);
-      }
-      observe(): void {}
-      disconnect(): void {}
-    }
-    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+    const resizeObserver = stubResizeObserver();
 
     const harness = createSimulatedEpubHarness([
       {
@@ -1964,10 +2042,7 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
     abortedJumpView.expand.mockClear();
 
     // Trigger a viewport resize while displayCfi(inFlightJumpCfi) is still awaiting stylesheet sanitization.
-    resizeCallbacks[0]?.(
-      [{ contentRect: { width: 420, height: 900 } } as ResizeObserverEntry],
-      {} as ResizeObserver,
-    );
+    resizeObserver.trigger(420, 900);
 
     expect(harness.rendition.resize).toHaveBeenCalledExactlyOnceWith(420, 900);
     expect(abortedJumpView.displayed).toBe(false);
@@ -2001,15 +2076,7 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
     const initialCfi = 'epubcfi(/6/2!/4/2/16:0)';
     const inFlightJumpCfi = 'epubcfi(/6/4!/4/2/24:0)';
 
-    const resizeCallbacks: ResizeObserverCallback[] = [];
-    class TestResizeObserver {
-      constructor(callback: ResizeObserverCallback) {
-        resizeCallbacks.push(callback);
-      }
-      observe(): void {}
-      disconnect(): void {}
-    }
-    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+    const resizeObserver = stubResizeObserver();
 
     const harness = createSimulatedEpubHarness([
       {
@@ -2064,10 +2131,7 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
     await vi.waitFor(() => expect(harness.activeViews[0]?.section.index).toBe(1));
     expect(harness.activeViews[0]?.displayed).toBe(false);
 
-    resizeCallbacks[0]?.(
-      [{ contentRect: { width: 420, height: 900 } } as ResizeObserverEntry],
-      {} as ResizeObserver,
-    );
+    resizeObserver.trigger(420, 900);
 
     await expect(jumpPromise).resolves.toBe(true);
     expect(harness.rendition.location?.start.cfi).toBe(inFlightJumpCfi);
@@ -2109,10 +2173,7 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
 
     const failedJump = session.displayCfi('epubcfi(/6/99!/4/2:0)');
     await vi.waitFor(() => expect(missingAttempts).toBe(1));
-    resizeCallbacks[0]?.(
-      [{ contentRect: { width: 430, height: 910 } } as ResizeObserverEntry],
-      {} as ResizeObserver,
-    );
+    resizeObserver.trigger(430, 910);
 
     await expect(failedJump).resolves.toBe(false);
     expect(harness.rendition.location?.start.cfi).toBe(inFlightJumpCfi);
@@ -2499,15 +2560,7 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
       vi.fn(() => cssDeferred.promise),
     );
 
-    const resizeCallbacks: ResizeObserverCallback[] = [];
-    class TestResizeObserver {
-      constructor(callback: ResizeObserverCallback) {
-        resizeCallbacks.push(callback);
-      }
-      observe(): void {}
-      disconnect(): void {}
-    }
-    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+    const resizeObserver = stubResizeObserver();
 
     const harness = createSimulatedEpubHarness([
       {
@@ -2544,10 +2597,7 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
     const abortedInitialView = harness.activeViews[0]!;
     abortedInitialView.expand.mockClear();
 
-    resizeCallbacks[0]?.(
-      [{ contentRect: { width: 411, height: 914 } } as ResizeObserverEntry],
-      {} as ResizeObserver,
-    );
+    resizeObserver.trigger(411, 914);
 
     expect(harness.rendition.resize).toHaveBeenCalledExactlyOnceWith(411, 914);
     expect(abortedInitialView.displayed).toBe(false);
