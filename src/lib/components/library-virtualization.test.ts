@@ -9,6 +9,7 @@ import {
   columnsForWidth,
   GRID_ROW_GAP_PX,
   LIST_ROW_GAP_PX,
+  readTypographyMetrics,
   resultsContainerHeight,
   rowHeightFor,
 } from './library-virtualization';
@@ -214,6 +215,16 @@ describe('columnsForWidth, rowHeightFor, and resultsContainerHeight', () => {
     expect(rowHeightFor(1024, 1, 'list', -16, 0)).toBe(152);
   });
 
+  it('reads root font size and --text-scaling from documentElement with safe defaults', () => {
+    document.documentElement.style.fontSize = '32px';
+    document.documentElement.style.setProperty('--text-scaling', '1.067');
+    expect(readTypographyMetrics()).toEqual({ rootFontPx: 32, textScaling: 1.067 });
+
+    document.documentElement.style.fontSize = '0px';
+    document.documentElement.style.setProperty('--text-scaling', '-2');
+    expect(readTypographyMetrics()).toEqual({ rootFontPx: 16, textScaling: 1 });
+  });
+
   it('subtracts GRID_ROW_GAP_PX only in grid mode for resultsContainerHeight', () => {
     expect(resultsContainerHeight(0, 'grid')).toBe(0);
     expect(resultsContainerHeight(0, 'list')).toBe(0);
@@ -392,7 +403,7 @@ describe('Library virtual DOM caching and containment', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
@@ -543,7 +554,7 @@ describe('Library virtual DOM caching and containment', () => {
           onModeChange: vi.fn(),
           onApiKeyChange: vi.fn(),
           onServerDeleted: vi.fn(),
-          onChangeServerAddress: vi.fn(),
+          onServerChange: vi.fn(),
         },
       });
 
@@ -636,7 +647,7 @@ describe('Library virtual DOM caching and containment', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
