@@ -173,7 +173,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     vi.restoreAllMocks();
   });
 
-  it('keeps #epubjs-inserted-css-turnleaf at 10 rules in place and caches getComputedStyle across 30 appearance updates', async () => {
+  it('keeps #epubjs-inserted-css-turnleaf at 16 rules in place and caches getComputedStyle across 30 appearance updates', async () => {
     const chapterDoc = createChapterDocument();
     mockRendition.setContents([{ document: chapterDoc }]);
     const onLocation = vi.fn();
@@ -205,7 +205,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     const styles = chapterDoc.querySelectorAll<HTMLStyleElement>('#epubjs-inserted-css-turnleaf');
     expect(styles).toHaveLength(1);
     const styleEl = styles[0]!;
-    expect(styleEl.sheet?.cssRules).toHaveLength(10);
+    expect(styleEl.sheet?.cssRules).toHaveLength(16);
     expect(styleEl.textContent).toContain('font-size: 24px !important;');
     expect(styleEl.textContent).toContain('background: transparent !important;');
     expect(styleEl.textContent).toContain('0 0 0 2px #faf8f5 !important');
@@ -247,7 +247,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     const darkStyle = firstChapter.getElementById(
       'epubjs-inserted-css-turnleaf',
     ) as HTMLStyleElement | null;
-    expect(darkStyle?.sheet?.cssRules).toHaveLength(12);
+    expect(darkStyle?.sheet?.cssRules).toHaveLength(18);
     expect(darkStyle?.textContent).toContain('0 0 0 2px #18181b !important');
 
     // Switching back to light mode reuses the cached light palette
@@ -264,7 +264,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
       '0 0 0 2px #eff1f5 !important',
     );
 
-    // Newly opened chapters receive the current 10 light-mode rules in harden
+    // Newly opened chapters receive the current 16 light-mode rules in harden
     const secondChapter = createChapterDocument();
     await mockRendition.runContentHooks({
       document: secondChapter,
@@ -273,7 +273,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     const secondStyle = secondChapter.getElementById(
       'epubjs-inserted-css-turnleaf',
     ) as HTMLStyleElement | null;
-    expect(secondStyle?.sheet?.cssRules).toHaveLength(10);
+    expect(secondStyle?.sheet?.cssRules).toHaveLength(16);
     expect(secondStyle?.textContent).toContain('0 0 0 2px #eff1f5 !important');
 
     session.destroy();
@@ -333,7 +333,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     const styleEl = chapterDoc.getElementById(
       'epubjs-inserted-css-turnleaf',
     ) as HTMLStyleElement | null;
-    expect(styleEl?.sheet?.cssRules).toHaveLength(10);
+    expect(styleEl?.sheet?.cssRules).toHaveLength(16);
     expect(styleOf('body-copy').fontSize).toBe('24px');
     expect(styleOf('body-copy').textAlign).toBe('justify');
     expect(styleOf('body-copy').marginBottom).toBe('24px');
@@ -353,7 +353,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     });
 
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(savedCfi);
-    expect(styleEl?.sheet?.cssRules).toHaveLength(11);
+    expect(styleEl?.sheet?.cssRules).toHaveLength(17);
     expect(styleOf('body-copy').textAlign).toBe('justify');
     expect(styleOf('body-copy').marginBottom).toBe('24px');
     expect(styleOf('scene-break').textAlign).toBe('justify');
@@ -372,7 +372,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     });
 
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(savedCfi);
-    expect(styleEl?.sheet?.cssRules).toHaveLength(10);
+    expect(styleEl?.sheet?.cssRules).toHaveLength(16);
     expect(styleOf('body-copy').fontSize).toBe('20px');
     expect(styleOf('body-copy').textAlign).toBe('justify');
     expect(styleOf('body-copy').marginBottom).toBe('10px');

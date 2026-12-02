@@ -456,6 +456,9 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
       case '/api/Health':
         body = { version: '0.0.0-ci' };
         break;
+      case '/api/Account/refresh-account':
+        body = { id: 1, username: 'reader' };
+        break;
       case '/api/Library/libraries':
         body = [{ id: 1, name: 'Books', type: 2 }];
         break;
@@ -483,12 +486,14 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
           ],
         };
         break;
+      case '/api/Image/chapter-cover':
+      case '/api/Image/volume-cover':
       case '/api/Image/series-cover':
         if (redirectCrossOrigin) {
           coverRedirects += 1;
           response
             .writeHead(302, {
-              Location: `${foreignOrigin}/api/Image/series-cover${requestUrl.search}`,
+              Location: `${foreignOrigin}${path}${requestUrl.search}`,
             })
             .end();
           return;
@@ -902,8 +907,8 @@ async function run() {
     await waitFor('offline passage restored after restart', () => web.evaluate(chapter(2)));
     await waitFor('isolated offline chapter after restart', () => web.evaluate(chapterIsolated(2)));
     await waitFor('offline styles restored after restart', () => web.evaluate(styledChapter(2)));
-    assertNoHostileRequests(fixture, 'reopening offline after restart');
     web.assertNoOfflineRequests('offline reload');
+    assertNoHostileRequests(fixture, 'reopening offline after restart');
     if (fixture.offlineRequests.length > 0) {
       throw new Error(
         `Turnleaf sent authenticated requests offline (${offlineRequestsBeforeRestart} before restart): ${fixture.offlineRequests.join(', ')}.`,

@@ -76,6 +76,8 @@ export const pt: PartialMessages = {
   'onboarding.error.missingAuthKey': 'Insira uma chave de autenticação do Kavita.',
   'onboarding.error.noBookLibraries':
     'Esta conta não tem bibliotecas de livros ou light novels. Outros tipos de mídia não são suportados.',
+  'onboarding.error.apiNotFound404':
+    'A API do Kavita não foi encontrada neste endereço (404). Verifique o endereço do servidor ou o subcaminho do proxy reverso, ou cole sua URL OPDS do Kavita.',
   'onboarding.error.reconnectSaveFailed':
     'O novo endereço foi testado com sucesso, mas a configuração local não pôde ser salva. A conexão e a chave salvas foram mantidas; tente reconectar.',
   'onboarding.error.reconnectCleanupFailed':
@@ -274,6 +276,9 @@ export const pt: PartialMessages = {
     'Não foi possível limpar todos os arquivos locais de livros: {detail}. Tente novamente.',
   'library.msg.coverCacheCleared': 'Cache de capas limpo.',
   'library.msg.apiKeyUpdated': 'Chave de API atualizada.',
+  'library.msg.serverAddressUpdated': 'Endereço do servidor atualizado.',
+  'library.msg.previousAuthKeyRemoved':
+    'A chave de autenticação anterior foi removida deste dispositivo.',
   'library.msg.serverRemoved':
     'Servidor removido. Adicione-o novamente para navegar na biblioteca.',
 
@@ -333,6 +338,9 @@ export const pt: PartialMessages = {
   'settings.serverLabel': 'Servidor',
   'settings.addressLabel': 'Endereço',
   'settings.changeServerAddress': 'Alterar endereço do servidor',
+  'settings.changeAddressHelp':
+    'Use isso apenas quando o novo endereço apontar para o mesmo servidor e bibliotecas do Kavita. Deixe "Substituir chave de API" em branco para manter sua chave atual, ou cole uma URL OPDS do Kavita.',
+  'settings.saveAddress': 'Salvar endereço',
   'settings.plainHttpWarning':
     'HTTP sem criptografia está ativado. Qualquer pessoa nesta rede pode observar seu tráfego de leitura e sua chave Kavita. HTTPS é fortemente recomendado.',
   'settings.replaceApiKey': 'Substituir chave de API',
@@ -344,7 +352,19 @@ export const pt: PartialMessages = {
     'Sem conexão de rede. Conecte-se ao Kavita para atualizar a chave de API.',
   'settings.error.noBookLibraries':
     'Esta conta não tem bibliotecas de livros ou light novels. Apenas livros EPUB são suportados.',
+  'settings.error.updateAddressFailed':
+    'O Turnleaf não conseguiu atualizar o endereço do servidor.',
   'settings.error.updateApiKeyFailed': 'O Turnleaf não conseguiu atualizar a chave de API.',
+  'settings.warning.staleCredentialCleanup':
+    'O endereço do servidor foi atualizado, mas a chave de autenticação anterior não pôde ser removida deste dispositivo. Tente a limpeza novamente para removê-la.',
+  'settings.warning.staleCredentialPersistFailed':
+    'O endereço do servidor foi atualizado, mas a chave de autenticação anterior não pôde ser removida nem registrada para limpeza posterior. Tente a limpeza novamente antes de fechar o Turnleaf.',
+  'settings.warning.staleCredentialRetryFailed':
+    'O Turnleaf ainda não conseguiu remover a chave de autenticação anterior deste dispositivo. Tente a limpeza novamente mais tarde.',
+  'settings.warning.staleCredentialRetryPersistFailed':
+    'O Turnleaf ainda não conseguiu remover a chave de autenticação anterior nem salvar o status local da limpeza. Tente a limpeza novamente antes de fechar o Turnleaf.',
+  'settings.warning.staleCredentialStatusPersistFailed':
+    'A chave de autenticação anterior foi removida, mas o status local da limpeza não pôde ser salvo. Tente a limpeza novamente para limpar este aviso.',
   'settings.deleteServer': 'Excluir servidor',
   'settings.storageTitle': 'Armazenamento e manutenção',
   'settings.storageDescription':
@@ -485,6 +505,20 @@ export const pt: PartialMessages = {
   'reader.annotations.passageOnPage': 'Trecho nesta página',
   'reader.annotations.passageOption': 'Trecho {index}: {preview}',
   'reader.annotations.savedTitle': 'Destaques salvos',
+  'reader.annotations.searchLabel': 'Pesquisar destaques e notas',
+  'reader.annotations.searchPlaceholder': 'Pesquisar trechos, notas ou capítulos',
+  'reader.annotations.sortLabel': 'Ordenação',
+  'reader.annotations.sortReadingOrder': 'Ordem de leitura',
+  'reader.annotations.sortNewest': 'Mais recentes primeiro',
+  'reader.annotations.chapterFilterLabel': 'Capítulo',
+  'reader.annotations.allChapters': 'Todos os capítulos',
+  'reader.annotations.noteFilterLabel': 'Filtro',
+  'reader.annotations.filterAll': 'Todos os destaques',
+  'reader.annotations.filterWithNotes': 'Com notas',
+  'reader.annotations.filterWithoutNotes': 'Apenas destaques',
+  'reader.annotations.filteredCount': '{visible} de {total} exibidos',
+  'reader.annotations.noMatches': 'Nenhum destaque corresponde aos seus filtros.',
+  'reader.annotations.clearFilters': 'Limpar filtros',
   'reader.annotations.exportMarkdown': 'Exportar Markdown',
   'reader.annotations.copyMarkdown': 'Copiar Markdown',
   'reader.annotations.exportedMarkdown': 'Markdown exportado',
@@ -523,6 +557,21 @@ export const pt: PartialMessages = {
   'reader.error.linkLocationUnavailable':
     'O local anterior a este link não está mais disponível no EPUB atual.',
   'reader.error.pageDisplayFailed': 'Esta página não pôde ser exibida. Tente reabrir o livro.',
+
+  // Reader illustration viewer
+  'reader.imageViewer.title': 'Visualizador de ilustrações',
+  'reader.imageViewer.closeAriaLabel': 'Fechar visualizador de ilustrações',
+  'reader.imageViewer.zoomOut': 'Diminuir zoom',
+  'reader.imageViewer.zoomIn': 'Aumentar zoom',
+  'reader.imageViewer.fit': 'Ajustar',
+  'reader.imageViewer.fitAriaLabel': 'Ajustar ilustração à tela',
+  'reader.imageViewer.actualSize': '100%',
+  'reader.imageViewer.actualSizeAriaLabel': 'Mostrar ilustração em 100% do tamanho real',
+  'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.canvasAriaLabel': 'Área interativa da ilustração',
+  'reader.imageViewer.keyboardHelp':
+    'Use mais e menos ou os botões para aplicar zoom, as setas ou arraste para mover quando ampliado e Escape para fechar.',
+  'reader.imageViewer.illustrationAlt': 'Ilustração do livro',
 
   // Book accessibility labels
   'bookLabels.byAuthor': 'por {author}',

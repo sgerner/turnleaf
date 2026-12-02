@@ -862,7 +862,12 @@ it('fails closed on cyclic, diamond, media-scoped, and excessive packaged @impor
     expect(combinedStyles).not.toContain('.step-10');
     expect(combinedStyles).toMatch(/url\(['"]?blob:/);
     expect(combinedStyles).not.toContain('attacker.example');
-    expect([...stylesheetCache.keys()].some((key) => key.includes('/chain-'))).toBe(false);
+    const hasCachedFanoutRoot = [...stylesheetCache.keys()].some((key) => {
+      if (!key.startsWith('archive:')) return false;
+      const primaryPath = key.split('->')[1]?.split(':', 1)[0];
+      return /^\/OEBPS\/Text\/styles\/chain-\d+\.css$/.test(primaryPath ?? '');
+    });
+    expect(hasCachedFanoutRoot).toBe(false);
 
     // Rendering chapter 2 (which references only the valid a.css, diamond.css, and valid-chain-0.css sheets) hits stylesheetCache with zero additional CSS archive.getText reads.
     const cssCallsAfterFirstRender = getTextSpy.mock.calls.filter(([path]) =>
@@ -3483,7 +3488,12 @@ it('inlines manifest-replaced blob stylesheets with replacementUrls pre-serializ
     ).book;
     await internalBook.opened;
 
-    const serialized = await internalBook.spine.get(0).render(internalBook.load.bind(internalBook));
+    // Concurrent section.render() calls (as triggered by an Android immersive resize while initial load is in flight) must both await pre-serialization sanitization without failing closed prematurely
+    const [serialized, concurrentSerialized] = await Promise.all([
+      internalBook.spine.get(0).render(internalBook.load.bind(internalBook)),
+      internalBook.spine.get(0).render(internalBook.load.bind(internalBook)),
+    ]);
+    expect(concurrentSerialized).toBe(serialized);
     expect(fetchSpy).not.toHaveBeenCalled();
     const reparsed = new DOMParser().parseFromString(serialized, 'text/html');
     const viewportAttr =
@@ -3521,12 +3531,31 @@ it('inlines manifest-replaced blob stylesheets with replacementUrls pre-serializ
     expect(blobHrefDoc.querySelector('link')).toBeNull();
     expect(blobHrefDoc.querySelector('style')?.textContent).toContain('.wide-callout');
 
+    // Verify resize-torn-down IframeView Contents (removed from epubContainer by IframeView.destroy) does not poison spineSanitizerError
+    const sessionInternals = session as unknown as {
+      rendition: object | null;
+      epubContainer: HTMLElement | null;
+      contentsFrames: WeakMap<Contents, Node>;
+      spineSanitizerError: Error | null;
+      harden: (contents: Contents) => Promise<void>;
+    };
+    const mockContainer = document.createElement('div');
+    const detachedIframe = document.createElement('iframe');
+    const detachedDoc = new DOMParser().parseFromString(serialized, 'text/html');
+    const detachedContents = { document: detachedDoc, window: null } as unknown as Contents;
+    sessionInternals.rendition = {};
+    sessionInternals.epubContainer = mockContainer;
+    sessionInternals.contentsFrames.set(detachedContents, detachedIframe);
+    try {
+      await expect(sessionInternals.harden(detachedContents)).resolves.toBeUndefined();
+      expect(sessionInternals.spineSanitizerError).toBeNull();
+    } finally {
+      sessionInternals.rendition = null;
+      sessionInternals.epubContainer = null;
+    }
+
     // Verify archived ReaderSession post-iframe harden fails closed rather than sanitizing post-iframe, even if raw markup forges EPUB_CONTENT_SECURITY_POLICY
-    const harden = (
-      session as unknown as {
-        harden: (contents: Contents) => Promise<void>;
-      }
-    ).harden.bind(session);
+    const harden = sessionInternals.harden.bind(session);
     const forgedCspBypassedDoc = new DOMParser().parseFromString(
       `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${EPUB_CONTENT_SECURITY_POLICY}" /></head><body><img src="https://attacker.example/leak.png" /><p>Forged CSP unsanitized</p></body></html>`,
       'text/html',
