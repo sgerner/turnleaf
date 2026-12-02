@@ -588,6 +588,15 @@ describe('Library filter preference persistence', () => {
     flushSync(() => {
       removeButton!.click();
     });
+    const confirmDialog = target.querySelector<HTMLElement>('[role="alertdialog"]');
+    expect(confirmDialog).not.toBeNull();
+    const confirmPermanentButton = [...confirmDialog!.querySelectorAll('button')].find(
+      (button) => button.textContent?.trim() === 'Remove permanently',
+    );
+    expect(confirmPermanentButton).toBeDefined();
+    flushSync(() => {
+      confirmPermanentButton!.click();
+    });
     await vi.waitFor(async () => {
       const prefs = await getPreferences(['libraryAuthor', 'librarySeries']);
       expect(prefs.get('libraryAuthor')).toBe('');
