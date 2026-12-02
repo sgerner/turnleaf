@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { loadThemeCssVariables } from '../themes/fixtures/theme-css';
 import { skeletonThemes } from '../themes/themes';
 import {
   blendRgb,
@@ -10,24 +11,6 @@ import {
   parseCssColor,
   resolveReaderPalette,
 } from './color-contrast';
-
-function extractCssVariables(css: string): Map<string, string> {
-  const tokens = new Map<string, string>();
-  for (const match of css.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
-    if (match[1] && match[2]) {
-      tokens.set(match[1].trim(), match[2].trim());
-    }
-  }
-  return tokens;
-}
-
-function loadThemeVariables(theme: string): Map<string, string> {
-  const filePath =
-    theme === 'eink'
-      ? resolve(process.cwd(), 'src/lib/themes/eink.css')
-      : resolve(process.cwd(), 'node_modules/@skeletonlabs/skeleton/src/themes', `${theme}.css`);
-  return extractCssVariables(readFileSync(filePath, 'utf8'));
-}
 
 describe('color-contrast utilities', () => {
   it('parses hex, rgb, hsl, oklch, oklab, lab, and lch CSS colors', () => {
@@ -55,6 +38,11 @@ describe('color-contrast utilities', () => {
 
     const lchAccent = parseCssColor('lch(55% 65 260)');
     expect(lchAccent).not.toBeNull();
+    expect(parseCssColor('hsl(100grad 100% 50%)')).toEqual(parseCssColor('hsl(90deg 100% 50%)'));
+    expect(parseCssColor('lch(55% 65 100grad)')).toEqual(parseCssColor('lch(55% 65 90deg)'));
+    expect(parseCssColor('hsl(100gon 100% 50%)')).toBeNull();
+    expect(parseCssColor('lch(55% 65 100gon)')).toBeNull();
+    expect(parseCssColor('oklch(0.6 0.15 100gon)')).toBeNull();
     expect(parseCssColor('not-a-color')).toBeNull();
   });
 
@@ -98,9 +86,9 @@ describe('color-contrast utilities', () => {
     expect(skeletonThemes).toHaveLength(23);
 
     for (const theme of skeletonThemes) {
-      const vars = loadThemeVariables(theme);
+      const vars = loadThemeCssVariables(theme);
       for (const mode of ['light', 'dark'] as const) {
-        const palette = resolveReaderPalette(mode, (token) => vars.get(token) ?? '');
+        const palette = resolveReaderPalette(mode, (token) => vars[token] ?? '');
         const bg = parseCssColor(palette.background)!;
         const text = parseCssColor(palette.text)!;
         const link = parseCssColor(palette.link)!;
