@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import type { SQLInputValue } from 'node:sqlite';
 import type { capSQLiteSet } from '@capacitor-community/sqlite';
 import type { ServerConfig } from '../database';
@@ -45,6 +46,9 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
       if (state.database) state.database.close();
       state.database = null;
       state.isOpen = false;
+    },
+    async getUrl(): Promise<{ url: string }> {
+      return { url: pathToFileURL(state.databasePath).href };
     },
     async isDBOpen(): Promise<{ result: boolean }> {
       return { result: state.isOpen && state.database !== null };
