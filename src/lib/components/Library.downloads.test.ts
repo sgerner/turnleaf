@@ -40,6 +40,7 @@ const mocks = vi.hoisted(() => {
   }
 
   const dbConnection = {
+    getUrl: vi.fn(async () => ({ url: 'file:///tmp/turnleafSQLite.db' })),
     isDBOpen: vi.fn(async () => ({ result: sqliteDb !== null })),
     open: vi.fn(async () => {
       ensureSqlite();

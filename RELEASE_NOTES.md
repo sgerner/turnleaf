@@ -4,6 +4,7 @@
 
 - fix(downloads): fence unwinding download finalizers and post-commit backup cleanup
 - fix(downloads): fence deferred renames, preserve prior copies, and clean up late listeners
+- fix: verify SQLite locks and handle closure during cold reset
 - feat: continue EPUB search results in bounded batches
 - feat: share the language selector and follow system language changes
 - feat: translate startup and connection errors and reflow localized controls
