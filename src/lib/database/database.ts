@@ -254,6 +254,7 @@ function withoutRemoteProgressMarkers(book: BookRecord): BookRecord {
 }
 
 let connection: SQLiteDBConnection | null = null;
+let sqliteConnection: SQLiteConnection | null = null;
 let opening: Promise<SQLiteDBConnection> | null = null;
 let pendingCleanupHandle: SQLiteDBConnection | null = null;
 let pendingRegistryCleanup = false;
@@ -500,6 +501,11 @@ function updateBrowserState(mutate: (state: BrowserDatabaseState) => boolean | v
   return true;
 }
 
+function getSqliteConnection(): SQLiteConnection {
+  sqliteConnection ??= new SQLiteConnection(CapacitorSQLite);
+  return sqliteConnection;
+}
+
 export async function openDatabase(): Promise<SQLiteDBConnection> {
   if (!Capacitor.isNativePlatform()) {
     throw new Error('Browser preview uses localStorage-backed storage.');
@@ -580,7 +586,7 @@ async function openNativeDatabase(epochAtOpen: number): Promise<SQLiteDBConnecti
     assertCurrentEpoch();
   }
 
-  const sqlite = new SQLiteConnection(CapacitorSQLite);
+  const sqlite = getSqliteConnection();
   const consistency = await sqlite.checkConnectionsConsistency();
   assertCurrentEpoch();
   const existing = (await sqlite.isConnection('turnleaf', false)).result;
@@ -686,7 +692,10 @@ async function closeDatabaseHandleVerified(handle: ClosableDatabaseHandle): Prom
   } catch (error) {
     if (!isNoConnectionOrAlreadyClosedError(error, true)) {
       const message = error instanceof Error ? error.message : String(error);
-      if (/still in transaction/i.test(message) && typeof handle.rollbackTransaction === 'function') {
+      if (
+        /still in transaction/i.test(message) &&
+        typeof handle.rollbackTransaction === 'function'
+      ) {
         await handle.rollbackTransaction();
         await handle.close();
       } else {
@@ -711,8 +720,18 @@ async function isPluginDatabaseStillOpen(database: string): Promise<boolean> {
 }
 
 async function closeNativeConnectionVerified(database: string): Promise<void> {
+  const sqlite = getSqliteConnection() as Partial<SQLiteConnection>;
   const plugin = CapacitorSQLite as Partial<typeof CapacitorSQLite>;
-  if (typeof plugin.closeConnection === 'function') {
+  if (typeof sqlite.closeConnection === 'function') {
+    try {
+      await sqlite.closeConnection(database, false);
+    } catch (error) {
+      if (!isNoConnectionOrAlreadyClosedError(error, false)) {
+        throw error;
+      }
+      sqliteConnection = null;
+    }
+  } else if (typeof plugin.closeConnection === 'function') {
     try {
       await plugin.closeConnection({ database, readonly: false });
     } catch (error) {
@@ -724,8 +743,9 @@ async function closeNativeConnectionVerified(database: string): Promise<void> {
   if (await isPluginDatabaseStillOpen(database)) {
     throw new Error(`Native SQLite database ${database} remained open.`);
   }
-  if (typeof plugin.isConnection === 'function') {
-    const registered = await plugin.isConnection({ database, readonly: false });
+  const activeSqlite = getSqliteConnection() as Partial<SQLiteConnection>;
+  if (typeof activeSqlite.isConnection === 'function') {
+    const registered = await activeSqlite.isConnection(database, false);
     if (registered?.result === true) {
       throw new Error(`Native SQLite connection ${database} remained registered.`);
     }
@@ -1005,7 +1025,12 @@ function purgeBrowserServerData(
         key.startsWith(annotationsPrefix) ||
         key.startsWith(historyPrefix),
     );
-  if (!matchesActiveServer && matchingBookIds.size === 0 && !hasMatchingQueue && !hasMatchingPrefs) {
+  if (
+    !matchesActiveServer &&
+    matchingBookIds.size === 0 &&
+    !hasMatchingQueue &&
+    !hasMatchingPrefs
+  ) {
     return false;
   }
   for (const bookId of matchingBookIds) {

@@ -74,7 +74,6 @@ vi.mock('@capacitor-community/sqlite', () => ({
       native.isOpen = false;
     },
     isDBOpen: async () => ({ result: native.isOpen }),
-    isConnection: async () => ({ result: native.isOpen }),
     deleteDatabase: async () => {
       if (native.failDeleteDatabaseWith) {
         const error = native.failDeleteDatabaseWith;

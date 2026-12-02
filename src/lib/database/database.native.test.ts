@@ -18,9 +18,6 @@ const mocks = vi.hoisted(() => {
   const pluginIsDBOpen = vi.fn<
     (options: { database: string; readonly: boolean }) => Promise<{ result: boolean }>
   >(async () => ({ result: false }));
-  const pluginIsConnection = vi.fn<
-    (options: { database: string; readonly: boolean }) => Promise<{ result: boolean }>
-  >(async () => ({ result: false }));
   const executeSet = vi.fn<(tasks: capSQLiteSet[]) => Promise<capSQLiteChanges>>(async () => ({
     changes: { changes: 0 },
   }));
@@ -54,7 +51,6 @@ const mocks = vi.hoisted(() => {
     deleteFilesystemFile,
     executeSet,
     getPlatform: () => platform,
-    pluginIsConnection,
     pluginIsDBOpen,
     reset() {
       databaseVersion = 8;
@@ -92,7 +88,6 @@ vi.mock('@capacitor-community/sqlite', () => ({
   CapacitorSQLite: {
     closeConnection: mocks.closeConnection,
     deleteDatabase: vi.fn(async () => undefined),
-    isConnection: mocks.pluginIsConnection,
     isDBOpen: mocks.pluginIsDBOpen,
   },
   SQLiteConnection: class {
@@ -856,22 +851,26 @@ it('requires verified native closure before unlinking, blocks overlapping opens,
 
   // 3. Android "still in transaction" rolls back and retries close(), but unverified plugin registry/open state still blocks fallback unlink
   mocks.db.close
-    .mockRejectedValueOnce(new Error('Close: database turnleaf failed to close still in transaction'))
+    .mockRejectedValueOnce(
+      new Error('Close: database turnleaf failed to close still in transaction'),
+    )
     .mockResolvedValueOnce(undefined);
   vi.mocked(CapacitorSQLite.deleteDatabase).mockRejectedValueOnce(
     new Error('DeleteDB: SQLiteDatabaseCorruptException'),
   );
   mocks.pluginIsDBOpen.mockResolvedValueOnce({ result: true });
 
-  await expect(resetLocalDatabase()).rejects.toThrow('Native SQLite database turnleaf remained open.');
+  await expect(resetLocalDatabase()).rejects.toThrow(
+    'Native SQLite database turnleaf remained open.',
+  );
   expect(mocks.db.rollbackTransaction).toHaveBeenCalledOnce();
   expect(mocks.deleteAndroidFiles).not.toHaveBeenCalled();
 
-  // 4. Registered connection remaining in plugin dictionary also blocks fallback unlink
+  // 4. Registered connection remaining in SQLiteConnection dictionary also blocks fallback unlink
   vi.mocked(CapacitorSQLite.deleteDatabase).mockRejectedValueOnce(
     new Error('DeleteDB: SQLiteDatabaseCorruptException'),
   );
-  mocks.pluginIsConnection.mockResolvedValueOnce({ result: true });
+  mocks.sqlite.isConnection.mockResolvedValueOnce({ result: true });
   await expect(resetLocalDatabase()).rejects.toThrow(
     'Native SQLite connection turnleaf remained registered.',
   );
