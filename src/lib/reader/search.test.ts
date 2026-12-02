@@ -12,10 +12,6 @@ import {
   searchSectionMatches,
   selectChapterStepMatch,
   sortChapterSearchMatches,
-  splitReaderSearchExcerpt,
-  type ReaderSearchCursor,
-  type ReaderSectionSearchCursor,
-  type ReaderSectionSearchMatch,
 } from './search';
 import { ReaderSession } from './session';
 
@@ -35,58 +31,6 @@ describe('reader search helpers', () => {
   it('keeps short excerpts and clips long excerpts around the middle', () => {
     expect(clipReaderSearchExcerpt('  A short result  ')).toBe('A short result');
     expect(clipReaderSearchExcerpt('abcdefghijklmnopqrstuvwxyz', 10)).toBe('…ijklmnop…');
-  });
-
-  it('centers long excerpts around matches at paragraph start, middle, and end offsets', () => {
-    const query = 'Lantern';
-    const filler = 'x'.repeat(500);
-
-    for (const offset of [0, 12, 75, 145, 250, 355, 425, 485, 493]) {
-      const paragraph = `${filler.slice(0, offset)}${query}${filler.slice(offset + query.length)}`;
-      const clipped = clipReaderSearchExcerpt(paragraph, 180, 'lantern');
-      expect(clipped.length).toBeLessThanOrEqual(180);
-      expect(clipped.toLowerCase()).toContain('lantern');
-    }
-
-    const startExcerpt = clipReaderSearchExcerpt(`Lantern ${'a'.repeat(492)}`, 180, 'lantern');
-    expect(startExcerpt.startsWith('Lantern ')).toBe(true);
-    expect(startExcerpt.endsWith('…')).toBe(true);
-
-    const endExcerpt = clipReaderSearchExcerpt(`${'a'.repeat(492)} Lantern`, 180, 'lantern');
-    expect(endExcerpt.startsWith('…')).toBe(true);
-    expect(endExcerpt.endsWith(' Lantern')).toBe(true);
-  });
-
-  it('treats regex special characters literally when centering and splitting excerpts', () => {
-    const paragraph = `${'intro '.repeat(45)}See footnote [1.2] (a+b?) at the margin.${' outro'.repeat(45)}`;
-    const clipped = clipReaderSearchExcerpt(paragraph, 80, '[1.2] (a+b?)');
-    expect(clipped).toContain('[1.2] (a+b?)');
-
-    expect(splitReaderSearchExcerpt(clipped, '[1.2] (A+B?)')).toEqual([
-      expect.objectContaining({ match: false }),
-      { text: '[1.2] (a+b?)', match: true },
-      expect.objectContaining({ match: false }),
-    ]);
-  });
-
-  it('splits excerpts into plain and case-preserving matched segments without HTML injection', () => {
-    expect(
-      splitReaderSearchExcerpt(
-        'Quiet RIVER meets another river beside <script>alert(1)</script>.',
-        '  river ',
-      ),
-    ).toEqual([
-      { text: 'Quiet ', match: false },
-      { text: 'RIVER', match: true },
-      { text: ' meets another ', match: false },
-      { text: 'river', match: true },
-      { text: ' beside <script>alert(1)</script>.', match: false },
-    ]);
-
-    expect(splitReaderSearchExcerpt('Unmatched sentence.', '')).toEqual([
-      { text: 'Unmatched sentence.', match: false },
-    ]);
-    expect(splitReaderSearchExcerpt('', 'river')).toEqual([]);
   });
 
   it('matches phrases spanning more than five sequential inline text nodes', () => {
@@ -245,6 +189,32 @@ describe('reader search helpers', () => {
     expect(cfiFromRange).not.toHaveBeenCalled();
   });
 
+  it('resumes section batches without regenerating CFIs for earlier matches', () => {
+    const doc = parseXhtml(
+      `<html xmlns="http://www.w3.org/1999/xhtml"><body>${Array.from(
+        { length: 6 },
+        (_, index) => `<p>Beacon ${index + 1}</p>`,
+      ).join('')}</body></html>`,
+    );
+    const cfiFromRange = vi.fn(
+      (range: Range) => `cfi:${range.startContainer.parentElement?.textContent}`,
+    );
+
+    const firstBatch = searchSectionMatches(doc, 'beacon', cfiFromRange, { limit: 2 });
+    expect(firstBatch.matches.map((match) => match.excerpt)).toEqual(['Beacon 1', 'Beacon 2']);
+    expect(firstBatch.hasMore).toBe(true);
+    expect(firstBatch.nextCursor).not.toBeNull();
+    expect(cfiFromRange).toHaveBeenCalledTimes(2);
+
+    const secondBatch = searchSectionMatches(doc, 'beacon', cfiFromRange, {
+      limit: 2,
+      cursor: firstBatch.nextCursor,
+    });
+    expect(secondBatch.matches.map((match) => match.excerpt)).toEqual(['Beacon 3', 'Beacon 4']);
+    expect(secondBatch.hasMore).toBe(true);
+    expect(cfiFromRange).toHaveBeenCalledTimes(4);
+  });
+
   it('stops scanning immediately when AbortSignal is aborted before or mid-chapter', () => {
     const paragraphs = Array.from(
       { length: 25 },
@@ -388,200 +358,6 @@ describe('reader search helpers', () => {
       expect(secondSection.document).toBeUndefined();
     } finally {
       session.destroy();
-    }
-  });
-
-  it('resumes dense multi-page section batches via cursor without quadratic cfiFromRange replay or DOM re-walks', () => {
-    const pagesMarkup = Array.from({ length: 12 }, (_, pageIdx) => {
-      const paragraphs = Array.from({ length: 14 }, (__, pIdx) => {
-        const ordinal = pageIdx * 14 + pIdx + 1;
-        if (ordinal % 5 === 0) {
-          return `<p data-skip="${ordinal % 25 === 0 ? 'true' : 'false'}">Page ${pageIdx + 1} paragraph ${ordinal}: <em>lan</em><span>tern</span> alpha and LANTERN beta along the pier.</p>`;
-        }
-        return `<p data-skip="false">Page ${pageIdx + 1} paragraph ${ordinal}: Harbor Lantern watchtower ${ordinal}.</p>`;
-      }).join('');
-      return `<section data-page="${pageIdx + 1}">${paragraphs}</section>`;
-    }).join('');
-    const markup = `<html xmlns="http://www.w3.org/1999/xhtml"><body>${pagesMarkup}</body></html>`;
-    const doc = parseXhtml(markup);
-    const buildCfi = cfiBuilder('/6/8[dense-ch]');
-
-    const makeCfiResolver = (counter: { calls: number }) => (range: Range) => {
-      counter.calls += 1;
-      const parent =
-        range.startContainer.nodeType === Node.ELEMENT_NODE
-          ? (range.startContainer as Element)
-          : range.startContainer.parentElement;
-      if (parent?.closest('p')?.getAttribute('data-skip') === 'true') {
-        return '';
-      }
-      return buildCfi(range);
-    };
-
-    const baselineCounter = { calls: 0 };
-    const expected = searchSectionDocument(doc, 'lantern', makeCfiResolver(baselineCounter));
-    expect(expected.length).toBeGreaterThan(180);
-    expect(new Set(expected.map((match) => match.cfi)).size).toBe(expected.length);
-
-    // 1. Live loaded Document across batches: 1 DOM walk total and strictly linear cfiFromRange calls.
-    const liveDoc = parseXhtml(markup);
-    const treeWalkerSpy = vi.spyOn(liveDoc, 'createTreeWalker');
-    const batchedCounter = { calls: 0 };
-    const batchedResolver = makeCfiResolver(batchedCounter);
-    const collectedLive: ReaderSectionSearchMatch[] = [];
-    const perBatchCalls: number[] = [];
-    let sectionCursor: ReaderSectionSearchCursor | null = null;
-    const batchLimit = 35;
-
-    do {
-      const before = batchedCounter.calls;
-      const batch = searchSectionMatches(liveDoc, 'lantern', batchedResolver, {
-        limit: batchLimit,
-        cursor: sectionCursor,
-      });
-      const delta = batchedCounter.calls - before;
-      perBatchCalls.push(delta);
-      // At most batchLimit valid matches + any empty-CFI candidates inside that slice (never prior batches).
-      expect(delta).toBeLessThanOrEqual(batchLimit + 4);
-      collectedLive.push(...batch.matches);
-      sectionCursor = batch.nextCursor;
-      expect(batch.hasMore).toBe(sectionCursor !== null);
-    } while (sectionCursor !== null);
-
-    expect(perBatchCalls.length).toBeGreaterThanOrEqual(6);
-    expect(treeWalkerSpy).toHaveBeenCalledTimes(1);
-    expect(batchedCounter.calls).toBe(baselineCounter.calls);
-    expect(collectedLive).toEqual(expected);
-
-    // 2. Unloaded/re-parsed Document per batch (simulating section.unload() + section.load()): still zero prior CFI replay.
-    const reloadCounter = { calls: 0 };
-    const collectedReloaded: ReaderSectionSearchMatch[] = [];
-    let reloadCursor: ReaderSectionSearchCursor | null = null;
-    let offset = 0;
-
-    do {
-      const freshDoc = parseXhtml(markup);
-      const before = reloadCounter.calls;
-      const batch = searchSectionMatches(freshDoc, 'lantern', makeCfiResolver(reloadCounter), {
-        limit: batchLimit,
-        offset,
-        cursor: reloadCursor,
-      });
-      expect(reloadCounter.calls - before).toBeLessThanOrEqual(batchLimit + 4);
-      collectedReloaded.push(...batch.matches);
-      offset += batch.matches.length;
-      reloadCursor = batch.nextCursor;
-    } while (reloadCursor !== null);
-
-    expect(reloadCounter.calls).toBe(baselineCounter.calls);
-    expect(collectedReloaded).toEqual(expected);
-  });
-
-  it('streams dense multi-page chapters across ReaderSession.searchBatch batches with linear EpubCFI generation', async () => {
-    const buildDenseMarkup = (chapterNumber: number, paragraphCount: number): string => {
-      const body = Array.from({ length: paragraphCount }, (_, idx) => {
-        const n = idx + 1;
-        return n % 4 === 0
-          ? `<p>Chapter ${chapterNumber} page ${Math.ceil(n / 12)} entry ${n}: <em>Voy</em><span>age</span> log and second voyage bearing.</p>`
-          : `<p>Chapter ${chapterNumber} page ${Math.ceil(n / 12)} entry ${n}: Steady voyage across northern waters.</p>`;
-      }).join('');
-      return `<html xmlns="http://www.w3.org/1999/xhtml"><body>${body}</body></html>`;
-    };
-
-    const chapterConfigs = [
-      { index: 0, href: 'Text/dense-1.xhtml', base: '/6/2[dense-1]', count: 112, wasLoaded: true },
-      { index: 1, href: 'Text/dense-2.xhtml', base: '/6/4[dense-2]', count: 104, wasLoaded: false },
-      { index: 2, href: 'Text/dense-3.xhtml', base: '/6/6[dense-3]', count: 52, wasLoaded: false },
-    ];
-
-    const createSections = () =>
-      chapterConfigs.map((cfg) => {
-        const markup = buildDenseMarkup(cfg.index + 1, cfg.count);
-        const initialDoc = cfg.wasLoaded ? parseXhtml(markup) : undefined;
-        const section = {
-          href: cfg.href,
-          index: cfg.index,
-          document: initialDoc,
-          contents: initialDoc?.documentElement,
-          load: vi.fn(async () => {
-            if (!section.document) {
-              section.document = parseXhtml(markup);
-              section.contents = section.document.documentElement;
-            }
-            return section.contents!;
-          }),
-          cfiFromRange: vi.fn((range: Range) => new EpubCFI(range, cfg.base).toString()),
-          unload: vi.fn(() => {
-            section.document = undefined;
-            section.contents = undefined;
-          }),
-        };
-        return section;
-      });
-
-    const baselineSections = createSections();
-    const baselineSession = new ReaderSession('');
-    const batchedSections = createSections();
-    const batchedSession = new ReaderSession('');
-
-    try {
-      const wireBook = (
-        targetSession: ReaderSession,
-        sections: ReturnType<typeof createSections>,
-      ) => {
-        const internalBook = (targetSession as unknown as { book: Record<string, unknown> }).book;
-        const existingSpineHooks = (internalBook.spine as { hooks?: unknown } | undefined)?.hooks;
-        internalBook.load = vi.fn(async () => document);
-        internalBook.spine = {
-          hooks: existingSpineHooks,
-          each: (visit: (section: unknown) => void) => {
-            for (const section of sections) visit(section);
-          },
-          destroy: vi.fn(),
-        };
-      };
-
-      wireBook(baselineSession, baselineSections);
-      wireBook(batchedSession, batchedSections);
-
-      const expectedBatch = await baselineSession.searchBatch('voyage', undefined, 1000);
-      const expectedTotalMatches = expectedBatch.results.length;
-      expect(expectedTotalMatches).toBe(335);
-
-      const collectedCfis: string[] = [];
-      const collectedExcerpts: string[] = [];
-      const perBatchCfiWork: number[] = [];
-      let cursor: ReaderSearchCursor | null = null;
-
-      do {
-        const beforeCalls = batchedSections.reduce(
-          (sum, section) => sum + section.cfiFromRange.mock.calls.length,
-          0,
-        );
-        const batch = await batchedSession.searchBatch('voyage', undefined, 100, cursor);
-        const afterCalls = batchedSections.reduce(
-          (sum, section) => sum + section.cfiFromRange.mock.calls.length,
-          0,
-        );
-        perBatchCfiWork.push(afterCalls - beforeCalls);
-        expect(afterCalls - beforeCalls).toBe(batch.results.length);
-        collectedCfis.push(...batch.results.map((item) => item.cfi));
-        collectedExcerpts.push(...batch.results.map((item) => item.excerpt));
-        cursor = batch.nextCursor;
-      } while (cursor !== null);
-
-      expect(perBatchCfiWork).toEqual([100, 100, 100, 35]);
-      expect(batchedSections.map((section) => section.cfiFromRange.mock.calls.length)).toEqual(
-        baselineSections.map((section) => section.cfiFromRange.mock.calls.length),
-      );
-      expect(collectedCfis).toEqual(expectedBatch.results.map((item) => item.cfi));
-      expect(collectedExcerpts).toEqual(expectedBatch.results.map((item) => item.excerpt));
-      expect(batchedSections[0]!.unload).not.toHaveBeenCalled();
-      expect(batchedSections[1]!.unload).toHaveBeenCalledTimes(2);
-      expect(batchedSections[2]!.unload).toHaveBeenCalledTimes(2);
-    } finally {
-      baselineSession.destroy();
-      batchedSession.destroy();
     }
   });
 
@@ -888,6 +664,24 @@ describe('reader search helpers', () => {
       expect(capped.scannedChapters).toBe(2);
       expect(capped.totalChapters).toBe(3);
       expect(sC.load).not.toHaveBeenCalled();
+      expect(capped.nextCursor).not.toBeNull();
+
+      sA.load.mockClear();
+      sB.load.mockClear();
+      sC.load.mockClear();
+      const continued = await session.streamSearch('lantern', {
+        limit: 5,
+        cursor: capped.nextCursor,
+      });
+      expect(continued.results).toHaveLength(4);
+      expect(continued.truncated).toBe(false);
+      expect(continued.nextCursor).toBeNull();
+      expect(sA.load).not.toHaveBeenCalled();
+      expect(sB.load).toHaveBeenCalledOnce();
+      expect(sC.load).toHaveBeenCalledOnce();
+      expect(
+        new Set([...capped.results, ...continued.results].map((result) => result.cfi)).size,
+      ).toBe(9);
 
       // 3. Starting stepSearch while streamSearch is mid-load aborts streamSearch and waits for unload before stepping
       activeOps.length = 0;
