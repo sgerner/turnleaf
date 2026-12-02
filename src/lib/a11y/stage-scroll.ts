@@ -4,6 +4,8 @@ const INTERACTIVE_STAGE_TARGET_SELECTOR = [
   'input',
   'select',
   'textarea',
+  'audio',
+  'video',
   'summary',
   '[contenteditable="true"]',
   '[role="button"]',

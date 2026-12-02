@@ -23,6 +23,7 @@
     ReaderSession,
     resolveReaderKeyboardAction,
     resolveReaderSwipeAction,
+    type ReaderIllustration,
     type ReaderLocation,
     type ReaderLinkReturnTarget,
     type ReaderReadingDirection,
@@ -77,11 +78,14 @@
     tocRowHeightFor,
     type IndexedTocNode,
   } from '../reader/toc';
+
   import {
     calculateVirtualWindow,
     readTypographyMetrics,
     type VirtualWindow,
   } from './library-virtualization';
+  import ReaderImageViewer from './ReaderImageViewer.svelte';
+
   import { t } from '../i18n/index.svelte';
 
   type SyncedLocation = {
@@ -140,6 +144,8 @@
   let searchPanel = $state<HTMLElement | null>(null);
   let syncConfirmationPanel = $state<HTMLElement | null>(null);
   let errorPanel = $state<HTMLElement | null>(null);
+  let activeIllustration = $state<ReaderIllustration | null>(null);
+  let imageViewerDialog = $state<HTMLElement | null>(null);
   let settingsOpener: HTMLElement | null = null;
   let tocOpener: HTMLElement | null = null;
   let bookmarksOpener: HTMLElement | null = null;
@@ -147,6 +153,7 @@
   let searchOpener: HTMLElement | null = null;
   let syncConfirmationOpener: HTMLElement | null = null;
   let errorOpener: HTMLElement | null = null;
+  let imageViewerOpener: HTMLElement | null = null;
   let errorRestoreReturnLink = false;
   let toc = $state<TocItem[]>([]);
   let spineHrefs = $state<string[]>([]);
@@ -379,6 +386,7 @@
         }
       },
       handleKeyboardNavigation,
+      (illustration, opener) => openImageViewer(illustration, opener),
       handleFocusTransition,
     );
     if (!destroyed) {
@@ -549,6 +557,9 @@
     if (tocVirtualizationFrame !== null) window.cancelAnimationFrame(tocVirtualizationFrame);
     flushPendingPreferences();
     searchController?.abort();
+    revokeIllustrationUrl(activeIllustration);
+    activeIllustration = null;
+    imageViewerOpener = null;
     const handle = resumeHandle;
     resumeHandle = null;
     void handle?.remove();
@@ -586,13 +597,67 @@
       bookmarksVisible ||
       annotationsVisible ||
       searchVisible ||
+      activeIllustration !== null ||
       pendingSyncLocation !== null ||
       Boolean(error)
     );
   }
 
   function hasTopLevelAlert(): boolean {
-    return pendingSyncLocation !== null || Boolean(error);
+    return activeIllustration !== null || pendingSyncLocation !== null || Boolean(error);
+  }
+
+  function revokeIllustrationUrl(item: ReaderIllustration | null): void {
+    if (item?.revokeOnClose && item.src.startsWith('blob:')) {
+      URL.revokeObjectURL(item.src);
+    }
+  }
+
+  function openImageViewer(
+    illustration: ReaderIllustration,
+    opener: HTMLElement | null = activeElement(),
+  ): void {
+    if (
+      destroyed ||
+      Boolean(error) ||
+      Boolean(pendingSyncLocation) ||
+      settingsVisible ||
+      tocVisible ||
+      bookmarksVisible ||
+      annotationsVisible ||
+      searchVisible
+    ) {
+      revokeIllustrationUrl(illustration);
+      return;
+    }
+    if (activeIllustration && activeIllustration.src !== illustration.src) {
+      revokeIllustrationUrl(activeIllustration);
+    }
+    pauseChromeHide();
+    imageViewerOpener =
+      opener && opener !== document.body && opener !== document.documentElement
+        ? opener
+        : (viewport?.querySelector<HTMLElement>('iframe') ?? activeElement());
+    closeOpenSubpanels();
+    activeIllustration = illustration;
+    focusModal(() => imageViewerDialog);
+  }
+
+  function closeImageViewer(): void {
+    if (!activeIllustration) return;
+    const current = activeIllustration;
+    activeIllustration = null;
+    revokeIllustrationUrl(current);
+    const opener = imageViewerOpener;
+    imageViewerOpener = null;
+    blurIfFocusedInside(imageViewerDialog);
+    restoreModalFocus(
+      opener,
+      () =>
+        viewport?.querySelector<HTMLElement>('iframe') ??
+        (controlsVisible ? readerToolbar : topRevealButton),
+    );
+    resumeChromeHide();
   }
 
   function canDismissError(): boolean {
@@ -615,6 +680,11 @@
     restoreReturnLink = false,
   ): void {
     pauseChromeHide();
+    if (activeIllustration) {
+      revokeIllustrationUrl(activeIllustration);
+      activeIllustration = null;
+      imageViewerOpener = null;
+    }
     errorOpener = opener;
     errorRestoreReturnLink = restoreReturnLink;
     error = message;
@@ -877,6 +947,11 @@
     opener: HTMLElement | null = activeElement(),
   ): void {
     pauseChromeHide();
+    if (activeIllustration) {
+      revokeIllustrationUrl(activeIllustration);
+      activeIllustration = null;
+      imageViewerOpener = null;
+    }
     syncConfirmationOpener = opener;
     closeOpenSubpanels();
     pendingSyncLocation = progress;
@@ -1922,6 +1997,7 @@
     if (pendingSyncLocation) {
       return { panel: syncConfirmationPanel, close: () => closeSyncConfirmation() };
     }
+    if (activeIllustration) return { panel: imageViewerDialog, close: closeImageViewer };
     if (settingsVisible) return { panel: settingsPanel, close: closeSettings };
     if (tocVisible) return { panel: tocPanel, close: closeToc };
     if (bookmarksVisible) return { panel: bookmarksPanel, close: closeBookmarks };
@@ -1947,6 +2023,10 @@
       }
       if (pendingSyncLocation) {
         closeSyncConfirmation();
+        return;
+      }
+      if (activeIllustration) {
+        closeImageViewer();
         return;
       }
       if (settingsVisible) closeSettings();
@@ -2003,6 +2083,10 @@
     }
     if (pendingSyncLocation) {
       closeSyncConfirmation();
+      return true;
+    }
+    if (activeIllustration) {
+      closeImageViewer();
       return true;
     }
     if (settingsVisible) closeSettings();
@@ -3497,6 +3581,14 @@
     ontouchend={handleBottomTouchEnd}
     ontouchcancel={handleBottomTouchEnd}
   ></div>
+
+  {#if activeIllustration}
+    <ReaderImageViewer
+      illustration={activeIllustration}
+      onClose={closeImageViewer}
+      bind:dialogElement={imageViewerDialog}
+    />
+  {/if}
 
   {#if pendingSyncLocation}
     <div

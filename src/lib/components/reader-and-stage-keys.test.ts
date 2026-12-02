@@ -265,6 +265,24 @@ vi.mock('epubjs', () => ({
       resize: vi.fn(),
       destroy: vi.fn(),
     };
+    const tasks: Array<(...args: unknown[]) => unknown> = [];
+    const contentHook = {
+      register(...entries: unknown[]) {
+        for (const entry of entries) {
+          if (typeof entry === 'function') tasks.push(entry as (...args: unknown[]) => unknown);
+        }
+      },
+      deregister(fn: (...args: unknown[]) => unknown) {
+        const index = tasks.indexOf(fn);
+        if (index >= 0) tasks.splice(index, 1);
+      },
+      list() {
+        return tasks;
+      },
+      async trigger(...args: unknown[]) {
+        for (const task of tasks) await task(...args);
+      },
+    };
     return {
       renderTo: vi.fn((target: HTMLElement) => {
         const iframe = document.createElement('iframe');
@@ -288,6 +306,7 @@ vi.mock('epubjs', () => ({
       destroy: vi.fn(),
       packaging: { navPath: '', ncxPath: '' },
       spine: {
+        hooks: { content: contentHook },
         sections,
         each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
           for (const s of sections) visit(s);
@@ -343,7 +362,8 @@ vi.mock('../reader/session', async (importOriginal) => {
       onTap: Parameters<ReaderSessionModule.ReaderSession['open']>[6],
       onSelection?: Parameters<ReaderSessionModule.ReaderSession['open']>[7],
       onKeyboardNavigation?: Parameters<ReaderSessionModule.ReaderSession['open']>[8],
-      onContentFocusChange?: Parameters<ReaderSessionModule.ReaderSession['open']>[9],
+      onIllustration?: Parameters<ReaderSessionModule.ReaderSession['open']>[9],
+      onContentFocusChange?: Parameters<ReaderSessionModule.ReaderSession['open']>[10],
     ): Promise<void> {
       if (this.real) {
         await this.real.open(
@@ -356,6 +376,7 @@ vi.mock('../reader/session', async (importOriginal) => {
           onTap,
           onSelection,
           onKeyboardNavigation,
+          onIllustration,
           onContentFocusChange,
         );
         return;
@@ -1362,7 +1383,7 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
         onReaderOpenChange: (open: boolean) => {
           events.push(`readerOpen:${open}`);
         },
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
         onServerDeleted: vi.fn(),
       },
     });
