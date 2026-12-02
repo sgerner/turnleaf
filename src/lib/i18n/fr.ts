@@ -12,6 +12,7 @@ export const fr: PartialMessages = {
   'common.light': 'Clair',
   'common.dark': 'Sombre',
   'common.opensInNewTab': '(s’ouvre dans un nouvel onglet)',
+  'confirm.errorFailed': 'L’action n’a pas pu être effectuée. Réessayez.',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Ouverture de Turnleaf',
@@ -264,6 +265,7 @@ export const fr: PartialMessages = {
   'library.msg.savedPositionChangedResync':
     'La position de lecture enregistrée a changé. Synchronisez à nouveau pour réessayer.',
   'library.msg.markedAsRead': '{title} marqué comme lu.',
+  'library.msg.removedBook': '{title} supprimé de cet appareil.',
   'library.msg.removeAllConfirmOne': 'Supprimer {count} livre téléchargé de cet appareil ?',
   'library.msg.removeAllConfirmOther': 'Supprimer {count} livres téléchargés de cet appareil ?',
   'library.msg.removedAllOne': '{count} livre téléchargé supprimé. Kavita n’a pas été modifié.',
@@ -299,6 +301,37 @@ export const fr: PartialMessages = {
   'bookActions.syncFurthestRead': 'Synchroniser la lecture la plus avancée',
   'bookActions.markAsRead': 'Marquer comme lu',
   'bookActions.removeDownload': 'Supprimer le téléchargement',
+
+  // Library destructive action confirmations
+  'library.confirm.markDoneTitle': 'Marquer « {title} » comme lu ?',
+  'library.confirm.markDoneReplaceProgressHideOn':
+    'Cela remplace votre position de lecture enregistrée ({percent}% terminé) par 100 % et synchronise 100 % avec Kavita. « Masquer terminés » est activé, ce livre sera donc masqué de la vue actuelle de la bibliothèque.',
+  'library.confirm.markDoneReplaceProgressHideOff':
+    'Cela remplace votre position de lecture enregistrée ({percent}% terminé) par 100 % et synchronise 100 % avec Kavita. « Masquer terminés » est désactivé, ce livre restera donc visible dans votre bibliothèque.',
+  'library.confirm.markDoneOverwriteProgressHideOn':
+    'Cela écrase toute position de lecture enregistrée par 100 % et synchronise 100 % avec Kavita. « Masquer terminés » est activé, ce livre sera donc masqué de la vue actuelle de la bibliothèque.',
+  'library.confirm.markDoneOverwriteProgressHideOff':
+    'Cela écrase toute position de lecture enregistrée par 100 % et synchronise 100 % avec Kavita. « Masquer terminés » est désactivé, ce livre restera donc visible dans votre bibliothèque.',
+  'library.confirm.removePermanentTitle': 'Supprimer « {title} » définitivement ?',
+  'library.confirm.removePermanentBody':
+    'Kavita ne propose plus ce livre, Turnleaf ne peut donc pas retélécharger cet EPUB. La suppression de l’unique copie locale retire définitivement ce livre de votre bibliothèque.',
+  'library.confirm.removePermanentAction': 'Supprimer définitivement',
+  'library.confirm.removeFailedRetry': 'Impossible de supprimer {title} : {detail}. Réessayez.',
+  'library.confirm.removeAllTitleOne': 'Supprimer {count} livre téléchargé ?',
+  'library.confirm.removeAllTitleOther': 'Supprimer {count} livres téléchargés ?',
+  'library.confirm.removeAllBodyOne':
+    'Cela supprime {count} fichier EPUB local de cet appareil. Votre progression de lecture reste enregistrée et Kavita n’est pas modifié.',
+  'library.confirm.removeAllBodyOther':
+    'Cela supprime {count} fichiers EPUB locaux de cet appareil. Votre progression de lecture reste enregistrée et Kavita n’est pas modifié.',
+  'library.confirm.removeAllMissingOneOfOne':
+    'Cela supprime {count} fichier EPUB local de cet appareil. {missing} livre n’est plus disponible sur Kavita et sera définitivement retiré de votre bibliothèque.',
+  'library.confirm.removeAllMissingOneOfOther':
+    'Cela supprime {count} fichiers EPUB locaux de cet appareil. {missing} livre n’est plus disponible sur Kavita et sera définitivement retiré de votre bibliothèque.',
+  'library.confirm.removeAllMissingOtherOfOther':
+    'Cela supprime {count} fichiers EPUB locaux de cet appareil. {missing} livres ne sont plus disponibles sur Kavita et seront définitivement retirés de votre bibliothèque.',
+  'library.confirm.removeAllChanged':
+    'Les livres téléchargés ont changé pendant l’ouverture de cette confirmation. Vérifiez l’avertissement mis à jour et confirmez à nouveau.',
+  'library.confirm.removeAllAction': 'Supprimer les téléchargements',
 
   // Sync conflict modal
   'conflict.title': 'Choisir où reprendre',
@@ -485,6 +518,11 @@ export const fr: PartialMessages = {
   'reader.bookmarks.nameAriaLabel': 'Nom du marque-page',
   'reader.bookmarks.renameAriaLabel': 'Renommer {label}',
   'reader.bookmarks.deleteAriaLabel': 'Supprimer {label}',
+  'reader.bookmarks.deleteConfirmTitle': 'Supprimer le marque-page ?',
+  'reader.bookmarks.deleteConfirmBody':
+    'Supprimer le marque-page « {label} » de cet appareil ? Cette action est irréversible.',
+  'reader.bookmarks.deleteConfirmAction': 'Supprimer le marque-page',
+  'reader.bookmarks.deleted': 'Marque-page « {label} » supprimé.',
   'reader.bookmarks.limitReached':
     'Vous pouvez enregistrer jusqu’à {max} marque-pages par livre. Supprimez-en un pour en ajouter un autre.',
   'reader.bookmarks.recentTitle': 'Emplacements récents',
@@ -522,6 +560,17 @@ export const fr: PartialMessages = {
   'reader.annotations.editNote': 'Modifier la note',
   'reader.annotations.editNoteAriaLabel': 'Modifier la note pour {excerpt}',
   'reader.annotations.deleteHighlightAriaLabel': 'Supprimer le surlignage {excerpt}',
+  'reader.annotations.deleteHighlightTitle': 'Supprimer le surlignage ?',
+  'reader.annotations.deleteHighlightAndNoteTitle': 'Supprimer le surlignage et la note ?',
+  'reader.annotations.deleteHighlightBody':
+    'Cela supprime définitivement votre surlignage enregistré de cet appareil.',
+  'reader.annotations.deleteHighlightAndNoteBody':
+    'Cela supprime définitivement votre surlignage et votre note enregistrés de cet appareil.',
+  'reader.annotations.deleteHighlightConfirm': 'Supprimer le surlignage',
+  'reader.annotations.previewExcerpt': '« {excerpt} »',
+  'reader.annotations.previewNote': 'Note : {note}',
+  'reader.annotations.highlightDeleted': 'Surlignage supprimé.',
+  'reader.annotations.highlightAndNoteDeleted': 'Surlignage et note supprimés.',
   'reader.annotations.highlightSaved': 'Surlignage enregistré.',
   'reader.annotations.highlightAndNoteSaved': 'Surlignage et note enregistrés.',
   'reader.annotations.limitReached':

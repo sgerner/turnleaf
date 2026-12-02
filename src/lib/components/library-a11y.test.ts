@@ -441,6 +441,17 @@ describe('Library virtualized focus, feed semantics, sticky banner, and modal is
       .find((btn) => btn.textContent?.includes('Mark as read'))!
       .click();
     await settle();
+    const markReadAlert = stage.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    const bookActionsModal = stage.querySelector<HTMLElement>(
+      '[role="dialog"][aria-labelledby="book-actions-title"]',
+    )!;
+    expect(markReadAlert.closest('[inert], [aria-hidden="true"]')).toBeNull();
+    expect(bookActionsModal.parentElement?.inert).toBe(true);
+    expect(bookActionsModal.parentElement?.getAttribute('aria-hidden')).toBe('true');
+    Array.from(markReadAlert.querySelectorAll<HTMLButtonElement>('button'))
+      .find((btn) => btn.textContent?.trim() === 'Mark as read')!
+      .click();
+    await settle();
     expect(document.activeElement).toBe(
       stage.querySelector<HTMLButtonElement>('article[data-book-index="0"] [data-book-open]'),
     );
@@ -463,6 +474,10 @@ describe('Library virtualized focus, feed semantics, sticky banner, and modal is
       ),
     )
       .find((btn) => btn.textContent?.includes('Mark as read'))!
+      .click();
+    await settle();
+    Array.from(stage.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+      .find((btn) => btn.textContent?.trim() === 'Mark as read')!
       .click();
     await settle();
 
