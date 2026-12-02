@@ -191,7 +191,7 @@ describe('sortLibraryBooks', () => {
 });
 
 describe('formatSeriesLabel and formatFileSize', () => {
-  it('formats series names with integer or fractional volume numbers and omits standalone labels', () => {
+  it('formats series names with integer or fractional volume numbers and omits standalone labels', async () => {
     expect(
       formatSeriesLabel(
         makeBook({ id: '1', title: 'Dune Messiah', series: 'Dune', volumeNumber: 2 }),
@@ -209,7 +209,7 @@ describe('formatSeriesLabel and formatFileSize', () => {
       formatSeriesLabel(makeBook({ id: '4', title: 'Standalone', series: null, volumeNumber: 1 })),
     ).toBeNull();
 
-    setLocalePreference('zh-Hans');
+    await setLocalePreference('zh-Hans');
     try {
       expect(
         formatSeriesLabel(
@@ -217,7 +217,7 @@ describe('formatSeriesLabel and formatFileSize', () => {
         ),
       ).toBe('Dune · 第 2 卷');
     } finally {
-      setLocalePreference('system');
+      await setLocalePreference('system');
     }
   });
 

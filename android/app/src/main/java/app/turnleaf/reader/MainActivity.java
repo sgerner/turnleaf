@@ -8,13 +8,26 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import androidx.annotation.RequiresApi;
+import androidx.core.splashscreen.SplashScreen;
+import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
+import java.util.ArrayList;
+import java.util.List;
 
 public class MainActivity extends BridgeActivity {
+    private static final int MAX_CHROME_LAYOUT_ATTEMPTS = 45;
+    private static final long CHROME_LAYOUT_POLL_MS = 16L;
+
+    private int chromeTransitionId = 0;
+    private boolean hasPendingChromeTarget = false;
+    private boolean pendingChromeEnabled = false;
+    private final List<Runnable> pendingChromeCallbacks = new ArrayList<>();
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        SplashScreen.installSplashScreen(this);
         registerPlugin(ReaderChromePlugin.class);
         registerPlugin(VolumeButtonsPlugin.class);
         registerPlugin(KeepAwakePlugin.class);
@@ -35,6 +48,13 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    @Override
+    public void onDestroy() {
+        chromeTransitionId++;
+        flushPendingChromeCallbacks();
+        super.onDestroy();
+    }
+
     void applyReaderChrome(boolean enabled) {
         applyReaderChrome(enabled, null);
     }
@@ -43,13 +63,16 @@ public class MainActivity extends BridgeActivity {
         runOnUiThread(
             () -> {
                 Window window = getWindow();
-                if (window == null) {
+                View decorView = window != null ? window.getDecorView() : null;
+                if (window == null || decorView == null) {
+                    chromeTransitionId++;
+                    flushPendingChromeCallbacks();
                     if (onComplete != null) {
                         onComplete.run();
                     }
                     return;
                 }
-                View decorView = window.getDecorView();
+
                 WindowCompat.setDecorFitsSystemWindows(window, !enabled);
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     applyDisplayCutoutMode(window, enabled);
@@ -66,15 +89,110 @@ public class MainActivity extends BridgeActivity {
                         controller.show(WindowInsetsCompat.Type.systemBars());
                     }
                 }
-                if (onComplete != null) {
-                    if (decorView != null && decorView.isAttachedToWindow()) {
-                        decorView.post(onComplete);
-                    } else {
-                        onComplete.run();
+                decorView.requestApplyInsets();
+
+                if (
+                    hasPendingChromeTarget
+                        && pendingChromeEnabled == enabled
+                        && !pendingChromeCallbacks.isEmpty()
+                ) {
+                    if (onComplete != null) {
+                        pendingChromeCallbacks.add(onComplete);
                     }
+                    return;
                 }
+
+                if (onComplete != null) {
+                    pendingChromeCallbacks.add(onComplete);
+                }
+                if (pendingChromeCallbacks.isEmpty()) return;
+
+                final int transitionId = ++chromeTransitionId;
+                hasPendingChromeTarget = true;
+                pendingChromeEnabled = enabled;
+
+                View targetView = getBridge() != null && getBridge().getWebView() != null
+                    ? getBridge().getWebView()
+                    : decorView;
+                waitForReaderChromeLayout(
+                    decorView,
+                    targetView,
+                    enabled,
+                    transitionId,
+                    0
+                );
             }
         );
+    }
+
+    private void flushPendingChromeCallbacks() {
+        hasPendingChromeTarget = false;
+        if (pendingChromeCallbacks.isEmpty()) {
+            return;
+        }
+        List<Runnable> callbacks = new ArrayList<>(pendingChromeCallbacks);
+        pendingChromeCallbacks.clear();
+        for (Runnable callback : callbacks) {
+            callback.run();
+        }
+    }
+
+    private void completeChromeTransition(int transitionId) {
+        if (transitionId != chromeTransitionId) {
+            return;
+        }
+        flushPendingChromeCallbacks();
+    }
+
+    private void waitForReaderChromeLayout(
+        View decorView,
+        View targetView,
+        boolean enabled,
+        int transitionId,
+        int attempt
+    ) {
+        if (transitionId != chromeTransitionId) {
+            return;
+        }
+        if (isFinishing() || isDestroyed()) {
+            completeChromeTransition(transitionId);
+            return;
+        }
+        WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(decorView);
+        boolean settled = enabled
+            ? (insets != null
+                && !insets.isVisible(WindowInsetsCompat.Type.statusBars())
+                && !insets.isVisible(WindowInsetsCompat.Type.navigationBars()))
+            : (insets == null || insets.isVisible(WindowInsetsCompat.Type.statusBars()));
+        if ((settled && !targetView.isLayoutRequested()) || attempt >= MAX_CHROME_LAYOUT_ATTEMPTS) {
+            if (
+                !targetView.post(
+                    () -> {
+                        if (!targetView.post(() -> completeChromeTransition(transitionId))) {
+                            completeChromeTransition(transitionId);
+                        }
+                    }
+                )
+            ) {
+                completeChromeTransition(transitionId);
+            }
+            return;
+        }
+        if (
+            !decorView.postDelayed(
+                () ->
+                    waitForReaderChromeLayout(
+                        decorView,
+                        targetView,
+                        enabled,
+                        transitionId,
+                        attempt + 1
+                    ),
+                CHROME_LAYOUT_POLL_MS
+            )
+        ) {
+            completeChromeTransition(transitionId);
+        }
     }
 
     @RequiresApi(Build.VERSION_CODES.P)
