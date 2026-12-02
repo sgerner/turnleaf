@@ -6,6 +6,8 @@
 - fix: require durable sync upload intents and receipts before local confirmation
 - fix: route manual Reader sync through generation-bound syncWork
 - Abort stalled progress flushes, recover unconfirmed uploads, and replay deferred sync retries
+- feat: translate startup and connection errors and reflow localized controls
+- fix: restore focus when opening and returning from EPUB links
 - fix: report failed EPUB startup and reopen verified downloads on retry
 - perf: store library catalog books in raw state and update progress immutably
 - fix(reader): bound visible passage discovery to active viewport
