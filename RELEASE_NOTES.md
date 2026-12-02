@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- refactor(themes): extract shared color module and theme CSS test helper
 - test: remove obsolete Svelte shims in virtualization tests
 - refactor(i18n): remove dead locale keys and test bulk download removal
 - refactor: prune dead exports and state in iOS scripts
