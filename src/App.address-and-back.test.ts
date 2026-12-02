@@ -133,6 +133,7 @@ vi.mock('./lib/native/credentials', async (importOriginal) => {
   const actual = await importOriginal<typeof CredentialsModule>();
   return {
     ...actual,
+    prepare: vi.fn(async () => {}),
     getApiKey: mocks.getApiKey,
     saveApiKey: mocks.saveApiKey,
     removeApiKey: mocks.removeApiKey,
@@ -209,7 +210,11 @@ vi.mock('./lib/components/Reader.svelte', async () => {
 
 import App from './App.svelte';
 import { clearDiagnostics, exportDiagnostics } from './lib/diagnostics/log';
-import { LOCALE_PREFERENCE_KEY, setLocalePreference } from './lib/i18n/index.svelte';
+import {
+  clearBootLocaleCache,
+  LOCALE_PREFERENCE_KEY,
+  setLocalePreference,
+} from './lib/i18n/index.svelte';
 import { resetCredentialState } from './lib/native/credentials';
 
 let target: HTMLDivElement;
@@ -355,13 +360,14 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     document.body.appendChild(target);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     if (instance) {
       unmount(instance);
       instance = null;
     }
     target.remove();
-    setLocalePreference('system');
+    await setLocalePreference('system');
+    clearBootLocaleCache();
   });
 
   it('disables native validation and mobile text corrections, parses OPDS pastes, and accepts bare hosts in Onboarding', async () => {
@@ -1137,7 +1143,9 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     mocks.getPreferences.mockResolvedValue(new Map([[LOCALE_PREFERENCE_KEY, 'zh-Hans']]));
 
     instance = mount(App, { target });
-    await settle();
+    await vi.waitFor(() => {
+      expect(target.querySelector<HTMLButtonElement>('[aria-label="打开设置"]')).not.toBeNull();
+    });
 
     target.querySelector<HTMLButtonElement>('[aria-label="打开设置"]')!.click();
     await settle();

@@ -1,4 +1,5 @@
-import type { ConnectionStatus, ConnectionType } from '@capacitor/network';
+import { Capacitor } from '@capacitor/core';
+import { Network, type ConnectionStatus, type ConnectionType } from '@capacitor/network';
 import { EpubTransferError } from '../downloads/native-download';
 import { KavitaError } from './redirects';
 
@@ -16,6 +17,14 @@ export function recordTransportDisconnect(): number {
 export interface TransportCheckOptions {
   native?: boolean;
   browserOnline?: boolean;
+}
+
+export interface StartupNetworkHandoff {
+  readInitialStatus(): Promise<ConnectionStatus | null>;
+  consumeForLibrary(
+    onEventBeforeSubscribe: (status: ConnectionStatus) => void,
+  ): Promise<ConnectionStatus | null>;
+  dispose(): void;
 }
 
 export interface ReachabilityState {
@@ -169,4 +178,136 @@ export function canAttemptKavitaRequest(
     return false;
   }
   return true;
+}
+
+export function createStartupNetworkHandoff(): StartupNetworkHandoff {
+  let disposed = false;
+  let removed = false;
+  let sequence = 0;
+  let latestAppliedSeq = 0;
+  let currentStatus: ConnectionStatus | null = null;
+  let forwarder: ((status: ConnectionStatus) => void) | null = null;
+  let pendingConfirm: Promise<void> | null = null;
+
+  function removeHandle(handle: { remove: () => Promise<void> } | null): void {
+    if (!handle || removed) return;
+    removed = true;
+    void handle.remove().catch(() => {});
+  }
+
+  function handleStatusEvent(nextStatus: ConnectionStatus): void {
+    if (disposed) return;
+    if (forwarder) {
+      forwarder(nextStatus);
+      return;
+    }
+    const seq = ++sequence;
+    if (!Capacitor.isNativePlatform() || nextStatus.connectionType === 'none') {
+      if (!hasActiveTransport(nextStatus, { native: Capacitor.isNativePlatform() })) {
+        recordTransportDisconnect();
+      }
+      latestAppliedSeq = seq;
+      currentStatus = nextStatus;
+      pendingConfirm = null;
+      return;
+    }
+    let work: Promise<void>;
+    try {
+      work = Promise.resolve(Network.getStatus()).then(
+        (liveStatus) => {
+          if (!hasActiveTransport(liveStatus, { native: Capacitor.isNativePlatform() })) {
+            recordTransportDisconnect();
+          }
+          if (disposed || forwarder || seq <= latestAppliedSeq) return;
+          latestAppliedSeq = seq;
+          currentStatus = liveStatus;
+        },
+        () => {
+          if (disposed || forwarder || seq <= latestAppliedSeq) return;
+          latestAppliedSeq = seq;
+          currentStatus = null;
+        },
+      );
+    } catch {
+      if (seq > latestAppliedSeq) {
+        latestAppliedSeq = seq;
+        currentStatus = null;
+      }
+      pendingConfirm = null;
+      return;
+    }
+    const tracked = work.finally(() => {
+      if (pendingConfirm === tracked) {
+        pendingConfirm = null;
+      }
+    });
+    pendingConfirm = tracked;
+  }
+
+  let listenerPromise: Promise<{ remove: () => Promise<void> } | null>;
+  try {
+    listenerPromise = Promise.resolve(
+      Network.addListener('networkStatusChange', handleStatusEvent),
+    ).catch(() => null);
+  } catch {
+    listenerPromise = Promise.resolve(null);
+  }
+  void listenerPromise.then((handle) => {
+    if (disposed) {
+      removeHandle(handle);
+    }
+  });
+
+  const initialSeq = ++sequence;
+  let initialRead: Promise<void>;
+  try {
+    initialRead = Promise.resolve(Network.getStatus()).then(
+      (status) => {
+        if (forwarder || initialSeq <= latestAppliedSeq) return;
+        latestAppliedSeq = initialSeq;
+        currentStatus = status;
+      },
+      () => {
+        if (forwarder || initialSeq <= latestAppliedSeq) return;
+        latestAppliedSeq = initialSeq;
+        currentStatus = null;
+      },
+    );
+  } catch {
+    if (initialSeq > latestAppliedSeq) {
+      latestAppliedSeq = initialSeq;
+      currentStatus = null;
+    }
+    initialRead = Promise.resolve();
+  }
+
+  async function settle(): Promise<ConnectionStatus | null> {
+    await initialRead;
+    while (!disposed && !forwarder && pendingConfirm) {
+      await pendingConfirm;
+    }
+    return currentStatus;
+  }
+
+  return {
+    readInitialStatus(): Promise<ConnectionStatus | null> {
+      return settle();
+    },
+    async consumeForLibrary(
+      onEventBeforeSubscribe: (status: ConnectionStatus) => void,
+    ): Promise<ConnectionStatus | null> {
+      const status = await settle();
+      if (!disposed) {
+        forwarder = onEventBeforeSubscribe;
+      }
+      return status;
+    },
+    dispose(): void {
+      if (disposed) return;
+      disposed = true;
+      forwarder = null;
+      pendingConfirm = null;
+      void listenerPromise.then((handle) => removeHandle(handle));
+    },
+  };
 }
