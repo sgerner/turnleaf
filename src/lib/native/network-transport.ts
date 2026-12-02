@@ -67,5 +67,9 @@ export async function getVerifiedNativeNetworkStatus(): Promise<ConnectionStatus
     }
   }
 
-  return Network.getStatus().catch(() => null);
+  try {
+    return await Network.getStatus();
+  } catch {
+    return null;
+  }
 }
