@@ -4,6 +4,8 @@
 
 - fix(sync): guard sync acknowledgement against reconciled payload changes
 - fix(database): move local_synced_at migration to v15 after ordered v8-v14 predecessors
+- fix: keep diagnostics disclosure target mounted when collapsed
+- fix: expose diagnostics disclosure state and scope startup alerts
 - chore(release): v0.4.1
 
 ## 0.4.1
