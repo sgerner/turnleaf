@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- test(reader): consolidate resize tests and share session mock harnesses
 - fix: use per-book Kavita covers and refresh their cached revisions
 - ci(release): skip Android build and publication when shipping inputs do not change
 - fix: scale virtualized EPUB contents rows and preserve dialog focus
