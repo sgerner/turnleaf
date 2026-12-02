@@ -17,12 +17,14 @@ public class ReaderChromePlugin extends Plugin {
         apply(call::resolve);
     }
 
+    static void applyTo(Activity activity, boolean enabled) {
+        applyTo(activity, enabled, null);
+    }
+
     static void applyTo(Activity activity, boolean enabled, Runnable onComplete) {
         if (activity instanceof MainActivity) {
             ((MainActivity) activity).applyReaderChrome(enabled, onComplete);
-            return;
-        }
-        if (onComplete != null) {
+        } else if (onComplete != null) {
             onComplete.run();
         }
     }
