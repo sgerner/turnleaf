@@ -4,6 +4,8 @@
 
 - Verify real `@capacitor-community/sqlite` wrappers, fence native and browser progress writes across storage clear/reset, and harden mid-chapter EPUB journey recovery
 - Fix Android reading journey DPR pagination, ReaderChrome inset sync, post-reflow progress persistence, and reconnect sync races
+- fix: keep diagnostics disclosure target mounted when collapsed
+- fix: expose diagnostics disclosure state and scope startup alerts
 - chore(release): v0.4.1
 
 ## 0.4.1
