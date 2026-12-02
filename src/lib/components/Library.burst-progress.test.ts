@@ -5,6 +5,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import type * as ThemesModule from '../themes/themes';
 import type * as SessionModule from '../reader/session';
 import type * as DatabaseModule from '../database/database';
+import type * as NativeDownloadModule from '../downloads/native-download';
 import {
   getPendingSync,
   getReadingState,
@@ -45,22 +46,23 @@ vi.mock('@capacitor/app', () => ({
   },
 }));
 
-vi.mock('../downloads/native-download', () => ({
-  EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
-  EpubTransferError: class EpubTransferError extends Error {},
-  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
-  cacheCover: vi.fn(async () => 'cover'),
-  clearCoverCache: vi.fn(async () => {}),
-  clearDownloadedBooks: vi.fn(async () => {}),
-  cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
-  deleteDownloadedEpub: vi.fn(async () => {}),
-  downloadEpub: vi.fn(async () => ({ relativePath: 'books/book-1.epub', size: 1024 })),
-  listDownloadedEpubs: vi.fn(async () => null),
-  verifyDownloadedEpub: vi.fn(async (path: string) => ({
-    relativePath: path,
-    webViewUrl: `blob:${path}`,
-  })),
-}));
+vi.mock('../downloads/native-download', async (importOriginal) => {
+  const actual = await importOriginal<typeof NativeDownloadModule>();
+  return {
+    ...actual,
+    cacheCover: vi.fn(async () => 'cover'),
+    clearCoverCache: vi.fn(async () => {}),
+    clearDownloadedBooks: vi.fn(async () => {}),
+    cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
+    deleteDownloadedEpub: vi.fn(async () => {}),
+    downloadEpub: vi.fn(async () => ({ relativePath: 'books/book-1.epub', size: 1024 })),
+    listDownloadedEpubs: vi.fn(async () => null),
+    verifyDownloadedEpub: vi.fn(async (path: string) => ({
+      relativePath: path,
+      webViewUrl: `blob:${path}`,
+    })),
+  };
+});
 
 vi.mock('../native/credentials', () => ({
   saveApiKey: vi.fn(async () => {}),
@@ -271,7 +273,7 @@ describe('Library + Reader burst turn local progress persistence', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
     flushSync();
@@ -355,7 +357,7 @@ describe('Library + Reader burst turn local progress persistence', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
     flushSync();
