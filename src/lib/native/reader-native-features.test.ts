@@ -248,4 +248,47 @@ describe('reader native features', () => {
 
     await features.disable();
   });
+
+  it('reconciles setPageButtons(false) before setReaderChrome(true) and immediately during delayed chrome layout', async () => {
+    const events: string[] = [];
+    let releaseInitialPageButtons!: () => void;
+    let releaseChrome!: () => void;
+    let firstPageButtonsCall = true;
+    const features = createReaderNativeFeatures(
+      actions({
+        setPageButtons: async (enabled) => {
+          events.push(`pageButtons:${enabled}`);
+          if (firstPageButtonsCall && enabled) {
+            firstPageButtonsCall = false;
+            await new Promise<void>((resolve) => {
+              releaseInitialPageButtons = resolve;
+            });
+          }
+        },
+        setReaderChrome: async (enabled) => {
+          events.push(`chrome:${enabled}`);
+          if (enabled) {
+            await new Promise<void>((resolve) => {
+              releaseChrome = resolve;
+            });
+          }
+        },
+      }),
+    );
+
+    const enabling = features.enable(false, false, true);
+    await vi.waitFor(() => expect(events).toEqual(['pageButtons:true']));
+
+    // Dialog opens while initial setPageButtons(true) is still in flight:
+    // setPageButtons(false) must run before setReaderChrome(true) begins.
+    const disableBeforeChrome = features.setPageButtons(false);
+    releaseInitialPageButtons();
+    await vi.waitFor(() =>
+      expect(events).toEqual(['pageButtons:true', 'pageButtons:false', 'chrome:true']),
+    );
+
+    releaseChrome();
+    await Promise.all([enabling, disableBeforeChrome]);
+    await features.disable();
+  });
 });

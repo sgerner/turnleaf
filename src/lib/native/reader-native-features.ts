@@ -53,10 +53,18 @@ export function createReaderNativeFeatures(
 
       await attempt(actions.hideStatusBar);
       if (!active) return;
+      if (actions.setPageButtons) {
+        do {
+          const target = desiredPageButtons;
+          appliedPageButtons = target;
+          await attempt(() => actions.setPageButtons!(target));
+          if (!active) return;
+        } while (appliedPageButtons !== desiredPageButtons);
+      }
+      chromeEnabled = true;
       await attempt(() => actions.setReaderChrome(true));
       if (!active) return;
-      chromeEnabled = true;
-      if (actions.setPageButtons) {
+      while (actions.setPageButtons && appliedPageButtons !== desiredPageButtons) {
         const target = desiredPageButtons;
         appliedPageButtons = target;
         await attempt(() => actions.setPageButtons!(target));

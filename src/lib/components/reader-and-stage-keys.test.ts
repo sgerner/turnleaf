@@ -208,6 +208,7 @@ vi.mock('../database/database', async (importOriginal) => {
 });
 
 vi.mock('../native/credentials', () => ({
+  prepare: vi.fn(async () => undefined),
   getApiKey: vi.fn(async () => 'test-api-key'),
   saveApiKey: vi.fn(async () => undefined),
   removeApiKey: vi.fn(async () => undefined),
