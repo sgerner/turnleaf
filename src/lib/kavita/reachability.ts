@@ -1,11 +1,9 @@
 import type { ConnectionStatus, ConnectionType } from '@capacitor/network';
 import { EpubTransferError } from '../downloads/native-download';
 import { KavitaError } from './client';
+import { hasActiveTransport, type TransportCheckOptions } from './native-transport';
 
-export interface TransportCheckOptions {
-  native?: boolean;
-  browserOnline?: boolean;
-}
+export { hasActiveTransport, type TransportCheckOptions };
 
 export interface ReachabilityState {
   offline: boolean;
@@ -18,34 +16,6 @@ export interface ReachabilityTransition {
   state: ReachabilityState;
   disconnected: boolean;
   shouldReconnect: boolean;
-}
-
-export function hasActiveTransport(
-  status: ConnectionStatus | null | undefined,
-  options: TransportCheckOptions = {},
-): boolean {
-  if (options.browserOnline === false) {
-    return false;
-  }
-  const native = options.native ?? true;
-  if (native) {
-    if (status == null) {
-      return false;
-    }
-    const connectionType = (status as Partial<ConnectionStatus>).connectionType;
-    if (connectionType === undefined) {
-      return Boolean(status.connected);
-    }
-    return connectionType !== 'none';
-  }
-  if (status == null) {
-    return true;
-  }
-  const connectionType = (status as Partial<ConnectionStatus>).connectionType;
-  if (connectionType === undefined) {
-    return Boolean(status.connected);
-  }
-  return connectionType !== 'none';
 }
 
 export function createReachabilityState(

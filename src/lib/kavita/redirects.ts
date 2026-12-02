@@ -3,6 +3,10 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const SENSITIVE_AUTH_QUERY =
   /^(?:api[_-]?key|x-api-key|authorization|auth|(?:access|refresh)[_-]?token|token|password|secret)$/i;
 
+export type NativeTransportGate = (
+  signal?: AbortSignal,
+) => Promise<boolean | (() => boolean)> | boolean | (() => boolean);
+
 export class KavitaError extends Error {
   constructor(
     message: string,

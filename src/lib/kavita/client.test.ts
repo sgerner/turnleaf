@@ -8,7 +8,11 @@ import { redirectTarget } from './redirects';
 import { readHealthVersion } from './validation';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
 
-const capacitorRuntime = vi.hoisted(() => ({ native: false, connected: true }));
+const capacitorRuntime = vi.hoisted(() => ({
+  native: false,
+  connected: true,
+  networkListeners: new Set<(status: { connected: boolean; connectionType: string }) => void>(),
+}));
 
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
@@ -27,6 +31,21 @@ vi.mock('@capacitor/network', () => ({
       connected: capacitorRuntime.connected,
       connectionType: capacitorRuntime.connected ? 'wifi' : 'none',
     })),
+    addListener: vi.fn(
+      async (
+        eventName: string,
+        listener: (status: { connected: boolean; connectionType: string }) => void,
+      ) => {
+        if (eventName === 'networkStatusChange') {
+          capacitorRuntime.networkListeners.add(listener);
+        }
+        return {
+          remove: async () => {
+            capacitorRuntime.networkListeners.delete(listener);
+          },
+        };
+      },
+    ),
   },
 }));
 
@@ -35,6 +54,7 @@ beforeEach(() => {
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
   capacitorRuntime.native = false;
   capacitorRuntime.connected = true;
+  capacitorRuntime.networkListeners.clear();
   vi.mocked(CapacitorHttp.get).mockReset();
   vi.mocked(CapacitorHttp.request).mockReset();
   vi.mocked(Network.getStatus).mockReset();
@@ -1561,4 +1581,189 @@ it('continues trailing sequential fetches past short pages until advertised tota
   expect(series).toHaveLength(330);
   expect(series[0]?.id).toBe(1);
   expect(series[329]?.id).toBe(1530);
+});
+
+it('rejects native authenticated requests when native offline status arrives during the status probe', async () => {
+  capacitorRuntime.native = true;
+
+  let resolveFirstProbe!: (value: { connected: boolean; connectionType: 'wifi' }) => void;
+  vi.mocked(Network.getStatus).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveFirstProbe = resolve;
+      }),
+  );
+
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+  const pendingSeries = client.getBookSeries();
+  await vi.waitFor(() => expect(capacitorRuntime.networkListeners.size).toBeGreaterThan(0));
+
+  for (const listener of capacitorRuntime.networkListeners) {
+    listener({ connected: false, connectionType: 'none' });
+  }
+  resolveFirstProbe({ connected: false, connectionType: 'wifi' });
+
+  await expect(pendingSeries).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  expect(CapacitorHttp.request).not.toHaveBeenCalled();
+
+  // Also reject when a concurrent status probe observes connectionType 'none' before an older probe resolves.
+  let resolveStaleCellular!: (value: { connected: boolean; connectionType: 'cellular' }) => void;
+  vi.mocked(Network.getStatus)
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveStaleCellular = resolve;
+        }),
+    )
+    .mockResolvedValueOnce({ connected: false, connectionType: 'none' });
+
+  const staleProgress = client.saveProgress({
+    libraryId: 1,
+    seriesId: 1,
+    volumeId: 1,
+    chapterId: 1,
+    pageNum: 2,
+  });
+  await expect(client.getBookSeries()).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+
+  resolveStaleCellular({ connected: true, connectionType: 'cellular' });
+  await expect(staleProgress).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  expect(CapacitorHttp.request).not.toHaveBeenCalled();
+
+  // Conversely, an older offline probe settling after a newer reconnect probe has already confirmed
+  // active Wi-Fi must be marked stale and must not poison the newer reconnect dispatch.
+  let resolveSlowOfflineProbe!: (value: { connected: boolean; connectionType: 'none' }) => void;
+  let holdReconnectProbe!: () => void;
+  vi.mocked(Network.getStatus)
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSlowOfflineProbe = resolve;
+        }),
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          holdReconnectProbe = () => resolve({ connected: false, connectionType: 'wifi' });
+        }),
+    );
+  vi.mocked(CapacitorHttp.request).mockImplementationOnce(async () => {
+    resolveSlowOfflineProbe({ connected: false, connectionType: 'none' });
+    await Promise.resolve();
+    return { status: 204, headers: {}, data: '', url: '' };
+  });
+
+  const supersededAttempt = client.saveProgress({
+    libraryId: 1,
+    seriesId: 1,
+    volumeId: 1,
+    chapterId: 1,
+    pageNum: 3,
+  });
+  const activeReconnectAttempt = client.saveProgress({
+    libraryId: 1,
+    seriesId: 1,
+    volumeId: 1,
+    chapterId: 1,
+    pageNum: 4,
+  });
+  await vi.waitFor(() => expect(holdReconnectProbe).toBeTypeOf('function'));
+  holdReconnectProbe();
+
+  await expect(activeReconnectAttempt).resolves.toBeUndefined();
+  await expect(supersededAttempt).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
+});
+
+it('rejects native authenticated requests when native offline status arrives at dispatch', async () => {
+  capacitorRuntime.native = true;
+
+  // 1. Standalone KavitaClient: probeNativeTransport resolves active Wi-Fi completely, then a microtask
+  // delivers native offline status right at dispatch before CapacitorHttp.request runs.
+  vi.mocked(Network.getStatus).mockImplementationOnce(async () => {
+    queueMicrotask(() => {
+      queueMicrotask(() => {
+        for (const listener of capacitorRuntime.networkListeners) {
+          listener({ connected: false, connectionType: 'none' });
+        }
+      });
+    });
+    return { connected: false, connectionType: 'wifi' };
+  });
+
+  const standaloneClient = new KavitaClient('https://books.example.com', 'abc123');
+  await expect(
+    standaloneClient.saveProgress({
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 1,
+      chapterId: 1,
+      pageNum: 1,
+    }),
+  ).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  expect(CapacitorHttp.request).not.toHaveBeenCalled();
+
+  // 2. Hook-gated KavitaClient (e.g. Library progress flush without AbortSignal):
+  // beforeNativeRequest resolves a synchronous dispatch guard that flips false on disconnect-at-dispatch.
+  let transportLive = true;
+  const gatedClient = new KavitaClient('https://books.example.com', 'abc123', async () => {
+    queueMicrotask(() => {
+      transportLive = false;
+    });
+    return () => transportLive;
+  });
+
+  await expect(
+    gatedClient.saveProgress({
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 1,
+      chapterId: 1,
+      pageNum: 2,
+    }),
+  ).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  expect(CapacitorHttp.request).not.toHaveBeenCalled();
+
+  // 3. Same-origin redirect hop: disconnect-at-dispatch before Hop 2 blocks the second hop.
+  transportLive = true;
+  let hopChecks = 0;
+  vi.mocked(CapacitorHttp.request).mockResolvedValueOnce({
+    status: 307,
+    headers: { Location: '/api/Series/v2/?PageNumber=1&PageSize=500' },
+    data: '',
+    url: '',
+  });
+  const redirectClient = new KavitaClient('https://books.example.com', 'abc123', async () => {
+    hopChecks += 1;
+    if (hopChecks === 2) {
+      queueMicrotask(() => {
+        transportLive = false;
+      });
+    }
+    return () => transportLive;
+  });
+
+  await expect(redirectClient.getBookSeries()).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
 });

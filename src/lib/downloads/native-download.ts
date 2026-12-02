@@ -16,6 +16,7 @@ import {
   createRedirectState,
   KavitaError,
   nativeHeader,
+  type NativeTransportGate,
 } from '../kavita/redirects';
 import { EpubValidationError, validateEpubArchive } from './epub-validation';
 
@@ -279,7 +280,7 @@ async function downloadFileWithRedirects(options: {
   readTimeout?: number;
   signal?: AbortSignal | undefined;
   onHop?: ((url: string) => void) | undefined;
-  beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined;
+  beforeTransfer?: NativeTransportGate | undefined;
 }): Promise<void> {
   const redirects = createRedirectState(
     options.initialUrl,
@@ -289,9 +290,12 @@ async function downloadFileWithRedirects(options: {
   );
   while (true) {
     if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    if (options.beforeTransfer && !(await options.beforeTransfer(options.signal))) {
+    if (options.beforeTransfer) {
+      const allowed = await options.beforeTransfer(options.signal);
       if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      throw new EpubTransferError(undefined, true, true);
+      if (!allowed || (typeof allowed === 'function' && !allowed())) {
+        throw new EpubTransferError(undefined, true, true);
+      }
     }
     if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     options.onHop?.(redirects.currentUrl);
@@ -325,7 +329,7 @@ export async function downloadEpub(
   bookId: string,
   onProgress?: (percent: number) => void,
   serverOrigin?: string,
-  beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
+  beforeTransfer?: NativeTransportGate | undefined,
 ): Promise<DownloadedBookFile> {
   if (!Capacitor.isNativePlatform()) throw new Error('Downloads require the native application.');
   const target = assertSafeTransferTarget(
@@ -470,7 +474,7 @@ export async function cacheCover(
   cacheNamespace = 'default',
   allowDownload: boolean | (() => boolean | Promise<boolean>) = true,
   serverOrigin?: string,
-  beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
+  beforeTransfer?: NativeTransportGate | undefined,
 ): Promise<string> {
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   const target = assertSafeTransferTarget(

@@ -49,6 +49,7 @@
     type CoverLoadItem,
   } from '../downloads/cover-loader';
   import { KavitaClient, KavitaError } from '../kavita/client';
+  import { probeNativeTransport, recordNativeOffline } from '../kavita/native-transport';
   import {
     applyKavitaFailure,
     applyKavitaSuccess,
@@ -155,7 +156,7 @@
           server.id,
           allowCoverDownload,
           serverOrigin,
-          (transferSignal) => !transferSignal?.aborted && networkAvailable({ manual: false }),
+          ensureCoverTransport,
         );
       } catch (error) {
         if (!signal.aborted && isKavitaNetworkFailure(error)) {
@@ -1069,13 +1070,6 @@
     authorFilter = preferences.get('libraryAuthor') ?? '';
     seriesFilter = preferences.get('librarySeries') ?? '';
     viewMode = parseViewMode(preferences.get('libraryView') ?? null);
-    const status = await Network.getStatus().catch(() => null);
-    if (destroyed) return;
-    lastKnownNativeStatus = status;
-    reachability = createReachabilityState(status, transportOptions());
-    if (hasNativeOsTransport(status) && reachability.offline) {
-      scheduleWebViewOnlineCheck();
-    }
     if (cleanupRevision !== initialCleanupRevision) {
       await localReconcileWork;
       if (destroyed) return;
@@ -1084,11 +1078,6 @@
     }
     books = mergeConcurrentDownloads(reconciledBooks);
     retainCoversFor(books);
-    initialRefreshPending = !reachability.offline;
-    loading = false;
-    void refreshSyncStatus();
-    offlineMessage = reachability.offline ? disconnectedLibraryMessage() : '';
-    if (destroyed) return;
     window.addEventListener('online', handleWindowConnectivityEvent);
     window.addEventListener('offline', handleWindowConnectivityEvent);
     cleanups.push(
@@ -1102,25 +1091,49 @@
             applyAcceptedNetworkStatus(nextStatus);
             return;
           }
-          if (nextStatus.connectionType === 'none') {
+          if (!hasActiveTransport(nextStatus, { native: true, browserOnline: true })) {
+            recordNativeOffline();
             lastKnownNativeStatus = nextStatus;
             latestAppliedProbeId = ++statusProbeSequence;
             applyAcceptedNetworkStatus(nextStatus);
             scheduleNativeConnectivityRecheck(revision);
             return;
           }
-          const isPotentialLoss = !hasActiveTransport(nextStatus, {
-            native: true,
-            browserOnline: true,
-          });
-          void confirmNativeNetworkStatus(revision, isPotentialLoss);
+          void confirmNativeNetworkStatus(revision, false);
         }),
       ),
     );
+    if (destroyed) return;
+    const mountRevision = networkStatusRevision;
+    if (Capacitor.isNativePlatform()) {
+      const initialProbe = await probeNativeTransport();
+      if (destroyed) return;
+      if (
+        !initialProbe.stale &&
+        (networkStatusRevision === mountRevision || !initialProbe.active)
+      ) {
+        lastKnownNativeStatus = initialProbe.status;
+        reachability = createReachabilityState(initialProbe.status, transportOptions());
+        if (hasNativeOsTransport(initialProbe.status) && reachability.offline) {
+          scheduleWebViewOnlineCheck();
+        }
+      }
+    } else {
+      const status = await Network.getStatus().catch(() => null);
+      if (destroyed) return;
+      if (networkStatusRevision === mountRevision) {
+        lastKnownNativeStatus = status;
+        reachability = createReachabilityState(status, transportOptions());
+      }
+    }
+    initialRefreshPending = !reachability.offline;
+    loading = false;
+    void refreshSyncStatus();
+    offlineMessage = reachability.offline ? disconnectedLibraryMessage() : '';
     cleanups.push(
       await registerListener(
         await App.addListener('appStateChange', ({ isActive }) => {
-          if (!destroyed && !isActive) void syncProgress(false);
+          if (!destroyed && !isActive && !reachability.offline) void syncProgress(false);
         }),
       ),
     );
@@ -1231,8 +1244,8 @@
       reconnectSettleChecks += 1;
       if (destroyed || !hasNativeOsTransport(lastKnownNativeStatus)) return;
       if (!isNativeWebViewOffline()) {
-        latestAppliedProbeId = ++statusProbeSequence;
-        applyAcceptedNetworkStatus(lastKnownNativeStatus);
+        clearNativeConnectivityRecheckTimer();
+        void confirmNativeNetworkStatus(++networkStatusRevision, false);
       } else {
         scheduleWebViewOnlineCheck();
       }
@@ -1251,19 +1264,26 @@
 
   function handleWindowConnectivityEvent(): void {
     if (!Capacitor.isNativePlatform() || destroyed) return;
-    if (!isNativeWebViewOffline() && !hasNativeOsTransport(lastKnownNativeStatus)) {
+    const revision = ++networkStatusRevision;
+    if (isNativeWebViewOffline()) {
+      recordNativeOffline();
       clearNativeConnectivityRecheckTimer();
-      void confirmNativeNetworkStatus(++networkStatusRevision, false);
+      latestAppliedProbeId = ++statusProbeSequence;
+      applyAcceptedNetworkStatus(lastKnownNativeStatus);
       return;
     }
-    latestAppliedProbeId = ++statusProbeSequence;
-    applyAcceptedNetworkStatus(lastKnownNativeStatus);
+    clearNativeConnectivityRecheckTimer();
+    void confirmNativeNetworkStatus(revision, false);
   }
 
   function applyDisconnectedState(state: ReachabilityState): void {
-    const wasOffline = reachability.offline;
-    if (!wasOffline) {
-      disconnectRevision += 1;
+    disconnectRevision += 1;
+    if (Capacitor.isNativePlatform()) {
+      recordNativeOffline();
+    }
+    if (syncTimer !== null) {
+      window.clearTimeout(syncTimer);
+      syncTimer = null;
     }
     pendingReconnectSync = false;
     reconnectBringUpActive = false;
@@ -1272,9 +1292,7 @@
     reconnectSyncRetryCount = 0;
     reachability = state;
     initialRefreshPending = false;
-    if (!wasOffline) {
-      abortActiveNetworkProbes();
-    }
+    abortActiveNetworkProbes();
     offlineMessage = disconnectedLibraryMessage();
   }
 
@@ -1313,20 +1331,21 @@
   async function confirmNativeNetworkStatus(revision: number, recheckAfter = false): Promise<void> {
     const disconnectAtStart = disconnectRevision;
     const probeId = ++statusProbeSequence;
-    const liveStatus = await Network.getStatus().catch(() => null);
+    const probe = await probeNativeTransport();
     if (
       destroyed ||
       revision !== networkStatusRevision ||
-      disconnectRevision !== disconnectAtStart
+      disconnectRevision !== disconnectAtStart ||
+      probe.stale
     ) {
       return;
     }
-    lastKnownNativeStatus = liveStatus;
+    lastKnownNativeStatus = probe.status;
     if (probeId > latestAppliedProbeId) {
       latestAppliedProbeId = probeId;
-      applyAcceptedNetworkStatus(liveStatus);
+      applyAcceptedNetworkStatus(probe.status);
     }
-    if (recheckAfter) {
+    if (recheckAfter && !reachability.offline) {
       scheduleNativeConnectivityRecheck(revision);
     }
   }
@@ -1359,28 +1378,82 @@
     return canAttemptKavitaRequest(reachability, options);
   }
 
-  async function networkAvailable(options: { manual?: boolean } = {}): Promise<boolean> {
-    if (!Capacitor.isNativePlatform()) return webNetworkAvailable(options);
-    if (destroyed || !canAttemptKavitaRequest(reachability, options)) return false;
+  async function networkAvailableGate(
+    options: { manual?: boolean } = {},
+  ): Promise<(() => boolean) | null> {
+    if (!Capacitor.isNativePlatform()) {
+      if (!webNetworkAvailable(options)) return null;
+      const disconnectAtStart = disconnectRevision;
+      return () =>
+        !destroyed && disconnectRevision === disconnectAtStart && webNetworkAvailable(options);
+    }
+    if (destroyed || !canAttemptKavitaRequest(reachability, options)) return null;
     const disconnectAtStart = disconnectRevision;
     const probeId = ++statusProbeSequence;
-    const status = await Network.getStatus().catch(() => null);
-    if (destroyed || disconnectRevision !== disconnectAtStart) return false;
+    const probe = await probeNativeTransport();
+    if (destroyed || disconnectRevision !== disconnectAtStart || probe.stale) return null;
     if (probeId > latestAppliedProbeId) {
       latestAppliedProbeId = probeId;
-      lastKnownNativeStatus = status;
-      applyAcceptedNetworkStatus(status);
+      lastKnownNativeStatus = probe.status;
+      applyAcceptedNetworkStatus(probe.status);
     }
-    if (!hasActiveTransport(status, transportOptions())) {
-      return false;
+    if (!probe.active || !hasActiveTransport(probe.status, transportOptions())) {
+      return null;
     }
-    return !destroyed && canAttemptKavitaRequest(reachability, options);
+    if (
+      destroyed ||
+      disconnectRevision !== disconnectAtStart ||
+      !canAttemptKavitaRequest(reachability, options) ||
+      !probe.canDispatch()
+    ) {
+      return null;
+    }
+    return () =>
+      !destroyed &&
+      disconnectRevision === disconnectAtStart &&
+      canAttemptKavitaRequest(reachability, options) &&
+      probe.canDispatch();
   }
 
-  async function ensureClientTransport(signal?: AbortSignal): Promise<boolean> {
+  async function networkAvailable(options: { manual?: boolean } = {}): Promise<boolean> {
+    return (await networkAvailableGate(options)) !== null;
+  }
+
+  async function ensureClientTransport(signal?: AbortSignal): Promise<boolean | (() => boolean)> {
     if (destroyed || signal?.aborted) return false;
-    const available = await networkAvailable({ manual: true });
-    return available && !destroyed && !signal?.aborted;
+    const disconnectAtStart = disconnectRevision;
+    const gate = await networkAvailableGate({ manual: true });
+    if (!gate || destroyed || signal?.aborted || disconnectRevision !== disconnectAtStart) {
+      return false;
+    }
+    return () =>
+      !destroyed &&
+      !signal?.aborted &&
+      !reachability.offline &&
+      disconnectRevision === disconnectAtStart &&
+      gate();
+  }
+
+  async function ensureCoverTransport(signal?: AbortSignal): Promise<boolean | (() => boolean)> {
+    if (destroyed || signal?.aborted || initialRefreshPending) return false;
+    const disconnectAtStart = disconnectRevision;
+    const gate = await networkAvailableGate({ manual: false });
+    if (
+      !gate ||
+      destroyed ||
+      signal?.aborted ||
+      initialRefreshPending ||
+      disconnectRevision !== disconnectAtStart
+    ) {
+      return false;
+    }
+    return () =>
+      !destroyed &&
+      !signal?.aborted &&
+      !initialRefreshPending &&
+      !reachability.offline &&
+      disconnectRevision === disconnectAtStart &&
+      gate();
   }
 
   async function refreshSyncStatus(): Promise<void> {
@@ -1556,13 +1629,14 @@
       }
       disconnectAtFlushStart = disconnectRevision;
       const baseFlushClient = Capacitor.isNativePlatform()
-        ? new KavitaClient(
-            server.baseUrl,
-            activeApiKey,
-            async (signal) =>
+        ? new KavitaClient(server.baseUrl, activeApiKey, async (signal) => {
+            if (disconnectRevision !== disconnectAtFlushStart) return false;
+            const gate = await ensureClientTransport(signal);
+            if (!gate || disconnectRevision !== disconnectAtFlushStart) return false;
+            return () =>
               disconnectRevision === disconnectAtFlushStart &&
-              (await ensureClientTransport(signal)),
-          )
+              (typeof gate === 'function' ? gate() : gate);
+          })
         : client;
       const flushClient = Object.create(baseFlushClient, {
         saveProgress: {
@@ -2210,6 +2284,16 @@
         return null;
       }
 
+      if (
+        !cleanupFailed &&
+        !downloadNeedsRefresh &&
+        error instanceof EpubTransferError &&
+        error.transportDenied
+      ) {
+        message = t('library.msg.downloadOffline');
+        return null;
+      }
+
       if (error instanceof EpubTransferError) {
         status = error.status;
         detail = error.connectionFailed ? 'download-connection' : 'download-transfer';
@@ -2648,7 +2732,14 @@
       };
     }
     if (syncTimer !== null) window.clearTimeout(syncTimer);
-    syncTimer = window.setTimeout(() => void syncProgress(false), 2_500);
+    if (!reachability.offline) {
+      syncTimer = window.setTimeout(() => {
+        syncTimer = null;
+        void syncProgress(false);
+      }, 2_500);
+    } else {
+      syncTimer = null;
+    }
   }
 
   async function syncLatestForReader(
