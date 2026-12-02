@@ -2,8 +2,8 @@ package app.turnleaf.reader;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.fail;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -53,10 +53,17 @@ public class SqliteResetPluginTest {
         writeText(shmFile, "sqlite-shm");
         writeText(journalFile, "sqlite-journal");
 
-        SqliteResetPlugin.ensureResetPendingMarker(dbDir, SqliteResetPlugin.DEFAULT_FILE_OPS);
+        assertNull(
+            SqliteResetPlugin.ensureResetPendingMarker(dbDir, SqliteResetPlugin.DEFAULT_FILE_OPS)
+        );
         assertTrue(SqliteResetPlugin.isResetPending(dbDir, SqliteResetPlugin.DEFAULT_FILE_OPS));
 
-        SqliteResetPlugin.deleteDatabaseFilesAtomically(dbDir, SqliteResetPlugin.DEFAULT_FILE_OPS);
+        assertNull(
+            SqliteResetPlugin.deleteDatabaseFilesAtomically(
+                dbDir,
+                SqliteResetPlugin.DEFAULT_FILE_OPS
+            )
+        );
 
         assertFalse(mainDb.exists());
         assertFalse(walFile.exists());
@@ -90,7 +97,7 @@ public class SqliteResetPluginTest {
                 }
 
                 @Override
-                public boolean createNewFile(File file) throws IOException {
+                public boolean createNewFile(File file) {
                     return SqliteResetPlugin.DEFAULT_FILE_OPS.createNewFile(file);
                 }
 
@@ -111,12 +118,10 @@ public class SqliteResetPluginTest {
                 }
             };
 
-        try {
-            SqliteResetPlugin.deleteDatabaseFilesAtomically(dbDir, failingWalDeleteOps);
-            fail("Expected sidecar delete failure to throw IOException");
-        } catch (IOException expected) {
-            assertEquals("Could not delete turnleafSQLite.db-wal.", expected.getMessage());
-        }
+        assertEquals(
+            "Could not delete turnleafSQLite.db-wal.",
+            SqliteResetPlugin.deleteDatabaseFilesAtomically(dbDir, failingWalDeleteOps)
+        );
 
         // Main DB and WAL sidecar must remain preserved at live paths (no partial main-only delete),
         // and reset-pending must stay set until a clean retry completes.
@@ -125,7 +130,12 @@ public class SqliteResetPluginTest {
         assertTrue(SqliteResetPlugin.isResetPending(dbDir, SqliteResetPlugin.DEFAULT_FILE_OPS));
 
         // Relaunch / retry with healthy filesystem operations completes deletion and clears pending.
-        SqliteResetPlugin.deleteDatabaseFilesAtomically(dbDir, SqliteResetPlugin.DEFAULT_FILE_OPS);
+        assertNull(
+            SqliteResetPlugin.deleteDatabaseFilesAtomically(
+                dbDir,
+                SqliteResetPlugin.DEFAULT_FILE_OPS
+            )
+        );
         assertFalse(mainDb.exists());
         assertFalse(walFile.exists());
         assertFalse(shmFile.exists());

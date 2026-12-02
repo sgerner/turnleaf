@@ -19,6 +19,7 @@ export const zhHans: PartialMessages = {
   'app.startupErrorTitle': '无法打开 Turnleaf',
   'app.updateAvailable': '发现新版本',
   'app.updateFoundAtStartup': '启动时检测到更新的 GitHub 版本。',
+  'app.updateFoundManual': '有更新的 GitHub 版本可用。',
   'app.downloadApk': '下载 APK',
   'app.releaseNotes': '更新日志',
   'app.enterAuthKey': '输入认证密钥',
@@ -322,6 +323,13 @@ export const zhHans: PartialMessages = {
   'settings.notesBackupDescription':
     '书签、高亮和笔记仅保存在本设备，不会发送至 Kavita。可将其导出为 JSON 或 Markdown，或恢复 JSON 备份。',
   'settings.importNotesBackupAriaLabel': '导入阅读笔记 JSON 备份',
+  'settings.updatesTitle': '应用更新',
+  'settings.updatesDescription':
+    '当前版本：{version}。检查 GitHub Releases 是否有更新的已签名 Android APK。',
+  'settings.checkForUpdates': '检查更新',
+  'settings.checkingForUpdates': '正在检查更新…',
+  'settings.noUpdatesFound': '未发现比 Turnleaf {version} 更新的版本。',
+  'settings.updatesOffline': '请连接网络后再检查更新。',
   'settings.deleteServerConfirmTitle': '确定要删除此服务器吗？',
   'settings.deleteServerConfirmBody':
     '这将从本设备移除服务器连接、已下载的书籍、缓存的封面以及本地阅读进度。如需保留备份，请先导出书签和阅读笔记。',

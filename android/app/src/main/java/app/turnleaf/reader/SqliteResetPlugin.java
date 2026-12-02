@@ -31,7 +31,7 @@ public class SqliteResetPlugin extends Plugin {
     interface FileOperations {
         boolean exists(File file);
         boolean mkdirs(File file);
-        boolean createNewFile(File file) throws IOException;
+        boolean createNewFile(File file);
         boolean rename(File source, File destination);
         boolean delete(File file);
     }
@@ -48,8 +48,15 @@ public class SqliteResetPlugin extends Plugin {
         }
 
         @Override
-        public boolean createNewFile(File file) throws IOException {
-            return file != null && file.createNewFile();
+        public boolean createNewFile(File file) {
+            if (file == null) {
+                return false;
+            }
+            try {
+                return file.createNewFile();
+            } catch (IOException ignored) {
+                return false;
+            }
         }
 
         @Override
@@ -67,21 +74,21 @@ public class SqliteResetPlugin extends Plugin {
         return requested == null || requested.equals("turnleaf") || requested.equals(DATABASE_FILE);
     }
 
-    static void ensureResetPendingMarker(File databaseDirectory, FileOperations ops)
-        throws IOException {
+    static String ensureResetPendingMarker(File databaseDirectory, FileOperations ops) {
         if (databaseDirectory == null) {
-            throw new IOException("Android database directory is unavailable.");
+            return "Android database directory is unavailable.";
         }
         if (!ops.exists(databaseDirectory) && !ops.mkdirs(databaseDirectory) && !ops.exists(databaseDirectory)) {
-            throw new IOException("Could not create Android database directory.");
+            return "Could not create Android database directory.";
         }
         File marker = new File(databaseDirectory, RESET_PENDING_MARKER);
         if (!ops.exists(marker)) {
             boolean created = ops.createNewFile(marker);
             if (!created && !ops.exists(marker)) {
-                throw new IOException("Could not record pending SQLite reset.");
+                return "Could not record pending SQLite reset.";
             }
         }
+        return null;
     }
 
     static boolean isResetPending(File databaseDirectory, FileOperations ops) {
@@ -112,9 +119,11 @@ public class SqliteResetPlugin extends Plugin {
         }
     }
 
-    static void deleteDatabaseFilesAtomically(File databaseDirectory, FileOperations ops)
-        throws IOException {
-        ensureResetPendingMarker(databaseDirectory, ops);
+    static String deleteDatabaseFilesAtomically(File databaseDirectory, FileOperations ops) {
+        String markerFailure = ensureResetPendingMarker(databaseDirectory, ops);
+        if (markerFailure != null) {
+            return markerFailure;
+        }
 
         for (String fileName : ALLOWED_FILES) {
             File live = new File(databaseDirectory, fileName);
@@ -122,11 +131,11 @@ public class SqliteResetPlugin extends Plugin {
             if (ops.exists(live)) {
                 if (ops.exists(staged) && !ops.delete(staged) && ops.exists(staged)) {
                     rollbackStagedFiles(databaseDirectory, ops);
-                    throw new IOException("Could not clear staged file for " + fileName + ".");
+                    return "Could not clear staged file for " + fileName + ".";
                 }
                 if (!ops.rename(live, staged) || ops.exists(live) || !ops.exists(staged)) {
                     rollbackStagedFiles(databaseDirectory, ops);
-                    throw new IOException("Could not stage " + fileName + " for reset.");
+                    return "Could not stage " + fileName + " for reset.";
                 }
             }
         }
@@ -139,7 +148,7 @@ public class SqliteResetPlugin extends Plugin {
                     if (!committedDataDeleted) {
                         rollbackStagedFiles(databaseDirectory, ops);
                     }
-                    throw new IOException("Could not delete " + sidecar + ".");
+                    return "Could not delete " + sidecar + ".";
                 }
                 if (sidecar.endsWith("-wal") || sidecar.endsWith("-journal")) {
                     committedDataDeleted = true;
@@ -152,7 +161,7 @@ public class SqliteResetPlugin extends Plugin {
             if (!committedDataDeleted) {
                 rollbackStagedFiles(databaseDirectory, ops);
             }
-            throw new IOException("Could not delete " + DATABASE_FILE + ".");
+            return "Could not delete " + DATABASE_FILE + ".";
         }
 
         for (String fileName : ALLOWED_FILES) {
@@ -163,14 +172,15 @@ public class SqliteResetPlugin extends Plugin {
                 if (!committedDataDeleted) {
                     rollbackStagedFiles(databaseDirectory, ops);
                 }
-                throw new IOException("Database reset left residual file for " + fileName + ".");
+                return "Database reset left residual file for " + fileName + ".";
             }
         }
 
         File marker = new File(databaseDirectory, RESET_PENDING_MARKER);
         if (ops.exists(marker) && !ops.delete(marker) && ops.exists(marker)) {
-            throw new IOException("Could not clear pending SQLite reset marker.");
+            return "Could not clear pending SQLite reset marker.";
         }
+        return null;
     }
 
     private File resolveDatabaseDirectory(PluginCall call) {
@@ -201,12 +211,12 @@ public class SqliteResetPlugin extends Plugin {
         if (databaseDirectory == null) {
             return;
         }
-        try {
-            ensureResetPendingMarker(databaseDirectory, DEFAULT_FILE_OPS);
-            call.resolve();
-        } catch (IOException error) {
-            call.reject(error.getMessage());
+        String failureMessage = ensureResetPendingMarker(databaseDirectory, DEFAULT_FILE_OPS);
+        if (failureMessage != null) {
+            call.reject(failureMessage);
+            return;
         }
+        call.resolve();
     }
 
     @PluginMethod
@@ -226,11 +236,11 @@ public class SqliteResetPlugin extends Plugin {
         if (databaseDirectory == null) {
             return;
         }
-        try {
-            deleteDatabaseFilesAtomically(databaseDirectory, DEFAULT_FILE_OPS);
-            call.resolve();
-        } catch (IOException error) {
-            call.reject(error.getMessage());
+        String failureMessage = deleteDatabaseFilesAtomically(databaseDirectory, DEFAULT_FILE_OPS);
+        if (failureMessage != null) {
+            call.reject(failureMessage);
+            return;
         }
+        call.resolve();
     }
 }

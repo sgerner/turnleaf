@@ -239,7 +239,7 @@ public final class TurnleafSqliteResetPlugin: CAPPlugin, CAPBridgedPlugin {
             try Self.ensureResetPendingMarker(in: directoryURL, fileManager: .default)
             call.resolve()
         } catch {
-            call.reject("Could not record pending SQLite reset: \(error.localizedDescription)")
+            call.reject("Could not record pending SQLite reset.")
         }
     }
 
@@ -252,7 +252,7 @@ public final class TurnleafSqliteResetPlugin: CAPPlugin, CAPBridgedPlugin {
                 "pending": Self.isResetPending(in: directoryURL, fileManager: .default),
             ])
         } catch {
-            call.reject("Could not inspect SQLite reset status: \(error.localizedDescription)")
+            call.reject("Could not inspect SQLite reset status.")
         }
     }
 
@@ -322,7 +322,7 @@ public final class TurnleafSqliteResetPlugin: CAPPlugin, CAPBridgedPlugin {
             try Self.removeIfPresent(at: markerURL, fileManager: fileManager)
             call.resolve()
         } catch {
-            call.reject("Could not delete local SQLite files: \(error.localizedDescription)")
+            call.reject("Could not delete local SQLite files.")
         }
     }
 

@@ -19,6 +19,7 @@ export const hi: PartialMessages = {
   'app.startupErrorTitle': 'Turnleaf नहीं खोला जा सका',
   'app.updateAvailable': 'अपडेट उपलब्ध है',
   'app.updateFoundAtStartup': 'शुरू होते समय एक नया GitHub रिलीज़ मिला।',
+  'app.updateFoundManual': 'एक नया GitHub रिलीज़ उपलब्ध है।',
   'app.downloadApk': 'APK डाउनलोड करें',
   'app.releaseNotes': 'रिलीज़ नोट्स',
   'app.enterAuthKey': 'ऑथ कुंजी दर्ज करें',
@@ -350,6 +351,13 @@ export const hi: PartialMessages = {
   'settings.notesBackupDescription':
     'बुकमार्क, हाइलाइट और नोट्स इसी डिवाइस पर रहते हैं और Kavita पर नहीं भेजे जाते। इन्हें JSON या Markdown के रूप में निर्यात करें, या JSON बैकअप पुनर्स्थापित करें।',
   'settings.importNotesBackupAriaLabel': 'पठन नोट्स JSON बैकअप आयात करें',
+  'settings.updatesTitle': 'ऐप अपडेट',
+  'settings.updatesDescription':
+    'इंस्टॉल किया गया संस्करण: {version}। नए साइन किए गए Android APK के लिए GitHub Releases जांचें।',
+  'settings.checkForUpdates': 'अपडेट की जांच करें',
+  'settings.checkingForUpdates': 'अपडेट की जांच हो रही है…',
+  'settings.noUpdatesFound': 'Turnleaf {version} के लिए कोई नया रिलीज़ नहीं मिला।',
+  'settings.updatesOffline': 'अपडेट की जांच करने के लिए इंटरनेट से जुड़ें।',
   'settings.deleteServerConfirmTitle': 'क्या यह सर्वर हटाएं?',
   'settings.deleteServerConfirmBody':
     'इससे इस डिवाइस से सर्वर कनेक्शन, डाउनलोड की गई पुस्तकें, कैश किए गए कवर और स्थानीय प्रगति हट जाएगी। यदि आप बैकअप रखना चाहते हैं तो पहले अपने बुकमार्क और पठन नोट्स निर्यात करें।',

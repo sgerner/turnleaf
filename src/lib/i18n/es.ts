@@ -19,6 +19,7 @@ export const es: PartialMessages = {
   'app.startupErrorTitle': 'No se puede abrir Turnleaf',
   'app.updateAvailable': 'Actualización disponible',
   'app.updateFoundAtStartup': 'Se encontró una versión más reciente en GitHub al iniciar.',
+  'app.updateFoundManual': 'Hay una versión más reciente disponible en GitHub.',
   'app.downloadApk': 'Descargar APK',
   'app.releaseNotes': 'Notas de la versión',
   'app.enterAuthKey': 'Introducir clave de autenticación',
@@ -369,6 +370,13 @@ export const es: PartialMessages = {
   'settings.notesBackupDescription':
     'Los marcadores, resaltados y notas permanecen en este dispositivo y no se envían a Kavita. Expórtalos como JSON o Markdown, o restaura una copia de seguridad JSON.',
   'settings.importNotesBackupAriaLabel': 'Importar copia de seguridad JSON de notas de lectura',
+  'settings.updatesTitle': 'Actualizaciones de la aplicación',
+  'settings.updatesDescription':
+    'Versión instalada: {version}. Comprueba GitHub Releases para buscar un APK de Android firmado más reciente.',
+  'settings.checkForUpdates': 'Buscar actualizaciones',
+  'settings.checkingForUpdates': 'Buscando actualizaciones…',
+  'settings.noUpdatesFound': 'No se encontró una versión más reciente para Turnleaf {version}.',
+  'settings.updatesOffline': 'Conéctate a internet para buscar actualizaciones.',
   'settings.deleteServerConfirmTitle': '¿Eliminar este servidor?',
   'settings.deleteServerConfirmBody':
     'Esto elimina la conexión del servidor, los libros descargados, las portadas en caché y el progreso local de este dispositivo. Exporta primero tus marcadores y notas de lectura si quieres conservar una copia de seguridad.',
