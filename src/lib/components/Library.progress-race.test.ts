@@ -526,6 +526,13 @@ describe('Library local-progress persistence ordering', () => {
     );
     expect(markReadButton).toBeDefined();
     markReadButton!.click();
+    flushSync();
+
+    const confirmMarkReadButton = [
+      ...target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ].find((btn) => btn.textContent?.trim() === 'Mark as read');
+    expect(confirmMarkReadButton).toBeDefined();
+    confirmMarkReadButton!.click();
 
     gated.release();
 

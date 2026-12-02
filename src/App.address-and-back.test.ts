@@ -598,7 +598,7 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     deleteServerBtn.click();
     await settle();
     cancelOtherFocusBtn.focus();
-    const confirmHeading = Array.from(target.querySelectorAll('p')).find(
+    const confirmHeading = Array.from(target.querySelectorAll('h2, p')).find(
       (node) => node.textContent?.trim() === 'Delete this server?',
     )!;
     expect(confirmHeading).toBeTruthy();
