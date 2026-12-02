@@ -26,6 +26,7 @@ import {
   loadLocale,
   normalizeLocalePreference,
   readBootLocaleCache,
+  refreshSystemLocale,
   resolveSystemLocale,
   setLocalePreference,
   SUPPORTED_LOCALES,
@@ -197,6 +198,32 @@ describe('i18n locale resolution and fallback', () => {
     await expect(loadLocale('de', { de: flakyDeLoader })).rejects.toThrow('network error');
     await expect(loadLocale('de', { de: flakyDeLoader })).resolves.toBe(true);
     expect(flakyDeLoader).toHaveBeenCalledTimes(2);
+  });
+
+  it('follows OS language changes without overriding a pending explicit choice', async () => {
+    const languages = vi.spyOn(window.navigator, 'languages', 'get');
+    languages.mockReturnValue(['en-US']);
+    await setLocalePreference('system');
+    languages.mockReturnValue(['es-MX']);
+    await refreshSystemLocale();
+    expect(getLocalePreference()).toBe('system');
+    expect(document.documentElement.lang).toBe('es');
+
+    let finish!: (loaded: boolean) => void;
+    const pending = setLocalePreference(
+      'en',
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    languages.mockReturnValue(['fr-FR']);
+    await refreshSystemLocale();
+    expect(getResolvedLocale()).toBe('es');
+    finish(true);
+    await pending;
+    await refreshSystemLocale();
+    expect(document.documentElement.lang).toBe('en');
   });
 
   it('guards concurrent async setLocalePreference calls and retains active locale on load failure', async () => {

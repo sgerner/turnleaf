@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LanguageSelect from './LanguageSelect.svelte';
   import { App } from '@capacitor/app';
   import { Capacitor } from '@capacitor/core';
   import { Network, type ConnectionStatus } from '@capacitor/network';
@@ -167,7 +168,6 @@
     LOCALE_PREFERENCE_KEY,
     normalizeLocalePreference,
     setLocalePreference,
-    SUPPORTED_LOCALES,
     t,
     translateDescriptor,
     type MessageKey,
@@ -8140,25 +8140,10 @@
       {/if}
 
       <div class="mt-6">
-        <label class="label" for="library-settings-language">
-          <span class="text-xs uppercase tracking-wider text-surface-700-300">
-            {t('settings.languageTitle')}
-          </span>
-          <p class="mt-1 text-sm text-surface-700-300">
-            {t('settings.languageDescription')}
-          </p>
-          <select
-            id="library-settings-language"
-            class="select preset-tonal-surface mt-2"
-            value={getLocalePreference()}
-            onchange={(event) => void updateLocale(event)}
-          >
-            <option value="system">{t('settings.languageSystemDefault')}</option>
-            {#each SUPPORTED_LOCALES as option (option.code)}
-              <option value={option.code}>{option.nativeName}</option>
-            {/each}
-          </select>
-        </label>
+        <LanguageSelect
+          id="library-settings-language"
+          onchange={(event) => void updateLocale(event)}
+        />
       </div>
 
       <p class="mt-6 text-xs uppercase tracking-wider text-surface-700-300">
