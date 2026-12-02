@@ -517,90 +517,90 @@
         onOverlayActiveChange={(active) => (stageOverlayActive = active)}
       />
     {:else if startupError}
-      <div
-        class="alert preset-tonal-error mx-4 mt-6 flex max-w-lg flex-col gap-3 sm:mx-auto"
-        role="alert"
-      >
-        <p class="break-words">{startupError}</p>
-        {#if salvagedNotes.length > 0 && !server}
-          <div class="rounded-lg preset-tonal-surface p-3">
-            <p class="break-words text-sm text-surface-950-50">
-              {salvagedRestorePending
-                ? t('app.salvagedHeldInMemory')
-                : t('app.salvagedFoundBeforeReset')}
-            </p>
-            <div class="mt-2 flex flex-wrap gap-2">
-              <button
-                class="btn btn-sm btn-multiline min-h-11 preset-tonal-primary !text-sm"
-                type="button"
-                disabled={repairing || exportingStartupNotes}
-                onclick={() => void exportSalvagedStartupNotes('json')}
-              >
-                {t('notesBackup.exportJsonBackup')}
-              </button>
-              <button
-                class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
-                type="button"
-                disabled={repairing || exportingStartupNotes}
-                onclick={() => void exportSalvagedStartupNotes('markdown')}
-              >
-                {t('reader.annotations.exportMarkdown')}
-              </button>
-              <button
-                class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
-                type="button"
-                disabled={repairing || exportingStartupNotes}
-                onclick={() => void exportSalvagedStartupNotes('json', true)}
-              >
-                {t('notesBackup.copyJson')}
-              </button>
+      <main class="px-4 pb-6 pt-[max(1.5rem,env(safe-area-inset-top))]">
+        <div class="alert preset-tonal-error mx-auto flex max-w-lg flex-col gap-3">
+          <h1 class="break-words font-serif text-xl">{t('app.startupErrorTitle')}</h1>
+          <p class="break-words" role="alert">{startupError}</p>
+          {#if salvagedNotes.length > 0 && !server}
+            <div class="rounded-lg preset-tonal-surface p-3">
+              <p class="break-words text-sm text-surface-950-50">
+                {salvagedRestorePending
+                  ? t('app.salvagedHeldInMemory')
+                  : t('app.salvagedFoundBeforeReset')}
+              </p>
+              <div class="mt-2 flex flex-wrap gap-2">
+                <button
+                  class="btn btn-sm btn-multiline min-h-11 preset-tonal-primary !text-sm"
+                  type="button"
+                  disabled={repairing || exportingStartupNotes}
+                  onclick={() => void exportSalvagedStartupNotes('json')}
+                >
+                  {t('notesBackup.exportJsonBackup')}
+                </button>
+                <button
+                  class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
+                  type="button"
+                  disabled={repairing || exportingStartupNotes}
+                  onclick={() => void exportSalvagedStartupNotes('markdown')}
+                >
+                  {t('reader.annotations.exportMarkdown')}
+                </button>
+                <button
+                  class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
+                  type="button"
+                  disabled={repairing || exportingStartupNotes}
+                  onclick={() => void exportSalvagedStartupNotes('json', true)}
+                >
+                  {t('notesBackup.copyJson')}
+                </button>
+              </div>
+              {#if startupExportMessage}
+                <p class="mt-2 break-words text-sm" role="status">{startupExportMessage}</p>
+              {/if}
+              {#if startupExportFallback}
+                <label class="label mt-2">
+                  <span class="label-text text-xs">{t('notesBackup.exportedReadingNotes')}</span>
+                  <textarea class="textarea min-h-24 text-xs" readonly value={startupExportFallback}
+                  ></textarea>
+                </label>
+              {/if}
             </div>
-            {#if startupExportMessage}
-              <p class="mt-2 break-words text-sm" role="status">{startupExportMessage}</p>
-            {/if}
-            {#if startupExportFallback}
-              <label class="label mt-2">
-                <span class="label-text text-xs">{t('notesBackup.exportedReadingNotes')}</span>
-                <textarea class="textarea min-h-24 text-xs" readonly value={startupExportFallback}
-                ></textarea>
-              </label>
+          {/if}
+          <div class="flex flex-wrap gap-2">
+            <button
+              class="btn btn-sm btn-multiline min-h-11 preset-filled-error-500 !text-sm"
+              type="button"
+              onclick={retryStartupAction}
+              disabled={repairing}
+            >
+              {t('common.retry')}
+            </button>
+            {#if server}
+              <button
+                class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
+                type="button"
+                onclick={() => (startupError = '')}
+              >
+                {t('app.enterAuthKey')}
+              </button>
+            {:else if !salvagedRestorePending}
+              <button
+                class="btn btn-sm btn-multiline min-h-11 preset-tonal-error !text-sm"
+                type="button"
+                disabled={repairing}
+                onclick={() => {
+                  if (window.confirm(t('app.resetLocalDataConfirm'))) {
+                    void repairLocalData();
+                  }
+                }}
+              >
+                {repairing ? t('app.resetting') : t('app.resetLocalData')}
+              </button>
             {/if}
           </div>
-        {/if}
-        <div class="flex flex-wrap gap-2">
-          <button
-            class="btn btn-sm btn-multiline min-h-11 preset-filled-error-500 !text-sm"
-            type="button"
-            onclick={retryStartupAction}
-            disabled={repairing}
-          >
-            {t('common.retry')}
-          </button>
-          {#if server}
-            <button
-              class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
-              type="button"
-              onclick={() => (startupError = '')}
-            >
-              {t('app.enterAuthKey')}
-            </button>
-          {:else if !salvagedRestorePending}
-            <button
-              class="btn btn-sm btn-multiline min-h-11 preset-tonal-error !text-sm"
-              type="button"
-              disabled={repairing}
-              onclick={() => {
-                if (window.confirm(t('app.resetLocalDataConfirm'))) {
-                  void repairLocalData();
-                }
-              }}
-            >
-              {repairing ? t('app.resetting') : t('app.resetLocalData')}
-            </button>
-          {/if}
+          <DiagnosticsPanel compact kavitaVersion={server?.kavitaVersion} />
         </div>
-        <DiagnosticsPanel compact kavitaVersion={server?.kavitaVersion} />
-      </div>
+      </main>
     {:else}
       <Onboarding
         savedServer={server}
