@@ -21,6 +21,7 @@
     "dev:kavita": "docker compose -f dev/docker-compose.yml up -d",
     "dev:kavita:down": "docker compose -f dev/docker-compose.yml down",
     "dev:kavita:logs": "docker compose -f dev/docker-compose.yml logs -f kavita",
+    "release:check": "node scripts/check-release-inputs.mjs",
     "release:cut": "node scripts/release-cut.mjs",
     "release:finalize": "node scripts/finalize-release-notes.mjs",
     "release:notes": "node scripts/release-notes.mjs",

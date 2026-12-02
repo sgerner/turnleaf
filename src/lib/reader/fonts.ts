@@ -259,10 +259,12 @@ export function createReaderFontLoader(options: ReaderFontLoaderOptions = {}): R
   const resolvedCssCache = new Map<BundledReaderFont, string>();
   let lastFetchRef: unknown = undefined;
   let lastObjectUrlRef: unknown = undefined;
+  let envGeneration = 0;
 
   function syncEnvironmentCache(): {
     doFetch: ((input: string) => Promise<Response>) | null;
     toObjectUrl: ((blob: Blob) => string) | null;
+    generation: number;
   } {
     const rawFetch =
       options.fetchImpl ?? (typeof fetch === 'function' ? (input: string) => fetch(input) : null);
@@ -282,19 +284,23 @@ export function createReaderFontLoader(options: ReaderFontLoaderOptions = {}): R
       (lastFetchRef !== undefined && lastFetchRef !== fetchIdentity) ||
       (lastObjectUrlRef !== undefined && lastObjectUrlRef !== objectUrlIdentity)
     ) {
+      envGeneration += 1;
       blobUrlCache.clear();
       resolvedCssCache.clear();
     }
     lastFetchRef = fetchIdentity;
     lastObjectUrlRef = objectUrlIdentity;
 
-    return { doFetch: rawFetch, toObjectUrl: rawObjectUrl };
+    return { doFetch: rawFetch, toObjectUrl: rawObjectUrl, generation: envGeneration };
   }
 
-  async function resolveBlobUrl(assetUrl: string): Promise<string | null> {
+  async function resolveBlobUrl(
+    assetUrl: string,
+    expectedGeneration: number,
+  ): Promise<string | null> {
     if (!assetUrl) return null;
-    const { doFetch, toObjectUrl } = syncEnvironmentCache();
-    if (!doFetch || !toObjectUrl) return null;
+    const { doFetch, toObjectUrl, generation } = syncEnvironmentCache();
+    if (generation !== expectedGeneration || !doFetch || !toObjectUrl) return null;
 
     const existing = blobUrlCache.get(assetUrl);
     if (existing) return existing;
@@ -307,6 +313,7 @@ export function createReaderFontLoader(options: ReaderFontLoaderOptions = {}): R
         const source = typeof response.clone === 'function' ? response.clone() : response;
         const bytes = await source.arrayBuffer();
         if (bytes.byteLength === 0) return null;
+        if (syncEnvironmentCache().generation !== expectedGeneration) return null;
         const url = toObjectUrl(new Blob([bytes], { type: 'font/woff2' }));
         return url.startsWith('blob:') ? url : null;
       })
@@ -329,7 +336,7 @@ export function createReaderFontLoader(options: ReaderFontLoaderOptions = {}): R
 
     async loadFontCss(preset: ReaderFontFamily): Promise<string> {
       if (preset === 'publisher') return '';
-      syncEnvironmentCache();
+      const { generation } = syncEnvironmentCache();
       const cached = resolvedCssCache.get(preset);
       if (cached !== undefined) return cached;
 
@@ -338,13 +345,14 @@ export function createReaderFontLoader(options: ReaderFontLoaderOptions = {}): R
         faces.map(async (face) => {
           try {
             const mod = await face.loadAssetUrl();
-            const blobUrl = await resolveBlobUrl(mod.default);
+            const blobUrl = await resolveBlobUrl(mod.default, generation);
             return blobUrl ? buildFontFaceRule(face, blobUrl) : null;
           } catch {
             return null;
           }
         }),
       );
+      if (syncEnvironmentCache().generation !== generation) return '';
       const validRules = rules.filter((rule): rule is string => rule !== null);
       const css = validRules.join('\n\n');
       if (validRules.length === faces.length && css) {

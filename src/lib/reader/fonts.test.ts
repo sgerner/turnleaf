@@ -213,4 +213,43 @@ describe('reader bundled fonts', () => {
     expect(requestedUrls.some((url) => url.includes('opendyslexic'))).toBe(true);
     expect(requestedUrls.every((url) => url.endsWith('.woff2'))).toBe(true);
   });
+
+  it('aborts in-flight asset fetches when global fetch or URL.createObjectURL changes while loadAssetUrl is pending', async () => {
+    let resolveAssetImport!: (mod: { default: string }) => void;
+    const { assets } = makeFakeAssets();
+    const delayedAssets: Record<BundledReaderFont, readonly FontFaceAsset[]> = {
+      ...assets,
+      sans: [
+        {
+          family: 'Inter Variable',
+          style: 'normal',
+          weight: '100 900',
+          format: 'woff2-variations',
+          loadAssetUrl: () =>
+            new Promise<{ default: string }>((resolve) => {
+              resolveAssetImport = resolve;
+            }),
+        },
+      ],
+    };
+
+    const firstFetch = vi.fn(
+      async () => new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 }),
+    );
+    const secondFetch = vi.fn(async () => {
+      throw new Error('Unexpected fetch in subsequent environment');
+    });
+    vi.stubGlobal('fetch', firstFetch);
+
+    const loader = createReaderFontLoader({ assets: delayedAssets });
+    const pendingCss = loader.loadFontCss('sans');
+
+    vi.stubGlobal('fetch', secondFetch);
+    resolveAssetImport({ default: '/assets/inter-normal.woff2' });
+
+    expect(await pendingCss).toBe('');
+    expect(firstFetch).not.toHaveBeenCalled();
+    expect(secondFetch).not.toHaveBeenCalled();
+    expect(loader.getCachedFontCss('sans')).toBeNull();
+  });
 });
