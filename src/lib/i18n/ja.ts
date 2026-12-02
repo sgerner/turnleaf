@@ -12,6 +12,7 @@ export const ja: PartialMessages = {
   'common.light': 'ライト',
   'common.dark': 'ダーク',
   'common.opensInNewTab': '（新しいタブで開きます）',
+  'confirm.errorFailed': '操作を完了できませんでした。もう一度お試しください。',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Turnleaf を開いています',
@@ -19,6 +20,7 @@ export const ja: PartialMessages = {
   'app.startupErrorTitle': 'Turnleaf を開けません',
   'app.updateAvailable': 'アップデートがあります',
   'app.updateFoundAtStartup': '起動時に新しい GitHub リリースが見つかりました。',
+  'app.updateFoundManual': '新しい GitHub リリースが利用可能です。',
   'app.downloadApk': 'APK をダウンロード',
   'app.releaseNotes': 'リリースノート',
   'app.enterAuthKey': '認証キーを入力',
@@ -73,6 +75,8 @@ export const ja: PartialMessages = {
   'onboarding.error.missingAuthKey': 'Kavita の認証キーを入力してください。',
   'onboarding.error.noBookLibraries':
     'このアカウントには書籍またはライトノベルのライブラリがありません。他のメディア形式は非対応です。',
+  'onboarding.error.apiNotFound404':
+    'このアドレスで Kavita API が見つかりませんでした (404)。サーバーアドレスやリバースプロキシのサブパスを確認するか、Kavita の OPDS URL を貼り付けてください。',
   'onboarding.error.reconnectSaveFailed':
     '新しいアドレスの接続テストは成功しましたが、ローカル設定を保存できませんでした。既存の接続とキーは保持されています。再接続を再試行してください。',
   'onboarding.error.reconnectCleanupFailed':
@@ -257,6 +261,7 @@ export const ja: PartialMessages = {
   'library.msg.savedPositionChangedResync':
     '保存された読書位置が変更されました。再同期してやり直してください。',
   'library.msg.markedAsRead': '{title} を既読にしました。',
+  'library.msg.removedBook': '{title} をこの端末から削除しました。',
   'library.msg.removeAllConfirmOne':
     'ダウンロード済みの書籍 {count} 冊をこの端末から削除しますか？',
   'library.msg.removeAllConfirmOther':
@@ -265,7 +270,6 @@ export const ja: PartialMessages = {
     'ダウンロード済みの書籍 {count} 冊を削除しました。Kavita は変更されていません。',
   'library.msg.removedAllOther':
     'ダウンロード済みの書籍 {count} 冊を削除しました。Kavita は変更されていません。',
-  'library.msg.noDownloadsToRemove': '削除するダウンロード済み書籍はありません。',
   'library.msg.removedPartialOne':
     '{succeeded} 件削除しました。{failed} 件は削除できませんでした（{names}）。再試行してください。',
   'library.msg.removedPartialOther':
@@ -274,6 +278,8 @@ export const ja: PartialMessages = {
     'ローカルの書籍ファイルをすべて消去できませんでした: {detail}。再試行してください。',
   'library.msg.coverCacheCleared': '表紙キャッシュを消去しました。',
   'library.msg.apiKeyUpdated': 'API キーを更新しました。',
+  'library.msg.serverAddressUpdated': 'サーバーアドレスを更新しました。',
+  'library.msg.previousAuthKeyRemoved': '以前の認証キーをこの端末から削除しました。',
   'library.msg.serverRemoved': 'サーバーを削除しました。ライブラリを見るには再追加してください。',
 
   // Book actions modal
@@ -292,6 +298,38 @@ export const ja: PartialMessages = {
   'bookActions.syncFurthestRead': '最も進んだ位置に同期',
   'bookActions.markAsRead': '既読にする',
   'bookActions.removeDownload': 'ダウンロードを削除',
+
+  // Library destructive action confirmations
+  'library.confirm.markDoneTitle': '「{title}」を既読にしますか？',
+  'library.confirm.markDoneReplaceProgressHideOn':
+    '保存された読書位置（{percent}% 完了）を 100% 完了に置き換え、Kavita に 100% を同期します。「読了を隠す」が有効なため、この書籍は現在のライブラリ表示から非表示になります。',
+  'library.confirm.markDoneReplaceProgressHideOff':
+    '保存された読書位置（{percent}% 完了）を 100% 完了に置き換え、Kavita に 100% を同期します。「読了を隠す」が無効なため、この書籍はライブラリに表示されたままになります。',
+  'library.confirm.markDoneOverwriteProgressHideOn':
+    '保存された読書位置を 100% 完了で上書きし、Kavita に 100% を同期します。「読了を隠す」が有効なため、この書籍は現在のライブラリ表示から非表示になります。',
+  'library.confirm.markDoneOverwriteProgressHideOff':
+    '保存された読書位置を 100% 完了で上書きし、Kavita に 100% を同期します。「読了を隠す」が無効なため、この書籍はライブラリに表示されたままになります。',
+  'library.confirm.removePermanentTitle': '「{title}」を完全に削除しますか？',
+  'library.confirm.removePermanentBody':
+    'Kavita でこの書籍が配信されなくなったため、Turnleaf はこの EPUB を再ダウンロードできません。唯一のローカルコピーを削除すると、ライブラリから完全に削除されます。',
+  'library.confirm.removePermanentAction': '完全に削除',
+  'library.confirm.removeFailedRetry':
+    '{title} を削除できませんでした: {detail}。もう一度お試しください。',
+  'library.confirm.removeAllTitleOne': 'ダウンロード済みの書籍 {count} 冊を削除しますか？',
+  'library.confirm.removeAllTitleOther': 'ダウンロード済みの書籍 {count} 冊を削除しますか？',
+  'library.confirm.removeAllBodyOne':
+    'この端末からローカルの EPUB ファイル {count} 件を削除します。読書進捗は保持され、Kavita は変更されません。',
+  'library.confirm.removeAllBodyOther':
+    'この端末からローカルの EPUB ファイル {count} 件を削除します。読書進捗は保持され、Kavita は変更されません。',
+  'library.confirm.removeAllMissingOneOfOne':
+    'この端末からローカルの EPUB ファイル {count} 件を削除します。{missing} 冊は Kavita で利用できなくなっており、ライブラリから完全に削除されます。',
+  'library.confirm.removeAllMissingOneOfOther':
+    'この端末からローカルの EPUB ファイル {count} 件を削除します。{missing} 冊は Kavita で利用できなくなっており、ライブラリから完全に削除されます。',
+  'library.confirm.removeAllMissingOtherOfOther':
+    'この端末からローカルの EPUB ファイル {count} 件を削除します。{missing} 冊は Kavita で利用できなくなっており、ライブラリから完全に削除されます。',
+  'library.confirm.removeAllChanged':
+    'この確認を開いている間にダウンロード済みの書籍が変更されました。更新された警告を確認して、もう一度確定してください。',
+  'library.confirm.removeAllAction': 'ダウンロードを削除',
 
   // Sync conflict modal
   'conflict.title': '再開する位置を選択',
@@ -332,6 +370,9 @@ export const ja: PartialMessages = {
   'settings.serverLabel': 'サーバー',
   'settings.addressLabel': 'アドレス',
   'settings.changeServerAddress': 'サーバーアドレスを変更',
+  'settings.changeAddressHelp':
+    '新しいアドレスが同じ Kavita サーバーおよびライブラリを指している場合のみ使用してください。現在のキーを維持するには「API キーを置き換え」を空欄のままにするか、Kavita の OPDS URL を貼り付けてください。',
+  'settings.saveAddress': 'アドレスを保存',
   'settings.plainHttpWarning':
     '平文の HTTP が有効です。同じネットワーク上の第三者が読書通信と Kavita 認証キーを閲覧できる可能性があります。HTTPS の使用を強く推奨します。',
   'settings.replaceApiKey': 'API キーを置き換え',
@@ -343,7 +384,18 @@ export const ja: PartialMessages = {
     'ネットワーク接続がありません。API キーを更新するには Kavita に接続してください。',
   'settings.error.noBookLibraries':
     'このアカウントには書籍またはライトノベルのライブラリがありません。EPUB 書籍のみ対応しています。',
+  'settings.error.updateAddressFailed': 'サーバーアドレスを更新できませんでした。',
   'settings.error.updateApiKeyFailed': 'API キーを更新できませんでした。',
+  'settings.warning.staleCredentialCleanup':
+    'サーバーアドレスは更新されましたが、以前の認証キーをこの端末から削除できませんでした。「クリーンアップを再試行」を実行して削除してください。',
+  'settings.warning.staleCredentialPersistFailed':
+    'サーバーアドレスは更新されましたが、以前の認証キーを削除できず、後でクリーンアップするための記録も保存できませんでした。Turnleaf を閉じる前にクリーンアップを再試行してください。',
+  'settings.warning.staleCredentialRetryFailed':
+    '以前の認証キーをこの端末から削除できませんでした。しばらくしてからクリーンアップを再試行してください。',
+  'settings.warning.staleCredentialRetryPersistFailed':
+    '以前の認証キーの削除およびローカルのクリーンアップ状態の保存ができませんでした。Turnleaf を閉じる前にクリーンアップを再試行してください。',
+  'settings.warning.staleCredentialStatusPersistFailed':
+    '以前の認証キーは削除されましたが、ローカルのクリーンアップ状態を保存できませんでした。この警告を消すにはクリーンアップを再試行してください。',
   'settings.deleteServer': 'サーバーを削除',
   'settings.storageTitle': 'ストレージとメンテナンス',
   'settings.storageDescription':
@@ -351,6 +403,13 @@ export const ja: PartialMessages = {
   'settings.clearCoverCache': '表紙キャッシュを消去',
   'settings.removeAllDownloads': 'ダウンロード済みの書籍をすべて削除',
   'settings.downloadedStorage': 'ダウンロード使用量',
+  'settings.updatesTitle': 'アプリのアップデート',
+  'settings.updatesDescription':
+    'インストール済みバージョン: {version}。GitHub Releases で新しい署名済み Android APK を確認します。',
+  'settings.checkForUpdates': 'アップデートを確認',
+  'settings.checkingForUpdates': 'アップデートを確認中…',
+  'settings.noUpdatesFound': 'Turnleaf {version} より新しいリリースは見つかりませんでした。',
+  'settings.updatesOffline': 'アップデートを確認するにはインターネットに接続してください。',
   'settings.deleteServerConfirmTitle': 'このサーバーを削除しますか？',
   'settings.deleteServerConfirmBody':
     'サーバー接続、ダウンロード済みの書籍、表紙キャッシュ、ローカル進捗がこの端末から削除されます。',
@@ -402,7 +461,6 @@ export const ja: PartialMessages = {
   'reader.toolbar.search': '検索',
   'reader.toolbar.syncTitle': '最新の読書位置を同期',
   'reader.toolbar.sync': '同期',
-  'reader.closePanelAriaLabel': 'リーダーパネルを閉じる',
   'reader.showReadingDetails': '読書詳細を表示',
   'reader.hideReadingDetails': '読書詳細を隠す',
   'reader.showReadingDetailsAriaLabel': '読書詳細を表示、{progress} 完了',
@@ -463,6 +521,11 @@ export const ja: PartialMessages = {
   'reader.bookmarks.nameAriaLabel': 'しおり名',
   'reader.bookmarks.renameAriaLabel': '{label} の名前を変更',
   'reader.bookmarks.deleteAriaLabel': '{label} を削除',
+  'reader.bookmarks.deleteConfirmTitle': 'しおりを削除しますか？',
+  'reader.bookmarks.deleteConfirmBody':
+    'この端末からしおり「{label}」を削除しますか？この操作は元に戻せません。',
+  'reader.bookmarks.deleteConfirmAction': 'しおりを削除',
+  'reader.bookmarks.deleted': 'しおり「{label}」を削除しました。',
   'reader.bookmarks.limitReached':
     '1 冊につき最大 {max} 件のしおりを保存できます。追加するには既存のしおりを削除してください。',
   'reader.bookmarks.recentTitle': '最近の履歴',
@@ -479,6 +542,20 @@ export const ja: PartialMessages = {
   'reader.annotations.passageOnPage': 'このページの箇所',
   'reader.annotations.passageOption': '箇所 {index}: {preview}',
   'reader.annotations.savedTitle': '保存済みのハイライト',
+  'reader.annotations.searchLabel': 'ハイライトとメモを検索',
+  'reader.annotations.searchPlaceholder': '本文、メモ、章を検索',
+  'reader.annotations.sortLabel': '並び順',
+  'reader.annotations.sortReadingOrder': '読書順',
+  'reader.annotations.sortNewest': '新しい順',
+  'reader.annotations.chapterFilterLabel': '章',
+  'reader.annotations.allChapters': 'すべての章',
+  'reader.annotations.noteFilterLabel': '絞り込み',
+  'reader.annotations.filterAll': 'すべてのハイライト',
+  'reader.annotations.filterWithNotes': 'メモあり',
+  'reader.annotations.filterWithoutNotes': 'ハイライトのみ',
+  'reader.annotations.filteredCount': '{total} 件中 {visible} 件を表示',
+  'reader.annotations.noMatches': '条件に一致するハイライトはありません。',
+  'reader.annotations.clearFilters': '絞り込みを解除',
   'reader.annotations.exportMarkdown': 'Markdown を書き出す',
   'reader.annotations.copyMarkdown': 'Markdown をコピー',
   'reader.annotations.exportedMarkdown': '書き出された Markdown',
@@ -486,6 +563,16 @@ export const ja: PartialMessages = {
   'reader.annotations.editNote': 'メモを編集',
   'reader.annotations.editNoteAriaLabel': '「{excerpt}」のメモを編集',
   'reader.annotations.deleteHighlightAriaLabel': 'ハイライト「{excerpt}」を削除',
+  'reader.annotations.deleteHighlightTitle': 'ハイライトを削除しますか？',
+  'reader.annotations.deleteHighlightAndNoteTitle': 'ハイライトとメモを削除しますか？',
+  'reader.annotations.deleteHighlightBody': '保存済みのハイライトをこの端末から完全に削除します。',
+  'reader.annotations.deleteHighlightAndNoteBody':
+    '保存済みのハイライトとメモをこの端末から完全に削除します。',
+  'reader.annotations.deleteHighlightConfirm': 'ハイライトを削除',
+  'reader.annotations.previewExcerpt': '「{excerpt}」',
+  'reader.annotations.previewNote': 'メモ: {note}',
+  'reader.annotations.highlightDeleted': 'ハイライトを削除しました。',
+  'reader.annotations.highlightAndNoteDeleted': 'ハイライトとメモを削除しました。',
   'reader.annotations.highlightSaved': 'ハイライトを保存しました。',
   'reader.annotations.highlightAndNoteSaved': 'ハイライトとメモを保存しました。',
   'reader.annotations.limitReached':
@@ -518,6 +605,21 @@ export const ja: PartialMessages = {
     'リンク前の位置は現在の EPUB では利用できなくなっています。',
   'reader.error.pageDisplayFailed':
     'このページを表示できませんでした。書籍を開き直してみてください。',
+
+  // Reader illustration viewer
+  'reader.imageViewer.title': '挿絵ビューアー',
+  'reader.imageViewer.closeAriaLabel': '挿絵ビューアーを閉じる',
+  'reader.imageViewer.zoomOut': '縮小',
+  'reader.imageViewer.zoomIn': '拡大',
+  'reader.imageViewer.fit': '全体表示',
+  'reader.imageViewer.fitAriaLabel': '挿絵を画面に合わせて表示',
+  'reader.imageViewer.actualSize': '100%',
+  'reader.imageViewer.actualSizeAriaLabel': '挿絵を 100% の原寸で表示',
+  'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.canvasAriaLabel': '操作可能な挿絵キャンバス',
+  'reader.imageViewer.keyboardHelp':
+    'プラス・マイナスキーまたはボタンで拡大縮小し、拡大時は矢印キーまたはドラッグで移動、Escape キーで閉じます。',
+  'reader.imageViewer.illustrationAlt': '書籍の挿絵',
 
   // Book accessibility labels
   'bookLabels.byAuthor': '著者 {author}',

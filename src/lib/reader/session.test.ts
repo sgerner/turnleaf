@@ -7,63 +7,7 @@ import { parseKavitaXPath, resolveContentXPath, toKavitaXPath } from './kavita-x
 
 const PAGE_WIDTH = 300;
 
-const { testState, mockBook, mockRendition, createBookMock } = vi.hoisted(() => {
-  const state = {
-    sections: [] as Array<{ href: string; index: number; contents: EpubContents }>,
-    activeSectionIndex: 0,
-    displayedPage: 1,
-  };
-  const rendition = {
-    hooks: { content: { register: vi.fn() } },
-    on: vi.fn(),
-    off: vi.fn(),
-    started: Promise.resolve(),
-    themes: { register: vi.fn(), select: vi.fn() } as {
-      register: (...args: unknown[]) => void;
-      select: (name: string) => void;
-    },
-    annotations: { highlight: vi.fn(), remove: vi.fn() },
-    location: undefined as { start: { cfi: string } } | undefined,
-    getContents: vi.fn(() => {
-      const active = state.sections[state.activeSectionIndex];
-      return active ? [active.contents] : [];
-    }),
-    display: vi.fn(async (target?: string) => {
-      if (!target) {
-        state.activeSectionIndex = 0;
-        state.displayedPage = 1;
-        return;
-      }
-      if (target.startsWith('epubcfi(')) {
-        const active = state.sections[state.activeSectionIndex];
-        if (!active) throw new Error('No active section');
-        const offset = await active.contents.locationOf(target);
-        state.displayedPage = Math.floor(offset.left / PAGE_WIDTH) + 1;
-        return;
-      }
-      const found = state.sections.find((section) => section.href === target);
-      if (!found) throw new Error(`Unknown section: ${target}`);
-      state.activeSectionIndex = found.index;
-      state.displayedPage = 1;
-    }),
-    resize: vi.fn(),
-    destroy: vi.fn(),
-  };
-  const book = {
-    renderTo: vi.fn(() => rendition),
-    destroy: vi.fn(),
-    spine: {
-      each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
-        for (const section of state.sections) {
-          visit({ href: section.href, index: section.index });
-        }
-      }),
-    },
-    navigation: { toc: [] },
-  };
-  const createBookMock = vi.fn<(...args: unknown[]) => unknown>(() => book);
-  return { testState: state, mockBook: book, mockRendition: rendition, createBookMock };
-});
+const createBookMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => unknown>());
 
 vi.mock('epubjs', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -74,7 +18,55 @@ vi.mock('epubjs', async (importOriginal) => {
 });
 
 import { Book, Contents, Layout, Rendition } from 'epubjs';
-import { ReaderSession } from './session';
+import {
+  createMockEpubHarness,
+  createMockSpineContentHook,
+  stubResizeObserver,
+} from './fixtures/session-test-helpers';
+import { measureClampedContentsTextWidth, ReaderSession } from './session';
+
+const testState = {
+  sections: [] as Array<{ href: string; index: number; contents: EpubContents }>,
+  activeSectionIndex: 0,
+  displayedPage: 1,
+};
+
+const {
+  book: mockBook,
+  rendition: mockRendition,
+  reset: resetMockEpubHarness,
+} = createMockEpubHarness({
+  createBook: createBookMock,
+  getContents: () => {
+    const active = testState.sections[testState.activeSectionIndex];
+    return active ? [active.contents] : [];
+  },
+  display: async (target?: string) => {
+    if (!target) {
+      testState.activeSectionIndex = 0;
+      testState.displayedPage = 1;
+      return;
+    }
+    if (target.startsWith('epubcfi(')) {
+      const active = testState.sections[testState.activeSectionIndex];
+      if (!active) throw new Error('No active section');
+      const offset = await active.contents.locationOf(target);
+      testState.displayedPage = Math.floor(offset.left / PAGE_WIDTH) + 1;
+      return;
+    }
+    const found = testState.sections.find((section) => section.href === target);
+    if (!found) throw new Error(`Unknown section: ${target}`);
+    testState.activeSectionIndex = found.index;
+    testState.displayedPage = 1;
+  },
+  spine: {
+    each: (visit) => {
+      for (const section of testState.sections) {
+        visit({ href: section.href, index: section.index });
+      }
+    },
+  },
+});
 
 function createSectionContents(
   xhtml: string,
@@ -445,6 +437,7 @@ function createSimulatedEpubHarness(sections: SimulatedSection[]) {
     }),
     destroy: vi.fn(),
     spine: {
+      hooks: { content: createMockSpineContentHook() },
       each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
         for (const section of sections) {
           visit({ href: section.href, index: section.index });
@@ -522,7 +515,7 @@ describe('ReaderSession XPath restoration', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    createBookMock.mockImplementation(() => mockBook);
+    resetMockEpubHarness();
     testState.activeSectionIndex = 0;
     testState.displayedPage = 1;
     Range.prototype.getBoundingClientRect = function (this: Range): DOMRect {
@@ -801,6 +794,14 @@ describe('ReaderSession XPath restoration', () => {
 });
 
 describe('ReaderSession publisher formatting cascade', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetMockEpubHarness();
+    testState.sections = [];
+    testState.activeSectionIndex = 0;
+    testState.displayedPage = 1;
+  });
+
   it('preserves .scene-break and .epigraph styles when publisherStyles is true and overrides cleanly on toggle', async () => {
     const frame = document.createElement('iframe');
     document.body.appendChild(frame);
@@ -1218,7 +1219,7 @@ describe('ReaderSession publisher formatting cascade', () => {
     }
   });
 
-  it('mounts marks-pane SVG highlights as mode-aware underlays with >= 4.5:1 contrast across all 23 themes', async () => {
+  it('mounts post-theme SVG highlights as mode-aware underlays with >= 4.5:1 contrast across all 23 themes', async () => {
     const { readFileSync } = await import('node:fs');
     const { join } = await import('node:path');
     const { cssColorToHex, skeletonThemes } = await import('../themes/themes');
@@ -1261,10 +1262,12 @@ describe('ReaderSession publisher formatting cascade', () => {
           iframe: HTMLIFrameElement;
           contents: Contents;
           index: number;
+          displayed: boolean;
         };
       }
     ).requireView('iframe');
     const view = new IframeViewClass({ index: 0 });
+    view.displayed = true;
     const epubView = view.element;
     const frame = document.createElement('iframe');
     view.iframe = frame;
@@ -1276,7 +1279,6 @@ describe('ReaderSession publisher formatting cascade', () => {
     vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
 
     const originalThemes = mockRendition.themes;
-    const originalAnnotations = mockRendition.annotations;
     const prevDatasetTheme = document.documentElement.dataset.theme;
     const rootStyle = document.documentElement.style;
 
@@ -1304,13 +1306,7 @@ describe('ReaderSession publisher formatting cascade', () => {
       view.contents = contents;
       testState.activeSectionIndex = 0;
       testState.sections = [{ href: 'chapter-one.xhtml', index: 0, contents }];
-
-      const realAnnotations =
-        realRendition.annotations as unknown as typeof mockRendition.annotations & {
-          rendition: unknown;
-        };
-      realAnnotations.rendition = { views: () => [view] };
-      mockRendition.annotations = realAnnotations;
+      (mockRendition as { views?: () => unknown[] }).views = () => [view];
 
       const realThemes = realRendition.themes as unknown as typeof mockRendition.themes & {
         rendition: unknown;
@@ -1344,31 +1340,27 @@ describe('ReaderSession publisher formatting cascade', () => {
       const session = new ReaderSession('book.epub');
       await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
 
-      // Spine pos 0 -> /6/2!... matches view.index === 0 in epubjs Annotations.
+      // Spine pos 0 -> /6/2!... matches view.index === 0 in ReaderSession SVG underlays.
       const cfi = 'epubcfi(/6/2[section-1]!/4/2/1:0,/1:0,/1:28)';
       session.updateHighlights([{ cfi }]);
+      expect(mockRendition.annotations.highlight).not.toHaveBeenCalled();
 
-      const svgEl = epubView.querySelector('svg')!;
+      const svgEl = epubView.querySelector<SVGSVGElement>('svg.turnleaf-highlight-layer')!;
       expect(svgEl).not.toBeNull();
+      expect(svgEl.getAttribute('aria-hidden')).toBe('true');
+      expect(svgEl.getAttribute('pointer-events')).toBe('none');
       expect(svgEl.style.zIndex).toBe('0');
       expect(frame.style.position).toBe('relative');
       expect(frame.style.zIndex).toBe('1');
       expect(frame.style.backgroundColor).toBe('transparent');
 
-      // Verify marks-pane mouse proxying still reaches the underlying SVG highlight group.
+      // Verify taps perform zero marks-pane hit-testing reads on the non-interactive SVG underlay.
       const initialGroup = epubView.querySelector('g.turnleaf-highlight')!;
-      vi.spyOn(initialGroup, 'getBoundingClientRect').mockReturnValue(highlightBox);
-      vi.spyOn(initialGroup.firstElementChild!, 'getBoundingClientRect').mockReturnValue(
-        highlightBox,
-      );
-      let proxiedClicks = 0;
-      initialGroup.addEventListener('click', () => {
-        proxiedClicks += 1;
-      });
+      const markBoundsSpy = vi.spyOn(initialGroup, 'getBoundingClientRect');
       chapterDoc.dispatchEvent(
         new MouseEvent('click', { clientX: 40, clientY: 30, bubbles: true }),
       );
-      expect(proxiedClicks).toBe(1);
+      expect(markBoundsSpy).not.toHaveBeenCalled();
 
       const styleOf = (id: string) =>
         frame.contentWindow!.getComputedStyle(chapterDoc.getElementById(id)!);
@@ -1421,8 +1413,8 @@ describe('ReaderSession publisher formatting cascade', () => {
 
       session.destroy();
     } finally {
+      delete (mockRendition as { views?: () => unknown[] }).views;
       mockRendition.themes = originalThemes;
-      mockRendition.annotations = originalAnnotations;
       testState.sections = [];
       for (const token of [
         '--color-surface-50',
@@ -1442,6 +1434,180 @@ describe('ReaderSession publisher formatting cascade', () => {
         document.documentElement.dataset.theme = prevDatasetTheme;
       }
       viewport.remove();
+    }
+  });
+
+  it('styles pre and table elements in place without inserting DOM wrappers that shift XPath indices', async () => {
+    const originalThemes = mockRendition.themes;
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+
+    try {
+      const chapterDoc = frame.contentDocument!;
+      chapterDoc.open();
+      chapterDoc.write(`<!doctype html>
+        <html>
+          <head>
+            <style>
+              pre { white-space: pre; }
+              pre code { white-space: pre; }
+              table { display: table; }
+            </style>
+          </head>
+          <body>
+            <p id="intro">Opening paragraph.</p>
+            <pre id="code-block"><code id="code-inner">const line = "very-long-inline-token";</code></pre>
+            <table id="wide-table"><tbody><tr><td>A</td><td>B</td><td>C</td></tr></tbody></table>
+            <p id="follow-up">Paragraph after table.</p>
+          </body>
+        </html>`);
+      chapterDoc.close();
+
+      const contents = Object.assign(Object.create(Contents.prototype) as Contents, {
+        document: chapterDoc,
+        content: chapterDoc.body,
+        window: frame.contentWindow!,
+        locationOf: vi.fn(async () => ({ left: 0, top: 0 })),
+      });
+      testState.activeSectionIndex = 0;
+      testState.sections = [{ href: 'chapter-one.xhtml', index: 0, contents }];
+
+      const realThemes = new Rendition(new Book(), {})
+        .themes as unknown as typeof mockRendition.themes & {
+        rendition: unknown;
+      };
+      realThemes.rendition = mockRendition;
+      mockRendition.themes = realThemes;
+
+      const session = new ReaderSession('book.epub');
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+
+      const prepare = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+      await prepare?.(contents);
+
+      const preStyle = frame.contentWindow!.getComputedStyle(
+        chapterDoc.getElementById('code-block')!,
+      );
+      const codeStyle = frame.contentWindow!.getComputedStyle(
+        chapterDoc.getElementById('code-inner')!,
+      );
+      const tableStyle = frame.contentWindow!.getComputedStyle(
+        chapterDoc.getElementById('wide-table')!,
+      );
+
+      expect(preStyle.whiteSpace).toBe('pre-wrap');
+      expect(preStyle.overflowWrap).toBe('anywhere');
+      expect(codeStyle.whiteSpace).toBe('pre-wrap');
+      expect(tableStyle.display).toBe('block');
+      expect(tableStyle.overflowX).toBe('auto');
+
+      expect([...chapterDoc.body.children].map((child) => child.localName)).toEqual([
+        'p',
+        'pre',
+        'table',
+        'p',
+      ]);
+      const kavitaXPath = toKavitaXPath('/body/p[2]', 0);
+      expect(kavitaXPath).toBe('//body/DocFragment[1]/body/p[2]');
+      const parsed = parseKavitaXPath(kavitaXPath!);
+      expect(parsed).not.toBeNull();
+      expect(resolveContentXPath(chapterDoc, parsed!.contentXPath)).toBe(
+        chapterDoc.getElementById('follow-up'),
+      );
+
+      session.destroy();
+    } finally {
+      mockRendition.themes = originalThemes;
+      testState.sections = [];
+      frame.remove();
+    }
+  });
+
+  it('clamps Contents.textWidth across horizontally scrollable tables while keeping multi-column prose width', async () => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    try {
+      const doc = frame.contentDocument!;
+      doc.open();
+      doc.write(
+        '<!doctype html><html><body>' +
+          '<p id="p1">Short intro</p>' +
+          '<table id="t1" style="display: block; overflow-x: auto;"><tbody><tr><td id="cell-wide">Wide cell</td></tr></tbody></table>' +
+          '</body></html>',
+      );
+      doc.close();
+      const p1 = doc.getElementById('p1')!;
+      const t1 = doc.getElementById('t1')!;
+      const cellWide = doc.getElementById('cell-wide')!;
+
+      vi.spyOn(t1, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 40, 350, 120));
+      vi.spyOn(cellWide, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 40, 980, 120));
+      vi.spyOn(doc, 'createRange').mockImplementation(() => {
+        let startNode: Node | null = null;
+        let endNode: Node | null = null;
+        return {
+          selectNodeContents(node: Node) {
+            startNode = node.firstChild;
+            endNode = node.lastChild;
+          },
+          setStartBefore(node: Node) {
+            startNode = node;
+          },
+          setEndAfter(node: Node) {
+            endNode = node;
+          },
+          getBoundingClientRect() {
+            if (startNode && (startNode as Element).id === 'p2') {
+              return new DOMRect(410, 0, 350, 30);
+            }
+            if (startNode === p1 && endNode === p1) {
+              return new DOMRect(20, 0, 350, 30);
+            }
+            // Unclamped selectNodeContents(body) would include cellWide (width 980)
+            return new DOMRect(20, 0, 980, 160);
+          },
+        } as unknown as Range;
+      });
+
+      const contents = Object.assign(Object.create(Contents.prototype) as Contents, {
+        document: doc,
+        content: doc.body,
+        window: frame.contentWindow!,
+      });
+
+      const session = new ReaderSession('book.epub');
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+      const prepare = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+      await prepare?.(contents);
+
+      expect(measureClampedContentsTextWidth(contents)).toBe(350);
+      expect(contents.textWidth()).toBe(350);
+
+      const p2 = doc.createElement('p');
+      p2.id = 'p2';
+      p2.textContent = 'Second column prose';
+      doc.body.appendChild(p2);
+
+      expect(contents.textWidth()).toBe(740);
+      session.destroy();
+    } finally {
+      frame.remove();
     }
   });
 });
@@ -1570,10 +1736,7 @@ describe('ReaderSession vertical layout and RTL vertical alignment', () => {
     };
 
     const originalMockDisplay = mockRendition.display.getMockImplementation();
-    const bookWithDirection = mockBook as typeof mockBook & {
-      packaging?: { metadata?: { direction?: string } };
-    };
-    bookWithDirection.packaging = { metadata: { direction: 'rtl' } };
+    mockBook.packaging = { navPath: '', ncxPath: '', metadata: { direction: 'rtl' } };
     (mockRendition as typeof mockRendition & { manager?: unknown }).manager = manager;
 
     mockRendition.display.mockImplementation(async (target?: string) => {
@@ -1635,7 +1798,7 @@ describe('ReaderSession vertical layout and RTL vertical alignment', () => {
       session.destroy();
     } finally {
       contents.destroy();
-      delete bookWithDirection.packaging;
+      mockBook.packaging = { navPath: '', ncxPath: '' };
       delete (mockRendition as typeof mockRendition & { manager?: unknown }).manager;
       if (originalMockDisplay) mockRendition.display.mockImplementation(originalMockDisplay);
     }
@@ -1643,10 +1806,15 @@ describe('ReaderSession vertical layout and RTL vertical alignment', () => {
 });
 
 describe('ReaderSession styled iframe expansion before CFI positioning', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetMockEpubHarness();
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
-    createBookMock.mockImplementation(() => mockBook);
+    resetMockEpubHarness();
   });
 
   it.each([
@@ -1901,15 +2069,7 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
       vi.fn(() => chapter2Css.promise),
     );
 
-    const resizeCallbacks: ResizeObserverCallback[] = [];
-    class TestResizeObserver {
-      constructor(callback: ResizeObserverCallback) {
-        resizeCallbacks.push(callback);
-      }
-      observe(): void {}
-      disconnect(): void {}
-    }
-    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+    const resizeObserver = stubResizeObserver();
 
     const harness = createSimulatedEpubHarness([
       {
@@ -1953,10 +2113,7 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
     abortedJumpView.expand.mockClear();
 
     // Trigger a viewport resize while displayCfi(inFlightJumpCfi) is still awaiting stylesheet sanitization.
-    resizeCallbacks[0]?.(
-      [{ contentRect: { width: 420, height: 900 } } as ResizeObserverEntry],
-      {} as ResizeObserver,
-    );
+    resizeObserver.trigger(420, 900);
 
     await expect(jumpPromise).resolves.toBe(false);
     expect(harness.rendition.resize).toHaveBeenCalledExactlyOnceWith(420, 900);
@@ -1986,15 +2143,7 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
     const initialCfi = 'epubcfi(/6/2!/4/2/16:0)';
     const inFlightJumpCfi = 'epubcfi(/6/4!/4/2/24:0)';
 
-    const resizeCallbacks: ResizeObserverCallback[] = [];
-    class TestResizeObserver {
-      constructor(callback: ResizeObserverCallback) {
-        resizeCallbacks.push(callback);
-      }
-      observe(): void {}
-      disconnect(): void {}
-    }
-    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+    const resizeObserver = stubResizeObserver();
 
     const harness = createSimulatedEpubHarness([
       {
@@ -2045,10 +2194,7 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
     await vi.waitFor(() => expect(harness.activeViews[0]?.section.index).toBe(1));
     expect(harness.activeViews[0]?.displayed).toBe(false);
 
-    resizeCallbacks[0]?.(
-      [{ contentRect: { width: 420, height: 900 } } as ResizeObserverEntry],
-      {} as ResizeObserver,
-    );
+    resizeObserver.trigger(420, 900);
 
     await expect(jumpPromise).resolves.toBe(false);
     await vi.waitFor(() => expect(onLocation).toHaveBeenCalledOnce());
@@ -2075,15 +2221,7 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
       vi.fn(() => cssDeferred.promise),
     );
 
-    const resizeCallbacks: ResizeObserverCallback[] = [];
-    class TestResizeObserver {
-      constructor(callback: ResizeObserverCallback) {
-        resizeCallbacks.push(callback);
-      }
-      observe(): void {}
-      disconnect(): void {}
-    }
-    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+    const resizeObserver = stubResizeObserver();
 
     const harness = createSimulatedEpubHarness([
       {
@@ -2120,10 +2258,7 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
     const abortedInitialView = harness.activeViews[0]!;
     abortedInitialView.expand.mockClear();
 
-    resizeCallbacks[0]?.(
-      [{ contentRect: { width: 411, height: 914 } } as ResizeObserverEntry],
-      {} as ResizeObserver,
-    );
+    resizeObserver.trigger(411, 914);
 
     expect(harness.rendition.resize).toHaveBeenCalledExactlyOnceWith(411, 914);
     expect(abortedInitialView.displayed).toBe(false);
@@ -2270,7 +2405,7 @@ describe('ReaderSession real epub.js delayed vertical display superseding', () =
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
-    createBookMock.mockImplementation(() => mockBook);
+    resetMockEpubHarness();
     if (originalRangeRect) {
       Range.prototype.getBoundingClientRect = originalRangeRect;
     } else {
@@ -2320,10 +2455,17 @@ describe('ReaderSession real epub.js delayed vertical display superseding', () =
             Element?: typeof Element;
             Range?: typeof Range;
             scrollTo?: typeof window.scrollTo;
+            requestAnimationFrame?: typeof window.requestAnimationFrame;
           })
         | null;
       if (!win) return;
       win.scrollTo = () => {};
+      win.requestAnimationFrame = (cb: FrameRequestCallback) => {
+        queueMicrotask(() => {
+          if (doc.defaultView) cb(0);
+        });
+        return 0;
+      };
       if (win.Element) {
         const baseRect = win.Element.prototype.getBoundingClientRect;
         win.Element.prototype.getBoundingClientRect = function (this: Element): DOMRect {
@@ -2511,6 +2653,7 @@ describe('ReaderSession real epub.js delayed vertical display superseding', () =
       },
       patchDocumentRealm,
       cleanup: () => {
+        viewport.remove();
         scrollToStub.mockRestore();
         createRangeSpy.mockRestore();
         clientWidthSpy.mockRestore();
@@ -2519,7 +2662,6 @@ describe('ReaderSession real epub.js delayed vertical display superseding', () =
         offsetHeightSpy.mockRestore();
         scrollWidthSpy.mockRestore();
         scrollHeightSpy.mockRestore();
-        viewport.remove();
       },
     };
   }
@@ -2721,8 +2863,7 @@ describe('ReaderSession real epub.js delayed vertical display superseding', () =
       const sectionDisplayGate = createDeferred<void>();
       delayNextVerticalSectionDisplay = sectionDisplayGate;
       const delayedDisplay = session.display('vertical.xhtml');
-      await Promise.resolve();
-      await Promise.resolve();
+      await vi.waitFor(() => expect(delayNextVerticalSectionDisplay).toBeNull());
 
       // Supersede the in-flight vertical section-start display with a viewport resize to 400x720.
       dom.setSize(400, 720);
@@ -2850,8 +2991,7 @@ describe('ReaderSession real epub.js delayed vertical display superseding', () =
       const sectionDisplayGate = createDeferred<void>();
       delayNextVerticalSectionDisplay = sectionDisplayGate;
       const delayedVertical = session.display('vertical.xhtml');
-      await Promise.resolve();
-      await Promise.resolve();
+      await vi.waitFor(() => expect(delayNextVerticalSectionDisplay).toBeNull());
 
       const horizontalJump = session.displayServerLocation(
         '//body/DocFragment[2]/body/section[1]/p[2]',
