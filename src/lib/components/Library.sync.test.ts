@@ -88,6 +88,7 @@ let latestMockReaderProps: {
   initialCfi: string | null;
   onBack: () => void;
   onRelocated: (location: ReaderLocation) => void;
+  onRetryDownload?: (() => Promise<void>) | undefined;
 } | null = null;
 
 vi.mock('./Reader.svelte', () => ({
@@ -97,12 +98,14 @@ vi.mock('./Reader.svelte', () => ({
       initialCfi: string | null;
       onBack: () => void;
       onRelocated: (location: ReaderLocation) => void;
+      onRetryDownload?: (() => Promise<void>) | undefined;
     },
   ) {
     const capturedProps = {
       initialCfi: props.initialCfi,
       onBack: props.onBack,
       onRelocated: props.onRelocated,
+      onRetryDownload: props.onRetryDownload,
     };
     latestMockReaderProps = capturedProps;
     const marker = document.createElement('div');
@@ -802,6 +805,79 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     for (const listener of networkListeners) listener({ connected: true, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(progressSaveCount).toBe(0);
+  });
+
+  it('keeps the latest reading progress when retrying a reader download', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') return new Response(null, { status: 204 });
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse({
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: 10,
+          pageNum: 0,
+          bookScrollId: null,
+        });
+      }
+      if (url.pathname === '/api/Series/v2') return jsonResponse([seriesListItem(0)]);
+      if (url.pathname === '/api/Series/series-detail') return jsonResponse(seriesDetailPayload(0));
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(() => latestMockReaderProps !== null);
+
+    latestMockReaderProps!.onRelocated({
+      cfi: 'epubcfi(/6/4!/4/12)',
+      xpath: '//body/p[12]',
+      href: 'OEBPS/text/chapter2.xhtml',
+      percentage: 0.65,
+      spineIndex: 64,
+      pageIndex: 2,
+      pageCount: 5,
+    });
+    await waitForCondition(async () => (await getBooks(server.id))[0]?.pagesRead === 64);
+    expect(latestMockReaderProps?.onRetryDownload).toBeDefined();
+
+    await latestMockReaderProps!.onRetryDownload!();
+
+    await expect(getBooks(server.id)).resolves.toMatchObject([
+      expect.objectContaining({ id: seededBook.id, pagesRead: 64 }),
+    ]);
+  });
+
+  it('recomputes visible catalog progress from reader updates after close', async () => {
+    networkConnected = false;
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(() => latestMockReaderProps !== null);
+
+    latestMockReaderProps!.onRelocated({
+      cfi: 'epubcfi(/6/4!/4/10)',
+      xpath: '//body/p[10]',
+      href: 'ch1.xhtml',
+      percentage: 0.45,
+      spineIndex: 44,
+      pageIndex: 1,
+      pageCount: 4,
+    });
+    await waitForCondition(async () => (await getBooks(server.id))[0]?.pagesRead === 44);
+    latestMockReaderProps!.onBack();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    expect(target.textContent).toContain('Continue reading');
+    expect(target.textContent).toContain('44%');
+    expect(
+      target.querySelector('article [role="progressbar"]')?.getAttribute('aria-valuenow'),
+    ).toBe('44');
   });
 
   it('persists the final queued reader location through close and reopen, then ignores a stale reader after a connection switch', async () => {
