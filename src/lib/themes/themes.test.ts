@@ -30,6 +30,12 @@ vi.mock('@capacitor/status-bar', () => ({
 
 import { createReaderNativeFeatures } from '../native/reader-native-features';
 import {
+  loadThemeCssVariables,
+  parseCssCustomProperties,
+  readThemeCss,
+  resolveCssVar,
+} from './fixtures/theme-css';
+import {
   BOOT_THEME_STORAGE_KEY,
   bootstrapBootTheme,
   clearBootThemeCache,
@@ -44,23 +50,6 @@ import {
 } from './themes';
 
 const repoRoot = process.cwd();
-
-function parseCssCustomProperties(css: string): Record<string, string> {
-  const vars: Record<string, string> = {};
-  for (const match of css.matchAll(/(--[a-z0-9-]+):\s*([^;]+);/gi)) {
-    vars[match[1]!] = match[2]!.replace(/\s+/g, ' ').trim();
-  }
-  return vars;
-}
-
-function resolveCssVar(
-  value: string | undefined,
-  vars: Record<string, string>,
-): string | undefined {
-  if (!value) return value;
-  const match = value.match(/^var\((--[a-z0-9-]+)\)$/i);
-  return match ? resolveCssVar(vars[match[1]!], vars) : value;
-}
 
 beforeEach(() => {
   nativeMocks.isNative = false;
@@ -81,11 +70,7 @@ describe('static theme tokens and CSS parity', () => {
     expect(skeletonThemes).toHaveLength(23);
 
     for (const theme of skeletonThemes) {
-      const cssPath =
-        theme === 'eink'
-          ? join(repoRoot, 'src/lib/themes/eink.css')
-          : join(repoRoot, 'node_modules/@skeletonlabs/skeleton/src/themes', `${theme}.css`);
-      const vars = parseCssCustomProperties(readFileSync(cssPath, 'utf8'));
+      const vars = loadThemeCssVariables(theme);
 
       expect(themeSwatches[theme], `swatch parity for ${theme}`).toMatchObject({
         primary: resolveCssVar(vars['--color-primary-500'], vars),
@@ -289,7 +274,7 @@ describe('reactive browser theme-color and native StatusBar synchronization', ()
 describe('normalized base typography and 200% text scaling rules', () => {
   it('shares the root font stack and inherits base font sizing across app.css and eink.css', () => {
     const appCss = readFileSync(join(repoRoot, 'src/app.css'), 'utf8');
-    const einkCss = readFileSync(join(repoRoot, 'src/lib/themes/eink.css'), 'utf8');
+    const einkCss = readThemeCss('eink');
 
     expect(appCss).toContain(
       "--turnleaf-font-sans: 'Avenir Next', Avenir, 'Segoe UI', sans-serif;",
@@ -311,5 +296,23 @@ describe('normalized base typography and 200% text scaling rules', () => {
     );
     expect(einkVars['--typo-base--font-size']).toBe('inherit');
     expect(einkVars['--typo-base--line-height']).toBe('inherit');
+  });
+
+  it("omits shadowed :root color-scheme, @variant dark, and bare [data-theme='vintage'] rules in app.css", () => {
+    const appCss = readFileSync(join(repoRoot, 'src/app.css'), 'utf8');
+
+    expect(appCss).toContain('@custom-variant dark');
+    expect(appCss).not.toContain('@variant dark');
+    expect(appCss).not.toMatch(/(?:^|\n)\s*:root\s*\{[^}]*color-scheme:/);
+    expect(appCss).not.toMatch(/(?:^|[\s,])\[data-theme='vintage'\]\s*\{/);
+
+    expect(appCss).toMatch(
+      /:root\s*\{[\s\S]*?--typo-base--font-family:\s*var\(--turnleaf-font-sans\);[\s\S]*?font-family:\s*var\(--turnleaf-font-sans\);[\s\S]*?font-synthesis:\s*none;[\s\S]*?text-rendering:\s*optimizeLegibility;\s*\}/,
+    );
+    expect(appCss).toMatch(/:root,\s*\[data-mode='light'\]\s*\{\s*color-scheme:\s*light;/);
+    expect(appCss).toMatch(/\[data-mode='dark'\]\s*\{\s*color-scheme:\s*dark;/);
+    expect(appCss).toMatch(
+      /html\[data-theme='vintage'\]\s*\{[\s\S]*?--typo-heading--font-family:[^;]*serif;/,
+    );
   });
 });
