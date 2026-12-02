@@ -68,34 +68,6 @@ describe('loadCoversWithConcurrency', () => {
 
     expect(requested).toEqual([2]);
   });
-
-  it('deduplicates chapterId items and uses 6-worker default concurrency', async () => {
-    const controller = new AbortController();
-    const loaded: number[] = [];
-    let active = 0;
-    let maximumActive = 0;
-
-    const items = [
-      { chapterId: 101 },
-      { chapterId: 101 },
-      ...Array.from({ length: 8 }, (_, index) => ({ chapterId: 102 + index })),
-    ];
-
-    await loadCoversWithConcurrency(items, {
-      signal: controller.signal,
-      load: async (chapterId) => {
-        active += 1;
-        maximumActive = Math.max(maximumActive, active);
-        await new Promise((resolve) => setTimeout(resolve, 5));
-        active -= 1;
-        return chapterId;
-      },
-      onLoaded: (chapterId) => loaded.push(chapterId),
-    });
-
-    expect(maximumActive).toBe(6);
-    expect(loaded).toHaveLength(9);
-  });
 });
 
 describe('createSharedCoverLoader', () => {

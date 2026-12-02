@@ -1,7 +1,8 @@
 export type CoverLoadKey = number | string;
 
-export type CoverLoadItem =
-  { chapterId: number; seriesId?: number } | { seriesId: number; chapterId?: undefined };
+export interface CoverLoadItem {
+  seriesId: number;
+}
 
 export interface KeyedCoverLoadItem<K extends CoverLoadKey = string> {
   coverKey: K;
@@ -48,7 +49,7 @@ function extractCoverLoadKey<K extends CoverLoadKey>(item: AnyCoverLoadItem<K>):
     if (typeof item.coverKey === 'string' && item.coverKey.length === 0) return null;
     return item.coverKey;
   }
-  return (item.chapterId ?? item.seriesId) as K;
+  return item.seriesId as K;
 }
 
 /**

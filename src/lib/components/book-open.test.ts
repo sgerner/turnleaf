@@ -350,7 +350,7 @@ async function mountLibrary() {
       onModeChange: vi.fn(),
       onApiKeyChange: vi.fn(),
       onServerDeleted: vi.fn(),
-      onChangeServerAddress: vi.fn(),
+      onServerChange: vi.fn(),
     },
   });
   mountedInstances.push(instance);

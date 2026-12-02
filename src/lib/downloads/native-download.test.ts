@@ -58,6 +58,8 @@ import {
   clearDownloadedBooks,
   deleteDownloadedEpub,
   downloadEpub,
+  isServerBookDownloadPath,
+  isServerBookFileName,
   listDownloadedEpubs,
   resolveCoverCacheKey,
   verifyDownloadedEpub,
@@ -411,16 +413,16 @@ describe('native EPUB download boundary', () => {
 });
 
 describe('native cover cache', () => {
-  it('serves a cached chapter cover without checking or creating its parent directories, even offline', async () => {
+  it('serves a cached cover without checking or creating its parent directories, even offline', async () => {
     native.connected = false;
     Object.defineProperty(globalThis.navigator, 'onLine', { configurable: true, value: false });
 
     await expect(cacheCover('https://books.example.com/cover', 'secret', 7)).resolves.toBe(
-      'web://file://covers/default/chapter-7.img',
+      'web://file://covers/default/7.img',
     );
 
     expect(Filesystem.stat).toHaveBeenCalledExactlyOnceWith({
-      path: 'covers/default/chapter-7.img',
+      path: 'covers/default/7.img',
       directory: 'DATA',
     });
     expect(Network.getStatus).not.toHaveBeenCalled();
@@ -441,10 +443,10 @@ describe('native cover cache', () => {
         allowDownload,
         'https://books.example.com',
       ),
-    ).resolves.toBe('web://file://covers/server-1/chapter-7.img');
+    ).resolves.toBe('web://file://covers/server-1/7.img');
 
     expect(Filesystem.stat).toHaveBeenCalledExactlyOnceWith({
-      path: 'covers/server-1/chapter-7.img',
+      path: 'covers/server-1/7.img',
       directory: 'DATA',
     });
     expect(allowDownload).not.toHaveBeenCalled();
@@ -460,7 +462,7 @@ describe('native cover cache', () => {
       vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
         callOrder.push(`stat:${path}`);
         if (path === 'covers/server-1') throw new Error('missing directory');
-        if (path === 'covers/server-1/chapter-7.img' && !downloaded) {
+        if (path === 'covers/server-1/7.img' && !downloaded) {
           if (missKind === 'missing') throw new Error('uncached');
           return {
             type: 'file',
@@ -498,15 +500,12 @@ describe('native cover cache', () => {
           allowDownload,
           'https://books.example.com',
         ),
-      ).resolves.toBe('web://file://covers/server-1/chapter-7.img');
+      ).resolves.toBe('web://file://covers/server-1/7.img');
 
       expect(allowDownload).toHaveBeenCalledOnce();
       expect(FileTransfer.downloadFile).toHaveBeenCalledOnce();
       expect(native.renamed).toBe(true);
-      expect(callOrder.slice(0, 2)).toEqual([
-        'stat:covers/server-1/chapter-7.img',
-        'allowDownload',
-      ]);
+      expect(callOrder.slice(0, 2)).toEqual(['stat:covers/server-1/7.img', 'allowDownload']);
       expect(callOrder).toContain('downloadFile');
     },
   );
@@ -646,7 +645,7 @@ describe('native cover cache', () => {
 
   it('blocks subsequent cover redirect hops when connectivity drops mid-redirect', async () => {
     vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
-      if (path === 'covers/server-1' || path === 'covers/server-1/chapter-7.img') {
+      if (path === 'covers/server-1' || path === 'covers/server-1/7.img') {
         throw new Error('missing');
       }
       return {
@@ -682,14 +681,14 @@ describe('native cover cache', () => {
 
     expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
     expect(native.renamed).toBe(false);
-    expect(native.deleted).toContain('covers/server-1/chapter-7.img.partial');
+    expect(native.deleted).toContain('covers/server-1/7.img.partial');
   });
 
   it('follows validated same-origin 3xx cover redirects with disableRedirects enabled', async () => {
     let downloaded = false;
     vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
       if (path === 'covers/server-1') throw new Error('missing directory');
-      if (path === 'covers/server-1/chapter-7.img' && !downloaded) throw new Error('uncached');
+      if (path === 'covers/server-1/7.img' && !downloaded) throw new Error('uncached');
       return {
         type: 'file',
         size: 68,
@@ -721,7 +720,7 @@ describe('native cover cache', () => {
         true,
         'https://books.example.com',
       ),
-    ).resolves.toBe('web://file://covers/server-1/chapter-7.img');
+    ).resolves.toBe('web://file://covers/server-1/7.img');
 
     expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(2);
     expect(vi.mocked(FileTransfer.downloadFile).mock.calls[0]?.[0]).toMatchObject({
@@ -757,7 +756,7 @@ describe('native cover cache', () => {
     'rejects $label cover redirects without leaking x-api-key and cleans up partial cover files',
     async ({ redirects, expectedMessage }) => {
       vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
-        if (path === 'covers/server-1' || path === 'covers/server-1/chapter-7.img') {
+        if (path === 'covers/server-1' || path === 'covers/server-1/7.img') {
           throw new Error('missing');
         }
         return {
@@ -793,13 +792,13 @@ describe('native cover cache', () => {
         expect(new URL(options.url).origin).toBe('https://books.example.com');
       }
       expect(native.renamed).toBe(false);
-      expect(native.deleted).toContain('covers/server-1/chapter-7.img.partial');
+      expect(native.deleted).toContain('covers/server-1/7.img.partial');
     },
   );
 
   it('deletes the partial file without renaming when Kavita returns an empty cover', async () => {
     vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
-      if (path === 'covers/server-1' || path === 'covers/server-1/chapter-7.img') {
+      if (path === 'covers/server-1' || path === 'covers/server-1/7.img') {
         throw new Error('missing');
       }
       return {
@@ -826,14 +825,14 @@ describe('native cover cache', () => {
     expect(FileTransfer.downloadFile).toHaveBeenCalledOnce();
     expect(native.renamed).toBe(false);
     expect(native.deleted).toEqual([
-      'covers/server-1/chapter-7.img.partial',
-      'covers/server-1/chapter-7.img.partial',
+      'covers/server-1/7.img.partial',
+      'covers/server-1/7.img.partial',
     ]);
   });
 
   it('resolves the final cover URI via getUri after staging a cache miss', async () => {
     vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
-      if (path === 'covers/server-1' || path === 'covers/server-1/chapter-7.img') {
+      if (path === 'covers/server-1' || path === 'covers/server-1/7.img') {
         throw new Error('missing');
       }
       return {
@@ -858,19 +857,19 @@ describe('native cover cache', () => {
         true,
         'https://books.example.com',
       ),
-    ).resolves.toBe('web://native-data://covers/server-1/chapter-7.img');
+    ).resolves.toBe('web://native-data://covers/server-1/7.img');
 
     expect(Filesystem.getUri).toHaveBeenNthCalledWith(1, {
-      path: 'covers/server-1/chapter-7.img.partial',
+      path: 'covers/server-1/7.img.partial',
       directory: 'DATA',
     });
     expect(Filesystem.getUri).toHaveBeenNthCalledWith(2, {
-      path: 'covers/server-1/chapter-7.img',
+      path: 'covers/server-1/7.img',
       directory: 'DATA',
     });
     expect(Filesystem.rename).toHaveBeenCalledExactlyOnceWith({
-      from: 'covers/server-1/chapter-7.img.partial',
-      to: 'covers/server-1/chapter-7.img',
+      from: 'covers/server-1/7.img.partial',
+      to: 'covers/server-1/7.img',
       directory: 'DATA',
     });
   });
@@ -889,7 +888,7 @@ describe('native cover cache', () => {
           uri: `file://${path}`,
         };
       }
-      if (path === 'covers/server-1/chapter-1.img' || path === 'covers/server-1/chapter-2.img') {
+      if (path === 'covers/server-1/s1-v1-c1.img' || path === 'covers/server-1/s1-v2-c2.img') {
         throw { code: 'OS-PLUG-FILE-0008' };
       }
       return {
@@ -920,7 +919,7 @@ describe('native cover cache', () => {
         cacheCover(
           'https://books.example.com/api/Image/chapter-cover?chapterId=1',
           'secret',
-          1,
+          's1-v1-c1.cvs',
           undefined,
           'server-1',
           true,
@@ -929,7 +928,7 @@ describe('native cover cache', () => {
         cacheCover(
           'https://books.example.com/api/Image/chapter-cover?chapterId=2',
           'secret',
-          2,
+          's1-v2-c2.cvs',
           undefined,
           'server-1',
           true,
@@ -937,8 +936,8 @@ describe('native cover cache', () => {
         ),
       ]),
     ).resolves.toEqual([
-      'web://file://covers/server-1/chapter-1.img',
-      'web://file://covers/server-1/chapter-2.img',
+      'web://file://covers/server-1/s1-v1-c1.img',
+      'web://file://covers/server-1/s1-v2-c2.img',
     ]);
 
     expect(Filesystem.mkdir).toHaveBeenCalledExactlyOnceWith({
@@ -963,7 +962,7 @@ describe('native cover cache', () => {
           uri: `file://${path}`,
         };
       }
-      if (path === 'covers/server-1/chapter-7.img') {
+      if (path === 'covers/server-1/7.img') {
         throw { code: 'OS-PLUG-FILE-0008' };
       }
       return {
@@ -988,7 +987,7 @@ describe('native cover cache', () => {
         true,
         'https://books.example.com',
       ),
-    ).resolves.toBe('web://file://covers/server-1/chapter-7.img');
+    ).resolves.toBe('web://file://covers/server-1/7.img');
 
     vi.mocked(Filesystem.stat).mockRejectedValue({ code: 'OS-PLUG-FILE-0008' });
     vi.mocked(Filesystem.mkdir).mockRejectedValueOnce(
@@ -1011,7 +1010,7 @@ describe('native cover cache', () => {
   it('resolves locally cached covers in under 10 ms while six remote FileTransfer downloads remain active', async () => {
     const releases: Array<() => void> = [];
     const cachedPaths = new Set(
-      Array.from({ length: 6 }, (_, index) => `covers/server-1/chapter-${5_000 + index}.img`),
+      Array.from({ length: 6 }, (_, index) => `covers/server-1/${5_000 + index}.img`),
     );
 
     vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
@@ -1077,10 +1076,7 @@ describe('native cover cache', () => {
 
     expect(elapsedMs).toBeLessThan(10);
     expect(cachedResults).toEqual(
-      Array.from(
-        { length: 6 },
-        (_, index) => `web://file://covers/server-1/chapter-${5_000 + index}.img`,
-      ),
+      Array.from({ length: 6 }, (_, index) => `web://file://covers/server-1/${5_000 + index}.img`),
     );
     expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(6);
 
@@ -1146,8 +1142,8 @@ describe('native cover cache', () => {
     releases.shift()?.();
     releases.shift()?.();
     await expect(Promise.all([requests[0], requests[1]])).resolves.toEqual([
-      'web://file://covers/server-1/chapter-1.img',
-      'web://file://covers/server-1/chapter-2.img',
+      'web://file://covers/server-1/1.img',
+      'web://file://covers/server-1/2.img',
     ]);
     await vi.waitFor(() => {
       expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(8);
@@ -1237,15 +1233,15 @@ describe('native cover cache', () => {
 
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
-    expect(native.deleted).toEqual(['covers/server-1/chapter-42.img.partial']);
+    expect(native.deleted).toEqual(['covers/server-1/42.img.partial']);
 
     releaseTransfer?.();
     await expect(first).rejects.toMatchObject({ name: 'AbortError' });
-    await expect(second).resolves.toBe('web://file://covers/server-1/chapter-42.img');
+    await expect(second).resolves.toBe('web://file://covers/server-1/42.img');
     expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
     expect(Filesystem.rename).toHaveBeenCalledExactlyOnceWith({
-      from: 'covers/server-1/chapter-42.img.partial',
-      to: 'covers/server-1/chapter-42.img',
+      from: 'covers/server-1/42.img.partial',
+      to: 'covers/server-1/42.img',
       directory: 'DATA',
     });
   });
@@ -1617,11 +1613,11 @@ describe('native cover cache', () => {
   it('skips beforeTransfer on local cache hits and throws transportDenied EpubTransferError when beforeTransfer denies remote cover transfers', async () => {
     const beforeTransfer = vi.fn(async () => false);
     vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
-      if (path === 'covers/server-1/chapter-10.img') {
+      if (path === 'covers/server-1/10.img') {
         return {
           type: 'file',
           size: 64,
-          name: 'chapter-10.img',
+          name: '10.img',
           mtime: 0,
           uri: `file://${path}`,
         };
@@ -1649,7 +1645,7 @@ describe('native cover cache', () => {
         'https://books.example.com',
         beforeTransfer,
       ),
-    ).resolves.toBe('web://file://covers/server-1/chapter-10.img');
+    ).resolves.toBe('web://file://covers/server-1/10.img');
     expect(beforeTransfer).not.toHaveBeenCalled();
 
     await expect(
@@ -1761,5 +1757,74 @@ describe('local EPUB directory listing and bulk cleanup', () => {
 
     vi.mocked(Filesystem.rmdir).mockRejectedValueOnce(new Error('Permission denied'));
     await expect(clearDownloadedBooks()).rejects.toThrow('Permission denied');
+  });
+
+  it('scopes clearDownloadedBooks(serverId) and clearCoverCache(serverId) to exact server namespaces without deleting sibling or prefix-similar namespaces', async () => {
+    expect(isServerBookFileName('server-1-2-42.epub', 'server-1')).toBe(true);
+    expect(isServerBookFileName('server-1-2-42.epub.partial', 'server-1')).toBe(true);
+    expect(isServerBookFileName('server-1-next-2-42.epub', 'server-1')).toBe(false);
+    expect(isServerBookDownloadPath('books/server-1-2-42.epub', 'server-1')).toBe(true);
+    expect(isServerBookDownloadPath('books/server-1-next-2-42.epub', 'server-1')).toBe(false);
+
+    vi.mocked(Filesystem.readdir).mockResolvedValueOnce({
+      files: [
+        {
+          name: 'server-1-2-42.epub',
+          type: 'file',
+          size: 2048,
+          mtime: 0,
+          uri: 'file://books/server-1-2-42.epub',
+        },
+        {
+          name: 'server-1-2-43.epub.partial',
+          type: 'file',
+          size: 512,
+          mtime: 0,
+          uri: 'file://books/server-1-2-43.epub.partial',
+        },
+        {
+          name: 'server-1-next-2-42.epub',
+          type: 'file',
+          size: 4096,
+          mtime: 0,
+          uri: 'file://books/server-1-next-2-42.epub',
+        },
+        {
+          name: 'server_rotated-1-10.epub',
+          type: 'file',
+          size: 4096,
+          mtime: 0,
+          uri: 'file://books/server_rotated-1-10.epub',
+        },
+      ],
+    });
+
+    await clearDownloadedBooks({
+      serverId: 'server-1',
+      trackedPaths: [
+        'books/server-1-9-99.epub',
+        'books/custom-legacy-book.epub',
+        'books/server-1-next-2-42.epub',
+        'books/server_rotated-1-10.epub',
+        '../outside.epub',
+      ],
+    });
+
+    expect(Filesystem.rmdir).not.toHaveBeenCalled();
+    expect(native.deleted.sort()).toEqual([
+      'books/server-1-2-42.epub',
+      'books/server-1-2-43.epub.partial',
+      'books/server-1-9-99.epub',
+    ]);
+
+    await clearCoverCache('server-1');
+    expect(Filesystem.rmdir).toHaveBeenCalledExactlyOnceWith({
+      path: 'covers/server-1',
+      directory: 'DATA',
+      recursive: true,
+    });
+
+    vi.mocked(Filesystem.rmdir).mockRejectedValueOnce(new Error('EACCES: cover dir busy'));
+    await expect(clearCoverCache('server-1')).rejects.toThrow('EACCES: cover dir busy');
   });
 });

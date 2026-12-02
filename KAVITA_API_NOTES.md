@@ -15,7 +15,7 @@ Kavita supports user-created auth keys through the `x-api-key` header. Turnleaf 
 - `GET /api/Download/chapter`: EPUB download by `chapterId`.
 - `GET /api/Reader/get-progress`: current `ProgressDto` by `chapterId`.
 - `POST /api/Reader/progress`: save `ProgressDto`.
-- `GET /api/Image/chapter-cover`: per-chapter cover retrieval by `chapterId`.
+- `GET /api/Image/chapter-cover`, `GET /api/Image/volume-cover`, and `GET /api/Image/series-cover`: ordered per-book cover retrieval (`chapterId` -> `volumeId` -> `seriesId` fallback with versioned cache keys).
 - `GET /api/Search/search`: server search.
 
 ## Progress caveat
