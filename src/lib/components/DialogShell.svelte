@@ -78,7 +78,7 @@
     </div>
     <div
       bind:this={bodyElement}
-      class="dialog-body min-w-0 flex-1 min-h-0 overflow-x-hidden overflow-y-auto {isReaderSheet
+      class="dialog-body relative min-w-0 flex-1 min-h-0 overflow-x-hidden overflow-y-auto {isReaderSheet
         ? 'px-5 pb-5'
         : 'px-6 pb-6'}"
       onscroll={onBodyScroll}
@@ -128,13 +128,13 @@
     max-height: min(82dvh, 100%);
   }
 
-  .dialog-card-reader-sheet :global(button:not([data-toc-index])),
+  .dialog-card-reader-sheet :global(button:not([role='treeitem'])),
   .dialog-card-reader-sheet :global(input),
   .dialog-card-reader-sheet :global(select) {
     min-height: 2.75rem;
   }
 
-  .dialog-card-reader-sheet :global(button[data-toc-index]) {
+  .dialog-card-reader-sheet :global(button[role='treeitem'][data-toc-index]) {
     height: 100%;
     min-height: 44px;
     padding-block: 0;
@@ -150,7 +150,7 @@
     scroll-padding-block: 8px;
   }
 
-  .dialog-body :global(.btn:not(.w-11):not([data-toc-index])) {
+  .dialog-body :global(.btn:not(.w-11):not([role='treeitem'])) {
     max-width: 100%;
     min-width: 0;
     white-space: normal;

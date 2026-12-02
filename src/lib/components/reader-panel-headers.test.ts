@@ -530,7 +530,13 @@ describe('Unified DialogShell headers, scroll containers, and focus behavior', (
       expect(closeButton.classList.contains('h-11')).toBe(true);
       expect(closeButton.classList.contains('w-11')).toBe(true);
       expect(closeButton.classList.contains('shrink-0')).toBe(true);
-      expect(document.activeElement).toBe(closeButton);
+      if (spec.panelId === 'reader-contents') {
+        expect(document.activeElement).toBe(
+          body.querySelector<HTMLButtonElement>('[data-toc-index="0"][aria-current="location"]'),
+        );
+      } else {
+        expect(document.activeElement).toBe(closeButton);
+      }
 
       // Scrolling the body never moves the header controls inside the scroll container
       body.scrollTop = 240;
