@@ -8,6 +8,7 @@
     labelledBy,
     describedBy = undefined,
     role = 'dialog',
+    inert = false,
     maxWidthClass = 'max-w-md',
     panelClass = 'p-4 sm:p-6',
     backdropClass = 'z-40 bg-black/50',
@@ -19,6 +20,7 @@
     labelledBy: string;
     describedBy?: string | undefined;
     role?: 'dialog' | 'alertdialog';
+    inert?: boolean | undefined;
     maxWidthClass?: string;
     panelClass?: string;
     backdropClass?: string;
@@ -65,6 +67,7 @@
   <div
     class="fixed inset-0 grid place-items-center overflow-y-auto p-4 {backdropClass}"
     role="presentation"
+    {inert}
     transition:fade
     onclick={(event) => event.target === event.currentTarget && onClose()}
   >
