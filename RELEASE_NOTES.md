@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- fix: keep diagnostics disclosure target mounted when collapsed
+- fix: expose diagnostics disclosure state and scope startup alerts
+
 ## 0.4.1
 
 - fix: gate APK update banner to online Android and persist dismissals
