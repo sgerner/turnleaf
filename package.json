@@ -77,6 +77,9 @@
   "overrides": {
     "epubjs": {
       "@xmldom/xmldom": "0.9.12"
+    },
+    "@capacitor/cli": {
+      "tar": "8.0.4"
     }
   }
 }
