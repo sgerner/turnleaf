@@ -8,6 +8,7 @@ import {
   type SQLiteDBConnection,
 } from '@capacitor-community/sqlite';
 import { toKavitaPageNumber } from '../sync/conflict';
+import { normalizeKavitaUtcTimestamp } from '../kavita/normalization';
 import type { KavitaProgress } from '../kavita/types';
 import {
   hasNonEmptyReaderPreferenceValue,
@@ -402,8 +403,12 @@ function parseReadingStateRow(row: Record<string, unknown> | undefined): StoredR
     percentage: Number(row.percentage),
     localUpdatedAt: String(row.local_updated_at),
     syncedLocalUpdatedAt: row.synced_local_updated_at ? String(row.synced_local_updated_at) : null,
-    localSyncedAt: row.local_synced_at ? String(row.local_synced_at) : null,
-    serverUpdatedAt: row.server_updated_at ? String(row.server_updated_at) : null,
+    localSyncedAt: row.local_synced_at
+      ? normalizeKavitaUtcTimestamp(String(row.local_synced_at))
+      : null,
+    serverUpdatedAt: row.server_updated_at
+      ? normalizeKavitaUtcTimestamp(String(row.server_updated_at))
+      : null,
     pendingSync: Number(row.pending_sync) === 1,
     syncRevision: Number(row.sync_revision ?? 0),
   };
@@ -436,14 +441,33 @@ function readBrowserState(): BrowserDatabaseState {
     const books = Array.isArray(parsed.books)
       ? (parsed.books as BookRecord[]).map((book) => ({
           ...book,
+          lastReadAt: normalizeKavitaUtcTimestamp(book.lastReadAt),
           remoteAvailable: book.remoteAvailable !== false,
         }))
       : [];
     const booksById = new Map(books.map((book) => [book.id, book]));
+    const readingState = Object.fromEntries(
+      Object.entries(parsed.readingState ?? {}).flatMap(([bookId, row]) =>
+        row
+          ? [
+              [
+                bookId,
+                {
+                  ...row,
+                  ...(row.localSyncedAt !== undefined
+                    ? { localSyncedAt: normalizeKavitaUtcTimestamp(row.localSyncedAt) }
+                    : {}),
+                  serverUpdatedAt: normalizeKavitaUtcTimestamp(row.serverUpdatedAt),
+                },
+              ] as const,
+            ]
+          : [],
+      ),
+    );
     return {
       serverConfig: parsed.serverConfig ?? null,
       books,
-      readingState: parsed.readingState ?? {},
+      readingState,
       syncQueue: Object.fromEntries(
         Object.entries(parsed.syncQueue ?? {}).map(([bookId, row]) => [
           bookId,
@@ -781,7 +805,7 @@ export async function reconcileBooks(
   } = {},
 ): Promise<Map<string, string>> {
   const preserveMissing = options.preserveMissing === true;
-  const snapshotStartedAt = options.snapshotStartedAt ?? null;
+  const snapshotStartedAt = normalizeKavitaUtcTimestamp(options.snapshotStartedAt);
   if (!Capacitor.isNativePlatform()) {
     let remapped = new Map<string, string>();
     let unlockedSync = false;
@@ -793,7 +817,14 @@ export async function reconcileBooks(
         books.filter((book) => book.remoteReadDateKnown === false).map((book) => book.id),
       );
       const incoming = new Map(
-        books.map((book) => [book.id, { ...withoutRemoteProgressMarkers(book), serverId }]),
+        books.map((book) => [
+          book.id,
+          {
+            ...withoutRemoteProgressMarkers(book),
+            lastReadAt: normalizeKavitaUtcTimestamp(book.lastReadAt),
+            serverId,
+          },
+        ]),
       );
       const existing = state.books.filter((book) => book.serverId === serverId);
       const existingById = new Map(existing.map((book) => [book.id, book]));
@@ -919,10 +950,14 @@ export async function reconcileBooks(
         }
         const reading = state.readingState[book.id];
         const pending = Boolean(queueRow) || reading?.pendingSync === true;
+        const localUpdatedAt = normalizeKavitaUtcTimestamp(reading?.localUpdatedAt);
+        const localSyncedAt = normalizeKavitaUtcTimestamp(
+          reading?.localSyncedAt ?? reading?.syncedLocalUpdatedAt,
+        );
         const changedDuringRefresh =
-          reading &&
-          (Date.parse(reading.localUpdatedAt) >= began ||
-            Date.parse(reading.localSyncedAt ?? reading.syncedLocalUpdatedAt ?? '') >= began);
+          Boolean(reading) &&
+          ((localUpdatedAt !== null && Date.parse(localUpdatedAt) >= began) ||
+            (localSyncedAt !== null && Date.parse(localSyncedAt) >= began));
         const remappedWithLocalProgress =
           Boolean(sourceOldId) &&
           book.pagesRead === 0 &&
@@ -1038,6 +1073,7 @@ function replaceBookTask(
   refreshedAt: string,
   snapshotStartedAt: string | null = null,
 ): capTask {
+  const normalizedSnapshotStartedAt = normalizeKavitaUtcTimestamp(snapshotStartedAt);
   const hasDownload = Boolean(book.downloadPath) || book.downloadStatus === 'available';
   const remoteFileSize = book.remoteFileSize !== undefined ? book.remoteFileSize : book.fileSize;
   const downloadedBytes = hasDownload
@@ -1073,19 +1109,19 @@ function replaceBookTask(
       book.pages,
       book.pagesRead,
       book.createdAt,
-      book.lastReadAt,
+      normalizeKavitaUtcTimestamp(book.lastReadAt),
       book.remoteAvailable !== false ? 1 : 0,
       remoteFileSize,
       downloadedBytes,
       downloadedPages,
       book.chapterKey ?? null,
       book.remoteProgressKnown === false ? 0 : 1,
-      snapshotStartedAt,
-      snapshotStartedAt,
+      normalizedSnapshotStartedAt,
+      normalizedSnapshotStartedAt,
       book.remoteProgressKnown === false ? 0 : 1,
       book.remoteReadDateKnown === false ? 0 : 1,
-      snapshotStartedAt,
-      snapshotStartedAt,
+      normalizedSnapshotStartedAt,
+      normalizedSnapshotStartedAt,
     ],
   };
 }
@@ -1147,6 +1183,7 @@ export async function reconcileBooksInTransaction(
   onUnlockedQueuedSync?: () => void,
 ): Promise<Map<string, string>> {
   if (preserveMissing && books.length === 0) return new Map();
+  const normalizedSnapshotStartedAt = normalizeKavitaUtcTimestamp(snapshotStartedAt);
   return enqueueNativeWrite(async () => {
     let remapped = new Map<string, string>();
     let unlockedSync = false;
@@ -1205,7 +1242,9 @@ export async function reconcileBooksInTransaction(
           pages: Number(row.pages ?? 0),
           pagesRead: Number(row.pages_read ?? 0),
           createdAt: String(row.created_at ?? ''),
-          lastReadAt: row.last_read_at ? String(row.last_read_at) : null,
+          lastReadAt: row.last_read_at
+            ? normalizeKavitaUtcTimestamp(String(row.last_read_at))
+            : null,
           downloadPath: row.download_path ? String(row.download_path) : null,
           downloadStatus: String(row.download_status ?? 'none'),
           fileSize: row.file_size == null ? null : Number(row.file_size),
@@ -1247,9 +1286,9 @@ export async function reconcileBooksInTransaction(
           readingByBookId.set(String(row.book_id), {
             localUpdatedAt: String(row.local_updated_at),
             localSyncedAt: row.local_synced_at
-              ? String(row.local_synced_at)
+              ? normalizeKavitaUtcTimestamp(String(row.local_synced_at))
               : row.synced_local_updated_at
-                ? String(row.synced_local_updated_at)
+                ? normalizeKavitaUtcTimestamp(String(row.synced_local_updated_at))
                 : null,
             pendingSync: Number(row.pending_sync) === 1,
           });
@@ -1318,7 +1357,7 @@ export async function reconcileBooksInTransaction(
       }
       if (availabilityRestored || routingChanged || payloadChanged) unlockedSync = true;
     }
-    const began = snapshotStartedAt ? Date.parse(snapshotStartedAt) : Infinity;
+    const began = normalizedSnapshotStartedAt ? Date.parse(normalizedSnapshotStartedAt) : Infinity;
 
     const tasks: capTask[] = [];
     if (!preserveMissing) {
@@ -1330,27 +1369,32 @@ export async function reconcileBooksInTransaction(
 
     const mergedPagesReadByNewId = new Map<string, number>();
     for (const book of books) {
+      const normalizedBookLastReadAt = normalizeKavitaUtcTimestamp(book.lastReadAt);
       const oldId = remappedFromNewId.get(book.id);
       const oldRow = oldId ? existingById.get(oldId) : undefined;
       if (!oldRow || !oldId) {
         tasks.push(
           replaceBookTask(
             serverId,
-            { ...book, remoteAvailable: true },
+            { ...book, lastReadAt: normalizedBookLastReadAt, remoteAvailable: true },
             refreshedAt,
-            snapshotStartedAt,
+            normalizedSnapshotStartedAt,
           ),
         );
         continue;
       }
       const oldReading = readingByBookId.get(oldId);
       const pending = syncPayloadByBookId.has(oldId) || oldReading?.pendingSync === true;
+      const localUpdatedAt = normalizeKavitaUtcTimestamp(oldReading?.localUpdatedAt);
+      const localSyncedAt = normalizeKavitaUtcTimestamp(oldReading?.localSyncedAt);
       const changedDuringRefresh =
-        oldReading &&
-        (Date.parse(oldReading.localUpdatedAt) >= began ||
-          Date.parse(oldReading.localSyncedAt ?? '') >= began);
+        Boolean(oldReading) &&
+        ((localUpdatedAt !== null && Date.parse(localUpdatedAt) >= began) ||
+          (localSyncedAt !== null && Date.parse(localSyncedAt) >= began));
       const remappedWithLocalProgress =
-        book.pagesRead === 0 && !book.lastReadAt && (oldRow.pagesRead > 0 || Boolean(oldReading));
+        book.pagesRead === 0 &&
+        !normalizedBookLastReadAt &&
+        (oldRow.pagesRead > 0 || Boolean(oldReading));
       const preserveProgress =
         pending ||
         changedDuringRefresh ||
@@ -1383,10 +1427,10 @@ export async function reconcileBooksInTransaction(
             downloadedPages,
             chapterKey: book.chapterKey ?? oldRow.chapterKey ?? null,
             pagesRead: nextPagesRead,
-            lastReadAt: preserveReadDate ? oldRow.lastReadAt : book.lastReadAt,
+            lastReadAt: preserveReadDate ? oldRow.lastReadAt : normalizedBookLastReadAt,
           },
           refreshedAt,
-          snapshotStartedAt,
+          normalizedSnapshotStartedAt,
         ),
       );
     }
@@ -1563,7 +1607,7 @@ function parseBookRow(row: Record<string, unknown>): BookRecord {
     pages,
     pagesRead: Number(row.pages_read ?? 0),
     createdAt: String(row.created_at ?? ''),
-    lastReadAt: row.last_read_at ? String(row.last_read_at) : null,
+    lastReadAt: row.last_read_at ? normalizeKavitaUtcTimestamp(String(row.last_read_at)) : null,
     downloadPath,
     downloadStatus,
     fileSize,
@@ -1759,6 +1803,10 @@ export async function getReadingState(bookId: string): Promise<StoredReadingStat
     if (!readingState) return null;
     return {
       ...readingState,
+      ...(readingState.localSyncedAt !== undefined
+        ? { localSyncedAt: normalizeKavitaUtcTimestamp(readingState.localSyncedAt) }
+        : {}),
+      serverUpdatedAt: normalizeKavitaUtcTimestamp(readingState.serverUpdatedAt),
       syncRevision: Math.max(
         Number(readingState.syncRevision ?? 0),
         Number(state.syncQueue[bookId]?.revision ?? 0),
@@ -1776,7 +1824,7 @@ function updateBrowserBookProgress(
   state: BrowserDatabaseState,
   bookId: string,
   pagesRead: number,
-  lastReadAt: string,
+  lastReadAt: string | null,
 ): void {
   state.books = state.books.map((item) =>
     item.id === bookId ? { ...item, pagesRead, lastReadAt } : item,
@@ -2206,6 +2254,7 @@ export async function getSyncStatus(serverId: string): Promise<SyncStatus> {
 interface NormalizedRemoteProgress {
   now: string;
   serverUpdatedAt: string;
+  lastReadAt: string | null;
   pagesRead: number;
   percentage: number;
   xpath: string | null;
@@ -2218,13 +2267,17 @@ function normalizeRemoteProgress(
   syncRevision: number,
 ): NormalizedRemoteProgress {
   const now = new Date().toISOString();
-  const serverUpdatedAt = remote.lastModifiedUtc ?? now;
+  const remoteUpdatedAt = normalizeKavitaUtcTimestamp(remote.lastModifiedUtc);
+  const serverUpdatedAt = remoteUpdatedAt ?? now;
   const pagesRead = Math.max(0, Math.min(book.pages, remote.pageNum));
   const percentage = book.pages > 0 ? Math.min(0.999, pagesRead / book.pages) : 0;
   const xpath = remote.bookScrollId ?? null;
+  const hasRemoteProgress = remote.pageNum > 0 || Boolean(xpath);
+  const lastReadAt = remoteUpdatedAt ?? (hasRemoteProgress ? now : null);
   return {
     now,
     serverUpdatedAt,
+    lastReadAt,
     pagesRead,
     percentage,
     xpath,
@@ -2248,7 +2301,7 @@ function applyBrowserRemoteProgress(
   normalized: NormalizedRemoteProgress,
 ): void {
   state.readingState[bookId] = normalized.readingState;
-  updateBrowserBookProgress(state, bookId, normalized.pagesRead, normalized.serverUpdatedAt);
+  updateBrowserBookProgress(state, bookId, normalized.pagesRead, normalized.lastReadAt);
 }
 
 export async function saveRemoteProgress(
@@ -2306,7 +2359,7 @@ export async function saveRemoteProgress(
       },
       {
         statement: 'UPDATE books SET pages_read=?,last_read_at=? WHERE id=?',
-        values: [normalized.pagesRead, normalized.serverUpdatedAt, book.id],
+        values: [normalized.pagesRead, normalized.lastReadAt, book.id],
       },
     ]);
     return true;
@@ -2382,13 +2435,7 @@ export async function acceptRemoteProgress(
             SELECT 1 FROM reading_state WHERE book_id=? AND cfi=''
             AND local_updated_at=? AND pending_sync=0
           )`,
-        values: [
-          normalized.pagesRead,
-          normalized.serverUpdatedAt,
-          book.id,
-          book.id,
-          normalized.now,
-        ],
+        values: [normalized.pagesRead, normalized.lastReadAt, book.id, book.id, normalized.now],
       },
     ]);
 
@@ -2414,8 +2461,14 @@ export async function confirmSync(
   expectedRevision: number,
   expectedUpdatedAt: string,
   expectedPayload?: string,
-  localSyncedAt = serverUpdatedAt,
+  localSyncedAt?: string,
 ): Promise<boolean> {
+  const fallbackNow = new Date().toISOString();
+  const normalizedServerUpdatedAt = normalizeKavitaUtcTimestamp(serverUpdatedAt) ?? fallbackNow;
+  const normalizedLocalSyncedAt =
+    localSyncedAt !== undefined
+      ? (normalizeKavitaUtcTimestamp(localSyncedAt) ?? fallbackNow)
+      : normalizedServerUpdatedAt;
   if (!Capacitor.isNativePlatform()) {
     return updateBrowserState((state) => {
       const row = state.syncQueue[bookId];
@@ -2433,8 +2486,8 @@ export async function confirmSync(
           ...state.readingState[bookId],
           pendingSync: false,
           syncedLocalUpdatedAt: expectedUpdatedAt,
-          localSyncedAt,
-          serverUpdatedAt,
+          localSyncedAt: normalizedLocalSyncedAt,
+          serverUpdatedAt: normalizedServerUpdatedAt,
           syncRevision: expectedRevision,
         };
       }
@@ -2449,8 +2502,8 @@ export async function confirmSync(
           AND EXISTS (SELECT 1 FROM sync_queue WHERE book_id=? AND updated_at=? AND revision=?)`,
         values: [
           expectedUpdatedAt,
-          localSyncedAt,
-          serverUpdatedAt,
+          normalizedLocalSyncedAt,
+          normalizedServerUpdatedAt,
           bookId,
           expectedUpdatedAt,
           bookId,
@@ -2493,8 +2546,8 @@ export async function confirmSync(
           AND EXISTS (SELECT 1 FROM sync_queue WHERE book_id=? AND updated_at=? AND revision=? AND payload_json=?)`,
         values: [
           expectedUpdatedAt,
-          localSyncedAt,
-          serverUpdatedAt,
+          normalizedLocalSyncedAt,
+          normalizedServerUpdatedAt,
           bookId,
           expectedUpdatedAt,
           bookId,
